@@ -1,0 +1,346 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * What a run says about one stream: its records, its deletions, its coverage,
+ * the state the next run starts from, and why it stopped if it did.
+ */
+
+import { resourceSet } from "@pdpp/connector-protocol";
+import {
+	type BrowserCollectContext,
+	buildDetailCoverageMessage,
+	buildFullScanCoverageMessage,
+	createConnectorFailure,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import type { FetchOutcome, FetchPage, GoodreadsHttp } from "./fetcher.ts";
+import { validateRecord } from "./schemas.ts";
+
+export const BOOKS = "books";
+export const SHELVES = "shelves";
+export const PROFILE = "account_profile";
+export const SUMMARY = "usage_summary";
+export const HIGHLIGHTS = "highlights";
+
+/**
+ * The part of the collect context this connector uses. Structural, so the
+ * desktop runtime and the PageShim runtime both satisfy it.
+ */
+export interface GoodreadsCollectContext {
+	/**
+	 * Set by the desktop runtime on every run. PageShim leaves it out and
+	 * accepts no deletion records: it clears what is gone when a run sends the
+	 * whole stream, so there every record is sent every time.
+	 */
+	collectionMode?: BrowserCollectContext["collectionMode"];
+	emit: BrowserCollectContext["emit"];
+	emitRecord: BrowserCollectContext["emitRecord"];
+	page: FetchPage;
+	progress?: BrowserCollectContext["progress"];
+	reportStreamFailure?: BrowserCollectContext["reportStreamFailure"];
+	requested: BrowserCollectContext["requested"];
+	state?: Record<string, unknown>;
+}
+
+/** What every part of a run needs once the signed-in account is known. */
+export interface GoodreadsRun {
+	budget: Pick<RunBudget, "shouldStop">;
+	ctx: GoodreadsCollectContext;
+	get: (path: string, label: string) => Promise<FetchOutcome>;
+	http: GoodreadsHttp;
+	userId: string;
+}
+
+/**
+ * Why a stream stopped. Spelled out here, and not taken from `FetchOutcome`,
+ * so the repository can check that the manifest explains each one.
+ */
+type StopReason =
+	| "bot_challenge"
+	| "collection_interrupted"
+	| "listing_incomplete"
+	| "rate_limited"
+	| "shelf_list_incomplete"
+	| "sign_in_required"
+	| "source_unreadable";
+
+export interface Stop {
+	message: string;
+	reason: StopReason;
+}
+
+/** A stop because Goodreads answered with something this connector cannot read. */
+export const siteChanged = (message: string): Stop => ({
+	message: `${message} Goodreads may have changed its site.`,
+	reason: "source_unreadable",
+});
+
+/** A stop because the account changed while it was being read. */
+export const readAgain = (message: string): Stop => ({
+	message: `${message} Something may have changed while it was being read. Run collection again.`,
+	reason: "collection_interrupted",
+});
+
+interface Recovery {
+	action:
+		| "manual_action_required"
+		| "retry_by_runtime"
+		| "retry_on_connector_upgrade";
+	retryable: boolean;
+}
+
+/**
+ * Who acts after a stop. `retryable` says whether a later run can succeed
+ * without a connector change. The branches return literals so the repository's
+ * static hint check can read them.
+ */
+function recoveryFor(reason: StopReason): Recovery {
+	switch (reason) {
+		case "bot_challenge":
+			return { action: "manual_action_required", retryable: true };
+		case "source_unreadable":
+			return { action: "retry_on_connector_upgrade", retryable: false };
+		default:
+			return { action: "retry_by_runtime", retryable: true };
+	}
+}
+
+/** Report a stop to the person and to the runtime. */
+async function emitSkip(
+	ctx: GoodreadsCollectContext,
+	stream: string,
+	reason: StopReason,
+	message: string,
+	recovery: Recovery,
+): Promise<void> {
+	await ctx.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason,
+		message,
+		recovery_hint: recovery,
+	});
+}
+
+export const isRetryable = (stop: Stop): boolean =>
+	recoveryFor(stop.reason).retryable;
+
+/**
+ * The keys kept whatever consent selects: each stream's required keys, and
+ * for books the consent time field, which the runtime reads after projection.
+ */
+const KEPT_KEYS: Record<string, readonly string[]> = {
+	[BOOKS]: ["id", "book_id", "added_at"],
+	[HIGHLIGHTS]: ["id", "book_id"],
+	[PROFILE]: ["id", "sources"],
+	[SHELVES]: ["id", "name", "exclusive"],
+	[SUMMARY]: ["id"],
+};
+
+const objectOrEmpty = (value: unknown): Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: {};
+
+/** Matches no real fingerprint, so a full refresh sends the record again. */
+const SEND_AGAIN = "send-again";
+
+/**
+ * One requested stream.
+ *
+ * State is `{ fingerprints, resume }`. `fingerprints` holds one hash per saved
+ * record: an unchanged record is not sent again, and an id that a complete
+ * read no longer finds is deleted. `resume` is present only while a long read
+ * is unfinished, and says where the next run continues.
+ *
+ * A run narrowed by a time range or by resources sends what it reads and
+ * leaves the fingerprints alone: the runtime drops the records outside the
+ * selection, so they must not look saved, and their absence is no deletion.
+ */
+export class StreamWriter {
+	/** Records sent because they were new or changed. */
+	emitted = 0;
+	/** Where an unfinished read of this same selection stopped, if it did. */
+	readonly resume: unknown;
+	readonly stream: string;
+	private readonly ctx: GoodreadsCollectContext;
+	private readonly fields?: readonly string[];
+	private readonly fingerprints: Map<string, string>;
+	private readonly hadResume: boolean;
+	private readonly narrowed: boolean;
+	/** Whether this read, with the runs it continues, sends unchanged records too. */
+	private refresh: boolean;
+	private rejected = 0;
+	private readonly selection: string;
+	private readonly tracked: boolean;
+
+	constructor(ctx: GoodreadsCollectContext, stream: string) {
+		this.ctx = ctx;
+		this.stream = stream;
+		const scope = ctx.requested.get(stream);
+		const fields: unknown = scope?.fields;
+		if (Array.isArray(fields) && fields.length > 0) {
+			this.fields = fields.map(String);
+		}
+		this.narrowed = Boolean(scope?.time_range) || resourceSet(scope) !== null;
+		this.selection = recordFingerprint({ ...scope });
+		this.tracked = ctx.collectionMode !== undefined && !this.narrowed;
+
+		const saved = objectOrEmpty(ctx.state?.[stream]);
+		this.refresh = this.tracked && ctx.collectionMode === "full_refresh";
+		this.fingerprints = new Map(
+			Object.entries(objectOrEmpty(saved.fingerprints)).map(([id, hash]) => [
+				id,
+				this.refresh ? SEND_AGAIN : String(hash),
+			]),
+		);
+		const resume = objectOrEmpty(saved.resume);
+		this.hadResume = saved.resume !== undefined;
+		// A full refresh sends every record again, so it continues only a
+		// refresh, never a read that left unchanged records out.
+		if (
+			resume.selection === this.selection &&
+			(!this.refresh || resume.refresh === true)
+		) {
+			this.resume = resume.at;
+			this.refresh ||= resume.refresh === true;
+			this.rejected = Number(resume.rejected) || 0;
+		}
+	}
+
+	/**
+	 * Send one record unless it is saved already. The runtime drops a record
+	 * its schema rejects and carries on, so the schema is checked here first:
+	 * a rejected record is still sent, so the runtime reports it, but it is
+	 * neither covered nor remembered, and the next run sends it again.
+	 */
+	async write<T extends { id: string }>(record: T): Promise<void> {
+		const data = this.project(record);
+		if (!validateRecord(this.stream, data).ok) {
+			this.rejected += 1;
+			await this.ctx.emitRecord(this.stream, data);
+			return;
+		}
+		if (this.tracked) {
+			const fingerprint = recordFingerprint(data);
+			if (this.fingerprints.get(record.id) === fingerprint) return;
+			this.fingerprints.set(record.id, fingerprint);
+		}
+		this.emitted += 1;
+		await this.ctx.emitRecord(this.stream, data);
+	}
+
+	/** Delete the saved records Goodreads no longer has. */
+	async deleteSaved(isGone: (id: string) => boolean): Promise<void> {
+		if (!this.tracked) return;
+		for (const id of [...this.fingerprints.keys()].filter(isGone)) {
+			this.fingerprints.delete(id);
+			await this.ctx.emitRecord(this.stream, { deleted: true, id });
+		}
+	}
+
+	/** The whole stream was read: `considered` records, sent or unchanged. */
+	async finish(considered: number): Promise<void> {
+		if (!this.narrowed) {
+			await this.ctx.emit(
+				this.rejected === 0
+					? buildFullScanCoverageMessage(this.stream, considered)
+					: buildDetailCoverageMessage({
+							considered,
+							covered: considered - this.rejected,
+							hydratedKeys: [],
+							requiredKeys: [],
+							stateStream: this.stream,
+							stream: this.stream,
+						}),
+			);
+		}
+		if (this.tracked || this.hadResume) await this.saveState();
+	}
+
+	/**
+	 * End this run's part of a long read; the next run continues at `at`. The
+	 * reason ends in `_deferred` and the hint asks the runtime to run again,
+	 * which is what makes every host keep the saved position.
+	 */
+	async pause(at: unknown): Promise<void> {
+		await this.saveState(at);
+		await this.ctx.emit({
+			type: "SKIP_RESULT",
+			stream: this.stream,
+			reason: "goodreads_read_deferred",
+			message:
+				"This run ended before everything was read. The next run continues where it stopped.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
+
+	/**
+	 * Report that the stream could not be finished. Records already sent stay
+	 * sent. The next run continues at `at`, or starts over without it. `cause`
+	 * is the stop that led to this one, when another read's failure did.
+	 */
+	async stop(stop: Stop, at?: unknown, cause: Stop = stop): Promise<void> {
+		if (!this.ctx.reportStreamFailure) {
+			// Without the hook the run would end as succeeded, minus a stream.
+			throw createConnectorFailure(
+				"goodreads_stream_failure_unreported",
+				`${this.stream}: ${stop.message}`,
+			);
+		}
+		if (
+			at !== undefined ||
+			this.hadResume ||
+			(this.tracked && this.emitted > 0)
+		) {
+			await this.saveState(at);
+		}
+		const recovery = recoveryFor(cause.reason);
+		await emitSkip(this.ctx, this.stream, stop.reason, stop.message, recovery);
+		await this.ctx.reportStreamFailure(this.stream, stop.message, {
+			recoveryHint: recovery,
+			retryable: recovery.retryable,
+		});
+	}
+
+	/** Stop before this run read anything: a saved position stays good. */
+	stopBeforeReading(stop: Stop): Promise<void> {
+		return this.stop(stop, this.resume);
+	}
+
+	/** Only the fields consent selected, so a dropped one leaves no trace. */
+	private project(record: { id: string }): Record<string, unknown> {
+		if (!this.fields) return { ...record };
+		const keep = new Set([
+			...(KEPT_KEYS[this.stream] ?? ["id"]),
+			...this.fields,
+		]);
+		return Object.fromEntries(
+			Object.entries(record).filter(([key]) => keep.has(key)),
+		);
+	}
+
+	private async saveState(at?: unknown): Promise<void> {
+		await this.ctx.emit({
+			type: "STATE",
+			stream: this.stream,
+			cursor: {
+				...(this.fingerprints.size > 0 || this.tracked
+					? { fingerprints: Object.fromEntries(this.fingerprints) }
+					: {}),
+				...(at === undefined
+					? {}
+					: {
+							resume: {
+								at,
+								refresh: this.refresh,
+								rejected: this.rejected,
+								selection: this.selection,
+							},
+						}),
+			},
+		});
+	}
+}
