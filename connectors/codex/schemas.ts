@@ -28,12 +28,9 @@ import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schem
 // Module-scoped regexes (Biome useTopLevelRegex).
 // Sessions: UUIDs or ulid format
 const SESSION_ID_RE = /^[0-9a-f-]{36}$|^[0-9a-z]{26}$/;
-// Messages and function_calls: either UUIDs, composites (uuid:number), or simple call IDs
+// Messages and function_calls: either UUIDs, composites (uuid:number, or uuid:uuid:number in a later file of a session), or simple call IDs
 const MESSAGE_ID_RE =
-	/^([0-9a-f-]{36}|[0-9a-z]{26})(:\d+)?(:output)?$|^call_[A-Za-z0-9]{24}$/;
-// Function calls have either OpenAI-style IDs, UUIDs, or composite IDs
-const FUNCTION_CALL_ID_RE =
-	/^call_[A-Za-z0-9]{24}$|^[0-9a-f-]{36}(:\d+)?(:output)?$|^[0-9a-z]{26}(:\d+)?(:output)?$/;
+	/^([0-9a-f-]{36}|[0-9a-z]{26})(:[0-9a-f-]{36})?(:\d+)?(:output)?$|^call_[A-Za-z0-9]{24}$/;
 // ISO datetime with milliseconds and Z suffix
 const ISO_Z_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
@@ -122,12 +119,9 @@ export const messagesSchema = z.object({
 });
 
 export const functionCallsSchema = z.object({
-	id: z
-		.string()
-		.regex(
-			FUNCTION_CALL_ID_RE,
-			"function_call id must be call_* or uuid or composite",
-		),
+	// Mostly the call ID that Codex wrote. Its form is not ours to check: a
+	// check for the length used until October 2026 dropped every later call.
+	id: pdppSafeText.min(1).max(256),
 	session_id: z
 		.string()
 		.regex(SESSION_ID_RE, "session_id must be uuid or ulid"),

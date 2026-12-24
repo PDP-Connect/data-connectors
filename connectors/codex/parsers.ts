@@ -47,13 +47,21 @@ export function extractMessageText(payload: RolloutPayload): string | null {
 	return parts.join("\n") || null;
 }
 
+/** The text of an output that Codex wrote as a list of parts. A part without
+ *  text, such as an image, is named by its type. */
+function outputText(output: unknown): string | null {
+	if (!Array.isArray(output) || output.length === 0) return null;
+	const parts = output.map((part) => part?.text ?? `[${part?.type}]`);
+	return parts.join("\n");
+}
+
 export function payloadOutputPreview(
 	output: unknown,
 	max = PDPP_PREVIEW_MAX_CHARS,
 ): { preview: string | null; binaryReason: string | null } {
 	let toPreview: unknown = output;
 	if (typeof output !== "string" && output !== null && output !== undefined) {
-		toPreview = JSON.stringify(output);
+		toPreview = outputText(output) ?? JSON.stringify(output);
 	}
 	const r = safeTextPreview(toPreview, max);
 	return {
@@ -199,26 +207,34 @@ export function rolloutFilenameDate(
 
 // A real on-disk rollout filename looks like
 // `rollout-2026-07-31T14-01-26-019fb98d-807f-7f62-9cbf-5950178318cc.jsonl`.
-// The trailing UUID is byte-identical to the `session_id`/`id` field inside
-// the file's first `session_meta` JSON line (confirmed empirically). This
-// regex pulls it straight off the filename — no file I/O — so the rollout
-// scan can identify a file by session UUID before ever opening it.
-const ROLLOUT_FILENAME_UUID_RE =
-	/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i;
+// The UUID is the session's. When a person goes back to an earlier turn, Codex
+// leaves that file as it is and continues the session in a new one, named
+// `<session UUID>_<rollout UUID>`; both files name the same session inside.
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const ROLLOUT_FILENAME_UUID_RE = new RegExp(
+	`-(${UUID})(?:_(${UUID}))?\\.jsonl(?:\\.zst)?$`,
+	"i",
+);
 
-/**
- * Extract the trailing session UUID from a rollout filename, or `null` when
- * the name doesn't carry the expected suffix (e.g. a legacy/malformed file
- * name). This is a pure, I/O-free identity hint used to key the per-file
- * parse cursor by session UUID instead of by path, so a rollout file that is
- * later relocated or compressed (e.g. archived to a second root; see
- * ARCHIVAL-CONTRACT.md) is still recognized as the SAME file and is not
- * fully reparsed — the file's content-derived identity never changes even
- * when its location does.
- */
+/** The session a rollout file belongs to and, for a file that continues it,
+ *  that file's own ID. Null for a name without a UUID. */
+export function rolloutFilenameIdentity(
+	name: string,
+): { sessionId: string; continuationId?: string } | null {
+	const match = name.toLowerCase().match(ROLLOUT_FILENAME_UUID_RE);
+	if (!match?.[1]) return null;
+	return {
+		sessionId: match[1],
+		...(match[2] ? { continuationId: match[2] } : {}),
+	};
+}
+
+/** The file's own ID, which is the session's for a first file. It is the key of
+ *  the saved position, so that survives a move or compression of the file (see
+ *  ARCHIVAL-CONTRACT.md). */
 export function extractRolloutUuidFromFilename(name: string): string | null {
-	const match = name.match(ROLLOUT_FILENAME_UUID_RE);
-	return match?.[1]?.toLowerCase() ?? null;
+	const identity = rolloutFilenameIdentity(name);
+	return identity?.continuationId ?? identity?.sessionId ?? null;
 }
 
 // ─── Session record builders ────────────────────────────────────────────

@@ -176,7 +176,9 @@ for (const count of ["8", "999", "1.2k"]) {
   const html = (await fixture("profile-current-github.html")).replace(">8<", `>${count}<`);
   const result = await run("profile", { openPage: async url => page(url, html) });
   assert.equal(result.records.length, 1);
-  assert.equal(result.messages.some(m => m.type === "DETAIL_COVERAGE" || m.op === "delete"), false);
+  // The report counts the one profile record, never the embedded lists.
+  assert.deepEqual(result.messages.filter(m => m.type === "DETAIL_COVERAGE").map(m => [m.considered, m.covered]), [[1, 1]]);
+  assert.equal(result.messages.some(m => m.op === "delete"), false);
  });
 }
 for (const length of [1, 100]) {
