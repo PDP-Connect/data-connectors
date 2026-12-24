@@ -356,3 +356,34 @@ test("a refused re-check keeps the position and says why", async () => {
 	assert.deepEqual(second.records("highlights"), []);
 	assert.deepEqual(second.state, state);
 });
+
+test("a long list that starts with books without text still gets read", async () => {
+	const many = manyBooks(150);
+	const withText = (path: string) => Number(notesBookOf(path)) >= 81_000_100;
+	const pages: Partial<Pages> = {
+		...many,
+		notes: (path, call) => {
+			const page = (many.notes as Site)(path, call);
+			return withText(path) ? page : { body: textless(page.body ?? "") };
+		},
+	};
+	const saved = new Set<string>();
+	const outcomes: unknown[] = [];
+	let state: Json = {};
+	for (let run = 0; run < 5; run += 1) {
+		const result = await readGoodreads(HIGHLIGHTS, {
+			pages,
+			requests: 62,
+			state,
+		});
+		for (const id of ids(result.records("highlights"))) saved.add(id);
+		outcomes.push(result.skipped[0]?.[1] ?? "complete");
+		state = result.state;
+		if (result.skipped.length === 0) break;
+	}
+	assert.equal(saved.size, 300);
+	assert.equal(outcomes.at(-1), "complete");
+	assert.ok(
+		outcomes.slice(0, -1).every((o) => o === "goodreads_read_deferred"),
+	);
+});

@@ -32,6 +32,8 @@ const positionSchema = z.object({
 	done: z.record(z.string(), z.number().int().min(0)),
 	/** One of these books that has a highlight with text; see `textSeen`. */
 	text_book: z.string().optional(),
+	/** Books read without any text while none was known; see `textSeen`. */
+	textless: z.array(z.string()).optional(),
 });
 type Position = z.infer<typeof positionSchema>;
 
@@ -67,6 +69,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	// text wait until another highlight of this run shows that text can still
 	// be read. An earlier run proves nothing, because the page may have changed
 	// since. If this run finds no text, it reads a book again that had some.
+	// With no such book yet, the next run goes on to the unread books first.
 	let textSeen = false;
 	const hasText = (records: HighlightRecord[]): boolean =>
 		records.some((note) => note.highlight_id && note.highlight_text);
@@ -74,7 +77,11 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	let problem: Stop | null = null;
 	let pagesRead = 0;
 	let outOfTime = false;
-	for (const [index, book] of [...books.values()].entries()) {
+	const waiting = new Set(position.textless);
+	const inOrder = [...books.values()].sort(
+		(a, b) => Number(waiting.has(a.bookId)) - Number(waiting.has(b.bookId)),
+	);
+	for (const [index, book] of inOrder.entries()) {
 		if (position.done[book.bookId] !== undefined) continue;
 		if (outOfTime) break;
 		const label = `the notes page of book ${index + 1} of ${books.size}`;
@@ -100,6 +107,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		if (hasText(highlights)) {
 			textSeen = true;
 			position.text_book = book.bookId;
+			position.textless = undefined;
 		}
 		if (highlights.length > 0 && !textSeen) {
 			textless.set(book.bookId, notes.records);
@@ -127,10 +135,18 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	if (textSeen) {
 		for (const [bookId, records] of textless) await save(bookId, records);
 	} else if (textless.size > 0) {
+		const tried = new Set([...waiting, ...textless.keys()]);
+		const untried = inOrder.some(
+			({ bookId }) => position.done[bookId] === undefined && !tried.has(bookId),
+		);
+		if (outOfTime && untried && !known) {
+			await writer.pause({ ...position, textless: [...tried] });
+			return;
+		}
 		// The next run starts over, which also finds another book with text if
 		// the saved one is gone.
 		await writer.stop(
-			siteChanged("Goodreads showed none of your highlights' text."),
+			problem ?? siteChanged("Goodreads showed none of your highlights' text."),
 		);
 		return;
 	}

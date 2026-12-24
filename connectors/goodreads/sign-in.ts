@@ -27,6 +27,7 @@
 
 import type { Page } from "playwright";
 import type { LoginCredentialFields } from "../../packages/polyfill-connectors/src/auto-login/login-credentials.ts";
+import { hideTypedValues } from "../../packages/polyfill-connectors/src/auto-login/typed-values.ts";
 import type { ManualActionReason } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import type { SessionCheckpointFn } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 
@@ -426,7 +427,7 @@ async function probeWithin(
  * hand to the person. A page or browser error can still throw; the caller
  * hands off then too.
  */
-export async function attemptAutomaticSignIn({
+async function signInOnce({
 	checkpoint,
 	clock: injectedClock,
 	loginUrl,
@@ -525,3 +526,6 @@ export async function attemptAutomaticSignIn({
 	}
 	return { kind: "fallback", reason: "unrecognized_page" };
 }
+
+/** One automatic sign-in attempt; no error from it can quote what was typed. */
+export const attemptAutomaticSignIn = hideTypedValues(signInOnce);
