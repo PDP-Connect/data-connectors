@@ -954,13 +954,25 @@ export async function collectOura(
 	ctx: CollectContext,
 	options: OuraCollectOptions = {},
 ): Promise<void> {
-	const { state, requested, credentials, emit, emitRecord, progress } = ctx;
+	const { requested, credentials, emit, emitRecord, progress } = ctx;
+	// The saved position still comes with a full refresh, which reads without it.
+	const state = ctx.collectionMode === "full_refresh" ? {} : ctx.state;
 	const maxPages = options.maxPages ?? PAGES_PER_RUN;
 	const governor = options.httpGovernor ?? httpGovernor;
 	const token = credentials.OURA_PERSONAL_ACCESS_TOKEN;
 	if (!token) {
 		throw new Error("oura_auth_failed");
 	}
+
+	// Earlier versions named no start date on a first sync, so a saved day does not prove that
+	// the days long before it were read.
+	const later = [...requested.keys()].some(
+		(stream) => (state[stream] as OuraStreamCursor | undefined)?.last_day,
+	);
+	if (later)
+		await progress(
+			"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your whole Oura history.",
+		);
 
 	if (requested.has("sleep")) {
 		await collectSleep({

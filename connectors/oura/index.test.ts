@@ -1602,6 +1602,70 @@ test("a tail that starts over without a saved date asks for the whole history", 
 	assert.equal(requested[0]?.searchParams.get("start_date"), "2015-01-01");
 });
 
+test("a full refresh reads the whole history although a day is saved", async () => {
+	const saved = {
+		activity: { last_day: "2026-08-03" },
+		readiness: { last_day: "2026-08-03" },
+		sleep: { last_day: "2026-08-03" },
+	};
+	const { ctx, messages } = makeContext({
+		state: saved,
+		streams: Object.keys(saved).map((name) => ({ name })),
+	});
+	const urls = await withOuraEndpointPages(
+		{ daily_activity: [{ data: [{ id: "a", day: "2026-08-04" }] }] },
+		async (requested) => {
+			await collectOura(
+				{ ...ctx, collectionMode: "full_refresh" },
+				{ httpGovernor: unpacedGovernor() },
+			);
+			return requested;
+		},
+	);
+	assert.deepEqual(
+		urls.map((url) => url.searchParams.get("start_date")),
+		["2015-01-01", "2015-01-01", "2015-01-01", "2015-01-01"],
+	);
+	assert.deepEqual(lastStateCursor(messages, "activity"), {
+		last_day: "2026-08-04",
+	});
+});
+
+test("a later sync says once that a full refresh reads older history", async () => {
+	const shown = async (
+		state: Record<string, unknown>,
+		collectionMode: "full_refresh" | "incremental",
+	) => {
+		const { ctx } = makeContext({
+			state,
+			streams: [{ name: "readiness" }, { name: "activity" }],
+		});
+		const said: string[] = [];
+		await withOuraEndpointPages({}, () =>
+			collectOura(
+				{
+					...ctx,
+					collectionMode,
+					progress: async (message) => {
+						said.push(message);
+					},
+				},
+				{ httpGovernor: unpacedGovernor() },
+			),
+		);
+		return said.filter((message) => /full refresh/u.test(message));
+	};
+	const saved = {
+		activity: { last_day: "2026-08-03" },
+		readiness: { last_day: "2026-08-03" },
+	};
+	assert.deepEqual(await shown(saved, "incremental"), [
+		"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your whole Oura history.",
+	]);
+	assert.deepEqual(await shown({}, "incremental"), []);
+	assert.deepEqual(await shown(saved, "full_refresh"), []);
+});
+
 test("a night carries its temperature, time awake and score document", async () => {
 	const { ctx, records } = makeContext({ streams: [{ name: "sleep" }] });
 	const session = {
