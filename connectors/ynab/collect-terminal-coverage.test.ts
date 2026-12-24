@@ -31,6 +31,7 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
 	type CoverageProofStrategy,
@@ -1130,6 +1131,114 @@ test("ynabCollect: an account present in run 1 and absent from run 2's full list
 // only the `request` boundary faked; this file intentionally keeps their
 // count to the minimum the distinct scenarios (fresh/zero/malformed/
 // incremental) require.
+
+test("money rows keep their milliunits and receive only their own budget's ISO currency", async () => {
+	const fixture = (stream: string): Record<string, unknown> =>
+		JSON.parse(
+			readFileSync(
+				new URL(
+					"./fixtures/scrubbed/pilot-real-shape/records/" + stream + ".jsonl",
+					import.meta.url,
+				),
+				"utf8",
+			)
+				.trim()
+				.split("\n")[0]!,
+		);
+	const exportedTransaction = fixture("transactions");
+	const exportedAccount = {
+		...fixture("accounts"),
+		...fixture("account_stats"),
+		id: ACCOUNT_1,
+	};
+	const exportedCategory = fixture("categories");
+	const exportedScheduled = fixture("scheduled_transactions");
+	const streams = [
+		"accounts",
+		"account_stats",
+		"categories",
+		"transactions",
+		"scheduled_transactions",
+	];
+	const { ctx, emitted } = makeCtx(streams);
+	const budgetCurrencies = new Map([
+		[BUDGET_A, "CAD"],
+		[BUDGET_B, "EUR"],
+		[PAYEE_1, undefined],
+	]);
+	const request = <T>(path: string): Promise<T> => {
+		if (path === "/budgets") {
+			return Promise.resolve({
+				data: {
+					budgets: [...budgetCurrencies].map(([id, iso_code]) => ({
+						...budgetSummary(id),
+						...(iso_code ? { currency_format: { iso_code } } : {}),
+					})),
+				},
+			} as T);
+		}
+		const [, budgetId, resource] =
+			path.match(/^\/budgets\/([^/]+)\/(.+)$/) ?? [];
+		assert.ok(budgetId && budgetCurrencies.has(budgetId), path);
+		// The provider's own currency on a split must never survive: the budget decides.
+		const split = [
+			{
+				id: PAYEE_LOC_1,
+				amount: -1_000,
+				memo: "split",
+				currency_iso_code: "GBP",
+			},
+		];
+		const byResource: Record<string, unknown> = {
+			accounts: [exportedAccount],
+			category_groups: [
+				{
+					id: ACCOUNT_2,
+					name: "Everyday",
+					hidden: false,
+					deleted: false,
+					categories: [exportedCategory],
+				},
+			],
+			scheduled_transactions: [
+				{ ...exportedScheduled, id: SCHEDULED_1, subtransactions: split },
+			],
+			transactions: [{ ...exportedTransaction, subtransactions: split }],
+		};
+		const key = resource === "categories" ? "category_groups" : resource;
+		assert.ok(key && Object.hasOwn(byResource, key), path);
+		return Promise.resolve({
+			data: { [key]: byResource[key], server_knowledge: 1 },
+		} as T);
+	};
+	await ynabCollect(ctx, request);
+	for (const stream of streams) {
+		const records = emitted.filter((entry) => entry.stream === stream);
+		assert.equal(records.length, 3, stream);
+		for (const { data } of records) {
+			const code = budgetCurrencies.get(String(data.budget_id));
+			assert.equal(data.currency_iso_code, code, stream);
+			if (code === undefined)
+				assert.equal(Object.hasOwn(data, "currency_iso_code"), false);
+			if (stream !== "transactions" && stream !== "scheduled_transactions")
+				continue;
+			assert.equal(
+				data.amount,
+				stream === "transactions"
+					? exportedTransaction.amount
+					: exportedScheduled.amount,
+			);
+			assert.deepEqual(data.subtransactions, [
+				{
+					id: PAYEE_LOC_1,
+					amount: -1_000,
+					memo: "split",
+					...(code === undefined ? {} : { currency_iso_code: code }),
+				},
+			]);
+		}
+	}
+});
 
 const TXN_PATH = `/budgets/${BUDGET_A}/transactions`;
 const ORDINARY_TXN = "66666666-6666-4666-8666-666666666666";
@@ -2651,5 +2760,113 @@ test("ynabCollect: an account-wide failure is not treated as a retryable account
 				);
 			});
 		}),
+	);
+});
+
+test("ynabCollect: rows saved before the currency was known get it in one re-read", async () => {
+	const streams = [
+		"categories",
+		"months",
+		"month_categories",
+		"scheduled_transactions",
+	];
+	const category = {
+		id: ACCOUNT_1,
+		name: "Rent",
+		hidden: false,
+		budgeted: 1000,
+		activity: 0,
+		balance: 1000,
+		deleted: false,
+	};
+	const month = (day: string) => ({
+		month: day,
+		income: 1000,
+		budgeted: 1000,
+		activity: 0,
+		to_be_budgeted: 0,
+		deleted: false,
+	});
+	const allMonths = ["2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01"];
+	const sync = async (state: Record<string, unknown>, currency?: string) => {
+		const request = <T>(
+			path: string,
+			_token: string,
+			options?: { knowledge?: number },
+		): Promise<T> => {
+			// The latest delta holds the newest month only; a replay holds all.
+			const delta = (options?.knowledge ?? 0) > 1;
+			const [, , , resource, day] = path.split("/");
+			const data =
+				path === "/budgets"
+					? {
+							budgets: [
+								{
+									...budgetSummary(BUDGET_A),
+									...(currency
+										? { currency_format: { iso_code: currency } }
+										: {}),
+								},
+							],
+						}
+					: day
+						? { month: { ...month(day), categories: [category] } }
+						: resource === "months"
+							? {
+									months: (delta ? allMonths.slice(-1) : allMonths).map(month),
+								}
+							: resource === "categories"
+								? {
+										category_groups: [
+											{
+												id: ACCOUNT_2,
+												name: "Bills",
+												hidden: false,
+												deleted: false,
+												categories: [category],
+											},
+										],
+									}
+								: { scheduled_transactions: [scheduledTxn(SCHEDULED_1)] };
+			return Promise.resolve({
+				data: { ...data, server_knowledge: 100 },
+			} as T);
+		};
+		const { ctx, emitted, messages } = makeCtx(streams, state);
+		await ynabCollect(ctx, request);
+		const next = { ...state };
+		for (const m of messages)
+			if (m.type === "STATE" && m.stream) next[m.stream] = m.cursor;
+		return { emitted, state: next };
+	};
+
+	const before = await sync({});
+	assert.ok(before.emitted.every((r) => !r.data.currency_iso_code));
+
+	const known = await sync(before.state, "CAD");
+	assert.deepEqual(
+		streams.map((stream) => {
+			const rows = known.emitted.filter((r) => r.stream === stream);
+			return [
+				stream,
+				rows.length,
+				rows.every((r) => r.data.currency_iso_code === "CAD"),
+			];
+		}),
+		[
+			["categories", 1, true],
+			["months", 4, true],
+			["month_categories", 4, true],
+			["scheduled_transactions", 1, true],
+		],
+	);
+
+	const settled = await sync(known.state, "CAD");
+	const oldMonth = settled.emitted.filter(
+		(r) => r.stream === "months" && r.data.month === "2026-03-01",
+	);
+	assert.deepEqual(oldMonth, [], "the re-read does not repeat");
+	assert.ok(
+		settled.emitted.filter((r) => r.stream === "month_categories").length < 4,
 	);
 });
