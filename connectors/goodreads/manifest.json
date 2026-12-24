@@ -710,7 +710,7 @@
 		{
 			"name": "account_profile",
 			"required": false,
-			"description": "One record about your Goodreads account, without who you are: when you joined, the counts on your profile, and your settings. It is read from two pages, and sources says which of them could be read.",
+			"description": "One record about your Goodreads account, without who you are: when you joined, the counts on your profile, and your settings. It is read from two pages, and saved only when both could be read.",
 			"compaction_fingerprint": {
 				"exclude_keys": []
 			},
@@ -729,7 +729,7 @@
 					},
 					"joined_on": {
 						"type": ["string", "null"],
-						"description": "The month you joined, YYYY-MM. Null when it could not be read."
+						"description": "The month you joined, YYYY-MM. Null when the profile does not say."
 					},
 					"tenure_months": {
 						"type": ["integer", "null"],
@@ -765,34 +765,34 @@
 					},
 					"country": {
 						"type": ["string", "null"],
-						"description": "Your country setting, as a two-letter ISO 3166-1 code. Null when none is set or settings could not be read.",
+						"description": "Your country setting, as a two-letter ISO 3166-1 code. Null when none is set.",
 						"x_pdpp_role": "secondary"
 					},
 					"locale": {
 						"type": ["string", "null"],
-						"description": "Your language setting, as Goodreads' code for it. Null when settings could not be read."
+						"description": "Your language setting, as Goodreads' code for it. Null when the page does not say."
 					},
 					"profile_visibility": {
 						"type": ["string", "null"],
 						"enum": ["everyone", "members", "friends", null],
-						"description": "Who can see your profile: everyone, Goodreads members, or friends. Null when settings could not be read."
+						"description": "Who can see your profile: everyone, Goodreads members, or friends. Null when the page does not say."
 					},
 					"allow_followers": {
 						"type": ["boolean", "null"],
-						"description": "Whether people who are not friends can follow your reviews. Null when the setting is off limits or could not be read."
+						"description": "Whether people who are not friends can follow your reviews. Null when the page does not say."
 					},
 					"allow_nonfriend_review_comments": {
 						"type": ["boolean", "null"],
-						"description": "Whether people who are not friends can comment on your reviews. Null when settings could not be read."
+						"description": "Whether people who are not friends can comment on your reviews. Null when the page does not say."
 					},
 					"searchable_by_email": {
 						"type": ["boolean", "null"],
-						"description": "Whether members can find you by email address. Null when settings could not be read."
+						"description": "Whether members can find you by email address. Null when the page does not say."
 					},
 					"linked_sign_in": {
 						"type": ["object", "null"],
 						"additionalProperties": false,
-						"description": "Which outside accounts you can sign in to Goodreads with. Null when settings could not be read.",
+						"description": "Which outside accounts you can sign in to Goodreads with. Null when the page does not say.",
 						"properties": {
 							"amazon": {
 								"type": ["boolean", "null"],
@@ -813,28 +813,10 @@
 						"items": {
 							"type": "string"
 						},
-						"description": "Your favourite genres. Empty when you chose none; null when settings could not be read."
-					},
-					"sources": {
-						"type": "object",
-						"additionalProperties": false,
-						"description": "Whether each page was read. When one failed, its fields are null because they are unknown, not because they are empty.",
-						"properties": {
-							"profile": {
-								"type": "string",
-								"enum": ["read", "failed"],
-								"description": "Your profile page."
-							},
-							"settings": {
-								"type": "string",
-								"enum": ["read", "failed"],
-								"description": "Your account settings page."
-							}
-						},
-						"required": ["profile", "settings"]
+						"description": "Your favourite genres. Empty when you chose none."
 					}
 				},
-				"required": ["id", "sources"]
+				"required": ["id"]
 			},
 			"primary_key": ["id"],
 			"selection": {

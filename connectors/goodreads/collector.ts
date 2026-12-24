@@ -34,7 +34,6 @@ import {
 	HIGHLIGHTS,
 	PROFILE,
 	SHELVES,
-	type Stop,
 	StreamWriter,
 	SUMMARY,
 	siteChanged,
@@ -95,49 +94,39 @@ async function collectProfile(run: GoodreadsRun): Promise<void> {
 	const writer = new StreamWriter(run.ctx, PROFILE);
 	const profilePage = await run.get(`/user/show/${run.userId}`, "your profile");
 	const settingsPage = await run.get("/user/edit", "your account settings");
-	// A page that did not answer this time stops the stream: a record with
-	// that half empty would replace a good saved one. A page that answered and
-	// cannot be read would stay unreadable, so the other half is saved alone.
-	const failures = [profilePage, settingsPage].filter((page) => !page.ok);
-	const unanswered = failures.find(
-		(page) => page.reason !== "source_unreadable",
-	);
+	const failed = [profilePage, settingsPage].find((page) => !page.ok);
 	const profile = profilePage.ok ? parseProfile(profilePage.body) : null;
 	const settings = settingsPage.ok ? parseSettings(settingsPage.body) : null;
-	if (unanswered || !(profile || settings)) {
-		const stop: Stop =
-			unanswered ??
-			failures[0] ??
-			siteChanged(
-				"This connector does not recognise your Goodreads profile and settings pages.",
-			);
-		await writer.stop(stop);
+	// One record, so both pages or nothing: a record with half its fields
+	// empty would replace good saved values.
+	if (!(profile && settings)) {
+		await writer.stop(
+			failed ??
+				siteChanged(
+					`This connector does not recognise your Goodreads ${profile ? "settings" : "profile"} page.`,
+				),
+		);
 		return;
 	}
 	await writer.write({
-		allow_followers: settings?.allow_followers ?? null,
-		allow_nonfriend_review_comments:
-			settings?.allow_nonfriend_review_comments ?? null,
-		average_rating: profile?.average_rating ?? null,
-		books_count: profile?.books_count ?? null,
-		country: settings?.country ?? null,
-		favorite_genres: settings?.favorite_genres ?? null,
-		friends_count: profile?.friends_count ?? null,
+		allow_followers: settings.allow_followers,
+		allow_nonfriend_review_comments: settings.allow_nonfriend_review_comments,
+		average_rating: profile.average_rating,
+		books_count: profile.books_count,
+		country: settings.country,
+		favorite_genres: settings.favorite_genres,
+		friends_count: profile.friends_count,
 		id: "account_profile",
-		joined_on: profile?.joined_on ?? null,
-		last_active: profile?.last_active ?? null,
-		linked_sign_in: settings?.linked_sign_in ?? null,
-		locale: settings?.locale ?? null,
-		profile_visibility: settings?.profile_visibility ?? null,
-		ratings_count: profile?.ratings_count ?? null,
-		reviews_count: profile?.reviews_count ?? null,
-		searchable_by_email: settings?.searchable_by_email ?? null,
-		shelves_count: profile?.shelves_count ?? null,
-		sources: {
-			profile: profile ? "read" : "failed",
-			settings: settings ? "read" : "failed",
-		},
-		tenure_months: tenureMonths(profile?.joined_on ?? null, new Date()),
+		joined_on: profile.joined_on,
+		last_active: profile.last_active,
+		linked_sign_in: settings.linked_sign_in,
+		locale: settings.locale,
+		profile_visibility: settings.profile_visibility,
+		ratings_count: profile.ratings_count,
+		reviews_count: profile.reviews_count,
+		searchable_by_email: settings.searchable_by_email,
+		shelves_count: profile.shelves_count,
+		tenure_months: tenureMonths(profile.joined_on, new Date()),
 	});
 	await writer.finish(1);
 }

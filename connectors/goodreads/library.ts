@@ -20,6 +20,8 @@
  * holds the next page and the books read so far. If the library changed in
  * between, the ids no longer match at the end, and the list is read again
  * from its first page.
+ * A book edited after its page was read, in the same run or between two, keeps
+ * its older values until the next full read, which compares every book.
  */
 
 import { z } from "zod";

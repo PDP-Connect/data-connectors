@@ -134,7 +134,7 @@ export const isRetryable = (stop: Stop): boolean =>
 const KEPT_KEYS: Record<string, readonly string[]> = {
 	[BOOKS]: ["id", "book_id", "added_at"],
 	[HIGHLIGHTS]: ["id", "book_id"],
-	[PROFILE]: ["id", "sources"],
+	[PROFILE]: ["id"],
 	[SHELVES]: ["id", "name", "exclusive"],
 	[SUMMARY]: ["id"],
 };

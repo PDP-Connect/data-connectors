@@ -100,8 +100,6 @@ export const shelvesSchema = z.object({
 	url: text(2000),
 });
 
-const sourceOutcome = z.enum(["read", "failed"]);
-
 /** account_profile: singleton. */
 export const accountProfileSchema = z.object({
 	allow_followers: flag,
@@ -135,7 +133,6 @@ export const accountProfileSchema = z.object({
 	reviews_count: count,
 	searchable_by_email: flag,
 	shelves_count: count,
-	sources: z.object({ profile: sourceOutcome, settings: sourceOutcome }),
 	tenure_months: count,
 });
 

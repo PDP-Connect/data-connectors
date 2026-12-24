@@ -161,7 +161,7 @@ test("a dropped field never reaches a record; a required one always does", async
 		]),
 	);
 	assert.deepEqual(keys, {
-		account_profile: ["country", "id", "sources"],
+		account_profile: ["country", "id"],
 		// added_at stays, so that a date range can still be applied.
 		books: ["added_at", "book_id", "id", "title"],
 		highlights: ["book_id", "id", "note_text"],
@@ -242,7 +242,6 @@ test("every reason a run can stop for has words for people", async () => {
 test("account_profile holds facts about the account, never who it belongs to", async () => {
 	const run = await readGoodreads(ALL_STREAMS);
 	const [profile] = run.records("account_profile");
-	assert.deepEqual(profile.sources, { profile: "read", settings: "read" });
 	assert.equal(profile.country, "NZ");
 	assert.equal(profile.joined_on, "1999-03");
 	const text = JSON.stringify([profile, ...run.records("usage_summary")]);
@@ -252,32 +251,24 @@ test("account_profile holds facts about the account, never who it belongs to", a
 	);
 });
 
-test("account_profile: half a record is saved only when the other half will stay unreadable", async () => {
-	const redesigned = await readGoodreads(PROFILE, {
-		pages: { settings: () => ({ body: "<html>redesigned</html>" }) },
-	});
-	assert.deepEqual(redesigned.skipped, []);
-	const [record] = redesigned.records("account_profile");
-	assert.deepEqual(record.sources, { profile: "read", settings: "failed" });
-	assert.equal(record.joined_on, "1999-03");
-	assert.equal(record.country, null);
-
-	// Settings that may answer next time: saving now would blank good values.
+test("account_profile is saved whole or not at all, so good values are never blanked", async () => {
+	const gone: Site = () => ({ body: "x", status: 404 });
+	const redesigned: Site = () => ({ body: "<html>redesigned</html>" });
 	const cases: [Site, string][] = [
+		[redesigned, "source_unreadable"],
+		[gone, "source_unreadable"],
 		[() => ({ body: "x", status: 500 }), "collection_interrupted"],
 		[() => CHALLENGE, "bot_challenge"],
 		[signedOut, "sign_in_required"],
 	];
-	for (const [settings, reason] of cases) {
-		const run = await readGoodreads(PROFILE, { pages: { settings } });
-		assert.deepEqual(run.skipped, [["account_profile", reason]]);
-		assert.deepEqual(run.records("account_profile"), []);
+	for (const [page, reason] of cases) {
+		for (const pages of [{ settings: page }, { profile: page }]) {
+			const run = await readGoodreads(PROFILE, { pages });
+			assert.deepEqual(run.skipped, [["account_profile", reason]]);
+			assert.deepEqual(run.records("account_profile"), []);
+			assert.deepEqual(run.coverage, {});
+		}
 	}
-	const gone: Site = () => ({ body: "x", status: 404 });
-	const neither = await readGoodreads(PROFILE, {
-		pages: { profile: gone, settings: gone },
-	});
-	assert.deepEqual(neither.skipped, [["account_profile", "source_unreadable"]]);
 });
 
 // ─── Requests: challenges, retries and pace ──────────────────────────────
