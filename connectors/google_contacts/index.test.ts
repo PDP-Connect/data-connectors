@@ -349,15 +349,16 @@ test("a page cap with a continuation token discloses truncation instead of claim
 			message.type === "SKIP_RESULT" && message.stream === "people",
 	);
 	assert.ok(skip, "a truncated walk must disclose itself to the owner");
-	assert.equal(skip.reason, "older_pages_deferred_page_budget");
+	assert.equal(skip.reason, "older_pages_deferred");
 	assert.match(
 		skip.message,
 		/still waiting to be read/,
 		"the disclosure says contacts remain for the next run",
 	);
 	// Coverage IS emitted on a truncated walk — suppressing it would leave the
-	// stream with no denominator at all. What must never happen is a COMPLETE
-	// claim: the unread page inflates `considered`, so the shortfall is visible.
+	// stream with no denominator at all. It counts what this run read; the
+	// contacts still to come are told by the skip's continuation, because a
+	// shortfall here would make the phone drop the saved position.
 	const coverage = messages.find(
 		(
 			message,
@@ -376,10 +377,17 @@ test("a page cap with a continuation token discloses truncation instead of claim
 		"number",
 		"a coverage claim without a numerator is not a claim",
 	);
-	assert.ok(
-		(considered as number) > (covered as number),
-		`truncation must read as a shortfall, got ${String(covered)}/${String(considered)}`,
-	);
+	assert.deepEqual([considered, covered], [1, 1]);
+	assert.deepEqual(skip.continuation, {
+		boundary: "contacts",
+		considered: 1,
+		covered: 1,
+		owner: "runtime",
+		remaining: true,
+		slice_end: 1,
+		slice_start: 0,
+	});
+	assert.deepEqual(skip.diagnostics, { page_limit: 1 });
 });
 
 test("a capped incremental run preserves the age of the retained sync point", async () => {
@@ -967,8 +975,14 @@ test("the next run resumes from the saved page token and completes the walk", as
 	});
 	assert.deepEqual(seenOptions, [{ pageToken: "page-2" }]);
 	assert.deepEqual(
-		second.records.map((record) => record.data.id),
-		["people/c2"],
+		[...first.records, ...second.records].map((record) => record.data.id),
+		["people/c1", "people/c2"],
+		"both runs together hold every contact once",
+	);
+	assert.equal(
+		second.messages.some((message) => message.type === "SKIP_RESULT"),
+		false,
+		"the run that reaches the end has nothing more to come",
 	);
 	const cursor = lastStateCursor(
 		second.messages,

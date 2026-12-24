@@ -54,6 +54,7 @@ import {
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
@@ -301,7 +302,7 @@ async function syncPeoplePages(args: {
 	return {
 		fullResync: !(syncToken || walk.truncated),
 		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
-		considered: considered + (walk.truncated ? 1 : 0),
+		considered,
 		covered,
 		truncated: walk.truncated,
 		resumePageToken: walk.truncated ? (pageToken ?? null) : null,
@@ -545,17 +546,34 @@ export async function collectGoogleContacts(
 				)
 			: peopleCursor.toState();
 	if (result.truncated) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "people",
-			reason: "older_pages_deferred_page_budget",
-			// The ceiling reported here is the one actually enforced, not the module
-			// default — otherwise a lowered cap would disclose a limit the walk
-			// never applied.
-			message:
-				"Some of your Google Contacts are still waiting to be read and will be picked up on the next run.",
-			diagnostics: { page_limit: maxPages, unread_pages: 1 },
-		});
+		const message =
+			"Some of your Google Contacts are still waiting to be read and will be picked up on the next run.";
+		// The ceiling reported here is the one actually enforced, not the module
+		// default — otherwise a lowered cap would disclose a limit the walk
+		// never applied.
+		const diagnostics = { page_limit: maxPages };
+		// A contact that failed its shape check was not stored, so a run with one
+		// is not simply cut short.
+		await ctx.emit(
+			result.resumePageToken && result.covered === result.considered
+				? moreToCome({
+						stream: "people",
+						reason: "older_pages_deferred",
+						message,
+						boundary: "contacts",
+						positionSaved: true,
+						read: result.considered,
+						diagnostics,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream: "people",
+						reason: "older_pages_deferred",
+						message,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+						diagnostics,
+					},
+		);
 	}
 	const nextPeopleState: PeopleState = {
 		...(result.nextSyncToken
