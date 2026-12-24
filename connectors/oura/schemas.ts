@@ -15,7 +15,7 @@
  *   - `bedtime_start` / `bedtime_end` are ISO-8601 datetimes (with offset) or
  *     null.
  *   - All physiological metrics are nullable numbers. They are NOT constrained
- *     to integers: Oura returns floats for HRV, efficiency, temperature deltas,
+ *     to integers: Oura returns floats for HRV, efficiency, temperature deviations,
  *     and walking-equivalent distance, and the builder passes them through
  *     unchanged. Durations/steps/calories happen to arrive as integers but are
  *     left as `z.number()` to follow the passthrough rather than over-constrain.
@@ -69,6 +69,7 @@ const metricSchema = z.number().nullable();
  * Cursor: day.
  */
 export const sleepSchema = z.object({
+	record_type: z.literal("sleep_session"),
 	id: ouraIdSchema,
 	day: daySchema,
 	bedtime_start: isoDateTimeNullable,
@@ -84,6 +85,9 @@ export const sleepSchema = z.object({
 	average_hrv: metricSchema,
 	temperature_delta: metricSchema,
 	sleep_score: metricSchema,
+	daily_sleep_id: ouraIdSchema.nullable(),
+	daily_sleep_timestamp: isoDateTimeNullable,
+	awake_time: metricSchema,
 	average_breath: metricSchema,
 	restless_periods: metricSchema,
 	time_in_bed: metricSchema,
@@ -109,6 +113,7 @@ export const readinessSchema = z.object({
 	id: ouraIdSchema,
 	day: daySchema,
 	score: metricSchema,
+	timestamp: isoDateTimeNullable,
 	temperature_deviation: metricSchema,
 	temperature_trend_deviation: metricSchema,
 	contributors: z.record(z.string(), z.number().nullable()),
@@ -122,6 +127,7 @@ export const activitySchema = z.object({
 	id: ouraIdSchema,
 	day: daySchema,
 	score: metricSchema,
+	timestamp: isoDateTimeNullable,
 	active_calories: metricSchema,
 	total_calories: metricSchema,
 	steps: metricSchema,

@@ -270,7 +270,7 @@ test("a budget-stopped walk is distinguishable from an exhausted one and saves i
 				{
 					endpoint: "daily_activity",
 					next_token: "tok-2",
-					start_date: "2026-07-31",
+					start_date: "2026-06-18",
 				},
 			],
 		},
@@ -278,7 +278,7 @@ test("a budget-stopped walk is distinguishable from an exhausted one and saves i
 	);
 });
 
-test("a budget-stopped first walk saves its tail with no start date", async () => {
+test("a budget-stopped first walk saves its tail with its start date", async () => {
 	const { ctx, messages } = makeContext();
 	await withOuraPages(
 		[
@@ -306,7 +306,7 @@ test("a budget-stopped first walk saves its tail with no start date", async () =
 				{
 					endpoint: "daily_activity",
 					next_token: "tok-2",
-					start_date: null,
+					start_date: "2015-01-01",
 				},
 			],
 		},
@@ -392,7 +392,7 @@ test("truncation is disclosed and the cursor withheld per stream, not once per r
 				{
 					endpoint: "daily_activity",
 					next_token: "tok-2",
-					start_date: "2026-07-31",
+					start_date: "2026-06-18",
 				},
 			],
 		},
@@ -614,7 +614,7 @@ test("sleep holds an unmatched session and saves the tail when its daily_sleep h
 				{
 					endpoint: "daily_sleep",
 					next_token: "daily-sleep-next",
-					start_date: "2026-07-01",
+					start_date: "2026-05-19",
 				},
 			],
 			sleep_join: {
@@ -771,7 +771,11 @@ test("activity resumes from the saved token on the next sync and ends complete",
 	assert.deepEqual(cursor, {
 		last_day: "2026-08-03",
 		resume: [
-			{ endpoint: "daily_activity", next_token: "tok-a1", start_date: null },
+			{
+				endpoint: "daily_activity",
+				next_token: "tok-a1",
+				start_date: "2015-01-01",
+			},
 		],
 	});
 
@@ -841,7 +845,11 @@ test("readiness resumes from the saved token on the next sync and ends complete"
 	assert.deepEqual(cursor, {
 		last_day: "2026-08-03",
 		resume: [
-			{ endpoint: "daily_readiness", next_token: "tok-r1", start_date: null },
+			{
+				endpoint: "daily_readiness",
+				next_token: "tok-r1",
+				start_date: "2015-01-01",
+			},
 		],
 	});
 
@@ -917,8 +925,12 @@ test("sleep resumes both joined resources from their saved tokens and ends compl
 	assert.deepEqual(cursor, {
 		last_day: "2026-08-03",
 		resume: [
-			{ endpoint: "sleep", next_token: "tok-s1", start_date: null },
-			{ endpoint: "daily_sleep", next_token: "tok-d1", start_date: null },
+			{ endpoint: "sleep", next_token: "tok-s1", start_date: "2015-01-01" },
+			{
+				endpoint: "daily_sleep",
+				next_token: "tok-d1",
+				start_date: "2015-01-01",
+			},
 		],
 		sleep_join: {
 			// Only ds2 is held: the unread session tail is older than the
@@ -1236,8 +1248,8 @@ test("new data is read before the saved tail resumes", async () => {
 	assert.equal(requested.length, 2);
 	assert.equal(
 		requested[0]?.searchParams.get("start_date"),
-		"2026-08-03",
-		"the first request asks for data newer than the last day seen",
+		"2026-06-21",
+		"the first request reads up to today, from shortly before the last day seen",
 	);
 	assert.equal(requested[0]?.searchParams.get("next_token"), null);
 	assert.equal(
@@ -1276,7 +1288,11 @@ test("a rejected saved token keeps fresh rows, restarts the tail from its start 
 	assert.deepEqual(cursor, {
 		last_day: "2026-08-03",
 		resume: [
-			{ endpoint: "daily_activity", next_token: "tok-a1", start_date: null },
+			{
+				endpoint: "daily_activity",
+				next_token: "tok-a1",
+				start_date: "2015-01-01",
+			},
 		],
 	});
 
@@ -1312,7 +1328,11 @@ test("a rejected saved token keeps fresh rows, restarts the tail from its start 
 	assert.deepEqual(restartCursor, {
 		last_day: "2026-08-04",
 		resume: [
-			{ endpoint: "daily_activity", next_token: null, start_date: null },
+			{
+				endpoint: "daily_activity",
+				next_token: null,
+				start_date: "2015-01-01",
+			},
 		],
 	});
 
@@ -1438,7 +1458,9 @@ test("held daily scores stay bounded across five runs with a long owed session t
 	// older stretch; each run reads one fresh day and one tail page.
 	let cursor: unknown = {
 		last_day: day(10),
-		resume: [{ endpoint: "sleep", next_token: "tok-s9", start_date: null }],
+		resume: [
+			{ endpoint: "sleep", next_token: "tok-s9", start_date: "2015-01-01" },
+		],
 		sleep_join: {
 			daily_sleep: Array.from({ length: 10 }, (_, i) => ({
 				id: `ds${String(i + 1)}`,
@@ -1506,4 +1528,103 @@ test("held daily scores stay bounded across five runs with a long owed session t
 		[9, 8, 7, 6, 5],
 		"held daily scores shrink as the tail drains instead of growing with fresh days",
 	);
+});
+
+/** Oura keeps only the rows on or after the requested start date. */
+async function syncActivity(
+	state: Record<string, unknown>,
+	rows: Array<{ day: string; id: string }>,
+	streams?: readonly StreamScope[],
+) {
+	const { ctx, messages, records } = makeContext({ state, streams });
+	const requested = await withOuraPages(
+		[{ data: rows, next_token: null }],
+		async (urls) => {
+			await collectOura(ctx, { httpGovernor: unpacedGovernor() });
+			return urls;
+		},
+	);
+	return {
+		start: requested[0]?.searchParams.get("start_date"),
+		messages,
+		records,
+	};
+}
+
+test("a first sync without a range asks for the whole history by date", async () => {
+	const first = await syncActivity({}, []);
+	assert.equal(first.start, "2015-01-01");
+});
+
+test("a later sync reads the days a ring can still have held at the last one", async () => {
+	const later = await syncActivity({ activity: { last_day: "2026-08-03" } }, [
+		{ id: "late", day: "2026-07-28" },
+	]);
+	assert.equal(later.start, "2026-06-21");
+	assert.deepEqual(
+		lastStateCursor(later.messages, "activity"),
+		{ last_day: "2026-08-03" },
+		"a late day does not move the position back",
+	);
+});
+
+test("reading days again never goes before the requested range", async () => {
+	const streams: StreamScope[] = [
+		{ name: "activity", time_range: { since: "2026-07-20T00:00:00Z" } },
+	];
+	const later = await syncActivity(
+		{ activity: { last_day: "2026-08-03" } },
+		[],
+		streams,
+	);
+	assert.equal(later.start, "2026-07-20");
+});
+
+test("a tail that starts over without a saved date asks for the whole history", async () => {
+	const { ctx } = makeContext({
+		state: {
+			activity: {
+				resume: [
+					{ endpoint: "daily_activity", next_token: null, start_date: null },
+				],
+			},
+		},
+	});
+	const requested = await withOuraPages(
+		[{ data: [], next_token: null }],
+		async (urls) => {
+			await collectOura(ctx, { httpGovernor: unpacedGovernor() });
+			return urls;
+		},
+	);
+	assert.equal(requested[0]?.searchParams.get("start_date"), "2015-01-01");
+});
+
+test("a night carries its temperature, time awake and score document", async () => {
+	const { ctx, records } = makeContext({ streams: [{ name: "sleep" }] });
+	const session = {
+		id: "s1",
+		day: "2026-08-01",
+		awake_time: 1200,
+		readiness: { temperature_deviation: -0.3 },
+	};
+	const score = {
+		id: "d1",
+		day: "2026-08-01",
+		score: 88,
+		timestamp: "2026-08-01T00:00:00+00:00",
+	};
+	await withOuraEndpointPages(
+		{
+			sleep: [{ data: [session], next_token: null }],
+			daily_sleep: [{ data: [score], next_token: null }],
+		},
+		() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
+	);
+	const night = records[0]?.data;
+	assert.equal(night?.record_type, "sleep_session");
+	assert.equal(night?.temperature_delta, -0.3);
+	assert.equal(night?.awake_time, 1200);
+	assert.equal(night?.daily_sleep_id, "d1");
+	assert.equal(night?.daily_sleep_timestamp, "2026-08-01T00:00:00+00:00");
 });

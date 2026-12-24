@@ -20,6 +20,7 @@ import {
 // A sleep record exactly as sleepRecord emits it. Float HRV/efficiency are the
 // real Oura shape — the schema must NOT require integers here.
 const SLEEP_RECORD = {
+	record_type: "sleep_session",
 	id: "8f9d6e1a-3b2c-4d5e-9f8a-1b2c3d4e5f60",
 	day: "2024-05-20",
 	bedtime_start: "2024-05-20T23:14:05-07:00",
@@ -35,6 +36,9 @@ const SLEEP_RECORD = {
 	average_hrv: 62.7,
 	temperature_delta: -0.12,
 	sleep_score: 78,
+	daily_sleep_id: "5b2e8d1c-1111-4c1a-9f00-0a1b2c3d4e5f",
+	daily_sleep_timestamp: "2026-05-20T00:00:00+00:00",
+	awake_time: 1200,
 	average_breath: 14.2,
 	restless_periods: 12,
 	time_in_bed: 27_600,
@@ -54,6 +58,7 @@ const READINESS_RECORD = {
 	id: "11112222-3333-4444-5555-666677778888",
 	day: "2024-05-20",
 	score: 82,
+	timestamp: "2026-05-20T00:00:00+00:00",
 	temperature_deviation: 0.05,
 	temperature_trend_deviation: -0.1,
 	contributors: {
@@ -67,6 +72,7 @@ const ACTIVITY_RECORD = {
 	id: "aaaabbbb-cccc-dddd-eeee-ffff00001111",
 	day: "2024-05-20",
 	score: 88,
+	timestamp: "2026-05-20T00:00:00+00:00",
 	active_calories: 540,
 	total_calories: 2710,
 	steps: 11_204,
@@ -109,6 +115,9 @@ test("sleep schema accepts a record with all optional metrics null", () => {
 		average_hrv: null,
 		temperature_delta: null,
 		sleep_score: null,
+		daily_sleep_id: null,
+		daily_sleep_timestamp: null,
+		awake_time: null,
 		average_breath: null,
 		restless_periods: null,
 		time_in_bed: null,
@@ -263,6 +272,7 @@ const SYNTHETIC_READINESS = {
 	id: "00000000-0000-4000-8000-000000000001",
 	day: "2030-01-01",
 	score: null,
+	timestamp: null,
 	temperature_deviation: null,
 	temperature_trend_deviation: null,
 	contributors: {},
@@ -315,13 +325,17 @@ test("sleep schema: pre-existing fields are unchanged by the additive fields", (
 		temperature_delta: -0.12,
 		sleep_score: 78,
 	};
-	// The new fields (average_breath, restless_periods, time_in_bed, type,
-	// contributors) are required keys on the schema (see collectSleep, which
+	// The new fields (record_type, awake_time, daily_sleep_id and the others
+	// added back below) are required keys on the schema (see collectSleep, which
 	// always supplies contributors: {} at minimum), so this checks the
 	// pre-existing subset still parses once those are added back, not that it
 	// validates alone.
 	const result = sleepSchema.safeParse({
 		...preExisting,
+		record_type: "sleep_session",
+		daily_sleep_id: null,
+		daily_sleep_timestamp: null,
+		awake_time: null,
 		average_breath: null,
 		restless_periods: null,
 		time_in_bed: null,
@@ -332,6 +346,10 @@ test("sleep schema: pre-existing fields are unchanged by the additive fields", (
 	assert.equal(
 		sleepSchema.safeParse({
 			...preExisting,
+			record_type: "sleep_session",
+			daily_sleep_id: null,
+			daily_sleep_timestamp: null,
+			awake_time: null,
 			average_breath: null,
 			restless_periods: null,
 			time_in_bed: null,
@@ -357,6 +375,7 @@ test("activity schema: pre-existing fields are unchanged by the additive fields"
 	};
 	const result = activitySchema.safeParse({
 		...preExisting,
+		timestamp: null,
 		high_activity_time: null,
 		medium_activity_time: null,
 		low_activity_time: null,
@@ -369,6 +388,7 @@ test("activity schema: pre-existing fields are unchanged by the additive fields"
 	assert.equal(
 		activitySchema.safeParse({
 			...preExisting,
+			timestamp: null,
 			high_activity_time: null,
 			medium_activity_time: null,
 			low_activity_time: null,

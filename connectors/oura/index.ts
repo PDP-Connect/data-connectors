@@ -6,7 +6,8 @@
  * PDPP Oura Connector (v0.1.1)
  *
  * Auth: OURA_PERSONAL_ACCESS_TOKEN env var.
- * Generate at https://cloud.ouraring.com/personal-access-tokens
+ * Oura no longer issues these tokens (December 2025, https://api.ouraring.com/v2/docs,
+ * Authentication). The `oura_browser` connector signs in instead.
  *
  * Streams: sleep, readiness, activity. Incremental via day cursor.
  * API: https://api.ouraring.com/v2/usercollection/*
@@ -72,6 +73,7 @@ type OuraHttpGovernor = Pick<ConnectorHttpGovernor, "request">;
 
 interface OuraSleepSession {
 	average_breath?: number | null;
+	awake_time?: number | null;
 	average_heart_rate?: number | null;
 	average_hrv?: number | null;
 	bedtime_end?: string | null;
@@ -85,7 +87,8 @@ interface OuraSleepSession {
 	lowest_heart_rate?: number | null;
 	rem_sleep_duration?: number | null;
 	restless_periods?: number | null;
-	temperature_delta?: number | null;
+	/** The night's temperature is part of its readiness, not of the sleep itself. */
+	readiness?: { temperature_deviation?: number | null } | null;
 	time_in_bed?: number | null;
 	total_sleep_duration?: number | null;
 	type?: string | null;
@@ -103,6 +106,7 @@ interface OuraDailySleep {
 	day: string;
 	id: string;
 	score?: number | null;
+	timestamp?: string | null;
 }
 
 interface OuraReadiness {
@@ -112,6 +116,7 @@ interface OuraReadiness {
 	score?: number | null;
 	temperature_deviation?: number | null;
 	temperature_trend_deviation?: number | null;
+	timestamp?: string | null;
 }
 
 interface OuraActivity {
@@ -130,6 +135,7 @@ interface OuraActivity {
 	steps?: number | null;
 	target_calories?: number | null;
 	total_calories?: number | null;
+	timestamp?: string | null;
 }
 
 type OuraRow = OuraSleepSession | OuraDailySleep | OuraReadiness | OuraActivity;
@@ -401,7 +407,7 @@ async function walkEndpoint<T>(args: {
 	/** False only when a tail is saved but no day has been seen yet, so new
 	 *  data cannot be told apart from the saved tail's own walk. */
 	readFresh: boolean;
-	startDate: string | null;
+	startDate: string;
 	token: string;
 }): Promise<EndpointWalk<T>> {
 	const { endpoint, governor, maxPages, pending, readFresh, startDate, token } =
@@ -475,13 +481,17 @@ async function resumePending<T>(args: {
 	if (!head || budget < 1) {
 		return { rows: [], resume: [...pending] };
 	}
+	// A saved page position is replayed with the query it came from. A tail that
+	// starts over is a new query, so it names its first day.
+	const startDate =
+		head.start_date ?? (head.next_token === null ? HISTORY_START : null);
 	let fetched: Awaited<ReturnType<typeof fetchAll<T>>>;
 	try {
 		fetched = await fetchAll<T>(
 			governor,
 			endpoint,
 			token,
-			head.start_date,
+			startDate,
 			budget,
 			head.next_token ?? undefined,
 		);
@@ -501,7 +511,11 @@ async function resumePending<T>(args: {
 		return {
 			rows: fetched.rows,
 			resume: [
-				{ ...head, next_token: fetched.nextToken ?? head.next_token },
+				{
+					endpoint,
+					next_token: fetched.nextToken ?? head.next_token,
+					start_date: startDate,
+				},
 				...rest,
 			],
 		};
@@ -527,6 +541,7 @@ function sleepRecord(
 	dailySleep: OuraDailySleep | undefined,
 ): RecordData {
 	return {
+		record_type: "sleep_session",
 		id: s.id,
 		day: s.day,
 		bedtime_start: s.bedtime_start ?? null,
@@ -540,8 +555,11 @@ function sleepRecord(
 		average_heart_rate: s.average_heart_rate ?? null,
 		lowest_heart_rate: s.lowest_heart_rate ?? null,
 		average_hrv: s.average_hrv ?? null,
-		temperature_delta: s.temperature_delta ?? null,
+		temperature_delta: s.readiness?.temperature_deviation ?? null,
 		sleep_score: dailySleep?.score ?? null,
+		daily_sleep_id: dailySleep?.id ?? null,
+		daily_sleep_timestamp: dailySleep?.timestamp ?? null,
+		awake_time: s.awake_time ?? null,
 		average_breath: s.average_breath ?? null,
 		restless_periods: s.restless_periods ?? null,
 		time_in_bed: s.time_in_bed ?? null,
@@ -555,6 +573,7 @@ function readinessRecord(r: OuraReadiness): RecordData {
 		id: r.id,
 		day: r.day,
 		score: r.score ?? null,
+		timestamp: r.timestamp ?? null,
 		temperature_deviation: r.temperature_deviation ?? null,
 		temperature_trend_deviation: r.temperature_trend_deviation ?? null,
 		contributors: r.contributors ?? {},
@@ -566,6 +585,7 @@ function activityRecord(a: OuraActivity): RecordData {
 		id: a.id,
 		day: a.day,
 		score: a.score ?? null,
+		timestamp: a.timestamp ?? null,
 		active_calories: a.active_calories ?? null,
 		total_calories: a.total_calories ?? null,
 		steps: a.steps ?? null,
@@ -602,20 +622,36 @@ interface RunStreamArgs<T extends OuraRow> {
 	token: string;
 }
 
-function sinceFor(
+/** The first Oura ring shipped in 2015. Oura's API description documents no
+ *  default for `start_date`, so a walk always names the day it starts from. */
+const HISTORY_START = "2015-01-01";
+
+/**
+ * A ring keeps its days until it next meets the phone, so a day can reach
+ * Oura long after a sync has read past it. Every sync reads again at least as
+ * many days before its saved position as a ring can store. Oura Ring 5 stores
+ * up to three days, Ring 4 and Gen3 up to seven:
+ * https://support.ouraring.com/hc/en-us/articles/360025428394-Product-Safety-Use
+ * Rings before Gen3 are reported to store up to six weeks; Oura's page for
+ * them is no longer readable, so the longer number is used. It also covers
+ * nights Oura or the wearer corrects later.
+ */
+const OVERLAP_DAYS = 6 * 7 + 1;
+
+const DAY_MS = 86_400_000;
+
+function startDateFor(
 	state: Record<string, unknown>,
 	requested: Map<string, { time_range?: { since?: string } }>,
 	stream: string,
-): string | null {
-	const streamState = state[stream] as { last_day?: string } | undefined;
-	const priorDay = streamState?.last_day;
-	const scopeReq = requested.get(stream);
-	const rawScopeSince = scopeReq?.time_range?.since;
-	const scopeSince =
-		rawScopeSince && !Number.isNaN(Date.parse(rawScopeSince))
-			? new Date(Date.parse(rawScopeSince)).toISOString().slice(0, 10)
-			: undefined;
-	return priorDay || scopeSince || null;
+): string {
+	const lastDay = (state[stream] as OuraStreamCursor | undefined)?.last_day;
+	const reread = Date.parse(lastDay ?? "") - OVERLAP_DAYS * DAY_MS;
+	const since = Date.parse(requested.get(stream)?.time_range?.since ?? "");
+	const starts = [reread, since].filter((start) => !Number.isNaN(start));
+	return starts.length > 0
+		? new Date(Math.max(...starts)).toISOString().slice(0, 10)
+		: HISTORY_START;
 }
 
 function accountWide(error: unknown): boolean {
@@ -671,7 +707,7 @@ async function runStream<T extends OuraRow>(
 	} = args;
 	const { streamName, endpoint, toRecord } = config;
 	await progress(`Fetching ${streamName}`, { stream: streamName });
-	const startDate = sinceFor(state, requested, streamName);
+	const startDate = startDateFor(state, requested, streamName);
 	const streamState = state[streamName] as OuraStreamCursor | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
 	const pending = resumeEntries(state, streamName).filter(
@@ -728,7 +764,7 @@ async function runStream<T extends OuraRow>(
 	await emit({
 		type: "STATE",
 		stream: streamName,
-		// `last_day` is the next run's `start_date` for new data. It may advance
+		// The next run reads new data from shortly before `last_day`. It may advance
 		// past unread older pages only because those pages' tokens are saved in
 		// `resume`; without them, advancing would skip days never read.
 		cursor: streamCursor(lastDay, resume),
@@ -761,7 +797,7 @@ async function collectSleep(
 	} = args;
 	const streamName = "sleep";
 	await progress(`Fetching ${streamName}`, { stream: streamName });
-	const startDate = sinceFor(state, requested, streamName);
+	const startDate = startDateFor(state, requested, streamName);
 	const streamState = state[streamName] as OuraStreamCursor | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
 	const pending = resumeEntries(state, streamName);
@@ -826,7 +862,7 @@ async function collectSleep(
 	// Join against this run's rows plus the unmatched rows saved by earlier
 	// runs: the two tails finish in different syncs whenever the resources
 	// need different numbers of pages, and neither side is re-read once its
-	// tail exhausts (the fresh walk starts at last_day), so a score or a
+	// tail exhausts (the fresh walk starts near last_day), so a score or a
 	// session read in an earlier sync only survives in the cursor.
 	const dailySleepByDay = new Map<string, OuraDailySleep>();
 	for (const d of [...savedJoin.daily_sleep, ...dailySleep.rows]) {

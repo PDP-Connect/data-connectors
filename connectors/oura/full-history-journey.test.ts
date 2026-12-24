@@ -148,7 +148,7 @@ test("Oura activity full-history walk and retry converge without skipping older 
 		await collectOura(complete.ctx, { httpGovernor: unpacedGovernor() });
 		assert.deepEqual(tokens(urls), allTokens);
 		assert.ok(
-			urls.every((url) => !url.searchParams.has("start_date")),
+			urls.every((url) => url.searchParams.get("start_date") === "2015-01-01"),
 			"no first-run cutoff",
 		);
 	});
