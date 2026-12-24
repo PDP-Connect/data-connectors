@@ -3003,14 +3003,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_calendar/api.test.ts",
-			line: 97,
+			line: 103,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "listCalendars wrong-shape bodies: each body gets its own client and its rejection is checked before the next case.",
 		},
 		{
 			path: "connectors/google_calendar/api.test.ts",
-			line: 133,
+			line: 139,
 			column: 20,
 			category: "test_assertion_sequencing",
 			note: "listCalendars omitted items: each body gets its own client and its result is checked before the next case.",

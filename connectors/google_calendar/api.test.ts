@@ -78,6 +78,12 @@ test("listCalendars pages through calendarList and sends a bearer token", async 
 		transport.calls[0]?.headers.get("Authorization"),
 		"Bearer ya29.access",
 	);
+	assert.ok(
+		transport.calls.every(
+			(call) =>
+				new URL(call.url).pathname === "/calendar/v3/users/me/calendarList",
+		),
+	);
 	assert.ok(transport.calls[1]?.url.includes("pageToken=page2"));
 });
 
@@ -181,6 +187,12 @@ test("listEventsPage sends syncToken when provided and parses recurrence/attende
 	assert.equal(page.events[0]?.recurrence?.[0], "RRULE:FREQ=DAILY");
 	assert.equal(page.events[0]?.attendees[0]?.email, "a@example.com");
 	assert.equal(page.nextSyncToken, "sync-abc");
+	assert.ok(
+		transport.calls.some(
+			(call) =>
+				new URL(call.url).pathname === "/calendar/v3/calendars/primary/events",
+		),
+	);
 	assert.ok(transport.calls[0]?.url.includes("syncToken=sync-prior"));
 });
 
