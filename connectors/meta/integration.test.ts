@@ -4152,9 +4152,13 @@ test("collectAllStreams: cap+1 following arrive over two runs with a new follow 
 	assert.equal(run1.harness.emitted.filter((e) => e.stream === "following").length, 200);
 	const skip = run1.harness.protocolMessages.find(
 		(m) => m.type === "SKIP_RESULT" && m.stream === "following",
-	) as { reason?: string; recovery_hint?: unknown } | undefined;
+	) as { continuation?: unknown; reason?: string; recovery_hint?: unknown } | undefined;
 	assert.equal(skip?.reason, "inventory_resume_deferred");
 	assert.deepEqual(skip?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	assert.deepEqual(skip?.continuation, {
+		boundary: "following", considered: 200, covered: 200, owner: "runtime",
+		remaining: true, slice_end: 200, slice_start: 0,
+	});
 	const saved = run1.harness.protocolMessages.find(
 		(m) => m.type === "STATE" && m.stream === "following",
 	) as { cursor?: unknown } | undefined;
@@ -4170,6 +4174,15 @@ test("collectAllStreams: cap+1 following arrive over two runs with a new follow 
 		run2.harness.emitted.filter((e) => e.stream === "following").map((f) => f.data.username),
 		["followed0", "followed1", "followed201"],
 	);
+	// Together the runs hold every follow: only the head shown again repeats.
+	const both = [run1, run2].flatMap((r) =>
+		r.harness.emitted.filter((e) => e.stream === "following").map((f) => f.data.username),
+	);
+	assert.deepEqual(
+		[...new Set(both)].sort(),
+		Array.from({ length: 202 }, (_, i) => `followed${i}`).sort(),
+	);
+	assert.equal(both.length, 203);
 	const followingCalls = run2.calls.filter((c) => c.includes("/following/"));
 	assert.equal(followingCalls.length, 2);
 	assert.ok(followingCalls[1]?.includes("max_id=m200"), String(followingCalls[1]));

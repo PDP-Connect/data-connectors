@@ -170,6 +170,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { CaptureSession } from "../../packages/polyfill-connectors/src/fixture-capture.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	buildAdRecords,
@@ -2793,14 +2794,15 @@ function fullInventoryCoverage(
 	stream: string, read: number, outcome: InventoryOutcome, why: string,
 	evidence?: InventoryEvidence,
 ): EmittedMessage[] {
-	if (outcome === "deferred") return [{
-		type: "SKIP_RESULT",
+	if (outcome === "deferred") return [moreToCome({
 		stream,
 		reason: "inventory_resume_deferred",
 		message: `More ${stream} history will be read on the next sync.`,
-		recovery_hint: { action: "retry_by_runtime", retryable: true },
+		boundary: stream,
+		positionSaved: true,
+		read,
 		diagnostics: { items_read: read, reason: why },
-	}];
+	})];
 	if (outcome === "unproven") return [{
 		type: "SKIP_RESULT",
 		stream,
