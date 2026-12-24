@@ -88,6 +88,7 @@ import type {
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	apiGetExpression,
 	DISCORD_ORIGIN,
@@ -513,10 +514,15 @@ type ServerOutcome =
 	/** A single readable walk covered the whole requested range. */
 	| { kind: "complete"; cursor: ServerCursor }
 	/** The run's message limit was reached part way through. */
-	| { kind: "limit"; cursor?: ServerCursor }
+	| { kind: "limit"; cursor?: ServerCursor; unreadable: boolean }
 	/** This server could not be fully read now; the run goes on. */
 	| { kind: "skipped"; refused: boolean }
-	| { kind: "stop"; stop: RunStop; cursor?: ServerCursor };
+	| {
+			kind: "stop";
+			stop: RunStop;
+			cursor?: ServerCursor;
+			unreadable: boolean;
+	  };
 
 interface ServerWalk {
 	api: Api;
@@ -761,15 +767,25 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 						kind: "stop",
 						stop: outcome.stop,
 						...(cursor ? { cursor } : {}),
+						unreadable: sawUnreadable,
 					};
 				}
-				return { kind: "stop", stop: outcome.stop };
+				return {
+					kind: "stop",
+					stop: outcome.stop,
+					unreadable: sawUnreadable,
+				};
 			}
 			if (outcome.status !== 200) {
 				return { kind: "skipped", refused: outcome.status === 403 };
 			}
 			const page = parseSearchPage(outcome.json, server);
-			if (!page.ok) return { kind: "stop", stop: "source_unreadable" };
+			if (!page.ok)
+				return {
+					kind: "stop",
+					stop: "source_unreadable",
+					unreadable: sawUnreadable,
+				};
 			if (page.unreadable > 0) {
 				sawUnreadable = true;
 				reportUnreadable(page.unreadable, page.unreadablePositions, offset);
@@ -819,7 +835,11 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				if (untilMs !== null && hit.timestampMs >= untilMs) continue;
 				if (budget.messagesLeft <= 0) {
 					const cursor = partial([handledGap, ...remaining]);
-					return { kind: "limit", ...(cursor ? { cursor } : {}) };
+					return {
+						kind: "limit",
+						...(cursor ? { cursor } : {}),
+						unreadable: sawUnreadable,
+					};
 				}
 				await walk.emitMessage(hit.record);
 				budget.messagesLeft -= 1;
@@ -1085,11 +1105,30 @@ async function emitStop(
 	}
 }
 
-/** Report work left for a later run that is not a failure of this one. */
+/**
+ * Report work left for a later run. `serversRead` is set only when nothing but
+ * the run's own limit left work behind: every server this run searched was
+ * read, and STATE holds where each one continues. A server that refused, did
+ * not answer or sent an unreadable message leaves it null.
+ */
 async function emitDeferred(
 	ctx: DiscordCollectContext,
 	message: string,
+	serversRead: number | null,
 ): Promise<void> {
+	if (serversRead !== null) {
+		await ctx.emit(
+			moreToCome({
+				stream: MESSAGES,
+				reason: "discord_run_limit_deferred",
+				message,
+				boundary: "servers",
+				positionSaved: true,
+				read: serversRead,
+			}),
+		);
+		return;
+	}
 	await ctx.emit({
 		type: "SKIP_RESULT",
 		stream: MESSAGES,
@@ -1295,6 +1334,8 @@ export async function collectDiscordBrowser(
 	let refusals = 0;
 	let limitReached = false;
 	let stop: RunStop | null = null;
+	let serversRead = 0;
+	let cutUnreadable = false;
 
 	for (const serverId of queue.slice(0, maxServers)) {
 		if (budget.messagesLeft <= 0) {
@@ -1325,12 +1366,16 @@ export async function collectDiscordBrowser(
 		searched.push(serverId);
 		// Only a completed walk writes coverage. Any other ending leaves the
 		// previous trusted cursor exactly as it was.
-		if (outcome.kind === "complete") cursors[serverId] = outcome.cursor;
-		if (
-			(outcome.kind === "limit" || outcome.kind === "stop") &&
-			outcome.cursor
-		) {
+		if (outcome.kind === "complete") {
 			cursors[serverId] = outcome.cursor;
+			serversRead += 1;
+		}
+		if (outcome.kind === "limit" || outcome.kind === "stop") {
+			if (outcome.cursor) {
+				cursors[serverId] = outcome.cursor;
+				serversRead += 1;
+			}
+			cutUnreadable = outcome.unreadable;
 		}
 		if (outcome.kind === "stop") {
 			if (outcome.stop === "request_limit") limitReached = true;
@@ -1387,6 +1432,12 @@ export async function collectDiscordBrowser(
 						? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(waiting, "server is", "servers are")} left for the next run.`
 						: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
 					: `${plural(waiting, "server", "servers")} ${waiting === 1 ? "still has" : "still have"} messages left to search in the next run.`,
+			(limitReached || unattempted > 0) &&
+				skippedServers === 0 &&
+				!cutUnreadable &&
+				serversRead > 0
+				? serversRead
+				: null,
 		);
 	}
 

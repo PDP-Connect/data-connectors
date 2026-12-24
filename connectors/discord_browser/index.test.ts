@@ -391,6 +391,10 @@ function harness(
 	return { ctx, messages, records, of, cursor, skips };
 }
 
+/** What each skip says a later run may go on with; undefined for a plain skip. */
+const continuations = (h: { messages: EmittedMessage[] }) =>
+	h.messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.continuation] : []));
+
 /** Collection with no real waiting; `pauses` receives every delay asked for. */
 function fast(
 	pauses: number[] = [],
@@ -1604,6 +1608,18 @@ test("an interrupted walk resumes where it stopped and completes across runs", a
 		first.skips().map((skip) => skip.reason),
 		["discord_run_limit_deferred"],
 	);
+	// The app may run again by itself: the one server is read up to the limit.
+	assert.deepEqual(continuations(first), [
+		{
+			boundary: "servers",
+			considered: 1,
+			covered: 1,
+			owner: "runtime",
+			remaining: true,
+			slice_end: 1,
+			slice_start: 0,
+		},
+	]);
 	const afterFirst = first.cursor("messages") as {
 		servers: Record<
 			string,
@@ -1966,6 +1982,8 @@ test("a host that drops STATE on other skips gets refused servers as a deferred 
 		["discord_run_limit_deferred"],
 	);
 	assert.match(h.skips()[0]?.message ?? "", /could not be searched/);
+	// A refusal is not "more to come".
+	assert.deepEqual(continuations(h), [undefined]);
 	assert.deepEqual(h.skips()[0]?.recovery_hint, {
 		action: "retry_by_runtime",
 		retryable: true,
