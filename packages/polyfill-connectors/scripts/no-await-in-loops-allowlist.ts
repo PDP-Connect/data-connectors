@@ -5257,21 +5257,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/venmo/index.ts",
-			line: 514,
+			line: 517,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/venmo/index.ts",
-			line: 796,
+			line: 803,
 			column: 4,
 			category: "dependent_pagination",
 			note: "walkPagesWithCeiling(): the next gap's start and remaining page budget depend on the prior gap's result",
 		},
 		{
 			path: "connectors/venmo/index.ts",
-			line: 992,
+			line: 1000,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
@@ -5313,7 +5313,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/venmo/integration.test.ts",
-			line: 2334,
+			line: 2379,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "collectAllStreams(): each run resumes from the position the previous run saved",

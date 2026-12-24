@@ -485,8 +485,10 @@ async function emitTransactionsPage(
 	firstRejectedIndex: number | null;
 	rejectionReason: string | null;
 	latestSeenAt: string | null;
+	notCopied: number;
 }> {
 	let accepted = 0;
+	let notCopied = 0;
 	let firstSafeId: string | null = null;
 	let firstRejectedIndex: number | null = null;
 	let rejectionReason: string | null = null;
@@ -495,6 +497,7 @@ async function emitTransactionsPage(
 	for (const [index, story] of stories.entries()) {
 		const parsed = parseTransactionStory(story, ownerId);
 		if (parsed.kind === "unsupported") {
+			notCopied += 1;
 			firstSafeId ??= typeof story.id === "string" ? story.id : null;
 			continue;
 		}
@@ -540,6 +543,7 @@ async function emitTransactionsPage(
 		firstRejectedIndex,
 		rejectionReason,
 		latestSeenAt,
+		notCopied,
 	};
 }
 
@@ -558,6 +562,7 @@ export async function collectTransactions(
 	headGaps: HeadGap[];
 	refreshFingerprints: Record<string, string>;
 	latestSeenAt: string | null;
+	notCopied: number;
 	rejectionReason: string | null;
 	truncated: boolean;
 }> {
@@ -605,6 +610,7 @@ export async function collectTransactions(
 	let totalSeen = 0;
 	const ambiguousCounts: Partial<Record<VenmoStoryAmbiguity, number>> = {};
 	let totalAccepted = 0;
+	let notCopied = 0;
 	let pagesFetched = 0;
 	let latestSeenAt: string | null = null;
 	let firstHeadSafeId: string | null = null;
@@ -675,6 +681,7 @@ export async function collectTransactions(
 		if (lastStoryId) seenBeforeIds.add(lastStoryId);
 		totalSeen += stories.length;
 		totalAccepted += page.accepted;
+		notCopied += page.notCopied;
 		for (const [reason, count] of Object.entries(page.ambiguousCounts)) {
 			const code = reason as VenmoStoryAmbiguity;
 			ambiguousCounts[code] = (ambiguousCounts[code] ?? 0) + (count ?? 0);
@@ -903,6 +910,7 @@ export async function collectTransactions(
 		headGaps,
 		refreshFingerprints,
 		latestSeenAt,
+		notCopied,
 		rejectionReason,
 		truncated,
 	};
@@ -1080,9 +1088,20 @@ export async function collectAllStreams(
 			headGaps,
 			refreshFingerprints,
 			latestSeenAt,
+			notCopied,
 			rejectionReason,
 			truncated,
 		} = await collectTransactions(ctx, fetchPath, ownerId, delay);
+		if (notCopied > 0) {
+			await emit({
+				type: "PROGRESS",
+				stream: "transactions",
+				message:
+					notCopied === 1
+						? "1 card or transfer entry is not copied"
+						: `${notCopied} card or transfer entries are not copied`,
+			});
+		}
 		const priorCursor = ctx.state.transactions;
 		const priorLatestSeenAt =
 			priorCursor &&

@@ -2196,6 +2196,51 @@ for (const [name, state] of [
 	});
 }
 
+for (const [types, said] of [
+	[
+		["authorization", "atm_withdrawal", "refund", "top_up"],
+		["4 card or transfer entries are not copied"],
+	],
+	[["authorization"], ["1 card or transfer entry is not copied"]],
+	[[], []],
+] as const) {
+	test(`Venmo entries that are not copied are named and counted: ${types.length}`, async () => {
+		const skipped = types.map((type, index) => ({
+			id: `880${index}`,
+			date_created: "2026-07-01T00:00:00Z",
+			type,
+			payment: null,
+		}));
+		const run = makeCtx({}, ["transactions"]);
+		await collectAllStreams(
+			run.ctx,
+			makeScriptedFetch({
+				[`/stories/target-or-actor/${OWNER_ID}`]: [
+					{
+						body: { data: [...skipped, story("8799", "2026-06-01T00:00:00Z")] },
+					},
+					{ body: { data: [] } },
+				],
+			}).fetchPath,
+			OWNER_ID,
+			accountUser(),
+			NO_DELAY,
+		);
+		assert.deepEqual(
+			run.emitted.map((row) => row.data.id),
+			["8799"],
+		);
+		assert.deepEqual(
+			run.messages.flatMap((message) =>
+				message.type === "PROGRESS" && message.message.includes("not copied")
+					? [message.message]
+					: [],
+			),
+			said,
+		);
+	});
+}
+
 for (const reason of ["missing_payment", "unknown_action"]) {
 	test(
 		"ambiguous " + reason + " stories report counts and remain retryable",
