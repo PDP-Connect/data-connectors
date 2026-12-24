@@ -100,9 +100,25 @@ test("mediaTypeOf: CAROUSEL_ALBUM when carousel_media is non-empty", () => {
 	assert.equal(mediaTypeOf({ carousel_media: [{}] }), "CAROUSEL_ALBUM");
 });
 
-test("mediaTypeOf: IMAGE when carousel_media is absent or empty", () => {
-	assert.equal(mediaTypeOf({}), "IMAGE");
-	assert.equal(mediaTypeOf({ carousel_media: [] }), "IMAGE");
+test("mediaTypeOf: reads Instagram's own media_type number", () => {
+	const video_versions = [{ url: "https://example.com/clip.mp4" }];
+	assert.equal(mediaTypeOf({ media_type: 1 }), "IMAGE");
+	assert.equal(
+		mediaTypeOf({ media_type: 2, video_versions }),
+		"VIDEO",
+	);
+	assert.equal(mediaTypeOf({ media_type: 8 }), "CAROUSEL_ALBUM");
+});
+
+test("mediaTypeOf: without media_type, video_versions tells a video from a photo", () => {
+	assert.equal(mediaTypeOf({ video_versions: [{}] }), "VIDEO");
+	assert.equal(mediaTypeOf({ video_versions: null }), "IMAGE");
+});
+
+test("mediaTypeOf: null, not a guess, when Instagram does not say", () => {
+	assert.equal(mediaTypeOf({}), null);
+	assert.equal(mediaTypeOf({ carousel_media: [] }), null);
+	assert.equal(mediaTypeOf({ media_type: 99, video_versions: null }), null);
 });
 
 // ─── profileRecord ──────────────────────────────────────────────────────
@@ -352,17 +368,32 @@ function makeEdge(
 }
 
 test("postRecord: maps fields and derives media_type/media_url", () => {
-	const record = postRecord(makeEdge());
+	const record = postRecord(
+		makeEdge({
+			comment_count: 7,
+			location: { name: "Synthetic Park" },
+			media_type: 1,
+		}),
+	);
 	assert.deepEqual(record, {
 		caption: "a caption",
-		comment_count: null,
+		comment_count: 7,
 		id: "post1",
 		like_count: 5,
-		location_name: null,
+		location_name: "Synthetic Park",
 		media_type: "IMAGE",
 		media_url: "https://example.com/img.jpg",
 		taken_at: "2023-11-14T22:13:20.000Z",
 	});
+});
+
+test("postRecord: a post without a comment count or a place has null for both", () => {
+	for (const location of [null, { name: null }, { name: "" }]) {
+		const record = postRecord(makeEdge({ location }));
+		assert.equal(record?.comment_count, null);
+		assert.equal(record?.location_name, null);
+	}
+	assert.equal(postRecord(makeEdge({ comment_count: 0 }))?.comment_count, 0);
 });
 
 test("postRecord: returns null when no id-like field is present", () => {

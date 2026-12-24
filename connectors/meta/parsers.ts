@@ -14,6 +14,7 @@ import type {
 	InstagramProfilePageEnvelope,
 	InstagramProfilePageUser,
 	InstagramTimelineEdge,
+	InstagramTimelineNode,
 	InstagramWebInfoUser,
 	PostLikeRecord,
 	PostRecord,
@@ -89,18 +90,31 @@ export function mediaUrlOf(node: {
 	return carousel ?? null;
 }
 
-/** Media type from the raw node's shape. Instagram's v1 API does not return
- *  an explicit `media_type` string on this feed connection — it is inferred
- *  structurally from which fields are present, matching the manifest's
- *  declared IMAGE/CAROUSEL_ALBUM vocabulary. VIDEO cannot be distinguished
- *  from this endpoint's fields alone (no `video_versions` observed in the
- *  legacy capture), so it is left to a future capture; see connector header
- *  "Known untested". */
-export function mediaTypeOf(node: {
-	carousel_media?: unknown[] | null;
-}): "CAROUSEL_ALBUM" | "IMAGE" {
-	return Array.isArray(node.carousel_media) && node.carousel_media.length > 0
-		? "CAROUSEL_ALBUM"
+const MEDIA_TYPES: ReadonlyMap<unknown, MediaType> = new Map([
+	[1, "IMAGE"],
+	[2, "VIDEO"],
+	[8, "CAROUSEL_ALBUM"],
+]);
+
+type MediaType = "CAROUSEL_ALBUM" | "IMAGE" | "VIDEO";
+
+/** What Instagram says the post is: its `media_type` number, else the slides or
+ *  the video files the node carries. A node that has neither, and does not even
+ *  name `video_versions`, could be a photo or a video, so the answer is null. */
+export function mediaTypeOf(
+	node: Pick<
+		InstagramTimelineNode,
+		"carousel_media" | "media_type" | "video_versions"
+	>,
+): MediaType | null {
+	const stated = MEDIA_TYPES.get(node.media_type);
+	if (stated) return stated;
+	if (Array.isArray(node.carousel_media) && node.carousel_media.length > 0) {
+		return "CAROUSEL_ALBUM";
+	}
+	if (node.media_type != null || node.video_versions === undefined) return null;
+	return Array.isArray(node.video_versions) && node.video_versions.length > 0
+		? "VIDEO"
 		: "IMAGE";
 }
 
@@ -239,8 +253,8 @@ export function postRecord(edge: InstagramTimelineEdge): PostRecord | null {
 		media_type: mediaTypeOf(node),
 		media_url: mediaUrlOf(node),
 		like_count: node.like_count ?? null,
-		comment_count: null,
-		location_name: null,
+		comment_count: nonNegativeIntOrNull(node.comment_count),
+		location_name: nullIfEmpty(node.location?.name),
 		taken_at: isoFromTakenAt(node.taken_at, node.taken_at_timestamp),
 	};
 }
