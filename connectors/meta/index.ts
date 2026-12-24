@@ -100,6 +100,16 @@
  *     exemption rule).
  *
  * CHANGES
+ *   v0.4.56 — posts, post_likes and following read to Instagram's own last
+ *     page report plain counts when only the proof of a full inventory is
+ *     missing, instead of a failure. They save no checkpoint. A positive total
+ *     above the rows read, a stopped or failed walk, an unreadable row and
+ *     every ads section without an end signal stay a skip. Skips name their
+ *     cause in a `source_reason` token.
+ *     An ads section is proven whole by the list Instagram itself sends for
+ *     it (see ads-source.ts), and rows the dialog did not show are read from
+ *     that list. A categories dialog with no list that says "No categories to
+ *     show" is an empty section.
  *   v0.4.53 — post_likes liker_ordinal is a decimal string, as the
  *     primary-key string rule requires; the value is unchanged.
  *   v0.4.32 — scrape legacy targeting categories before advertiser pagination
@@ -145,7 +155,7 @@
 
 import { jsonEqual as isDeepStrictEqual } from "./mobile.ts";
 import { isMainModule } from "@pdpp/connector-protocol";
-import type { Frame, Page, Request } from "playwright";
+import type { Frame, Page, Request, Response } from "playwright";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import {
 	type BrowserCollectContext,
@@ -172,6 +182,14 @@ import {
 	profileRecord,
 	profileSourceFieldsAreReadable,
 } from "./parsers.ts";
+import {
+	ADS_SOURCE_FIELDS,
+	adsPayloadsOf,
+	readAdsSourceList,
+	readPreloadedAdsPayloadsInPage,
+	type AdsSourceList,
+	type AdsSourceRow,
+} from "./ads-source.ts";
 import { buildAdRecordsWebCrypto, fetchMobileProfileUser } from "./mobile.ts";
 import { adsSchema, followingSchema, postLikesSchema, postsSchema, profileSchema, validateRecord } from "./schemas.ts";
 import type {
@@ -201,7 +219,8 @@ type AdsSurfaceStep =
 	| "control_not_found"
 	| "destination_list_not_found"
 	| "page_script_failed"
-	| "reached_empty";
+	| "reached_empty"
+	| "source_rows_differ";
 
 interface ReachedScrape<T> {
 	items: T[];
@@ -1923,6 +1942,93 @@ async function scrapeDialogListItems(
 	};
 }
 
+/**
+ * Read one ads section from its dialog, then check it against the list that
+ * Instagram sent for it. When every row read is in that list, the section is
+ * the whole list. A row that is not in it, or no such list, proves nothing.
+ */
+export async function scrapeWithAdsSource<T extends string | AdsSourceRow>(
+	page: Page,
+	surface: AdsSurface,
+	observe: boolean,
+	scrape: () => Promise<ReachedScrape<T>>,
+	fromRow: (row: AdsSourceRow) => T,
+): Promise<ReachedScrape<T>> {
+	const payloads: unknown[] = [];
+	const reads: Promise<void>[] = [];
+	const onResponse = (response: Response): void => {
+		if (!response.url().startsWith(`${ACCOUNTS_CENTER_ORIGIN}/`) || !/\/graphql(?:[/?]|$)/.test(response.url())) return;
+		reads.push(Promise.resolve().then(() => response.text())
+			.then((body) => { payloads.push(...adsPayloadsOf(body)); })
+			.catch((): undefined => undefined));
+	};
+	const current = async (): Promise<AdsSourceList | null> => {
+		const preloaded = await page.evaluate(readPreloadedAdsPayloadsInPage, ADS_SOURCE_FIELDS)
+			.catch((): undefined => undefined);
+		await Promise.all(reads);
+		return readAdsSourceList(surface, [...(Array.isArray(preloaded) ? preloaded : []), ...payloads]);
+	};
+	if (observe) page.on("response", onResponse);
+	try {
+		const read = await scrape();
+		let source = await current();
+		if (source?.moreBehind !== undefined) {
+			const first = source.rows;
+			source = observe && await openAllAdTopics(page, source.moreBehind) ? await current() : null;
+			// The full list must hold what the first screen showed.
+			if (source && (source.moreBehind !== undefined ||
+				!first.every((row) => source?.rows.some((full) => full.name === row.name)))) source = null;
+		}
+		if (!source) return read;
+		const nameOf = (item: T): string => typeof item === "string" ? item : item.name;
+		const items = [...new Map(source.rows.map((row) => [row.name, fromRow(row)])).values()];
+		const known = new Set(items.map(nameOf));
+		const extra = read.items.filter((item) => !known.has(nameOf(item)));
+		return extra.length > 0
+			? { items: [...items, ...extra], reached: false, step: "source_rows_differ", surface }
+			: { items, reached: true, step: items.length === 0 ? "reached_empty" : null, surface };
+	} finally {
+		if (observe) page.off("response", onResponse);
+	}
+}
+
+/** Open the full ad-topics list, which the page keeps behind its own button. */
+async function openAllAdTopics(page: Page, label: string): Promise<boolean> {
+	if (!label || !(await safeGoto(page, `${ACCOUNTS_CENTER_ORIGIN}/ads/ad_topics/`))) return false;
+	const button = page.locator('[role="dialog"] [role="button"], [role="dialog"] button')
+		.filter({ hasText: label }).first();
+	try {
+		await Promise.all([
+			page.waitForResponse(async (response) =>
+				/\/graphql(?:[/?]|$)/.test(response.url()) &&
+				readAdsSourceList("ad_topics", adsPayloadsOf(await response.text().catch(() => ""))) !== null,
+			{ timeout: ADS_DIALOG_TIMEOUT_MS }),
+			button.click({ timeout: ADS_DIALOG_TIMEOUT_MS }),
+		]);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** An account with no categories gets a dialog with no list in it at all. */
+async function categoriesDialogSaysEmpty(page: Page, clock: AdsSettleClock): Promise<boolean> {
+	const says = async (): Promise<boolean> => (await page.evaluate(() => {
+		const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((candidate) => {
+			const rect = candidate.getBoundingClientRect();
+			return rect.width > 0 && rect.height > 0;
+		});
+		if (!dialog || dialog.matches('[aria-busy="true"]') ||
+			dialog.querySelector('[role="listitem"], [role="alert"], [role="progressbar"], [aria-busy="true"]')) return false;
+		const texts = Array.from(dialog.querySelectorAll("*"))
+			.map((element) => (element.textContent ?? "").replace(/\s+/g, " ").trim());
+		return texts.includes("Categories associated with you") && texts.includes("No categories to show");
+	}).catch((): undefined => undefined)) === true;
+	if (!(await says())) return false;
+	await clock.sleep(ADS_EMPTY_LIST_SETTLE_MS);
+	return says();
+}
+
 async function waitForStableAdsDialog(
 	page: Page,
 	args: Parameters<typeof classifyAdsDialogInPage>[0],
@@ -2504,7 +2610,9 @@ export async function scrapeTargetingCategories(
 	}
 	const categoryListReady = await waitForAdsList(page);
 	if (!categoryListReady) {
+		const empty = await categoriesDialogSaysEmpty(page, clock);
 		await closeDialog(page);
+		if (empty) return { items: [], reached: true, step: "reached_empty", surface: "targeting_categories" };
 		return {
 			items: [],
 			reached: false,
@@ -2565,7 +2673,37 @@ export function postLikesAreComplete(edge: InstagramTimelineEdge): boolean {
 	return sourceInventoryComplete(new Set(ids).size, edge.node.like_count, false);
 }
 
+/** The source showed its last page and no exact total says that rows are
+ * missing. This is less than `sourceInventoryComplete`: the total or the
+ * response owner can be unknown, or the total can be lower than the rows read.
+ * It supports plain counts only, never a checkpoint or a whole-stream claim.
+ * Zero rows still need an exact zero. */
+export function sourceReadToEnd(
+	read: number, sourceTotal: number | null, sourceEnd: boolean,
+): boolean {
+	return read > 0 && sourceEnd && (sourceTotal === null || sourceTotal <= read);
+}
+
+/** Why an inventory is not proven, as one snake_case token. Hosts drop free
+ * text from stored diagnostics, so the token is what a later report can use. */
+function unprovenInventoryReason(
+	read: number, sourceTotal: number | null, sourceEnd: boolean,
+): string {
+	if (!sourceEnd) return "source_end_not_seen";
+	if (sourceTotal !== null && sourceTotal > read) return "source_total_above_rows_read";
+	if (read === 0) return "empty_without_zero_total";
+	return "rows_unreadable";
+}
+
 type EmittedMessage = Parameters<BrowserCollectContext["emit"]>[0];
+
+/** `proven`: checkpoint and counts. `read_to_end`: counts only. */
+type InventoryOutcome = "proven" | "read_to_end" | "unproven";
+
+type InventoryEvidence = {
+	source_reason: string;
+	enumeration?: Record<string, boolean | number | string>;
+};
 
 // TODO(#418, tnunamak/pdpp-runtime-integrity-1016): this mirrors #418's
 // `fullInventoryCoverage` (connector-runtime.ts) so meta need not touch the
@@ -2573,15 +2711,16 @@ type EmittedMessage = Parameters<BrowserCollectContext["emit"]>[0];
 // helper once #418 merges.
 
 function fullInventoryCoverage(
-	stream: string, read: number, complete: boolean, why: string,
+	stream: string, read: number, outcome: InventoryOutcome, why: string,
+	evidence?: InventoryEvidence,
 ): EmittedMessage[] {
-	if (!complete) return [{
+	if (outcome === "unproven") return [{
 		type: "SKIP_RESULT",
 		stream,
 		reason: "inventory_not_proven_complete",
 		message: `The ${stream} list read in this run is not proven complete: ${why}.`,
 		recovery_hint: { action: "retry_by_runtime", retryable: true },
-		diagnostics: { items_read: read, reason: why },
+		diagnostics: { items_read: read, reason: why, ...evidence },
 	}];
 	return [buildDetailCoverageMessage({
 		stream, stateStream: stream, requiredKeys: [], hydratedKeys: [],
@@ -2590,11 +2729,12 @@ function fullInventoryCoverage(
 }
 
 async function emitInventoryResult(
-	ctx: BrowserCollectContext, stream: string, read: number, complete: boolean,
+	ctx: BrowserCollectContext, stream: string, read: number, outcome: InventoryOutcome,
 	why = "the source gave no exact total matching the items read and no end signal",
+	evidence?: InventoryEvidence,
 ): Promise<void> {
-	for (const message of fullInventoryCoverage(stream, read, complete, why)) await ctx.emit(message);
-	if (complete) await ctx.emit({ type: "STATE", stream, cursor: {} });
+	for (const message of fullInventoryCoverage(stream, read, outcome, why, evidence)) await ctx.emit(message);
+	if (outcome === "proven") await ctx.emit({ type: "STATE", stream, cursor: {} });
 }
 
 // ─── Collect ────────────────────────────────────────────────────────────
@@ -2631,6 +2771,13 @@ function failedWalkRead(error: unknown): string | null {
 	// Only the connector's own codes reach diagnostics; browser error text can
 	// name URLs.
 	return /^meta_[a-z_]+/.exec(message)?.[0] ?? "read_failed";
+}
+
+/** The connector's own code for a walk that ended without proof, for
+ *  diagnostics (`meta_posts_owner_conflict` becomes `posts_owner_conflict`). */
+function unprovenWalkReason(error: unknown): string | undefined {
+	const message = error instanceof Error ? error.message : String(error);
+	return UNPROVEN_WALK_ERROR.exec(message)?.[0].replace(/^meta_/, "");
 }
 
 async function emitPostRecords(
@@ -2692,15 +2839,15 @@ export async function collectAllStreams(
 	const authentication = {blocked: false};
 	authenticationEvidence.set(page, authentication);
 	const mobileOwner = mobile ? await fetchWebInfoUser(page) : null;
-	const pending: Array<{stream: string; read: number; complete: boolean; why?: string; failedRead?: string}> = [];
+	const pending: Array<{stream: string; read: number; outcome: InventoryOutcome; why?: string; failedRead?: string; evidence?: InventoryEvidence}> = [];
 	const checkAuthentication = async (): Promise<void> => {
 		const url = mobile ? await page.evaluate(() => location.href) : page.url();
 		observeAuthentication(page, null, 200, url);
 		authentication.blocked ||= await page.evaluate(pageShowsLoginOrChallengeControls).catch(() => false) === true;
 	};
-	const queueInventoryResult = async (_ctx: BrowserCollectContext, stream: string, read: number, complete: boolean, why?: string, failedRead?: string | null): Promise<void> => {
+	const queueInventoryResult = async (_ctx: BrowserCollectContext, stream: string, read: number, outcome: InventoryOutcome, why?: string, failedRead?: string | null, evidence?: InventoryEvidence): Promise<void> => {
 		await checkAuthentication();
-		pending.push({stream, read, complete, ...(why ? {why} : {}), ...(failedRead ? {failedRead} : {})});
+		pending.push({stream, read, outcome, ...(why ? {why} : {}), ...(failedRead ? {failedRead} : {}), ...(evidence ? {evidence} : {})});
 	};
 	const onNavigation = (frame: Frame): void => { if (frame === page.mainFrame()) observeAuthentication(page, null, 200, frame.url()); };
 	const responseReads = new Set<Promise<void>>();
@@ -2737,7 +2884,7 @@ export async function collectAllStreams(
 				(stream) => requested.has(stream),
 			);
 			for (const stream of unavailable) {
-				await queueInventoryResult(ctx, stream, 0, false, undefined, "authenticated_profile_unavailable");
+				await queueInventoryResult(ctx, stream, 0, "unproven", undefined, "authenticated_profile_unavailable");
 			}
 		}
 
@@ -2774,8 +2921,12 @@ export async function collectAllStreams(
 				const validProfile = profileSchema.safeParse(profile).success;
 				if (validProfile) await emitRecord("profile", profile as RecordData);
 				if (!readableSources || !validProfile || !profileEnrichmentIsComplete(trustedProfileUser)) {
-					await queueInventoryResult(ctx, "profile", validProfile ? 1 : 0, false,
+					await queueInventoryResult(ctx, "profile", validProfile ? 1 : 0, "unproven",
 						"Instagram profile enrichment was incomplete; the emitted profile is a partial record");
+				} else {
+					// Say that the profile was read, so a host can tell it from a
+					// stream that a failed run left silent.
+					await queueInventoryResult(ctx, "profile", 1, "read_to_end");
 				}
 			}
 		}
@@ -2787,6 +2938,7 @@ export async function collectAllStreams(
 			let readable = true;
 			let ownerBound = false;
 			let postsFailedRead: string | null = null;
+			let postsUnprovenWalk: string | undefined;
 			try {
 				if (mobile) throw new Error("PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available");
 				const result = await fetchAllPosts(page, identity.username, capture, progress, delay, postsClock, identity.id);
@@ -2795,7 +2947,10 @@ export async function collectAllStreams(
 				sourceEnd = result.sourceEnd;
 			} catch (error) {
 				readable = false;
-				if (!mobile) postsFailedRead = failedWalkRead(error);
+				if (!mobile) {
+					postsFailedRead = failedWalkRead(error);
+					postsUnprovenWalk = unprovenWalkReason(error);
+				}
 				if (error instanceof PartialWalkFailure) edges = [...error.partial];
 			}
 			const emitted = await emitPostRecords(ctx, edges);
@@ -2803,10 +2958,35 @@ export async function collectAllStreams(
 			const postsWhy = mobile
 				? "PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available"
 				: readable ? undefined : "the posts read failed before the source's end";
-			if (wantsPosts) await queueInventoryResult(ctx, "posts", emitted.posts, postsComplete && emitted.postsReadable, postsWhy, postsFailedRead);
+			// The owner-targeted request bound this timeline, a conflicting owner
+			// failed the walk, and Instagram showed its last page.
+			const postsReadToEnd = readable && sourceReadToEnd(edges.length, observedPostCount, sourceEnd);
+			const enumeration = {
+				...(observedPostCount === null ? {} : { source_total: observedPostCount }),
+				owner_named: ownerBound, posts_read: edges.length, source_end: sourceEnd,
+			};
+			const postsEvidence = (rowsReadable: boolean): InventoryEvidence => ({
+				source_reason: mobile ? "posts_capture_unavailable" : postsUnprovenWalk ??
+					(rowsReadable ? unprovenInventoryReason(edges.length, observedPostCount, sourceEnd) : "rows_unreadable"),
+				enumeration,
+			});
+			if (wantsPosts) {
+				await queueInventoryResult(ctx, "posts", emitted.posts,
+					!emitted.postsReadable ? "unproven" : postsComplete ? "proven" : postsReadToEnd ? "read_to_end" : "unproven",
+					postsWhy, postsFailedRead, postsEvidence(emitted.postsReadable));
+			}
 			if (wantsPostLikes) {
+				// The declared stream is Instagram's own bounded sample per post, so
+				// a sample below like_count is not a miss once every post was read.
+				// No sample row at all proves nothing, unless every post has 0 likes.
+				const likesProven = postsComplete && edges.every(postLikesAreComplete);
+				const samplesRead = (postsComplete || postsReadToEnd) && emitted.likes > 0;
 				await queueInventoryResult(ctx, "post_likes", emitted.likes,
-					postsComplete && emitted.likesReadable && edges.every(postLikesAreComplete), postsWhy, postsFailedRead);
+					!emitted.likesReadable ? "unproven" : likesProven ? "proven" : samplesRead ? "read_to_end" : "unproven",
+					postsWhy, postsFailedRead,
+					emitted.likesReadable && (postsComplete || postsReadToEnd)
+						? { source_reason: "no_liker_sample", enumeration }
+						: postsEvidence(emitted.likesReadable));
 			}
 		}
 
@@ -2818,6 +2998,7 @@ export async function collectAllStreams(
 			let sourceEnd = false;
 			let readable = true;
 			let followingFailedRead: string | null = null;
+			let followingUnprovenWalk: string | undefined;
 			try {
 				const result = await fetchAllFollowing(page, identity.id, capture, progress, delay, identity.username);
 				users = result.users;
@@ -2827,12 +3008,21 @@ export async function collectAllStreams(
 			} catch (error) {
 				readable = false;
 				followingFailedRead = failedWalkRead(error);
+				followingUnprovenWalk = unprovenWalkReason(error);
 				if (error instanceof PartialWalkFailure) users = [...error.partial];
 			}
 			await emitFollowingRecords(ctx, users);
+			const followingRead = readable && !ownerConflict;
 			await queueInventoryResult(ctx, "following", users.length,
-				readable && !ownerConflict && sourceInventoryComplete(users.length, observedFollowingCount, sourceEnd && ownerBound),
-				readable ? undefined : "the following read failed before the source's end", followingFailedRead);
+				followingRead && sourceInventoryComplete(users.length, observedFollowingCount, sourceEnd && ownerBound) ? "proven"
+					: followingRead && sourceReadToEnd(users.length, observedFollowingCount, sourceEnd) ? "read_to_end" : "unproven",
+				readable ? undefined : "the following read failed before the source's end", followingFailedRead, {
+					source_reason: followingUnprovenWalk ?? unprovenInventoryReason(users.length, observedFollowingCount, sourceEnd),
+					enumeration: {
+						...(observedFollowingCount === null ? {} : { source_total: observedFollowingCount }),
+						owner_named: ownerBound, source_end: sourceEnd,
+					},
+				});
 		}
 
 		if (wantsAds) {
@@ -2857,13 +3047,13 @@ export async function collectAllStreams(
 			// Targeting categories are a legacy Ads 1.1.0 output. Read them before
 			// advertiser pagination, which can spend the run's remaining time.
 			const categories = await scrapeSurface("targeting_categories", () =>
-				scrapeTargetingCategories(page, adsClock),
+				scrapeWithAdsSource(page, "targeting_categories", !mobile, () => scrapeTargetingCategories(page, adsClock), (row) => row),
 			);
 			const advertisers = await scrapeSurface("advertisers", () =>
-				scrapeAdvertisers(page, adsClock),
+				scrapeWithAdsSource(page, "advertisers", !mobile, () => scrapeAdvertisers(page, adsClock), (row) => row.name),
 			);
 			const adTopics = await scrapeSurface("ad_topics", () =>
-				scrapeAdTopics(page, adsClock),
+				scrapeWithAdsSource(page, "ad_topics", !mobile, () => scrapeAdTopics(page, adsClock), (row) => row.name),
 			);
 			let emittedAds = 0;
 			let fullyReadable = false;
@@ -2890,13 +3080,21 @@ export async function collectAllStreams(
 				ctx,
 				"ads",
 				emittedAds,
-				!adsReadFailure && unreached.length === 0 && fullyReadable,
+				!adsReadFailure && unreached.length === 0 && fullyReadable ? "proven" : "unproven",
 				unreached.length > 0
 					? `the ads sections not reached: ${unreached.join(", ")}`
 					: !fullyReadable
 						? "some ads rows could not be validated"
 						: undefined,
 				adsReadFailure,
+				{
+					source_reason: unreached.length > 0 ? "ads_section_not_proven" : "rows_unreadable",
+					// Per section: its row count, and "proven" or the step that stopped it.
+					enumeration: Object.fromEntries([advertisers, adTopics, categories].flatMap((scrape) => [
+						[scrape.surface, scrape.reached ? "proven" : (scrape.step ?? "unread")],
+						[`${scrape.surface}_read`, scrape.items.length],
+					])),
+				},
 			);
 		}
 		await Promise.all(responseReads);
@@ -2923,7 +3121,7 @@ export async function collectAllStreams(
 					{ items_read: result.read, source_reason: result.failedRead });
 				continue;
 			}
-			await emitInventoryResult(ctx, result.stream, result.read, result.complete, result.why);
+			await emitInventoryResult(ctx, result.stream, result.read, result.outcome, result.why, result.evidence);
 		}
 	} finally {
 		if (!mobile) {

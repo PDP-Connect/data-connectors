@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Launcher for the PDPP conformance suite (contract section 6.4). Verbs: prepare, collect, release.
+# It runs one connector (ical) on the suite's inputs, and starts nothing that stays behind.
+set -euo pipefail
+kit=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$kit/../.." && pwd)
+verb=${1:-}
+[[ $# -gt 0 ]] && shift
+lock_hash() {
+  node -e 'const c=require("node:crypto"),f=require("node:fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$repo/package-lock.json"
+}
+case "$verb" in
+  prepare)
+    # The tested product is the checkout containing this kit, kit included, not the kit's historical baseline SHA.
+    built_commit="$(git -C "$repo" rev-parse --verify HEAD)"
+    # Commit every change first, except the list of published declarations, which a run may refresh (generate-subjects.mjs).
+    git -C "$repo" diff --quiet "$built_commit" -- . ':!conformance/v3/parameters.json' ||
+      { printf 'product or kit files differ from %s\n' "$built_commit" >&2; exit 1; }
+    [[ -z "$(git -C "$repo" ls-files --others --exclude-standard -- .)" ]] ||
+      { printf 'untracked product or kit files are present\n' >&2; exit 1; }
+    # Dependencies come from the repository root; prepare may fetch (section 6.7).
+    # npm ci runs again when node_modules was not installed from the current package-lock.json.
+    stamp="$repo/node_modules/.conformance-lock-sha256"
+    want="$(lock_hash)"
+    if [[ ! -d "$repo/node_modules/@pdpp" || "$(cat "$stamp" 2>/dev/null || true)" != "$want" ]]; then
+      (cd "$repo" && npm ci --ignore-scripts) >&2
+      printf '%s\n' "$want" > "$stamp"
+    fi
+    printf '{"built":{"product":"%s"}}\n' "$built_commit"
+    ;;
+  collect)
+    : "${PDPP_STATE_DIR:?}" "${PDPP_PEER_UPSTREAM_URL:?}"
+    mkdir -p "$PDPP_STATE_DIR/ical-import"
+    export ICAL_IMPORT_DIR="$PDPP_STATE_DIR/ical-import"
+    export ICAL_SUBSCRIPTION_URL="${PDPP_PEER_UPSTREAM_URL%/}/calendar.ics"
+    # Collection Profile START; the records go to stdout as RECORD envelopes.
+    # A here-string, not a pipe: exec replaces this shell, so a signal to this PID reaches node.
+    exec node "$repo/connectors/ical/index.ts" <<<'{"type":"START","scope":{"streams":[{"name":"events"}]}}'
+    ;;
+  release) ;; # nothing was started
+  *) exit 3 ;;
+esac
