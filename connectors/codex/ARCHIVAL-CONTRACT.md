@@ -31,8 +31,11 @@ In any root a rollout can also be stored as `<name>.jsonl.zst`. Codex CLI can do
 this for files that have not changed for a week (its setting
 `local_thread_store_compression`, off by default), and turns such a file back
 into plain JSONL before it appends to it. When one folder holds both forms, the
-plain one is read. A compressor must keep the file's modification time; otherwise the
-file is read once more and its records are sent again unchanged.
+plain one is read. A compressor must keep the file's modification time;
+otherwise the file is read once more and its records are sent again unchanged.
+Records are read from the compressed form, but the file itself is not saved as
+the session's body: such a session has `artifact_capture: "unavailable"`, unless
+its body was saved before it was compressed.
 
 ## Invariants the archiver MUST uphold
 
@@ -88,8 +91,8 @@ file is read once more and its records are sent again unchanged.
   briefly leave the same UUID visible under both roots, or a listing race can
   surface stale entries. The scan de-duplicates by UUID within a single pass
   (`seenCursorKeysThisScan` in `index.ts`): the first sighting of a UUID in a
-  scan wins, a second sighting in the same scan is treated as the same file
-  and skipped — never double-parsed, never double-emitted, and never
+  scan that can be read wins, a later sighting in the same scan is treated as
+  the same file and skipped — never double-parsed, never double-emitted, and never
   reported as evidence of anything having been deleted.
 - **Archive-root absence does not fail readiness.** A host with nothing
   archived yet (a fresh install, or one where the archiver has not run) treats

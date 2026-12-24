@@ -2326,15 +2326,16 @@ async function captureRolloutBody(
 	sessionId: string | null | undefined,
 	boundary: { size: number; mtimeMs: number },
 ): Promise<string | undefined> {
-	if (
-		!args.captureLedger?.enabled ||
-		// A stored body is the plain JSONL. A digest taken before the file was
-		// compressed stays on its cursor.
-		isCompressedRolloutFile(path) ||
-		!fileStillAtRolloutBoundary(path, boundary)
-	) {
+	if (!args.captureLedger?.enabled) return undefined;
+	// A stored body is the plain JSONL. A digest taken before the file was
+	// compressed stays on its cursor; without one, the record says so.
+	if (isCompressedRolloutFile(path)) {
+		const aggregate = args.rolloutAggregates.get(sessionId ?? "");
+		if (aggregate && !args.fileCursors[cursorKey]?.captured_sha256)
+			aggregate.artifactCapture = "unavailable";
 		return undefined;
 	}
+	if (!fileStillAtRolloutBoundary(path, boundary)) return undefined;
 	const result = await (args.captureFile ?? captureFileArtifact)({
 		context: args.captureContext ?? null,
 		mimeType: ROLLOUT_MIME_TYPE,

@@ -9,6 +9,7 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
 	mkdir,
 	mkdtemp,
@@ -25,7 +26,10 @@ import { test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { CodexArtifactLedger } from "./artifact-ledger.ts";
+import { scanRollouts } from "./index.ts";
 import { selectRolloutFiles } from "./parsers.ts";
+import type { RolloutAggregate, RolloutFileCursor } from "./types.ts";
 
 const A = "019d922d-c38b-7e11-ae99-9187af386148";
 const B = "029d922d-c38b-7e11-ae99-9187af386149";
@@ -221,6 +225,46 @@ test("an unfinished last line of a compressed session is reported on every run a
 	await rm(path);
 	await put(activePath(home, A), session(A, "one", "two"));
 	assert.deepEqual((await collect(home, second.state)).texts, ["two"]);
+});
+
+test("a compressed session says that its file was not saved, unless it was saved before", async () => {
+	const home = await newHome();
+	await put(activePath(home, A), session(A, "one"));
+	const scan = async (fileCursors: Record<string, RolloutFileCursor>) => {
+		const newFileCursors: Record<string, RolloutFileCursor> = {};
+		const rolloutAggregates = new Map<string, RolloutAggregate>();
+		await scanRollouts({
+			activeQuietMs: 0,
+			captureFile: async () => ({ status: "captured", sha256: digest }),
+			captureLedger: new CodexArtifactLedger({ enabled: true }),
+			emitRecord: () => {},
+			fileCursors,
+			fileMtimes: {},
+			newFileCursors,
+			newMtimes: {},
+			requested: new Map([["sessions", { name: "sessions" }]]),
+			rolloutAggregates,
+			roots: [{ baseDir: join(home, "sessions"), label: "sessions" }],
+			scanStartedAtMs: Date.now(),
+			seenCursorKeysThisScan: new Set(),
+			sourceGaps: {},
+		});
+		return {
+			capture: rolloutAggregates.get(A)?.artifactCapture,
+			cursors: newFileCursors,
+		};
+	};
+	const digest = createHash("sha256")
+		.update(await readFile(activePath(home, A)))
+		.digest("hex");
+	const plain = await scan({});
+	assert.equal(plain.capture, "captured");
+
+	await compress(activePath(home, A));
+	assert.equal((await scan({})).capture, "unavailable");
+	const later = await scan(plain.cursors);
+	assert.equal(later.capture, undefined);
+	assert.equal(later.cursors[A]?.captured_sha256, digest);
 });
 
 test("a chosen start date also applies to archived sessions", async () => {
