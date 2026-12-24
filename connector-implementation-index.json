@@ -22864,7 +22864,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.25",
+				"version": "0.4.26",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",

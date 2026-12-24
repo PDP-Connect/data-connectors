@@ -149,7 +149,7 @@ const REDDIT_TERMINAL_DIAGNOSTIC_MAX = 240;
 const REDDIT_AUTH_FAILURE_RE =
 	/\breddit_auth_failed\b|\b(?:401|403)\b|\b(?:unauthorized|forbidden)\b/iu;
 const REDDIT_MANUAL_ACTION_RE =
-	/(?:^|[^A-Za-z0-9_])(?:reddit_login_manual_incomplete|reddit_login_unexpected_ui|reddit_login_submit_missing|reddit_2fa_cancelled|reddit_login_post_submit_failed|cloudflare|captcha|manual_action)(?:$|[^A-Za-z0-9_])/iu;
+	/(?:^|[^A-Za-z0-9_])(?:reddit_login_manual_incomplete|reddit_login_unexpected_ui|reddit_login_submit_missing|reddit_2fa_cancelled|cloudflare|captcha|manual_action)(?:$|[^A-Za-z0-9_])/iu;
 
 function scrubRedditTerminalDiagnostic(message: string): string {
 	return message
@@ -180,6 +180,15 @@ export const normalizeRedditTerminalError: NormalizeTerminalError = plainStops(
 			match: REDDIT_AUTH_FAILURE_RE,
 			retryable: false,
 			sentence: "Sign in to Reddit again.",
+		},
+		{
+			// The saved sign-in was sent and no session followed: a refused
+			// password, or an email address where the listings need the username.
+			hint: "refresh_credentials",
+			match: /\breddit_login_post_submit_failed\b/u,
+			retryable: false,
+			sentence:
+				"The Reddit sign-in did not finish. Check your Reddit username (not your email address) and password.",
 		},
 		{
 			hint: "manual_action_required",
