@@ -2678,6 +2678,31 @@ async function isReadableDirectory(path: string): Promise<boolean> {
 	}
 }
 
+/** A dangling link is present, so a broken `skills` link is not "no skills". */
+async function isAbsent(path: string): Promise<boolean> {
+	try {
+		await lstat(path);
+		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+	}
+}
+
+/**
+ * Claude Code creates neither `skills` nor `commands`: the person does, with
+ * their first one. So inside a readable Claude home, a missing folder is empty.
+ */
+async function isUsableAuthoredDir(
+	claudeHome: string,
+	name: string,
+): Promise<boolean> {
+	const dir = join(claudeHome, name);
+	return (
+		(await isReadableDirectory(dir)) ||
+		((await isReadableDirectory(claudeHome)) && (await isAbsent(dir)))
+	);
+}
+
 async function assertRequestedClaudeSources(input: {
 	baseDir: string;
 	claudeHome: string;
@@ -2695,7 +2720,7 @@ async function assertRequestedClaudeSources(input: {
 	}
 	if (
 		input.requested.has("skills") &&
-		!(await isReadableDirectory(join(input.claudeHome, "skills")))
+		!(await isUsableAuthoredDir(input.claudeHome, "skills"))
 	) {
 		missing.push(
 			`CLAUDE_CODE_HOME skills directory=${join(input.claudeHome, "skills")}`,
@@ -2703,7 +2728,7 @@ async function assertRequestedClaudeSources(input: {
 	}
 	if (
 		input.requested.has("slash_commands") &&
-		!(await isReadableDirectory(join(input.claudeHome, "commands")))
+		!(await isUsableAuthoredDir(input.claudeHome, "commands"))
 	) {
 		missing.push(
 			`CLAUDE_CODE_HOME commands directory=${join(input.claudeHome, "commands")}`,

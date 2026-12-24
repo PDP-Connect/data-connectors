@@ -1097,20 +1097,42 @@ test("emitSessionsFromMaps: first run (no prior fingerprints) — emits everythi
 // skip/emit decisions to the hand-rolled implementation. This pins that the
 // shared boundary did not change cross-run churn behavior.
 
-
 test("session fingerprints: widening emits an unchanged withheld thread without re-emitting the admitted one", () => {
-	const threadsMap = new Map<string, ThreadRow>(["admitted", "withheld"].map((id): [string, ThreadRow] => [id, makeThreadRow(id, { updated_at: 1_700_000_010 })]));
+	const threadsMap = new Map<string, ThreadRow>(
+		["admitted", "withheld"].map((id): [string, ThreadRow] => [
+			id,
+			makeThreadRow(id, { updated_at: 1_700_000_010 }),
+		]),
+	);
 	const narrow = makeHarness();
 	const first = makeCursor();
-	emitSessionsFromMaps({ threadsMap, rolloutAggregates: new Map(), cursor: first,
-		isSelected: (_stream, record) => record.id === "admitted", emitRecord: narrow.deps.emitRecord });
-	assert.deepEqual(narrow.emitted.map((r) => r.data.id), ["admitted"]);
+	emitSessionsFromMaps({
+		threadsMap,
+		rolloutAggregates: new Map(),
+		cursor: first,
+		isSelected: (_stream, record) => record.id === "admitted",
+		emitRecord: narrow.deps.emitRecord,
+	});
+	assert.deepEqual(
+		narrow.emitted.map((r) => r.data.id),
+		["admitted"],
+	);
 	assert.equal(first.prior("withheld"), undefined);
-	const persisted: StartMessage = { type: "START", state: { sessions: { thread_fingerprints: first.toState() } } };
+	const persisted: StartMessage = {
+		type: "START",
+		state: { sessions: { thread_fingerprints: first.toState() } },
+	};
 	const wide = makeHarness();
-	emitSessionsFromMaps({ threadsMap, rolloutAggregates: new Map(),
-		cursor: openCarryForwardCursor(readPriorThreadFingerprints(persisted)), emitRecord: wide.deps.emitRecord });
-	assert.deepEqual(wide.emitted.map((r) => r.data.id), ["withheld"]);
+	emitSessionsFromMaps({
+		threadsMap,
+		rolloutAggregates: new Map(),
+		cursor: openCarryForwardCursor(readPriorThreadFingerprints(persisted)),
+		emitRecord: wide.deps.emitRecord,
+	});
+	assert.deepEqual(
+		wide.emitted.map((r) => r.data.id),
+		["withheld"],
+	);
 });
 test("shared cursor STATE round-trip: run 2 skips the unchanged thread (no renewed churn)", () => {
 	// Run 1: first run, no prior. A stable thread (no aggregate) and an

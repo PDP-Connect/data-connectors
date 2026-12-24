@@ -26,10 +26,7 @@ import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connecto
  * or excluded rather than being collected.
  */
 
-const FIXTURE_ROOT = join(
-	import.meta.dirname,
-	"./fixtures/source-home",
-);
+const FIXTURE_ROOT = join(import.meta.dirname, "./fixtures/source-home");
 const DEVICE_A_HOME = join(FIXTURE_ROOT, "deviceA/codex-home");
 const DEVICE_B_HOME = join(FIXTURE_ROOT, "deviceB/codex-home");
 
@@ -66,8 +63,6 @@ function records(
 			msg.type === "RECORD",
 	);
 }
-
-
 
 test("codex fixture home: risky-store secret sentinels are never emitted", async () => {
 	const result = await runFixtureConnector({
@@ -194,16 +189,34 @@ test("codex inventory: unchanged history store does not re-version across runs",
 
 test("codex inventory: a wider selection emits the unchanged withheld history once", async () => {
 	const home = DEVICE_A_HOME;
-	const narrow = await runFixtureConnector({ home, streams: [{ name: "history", resources: ["not-listed"] }] });
+	const narrow = await runFixtureConnector({
+		home,
+		streams: [{ name: "history", resources: ["not-listed"] }],
+	});
 	assert.equal(narrow.exitCode, 0);
-	assert.deepEqual(records(narrow.messages).filter((item) => item.stream === "history"), []);
-	const wide = await runFixtureConnector({ home, streams: [{ name: "history" }],
-		state: { history: statesFor(narrow.messages, "history").at(-1)?.cursor } });
+	assert.deepEqual(
+		records(narrow.messages).filter((item) => item.stream === "history"),
+		[],
+	);
+	const wide = await runFixtureConnector({
+		home,
+		streams: [{ name: "history" }],
+		state: { history: statesFor(narrow.messages, "history").at(-1)?.cursor },
+	});
 	assert.equal(wide.exitCode, 0);
-	assert.equal(records(wide.messages).filter((item) => item.stream === "history").length, 1);
-	const again = await runFixtureConnector({ home, streams: [{ name: "history" }],
-		state: { history: statesFor(wide.messages, "history").at(-1)?.cursor } });
-	assert.deepEqual(records(again.messages).filter((item) => item.stream === "history"), []);
+	assert.equal(
+		records(wide.messages).filter((item) => item.stream === "history").length,
+		1,
+	);
+	const again = await runFixtureConnector({
+		home,
+		streams: [{ name: "history" }],
+		state: { history: statesFor(wide.messages, "history").at(-1)?.cursor },
+	});
+	assert.deepEqual(
+		records(again.messages).filter((item) => item.stream === "history"),
+		[],
+	);
 });
 
 test("codex fixture homes: two device homes inventory independently", async () => {

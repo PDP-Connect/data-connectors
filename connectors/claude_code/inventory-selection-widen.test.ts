@@ -18,14 +18,29 @@ test("the wider Claude Code scope receives an unchanged config inventory record 
 				allowFailedDone: true,
 				cwd: join(import.meta.dirname, "../.."),
 				entrypoint: "connectors/claude_code/index.ts",
-				env: { CLAUDE_CODE_HOME: home, CLAUDE_CODE_PROJECTS_DIR: join(home, "projects") },
-				start: { type: "START", scope: { streams: [{ name: stream, ...(resources ? { resources } : {}) }] },
-					...(cursor === undefined ? {} : { state: { [stream]: cursor } }) },
+				env: {
+					CLAUDE_CODE_HOME: home,
+					CLAUDE_CODE_PROJECTS_DIR: join(home, "projects"),
+				},
+				start: {
+					type: "START",
+					scope: {
+						streams: [{ name: stream, ...(resources ? { resources } : {}) }],
+					},
+					...(cursor === undefined ? {} : { state: { [stream]: cursor } }),
+				},
 			});
 			assert.equal(out.code, 0);
-			const state = out.messages.find((m) => m.type === "STATE" && m.stream === stream);
+			const state = out.messages.find(
+				(m) => m.type === "STATE" && m.stream === stream,
+			);
 			assert.ok(state?.type === "STATE");
-			return { cursor: state.cursor, delivered: out.messages.filter((m) => m.type === "RECORD" && m.stream === stream) };
+			return {
+				cursor: state.cursor,
+				delivered: out.messages.filter(
+					(m) => m.type === "RECORD" && m.stream === stream,
+				),
+			};
 		};
 		const narrow = await pass(["not-listed"]);
 		assert.deepEqual(narrow.delivered, []);

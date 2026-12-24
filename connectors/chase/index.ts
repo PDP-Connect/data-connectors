@@ -20,7 +20,7 @@
  *   - accounts: dashboard-scraped identity + QFX ACCTINFO augmentation
  *   - transactions: per-account, per-90-day-window QFX downloads + parse
  *   - statements: per-account monthly statement PDFs, hydrated to disk
- *   - balances: append_only point-in-time snapshots from QFX LEDGERBAL/AVAILBAL
+ *   - balances: mutable_state point-in-time snapshots from QFX LEDGERBAL/AVAILBAL
  *
  * Selectors verified live in Docker/n.eko on 2026-05-15. This connector
  * still emits diagnostic SKIP_RESULT with DOM/screenshot/locator evidence
