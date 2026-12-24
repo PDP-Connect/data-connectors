@@ -104,6 +104,7 @@ import type {
 	ClaudeChildStream,
 	ClaudeCodeState,
 	ClaudeJsonlGap,
+	ClaudeMessagesCursorV1,
 	ClaudeSessionFileCursorV1,
 	ClaudeSourceGap,
 	ContentPart,
@@ -747,10 +748,10 @@ async function processToolResultEntry(
 		return;
 	}
 	if (!args.requested.has("attachments")) {
-		// Nothing will attempt capture on this pass, so the plain mtime is an
-		// honest record of the enumeration that did happen — and, because it does
-		// not claim a captured body, a later capture-enabled run still revisits it.
-		args.newMtimes[args.full] = mtime;
+		// This pass sends no attachments, so it must not mark the file as done: a
+		// later run that includes them would skip it. Keep what was known before.
+		const prior = args.fileMtimes[args.full];
+		if (prior !== undefined) args.newMtimes[args.full] = prior;
 		return;
 	}
 	const emitted = await emitToolResultFile({
@@ -3241,20 +3242,40 @@ if (isMainModule(import.meta.url)) {
 				// The runtime drops records before the start date, but the saved
 				// positions pass them. An earlier start date, or none, therefore
 				// needs what the positions skipped.
-				const readSince = enumerationScope?.since;
+				const readSince = (stream: string): string | undefined =>
+					requested.get(stream)?.time_range?.since;
+				const startsEarlierThan = (
+					prior: string | undefined,
+					stream: string,
+				): boolean => {
+					if (prior === undefined || !requested.has(stream)) return false;
+					const since = readSince(stream);
+					return (
+						since === undefined || isOutsideTimeRange({ since: prior }, since)
+					);
+				};
 				const priorSessionsSince = typedState.sessions?.read_since;
-				const priorMessagesSince = typedState.messages?.read_since;
-				const startsEarlierThan = (prior: string | undefined): boolean =>
-					prior !== undefined &&
-					(readSince === undefined ||
-						isOutsideTimeRange({ since: prior }, readSince));
-				const sessionsWidened = startsEarlierThan(priorSessionsSince);
-				const messagesWidened = startsEarlierThan(priorMessagesSince);
+				const priorChildSince = typedState.messages?.read_since;
+				const sessionsWidened = startsEarlierThan(
+					priorSessionsSince,
+					"sessions",
+				);
+				const childrenWidened = CHILD_STREAMS.some((stream) =>
+					startsEarlierThan(priorChildSince?.[stream], stream),
+				);
+				// A stream this run does not ask for keeps the date it was read under.
+				const childReadSince: ClaudeMessagesCursorV1["read_since"] = {};
+				for (const stream of CHILD_STREAMS) {
+					const since = requested.has(stream)
+						? readSince(stream)
+						: priorChildSince?.[stream];
+					if (since) childReadSince[stream] = since;
+				}
 				// STATE is stream-keyed per Collection Profile. JSONL child emits and
 				// session aggregation use separate cursors so sessions can backfill
 				// without re-emitting unchanged child records. Fall back to top-level
 				// for pre-stream-keyed message state.
-				const messageFileMtimes: Record<string, number> = messagesWidened
+				const messageFileMtimes: Record<string, number> = childrenWidened
 					? {}
 					: (streamFileMtimes(typedState, "messages") ??
 						typedState.file_mtimes ??
@@ -3349,7 +3370,7 @@ if (isMainModule(import.meta.url)) {
 					// are believed only where they state their coverage.
 					const messageCursorVersion = messageRaw?.local_jsonl_cursor_version;
 					const priorChildCursors =
-						!messagesWidened &&
+						!childrenWidened &&
 						(messageCursorVersion === MESSAGES_CURSOR_VERSION ||
 							messageCursorVersion === AMBIGUOUS_MESSAGES_CURSOR_VERSION ||
 							(messageCursorVersion === 1 && !requested.has("messages")))
@@ -3578,13 +3599,14 @@ if (isMainModule(import.meta.url)) {
 							requested,
 						});
 						const sessionAggregates = Object.fromEntries(sessionAccumulators);
+						const sessionsSince = readSince("sessions");
 						stagedSessionCursor = {
 							file_cursors: nextSessionCursors,
 							file_mtimes: newSessionFileMtimes,
 							fetched_at: nowIso(),
 							local_jsonl_cursor_version: 1 as const,
 							session_aggregates: sessionAggregates,
-							...(readSince ? { read_since: readSince } : {}),
+							...(sessionsSince ? { read_since: sessionsSince } : {}),
 							source_gaps: sessionSourceGaps,
 							session_rebuild_required:
 								rebuildAll &&
@@ -3599,9 +3621,12 @@ if (isMainModule(import.meta.url)) {
 					const scanLegacyNonJsonl = async (): Promise<void> => {
 						// Read the acknowledged dual-write map, but write only current
 						// discovery into the fresh map so deleted non-JSONL paths prune.
-						const nonJsonlMtimeGate = requested.has("sessions")
-							? sessionFileMtimes
-							: messageFileMtimes;
+						// Attachments are sent with the messages position, so that map says
+						// which of their files are done.
+						const nonJsonlMtimeGate =
+							requested.has("messages") || requested.has("attachments")
+								? messageFileMtimes
+								: sessionFileMtimes;
 						await scanProjectDirs({
 							coverage,
 							baseDir,
@@ -3743,7 +3768,7 @@ if (isMainModule(import.meta.url)) {
 					if (requested.has("messages") || requested.has("attachments")) {
 						const cursor = {
 							file_cursors: nextChildCursors,
-							...(readSince ? { read_since: readSince } : {}),
+							read_since: childReadSince,
 							source_gaps: childSourceGaps,
 							file_mtimes: newMessageFileMtimes,
 							fetched_at: nowIso(),

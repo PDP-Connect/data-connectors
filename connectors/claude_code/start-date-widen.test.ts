@@ -7,7 +7,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -49,7 +49,7 @@ async function withHome(
 
 async function sync(
 	home: string,
-	since?: string,
+	since?: string | Record<string, string>,
 	state?: Record<string, unknown>,
 	streams = ["sessions", "messages"],
 ) {
@@ -64,10 +64,10 @@ async function sync(
 		start: {
 			type: "START",
 			scope: {
-				streams: streams.map((name) => ({
-					name,
-					...(since ? { time_range: { since } } : {}),
-				})),
+				streams: streams.map((name) => {
+					const from = typeof since === "string" ? since : since?.[name];
+					return { name, ...(from ? { time_range: { since: from } } : {}) };
+				}),
 			},
 			...(state ? { state } : {}),
 		},
@@ -138,3 +138,62 @@ test("a file that cannot be read when the start date is removed is read later", 
 		assert.deepEqual(back.sent, ["messages 01", "messages 10", "sessions 01"]);
 	});
 });
+
+test("each kind of record has its own start date", async () => {
+	await withHome(async (home) => {
+		const narrow = await sync(home, {
+			sessions: DEC_5,
+			messages: "2026-12-11T00:00:00Z",
+		});
+		assert.deepEqual(narrow.sent, ["messages 11", "sessions 11"]);
+		const wider = await sync(
+			home,
+			{ sessions: DEC_5, messages: DEC_8 },
+			narrow.state,
+		);
+		assert.deepEqual(wider.sent, ["messages 10", "messages 11"]);
+	});
+});
+
+/** Saves a tool result of 1 December next to the older session. */
+async function addToolResult(file: string): Promise<void> {
+	const result = join(file.replace(/\.jsonl$/, ""), "tool-results", "a.txt");
+	await mkdir(dirname(result), { recursive: true });
+	await writeFile(result, "result");
+	const saved = new Date("2026-12-01T10:00:00Z");
+	await utimes(result, saved, saved);
+}
+
+test("a saved tool result arrives after a sync that did not ask for it", async () => {
+	await withHome(async (home, file) => {
+		await addToolResult(file(OLD));
+		const all = ["sessions", "messages", "attachments"];
+		const narrow = await sync(home, DEC_5, undefined, all);
+		assert.ok(!narrow.sent.includes("attachments 01"));
+		const between = await sync(home, undefined, narrow.state, ["sessions"]);
+		const wide = await sync(home, undefined, between.state, [
+			"sessions",
+			"attachments",
+		]);
+		assert.deepEqual(wide.sent, ["attachments 01"]);
+		const again = await sync(home, undefined, wide.state, [
+			"sessions",
+			"attachments",
+		]);
+		assert.deepEqual(again.sent, []);
+	});
+});
+
+for (const first of [["sessions"], ["messages"], ["sessions", "messages"]]) {
+	test(`a saved tool result arrives when attachments are added to ${first.join(" and ")}`, async () => {
+		await withHome(async (home, file) => {
+			await addToolResult(file(OLD));
+			const before = await sync(home, undefined, undefined, first);
+			const after = await sync(home, undefined, before.state, [
+				...first,
+				"attachments",
+			]);
+			assert.ok(after.sent.includes("attachments 01"));
+		});
+	});
+}
