@@ -914,17 +914,29 @@ test("collect: a planned workout moved to another day, or taken off the calendar
 	assert.ok(
 		idsOf(second.records, "planned_workouts").includes("2026-11-09::3"),
 	);
-	assert.deepEqual(deletes(second), [
-		{ id: "2026-11-08::3", date: "2026-11-08", deleted: true },
-		{ id: "2026-11-12::4", date: "2026-11-12", deleted: true },
-	]);
+	assert.deepEqual(deletes(second), [], "one read may have been cut short");
+	assert.ok(
+		progressOf(second).includes(
+			"COROS no longer lists 2 planned workout(s) saved before. They stay until the next sync does not find them either.",
+		),
+	);
 	const third = context(
 		page,
 		{ planned_workouts: undefined },
 		statesOf(second.messages),
 	);
 	await collectCorosBrowser(third.ctx, FAST, NOW);
-	assert.deepEqual(deletes(third), []);
+	assert.deepEqual(deletes(third), [
+		{ id: "2026-11-08::3", date: "2026-11-08", deleted: true },
+		{ id: "2026-11-12::4", date: "2026-11-12", deleted: true },
+	]);
+	const fourth = context(
+		page,
+		{ planned_workouts: undefined },
+		statesOf(third.messages),
+	);
+	await collectCorosBrowser(fourth.ctx, FAST, NOW);
+	assert.deepEqual(deletes(fourth), []);
 });
 
 test("collect: days with an unreadable calendar row delete nothing", async () => {
@@ -1018,9 +1030,10 @@ for (const [name, body, said] of [
 		const { runs } = await plannedRuns([
 			{ answer: calendarAnswer(body) },
 			{ change: (data) => void data.schedule.entities.shift() },
+			{},
 		]);
-		const [, changed, next] = runs;
-		assert.ok(changed && next);
+		const [, changed, next, last] = runs;
+		assert.ok(changed && next && last);
 		assert.deepEqual(deletedIds(changed), []);
 		if (said === "skip") {
 			assert.equal(skipsOf(changed.messages).length, 1);
@@ -1030,9 +1043,50 @@ for (const [name, body, said] of [
 			]);
 		}
 		// The ids were kept: once the calendar is itself again, what left it is deleted.
-		assert.deepEqual(deletedIds(next), ["2026-11-08::3"]);
+		assert.deepEqual(deletedIds(next), []);
+		assert.deepEqual(deletedIds(last), ["2026-11-08::3"]);
 	});
 }
+
+test("collect: a calendar cut to fewer rows deletes nothing unless the next read lacks the same workout", async () => {
+	const full = fixtureData().schedule.entities;
+	const cut = (data: ReturnType<typeof fixtureData>) => {
+		data.schedule.entities = full.slice(0, 1);
+	};
+	const whole = (data: ReturnType<typeof fixtureData>) => {
+		data.schedule.entities = full;
+	};
+	const { runs } = await plannedRuns([
+		{ change: cut },
+		{ change: whole },
+		{ change: cut },
+		{},
+	]);
+	assert.deepEqual(runs.slice(0, 4).flatMap(deletedIds), []);
+	assert.deepEqual(deletedIds(runs[4] as (typeof runs)[0]), ["2026-11-12::4"]);
+});
+
+test("collect: a planned workout found again by a sync that did not finish counts as found", async () => {
+	const full = fixtureData().schedule.entities;
+	const { runs } = await plannedRuns([
+		{ change: (data) => void data.schedule.entities.splice(1) },
+		{
+			change: (data) => void data.schedule.entities.push(...full.slice(1)),
+			answer: (path) =>
+				path.includes("startDate=20261201")
+					? { status: 503, contentType: "text/html", body: "" }
+					: undefined,
+		},
+		{ change: (data) => void data.schedule.entities.splice(1) },
+		{},
+	]);
+	const [, , found, missing, missingTwice] = runs;
+	assert.ok(found && missing && missingTwice);
+	assert.ok(idsOf(found.records, "planned_workouts").includes("2026-11-12::4"));
+	assert.equal(skipsOf(found.messages).length, 1);
+	assert.deepEqual(deletedIds(missing), []);
+	assert.deepEqual(deletedIds(missingTwice), ["2026-11-12::4"]);
+});
 
 test("collect: planned workouts kept from an empty calendar are checked once it lists one, weeks later", async () => {
 	const { runs, state } = await plannedRuns([
@@ -1045,9 +1099,10 @@ test("collect: planned workouts kept from an empty calendar are checked once it 
 					plannedOn(fixtureData(), "2027-02-22", 9),
 				),
 		},
+		{ day: "2027-02-21" },
 	]);
-	assert.deepEqual(runs.slice(0, 3).flatMap(deletedIds), []);
-	assert.deepEqual(deletedIds(runs[3] as (typeof runs)[0]), [
+	assert.deepEqual(runs.slice(0, 4).flatMap(deletedIds), []);
+	assert.deepEqual(deletedIds(runs[4] as (typeof runs)[0]), [
 		"2026-11-08::3",
 		"2026-11-12::4",
 	]);
@@ -1072,12 +1127,13 @@ test("collect: another COROS account neither deletes the first one's planned wor
 				data.schedule.entities = [plannedOn(data, "2026-11-12", 4)];
 			},
 		},
+		{},
 	]);
-	assert.deepEqual(deletedIds(runs[1] as (typeof runs)[0]), []);
+	assert.deepEqual(runs.slice(0, 3).flatMap(deletedIds), []);
 	// The second account's own past is read down to the floor, and so is the first one's again.
 	assert.equal(paths.filter((p) => p.includes("startDate=20160101")).length, 3);
 	// Back in the first account, only its own workout that left the calendar is deleted.
-	assert.deepEqual(deletedIds(runs[2] as (typeof runs)[0]), ["2026-11-08::3"]);
+	assert.deepEqual(deletedIds(runs[3] as (typeof runs)[0]), ["2026-11-08::3"]);
 	assert.deepEqual((state.planned_workouts as DayCursor).planned, {
 		[ACCOUNT]: ["2026-11-12::4"],
 		"472000000000000999": ["2026-11-14::7"],
@@ -1097,9 +1153,20 @@ for (const pause of [1, 7, 8, 12, 20, 35, 90]) {
 					];
 				},
 			},
+			// The calendar in use holds an entry in the days read: an empty one deletes nothing.
+			{
+				day: addDays(TODAY, pause + 1),
+				change: (data) =>
+					void data.schedule.entities.push(
+						plannedOn(data, addDays(TODAY, pause + 2), 9),
+					),
+			},
 		]);
 		const after = runs[1] as (typeof runs)[0];
-		assert.deepEqual(deletedIds(after), ["2026-11-12::4"]);
+		assert.deepEqual(deletedIds(after), []);
+		assert.deepEqual(deletedIds(runs[2] as (typeof runs)[0]), [
+			"2026-11-12::4",
+		]);
 		for (const id of ["2026-11-13::8", "2026-11-14::4"])
 			assert.ok(idsOf(after.records, "planned_workouts").includes(id));
 		assert.deepEqual(skipsOf(after.messages), []);
@@ -1146,11 +1213,16 @@ test("collect: a moved workout keeps its old day until the days it moved to are 
 					: undefined,
 		},
 		{},
+		{},
 	]);
-	assert.deepEqual(deletedIds(runs[1] as (typeof runs)[0]), []);
-	const last = runs[2] as (typeof runs)[0];
+	assert.deepEqual(runs.slice(0, 3).flatMap(deletedIds), []);
+	const last = runs[3] as (typeof runs)[0];
 	assert.deepEqual(deletedIds(last), ["2026-11-12::4"]);
-	assert.ok(idsOf(last.records, "planned_workouts").includes("2026-12-05::4"));
+	assert.ok(
+		idsOf((runs[2] as (typeof runs)[0]).records, "planned_workouts").includes(
+			"2026-12-05::4",
+		),
+	);
 });
 
 test("collect: a workout moved beside an unreadable row is deleted under its old day once the row reads, weeks later", async () => {
@@ -1170,9 +1242,14 @@ test("collect: a workout moved beside an unreadable row is deleted under its old
 				data.schedule.entities[0] = plannedOn(data, "2026-11-08", 3);
 			},
 		},
+		{
+			day: "2027-01-21",
+			change: (data) =>
+				void data.schedule.entities.push(plannedOn(data, "2027-01-22", 9)),
+		},
 	]);
-	assert.deepEqual(runs.slice(0, 3).flatMap(deletedIds), []);
-	assert.deepEqual(deletedIds(runs[3] as (typeof runs)[0]), ["2026-11-12::4"]);
+	assert.deepEqual(runs.slice(0, 4).flatMap(deletedIds), []);
+	assert.deepEqual(deletedIds(runs[4] as (typeof runs)[0]), ["2026-11-12::4"]);
 	assert.deepEqual(skipsOf((runs[3] as (typeof runs)[0]).messages), []);
 });
 

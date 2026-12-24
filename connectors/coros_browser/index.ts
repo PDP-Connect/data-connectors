@@ -524,6 +524,8 @@ export interface DayCursor {
 	 * and older ones no run could check yet.
 	 */
 	planned?: Record<string, string[]>;
+	/** Of the last account's `planned`: the ids the last whole read no longer listed. */
+	planned_missing?: string[];
 }
 type HistoryDebt = { from: string; to: string };
 type Range = { since?: string; until?: string };
@@ -559,10 +561,8 @@ export function readCursor(value: unknown): DayCursor | null {
 	}
 	if (v !== CURSOR_VERSION || !isDay(history_from)) return null;
 	if (history_from < floor || history_from > next_day) return null;
-	const { account, history_debt, planned, retry } = value as Record<
-		string,
-		unknown
-	>;
+	const { account, history_debt, planned, planned_missing, retry } =
+		value as Record<string, unknown>;
 	if (history_debt !== undefined && !Array.isArray(history_debt)) return null;
 	const windows = [
 		...(history_debt ?? []),
@@ -591,6 +591,13 @@ export function readCursor(value: unknown): DayCursor | null {
 								? ids.filter((id) => typeof id === "string")
 								: [],
 						]),
+					),
+				}
+			: {}),
+		...(Array.isArray(planned_missing)
+			? {
+					planned_missing: planned_missing.filter(
+						(id) => typeof id === "string",
 					),
 				}
 			: {}),
@@ -1105,15 +1112,34 @@ async function collectDays(
 	}
 	// An id COROS no longer lists is deleted only once every newer day, where a moved workout would
 	// be, was read whole, and only if the calendar listed anything: COROS leaves the lists out of an
-	// empty calendar's answer, so a changed answer looks just like one.
+	// empty calendar's answer, so a changed answer looks just like one. COROS gives no total either,
+	// so one read may be cut short: the id must be missing from two whole reads in a row.
 	const oldest = [...saved].sort()[0]?.slice(0, 10) ?? "";
 	const provable =
 		seen.size > 0 && windows.every((w) => whole.has(w) || w.to < oldest);
 	const checked = (id: string): boolean =>
 		provable && [...whole].some((w) => holds(w, id));
-	const gone = [...saved].filter((id) => checked(id) && !seen.has(id));
+	const missedBefore = new Set(
+		stored?.account === account ? stored?.planned_missing : [],
+	);
+	const missing = [...saved].filter((id) => checked(id) && !seen.has(id));
+	const gone = missing.filter((id) => missedBefore.has(id));
+	const missingOnce = [...saved].filter(
+		(id) =>
+			!seen.has(id) &&
+			!gone.includes(id) &&
+			(missing.includes(id) || (missedBefore.has(id) && !checked(id))),
+	);
 	for (const id of gone) {
 		await ctx.emitRecord(stream, { id, date: id.slice(0, 10), deleted: true });
+	}
+	if (missing.length > gone.length) {
+		await ctx.emit({
+			type: "PROGRESS",
+			stream,
+			count: missing.length - gone.length,
+			message: `COROS no longer lists ${missing.length - gone.length} planned workout(s) saved before. They stay until the next sync does not find them either.`,
+		});
 	}
 	if (saved.size > 0 && seen.size === 0 && failure === null) {
 		await ctx.emit({
@@ -1133,7 +1159,9 @@ async function collectDays(
 			const planned = [...new Set([...saved, ...seen])].filter(
 				(id) =>
 					!gone.includes(id) &&
-					(id >= rereadFrom || (saved.has(id) && !checked(id))),
+					(id >= rereadFrom ||
+						missingOnce.includes(id) ||
+						(saved.has(id) && !checked(id))),
 			);
 			const cursor: DayCursor = {
 				v: CURSOR_VERSION,
@@ -1143,10 +1171,18 @@ async function collectDays(
 				...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
 				...(owner !== undefined ? { account: owner } : {}),
 				...(stream === "planned_workouts" && account !== null
-					? { planned: { ...stored?.planned, [account]: planned } }
-					: stored?.planned
-						? { planned: stored.planned }
-						: {}),
+					? {
+							planned: { ...stored?.planned, [account]: planned },
+							...(missingOnce.length > 0
+								? { planned_missing: missingOnce }
+								: {}),
+						}
+					: {
+							...(stored?.planned ? { planned: stored.planned } : {}),
+							...(stored?.planned_missing
+								? { planned_missing: stored.planned_missing }
+								: {}),
+						}),
 			};
 			await ctx.emit({ type: "STATE", stream, cursor });
 		}
