@@ -2,7 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -43,31 +50,97 @@ test("claude_code connector fails instead of succeeding when requested local sou
 		/requested Claude Code local source path\(s\) are missing or unreadable/,
 	);
 	assert.match(done?.error?.message ?? "", /CLAUDE_CODE_PROJECTS_DIR=/);
-	assert.match(done?.error?.message ?? "", /skills directory=/);
+	assert.doesNotMatch(done?.error?.message ?? "", /skills|commands/);
 });
 
-test("claude_code names a missing slash-command source", async () => {
-	const claudeHome = await mkdtemp(
-		join(tmpdir(), "pdpp-claude-missing-commands-"),
+test("claude_code syncs a home where nobody has made a skill or command yet", async () => {
+	const claudeHome = await mkdtemp(join(tmpdir(), "pdpp-claude-new-"));
+	const project = join(claudeHome, "projects", "-tmp-demo");
+	await mkdir(project, { recursive: true });
+	await writeFile(
+		join(project, "s1.jsonl"),
+		`${JSON.stringify({
+			type: "user",
+			uuid: "00000000-0000-4000-8000-000000000001",
+			isSidechain: false,
+			sessionId: "s1",
+			timestamp: "2026-01-02T03:04:05.000Z",
+			message: { role: "user", content: "hello" },
+		})}\n`,
 	);
-	const result = await runConnectorProcess({
-		env: { CLAUDE_CODE_HOME: claudeHome },
-		start: {
-			scope: { streams: [{ name: "slash_commands" }] },
-			type: "START",
-		},
+	const run = (state?: Record<string, unknown>) =>
+		runConnectorProcess({
+			env: {
+				CLAUDE_CODE_HOME: claudeHome,
+				CLAUDE_CODE_PROJECTS_DIR: join(claudeHome, "projects"),
+			},
+			start: {
+				scope: {
+					streams: ["sessions", "messages", "skills", "slash_commands"].map(
+						(name) => ({ name }),
+					),
+				},
+				...(state ? { state } : {}),
+				type: "START",
+			},
+		});
+	const records = (messages: EmittedMessage[]) =>
+		messages.flatMap((msg) => (msg.type === "RECORD" ? [msg.stream] : []));
+
+	const first = await run();
+	assert.equal(first.exitCode, 0, first.stderr);
+	assert.deepEqual(records(first.messages).sort(), ["messages", "sessions"]);
+	assert(!first.messages.some((msg) => msg.type === "SKIP_RESULT"));
+
+	// The first skill, made after that sync, must still arrive.
+	const state = Object.fromEntries(
+		first.messages.flatMap((msg) =>
+			msg.type === "STATE" ? [[msg.stream, msg.cursor]] : [],
+		),
+	);
+	await mkdir(join(claudeHome, "skills", "demo"), { recursive: true });
+	await writeFile(
+		join(claudeHome, "skills", "demo", "SKILL.md"),
+		"---\nname: Demo\n---\nbody",
+	);
+	const second = await run(state);
+	assert.equal(second.exitCode, 0, second.stderr);
+	assert.deepEqual(records(second.messages), ["skills"]);
+});
+
+for (const [problem, prepare] of [
+	[
+		"the Claude home is missing",
+		(home: string) => rm(home, { recursive: true }),
+	],
+	["it is a file", (home: string) => writeFile(join(home, "commands"), "")],
+	[
+		"it is a broken link",
+		(home: string) => symlink(join(home, "gone"), join(home, "commands")),
+	],
+] as const) {
+	test(`claude_code names the slash-command folder when ${problem}`, async () => {
+		const claudeHome = await mkdtemp(join(tmpdir(), "pdpp-claude-commands-"));
+		await prepare(claudeHome);
+		const result = await runConnectorProcess({
+			env: { CLAUDE_CODE_HOME: claudeHome },
+			start: {
+				scope: { streams: [{ name: "slash_commands" }] },
+				type: "START",
+			},
+		});
+
+		const done = result.messages.findLast(
+			(msg): msg is Extract<EmittedMessage, { type: "DONE" }> =>
+				msg.type === "DONE",
+		);
+		assert.equal(done?.status, "failed");
+		assert.match(
+			done?.error?.message ?? "",
+			/CLAUDE_CODE_HOME commands directory=/,
+		);
 	});
-
-	const done = result.messages.findLast(
-		(msg): msg is Extract<EmittedMessage, { type: "DONE" }> =>
-			msg.type === "DONE",
-	);
-	assert.equal(done?.status, "failed");
-	assert.match(
-		done?.error?.message ?? "",
-		/CLAUDE_CODE_HOME commands directory=/,
-	);
-});
+}
 
 test("claude_code inventory streams emit safe metadata, one STATE per stream, and exclude auth payloads", async () => {
 	const claudeHome = await mkdtemp(join(tmpdir(), "pdpp-claude-inventory-"));
@@ -196,7 +269,10 @@ test("claude_code context_mode is diagnostics-only, not a requestable stream", a
 			message.type === "DONE",
 	);
 	assert.equal(done?.status, "failed");
-	assert.match(done?.error?.message ?? "", /unknown requested stream: context_mode/);
+	assert.match(
+		done?.error?.message ?? "",
+		/unknown requested stream: context_mode/,
+	);
 
 	const result = await runConnectorProcess({
 		env: { CLAUDE_CODE_HOME: claudeHome },
