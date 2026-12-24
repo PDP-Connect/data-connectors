@@ -75,7 +75,7 @@ export const conversationsSchema = z.object({
 });
 
 /**
- * messages stream (manifest required: id, conversation_id). append_only,
+ * messages stream (manifest required: id, conversation_id). mutable_state,
  * cursor create_time. `content` is the full flattened message body ->
  * pdppSafeText. Capability map: messages[].{id,sender,parentId,createdAt,
  * updatedAt,content,attachments} -> {id,role,parent_id,create_time,
