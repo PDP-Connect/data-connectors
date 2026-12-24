@@ -280,6 +280,43 @@ const PRIMARY_CALENDAR: CalendarListEntry = {
 	timeZone: null,
 };
 
+test("full refresh lists events from page one after reading the saved changes", async () => {
+	const client = new FakeCalendarClient({
+		calendars: [PRIMARY_CALENDAR],
+		onListEvents(_, { syncToken, pageToken }) {
+			const listing = syncToken ? "delta" : "inventory";
+			const id = pageToken ? `${listing}-tail` : `${listing}-first`;
+			return {
+				events: [makeEvent({ id })],
+				nextPageToken: pageToken ? null : "page-two",
+				nextSyncToken: pageToken ? "next-sync" : null,
+			};
+		},
+	});
+	async function run(collectionMode: "incremental" | "full_refresh") {
+		const { ctx, records } = makeContext({
+			state: {
+				events: {
+					primary: { next_page_token: "page-two", sync_token: "old-sync" },
+				},
+			},
+			streams: [{ name: "events" }],
+		});
+		await collectGoogleCalendar(
+			{ ...ctx, collectionMode },
+			{ ...FAKE_TOKEN, clientFactory: () => client },
+		);
+		return records.map(({ data }) => data.id);
+	}
+
+	assert.deepEqual(await run("incremental"), ["delta-tail"]);
+	assert.deepEqual(await run("full_refresh"), [
+		"delta-tail",
+		"inventory-first",
+		"inventory-tail",
+	]);
+});
+
 test("a page position saved by an older version is read on to the end", async () => {
 	const fakeClient = new FakeCalendarClient({
 		calendars: [PRIMARY_CALENDAR],

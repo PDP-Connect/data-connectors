@@ -437,8 +437,9 @@ function startsEarlier(
 }
 
 /**
- * Catch up a calendar whose saved position was read under a later `since`. The
- * saved changes are read first because a full listing omits deleted events.
+ * List a calendar in full although it has a saved position: that position was
+ * read under a later `since`, or the run is a full refresh. The saved changes
+ * are read first because a full listing omits deleted events.
  */
 async function syncWidenedCalendarEvents(
 	args: SyncCalendarEventsArgs,
@@ -595,7 +596,9 @@ export async function collectGoogleCalendar(
 			excludeFromFingerprint: [...EVENT_FINGERPRINT_EXCLUDE],
 		});
 		await ctx.progress("Syncing Google Calendar events", { stream: "events" });
-		const widened = startsEarlier(since, priorCalendarState?.synced_since);
+		const widened =
+			ctx.collectionMode === "full_refresh" ||
+			startsEarlier(since, priorCalendarState?.synced_since);
 		const syncEvents = widened ? syncWidenedCalendarEvents : syncCalendarEvents;
 		const result = await syncEvents({
 			calendarId: entry.id,
