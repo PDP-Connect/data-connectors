@@ -16,6 +16,7 @@ import {
 	parseFetchTextForTest,
 	probeWhoopReadinessOnOwnerPage,
 	probeWhoopReadinessPage,
+	rereadAfterNavigation,
 	type WhoopFetch,
 	whoopAllowsInteractiveAuthRepair,
 } from "./index.ts";
@@ -167,7 +168,7 @@ test("collectWhoop filters unrequested streams and carries incremental overlap",
 		path.includes("cycles/details"),
 	);
 	assert.ok(
-		cycleCall?.includes(encodeURIComponent("2026-08-03T00:00:00.000Z")),
+		cycleCall?.includes(encodeURIComponent("2026-07-26T00:00:00.000Z")),
 	);
 });
 
@@ -676,7 +677,7 @@ test("the 41st WHOOP window is copied after fetching new days first", async () =
 	const next = new Date(now.getTime() + day);
 	const second = await run(next);
 	assert.deepEqual(second.windows, [
-		[now.getTime() - 7 * day, next.getTime()],
+		[now.getTime() - 15 * day, next.getTime()],
 		[accountStart, accountStart + day],
 	]);
 	for (const stream of historyStreams) {
@@ -1095,7 +1096,10 @@ const OK_RESPONSE = () => new Response('{"account":"ok"}', { status: 200 });
 function pageFetchFor(
 	cookie: string,
 	storage: Record<string, string>,
-	respond: (authorization: string | null) => Response = OK_RESPONSE,
+	respond: (
+		authorization: string | null,
+		init?: RequestInit,
+	) => Response = OK_RESPONSE,
 ): { authorizations: Array<string | null>; fetchPath: WhoopFetch } {
 	const authorizations: Array<string | null> = [];
 	const page = {
@@ -1135,7 +1139,7 @@ function pageFetchFor(
 			globalThis.fetch = (_input, init) => {
 				const authorization = new Headers(init?.headers).get("authorization");
 				authorizations.push(authorization);
-				return Promise.resolve(respond(authorization));
+				return Promise.resolve(respond(authorization, init));
 			};
 			try {
 				return await fn(
@@ -1167,7 +1171,7 @@ function pageFetchFor(
 async function authorizationFor(
 	cookie: string,
 	storage: Record<string, string>,
-	respond?: (authorization: string | null) => Response,
+	respond?: (authorization: string | null, init?: RequestInit) => Response,
 ): Promise<{
 	authorization: string | null;
 	authorizations: Array<string | null>;
@@ -1279,6 +1283,101 @@ test("a 401 on the cookie token is retried once with the stored token, which the
 		json: { account: "ok" },
 	});
 	assert.deepEqual(authorizations.slice(2), ["bearer eyJ.stored-token"]);
+});
+
+test("no read carries WHOOP's cookies, which can push its headers past the API's limit", async () => {
+	// The API answers 431 without CORS headers, which the page sees as a failed fetch.
+	const headersTooLarge = (init?: RequestInit) => {
+		if (init?.credentials !== "omit") throw new TypeError("Failed to fetch");
+	};
+	const { authorizations, result } = await authorizationFor(
+		"whoop-auth-token=refused",
+		{ "whoop.security.accessToken": "accepted" },
+		(authorization, init) => {
+			headersTooLarge(init);
+			return authorization === "bearer accepted"
+				? OK_RESPONSE()
+				: new Response("{}", { status: 401 });
+		},
+	);
+	assert.deepEqual(authorizations, ["bearer refused", "bearer accepted"]);
+	assert.deepEqual(result, { status: 200, json: { account: "ok" } });
+});
+
+test("a read that a navigation dropped is made again after a pause", async () => {
+	const source = scriptedFetch(
+		await fixture("bootstrap.json"),
+		await fixture("cycles.json"),
+	);
+	const sleeps: number[] = [];
+	let dropped = 0;
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: rereadAfterNavigation(
+			(path) => {
+				if (dropped < 2) {
+					dropped += 1;
+					return Promise.reject(new Error("Execution context was destroyed"));
+				}
+				return source.fetch(path);
+			},
+			async (ms) => {
+				sleeps.push(ms);
+			},
+		),
+		now: NOW,
+		requested: new Set(["cycles"]),
+		state: {},
+	});
+	assert.deepEqual(sleeps, [1500, 1500]);
+	assert.equal(
+		harness.emitted.filter((record) => record.stream === "cycles").length,
+		2,
+	);
+});
+
+test("a read that every retry drops fails with the page's own error, and a lost request is not made again", async () => {
+	let reads = 0;
+	const noWait = async () => {};
+	await assert.rejects(
+		rereadAfterNavigation(() => {
+			reads += 1;
+			return Promise.reject(new Error("Execution context was destroyed"));
+		}, noWait)("/probe"),
+		/Execution context was destroyed/u,
+	);
+	assert.equal(reads, 4);
+	reads = 0;
+	assert.deepEqual(
+		await rereadAfterNavigation(() => {
+			reads += 1;
+			return Promise.resolve({ status: 0, json: null });
+		}, noWait)("/probe"),
+		{ status: 0, json: null },
+	);
+	assert.equal(reads, 1);
+});
+
+test("nights that reach WHOOP after 14 days out of reach are read by the next run", async () => {
+	const lastEmptyRun = "2026-08-10T00:00:00.000Z";
+	const oldestStored = "2026-07-27T00:00:00.000Z";
+	const source = scriptedFetch(await fixture("bootstrap.json"), []);
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: source.fetch,
+		now: NOW,
+		requested: new Set(["sleeps"]),
+		state: { sleeps: { through: lastEmptyRun } },
+	});
+	const start = new URL(
+		source.calls.find((path) => path.includes("cycles/details")) ?? "/",
+		"https://example.invalid",
+	).searchParams.get("startTime");
+	assert.ok(start !== null && start < oldestStored, `read from ${start}`);
 });
 
 test("a 401 is retried only with a second, different token, and only a 401", async () => {
@@ -1546,7 +1645,7 @@ test("a pending recovery deferred on one run is emitted by the next run inside t
 		new URL(cycleCall ?? "/", "https://example.invalid").searchParams.get(
 			"startTime",
 		),
-		"2026-07-03T21:00:00.000Z",
+		"2026-06-25T21:00:00.000Z",
 	);
 	assert.deepEqual(
 		emittedData(second, "recoveries").map((row) => row.recovery_score),

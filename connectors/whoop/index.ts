@@ -37,7 +37,12 @@ const APP_URL = "https://app.whoop.com";
 const BOOTSTRAP_PATH = "/users-service/v2/bootstrap?apiVersion=7";
 const HISTORY_FALLBACK = "2015-09-01T00:00:00.000Z";
 const WINDOW_DAYS = 200;
-const OVERLAP_DAYS = 7;
+// Each run reads again at least as many days as the device can store, so nights
+// and workouts that reach WHOOP late are still found. WHOOP: the device "stores
+// up to 14 days of unsynced data"
+// (https://support.whoop.com/s/article/Why-is-my-WHOOP-Catching-Up); one more
+// day covers the cycle that was under way when the device went out of reach.
+const OVERLAP_DAYS = 14 + 1;
 const MAX_WINDOWS = 40;
 const DAY_MS = 86_400_000;
 const AGGREGATE_STREAMS = [
@@ -173,8 +178,11 @@ export function makeWhoopPageFetch(page: Page): WhoopFetch {
 				let attempt = first;
 				let response: Response;
 				try {
+					// No cookies: the bearer token is the sign-in. With them the
+					// request headers can pass the API's size limit, and it then
+					// answers 431 without CORS headers: a failed fetch here.
 					response = await fetch(url, {
-						credentials: "include",
+						credentials: "omit",
 						headers: {
 							accept: "application/json",
 							authorization: `bearer ${attempt.value}`,
@@ -188,7 +196,7 @@ export function makeWhoopPageFetch(page: Page): WhoopFetch {
 					// the 401 it was answering.
 					try {
 						const retry = await fetch(url, {
-							credentials: "include",
+							credentials: "omit",
 							headers: {
 								accept: "application/json",
 								authorization: `bearer ${second.value}`,
@@ -222,6 +230,38 @@ export function makeWhoopPageFetch(page: Page): WhoopFetch {
 			preferredSource = source;
 		}
 		return result;
+	};
+}
+
+/** How many more times a read is made when a navigation dropped it. */
+const NAVIGATION_RETRIES = 3;
+const NAVIGATION_SETTLE_MS = 1500;
+
+/**
+ * The same reads, made again when the page dropped one (`evaluate` throws while a
+ * navigation is under way, as WHOOP renews its session on a saved sign-in): a
+ * pause for the page to land, then the same read. A request the page did make
+ * and lost answers status 0 and is not made again here. The owner's sign-in tab
+ * is polled with `makeWhoopPageFetch` itself, which never waits.
+ */
+export function rereadAfterNavigation(
+	fetchPath: WhoopFetch,
+	sleep: (ms: number) => Promise<void> = (ms) =>
+		new Promise((resolve) => setTimeout(resolve, ms)),
+): WhoopFetch {
+	return async (path) => {
+		for (let retry = 0; ; retry += 1) {
+			try {
+				return await fetchPath(path);
+			} catch (error) {
+				if (
+					retry >= NAVIGATION_RETRIES ||
+					(error instanceof Error && error.name === "AbortError")
+				)
+					throw error;
+				await sleep(NAVIGATION_SETTLE_MS);
+			}
+		}
 	};
 }
 
@@ -823,7 +863,7 @@ if (isMainModule(import.meta.url)) {
 			page,
 			sendInteraction,
 		}) {
-			const fetchPath = makeWhoopPageFetch(page);
+			const fetchPath = rereadAfterNavigation(makeWhoopPageFetch(page));
 			await ensureWhoopSession({
 				assist,
 				...(capture ? { capture } : {}),
@@ -838,7 +878,7 @@ if (isMainModule(import.meta.url)) {
 			await collectWhoop({
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
-				fetchPath: makeWhoopPageFetch(ctx.page),
+				fetchPath: rereadAfterNavigation(makeWhoopPageFetch(ctx.page)),
 				now: new Date(ctx.emittedAt),
 				requested: new Set(ctx.requested.keys()),
 				state: ctx.state,
