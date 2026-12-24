@@ -28,9 +28,9 @@ import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schem
 // Module-scoped regexes (Biome useTopLevelRegex).
 // Sessions: UUIDs or ulid format
 const SESSION_ID_RE = /^[0-9a-f-]{36}$|^[0-9a-z]{26}$/;
-// Messages and function_calls: either UUIDs, composites (uuid:number), or simple call IDs
+// Messages and function_calls: either UUIDs, composites (uuid:number, or uuid:uuid:number in a later file of a session), or simple call IDs
 const MESSAGE_ID_RE =
-	/^([0-9a-f-]{36}|[0-9a-z]{26})(:\d+)?(:output)?$|^call_[A-Za-z0-9]{24}$/;
+	/^([0-9a-f-]{36}|[0-9a-z]{26})(:[0-9a-f-]{36})?(:\d+)?(:output)?$|^call_[A-Za-z0-9]{24}$/;
 // ISO datetime with milliseconds and Z suffix
 const ISO_Z_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 

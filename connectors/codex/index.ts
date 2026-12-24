@@ -50,7 +50,7 @@
  *     by Codex, with the same yyyy/mm/dd layout as the first root.
  * In each root a cold file can also be stored compressed, as `.jsonl.zst`.
  *
- * Rollout files are identified by the session UUID embedded in their filename
+ * Rollout files are identified by the last UUID in their filename
  * (see `extractRolloutUuidFromFilename` in parsers.ts), never by path, so a
  * file that is moved or compressed is recognized as the same file and is
  * neither reparsed from scratch nor double-emitted.
@@ -129,6 +129,7 @@ import {
 	payloadOutputPreview,
 	RULES_SUFFIX_RE,
 	rolloutFilenameDate,
+	rolloutFilenameIdentity,
 	type SessionCaptureState,
 	selectRolloutFiles,
 	splitRulesLines,
@@ -972,6 +973,8 @@ export interface LineEmitDeps {
 // ─── Per-file parse state ───────────────────────────────────────────────
 
 export interface RolloutParseState {
+	/** Set for a file that continues a session; see `lineKey`. */
+	continuationId?: string | undefined;
 	/** See `ParseRolloutFileArgs`. */
 	messagesSentThroughLine?: number;
 	firstTimestamp: string | null;
@@ -1161,6 +1164,13 @@ export class PendingCallStore {
 
 // ─── Per-payload record builders (stateful over RolloutParseState) ──────
 
+/** Record key of the current line. Lines are counted per file, so a file that
+ *  continues a session also needs its own ID in the key. */
+function lineKey(state: RolloutParseState): string {
+	const file = state.continuationId ? `:${state.continuationId}` : "";
+	return `${state.sessionId}${file}:${state.lineCount}`;
+}
+
 function emitMessageRecord(
 	state: RolloutParseState,
 	payload: RolloutPayload,
@@ -1171,9 +1181,8 @@ function emitMessageRecord(
 	if (!sessionId) {
 		return;
 	}
-	const id = `${sessionId}:${state.lineCount}`;
 	emitRecord("messages", {
-		id,
+		id: lineKey(state),
 		session_id: sessionId,
 		role: payload.role || null,
 		type: "message",
@@ -1191,7 +1200,7 @@ function registerFunctionCall(
 	if (!sessionId) {
 		return;
 	}
-	const callId = payload.call_id || `${sessionId}:${state.lineCount}`;
+	const callId = payload.call_id || lineKey(state);
 	// No eviction: PendingCallStore spills older unresolved calls to keyed
 	// on-disk storage, so a late output still pairs with its call.
 	state.pendingCalls.set(callId, {
@@ -1240,7 +1249,7 @@ function applyFunctionCallOutput(
 		return;
 	}
 	emitRecord("function_calls", {
-		id: `${sessionId}:${state.lineCount}:output`,
+		id: `${lineKey(state)}:output`,
 		session_id: sessionId,
 		call_id: callId || null,
 		name: null,
@@ -1754,6 +1763,8 @@ async function parseRolloutFile(
 	args: ParseRolloutFileArgs,
 ): Promise<ParseRolloutFileResult> {
 	const state = makeRolloutParseState(args.seed);
+	const identity = rolloutFilenameIdentity(args.file);
+	state.continuationId = identity?.continuationId;
 	state.messagesSentThroughLine = args.messagesSentThroughLine;
 	const jsonlGaps = (args.priorCursor?.jsonl_gaps ?? []).filter(
 		(gap) => gap.byte_offset < args.startOffset,
@@ -1810,7 +1821,7 @@ async function parseRolloutFile(
 			obj.type !== "session_meta" &&
 			jsonlGaps.some((gap) => gap.reason !== "truncated_jsonl_tail")
 		) {
-			state.sessionId = extractRolloutUuidFromFilename(args.file);
+			state.sessionId = identity?.sessionId ?? null;
 		}
 		processRolloutLine({ obj, state, deps, file: args.file });
 		await waitForEmitDrain();
@@ -1935,6 +1946,7 @@ interface ScanRolloutsArgs {
 	captureContext?: ArtifactCaptureContext | null;
 	/** Bodies still owed, kept off the committed cursor so they retry. */
 	captureLedger?: CodexArtifactLedger | null;
+	deleteMessage: (id: string) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => void;
 	fileCursors: Record<string, RolloutFileCursor>;
 	fileMtimes: Record<string, number>;
@@ -2179,6 +2191,7 @@ async function processRolloutEntry(
 	}
 
 	let action = await resolveRolloutAction(entry.path, st, cursor);
+	const rewritten = action.kind === "unsafe_full";
 	if (gapPaths.length > 0 && action.kind === "skip") action = { kind: "full" };
 	// Earlier versions dropped most tool calls. Read each of their files once
 	// more for the calls, without sending its messages again.
@@ -2316,17 +2329,143 @@ async function processRolloutEntry(
 		cursorKey,
 		captured ?? cursor?.captured_sha256,
 	);
+	const neverSent =
+		!cursor &&
+		gapPaths.length === 0 &&
+		args.fileMtimes[entry.path] === undefined;
+	const oldKeys =
+		cursor?.old_keys ??
+		(rewritten ? "kept" : undefined) ??
+		(neverSent && rolloutFilenameIdentity(entry.file)?.continuationId
+			? "moved"
+			: undefined);
 	args.newFileCursors[cursorKey] = {
 		...builtCursor,
 		...(callsRequested && (!isAppend || allCallsSent)
 			? { all_calls_sent: true as const }
 			: {}),
+		...(oldKeys ? { old_keys: oldKeys } : {}),
 		...measured,
 		...(await captureProof(entry.path, builtCursor.size_bytes, marker)),
 	};
 	args.newMtimes[entry.path] = mtime;
 	for (const path of gapPaths) delete args.sourceGaps[path];
 	return "parsed";
+}
+
+/**
+ * Up to 0.3.28 every file of a session used the session's line numbers as
+ * message keys, so its files replaced each other's messages. Send all of them
+ * again, each under its own key, and delete what is then left of the later
+ * files under the first file's keys.
+ *
+ * A key is deleted only if a later file has a message on that line and the
+ * first file has none, so its text was sent again just before. That holds only
+ * when every known file of the session is here and none was ever rewritten;
+ * otherwise the stored messages stay as they are. Returns how many sessions
+ * wait for the next run because this one has sent enough.
+ */
+async function moveOldMessageKeys(
+	args: ScanRolloutsArgs,
+	knownPaths: Iterable<string>,
+	settled: ReadonlyMap<string, { file: string; path: string }>,
+): Promise<number> {
+	const scope = args.requested.get("messages");
+	if (!scope || scope.resources?.length) return 0;
+	const sessions = new Map<string, Set<string>>();
+	for (const path of knownPaths) {
+		const file = basename(path);
+		const id = rolloutFilenameIdentity(file)?.sessionId;
+		if (!id) continue;
+		const keys = sessions.get(id) ?? new Set();
+		sessions.set(id, keys.add(cursorKeyForEntry({ path, file })));
+	}
+	let postponed = 0;
+	for (const [sessionId, keys] of sessions) {
+		const later = [...keys].filter((key) => key !== sessionId);
+		if (later.every((key) => args.newFileCursors[key]?.old_keys === "moved"))
+			continue;
+		const files = [...later, sessionId].flatMap((key) => {
+			const entry = settled.get(key);
+			const cursor = args.newFileCursors[key];
+			const sentBefore = args.fileCursors[key] || cursor?.old_keys === "moved";
+			const usable =
+				sentBefore &&
+				cursor?.old_keys !== "kept" &&
+				!cursor?.jsonl_gaps?.length;
+			return entry && cursor && usable ? [{ cursor, entry, key }] : [];
+		});
+		if (files.length < later.length + 1) continue;
+		if (
+			args.recordsSent() >=
+			(args.maxRecordsPerRun ?? DEFAULT_MAX_RECORDS_PER_RUN)
+		) {
+			postponed += 1;
+			continue;
+		}
+		const aggregates = new Map<string, RolloutAggregate>();
+		const lines = { first: new Set<string>(), later: new Set<string>() };
+		try {
+			for (const { entry, key } of files) {
+				const sent = key === sessionId ? lines.first : lines.later;
+				await parseRolloutFile({
+					file: entry.file,
+					path: entry.path,
+					emitRecord: (stream, data) => {
+						sent.add(String(data.id).slice(String(data.id).lastIndexOf(":")));
+						args.emitRecord(stream, data);
+					},
+					requested: new Map([["messages", scope]]),
+					rolloutAggregates: aggregates,
+					messagesSentThroughLine: 0,
+					priorCursor: undefined,
+					seed: undefined,
+					startOffset: 0,
+				});
+			}
+		} catch (error) {
+			// The next run tries again: no saved position has changed.
+			if (error instanceof RolloutSourceError) continue;
+			throw error;
+		}
+		const unchanged = files.every(({ cursor, entry }) =>
+			fileStillAtRolloutBoundary(entry.path, {
+				size: cursor.compressed_bytes ?? cursor.size_bytes,
+				mtimeMs: cursor.mtime_ms,
+			}),
+		);
+		if (!unchanged) continue;
+		for (const line of lines.later) {
+			if (!lines.first.has(line)) await args.deleteMessage(sessionId + line);
+		}
+		for (const { cursor, key } of files) {
+			if (key !== sessionId) cursor.old_keys = "moved";
+		}
+		const total = aggregates.get(sessionId);
+		if (total && !args.rolloutAggregates.has(sessionId))
+			args.rolloutAggregates.set(sessionId, total);
+	}
+	return postponed;
+}
+
+/** Each parse reports one file. Give a session the total of all its files,
+ *  including those this run did not have to read. */
+function addUpSessionFiles(args: ScanRolloutsArgs): void {
+	const counted = new Set<string>();
+	for (const cursor of Object.values(args.newFileCursors)) {
+		const id = cursor.session_id;
+		const total = id ? args.rolloutAggregates.get(id) : undefined;
+		if (!id || !total) continue;
+		if (!counted.has(id)) {
+			counted.add(id);
+			total.messageCount = 0;
+			total.functionCallCount = 0;
+		}
+		total.messageCount += cursor.message_count;
+		total.functionCallCount += cursor.function_call_count;
+		extendTimestampRange(total, cursor.first_ts);
+		extendTimestampRange(total, cursor.last_ts);
+	}
 }
 
 /**
@@ -2557,6 +2696,7 @@ export async function scanRollouts(
 		originalEmit(stream, data);
 	};
 
+	const settled = new Map<string, { file: string; path: string }>();
 	let totalRollouts = 0;
 	let parsedRollouts = 0;
 	let deferredFiles = 0;
@@ -2590,6 +2730,8 @@ export async function scanRollouts(
 					if (result === "parsed") {
 						parsedRollouts += 1;
 					}
+					if (result === "parsed" || result === "skipped")
+						settled.set(cursorKeyForEntry(entry), entry);
 					// A "parsed" file was just examined; a "skipped" file may still carry
 					// examined counts forward from a prior run's cursor — either way, the
 					// cursor at this key (fresh or carried-forward) is the source of truth.
@@ -2655,6 +2797,12 @@ export async function scanRollouts(
 		scanOutcome = "unreadable";
 		await reportRolloutSourceGap(args.requested, gap);
 	}
+	postponedFiles += await moveOldMessageKeys(
+		{ ...args, emitRecord: countingEmit },
+		[...priorPaths, ...Object.keys(args.newMtimes)],
+		settled,
+	);
+	addUpSessionFiles(args);
 	if (postponedFiles > 0) {
 		await reportPostponedRollouts(args.requested, postponedFiles);
 	}
@@ -2959,6 +3107,9 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 			? { source_line_count: sourceLines }
 			: {}),
 		...(v.all_calls_sent === true ? { all_calls_sent: true as const } : {}),
+		...(v.old_keys === "moved" || v.old_keys === "kept"
+			? { old_keys: v.old_keys }
+			: {}),
 		...(capturedSha !== null ? { captured_sha256: capturedSha } : {}),
 		...(v.jsonl_gaps !== undefined ? { jsonl_gaps: gaps } : {}),
 		...(compressedBytes !== null ? { compressed_bytes: compressedBytes } : {}),
@@ -3362,6 +3513,7 @@ function makeCodexEmitRecord(deps: {
 	resFilters: ReadonlyMap<string, ReadonlySet<string> | null>;
 }): {
 	counters: { total: number };
+	deleteMessage: (id: string) => Promise<void>;
 	emitRecord: (s: string, d: RecordData) => void;
 } {
 	const { emittedAt, resFilters } = deps;
@@ -3394,7 +3546,19 @@ function makeCodexEmitRecord(deps: {
 		});
 		counters.total += 1;
 	};
-	return { counters, emitRecord };
+	const deleteMessage = async (id: string): Promise<void> => {
+		emit({
+			type: "RECORD",
+			stream: "messages",
+			key: id,
+			data: { id },
+			emitted_at: emittedAt,
+			op: "delete",
+		});
+		counters.total += 1;
+		await waitForEmitDrain();
+	};
+	return { counters, deleteMessage, emitRecord };
 }
 
 // ─── main ───────────────────────────────────────────────────────────────
@@ -3457,7 +3621,7 @@ async function collect({
 
 	const nowIso = (): string => new Date().toISOString();
 	const emittedAt = nowIso();
-	const { counters, emitRecord } = makeCodexEmitRecord({
+	const { counters, deleteMessage, emitRecord } = makeCodexEmitRecord({
 		coverage,
 		emittedAt,
 		resFilters,
@@ -3562,6 +3726,7 @@ async function collect({
 			newFileCursors,
 			newMtimes,
 			requested,
+			deleteMessage,
 			emitRecord,
 			rolloutAggregates,
 			scanStartedAtMs,
