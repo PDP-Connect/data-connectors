@@ -592,6 +592,20 @@ export async function fetchAndParseGmcliMessages(
 
 export type GmcliInvoker = (args: readonly string[]) => Promise<GmcliResult>;
 
+/**
+ * The fingerprints a run may trust as "already sent". Versions up to 0.1.7
+ * also saved one for each message the runtime then withheld, and nothing in
+ * that state says which. State without the `sent_only` mark is therefore read
+ * as empty: every message in the current choice is sent once more under its
+ * own id, so the withheld ones arrive and the others are not duplicated.
+ */
+function sentFingerprints(state: unknown): unknown {
+	return (state as { sent_only?: unknown } | null | undefined)?.sent_only ===
+		true
+		? state
+		: undefined;
+}
+
 export async function collect(
 	{
 		state,
@@ -642,7 +656,7 @@ export async function collect(
 	// If conversation N fails, conversations before N keep their records
 	// and saved progress, N emits nothing, and the next run resumes by
 	// re-reading the archive with those fingerprints already saved.
-	const cursor = openFingerprintCursor(state.messages);
+	const cursor = openFingerprintCursor(sentFingerprints(state.messages));
 	// Prior fingerprints of records the runtime will withhold this run.
 	// They are merged back after the full-scan prune below so a withheld
 	// record is not pruned as if it had vanished (which would re-send an
@@ -692,7 +706,7 @@ export async function collect(
 				await emit({
 					type: "STATE",
 					stream: "messages",
-					cursor: { fingerprints: cursor.toState() },
+					cursor: { fingerprints: cursor.toState(), sent_only: true },
 				});
 			}
 		},
@@ -771,6 +785,7 @@ export async function collect(
 				...cursor.toState(),
 				...Object.fromEntries(withheldFingerprints),
 			},
+			sent_only: true,
 		},
 	});
 

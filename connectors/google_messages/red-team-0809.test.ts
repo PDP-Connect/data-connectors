@@ -679,3 +679,53 @@ test("a message withheld by a narrow grant arrives once widened, without re-send
 	);
 	assert.deepEqual(records(wideAgain, "messages"), []);
 });
+
+test("messages an older version marked as sent though the runtime withheld them arrive on the next sync", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
+	];
+	const archive = rowsAt("a", [1000, 2000]);
+	const first = await collectOnce(archiveInvoker(chats, archive));
+	const { fingerprints } = projectState(first).messages as {
+		fingerprints: Record<string, string>;
+	};
+	assert.equal(Object.keys(fingerprints).length, 2);
+
+	// State as versions up to 0.1.7 saved it: a bare fingerprint map that also
+	// lists messages the runtime dropped. Nothing in it says which ones.
+	const upgraded = await collectOnce(archiveInvoker(chats, archive), {
+		messages: { fingerprints },
+	});
+	assert.deepEqual(
+		idsOf(records(upgraded, "messages")),
+		new Set(["a_1000", "a_2000"]),
+		"every shared message is sent once more, the lost ones among them",
+	);
+
+	const next = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(upgraded),
+	);
+	assert.deepEqual(records(next, "messages"), [], "the re-send happens once");
+});
+
+test("an older saved state read under a narrow choice still sends the rest once the choice widens", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
+	];
+	const archive = rowsAt("a", [1000, 2000]);
+	const { fingerprints } = projectState(
+		await collectOnce(archiveInvoker(chats, archive)),
+	).messages as { fingerprints: Record<string, string> };
+	const narrow = await collectOnce(
+		archiveInvoker(chats, archive),
+		{ messages: { fingerprints } },
+		undefined,
+		(_stream, record) => record.id === "a_1000",
+	);
+	const wide = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(narrow),
+	);
+	assert.deepEqual(idsOf(records(wide, "messages")), new Set(["a_2000"]));
+});
