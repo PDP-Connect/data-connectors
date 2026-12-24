@@ -44,8 +44,7 @@ function parseWhatsAppChatFileForTest(
 	filename: string,
 	content: string,
 ): { messages: ParsedWhatsAppMessage[] } & WhatsAppChatSummary {
-	const summary = scanWhatsAppChatIdentity(
-		filename,
+	const summary = scanWhatsAppChatIdentity(filename, () =>
 		splitWhatsAppChatLines(content),
 	);
 	const messages: ParsedWhatsAppMessage[] = [];
@@ -337,8 +336,7 @@ test("pass 1 (scanWhatsAppChatIdentity): exactly messageCount === cap is accepte
 			"[6/5/24, 9:16:00 AM] Alice: two",
 			"[6/5/24, 9:17:00 AM] Alice: three",
 		].join("\n");
-		const summary = scanWhatsAppChatIdentity(
-			"export.txt",
+		const summary = scanWhatsAppChatIdentity("export.txt", () =>
 			splitWhatsAppChatLines(atCap),
 		);
 		assert.equal(
@@ -350,7 +348,9 @@ test("pass 1 (scanWhatsAppChatIdentity): exactly messageCount === cap is accepte
 		const overCap = `${atCap}\n[6/5/24, 9:18:00 AM] Alice: four`;
 		assert.throws(
 			() =>
-				scanWhatsAppChatIdentity("export.txt", splitWhatsAppChatLines(overCap)),
+				scanWhatsAppChatIdentity("export.txt", () =>
+					splitWhatsAppChatLines(overCap),
+				),
 			(err: unknown) => {
 				assert.ok(err instanceof WhatsAppMessageLimitExceededError);
 				return true;
@@ -452,8 +452,7 @@ test("bounded-memory oracle: scanWhatsAppChatIdentity never holds more than 1 me
 		// is a structural, compile-time guarantee, not just a runtime one.
 		// Confirmed here at the value level too: the returned object has no
 		// enumerable property whose value is an array sized by message count.
-		const summary = scanWhatsAppChatIdentity(
-			"export.txt",
+		const summary = scanWhatsAppChatIdentity("export.txt", () =>
 			generateChatLines(2_000_000),
 		);
 		assert.equal(summary.messageCount, 2_000_000);
@@ -634,17 +633,22 @@ test("streamWhatsAppChatLinesFromBytes matches splitWhatsAppChatLines across tin
 
 test("the date order comes from the whole file, or is said to be unknown", () => {
 	const orderOf = (...dates: string[]) =>
-		scanWhatsAppChatIdentity(
-			"chat.txt",
+		scanWhatsAppChatIdentity("chat.txt", () =>
 			dates.map((date) => `${date}, 14:05 - Ana: hi`),
 		).dateOrder;
 
 	// A date only one order allows, wherever it stands in the file.
 	assert.equal(orderOf("03/04/2024", "13/04/2024"), "day_first");
 	assert.equal(orderOf("3/4/24", "4/13/24"), "month_first");
-	// Read month first these would run May, June, January.
-	assert.equal(orderOf("05/04/24", "06/04/24", "01/05/24"), "day_first");
-	assert.equal(orderOf("4/5/24", "4/6/24", "5/1/24"), "month_first");
+	// Read the other way these would run back in time at each new month.
+	const months = ["05/04/24", "01/05/24", "06/05/24", "02/06/24"];
+	assert.equal(orderOf(...months), "day_first");
+	assert.equal(orderOf("4/5/24", "5/1/24", "5/6/24", "6/2/24"), "month_first");
+	// A single step back can be a message that arrived late.
+	assert.equal(orderOf("05/03/2024", "09/02/2024"), null);
+	assert.equal(orderOf("05/03/2024", "09/02/2024", "13/04/2024"), "day_first");
+	// No message is from before WhatsApp existed.
+	assert.equal(orderOf("24/05/06"), "year_first");
 	// Nothing decides.
 	assert.equal(orderOf("03/04/2024"), null);
 	assert.equal(orderOf("03/04/2024", "04/04/2024", "05/05/2024"), null);
@@ -659,4 +663,16 @@ test("the date order comes from the whole file, or is said to be unknown", () =>
 	assert.equal(orderOf(...april, "4/13/24"), "day_first");
 	// ... and does not decide one that shows nothing itself.
 	assert.equal(orderOf("05/06/24", "1/14/24", "05/07/24"), null);
+});
+
+test("a date that has not come yet shows the date order", (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 2, 10) });
+	const orderOf = (date: string) =>
+		scanWhatsAppChatIdentity("chat.txt", () => [`${date}, 14:05 - Ana: hi`])
+			.dateOrder;
+	assert.equal(orderOf("05/02/2026"), "day_first");
+	assert.equal(orderOf("02/05/2026"), "month_first");
+	assert.equal(orderOf("01/02/2026"), null);
+	// The phone's clock was wrong: both readings are still to come.
+	assert.equal(orderOf("01/02/2028"), null);
 });

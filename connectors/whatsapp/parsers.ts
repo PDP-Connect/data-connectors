@@ -125,6 +125,44 @@ export interface ParsedWhatsAppAttachment {
 	filename: string;
 }
 
+/** A message as chats are compared by: its time and text, without the author,
+ *  because the person who exports can rename a contact at any time. */
+export interface SampledMessage {
+	fingerprint: string;
+	/** `null` in samples saved by version 0.2.40, whose fingerprint is that of
+	 *  the message id. */
+	sent_at: string | null;
+}
+
+/** First and last message of a file, for each way to read its dates. */
+export type ChatPeriods = Record<
+	DateOrder,
+	{ first: string | null; last: string | null }
+>;
+
+/** What a file shows about which chat it is. */
+export interface ChatEvidence {
+	/** `null` when the file never shows it: its dates cannot be read. */
+	dateOrder: DateOrder | null;
+	/** Best-effort reconciliation lookup key — see deriveChatIdentityKey. */
+	identityKey: string;
+	periods: ChatPeriods;
+	/** Every message of this file that the saved chats have in their samples. */
+	recognised: ReadonlySet<string>;
+}
+
+/** The chats imported before, as far as reading a file needs them. */
+export interface SavedChats {
+	/** The date order that an earlier import of this chat showed. */
+	dateOrderOf: (chat: ChatEvidence) => DateOrder | null;
+	knownFingerprints: () => ReadonlySet<string>;
+}
+
+const NO_SAVED_CHATS: SavedChats = {
+	dateOrderOf: () => null,
+	knownFingerprints: () => new Set(),
+};
+
 /**
  * Aggregate-only summary of a chat export: everything validation.ts and
  * index.ts's chat-identity resolution need to know WITHOUT holding every
@@ -137,25 +175,19 @@ export interface ParsedWhatsAppAttachment {
  * pass (streamWhatsAppChatMessages) driven only after this summary's
  * chatId has been resolved through the persisted reconciliation cursor.
  */
-export interface WhatsAppChatSummary {
+export interface WhatsAppChatSummary extends ChatEvidence {
 	attachmentMessageCount: number;
 	/** Provisional chatId, derived directly from identityKey with no salt —
 	 *  the caller (index.ts) MUST resolve this through its persisted
 	 *  reconciliation-alias cursor (index.ts's openChatIdentityCursor) before
 	 *  treating it as final and driving streamWhatsAppChatMessages with it. */
 	chatId: string;
-	/** `null` when the file never shows it: its dates cannot be read. */
-	dateOrder: DateOrder | null;
 	firstSentAt: string | null;
-	/** Best-effort reconciliation lookup key — see deriveChatIdentityKey. */
-	identityKey: string;
 	lastSentAt: string | null;
 	messageCount: number;
-	/** Every fingerprint of this file the caller already knew, then a fixed-size
-	 *  UNIFORM RANDOM sample of all of them (reservoir sampling, not
-	 *  fixed-stride) — see scanWhatsAppChatIdentity's doc comment for why
-	 *  stride sampling was replaced. */
-	messageFingerprintSample: string[];
+	/** Fixed-size UNIFORM RANDOM sample of all messages (reservoir sampling, not
+	 *  fixed-stride) — see ReservoirSampler for why. */
+	messageSample: SampledMessage[];
 	/** Order-sensitive digest of all parsed messages, not of the random sample. */
 	transcriptDigest: string;
 	participants: string[];
@@ -187,6 +219,9 @@ export const WHATSAPP_ATTACHMENT_RE =
 //   Android: IMG-1.jpg (file attached)     iOS: <attached: 1-PHOTO.jpg>
 const ANDROID_ATTACHMENT_NAME_RE = /^[\u200e\u200f]*(.+) \([^()\n]+\)(?:\n|$)/;
 const IOS_ATTACHMENT_NAME_RE = /<[^<>:\n]+: ([^<>\n]+)>/;
+const INVISIBLE_MARKS_RE = /[\u200e\u200f]/g;
+const MERIDIEM_LETTER_RE = /[ap](?=\.?\s?m)/i;
+const NUMBER_RE = /\d+/g;
 const TXT_EXT_RE = /\.txt$/i;
 export const ZIP_EXT_RE = /\.zip$/i;
 const WHATSAPP_TITLE_PREFIX_RE = /^WhatsApp Chat - /;
@@ -308,16 +343,62 @@ function hashName({ author, sent_at, content }: MessageName): Hash {
 	return createHash("sha256").update(`${author}${sent_at}${content}`);
 }
 
+/**
+ * What a message is recognised by, as hashes that more text can be added to:
+ * the name its id is made of, and the same without the author, to compare chats.
+ */
+class MessageHashes {
+	private readonly name: Hash;
+	private readonly text: Hash;
+
+	constructor(name: Hash, text: Hash) {
+		this.name = name;
+		this.text = text;
+	}
+
+	static of(name: MessageName): MessageHashes {
+		return new MessageHashes(hashName(name), hashName({ ...name, author: "" }));
+	}
+
+	copy(): MessageHashes {
+		return new MessageHashes(this.name.copy(), this.text.copy());
+	}
+
+	addLine(line: string): void {
+		this.name.update(`\n${line}`);
+		this.text.update(`\n${line}`);
+	}
+
+	/** Equal messages have equal names; the count of those before tells them apart. */
+	nameKey(): string {
+		return this.name.copy().digest("hex");
+	}
+
+	nameFingerprint(occurrenceIndex: number): string {
+		return fingerprintOf(this.name, occurrenceIndex);
+	}
+
+	textFingerprint(): string {
+		return fingerprintOf(this.text, 0);
+	}
+}
+
 export function nowIso(): string {
 	return new Date().toISOString();
 }
 
 /** For the person: why a chat was not imported and what settles it. */
 export const DATE_ORDER_UNKNOWN =
-	"its dates can be read as day/month or as month/day, and nothing in the file shows which. To avoid storing wrong dates, nothing was imported. Export this chat again once it has a message from the 13th of a month or later.";
+	"its dates can be read as day/month or as month/day, and nothing in the file shows which. Unless an earlier import of the same chat showed it, nothing is imported, to avoid storing wrong dates. Export this chat again once it has a message from the 13th of a month or later.";
 
 /** Which comes first in this file's dates. One phone, so one per file. */
-export type DateOrder = "day_first" | "month_first";
+export type DateOrder = "day_first" | "month_first" | "year_first";
+
+export function isDateOrder(value: unknown): value is DateOrder {
+	return (
+		value === "day_first" || value === "month_first" || value === "year_first"
+	);
+}
 
 interface CalendarDate {
 	day: number;
@@ -342,12 +423,13 @@ function readDate(dateStr: string): Record<DateOrder, CalendarDate | null> {
 	const [a, b, c] = [Number(first), Number(second), Number(third)];
 	if (first.length === 4) {
 		const date = realDate(a, b, c);
-		return { day_first: date, month_first: date };
+		return { day_first: date, month_first: date, year_first: date };
 	}
 	const year = c >= 100 ? c : c + (c >= 70 ? 1900 : 2000);
 	return {
 		day_first: realDate(year, b, a),
 		month_first: realDate(year, a, b),
+		year_first: c < 100 ? realDate(2000 + a, b, c) : null,
 	};
 }
 
@@ -417,50 +499,158 @@ export function parseWhatsAppDateTime(
 	).toISOString();
 }
 
+/** WhatsApp has no message from before it existed, nor from the future. */
+const FIRST_WHATSAPP_YEAR = 2009;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Sortable; the time of day is not in it. */
+function dayNumber({ day, month, year }: CalendarDate): number {
+	return year * 10_000 + month * 100 + day;
+}
+
+/**
+ * How a file writes the start of its message lines. One phone wrote all of them
+ * in one go, so they are alike to the comma; a line that differs is text that
+ * someone pasted into a message. The first line of a file is always its own.
+ */
+class OwnLineStart {
+	private like: string | null = null;
+	/** Per number: is a single digit written with a zero? 12 does not show it. */
+	private readonly zeroed: (boolean | undefined)[] = [];
+
+	/** Whether no line was seen yet. */
+	get isNew(): boolean {
+		return this.like === null;
+	}
+
+	fits(start: string): boolean {
+		return (
+			this.like === null ||
+			(this.like === likeness(start) &&
+				zeroedNumbers(start).every(
+					(zeroed, i) =>
+						zeroed === undefined ||
+						this.zeroed[i] === undefined ||
+						zeroed === this.zeroed[i],
+				))
+		);
+	}
+
+	learn(start: string): void {
+		this.like ??= likeness(start);
+		for (const [i, zeroed] of zeroedNumbers(start).entries()) {
+			this.zeroed[i] ??= zeroed;
+		}
+	}
+}
+
+/** `[1/14/24, 3:04 PM] ` and `[12/1/24, 11:59 AM] ` start alike. */
+function likeness(start: string): string {
+	return start
+		.replace(INVISIBLE_MARKS_RE, "")
+		.replace(MERIDIEM_LETTER_RE, "?")
+		.replace(NUMBER_RE, (digits) => (digits.length > 2 ? "0000" : "0"));
+}
+
+function zeroedNumbers(start: string): (boolean | undefined)[] {
+	return (start.match(NUMBER_RE) ?? []).map((digits) => {
+		if (digits.length === 1) return false;
+		return digits.startsWith("0") ? true : undefined;
+	});
+}
+
 /**
  * Finds the one date order of a file. 03/04 alone says nothing; the file as a
- * whole usually does. Evidence against an order is a date it makes impossible
- * (13/04 has no month 13) or a step back in time, since an export runs forward.
- * A line that contradicts both orders is a quoted or late one and says nothing.
+ * whole usually does. First come dates that an order makes impossible: 13/04 has
+ * no month 13, and no message is from the future. Only then steps back in time,
+ * since an export runs forward; but a message can arrive late, so a single step
+ * settles nothing. Only the file's own message lines count: a line without an
+ * author may be text that someone wrote.
  */
 class DateOrderEvidence {
-	private readonly against = { day_first: 0, month_first: 0 };
+	private readonly own = new OwnLineStart();
+	private readonly impossible = { day_first: 0, month_first: 0, year_first: 0 };
+	private readonly stepsBack = { day_first: 0, month_first: 0 };
 	private readonly previous = { day_first: 0, month_first: 0 };
+	private readonly tomorrow: number;
 	private twoReadings = false;
-	private slashed = false;
 
-	push(dateStr: string): void {
+	constructor() {
+		const tomorrow = new Date(Date.now() + ONE_DAY_MS);
+		this.tomorrow = dayNumber({
+			day: tomorrow.getUTCDate(),
+			month: tomorrow.getUTCMonth() + 1,
+			year: tomorrow.getUTCFullYear(),
+		});
+	}
+
+	pushLine(line: string): void {
+		const head = readHead(line);
+		if (
+			head &&
+			nameOf(head) &&
+			(this.own.isNew || (head.author !== null && this.own.fits(head.start)))
+		) {
+			this.own.learn(head.start);
+			this.push(head.date);
+		}
+	}
+
+	private isPossible(date: CalendarDate | null): boolean {
+		return (
+			date !== null &&
+			date.year >= FIRST_WHATSAPP_YEAR &&
+			dayNumber(date) <= this.tomorrow
+		);
+	}
+
+	private push(dateStr: string): void {
 		const dates = readDate(dateStr);
-		const contradicts = (order: DateOrder): boolean => {
-			const date = dates[order] ?? dates.day_first ?? dates.month_first;
-			if (!date) {
-				return false;
-			}
-			const day = date.year * 10_000 + date.month * 100 + date.day;
-			const stepsBack = day < this.previous[order];
-			this.previous[order] = day;
-			return stepsBack || !dates[order];
+		const possible = {
+			day_first: this.isPossible(dates.day_first),
+			month_first: this.isPossible(dates.month_first),
+			year_first: this.isPossible(dates.year_first),
 		};
-		const day = contradicts("day_first");
-		const month = contradicts("month_first");
-		if (day !== month) {
-			this.against[day ? "day_first" : "month_first"] += 1;
+		const goesBack = (order: "day_first" | "month_first"): boolean => {
+			const date = dates[order] ?? dates.day_first ?? dates.month_first;
+			const day = date ? dayNumber(date) : this.previous[order];
+			const back = day < this.previous[order];
+			this.previous[order] = day;
+			return back && possible[order];
+		};
+		const back = {
+			day_first: goesBack("day_first"),
+			month_first: goesBack("month_first"),
+		};
+		// Impossible one way and a step back the other way: a line from elsewhere.
+		if (
+			(back.day_first && !possible.month_first) ||
+			(back.month_first && !possible.day_first)
+		) {
+			return;
+		}
+		for (const order of ["day_first", "month_first", "year_first"] as const) {
+			if (!possible[order]) this.impossible[order] += 1;
+		}
+		for (const order of ["day_first", "month_first"] as const) {
+			if (back[order]) this.stepsBack[order] += 1;
 		}
 		const { day_first: d, month_first: m } = dates;
-		if (d && m && d.day !== m.day) {
-			this.twoReadings = true;
-			this.slashed ||= dateStr.includes("/");
+		if (dateStr.includes("/") && d && m && d.day !== m.day) {
+			this.twoReadings ||= possible.day_first === possible.month_first;
 		}
 	}
 
 	/** `null`: the file has dates with two readings and nothing decides. */
 	decide(): DateOrder | null {
-		const { day_first: day, month_first: month } = this.against;
-		if (day !== month) {
-			return day < month ? "day_first" : "month_first";
-		}
+		const { day_first: day, month_first: month, year_first } = this.impossible;
+		if (year_first < Math.min(day, month)) return "year_first";
+		if (day !== month) return day < month ? "day_first" : "month_first";
 		// No language writes the month first with dots or dashes (Unicode CLDR).
-		return this.twoReadings && this.slashed ? null : "day_first";
+		if (!this.twoReadings) return "day_first";
+		const lead = this.stepsBack.month_first - this.stepsBack.day_first;
+		if (Math.abs(lead) < 2) return null;
+		return lead > 0 ? "day_first" : "month_first";
 	}
 }
 
@@ -731,7 +921,7 @@ interface RawWhatsAppMessage {
  * text can be thousands of lines long, so it is kept as a running hash.
  */
 interface ReplacedMessage {
-	nameHash: Hash;
+	hashes: MessageHashes;
 	sent_at: string;
 }
 
@@ -745,6 +935,8 @@ interface LineHead {
 	author: string | null;
 	content: string;
 	date: string;
+	/** The line up to its author or text: date, time and what is around them. */
+	start: string;
 	time: string;
 }
 
@@ -762,18 +954,20 @@ function readHead(line: string): LineHead | null {
 		return null;
 	}
 	const [, open, date = "", time = "", close, gap = "", text = ""] = match;
+	const start = line.slice(0, line.length - text.length);
 	const authored = AUTHORED_RE.exec(text);
 	if (authored && (open || !quotesItsFirstColon(text))) {
 		return {
 			author: (authored[1] ?? "").trim(),
 			content: authored[2] ?? "",
 			date,
+			start,
 			time,
 		};
 	}
 	// Text that merely starts with a date is no line of its own.
 	return text && ((open && close) || SPACED_DASH_RE.test(gap))
-		? { author: null, content: text, date, time }
+		? { author: null, content: text, date, start, time }
 		: null;
 }
 
@@ -784,6 +978,7 @@ function readNamingHead(line: string): LineHead | null {
 				author: (match[3] ?? "").trim(),
 				content: match[4] ?? "",
 				date: match[1] ?? "",
+				start: "",
 				time: match[2] ?? "",
 			}
 		: null;
@@ -798,6 +993,13 @@ function nameOf(head: LineHead): MessageName | null {
 		: null;
 }
 
+/** A line kept back: more text of the message above, or a message whose place
+ *  in time only the next message proves. */
+interface HeldLine {
+	line: string;
+	message?: { head: LineHead; name: MessageName; sentAt: string };
+}
+
 /**
  * Incremental line-consumption core: recognizes message boundaries
  * (timestamped lines) vs. continuation lines (folded into the current
@@ -805,16 +1007,32 @@ function nameOf(head: LineHead): MessageName | null {
  * -- either because the NEXT timestamped line started (mid-stream) or EOF
  * was reached (finish). Holds at most ONE pending message at a time -- never
  * an array sized by message count.
+ *
+ * A line that version 0.2.40 took for text of the message above becomes a
+ * message only when that is proven, because the stored message it was part of is
+ * then deleted. It must be written like the file's own lines. Without an author
+ * it could still be a plan someone wrote down, so its time must also lie between
+ * the messages before and after it.
  */
 class RawWhatsAppLineReader {
 	private current: RawWhatsAppMessage | null = null;
 	private currentHadName = false;
+	/** `null` when the current message is no proof of where in time we are. */
+	private currentSentAt: string | null = null;
+	private held: HeldLine[] = [];
 	private replaced: ReplacedMessage | null = null;
+	private readonly dateOrder: DateOrder | null;
+	private readonly own = new OwnLineStart();
 	readonly participants = new Set<string>();
 	/** As version 0.2.40 listed them: saved chat identities are made of these. */
 	readonly namingParticipants = new Set<string>();
 
-	pushLine(line: string): CompletedMessages | null {
+	/** With no known date order no line's place in time can be proven. */
+	constructor(dateOrder: DateOrder | null) {
+		this.dateOrder = dateOrder;
+	}
+
+	pushLine(line: string): CompletedMessages[] {
 		// A line can have a message's shape yet carry an impossible date (31/02,
 		// year < 1970). Stamping nowIso() there would date the message to the
 		// run -- non-deterministic, and `sent_at` is the manifest's semantic-time
@@ -825,56 +1043,172 @@ class RawWhatsAppLineReader {
 		const head = readHead(line) ?? namingHead;
 		const name = storedName ?? (head && nameOf(head));
 		if (!(head && name)) {
-			if (this.current && line.trim()) {
-				this.current.content += `\n${line}`;
-				this.current.name.content += `\n${line}`;
-				this.replaced?.nameHash.update(`\n${line}`);
-			}
-			return null;
+			this.pushText(line);
+			return [];
 		}
+		const isOwn = this.own.fits(head.start);
+		const sentAt =
+			isOwn && this.dateOrder
+				? parseWhatsAppDateTime(head.date, head.time, this.dateOrder)
+				: null;
+		if (!storedName && this.current && !(isOwn && head.author !== null)) {
+			if (sentAt) this.held.push({ line, message: { head, name, sentAt } });
+			else this.pushText(line);
+			return [];
+		}
+		if (isOwn) this.own.learn(head.start);
+		return [
+			...this.settleHeld(sentAt),
+			this.begin(line, head, name, storedName !== null, sentAt),
+		];
+	}
+
+	/** Nothing follows the held lines, so they stay text of the last message. An
+	 *  earlier export may have ended before any of them and stored that message
+	 *  without them; its whole text is in this one, so that record can go. */
+	finish(): CompletedMessages[] {
+		const shorter: CompletedMessages[] = [];
+		for (const { line, message } of this.held) {
+			if (message && this.current) {
+				const { name } = this.current;
+				shorter.push(
+					{ message: null, replaced: this.copyOfReplaced() },
+					{
+						message: null,
+						replaced: { hashes: MessageHashes.of(name), sent_at: name.sent_at },
+					},
+				);
+			}
+			this.appendText(line);
+		}
+		return [...shorter, { message: this.current, replaced: this.replaced }];
+	}
+
+	/** An export that ended between the held lines stored them as text of the
+	 *  current message. Below a message that version 0.2.40 knew, `replaced` has
+	 *  those records already. */
+	private recordsOfShorterExports(
+		held: readonly HeldLine[],
+	): CompletedMessages[] {
+		if (!this.current || this.currentHadName) return [];
+		const { name } = this.current;
+		const hashes = MessageHashes.of(name);
+		return held.flatMap(({ line }, i) => {
+			if (line.trim()) hashes.addLine(line);
+			const mayEndHere = held[i + 1]?.message ?? i === held.length - 1;
+			const replaced = { hashes: hashes.copy(), sent_at: name.sent_at };
+			return mayEndHere ? [{ message: null, replaced }] : [];
+		});
+	}
+
+	private copyOfReplaced(): ReplacedMessage | null {
+		return (
+			this.replaced && {
+				...this.replaced,
+				hashes: this.replaced.hashes.copy(),
+			}
+		);
+	}
+
+	private pushText(line: string): void {
+		if (this.held.length > 0) this.held.push({ line });
+		else this.appendText(line);
+	}
+
+	private appendText(line: string): void {
+		if (this.current && line.trim()) {
+			this.current.content += `\n${line}`;
+			this.current.name.content += `\n${line}`;
+			this.replaced?.hashes.addLine(line);
+		}
+	}
+
+	/** `next`: when the message after the held lines was sent. */
+	private settleHeld(next: string | null): CompletedMessages[] {
+		const { currentSentAt: before, held } = this;
+		this.held = [];
+		const between = held.filter(
+			({ message }) =>
+				message &&
+				before !== null &&
+				next !== null &&
+				before <= message.sentAt &&
+				message.sentAt <= next,
+		);
+		const times = between.map(({ message }) => message?.sentAt ?? "");
+		const runForward = times.every((time, i) => time >= (times[i - 1] ?? ""));
+		const messages = new Set(runForward ? between : []);
+		const completed: CompletedMessages[] =
+			messages.size > 0 ? this.recordsOfShorterExports(held) : [];
+		for (const heldLine of held) {
+			const { line, message } = heldLine;
+			if (message && messages.has(heldLine)) {
+				const { head, name, sentAt } = message;
+				completed.push(this.begin(line, head, name, false, sentAt));
+			} else {
+				this.appendText(line);
+			}
+		}
+		return completed;
+	}
+
+	/** Starts the message of this line; what it ends is complete. */
+	private begin(
+		line: string,
+		head: LineHead,
+		name: MessageName,
+		hadName: boolean,
+		sentAt: string | null,
+	): CompletedMessages {
 		const completed: CompletedMessages = {
 			message: this.current,
 			replaced: null,
 		};
-		if (storedName) {
+		if (hadName) {
 			completed.replaced = this.replaced;
 			this.replaced = null;
-			this.namingParticipants.add(storedName.author);
+			this.namingParticipants.add(name.author);
 		} else {
 			// An earlier, shorter export may have ended right here.
-			completed.replaced = this.replaced && {
-				...this.replaced,
-				nameHash: this.replaced.nameHash.copy(),
-			};
+			completed.replaced = this.copyOfReplaced();
 			if (!this.replaced && this.currentHadName && this.current) {
-				const { name } = this.current;
-				this.replaced = { nameHash: hashName(name), sent_at: name.sent_at };
+				const { name: above } = this.current;
+				this.replaced = {
+					hashes: MessageHashes.of(above),
+					sent_at: above.sent_at,
+				};
 			}
-			this.replaced?.nameHash.update(`\n${line}`);
+			this.replaced?.hashes.addLine(line);
 		}
 		if (head.author !== null) this.participants.add(head.author);
-		this.current = { ...head, name: { ...name } };
-		this.currentHadName = storedName !== null;
-		return completed;
-	}
-
-	finish(): CompletedMessages {
-		const completed = { message: this.current, replaced: this.replaced };
-		this.current = null;
-		this.replaced = null;
+		const { author, content, date, time } = head;
+		this.current = { author, content, date, name: { ...name }, time };
+		this.currentHadName = hadName;
+		this.currentSentAt = sentAt;
 		return completed;
 	}
 }
 
-/** Counts equal messages, so each of them gets its own name. */
-class OccurrenceCounter {
-	private readonly seen = new Map<string, number>();
+/** Gives each message of a file its fingerprint. Equal messages are counted, so
+ *  each of them gets its own. */
+class MessageNames {
+	private readonly messages = new Map<string, number>();
+	private readonly replaced = new Map<string, number>();
 
-	fingerprint(nameHash: Hash): string {
-		const key = nameHash.copy().digest("hex");
-		const occurrenceIndex = this.seen.get(key) ?? 0;
-		this.seen.set(key, occurrenceIndex + 1);
-		return fingerprintOf(nameHash, occurrenceIndex);
+	message(hashes: MessageHashes): string {
+		const key = hashes.nameKey();
+		const before = this.messages.get(key) ?? 0;
+		this.messages.set(key, before + 1);
+		return hashes.nameFingerprint(before);
+	}
+
+	/** What an earlier import called a record that is now replaced: it followed
+	 *  the messages seen so far. */
+	replacedRecord(hashes: MessageHashes): string {
+		const key = hashes.nameKey();
+		const before = this.replaced.get(key) ?? 0;
+		this.replaced.set(key, before + 1);
+		return hashes.nameFingerprint((this.messages.get(key) ?? 0) + before);
 	}
 }
 
@@ -939,43 +1273,47 @@ export function sampleUniform<T>(items: readonly T[], capacity: number): T[] {
  *  timestamps, counters, reservoir sample) exists in exactly one place. */
 class ChatIdentityAccumulator {
 	private readonly maxMessageCount = resolveMaxMessageCount();
-	private readonly occurrences = new OccurrenceCounter();
-	private readonly replacedOccurrences = new OccurrenceCounter();
-	private readonly dateOrder = new DateOrderEvidence();
+	private readonly names = new MessageNames();
 	private readonly recognised = new Set<string>();
-	private readonly fingerprintSampler = new ReservoirSampler<string>(
+	private readonly messageSampler = new ReservoirSampler<SampledMessage>(
 		MESSAGE_FINGERPRINT_SAMPLE_SIZE,
 	);
 	private readonly transcriptHash = createHash("sha256");
 	private messageCount = 0;
 	private attachmentMessageCount = 0;
-	private readonly range: Record<
-		DateOrder,
-		{ first: string | null; last: string | null }
-	> = {
+	private readonly periods: ChatPeriods = {
 		day_first: { first: null, last: null },
 		month_first: { first: null, last: null },
+		year_first: { first: null, last: null },
 	};
+	private readonly dateOrder: DateOrder | null;
 	private readonly knownFingerprints: ReadonlySet<string>;
 
-	constructor(knownFingerprints: ReadonlySet<string>) {
+	constructor(
+		dateOrder: DateOrder | null,
+		knownFingerprints: ReadonlySet<string>,
+	) {
+		this.dateOrder = dateOrder;
 		this.knownFingerprints = knownFingerprints;
 	}
 
-	private recognise(fingerprint: string): void {
-		if (this.knownFingerprints.has(fingerprint)) {
-			this.recognised.add(fingerprint);
+	private recognise(...fingerprints: string[]): void {
+		for (const fingerprint of fingerprints) {
+			if (this.knownFingerprints.has(fingerprint)) {
+				this.recognised.add(fingerprint);
+			}
 		}
 	}
 
-	push(completed: CompletedMessages | null): void {
-		if (completed?.replaced) {
-			this.recognise(
-				this.replacedOccurrences.fingerprint(completed.replaced.nameHash),
-			);
-		}
-		if (completed?.message) {
-			this.pushMessage(completed.message);
+	push(completed: readonly CompletedMessages[]): void {
+		for (const { message, replaced } of completed) {
+			if (replaced) {
+				this.recognise(
+					this.names.replacedRecord(replaced.hashes),
+					replaced.hashes.textFingerprint(),
+				);
+			}
+			if (message) this.pushMessage(message);
 		}
 	}
 
@@ -990,24 +1328,29 @@ class ChatIdentityAccumulator {
 		if (WHATSAPP_ATTACHMENT_RE.test(message.content)) {
 			this.attachmentMessageCount += 1;
 		}
-		this.dateOrder.push(message.date);
-		for (const order of ["day_first", "month_first"] as const) {
-			const range = this.range[order];
+		for (const order of ["day_first", "month_first", "year_first"] as const) {
+			const period = this.periods[order];
 			const sentAt = parseWhatsAppDateTime(message.date, message.time, order);
-			if (sentAt && (range.first === null || sentAt < range.first)) {
-				range.first = sentAt;
+			if (sentAt && (period.first === null || sentAt < period.first)) {
+				period.first = sentAt;
 			}
-			if (sentAt && (range.last === null || sentAt > range.last)) {
-				range.last = sentAt;
+			if (sentAt && (period.last === null || sentAt > period.last)) {
+				period.last = sentAt;
 			}
 		}
 		const { author, content, sent_at } = message.name;
 		this.transcriptHash
 			.update(JSON.stringify([author, sent_at, content]))
 			.update("\n");
-		const fingerprint = this.occurrences.fingerprint(hashName(message.name));
-		this.recognise(fingerprint);
-		this.fingerprintSampler.push(fingerprint);
+		const hashes = MessageHashes.of(message.name);
+		const fingerprint = hashes.textFingerprint();
+		this.recognise(this.names.message(hashes), fingerprint);
+		this.messageSampler.push({
+			fingerprint,
+			sent_at:
+				this.dateOrder &&
+				parseWhatsAppDateTime(message.date, message.time, this.dateOrder),
+		});
 	}
 
 	toSummary(
@@ -1020,35 +1363,39 @@ class ChatIdentityAccumulator {
 				? [...reader.namingParticipants]
 				: participants,
 		);
-		const dateOrder = this.dateOrder.decide();
-		const range = dateOrder && this.range[dateOrder];
+		const { dateOrder, periods, recognised } = this;
+		const period = dateOrder && periods[dateOrder];
 		return {
 			attachmentMessageCount: this.attachmentMessageCount,
 			chatId: mintChatId(identityKey, ""),
 			dateOrder,
-			firstSentAt: range?.first ?? null,
+			firstSentAt: period?.first ?? null,
 			identityKey,
-			lastSentAt: range?.last ?? null,
+			lastSentAt: period?.last ?? null,
 			messageCount: this.messageCount,
-			messageFingerprintSample: [
-				...new Set([...this.recognised, ...this.fingerprintSampler.toArray()]),
-			],
-			transcriptDigest: this.transcriptHash.digest("hex"),
+			messageSample: this.messageSampler.toArray(),
 			participants,
+			periods,
+			recognised,
+			transcriptDigest: this.transcriptHash.digest("hex"),
 			title: whatsappChatTitleFromFilename(filename),
 		};
 	}
 }
 
 /**
- * Pass 1 of 2: a single streaming read that determines chat identity and
- * summary aggregates WITHOUT holding every message in memory. Bounded
- * state only (see ChatIdentityAccumulator): a Set of participant names
- * (realistically a few hundred entries at most, even for a large group), a
- * running min/max timestamp, a few counters, and a fixed-size reservoir
- * sample of message fingerprints. The message-count policy cap
- * (WhatsAppMessageLimitExceededError) is enforced here too, since this
+ * Pass 1 of 2: determines chat identity and summary aggregates WITHOUT holding
+ * every message in memory. Bounded state only (see ChatIdentityAccumulator): a
+ * Set of participant names (realistically a few hundred entries at most, even
+ * for a large group), a running min/max timestamp, a few counters, and a
+ * fixed-size reservoir sample of message fingerprints. The message-count policy
+ * cap (WhatsAppMessageLimitExceededError) is enforced here too, since this
  * pass already visits every message.
+ *
+ * The file is read once for its date order and once more to read its messages,
+ * because which lines are messages depends on when they were sent. A file that
+ * does not show its order is read again with the order that an earlier import of
+ * the same chat showed. `readLines` starts at the first line on each call.
  *
  * Message ids assigned during this pass use the PROVISIONAL chatId (see
  * WhatsAppChatSummary.chatId) -- fine for fingerprinting (the fingerprint
@@ -1057,42 +1404,62 @@ class ChatIdentityAccumulator {
  * (streamWhatsAppChatMessages), which is only ever driven with the FINAL,
  * reconciled chatId.
  *
- * `knownFingerprints` are the ones saved for already imported chats. A random
- * sample of a long chat seldom hits a second random sample of the same chat,
- * so every message is checked against them.
+ * A random sample of a long chat seldom hits a second random sample of the same
+ * chat, so every message is checked against the fingerprints saved for `saved`.
  */
 export function scanWhatsAppChatIdentity(
 	filename: string,
-	lines: Iterable<string>,
-	knownFingerprints: ReadonlySet<string> = new Set(),
+	readLines: () => Iterable<string>,
+	saved: SavedChats = NO_SAVED_CHATS,
 ): WhatsAppChatSummary {
-	const accumulator = new ChatIdentityAccumulator(knownFingerprints);
-	const reader = new RawWhatsAppLineReader();
-	for (const line of lines) {
-		accumulator.push(reader.pushLine(line));
+	const known = saved.knownFingerprints();
+	const summarize = (dateOrder: DateOrder | null): WhatsAppChatSummary => {
+		const accumulator = new ChatIdentityAccumulator(dateOrder, known);
+		const reader = new RawWhatsAppLineReader(dateOrder);
+		for (const line of readLines()) {
+			accumulator.push(reader.pushLine(line));
+		}
+		accumulator.push(reader.finish());
+		return accumulator.toSummary(filename, reader);
+	};
+	const evidence = new DateOrderEvidence();
+	for (const line of readLines()) {
+		evidence.pushLine(line);
 	}
-	accumulator.push(reader.finish());
-	return accumulator.toSummary(filename, reader);
+	const summary = summarize(evidence.decide());
+	const savedOrder = summary.dateOrder ? null : saved.dateOrderOf(summary);
+	return savedOrder ? summarize(savedOrder) : summary;
 }
 
 /**
  * Async-iterable variant of scanWhatsAppChatIdentity, for a file-backed
  * line source (e.g. node:readline over fs.createReadStream) instead of a
- * pre-materialized string's lines. Shares ChatIdentityAccumulator with the
- * sync variant above -- only the loop's iteration protocol differs.
+ * pre-materialized string's lines. Only the loops' iteration protocol differs.
  */
 export async function scanWhatsAppChatIdentityStream(
 	filename: string,
-	lines: AsyncIterable<string>,
-	knownFingerprints: ReadonlySet<string> = new Set(),
+	readLines: () => AsyncIterable<string>,
+	saved: SavedChats = NO_SAVED_CHATS,
 ): Promise<WhatsAppChatSummary> {
-	const accumulator = new ChatIdentityAccumulator(knownFingerprints);
-	const reader = new RawWhatsAppLineReader();
-	for await (const line of lines) {
-		accumulator.push(reader.pushLine(line));
+	const known = saved.knownFingerprints();
+	const summarize = async (
+		dateOrder: DateOrder | null,
+	): Promise<WhatsAppChatSummary> => {
+		const accumulator = new ChatIdentityAccumulator(dateOrder, known);
+		const reader = new RawWhatsAppLineReader(dateOrder);
+		for await (const line of readLines()) {
+			accumulator.push(reader.pushLine(line));
+		}
+		accumulator.push(reader.finish());
+		return accumulator.toSummary(filename, reader);
+	};
+	const evidence = new DateOrderEvidence();
+	for await (const line of readLines()) {
+		evidence.pushLine(line);
 	}
-	accumulator.push(reader.finish());
-	return accumulator.toSummary(filename, reader);
+	const summary = await summarize(evidence.decide());
+	const savedOrder = summary.dateOrder ? null : saved.dateOrderOf(summary);
+	return savedOrder ? summarize(savedOrder) : summary;
 }
 
 /** One step of pass 2. `replaced` is what version 0.2.40 stored in place of
@@ -1116,8 +1483,7 @@ export type WhatsAppChatStep =
  */
 class ChatMessageSteps {
 	private readonly maxMessageCount = resolveMaxMessageCount();
-	private readonly occurrences = new OccurrenceCounter();
-	private readonly replacedOccurrences = new OccurrenceCounter();
+	private readonly names = new MessageNames();
 	private messageCount = 0;
 	private readonly chatId: string;
 	private readonly dateOrder: DateOrder;
@@ -1127,27 +1493,24 @@ class ChatMessageSteps {
 		this.dateOrder = dateOrder;
 	}
 
-	from(completed: CompletedMessages | null): WhatsAppChatStep[] {
-		const steps: WhatsAppChatStep[] = [];
-		if (completed?.replaced) {
-			const fingerprint = this.replacedOccurrences.fingerprint(
-				completed.replaced.nameHash,
-			);
-			steps.push({
-				kind: "replaced",
-				message: {
-					id: `${this.chatId}:${fingerprint}`,
-					sent_at: completed.replaced.sent_at,
-				},
-			});
-		}
-		if (completed?.message) {
-			steps.push({
-				kind: "message",
-				message: this.finishMessage(completed.message),
-			});
-		}
-		return steps;
+	from(completed: readonly CompletedMessages[]): WhatsAppChatStep[] {
+		return completed.flatMap(({ message, replaced }) => {
+			const steps: WhatsAppChatStep[] = [];
+			if (replaced) {
+				const fingerprint = this.names.replacedRecord(replaced.hashes);
+				steps.push({
+					kind: "replaced",
+					message: {
+						id: `${this.chatId}:${fingerprint}`,
+						sent_at: replaced.sent_at,
+					},
+				});
+			}
+			if (message) {
+				steps.push({ kind: "message", message: this.finishMessage(message) });
+			}
+			return steps;
+		});
 	}
 
 	private finishMessage(raw: RawWhatsAppMessage): ParsedWhatsAppMessage {
@@ -1162,7 +1525,7 @@ class ChatMessageSteps {
 			author: raw.author,
 			content: raw.content,
 			has_attachment: WHATSAPP_ATTACHMENT_RE.test(raw.content),
-			id: `${this.chatId}:${this.occurrences.fingerprint(hashName(raw.name))}`,
+			id: `${this.chatId}:${this.names.message(MessageHashes.of(raw.name))}`,
 			sent_at:
 				parseWhatsAppDateTime(raw.date, raw.time, this.dateOrder) ??
 				raw.name.sent_at,
@@ -1188,7 +1551,7 @@ export function streamWhatsAppChatMessages(
 	onStep: (step: WhatsAppChatStep) => void,
 ): void {
 	const steps = new ChatMessageSteps(chatId, dateOrder);
-	const reader = new RawWhatsAppLineReader();
+	const reader = new RawWhatsAppLineReader(dateOrder);
 	for (const line of lines) {
 		steps.from(reader.pushLine(line)).forEach(onStep);
 	}
@@ -1209,7 +1572,7 @@ export async function streamWhatsAppChatMessagesAsync(
 	onStep: (step: WhatsAppChatStep) => Promise<void> | void,
 ): Promise<void> {
 	const steps = new ChatMessageSteps(chatId, dateOrder);
-	const reader = new RawWhatsAppLineReader();
+	const reader = new RawWhatsAppLineReader(dateOrder);
 	for await (const line of lines) {
 		for (const step of steps.from(reader.pushLine(line))) {
 			await onStep(step);

@@ -149,11 +149,13 @@ function buildValidationFromSummary(
 		status = "duplicate";
 	} else if (summary.messageCount === 0) {
 		status = "empty";
-	} else if (summary.dateOrder === null) {
-		status = "unsupported";
 	}
 
 	const warnings: string[] = [];
+	if (summary.dateOrder === null) {
+		// No refusal: only the import knows whether this chat was seen before.
+		warnings.push(`This chat may not be imported: ${DATE_ORDER_UNKNOWN}`);
+	}
 	if (attachmentCount > 0 && mediaFileCount > 0) {
 		warnings.push(
 			"This export includes media files. They will be imported as WhatsApp attachment records.",
@@ -183,10 +185,7 @@ function buildValidationFromSummary(
 			referenced_media_files: attachmentCount,
 			status: mediaCoverageStatus(mediaFileCount, attachmentCount),
 		},
-		remediation:
-			status === "unsupported"
-				? `This chat cannot be imported yet: ${DATE_ORDER_UNKNOWN}`
-				: remediationFor(status),
+		remediation: remediationFor(status),
 		source_identity:
 			summary.messageCount > 0
 				? {
@@ -258,7 +257,7 @@ export function validateWhatsAppChatExportArtifact(
 	try {
 		summary = scanWhatsAppChatIdentity(
 			artifact.chatFileName,
-			artifact.chatLines(),
+			artifact.chatLines,
 		);
 	} catch (err) {
 		if (err instanceof WhatsAppMessageLimitExceededError) {
@@ -371,7 +370,7 @@ function parseZipArtifactSummary(
 	try {
 		const summary = scanWhatsAppChatIdentity(
 			artifact.chatFileName,
-			artifact.chatLines(),
+			artifact.chatLines,
 		);
 		return {
 			format: artifact.format,
@@ -387,10 +386,10 @@ function parseZipArtifactSummary(
 }
 
 /**
- * Streams lines from disk once, doing two things per line: feeding the
- * identity-scan accumulator (scanWhatsAppChatIdentityStream) AND checking
+ * Streams lines from disk, doing two things per line: feeding the
+ * identity scan (scanWhatsAppChatIdentityStream) AND checking
  * the format sniff (looksLikeWhatsAppChatExport), so this never needs a
- * second pass or a separate "peek the first N bytes" read. Distinguishes
+ * separate "peek the first N bytes" read. Distinguishes
  * "never looked like a WhatsApp export at all" (null -> unsupported,
  * matching the buffer path's pre-parse sniff gate in
  * extractWhatsAppChatArtifact) from "looked like one but zero messages
@@ -416,17 +415,16 @@ async function parseTextArtifactSummary(
 			yield line;
 		}
 	}
-	const stream = createReadStream(path, { encoding: "utf8" });
-	const lines = createInterface({
-		crlfDelay: Number.POSITIVE_INFINITY,
-		input: stream,
-	});
+	const readLines = () =>
+		sniffedLines(
+			createInterface({
+				crlfDelay: Number.POSITIVE_INFINITY,
+				input: createReadStream(path, { encoding: "utf8" }),
+			}),
+		);
 	let summary: WhatsAppChatSummary;
 	try {
-		summary = await scanWhatsAppChatIdentityStream(
-			displayFileName,
-			sniffedLines(lines),
-		);
+		summary = await scanWhatsAppChatIdentityStream(displayFileName, readLines);
 	} catch (err) {
 		if (err instanceof WhatsAppMessageLimitExceededError) {
 			return "too_large";

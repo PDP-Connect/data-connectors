@@ -45,14 +45,18 @@ import {
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import {
 	attachmentNamesIn,
+	type ChatEvidence,
 	DATE_ORDER_UNKNOWN,
 	type DateOrder,
 	extractWhatsAppChatArtifactFromFile,
+	isDateOrder,
 	looksLikeWhatsAppChatExport,
 	mintChatId,
 	nowIso,
 	type ParsedWhatsAppAttachment,
 	type ParsedWhatsAppMessage,
+	type SampledMessage,
+	type SavedChats,
 	sampleUniform,
 	scanWhatsAppChatIdentity,
 	scanWhatsAppChatIdentityStream,
@@ -525,7 +529,7 @@ function testOnlyTxtToctouBarrier(): void {
  */
 async function parseTxtExportFile(
 	fileName: string,
-	knownFingerprints: ReadonlySet<string>,
+	savedChats: SavedChats,
 ): Promise<TxtParseOutcome> {
 	if (statSync(fileName).size === 0) {
 		return { kind: "empty" };
@@ -546,8 +550,8 @@ async function parseTxtExportFile(
 	try {
 		const summary = await scanWhatsAppChatIdentityStream(
 			basename(fileName),
-			sniffedLines(pinnedFdLines(fd)),
-			knownFingerprints,
+			() => sniffedLines(pinnedFdLines(fd)),
+			savedChats,
 		);
 		if (!sawExportShapedLine || summary.messageCount === 0) {
 			closeSource();
@@ -644,7 +648,7 @@ async function parseZipExportOutcome(
 	exportOrdinal: number,
 	exportTotal: number,
 	skipStream: string,
-	knownFingerprints: ReadonlySet<string>,
+	savedChats: SavedChats,
 ): Promise<ParseExportOutcome> {
 	const zipResult = await parseZipExportFile(
 		fileName,
@@ -656,6 +660,7 @@ async function parseZipExportOutcome(
 	if (!zipResult.source) {
 		return { closeSource: zipResult.closeSource, result: null };
 	}
+	const { fileTitle, linesForPass } = zipResult.source;
 	// The zip path's identity scan runs over the already-bounded,
 	// already-in-memory chat text (see parseZipExportFile) -- cheap to
 	// re-split for pass 1 here, since it never re-reads the archive.
@@ -665,9 +670,9 @@ async function parseZipExportOutcome(
 	let summary: WhatsAppChatSummary;
 	try {
 		summary = scanWhatsAppChatIdentity(
-			zipResult.source.fileTitle,
-			zipResult.source.linesForPass() as Iterable<string>,
-			knownFingerprints,
+			fileTitle,
+			linesForPass as () => Iterable<string>,
+			savedChats,
 		);
 	} catch (err) {
 		zipResult.closeSource();
@@ -706,9 +711,9 @@ async function parseTxtExportOutcome(
 	exportOrdinal: number,
 	exportTotal: number,
 	skipStream: string,
-	knownFingerprints: ReadonlySet<string>,
+	savedChats: SavedChats,
 ): Promise<ParseExportOutcome> {
-	const txtOutcome = await parseTxtExportFile(fileName, knownFingerprints);
+	const txtOutcome = await parseTxtExportFile(fileName, savedChats);
 	const noopClose = () => undefined;
 	if (txtOutcome.kind === "empty") {
 		return skipParseExport(
@@ -759,7 +764,7 @@ async function parseExportFile(
 	exportOrdinal: number,
 	exportTotal: number,
 	skipStream: string,
-	knownFingerprints: ReadonlySet<string>,
+	savedChats: SavedChats,
 ): Promise<ParseExportOutcome> {
 	await progress(
 		`Reading WhatsApp export ${exportOrdinal} of ${exportTotal}.`,
@@ -777,7 +782,7 @@ async function parseExportFile(
 					exportOrdinal,
 					exportTotal,
 					skipStream,
-					knownFingerprints,
+					savedChats,
 				)
 			: await parseTxtExportOutcome(
 					fileName,
@@ -785,7 +790,7 @@ async function parseExportFile(
 					exportOrdinal,
 					exportTotal,
 					skipStream,
-					knownFingerprints,
+					savedChats,
 				);
 	} catch (err) {
 		if ((err as { code?: string })?.code === "ENOENT") {
@@ -986,22 +991,20 @@ function openWhatsAppCursors(
 //
 // This cursor instead keeps a list of ALIASES per identityKey. Each alias
 // remembers the chatId it was minted for AND a bounded sample of message
-// CONTENT fingerprints (see parsers.ts's messageContentFingerprint) already
+// fingerprints (time and text, see parsers.ts's SampledMessage) already
 // seen under that chatId. Resolving a new export:
-//   1. Compute this export's own message content fingerprints.
-//   2. For each existing alias under this identityKey, check for ANY
-//      fingerprint overlap with the alias's stored sample.
-//   3. Overlap found -> STRONG match (some message content is provably the
-//      same as a prior run) -> reuse that alias's chatId. This is the
+//   1. Compute this export's own message fingerprints.
+//   2. For each existing alias, count how much of its stored sample this
+//      export has.
+//   3. Several messages, and most of the sample that falls in this export's
+//      period -> STRONG match -> reuse that alias's chatId. This is the
 //      common re-export case: filename changed, date range changed, but
 //      the chat's actual message content overlaps with what was seen
-//      before.
+//      before. One shared message is not enough: a person can send the same
+//      few lines to two groups in the same minute.
 //      The participant list changes too, when a new person speaks or a
 //      contact is renamed, so aliases of OTHER keys are looked at as well.
-//      There the people are no evidence, and one person can send the same
-//      few lines to two groups in the same minute: only a clear majority of
-//      the alias's sample makes it the same chat.
-//   4. No overlap against ANY existing alias (including zero prior
+//   4. No such overlap with ANY existing alias (including zero prior
 //      aliases, i.e. first sight) -> mint a NEW, DISTINCT alias/chatId. If
 //      this identityKey already had at least one other alias, this is the
 //      ambiguous same-participants-different-chat case -- surfaced via
@@ -1039,11 +1042,33 @@ function openWhatsAppCursors(
 // cap check.
 const MESSAGE_FINGERPRINT_SAMPLE_SIZE = 40;
 const MAX_ALIASES_PER_IDENTITY_KEY = 20;
-const MIN_OVERLAP_ACROSS_PARTICIPANT_LISTS = 3;
+const MIN_SHARED_MESSAGES = 3;
 
 interface ChatIdentityAlias {
 	readonly chatId: string;
-	readonly fingerprintSample: readonly string[];
+	/** Absent in what version 0.2.40 saved. */
+	readonly dateOrder: DateOrder | null;
+	readonly sample: readonly SampledMessage[];
+}
+
+function decodeSample(raw: readonly unknown[]): SampledMessage[] {
+	return raw.flatMap((entry): SampledMessage[] => {
+		// Version 0.2.40 saved the fingerprint alone.
+		if (typeof entry === "string")
+			return [{ fingerprint: entry, sent_at: null }];
+		const { fingerprint, sent_at } = (entry ?? {}) as Partial<SampledMessage>;
+		return typeof fingerprint === "string" && typeof sent_at === "string"
+			? [{ fingerprint, sent_at }]
+			: [];
+	});
+}
+
+/** One entry per message; the first one given stays. */
+function uniqueMessages(sample: readonly SampledMessage[]): SampledMessage[] {
+	const seen = new Set<string>();
+	return sample.filter(
+		({ fingerprint }) => !seen.has(fingerprint) && seen.add(fingerprint),
+	);
 }
 
 function decodeAliasList(raw: unknown): ChatIdentityAlias[] {
@@ -1060,11 +1085,13 @@ function decodeAliasList(raw: unknown): ChatIdentityAlias[] {
 				(entry as { fingerprint_sample?: unknown }).fingerprint_sample,
 			)
 		) {
+			const { date_order } = entry as { date_order?: unknown };
 			aliases.push({
 				chatId: (entry as { chat_id: string }).chat_id,
-				fingerprintSample: (
-					entry as { fingerprint_sample: unknown[] }
-				).fingerprint_sample.filter((f): f is string => typeof f === "string"),
+				dateOrder: isDateOrder(date_order) ? date_order : null,
+				sample: decodeSample(
+					(entry as { fingerprint_sample: unknown[] }).fingerprint_sample,
+				),
 			});
 		}
 	}
@@ -1112,9 +1139,8 @@ function mergeAliasMapFrom(
 			}
 			existing[priorIndex] = {
 				chatId: prior.chatId,
-				fingerprintSample: [
-					...new Set([...prior.fingerprintSample, ...alias.fingerprintSample]),
-				],
+				dateOrder: prior.dateOrder ?? alias.dateOrder,
+				sample: uniqueMessages([...prior.sample, ...alias.sample]),
 			};
 		}
 		map.set(identityKey, existing);
@@ -1143,15 +1169,8 @@ export interface ChatIdentityResolution {
 	readonly chatId: string;
 }
 
-export interface ChatIdentityCursor {
-	/** Every message fingerprint saved for an already imported chat. */
-	knownFingerprints: () => ReadonlySet<string>;
-	resolve: (
-		identityKey: string,
-		provisionalChatId: string,
-		messageFingerprints: readonly string[],
-		transcriptDigest?: string,
-	) => ChatIdentityResolution;
+export interface ChatIdentityCursor extends SavedChats {
+	resolve: (summary: DatedChatSummary) => ChatIdentityResolution;
 	toState: () => { aliases: Record<string, unknown>; synced_at: string };
 }
 export function openChatIdentityCursor(
@@ -1159,74 +1178,104 @@ export function openChatIdentityCursor(
 ): ChatIdentityCursor {
 	const aliasesByKey = decodeAliasesByIdentityKey(state);
 
+	/** How many messages a file shares with a saved chat, or 0 when that does not
+	 *  prove they are one chat. */
+	function provenOverlap(
+		chat: ChatEvidence,
+		alias: ChatIdentityAlias,
+		sameNames: boolean,
+	): number {
+		// The order its sample was read with, whatever this file shows.
+		const order = alias.dateOrder ?? chat.dateOrder;
+		const period = order && chat.periods[order];
+		if (!(period?.first && period.last)) return 0;
+		const { first, last } = period;
+		// A file with a part of the chat can only have that part of the sample.
+		// Version 0.2.40 saved no times: there, with the same names, a message
+		// that is not in this file may be from another part.
+		const expected = alias.sample.filter(({ fingerprint, sent_at }) =>
+			sent_at
+				? first <= sent_at && sent_at <= last
+				: !sameNames || chat.recognised.has(fingerprint),
+		);
+		const shared = expected.filter(({ fingerprint }) =>
+			chat.recognised.has(fingerprint),
+		).length;
+		// A chat with the same names can be shorter than three messages.
+		const several = sameNames
+			? Math.min(MIN_SHARED_MESSAGES, alias.sample.length)
+			: MIN_SHARED_MESSAGES;
+		return shared >= several && shared * 2 > expected.length ? shared : 0;
+	}
+
 	/** The saved chat this export overlaps most; its own participant list
 	 *  wins a tie. */
 	function findMatch(
-		identityKey: string,
-		incoming: ReadonlySet<string>,
+		chat: ChatEvidence,
 	): { alias: ChatIdentityAlias; key: string } | null {
-		let best: { alias: ChatIdentityAlias; key: string } | null = null;
-		let bestOverlap = 0;
-		for (const [key, aliases] of aliasesByKey) {
-			for (const alias of aliases) {
-				const sample = alias.fingerprintSample;
-				const overlap = sample.filter((f) => incoming.has(f)).length;
-				const enough =
-					key === identityKey
-						? overlap > 0
-						: overlap >= MIN_OVERLAP_ACROSS_PARTICIPANT_LISTS &&
-							overlap * 2 > sample.length;
-				if (
-					enough &&
-					(overlap > bestOverlap ||
-						(overlap === bestOverlap &&
-							key === identityKey &&
-							best?.key !== identityKey))
-				) {
-					best = { alias, key };
-					bestOverlap = overlap;
-				}
-			}
-		}
-		return best;
+		const sameNames = (key: string) => key === chat.identityKey;
+		const [best] = [...aliasesByKey]
+			.flatMap(([key, aliases]) =>
+				aliases.map((alias) => ({
+					alias,
+					key,
+					overlap: provenOverlap(chat, alias, sameNames(key)),
+				})),
+			)
+			.filter(({ overlap }) => overlap > 0)
+			.sort(
+				(a, b) =>
+					b.overlap - a.overlap ||
+					Number(sameNames(b.key)) - Number(sameNames(a.key)),
+			);
+		return best ?? null;
 	}
 
 	return {
+		// The dates of the shared messages are written alike in both exports, or
+		// their fingerprints would differ, so both have the same order.
+		dateOrderOf: (chat) => findMatch(chat)?.alias.dateOrder ?? null,
 		knownFingerprints: () =>
 			new Set(
 				[...aliasesByKey.values()].flatMap((aliases) =>
-					aliases.flatMap((alias) => alias.fingerprintSample),
+					aliases.flatMap((alias) => alias.sample.map((m) => m.fingerprint)),
 				),
 			),
-		resolve(
-			identityKey,
-			provisionalChatId,
-			messageFingerprints,
-			transcriptDigest,
-		) {
+		resolve(summary) {
+			const {
+				chatId: provisionalChatId,
+				dateOrder,
+				identityKey,
+				messageSample,
+				transcriptDigest,
+			} = summary;
 			const existingAliases = aliasesByKey.get(identityKey) ?? [];
-			const match = findMatch(identityKey, new Set(messageFingerprints));
+			const match = findMatch(summary);
 			if (match) {
-				// Strong match: grow the alias's sample with new fingerprints from
+				// Strong match: grow the alias's sample with new messages from
 				// this run (bounded, reservoir-sampled -- see the module comment
 				// above), so future overlap checks stay accurate as the known
-				// content for this chat grows across runs.
+				// content for this chat grows across runs. Entries read with another
+				// date order, or saved without a time, go.
 				const { alias: matched, key } = match;
 				const grownSample = sampleUniform(
-					[...new Set([...matched.fingerprintSample, ...messageFingerprints])],
+					uniqueMessages([
+						...(matched.dateOrder === dateOrder ? matched.sample : []),
+						...messageSample,
+					]),
 					MESSAGE_FINGERPRINT_SAMPLE_SIZE,
 				);
 				aliasesByKey.set(
 					key,
 					(aliasesByKey.get(key) ?? []).map((alias) =>
 						alias === matched
-							? { chatId: alias.chatId, fingerprintSample: grownSample }
+							? { chatId: alias.chatId, dateOrder, sample: grownSample }
 							: alias,
 					),
 				);
 				return { ambiguous: false, chatId: matched.chatId };
 			}
-			// No overlap against any existing alias for this identityKey. Once
+			// Not enough overlap with any existing alias for this identityKey. Once
 			// MAX_ALIASES_PER_IDENTITY_KEY is reached, stop minting NEW aliases
 			// (STATE would grow without bound otherwise -- see the module
 			// comment above) -- fall back to a deterministic, non-persisted
@@ -1239,10 +1288,7 @@ export function openChatIdentityCursor(
 			if (existingAliases.length >= MAX_ALIASES_PER_IDENTITY_KEY) {
 				return {
 					ambiguous: true,
-					chatId: mintChatId(
-						identityKey,
-						transcriptDigest ? `overflow:${transcriptDigest}` : "overflow",
-					),
+					chatId: mintChatId(identityKey, `overflow:${transcriptDigest}`),
 				};
 			}
 			// provisionalChatId (mintChatId(identityKey, "")) alone would collide
@@ -1258,10 +1304,8 @@ export function openChatIdentityCursor(
 				...existingAliases,
 				{
 					chatId: newChatId,
-					fingerprintSample: sampleUniform(
-						messageFingerprints,
-						MESSAGE_FINGERPRINT_SAMPLE_SIZE,
-					),
+					dateOrder,
+					sample: uniqueMessages(messageSample),
 				},
 			]);
 			// ambiguous=true only when this identityKey ALREADY had at least one
@@ -1274,7 +1318,11 @@ export function openChatIdentityCursor(
 			for (const [identityKey, aliasList] of aliasesByKey) {
 				aliases[identityKey] = aliasList.map((alias) => ({
 					chat_id: alias.chatId,
-					fingerprint_sample: alias.fingerprintSample,
+					...(alias.dateOrder && { date_order: alias.dateOrder }),
+					// Without a time, exactly as version 0.2.40 saved it.
+					fingerprint_sample: alias.sample.map((message) =>
+						message.sent_at === null ? message.fingerprint : message,
+					),
 				}));
 			}
 			return { aliases, synced_at: nowIso() };
@@ -1556,7 +1604,7 @@ runConnector({
 				exportOrdinal,
 				files.length,
 				skipStream,
-				identityCursor.knownFingerprints(),
+				identityCursor,
 			);
 			if (!result) {
 				if (undated) {
@@ -1594,21 +1642,15 @@ runConnector({
 				// of it being silently absorbed. The overlap uses a bounded sample;
 				// new overflow ids use a separate digest of the full parsed transcript.
 				// Neither requires holding all messages in memory.
-				const resolution = identityCursor.resolve(
-					chatSummary.identityKey,
-					chatSummary.chatId,
-					chatSummary.messageFingerprintSample,
-					chatSummary.transcriptDigest,
-				);
-				const { ambiguous, chatId } = resolution;
+				const { ambiguous, chatId } = identityCursor.resolve(chatSummary);
 				if (ambiguous) {
 					// Not a skip -- this chat IS imported, under its own distinct
 					// chatId. PROGRESS (not SKIP_RESULT) is the honest signal: no
 					// data was dropped, but the owner should know this export was
 					// NOT merged into a same-participants chat seen before, because
-					// the two share no overlapping message content.
+					// the two do not share enough message content.
 					await emit({
-						message: `WhatsApp export ${exportOrdinal} of ${files.length} shares its participant list with a different, already-imported chat but has no overlapping message content — imported as a separate chat rather than merged. If this should be the same chat, re-export with more overlapping history.`,
+						message: `WhatsApp export ${exportOrdinal} of ${files.length} shares its participant list with a different, already-imported chat but has too few messages in common with it — imported as a separate chat rather than merged. If this should be the same chat, re-export with more overlapping history.`,
 						type: "PROGRESS",
 					});
 				}

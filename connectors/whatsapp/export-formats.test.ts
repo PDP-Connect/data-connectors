@@ -262,19 +262,164 @@ test("a refused chat does not cost the other chats of the run their saved state"
 	);
 });
 
-test("the upload check says why such a chat cannot be read and what to do", () => {
+test("the upload check warns that such a chat may not be imported and what to do", () => {
+	// It lets the file through: an earlier import may have shown the order.
 	const validation = validateWhatsAppChatExportArtifact(
 		text(CHATS.dateOrderUnknown),
 	);
-	assert.equal(validation.status, "unsupported");
+	assert.equal(validation.status, "valid");
 	assert.equal(validation.detected_format, "whatsapp_chat_export");
-	assert.match(validation.remediation ?? "", /13th/);
+	assert.match(validation.warnings.join(), /13th/);
 	assert.equal(
 		validateWhatsAppChatExportArtifact(
 			text(CHATS.dayFirst),
 		).date_range.start?.slice(0, 7),
 		"2024-04",
 	);
+});
+
+test("a later export of the same chat is read with the order an earlier one showed", async () => {
+	const early = [
+		"13/05/2024, 09:00 - Ana: first",
+		"05/06/2024, 10:00 - Ana: hi",
+		"05/06/2024, 10:01 - Ben: hey",
+		"06/07/2024, 11:00 - Ana: still there?",
+	];
+	const first = await importFresh({ "chat.txt": text(early) });
+	const { messages, records } = await importOnto(first, {
+		"chat.txt": text([...early.slice(1), "07/07/2024, 09:00 - Ben: yes"]),
+		// Another chat of the same people proves nothing about its own dates.
+		"other.txt": text([
+			"04/05/2024, 14:05 - Ana: one",
+			"05/05/2024, 09:00 - Ben: two",
+		]),
+	});
+	assert.deepEqual(
+		skipsOf(messages).map((s) => s.message.slice(0, 40)),
+		Array(3).fill("Skipped WhatsApp export 2 of 2: its date"),
+	);
+	assert.deepEqual(transcript(records), [
+		"2024-05-13T09:00 Ana: first",
+		"2024-06-05T10:00 Ana: hi",
+		"2024-06-05T10:01 Ben: hey",
+		"2024-07-06T11:00 Ana: still there?",
+		"2024-07-07T09:00 Ben: yes",
+	]);
+	assert.equal(rowsOf(records, "chats").length, 1);
+});
+
+// ─── One odd line does not decide the dates of a whole file ─────────────────
+
+/** What a chat with ambiguous dates of its own becomes. */
+const importedDays = async (lines: readonly string[]) => {
+	const { messages, records } = await importFresh({ "chat.txt": text(lines) });
+	return {
+		days: transcript(records).map((line) => line.slice(0, 10)),
+		skips: [...new Set(skipsOf(messages).map((s) => s.reason))],
+	};
+};
+
+test("a pasted line in another format does not decide the date order", async () => {
+	const undecided = { days: [], skips: ["date_order_unknown"] };
+	const chat = ["10/5/24, 3:04 PM - Ana: hi", "10/7/24, 3:04 PM - Ben: hey"];
+	for (const pasted of [
+		"13/06/2024, 14:05 - Carl: x",
+		"20/12/2024 18:00 - show",
+		// Written like the chat's own lines, but nobody's message.
+		"20/12/24, 6:00 PM - show",
+	]) {
+		assert.deepEqual(await importedDays([...chat, pasted]), undecided, pasted);
+	}
+});
+
+test("one message that arrived late does not turn the date order around", async () => {
+	assert.deepEqual(
+		await importedDays([
+			"05/03/2024, 10:00 - Ana: on time",
+			"09/02/2024, 10:00 - Ben: sent long before it arrived",
+		]),
+		{ days: [], skips: ["date_order_unknown"] },
+	);
+});
+
+test("dates with the year first are read that way", async () => {
+	assert.deepEqual(
+		await importedDays([
+			"24/05/06, 10:00 - Ana: hi",
+			"24/05/12, 10:00 - Ben: hey",
+		]),
+		{ days: ["2024-05-06", "2024-05-12"], skips: [] },
+	);
+});
+
+// ─── Dated lines that a person wrote into a message ─────────────────────────
+
+/** The one record version 0.2.40 stored for a message of Ana's. */
+function storedByOldVersion(chatId: string, content: string, sent_at: string) {
+	const id = `${chatId}:${messageContentFingerprint({ author: "Ana", content, sent_at }, 0)}`;
+	const row = { author: "Ana", chat_id: chatId, content, id, sent_at };
+	return { id, row };
+}
+
+test("dated lines inside a message stay in it, and the stored message stays", async () => {
+	const plan = [
+		"Our plan:",
+		"20/06/2024, 18:00 - Dentist", // written like a message, but later than the next
+		"21/06/2024 10:00 - Bank",
+		"14/06/2024 09:02 - no comma",
+		"14/6/2024, 09:03 - no zero",
+		"14/06/2024, 09:04:00 - with seconds",
+		"14/06/2024, 09:04 – another dash",
+		"[14/06/2024, 09:04] in brackets",
+		"14/06/24, 09:04 - a short year",
+		"13/06/2024, 09:00 - the day before",
+		"see you there",
+	];
+	const content = plan.join("\n");
+	const sent_at = "2024-06-14T09:00:00.000Z";
+	const lines = [
+		`14/06/2024, 09:00 - Ana: ${content}`,
+		"14/06/2024, 09:05 - Ben: ok",
+	];
+	const fresh = await importFresh({ "chat.txt": text(lines) });
+	assert.deepEqual(
+		rowsOf(fresh.records, "messages").map((m) => [m.author, m.content]),
+		[
+			["Ana", content],
+			["Ben", "ok"],
+		],
+	);
+	const chatId = String(rowsOf(fresh.records, "chats")[0]?.id);
+	const { id, row } = storedByOldVersion(chatId, content, sent_at);
+	const { messages, records } = await importOnto(
+		{ records: { messages: { [id]: row } }, state: {} },
+		{ "chat.txt": text(lines) },
+	);
+	assert.ok(records.messages?.[id]);
+	assert.equal(
+		messages.some((m) => m.type === "RECORD" && m.op === "delete"),
+		false,
+	);
+	assert.equal(rowsOf(records, "messages").length, 2);
+});
+
+test("a last line without an author waits for the message after it", async () => {
+	const lines = ["14/06/2024, 09:00 - Ana: hi", "14/06/2024, 09:01 - Ben left"];
+	const start = await importFresh({ "chat.txt": text(lines.slice(0, 1)) });
+	// Nothing shows yet that this is not a line Ana wrote.
+	const first = await importOnto(start, { "chat.txt": text(lines) });
+	assert.deepEqual(
+		rowsOf(first.records, "messages").map((m) => m.content),
+		["hi\n14/06/2024, 09:01 - Ben left"],
+	);
+	const second = await importOnto(first, {
+		"chat.txt": text([...lines, "14/06/2024, 09:05 - Ana: pity"]),
+	});
+	assert.deepEqual(transcript(second.records), [
+		"2024-06-14T09:00 Ana: hi",
+		"2024-06-14T09:01 (system): Ben left",
+		"2024-06-14T09:05 Ana: pity",
+	]);
 });
 
 // ─── The same chat stays one chat ───────────────────────────────────────────
@@ -308,6 +453,39 @@ test("a long chat imported twice stays one chat", async () => {
 	assert.equal(rowsOf(second.records, "messages").length, 20_000);
 });
 
+/** `count` messages from the 13th on, one a minute. */
+const chatOf = (count: number, line: (i: number) => string) =>
+	Array.from({ length: count }, (_, i) => {
+		const at = new Date(Date.UTC(2024, 0, 13, 0, i)).toISOString();
+		return `${at.slice(0, 10)}, ${at.slice(11, 16)} - ${line(i)}`;
+	});
+
+test("two chats of the same people stay two when a few messages went to both", async () => {
+	const chat = (name: string) =>
+		text(
+			chatOf(100, (i) => {
+				const words = i % 10 ? `${name} ${i}` : `to both ${i}`;
+				return `${i % 2 ? "Ben" : "Ana"}: ${words}`;
+			}),
+		);
+	const { records } = await importFresh({
+		"one.txt": chat("one"),
+		"two.txt": chat("two"),
+	});
+	assert.equal(rowsOf(records, "chats").length, 2);
+	assert.equal(rowsOf(records, "messages").length, 200);
+});
+
+test("a chat whose contact was renamed stays one chat, also with only its last part", async () => {
+	const chat = (contact: string) =>
+		chatOf(100, (i) => `${i % 5 < 3 ? contact : "Ana"}: message ${i}`);
+	const first = await importFresh({ "chat.txt": text(chat("Ben")) });
+	const { records } = await importOnto(first, {
+		"chat.txt": text(chat("Benjamin").slice(60)),
+	});
+	assert.equal(rowsOf(records, "chats").length, 1);
+});
+
 test("two groups that got the same few announcements stay two chats", async () => {
 	const announcements = [
 		"1/14/24, 3:04 PM - Ann: the hall is booked",
@@ -317,7 +495,7 @@ test("two groups that got the same few announcements stay two chats", async () =
 	const own = (who: string) =>
 		Array.from(
 			{ length: 6 },
-			(_, i) => `1/15/24, 4:0${i} PM - ${who}: own message ${i}`,
+			(_, i) => `1/15/24, 4:0${i} PM - ${who}: own message ${i} of ${who}`,
 		);
 	const { records } = await importFresh({
 		"one.txt": text([...announcements, ...own("Bob")]),

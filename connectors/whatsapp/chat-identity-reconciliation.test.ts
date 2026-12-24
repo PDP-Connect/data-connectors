@@ -404,7 +404,7 @@ test("an empty higher-priority alias list cannot shadow valid sibling evidence",
 		"[6/15/24, 9:15:22 AM] Alice: Hey Bob, are we still on for the trip?",
 		"[6/15/24, 9:16:00 AM] Bob: Yes! See you at 10.",
 	];
-	const summary = scanWhatsAppChatIdentity("chat.txt", lines);
+	const summary = scanWhatsAppChatIdentity("chat.txt", () => lines);
 	// A synthetic canonical alias id, distinct from the provisional id a
 	// first-sight export would mint, so reusing it proves the saved alias
 	// was actually consulted.
@@ -427,7 +427,7 @@ test("an empty higher-priority alias list cannot shadow valid sibling evidence",
 						[summary.identityKey]: [
 							{
 								chat_id: canonicalChatId,
-								fingerprint_sample: summary.messageFingerprintSample,
+								fingerprint_sample: summary.messageSample,
 							},
 						],
 					},
