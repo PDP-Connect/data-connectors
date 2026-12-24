@@ -178,7 +178,7 @@ function truncationSkip(
 
 test("a malformed final page cannot advance the activity checkpoint", async () => {
 	const { ctx, messages, records } = makeContext({
-		state: { activity: { last_day: "2030-01-01" } },
+		state: { activity: { last_day: "2030-01-01", read_since: null } },
 	});
 	await withOuraPages(
 		[
@@ -220,7 +220,7 @@ test("a walk that exhausts naturally advances the cursor and discloses no trunca
 	);
 	assert.deepEqual(
 		lastStateCursor(messages, "activity"),
-		{ last_day: "2026-08-02" },
+		{ last_day: "2026-08-02", read_since: null },
 		"an exhausted walk advances to the latest day it saw",
 	);
 });
@@ -231,7 +231,7 @@ test("a budget-stopped walk is distinguishable from an exhausted one and saves i
 	// to the newest day seen only because the unread page's token is saved
 	// alongside it for the next sync to resume from.
 	const { ctx, messages, records } = makeContext({
-		state: { activity: { last_day: "2026-07-31" } },
+		state: { activity: { last_day: "2026-07-31", read_since: null } },
 	});
 	await withOuraPages(
 		[
@@ -265,6 +265,7 @@ test("a budget-stopped walk is distinguishable from an exhausted one and saves i
 		lastStateCursor(messages, "activity"),
 		{
 			last_day: "2026-08-02",
+			read_since: null,
 			resume: [
 				{
 					endpoint: "daily_activity",
@@ -301,6 +302,7 @@ test("a budget-stopped first walk saves its tail with its start date", async () 
 		lastStateCursor(messages, "activity"),
 		{
 			last_day: "2026-08-02",
+			read_since: null,
 			resume: [
 				{
 					endpoint: "daily_activity",
@@ -345,8 +347,8 @@ test("truncation is disclosed and the cursor withheld per stream, not once per r
 	// report and withhold on that stream alone.
 	const { ctx, messages } = makeContext({
 		state: {
-			sleep: { last_day: "2026-07-01" },
-			activity: { last_day: "2026-07-31" },
+			sleep: { last_day: "2026-07-01", read_since: null },
+			activity: { last_day: "2026-07-31", read_since: null },
 		},
 		streams: [{ name: "sleep" }, { name: "activity" }],
 	});
@@ -375,7 +377,7 @@ test("truncation is disclosed and the cursor withheld per stream, not once per r
 	);
 	assert.deepEqual(
 		lastStateCursor(messages, "sleep"),
-		{ last_day: "2026-08-05" },
+		{ last_day: "2026-08-05", read_since: null },
 		"the exhausted stream advances normally",
 	);
 
@@ -387,6 +389,7 @@ test("truncation is disclosed and the cursor withheld per stream, not once per r
 		lastStateCursor(messages, "activity"),
 		{
 			last_day: "2026-08-06",
+			read_since: null,
 			resume: [
 				{
 					endpoint: "daily_activity",
@@ -465,7 +468,7 @@ test("same-day sleep sessions keep distinct ids and share the daily aggregate", 
 
 test("an exhausted activity response keeps the newest day when the last row is older", async () => {
 	const { ctx, records, messages } = makeContext({
-		state: { activity: { last_day: "2026-08-01" } },
+		state: { activity: { last_day: "2026-08-01", read_since: null } },
 	});
 	await withOuraPages(
 		[
@@ -493,6 +496,7 @@ test("an exhausted activity response keeps the newest day when the last row is o
 	);
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
 		last_day: "2026-08-06",
+		read_since: null,
 	});
 	assert.equal(truncationSkip(messages, "activity"), undefined);
 });
@@ -565,7 +569,7 @@ test("sleep tolerates a day with a session but no matching daily_sleep document"
 
 test("sleep holds an unmatched session and saves the tail when its daily_sleep helper walk stops at the budget", async () => {
 	const { ctx, messages, records } = makeContext({
-		state: { sleep: { last_day: "2026-07-01" } },
+		state: { sleep: { last_day: "2026-07-01", read_since: null } },
 		streams: [{ name: "sleep" }],
 	});
 	await withOuraEndpointPages(
@@ -609,6 +613,7 @@ test("sleep holds an unmatched session and saves the tail when its daily_sleep h
 		lastStateCursor(messages, "sleep"),
 		{
 			last_day: "2026-08-06",
+			read_since: null,
 			resume: [
 				{
 					endpoint: "daily_sleep",
@@ -626,7 +631,7 @@ test("sleep holds an unmatched session and saves the tail when its daily_sleep h
 
 test("a rejected daily_sleep walk holds sleep and lets readiness and activity finish", async () => {
 	const { ctx, messages, records } = makeContext({
-		state: { sleep: { last_day: "2026-07-01" } },
+		state: { sleep: { last_day: "2026-07-01", read_since: null } },
 		streams: [{ name: "sleep" }, { name: "readiness" }, { name: "activity" }],
 	});
 	const failures: Array<{
@@ -663,16 +668,18 @@ test("a rejected daily_sleep walk holds sleep and lets readiness and activity fi
 	assert.equal(lastStateCursor(messages, "sleep"), undefined);
 	assert.deepEqual(lastStateCursor(messages, "readiness"), {
 		last_day: "2026-08-06",
+		read_since: null,
 	});
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
 		last_day: "2026-08-07",
+		read_since: null,
 	});
 });
 
 for (const failed of ["sleep", "readiness"] as const) {
 	test(`an unread ${failed} stream does not block the independent Oura streams`, async () => {
 		const { ctx, messages, records } = makeContext({
-			state: { [failed]: { last_day: "2026-08-01" } },
+			state: { [failed]: { last_day: "2026-08-01", read_since: null } },
 			streams: [{ name: "sleep" }, { name: "readiness" }, { name: "activity" }],
 		});
 		await withOuraEndpointPages(
@@ -708,10 +715,12 @@ for (const failed of ["sleep", "readiness"] as const) {
 		assert.doesNotMatch(skip?.message ?? "", /fixture payload/);
 		assert.deepEqual(lastStateCursor(messages, "activity"), {
 			last_day: "2026-08-07",
+			read_since: null,
 		});
 		const other = failed === "sleep" ? "readiness" : "sleep";
 		assert.deepEqual(lastStateCursor(messages, other), {
 			last_day: failed === "sleep" ? "2026-08-06" : "2026-08-05",
+			read_since: null,
 		});
 	});
 }
@@ -769,6 +778,7 @@ test("activity resumes from the saved token on the next sync and ends complete",
 	const cursor = lastStateCursor(first.messages, "activity");
 	assert.deepEqual(cursor, {
 		last_day: "2026-08-03",
+		read_since: null,
 		resume: [
 			{
 				endpoint: "daily_activity",
@@ -811,6 +821,7 @@ test("activity resumes from the saved token on the next sync and ends complete",
 	);
 	assert.deepEqual(lastStateCursor(second.messages, "activity"), {
 		last_day: "2026-08-04",
+		read_since: null,
 	});
 });
 
@@ -843,6 +854,7 @@ test("readiness resumes from the saved token on the next sync and ends complete"
 	const cursor = lastStateCursor(first.messages, "readiness");
 	assert.deepEqual(cursor, {
 		last_day: "2026-08-03",
+		read_since: null,
 		resume: [
 			{
 				endpoint: "daily_readiness",
@@ -882,6 +894,7 @@ test("readiness resumes from the saved token on the next sync and ends complete"
 	assert.equal(truncationSkip(second.messages, "readiness"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "readiness"), {
 		last_day: "2026-08-04",
+		read_since: null,
 	});
 });
 
@@ -923,6 +936,7 @@ test("sleep resumes both joined resources from their saved tokens and ends compl
 	const cursor = lastStateCursor(first.messages, "sleep");
 	assert.deepEqual(cursor, {
 		last_day: "2026-08-03",
+		read_since: null,
 		resume: [
 			{ endpoint: "sleep", next_token: "tok-s1", start_date: "2015-01-01" },
 			{
@@ -991,6 +1005,7 @@ test("sleep resumes both joined resources from their saved tokens and ends compl
 	assert.equal(truncationSkip(second.messages, "sleep"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "sleep"), {
 		last_day: "2026-08-04",
+		read_since: null,
 	});
 });
 
@@ -1076,6 +1091,7 @@ test("sleep keeps daily scores read before the longer session tail finishes", as
 	assert.equal(truncationSkip(second.messages, "sleep"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "sleep"), {
 		last_day: "2026-08-04",
+		read_since: null,
 	});
 });
 
@@ -1166,6 +1182,7 @@ test("sleep holds sessions read before the longer daily_sleep tail finishes", as
 	assert.equal(truncationSkip(second.messages, "sleep"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "sleep"), {
 		last_day: "2026-08-04",
+		read_since: null,
 	});
 });
 
@@ -1211,6 +1228,7 @@ test("more than 100 pages are read in total across runs", async () => {
 	assert.equal(truncationSkip(second.messages, "activity"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "activity"), {
 		last_day: "2026-08-02",
+		read_since: null,
 	});
 });
 
@@ -1219,6 +1237,7 @@ test("new data is read before the saved tail resumes", async () => {
 		state: {
 			activity: {
 				last_day: "2026-08-03",
+				read_since: null,
 				resume: [
 					{
 						endpoint: "daily_activity",
@@ -1264,6 +1283,7 @@ test("new data is read before the saved tail resumes", async () => {
 	assert.equal(truncationSkip(messages, "activity"), undefined);
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
 		last_day: "2026-08-04",
+		read_since: null,
 	});
 });
 
@@ -1286,6 +1306,7 @@ test("a rejected saved token keeps fresh rows, restarts the tail from its start 
 	const cursor = lastStateCursor(first.messages, "activity");
 	assert.deepEqual(cursor, {
 		last_day: "2026-08-03",
+		read_since: null,
 		resume: [
 			{
 				endpoint: "daily_activity",
@@ -1326,6 +1347,7 @@ test("a rejected saved token keeps fresh rows, restarts the tail from its start 
 	const restartCursor = lastStateCursor(second.messages, "activity");
 	assert.deepEqual(restartCursor, {
 		last_day: "2026-08-04",
+		read_since: null,
 		resume: [
 			{
 				endpoint: "daily_activity",
@@ -1367,6 +1389,7 @@ test("a rejected saved token keeps fresh rows, restarts the tail from its start 
 	);
 	assert.deepEqual(lastStateCursor(third.messages, "activity"), {
 		last_day: "2026-08-05",
+		read_since: null,
 	});
 	const allIds = [...first.records, ...second.records, ...third.records].map(
 		(record) => record.data.id,
@@ -1385,6 +1408,7 @@ test("an auth failure on resume still fails instead of restarting the tail", asy
 		state: {
 			activity: {
 				last_day: "2026-08-03",
+				read_since: null,
 				resume: [
 					{
 						endpoint: "daily_activity",
@@ -1421,6 +1445,7 @@ test("an auth failure on resume still fails instead of restarting the tail", asy
 		state: {
 			activity: {
 				last_day: "2026-08-04",
+				read_since: null,
 				resume: [
 					{
 						endpoint: "daily_activity",
@@ -1457,6 +1482,7 @@ test("held daily scores stay bounded across five runs with a long owed session t
 	// older stretch; each run reads one fresh day and one tail page.
 	let cursor: unknown = {
 		last_day: day(10),
+		read_since: null,
 		resume: [
 			{ endpoint: "sleep", next_token: "tok-s9", start_date: "2015-01-01" },
 		],
@@ -1558,13 +1584,14 @@ test("a first sync without a range asks for the whole history by date", async ()
 });
 
 test("a later sync reads the days a ring can still have held at the last one", async () => {
-	const later = await syncActivity({ activity: { last_day: "2026-08-03" } }, [
-		{ id: "late", day: "2026-07-28" },
-	]);
+	const later = await syncActivity(
+		{ activity: { last_day: "2026-08-03", read_since: null } },
+		[{ id: "late", day: "2026-07-28" }],
+	);
 	assert.equal(later.start, "2026-06-21");
 	assert.deepEqual(
 		lastStateCursor(later.messages, "activity"),
-		{ last_day: "2026-08-03" },
+		{ last_day: "2026-08-03", read_since: null },
 		"a late day does not move the position back",
 	);
 });
@@ -1574,11 +1601,74 @@ test("reading days again never goes before the requested range", async () => {
 		{ name: "activity", time_range: { since: "2026-07-20T00:00:00Z" } },
 	];
 	const later = await syncActivity(
-		{ activity: { last_day: "2026-08-03" } },
+		{ activity: { last_day: "2026-08-03", read_since: null } },
 		[],
 		streams,
 	);
 	assert.equal(later.start, "2026-07-20");
+});
+
+test("after an earlier or removed start date, the days it left out are read once", async () => {
+	const since = (day: string): readonly StreamScope[] => [
+		{ name: "activity", time_range: { since: day } },
+	];
+	const rows = [{ id: "new", day: "2026-08-03" }];
+	const saved = (run: Awaited<ReturnType<typeof syncActivity>>) => ({
+		activity: lastStateCursor(run.messages, "activity"),
+	});
+	const first = await syncActivity({}, rows, since("2026-08-01"));
+	assert.equal(first.start, "2026-08-01");
+	const earlier = await syncActivity(saved(first), rows, since("2026-02-01"));
+	assert.equal(earlier.start, "2026-02-01");
+	const removed = await syncActivity(saved(earlier), rows);
+	assert.equal(removed.start, "2015-01-01");
+	const next = await syncActivity(saved(removed), rows);
+	assert.equal(next.start, "2026-06-21", "only once");
+
+	// A position of an older version does not say which start date it had.
+	const upgraded = await syncActivity(
+		{ activity: { last_day: "2026-08-03" } },
+		rows,
+	);
+	assert.equal(upgraded.start, "2015-01-01");
+	assert.deepEqual(saved(upgraded), {
+		activity: { last_day: "2026-08-03", read_since: null },
+	});
+});
+
+test("a re-read that reaches its page budget is not started over", async () => {
+	const page = (day: string, next: string | null) => ({
+		data: [{ id: day, day }],
+		next_token: next,
+	});
+	async function sync(
+		state: Record<string, unknown>,
+		pages: OuraPageFixture[],
+	) {
+		const { ctx, messages } = makeContext({ state });
+		const requested = await withOuraPages(pages, async (urls) => {
+			await collectOura(ctx, { httpGovernor: unpacedGovernor(), maxPages: 2 });
+			return urls.map((url) => url.search);
+		});
+		return {
+			requested,
+			state: { activity: lastStateCursor(messages, "activity") },
+		};
+	}
+	const stopped = await sync({ activity: { last_day: "2026-08-03" } }, [
+		page("2026-08-03", "b"),
+		page("2026-08-02", "c"),
+	]);
+	const resumed = await sync(stopped.state, [
+		page("2026-08-03", null),
+		page("2026-08-01", null),
+	]);
+	assert.equal(stopped.requested[0]?.includes("start_date=2015-01-01"), true);
+	assert.equal(resumed.requested[0]?.includes("start_date=2026-06-21"), true);
+	assert.equal(resumed.requested[1]?.includes("next_token=c"), true);
+	assert.deepEqual(resumed.state, {
+		activity: { last_day: "2026-08-03", read_since: null },
+	});
 });
 
 test("a tail that starts over without a saved date asks for the whole history", async () => {

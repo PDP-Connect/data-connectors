@@ -39,6 +39,10 @@ import {
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { ouraPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+import {
+	planRead,
+	type ReadSince,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
 import { validateRecord } from "./schemas.ts";
 
 const API = "https://api.ouraring.com/v2/usercollection";
@@ -278,7 +282,7 @@ interface OuraResumeEntry {
 	start_date: string | null;
 }
 
-interface OuraStreamCursor {
+interface OuraStreamCursor extends ReadSince {
 	last_day?: string | null;
 	resume?: unknown;
 	sleep_join?: unknown;
@@ -362,21 +366,23 @@ function sleepJoinEntries(state: Record<string, unknown>): {
 	};
 }
 
-/** The STATE cursor for a stream: `last_day` always, plus the unread tails
- *  (and, for sleep, the unmatched join rows) while any history is still
- *  owed. An exhausted stream's cursor is exactly the shape it had before
- *  resume existed. */
+/** The STATE cursor for a stream: `last_day` and the start date it was read
+ *  under, plus the unread tails (and, for sleep, the unmatched join rows)
+ *  while any history is still owed. */
 function streamCursor(
 	lastDay: string | null,
 	resume: readonly OuraResumeEntry[],
+	readSince: { read_since: string | null },
 	sleepJoin?: OuraSleepJoin,
 ): {
 	last_day: string | null;
+	read_since: string | null;
 	resume?: OuraResumeEntry[];
 	sleep_join?: OuraSleepJoin;
 } {
 	return {
 		last_day: lastDay,
+		...readSince,
 		...(resume.length > 0 ? { resume: [...resume] } : {}),
 		...(sleepJoin &&
 		((sleepJoin.daily_sleep?.length ?? 0) > 0 ||
@@ -656,6 +662,26 @@ function startDateFor(
 		: HISTORY_START;
 }
 
+/** The saved state to read on from, without this stream's position when the
+ *  start date moved back behind it. The unread tails are saved with the
+ *  position, so what is still owed never needs the old one. */
+async function planStream(
+	{
+		progress,
+		requested,
+		state,
+	}: Pick<RunStreamArgs<OuraRow>, "progress" | "requested" | "state">,
+	stream: string,
+) {
+	const { finished, prior, readAgain } = planRead(
+		state[stream] as OuraStreamCursor | undefined,
+		requested.get(stream)?.time_range?.since,
+		"date",
+	);
+	if (readAgain) await progress(readAgain, { stream });
+	return { finished, state: { ...state, [stream]: prior } };
+}
+
 function accountWide(error: unknown): boolean {
 	return (
 		error instanceof Error &&
@@ -747,7 +773,6 @@ async function runStream<T extends OuraRow>(
 	const {
 		config,
 		token,
-		state,
 		requested,
 		emit,
 		emitRecord,
@@ -757,6 +782,7 @@ async function runStream<T extends OuraRow>(
 	} = args;
 	const { streamName, endpoint, toRecord } = config;
 	await progress(`Fetching ${streamName}`, { stream: streamName });
+	const { finished, state } = await planStream(args, streamName);
 	const startDate = startDateFor(state, requested, streamName);
 	const streamState = state[streamName] as OuraStreamCursor | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
@@ -805,7 +831,7 @@ async function runStream<T extends OuraRow>(
 		// The next run reads new data from shortly before `last_day`. It may advance
 		// past unread older pages only because those pages' tokens are saved in
 		// `resume`; without them, advancing would skip days never read.
-		cursor: streamCursor(lastDay, resume),
+		cursor: streamCursor(lastDay, resume, finished),
 	});
 }
 
@@ -823,18 +849,11 @@ async function runStream<T extends OuraRow>(
 async function collectSleep(
 	args: Omit<RunStreamArgs<OuraSleepSession>, "config">,
 ): Promise<void> {
-	const {
-		token,
-		state,
-		requested,
-		emit,
-		emitRecord,
-		progress,
-		maxPages,
-		governor,
-	} = args;
+	const { token, requested, emit, emitRecord, progress, maxPages, governor } =
+		args;
 	const streamName = "sleep";
 	await progress(`Fetching ${streamName}`, { stream: streamName });
+	const { finished, state } = await planStream(args, streamName);
 	const startDate = startDateFor(state, requested, streamName);
 	const streamState = state[streamName] as OuraStreamCursor | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
@@ -966,7 +985,7 @@ async function collectSleep(
 	await emit({
 		type: "STATE",
 		stream: streamName,
-		cursor: streamCursor(lastDay, resume, sleepJoin),
+		cursor: streamCursor(lastDay, resume, finished, sleepJoin),
 	});
 }
 
