@@ -59,6 +59,7 @@ function openStore(state: Record<string, unknown> = {}) {
 		day: string,
 		html: string,
 		account: ChaseAccount = CARD,
+		accountsFound = 1,
 	): Promise<void> => {
 		const emittedAt = `${day}T18:00:00.000Z`;
 		const requested = new Map<string, StreamScope>([
@@ -106,7 +107,7 @@ function openStore(state: Record<string, unknown> = {}) {
 			wantsStatements: false,
 			wantsTransactions: false,
 		};
-		await runCurrentActivity(deps, html, [account]);
+		await runCurrentActivity(deps, html, [account], accountsFound);
 	};
 	return {
 		records,
@@ -350,4 +351,14 @@ test("records stored by the earlier connector are corrected, not doubled", async
 	assert.equal(store.records.get(posted)?.amount, -2000, "same id, new sign");
 	assert.ok(store.records.has(scrolledAway), "history is not deleted");
 	assert.equal(store.records.size, 4);
+});
+
+test("activity is not given to the one shared account when the dashboard has more", async () => {
+	// The owner has two accounts and shares one. The list mixes both.
+	const store = openStore();
+	const html = overview(["Jul 3, 2026", "COFFEE SHOP", "$4.50"]);
+	await store.sync("2026-07-03", html, CARD, 2);
+	assert.deepEqual(store.rows(), []);
+	await store.sync("2026-07-03", html, CARD, 1);
+	assert.equal(store.records.size, 1);
 });

@@ -91,7 +91,7 @@ import {
 	snapshotDashboardHtmlForCurrentActivity,
 	statementRowOutsideTimeRange,
 } from "./index.ts";
-import { parseCurrentActivityDom } from "./parsers.ts";
+import { chooseActivity, parseCurrentActivityDom } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
 	ChaseAccount,
@@ -871,6 +871,123 @@ test("emitTransactionsForAccount: prior cursor is preserved when new tx dates ar
 	);
 });
 
+/**
+ * An owner's syncs against a Chase that lists every transaction it has in the
+ * range asked for. Returns the ids that an unlimited sync did not store.
+ */
+async function lostAfterSyncs(
+	prior: TransactionCursor | undefined,
+	syncs: readonly { at: string; since?: string }[],
+	ledger: readonly { date: string; fitid: string; listedOn: string }[],
+	stored: Set<string>,
+): Promise<string[]> {
+	const account = makeAccount();
+	const lost: string[] = [];
+	let txState: TransactionsStateShape = prior
+		? { per_account: { [account.internal_id]: prior } }
+		: {};
+	for (const { at, since } of syncs) {
+		const { deps, emitted } = makeHarness({
+			maxSeenByAccount: JSON.parse(JSON.stringify(txState.per_account ?? {})),
+			requestedStreams: [
+				{ name: "transactions", ...(since ? { time_range: { since } } : {}) },
+			],
+		});
+		const { activity, dateRange } = chooseActivity(
+			deps.requested,
+			txState,
+			"transactions",
+			account.internal_id,
+			`${at}T18:00:00.000Z`,
+		);
+		const listed = ledger.filter((t) => t.listedOn <= at);
+		await emitTransactionsForAccount(
+			deps,
+			account,
+			activity,
+			listed
+				.filter(
+					(t) =>
+						activity === "all" ||
+						(t.date >= (dateRange?.from ?? "") &&
+							t.date <= (dateRange?.to ?? "")),
+				)
+				.map((t) => makeTx({ date: t.date, fitid: t.fitid })),
+		);
+		for (const { data } of emitted) {
+			stored.add(String(data.fitid));
+		}
+		if (!since) {
+			lost.push(
+				...listed.filter((t) => !stored.has(t.fitid)).map((t) => t.fitid),
+			);
+		}
+		txState = { per_account: deps.maxSeenByAccount };
+	}
+	return lost;
+}
+
+test("transactions: an unlimited sync stores what Chase lists, whatever the position before it", async () => {
+	const ledger = [
+		{ date: "2026-04-20", fitid: "first", listedOn: "2026-04-20" },
+		{ date: "2026-05-02", fitid: "skipped", listedOn: "2026-05-02" },
+		{ date: "2026-06-20", fitid: "seen", listedOn: "2026-06-20" },
+		{ date: "2026-06-25", fitid: "late", listedOn: "2026-08-02" },
+		{ date: "2026-08-01", fitid: "new", listedOn: "2026-08-01" },
+	];
+	// An older version skipped May 2 with "Since last statement", then made
+	// another kind of export.
+	for (const last_activity of ["since_last_statement", "date_range", "all"]) {
+		assert.deepEqual(
+			await lostAfterSyncs(
+				{ last_activity, max_seen_date: "2026-06-20" },
+				[{ at: "2026-08-01" }, { at: "2026-08-10" }],
+				ledger,
+				new Set(["first", "seen"]),
+			),
+			[],
+			last_activity,
+		);
+	}
+	// A sync limited to recent days moves the position past days it did not read.
+	assert.deepEqual(
+		await lostAfterSyncs(
+			undefined,
+			[
+				{ at: "2026-05-01" },
+				{ at: "2026-08-01", since: "2026-07-25T00:00:00Z" },
+				{ at: "2026-08-10" },
+			],
+			ledger,
+			new Set(),
+		),
+		[],
+	);
+});
+
+test("transactions: the whole history is exported once, not on each sync", async () => {
+	const account = makeAccount();
+	const { deps } = makeHarness({
+		maxSeenByAccount: {
+			[account.internal_id]: { max_seen_date: "2026-08-01" },
+		},
+	});
+	const next = () =>
+		chooseActivity(
+			new Map(),
+			{ per_account: deps.maxSeenByAccount },
+			"transactions",
+			account.internal_id,
+			"2026-08-10T18:00:00.000Z",
+		).activity;
+	assert.equal(next(), "all");
+	const tx = makeTx({ date: "2026-08-02", fitid: "A" });
+	await emitTransactionsForAccount(deps, account, "all", [tx]);
+	assert.equal(next(), "date_range");
+	await emitTransactionsForAccount(deps, account, "date_range", [tx]);
+	assert.equal(next(), "date_range");
+});
+
 test("emitTransactionsForAccount: tx with date=null is skipped (no emit, no cursor update)", async () => {
 	const { deps, emitted } = makeHarness();
 	const account = makeAccount();
@@ -1119,7 +1236,7 @@ test("runCurrentActivity: single account + parseable overview HTML → emits row
 		internal_id: "1212486749",
 		name: "Sapphire Preferred (...9241)",
 	});
-	await runCurrentActivity(deps, html, [account]);
+	await runCurrentActivity(deps, html, [account], 1);
 
 	// Records: one per MDS row (5 from the real-capture extract).
 	const activityRecords = emitted.filter(
@@ -1202,7 +1319,7 @@ test("runCurrentActivity: multiple filtered accounts → ambiguous_multi_account
 	// is ambiguous because the MDS table aggregates across accounts.
 	const a = makeAccount({ internal_id: "A1", name: "Account A" });
 	const b = makeAccount({ internal_id: "B2", name: "Account B" });
-	await runCurrentActivity(deps, html, [a, b]);
+	await runCurrentActivity(deps, html, [a, b], 2);
 
 	assert.equal(
 		emitted.filter((r) => r.stream === "current_activity").length,
@@ -1238,7 +1355,7 @@ test("runCurrentActivity: empty filteredAccounts → no-op (no SKIP, no STATE)",
 		wantsStatements: false,
 		wantsTransactions: false,
 	});
-	await runCurrentActivity(deps, "<html><body></body></html>", []);
+	await runCurrentActivity(deps, "<html><body></body></html>", [], 1);
 	assert.equal(emitted.length, 0);
 	assert.equal(messages.length, 0);
 });
@@ -1263,7 +1380,7 @@ test("runCurrentActivity: single account + broken-surface HTML → selectors_pen
 		internal_id: "1212486749",
 		name: "Sapphire Preferred (...9241)",
 	});
-	await runCurrentActivity(deps, html, [account]);
+	await runCurrentActivity(deps, html, [account], 1);
 
 	assert.equal(
 		emitted.filter((r) => r.stream === "current_activity").length,
@@ -1316,6 +1433,7 @@ test("runCurrentActivity: parser-zero diagnostic is persisted without changing s
 		deps,
 		"<table></table>",
 		[makeAccount()],
+		1,
 		surfaceDiagnostic,
 	);
 
@@ -1359,7 +1477,7 @@ test("runCurrentActivity: ambiguous multi-account skip never emits DETAIL_COVERA
 	);
 	const a = makeAccount({ internal_id: "A1", name: "Account A" });
 	const b = makeAccount({ internal_id: "B2", name: "Account B" });
-	await runCurrentActivity(deps, html, [a, b]);
+	await runCurrentActivity(deps, html, [a, b], 2);
 
 	const coverage = messages.find(
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "current_activity",
@@ -1379,7 +1497,7 @@ test("runCurrentActivity: empty filteredAccounts no-op never emits DETAIL_COVERA
 		wantsStatements: false,
 		wantsTransactions: false,
 	});
-	await runCurrentActivity(deps, "<html><body></body></html>", []);
+	await runCurrentActivity(deps, "<html><body></body></html>", [], 1);
 
 	const coverage = messages.find(
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "current_activity",

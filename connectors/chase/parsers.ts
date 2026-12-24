@@ -40,7 +40,7 @@ const QFX_CURRENCY_SYMBOL_RE = /^[A-Z]{3}$/;
 // serialization boundary.
 const DASHBOARD_ACCOUNT_ID_RE = /^accounts-name-link-button-(\d+)(?:-label)?$/;
 const CARD_RE =
-	/(Sapphire|Freedom|Ink|Amazon|Southwest|United|Hyatt|Disney|Marriott|IHG|Prime|Platinum|Slate)/i;
+	/Sapphire|Freedom|Ink|Amazon|Southwest|United|Hyatt|Disney|Marriott|IHG|Prime|Platinum|Slate|Aeroplan|British Airways|DoorDash|Instacart|\bcard\b|\bvisa\b/i;
 const CHECKING_RE = /(Checking|Total Checking|Premier Checking)/i;
 const SAVINGS_RE = /(Savings|Premier Savings)/i;
 const WS_RE = /\s+/g;
@@ -1234,10 +1234,10 @@ export interface StreamScopeLike {
 
 /**
  * How far before the saved position an export starts. A transaction can be
- * listed some days after the date it posted on, so later ones may have been
- * seen first. Ids are stable, so reading a day again stores nothing twice.
+ * listed weeks after the date it posted on, so later ones may have been seen
+ * first. Ids are stable, so reading a day again stores nothing twice.
  */
-const TRANSACTION_OVERLAP_DAYS = 5;
+const TRANSACTION_OVERLAP_DAYS = 45;
 
 const MS_PER_DAY = 86_400_000;
 
@@ -1270,9 +1270,20 @@ export function hasInvalidActivityTimeRange(
 }
 
 /**
+ * The day it is in Hawaii, the last US state to begin one. UTC is a day ahead
+ * of the US every evening, and an export can't end on a day that has not begun.
+ */
+function dayBegunInEveryState(runTime: string): string {
+	return new Intl.DateTimeFormat("en-CA", {
+		timeZone: "Pacific/Honolulu",
+	}).format(new Date(runTime));
+}
+
+/**
  * Pick the QFX download "activity" option for an account:
  *   1. an explicit scope time_range, as a date range;
- *   2. a saved position, as a date range that starts just before it;
+ *   2. a saved position with no gaps before it, as a date range that starts
+ *      some weeks earlier;
  *   3. otherwise "all".
  *
  * "Since last statement" is never used. It starts at the last statement, not
@@ -1305,15 +1316,13 @@ export function chooseActivity(
 		};
 	}
 	const cursor = state.per_account?.[accountId];
+	const to = dayBegunInEveryState(runDate);
 	const age = cursor?.max_seen_date
-		? cursorAgeInDays(cursor.max_seen_date, runDate)
+		? cursorAgeInDays(cursor.max_seen_date, to)
 		: null;
-	// A position left by "Since last statement" may have such days before it.
-	// One full export reads them; the position it leaves is then sound.
-	if (age === null || cursor?.last_activity === "since_last_statement") {
+	if (age === null || !cursor?.no_gaps) {
 		return { activity: "all" };
 	}
-	const to = runDate.slice(0, 10);
 	const daysBack = Math.max(age, 0) + TRANSACTION_OVERLAP_DAYS;
 	return {
 		activity: "date_range",

@@ -1853,9 +1853,15 @@ export async function emitTransactionsForAccount(
 		}
 	}
 	if (maxDate) {
+		// An export limited by the request's own dates may start after the prior
+		// position, so the days between the two may not have been read.
+		const limited = Boolean(deps.requested.get("transactions")?.time_range);
 		deps.maxSeenByAccount[account.internal_id] = {
 			...(prior ?? {}),
 			max_seen_date: maxDate,
+			no_gaps:
+				activity === "all" ||
+				(activity === "date_range" && !limited && prior?.no_gaps === true),
 			last_activity: activity,
 			last_fetched_at: deps.emittedAt,
 		};
@@ -2840,9 +2846,10 @@ export async function runTransactionsAndBalances(
  * NOT re-render the SPA — so it ended up scraping the download form's DOM
  * and emitting `selectors_pending` against the wrong surface.
  *
- * Attribution policy:
- *   - 1 filtered account: overview rows belong to that account.
- *   - >1 filtered accounts: rows from the overview table mix activity
+ * Attribution policy, by `accountsFound` (the accounts on the dashboard, shared
+ * or not):
+ *   - 1 account: overview rows belong to that account.
+ *   - >1 accounts: rows from the overview table mix activity
  *     across all visible accounts and cannot be safely attributed
  *     without a per-account activity surface. Emit a single SKIP_RESULT
  *     `ambiguous_multi_account_overview` instead of guessing.
@@ -2859,6 +2866,7 @@ export async function runCurrentActivity(
 	deps: EmitDeps,
 	dashboardHtml: string,
 	filteredAccounts: readonly ChaseAccount[],
+	accountsFound: number,
 	surfaceDiagnostic?: BrowserSurfaceDiagnostic,
 ): Promise<void> {
 	const fingerprintCursor = deps.currentActivityFingerprintCursor;
@@ -2889,10 +2897,10 @@ export async function runCurrentActivity(
 		return;
 	}
 
-	if (filteredAccounts.length > 1) {
+	if (accountsFound > 1) {
 		connectorDiagnostic("chase", "current_activity_skipped_ambiguous", {
 			stream: "current_activity",
-			account_count: filteredAccounts.length,
+			account_count: accountsFound,
 			reason: "overview_attribution_ambiguous",
 		});
 		await deps.emit({
@@ -2907,7 +2915,7 @@ export async function runCurrentActivity(
 			reason: "ambiguous_multi_account_overview",
 			message:
 				"Chase dashboard overview aggregates recent activity across multiple accounts and provides no per-row account attribution; current_activity collection requires a per-account activity surface (not yet wired)",
-			diagnostics: { account_count: filteredAccounts.length },
+			diagnostics: { account_count: accountsFound },
 		});
 		await deps.emit({
 			type: "STATE",
@@ -3491,6 +3499,7 @@ if (isMainModule(import.meta.url)) {
 						deps,
 						dashboardHtmlForCurrentActivity.html,
 						filteredAccounts,
+						accounts.length + accounts.unreadable,
 						dashboardHtmlForCurrentActivity.diagnostic,
 					);
 				}
@@ -3534,8 +3543,8 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			// Emit STATE for incremental resumption. The per_account cursor drives
-			// the next run's chooseActivity(): with a max_seen_date it exports a
-			// date range that starts just before it, not all transactions.
+			// the next run's chooseActivity(): with a max_seen_date and no gaps
+			// before it, it exports a date range, not all transactions.
 			await emitTransactionsStateIfAny(deps);
 		},
 	});

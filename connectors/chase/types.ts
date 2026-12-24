@@ -152,6 +152,8 @@ export interface TransactionCursor {
 	last_activity?: string;
 	last_fetched_at?: string;
 	max_seen_date?: string | null;
+	/** Everything Chase listed up to `max_seen_date` was read. */
+	no_gaps?: boolean;
 }
 
 export interface TransactionsStateShape {

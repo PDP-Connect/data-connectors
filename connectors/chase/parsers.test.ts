@@ -506,6 +506,27 @@ test("a checking or savings account with a card brand in its name is a bank acco
 	);
 });
 
+test("a card is known by its brand, or by the word card or Visa", () => {
+	const typeOf = (name: string) =>
+		parseDashboardAccountsDom(
+			`<span id="accounts-name-link-button-1-label">${name} (...0001)</span>`,
+		)[0]?.type;
+	for (const name of [
+		"Aeroplan",
+		"British Airways",
+		"DoorDash Rewards",
+		"Instacart",
+		"CREDIT CARD",
+		"Rewards Visa Signature",
+	]) {
+		assert.equal(typeOf(name), "credit_card", name);
+	}
+	assert.equal(typeOf("Sapphire Checking"), "checking");
+	assert.equal(typeOf("Visa Checking Card"), "checking");
+	assert.equal(typeOf("Business Complete Banking"), "unknown");
+	assert.equal(typeOf("Cardinal Fund"), "unknown");
+});
+
 test("parseDashboardAccountsDom: empty page returns []", () => {
 	assert.deepEqual(
 		parseDashboardAccountsDom("<!doctype html><html><body></body></html>"),
@@ -1025,7 +1046,7 @@ test("chooseActivity: a since-only scope closes at the deterministic run date", 
 
 test("chooseActivity: recent cursor max_seen_date → date_range from just before it", () => {
 	const state: TransactionsStateShape = {
-		per_account: { ID: { max_seen_date: "2026-08-01" } },
+		per_account: { ID: { max_seen_date: "2026-08-01", no_gaps: true } },
 	};
 	const choice = chooseActivity(
 		new Map(),
@@ -1035,12 +1056,12 @@ test("chooseActivity: recent cursor max_seen_date → date_range from just befor
 		"2026-08-13T12:00:00Z",
 	);
 	assert.equal(choice.activity, "date_range");
-	assert.deepEqual(choice.dateRange, { from: "2026-07-27", to: "2026-08-13" });
+	assert.deepEqual(choice.dateRange, { from: "2026-06-17", to: "2026-08-13" });
 });
 
 test("chooseActivity: old cursor max_seen_date → date_range from just before it", () => {
 	const state: TransactionsStateShape = {
-		per_account: { ID: { max_seen_date: "2026-03-01" } },
+		per_account: { ID: { max_seen_date: "2026-03-01", no_gaps: true } },
 	};
 	const choice = chooseActivity(
 		new Map(),
@@ -1050,7 +1071,7 @@ test("chooseActivity: old cursor max_seen_date → date_range from just before i
 		"2026-08-13T12:00:00Z",
 	);
 	assert.equal(choice.activity, "date_range");
-	assert.deepEqual(choice.dateRange, { from: "2026-02-24", to: "2026-08-13" });
+	assert.deepEqual(choice.dateRange, { from: "2026-01-15", to: "2026-08-13" });
 });
 
 test("chooseActivity: no hints → all (bootstrap)", () => {
@@ -1125,7 +1146,9 @@ test("chooseActivity: unparseable explicit dates do not throw", () => {
 	const requested = new Map([
 		["transactions", { time_range: { since: "not-a-date" } }],
 	]);
-	const state = { per_account: { ID: { max_seen_date: "2026-01-01" } } };
+	const state = {
+		per_account: { ID: { max_seen_date: "2026-01-01", no_gaps: true } },
+	};
 	assert.deepEqual(
 		chooseActivity(
 			requested,
@@ -1136,7 +1159,7 @@ test("chooseActivity: unparseable explicit dates do not throw", () => {
 		),
 		{
 			activity: "date_range",
-			dateRange: { from: "2025-12-27", to: "2026-08-13" },
+			dateRange: { from: "2025-11-17", to: "2026-08-13" },
 		},
 	);
 });

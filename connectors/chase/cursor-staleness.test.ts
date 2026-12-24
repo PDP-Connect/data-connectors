@@ -25,11 +25,12 @@ import type { TransactionCursor, TransactionsStateShape } from "./types.ts";
 
 const ACCOUNT = "acct-1";
 const RUN_DATE = "2026-08-20";
+const RUN_TIME = `${RUN_DATE}T18:00:00.000Z`;
 
 function stateWithCursor(maxSeenDate: string): TransactionsStateShape {
 	return {
 		per_account: {
-			[ACCOUNT]: { max_seen_date: maxSeenDate } as TransactionCursor,
+			[ACCOUNT]: { max_seen_date: maxSeenDate, no_gaps: true },
 		},
 	};
 }
@@ -65,7 +66,7 @@ test("chooseActivity honours an explicit time_range over any cursor", () => {
 		stateWithCursor("2026-08-19"),
 		"transactions",
 		ACCOUNT,
-		RUN_DATE,
+		RUN_TIME,
 	);
 	assert.equal(choice.activity, "date_range");
 	assert.deepEqual(choice.dateRange, { from: "2026-05-01", to: "2026-07-31" });
@@ -77,7 +78,7 @@ test("chooseActivity bootstraps with 'all' when there is no cursor", () => {
 		{},
 		"transactions",
 		ACCOUNT,
-		RUN_DATE,
+		RUN_TIME,
 	);
 	assert.equal(choice.activity, "all");
 });
@@ -88,10 +89,10 @@ test("chooseActivity starts just before the cursor, however recent it is", () =>
 	// A run on Aug 1 saw everything to Jul 31, and a statement closed on Aug 5.
 	// "Since last statement" on Aug 8 would leave out Aug 1 to Aug 5.
 	for (const [cursor, runDate, from] of [
-		["2026-07-31", "2026-08-08", "2026-07-26"],
-		["2026-08-19", RUN_DATE, "2026-08-14"],
-		["2026-07-26", RUN_DATE, "2026-07-21"],
-		["2026-05-22", RUN_DATE, "2026-05-17"],
+		["2026-07-31", "2026-08-08", "2026-06-16"],
+		["2026-08-19", RUN_DATE, "2026-07-05"],
+		["2026-07-26", RUN_DATE, "2026-06-11"],
+		["2026-05-22", RUN_DATE, "2026-04-07"],
 	] as const) {
 		assert.deepEqual(
 			chooseActivity(
@@ -99,27 +100,43 @@ test("chooseActivity starts just before the cursor, however recent it is", () =>
 				stateWithCursor(cursor),
 				"transactions",
 				ACCOUNT,
-				runDate,
+				`${runDate}T18:00:00.000Z`,
 			),
 			{ activity: "date_range", dateRange: { from, to: runDate } },
 		);
 	}
 });
 
-test("chooseActivity reads everything once after a 'Since last statement' export", () => {
-	// The cursor may already be past days that export left out.
-	const state = {
-		per_account: {
-			[ACCOUNT]: {
-				last_activity: "since_last_statement",
-				max_seen_date: "2026-08-19",
-			} as TransactionCursor,
-		},
-	};
-	assert.deepEqual(
-		chooseActivity(new Map(), state, "transactions", ACCOUNT, RUN_DATE),
-		{ activity: "all" },
+test("chooseActivity reads everything when the position may have days missing before it", () => {
+	// Versions that used "Since last statement" could leave such days, and a
+	// later export of another kind hid that it had been used.
+	for (const last_activity of [
+		"since_last_statement",
+		"date_range",
+		"all",
+	] as const) {
+		const state = {
+			per_account: {
+				[ACCOUNT]: { last_activity, max_seen_date: "2026-08-19" },
+			},
+		};
+		assert.deepEqual(
+			chooseActivity(new Map(), state, "transactions", ACCOUNT, RUN_TIME),
+			{ activity: "all" },
+		);
+	}
+});
+
+test("chooseActivity never asks for a day that has not begun in the US", () => {
+	// 8 PM on Aug 19 in New York is already Aug 20 in UTC.
+	const choice = chooseActivity(
+		new Map(),
+		stateWithCursor("2026-08-19"),
+		"transactions",
+		ACCOUNT,
+		"2026-08-20T00:30:00.000Z",
 	);
+	assert.deepEqual(choice.dateRange, { from: "2026-07-05", to: "2026-08-19" });
 });
 
 test("chooseActivity reads everything when the cursor is not a date", () => {
@@ -128,7 +145,7 @@ test("chooseActivity reads everything when the cursor is not a date", () => {
 		stateWithCursor("garbage"),
 		"transactions",
 		ACCOUNT,
-		RUN_DATE,
+		RUN_TIME,
 	);
 	assert.equal(choice.activity, "all");
 });
@@ -139,11 +156,11 @@ test("chooseActivity never starts after the run date", () => {
 		stateWithCursor("2027-01-01"),
 		"transactions",
 		ACCOUNT,
-		RUN_DATE,
+		RUN_TIME,
 	);
 	assert.deepEqual(choice, {
 		activity: "date_range",
-		dateRange: { from: "2026-08-15", to: RUN_DATE },
+		dateRange: { from: "2026-07-06", to: RUN_DATE },
 	});
 });
 
