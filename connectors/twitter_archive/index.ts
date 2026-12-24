@@ -235,7 +235,7 @@ async function reportMissingFiles(
 	importDir: string,
 	names: readonly string[],
 ): Promise<void> {
-	const missing = missingArchiveFiles(importDir, names);
+	const missing = await missingArchiveFiles(importDir, names);
 	if (missing.length === 0) {
 		return;
 	}

@@ -16,12 +16,7 @@
 // current element, not by source byte size. This mirrors the apple_health
 // streaming-XML reference shape.
 
-import {
-	createReadStream,
-	existsSync,
-	readdirSync,
-	readFileSync,
-} from "node:fs";
+import { createReadStream, existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { JSONParser } from "@streamparser/json";
 
@@ -61,20 +56,24 @@ export function stripAssignmentPrefix(head: string): string | null {
  * `window.YTD... = [ ... ]` archive, preserving the previous parser's
  * "malformed archive → treated as no records" behavior at the call site.
  */
-export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
+export function streamJsArchive(path: string): AsyncGenerator<unknown> {
+	return streamAssignedJson(path, ARRAY_OPEN, "$.*");
+}
+
+/** Stream the values at `jsonPath` of a file that assigns JSON to a global. */
+async function* streamAssignedJson(
+	path: string,
+	open: "[" | "{",
+	jsonPath: string,
+): AsyncGenerator<unknown> {
 	if (!existsSync(path)) {
 		return;
 	}
 
-	const parser = new JSONParser({ paths: ["$.*"], keepStack: false });
+	const parser = new JSONParser({ paths: [jsonPath], keepStack: false });
 	const pending: unknown[] = [];
-	parser.onValue = ({ value, stack }): void => {
-		// stack.length === 1 → a direct child of the root array. The root array
-		// itself is never emitted under the `$.*` path, so this is the only depth
-		// we observe here.
-		if (stack.length === 1) {
-			pending.push(value);
-		}
+	parser.onValue = ({ value }): void => {
+		pending.push(value);
 	};
 
 	const stream = createReadStream(path, {
@@ -92,7 +91,7 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
 		if (started) {
 			toFeed = text;
 		} else {
-			const opener = text.indexOf(ARRAY_OPEN);
+			const opener = text.indexOf(open);
 			const prefix = opener < 0 ? text : text.slice(0, opener);
 			// Discard every prefix chunk as it arrives; retain no prefix text.
 			prefixHasText ||= prefix.trim().length > 0;
@@ -197,33 +196,34 @@ export function archiveFiles(importDir: string, name: string): string[] {
  * The names of the data files that an archive lists in `data/manifest.js` as
  * having entries. Empty when there is no readable list.
  */
-function listedFiles(importDir: string): string[] {
+async function listedFiles(importDir: string): Promise<string[]> {
+	const names: string[] = [];
 	try {
-		const text = readFileSync(join(importDir, "data", "manifest.js"), "utf8");
-		const { dataTypes } = JSON.parse(text.slice(text.indexOf("{"))) as {
-			dataTypes: Record<
-				string,
-				{ files?: { count?: unknown; fileName?: unknown }[] }
-			>;
-		};
-		return Object.values(dataTypes)
-			.flatMap((type) => type.files ?? [])
-			.filter((file) => Number(file.count) !== 0)
-			.map((file) => basename(String(file.fileName)));
+		for await (const entry of streamAssignedJson(
+			join(importDir, "data", "manifest.js"),
+			"{",
+			"$.dataTypes.*.files.*",
+		)) {
+			const file = entry as { count?: unknown; fileName?: unknown } | null;
+			if (typeof file?.fileName === "string" && Number(file.count) !== 0) {
+				names.push(basename(file.fileName));
+			}
+		}
 	} catch {
 		return [];
 	}
+	return names;
 }
 
 /**
  * The files that an archive should have for these kinds of data but that are
  * not there: those it lists, and the first gap in the part numbers.
  */
-export function missingArchiveFiles(
+export async function missingArchiveFiles(
 	importDir: string,
 	names: readonly string[],
-): string[] {
-	const listed = listedFiles(importDir);
+): Promise<string[]> {
+	const listed = await listedFiles(importDir);
 	return names.flatMap((name) => {
 		const present = new Set(
 			archiveFiles(importDir, name).map((path) => basename(path)),
