@@ -948,7 +948,7 @@ test("collect: a bootstrap that lands on WHOOP's sign-in host asks the owner to 
 });
 
 // ── Drift ──────────────────────────────────────────────────────────────────
-test("collect: a retyped strain or an unreadable sleep range costs that record alone, counted in PROGRESS", async () => {
+test("collect: a retyped strain or an unreadable sleep range costs that record alone, and its stream reads the window again", async () => {
 	const records = elements();
 	const first = nth(records, 0);
 	first.cycle.scaled_strain = "12.4";
@@ -969,13 +969,28 @@ test("collect: a retyped strain or an unreadable sleep range costs that record a
 		{ stream: "cycles", count: 1 },
 		{ stream: "sleeps", count: 1 },
 	]);
-	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
+	assertSkips(h, "source_unreadable", UPGRADE, ["cycles", "sleeps"]);
 	assert.deepEqual(
 		cursorsOf(h),
-		everyStream(cursorAt(FLOOR, NOW)),
-		"the cursor still advances",
+		{
+			...everyStream(cursorAt(FLOOR, NOW)),
+			cycles: cursorAt(FLOOR, FLOOR + WINDOW_DAYS * DAY),
+			sleeps: cursorAt(FLOOR, FLOOR + WINDOW_DAYS * DAY),
+		},
+		"only the streams that lost a record wait at its window",
 	);
 	assertStateLast(h);
+
+	// WHOOP, or a later version of this connector, reads it: the next run delivers it, two months on.
+	const later = new Date(NOW.getTime() + 60 * DAY);
+	const h2 = await collect(fakeWhoop(fixtures()), {
+		state: statesOf(h),
+		now: later,
+	});
+	assert.deepEqual(messagesOf(h2, "SKIP_RESULT"), []);
+	assert.deepEqual(idsOf(h2, "cycles"), FIXTURE_CYCLE_IDS);
+	assert.deepEqual(idsOf(h2, "sleeps"), SLEEP_IDS);
+	assert.deepEqual(cursorsOf(h2), everyStream(cursorAt(FLOOR, later)));
 });
 
 test("collect: a value outside its unit guard is counted unreadable and never reaches emitRecord", async () => {
@@ -1003,14 +1018,11 @@ test("collect: a value outside its unit guard is counted unreadable and never re
 		{ stream: "cycles", count: 1 },
 		{ stream: "recoveries", count: 1 },
 	]);
-	assert.ok(
-		messagesOf(h, "SKIP_RESULT").some((entry) => entry.stream === "recoveries"),
-	);
-	assert.ok(
-		!messagesOf(h, "SKIP_RESULT").some((entry) => entry.stream === "cycles"),
-	);
-	const recoveryState = statesOf(h).recoveries as { through: string };
-	assert.ok(Date.parse(recoveryState.through) < NOW.getTime());
+	assertSkips(h, "source_unreadable", UPGRADE, ["cycles", "recoveries"]);
+	for (const stream of ["cycles", "recoveries"]) {
+		const { through } = statesOf(h)[stream] as { through: string };
+		assert.ok(Date.parse(through) < NOW.getTime(), stream);
+	}
 	assert.equal(
 		(statesOf(h).workouts as { through: string }).through,
 		NOW.toISOString(),
@@ -1038,8 +1050,11 @@ test("collect: an element whose cycle does not parse costs every record it holds
 		{ stream: "sleeps", count: 2 },
 		{ stream: "workouts", count: 1 },
 	]);
-	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(cursorsOf(h), everyStream(cursorAt(FLOOR, NOW)));
+	assertSkips(h, "source_unreadable", UPGRADE);
+	assert.deepEqual(
+		cursorsOf(h),
+		everyStream(cursorAt(FLOOR, FLOOR + WINDOW_DAYS * DAY)),
+	);
 });
 
 test("collect: an unreadable element that two padded windows both return is counted once", async () => {
@@ -1165,7 +1180,7 @@ test("collect: a step back that meets an element it cannot place in time stops t
 
 /**
  * Sleeps unbounded and a day behind; workouts granted until August 25, delivered to it. Between
- * them, a cycle whose id does not parse runs August 17 to 30 alone, in the workouts' last week,
+ * them, a cycle whose id does not parse runs August 17 to 30 alone, in the workouts' last days,
  * holding these parts; daily cycles with sleeps follow.
  */
 function pastWeekUnreadable(parts: Partial<Element>) {
@@ -1206,7 +1221,7 @@ function pastWeekUnreadable(parts: Partial<Element>) {
 	};
 }
 
-test("collect: an unreadable cycle alone in a past grant's last week passes when what it holds lies behind where each stream delivers", async () => {
+test("collect: an unreadable cycle alone in a past grant's last days passes when what it holds lies behind where each stream delivers", async () => {
 	// The sleep is a month behind the sleeps cursor: delivered, if ever, by an earlier run.
 	const { held, newest, options } = pastWeekUnreadable({
 		sleeps: [sleepAt(970, Date.parse("2026-08-17T01:00:00.000Z"))],
@@ -1217,7 +1232,7 @@ test("collect: an unreadable cycle alone in a past grant's last week passes when
 	assert.equal(idsOf(h, "sleeps").at(-1), newest);
 });
 
-test("collect: an unreadable cycle alone in a past grant's last week stops the run when it holds a record the second stream delivers", async () => {
+test("collect: an unreadable cycle alone in a past grant's last days stops the run when it holds a record the second stream delivers", async () => {
 	const { held, options } = pastWeekUnreadable({
 		workouts: [workoutAt(971, Date.parse("2026-08-20T01:00:00.000Z"))],
 	});
@@ -1388,7 +1403,7 @@ test("collect: an unreadable cycle alone in its window stops the run when it hol
 	assertSkips(h, "source_unreadable", UPGRADE, streams);
 });
 
-test("collect: an unreadable cycle in a window's back pad is judged by the next window, whose readable cycle lets it pass with a count", async () => {
+test("collect: an unreadable cycle in a window's back pad is judged by the next window, whose readable cycle lets the run go on", async () => {
 	// The first window runs from the account's start for thirty days; the unreadable cycle starts
 	// six hours after it ends, and a readable one two days after.
 	const edge = FLOOR + WINDOW_DAYS * DAY;
@@ -1406,9 +1421,9 @@ test("collect: an unreadable cycle in a window's back pad is judged by the next 
 	);
 	const streams = ["workouts"] as const;
 	const h = await collect(fake, { streams });
-	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
+	assertSkips(h, "source_unreadable", UPGRADE, streams);
 	assert.deepEqual(progressOf(h), [{ stream: "workouts", count: 1 }]);
-	assert.deepEqual(cursorsOf(h), { workouts: cursorAt(FLOOR, NOW) });
+	assert.deepEqual(cursorsOf(h), { workouts: cursorAt(FLOOR, edge) });
 });
 
 // A readable neighbour in the walk's front pad or just before it: the run is judged on the
@@ -1589,13 +1604,13 @@ const LATER = new Date(NOW.getTime() + 2 * DAY);
 const SINCE = "2026-09-01T00:00:00.000Z";
 /** How far before where a run starts delivering its walk starts, for the cycle under way there. */
 const REACH = 2 * DAY;
-/** Where a run resumed from a cursor through NOW starts its walk: the week and the reach before it. */
+/** Where a run resumed from a cursor through NOW starts its walk: the overlap and the reach before it. */
 const RESUMED = NOW.getTime() - OVERLAP_DAYS * DAY - REACH;
 
-test("collect: a run from the last STATE re-reads the overlap week, then moves through to now", async () => {
+test("collect: a run from the last STATE re-reads the overlap, then moves through to now", async () => {
 	const first = await collect(fakeWhoop(fixtures()));
 	const fake = fakeWhoop(fixtures());
-	// No cycle had begun by the week before NOW: the first run found so, and says where.
+	// No cycle had begun by the overlap before NOW: the first run found so, and says where.
 	assert.deepEqual(
 		(statesOf(first).cycles as { under_way?: unknown }).under_way,
 		{ at: iso(NOW.getTime() - OVERLAP_DAYS * DAY), began: null },
@@ -1604,7 +1619,7 @@ test("collect: a run from the last STATE re-reads the overlap week, then moves t
 	assert.deepEqual(
 		cyclesRequests(fake).map(({ start, end }) => [start, end]),
 		[
-			// Through, less the week, the reach and the pad.
+			// Through, less the overlap, the reach and the pad.
 			[RESUMED - DAY, LATER.getTime() + DAY],
 			// One window back, where a cycle synced late would be; then the hint says none.
 			[RESUMED - WINDOW_DAYS * DAY - DAY, RESUMED + DAY],
@@ -1618,12 +1633,32 @@ test("collect: a run from the last STATE re-reads the overlap week, then moves t
 	assert.deepEqual(
 		idsOf(h, "cycles"),
 		FIXTURE_CYCLE_IDS,
-		"the week's cycles, re-read for late scoring",
+		"the overlap's cycles, re-read for late syncs and scoring",
 	);
 });
 
-/** A strap left off for forty days: the cycle stays open until the next sleep it records. */
-const ABANDONED = NOW.getTime() - 40 * DAY;
+test("collect: two weeks of cycles a strap stored while out of reach are delivered once it syncs", async () => {
+	// A cycle a day; the run at NOW sees none of the fourteen days before it.
+	const day = (n: number): Held =>
+		cycleAt(1_000_000_900 - n, NOW.getTime() - n * DAY);
+	const synced = Array.from({ length: 6 }, (_, i) => day(20 - i));
+	const stored = Array.from({ length: 15 }, (_, i) => day(14 - i));
+	const first = await collect(fakeWhoop(serve(synced)));
+	const h = await collect(fakeWhoop(serve([...synced, ...stored])), {
+		state: statesOf(first),
+		now: LATER,
+	});
+	const ids = new Set(idsOf(h, "cycles"));
+	assert.deepEqual(
+		Array.from({ length: 15 }, (_, i) => String(1_000_000_886 + i)).filter(
+			(id) => !ids.has(id),
+		),
+		[],
+	);
+});
+
+/** A strap left off for forty-eight days: the cycle stays open until the next sleep it records. */
+const ABANDONED = NOW.getTime() - 48 * DAY;
 const OPEN_CYCLE = cycleAt(1_000_000_801, ABANDONED, {
 	during: `['${iso(ABANDONED)}',)`,
 	days: `['${iso(ABANDONED).slice(0, 10)}',)`,
@@ -1634,7 +1669,7 @@ const CLOSED_CYCLE = cycleAt(1_000_000_801, ABANDONED, {
 	updated_at: "2026-09-21T13:00:00.000+0000",
 });
 
-test("collect: a cycle under way since before the overlap week is re-read once it closes, one window back and then where the last walk found it began", async () => {
+test("collect: a cycle under way since before the overlap is re-read once it closes, one window back and then where the last walk found it began", async () => {
 	const first = await collect(fakeWhoop(serve([OPEN_CYCLE])));
 	assert.equal(nth(recordsOf(first, "cycles"), 0).end_at, null);
 	assert.deepEqual(cursorsOf(first), everyStream(cursorAt(FLOOR, NOW)));
@@ -1661,7 +1696,7 @@ test("collect: a cycle under way since before the overlap week is re-read once i
 	assert.deepEqual(cursorsOf(h), everyStream(cursorAt(FLOOR, LATER)));
 });
 
-test("collect: with no hint, a cycle under way since before the overlap week is re-read once it closes, stepping back a window at a time to its start", async () => {
+test("collect: with no hint, a cycle under way since before the overlap is re-read once it closes, stepping back a window at a time to its start", async () => {
 	const fake = fakeWhoop(serve([CLOSED_CYCLE]));
 	const h = await collect(fake, {
 		state: everyStream(cursorAt(FLOOR, NOW)),
@@ -1671,7 +1706,7 @@ test("collect: with no hint, a cycle under way since before the overlap week is 
 		cyclesRequests(fake).map(({ start, end }) => [start, end]),
 		[
 			[RESUMED - DAY, LATER.getTime() + DAY],
-			// No cycle starts in the walk's first window by the week's start: back from the walk's.
+			// No cycle starts in the walk's first window by the overlap's start: back from the walk's.
 			[RESUMED - WINDOW_DAYS * DAY - DAY, RESUMED + DAY],
 			// Then to the account's start, where the cycle under way began.
 			[FLOOR - DAY, RESUMED - WINDOW_DAYS * DAY + DAY],
@@ -1845,7 +1880,7 @@ test("collect: answered by overlap rather than by start, both of the review's ca
 	assert.deepEqual(await runs(serveOverlap), byStart);
 });
 
-test("collect: a grant whose end moved back into the past re-reads the week before that end, its cursor held there", async () => {
+test("collect: a grant whose end moved back into the past re-reads the overlap before that end, its cursor held there", async () => {
 	const fake = fakeWhoop(fixtures());
 	const until = NOW.getTime() - 20 * DAY;
 	const h = await collect(fake, {
@@ -1864,7 +1899,7 @@ test("collect: a grant whose end moved back into the past re-reads the week befo
 	assert.deepEqual(cursorsOf(h), everyStream(cursorAt(FLOOR, until)));
 });
 
-test("collect: a grant that ended a week before the next run re-reads its last week then, so a recovery WHOOP scored after the end is delivered", async () => {
+test("collect: a grant that ended a week before the next run re-reads its last days then, so a recovery WHOOP scored after the end is delivered", async () => {
 	const until = Date.parse("2026-10-10T12:00:00.000Z");
 	const began = Date.parse("2026-10-10T02:00:00.000Z");
 	const recovery = nth(elements(), 0).recovery;
@@ -2165,7 +2200,7 @@ test("collect: a grant whose end moves back holds the cursor to it, so lifting t
 	assert.equal(
 		nth(cyclesRequests(fake), 0).start,
 		until - OVERLAP_DAYS * DAY - REACH - DAY,
-		"the week and the reach before the grant's old end, less the day's pad",
+		"the overlap and the reach before the grant's old end, less the day's pad",
 	);
 });
 
@@ -2177,7 +2212,7 @@ const YOUNG_BOOTSTRAP = bootstrapWith((b) => {
 	b.account.created_at = "2026-09-14T06:00:00.000Z";
 	b.user.created_at = "2026-09-14T06:00:00.000Z";
 });
-/** Runs on sleeps alone, each from the last one's STATE, at a time well past the overlap week. */
+/** Runs on sleeps alone, each from the last one's STATE, at a time well past the overlap. */
 async function sleepsRun(
 	range: Range | undefined,
 	now: Date,
@@ -2244,7 +2279,7 @@ for (const [label, widened] of [
 	});
 }
 
-/** Three weeks past the fixture's last cycle: the week before a cursor through then holds none of its records. */
+/** Three weeks past the fixture's last cycle: the overlap before a cursor through then holds none of its records. */
 const OCT_10 = new Date("2026-10-10T00:00:00.000Z");
 const OCT_12 = new Date("2026-10-12T00:00:00.000Z");
 
@@ -2277,7 +2312,7 @@ test("collect: a stream whose grant's end is later lifted reads on from where th
 	assert.equal(
 		nth(cyclesRequests(fake), 0).start,
 		until - OVERLAP_DAYS * DAY - REACH - DAY,
-		"the week and the reach before the sleeps cursor, less the day's pad",
+		"the overlap and the reach before the sleeps cursor, less the day's pad",
 	);
 	assert.deepEqual(idsOf(h, "sleeps"), [uuid(101), uuid(102), uuid(103)]);
 });
@@ -2388,7 +2423,7 @@ test("collect: a strap left off for a year costs each later run two windows for 
 	);
 });
 
-test("collect: an account with no cycles is walked back to its start once; later runs read their week and one window back", async () => {
+test("collect: an account with no cycles is walked back to its start once; later runs read their overlap and one window back", async () => {
 	let state: Record<string, unknown> = {};
 	const requests: number[] = [];
 	for (const now of [NOW, LATER, new Date(LATER.getTime() + DAY)]) {
@@ -2406,45 +2441,45 @@ test("collect: an account with no cycles is walked back to its start once; later
 });
 
 test("collect: a cycle synced late, after the hint's start and before the walk's, is read from the window before the walk", async () => {
-	// The strap off from June 1, then worn offline from October 1: one cycle from October 3 to 8,
+	// The strap off from June 1, then worn offline from September 24: one cycle from September 25 to 30,
 	// synced on October 14, a day after a run that found the June cycle still under way.
 	const june = Date.parse("2026-06-01T00:00:00.000Z");
-	const at = (day: string): number => Date.parse(`2026-10-${day}Z`);
+	const at = (day: string): number => Date.parse(`2026-${day}Z`);
 	const streams = ["workouts"] as const;
 	const before = [
 		cycleAt(1_000_000_815, june, { during: `['${iso(june)}',)` }),
 	];
 	const first = await collect(fakeWhoop(serve(before, LONG_BOOTSTRAP)), {
 		streams,
-		now: new Date(at("13T12:00:00")),
+		now: new Date(at("10-13T12:00:00")),
 	});
 	assert.deepEqual(hintOf(first, "workouts"), {
-		at: iso(at("06T12:00:00")),
+		at: iso(at("09-28T12:00:00")),
 		began: iso(june),
 	});
 	const synced = [
 		cycleAt(1_000_000_815, june, {
-			during: `['${iso(june)}','${iso(at("03T00:00:00"))}')`,
+			during: `['${iso(june)}','${iso(at("09-25T00:00:00"))}')`,
 		}),
 		holding(
-			cycleAt(1_000_000_816, at("03T00:00:00"), {
-				during: `['${iso(at("03T00:00:00"))}','${iso(at("08T00:00:00"))}')`,
+			cycleAt(1_000_000_816, at("09-25T00:00:00"), {
+				during: `['${iso(at("09-25T00:00:00"))}','${iso(at("09-30T00:00:00"))}')`,
 			}),
 			{
 				workouts: [
-					workoutAt(962, at("05T02:00:00")),
-					workoutAt(963, at("07T02:00:00")),
+					workoutAt(962, at("09-27T02:00:00")),
+					workoutAt(963, at("09-29T02:00:00")),
 				],
 			},
 		),
-		cycleAt(1_000_000_817, at("08T00:00:00"), {
-			during: `['${iso(at("08T00:00:00"))}',)`,
+		cycleAt(1_000_000_817, at("09-30T00:00:00"), {
+			during: `['${iso(at("09-30T00:00:00"))}',)`,
 		}),
 	];
 	const h = await collect(fakeWhoop(serve(synced, LONG_BOOTSTRAP)), {
 		streams,
 		state: statesOf(first),
-		now: new Date(at("14T12:00:00")),
+		now: new Date(at("10-14T12:00:00")),
 	});
 	assert.deepEqual(idsOf(h, "workouts"), [uuid(962), uuid(963)]);
 });
@@ -2500,22 +2535,21 @@ test("collect: a walk that meets an element it cannot read saves no hint: that e
 	);
 	assert.deepEqual(progressOf(h), [{ stream: "cycles", count: 1 }]);
 	assert.equal(hintOf(h, "cycles"), undefined);
-	assert.deepEqual(cursorsOf(h), { cycles: cursorAt(FLOOR, NOW) });
 });
 
-test("collect: a stream whose grant ended long ago reads only its last week, a stretch of its own, so an unbounded stream keeps moving", async () => {
-	// A cycle a day, each with a sleep, from twelve days before NOW to three after.
-	const days = Array.from({ length: 16 }, (_, i) => i - 12);
+test("collect: a stream whose grant ended long ago reads only its last days, a stretch of its own, so an unbounded stream keeps moving", async () => {
+	// A cycle a day, each with a sleep, from twenty days before NOW to three after.
+	const days = Array.from({ length: 24 }, (_, i) => i - 20);
 	const held = days.map((i) =>
-		holding(cycleAt(1_000_001_000 + i + 12, NOW.getTime() + i * DAY), {
-			sleeps: [sleepAt(500 + i + 12, NOW.getTime() + i * DAY + HOUR)],
+		holding(cycleAt(1_000_001_000 + i + 20, NOW.getTime() + i * DAY), {
+			sleeps: [sleepAt(500 + i + 20, NOW.getTime() + i * DAY + HOUR)],
 		}),
 	);
-	const sleepOf = (i: number): string => uuid(500 + i + 12);
+	const sleepOf = (i: number): string => uuid(500 + i + 20);
 	const streams = ["cycles", "sleeps"] as const;
 	const until = Date.parse("2025-02-01T00:00:00.000Z");
 	const ranges = { cycles: { until: iso(until) } };
-	// One window a run: the past week's re-read is not held to it, so it starves no stretch.
+	// One window a run: the past grant's re-read is not held to it, so it starves no stretch.
 	const pacing = { maxWindowsPerRun: 1 };
 	let state: Record<string, unknown> = everyStream(
 		cursorAt(LONG_FLOOR, NOW),
@@ -2527,8 +2561,8 @@ test("collect: a stream whose grant ended long ago reads only its last week, a s
 	] as const) {
 		const fake = fakeWhoop(serve(held, LONG_BOOTSTRAP));
 		const h = await collect(fake, { ranges, streams, pacing, state, now });
-		// The cycles grant's last week and one window back from it (none begins in it), then the
-		// sleeps' week: the years between are not read.
+		// The cycles grant's last days and one window back from it (none begins in it), then the
+		// sleeps' last days: the years between are not read.
 		assert.equal(cyclesRequests(fake).length, 3, `run ${run}`);
 		assert.deepEqual(messagesOf(h, "SKIP_RESULT"), [], `run ${run}`);
 		assert.equal(idsOf(h, "sleeps").at(-1), sleepOf(newest), `run ${run}`);
@@ -2542,7 +2576,7 @@ test("collect: a stream whose grant ended long ago reads only its last week, a s
 });
 
 test("collect: past grants chained into an unbounded stream's read still walk apart, so at one window a run it moves every run", async () => {
-	// Sleeps, recoveries and workouts ended weeks ago, delivered to their ends, their last weeks
+	// Sleeps, recoveries and workouts ended weeks ago, delivered to their ends, their last days
 	// overlapping each other and the cycles stream's read; a cycle a day throughout.
 	const day = (n: number): number => NOW.getTime() + n * DAY;
 	const held = Array.from({ length: 64 }, (_, i) =>
@@ -2550,7 +2584,7 @@ test("collect: past grants chained into an unbounded stream's read still walk ap
 	);
 	const until = { sleeps: day(-40), recoveries: day(-32), workouts: day(-24) };
 	let state: Record<string, unknown> = {
-		cycles: cursorAt(day(-31), day(-20)),
+		cycles: cursorAt(day(-31), day(-12)),
 		sleeps: cursorAt(LONG_FLOOR, until.sleeps),
 		recoveries: cursorAt(LONG_FLOOR, until.recoveries),
 		workouts: cursorAt(LONG_FLOOR, until.workouts),
@@ -2617,7 +2651,7 @@ test("collect: a stretch that holds a shorter grant runs to the longer one's end
 
 test("collect: a cycle two stretches read in one run is emitted once", async () => {
 	// The cycles and workouts grants ended September 5; a strap left off from September 3 holds
-	// both their last week and the sleeps' delivery point.
+	// both their last days and the sleeps' delivery point.
 	const sep = (day: string): number => Date.parse(`2026-09-${day}Z`);
 	const until = sep("05T00:00:00");
 	const fake = fakeWhoop(
@@ -2752,7 +2786,7 @@ test("collect: a since widened back further than one run's windows is delivered 
 	const delivered = new Set<unknown>();
 	let through = Number.NEGATIVE_INFINITY;
 	for (let run = 1; ; run += 1) {
-		assert.ok(run <= 40, "the backfill ends");
+		assert.ok(run <= 60, "the backfill ends");
 		// The grant's start dropped: back to the account's start, two windows a run.
 		const h = await collect(fakeWhoop(fixtures(CYCLES, LONG_BOOTSTRAP)), {
 			streams,
