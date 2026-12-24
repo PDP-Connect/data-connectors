@@ -710,6 +710,27 @@ async function emitWhenChanged(
 	}
 }
 
+/**
+ * Send a delete for every record saved earlier that YNAB no longer lists, then
+ * forget it. YNAB leaves a deleted account, budget or payee location out of
+ * its full lists without saying so. Call only after every row of a full list
+ * was readable: an unreadable row would look deleted.
+ */
+async function emitMissingAsDeleted(
+	stream: string,
+	cursor: FingerprintCursor,
+	trackAndEmit: TrackedEmitRecord,
+): Promise<void> {
+	const known = Object.keys(cursor.toState());
+	cursor.dropUnseenIds();
+	const listed = cursor.toState();
+	for (const id of known) {
+		if (!Object.hasOwn(listed, id)) {
+			await trackAndEmit(stream, { id, deleted: true });
+		}
+	}
+}
+
 async function checkpointScopedRows(
 	ctx: BudgetCtx,
 	stream: string,
@@ -1425,7 +1446,7 @@ async function collectAccounts(
 		});
 
 	if (wantsEntity && accountsComplete) {
-		entityCursor.dropUnseenIds();
+		await emitMissingAsDeleted("accounts", entityCursor, trackAndEmit);
 		const accounts =
 			(newState.accounts as
 				| Record<
@@ -1814,11 +1835,9 @@ async function collectPayeeLocations(
 		}
 		await trackAndEmit("payee_locations", record);
 	}
-	// YNAB's `/payee_locations` is a full-collection endpoint, so any prior
-	// id absent this run was deleted at the source. Prune so a future
-	// re-creation triggers a fresh emit instead of silently no-opping
-	// against a stale fingerprint.
-	cursor.dropUnseenIds();
+	if (covered === res.data.payee_locations.length) {
+		await emitMissingAsDeleted("payee_locations", cursor, trackAndEmit);
+	}
 	const payeeLocsState =
 		(newState.payee_locations as
 			| Record<string, { fingerprints?: Record<string, string> }>
@@ -2350,6 +2369,10 @@ async function fetchMonthsIfNeeded(
 	ctx: BudgetCtx,
 	shouldFetch: boolean,
 ): Promise<{
+	/** Oldest month YNAB named as changed since the last sync. */
+	changedFrom?: string;
+	/** Every month of the budget, for `month_categories`. */
+	detailMonths: YnabMonth[];
 	enumeratedFresh: boolean;
 	fullScanForDetails: boolean;
 	monthList: YnabMonth[];
@@ -2430,7 +2453,33 @@ async function fetchMonthsIfNeeded(
 			records,
 		);
 	}
+	const changedFrom = enumeratedFresh
+		? undefined
+		: monthList
+				.filter((month) => !month.deleted)
+				.map((month) => month.month)
+				.sort()[0];
+	let detailMonths = monthList;
+	if (changedFrom !== undefined && requested.has("month_categories")) {
+		// A category's balance carries over into every later month, and YNAB need
+		// not name those months. The full list says which ones exist.
+		const all = await request<YnabMonthsResponse>(
+			`/budgets/${budgetId}/months`,
+			token,
+			{},
+			progress,
+			{
+				stream: "month_categories",
+				phase: "fetch",
+				offset_ordinal: budgetOrdinal,
+				cursor_present: false,
+			},
+		);
+		detailMonths = all.data.months;
+	}
 	return {
+		...(changedFrom === undefined ? {} : { changedFrom }),
+		detailMonths,
 		monthList,
 		enumeratedFresh,
 		fullScanForDetails,
@@ -2453,8 +2502,14 @@ async function collectMonthStreams(ctx: BudgetCtx): Promise<MonthStreamFacts> {
 	if (!monthFetch) {
 		return {};
 	}
-	const { enumeratedFresh, fullScanForDetails, monthList, serverKnowledge } =
-		monthFetch;
+	const {
+		changedFrom,
+		detailMonths,
+		enumeratedFresh,
+		fullScanForDetails,
+		monthList,
+		serverKnowledge,
+	} = monthFetch;
 
 	const facts: MonthStreamFacts = {};
 	if (monthsStream) {
@@ -2469,12 +2524,13 @@ async function collectMonthStreams(ctx: BudgetCtx): Promise<MonthStreamFacts> {
 	if (monthCategoriesStream) {
 		facts.monthCategories = await collectMonthCategories(
 			ctx,
-			monthList,
+			detailMonths,
 			monthCategoriesStream,
 			fetchMonthDetail,
 			enumeratedFresh,
 			fullScanForDetails,
 			serverKnowledge,
+			changedFrom,
 		);
 	}
 	return facts;
@@ -2515,6 +2571,7 @@ export async function collectMonthCategories(
 	enumeratedFresh = false,
 	fullScanForDetails = enumeratedFresh,
 	serverKnowledge?: number,
+	changedFrom?: string,
 ): Promise<CoverageFact> {
 	const {
 		budgetId,
@@ -2540,6 +2597,16 @@ export async function collectMonthCategories(
 		prior?.scope_fingerprint === fingerprint
 			? prior?.last_fetched_month
 			: undefined;
+	// Read again from the saved month, from the current month when the budget is
+	// planned further ahead, or from an older month YNAB named as changed.
+	const readFrom =
+		lastFetchedMonth === undefined
+			? undefined
+			: [
+					lastFetchedMonth,
+					`${nowIso().slice(0, 7)}-01`,
+					...(changedFrom === undefined ? [] : [changedFrom]),
+				].sort()[0];
 	const scopeSince = monthCategoriesStream.time_range?.since
 		? utcDateForTimestamp(monthCategoriesStream.time_range.since)
 		: undefined;
@@ -2551,11 +2618,7 @@ export async function collectMonthCategories(
 		if (!withinTimeRange(m.month, monthCategoriesStream.time_range)) {
 			return false;
 		}
-		return (
-			fullScanForDetails ||
-			lastFetchedMonth === undefined ||
-			m.month >= lastFetchedMonth
-		);
+		return fullScanForDetails || readFrom === undefined || m.month >= readFrom;
 	});
 	// Oldest → newest so the cursor advances monotonically on partial failure.
 	activeMonths.sort((a, b) => {
@@ -2781,11 +2844,9 @@ export async function emitBudgetsStream(
 			covered,
 		},
 	);
-	// `/budgets` is a full-collection endpoint, so any id known to the prior
-	// cursor but absent this run was deleted at the source. Prune so a future
-	// re-creation triggers a fresh emit instead of silently no-opping against a
-	// stale fingerprint.
-	cursor.dropUnseenIds();
+	if (covered === budgets.length) {
+		await emitMissingAsDeleted("budgets", cursor, trackAndEmit);
+	}
 	const budgetsCursor = {
 		fetched_at: nowIso(),
 		fingerprints: cursor.toState(),

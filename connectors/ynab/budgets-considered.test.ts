@@ -362,7 +362,11 @@ test("budgets considered: an empty inventory clears fingerprints for a later rea
 	const first = await run([budget]);
 	assert.deepEqual(first.emitted.map(({ data }) => (data as { id: string }).id), [budget.id]);
 	const empty = await run([], nextStateFrom(first.messages));
-	assert.deepEqual(empty.emitted, []);
+	assert.deepEqual(
+		empty.emitted.map(({ data }) => data),
+		[{ id: budget.id, deleted: true }],
+		"the budget YNAB no longer lists is deleted",
+	);
 	const cov = budgetsSelfCoverage(empty.messages);
 	assert.equal(cov?.considered, 0);
 	assert.equal(cov?.covered, 0);

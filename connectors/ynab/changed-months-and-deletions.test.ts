@@ -1,0 +1,249 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * Two syncs in a row against a scripted YNAB, through the real collector and
+ * the runtime's real record gate. The second sync must read every month whose
+ * category amounts may have changed, and must delete what YNAB stopped listing.
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+	type CollectContext,
+	type EmittedMessage,
+	makeEmitRecord,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { type YnabRequest, ynabCollect } from "./index.ts";
+import { validateRecord } from "./schemas.ts";
+
+const BUDGET = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const OTHER_BUDGET = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const KEPT = "11111111-1111-4111-8111-111111111111";
+const GONE = "22222222-2222-4222-8222-222222222222";
+const CATEGORY = "33333333-3333-4333-8333-333333333333";
+
+interface Script {
+	accounts?: Record<string, unknown>[];
+	budgets?: string[];
+	/** Months YNAB names as changed when asked with a saved position. */
+	changedMonths?: string[];
+	locations?: Record<string, unknown>[];
+	months?: string[];
+}
+
+function month(date: string): Record<string, unknown> {
+	return {
+		month: date,
+		income: 0,
+		budgeted: 0,
+		activity: 0,
+		to_be_budgeted: 0,
+		deleted: false,
+		categories: [
+			{
+				id: CATEGORY,
+				name: "Groceries",
+				hidden: false,
+				deleted: false,
+				budgeted: 0,
+				activity: 0,
+				balance: 0,
+			},
+		],
+	};
+}
+
+function account(id: string): Record<string, unknown> {
+	return {
+		id,
+		name: "Checking",
+		type: "checking",
+		on_budget: true,
+		closed: false,
+		balance: 0,
+		cleared_balance: 0,
+		uncleared_balance: 0,
+		deleted: false,
+	};
+}
+
+function location(id: string): Record<string, unknown> {
+	return {
+		id,
+		payee_id: CATEGORY,
+		latitude: "40.0",
+		longitude: "-105.0",
+		deleted: false,
+	};
+}
+
+async function sync(
+	streams: readonly string[],
+	script: Script,
+	state: Record<string, unknown> = {},
+): Promise<{
+	deleted: string[];
+	monthsRead: string[];
+	state: Record<string, unknown>;
+}> {
+	const messages: EmittedMessage[] = [];
+	const monthsRead: string[] = [];
+	const emit = (message: EmittedMessage): Promise<void> => {
+		messages.push(message);
+		return Promise.resolve();
+	};
+	const requested = new Map(streams.map((name) => [name, { name }]));
+	const wire = makeEmitRecord({
+		emit,
+		emittedAt: "2026-08-10T00:00:00Z",
+		requested,
+		validateRecord,
+		isTombstone: (_stream, data) => data.deleted === true,
+		timeRangeFieldFor: () => null,
+		recordKeyFields: Object.fromEntries(streams.map((name) => [name, ["id"]])),
+	});
+	const request: YnabRequest = <T>(
+		path: string,
+		_token: string,
+		options?: { knowledge?: number },
+	): Promise<T> => {
+		const data = answer(path, options?.knowledge !== undefined);
+		return Promise.resolve({ data } as T);
+	};
+	const answer = (path: string, delta: boolean): unknown => {
+		if (path === "/budgets") {
+			return {
+				budgets: (script.budgets ?? [BUDGET]).map((id) => ({
+					id,
+					name: "Household",
+				})),
+			};
+		}
+		const resource = path.split("/").slice(3).join("/");
+		if (resource === "accounts") {
+			return { accounts: script.accounts ?? [], server_knowledge: 100 };
+		}
+		if (resource === "payee_locations") {
+			return { payee_locations: script.locations ?? [] };
+		}
+		if (resource === "months") {
+			const dates = (delta ? script.changedMonths : script.months) ?? [];
+			return { months: dates.map(month), server_knowledge: 100 };
+		}
+		assert.match(resource, /^months\//);
+		const date = resource.slice("months/".length);
+		monthsRead.push(date);
+		return { month: month(date) };
+	};
+	await ynabCollect(
+		{
+			credentials: { YNAB_PERSONAL_ACCESS_TOKEN: "test-token" },
+			emit,
+			emitRecord: wire.emit,
+			isRecordSelected: wire.isSelected,
+			progress: () => Promise.resolve(),
+			requested,
+			state,
+		} as unknown as CollectContext,
+		request,
+	);
+	const next = { ...state };
+	for (const message of messages) {
+		if (message.type === "STATE") next[message.stream] = message.cursor;
+	}
+	return {
+		deleted: messages.flatMap((message) =>
+			message.type === "RECORD" && message.op === "delete"
+				? [`${message.stream} ${String(message.key)}`]
+				: [],
+		),
+		monthsRead,
+		state: next,
+	};
+}
+
+/** `count` months in a row, the first one at `offset` from this month. */
+function monthsFromNow(offset: number, count: number): string[] {
+	const now = new Date();
+	return Array.from({ length: count }, (_, index) =>
+		new Date(
+			Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset + index, 1),
+		)
+			.toISOString()
+			.slice(0, 10),
+	);
+}
+
+test("an edit in an older month re-reads that month and every later one", async () => {
+	// Four months ago up to this month.
+	const months = monthsFromNow(-4, 5);
+	const first = await sync(["month_categories"], { months });
+	assert.deepEqual(first.monthsRead, months);
+
+	const second = await sync(
+		["month_categories"],
+		{ months, changedMonths: months.slice(1, 2) },
+		first.state,
+	);
+	assert.deepEqual(second.monthsRead, months.slice(1));
+
+	// The next sync is back to the last two months.
+	const third = await sync(["month_categories"], { months }, second.state);
+	assert.deepEqual(third.monthsRead, months.slice(-2));
+});
+
+test("a budget planned months ahead still re-reads the current month", async () => {
+	// Two months ago up to three months ahead.
+	const months = monthsFromNow(-2, 6);
+	const first = await sync(["months", "month_categories"], { months });
+
+	const named = await sync(
+		["months", "month_categories"],
+		{ months, changedMonths: months.slice(2, 3) },
+		first.state,
+	);
+	assert.deepEqual(named.monthsRead, months.slice(2));
+
+	const unnamed = await sync(
+		["months", "month_categories"],
+		{ months },
+		first.state,
+	);
+	assert.deepEqual(unnamed.monthsRead, months.slice(2));
+});
+
+for (const [stream, rows] of [
+	["accounts", (ids: string[]) => ({ accounts: ids.map(account) })],
+	["payee_locations", (ids: string[]) => ({ locations: ids.map(location) })],
+] as const) {
+	test(`${stream}: a row YNAB stopped listing is deleted once`, async () => {
+		const first = await sync([stream], rows([KEPT, GONE]));
+		assert.deepEqual(first.deleted, []);
+		const second = await sync([stream], rows([KEPT]), first.state);
+		assert.deepEqual(second.deleted, [`${stream} ${GONE}`]);
+		const third = await sync([stream], rows([KEPT]), second.state);
+		assert.deepEqual(third.deleted, []);
+	});
+
+	test(`${stream}: an unreadable row holds deletions until a clean list`, async () => {
+		const first = await sync([stream], rows([KEPT, GONE]));
+		const broken = rows([KEPT]);
+		for (const row of Object.values(broken)[0] ?? []) {
+			row.name = 7;
+			row.payee_id = 7;
+		}
+		const second = await sync([stream], broken, first.state);
+		assert.deepEqual(second.deleted, []);
+		const third = await sync([stream], rows([KEPT]), second.state);
+		assert.deepEqual(third.deleted, [`${stream} ${GONE}`]);
+	});
+}
+
+test("budgets: a budget YNAB stopped listing is deleted once", async () => {
+	const first = await sync(["budgets"], { budgets: [BUDGET, OTHER_BUDGET] });
+	const second = await sync(["budgets"], { budgets: [BUDGET] }, first.state);
+	assert.deepEqual(second.deleted, [`budgets ${OTHER_BUDGET}`]);
+	const third = await sync(["budgets"], { budgets: [BUDGET] }, second.state);
+	assert.deepEqual(third.deleted, []);
+});
