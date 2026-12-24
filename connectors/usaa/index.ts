@@ -3064,7 +3064,7 @@ export function classifyCsvTransactionResult(
 	accountId: string,
 	priorLastDate: string | null,
 	usedSince: string | null,
-	csvResult: CsvTransactionEmitResult,
+	csvResult: Omit<CsvTransactionEmitResult, "exported">,
 ): AccountTransactionResult {
 	if (
 		csvResult.malformedCsv ||
