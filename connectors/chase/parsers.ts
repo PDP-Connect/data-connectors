@@ -41,8 +41,8 @@ const QFX_CURRENCY_SYMBOL_RE = /^[A-Z]{3}$/;
 const DASHBOARD_ACCOUNT_ID_RE = /^accounts-name-link-button-(\d+)(?:-label)?$/;
 const CARD_RE =
 	/Sapphire|Freedom|Ink|Amazon|Southwest|United|Hyatt|Disney|Marriott|IHG|Prime|Platinum|Slate|Aeroplan|British Airways|DoorDash|Instacart|\bcard\b|\bvisa\b/i;
-const CHECKING_RE = /(Checking|Total Checking|Premier Checking)/i;
-const SAVINGS_RE = /(Savings|Premier Savings)/i;
+const CHECKING_RE = /Checking|\bCHK\b|\bCKG\b/i;
+const SAVINGS_RE = /Savings|\bSAV\b/i;
 const WS_RE = /\s+/g;
 const LAST4_RE = /\.\.\.(\d{3,4})/;
 
@@ -838,18 +838,19 @@ export function parseCurrentActivityDom(
 }
 
 /**
- * Whether every pending charge was read. Chase lists pending charges first and
- * labels them "Pending (N)", so either all N were read or, with no such label,
- * the list reached a posted row.
+ * Whether the page proves that every pending charge was read: Chase labels them
+ * "Pending (N)", and N were read. With no such label there is no proof, because
+ * a page without its pending part looks the same as one with nothing pending.
  */
 function readEveryPendingRow(
 	pendingCounts: ReadonlySet<number>,
 	rows: readonly CurrentActivityRow[],
 ): boolean {
 	const pending = rows.filter((row) => row.status === "pending").length;
-	return pendingCounts.size > 0
-		? [...pendingCounts].every((count) => count === pending)
-		: rows.some((row) => row.status === "posted");
+	return (
+		pendingCounts.size > 0 &&
+		[...pendingCounts].every((count) => count === pending)
+	);
 }
 
 export function parseCurrentActivityDomWithCoverage(
@@ -864,6 +865,7 @@ export function parseCurrentActivityDomWithCoverage(
 	const { document } = parseHTML(html);
 	const { add, rows } = currentActivityCollector();
 	const pendingCounts = new Set<number>();
+	const activityTables = new Set<Element | null>();
 	let unreadableRows = 0;
 	for (const el of document.querySelectorAll<HTMLElement>(
 		CURRENT_ACTIVITY_MDS_ROW_SELECTOR,
@@ -876,19 +878,14 @@ export function parseCurrentActivityDomWithCoverage(
 		const row = parseMdsCurrentActivityRow(el, referenceDateIso, accountType);
 		if (row) {
 			add(el, row);
+			activityTables.add(el.closest("table"));
 		} else {
-			const [date = "", next = "", ...rest] = raw.split(",");
-			const description = /^\s*\d{4}\s*$/.test(next)
-				? rest.join(",")
-				: [next, ...rest].join(",");
-			if (
-				(PENDING_RE.test(date) || parseVisibleDate(date, referenceDateIso)) &&
-				/\p{L}/u.test(normalizeDescription(description))
-			)
-				unreadableRows++;
+			const description = raw.slice(raw.indexOf(",") + 1);
+			if (/\p{L}/u.test(normalizeDescription(description))) unreadableRows++;
 		}
 	}
 
+	const undatedRows: Element[] = [];
 	for (const el of document.querySelectorAll<HTMLElement>(
 		CURRENT_ACTIVITY_SELECTOR,
 	)) {
@@ -906,18 +903,22 @@ export function parseCurrentActivityDomWithCoverage(
 		);
 		if (row) {
 			add(el, row);
+			activityTables.add(el.closest("table"));
 		} else if (
 			el.matches("tr") &&
 			!el.querySelector(CURRENT_ACTIVITY_SELECTOR)
 		) {
 			const text = normWhitespace(textOf(el));
-			if (
-				parseVisibleDate(text, referenceDateIso) &&
-				/\p{L}/u.test(normalizeDescription(text))
-			)
-				unreadableRows++;
+			if (!/\p{L}/u.test(normalizeDescription(text))) continue;
+			if (parseVisibleDate(text, referenceDateIso)) unreadableRows++;
+			else if (AMOUNT_RE.test(text)) undatedRows.push(el);
 		}
 	}
+	// An amount without a date is activity only in a table of activity. Account
+	// balances are in tables too.
+	unreadableRows += undatedRows.filter((el) =>
+		activityTables.has(el.closest("table")),
+	).length;
 	return {
 		pendingComplete:
 			unreadableRows === 0 && readEveryPendingRow(pendingCounts, rows),
@@ -1297,28 +1298,28 @@ export function chooseActivity(
 	accountId: string,
 	runDate: string,
 ): ActivityChoice {
+	const today = dayBegunInEveryState(runDate);
 	const streamScope = requested.get(stream);
 	const timeRange = streamScope?.time_range;
 	if (
 		(timeRange?.since || timeRange?.until) &&
 		!hasInvalidActivityTimeRange(timeRange)
 	) {
+		const dayUpToNow = (time: string): string => {
+			const day = new Date(Date.parse(time)).toISOString().slice(0, 10);
+			return day < today ? day : today;
+		};
 		return {
 			activity: "date_range",
 			dateRange: {
-				from: timeRange.since
-					? new Date(Date.parse(timeRange.since)).toISOString().slice(0, 10)
-					: undefined,
-				to: timeRange.until
-					? new Date(Date.parse(timeRange.until)).toISOString().slice(0, 10)
-					: runDate.slice(0, 10),
+				from: timeRange.since ? dayUpToNow(timeRange.since) : undefined,
+				to: timeRange.until ? dayUpToNow(timeRange.until) : today,
 			},
 		};
 	}
 	const cursor = state.per_account?.[accountId];
-	const to = dayBegunInEveryState(runDate);
 	const age = cursor?.max_seen_date
-		? cursorAgeInDays(cursor.max_seen_date, to)
+		? cursorAgeInDays(cursor.max_seen_date, today)
 		: null;
 	if (age === null || !cursor?.no_gaps) {
 		return { activity: "all" };
@@ -1327,10 +1328,10 @@ export function chooseActivity(
 	return {
 		activity: "date_range",
 		dateRange: {
-			from: new Date(Date.parse(to) - daysBack * MS_PER_DAY)
+			from: new Date(Date.parse(today) - daysBack * MS_PER_DAY)
 				.toISOString()
 				.slice(0, 10),
-			to,
+			to: today,
 		},
 	};
 }

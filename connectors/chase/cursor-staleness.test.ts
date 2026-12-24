@@ -139,6 +139,29 @@ test("chooseActivity never asks for a day that has not begun in the US", () => {
 	assert.deepEqual(choice.dateRange, { from: "2026-07-05", to: "2026-08-19" });
 });
 
+test("a request with a start date never asks for a day that has not begun in the US", () => {
+	const rangeFor = (time_range: { since: string; until?: string }) =>
+		chooseActivity(
+			new Map([["transactions", { time_range }]]),
+			{},
+			"transactions",
+			ACCOUNT,
+			"2026-08-20T00:30:00.000Z",
+		).dateRange;
+	assert.deepEqual(rangeFor({ since: "2026-08-01" }), {
+		from: "2026-08-01",
+		to: "2026-08-19",
+	});
+	assert.deepEqual(rangeFor({ since: "2026-08-20" }), {
+		from: "2026-08-19",
+		to: "2026-08-19",
+	});
+	assert.deepEqual(rangeFor({ since: "2026-08-01", until: "2026-12-01" }), {
+		from: "2026-08-01",
+		to: "2026-08-19",
+	});
+});
+
 test("chooseActivity reads everything when the cursor is not a date", () => {
 	const choice = chooseActivity(
 		new Map(),

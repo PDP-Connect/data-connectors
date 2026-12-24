@@ -1869,19 +1869,65 @@ export async function emitTransactionsForAccount(
 	return rejected;
 }
 
-/**
- * Stored pending charges, record id → activity_date. Null when the position
- * was saved before this map existed.
- */
-function readPriorPendingActivity(state: unknown): Map<string, string> | null {
+/** What the saved position keeps of a pending charge, to know it when it posts. */
+interface PendingCharge {
+	/** The day it was first seen. */
+	activity_date: string;
+	amount: number;
+	description: string;
+}
+
+/** Pending charges by record id. Null when the position does not have them yet. */
+function readPriorPendingActivity(
+	state: unknown,
+): Map<string, PendingCharge> | null {
 	const raw = (state as { pending?: unknown } | null | undefined)?.pending;
 	return raw && typeof raw === "object" && !Array.isArray(raw)
-		? new Map(Object.entries(raw as Record<string, string>))
+		? new Map(Object.entries(raw as Record<string, PendingCharge>))
 		: null;
 }
 
 /** Longer than a card authorization stays pending. */
 const PENDING_LOOKBACK_DAYS = 31;
+
+function addDays(day: string, count: number): string {
+	return new Date(Date.parse(day) + count * 86_400_000)
+		.toISOString()
+		.slice(0, 10);
+}
+
+/**
+ * The pending charges that `posted`, the rows not seen before this sync, show
+ * as posted. One row is one purchase. A purchase can post for another amount
+ * than was held, so one of the same amount goes first, and one of another
+ * amount can't be older than the charge.
+ */
+function findPostedCharges(
+	charges: ReadonlyMap<string, PendingCharge>,
+	posted: readonly CurrentActivityRow[],
+): Set<string> {
+	const left = [...posted];
+	const found = new Set<string>();
+	for (const sameAmount of [true, false]) {
+		for (const [id, charge] of charges) {
+			const index = found.has(id)
+				? -1
+				: left.findIndex(
+						(row) =>
+							row.description === charge.description &&
+							(sameAmount
+								? row.amount_cents === charge.amount
+								: Math.sign(row.amount_cents) === Math.sign(charge.amount) &&
+									(row.posted_date ?? "") >= charge.activity_date),
+					);
+			if (index >= 0) {
+				left.splice(index, 1);
+				found.add(id);
+			}
+		}
+	}
+	return found;
+}
 
 /**
  * Pending records stored before their ids stopped changing. Each sync gave a
@@ -1897,9 +1943,7 @@ function findDatedPendingActivity(
 	const found = new Map<string, string>();
 	for (const row of rows.filter((r) => !r.ui_transaction_id)) {
 		for (let back = 0; back <= PENDING_LOOKBACK_DAYS; back += 1) {
-			const day = new Date(Date.parse(today) - back * 86_400_000)
-				.toISOString()
-				.slice(0, 10);
+			const day = addDays(today, -back);
 			const id = currentActivityId(account.internal_id, {
 				...row,
 				activity_date: day,
@@ -1925,17 +1969,23 @@ export async function emitCurrentActivityForAccount(
 	account: ChaseAccount,
 	rows: readonly CurrentActivityRow[],
 	fingerprintCursor?: FingerprintCursor,
-	priorPending: ReadonlyMap<string, string> = new Map(),
-): Promise<{ ids: Set<string>; pending: Map<string, string> }> {
+	priorPending: ReadonlyMap<string, PendingCharge> = new Map(),
+): Promise<{ ids: Set<string>; pending: Map<string, PendingCharge> }> {
 	const ids = new Set<string>();
-	const pending = new Map<string, string>();
+	const pending = new Map<string, PendingCharge>();
 	for (const row of rows) {
 		const id = currentActivityId(account.internal_id, row);
 		const activityDate =
-			row.activity_date ?? priorPending.get(id) ?? deps.emittedAt.slice(0, 10);
+			row.activity_date ??
+			priorPending.get(id)?.activity_date ??
+			deps.emittedAt.slice(0, 10);
 		ids.add(id);
 		if (row.status === "pending") {
-			pending.set(id, activityDate);
+			pending.set(id, {
+				activity_date: activityDate,
+				amount: row.amount_cents,
+				description: row.description,
+			});
 		}
 		const record = {
 			id,
@@ -2852,7 +2902,9 @@ export async function runTransactionsAndBalances(
  *   - >1 accounts: rows from the overview table mix activity
  *     across all visible accounts and cannot be safely attributed
  *     without a per-account activity surface. Emit a single SKIP_RESULT
- *     `ambiguous_multi_account_overview` instead of guessing.
+ *     `ambiguous_multi_account_overview` instead of guessing, or
+ *     `multi_account_activity_saved_earlier` when an earlier version may have
+ *     stored such rows under this account.
  *   - 0 parseable rows: emit `selectors_pending` with a message that
  *     references the dashboard overview (the actual surface), not the
  *     account-activity DOM.
@@ -2909,12 +2961,19 @@ export async function runCurrentActivity(
 			message:
 				"Skipping recent activity: could not tell which account each row belongs to",
 		});
+		const savedIds = Object.keys(fingerprintCursor?.toState() ?? {});
+		const savedEarlier = filteredAccounts.some((account) =>
+			savedIds.some((id) => id.startsWith(`${account.internal_id}|`)),
+		);
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "current_activity",
-			reason: "ambiguous_multi_account_overview",
-			message:
-				"Chase dashboard overview aggregates recent activity across multiple accounts and provides no per-row account attribution; current_activity collection requires a per-account activity surface (not yet wired)",
+			reason: savedEarlier
+				? "multi_account_activity_saved_earlier"
+				: "ambiguous_multi_account_overview",
+			message: savedEarlier
+				? "Chase shows recent activity of all your accounts together, so we don't save it. Activity saved earlier may include your other accounts."
+				: "Chase dashboard overview aggregates recent activity across multiple accounts and provides no per-row account attribution; current_activity collection requires a per-account activity surface (not yet wired)",
 			diagnostics: { account_count: accountsFound },
 		});
 		await deps.emit({
@@ -2947,9 +3006,11 @@ export async function runCurrentActivity(
 	const today = deps.emittedAt.slice(0, 10);
 	const { pendingComplete, rows, unreadableRows } =
 		parseCurrentActivityDomWithCoverage(dashboardHtml, today, account.type);
-	const priorPending =
-		pending ??
-		findDatedPendingActivity(account, rows, fingerprintCursor, today);
+	const priorPending = pending ?? new Map<string, PendingCharge>();
+	// Copies of the rows on this page under an older id.
+	const outdated = pending
+		? new Map<string, string>()
+		: findDatedPendingActivity(account, rows, fingerprintCursor, today);
 	const shown = await emitCurrentActivityForAccount(
 		deps,
 		account,
@@ -2958,25 +3019,6 @@ export async function runCurrentActivity(
 		priorPending,
 	);
 	const emitted = rows.length;
-	pending = new Map(shown.pending);
-	for (const [id, activityDate] of priorPending) {
-		if (shown.ids.has(id)) {
-			continue;
-		}
-		// Chase drops a pending charge when it posts or is cancelled. Another
-		// account's charges are not on this dashboard, and a charge that may
-		// only be out of view is kept until a sync that shows them all.
-		if (pendingComplete && id.startsWith(`${account.internal_id}|`)) {
-			await deps.emitRecord("current_activity", {
-				id,
-				activity_date: activityDate,
-				deleted: true,
-			});
-			deletedIds.push(id);
-		} else {
-			pending.set(id, activityDate);
-		}
-	}
 	if (unreadableRows > 0) {
 		await deps.emit({
 			type: "SKIP_RESULT",
@@ -2988,6 +3030,46 @@ export async function runCurrentActivity(
 			diagnostics: { unreadable_rows: unreadableRows },
 		});
 		return;
+	}
+	const notShown = [...priorPending].filter(([id]) => !shown.ids.has(id));
+	pending = new Map([...notShown, ...shown.pending]);
+	// Another account's charges are not on this dashboard.
+	const hidden = new Map(
+		notShown.filter(([id]) => id.startsWith(`${account.internal_id}|`)),
+	);
+	const posted = findPostedCharges(
+		hidden,
+		rows.filter(
+			(row) =>
+				row.status === "posted" &&
+				!fingerprintCursor?.priorFingerprint(
+					currentActivityId(account.internal_id, row),
+				),
+		),
+	);
+	// Chase drops a pending charge when it posts or is cancelled. But a page can
+	// also lack its pending part, so a charge that is not shown is kept until
+	// one of these says it is gone: Chase's own count of pending charges, its
+	// posted row, or a complete export of all the days it could post on.
+	const ledger = deps.maxSeenByAccount[account.internal_id];
+	const exportedTo = ledger?.no_gaps ? ledger.max_seen_date : null;
+	for (const [id, { activity_date: day }] of hidden) {
+		if (
+			pendingComplete ||
+			posted.has(id) ||
+			(exportedTo && addDays(day, PENDING_LOOKBACK_DAYS) <= exportedTo)
+		) {
+			pending.delete(id);
+			outdated.set(id, day);
+		}
+	}
+	for (const [id, activityDate] of outdated) {
+		await deps.emitRecord("current_activity", {
+			id,
+			activity_date: activityDate,
+			deleted: true,
+		});
+		deletedIds.push(id);
 	}
 	if (emitted === 0) {
 		// Zero parsed rows is never distinguishable here from a parse/render
