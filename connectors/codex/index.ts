@@ -2874,8 +2874,6 @@ async function reportPostponedRollouts(
 				// A postponed file keeps its earlier position in the STATE.
 				positionSaved: true,
 				read: readFiles,
-				sliceStart: 0,
-				sliceEnd: readFiles,
 			}),
 		);
 	}

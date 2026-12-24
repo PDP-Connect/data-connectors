@@ -113,9 +113,10 @@ import type { DetailGapMessage } from "@pdpp/connector-protocol";
 
 export interface ReasonEmissionScanResult {
 	/**
-	 * SKIP_RESULT literals whose reason can end in `_deferred` but that carry no
-	 * `continuation`. One host keeps the saved position for that ending; DataConnect
-	 * does so only for the typed `continuation`, so there the next run starts over.
+	 * SKIP_RESULT literals whose reason has "deferred" or "budget" in it but that
+	 * carry no `continuation`. Such a reason says that the connector stopped at its
+	 * own limit. DataConnect keeps the saved position only for the typed
+	 * `continuation`, so there the next run starts over.
 	 */
 	deferredWithoutContinuation: { file: string; line: number; reason: string }[];
 	/** Reason codes resolved (directly or via one hop) to a finite literal set. */
@@ -1160,7 +1161,7 @@ function recordEmissionObjectReasons(
 			ctx.literalReasons.push(...resolved);
 			if (isSkipWithoutContinuation(n)) {
 				for (const reason of resolved) {
-					if (!reason.endsWith("_deferred")) {
+					if (!/deferred|budget/.test(reason)) {
 						continue;
 					}
 					ctx.deferredWithoutContinuation.push({

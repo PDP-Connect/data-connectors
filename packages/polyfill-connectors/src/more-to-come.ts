@@ -19,23 +19,28 @@ export interface MoreToCome {
 	 */
 	readonly positionSaved: true;
 	/**
-	 * How many items of the boundary this part read, all of them stored. There
-	 * is no field for items that failed: report those with a plain SKIP_RESULT.
-	 * Where the stream also reports DETAIL_COVERAGE, use its `considered` count.
+	 * How many items of the boundary this run read, all of them stored. Where the
+	 * stream also reports DETAIL_COVERAGE, this is its `considered` count, and
+	 * `covered` is the same number. A paused item counts as read, for the part
+	 * this run read, and is not one of the `required_keys`.
+	 *
+	 * There is no field for items that failed. Never put a shortfall (such as
+	 * `considered` above `covered`) in `diagnostics` either: the phone reads it
+	 * there and drops the position.
 	 */
 	readonly read: number;
 	/** One phone host keeps the position only for a reason with this ending. */
 	readonly reason: `${string}_deferred`;
-	/** First and last place of this part in the walk, such as page numbers. */
-	readonly sliceEnd: number;
-	readonly sliceStart: number;
 	readonly stream: string;
 }
 
 /**
  * The SKIP_RESULT for one case only: the connector stopped at ITS OWN per-run
  * limit, everything before that point was read, and the position is saved. A
- * host then keeps the position and starts the next run by itself.
+ * host then keeps the position, and the next run continues from it. The server
+ * starts that run by itself only for a source it syncs on a schedule. For a
+ * source that a person syncs by hand, the rest comes with their next syncs, so
+ * `message` must not promise that the import finishes by itself.
  *
  * Never use it for a read that failed, was refused, or will be repeated. The
  * host would save a position past data it does not have. Send a plain
@@ -55,8 +60,8 @@ export function moreToCome(part: MoreToCome): MoreToComeMessage {
 			covered: part.read,
 			owner: "runtime",
 			remaining: true,
-			slice_end: part.sliceEnd,
-			slice_start: part.sliceStart,
+			slice_end: part.read,
+			slice_start: 0,
 		},
 		...(part.diagnostics ? { diagnostics: part.diagnostics } : {}),
 	};

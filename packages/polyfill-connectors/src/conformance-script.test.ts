@@ -680,7 +680,7 @@ test("version: a new connector above 0.1.0 is flagged; 0.1.0 and existing connec
 
 // ─── more to come ─────────────────────────────────────────────────────────
 
-test("more to come: a _deferred skip without a continuation is named, and never blocks a review by itself", () => {
+test("more to come: a deferred or budget skip without a continuation is named, and never blocks a review by itself", () => {
 	const step = checkMoreToCome([
 		{ file: "index.ts", line: 12, reason: "page_budget_deferred" },
 	]);

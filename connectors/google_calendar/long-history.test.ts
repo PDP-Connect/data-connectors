@@ -153,8 +153,8 @@ test("a calendar longer than one run is complete after several, with events adde
 			covered: 1,
 			owner: "runtime",
 			remaining: true,
-			slice_end: 2,
-			slice_start: 1,
+			slice_end: 1,
+			slice_start: 0,
 		},
 	];
 	assert.deepEqual(skips, [[paused], [paused], [], []]);

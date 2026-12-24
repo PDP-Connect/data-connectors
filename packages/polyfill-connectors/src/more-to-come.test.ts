@@ -13,8 +13,6 @@ const PART: MoreToCome = {
 	boundary: "conversations",
 	positionSaved: true,
 	read: 40,
-	sliceStart: 0,
-	sliceEnd: 40,
 };
 
 test("more to come carries what each host needs to keep the position", () => {

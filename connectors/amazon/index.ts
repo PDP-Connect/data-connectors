@@ -74,8 +74,12 @@ import type {
 
 export interface YearState {
 	frozen: boolean;
+	/** Empty for a year that is still to be read (again) to the end. */
 	last_scraped: string;
 	order_count: number;
+	/** Orders whose date did not parse, in a year read to the end but not yet
+	 *  complete. Every later run reads the year again until none are left. */
+	undated_rows?: number;
 }
 
 export interface YearsCursor {
@@ -2111,8 +2115,8 @@ export async function processListOrder(
 	const orderDate = parseOrderDate(listOrder.orderDateRaw);
 	if (!orderDate) {
 		// A list row whose date does not parse never reaches the detail lane, so it
-		// is not counted toward order-item coverage; runYear already accounts for
-		// it via the bounded per-year drop SKIP_RESULT. It was still enumerated by
+		// is not counted toward order-item coverage; runYear counts it for the
+		// year, which then stays incomplete. It was still enumerated by
 		// the list scan, so the `orders` coverage denominator must not silently
 		// drop it: considered, but not covered (no accounting decision was made
 		// for its `orders` record).
@@ -2310,6 +2314,16 @@ export async function applyYearCompletionState({
 			reason: "unparseable_order_rows",
 			unparseable_rows: unparseableDateCount,
 		});
+		// Remember that every page was read, so that reading this year again
+		// cannot use up the pages of a year no run has read (walkOrderYears).
+		if (!prior?.last_scraped) {
+			newYearsState[String(year)] = {
+				order_count: yearOrderCount,
+				frozen: false,
+				last_scraped: "",
+				undated_rows: unparseableDateCount,
+			};
+		}
 		await progress(
 			`Amazon year ${year}: ${unparseableDateCount} ${
 				unparseableDateCount === 1 ? "order" : "orders"
@@ -2472,24 +2486,12 @@ export async function runYear(
 			return true;
 		},
 	});
-	// Bounded per-year coverage evidence: a year that silently drops order rows
-	// with an unparseable order date must not look complete. One count-only
-	// SKIP_RESULT per year (no raw order ids) instead of a per-item flood.
-	if (unparseableDateCount > 0) {
-		await deps.emit({
-			type: "SKIP_RESULT",
-			stream: "orders",
-			reason: "unparseable_order_date",
-			message: `Amazon year ${year}: dropped ${unparseableDateCount} order row${
-				unparseableDateCount === 1 ? "" : "s"
-			} with unparseable dates (of ${yearOrderCount} seen)`,
-			diagnostics: {
-				dropped: unparseableDateCount,
-				total_seen: yearOrderCount,
-				year,
-			},
-		});
-	}
+	// Orders with an unreadable date send no SKIP_RESULT: DataConnect saves no
+	// position for a stream with a plain one, so a single such order would make
+	// every run of a long history read the same pages again. They are reported
+	// in three places instead: the year is not complete and is read again
+	// (applyYearCompletionState, with a sentence for the person), and the
+	// `orders` coverage of a full sweep counts them as not covered.
 	// A truncated year is reported to the owner as a deferred remainder, never
 	// left to read as a finished year. `..._deferred` is load-bearing: the
 	// reference implementation classifies a skip by its reason string, and only
@@ -2585,10 +2587,13 @@ export async function walkOrderYears(
 	// has read before and the walk reaches every older year in time. While
 	// such a year is planned, re-reading may use only half the page budget;
 	// a re-read cut there loses nothing, because a run read all of it before.
+	// A year with undated orders is a re-read too: its other orders are stored.
 	const walkable = years.filter((year) => !yearsState[String(year)]?.frozen);
 	const isReRead = (year: number): boolean =>
-		Boolean(yearsState[String(year)]?.last_scraped) &&
-		!newResume.has(String(year));
+		Boolean(
+			yearsState[String(year)]?.last_scraped ||
+				yearsState[String(year)]?.undated_rows,
+		) && !newResume.has(String(year));
 	const reReads = walkable.filter(isReRead);
 	const unread = walkable.filter((year) => !isReRead(year));
 	const reReadPageLimit =
@@ -2683,8 +2688,6 @@ export async function walkOrderYears(
 							boundary: "order_list_pages",
 							positionSaved,
 							read: flags.listPagesRead ?? 0,
-							sliceStart: 0,
-							sliceEnd: flags.listPagesRead ?? 0,
 							diagnostics,
 						})
 					: {

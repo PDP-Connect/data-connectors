@@ -90,11 +90,11 @@ import {
 } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	buildAccountPlanRecord,
-	buildAccountProfileRecord,
 	buildConversationRecord,
 	buildMessageRecord,
 	buildProjectDocumentRecord,
 	buildProjectRecord,
+	buildAccountProfileRecord,
 	buildUsageLimitRecords,
 	hasReadablePlanOrganizationInventory,
 	omissionsOf,
@@ -1747,8 +1747,6 @@ export async function runConversationStreams(
 					// saveState() ran after each conversation counted here.
 					positionSaved: true,
 					read: readCount,
-					sliceStart: 0,
-					sliceEnd: readCount,
 				}),
 			);
 		}

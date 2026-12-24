@@ -463,7 +463,7 @@ export function checkSharedHelpers(
 
 // ─── more to come: a run that stopped at its own limit ─────────────────────
 
-/** Reports `_deferred` skips without the typed `continuation` that keeps the position in DataConnect. */
+/** Reports skips that name a limit ("deferred" or "budget") without the typed `continuation` that keeps the position in DataConnect. */
 export function checkMoreToCome(
 	deferredWithoutContinuation: readonly {
 		readonly file: string;
@@ -478,14 +478,14 @@ export function checkMoreToCome(
 		advisory: true,
 		detail:
 			found.length === 0
-				? "no `_deferred` skip without a typed continuation"
+				? 'no "deferred" or "budget" skip without a typed continuation'
 				: `without a typed continuation: ${found.join(", ")}`,
 		name: "more to come",
 		...(found.length === 0
 			? {}
 			: {
 					nextAction:
-						"if the connector stopped at its own limit and saved its position, send moreToCome (packages/polyfill-connectors/src/more-to-come.ts); without it DataConnect drops the position and the next run starts over. If a read failed, use a reason that does not end in `_deferred`, because the phone keeps the position for that ending.",
+						"if the connector stopped at its own limit and saved its position, send moreToCome (packages/polyfill-connectors/src/more-to-come.ts); without it DataConnect drops the position and the next run starts over. If a read failed, use a reason without those words: the phone keeps the position for a reason that ends in `_deferred`.",
 				}),
 		verdict: found.length === 0 ? "PASS" : "WEAK",
 	};

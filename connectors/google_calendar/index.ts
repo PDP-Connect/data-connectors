@@ -706,8 +706,9 @@ export async function collectGoogleCalendar(
 		hasEventsCheckpoint = true;
 	}
 
-	// One message for the stream, before the refusals below: a host reads the
-	// last skip of a stream as its state, and a refusal matters more.
+	// One message for the stream. A refused or rate-limited calendar still sends
+	// its own plain skip below, and DataConnect then saves no position for any
+	// calendar of this run.
 	const readCalendars = coveredCalendarIds.length + pausedCalendarIds.length;
 	if (pausedCalendarIds.length > 0) {
 		await ctx.emit(
@@ -719,8 +720,6 @@ export async function collectGoogleCalendar(
 				boundary: "calendars",
 				positionSaved: true,
 				read: readCalendars,
-				sliceStart: 1,
-				sliceEnd: maxPagesPerCalendar,
 				diagnostics: {
 					calendar_ids: pausedCalendarIds,
 					page_limit: maxPagesPerCalendar,
@@ -759,9 +758,9 @@ export async function collectGoogleCalendar(
 	// A skipped calendar leaves events incomplete rather than looking
 	// complete: coverage is declared with the calendars actually read, and
 	// the skipped calendar keeps its prior position for the next run.
-	// A paused calendar is not a required key: DataConnect saves no position
-	// for a run with a required key that was not read. The message above says
-	// that it has more, and this run did read its part.
+	// A paused calendar counts as covered, because this run read its part, and
+	// the message above says that it has more. It is not a required key:
+	// DataConnect saves no position while a required key is not hydrated.
 	await emitDetailCoverage(ctx, {
 		stream: "events",
 		stateStream: "events",
