@@ -25,7 +25,7 @@ export type GoogleMapsSegmentKind =
 	| "unrecognized";
 
 export interface StreamTimestampState {
-	/** SHA-256 hex digests of the export files this state already covers. */
+	/** Digests of the export files (and their parser) this state covers. */
 	file_hashes?: string[];
 	last_start_time?: string;
 	last_timestamp?: string;
@@ -52,6 +52,8 @@ export interface TimelinePointRecord {
 
 export interface TimelineSegmentRecord {
 	activity_type: string | null;
+	/** Length of a trip, as Google measured it; null for visits and paths. */
+	distance_meters: number | null;
 	end_time: string | null;
 	id: string;
 	latitude: number | null;

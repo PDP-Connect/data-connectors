@@ -3115,7 +3115,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_maps/archive-stream.ts",
-			line: 956,
+			line: 959,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "drain(): sequential event callbacks preserve source order and backpressure",
@@ -3150,7 +3150,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_maps/index.ts",
-			line: 626,
+			line: 625,
 			column: 3,
 			category: "dependent_file_cursor",
 			note: "loadExports(): sequential file progress follows the discovered source order",

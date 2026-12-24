@@ -47,6 +47,9 @@ const SEMANTIC_SEGMENT_PROJECTION_PATHS = [
 	"$.semanticSegments.*.activity.topActivity.type",
 	"$.semanticSegments.*.activity.activityType",
 	"$.semanticSegments.*.activity.probability",
+	"$.semanticSegments.*.activity.start",
+	"$.semanticSegments.*.activity.end",
+	"$.semanticSegments.*.activity.distanceMeters",
 	"$.semanticSegments.*.timelinePath.*",
 ];
 const WRAPPED_ARRAY_ELEMENT_PATHS = [

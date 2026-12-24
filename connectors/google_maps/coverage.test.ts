@@ -725,6 +725,116 @@ test("google_maps imports a Timeline export past the two-thousandth directory en
 	}
 });
 
+/** Each stream's saved position, as the host hands it to the next run. */
+function savedState(
+	messages: readonly EmittedMessage[],
+): Record<string, unknown> {
+	return Object.fromEntries(
+		messages.flatMap((message) =>
+			message.type === "STATE" ? [[message.stream, message.cursor]] : [],
+		),
+	);
+}
+
+test("google_maps imports an iPhone export once, also over a position saved by an earlier version", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-google-maps-iphone-"));
+	const streams = ["timeline_points", "timeline_segments"];
+	const recordCount = (messages: readonly EmittedMessage[]): number =>
+		messages.filter((message) => message.type === "RECORD").length;
+	try {
+		await writeFile(
+			join(importRoot, "location-history.json"),
+			JSON.stringify([
+				{
+					startTime: "2024-06-05T09:00:00.000-07:00",
+					endTime: "2024-06-05T10:30:00.000-07:00",
+					visit: {
+						probability: "0.81",
+						topCandidate: { placeLocation: "geo:37.774900,-122.419400" },
+					},
+				},
+				{
+					startTime: "2024-06-05T10:30:00.000-07:00",
+					endTime: "2024-06-05T10:50:00.000-07:00",
+					activity: {
+						start: "geo:37.774900,-122.419400",
+						end: "geo:37.780000,-122.410000",
+						distanceMeters: "1003.5",
+						topCandidate: { type: "walking", probability: "0.75" },
+					},
+				},
+			]),
+		);
+		// An earlier version read this file, stored less than it holds (or
+		// nothing), and saved a position past its last entry.
+		const first = await runImport(
+			importRoot,
+			{
+				timeline_points: { last_timestamp: "2024-06-06T00:00:00.000Z" },
+				timeline_segments: { last_start_time: "2024-06-06T00:00:00.000Z" },
+			},
+			streams,
+		);
+		assert.equal(recordCount(first.messages), 5);
+		assert.ok(
+			first.messages.every((message) => message.type !== "SKIP_RESULT"),
+		);
+
+		const second = await runImport(
+			importRoot,
+			savedState(first.messages),
+			streams,
+		);
+		assert.equal(recordCount(second.messages), 0);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("google_maps reads an Android trip's start, end and distance from the file", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-google-maps-trip-"));
+	try {
+		await writeFile(
+			join(importRoot, "Timeline.json"),
+			JSON.stringify({
+				semanticSegments: [
+					{
+						startTime: "2024-06-05T13:00:00Z",
+						endTime: "2024-06-05T13:20:00Z",
+						activity: {
+							start: { latLng: "37.7749000°, -122.4194000°" },
+							end: { latLng: "37.7800000°, -122.4100000°" },
+							distanceMeters: 1003.5,
+							topCandidate: { type: "WALKING", probability: 0.8 },
+						},
+					},
+				],
+			}),
+		);
+		const { messages } = await runImport(importRoot, {}, [
+			"timeline_points",
+			"timeline_segments",
+		]);
+		const records = messages.flatMap((message) =>
+			message.type === "RECORD" ? [message.data] : [],
+		);
+		assert.deepEqual(
+			records.map((data) => [
+				data.source_kind ?? data.segment_kind,
+				data.latitude,
+				data.distance_meters,
+			]),
+			[
+				["activity_start", 37.7749, undefined],
+				["activity_end", 37.78, undefined],
+				["activity", 37.7749, 1003.5],
+			],
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("google_maps still declares full coverage when the incremental cursor suppresses every point", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-google-maps-steady-"));
 	try {
@@ -732,11 +842,13 @@ test("google_maps still declares full coverage when the incremental cursor suppr
 			join(importRoot, "Records.json"),
 			JSON.stringify(EXPORT_FIXTURE),
 		);
-		// A cursor past the newest fixture point: the re-import re-enumerates the
-		// whole boundary and emits nothing.
-		const { messages } = await runImport(importRoot, {
-			timeline_points: { last_timestamp: "2030-01-01T00:00:00.000Z" },
-		});
+		// The second import of the same file re-enumerates the whole boundary and
+		// emits nothing.
+		const first = await runImport(importRoot);
+		const { messages } = await runImport(
+			importRoot,
+			savedState(first.messages),
+		);
 
 		const emitted = messages.filter(
 			(message) =>

@@ -497,9 +497,9 @@ function normalizePersistedCursor(value: unknown): string | undefined {
 		: undefined;
 }
 
-function normalizeFileHashes(value: unknown): string[] | undefined {
+function normalizeFileHashes(value: unknown): string[] {
 	if (!Array.isArray(value)) {
-		return undefined;
+		return [];
 	}
 	return [
 		...new Set(
@@ -512,19 +512,18 @@ function normalizeFileHashes(value: unknown): string[] | undefined {
 }
 
 /**
- * Identify an export file by content, streamed so a large export is never
- * held in memory. The `typeof` guards keep the saved-cursor unit test,
- * which evaluates `loadExports` without module imports, working: there the
- * hash is simply unavailable and the legacy cursor path applies.
+ * Raise this when the parser starts to read more from a file, so files that
+ * are already imported are read again once. Record ids are stable, so that
+ * read corrects stored records and adds the missing ones.
  */
-async function hashTimelineFile(file: string): Promise<string | undefined> {
-	if (
-		typeof createHash !== "function" ||
-		typeof createReadStream !== "function"
-	) {
-		return undefined;
-	}
-	const hash = createHash("sha256");
+const PARSER_REVISION = "2";
+
+/**
+ * Identify an export file by its content and by the parser that reads it,
+ * streamed so a large export is never held in memory.
+ */
+async function hashTimelineFile(file: string): Promise<string> {
+	const hash = createHash("sha256").update(PARSER_REVISION);
 	for await (const chunk of createReadStream(file)) {
 		hash.update(chunk);
 	}
@@ -624,7 +623,7 @@ async function loadExports(
 			source_file: `${fileOrdinal}/${files.length}`,
 		});
 		await ctx.progress(`Reading file ${fileOrdinal} of ${files.length}`);
-		let fileHash: string | undefined;
+		let fileHash: string;
 		try {
 			fileHash = await hashTimelineFile(file);
 		} catch (error) {
@@ -632,23 +631,19 @@ async function loadExports(
 			await reportSourceFailure(ctx, error);
 			continue;
 		}
-		if (fileHash) {
-			summary.fileHashes.push(fileHash);
-		}
+		summary.fileHashes.push(fileHash);
 		// A file whose content hash a previous complete run already recorded
 		// keeps the timestamp cursor. A newly added file is identified by its
 		// hash, not its timestamps, so an older export uploaded after a newer
 		// one still emits its unique entries (stable record ids dedupe any
-		// overlap). Legacy state with no recorded hashes trusts the cursor
-		// once and records hashes in STATE when this run completes.
-		const pointFileKnown =
-			pointFileHashes === undefined ||
-			(fileHash !== undefined && pointFileHashes.includes(fileHash));
-		const segmentFileKnown =
-			segmentFileHashes === undefined ||
-			(fileHash !== undefined && segmentFileHashes.includes(fileHash));
-		load.pointSince = pointFileKnown ? pointSince : undefined;
-		load.segmentSince = segmentFileKnown ? segmentSince : undefined;
+		// overlap). A position with no recorded hashes cannot say which files it
+		// covered, so every file is read in full.
+		load.pointSince = pointFileHashes.includes(fileHash)
+			? pointSince
+			: undefined;
+		load.segmentSince = segmentFileHashes.includes(fileHash)
+			? segmentSince
+			: undefined;
 		try {
 			await streamTimelineFile(load, file);
 		} catch (error) {

@@ -1,6 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
@@ -24,6 +25,8 @@ test("a malformed saved cursor cannot suppress valid Google Maps rows or survive
 			files: ["synthetic-timeline.json"],
 		}),
 		connectorDiagnostic: () => {},
+		createHash,
+		createReadStream: () => [Buffer.from("synthetic export")],
 		streamTimelineFile: async ({
 			pointSince,
 			segmentSince,
@@ -56,8 +59,14 @@ test("a malformed saved cursor cannot suppress valid Google Maps rows or survive
 	assert.equal(corrupt.latestSegment, timestamp);
 	emitted.length = 0;
 	const known = await load(ctx, "synthetic", {
-		timeline_points: { last_timestamp: timestamp },
-		timeline_segments: { last_start_time: timestamp },
+		timeline_points: {
+			last_timestamp: timestamp,
+			file_hashes: [...corrupt.fileHashes],
+		},
+		timeline_segments: {
+			last_start_time: timestamp,
+			file_hashes: [...corrupt.fileHashes],
+		},
 	});
 	assert.deepEqual(emitted, []);
 	assert.equal(known.latestPoint, timestamp);
