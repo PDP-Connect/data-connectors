@@ -84,7 +84,9 @@ test("a newly selected aggregate starts at account history even beside a resumed
 		fetchPath: source.fetch,
 		now: new Date("2026-04-01T00:00:00.000Z"),
 		requested: new Set(["cycles", "sleeps"]),
-		state: { cycles: { through: "2026-03-01T00:00:00.000Z" } },
+		state: {
+			cycles: { through: "2026-03-01T00:00:00.000Z", read_since: null },
+		},
 	});
 	assert.ok(
 		source.calls.some(
@@ -161,7 +163,9 @@ test("collectWhoop filters unrequested streams and carries incremental overlap",
 		fetchPath: source.fetch,
 		now: NOW,
 		requested: new Set(["workouts"]),
-		state: { workouts: { through: "2026-08-10T00:00:00.000Z" } },
+		state: {
+			workouts: { through: "2026-08-10T00:00:00.000Z", read_since: null },
+		},
 	});
 	assert.deepEqual(
 		new Set(harness.emitted.map((record) => record.stream)),
@@ -622,6 +626,7 @@ test("a permanently unreadable old window preserves newer progress and is retire
 	assert.ok(third.starts.includes(oldest));
 	assert.deepEqual(state.cycles, {
 		through: new Date(newest + 2 * 86_400_000).toISOString(),
+		read_since: null,
 	});
 	assert.ok(
 		third.harness.protocolMessages.every(
@@ -690,6 +695,7 @@ test("the 41st WHOOP window is copied after fetching new days first", async () =
 		assert.deepEqual(state[stream], {
 			history_top: now.getTime(),
 			history_pending: [[accountStart, accountStart + day]],
+			read_since: null,
 		});
 	}
 
@@ -703,7 +709,10 @@ test("the 41st WHOOP window is copied after fetching new days first", async () =
 		// The fixture is repeated deliberately: overlap must not inflate counts.
 		assert.equal(coverageFor(second.harness, stream).covered, 1);
 		assert.equal(coverageFor(second.harness, stream).considered, 1);
-		assert.deepEqual(state[stream], { through: next.toISOString() });
+		assert.deepEqual(state[stream], {
+			through: next.toISOString(),
+			read_since: null,
+		});
 	}
 	assert.equal(
 		second.harness.protocolMessages.some(
@@ -1390,7 +1399,7 @@ test("nights that reach WHOOP after 14 days out of reach are read by the next ru
 		fetchPath: source.fetch,
 		now: NOW,
 		requested: new Set(["sleeps"]),
-		state: { sleeps: { through: lastEmptyRun } },
+		state: { sleeps: { through: lastEmptyRun, read_since: null } },
 	});
 	const start = new URL(
 		source.calls.find((path) => path.includes("cycles/details")) ?? "/",
@@ -1488,7 +1497,10 @@ for (const [label, answer] of [
 		served = true;
 		const next = new Date(NOW.getTime() + 86_400_000);
 		assert.ok((await run("incremental", next)).includes(oldest));
-		assert.deepEqual(state.cycles, { through: next.toISOString() });
+		assert.deepEqual(state.cycles, {
+			through: next.toISOString(),
+			read_since: null,
+		});
 	});
 }
 
@@ -1736,6 +1748,77 @@ test("wrongly typed pending WHOOP metrics leave the affected stream retryable", 
 	assert.deepEqual(emittedData(sleep, "sleeps"), []);
 });
 
+test("after an earlier or removed start date, WHOOP history is read again once from its beginning", async () => {
+	const requested = new Set(["cycles", "sleeps"]);
+	const source = scriptedFetch(await fixture("bootstrap.json"), []);
+	async function run(
+		state: Record<string, unknown>,
+		startDates: ReadonlyMap<string, string> = new Map(),
+	) {
+		source.calls.length = 0;
+		const harness = makeRecordingEmit(validateRecord);
+		await collectWhoop({
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			fetchPath: source.fetch,
+			now: NOW,
+			requested,
+			startDates,
+			state,
+		});
+		const saved: Record<string, unknown> = {};
+		const said: string[] = [];
+		for (const message of harness.protocolMessages) {
+			if (message.type === "STATE") saved[message.stream] = message.cursor;
+			if (message.type === "PROGRESS")
+				said.push(`${message.stream}: ${message.message}`);
+		}
+		const starts = source.calls
+			.filter((path) => path.includes("cycles/details"))
+			.map((path) =>
+				new URL(path, "https://example.invalid").searchParams.get("startTime"),
+			)
+			.sort();
+		return { oldest: starts[0], said, saved };
+	}
+	const overlap = "2026-07-29T00:00:00.000Z";
+	const first = await run(
+		{},
+		new Map([
+			["cycles", "2026-08-01"],
+			["sleeps", "2026-08-01T00:00:00Z"],
+		]),
+	);
+	assert.deepEqual(first.said, []);
+	const accountStart = first.oldest;
+	assert.ok(accountStart && accountStart < overlap);
+	// The start date is gone. What it left out is read, for both streams.
+	const second = await run(first.saved);
+	assert.equal(second.oldest, accountStart);
+	assert.deepEqual(second.said, [
+		"cycles: Reading everything again once, because the start date is now earlier",
+		"sleeps: Reading everything again once, because the start date is now earlier",
+	]);
+
+	assert.deepEqual(first.saved, {
+		cycles: { through: NOW.toISOString(), read_since: "2026-08-01" },
+		sleeps: { through: NOW.toISOString(), read_since: "2026-08-01T00:00:00Z" },
+	});
+
+	const third = await run(second.saved);
+	assert.equal(third.oldest, overlap);
+	assert.deepEqual(third.said, []);
+
+	// A position of an older version does not say which start date it had.
+	const upgraded = await run({
+		cycles: { through: NOW.toISOString() },
+		sleeps: { through: NOW.toISOString() },
+	});
+	assert.equal(upgraded.oldest, accountStart);
+	assert.equal(upgraded.said.length, 2);
+	assert.deepEqual(upgraded.saved, second.saved);
+});
+
 test("a pending recovery deferred on one run is emitted by the next run inside the overlap", async () => {
 	const source = await scoredCycle();
 	const bootstrap = await fixture("bootstrap.json");
@@ -1758,7 +1841,10 @@ test("a pending recovery deferred on one run is emitted by the next run inside t
 	assert.deepEqual(emittedData(first, "recoveries"), []);
 	const state: Record<string, unknown> = {};
 	keepPositions(state, first);
-	assert.deepEqual(state.recoveries, { through: "2026-07-10T21:00:00.000Z" });
+	assert.deepEqual(state.recoveries, {
+		through: "2026-07-10T21:00:00.000Z",
+		read_since: null,
+	});
 
 	const second = makeRecordingEmit(validateRecord);
 	const refresh = scriptedFetch(bootstrap, [source]);
