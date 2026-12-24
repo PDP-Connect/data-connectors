@@ -5,6 +5,11 @@ import assert from "node:assert/strict";
 import { after, before, type TestContext, test } from "node:test";
 import { evaluateStreamCoherence } from "@pdpp/reference-contract/evidence";
 import {
+	buildPacingStateFields,
+	readPersistedPacingInterval,
+} from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
+import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
 	closeDb,
 	getDb,
 	initDb,
@@ -13,11 +18,6 @@ import {
 	drainConnectorInstanceIndexWork,
 	ingestRecord,
 } from "../../reference-implementation/server/records.ts";
-import {
-	buildPacingStateFields,
-	readPersistedPacingInterval,
-} from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
-import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	__setMaxGithubListPages,
 	collectGists,
@@ -888,29 +888,6 @@ test("collectRepositories: declares considered = repositories enumerated (comple
 	assert.equal(cov?.considered, 2);
 });
 
-test("collectRepositories: cursor-stop page counts toward considered (enumerated, not collected)", async (t: TestContext) => {
-	// Page has a new repo then one at/older than the cursor → stop after the first.
-	mockFetch(t, () =>
-		Promise.resolve(
-			jsonResponse([
-				repoItem(1, "2026-06-01T00:00:00Z"),
-				repoItem(2, "2026-01-01T00:00:00Z"),
-			]),
-		),
-	);
-	const { ctx, records, coverages } = makeCtx(["repositories"], {
-		repositories: { last_pushed_at: "2026-03-01T00:00:00Z" },
-	});
-	await collectRepositories(ctx);
-
-	// Only the newer repo is collected; the older one stopped the walk.
-	assert.equal(records.filter((r) => r.stream === "repositories").length, 1);
-	const cov = coverages.find((c) => c.stream === "repositories");
-	// The run enumerated both items on the page before stopping → considered counts
-	// the page it saw. collected(1) < considered(2) → an honest partial.
-	assert.equal(cov?.considered, 2);
-});
-
 test("collectStarred: dropped malformed entries make considered exceed collected (honest partial)", async (t: TestContext) => {
 	mockFetch(t, () =>
 		Promise.resolve(
@@ -1109,14 +1086,16 @@ test("collectUser: no coverage declared for a stream that was not requested", as
 });
 
 test("collectRepositories: zero-changed steady state declares covered === considered (proves complete, not partial)", async (t: TestContext) => {
-	// Every repo on the page is already at/older than the cursor: the FIRST item
-	// triggers the stop, so evaluated = considered = covered = 1 even though
-	// collected = 0. This is the honest positive proof of a real no-op run.
+	// The second run reads the same list and finds nothing changed: collected = 0
+	// while every repository was read. This is the honest positive proof of a
+	// real no-op run.
 	mockFetch(t, () =>
 		Promise.resolve(jsonResponse([repoItem(1, "2026-01-01T00:00:00Z")])),
 	);
+	const first = makeCtx(["repositories"]);
+	await collectRepositories(first.ctx);
 	const { ctx, records, coverages } = makeCtx(["repositories"], {
-		repositories: { last_pushed_at: "2026-03-01T00:00:00Z" },
+		repositories: first.states.find((s) => s.stream === "repositories")?.cursor,
 	});
 	await collectRepositories(ctx);
 
@@ -1137,41 +1116,6 @@ test("collectRepositories: zero-changed steady state declares covered === consid
 		{ coverage_strategy: "full_inventory" },
 	);
 	assert.deepEqual(verdict, { proven: true, reason: "enumeration_boundary" });
-});
-
-test("collectRepositories: FIX proof — a page tail past the cursor stop is never counted toward considered", async (t: TestContext) => {
-	// Three items on one page: item 1 is new, item 2 matches the cursor (stop),
-	// item 3 sits after the match and is never visited by the loop. Before the
-	// fix, `considered` used the raw page length (3); the honest count is only
-	// the 2 items the loop actually walked (item1 emitted, item2 confirmed the
-	// stop) — item3 was never inspected, so counting it would be a fabricated
-	// boundary claim, not a measured one.
-	mockFetch(t, () =>
-		Promise.resolve(
-			jsonResponse([
-				repoItem(1, "2026-06-01T00:00:00Z"),
-				repoItem(2, "2026-01-01T00:00:00Z"),
-				repoItem(3, "2025-01-01T00:00:00Z"),
-			]),
-		),
-	);
-	const { ctx, records, coverages } = makeCtx(["repositories"], {
-		repositories: { last_pushed_at: "2026-03-01T00:00:00Z" },
-	});
-	await collectRepositories(ctx);
-
-	assert.equal(records.filter((r) => r.stream === "repositories").length, 1);
-	const cov = coverages.find((c) => c.stream === "repositories");
-	assert.equal(
-		cov?.considered,
-		2,
-		"considered must count only the 2 items the loop actually walked, not the raw page size of 3",
-	);
-	assert.equal(
-		cov?.covered,
-		2,
-		"both evaluated items were accounted for: one emitted, one the confirming stop match",
-	);
 });
 
 test("collectStarred: covered excludes dropped entries so a drop reads an honest partial under the real oracle", async (t: TestContext) => {

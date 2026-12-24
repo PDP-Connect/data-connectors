@@ -11294,7 +11294,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.15",
+				"version": "0.7.16",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -12406,11 +12406,13 @@
 					}
 				],
 				"reason_display_messages": {
+					"github_achievements_not_read": "GitHub's profile page could not be read, so your achievement badges are the last known ones",
 					"github_event_missing_fields": "We skipped some activity events that were missing required details",
 					"github_pagination_cap_exceeded": "GitHub returned more pages than this run could safely scan, so collection stopped before claiming complete coverage",
 					"github_pagination_repeated_next": "GitHub repeated a pagination link, so collection stopped before claiming complete coverage",
 					"github_pinned_item_missing_identity": "We skipped a pinned repository whose identity was unavailable",
 					"github_pinned_languages_incomplete": "Some languages on your pinned GitHub repositories could not be read",
+					"not_available": "GitHub did not let this token read this kind of data",
 					"pr_detail_fetch_failed": "We saved these pull requests but couldn't load every detail",
 					"pr_search_cap_truncated": "There were more results than the service will return, so the oldest couldn't be collected",
 					"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable",

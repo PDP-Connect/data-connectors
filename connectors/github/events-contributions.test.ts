@@ -346,13 +346,22 @@ test("collectContributions: emits one record per day and a STATE cursor", async 
 		["42:2026-06-01", "42:2026-06-02"],
 	);
 	const state = states.find((s) => s.stream === "contributions");
-	assert.deepEqual(state?.cursor, { last_date: "2026-06-02" });
+	const cursor = state?.cursor as {
+		last_date: string;
+		fingerprints: Record<string, string>;
+	};
+	assert.equal(cursor.last_date, "2026-06-02");
+	assert.deepEqual(Object.keys(cursor.fingerprints), [
+		"42:2026-06-01",
+		"42:2026-06-02",
+	]);
 });
 
-test("collectContributions: skips days at or before the stored cursor", async (t: TestContext) => {
+test("collectContributions: reads again only the last 90 days before the stored cursor", async (t: TestContext) => {
 	installContributionsFetch(t, () =>
 		graphQlContributionsResponse([
-			{ date: "2026-06-01", count: 3 },
+			{ date: "2026-03-02", count: 1 },
+			{ date: "2026-03-03", count: 3 },
 			{ date: "2026-06-02", count: 5 },
 		]),
 	);
@@ -363,7 +372,7 @@ test("collectContributions: skips days at or before the stored cursor", async (t
 
 	assert.deepEqual(
 		records.map((r) => r.data.date),
-		["2026-06-02"],
+		["2026-03-03", "2026-06-02"],
 	);
 });
 
@@ -426,7 +435,7 @@ test("collectContributions: clipped windows do not emit spillover days twice", a
 			? [`${year}-01-01`, `${previous}-12-31`]
 			: from.startsWith(String(previous))
 				? [`${previous}-12-31`, `${year}-01-01`, `${previous}-12-31`]
-				: [`${first}-12-30`, `${first}-12-31`];
+				: [`${first}-09-30`, `${first}-12-30`, `${first}-12-31`];
 		return graphQlContributionsResponse(
 			days.map((date) => ({ date, count: 1 })),
 		);
@@ -438,18 +447,24 @@ test("collectContributions: clipped windows do not emit spillover days twice", a
 	assert.deepEqual(seen, [String(year), String(previous), String(first)]);
 	assert.deepEqual(
 		records.map((r) => r.data.date),
-		[`${year}-01-01`, `${previous}-12-31`, `${first}-12-31`],
+		[`${year}-01-01`, `${previous}-12-31`, `${first}-12-30`, `${first}-12-31`],
 	);
-	assert.deepEqual(states.find((s) => s.stream === "contributions")?.cursor, {
-		last_date: `${year}-01-01`,
-	});
+	const cursor = states.find((s) => s.stream === "contributions")?.cursor as {
+		last_date: string;
+		fingerprints: Record<string, string>;
+	};
+	assert.equal(cursor.last_date, `${year}-01-01`);
+	assert.deepEqual(Object.keys(cursor.fingerprints), [
+		`42:${year}-01-01`,
+		`42:${previous}-12-31`,
+	]);
 });
 
-test("resolveContributionWindows: full resync partitions by calendar year back to account creation", () => {
+test("resolveContributionWindows: full resync partitions by calendar year from now back to account creation", () => {
 	const now = new Date("2026-06-15T00:00:00Z");
 	const windows = resolveContributionWindows(null, "2024-03-01T00:00:00Z", now);
 	assert.deepEqual(windows, [
-		{ from: "2026-01-01T00:00:00Z", to: "2026-12-31T23:59:59Z" },
+		{ from: "2026-01-01T00:00:00Z", to: now.toISOString() },
 		{ from: "2025-01-01T00:00:00Z", to: "2025-12-31T23:59:59Z" },
 		{ from: "2024-01-01T00:00:00Z", to: "2024-12-31T23:59:59Z" },
 	]);

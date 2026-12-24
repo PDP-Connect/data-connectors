@@ -149,7 +149,7 @@ test("pinned repositories read more than ten languages and flag an unproved tail
 	assert.equal(second.coverages[0]?.covered, 0);
 });
 
-test("a capped repo scan rechecks the prefix before advancing its watermark", async (t: TestContext) => {
+test("a capped repo scan rechecks the prefix before it completes", async (t: TestContext) => {
 	__setMaxGithubListPages(1);
 	t.after(() => __setMaxGithubListPages(200));
 	const root =
@@ -188,10 +188,8 @@ test("a capped repo scan rechecks the prefix before advancing its watermark", as
 	assert.equal(first.skips[0]?.reason, "github_pagination_cap_exceeded");
 	const cursor = first.states[0]?.cursor as {
 		list_resume?: { next: string };
-		last_pushed_at: unknown;
 	};
 	assert.ok(cursor.list_resume?.next.endsWith("page=2"));
-	assert.equal(cursor.last_pushed_at, null);
 	__setMaxGithubListPages(2);
 	inserted = true;
 	pages.length = 0;
@@ -200,7 +198,7 @@ test("a capped repo scan rechecks the prefix before advancing its watermark", as
 	assert.deepEqual(pages, [1, 2]);
 	assert.deepEqual(
 		second.records.map((item) => item.data.id),
-		["4", "3", "2", "1"],
+		["4", "1"],
 	);
 	assert.deepEqual(second.skips, []);
 	assert.equal(
@@ -212,7 +210,6 @@ test("a capped repo scan rechecks the prefix before advancing its watermark", as
 test("repository reconciliation reads an inserted middle row even when saved endpoints overlap", async (t: TestContext) => {
 	const base = "/user/repos?per_page=100&sort=pushed&direction=desc";
 	const cursor = {
-		last_pushed_at: "2026-01-08T00:00:00Z",
 		list_resume: {
 			head: base,
 			scope: "[null,null]",
@@ -247,15 +244,15 @@ test("repository reconciliation reads an inserted middle row even when saved end
 	assert.deepEqual(pages, [1, 2, 3, 4]);
 	assert.ok(h.records.some((record) => record.data.id === "6"));
 	assert.deepEqual(h.skips, []);
-	assert.deepEqual(h.states[0]?.cursor, {
-		last_pushed_at: "2026-01-09T00:00:00Z",
-	});
+	assert.equal(
+		Object.hasOwn(h.states[0]?.cursor as object, "list_resume"),
+		false,
+	);
 });
 
 test("a missing old boundary does not prevent a complete new repository scan", async (t: TestContext) => {
 	const base = "/user/repos?per_page=100&sort=pushed&direction=desc";
 	const cursor = {
-		last_pushed_at: null,
 		list_resume: {
 			head: base,
 			scope: "[null,null]",
@@ -287,10 +284,6 @@ test("a missing old boundary does not prevent a complete new repository scan", a
 	assert.equal(
 		Object.hasOwn(h.states[0]?.cursor as object, "list_resume"),
 		false,
-	);
-	assert.equal(
-		(h.states[0]!.cursor as { last_pushed_at: unknown }).last_pushed_at,
-		"2026-01-07T00:00:00Z",
 	);
 });
 
@@ -329,9 +322,6 @@ test("a capped repository sweep advances its window, catches a newly visible mid
 			rows = [10, 99, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 		}
 		completed = h.skips.length === 0;
-		if (!completed) {
-			assert.equal(cursor.last_pushed_at, null);
-		}
 	}
 	assert.equal(completed, true);
 	assert.ok(emitted.has("99"));

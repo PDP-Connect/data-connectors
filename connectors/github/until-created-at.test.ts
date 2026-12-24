@@ -13,7 +13,6 @@ import {
 	collectEvents,
 	collectGists,
 	collectIssues,
-	collectRepositories,
 	collectStarred,
 	createGithubHttpGovernor,
 	type StreamCtx,
@@ -109,26 +108,6 @@ test("collectGists: until applies to created_at", async (t) => {
 // Records at or after `until` are withheld by the runtime, so no collector may
 // checkpoint past them: the next run would skip records it never delivered.
 const CAPPED = "2026-06-04T23:59:59.000Z";
-
-test("collectRepositories: a later pushed_at does not move the cursor past until", async (t) => {
-	mockList(t, [
-		{
-			id: 1,
-			name: "in-range",
-			full_name: "octocat/in-range",
-			private: false,
-			owner: { login: "octocat", id: 42 },
-			created_at: "2026-06-01T00:00:00Z",
-			pushed_at: "2026-06-10T00:00:00Z",
-		},
-	]);
-	const { ctx, cursor } = makeCtx("repositories");
-	await collectRepositories(ctx);
-	assert.ok(
-		JSON.stringify(cursor()).includes(CAPPED),
-		JSON.stringify(cursor()),
-	);
-});
 
 test("collectStarred: a star at or after until does not move the cursor past until", async (t) => {
 	mockList(t, [

@@ -3,9 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import type {
-	EmittedMessage,
-} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { collectGithub, createGithubHttpGovernor } from "./index.ts";
 
 const day = "2026-05-01T00:00:00Z";
@@ -44,7 +42,8 @@ async function fixture(
 			{
 				assist: async () => assert.fail("unexpected assistance request"),
 				capture: null,
-				completeAssistance: async () => assert.fail("unexpected assistance completion"),
+				completeAssistance: async () =>
+					assert.fail("unexpected assistance completion"),
 				detailGaps: [],
 				emittedAt: day,
 				requestDetailGapPage: async () => [],
@@ -124,7 +123,9 @@ test("exhausted repository 5xx leaves independent starred, issues and gists comp
 					.map(({ stream }) => stream),
 				["starred", "issues", "gists"],
 			);
-			const skips = messages.filter((message) => message.type === "SKIP_RESULT");
+			const skips = messages.filter(
+				(message) => message.type === "SKIP_RESULT",
+			);
 			assert.deepEqual(skips, [
 				{
 					type: "SKIP_RESULT",
@@ -164,6 +165,56 @@ test("invalid JSON in the shared profile reports only both requested profile str
 					["user", "stream_collection_failed", true],
 					["user_stats", "stream_collection_failed", true],
 				],
+			);
+		},
+	);
+});
+
+for (const status of [403, 404]) {
+	test(`HTTP ${status} for one kind of data leaves the others and names the missing access`, async () => {
+		await fixture(
+			["repositories", "gists", "starred"],
+			(path) =>
+				path === "/gists"
+					? new Response("private answer text", {
+							status,
+							headers: { "x-accepted-oauth-scopes": "gist" },
+						})
+					: healthy(path),
+			async (run, _seen, messages, records) => {
+				await run();
+				assert.deepEqual(records, ["repositories:11", "starred:12"]);
+				assert.deepEqual(
+					messages.filter((message) => message.type === "SKIP_RESULT"),
+					[
+						{
+							type: "SKIP_RESULT",
+							stream: "gists",
+							reason: "not_available",
+							message:
+								"GitHub did not let this token read gists. The token needs this access: gist",
+							diagnostics: { http_status: status },
+							recovery_hint: {
+								action: "manual_action_required",
+								retryable: false,
+							},
+						},
+					],
+				);
+			},
+		);
+	});
+}
+
+test("a token that may read nothing asked for fails the run without GitHub's answer text", async () => {
+	await fixture(
+		["repositories", "starred"],
+		() => new Response("private answer text", { status: 403 }),
+		async (run) => {
+			await assert.rejects(
+				run(),
+				(error) =>
+					error instanceof Error && error.message === "github_http_403",
 			);
 		},
 	);
