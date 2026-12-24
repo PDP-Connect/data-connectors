@@ -340,7 +340,14 @@ function classify(method: string, outcome: SlackCallOutcome): Verdict {
 		return { kind: "fatal", error: new SlackSessionLostError(null) };
 	}
 	if (status >= 500) {
-		return { kind: "retry", reason: `http_${status}` };
+		// A 503 may name how long Slack wants to be left alone, as a 429 does.
+		return {
+			kind: "retry",
+			reason: `http_${status}`,
+			...(status === 503 && outcome.retryAfterSeconds !== null
+				? { waitMs: (outcome.retryAfterSeconds + 1) * 1000 }
+				: {}),
+		};
 	}
 	if (status < 200 || status >= 300) {
 		return {
@@ -362,7 +369,8 @@ export interface SlackApiClientDeps {
  * The paced, retrying client over one page. Calls start one at a time, at
  * least `pauseMs` apart, whichever lane asks: the pacing is one queue for the
  * whole client, so reading several conversations at once overlaps their
- * round trips without multiplying the call rate. A rate-limited, 5xx,
+ * round trips without multiplying the call rate; a retry waits its turn in
+ * that queue like any first call. A rate-limited, 5xx,
  * malformed or unreachable answer is retried with a growing delay, at most
  * `maxAttempts` times; a session rejection or a method error is thrown at once.
  */
@@ -377,16 +385,25 @@ export function createSlackApiClient(
 	// pause. Chaining every call's turn onto the one before keeps call starts
 	// spaced across lanes, not only within one.
 	let lastTurn: Promise<void> | null = null;
+	// Every attempt, the first and each retry, waits for its turn here. A retry's
+	// own delay (Retry-After or backoff) is served inside the turn, so the
+	// lanes behind it wait too: a rate limit is the workspace's, not the lane's.
+	const admit = async (delayMs: number): Promise<void> => {
+		const turn: Promise<void> =
+			lastTurn === null && delayMs === 0
+				? Promise.resolve()
+				: (lastTurn ?? Promise.resolve()).then(() =>
+						deps.sleep(Math.max(pauseMs, delayMs)),
+					);
+		lastTurn = turn;
+		await turn;
+	};
 	return {
 		async call(teamId, method, params) {
-			const turn: Promise<void> =
-				lastTurn === null
-					? Promise.resolve()
-					: lastTurn.then(() => deps.sleep(pauseMs));
-			lastTurn = turn;
-			await turn;
 			let lastFailure = "unknown";
+			let delayMs = 0;
 			for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+				await admit(delayMs);
 				const verdict = classify(
 					method,
 					await callSlackInPage(page, teamId, method, params),
@@ -398,9 +415,7 @@ export function createSlackApiClient(
 					throw verdict.error;
 				}
 				lastFailure = verdict.reason;
-				if (attempt < maxAttempts) {
-					await deps.sleep(verdict.waitMs ?? retryBaseMs * attempt);
-				}
+				delayMs = verdict.waitMs ?? retryBaseMs * attempt;
 			}
 			throw new SlackApiError(method, lastFailure, true, null);
 		},
