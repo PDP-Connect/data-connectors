@@ -1026,6 +1026,8 @@ test("no record on any stream carries a collection clock", async () => {
 
 interface ManifestStream {
 	[k: string]: unknown;
+	description: string;
+	display: { detail: string };
 	name: string;
 	schema: { properties: Record<string, { x_pdpp_role?: string }> };
 	query?: { range_filters?: Record<string, unknown> };
@@ -1072,6 +1074,21 @@ test("manifest: content streams keep their names and keys; stats streams are mut
 		assert.equal(JSON.stringify(s).includes("append_only"), false);
 	}
 	assert.equal(mstream("saved").semantics, "mutable_state");
+});
+
+test("manifest: every Reddit listing tells the reader that Reddit lists only about 1,000 items", () => {
+	for (const name of [
+		"submitted",
+		"comments",
+		"saved",
+		"upvoted",
+		"downvoted",
+		"hidden",
+	]) {
+		const { description, display } = mstream(name);
+		assert.match(description, /1,000/u, name);
+		assert.match(display.detail, /1,000/u, name);
+	}
 });
 
 test("manifest: score / num_comments query affordances moved to the stats streams", () => {

@@ -22864,7 +22864,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.24",
+				"version": "0.4.25",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -22948,10 +22948,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Posts submitted by the user.",
+						"description": "Posts submitted by the user. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 						"display": {
 							"label": "Your Reddit posts",
-							"detail": "Subreddit, title, permalink, selftext, created time. Score and comment count are in your Reddit post stats."
+							"detail": "Subreddit, title, permalink, selftext, created time. Score and comment count are in your Reddit post stats. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23081,10 +23081,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Comments by the user.",
+						"description": "Comments by the user. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 						"display": {
 							"label": "Your Reddit comments",
-							"detail": "Subreddit, comment body, parent post ID, created time. Score is in your Reddit comment stats."
+							"detail": "Subreddit, comment body, parent post ID, created time. Score is in your Reddit comment stats. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23201,10 +23201,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Items the user has saved.",
+						"description": "Items the user has saved. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 						"display": {
 							"label": "Your saved Reddit items",
-							"detail": "Posts and comments you've saved; mix of link posts and comments."
+							"detail": "Posts and comments you've saved; mix of link posts and comments. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23276,10 +23276,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Posts and comments the user has upvoted.",
+						"description": "Posts and comments the user has upvoted. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 						"display": {
 							"label": "Your upvoted Reddit items",
-							"detail": "Posts and comments you've upvoted; owner-only preference signal."
+							"detail": "Posts and comments you've upvoted; owner-only preference signal. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23400,10 +23400,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Posts and comments the user has downvoted.",
+						"description": "Posts and comments the user has downvoted. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 						"display": {
 							"label": "Your downvoted Reddit items",
-							"detail": "Posts and comments you've downvoted; owner-only preference signal."
+							"detail": "Posts and comments you've downvoted; owner-only preference signal. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23524,10 +23524,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Posts and comments the user has hidden.",
+						"description": "Posts and comments the user has hidden. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 						"display": {
 							"label": "Your hidden Reddit items",
-							"detail": "Posts and comments you've hidden; owner-only preference signal."
+							"detail": "Posts and comments you've hidden; owner-only preference signal. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
