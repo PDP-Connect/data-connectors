@@ -612,10 +612,10 @@ interface RawStatsCache {
 
 /** Build the `usage` record from a parsed `stats-cache.json`. */
 export function buildUsageRecord(raw: unknown): Record<string, unknown> {
-	if (!raw || typeof raw !== "object") {
+	const stats = (raw ?? {}) as RawStatsCache;
+	const totalSessions = readNonNegInt(stats.totalSessions);
+	if (totalSessions === null)
 		throw new TypeError("The Claude Code usage file holds no totals");
-	}
-	const stats = raw as RawStatsCache;
 	const models = buildModelUsageRecords(stats.modelUsage);
 	const totalCostUsdCents = models.reduce(
 		(sum, m) => sum + (m.cost_usd_cents as number),
@@ -623,7 +623,7 @@ export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 	);
 	return {
 		id: "usage:aggregate",
-		total_sessions: readNonNegInt(stats.totalSessions),
+		total_sessions: totalSessions,
 		total_messages: readNonNegInt(stats.totalMessages),
 		first_session_date: readStr(stats.firstSessionDate),
 		last_computed_date: readStr(stats.lastComputedDate),

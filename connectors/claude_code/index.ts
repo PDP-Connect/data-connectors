@@ -28,14 +28,7 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream, type Dirent, type Stats, statSync } from "node:fs";
-import {
-	lstat,
-	open,
-	readdir,
-	readFile,
-	readlink,
-	stat,
-} from "node:fs/promises";
+import { lstat, open, readdir, readlink, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createInterface as createFileReader } from "node:readline";
@@ -1115,9 +1108,9 @@ async function emitUsage({
 }: EmitUsageArgs): Promise<void> {
 	if (!requested.has("usage")) return;
 	const statsPath = join(claudeHome, "stats-cache.json");
-	let raw: string;
+	let raw = "";
 	try {
-		raw = await readFile(statsPath, "utf8");
+		for await (const chunk of createReadStream(statsPath, "utf8")) raw += chunk;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
 		throw error;

@@ -385,7 +385,9 @@ test("parseCsvEnv: undefined → []", () => {
 // ─── buildUsageRecord ─────────────────────────────────────────────────────
 
 test("buildUsageRecord: a file without totals makes no record", () => {
-	assert.throws(() => buildUsageRecord(null), TypeError);
+	for (const raw of [null, 3, [], {}, { version: 1 }, { totalSessions: "3" }])
+		assert.throws(() => buildUsageRecord(raw), TypeError);
+	assert.equal(buildUsageRecord({ totalSessions: 0 }).total_sessions, 0);
 });
 
 test("buildUsageRecord: real-shaped stats-cache.json parses and converts units", () => {
@@ -474,6 +476,7 @@ test("buildUsageRecord: real-shaped stats-cache.json parses and converts units",
 
 test("buildUsageRecord: malformed daily entries are dropped, not crashed on", () => {
 	const rec = buildUsageRecord({
+		totalSessions: 1,
 		dailyActivity: [{ date: "not-a-date" }, { date: "2026-01-06" }],
 	});
 	assert.deepEqual(rec.daily_activity, [
@@ -488,6 +491,7 @@ test("buildUsageRecord: malformed daily entries are dropped, not crashed on", ()
 
 test("buildUsageRecord: a date that never happened is dropped, a leap day is kept", () => {
 	const rec = buildUsageRecord({
+		totalSessions: 1,
 		dailyActivity: [
 			{ date: "2026-02-30" },
 			{ date: "2026-13-01" },

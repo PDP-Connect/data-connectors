@@ -74,7 +74,7 @@ test("a usage file of several years arrives whole, and again when it grows", asy
 	await writeFile(file, stats(2000));
 	const first = await sync(home);
 	assert.equal(first.sent[0]?.total_sessions, 2000);
-	assert.equal((first.sent[0]?.daily_activity as unknown[]).length, 2000);
+	assert.equal(Object(first.sent[0]?.daily_activity).length, 2000);
 	assert.deepEqual([first.skips, first.covered], [[], [1]]);
 
 	await writeFile(file, stats(2001));
@@ -111,6 +111,7 @@ const UNREADABLE: Record<string, (file: string) => Promise<unknown>> = {
 	"is not a file": (file) => mkdir(file),
 	"is only half written": (file) => writeFile(file, stats(3).slice(0, 50)),
 	"holds something else": (file) => writeFile(file, "null"),
+	"holds no totals": (file) => writeFile(file, '{"version":1}'),
 };
 for (const [name, spoil] of Object.entries(UNREADABLE)) {
 	test(`a usage file that ${name} is reported, and read once it is right`, async () => {
