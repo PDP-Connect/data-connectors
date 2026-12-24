@@ -9,7 +9,7 @@
 	},
 	"connector_key": "imessage",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-	"version": "0.1.35",
+	"version": "0.1.36",
 	"display_name": "iMessage (macOS)",
 	"brand": {
 		"icon": "icon.svg",
@@ -152,7 +152,7 @@
 				"label": "Your iMessage attachments",
 				"detail": "Filename, MIME type, size, linked message/chat when detectable, and a blob reference when the local file was hydrated."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {

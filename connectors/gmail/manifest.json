@@ -9,7 +9,7 @@
 	},
 	"connector_key": "gmail",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-	"version": "0.2.39",
+	"version": "0.2.40",
 	"display_name": "Gmail",
 	"brand": {
 		"icon": "icon.svg",
@@ -429,7 +429,7 @@
 				"label": "The text of your emails",
 				"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your messages' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -507,12 +507,13 @@
 		},
 		{
 			"name": "attachments",
+			"required": true,
 			"description": "Attachment metadata and, when hydrated, a blob reference for the attachment file bytes.",
 			"display": {
 				"label": "Your attachments",
 				"detail": "Filename, content-type, size, inline/attached disposition, and hydration status. When `blob_ref` is granted, clients can fetch the actual attachment file bytes through the blob endpoint."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {

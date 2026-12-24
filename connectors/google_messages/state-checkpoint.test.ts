@@ -33,6 +33,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { collect } from "./index.ts";
 import { messagesSchema } from "./schemas.ts";
 
 const ENTRYPOINT = connectorEntrypoint("google_messages");
@@ -603,5 +604,120 @@ test("a message the shape check rejects is considered but NOT covered", async ()
 		coverage?.covered,
 		1,
 		"the dropped message must NOT count as covered — this is the shortfall",
+	);
+});
+
+// ─── Streaming: records leave per conversation, not after the whole archive ─
+
+interface StreamEvent {
+	kind: string;
+	value: string;
+}
+
+function streamingChats(): RawChat[] {
+	return [1, 2, 3].map((n) => ({
+		conversation_id: `chat_${String(n)}`,
+		source_platform: "rcs",
+		name: `Chat ${String(n)}`,
+		is_group: false,
+		// Descending recency pins the read order to chat_1, chat_2, chat_3.
+		last_message_time_ms: 1_754_071_605_000 - n * 1000,
+	}));
+}
+
+async function runCollectStreaming(
+	events: StreamEvent[],
+	state: Record<string, unknown>,
+	failChat?: string,
+): Promise<void> {
+	const invoke = async (args: readonly string[]) => {
+		if (args.includes("chats")) {
+			return {
+				exitCode: 0,
+				stderr: "",
+				stdout: JSON.stringify(streamingChats()),
+			};
+		}
+		const chatId = args[args.indexOf("--conv") + 1] ?? "";
+		events.push({ kind: "query", value: chatId });
+		if (chatId === failChat) {
+			throw new Error(`query failed for ${chatId}`);
+		}
+		const n = chatId.slice(-1);
+		return {
+			exitCode: 0,
+			stderr: "",
+			stdout: JSON.stringify([
+				msg({
+					message_id: `stream_msg_${n}`,
+					conversation_id: chatId,
+					timestamp_ms: 1_754_071_452_000,
+				}),
+			]),
+		};
+	};
+	const ctx = {
+		state,
+		requested: new Map([["messages", {}]]),
+		emit: async (message: { cursor?: unknown; type: string }) => {
+			events.push({
+				kind: message.type,
+				value: JSON.stringify(message.cursor ?? ""),
+			});
+		},
+		emitRecord: async (_stream: string, record: { id: string }) => {
+			events.push({ kind: "RECORD", value: record.id });
+		},
+		progress: async () => {},
+	};
+	await collect(ctx as never, invoke);
+}
+
+test("streaming: first conversation's records and STATE are emitted before the last conversation is read", async () => {
+	const events: StreamEvent[] = [];
+	await runCollectStreaming(events, {});
+	const at = (kind: string, value: string) =>
+		events.findIndex((e) => e.kind === kind && e.value === value);
+	assert.ok(at("RECORD", "stream_msg_1") >= 0);
+	assert.ok(
+		at("RECORD", "stream_msg_1") < at("query", "chat_3"),
+		"chat_1 records must leave before chat_3 is queried",
+	);
+	const firstState = events.findIndex((e) => e.kind === "STATE");
+	assert.ok(firstState > at("RECORD", "stream_msg_1"));
+	assert.ok(
+		firstState < at("query", "chat_2"),
+		"chat_1 progress must be saved before chat_2 is queried",
+	);
+	assert.deepEqual(
+		events.filter((e) => e.kind === "RECORD").map((e) => e.value),
+		["stream_msg_1", "stream_msg_2", "stream_msg_3"],
+	);
+});
+
+test("streaming: failure in conversation N keeps earlier records and progress, resume continues at N", async () => {
+	const events: StreamEvent[] = [];
+	await runCollectStreaming(events, {}, "chat_2");
+	assert.deepEqual(
+		events.filter((e) => e.kind === "RECORD").map((e) => e.value),
+		["stream_msg_1"],
+		"the failed conversation and later ones emit no records",
+	);
+	assert.ok(events.some((e) => e.kind === "SKIP_RESULT"));
+	assert.equal(
+		events.some((e) => e.kind === "DETAIL_COVERAGE"),
+		false,
+		"a partial run must not claim full coverage",
+	);
+	const saved = events.filter((e) => e.kind === "STATE").at(-1);
+	assert.ok(saved, "progress before the failure must be saved");
+	const resumed: StreamEvent[] = [];
+	await runCollectStreaming(resumed, {
+		messages: JSON.parse(saved.value) as unknown,
+	});
+	assert.deepEqual(
+		resumed.filter((e) => e.kind === "RECORD").map((e) => e.value),
+		["stream_msg_2", "stream_msg_3"],
+		"resume emits only the conversations that had not been saved",
 	);
 });

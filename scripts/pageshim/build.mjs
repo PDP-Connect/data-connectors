@@ -254,6 +254,13 @@ export async function buildPageshim({
 		define: {
 			"import.meta.url": '"file:///pageshim/bundle.js"',
 			PAGESHIM_BRIDGE_CALL_TIMEOUT_MS: String(bridgeCallTimeoutMs),
+			// Only full_inventory streams emit wire wholeStreamEvidence; singleton and
+			// checkpoint_window streams omit proofs so frozen cores do not hold them.
+			PAGESHIM_FULL_INVENTORY_STREAMS: JSON.stringify(
+				manifest.streams
+					.filter((stream) => stream.coverage_strategy === "full_inventory")
+					.map((stream) => stream.name),
+			),
 			...extraDefines,
 			// The export's `version` is the connector manifest's semver.
 			PAGESHIM_CONNECTOR_VERSION: JSON.stringify(

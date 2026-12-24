@@ -3849,16 +3849,15 @@ test("discord_browser: a session that expires part way ends the run", {
 });
 
 test("oura_browser: API v2 replay preserves the legacy fields on PageShim", { timeout: 180_000 }, async () => {
-  const { pageshimCase: c } = await import("./fixtures/oura_browser.mjs");
+  const { pageshimCase: c, FIXTURE_DAY } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-parity.js") });
-  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes,
-    clockNowMs: Date.parse("2026-10-16T12:00:00Z") });
+  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes });
   assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
   assert.deepEqual(r.result.errors, []);
   assert.deepEqual(r.result.exportSummary, c.exportSummary);
   assert.equal(r.result["oura.sleep"].records.find((row) => row.record_type === "sleep_session").awake_time, 1200);
-  assert.equal(r.result["oura.sleep"].records.find((row) => row.record_type === "daily_score").daily_sleep_timestamp, "2026-09-23T08:15:00+00:00");
-  assert.equal(r.result["oura.readiness"].records[0].timestamp, "2026-09-23T08:15:00+00:00");
+  assert.equal(r.result["oura.sleep"].records.find((row) => row.record_type === "daily_score").daily_sleep_timestamp, `${FIXTURE_DAY}T08:15:00+00:00`);
+  assert.equal(r.result["oura.readiness"].records[0].timestamp, `${FIXTURE_DAY}T08:15:00+00:00`);
   assert.equal(r.result["oura.activity"].records[0].inactivity_alerts, 2);
   assert.deepEqual(Object.keys(r.states).sort(), c.scopes.slice().sort());
 });
@@ -4610,15 +4609,26 @@ test("meta: rejected streamed completion never commits following STATE", {timeou
 test("spotify: seven mobile streams read to their end export clean and checkpointed on both hosts", { timeout: 180_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/spotify.mjs");
 	const built = await buildPageshim({ connector: "spotify", outfile: join(out, "spotify-seven-streams.js") });
-	for (const resultStreaming of [false, true]) {
-		const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures,
-			scopes: c.scopes, resultStreaming, gotoDelayMs: 0,
-			resultSpoolDirectory: join(out, "spotify-seven-" + resultStreaming) });
+	const fullInventoryScopes = new Set(["spotify.playlist_items", "spotify.playlists", "spotify.saved_tracks"]);
+	for (const host of [
+		{ resultStreaming: false, keepsUncoveredStreams: false },
+		{ resultStreaming: true, keepsUncoveredStreams: false },
+		{ resultStreaming: true, keepsUncoveredStreams: true },
+	]) {
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures: c.fixtures,
+			scopes: c.scopes,
+			resultStreaming: host.resultStreaming,
+			keepsUncoveredStreams: host.keepsUncoveredStreams,
+			gotoDelayMs: 0,
+			resultSpoolDirectory: join(out, `spotify-seven-${host.resultStreaming}-${host.keepsUncoveredStreams}`),
+		});
 		assert.deepEqual(r.ret, { ok: true });
 		assertCleanRun(r);
 		assert.equal(r.data.error, undefined);
 		assert.doesNotMatch(r.data.status, /^Partial:/);
-		const result = resultStreaming ? r.streamDone : r.result;
+		const result = host.resultStreaming ? r.streamDone : r.result;
 		assert.deepEqual(result.exportSummary, c.exportSummary);
 		assert.deepEqual(result.errors, []);
 		// Rankings read to Spotify's total and a recent list Spotify ended are
@@ -4628,17 +4638,19 @@ test("spotify: seven mobile streams read to their end export clean and checkpoin
 			assert.equal(r.states["spotify." + stream].completion.rows, r.states["spotify." + stream].completion.total);
 		}
 		assert.equal(r.states["spotify.saved_tracks"].completion.rows, 1);
-		if (resultStreaming) {
+		if (host.resultStreaming) {
 			assert.equal(r.streamResult.completed, true);
 			assert.equal(r.streamResult.scopeCount, 7);
-			// Every full-scan stream read to its end is whole-stream evidence,
-			// which is what lets a host count it covered and advance its
-			// cursor. The checkpoint_window streams (the recent list Spotify
-			// trims and the capped rankings) send plain counts and never attest,
-			// even though they checkpoint.
-			const windowed = /\.(recently_played_contexts|top_artists|top_tracks)$/;
-			assert.deepEqual(Object.keys(r.streamDone.wholeStreamEvidence).sort(),
-				c.scopes.filter((scope) => !windowed.test(scope)).sort());
+			// Only full_inventory streams emit wire wholeStreamEvidence (singleton_presence
+			// streams like profile are stripped on the wire so older cores do not hold them),
+			// while hosts that keep uncovered streams still receive profile in result:done.covered.
+			assert.deepEqual(
+				Object.keys(r.streamDone.wholeStreamEvidence).sort(),
+				c.scopes.filter((scope) => fullInventoryScopes.has(scope)).sort(),
+			);
+			if (host.keepsUncoveredStreams) {
+				assert.ok(r.streamDone.covered.includes("profile"));
+			}
 		}
 	}
 });
