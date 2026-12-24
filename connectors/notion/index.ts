@@ -13,7 +13,7 @@
  * API: https://api.notion.com/v1/search (POST)
  * Rate limit: 3 req/s average.
  */
-
+import { createHash } from "node:crypto";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
@@ -23,6 +23,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { notionPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
+import { normalizeNotionTerminalError } from "./stop-words.ts";
 
 // Single per-provider send governor + retry layer. `maxAttempts: 1` keeps the
 // 429 throw byte-identical (cross-run cooldown via `retryablePattern`).
@@ -287,6 +288,9 @@ interface RunStreamArgs {
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: Record<string, unknown>) => Promise<void>;
 	filter: NotionSearchFilter;
+	isRecordSelected?:
+		| ((stream: string, data: Record<string, unknown>) => boolean)
+		| undefined;
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 	state: Record<string, unknown>;
 	streamName: string;
@@ -298,6 +302,7 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	const {
 		streamName,
 		filter,
+		isRecordSelected,
 		toRecord,
 		state,
 		token,
@@ -311,9 +316,16 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	});
 	const items = await searchAll(token, filter, progress, streamName);
 	const streamState = state[streamName] as
-		| { last_edited_time?: string }
+		| { last_edited_time?: string; delivered_edits?: Record<string, string> }
 		| undefined;
 	const prior = streamState?.last_edited_time;
+	const rawDelivered = streamState?.delivered_edits;
+	const delivered = new Map(
+		Object.entries(
+			rawDelivered && typeof rawDelivered === "object" ? rawDelivered : {},
+		),
+	);
+	const nextDelivered = new Map<string, string>();
 	let latest = prior;
 	const validEditTimes: string[] = [];
 	let earliestRejected: string | undefined;
@@ -325,16 +337,18 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	// runtime's emitRecord applies.
 	let covered = 0;
 	for (const item of items) {
-		if (prior && item.last_edited_time && item.last_edited_time <= prior) {
-			// Suppression relies on the watermark staying strictly below every
-			// rejected edit timestamp. Rejected rows (and later valid rows) must
-			// remain eligible for emission on the next complete search.
-			covered += 1;
-			continue;
-		}
 		const record = toRecord(item);
+		const selected = isRecordSelected?.(streamName, record) ?? true;
+		const stamp = item.last_edited_time
+			? createHash("sha256").update(JSON.stringify(record)).digest("base64url")
+			: undefined;
 		if (validateRecord(streamName, record).ok) {
 			covered += 1;
+			if (selected && stamp && delivered.get(item.id) === stamp) {
+				nextDelivered.set(item.id, stamp);
+				continue;
+			}
+			if (selected && stamp) nextDelivered.set(item.id, stamp);
 			if (item.last_edited_time) {
 				validEditTimes.push(item.last_edited_time);
 			}
@@ -347,7 +361,7 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 		await emitRecord(streamName, record);
 	}
 	// Search order must not let a newer valid row leap over an older rejected
-	// row. Equal timestamps are held too, because suppression uses <= prior.
+	// row. Suppression itself no longer relies on this diagnostic watermark.
 	for (const edited of validEditTimes) {
 		if (
 			(!earliestRejected || edited < earliestRejected) &&
@@ -393,18 +407,30 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	await emit({
 		type: "STATE",
 		stream: streamName,
-		cursor: { last_edited_time: latest || prior || null },
+		cursor: {
+			last_edited_time: latest || prior || null,
+			delivered_edits: Object.fromEntries(nextDelivered),
+		},
 	});
 }
 
 runConnector({
 	name: "notion",
+	normalizeTerminalError: normalizeNotionTerminalError,
 	validateRecord,
 	retryablePattern: /ECONN|fetch failed|rate_limited/i,
 	auth: { kind: "env", required: ["NOTION_API_TOKEN"] },
 	// Notion marks deleted items with archived=true rather than omitting them.
 	isTombstone: (_stream, d) => d.archived === true,
-	async collect({ state, requested, credentials, emit, emitRecord, progress }) {
+	async collect({
+		state,
+		requested,
+		credentials,
+		emit,
+		emitRecord,
+		progress,
+		isRecordSelected,
+	}) {
 		const token = credentials.NOTION_API_TOKEN;
 		if (!token) {
 			throw new Error("notion_auth_failed");
@@ -414,6 +440,7 @@ runConnector({
 			await runStream({
 				streamName: "pages",
 				filter: { property: "object", value: "page" },
+				isRecordSelected,
 				toRecord: toPageRecord,
 				state,
 				token,
@@ -427,6 +454,7 @@ runConnector({
 			await runStream({
 				streamName: "databases",
 				filter: { property: "object", value: "database" },
+				isRecordSelected,
 				toRecord: toDatabaseRecord,
 				state,
 				token,

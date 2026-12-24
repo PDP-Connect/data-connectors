@@ -46,13 +46,16 @@ export function facebookError(cls: ErrorClass, detail: string): Error {
 }
 
 /** Errors that end the whole run: retrying other streams would only make it worse. */
-export function isRunEndingError(error: unknown): boolean {
+export function isRunEndingError(
+	error: unknown,
+	boundary: "run" | "stream" = "run",
+): boolean {
 	const message = error instanceof Error ? error.message : String(error);
 	return (
 		message.startsWith(ERROR_CLASSES.auth) ||
 		message.startsWith(ERROR_CLASSES.challenge) ||
 		message.startsWith(ERROR_CLASSES.rateLimited) ||
-		message.startsWith(ERROR_CLASSES.server)
+		(boundary === "run" && message.startsWith(ERROR_CLASSES.server))
 	);
 }
 
@@ -565,9 +568,10 @@ function insideFriendsSection(context: ConnectionContext): boolean {
 }
 
 /**
- * The friends list: a `pageItems` collection whose every item is a confirmed
- * friend. An empty one counts only inside the profile's FRIENDS section, so
- * an empty unrelated collection is never taken for "no friends".
+ * The friends list: a `pageItems` collection. In the explicit FRIENDS
+ * section, a confirmed friend anchors a mixed page so its unreadable edges
+ * remain visible to the reader. Outside that section require every edge to
+ * be a confirmed friend, and never treat an unrelated empty list as friends.
  */
 export const matchFriendsConnection: ConnectionMatcher = (
 	key,
@@ -576,8 +580,10 @@ export const matchFriendsConnection: ConnectionMatcher = (
 ) => {
 	if (key !== "pageItems") return false;
 	const edges = asArray(connection.edges) ?? [];
-	if (edges.length === 0) return insideFriendsSection(context);
-	return edges.every(isFriendItem);
+	if (insideFriendsSection(context)) {
+		return edges.length === 0 || edges.some(isFriendItem);
+	}
+	return edges.length > 0 && edges.every(isFriendItem);
 };
 
 /** The joined-groups list key path observed live on `/groups/joins/`: `viewer.all_joined_groups.tab_groups_list`. */
@@ -1745,11 +1751,18 @@ export function assertHttpOk(response: {
 			ERROR_CLASSES.challenge,
 			`Facebook answered ${response.status} with a page instead of data`,
 		);
-	if (response.status >= 500)
+	if (response.status >= 500) {
+		// A JSON 5xx can still carry an explicit account-wide failure.
+		try {
+			assertNoEnvelopeFailure(parseGraphqlText(response.text), "Facebook");
+		} catch (error) {
+			if (isRunEndingError(error, "stream")) throw error;
+		}
 		throw facebookError(
 			ERROR_CLASSES.server,
 			`Facebook answered ${response.status}`,
 		);
+	}
 	if (response.status !== 200)
 		throw facebookError(
 			ERROR_CLASSES.http,

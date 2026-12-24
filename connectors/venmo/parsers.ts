@@ -6,7 +6,12 @@
 // client, login handshake, and pagination loops live in index.ts.
 
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import type { VenmoStory, VenmoStoryResult, VenmoUser } from "./types.ts";
+import type {
+	VenmoStory,
+	VenmoStoryPayment,
+	VenmoStoryResult,
+	VenmoUser,
+} from "./types.ts";
 
 export const API_BASE = "https://api.venmo.com/v1";
 
@@ -113,6 +118,38 @@ function counterpartyRecord(
 	});
 }
 
+/** Joins the counterparty's name and the note into the one-line payment title. */
+const TITLE_SEPARATOR = ": ";
+
+/**
+ * The name of the person on the other side of the payment from the owner. The
+ * actor sends or requests, the target receives or is charged, so it is
+ * whichever side the owner is not. Unknown ownership gives no name rather than
+ * a guess.
+ */
+function counterpartyName(
+	payment: VenmoStoryPayment,
+	isOwnerActor: boolean | null | undefined,
+): string | undefined {
+	let counterparty: VenmoUser | null | undefined;
+	if (isOwnerActor === true) {
+		counterparty = payment.target?.user;
+	} else if (isOwnerActor === false) {
+		counterparty = payment.actor;
+	}
+	return counterparty?.display_name || counterparty?.username || undefined;
+}
+
+function transactionTitle(
+	name: string | undefined,
+	note: string | null | undefined,
+): string | undefined {
+	const parts = [name, note?.trim()].filter(
+		(part): part is string => typeof part === "string" && part.length > 0,
+	);
+	return parts.length === 0 ? undefined : parts.join(TITLE_SEPARATOR);
+}
+
 /**
  * Transaction ("story") record. `ownerId` is the authenticated profile's own
  * id, used only to derive `is_owner_actor` — never persisted as a foreign
@@ -160,10 +197,19 @@ export function parseTransactionStory(
 	if (typeof dateCreated !== "string" || !dateCreated) {
 		return { kind: "ambiguous", reason: "missing_date_created" };
 	}
+	const isOwnerActor =
+		payment.actor == null
+			? payment.actor
+			: payment.actor.id === undefined
+				? undefined
+				: payment.actor.id === ownerId;
+	const otherPartyName = counterpartyName(payment, isOwnerActor);
 	return {
 		kind: "record",
 		record: presentFields({
 			id: story.id,
+			title: transactionTitle(otherPartyName, payment.note),
+			counterparty_name: otherPartyName,
 			payment_id: payment.id,
 			date_created: normalizeVenmoDate(dateCreated),
 			date_updated:
@@ -191,12 +237,7 @@ export function parseTransactionStory(
 				payment.target === null
 					? null
 					: counterpartyRecord(payment.target?.user),
-			is_owner_actor:
-				payment.actor == null
-					? payment.actor
-					: payment.actor.id === undefined
-						? undefined
-						: payment.actor.id === ownerId,
+			is_owner_actor: isOwnerActor,
 		}),
 	};
 }

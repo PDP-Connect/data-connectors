@@ -234,47 +234,12 @@ async function collectSpotifyMobileDocument(page: Page, streams: string[]): Prom
 	}
 }
 
+// The PageShim runtime (scripts/pageshim/runtime.ts) already turns each
+// SKIP_RESULT into a partial receipt that keeps its reason and recovery hint,
+// marks a stream with uncovered DETAIL_COVERAGE partial, withholds its
+// checkpoint, and supplies the portable reportStreamFailure. Messages pass
+// through unchanged, so the owner sees why a stream was incomplete and is not
+// told to retry what only a connector upgrade fixes.
 export async function spotifyMobileCollect(context: Context): Promise<void> {
-	const gaps = new Set<string>();
-	const incomplete = async (stream: string, message: string) => {
-		if (gaps.has(stream)) return;
-		gaps.add(stream);
-		const skip = {
-			type: "SKIP_RESULT" as const, stream,
-			message,
-			recovery_hint: { action: "retry_by_runtime" as const, retryable: true },
-		};
-		await context.emit({ ...skip, reason: "inventory_not_proven_complete" });
-	};
-	await spotifyCollect({
-		...context,
-		// A retryable stream failure keeps mobile's retryable gap, as every
-		// other mobile gap does. A non-retryable one goes to the host as the
-		// portable stream failure, so the owner is not told to retry it.
-		reportStreamFailure: async (stream, message, options) => {
-			const retryable =
-				(options?.recoveryHint?.retryable ?? options?.retryable) === true;
-			if (retryable || !context.reportStreamFailure) {
-				await incomplete(stream, message);
-				return;
-			}
-			gaps.add(stream);
-			await context.reportStreamFailure(stream, message, options);
-		},
-		emit: async (message) => {
-			if (message.type === "SKIP_RESULT") {
-				await incomplete(String(message.stream), String(message.message ?? message.reason));
-				return;
-			}
-			await context.emit(message);
-			if (message.type === "DETAIL_GAP" ||
-				(message.type === "DETAIL_COVERAGE" &&
-					typeof message.considered === "number" &&
-					typeof message.covered === "number" &&
-					message.covered < message.considered)) {
-				await incomplete(String(message.stream),
-					"Spotify inventory completeness is unproven because source rows were unavailable.");
-			}
-		},
-	}, collectSpotifyMobileData);
+	await spotifyCollect(context, collectSpotifyMobileData);
 }

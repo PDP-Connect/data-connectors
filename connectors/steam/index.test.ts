@@ -13,10 +13,13 @@ import {
 	connectorEntrypoint,
 	packageRoot as PACKAGE_ROOT,
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
+import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	classifySteamHttpResponse,
+	friendSinceAt,
 	isSteamId64,
+	lastPlayedAt,
 	resolveRawSteamIdFromCredentials,
 	STEAM_RETRYABLE_PATTERN,
 	SteamHttpError,
@@ -109,6 +112,7 @@ test("steam owned_games schema - validates game record", () => {
 			"https://media.steampowered.com/steamcommunity/public/images/apps/730/...",
 		has_community_visible_stats: true,
 		rtime_last_played: 1_234_567_890,
+		last_played_at: "2009-02-13T23:31:30.000Z",
 		content_descriptorids: null,
 	};
 
@@ -130,6 +134,7 @@ test("steam owned_games schema rejects string playtime and mixed descriptor IDs"
 		img_logo_url: null,
 		has_community_visible_stats: null,
 		rtime_last_played: null,
+		last_played_at: null,
 		content_descriptorids: [1, 2],
 	};
 	assert.equal(validateRecord("owned_games", record).ok, true);
@@ -160,6 +165,7 @@ test("steam owned_games schema - tolerates optional rtime_last_played", () => {
 		img_logo_url: null,
 		has_community_visible_stats: true,
 		rtime_last_played: 1_234_567_890,
+		last_played_at: "2009-02-13T23:31:30.000Z",
 		content_descriptorids: null,
 	};
 
@@ -176,6 +182,7 @@ test("steam owned_games schema - tolerates optional rtime_last_played", () => {
 		img_logo_url: null,
 		has_community_visible_stats: false,
 		rtime_last_played: null,
+		last_played_at: null,
 		content_descriptorids: null,
 	};
 
@@ -207,6 +214,7 @@ test("steam recently_played schema - validates record", () => {
 		img_logo_url:
 			"https://media.steampowered.com/steamcommunity/public/images/apps/730/...",
 		rtime_last_played: 1_234_567_890,
+		last_played_at: "2009-02-13T23:31:30.000Z",
 	};
 
 	const result = validateRecord("recently_played_games", record);
@@ -220,6 +228,7 @@ test("steam friends schema - validates friend record", () => {
 		owner_steamid: "76561198012345678",
 		relationship: "friend",
 		friend_since: 1_234_567_890,
+		friend_since_at: "2009-02-13T23:31:30.000Z",
 		persona_name: "SomeFriend",
 		avatar_url: "https://avatars.cloudflare.steamstatic.com/...",
 		profile_url: "https://steamcommunity.com/profiles/76561198087654321/",
@@ -236,6 +245,7 @@ test("steam friends schema - validates friend record with null persona fields", 
 		owner_steamid: "76561198012345678",
 		relationship: "friend",
 		friend_since: 1_234_567_890,
+		friend_since_at: "2009-02-13T23:31:30.000Z",
 		persona_name: null,
 		avatar_url: null,
 		profile_url: null,
@@ -290,6 +300,7 @@ test("steam - full-snapshot collection with fingerprint dedup", () => {
 			"https://media.steampowered.com/steamcommunity/public/images/apps/730/logo.jpg",
 		has_community_visible_stats: true,
 		rtime_last_played: 1_234_567_890,
+		last_played_at: "2009-02-13T23:31:30.000Z",
 		content_descriptorids: null,
 	};
 
@@ -682,6 +693,60 @@ test("steamCollect - binds profile coverage and freshness to the requested accou
 	}
 });
 
+test("an invalid profile record does not write the profile fresh marker", async (t) => {
+	const ownerId = "76561198012345678";
+	const oldSteamId = process.env.STEAM_USER_ID;
+	let personaname: string | number = 123;
+	t.mock.method(
+		globalThis,
+		"fetch",
+		async () =>
+			new Response(
+				JSON.stringify({
+					response: { players: [{ steamid: ownerId, personaname }] },
+				}),
+			),
+	);
+	try {
+		process.env.STEAM_USER_ID = ownerId;
+		for (const valid of [false, true]) {
+			personaname = valid ? "Synthetic profile" : 123;
+			const records: unknown[] = [];
+			const messages: Array<{
+				type: string;
+				stream?: string;
+				considered?: number;
+				covered?: number;
+			}> = [];
+			await steamCollect({
+				state: {},
+				requested: new Map([["profile", { name: "profile" }]]),
+				credentials: { STEAM_API_KEY: "synthetic-api-key" },
+				emit: async (message) => {
+					messages.push(message);
+				},
+				emitRecord: async (_stream, record) => {
+					records.push(record);
+				},
+				progress: async () => {},
+			});
+			const coverage = messages.find(
+				(m) => m.type === "DETAIL_COVERAGE" && m.stream === "profile",
+			);
+			assert.equal(coverage?.considered, 1);
+			assert.equal(coverage?.covered, valid ? 1 : 0);
+			assert.equal(
+				messages.some((m) => m.type === "STATE" && m.stream === "profile"),
+				valid,
+			);
+			assert.equal(records.length, valid ? 1 : 0);
+		}
+	} finally {
+		if (oldSteamId === undefined) delete process.env.STEAM_USER_ID;
+		else process.env.STEAM_USER_ID = oldSteamId;
+	}
+});
+
 test("steamCollect - rejects a vanity resolver response that is not a SteamID64", async () => {
 	const originalFetch = globalThis.fetch;
 	const originalSteamUserId = process.env.STEAM_USER_ID;
@@ -1005,7 +1070,11 @@ test("Steam protocol execution: required endpoint 401 remains a failed DONE", as
 		assert.equal(done?.type, "DONE");
 		if (done?.type === "DONE") {
 			assert.equal(done.status, "failed");
-			assert.equal(done.error?.message, "steam_auth_failed");
+			assert.equal(
+				done.error?.message,
+				"Steam did not accept the API key, so add a new one.",
+			);
+			assert.equal(done.error?.recovery_hint, "refresh_credentials");
 			assert.equal(done.error?.retryable, false);
 		}
 	} finally {
@@ -1034,4 +1103,221 @@ test("Steam HTTP classification does not let response body text override status"
 		message: "steam_forbidden_auth_or_visibility",
 		status: 403,
 	});
+});
+
+test("steam lastPlayedAt - epoch seconds become RFC 3339, never-played and absent become null", () => {
+	assert.equal(lastPlayedAt(1_234_567_890), "2009-02-13T23:31:30.000Z");
+	assert.equal(lastPlayedAt(0), null);
+	assert.equal(lastPlayedAt(null), null);
+	assert.equal(lastPlayedAt(undefined), null);
+	assert.equal(lastPlayedAt(-1), null);
+	assert.equal(lastPlayedAt(Number.NaN), null);
+	assert.equal(lastPlayedAt(1e18), null);
+});
+
+test("steam friendSinceAt - epoch seconds become RFC 3339, 0 and absent become null", () => {
+	assert.equal(friendSinceAt(1_234_567_890), "2009-02-13T23:31:30.000Z");
+	assert.equal(friendSinceAt(0), null);
+	assert.equal(friendSinceAt(null), null);
+	assert.equal(friendSinceAt(undefined), null);
+	assert.equal(friendSinceAt(-1), null);
+	assert.equal(friendSinceAt(Number.NaN), null);
+	assert.equal(friendSinceAt(1e18), null);
+});
+
+test("steam owned_games schema - last_played_at must be an RFC 3339 string or null", () => {
+	const record = {
+		id: "synthetic-user:1",
+		steamid: "synthetic-user",
+		appid: 1,
+		name: "Invented Game",
+		playtime_forever: 0,
+		playtime_windows: null,
+		playtime_mac: null,
+		playtime_linux: null,
+		img_icon_url: null,
+		img_logo_url: null,
+		has_community_visible_stats: null,
+		rtime_last_played: 0,
+		last_played_at: null,
+		content_descriptorids: null,
+	};
+	assert.equal(validateRecord("owned_games", record).ok, true);
+	assert.equal(
+		validateRecord("owned_games", { ...record, last_played_at: "1234567890" })
+			.ok,
+		false,
+	);
+	assert.equal(
+		validateRecord("owned_games", { ...record, last_played_at: 1234567890 }).ok,
+		false,
+	);
+});
+
+// 253402300800 is 10000-01-01T00:00:00Z: a valid JavaScript Date whose
+// toISOString() is "+010000-01-01T00:00:00.000Z", not an RFC 3339 time.
+test("steam epoch conversions return null for a year outside 0000-9999", () => {
+	for (const convert of [friendSinceAt, lastPlayedAt]) {
+		assert.equal(convert(253_402_300_800), null);
+		assert.equal(convert(253_402_300_799), "9999-12-31T23:59:59.000Z");
+		assert.equal(convert(8.64e12), null);
+	}
+});
+
+const OWNER_STEAMID = "76561198012345678";
+
+async function collectFriends(options: {
+	friends: Array<{ friend_since?: number | null; steamid: string }>;
+	failPersonas?: () => boolean;
+	state?: Record<string, unknown>;
+}) {
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = async (input) => {
+		const url = new URL(String(input));
+		if (url.pathname.endsWith("/GetFriendList/v0001")) {
+			return Response.json({
+				friendslist: {
+					friends: options.friends.map((friend) => ({
+						relationship: "friend",
+						...friend,
+					})),
+				},
+			});
+		}
+		assert.ok(url.pathname.endsWith("/GetPlayerSummaries/v0002"));
+		if (options.failPersonas?.()) throw new Error("synthetic batch failure");
+		const ids = (url.searchParams.get("steamids") ?? "").split(",");
+		return Response.json({
+			response: {
+				players: ids.map((steamid) => ({
+					steamid,
+					personaname: `Person ${steamid}`,
+				})),
+			},
+		});
+	};
+	const records: Record<string, unknown>[] = [];
+	let checkpoint: Record<string, unknown> | undefined;
+	let coverage: { considered: number; covered: number } | undefined;
+	try {
+		await steamCollect({
+			state: options.state ?? {},
+			requested: new Map([["friends", { name: "friends" }]]),
+			credentials: {
+				STEAM_API_KEY: "synthetic-api-key",
+				STEAM_USER_ID: OWNER_STEAMID,
+			},
+			emit: async (message) => {
+				if (message.type === "STATE" && message.stream === "friends")
+					checkpoint = message.cursor as Record<string, unknown>;
+				if (message.type === "DETAIL_COVERAGE" && message.stream === "friends")
+					coverage = {
+						considered: message.considered ?? 0,
+						covered: message.covered ?? 0,
+					};
+			},
+			emitRecord: async (_stream, data) => {
+				records.push(data);
+			},
+			progress: async () => {},
+		});
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	return { checkpoint, coverage, records };
+}
+
+test("a friend whose start is past year 9999 keeps the raw seconds and gets no date", async () => {
+	const { records } = await collectFriends({
+		friends: [{ friend_since: 253_402_300_800, steamid: "76561198000000001" }],
+	});
+	assert.equal(records.length, 1);
+	assert.equal(records[0]?.friend_since, 253_402_300_800);
+	assert.equal(records[0]?.friend_since_at, null);
+	assert.equal(validateRecord("friends", records[0] ?? {}).ok, true);
+});
+
+// What a friends row looked like before friend_since_at existed, fingerprinted
+// the way the previous release stored it.
+function previousReleaseFriendsState(
+	friends: Array<{ steamid: string; since: number }>,
+) {
+	const cursor = openFingerprintCursor({});
+	for (const friend of friends) {
+		cursor.shouldEmit({
+			id: `${OWNER_STEAMID}:${friend.steamid}`,
+			steamid: friend.steamid,
+			owner_steamid: OWNER_STEAMID,
+			relationship: "friend",
+			friend_since: friend.since,
+			persona_name: `Person ${friend.steamid}`,
+			avatar_url: null,
+			profile_url: null,
+		});
+	}
+	return {
+		fetched_at: "2026-12-01T00:00:00.000Z",
+		fingerprints: cursor.toState(),
+	};
+}
+
+test("friends already synced get their start date on the first sync after the upgrade, once", async () => {
+	const ids = ["76561198000000001", "76561198000000002"];
+	const state = {
+		friends: previousReleaseFriendsState(
+			ids.map((steamid) => ({ steamid, since: 1_700_000_000 })),
+		),
+	};
+	const upgrade = await collectFriends({
+		friends: ids.map((steamid) => ({ friend_since: 1_700_000_000, steamid })),
+		state,
+	});
+	assert.equal(
+		upgrade.records.length,
+		2,
+		"the new field changes every fingerprint",
+	);
+	for (const record of upgrade.records)
+		assert.equal(record.friend_since_at, "2023-11-14T22:13:20.000Z");
+	const again = await collectFriends({
+		friends: ids.map((steamid) => ({ friend_since: 1_700_000_000, steamid })),
+		state: { friends: upgrade.checkpoint },
+	});
+	assert.deepEqual(again.records, []);
+});
+
+test("a friend whose names could not be refreshed waits for the next complete sync to get its date", async () => {
+	const ids = ["76561198000000001", "76561198000000002"];
+	const state = {
+		friends: previousReleaseFriendsState(
+			ids.map((steamid) => ({ steamid, since: 1_700_000_000 })),
+		),
+	};
+	const friends = ids.map((steamid) => ({
+		friend_since: 1_700_000_000,
+		steamid,
+	}));
+	const partial = await collectFriends({
+		failPersonas: () => true,
+		friends,
+		state,
+	});
+	assert.deepEqual(
+		partial.records,
+		[],
+		"known friends are not overwritten with empty names, so they get no date yet",
+	);
+	assert.deepEqual(
+		partial.coverage,
+		{ considered: 2, covered: 0 },
+		"rows held back without their date are not covered",
+	);
+	const complete = await collectFriends({
+		friends,
+		state: { friends: partial.checkpoint },
+	});
+	assert.equal(complete.records.length, 2);
+	for (const record of complete.records)
+		assert.equal(record.friend_since_at, "2023-11-14T22:13:20.000Z");
+	assert.deepEqual(complete.coverage, { considered: 2, covered: 2 });
 });

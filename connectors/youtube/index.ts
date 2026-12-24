@@ -36,7 +36,8 @@ import {
 	type ListKind,
 	type ListEndRequest,
 	type HistoryResponseEvidence,
-	readListEnd, requirePlaylistListId,
+	readListEnd,
+	requirePlaylistListId,
 	readPageReadiness,
 } from "./page-evidence.ts";
 import { validateRecord } from "./schemas.ts";
@@ -80,8 +81,15 @@ type CoverageFact = {
 };
 
 export async function youtubeRecordId(value: string): Promise<string> {
-	const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 24);
+	const digest = await globalThis.crypto.subtle.digest(
+		"SHA-256",
+		new TextEncoder().encode(value),
+	);
+	return Array.from(new Uint8Array(digest), (byte) =>
+		byte.toString(16).padStart(2, "0"),
+	)
+		.join("")
+		.slice(0, 24);
 }
 
 export function videoIdentity(video: BrowserVideo): string {
@@ -97,10 +105,7 @@ export function historyIdentity(
 	dateReference: Date,
 ): string {
 	const label = video.watched_date_label ?? null;
-	const watchedDate = resolveWatchedDate(
-		label,
-		dateReference,
-	);
+	const watchedDate = resolveWatchedDate(label, dateReference);
 	if (watchedDate) return `${videoIdentity(video)}|${watchedDate}`;
 	const sectionLabel = label
 		?.normalize("NFKC")
@@ -223,16 +228,15 @@ class HistoryResponseTracker {
 	}
 
 	private enqueue(response: Response, version: number): void {
-		this.pending = this.pending
-			.then(async () => {
-				try {
-					await this.inspect(response);
-				} catch {
-					// Keep the response chain alive when one body cannot be inspected.
-				} finally {
-					this.processedVersion = Math.max(this.processedVersion, version);
-				}
-			});
+		this.pending = this.pending.then(async () => {
+			try {
+				await this.inspect(response);
+			} catch {
+				// Keep the response chain alive when one body cannot be inspected.
+			} finally {
+				this.processedVersion = Math.max(this.processedVersion, version);
+			}
+		});
 	}
 
 	private async inspect(response: Response): Promise<void> {
@@ -1081,6 +1085,7 @@ async function readHistoryVideoList(
 	let parsedCount = 0;
 	let dedupedCount = 0;
 	let lastAccounted: BrowserVideo | null = null;
+	let lastAccountedPosition = 0;
 	let stopReason = "unproven-end";
 	let sourceEnded = false;
 	let verifiedEmpty = false;
@@ -1146,7 +1151,7 @@ async function readHistoryVideoList(
 			}
 			if (totalRows === 0) {
 				const emptyEvidence = exhaustionEvidence(currentEnd, 0, false);
-				if (emptyEvidence.kind === "page-data-empty") {
+				if (!parseGap && emptyEvidence.kind === "page-data-empty") {
 					verifiedEmpty = true;
 					sourceEnded = true;
 					evidence = emptyEvidence;
@@ -1156,7 +1161,7 @@ async function readHistoryVideoList(
 				stopReason = "empty-unproven";
 				break;
 			}
-			if (resumeAnchor && !resumeAnchorFound) {
+			if (!parseGap && resumeAnchor && !resumeAnchorFound) {
 				// The saved boundary was deleted or moved out of this traversal.
 				// Restart from the head and reconcile every visible row; never treat
 				// a missing anchor as permission to skip an unknown prefix.
@@ -1168,8 +1173,18 @@ async function readHistoryVideoList(
 				lastAccounted = null;
 				continue;
 			}
-			const end = exhaustionEvidence(currentEnd, parsedCount, false);
-			if (end.kind !== "unproven" && parsedCount === totalRows) {
+			// The rendered boundary can stop further scrolling, but the walk
+			// cannot prove complete if one of those slots did not parse.
+			const end = exhaustionEvidence(
+				currentEnd,
+				parseGap ? offset : parsedCount,
+				false,
+			);
+			if (parseGap && offset === totalRows && end.kind !== "unproven") {
+				stopReason = "parse-gap";
+				break;
+			}
+			if (!parseGap && end.kind !== "unproven" && parsedCount === totalRows) {
 				sourceEnded = true;
 				evidence = end;
 				stopReason = "source-end";
@@ -1208,7 +1223,7 @@ async function readHistoryVideoList(
 				stopReason = "continuation-cycle";
 				break;
 			}
-			if (afterScroll && parsedCount === afterScroll.totalRows) {
+			if (!parseGap && afterScroll && parsedCount === afterScroll.totalRows) {
 				const refreshedEnd = exhaustionEvidence(currentEnd, parsedCount, false);
 				if (refreshedEnd.kind !== "unproven") {
 					sourceEnded = true;
@@ -1248,12 +1263,15 @@ async function readHistoryVideoList(
 			if (!video) {
 				parseGap = true;
 				stopReason = "parse-gap";
-				break;
+				scannedCount += 1;
+				offset += 1;
+				continue;
 			}
 			const position = offset;
 			const key = identityForVideo(video);
 			const matchesResumeAnchor =
-				key === resumeAnchor || videoIdentity(video) === resumeAnchor;
+				!parseGap &&
+				(key === resumeAnchor || videoIdentity(video) === resumeAnchor);
 			if (resumeAnchor && !resumeAnchorFound && !matchesResumeAnchor) {
 				if (rowsSeen.has(key)) {
 					dedupedCount += 1;
@@ -1280,12 +1298,15 @@ async function readHistoryVideoList(
 			// Before a movable saved identity is found, every observed row belongs
 			// to head reconciliation. Upsert the full prefix; never infer delivery
 			// from its position above that identity.
-			lastAccounted = video;
+			// Preserve the resume checkpoint at the last row before the gap.
+			if (!parseGap) {
+				lastAccounted = video;
+				lastAccountedPosition = position;
+			}
 			parsedCount += 1;
 			scannedCount += 1;
 			offset += 1;
 		}
-		if (parseGap) break;
 	}
 	let stableEnd = false;
 	for (let refresh = 0; refresh < 3; refresh += 1) {
@@ -1358,7 +1379,7 @@ async function readHistoryVideoList(
 				? identityForVideo(lastAccounted)
 				: null,
 		phase,
-		...(lastAccounted ? { checkpointPosition: Math.max(0, offset - 1) } : {}),
+		...(lastAccounted ? { checkpointPosition: lastAccountedPosition } : {}),
 		headAnchorIds,
 		historyDiagnostics: {
 			...responseTracker.diagnostics,
@@ -1694,127 +1715,153 @@ export async function collectYoutubeBrowser(
 		await ctx.emitRecord(stream, record);
 	};
 	if (requested.has("profile")) {
-		await page.goto(HOME, { waitUntil: "domcontentloaded" });
-		const homeState = await waitForContent(
-			page,
-			"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
-		);
-		if (homeState !== "content") {
-			await skipUnreadable(ctx, "profile", "youtube_profile_home_not_ready");
-		} else {
-			await page
-				.locator(
-					"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
-				)
-				.first()
-				.click();
-			const headerState = await waitForContent(
+		let record: Record<string, unknown> | undefined;
+		let output: (() => Promise<void>) | undefined;
+		try {
+			await page.goto(HOME, { waitUntil: "domcontentloaded" });
+			const homeState = await waitForContent(
 				page,
-				"ytd-active-account-header-renderer",
+				"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
 			);
-			if (headerState !== "content") {
-				await skipUnreadable(
-					ctx,
-					"profile",
-					"youtube_profile_account_header_unreadable",
-				);
+			if (homeState !== "content") {
+				output = () =>
+					skipUnreadable(ctx, "profile", "youtube_profile_home_not_ready");
 			} else {
-				const account = await page.evaluate(
-					readOwnAccount as () => ReturnType<typeof readOwnAccount>,
+				await page
+					.locator(
+						"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
+					)
+					.first()
+					.click();
+				const headerState = await waitForContent(
+					page,
+					"ytd-active-account-header-renderer",
 				);
-				// The avatar menu itself does not show the email on current YouTube;
-				// the Switch account view does, in the signed-in account's header.
-				const own = {
-					...account,
-					email: account.email ?? (await readSwitchAccountEmail(page)),
-				};
-				if (!own.channel_url) {
-					if (own.email) {
-						await emit("profile", {
-							id: own.email,
-							channel_id: null,
-							channel_url: null,
-							title: null,
-							handle: null,
-							...(own.email ? { email: own.email } : {}),
-							joined_at: null,
-							avatar_url: null,
-							description: null,
-							country: null,
-							subscriber_count: null,
-							view_count: null,
-							video_count: null,
-						});
-					} else {
-						await ctx.emit({
-							type: "SKIP_RESULT",
-							stream: "profile",
-							reason: "youtube_profile_channel_link_unavailable",
-							recovery_hint: { action: "retry_by_runtime", retryable: true },
-							message:
-								"The signed-in account header did not expose an own-channel link.",
-						});
-					}
-				} else {
-					await page.goto(own.channel_url, { waitUntil: "domcontentloaded" });
-					const channelState = await waitForChannelIdentity(page);
-					if (channelState !== "content") {
-						await skipUnreadable(
+				if (headerState !== "content") {
+					output = () =>
+						skipUnreadable(
 							ctx,
 							"profile",
-							"youtube_profile_channel_page_unreadable",
+							"youtube_profile_account_header_unreadable",
 						);
+				} else {
+					const account = await page.evaluate(
+						readOwnAccount as () => ReturnType<typeof readOwnAccount>,
+					);
+					// The avatar menu itself does not show the email on current YouTube;
+					// the Switch account view does, in the signed-in account's header.
+					const own = {
+						...account,
+						email: account.email ?? (await readSwitchAccountEmail(page)),
+					};
+					if (!own.channel_url) {
+						if (own.email) {
+							record = {
+								id: own.email,
+								channel_id: null,
+								channel_url: null,
+								title: null,
+								handle: null,
+								...(own.email ? { email: own.email } : {}),
+								joined_at: null,
+								avatar_url: null,
+								description: null,
+								country: null,
+								subscriber_count: null,
+								view_count: null,
+								video_count: null,
+							};
+						} else {
+							output = () =>
+								ctx.emit({
+									type: "SKIP_RESULT",
+									stream: "profile",
+									reason: "youtube_profile_channel_link_unavailable",
+									recovery_hint: {
+										action: "retry_by_runtime",
+										retryable: true,
+									},
+									message:
+										"The signed-in account header did not expose an own-channel link.",
+								});
+						}
 					} else {
-						const channel = await page.evaluate(
-							readChannelPage as () => ReturnType<typeof readChannelPage>,
-						);
-						let about: ReturnType<typeof readChannelAbout> | null = null;
-						let aboutUnreadable = false;
-						try {
-							await page.goto(`${own.channel_url.replace(/\/$/, "")}/about`, {
-								waitUntil: "domcontentloaded",
-							});
-							const aboutState = await waitForChannelAbout(page);
-							if (aboutState === "unreadable") {
-								await skipUnreadable(
+						await page.goto(own.channel_url, { waitUntil: "domcontentloaded" });
+						const channelState = await waitForChannelIdentity(page);
+						if (channelState !== "content") {
+							output = () =>
+								skipUnreadable(
 									ctx,
 									"profile",
-									"youtube_profile_about_page_unreadable",
+									"youtube_profile_channel_page_unreadable",
 								);
-								aboutUnreadable = true;
-							} else if (aboutState === "content")
-								about = await page.evaluate(
-									readChannelAbout as () => ReturnType<typeof readChannelAbout>,
-								);
-						} catch {
-							await skipUnreadable(
-								ctx,
-								"profile",
-								"youtube_profile_about_page_unreadable",
+						} else {
+							const channel = await page.evaluate(
+								readChannelPage as () => ReturnType<typeof readChannelPage>,
 							);
-							aboutUnreadable = true;
-						}
-						if (!aboutUnreadable) {
-							await emit("profile", {
-								id: channel.channel_id ?? own.channel_url,
-								channel_id: channel.channel_id,
-								channel_url: own.channel_url,
-								title: channel.title,
-								handle: channel.handle,
-								...(own.email ? { email: own.email } : {}),
-								joined_at: about?.joined_at ?? null,
-								avatar_url: channel.avatar_url,
-								description: about?.description ?? null,
-								country: about?.country ?? null,
-								subscriber_count: parseCount(about?.subscriber_count_text),
-								view_count: parseCount(about?.view_count_text),
-								video_count: parseCount(about?.video_count_text),
-							});
+							let about: ReturnType<typeof readChannelAbout> | null = null;
+							let aboutUnreadable = false;
+							try {
+								await page.goto(`${own.channel_url.replace(/\/$/, "")}/about`, {
+									waitUntil: "domcontentloaded",
+								});
+								const aboutState = await waitForChannelAbout(page);
+								if (aboutState === "unreadable") {
+									output = () =>
+										skipUnreadable(
+											ctx,
+											"profile",
+											"youtube_profile_about_page_unreadable",
+										);
+									aboutUnreadable = true;
+								} else if (aboutState === "content")
+									about = await page.evaluate(
+										readChannelAbout as () => ReturnType<
+											typeof readChannelAbout
+										>,
+									);
+							} catch {
+								output = () =>
+									skipUnreadable(
+										ctx,
+										"profile",
+										"youtube_profile_about_page_unreadable",
+									);
+								aboutUnreadable = true;
+							}
+							if (!aboutUnreadable) {
+								record = {
+									id: channel.channel_id ?? own.channel_url,
+									channel_id: channel.channel_id,
+									channel_url: own.channel_url,
+									title: channel.title,
+									handle: channel.handle,
+									...(own.email ? { email: own.email } : {}),
+									joined_at: about?.joined_at ?? null,
+									avatar_url: channel.avatar_url,
+									description: about?.description ?? null,
+									country: about?.country ?? null,
+									subscriber_count: parseCount(about?.subscriber_count_text),
+									view_count: parseCount(about?.view_count_text),
+									video_count: parseCount(about?.video_count_text),
+								};
+							}
 						}
 					}
 				}
 			}
+		} catch (error) {
+			// A closed browser cannot serve any of the remaining streams.
+			if ("isClosed" in page && page.isClosed()) throw error;
+			output = () =>
+				streams.fail(
+					"profile",
+					"YouTube profile navigation or parsing failed.",
+				);
 		}
+		// Do not turn a failed output write into a recoverable page read.
+		if (record) await emit("profile", record);
+		else await output?.();
 	}
 	if (requested.has("subscriptions")) {
 		try {
@@ -1975,12 +2022,17 @@ export async function collectYoutubeBrowser(
 						playlist.url,
 						"playlist_items",
 					);
-					playlistItemsEmptyProven = playlistItemsEmptyProven &&
-						result !== null && result.exhausted && result.items.length === 0;
+					playlistItemsEmptyProven =
+						playlistItemsEmptyProven &&
+						result !== null &&
+						result.exhausted &&
+						result.items.length === 0;
 					if (result) {
 						for (const video of result.items) {
 							await emit("playlist_items", {
-								id: await youtubeRecordId(`playlist_item|${playlist.id}|${videoIdentity(video)}`),
+								id: await youtubeRecordId(
+									`playlist_item|${playlist.id}|${videoIdentity(video)}`,
+								),
 								playlist_id: playlist.id,
 								...videoFields(video),
 							});
@@ -2001,8 +2053,12 @@ export async function collectYoutubeBrowser(
 			if (requested.has(stream))
 				await emitVerifiedEmptyState(ctx, stream, capturedAt);
 	}
-	if (!playlistIndexVerifiedEmpty && playlistIndexReadable &&
-		playlistItemsEmptyProven && requested.has("playlist_items"))
+	if (
+		!playlistIndexVerifiedEmpty &&
+		playlistIndexReadable &&
+		playlistItemsEmptyProven &&
+		requested.has("playlist_items")
+	)
 		await emitVerifiedEmptyState(ctx, "playlist_items", capturedAt);
 	for (const [stream, list] of [
 		["likes", "LL"],

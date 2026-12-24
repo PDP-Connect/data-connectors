@@ -437,6 +437,7 @@ type FailureReason =
 interface Failure {
 	readonly message: string;
 	readonly reason: FailureReason;
+	readonly retryable?: boolean;
 }
 
 /** The SKIP_RESULT reason for each way a stream can fall short. */
@@ -452,9 +453,8 @@ const SKIP_REASON: Record<FailureReason, string> = {
 };
 
 /**
- * Nothing here is retried by the runtime: a retry is another read of the
- * owner's allowance, and after a rate limit it would make things worse. The
- * owner runs the connector again.
+ * A retry is another read of the owner's allowance. Even when a temporary
+ * endpoint failure can be retried, it requires the owner to start another run.
  */
 const RECOVERY_ACTION: Record<FailureReason, string> = {
 	collection_interrupted: "manual_action_required",
@@ -836,6 +836,7 @@ interface Run {
 	/** The stream whose view is being read, or null between views. */
 	activeStream: PostStream | null;
 	aborted: number;
+	readonly timelineFailures: Map<TimelineOperation, Failure>;
 	readonly ctx: XCollectContext;
 	readonly delayRange: readonly [number, number];
 	drawer: DrawerState;
@@ -915,7 +916,7 @@ function checkSession(run: Run, reading: PageReading): void {
 	}
 }
 
-/** Stop the run on any observed response X did not answer with HTTP 200. */
+/** Keep session, challenge and rate-limit stops separate from a view's temporary upstream failure. */
 function checkStatus(run: Run, entry: Observed): boolean {
 	if (entry.status === 200) {
 		return true;
@@ -938,6 +939,26 @@ function checkStatus(run: Run, entry: Observed): boolean {
 			"sign_in_required",
 			`X answered ${operation} with HTTP 401, so the run stopped.`,
 		);
+	} else if (
+		entry.wanted &&
+		!entry.refused &&
+		entry.status >= 500 &&
+		entry.status < 600 &&
+		(entry.operation === PROFILE_OPERATION ||
+			isTimelineOperation(entry.operation))
+	) {
+		// Failed responses are not saved, but any posts they carried still spend budget.
+		run.postsSeen += entry.postCount;
+		const failure: Failure = {
+			reason: "collection_interrupted",
+			message: `X could not finish reading this view (HTTP ${entry.status}). You can run the connector again to retry it.`,
+			retryable: true,
+		};
+		if (entry.operation === PROFILE_OPERATION) {
+			run.profileFailure ??= failure;
+		} else if (isTimelineOperation(entry.operation)) {
+			run.timelineFailures.set(entry.operation, failure);
+		}
 	} else {
 		stopRun(
 			run,
@@ -1669,6 +1690,9 @@ async function readView(
 				await takeTimelinePage(run, view, plan, outcome, seen, entry, parsed);
 			}
 		}
+		if (plan !== null && run.stop === null) {
+			outcome.failure ??= run.timelineFailures.get(view.operation) ?? null;
+		}
 		const done =
 			plan === null
 				? run.profile !== null || run.profileFailure !== null
@@ -1831,7 +1855,7 @@ async function emitSkip(
 		reason: SKIP_REASON[failure.reason],
 		recovery_hint: {
 			action: RECOVERY_ACTION[failure.reason],
-			retryable: false,
+			retryable: failure.retryable ?? false,
 		},
 		message: failure.message,
 		diagnostics,
@@ -1991,7 +2015,7 @@ async function readOwnerHandle(
  * The owner's handle, or null when the layout does not show it. When no
  * profile link is present, the narrow layout is given one drawer click and
  * the link is looked for again; a layout with no drawer control still
- * reports null and the caller stops.
+ * reports null; the profile-dependent views cannot open.
  */
 async function findOwnerHandle(
 	run: Run,
@@ -2079,6 +2103,7 @@ export async function collectXBrowser(
 		profile: null,
 		profileFailure: null,
 		stop: null,
+		timelineFailures: new Map(),
 		uncleanStreams: new Set(),
 		viewCaps: { ...VIEW_POST_CAPS, ...options.viewPostCaps },
 	};
@@ -2106,16 +2131,11 @@ export async function collectXBrowser(
 					options.ownerHandleRetryMs ?? OWNER_HANDLE_RETRY_MS,
 				)
 			: null;
-	if (needsProfileView && handle === null) {
-		// The handle is only ever read from the app's own profile link. Without
-		// one this layout is not the one the connector knows; name the controls
-		// it does offer, then stop and open nothing.
+	if (needsProfileView && handle === null && run.stop === null) {
+		// Only the profile and posts views require the app's own profile link.
+		// Their existing missing-view outcome reports the failure. History is
+		// reached through its own control and does not need a handle.
 		await reportLayout(run);
-		stopRun(
-			run,
-			"source_unreadable",
-			"X did not show a link to your profile in this layout, so the connector stopped without opening anything.",
-		);
 	}
 
 	const outcomes = new Map<PostStream, ViewOutcome[]>();

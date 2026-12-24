@@ -1031,25 +1031,54 @@ describe("review round 1", () => {
 		assert.equal(h.records.length, 1);
 	});
 
-	it("ends the whole run on a real 5xx instead of opening the next pages (finding 11)", async () => {
-		const h = harness({
-			streams: ["friends", "groups"],
-			pages: {
-				[ME]: meSnapshot,
-				[FRIENDS_URL]: { landedUrl: FRIENDS_URL, scripts: [] },
-			},
-			captured: [FRIENDS_OP],
-			replies: [response({ error: "internal" }, 500)],
+	for (const observesRequests of [true, false]) {
+		it(`keeps independent groups after a posts JSON 5xx (observesRequests=${observesRequests})`, async () => {
+			const url = "https://www.facebook.com/groups/joins/";
+			const h = harness({
+				streams: ["posts", "groups"],
+				pages: {
+					[ME]: meSnapshot,
+					[url]: {
+						landedUrl: url,
+						scripts: [
+							groupsPage([joinedGroup(1)], {
+								end_cursor: null,
+								has_next_page: false,
+							}),
+						],
+					},
+				},
+				moduleDocIds: { ProfileCometTimelineFeedRefetchQuery: "9876543210123" },
+				replies: [response({ error: "synthetic failure" }, 500)],
+			});
+			h.services.observesRequests = observesRequests;
+			const hints: unknown[] = [];
+			const report = h.ctx.reportStreamFailure;
+			h.ctx.reportStreamFailure = async (stream, message, options) => {
+				hints.push(options?.recoveryHint);
+				await report?.(stream, message, options);
+			};
+
+			await collectFacebook(h.ctx, h.services);
+
+			assert.equal(h.failures.length, 1);
+			assert.equal(h.failures[0]?.stream, "posts");
+			assert.match(h.failures[0]?.message ?? "", /^facebook_http_5xx/);
+			assert.deepEqual(hints, [
+				{ action: "retry_by_runtime", retryable: true },
+			]);
+			assert.equal(stateFor(h, "posts"), undefined);
+			assert.deepEqual(
+				h.records.map(({ stream, data }) => [stream, data.id]),
+				[["groups", "1"]],
+			);
+			assert.deepEqual(stateFor(h, "groups"), {
+				type: "STATE",
+				stream: "groups",
+				cursor: {},
+			});
 		});
-		await assert.rejects(
-			collectFacebook(h.ctx, h.services),
-			/^Error: facebook_http_5xx/,
-		);
-		assert.equal(
-			h.opened.includes("https://www.facebook.com/groups/joins/"),
-			false,
-		);
-	});
+	}
 
 	it("on the mobile host, fails visibly as an outdated query when the page has not loaded the groups query module (finding 12)", async () => {
 		const scripts = [

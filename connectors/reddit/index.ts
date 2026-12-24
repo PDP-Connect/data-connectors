@@ -105,6 +105,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { CaptureSession } from "../../packages/polyfill-connectors/src/fixture-capture.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import {
 	appendNewChildren,
@@ -165,36 +166,43 @@ function scrubRedditTerminalDiagnostic(message: string): string {
 }
 
 /**
- * Keep Reddit's browser-session failures actionable without exposing the
- * account name embedded in a listing endpoint. Auth and login challenges are
- * durable owner actions; rate limits remain retryable and must not be turned
- * into a false reconnect request.
+ * A stopped Reddit sync gives DataConnect a reason it knows (a recovery hint)
+ * and one plain sentence. The thrown text, with the account name and cursors
+ * scrubbed, goes to the run log. Auth and login challenges are durable owner
+ * actions; rate limits remain retryable and must not be turned into a false
+ * reconnect request.
  */
-export const normalizeRedditTerminalError: NormalizeTerminalError = ({
-	message,
-	retryable,
-}) => {
-	const diagnostic = scrubRedditTerminalDiagnostic(message);
-	if (REDDIT_AUTH_FAILURE_RE.test(message)) {
-		return {
-			message: `reddit_preprogress_failure: refresh_credentials: ${diagnostic}`,
-			recovery_hint: "refresh_credentials",
+export const normalizeRedditTerminalError: NormalizeTerminalError = plainStops(
+	"reddit",
+	[
+		{
+			hint: "refresh_credentials",
+			match: REDDIT_AUTH_FAILURE_RE,
 			retryable: false,
-		};
-	}
-	if (REDDIT_MANUAL_ACTION_RE.test(message)) {
-		return {
-			message: `reddit_preprogress_failure: manual_action_required: ${diagnostic}`,
-			recovery_hint: "manual_action_required",
+			sentence: "Sign in to Reddit again.",
+		},
+		{
+			hint: "manual_action_required",
+			match: REDDIT_MANUAL_ACTION_RE,
 			retryable: false,
-		};
-	}
-	return {
-		message: `reddit_preprogress_failure: runtime_exception: ${diagnostic}`,
-		...(retryable ? {} : { recovery_hint: "retry_on_connector_upgrade" }),
-		retryable,
-	};
-};
+			sentence: "Finish the Reddit sign-in in the secure browser.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /[\s\S]*/u,
+			sentence:
+				"Reddit could not finish this sync, and it will be tried again.",
+			whenRetryable: true,
+		},
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /[\s\S]*/u,
+			sentence: "Reddit could not finish this sync.",
+			whenRetryable: false,
+		},
+	],
+	{ scrub: scrubRedditTerminalDiagnostic },
+);
 
 interface ProgressExtra {
 	cursor_present?: boolean;
@@ -321,12 +329,12 @@ function assertListingEnvelope(
 }
 
 /**
- * Paginate a Reddit listing. Newest-first, opaque `after` cursor. Stops
- * at an empty page, the end cursor, or the page cap. The optional creation
- * cursor is retained for parser-level compatibility; collection passes null
- * so every requested observation is revisited. The fetch function is injected
- * so integration tests can run this against a fake listing server
- * without a browser.
+ * Paginate a Reddit listing. Newest-first, opaque `after` cursor. It stops
+ * at an empty page only when there is no continuation, at the end cursor,
+ * or at the page cap. The optional creation cursor is retained for
+ * parser-level compatibility; collection passes null so every requested
+ * observation is revisited. The fetch function is injected so integration
+ * tests can run this against a fake listing server without a browser.
  */
 export type RedditListingFetch = (path: string) => Promise<RedditFetchResult>;
 
@@ -443,7 +451,7 @@ export async function paginate(
 				total_seen: all.length + children.length,
 				cursor_present: Boolean(nextAfter(json)),
 			});
-			if (children.length === 0) {
+			if (children.length === 0 && !nextAfter(json)) {
 				return false;
 			}
 			if (appendNewChildren(children, sinceEpochUtc, all, order)) {

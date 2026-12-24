@@ -1287,6 +1287,51 @@ test("a full refresh reads to the end whatever is already collected", async () =
 	assert.deepEqual(h.ids("likes"), LIKE_IDS);
 });
 
+test("HTTP 500 in the posts view keeps the profile and independent History streams", async () => {
+	const app = new FakeWebApp({
+		respond: ({ operation, cursor }) =>
+			operation === "UserOriginalsTimeline" && cursor === ""
+				? { status: 500, body: "synthetic upstream failure" }
+				: undefined,
+	});
+	const h = harness(app);
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("profile"), [OWNER_ID]);
+	assert.deepEqual(h.ids("bookmarks"), BOOKMARK_IDS);
+	assert.deepEqual(h.ids("likes"), LIKE_IDS);
+	assert.deepEqual(h.skips(), { posts: "collection_interrupted" });
+	assert.deepEqual(Object.keys(h.states()).sort(), ["bookmarks", "likes"]);
+	const skip = h.messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.stream === "posts",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "manual_action_required",
+		retryable: true,
+	});
+});
+
+test("HTTP 500 reading profile does not fail the separate posts timeline", async () => {
+	const app = new FakeWebApp({
+		respond: ({ operation }) =>
+			operation === "UserByScreenName"
+				? { status: 500, body: "synthetic upstream failure" }
+				: undefined,
+	});
+	const h = harness(app);
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("profile"), []);
+	assert.equal(h.ids("posts").length, POST_IDS.length);
+	assert.deepEqual(h.ids("bookmarks"), BOOKMARK_IDS);
+	assert.deepEqual(h.ids("likes"), LIKE_IDS);
+	assert.deepEqual(h.skips(), { profile: "collection_interrupted" });
+	assert.deepEqual(Object.keys(h.states()).sort(), [
+		"bookmarks",
+		"likes",
+		"posts",
+	]);
+});
+
 test("HTTP 429 stops the whole run at once and keeps what was read", async () => {
 	const app = new FakeWebApp({
 		respond: ({ operation, cursor }) =>
@@ -1339,13 +1384,17 @@ test("a rate limit part way down a list keeps the pages before it", async () => 
 	assert.equal(requestLog(app).at(-1), "Likes@synthetic-likes-bottom-1");
 });
 
-test("any other non-200 GraphQL response stops the run, even for an operation it does not read", async () => {
+test("an unexpected operation returning HTTP 503 still stops the run", async () => {
 	const blocked = new FakeWebApp({
 		respond: ({ operation }) =>
-			operation === "UserByScreenName"
+			operation === "HomeTimeline"
 				? { status: 503, body: "Service Unavailable" }
 				: undefined,
 	});
+	blocked.onRequest = ({ operation }) => {
+		if (operation === "UserByScreenName")
+			blocked.request("HomeTimeline", { count: 20 });
+	};
 	const h = harness(blocked);
 	await collectXBrowser(h.ctx, FAST);
 	assert.equal(h.skips()["profile"], "collection_interrupted");
@@ -1694,24 +1743,31 @@ test("wide layout with no Profile entry: the account switcher's avatar gives the
 	assert.ok(!lines.some((line) => /sample_owner|19\d{17}/.test(line)));
 });
 
-test("no profile link and no drawer control: the run stops and reports the layout once", async () => {
+test("no profile link: history still completes and the layout is reported once", async () => {
 	const app = new FakeWebApp({ sidebar: false });
 	const h = harness(app);
 	const lines = await captureDiagnostics(() => collectXBrowser(h.ctx, FAST));
-	assert.deepEqual(h.records, []);
+	assert.deepEqual(h.ids("profile"), []);
+	assert.deepEqual(h.ids("posts"), []);
+	assert.deepEqual(h.ids("bookmarks"), BOOKMARK_IDS);
+	assert.deepEqual(h.ids("likes"), LIKE_IDS);
 	assert.deepEqual(h.skips(), {
 		profile: "source_unreadable",
 		posts: "source_unreadable",
-		bookmarks: "source_unreadable",
-		likes: "source_unreadable",
 	});
 	const skip = h.messages.find((m) => m.type === "SKIP_RESULT") as {
 		message?: string;
 	};
 	assert.match(skip.message ?? "", /did not show a link to your profile/);
-	assert.deepEqual(app.clicks, []);
-	assert.deepEqual(app.historyPushes, []);
-	assert.deepEqual(h.states(), {});
+	assert.equal(
+		app.clicks.some((path) => path.includes(HANDLE)),
+		false,
+	);
+	assert.equal(
+		app.historyPushes.some((path) => path.includes(HANDLE)),
+		false,
+	);
+	assert.deepEqual(Object.keys(h.states()).sort(), ["bookmarks", "likes"]);
 
 	// One report names the viewport, the route and the controls across a
 	// `layout` line and its `lc` lines, with the account handle and the
@@ -1800,14 +1856,12 @@ test("a drawer click that opens nothing is recorded in the layout line", async (
 		drawerOpens: false,
 		sidebar: false,
 	});
-	const h = harness(app);
+	const h = harness(app, ["profile", "posts"]);
 	const lines = await captureDiagnostics(() => collectXBrowser(h.ctx, FAST));
 	assert.deepEqual(h.records, []);
 	assert.deepEqual(h.skips(), {
 		profile: "source_unreadable",
 		posts: "source_unreadable",
-		bookmarks: "source_unreadable",
-		likes: "source_unreadable",
 	});
 	const line = lines.find((entry) =>
 		entry.startsWith("[x_browser-diagnostic] layout "),

@@ -39,6 +39,7 @@ import {
 	type LoginCredentialFields,
 	resolveLoginCredentials,
 } from "./login-credentials.ts";
+import { hideTypedValues } from "./typed-values.ts";
 
 export const DOORDASH_LOGIN_FIELDS: LoginCredentialFields = {
 	password: ["DOORDASH_PASSWORD"],
@@ -307,7 +308,7 @@ async function clickButtonWithText(page: Page, pattern: RegExp): Promise<void> {
 		.catch((): undefined => undefined);
 }
 
-export async function ensureDoorDashSession({
+async function signInToDoorDash({
 	assist,
 	capture,
 	checkpoint = noopCheckpoint,
@@ -411,3 +412,5 @@ export async function ensureDoorDashSession({
 	}
 	throw new Error("doordash_login_incomplete_after_submit");
 }
+
+export const ensureDoorDashSession = hideTypedValues(signInToDoorDash);

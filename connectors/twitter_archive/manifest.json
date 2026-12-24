@@ -9,7 +9,7 @@
 	},
 	"connector_key": "twitter-archive",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-	"version": "0.1.32",
+	"version": "0.1.35",
 	"display_name": "Twitter/X Archive",
 	"brand": {
 		"icon": "icon.svg",
@@ -40,12 +40,13 @@
 	"streams": [
 		{
 			"name": "tweets",
+			"required": true,
 			"description": "Tweets (posts) authored by the user.",
 			"display": {
 				"label": "Your tweets",
 				"detail": "Tweet text, timestamps, reply/retweet/quote relationships, media counts."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -112,12 +113,13 @@
 		},
 		{
 			"name": "direct_messages",
+			"required": true,
 			"description": "Direct messages to/from the user.",
 			"display": {
 				"label": "Your DMs",
 				"detail": "Sender, recipient, timestamp, text per DM."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -171,6 +173,9 @@
 		}
 	],
 	"reason_display_messages": {
-		"archive_not_found": "We couldn't find an export archive to read"
+		"archive_malformed": "The export archive could not be read",
+		"archive_unreadable_rows": "Some export entries could not be read",
+		"archive_not_found": "We couldn't find an export archive to read",
+		"invalid_record": "We skipped archive entries that could not be read"
 	}
 }

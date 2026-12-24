@@ -63,7 +63,8 @@ const WHITESPACE_RE = /\s+/g;
 // (never "Hello, Sign in"); Prime membership is a distinct nav element whose
 // link text names actual membership ("your prime"/"prime benefits"), not the
 // "Try Prime" upsell shown to non-members.
-const NAV_GREETING_RE = /Hello,\s*(.+)/;
+const NAV_GREETING_RE =
+	/^(?:(?:Hello|Hallo|Bonjour|Ciao|Hola|Olá)(?:\s*[,，:]\s*|\s+)|こんにちは\s*[,，、:]?\s*)(.+)$/iu;
 const ZERO_WIDTH_RE = /[\u200b-\u200f\u2060\ufeff]/g;
 // Match the signed-out greeting exactly; an account label can contain "sign in".
 const NAV_SIGN_IN_RE = /^hello,\s*sign in[.!]?$/i;
@@ -400,12 +401,24 @@ const DOLLAR_RE =
 	/((?:[A-Z]{1,3}\s?)?(?:[$£€₹]|R\$)\s?\d[\d.,\s\u00a0\u202f]*[.,]\d{2}|\d[\d.,\s\u00a0\u202f]*[.,]\d{2}\s?€)/;
 const INT_RE = /^\d+$/;
 const FOPO_BR_RE = /<br\s*\/?>/i;
-const FOPO_AT_PRICE_RE = /@\s*(\$[\d,]+\.\d{2})/;
 const FOPO_CARD_TAIL_PREFIX_RE = /^\*/;
 const HTML_TAG_RE = /<[^>]*>/g;
-const FOPO_QTY_RE = /\bQty:\s*(\d+(?:\.\d+)?)/i;
+const FOPO_QTY_RE = /\bQty:\s*(\d+(?:[.,]\d+)?)(?:\s*(lb|oz|kg|g)\b)?/i;
+const WEIGHT_NUMBER_RE = /\d+(?:[.,]\d+)*/;
+const WEIGHT_UNIT_WORD_RE = /\b(lb|oz|kg|g)\b/i;
+const YEN_NUMBER_RE = /\d+(?:,\d{3})*/;
+const MONEY_NUMBER_RE = /\d[\d.,\s\u00a0\u202f]*[.,]\d{2}/;
+// Item prices: every shape DOLLAR_RE reads, plus whole-yen amounts, which
+// carry no decimals ("￥1,234", "JPY 1234", "1,234円").
+const ITEM_MONEY_RE =
+	/((?:[A-Z]{1,3}\s?)?(?:[$£€₹]|R\$)\s?\d[\d.,\s\u00a0\u202f]*[.,]\d{2}|\d[\d.,\s\u00a0\u202f]*[.,]\d{2}\s?€|(?:[￥¥]|JPY)\s?\d+(?:,\d{3})*|\d+(?:,\d{3})*\s?円)/;
+// A price per weight: one amount joined to its /lb, /oz, /kg or /g.
+const RATE_PER_WEIGHT_RE = new RegExp(
+	`${ITEM_MONEY_RE.source}\\s*\\/\\s*(lb|oz|kg|g)\\b`,
+	"gi",
+);
 const UFPO_ITEM_ROW_ID_RE = /^([A-Z0-9]{10})-item-grid-row$/;
-const UFPO_TOTAL_LABEL_RE = /total/i;
+const UFPO_TOTAL_LABEL_RE = /^(?:order\s+)?total\s*:?$/i;
 
 const PAY_METHOD_MAX_LEN = 200;
 const ADDRESS_MAX_LEN = 240;
@@ -528,6 +541,229 @@ function findRowRoot(rightGrid: Element): Element {
 	return rightGrid;
 }
 
+/**
+ * Item price fields, saying what they are. `unit_price` is always the
+ * price of one counted unit (null when the page gives no way to derive it
+ * without guessing); `line_total` is the amount paid for the whole line;
+ * an item sold by weight carries its weight and price per unit of weight
+ * instead, with quantity 1 (one line), so quantity keeps meaning counted
+ * units.
+ */
+interface ItemPrices {
+	currency: string | null;
+	line_total: string | null;
+	price_per_weight_unit: string | null;
+	unit_price: string | null;
+	weight_quantity: number | null;
+	weight_unit: string | null;
+}
+
+const NO_WEIGHT = {
+	price_per_weight_unit: null,
+	weight_quantity: null,
+	weight_unit: null,
+} as const;
+
+// ─── Item money: currency, minor units, derived amounts ─────────────────
+
+/**
+ * ISO 4217 minor-unit exponent. Every currency in the store table has two
+ * decimals except the yen, which has none: ￥1,234 is 1234 minor units.
+ */
+const CURRENCY_EXPONENTS: Readonly<Record<string, number>> = { JPY: 0 };
+
+function currencyExponent(currency: string): number {
+	return CURRENCY_EXPONENTS[currency] ?? 2;
+}
+
+const SYMBOL_CURRENCIES: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+	[/R\$/, ["BRL"]],
+	[/[￥¥円]/, ["JPY"]],
+	[/£/, ["GBP"]],
+	[/€/, ["EUR"]],
+	[/₹/, ["INR"]],
+	[/\b(?:CDN|CA|C)\$/, ["CAD"]],
+	[/\b(?:AU|A)\$/, ["AUD"]],
+	[/\bMX\$/, ["MXN"]],
+	[/\bUS\$/, ["USD"]],
+	[/\$/, ["USD", "CAD", "AUD", "MXN"]],
+];
+const CURRENCY_CODE_RE = /\b(USD|CAD|GBP|EUR|AUD|JPY|INR|MXN|BRL)\b/g;
+// Every symbol occurrence, longest spelling first so "US$" is not read as "$".
+const CURRENCY_SYMBOL_RE =
+	/\b(?:CDN|CA|C)\$|\b(?:AU|A)\$|\bMX\$|\bUS\$|R\$|[￥¥円£€₹]|\$/g;
+
+/** The currencies one shown symbol can mean. */
+function currenciesOfSymbol(symbol: string): readonly string[] | null {
+	for (const [pattern, currencies] of SYMBOL_CURRENCIES) {
+		if (pattern.test(symbol)) return currencies;
+	}
+	return null;
+}
+
+/**
+ * The amounts in `text` that are joined to a per-weight unit ("$4.00/kg"),
+ * each with its unit. An amount with no unit beside it is not a rate.
+ */
+function ratesPerWeight(
+	text: string,
+): ReadonlyArray<{ money: string; unit: string }> {
+	return [...text.matchAll(RATE_PER_WEIGHT_RE)].flatMap((match) => {
+		const money = match[1]?.trim();
+		const unit = match[2];
+		return money && unit ? [{ money, unit }] : [];
+	});
+}
+
+/**
+ * The store's currency, unless a shown amount names a currency the store
+ * does not use: a marketplace default is not proof of what a page charged.
+ */
+function resolveCurrency(
+	store: AmazonStore,
+	shown: ReadonlyArray<string | null>,
+): string | null {
+	for (const text of shown) {
+		if (!text) continue;
+		// Every marker shown must agree with the store: codes and symbols that
+		// name different currencies prove nothing about the charge.
+		for (const [, code] of text.matchAll(CURRENCY_CODE_RE)) {
+			if (code !== store.currency) return null;
+		}
+		for (const [symbol] of text.matchAll(CURRENCY_SYMBOL_RE)) {
+			if (!currenciesOfSymbol(symbol)?.includes(store.currency)) return null;
+		}
+	}
+	return store.currency;
+}
+
+/**
+ * An amount in the currency's minor units (the yen has none), or null when it
+ * cannot be read or the currency is unknown. Item prices only:
+ * `parseCurrencyCents` keeps its hundredths for order totals.
+ */
+export function parseMinorUnits(
+	raw: string | null | undefined,
+	currency: string | null | undefined,
+): number | null {
+	if (!(raw && currency)) return null;
+	if (currencyExponent(currency) === 2) return parseCurrencyCents(raw);
+	const text = String(raw);
+	const digits = text.match(CURRENCY_DIGITS_RE)?.[0]?.trim();
+	if (!digits) return null;
+	const decimal = CURRENCY_DECIMAL_RE.exec(digits);
+	if (decimal && Number(decimal[1]) !== 0) return null;
+	const whole = (decimal ? digits.slice(0, decimal.index) : digits).replace(
+		CURRENCY_SEPARATORS_RE,
+		"",
+	);
+	if (!CURRENCY_WHOLE_RE.test(whole)) return null;
+	return CURRENCY_NEGATIVE_SIGN_RE.test(text) ? -Number(whole) : Number(whole);
+}
+
+/** Re-render minor units in the shape of a shown money string ("$6.00" -> "$3.00", "￥1,234" -> "￥617"). */
+function moneyFromMinorUnits(
+	template: string,
+	minor: number,
+	currency: string,
+): string {
+	if (currencyExponent(currency) === 0) {
+		return template.replace(YEN_NUMBER_RE, minor.toLocaleString("en-US"));
+	}
+	const shown = template.match(MONEY_NUMBER_RE)?.[0] ?? "";
+	const decimalSeparator = shown.charAt(shown.length - 3) === "," ? "," : ".";
+	const amount = (minor / CURRENCY_CENTS_MULTIPLIER)
+		.toFixed(2)
+		.replace(".", decimalSeparator);
+	return template.replace(MONEY_NUMBER_RE, amount);
+}
+
+/**
+ * A weight as shown: "1.5", "1,5" (decimal comma), "1,234.5". A lone
+ * separator is the decimal point; with both, the last one is.
+ */
+function parseWeightNumber(text: string | null | undefined): number | null {
+	const raw = text?.match(WEIGHT_NUMBER_RE)?.[0];
+	if (!raw) return null;
+	const separators = raw.match(/[.,]/g) ?? [];
+	let normalized = raw;
+	if (separators.length > 0) {
+		const lastIndex = Math.max(raw.lastIndexOf("."), raw.lastIndexOf(","));
+		const decimalChar = raw.charAt(lastIndex);
+		const sameKind = separators.filter((sep) => sep === decimalChar).length;
+		const mixed = separators.some((sep) => sep !== decimalChar);
+		const decimalIsLast = mixed || sameKind === 1;
+		normalized = decimalIsLast
+			? `${raw.slice(0, lastIndex).replace(/[.,]/g, "")}.${raw.slice(lastIndex + 1)}`
+			: raw.replace(/[.,]/g, "");
+	}
+	const value = Number(normalized);
+	return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** Counted item whose page shows the line total: derive the unit price only on exact division. */
+function pricesFromLineTotal(
+	line_total: string | null,
+	quantity: number,
+	store: AmazonStore,
+	shown: ReadonlyArray<string | null> = [],
+): ItemPrices {
+	const currency = resolveCurrency(store, [line_total, ...shown]);
+	const lineMinor = parseMinorUnits(line_total, currency);
+	const unit_price =
+		line_total &&
+		currency &&
+		lineMinor !== null &&
+		quantity > 0 &&
+		lineMinor % quantity === 0
+			? moneyFromMinorUnits(line_total, lineMinor / quantity, currency)
+			: null;
+	return { unit_price, line_total, ...NO_WEIGHT, currency };
+}
+
+/** Counted item whose page shows the unit price: the line total is implied. */
+function pricesFromUnitPrice(
+	unit_price: string | null,
+	quantity: number,
+	store: AmazonStore,
+	shown: ReadonlyArray<string | null> = [],
+): ItemPrices {
+	const currency = resolveCurrency(store, [unit_price, ...shown]);
+	const unitMinor = parseMinorUnits(unit_price, currency);
+	const line_total =
+		unit_price && currency && unitMinor !== null && quantity > 0
+			? moneyFromMinorUnits(unit_price, unitMinor * quantity, currency)
+			: null;
+	return { unit_price, line_total, ...NO_WEIGHT, currency };
+}
+
+/**
+ * Weighed item: no counted unit price; weight and price per weight unit
+ * instead. A weight with no unit is not a weight, and a rate is only a rate
+ * when the caller proved its per-weight suffix.
+ */
+function pricesFromWeight(
+	line_total: string | null,
+	price_per_weight_unit: string | null,
+	weight_quantity: number | null,
+	weight_unit: string | null,
+	store: AmazonStore,
+	shown: ReadonlyArray<string | null> = [],
+): ItemPrices {
+	return {
+		unit_price: null,
+		line_total,
+		price_per_weight_unit,
+		weight_quantity: weight_unit ? weight_quantity : null,
+		weight_unit: weight_unit?.toLowerCase() ?? null,
+		currency: resolveCurrency(store, [
+			line_total,
+			price_per_weight_unit,
+			...shown,
+		]),
+	};
+}
+
 function parseDetailItem(
 	rightGrid: Element,
 	store: AmazonStore,
@@ -561,18 +797,38 @@ function parseDetailItem(
 	const priceEl = rightGrid.querySelector<HTMLElement>(
 		'[data-component="unitPrice"]',
 	);
-	let unit_price: string | null = null;
+	let shownPrice: string | null = null;
+	let shownWeightUnit: string | null = null;
+	let shownRate: string | null = null;
+	let priceCellText: string | null = null;
 	if (priceEl) {
 		const pt = normText(priceEl);
-		const pm = pt.match(DOLLAR_RE);
-		unit_price = pm?.[1] ? pm[1].trim() : null;
+		priceCellText = pt;
+		const pm = pt.match(ITEM_MONEY_RE);
+		shownPrice = pm?.[1] ? pm[1].trim() : null;
+		const rates = ratesPerWeight(pt);
+		shownWeightUnit = rates[0]?.unit ?? null;
+		// Two rates cannot both be the price per weight.
+		shownRate = rates.length === 1 ? (rates[0]?.money ?? null) : null;
 	}
 
 	const qtyOverlayEl = scanRoot.querySelector<HTMLElement>(
 		".od-item-view-qty span, .od-item-view-qty",
 	);
 	const qtyOverlayText = textOf(qtyOverlayEl).trim();
-	const quantity = INT_RE.test(qtyOverlayText) ? Number(qtyOverlayText) : 1;
+	const weighed = shownWeightUnit !== null;
+	const quantity =
+		!weighed && INT_RE.test(qtyOverlayText) ? Number(qtyOverlayText) : 1;
+	const prices = weighed
+		? pricesFromWeight(
+				null,
+				shownRate,
+				parseWeightNumber(qtyOverlayText),
+				shownWeightUnit,
+				store,
+				[priceCellText],
+			)
+		: pricesFromUnitPrice(shownPrice, quantity, store, [priceCellText]);
 
 	const img = scanRoot.querySelector<HTMLElement>(
 		'[data-component="itemImage"] img, [data-component="purchasedItemsLeftGrid"] img',
@@ -592,7 +848,7 @@ function parseDetailItem(
 		asin: asinM[1],
 		name: name.slice(0, ITEM_NAME_MAX_LEN),
 		url: absoluteHref,
-		unit_price,
+		...prices,
 		quantity,
 		seller,
 		item_image_url,
@@ -651,27 +907,79 @@ function parseFopoDetailItem(
 	const asinM = href.match(ASIN_RE);
 	const absoluteHref = absoluteStoreUrl(store, href);
 
+	// The right-hand amount is the line total ("Qty: 2" beside "$6.00" paid
+	// $3.00 each); a weighed row adds "Qty: 1.5 lb @ $3.00/lb" beside its
+	// "$4.50" line total.
 	const priceText = [
 		...row.querySelectorAll<HTMLElement>(".a-text-right span.a-size-small"),
 	]
 		.map((el) => normText(el))
-		.find((text) => DOLLAR_RE.test(text));
-	const unitPriceMatch =
-		normText(row).match(FOPO_AT_PRICE_RE) ?? priceText?.match(DOLLAR_RE);
-	let unit_price: string | null = null;
-	if (unitPriceMatch?.[1]) {
-		unit_price = unitPriceMatch[1].trim();
-	}
-
-	const qtyMatch = normText(row).match(FOPO_QTY_RE);
-	const quantity = qtyMatch?.[1] ? Number(qtyMatch[1]) : 1;
+		.find((text) => ITEM_MONEY_RE.test(text));
+	const line_total = priceText?.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null;
+	// The quantity and rate are read from the line that carries the "Qty"
+	// label, never from the whole row and never from "the first plain line":
+	// an unlinked title is also a plain line. A rate fragment on the line
+	// directly after it ("@ $3.00/lb") belongs to the quantity too; the title
+	// and the line total do not.
+	const plainLines = [
+		...row.querySelectorAll<HTMLElement>(".a-row.a-spacing-none"),
+	]
+		.filter((el) => !el.querySelector(".a-text-right, a[href]"))
+		.map((el) => normText(el))
+		.filter((text) => text !== "");
+	// With no "Qty" label, only a line that shows a per-weight rate (and is not
+	// the title) is read; a bare plain line is never taken for the quantity.
+	const labelledIndex = plainLines.findIndex((text) => FOPO_QTY_RE.test(text));
+	const qtyLineIndex =
+		labelledIndex >= 0
+			? labelledIndex
+			: plainLines.findIndex(
+					(text) => !text.includes(name) && ratesPerWeight(text).length > 0,
+				);
+	const qtyLine = qtyLineIndex >= 0 ? (plainLines[qtyLineIndex] ?? "") : "";
+	const nextLine =
+		qtyLineIndex >= 0 ? (plainLines[qtyLineIndex + 1] ?? "") : "";
+	const rateSubline =
+		nextLine !== "" &&
+		!FOPO_QTY_RE.test(nextLine) &&
+		!nextLine.includes(name) &&
+		ratesPerWeight(nextLine).length > 0
+			? nextLine
+			: "";
+	const qtyText = rateSubline ? `${qtyLine} ${rateSubline}` : qtyLine;
+	// The same amount-plus-unit collector as the other layouts, on that line:
+	// two rates leave the rate unknown, and a currency the line names that the
+	// store does not use leaves the rate (and the currency) unknown.
+	const rates = ratesPerWeight(qtyText);
+	const qtyCurrency = resolveCurrency(store, [qtyText]);
+	const shownRate =
+		rates.length === 1 && qtyCurrency !== null
+			? (rates[0]?.money ?? null)
+			: null;
+	const qtyMatch = qtyText.match(FOPO_QTY_RE);
+	// A quantity is only a number the row shows; an absent one is unknown,
+	// not one.
+	const shownQty = qtyMatch?.[1] ? parseWeightNumber(qtyMatch[1]) : null;
+	const weightUnit = qtyMatch?.[2] ?? rates[0]?.unit ?? null;
+	const weighed =
+		weightUnit !== null || (shownQty !== null && !Number.isInteger(shownQty));
+	const quantity = !weighed && shownQty !== null && shownQty > 0 ? shownQty : 1;
+	const prices = weighed
+		? pricesFromWeight(line_total, shownRate, shownQty, weightUnit, store, [
+				priceText ?? null,
+				qtyText,
+			])
+		: // A unit price needs a quantity the row actually shows.
+			pricesFromLineTotal(line_total, shownQty ?? 0, store, [
+				priceText ?? null,
+			]);
 
 	return {
 		asin: asinM?.[1] ?? null,
 		name: name.slice(0, ITEM_NAME_MAX_LEN),
 		url: absoluteHref,
-		unit_price,
-		quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+		...prices,
+		quantity,
 		seller: null,
 		item_image_url: img?.getAttribute("src") ?? null,
 		refund_status: null,
@@ -735,16 +1043,39 @@ function parseUfpoDetailItem(
 		(child) => child.getAttribute("role") === "gridcell",
 	);
 	const quantityText = normText(cells[1]);
-	const quantity = INT_RE.test(quantityText) ? Number(quantityText) : 1;
+	const shownQty = parseWeightNumber(quantityText);
+	const weightText = normText(cells[2]);
+	const weightRates = ratesPerWeight(weightText);
+	const weightUnit =
+		quantityText.match(WEIGHT_UNIT_WORD_RE)?.[1] ??
+		weightRates[0]?.unit ??
+		null;
+	const weighed =
+		weightUnit !== null || (shownQty !== null && !Number.isInteger(shownQty));
+	const quantity =
+		!weighed && INT_RE.test(quantityText) ? Number(quantityText) : 1;
 	const totalText = normText(cells.at(-1));
-	const totalMatch = totalText.match(DOLLAR_RE);
+	const line_total = totalText.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null;
+	// An amount beside the weight is a rate only with a per-weight suffix.
+	const pricePerWeight =
+		weightRates.length === 1 ? (weightRates[0]?.money ?? null) : null;
+	const prices = weighed
+		? pricesFromWeight(
+				line_total,
+				pricePerWeight,
+				shownQty,
+				weightUnit,
+				store,
+				[totalText, weightText],
+			)
+		: pricesFromLineTotal(line_total, quantity, store, [totalText]);
 	const itemStatus = normText(row.querySelector(".ufpo-item-status"));
 
 	return {
 		asin: asinM[1],
 		name: name.slice(0, ITEM_NAME_MAX_LEN),
 		url: absoluteHref,
-		unit_price: quantity === 1 && totalMatch?.[1] ? totalMatch[1].trim() : null,
+		...prices,
 		quantity,
 		seller: null,
 		item_image_url:
@@ -760,16 +1091,13 @@ function parseUfpoGrandTotal(summaryEl: Element | null): string | null {
 	if (!summaryEl) {
 		return null;
 	}
-	let total: string | null = null;
 	for (const row of summaryEl.querySelectorAll<HTMLElement>(".a-row")) {
 		const label = normText(row.querySelector("dt"));
-		const value = normText(row.querySelector("dd"));
-		const match = value.match(DOLLAR_RE);
-		if (UFPO_TOTAL_LABEL_RE.test(label) && match?.[1]) {
-			total = match[1].trim();
-		}
+		if (!UFPO_TOTAL_LABEL_RE.test(label)) continue;
+		const match = normText(row.querySelector("dd")).match(DOLLAR_RE);
+		if (match?.[1]) return match[1].trim();
 	}
-	return total;
+	return null;
 }
 
 function parseUfpoOrderDetailDom(
@@ -838,6 +1166,11 @@ function parseUffOrderDetailDom(
 			name: item.name,
 			url: item.url,
 			unit_price: null,
+			line_total: null,
+			price_per_weight_unit: null,
+			weight_quantity: null,
+			weight_unit: null,
+			currency: store.currency,
 			quantity: 1,
 			seller: null,
 			item_image_url: null,
@@ -1250,8 +1583,9 @@ export function isActualReturn(status: string | null | undefined): boolean {
 	}
 	// Affirmative phrases win even when eligibility text is also present.
 	// Window/eligibility wording alone does not match these phrases.
+	const actions = status.replace(/\b(?:can|may)\s+be\s+returned\b/gi, "");
 	return /\breturned\b|\breturn\s+(?:is\s+)?(?:started|complete|received)\b|\brefund\s+(?:has\s+been\s+)?issued\b|\brefunded\b/i.test(
-		status,
+		actions,
 	);
 }
 
@@ -1331,7 +1665,17 @@ export function buildOrderItemRecord(
 		name: merged.name,
 		url: merged.url || null,
 		unit_price: merged.unit_price || null,
-		unit_price_cents: parseCurrencyCents(merged.unit_price ?? null),
+		unit_price_cents: parseMinorUnits(merged.unit_price, merged.currency),
+		line_total: merged.line_total || null,
+		line_total_cents: parseMinorUnits(merged.line_total, merged.currency),
+		price_per_weight_unit: merged.price_per_weight_unit || null,
+		price_per_weight_unit_cents: parseMinorUnits(
+			merged.price_per_weight_unit,
+			merged.currency,
+		),
+		weight_quantity: merged.weight_quantity ?? null,
+		weight_unit: merged.weight_unit || null,
+		currency: merged.currency || null,
 		quantity: merged.quantity ?? 1,
 		seller: merged.seller || null,
 		item_image_url: merged.item_image_url || null,

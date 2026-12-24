@@ -19,6 +19,7 @@ import {
 	type BrowserCollectContext,
 	type EmittedMessage,
 	type EnsureSessionArgs,
+	buildFullScanCoverageMessage,
 	emitDetailCoverage,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -35,7 +36,7 @@ const SPOTIFY_WEB_HOME = "https://open.spotify.com/";
 // Only 429 and 5xx are worth a retry. A 4xx (the recently-played 404 Spotify
 // began returning on 6 Nov 2026) fails the same way on every attempt.
 export const spotifyRetryablePattern =
-	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_session_check_inconclusive\b/i;
+	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_profile_attributes_unavailable\b|spotify_session_check_inconclusive\b/i;
 
 /**
  * Streams that read one source surface each. A failure on that surface fails
@@ -45,6 +46,7 @@ export const spotifyRetryablePattern =
  * When the failing streams are all that was asked for, the run fails as before.
  */
 export const SPOTIFY_ISOLATED_STREAMS = [
+	"profile",
 	"playlists",
 	"playlist_items",
 	"saved_tracks",
@@ -54,7 +56,7 @@ export const SPOTIFY_ISOLATED_STREAMS = [
 ] as const;
 export type SpotifyIsolatedStream = (typeof SPOTIFY_ISOLATED_STREAMS)[number];
 /** The streams the manifest declares; every one of them, once requested, ends produced or skipped. */
-const SPOTIFY_STREAMS: readonly string[] = ["profile", ...SPOTIFY_ISOLATED_STREAMS];
+const SPOTIFY_STREAMS: readonly string[] = SPOTIFY_ISOLATED_STREAMS;
 
 /**
  * Bounded, non-identifying facts about one failed stream. `endpoint` is a
@@ -82,6 +84,11 @@ export interface SpotifyCollectorDiagnostics {
 	precacheEntries: number;
 	/** Bundles read per source in the last scan. */
 	bundlesBySource: Record<string, number>;
+	/**
+	 * Bundle fetches or reads that failed in the last scan, keyed
+	 * `<source>:<error name or http_<status>>`. Code-shaped only: no URL.
+	 */
+	scanErrors?: Record<string, number>;
 	bundlesRead: number;
 	scanAttempts: number;
 	/** How the recently-played pager ended. */
@@ -152,12 +159,20 @@ interface SpotifyProfile {
 export interface BrowserData {
 	playlistRevisionUnproven?: boolean;
 	/**
-	 * Library rows the connector cannot map (folders and row types it does not
-	 * know). They are skipped, not failed, and count as uncovered in the
+	 * Library rows the connector cannot map (folders it could not open and row
+	 * types it does not know). They are skipped, not failed, and count as uncovered in the
 	 * playlists and playlist_items coverage. `types` maps a bounded GraphQL type
 	 * name to its row count; it never carries a URI or other row content.
 	 */
 	librarySkipped?: { count: number; types: Record<string, number> };
+	/**
+	 * The playlists came from the flattened library list, because the default
+	 * list has folders. The rows and counts are real, but that every folder was
+	 * opened is Spotify's behavior, not something the response states. So the
+	 * playlists and playlist_items reads save no full-scan checkpoint and make
+	 * no whole-stream claim.
+	 */
+	libraryFoldersFlattened?: true;
 	/**
 	 * Playlist rows whose `__typename` the connector does not map. Each is
 	 * skipped and counted as an uncovered playlist_items row instead of failing
@@ -193,12 +208,13 @@ export interface BrowserData {
 	/** Isolated streams that failed in the page; their rows are dropped. */
 	streamFailures?: Partial<Record<SpotifyIsolatedStream, SpotifyStreamFailure>>;
 	/**
-	 * Ranked lists read to Spotify's own total in every time window (a total
-	 * of at most 100, every row returned). Nothing lies beyond the request
-	 * bound, so the list is complete, not capped; with a total of 0 it
-	 * exports as "collected, none".
+	 * Ranked lists read to Spotify's own total in every time window, every row
+	 * returned. The list is complete; with a total of 0 it exports as
+	 * "collected, none".
 	 */
 	topProvenComplete?: Partial<Record<"top_artists" | "top_tracks", { rows: number; total: number }>>;
+	/** Why a ranked list ended before Spotify's total. Its earlier rows are kept. */
+	topStopped?: Partial<Record<"top_artists" | "top_tracks", string>>;
 	diagnostics?: SpotifyCollectorDiagnostics;
 }
 
@@ -828,6 +844,7 @@ export const spotifyPageCollector = async (
 			hashSources: {},
 			precacheEntries: 0,
 			bundlesBySource: {},
+			scanErrors: {},
 			bundlesRead: 0,
 			scanAttempts: 0,
 		};
@@ -1328,6 +1345,23 @@ export const spotifyPageCollector = async (
 					"sw-manifest": { bundles: 0, bytes: 0 },
 				};
 				let source: HashSource = "precache";
+				// A failed bundle fetch used to vanish in an empty catch, so a
+				// scan that read nothing looked like one that found nothing.
+				const errors: Record<string, number> = {};
+				const failed = (cause: unknown) => {
+					const name =
+						typeof cause === "string"
+							? cause
+							: cause instanceof Error && /^\w{1,40}$/.test(cause.name)
+								? cause.name
+								: "Error";
+					const key = `${source}:${name}`;
+					errors[key] = (errors[key] ?? 0) + 1;
+				};
+				// The main player bundle defines most operations, so it is read
+				// before the other bundles of its source.
+				const playerFirst = (url: string) =>
+					/\/web-player\.[\w.-]*\.js$/.test(url) ? 0 : 1;
 				const exhausted = () =>
 					spent[source].bundles >= maxBundles || spent[source].bytes >= maxBundleBytes;
 				const finish = () => {
@@ -1339,6 +1373,7 @@ export const spotifyPageCollector = async (
 					};
 					diagnostics.bundlesRead =
 						spent.precache.bundles + spent.scripts.bundles + spent["sw-manifest"].bundles;
+					diagnostics.scanErrors = { ...errors };
 					return found;
 				};
 				const extract = (text: string) => {
@@ -1422,14 +1457,21 @@ export const spotifyPageCollector = async (
 								};
 							}),
 						);
-						sized.sort((a, b) => b.size - a.size || a.index - b.index);
+						sized.sort(
+							(a, b) =>
+								playerFirst(a.req.url) - playerFirst(b.req.url) ||
+								b.size - a.size ||
+								a.index - b.index,
+						);
 						for (const entry of sized) {
 							await read(entry.response);
 							if (complete(found)) return finish();
 							if (exhausted()) break;
 						}
 					}
-				} catch {}
+				} catch (error) {
+					failed(error);
+				}
 				if (complete(found)) return finish();
 				source = "scripts";
 				const scripts = [
@@ -1444,17 +1486,24 @@ export const spotifyPageCollector = async (
 								e.name.endsWith(".js"),
 						)
 						.map((e) => e.name),
-				].filter(
-					(url, index, all) =>
-						url.includes("spotify") && all.indexOf(url) === index,
-				);
+				]
+					.filter(
+						(url, index, all) =>
+							url.includes("spotify") && all.indexOf(url) === index,
+					)
+					.map((url, index) => ({ url, index }))
+					.sort((a, b) => playerFirst(a.url) - playerFirst(b.url) || a.index - b.index)
+					.map(({ url }) => url);
 				for (const url of scripts) {
 					if (exhausted()) break;
 					try {
 						const response = await fetch(url);
 						if (response.ok) await read(response);
+						else failed(`http_${response.status}`);
 						if (complete(found)) return finish();
-					} catch {}
+					} catch (error) {
+						failed(error);
+					}
 				}
 				source = "sw-manifest";
 				// Some operations (userTopContent) live only in lazily loaded route
@@ -1481,8 +1530,10 @@ export const spotifyPageCollector = async (
 								!scripts.includes(url) &&
 								all.indexOf(url) === index,
 						);
-					}
-				} catch {}
+					} else failed(`http_${response.status}`);
+				} catch (error) {
+					failed(error);
+				}
 				const chunkHints: Record<string, string[]> = {
 					userTopContent: ["profile"],
 					profileAttributes: ["profile"],
@@ -1505,8 +1556,11 @@ export const spotifyPageCollector = async (
 					try {
 						const response = await fetch(url);
 						if (response.ok) await read(response);
+						else failed(`http_${response.status}`);
 						if (complete(found)) return finish();
-					} catch {}
+					} catch (error) {
+						failed(error);
+					}
 				}
 				return finish();
 			}
@@ -1681,10 +1735,22 @@ export const spotifyPageCollector = async (
 			throw new Error("spotify_retryable_status_unknown");
 		}
 
+		// Only this lookup is shared; profile enrichment is not needed for recent playback.
+		let profileAttributesFailure: { error: unknown } | undefined;
+		const profileAttributesRunWide = (error: unknown) =>
+			error instanceof Error &&
+			/^(?:spotify_graphql_profileAttributes_(?:401|403)|spotify_retryable_status_429)$/.test(error.message);
+		const profileAttributesFailureReason = (error: unknown) =>
+			error instanceof Error &&
+			(error.name === "SyntaxError" || error.message === "spotify_graphql_profileAttributes_errors")
+				? new Error("spotify_profile_attributes_unavailable")
+				: error;
 		if (wanted.has("profile")) {
 			result.sourceCounts.profile = { considered: 1, covered: 0 };
+			let profileAttributesLoaded = false;
 			try {
 				const attrs = await gql("profileAttributes", {});
+				profileAttributesLoaded = true;
 				const pa = sourceContainer(
 					attrs?.data?.me?.profile,
 					"profile",
@@ -1798,7 +1864,11 @@ export const spotifyPageCollector = async (
 				};
 				result.sourceCounts.profile = { considered: 1, covered: 1 };
 			} catch (error) {
-				if (!isFieldUnavailable(error, "spotify_profile")) throw error;
+				if (!isFieldUnavailable(error, "spotify_profile")) {
+					if (profileAttributesLoaded || profileAttributesRunWide(error)) throw error;
+					profileAttributesFailure = { error: profileAttributesFailureReason(error) };
+					failStream("profile", profileAttributesFailure.error);
+				}
 				result.profile = null;
 			}
 		}
@@ -1811,9 +1881,13 @@ export const spotifyPageCollector = async (
 
 		if (wanted.has("playlists") || wanted.has("playlist_items")) {
 			try {
-			const playlistUris: string[] = [];
 			let playlistRowSkippedCount = 0;
 			const playlistRowSkippedTypes: Record<string, number> = {};
+			// One walk of the library list to Spotify's own total. `flatten`
+			// asks for every row as itself, including the rows inside folders.
+			const readLibrary = async (flatten: boolean) => {
+			const playlistUris: string[] = [];
+			let folderCount = 0;
 			let libraryOffset = 0;
 			const libraryLimit = 200;
 			const libraryPageSignatures = new Set<string>();
@@ -1833,10 +1907,10 @@ export const spotifyPageCollector = async (
 					features: ["LIKED_SONGS", "YOUR_EPISODES"],
 					limit: libraryLimit,
 					offset: libraryOffset,
-					flatten: false,
+					flatten,
 					expandedFolders: [],
 					folderUri: null,
-					includeFoldersWhenFlattening: true,
+					includeFoldersWhenFlattening: !flatten,
 					withCuration: false,
 				});
 				const library = libData?.data?.me?.libraryV3;
@@ -1889,11 +1963,12 @@ export const spotifyPageCollector = async (
 						"PreRelease",
 					];
 					if (!supportedLibraryTypes.includes(typeName)) {
-						// A folder (its playlists are not traversed) or a row type this
-						// connector does not know. It may hide playlists, so it is a
+						// A folder row (its playlists are not in this list) or a row type
+						// this connector does not know. It may hide playlists, so it is a
 						// coverage gap, not a failure: skip it and count it. Only a
 						// bounded GraphQL type name is kept, never row content.
 						librarySkippedCount += 1;
+						if (typeName === "Folder") folderCount += 1;
 						const knownSkippedTypes = Object.keys(librarySkippedTypes);
 						const typeLabel = !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(typeName)
 							? "unparseable"
@@ -1972,6 +2047,35 @@ export const spotifyPageCollector = async (
 			) {
 				throw new Error("spotify_library_count_mismatch");
 			}
+			return {
+				playlistUris, folderCount, libraryOffset, libraryPageCount, libraryRawCount,
+				libraryExpectedCount, libraryTerminal, librarySkippedCount, librarySkippedTypes,
+			};
+			};
+			let library = await readLibrary(false);
+			let foldersFlattened = false;
+			if (library.folderCount > 0) {
+				// The default list names a folder but not the playlists in it. The
+				// same request with `flatten` lists them. Use that list only when it
+				// was read to its own total, has no folder row left, still holds every
+				// playlist of the first list, and adds some. Otherwise nothing shows
+				// that the folders were opened, and their rows stay a counted gap.
+				const flat = await readLibrary(true).catch(() => null);
+				const flatUris = new Set(flat?.playlistUris);
+				if (
+					flat && flat.folderCount === 0 &&
+					flat.playlistUris.length > library.playlistUris.length &&
+					library.playlistUris.every((uri) => flatUris.has(uri))
+				) {
+					library = flat;
+					foldersFlattened = true;
+				}
+			}
+			const {
+				playlistUris, libraryOffset, libraryPageCount, libraryRawCount,
+				libraryExpectedCount, libraryTerminal, librarySkippedCount, librarySkippedTypes,
+			} = library;
+			if (foldersFlattened) result.libraryFoldersFlattened = true;
 			const libraryProof: SpotifyEndEvidence = {
 				stream: wanted.has("playlists") ? "playlists" : "playlist_items",
 				operation: "libraryV3",
@@ -2172,8 +2276,8 @@ export const spotifyPageCollector = async (
 							// fields and a spotify:local: URI instead of a catalog track.
 							const isLocalTrack = trackData.__typename === "LocalTrack";
 							if (trackData.__typename !== "Track" && !isLocalTrack) {
-								if (["Episode", "PodcastEpisode"].includes(trackData.__typename))
-									continue;
+								// Unsupported episodes also belong in the source row count.
+								// Never admit full coverage over an episode we cannot emit.
 								// Through 0.1.55 this failed the whole export
 								// (spotify_playlist_row_type_unrecognized). The row is now
 								// skipped and counted as an uncovered playlist_items row, so
@@ -2449,6 +2553,7 @@ export const spotifyPageCollector = async (
 				delete result.sourceCounts.playlists;
 				delete result.sourceCounts.playlist_items;
 				delete result.librarySkipped;
+				delete result.libraryFoldersFlattened;
 				delete result.playlistRowsSkipped;
 				if (revision) result.playlistRevisionUnproven = true;
 				else {
@@ -2700,8 +2805,11 @@ export const spotifyPageCollector = async (
 			let failureDetail: Omit<SpotifyStreamFailure, "code"> = {};
 			let recentUsername: string | null = null;
 			const pagesBefore = result.recent_context_pages.length;
+			let profileAttributesPending = true;
 			try {
+			if (profileAttributesFailure) throw profileAttributesFailure.error;
 			const attrs = await gql("profileAttributes", {});
+			profileAttributesPending = false;
 			const profile = attrs?.data?.me?.profile;
 			if (typeof profile?.username !== "string" || profile.username.length === 0) {
 				throw new Error("spotify_recently_played_owner_unavailable");
@@ -2808,6 +2916,7 @@ export const spotifyPageCollector = async (
 				result.sourceCounts.recently_played_contexts.covered = 0;
 			}
 			} catch (error) {
+				if (profileAttributesPending && profileAttributesRunWide(error)) throw error;
 				// The stream fails alone; its pages so far are dropped so no partial
 				// list is exported as if it were the whole one.
 				diagnostics.recentlyPlayed = {
@@ -2816,66 +2925,73 @@ export const spotifyPageCollector = async (
 				};
 				result.recent_context_pages.splice(pagesBefore);
 				delete result.sourceCounts.recently_played_contexts;
-				failStream("recently_played_contexts", error, failureDetail);
+				failStream(
+					"recently_played_contexts",
+					profileAttributesPending ? profileAttributesFailureReason(error) : error,
+					failureDetail,
+				);
 			}
 		}
 
 		if (wanted.has("top_artists") || wanted.has("top_tracks")) {
 			const pageSize = 50;
-			const maxItems = 100;
+			// A stop for a total that never ends: 40 pages are 2,000 rows in one
+			// window. A ranking past it is reported unfinished.
+			const maxPages = 40;
 			for (const stream of ["top_artists", "top_tracks"] as const) {
 				if (!wanted.has(stream) || result.streamFailures?.[stream]) continue;
+				const key = stream === "top_artists" ? "topArtists" : "topTracks";
 				const pages = stream === "top_artists" ? result.top_artist_pages : result.top_track_pages;
+				// A page Spotify refuses or cuts short ends the read. The pages
+				// before it hold valid rows, so they stay, and the ranking is
+				// reported unfinished. Only a ranking with no page at all fails.
+				let firstStop: unknown = null;
 				try {
-			for (const timeRange of ["SHORT_TERM", "LONG_TERM"] as const) {
-				{
-					const key = stream === "top_artists" ? "topArtists" : "topTracks";
-					const seenPages = new Set<string>();
-					let offset = 0;
-					let expectedTotal: number | null = null;
-					while (offset < maxItems) {
-						const limit = Math.min(pageSize, maxItems - offset);
-						const data = await gql("userTopContent", {
-							includeTopArtists: stream === "top_artists",
-							topArtistsInput: { offset, limit, sortBy: "AFFINITY", timeRange },
-							includeTopTracks: stream === "top_tracks",
-							topTracksInput: { offset, limit, sortBy: "AFFINITY", timeRange },
-						});
-						const page = data?.data?.me?.profile?.[key];
-						const items = page?.items;
-						const total = count(page?.totalCount);
-						if (!Array.isArray(items) || total === null) {
-							throw new Error(`spotify_top_content_${stream}_malformed`);
-						}
-						if (expectedTotal !== null && total !== expectedTotal) {
-							throw new Error(`spotify_top_content_${stream}_count_changed`);
-						}
-						expectedTotal = total;
-						if (items.length > limit || items.length > Math.max(0, total - offset)) {
-							throw new Error(`spotify_top_content_${stream}_invalid_page_size`);
-						}
-						const signature = pageSignature(items);
-						if (items.length > 0 && seenPages.has(signature)) {
-							throw new Error(`spotify_top_content_${stream}_pagination_no_progress`);
-						}
-						seenPages.add(signature);
-						pages.push({ timeRange, payload: data });
-						const nextOffset = offset + items.length;
-						if (nextOffset >= total || nextOffset >= maxItems) break;
-						if (items.length === 0) {
-							throw new Error(`spotify_top_content_${stream}_pagination_stalled`);
-						}
-						if (nextOffset <= offset) {
-							throw new Error(`spotify_top_content_${stream}_pagination_no_progress`);
-						}
-						offset = nextOffset;
+					for (const timeRange of ["SHORT_TERM", "LONG_TERM"] as const) {
+						const seenPages = new Set<string>();
+						let offset = 0;
+						let expectedTotal: number | null = null;
+						// Page until Spotify's own total: that total, not a local
+						// bound, is the end of the ranking.
+						const stop = async (): Promise<string | null> => {
+							while (seenPages.size < maxPages) {
+								const data = await gql("userTopContent", {
+									includeTopArtists: stream === "top_artists",
+									topArtistsInput: { offset, limit: pageSize, sortBy: "AFFINITY", timeRange },
+									includeTopTracks: stream === "top_tracks",
+									topTracksInput: { offset, limit: pageSize, sortBy: "AFFINITY", timeRange },
+								});
+								const page = data?.data?.me?.profile?.[key];
+								const items = page?.items;
+								const total = count(page?.totalCount);
+								if (!Array.isArray(items) || total === null) return "malformed";
+								if (expectedTotal !== null && total !== expectedTotal) return "count_changed";
+								expectedTotal = total;
+								if (items.length > pageSize || items.length > Math.max(0, total - offset)) return "invalid_page_size";
+								const signature = pageSignature(items);
+								if (items.length > 0 && seenPages.has(signature)) return "pagination_no_progress";
+								seenPages.add(signature);
+								pages.push({ timeRange, payload: data });
+								offset += items.length;
+								if (offset >= total) return null;
+								if (items.length === 0) return "pagination_stalled";
+							}
+							return "page_limit";
+						};
+						const reason = await stop();
+						if (reason) firstStop ??= new Error(`spotify_top_content_${stream}_${reason}`);
 					}
-				}
-			}
 				} catch (error) {
-					pages.splice(0);
-					failStream(stream, error);
+					firstStop ??= error;
 				}
+				if (firstStop === null) continue;
+				failStream(stream, firstStop);
+				if (pages.length === 0) continue;
+				result.topStopped = {
+					...result.topStopped,
+					[stream]: result.streamFailures?.[stream]?.code ?? "spotify_stream_failed",
+				};
+				delete result.streamFailures?.[stream];
 			}
 		}
 
@@ -2997,6 +3113,14 @@ function logCollectorDiagnostics(data: BrowserData | null, attempt: number): voi
 			.map(([source, count]) => `${source}:${count}`)
 			.join(","),
 		bundles: d.bundlesRead,
+		scanErrors: Object.entries(d.scanErrors ?? {})
+			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+			.map(([key, count]) => `${key}:${count}`)
+			.join(","),
+		scanErrorCount: Object.values(d.scanErrors ?? {}).reduce(
+			(total, count) => total + count,
+			0,
+		),
 		scans: d.scanAttempts,
 	});
 	if (d.recentlyPlayed) {
@@ -3092,6 +3216,8 @@ async function collectSpotifyWebDataObserved(
 			const failure = again?.streamFailures?.[stream];
 			if (again && !failure) {
 				delete evaluated.streamFailures[stream];
+				const stopped = again.topStopped?.[stream];
+				if (stopped) evaluated.topStopped = { ...evaluated.topStopped, [stream]: stopped };
 				if (stream === "top_artists") evaluated.top_artist_pages = again.top_artist_pages ?? [];
 				else evaluated.top_track_pages = again.top_track_pages ?? [];
 			} else if (failure) {
@@ -3143,9 +3269,14 @@ async function collectSpotifyWebDataObserved(
 				counts.covered += parsed.rows.length;
 				const key = stream === "top_artists" ? "topArtists" : "topTracks";
 				// parseTopRows has already proven the total is the same on every
-				// page. A total above the 100-row bound leaves rows unread.
+				// page. The window is complete only when every row it reported was read.
 				const windowTotal = readPath(payloads[0], "data", "me", "profile", key, "totalCount");
-				if (typeof windowTotal !== "number" || parsed.considered !== windowTotal) {
+				if (
+					typeof windowTotal !== "number" ||
+					parsed.considered !== windowTotal ||
+					parsed.rows.length !== windowTotal ||
+					parsed.withheld !== 0
+				) {
 					windowsComplete = false;
 				} else {
 					total += windowTotal;
@@ -3155,7 +3286,7 @@ async function collectSpotifyWebDataObserved(
 			evaluated.sourceCounts[stream] = counts;
 			if (windowsComplete) {
 				evaluated.topProvenComplete ??= {};
-				evaluated.topProvenComplete[stream] = { rows: counts.considered, total };
+				evaluated.topProvenComplete[stream] = { rows: counts.covered, total };
 			}
 		} catch (error) {
 			evaluated[stream] = [];
@@ -3179,14 +3310,27 @@ async function collectSpotifyWebDataObserved(
 	return evaluated;
 }
 
+/**
+ * Emit a stream's records and its one self-coverage report. `wholeStream` is
+ * the caller's proof that this run read Spotify's entire list for the stream
+ * (a request-bound terminal boundary, no capped window, no skipped or
+ * withheld row). Only then is the report the whole-stream attestation a host
+ * needs to count the stream covered; otherwise it stays a plain count, which
+ * a host never reads as the whole list.
+ */
 async function emitRecordsWithCoverage(
 	stream: string,
 	records: Record<string, unknown>[],
 	counts: { considered: number; covered: number },
 	emit: (msg: EmittedMessage) => Promise<void>,
 	emitRecord: (stream: string, data: Record<string, unknown>) => Promise<void>,
+	wholeStream = false,
 ): Promise<void> {
 	for (const record of records) await emitRecord(stream, record);
+	if (wholeStream && counts.covered === counts.considered) {
+		await emit(buildFullScanCoverageMessage(stream, counts.considered));
+		return;
+	}
 	await emitDetailCoverage(
 		{ emit },
 		{
@@ -3214,6 +3358,7 @@ async function reportIsolatedStreamFailure(
 ): Promise<void> {
 	const retryable = spotifyRetryablePattern.test(failure.code);
 	const what: Record<SpotifyIsolatedStream, string> = {
+		profile: "your profile",
 		playlists: "your playlists",
 		playlist_items: "your playlist tracks",
 		saved_tracks: "your saved tracks",
@@ -3472,18 +3617,23 @@ export async function spotifyCollect({
 		unproven("saved_tracks", ["saved_tracks"], "spotify_saved_tracks_completion_unproven");
 	}
 	if (requested.has("profile")) {
-		if (data.profile) await emitRecord("profile", data.profile);
-		await emitDetailCoverage(
-			{ emit },
-			{
-				stream: "profile",
-				stateStream: "profile",
-				requiredKeys: [],
-				hydratedKeys: [],
+		if (failures.profile) {
+			await reportIsolatedStreamFailure("profile", failures.profile, emit, reportStreamFailure);
+		} else {
+			const counts = {
 				considered: data.sourceCounts.profile?.considered ?? 1,
 				covered: data.profile ? (data.sourceCounts.profile?.covered ?? 0) : 0,
-			},
-		);
+			};
+			// The profile is one record: read and valid, it is the whole stream.
+			await emitRecordsWithCoverage(
+				"profile",
+				data.profile ? [data.profile] : [],
+				counts,
+				emit,
+				emitRecord,
+				data.profile !== null && counts.considered === 1,
+			);
+		}
 	}
 	// A proven, gap-free full read of the library saves a full-scan checkpoint,
 	// as saved_tracks does. On hosts that export a scope only when it has rows
@@ -3522,12 +3672,24 @@ export async function spotifyCollect({
 			considered: records.length,
 			covered: records.length,
 		};
-		await emitRecordsWithCoverage(stream, records, counts, emit, emitRecord);
 		const proof = data.completion[stream];
-		if (
+		const proven =
 			counts.covered >= counts.considered &&
-			hasSpotifyEndProof(proof, expectation)
-		) {
+			hasSpotifyEndProof(proof, expectation);
+		// Skipped library or playlist rows leave entries unread, so the list
+		// is not whole even though its end was reached.
+		const rowsSkipped =
+			librarySkipped !== null ||
+			(stream === "playlist_items" && playlistRowsSkipped !== null);
+		await emitRecordsWithCoverage(
+			stream,
+			records,
+			counts,
+			emit,
+			emitRecord,
+			proven && !rowsSkipped && !data.libraryFoldersFlattened,
+		);
+		if (proven && !data.libraryFoldersFlattened) {
 			await fullScanState(stream, proof);
 		}
 		if (librarySkipped) {
@@ -3536,7 +3698,7 @@ export async function spotifyCollect({
 				stream,
 				reason: "spotify_library_rows_unsupported",
 				message:
-					"Some library entries (folders or entry types this connector does not read yet) were skipped, so playlists inside them may be missing.",
+					"Some library entries (folders that could not be opened, or entry types this connector does not read yet) were skipped, so playlists inside them may be missing.",
 				recovery_hint: {
 					action: "retry_on_connector_upgrade",
 					retryable: false,
@@ -3571,6 +3733,7 @@ export async function spotifyCollect({
 				},
 				emit,
 				emitRecord,
+				savedBoundaryProven,
 			);
 			if (savedBoundaryProven) {
 				await emit({
@@ -3601,20 +3764,28 @@ export async function spotifyCollect({
 			continue;
 		}
 		const counts = data.sourceCounts[stream] ?? { considered: 0, covered: 0 };
-		await emitRecordsWithCoverage(
-			stream,
-			data[stream],
-			counts,
-			emit,
-			emitRecord,
-		);
+		const recent = data.diagnostics?.recentlyPlayed;
+		// Spotify ended the recent list itself, or every ranking window reached
+		// Spotify's total: the checkpoint below is saved.
+		const listEnded =
+			stream === "recently_played_contexts"
+				? recent?.endedBy === "short_page" ||
+					recent?.endedBy === "not_found_past_end" ||
+					recent?.endedBy === "not_found_at_start"
+				: data.topProvenComplete?.[stream] !== undefined;
+		// Plain counts, never a whole-stream claim: these are checkpoint_window
+		// streams. Spotify trims the recent list and caps each ranking, so a row
+		// missing from this read may still exist; attesting the whole list would
+		// let a host tombstone it.
+		await emitRecordsWithCoverage(stream, data[stream], counts, emit, emitRecord);
 		if (counts.covered < counts.considered) {
 			await emit({
 				type: "SKIP_RESULT",
 				stream,
 				reason: "spotify_source_row_unavailable",
 				message: "One or more rows had unavailable mapped fields; each affected row was withheld whole.",
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				// Spotify returns the same row next time, so a retry reads nothing new.
+				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
 			});
 		}
 		if (stream === "recently_played_contexts") {
@@ -3631,13 +3802,7 @@ export async function spotifyCollect({
 			// 80 minutes apart, 10 of the 15 full runs that got it were
 			// accounts with no saved tracks, playlists or top items, and the one
 			// user whose next run had contexts had exactly 1: a first play.
-			const recent = data.diagnostics?.recentlyPlayed;
-			if (
-				recent &&
-				(recent.endedBy === "short_page" ||
-					recent.endedBy === "not_found_past_end" ||
-					recent.endedBy === "not_found_at_start")
-			) {
+			if (recent && listEnded) {
 				if (recent.endedBy === "not_found_at_start") {
 					connectorDiagnostic("spotify", "recently_played_empty", {
 						endedBy: recent.endedBy,
@@ -3666,10 +3831,9 @@ export async function spotifyCollect({
 				message: "Spotify did not provide a request-bound terminal boundary; no checkpoint was saved.",
 				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
 			});
-		} else if (data.topProvenComplete?.[stream]) {
-			// Every window was read to Spotify's own total (at most 100): no
-			// row is beyond the request bound, so the ranking is complete,
-			// whether it holds 0 rows or 40. The checkpoint is what lets
+		} else if (data.topProvenComplete?.[stream] && counts.covered === counts.considered) {
+			// Every window was read to Spotify's own total, whatever it is, so
+			// the ranking is complete, whether it holds 0 rows or 400. The checkpoint is what lets
 			// PageShim and RSS export it as collected instead of degraded (or,
 			// when empty, omitted). Until 0.1.58 only a total of 0 counted, so
 			// every short ranking was reported capped and the run partial.
@@ -3688,13 +3852,19 @@ export async function spotifyCollect({
 					},
 				},
 			});
-		} else {
+		} else if (data.topStopped?.[stream] || counts.covered === counts.considered) {
+			// The rows read before the stop are exported above. Every sync reads
+			// the ranking from its first row, so there is no work for a host to
+			// resume: a retryable hint would hold the whole import as unfinished.
 			await emit({
 				type: "SKIP_RESULT",
 				stream,
-				reason: "spotify_ranked_list_capped",
-				message: "The connector requests at most 100 ranking rows per time window; rows beyond that bound are unobserved, so no full-scan state was saved.",
+				reason: "spotify_ranked_list_incomplete",
+				message: "Spotify did not return this whole ranking. The entries it returned were saved.",
 				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+				diagnostics: {
+					source_reason: data.topStopped?.[stream] ?? "spotify_top_content_total_not_reached",
+				},
 			});
 		}
 	}

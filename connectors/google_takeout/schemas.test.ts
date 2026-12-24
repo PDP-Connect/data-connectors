@@ -351,3 +351,13 @@ test("Search activity that is not a search builds no search record", () => {
 		assert.equal(buildSearchRecord(entry), null, entry.title);
 	}
 });
+
+test("photoEventTimeMs ignores an out-of-range sidecar timestamp in favor of creation time", () => {
+	assert.equal(
+		photoEventTimeMs({
+			photoTakenTime: { timestamp: "8640000000001" },
+			creationTime: { timestamp: "1700000000" },
+		}),
+		1_700_000_000_000,
+	);
+});

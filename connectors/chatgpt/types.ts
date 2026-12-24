@@ -119,6 +119,7 @@ export interface ChatGptAuth {
 }
 
 export interface ChatGptFetchResult {
+	hasAuthChallenge?: boolean;
 	deferredDueToPressure?: true;
 	/**
 	 * The conversation exists, but no response carried its full history: the

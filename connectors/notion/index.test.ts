@@ -103,7 +103,9 @@ async function runRealNotionConnector(
 		| "contradictory_pagination"
 		| "malformed_success"
 		| "verified_empty"
-		| "terminal_page_with_cursor",
+		| "terminal_page_with_cursor"
+		| "first_visible",
+	state: Record<string, unknown> = {},
 ) {
 	const harnessDir = await mkdtemp(join(tmpdir(), "pdpp-notion-protocol-"));
 	const wrapperPath = join(harnessDir, "notion-wrapper.mjs");
@@ -180,7 +182,8 @@ globalThis.fetch = async (_input, init) => {
             last_edited_time: "2026-08-10T01:00:00.000Z"
           }
         ]
-  }), { status: 200, headers: { "content-type": "application/json" } });
+  }, (key, value) => key === "results" && mode === "first_visible" && isPage ? value.slice(0, 1) : value),
+    { status: 200, headers: { "content-type": "application/json" } });
 };
 await import(${JSON.stringify(entrypointUrl)});
 `,
@@ -195,7 +198,7 @@ await import(${JSON.stringify(entrypointUrl)});
 			env: { NOTION_API_TOKEN: "bounded-test-token" },
 			start: {
 				scope: { streams: [{ name: "pages" }, { name: "databases" }] },
-				state: {},
+				state,
 				type: "START",
 			},
 		});
@@ -203,6 +206,32 @@ await import(${JSON.stringify(entrypointUrl)});
 		await rm(harnessDir, { force: true, recursive: true });
 	}
 }
+
+test("a newly visible page older than the saved watermark", async () => {
+	const first = await runRealNotionConnector("first_visible");
+	assert.equal(first.code, 0);
+	const prior = first.messages.find(
+		(m) => m.type === "STATE" && m.stream === "pages",
+	);
+	assert.ok(prior && prior.type === "STATE");
+	assert.equal(
+		(prior.cursor as { last_edited_time?: string }).last_edited_time,
+		"2026-08-12T01:00:00.000Z",
+	);
+	const second = await runRealNotionConnector("complete", {
+		pages: prior.cursor,
+	});
+	assert.equal(second.code, 0);
+	const emitted = second.messages.flatMap((m) =>
+		m.type === "RECORD" && m.stream === "pages" ? [m.data.id] : [],
+	);
+	assert.deepEqual(emitted, ["44444444-4444-4444-8444-444444444444"]);
+	const coverage = second.messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "pages",
+	);
+	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+	assert.equal(coverage.covered, 2);
+});
 
 test("real Notion connector distinguishes malformed success from verified empty search", async () => {
 	const malformed = await runRealNotionConnector("malformed_success");

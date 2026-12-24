@@ -110,7 +110,7 @@ test("each stream still emits its record before its checkpoint and coverage, wha
 		const record = harness.log.indexOf(`record:${stream}`);
 		const state = harness.log.indexOf(`emit:STATE:${stream}`);
 		assert.ok(record >= 0 && state > record, `${stream}: record then STATE`);
-		if (stream !== "profile") assert.ok(harness.log.indexOf(`emit:DETAIL_COVERAGE:${stream}`) > state, `${stream}: coverage after STATE`);
+		assert.ok(harness.log.indexOf(`emit:DETAIL_COVERAGE:${stream}`) > state, `${stream}: coverage after STATE`);
 	}
 	assert.equal(harness.messages.filter((message) => message.type === "SKIP_RESULT").length, 0);
 	assert.equal(harness.messages.filter((message) => message.type === "STATE" && streamOf(message) === "history").length, 1);

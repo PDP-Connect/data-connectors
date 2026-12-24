@@ -37,7 +37,51 @@ const assertCleanRun = (run) =>
 		"runtime used no missing shim members or Node stubs",
 	);
 
-async function runCoverageOutcome(messages, { resultStreaming = true, streamRecords = true, ...hostOptions } = {}) {
+function captureResultWireMessages(target) {
+	return (method, args) => {
+		if (method !== "setData" || typeof args[0] !== "string" || !args[0].startsWith("result:")) {
+			return;
+		}
+		target.push({ key: args[0], value: structuredClone(args[1]) });
+	};
+}
+
+function assertExactStreamWireShapes(messages, { keepsUncoveredStreams }) {
+	const byKey = (key) => messages.filter((entry) => entry.key === key).map((entry) => entry.value);
+	const begins = byKey("result:begin");
+	const chunks = byKey("result:chunk");
+	const scopeDones = byKey("result:scope-done");
+	const dones = byKey("result:done");
+
+	assert.ok(begins.length > 0, "expected at least one result:begin message");
+	assert.ok(chunks.length > 0, "expected at least one result:chunk message");
+	assert.ok(scopeDones.length > 0, "expected at least one result:scope-done message");
+	assert.equal(dones.length, 1, "expected exactly one result:done message");
+
+	for (const msg of begins) {
+		assert.deepEqual(Object.keys(msg).sort(), ["scope"]);
+	}
+	for (const msg of chunks) {
+		assert.deepEqual(Object.keys(msg).sort(), ["scope", "sequence", "text"]);
+	}
+	for (const msg of scopeDones) {
+		assert.deepEqual(Object.keys(msg).sort(), ["chunkCount", "scope"]);
+	}
+
+	const expectedDoneKeys = keepsUncoveredStreams
+		? ["covered", "errors", "exportSummary", "scopeCount", "wholeStreamEvidence"]
+		: ["errors", "exportSummary", "scopeCount", "wholeStreamEvidence"];
+	assert.deepEqual(Object.keys(dones[0]).sort(), expectedDoneKeys);
+
+	for (const proof of Object.values(dones[0].wholeStreamEvidence ?? {})) {
+		assert.deepEqual(
+			Object.keys(proof).sort(),
+			["considered", "covered", "hydrated_keys", "required_keys", "state_stream"],
+		);
+	}
+}
+
+async function runCoverageOutcome(messages, { resultStreaming = true, streamRecords = true, keepsUncoveredStreams = true, ...hostOptions } = {}) {
 	await mkdir(root, { recursive: true });
 	const bundle = join(root, "outcome.js");
 	await buildPageshim({
@@ -45,6 +89,7 @@ async function runCoverageOutcome(messages, { resultStreaming = true, streamReco
 		entryPoint: new URL("./test-fixtures/coverage-runtime.ts", import.meta.url).pathname,
 		outfile: bundle,
 		extraDefines: {
+			PAGESHIM_FULL_INVENTORY_STREAMS: JSON.stringify(["conversations"]),
 			PAGESHIM_COVERAGE_MESSAGES: JSON.stringify(messages),
 			PAGESHIM_COVERAGE_THROW: "false",
 			PAGESHIM_COVERAGE_RECORD: "true",
@@ -53,7 +98,7 @@ async function runCoverageOutcome(messages, { resultStreaming = true, streamReco
 	});
 	return runHarness({ bundle, fixtures, scopes: ["chatgpt.conversations"],
 		initialState: { "chatgpt.conversations": { checkpoint: "previous" } },
-		resultStreaming, resultSpoolDirectory: join(root, `outcome-${resultStreaming}-${streamRecords}`), ...hostOptions });
+		resultStreaming, keepsUncoveredStreams, resultSpoolDirectory: join(root, `outcome-${resultStreaming}-${streamRecords}-${keepsUncoveredStreams}`), ...hostOptions });
 }
 
 for (const scopeMode of ["bounded", "resources", "unbounded"]) {
@@ -65,6 +110,7 @@ for (const scopeMode of ["bounded", "resources", "unbounded"]) {
 			entryPoint: new URL("./test-fixtures/coverage-runtime.ts", import.meta.url).pathname,
 			outfile: bundle,
 			extraDefines: {
+				PAGESHIM_FULL_INVENTORY_STREAMS: JSON.stringify(["conversations"]),
 				PAGESHIM_COVERAGE_MESSAGES: "[]",
 				PAGESHIM_COVERAGE_THROW: "false",
 				PAGESHIM_COVERAGE_RECORD: "false",
@@ -74,13 +120,16 @@ for (const scopeMode of ["bounded", "resources", "unbounded"]) {
 			},
 		});
 		const scope = "chatgpt.conversations";
+		const wireMessages = [];
 		const run = await runHarness({
-			bundle, fixtures, scopes: [scope], resultStreaming: true,
+			bundle, fixtures, scopes: [scope], resultStreaming: true, keepsUncoveredStreams: true,
+			observeBridge: captureResultWireMessages(wireMessages),
 			resultSpoolDirectory: join(root, `replacement-spool-${scopeMode}`),
 		});
 		assertCleanRun(run);
 		assert.deepEqual(run.ret, { ok: true });
 		const complete = scopeMode === "unbounded";
+		assertExactStreamWireShapes(wireMessages, { keepsUncoveredStreams: true });
 		const { records } = JSON.parse(await readFile(run.streamScopeFiles[scope], "utf8"));
 		const collectedIds = records.map(record => record.id);
 		assert.deepEqual(collectedIds, complete ? ["retained", "filtered"] : ["retained"]);
@@ -575,7 +624,7 @@ test("small records share result chunks instead of one bridge message each", {
 	}
 });
 
-test("a shell that never acknowledges a result call fails with a timeout", {
+test("a shell that never acknowledges a result chunk fails with a timeout", {
 	timeout: 180_000,
 }, async () => {
 	const bundle = await buildSyntheticBundle(
@@ -592,6 +641,38 @@ test("a shell that never acknowledges a result call fails with a timeout", {
 	assert.equal(run.data.error, "PageShim bridge call setData timed out after 50ms");
 	assert.ok(run.elapsedMs < 5_000, `run took ${run.elapsedMs}ms`);
 	assertCleanRun(run);
+});
+
+test("a stream-sync shell that saves each scope before acknowledging it still completes", {
+	timeout: 180_000,
+}, async () => {
+	// The stream-sync host answers result:scope-done only after the scope is
+	// saved, which can take longer than any one bridge call may. That wait is
+	// paced by the host, so a slow save must not fail the run. The bridge
+	// budget leaves room for ordinary chunk writes on a loaded CI runner; the
+	// held acknowledgement still runs well past it.
+	const bridgeCallTimeoutMs = 500;
+	const bundle = await buildSyntheticBundle(
+		3, false, false, false, false, false, 0, 1_000, bridgeCallTimeoutMs,
+	);
+	const spoolDirectory = join(root, "spool-slow-scope-done");
+	try {
+		const run = await runHarness({
+			bundle,
+			fixtures,
+			scopes: ["chatgpt.conversations", "chatgpt.messages"],
+			resultStreaming: true,
+			scopeDoneAckDelayMs: bridgeCallTimeoutMs * 6,
+			resultSpoolDirectory: spoolDirectory,
+		});
+		assert.equal(run.ret.ok, true, run.log.slice(-20).join("\n"));
+		assert.equal(run.data.error, undefined);
+		assert.equal(run.streamResult.completed, true);
+		assert.equal(run.streamResult.scopeCount, 2);
+		assertCleanRun(run);
+	} finally {
+		await rm(spoolDirectory, { recursive: true, force: true });
+	}
 });
 
 test("goto allows 2.5x the base bridge timeout for slow proxies while still bounding hung navigations", async () => {
@@ -1215,21 +1296,47 @@ for (const fullRefresh of [true, false]) {
 			outfile: bundle,
 		});
 		const scopes = ["watch_history", "likes", "playlist_items", "playlists", "subscriptions", "watch_later"].map(stream => `youtube.${stream}`);
-		const run = await runHarness({ bundle, fixtures, scopes, resultStreaming: true,
+		const wireMessages = [];
+		const run = await runHarness({ bundle, fixtures, scopes, resultStreaming: true, keepsUncoveredStreams: true,
+			observeBridge: captureResultWireMessages(wireMessages),
 			initialState: fullRefresh ? {} : { "youtube.watch_history": { after: "w0" } },
 			resultSpoolDirectory: join(root, `done-evidence-spool-${fullRefresh}`) });
 		assertCleanRun(run);
 		assert.equal(run.data.error, undefined);
+		assertExactStreamWireShapes(wireMessages, { keepsUncoveredStreams: true });
 		const done = run.streamDone;
 		assert.deepEqual([...done.covered].sort(), ["playlist_items", "watch_later"]);
 		assert.deepEqual(done.wholeStreamEvidence, {
 			"youtube.playlist_items": { state_stream: "playlist_items", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] },
-			"youtube.watch_later": { state_stream: "watch_later", considered: 0, covered: 0, required_keys: [], hydrated_keys: [] },
 		});
 		assert.deepEqual(JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_later"], "utf8")), { records: [] });
 		assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
 	});
 }
+
+test("a host that drops streams left out of covered gets no covered list, and keeps the evidence", { timeout: 60_000 }, async () => {
+	await mkdir(root, { recursive: true });
+	const bundle = join(root, "done-evidence-shipped-phone.js");
+	await buildPageshim({
+		connector: "youtube",
+		entryPoint: new URL("./test-fixtures/done-evidence-runtime.ts", import.meta.url).pathname,
+		outfile: bundle,
+	});
+	const scopes = ["watch_history", "likes", "playlist_items", "playlists", "subscriptions", "watch_later"].map(stream => `youtube.${stream}`);
+	const wireMessages = [];
+	const run = await runHarness({ bundle, fixtures, scopes, resultStreaming: true, initialState: {},
+		observeBridge: captureResultWireMessages(wireMessages),
+		resultSpoolDirectory: join(root, "done-evidence-spool-shipped-phone") });
+	assertCleanRun(run);
+	assert.equal(run.data.error, undefined);
+	assertExactStreamWireShapes(wireMessages, { keepsUncoveredStreams: false });
+	const done = run.streamDone;
+	assert.equal(Object.hasOwn(done, "covered"), false, "covered is sent only to a host that keeps uncovered streams");
+	assert.deepEqual(done.wholeStreamEvidence, {
+		"youtube.playlist_items": { state_stream: "playlist_items", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] },
+	});
+	assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
+});
 
 const completeConversations = {
 	type: "DETAIL_COVERAGE", stream: "conversations", state_stream: "conversations",
@@ -1275,3 +1382,55 @@ for (const [label, scopes] of [
 		assert.equal(run.streamDone, null);
 	});
 }
+
+test("Claude request bookkeeping survives a collection skip without proving coverage", { timeout: 60_000 }, async () => {
+	const fx = await import("./fixtures/anthropic.mjs");
+	fx.reset();
+	await mkdir(root, { recursive: true });
+	const bundle = join(root, "claude-export-request.js");
+	await buildPageshim({ connector: "anthropic", outfile: bundle });
+	const scope = "claude.conversations";
+	const synced_at = "2026-01-01T00:00:00Z";
+	const prior = { [scope]: { synced_at } };
+	const fixtures = {
+		...fx.pageshimCase.fixtures,
+		resolve(url, request) {
+			if (new URL(url).pathname.endsWith("/export_data"))
+				return {
+					status: 429,
+					contentType: "application/json",
+					body: "{}",
+				};
+			return fx.pageshimCase.fixtures.resolve(url, request);
+		},
+	};
+	for (const supportsStateArgument of [true, false]) {
+		const run = await runHarness({
+			bundle,
+			fixtures,
+			scopes: [scope, "claude.account_plan"],
+			initialState: prior,
+			supportsStateArgument,
+			resultStreaming: true,
+			keepsUncoveredStreams: true,
+			resultSpoolDirectory: join(root, `claude-export-request-${supportsStateArgument}`),
+			fixtureReady: true,
+			timerScale: 0.02,
+		});
+
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.deepEqual(run.streamDone.covered, ["account_plan"]);
+		assert.deepEqual(Object.keys(run.streamScopeFiles), ["claude.account_plan"]);
+		assert.equal(run.streamDone.exportSummary.details.conversations, 0);
+		assert.deepEqual(Object.keys(run.streamDone.wholeStreamEvidence), ["claude.account_plan"]);
+		assert.equal(run.streamDone.errors[0].code, "export_rate_limited");
+		assert.equal(run.states[scope].synced_at, synced_at);
+		if (supportsStateArgument) {
+			assert.equal(run.stateMessages.filter((message) => message.stream === scope).length, 1);
+			assert.equal(typeof run.states[scope].export_retry_not_before, "string");
+		} else {
+			assert.ok(run.stateMessages.every((message) => message.stream !== scope));
+		}
+	}
+});

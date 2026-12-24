@@ -980,3 +980,16 @@ test("parseCsv compatibility retains legitimate quote contents exactly", () => {
 		],
 	);
 });
+
+test("rowsToTransactions: synthetic pilot-real-shape CSV fixture parses", {
+	skip: !existsSync(join(FIXTURE_DIR, "pilot-real-shape.csv")),
+}, () => {
+	const rows = parseCsv(readFixture("pilot-real-shape.csv"));
+	const txns = rowsToTransactions(rows, {
+		accountId: "ACCT",
+		accountName: "Checking",
+		fetchedAt: "t",
+	});
+	assert.equal(txns.length, 4);
+	assert.ok(txns.every((t) => t.source === "csv_export"));
+});

@@ -31,11 +31,13 @@ export const librariesSchema = z.object({
 /**
  * Jellyfin items — media files (movies, TV episodes, songs, etc.) with playback metadata.
  *
- * last_played_date can be null (never played).
+ * last_played_date is null if absent or unreadable; null is not proof of no playback.
  * play_count and played are nullable when Jellyfin omits UserData; absence is
  * not evidence of zero playback.
  * image_url is optional for cover art; constructed from Jellyfin image endpoints.
  * provider_ids are external identifiers (IMDb, TVDB, TMDB) from Jellyfin's ProviderIds.
+ * parent_id/series_id/season_id/album_id are the parent links Jellyfin reports
+ * (ParentId/SeriesId/SeasonId/AlbumId); null when Jellyfin does not report one.
  */
 export const itemsSchema = z.object({
 	id: z.string(),
@@ -60,6 +62,10 @@ export const itemsSchema = z.object({
 		.nullable(),
 	provider_ids: z.record(z.string(), z.string()).nullable(),
 	production_year: z.number().int().nullable(),
+	parent_id: z.string().nullable(),
+	series_id: z.string().nullable(),
+	season_id: z.string().nullable(),
+	album_id: z.string().nullable(),
 });
 
 // PDPP record validators (main export)
@@ -95,7 +101,7 @@ export const JellyfinItemSchema = z.object({
 		.object({
 			PlayCount: z.number().int().optional(),
 			Played: z.boolean().optional(),
-			LastPlayedDate: z.string().datetime().nullable().optional(),
+			LastPlayedDate: z.unknown().optional(),
 		})
 		.nullable()
 		.optional(),
@@ -104,6 +110,10 @@ export const JellyfinItemSchema = z.object({
 	PrimaryImageTag: z.string().nullable().optional(),
 	ProviderIds: z.record(z.string(), z.any()).optional(),
 	ProductionYear: z.number().int().nullable().optional(),
+	ParentId: z.string().nullable().optional(),
+	SeriesId: z.string().nullable().optional(),
+	SeasonId: z.string().nullable().optional(),
+	AlbumId: z.string().nullable().optional(),
 });
 
 export const JellyfinViewsResponseSchema = z.object({

@@ -34,8 +34,11 @@ export const CONSENT_TIME_FIELDS: Readonly<
 	},
 	anthropic_live: {
 		account_plan: null,
+		account_profile: null,
 		conversations: { field: "create_time", format: "date-time" },
 		messages: { field: "create_time", format: "date-time" },
+		project_documents: { field: "create_time", format: "date-time" },
+		projects: { field: "create_time", format: "date-time" },
 		usage_limits: null,
 	},
 	apple_contacts: {
@@ -369,8 +372,8 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		top_tracks: null,
 	},
 	steam: {
-		friends: null,
-		owned_games: null,
+		friends: { field: "friend_since_at", format: "date-time" },
+		owned_games: { field: "last_played_at", format: "date-time" },
 		profile: null,
 		recently_played_games: null,
 		steam_level: null,

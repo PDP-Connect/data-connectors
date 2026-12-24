@@ -209,7 +209,7 @@ async function hostMain({
 			]);
 			if (r?.ok !== true)
 				return r || { ok: false, error: "extractZipEntries returned nothing" };
-			return { ok: true, handle: r.handle, names: r.names, entries: r.entries };
+			return { ok: true, handle: r.handle, names: r.names, entries: r.entries, partialErrors: r.partialErrors };
 		},
 		readZipEntryChunk: (h, name, offset, length) =>
 			call("readZipEntryChunk", [
@@ -237,6 +237,12 @@ async function hostMain({
 			await call("phase", ["login-timed-out"]);
 			throw new Error("login wait timed out");
 		},
+		...(methods.includes("setCover")
+			? { setCover: (state) => call("setCover", [state]) }
+			: {}),
+		...(methods.includes("keepsUncoveredStreams")
+			? { keepsUncoveredStreams: () => true }
+			: {}),
 	};
 	if (Object.keys(impl).join() !== methods.join())
 		throw new Error("harness shim drifted from SHIM_METHODS");
@@ -510,10 +516,15 @@ function untilAborted(promise, signal) {
  * @param {Record<string, unknown>} [o.initialState] state committed by an earlier run
  * @param {boolean} [o.supportsStateArgument] model an older shell with a two-argument runner
  * @param {boolean} [o.resultStreaming] model the thin host: offer page.input and accept only streamed results
+ * @param {Array<{part?: string, entry?: string, reason: string}>} [o.archivePartialErrors] failure evidence reported for a host-merged ZIP
+ * @param {boolean} [o.coverSupport] offer the native provider cover bridge
+ * @param {boolean} [o.keepsUncoveredStreams] model a host that keeps the records of a stream result:done leaves out of covered
  * @param {boolean} [o.acceptLegacyResult] also accept a one-message result (default: only without resultStreaming)
  * @param {boolean} [o.fixtureReady] await fixture load instead of the host navigation delay
  * @param {number} [o.timerScale] scale browser timers for bounded synthetic fixtures
  * @param {number} [o.stateAckDelayMs] delay STATE bridge acknowledgements
+ * @param {boolean} [o.resultStreamNeverAck] never acknowledge result:chunk messages
+ * @param {number} [o.scopeDoneAckDelayMs] delay result:scope-done acknowledgements, as a stream-sync host does while it saves the scope
  * @param {boolean} [o.failResultWrite] fail the first successful result write
  * @param {number} [o.failStateWriteAt] reject this one-based STATE attempt before acknowledgement or commit
  * @param {boolean} [o.failFinalStatusWrite] reject Complete/Partial status before storing it
@@ -537,6 +548,9 @@ export async function runHarness({
 	loginWaitMs = 120_000,
 	env = {},
 	resultStreaming = false,
+	coverSupport = false,
+	keepsUncoveredStreams = false,
+	archivePartialErrors = [],
 	resultSpoolDirectory = join(
 		process.cwd(),
 		".scratch",
@@ -549,6 +563,7 @@ export async function runHarness({
 	failStateWriteAt = 0,
 	failFinalStatusWrite = false,
 	resultStreamNeverAck = false,
+	scopeDoneAckDelayMs = 0,
 	readBridgeLatencyMs = 0,
 	clockNowMs,
 	legacyScopeBridge = false,
@@ -670,7 +685,12 @@ export async function runHarness({
 					return null;
 				case "setData":
 					if (String(a[0]).startsWith("result:")) {
-						if (resultStreamNeverAck) return new Promise(() => {});
+						if (resultStreamNeverAck && a[0] === "result:chunk")
+							return new Promise(() => {});
+						if (scopeDoneAckDelayMs > 0 && a[0] === "result:scope-done")
+							await new Promise((resolve) =>
+								setTimeout(resolve, scopeDoneAckDelayMs),
+							);
 						if (a[0] === "result:done") resultDoneAttemptOrder = ++eventOrder;
 						const ack = await streamHost.setData(a[0], a[1]);
 						if (a[0] === "result:done") {
@@ -738,14 +758,18 @@ export async function runHarness({
 				case "goHeadless":
 				case "closeBrowser":
 					return null;
+				case "setCover":
+					return a[0]?.screen === "hidden" ? "hidden" : "shown";
 				case "showBrowser":
 					return { headed: true };
 				case "url":
 					return target.url();
 				case "captureDownload":
 					return archive.captureDownload(String(a[0] ?? ""));
-				case "extractZipEntries":
-					return archive.extractZipEntries(a[1]);
+				case "extractZipEntries": {
+					const result = archive.extractZipEntries(a[1]);
+					return result.ok ? { ...result, partialErrors: archivePartialErrors } : result;
+				}
 				case "readZipEntryChunk":
 					if (readBridgeLatencyMs > 0)
 						await new Promise((resolve) =>
@@ -883,7 +907,11 @@ export async function runHarness({
 			scopes,
 			initialState,
 			supportsStateArgument,
-			methods: resultStreaming ? THIN_HOST_SHIM_METHODS : SHIM_METHODS,
+			methods: [
+				...(resultStreaming ? THIN_HOST_SHIM_METHODS : SHIM_METHODS),
+				...(coverSupport ? ["setCover"] : []),
+				...(keepsUncoveredStreams ? ["keepsUncoveredStreams"] : []),
+			],
 			loginWaitMs,
 			env,
 			timerScale,

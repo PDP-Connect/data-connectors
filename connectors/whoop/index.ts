@@ -21,6 +21,7 @@ import {
 	profileRecord,
 	recoveryRecord,
 	sleepRecords,
+	unidentifiedWorkoutCount,
 	workoutRecords,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -425,7 +426,7 @@ async function emitAggregateRecord(
 	record: WhoopCycleRecord,
 	requested: ReadonlySet<string>,
 	emitRecord: CollectWhoopArgs["emitRecord"],
-): Promise<void> {
+): Promise<number> {
 	if (requested.has("cycles")) {
 		await emitRecord("cycles", cycleRecord(record));
 	}
@@ -444,7 +445,9 @@ async function emitAggregateRecord(
 		for (const workout of workoutRecords(record)) {
 			await emitRecord("workouts", workout);
 		}
+		return unidentifiedWorkoutCount(record);
 	}
+	return 0;
 }
 
 export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
@@ -478,6 +481,8 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 		earliestAggregateCursor(args.state, args.requested),
 	);
 	let windows = 0;
+	let unidentifiedWorkouts = 0;
+	let historyIncomplete = false;
 	while (start < args.now) {
 		if (windows >= MAX_WINDOWS) {
 			throw new Error(
@@ -488,22 +493,77 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 			Math.min(addDays(start, WINDOW_DAYS).getTime(), args.now.getTime()),
 		);
 		const path = cyclesPath(bootstrap.user.id, start, end);
-		const records = parseCyclesResponse(
-			assertSourceResponse(await args.fetchPath(path), "cycles/details"),
-		);
-		for (const record of records) {
-			await emitAggregateRecord(record, args.requested, args.emitRecord);
+		let response: WhoopFetchResult | undefined;
+		let history: unknown;
+		try {
+			response = await args.fetchPath(path);
+			history = assertSourceResponse(response, "cycles/details");
+		} catch (error) {
+			// Auth and account-wide throttling still stop the run.
+			if (
+				response?.status === 401 ||
+				response?.status === 403 ||
+				response?.status === 429 ||
+				(error instanceof Error && error.name === "AbortError")
+			) {
+				throw error;
+			}
+			historyIncomplete = true;
+			break;
+		}
+		// A missing response envelope is retryable. Validate records strictly
+		// once WHOOP returns a history list.
+		if (
+			!Array.isArray(history) &&
+			!(
+				typeof history === "object" &&
+				history !== null &&
+				"records" in history &&
+				Array.isArray(history.records)
+			)
+		) {
+			historyIncomplete = true;
+			break;
+		}
+		for (const record of parseCyclesResponse(history)) {
+			unidentifiedWorkouts += await emitAggregateRecord(
+				record,
+				args.requested,
+				args.emitRecord,
+			);
 		}
 		start = end;
 		windows += 1;
 	}
 
-	for (const stream of requestedAggregates) {
+	if (unidentifiedWorkouts > 0) {
 		await args.emit({
-			type: "STATE",
-			stream,
-			cursor: { through: args.now.toISOString() },
+			type: "SKIP_RESULT",
+			stream: "workouts",
+			reason: "workout_missing_activity_id",
+			message: `WHOOP returned ${unidentifiedWorkouts} ${unidentifiedWorkouts === 1 ? "workout" : "workouts"} without an activity id, so ${unidentifiedWorkouts === 1 ? "it was" : "they were"} not collected. Sync again to retry.`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
+	}
+	for (const stream of requestedAggregates) {
+		if (!historyIncomplete && stream === "workouts" && unidentifiedWorkouts > 0)
+			continue;
+		await args.emit(
+			historyIncomplete
+				? {
+						type: "SKIP_RESULT",
+						stream,
+						reason: "whoop_history_unreadable",
+						message:
+							"WHOOP history could not be read completely. The next run will try again.",
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					}
+				: {
+						type: "STATE",
+						stream,
+						cursor: { through: args.now.toISOString() },
+					},
+		);
 	}
 }
 

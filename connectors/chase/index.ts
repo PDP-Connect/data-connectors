@@ -20,7 +20,7 @@
  *   - accounts: dashboard-scraped identity + QFX ACCTINFO augmentation
  *   - transactions: per-account, per-90-day-window QFX downloads + parse
  *   - statements: per-account monthly statement PDFs, hydrated to disk
- *   - balances: append_only point-in-time snapshots from QFX LEDGERBAL/AVAILBAL
+ *   - balances: mutable_state point-in-time snapshots from QFX LEDGERBAL/AVAILBAL
  *
  * Selectors verified live in Docker/n.eko on 2026-05-15. This connector
  * still emits diagnostic SKIP_RESULT with DOM/screenshot/locator evidence
@@ -99,10 +99,12 @@ import {
 	errMessage,
 	extractFromQfx,
 	fileUrl,
+	hasInvalidActivityTimeRange,
 	isOfxRecord,
 	isoToPacked,
 	isUsablePdfBuffer,
 	parseCurrentActivityDom,
+	parseCurrentActivityDomWithCoverage,
 	parseDashboardAccountsDom,
 	parseDateDelivered,
 	parseStatementsListDom,
@@ -330,7 +332,9 @@ function chaseCurrentActivityDiagnostic(
 	return diagnostic;
 }
 
-async function discoverAccounts(page: Page): Promise<ChaseAccount[]> {
+async function discoverAccounts(
+	page: Page,
+): Promise<ChaseAccount[] & { readonly unreadable: number }> {
 	// Navigate to dashboard overview — not the generic /dashboard URL which
 	// often redirects to the last-viewed account. Overview consistently lists
 	// all accounts.
@@ -363,7 +367,7 @@ async function discoverAccounts(page: Page): Promise<ChaseAccount[]> {
 		const html = await page.content();
 		return parseDashboardAccountsDom(html);
 	} catch {
-		return [];
+		return parseDashboardAccountsDom("");
 	}
 }
 
@@ -1589,6 +1593,7 @@ export async function emitAccountsStream(
 	filteredAccounts: readonly ChaseAccount[],
 	fingerprintCursor?: FingerprintCursor,
 	fullInventory = true,
+	unreadableAccounts = 0,
 ): Promise<void> {
 	// `covered` is the in-boundary accounts this run accounted for: emitted plus
 	// suppressed-because-unchanged. Counted independently at the loop site from
@@ -1640,10 +1645,21 @@ export async function emitAccountsStream(
 			stateStream: "accounts",
 			requiredKeys: [],
 			hydratedKeys: [],
-			considered: filteredAccounts.length,
+			considered: filteredAccounts.length + unreadableAccounts,
 			covered,
 		}),
 	);
+	if (unreadableAccounts > 0) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "accounts",
+			reason: "selectors_pending",
+			message: "Some Chase accounts could not be read. Retry to collect them.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { unreadable_accounts: unreadableAccounts },
+		});
+		return;
+	}
 	// A scoped subset does not prove that an unselected account is absent.
 	if (fullInventory) {
 		fingerprintCursor.dropUnseenIds();
@@ -1848,8 +1864,10 @@ export async function emitCurrentActivityForAccount(
 	account: ChaseAccount,
 	html: string,
 	fingerprintCursor?: FingerprintCursor,
+	parsedRows?: ReturnType<typeof parseCurrentActivityDom>,
 ): Promise<number> {
-	const rows = parseCurrentActivityDom(html, deps.emittedAt.slice(0, 10));
+	const rows =
+		parsedRows ?? parseCurrentActivityDom(html, deps.emittedAt.slice(0, 10));
 	for (const row of rows) {
 		const record = {
 			id: currentActivityId(account.internal_id, row),
@@ -2279,7 +2297,7 @@ export async function collectChaseAccountInventory({
 	emit,
 	page,
 }: Pick<BrowserCollectContext, "capture" | "emit" | "page">): Promise<
-	ChaseAccount[]
+	ChaseAccount[] & { readonly unreadable: number }
 > {
 	const accounts = await discoverAccounts(page);
 	if (accounts.length === 0) {
@@ -2373,10 +2391,21 @@ async function processAccountDownload(
 	account: ChaseAccount,
 	accountProgress?: { index: number; total: number },
 ): Promise<AccountDetailOutcome> {
+	const scopeStream = deps.wantsTransactions ? "transactions" : "balances";
+	if (
+		hasInvalidActivityTimeRange(deps.requested.get(scopeStream)?.time_range)
+	) {
+		return {
+			kind: "gap",
+			accountId: account.internal_id,
+			reason: "temporary_unavailable",
+			errorClass: "invalid_time_range",
+		};
+	}
 	const activityChoice = chooseActivity(
 		deps.requested,
 		deps.txState,
-		deps.wantsTransactions ? "transactions" : "balances",
+		scopeStream,
 		account.internal_id,
 		deps.emittedAt,
 	);
@@ -2835,12 +2864,29 @@ export async function runCurrentActivity(
 	} as const;
 	await deps.emit(progressMsg);
 
+	const { rows, unreadableRows } = parseCurrentActivityDomWithCoverage(
+		dashboardHtml,
+		deps.emittedAt.slice(0, 10),
+	);
 	const emitted = await emitCurrentActivityForAccount(
 		deps,
 		account,
 		dashboardHtml,
 		fingerprintCursor,
+		rows,
 	);
+	if (unreadableRows > 0) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "current_activity",
+			reason: "selectors_pending",
+			message:
+				"Some Chase activity rows could not be read. Retry to collect them.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { unreadable_rows: unreadableRows },
+		});
+		return;
+	}
 	if (emitted === 0) {
 		// Zero parsed rows is never distinguishable here from a parse/render
 		// failure (the dashboard overview always shows something when it loads
@@ -3336,6 +3382,7 @@ if (isMainModule(import.meta.url)) {
 						filteredAccounts,
 						accountsFingerprintCursor,
 						filteredAccounts.length === accounts.length,
+						accounts.unreadable,
 					);
 				}
 

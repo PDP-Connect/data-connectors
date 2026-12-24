@@ -505,6 +505,7 @@ function findChatTextEntry(
 	mediaFiles: ParsedWhatsAppAttachment[],
 ): ExtractedWhatsAppChatArtifact | null {
 	const textEntries = entries.filter((entry) => TXT_EXT_RE.test(entry.name));
+	let chat: { name: string; text: string } | null = null;
 	for (const entry of textEntries) {
 		if (entry.uncompressedSize > MAX_CHAT_TEXT_BYTES) {
 			// Declared size is untrusted for bomb defense (see
@@ -520,23 +521,24 @@ function findChatTextEntry(
 		} catch {
 			continue;
 		}
-		if (looksLikeWhatsAppChatExport(text)) {
-			return {
-				chatFileName: basename(entry.name),
-				format: "whatsapp_chat_export_zip",
-				mediaFileCount: mediaFiles.length,
-				mediaFiles,
-				// skippedMediaCount is no longer knowable up front now that
-				// attachment extraction is lazy — a media entry that will fail
-				// policy/corruption checks only reveals that when its OWN data() is
-				// called, which the caller (index.ts) does per-attachment during
-				// emission. See emitAttachmentRecords' own skip accounting.
-				skippedMediaCount: 0,
-				text,
-			};
+		if (!looksLikeWhatsAppChatExport(text)) continue;
+		if (chat) {
+			throw new Error(
+				"Unsupported WhatsApp export layout: upload one chat per ZIP.",
+			);
 		}
+		chat = { name: basename(entry.name), text };
 	}
-	return null;
+	if (!chat) return null;
+	return {
+		chatFileName: chat.name,
+		format: "whatsapp_chat_export_zip",
+		mediaFileCount: mediaFiles.length,
+		mediaFiles,
+		// Skips from the lazy media readers are counted during attachment emission.
+		skippedMediaCount: 0,
+		text: chat.text,
+	};
 }
 
 // Both the buffer-backed and file-backed entrypoints throw

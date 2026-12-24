@@ -4,12 +4,12 @@
 	"source": {
 		"id": "https://registry.pdpp.dev/sources/netflix_export",
 		"display": {
-			"name": "Netflix Export"
+			"name": "Netflix"
 		}
 	},
 	"connector_key": "netflix-export",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-	"version": "0.1.38",
+	"version": "0.1.41",
 	"display_name": "Netflix Export",
 	"brand": {
 		"icon": "icon.svg",
@@ -88,7 +88,7 @@
 				"label": "Your Netflix viewing history",
 				"detail": "Titles watched, with date (day-only from the immediate export, full timestamp/device/duration from the full data export). watched_at_precision and source_schema say which source each record came from."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {

@@ -14,7 +14,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -26,6 +26,11 @@ jobs:
 
       - name: Test PageShim port profiles
         run: node --test scripts/pageshim/port-profile.test.mjs
+
+      - name: Check the generated connector indexes match every manifest
+        run: |
+          node ./scripts/generate-connector-implementation-index.mjs --check
+          node --import tsx ./scripts/generate-connector-conformance-index.mjs --check
 
       - name: Check stream schemas for run-clock fields
         run: node scripts/check-run-clock-schema-fields.mjs

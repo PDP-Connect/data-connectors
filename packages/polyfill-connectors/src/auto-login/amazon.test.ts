@@ -8,6 +8,7 @@ import type {
 	InteractionRequest,
 	InteractionResponse,
 } from "../connector-runtime.ts";
+import { isOnePlainSentence } from "../plain-stop.ts";
 import { ensureAmazonSession } from "./amazon.ts";
 
 const ORDERS_URL = "https://www.amazon.com/your-orders/orders";
@@ -372,14 +373,13 @@ test("ensureAmazonSession emits manual_action when the sign-in form is replaced 
 		assert.equal(interactions.requests.length, 1);
 		assert.equal(interactions.requests[0]?.kind, "manual_action");
 		assert.ok(interactions.requests[0]?.request_id?.startsWith("int_"));
-		assert.match(
-			interactions.requests[0]?.message ?? "",
-			/CAPTCHA\/puzzle|approve-on-device/u,
+		// One plain sentence: what Amazon showed is a guess, and the headless
+		// advice is developer detail. Neither belongs in the owner's words.
+		assert.equal(
+			interactions.requests[0]?.message,
+			"Complete the Amazon sign-in in the secure browser, then continue.",
 		);
-		assert.match(
-			interactions.requests[0]?.message ?? "",
-			/PDPP_BROWSER_HEADLESS=0/u,
-		);
+		assert.ok(isOnePlainSentence(interactions.requests[0]?.message ?? ""));
 		// The handoff message must never leak the stored credentials.
 		assert.doesNotMatch(
 			interactions.requests[0]?.message ?? "",

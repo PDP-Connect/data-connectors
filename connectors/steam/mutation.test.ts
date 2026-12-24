@@ -355,3 +355,68 @@ test("steam: an invalid player_level fails schema coverage without a green check
 	assert.equal(coverage.considered, 1);
 	assert.equal(coverage.covered, 0);
 });
+
+test("steam: last_played_at is an RFC 3339 time from rtime_last_played, null for never played, null or missing", async () => {
+	const games = [
+		{
+			appid: 1,
+			name: "Played",
+			playtime_forever: 5,
+			rtime_last_played: 1_234_567_890,
+		},
+		{
+			appid: 2,
+			name: "Never played",
+			playtime_forever: 0,
+			rtime_last_played: 0,
+		},
+		{
+			appid: 3,
+			name: "Null time",
+			playtime_forever: 0,
+			rtime_last_played: null,
+		},
+		{ appid: 4, name: "No time", playtime_forever: 0 },
+	];
+	globalThis.fetch = (input) => {
+		const url = new URL(String(input));
+		if (url.pathname.endsWith("/GetOwnedGames/v0001")) {
+			return Promise.resolve(
+				jsonResponse({ response: { game_count: 4, games } }),
+			);
+		}
+		if (url.pathname.endsWith("/GetRecentlyPlayedGames/v0001")) {
+			return Promise.resolve(
+				jsonResponse({
+					response: { total_count: 2, games: games.slice(0, 2) },
+				}),
+			);
+		}
+		throw new Error(`unexpected Steam request: ${url.pathname}`);
+	};
+	const { ctx, emittedRecords, skippedRecords } = makeContext([
+		"owned_games",
+		"recently_played_games",
+	]);
+
+	await steamCollect(ctx);
+
+	assert.equal(skippedRecords.length, 0, "every record must pass the schema");
+	for (const stream of ["owned_games", "recently_played_games"]) {
+		const byApp = new Map(
+			emittedRecords
+				.filter((record) => record.stream === stream)
+				.map((record) => [record.data.appid, record.data]),
+		);
+		assert.equal(byApp.get(1)?.last_played_at, "2009-02-13T23:31:30.000Z");
+		assert.equal(byApp.get(1)?.rtime_last_played, 1_234_567_890);
+		assert.equal(byApp.get(2)?.last_played_at, null);
+		assert.equal(byApp.get(2)?.rtime_last_played, 0);
+		if (stream === "owned_games") {
+			assert.equal(byApp.get(3)?.last_played_at, null);
+			assert.equal(byApp.get(3)?.rtime_last_played, null);
+			assert.equal(byApp.get(4)?.last_played_at, null);
+			assert.equal(byApp.get(4)?.rtime_last_played, null);
+		}
+	}
+});

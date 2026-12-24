@@ -675,7 +675,12 @@ test("collect: an outage partway keeps what was read and moves the cursor only o
 	});
 });
 
-test("collect: rows none of which parse mean COROS changed shape: source_unreadable, nothing emitted", async () => {
+const SHAPE_CHANGED = [
+	"source_unreadable",
+	{ action: "retry_on_connector_upgrade", retryable: false },
+];
+
+test("collect: a window whose every row is bad skips and keeps the cursor before it", async () => {
 	const data = fixtureData();
 	data.days = [{ happenDay: "20261108.5" }, { happenDay: "20261109.5" }];
 	const { page } = fakePage(corosApi(data));
@@ -684,13 +689,32 @@ test("collect: rows none of which parse mean COROS changed shape: source_unreada
 	});
 	await collectCorosBrowser(ctx, FAST, NOW);
 	assert.equal(records.length, 0);
-	assert.deepEqual(skipsOf(messages)[0]?.slice(0, 2), [
-		"daily_metrics",
-		"source_unreadable",
-	]);
+	assert.deepEqual(skipsOf(messages), [["daily_metrics", ...SHAPE_CHANGED]]);
+	assert.ok(messages.some((m) => m.type === "PROGRESS" && m.count === 2));
+	// The empty windows before it advance; the one holding the bad rows does not.
+	assert.deepEqual(statesOf(messages).daily_metrics, {
+		v: 1,
+		floor: "2026-05-14",
+		next_day: "2026-10-29",
+	});
 });
 
-test("collect: one unreadable row among good ones is counted, not emitted", async () => {
+test("collect: a renamed activity id field skips activities and keeps that history to reread", async () => {
+	const data = fixtureData();
+	data.activities = data.activities.map((row) => {
+		const { labelId, ...rest } = row as Record<string, unknown>;
+		return { ...rest, labelID: labelId };
+	});
+	const { page } = fakePage(corosApi(data));
+	const { ctx, messages, records } = context(page, { activities: undefined });
+	await collectCorosBrowser(ctx, FAST, NOW);
+	assert.deepEqual(idsOf(records, "activities"), []);
+	assert.deepEqual(skipsOf(messages), [["activities", ...SHAPE_CHANGED]]);
+	const cursor = statesOf(messages).activities as { next_day: string };
+	assert.ok(cursor.next_day < "2026-11-01", cursor.next_day);
+});
+
+test("collect: one unreadable row among good ones reports the bad row and advances through the good windows", async () => {
 	const data = fixtureData();
 	const base = data.activities[1] as Record<string, unknown>;
 	data.activities.push({ ...base, labelId: "476000000000000299", avgHr: 900 });
@@ -701,6 +725,37 @@ test("collect: one unreadable row among good ones is counted, not emitted", asyn
 	const progress = messages.find((m) => m.type === "PROGRESS");
 	assert.equal(progress?.type === "PROGRESS" && progress.count, 1);
 	assert.deepEqual(skipsOf(messages), []);
+	assert.deepEqual(statesOf(messages).activities, {
+		v: 1,
+		floor: "2016-01-01",
+		next_day: "2026-11-12",
+	});
+});
+
+test("collect: the next sync rereads a corrected row inside the overlap", async () => {
+	const data = fixtureData();
+	const activity = data.activities[1] as Record<string, unknown>;
+	const id = "476000000000000299";
+	data.activities.push({ ...activity, labelId: id, avgHr: 900 });
+	const { page } = fakePage(corosApi(data));
+	const first = context(page, { activities: undefined });
+	await collectCorosBrowser(first.ctx, FAST, NOW);
+	assert.ok(!idsOf(first.records, "activities").includes(id));
+	assert.ok(first.messages.some((m) => m.type === "PROGRESS" && m.count === 1));
+	const saved = statesOf(first.messages);
+	assert.deepEqual(saved.activities, {
+		v: 1,
+		floor: "2016-01-01",
+		next_day: "2026-11-12",
+	});
+
+	data.activities[data.activities.length - 1] = { ...activity, labelId: id };
+	const second = context(page, { activities: undefined }, saved);
+	await collectCorosBrowser(second.ctx, FAST, new Date("2026-11-11T18:00:00Z"));
+	assert.ok(idsOf(second.records, "activities").includes(id));
+	assert.ok(
+		!second.messages.some((m) => m.type === "PROGRESS" && m.count === 1),
+	);
 });
 
 test("collect: the request budget stops the run with source_limit_reached", async () => {
@@ -714,3 +769,165 @@ test("collect: the request budget stops the run with source_limit_reached", asyn
 		"source_limit_reached",
 	]);
 });
+
+test("collect: retries an empty nonterminal page once without advancing the cursor", async () => {
+	const data = fixtureData();
+	const base = data.activities[1] as Record<string, unknown>;
+	data.activities = Array.from({ length: 111 }, (_, i) => ({
+		...base,
+		labelId: `47600000000000${String(1000 + i)}`,
+		startTime: 1794151800 - i * 60,
+	}));
+	data.emptyActivityPage = 2;
+	const { page, paths } = fakePage(corosApi(data));
+	const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+	const { ctx, messages, records } = context(
+		page,
+		{ activities: undefined },
+		{ activities: saved },
+	);
+	await collectCorosBrowser(ctx, FAST, NOW);
+	assert.equal(paths.filter((p) => p.includes("pageNumber=2")).length, 2);
+	assert.ok(
+		skipsOf(messages).some(
+			([stream, reason]) =>
+				stream === "activities" && reason === "collection_interrupted",
+		),
+	);
+	assert.deepEqual(idsOf(records, "activities"), []);
+	assert.deepEqual(statesOf(messages).activities, saved);
+});
+
+test("collect: a shorter total on the retry cannot hide a later activity page", async () => {
+	const data = fixtureData();
+	const base = data.activities[1] as Record<string, unknown>;
+	data.activities = Array.from({ length: 111 }, (_, i) => ({
+		...base,
+		labelId: `47600000000000${String(1000 + i)}`,
+		startTime: 1794151800 - i * 60,
+	}));
+	let pageTwoReads = 0;
+	const api = corosApi(data, (_data, path) => {
+		const url = new URL(path, "https://teamapi.coros.com");
+		if (
+			url.pathname !== "/activity/query" ||
+			url.searchParams.get("pageNumber") !== "2"
+		)
+			return;
+		pageTwoReads += 1;
+		return {
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				result: "0000",
+				data: {
+					pageNumber: 2,
+					totalPage: pageTwoReads === 1 ? 3 : 2,
+					dataList: pageTwoReads === 1 ? [] : data.activities.slice(50, 100),
+				},
+			}),
+		};
+	});
+	const { page, paths } = fakePage(api);
+	const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+	const { ctx, records, messages } = context(
+		page,
+		{ activities: undefined },
+		{ activities: saved },
+	);
+	await collectCorosBrowser(ctx, FAST, NOW);
+	assert.equal(pageTwoReads, 2);
+	assert.ok(paths.some((path) => path.includes("pageNumber=3")));
+	assert.equal(idsOf(records, "activities").length, 111);
+	assert.deepEqual(skipsOf(messages), []);
+});
+
+for (const totalPage of [2, 1, undefined]) {
+	test(`collect: an advertised empty final page with total ${String(totalPage)} retries and holds progress`, async () => {
+		const data = fixtureData();
+		const base = data.activities[1] as Record<string, unknown>;
+		data.activities = Array.from({ length: 51 }, (_, i) => ({
+			...base,
+			labelId: `47600000000000${String(1000 + i)}`,
+			startTime: 1794151800 - i * 60,
+		}));
+		const api = corosApi(data, (_data, path) => {
+			if (
+				!path.startsWith("/activity/query?") ||
+				!path.includes("pageNumber=2")
+			)
+				return;
+			return {
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					result: "0000",
+					data: { pageNumber: 2, totalPage, dataList: [] },
+				}),
+			};
+		});
+		const { page, paths } = fakePage(api);
+		const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+		const { ctx, messages, records } = context(
+			page,
+			{ activities: undefined },
+			{ activities: saved },
+		);
+		await collectCorosBrowser(ctx, FAST, NOW);
+		assert.equal(
+			paths.filter((path) => path.includes("pageNumber=2")).length,
+			2,
+			String(totalPage),
+		);
+		assert.deepEqual(skipsOf(messages), [
+			[
+				"activities",
+				"collection_interrupted",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		]);
+		assert.deepEqual(idsOf(records, "activities"), []);
+		assert.deepEqual(statesOf(messages).activities, saved);
+	});
+}
+
+for (const [rowCount, omitTotal] of [
+	[0, false],
+	[0, true],
+	[50, true],
+] as const) {
+	test(`collect: unadvertised empty page with ${rowCount} rows and omitted total=${omitTotal} is terminal`, async () => {
+		const data = fixtureData();
+		const base = data.activities[1] as Record<string, unknown>;
+		data.activities = Array.from({ length: rowCount }, (_, i) => ({
+			...base,
+			labelId: `47600000000000${String(1000 + i)}`,
+			startTime: 1794151800 - i * 60,
+		}));
+		const api = corosApi(data);
+		const { page, paths } = fakePage((path) => {
+			const answer = api(path);
+			if (!omitTotal || !path.startsWith("/activity/query?")) return answer;
+			const body = JSON.parse(answer.body) as { data: Record<string, unknown> };
+			delete body.data.totalPage;
+			return { ...answer, body: JSON.stringify(body) };
+		});
+		const { ctx, messages, records } = context(
+			page,
+			{ activities: undefined },
+			{ activities: { v: 1, floor: "2016-01-01", next_day: "2026-11-09" } },
+		);
+		await collectCorosBrowser(ctx, FAST, NOW);
+		assert.equal(
+			paths.filter((path) => path.startsWith("/activity/query?")).length,
+			rowCount === 0 ? 1 : 2,
+		);
+		assert.deepEqual(skipsOf(messages), []);
+		assert.equal(idsOf(records, "activities").length, rowCount);
+		assert.deepEqual(statesOf(messages).activities, {
+			v: 1,
+			floor: "2016-01-01",
+			next_day: "2026-11-12",
+		});
+	});
+}

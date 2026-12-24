@@ -32,6 +32,7 @@ import { createInterface } from "node:readline";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import {
 	buildDetailCoverageMessage,
+	type CollectContext,
 	type EmittedMessage,
 	type ProgressExtra,
 	runConnector,
@@ -880,11 +881,26 @@ async function emitAttachmentRecords(
 	};
 }
 
-function openWhatsAppCursors(state: Record<string, unknown>): WhatsAppCursors {
+function openWhatsAppCursors(
+	state: Record<string, unknown>,
+	isRecordSelected: CollectContext["isRecordSelected"],
+): WhatsAppCursors {
+	// The runtime withholds a record the grant leaves out. Pass it on without
+	// fingerprinting it, or a later sync that includes it would skip it as
+	// already sent.
+	const openCursor = (stream: keyof WhatsAppCursors): FingerprintCursor => {
+		const cursor = openFingerprintCursor(state[stream]);
+		return {
+			...cursor,
+			shouldEmit: (record) =>
+				!(isRecordSelected?.(stream, record) ?? true) ||
+				cursor.shouldEmit(record),
+		};
+	};
 	return {
-		attachments: openFingerprintCursor(state.attachments),
-		chats: openFingerprintCursor(state.chats),
-		messages: openFingerprintCursor(state.messages),
+		attachments: openCursor("attachments"),
+		chats: openCursor("chats"),
+		messages: openCursor("messages"),
 	};
 }
 
@@ -1351,7 +1367,14 @@ async function emitRequestedState(
 runConnector({
 	name: "whatsapp",
 	validateRecord,
-	async collect({ requested, state, emit, emitRecord, progress }) {
+	async collect({
+		requested,
+		state,
+		emit,
+		emitRecord,
+		isRecordSelected,
+		progress,
+	}) {
 		const importDir =
 			process.env.WHATSAPP_EXPORT_DIR ||
 			join(homedir(), ".pdpp/imports/whatsapp");
@@ -1363,7 +1386,7 @@ runConnector({
 		// unbounded churn downstream. The cursor skips records whose content has
 		// not changed and carries unchanged fingerprints forward into the next
 		// STATE write so they are not re-emitted on the following run either.
-		const cursors = openWhatsAppCursors(state);
+		const cursors = openWhatsAppCursors(state, isRecordSelected);
 		const identityCursor = openChatIdentityCursor(state);
 		const skipStream = firstRequestedStream(requested);
 		// One gap per run, across every chat export, not one per attachment.
@@ -1401,9 +1424,14 @@ runConnector({
 				continue;
 			}
 			const exportOrdinal = index + 1;
+			const exportSkips: Extract<EmittedMessage, { type: "SKIP_RESULT" }>[] =
+				[];
 			const { closeSource, result } = await parseExportFile(
 				f,
-				emit,
+				async (event) => {
+					if (event.type === "SKIP_RESULT") exportSkips.push(event);
+					else await emit(event);
+				},
 				progress,
 				exportOrdinal,
 				files.length,
@@ -1411,8 +1439,20 @@ runConnector({
 			);
 			if (!result) {
 				closeSource();
+				for (const skip of exportSkips) {
+					for (const stream of STREAM_PRIORITY) {
+						if (requested.has(stream)) {
+							await emit({
+								...skip,
+								stream,
+								recovery_hint: { action: "retry_by_runtime", retryable: true },
+							});
+						}
+					}
+				}
 				continue;
 			}
+			for (const skip of exportSkips) await emit(skip);
 			const { source, summary: chatSummary } = result;
 			try {
 				// Resolve this export's provisional (identityKey-derived) chatId
@@ -1471,6 +1511,7 @@ runConnector({
 			}
 		}
 
+		const inventoryComplete = importedExports === consideredExports;
 		// One chat record per successfully parsed export file: `importedExports`
 		// counts the files that yielded a chat, measured at the discovery walk
 		// above rather than from the emit count, so a steady-state run whose chats
@@ -1494,7 +1535,7 @@ runConnector({
 		// `totalMessages` is the parsed message count summed across exports
 		// (`parsed.messages.length`), not the emitted count — every parsed message
 		// is either emitted or suppressed as unchanged by the fingerprint cursor.
-		if (requested.has("messages")) {
+		if (inventoryComplete && requested.has("messages")) {
 			await emit(
 				buildDetailCoverageMessage({
 					stream: "messages",
@@ -1507,7 +1548,7 @@ runConnector({
 			);
 		}
 
-		if (requested.has("attachments")) {
+		if (inventoryComplete && requested.has("attachments")) {
 			await emit(
 				buildDetailCoverageMessage({
 					stream: "attachments",
@@ -1522,12 +1563,12 @@ runConnector({
 			);
 		}
 
-		// Drop fingerprints for chats/messages that disappeared from the export
-		// directory since the prior run (full-scan streams re-enumerate everything).
-		pruneRequestedCursors(requested, cursors);
-
-		// Emit STATE checkpoints so fingerprint maps survive into the next run.
-		await emitRequestedState(requested, cursors, identityCursor, emit);
+		// A rejected export may contain records in the prior fingerprint map.
+		// Leave the last complete STATE intact until every export was read.
+		if (inventoryComplete) {
+			pruneRequestedCursors(requested, cursors);
+			await emitRequestedState(requested, cursors, identityCursor, emit);
+		}
 		await progress(
 			`Finished WhatsApp import: ${importedExports} export(s), ${totalMessages} messages, ${totalAttachments} media file(s).`,
 			{

@@ -8,6 +8,7 @@
 import { safeTextPreview } from "@pdpp/connector-protocol/safe-text-preview";
 import type {
 	ContentPart,
+	JsonlObject,
 	ParsedFrontmatter,
 	SessionAccumulator,
 } from "./types.ts";
@@ -128,6 +129,53 @@ export function extractContent(obj: unknown): string | null {
 		return extractFromObject(obj as { content?: unknown; text?: unknown });
 	}
 	return null;
+}
+
+// User-type lines the CLI writes that no person typed.
+const MACHINE_USER_TEXT_RE =
+	/^(?:<(?:task-notification|local-command-stdout|local-command-stderr|command-name|command-message|command-args)>|\[Request interrupted by user(?: for tool use)?\]$)/;
+
+function isMachineUserText(obj: JsonlObject, text: string): boolean {
+	return obj.type === "user" && MACHINE_USER_TEXT_RE.test(text.trim());
+}
+
+/**
+ * The text a person would search for in a message record: the user's typed
+ * prompt or the assistant's text reply. Only `text` blocks (or a plain string
+ * body) count, so tool calls, tool results and thinking blocks yield null, and
+ * so do meta entries (`isMeta`), compaction summaries and other CLI-written
+ * user lines (command echoes, task notifications, interrupt markers).
+ */
+export function extractProse(obj: JsonlObject): string | null {
+	if (obj.isMeta === true || obj.isCompactSummary === true) {
+		return null;
+	}
+	if (obj.type !== "user" && obj.type !== "assistant") {
+		return null;
+	}
+	const body = (obj.message as { content?: unknown } | null | undefined)
+		?.content;
+	if (typeof body === "string") {
+		return isMachineUserText(obj, body)
+			? null
+			: textPreview(body, MESSAGE_CONTENT_PREVIEW_CHARS);
+	}
+	if (!Array.isArray(body)) {
+		return null;
+	}
+	const text = body
+		.map((part) => {
+			if (typeof part === "string") {
+				return part;
+			}
+			const block = part as ContentPart | null;
+			return block?.type === "text" ? (block.text ?? "") : "";
+		})
+		.filter(Boolean)
+		.join("\n");
+	return isMachineUserText(obj, text)
+		? null
+		: textPreview(text || null, MESSAGE_CONTENT_PREVIEW_CHARS);
 }
 
 // ─── Frontmatter parsing ────────────────────────────────────────────────
@@ -436,7 +484,20 @@ function buildModelUsageRecords(
 	);
 }
 
-const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** A real Gregorian calendar date in YYYY-MM-DD form, not just its shape:
+ * 2026-02-30 is unreadable, not a day activity happened on. */
+function isCalendarDate(value: string): boolean {
+	const match = YMD_RE.exec(value);
+	if (match === null) return false;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+	const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+	return month >= 1 && month <= 12 && day >= 1 && day <= (days[month - 1] ?? 0);
+}
 
 interface RawDailyActivity {
 	date?: unknown;
@@ -455,7 +516,7 @@ function buildDailyActivityRecords(
 	for (const raw of dailyActivity) {
 		const d = (raw ?? {}) as RawDailyActivity;
 		const date = readStr(d.date);
-		if (!(date && YMD_RE.test(date))) {
+		if (!(date && isCalendarDate(date))) {
 			continue;
 		}
 		out.push({
@@ -483,7 +544,7 @@ function buildDailyModelTokensRecords(
 	for (const raw of dailyModelTokens) {
 		const d = (raw ?? {}) as RawDailyModelTokens;
 		const date = readStr(d.date);
-		if (!(date && YMD_RE.test(date))) {
+		if (!(date && isCalendarDate(date))) {
 			continue;
 		}
 		const tokensByModel: Record<string, number> = {};

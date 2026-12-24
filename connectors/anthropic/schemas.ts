@@ -75,7 +75,7 @@ export const conversationsSchema = z.object({
 });
 
 /**
- * messages stream (manifest required: id, conversation_id). append_only,
+ * messages stream (manifest required: id, conversation_id). mutable_state,
  * cursor create_time. `content` is the full flattened message body ->
  * pdppSafeText. Capability map: messages[].{id,sender,parentId,createdAt,
  * updatedAt,content,attachments} -> {id,role,parent_id,create_time,
@@ -173,7 +173,9 @@ export const accountProfileSchema = z.object({
 	organization_id: idSchema,
 	full_name: encodedText.nullable(),
 	plan: encodedText.nullable(),
-	name_source: z.enum(["browser_menu", "users_json", "none"]),
+	// "account_api": the anthropic_live connector read it from /api/account.
+	// The export never emits it; declared so both share one contract.
+	name_source: z.enum(["browser_menu", "users_json", "account_api", "none"]),
 	metadata_status: z.enum([
 		"valid",
 		"absent",
