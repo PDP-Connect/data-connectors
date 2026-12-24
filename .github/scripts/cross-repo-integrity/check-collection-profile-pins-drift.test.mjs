@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { compareCollectionProfilePins } from "./check-collection-profile-pins-drift.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./check-collection-profile-pins-drift.mjs", import.meta.url));
-// A copy of data-connect's real pins file (data-connect@40dfeb5), kept so the CLI test reads
+// A copy of data-connect's real pins file (data-connect@3d2669fec), kept so the CLI test reads
 // the same file shape the workflow does without a data-connect checkout.
 const REAL_PINS_FILE = fileURLToPath(new URL("./fixtures/collection-profile-pins.generated.ts", import.meta.url));
 const PINS_RELATIVE_PATH = "packages/local-collector/src/generated/collection-profile-pins.generated.ts";
@@ -26,7 +26,7 @@ const inventory = [
 ];
 const pins = [
 	{ connectorId: "alpha", connectorKey: "alpha" },
-	{ connectorId: "beta", connectorKey: "beta-key" },
+	{ connectorId: "beta-key", connectorKey: "beta-key" },
 ];
 
 function compare(overrides = {}) {
@@ -41,14 +41,14 @@ test("a consistent registry, inventory and pin set passes and notes the excluded
 });
 
 test("rule a: a publishable registry connector without a pin fails", () => {
-	const { failures } = compare({ pins: pins.filter((pin) => pin.connectorId !== "beta") });
+	const { failures } = compare({ pins: pins.filter((pin) => pin.connectorId !== "beta-key") });
 	assert.equal(failures.length, 1);
 	assert.match(failures[0], /^beta: .*no Collection Profile pin/);
 });
 
 test("rule a: a pin whose connectorKey differs from the inventory fails", () => {
 	const { failures } = compare({
-		pins: [{ connectorId: "alpha", connectorKey: "alpha" }, { connectorId: "beta", connectorKey: "beta" }],
+		pins: [{ connectorId: "alpha", connectorKey: "alpha" }, { connectorId: "beta-key", connectorKey: "beta" }],
 	});
 	assert.equal(failures.length, 1);
 	assert.match(failures[0], /^beta: .*'beta'.*'beta-key'/);
@@ -71,6 +71,13 @@ test("rule d: a pin for a connector outside the registry fails", () => {
 	const { failures } = compare({ pins: [...pins, { connectorId: "unregistered", connectorKey: "unregistered" }] });
 	assert.equal(failures.length, 1);
 	assert.match(failures[0], /^unregistered: .*not declared in the collector registry/);
+});
+
+test("rule d: a pin under the connector's directory name fails", () => {
+	const { failures } = compare({ pins: [pins[0], { connectorId: "beta", connectorKey: "beta-key" }] });
+	assert.equal(failures.length, 2);
+	assert.match(failures[0], /^beta: .*no Collection Profile pin/);
+	assert.match(failures[1], /^beta: .*not declared in the collector registry/);
 });
 
 test("rule e: duplicate pins for one connector fail", () => {
