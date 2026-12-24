@@ -60,6 +60,7 @@ import { join } from "node:path";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	ACTIVITIES_CSV,
@@ -70,8 +71,8 @@ import {
 	type ActivityRecord,
 	buildActivityRecord,
 	type ColumnIndex,
-	resolveColumns,
 	canonicalStartCursor,
+	resolveColumns,
 	startIsAfter,
 	startIsBefore,
 	streamCsvRows,
@@ -88,7 +89,7 @@ const COLLECTION_SKIP_REASON: Record<CollectionReason, string> = {
 
 interface ActivitiesState {
 	last_start_time?: string;
-	seen_ids?: string[];
+	fingerprints?: Record<string, string>;
 }
 
 interface StravaState {
@@ -280,12 +281,10 @@ async function collectActivities(
 
 	const { source, exportedAt } = opened;
 	// Strava activities are mutable at source: owners rename them, correct the
-	// sport, and delete them. An incremental run keyed on start_time can never
-	// see any of that, because an edit does not move the activity in time. A
-	// full refresh is the owner asking for exactly that, so it must ignore the
-	// cursor and re-emit the archive whole — the stream is declared
-	// mutable_state and the primary key is stable, so the reader supersedes
-	// rather than duplicates.
+	// sport, and delete them. The stream is declared mutable_state and the
+	// primary key is stable, so a corrected activity supersedes the saved one
+	// rather than duplicating it. Deletions are not followed: an export may be
+	// older than what is saved, so a missing row does not prove one.
 	connectorDiagnostic("strava", "emit_start", {
 		stream: ACTIVITIES_STREAM,
 		source: fileName,
@@ -298,7 +297,12 @@ async function collectActivities(
 	});
 
 	let emitted = 0;
-	const seenIds = new Set<string>(state?.seen_ids ?? []);
+	// An activity is saved when it is new or differs from the saved one, whatever
+	// its date: an edit in Strava does not move it in time. When the file was made
+	// is not part of the activity. A full refresh starts from nothing.
+	const saved = openFingerprintCursor(fullRefresh ? undefined : state, {
+		excludeFromFingerprint: ["exported_at"],
+	});
 	let unreadable = 0;
 	// Rows a bounded import cannot place, because Activity Date gives no local day.
 	let unplaced = 0;
@@ -351,13 +355,9 @@ async function collectActivities(
 			if (isOutsideRequestedTimeRange(record.start_date_local, timeRange)) {
 				return;
 			}
-			// Identity is the stable activity id, not start time: an older or
-			// overlapping replacement export still imports its unique rows.
-			// A full refresh re-emits whole so source edits propagate.
-			if (!fullRefresh && seenIds.has(String(record.id))) {
+			if (!saved.shouldEmit({ ...record })) {
 				return;
 			}
-			seenIds.add(String(record.id));
 			// Apply the requested time range before emitRecord. The runtime repeats
 			// this guard so emitted activities obey the requested period.
 			await emitRecord(ACTIVITIES_STREAM, { ...record });
@@ -462,7 +462,7 @@ async function collectActivities(
 		// The range's contents cannot be proven: these activities may be in it.
 		await ctx.reportStreamFailure?.(
 			ACTIVITIES_STREAM,
-			`${String(unplaced)} row(s) in ${ACTIVITIES_CSV} have no local start day, so they cannot be placed in the requested time range and were not saved.`,
+			`${unplaced === 1 ? "1 activity in your Strava export does" : `${String(unplaced)} activities in your Strava export do`} not say your local date, so ${unplaced === 1 ? "it" : "they"} cannot be matched to your date range and ${unplaced === 1 ? "was" : "were"} not saved. Choose all dates and import again.`,
 		);
 	}
 
@@ -520,7 +520,7 @@ async function collectActivities(
 		type: "STATE",
 		stream: ACTIVITIES_STREAM,
 		cursor: {
-			seen_ids: [...seenIds],
+			fingerprints: saved.toState(),
 			last_start_time:
 				truncated || unreadable > 0 || unplaced > 0
 					? (since ?? null)

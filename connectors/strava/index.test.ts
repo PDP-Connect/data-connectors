@@ -309,7 +309,7 @@ test("a scoped import reports rows with no local day instead of completing", asy
 				[
 					[
 						"stream_collection_failed",
-						"2 row(s) in activities.csv have no local start day, so they cannot be placed in the requested time range and were not saved.",
+						"2 activities in your Strava export do not say your local date, so they cannot be matched to your date range and were not saved. Choose all dates and import again.",
 					],
 				],
 			);
@@ -393,6 +393,19 @@ test("a second run resumes from the cursor rather than re-reading everything", a
 	);
 });
 
+/** What a first import of `csv` saves for the next one. */
+async function savedState(csv: string): Promise<Record<string, unknown>> {
+	let cursor: Record<string, unknown> = {};
+	await withImportDir({ "activities.csv": csv }, async (dir) => {
+		const state = messagesOf(await run(dir), "STATE").at(-1) as
+			| { cursor?: Record<string, unknown> }
+			| undefined;
+		assert.ok(state?.cursor);
+		cursor = state.cursor;
+	});
+	return cursor;
+}
+
 test("incremental import keeps offset siblings and newly added same-instant activities", async () => {
 	const boundary = ROW_RIDE.replace("11385479491", "11385479492").replace(
 		"2024-06-01T06:00:00Z",
@@ -402,13 +415,14 @@ test("incremental import keeps offset siblings and newly added same-instant acti
 		"2024-06-01T06:00:00Z",
 		"2024-06-01T02:00:00Z",
 	);
+	const saved = await savedState(`${HEADER}\n${ROW_RUN}\n`);
 	await withImportDir(
 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${boundary}\n${later}\n` },
 		async (dir) => {
 			const result = await run(dir, {
 				activities: {
+					...saved,
 					last_start_time: "2024-06-01T06:00:00+05:00",
-					seen_ids: ["11385479490"],
 				},
 			});
 			const rows = recordsOf(result, "activities");
@@ -497,21 +511,15 @@ test("a truncated file DOES hold its cursor, because a remainder exists beyond i
 	);
 });
 
-test("a full refresh ignores the cursor, so edits at source can propagate", async () => {
+test("a full refresh reads every activity again, changed or not", async () => {
+	const saved = await savedState(`${HEADER}\n${ROW_RUN}\n`);
 	await withImportDir(
 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
 		async (dir) => {
-			const state = {
-				activities: {
-					last_start_time: "2024-06-01T06:00:00Z",
-					seen_ids: ["11385479490"],
-				},
-			};
-			// Incremental: only the activity at the cursor's own instant is read again.
+			const state = { activities: saved };
+			// Incremental: only the activity that is not saved yet.
 			assert.equal(recordsOf(await run(dir, state), "activities").length, 1);
-			// Full refresh: the owner is asking for the archive re-read whole,
-			// which is the only way a renamed or re-typed activity ever reaches a
-			// reader — an edit does not move the activity in time.
+			// Full refresh: the owner is asking for the archive re-read whole.
 			const refreshed = await runFullRefresh(dir, state);
 			assert.equal(recordsOf(refreshed, "activities").length, 2);
 		},
@@ -538,15 +546,11 @@ test("an empty import directory asks for the archive instead of reporting succes
 });
 
 test("a replacement export imports an older unique activity and replaying it imports nothing new", async () => {
+	const saved = await savedState(`${HEADER}\n${ROW_RIDE}\n`);
 	await withImportDir(
 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
 		async (dir) => {
-			const first = await run(dir, {
-				activities: {
-					last_start_time: "2024-06-01T06:00:00Z",
-					seen_ids: ["11385479491"],
-				},
-			});
+			const first = await run(dir, { activities: saved });
 			assert.deepEqual(
 				recordsOf(first, "activities").map((r) => String(r.id)),
 				["11385479490"],
@@ -556,6 +560,25 @@ test("a replacement export imports an older unique activity and replaying it imp
 				| undefined;
 			const replay = await run(dir, { activities: state?.cursor });
 			assert.equal(recordsOf(replay, "activities").length, 0);
+		},
+	);
+});
+
+test("a newer export corrects an older activity and leaves the others alone", async () => {
+	const saved = await savedState(`${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n`);
+	const corrected = ROW_RUN.replace(",Run,", ",Hike,");
+	assert.notEqual(corrected, ROW_RUN);
+	await withImportDir(
+		{ "activities.csv": `${HEADER}\n${corrected}\n${ROW_RIDE}\n` },
+		async (dir) => {
+			const rows = recordsOf(
+				await run(dir, { activities: saved }),
+				"activities",
+			);
+			assert.deepEqual(
+				rows.map((row) => [row.id, row.activity_type]),
+				[["11385479490", "Hike"]],
+			);
 		},
 	);
 });
