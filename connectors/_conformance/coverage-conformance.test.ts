@@ -659,6 +659,68 @@ test("ratchet: every unexercised required stream is a deliberate, checked-in ent
 // or the ENVELOPE DERIVATION are broken, independent of whether any one
 // connector currently passes the aggregate gate above.
 
+test("capability: Venmo proves the complete synthetic profile, friends and transaction inventories", async () => {
+	const driver = CONNECTOR_DRIVERS.venmo;
+	assert.ok(driver, "no driver registered for venmo");
+	assert.deepEqual(driver.coveredStreams, [
+		"profile",
+		"friends",
+		"transactions",
+	]);
+	const result = await driver.run();
+	assert.ok(result.exercised, "Venmo coverage fixture must execute");
+	const manifest = readManifest("venmo");
+	assert.ok(manifest, "manifest missing for venmo");
+	for (const [stream, expected] of Object.entries({
+		profile: 1,
+		friends: 3,
+		transactions: 3,
+	})) {
+		const envelope = envelopeForDriverResult(result, stream);
+		assert.equal(result.enumeratedCounts?.[stream], expected, stream);
+		assert.equal(envelope.collected, expected, stream);
+		assert.equal(envelope.considered, expected, stream);
+		assert.equal(envelope.covered, expected, stream);
+		assert.equal(envelope.skipped, null, stream);
+		assert.equal(
+			evaluateDriverStream(result, manifest, stream).proven,
+			true,
+			stream,
+		);
+	}
+});
+
+test("capability: Venmo's transaction limit defers unfinished coverage", async () => {
+	const { runDeferredCoverageDriver } = await import(
+		"../venmo/coverage-driver.ts"
+	);
+	const { MAX_TRANSACTION_PAGES } = await import("../venmo/index.ts");
+	const result = await runDeferredCoverageDriver();
+	assert.ok(result.exercised, "Venmo deferred coverage fixture must execute");
+	const manifest = readManifest("venmo");
+	assert.ok(manifest, "manifest missing for venmo");
+	const envelope = envelopeForDriverResult(result, "transactions");
+	assert.equal(result.enumeratedCounts?.transactions, MAX_TRANSACTION_PAGES);
+	assert.equal(envelope.collected, MAX_TRANSACTION_PAGES);
+	assert.equal(envelope.covered, MAX_TRANSACTION_PAGES);
+	assert.equal(envelope.considered, MAX_TRANSACTION_PAGES + 1);
+	assert.equal(envelope.skipped?.reason, "transactions_deferred");
+	const skip = result.messages.find(
+		(message) =>
+			message.type === "SKIP_RESULT" && message.stream === "transactions",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.equal(
+		evaluateDriverStream(result, manifest, "transactions").proven,
+		false,
+		"unfinished transaction history must not prove coverage",
+	);
+});
+
 test("capability: Amazon's real emitOrdersCoverage path proves under the shared oracle for a nonzero 'orders' run", async () => {
 	const { envelope, verdict } = await runAndEvaluate(
 		CONNECTOR_DRIVERS.amazon,
