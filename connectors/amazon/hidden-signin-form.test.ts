@@ -53,7 +53,7 @@ async function scrape(html: string): Promise<{
 		assert(store);
 		const emitted: EmittedMessage[] = [];
 		try {
-			const orders = await scrapeListPage(
+			const { orders } = await scrapeListPage(
 				page as unknown as Page,
 				null,
 				2026,

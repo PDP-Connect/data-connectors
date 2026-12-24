@@ -286,6 +286,24 @@ test("countOrderCardsWithoutOrderId: counts a card with no .yohtmlc-order-id tha
 	assert.equal(countOrderCardsWithoutOrderId(html), 1);
 });
 
+test("order cards: a product row in the card style is not an order, and a nested card is one order", () => {
+	const page = (cards: string): string =>
+		`<!doctype html><html><body><div id="ordersContainer">${cards}</div></body></html>`;
+	const buyAgain =
+		'<div class="order-card"><h2>Buy it again</h2><a href="/dp/B000000001">Widget</a></div>';
+	assert.equal(
+		countOrderCardsWithoutOrderId(page(NORMAL_CARD_HTML + buyAgain)),
+		0,
+	);
+	const nested = page(`<div class="order-card">${NORMAL_CARD_HTML}</div>`);
+	assert.equal(parseOrdersListDom(nested).length, 1);
+	assert.equal(countOrderCardsWithoutOrderId(nested), 0);
+	// A card whose content did not load still carries the order marker.
+	const notLoaded =
+		'<div class="order-card" data-csa-c-slot-id="amzn1.yourorders.order-card.1"></div>';
+	assert.equal(countOrderCardsWithoutOrderId(page(notLoaded)), 1);
+});
+
 test("parseOrdersListDom: local real fixture parses ≥5 orders with ids + dates", {
 	skip: !existsSync(LOCAL_RAW_DIR),
 }, () => {
