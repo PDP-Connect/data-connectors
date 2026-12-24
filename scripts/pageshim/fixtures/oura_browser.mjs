@@ -14,11 +14,15 @@ const appPage = (withToken = loggedIn) => html(withToken
 	? `<script>localStorage.setItem('vana:oura-connector:token', ${JSON.stringify(JSON.stringify(token))})</script>`
 	: "");
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+// The connector reads the last 89 days, so the data follows today: with a fixed date these tests stop passing after 89 days.
+const daysAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+export const FIXTURE_DAY = daysAgo(2);
+const FIXTURE_EVE = daysAgo(3);
 const DATA = {
-	sleep: [{ id: id(101), day: "2026-09-23", type: "long_sleep", bedtime_start: "2026-09-22T22:00:00+00:00", bedtime_end: "2026-09-23T06:00:00+00:00", total_sleep_duration: 28000, awake_time: 1200, deep_sleep_duration: 7200, light_sleep_duration: 12300, rem_sleep_duration: 8500, time_in_bed: 29000, efficiency: 96, latency: 500, average_heart_rate: 58, average_hrv: 42, lowest_heart_rate: 51, average_breath: 14, restless_periods: 3 }],
-	daily_sleep: [{ id: id(201), day: "2026-09-23", score: 88, timestamp: "2026-09-23T08:15:00+00:00", contributors: { efficiency: 91 } }],
-	daily_readiness: [{ id: id(301), day: "2026-09-23", score: 82, timestamp: "2026-09-23T08:15:00+00:00", temperature_deviation: 0.2, temperature_trend_deviation: 0.1, contributors: { recovery_index: 78 } }],
-	daily_activity: [{ id: id(401), day: "2026-09-23", score: 76, timestamp: "2026-09-23T08:15:00+00:00", steps: 7200, active_calories: 250, total_calories: 1800, equivalent_walking_distance: 3800, high_activity_time: 1000, medium_activity_time: 2000, low_activity_time: 3000, sedentary_time: 4000, resting_time: 5000, inactivity_alerts: 2, contributors: { stay_active: 80 } }],
+	sleep: [{ id: id(101), day: FIXTURE_DAY, type: "long_sleep", bedtime_start: `${FIXTURE_EVE}T22:00:00+00:00`, bedtime_end: `${FIXTURE_DAY}T06:00:00+00:00`, total_sleep_duration: 28000, awake_time: 1200, deep_sleep_duration: 7200, light_sleep_duration: 12300, rem_sleep_duration: 8500, time_in_bed: 29000, efficiency: 96, latency: 500, average_heart_rate: 58, average_hrv: 42, lowest_heart_rate: 51, average_breath: 14, restless_periods: 3 }],
+	daily_sleep: [{ id: id(201), day: FIXTURE_DAY, score: 88, timestamp: `${FIXTURE_DAY}T08:15:00+00:00`, contributors: { efficiency: 91 } }],
+	daily_readiness: [{ id: id(301), day: FIXTURE_DAY, score: 82, timestamp: `${FIXTURE_DAY}T08:15:00+00:00`, temperature_deviation: 0.2, temperature_trend_deviation: 0.1, contributors: { recovery_index: 78 } }],
+	daily_activity: [{ id: id(401), day: FIXTURE_DAY, score: 76, timestamp: `${FIXTURE_DAY}T08:15:00+00:00`, steps: 7200, active_calories: 250, total_calories: 1800, equivalent_walking_distance: 3800, high_activity_time: 1000, medium_activity_time: 2000, low_activity_time: 3000, sedentary_time: 4000, resting_time: 5000, inactivity_alerts: 2, contributors: { stay_active: 80 } }],
 };
 export const setLoggedIn = async (value, page) => {
 	loggedIn = value;

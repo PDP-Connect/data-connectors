@@ -35,6 +35,9 @@
  */
 
 import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
 	assertUserFacingProgress,
@@ -59,11 +62,13 @@ import {
 	type LineEmitDeps,
 	makeRolloutParseState,
 	processRolloutLine,
+	readFullTextFile,
 	readPriorFileCursors,
 	readPriorThreadFingerprints,
 	shouldDeferActiveRolloutFile,
 	shouldReemitThreadSession,
 } from "./index.ts";
+import { buildRuleRecord, splitRulesLines } from "./parsers.ts";
 import type {
 	RolloutAggregate,
 	RolloutFileCursor,
@@ -483,19 +488,20 @@ test("processRolloutLine: an unpaired function_call still flushes once at EOF (n
 	assert.equal(state.pendingCalls.size, 0, "flush clears the map");
 });
 
-test("processRolloutLine: offset-zero replay caps unmatched function_calls", () => {
+test("processRolloutLine: more than 1024 pending calls pair with outputs arriving last, earliest included", () => {
 	const { deps, emitted } = makeHarness({ requested: ["function_calls"] });
 	const state = makeRolloutParseState();
 	processRolloutLine({
-		obj: sessionMetaLine("sess-unmatched"),
+		obj: sessionMetaLine("sess-many-pending"),
 		state,
 		deps,
 		file: "rollout-replay.jsonl",
 	});
-
 	const calls = 1100;
+	const rawIds: string[] = [];
 	for (let i = 0; i < calls; i += 1) {
 		const callId = `call_${String(i).padStart(24, "0")}`;
+		rawIds.push(callId);
 		processRolloutLine({
 			obj: functionCallLine(callId, "shell", `echo ${i}`),
 			state,
@@ -503,98 +509,94 @@ test("processRolloutLine: offset-zero replay caps unmatched function_calls", () 
 			file: "rollout-replay.jsonl",
 		});
 		assert.ok(
-			state.pendingCalls.size <= 1024,
-			"pending calls stay bounded during full replay",
+			state.pendingCalls.inMemorySize <= 1024,
+			"in-memory pending window stays bounded; the rest spills keyed by call id",
 		);
 	}
-
-	const emittedBeforeFlush = emitted.filter(
-		(r) => r.stream === "function_calls",
-	);
+	assert.equal(state.pendingCalls.size, calls, "no pending call was evicted");
 	assert.equal(
-		emittedBeforeFlush.length,
-		calls - 1024,
-		"oldest unmatched calls are emitted before EOF",
-	);
-	assert.equal(
-		state.pendingCalls.size,
-		1024,
-		"only the bounded pending window remains before EOF",
-	);
-
-	flushPendingCalls(state, deps);
-	const emittedAfterFlush = emitted.filter(
-		(r) => r.stream === "function_calls",
-	);
-	assert.equal(
-		emittedAfterFlush.length,
-		calls,
-		"EOF flush emits the remaining unmatched calls exactly once",
-	);
-	assert.equal(
-		state.pendingCalls.size,
+		emitted.filter((r) => r.stream === "function_calls").length,
 		0,
-		"flush clears the bounded pending window",
+		"nothing is emitted unpaired before its output arrives",
 	);
-});
-
-test("processRolloutLine: an output for an evicted pending call lands as output-only fallback", () => {
-	const { deps, emitted } = makeHarness({ requested: ["function_calls"] });
-	const state = makeRolloutParseState();
-	processRolloutLine({
-		obj: sessionMetaLine("sess-evicted-output"),
-		state,
-		deps,
-		file: "rollout-replay.jsonl",
-	});
-
-	for (let i = 0; i < 1025; i += 1) {
+	// Outputs arrive in reverse order: the earliest call's output is last.
+	for (let i = calls - 1; i >= 0; i -= 1) {
 		processRolloutLine({
-			obj: functionCallLine(`call_${i}`, "shell", `echo ${i}`),
+			obj: functionCallOutputLine(rawIds[i] as string, `out ${i}`),
 			state,
 			deps,
 			file: "rollout-replay.jsonl",
 		});
 	}
-
-	const evicted = emitted
-		.filter((r) => r.stream === "function_calls")
-		.find((r) => r.data.call_id === "call_0");
-	assert.ok(
-		evicted,
-		"the oldest call is emitted before EOF when the pending window fills",
+	flushPendingCalls(state, deps);
+	const projected = emitted.filter((r) => r.stream === "function_calls");
+	assert.equal(projected.length, calls, "raw and projected counts agree");
+	assert.equal(state.functionCallCount, calls);
+	assert.deepEqual(
+		new Set(projected.map((r) => r.data.id)),
+		new Set(rawIds),
+		"raw and projected ids agree",
 	);
-	assert.equal(
-		evicted.data.output_preview,
-		null,
-		"the evicted call has not seen its output yet",
-	);
+	for (const [i, callId] of rawIds.entries()) {
+		const record = projected.find((r) => r.data.call_id === callId);
+		assert.equal(record?.data.name, "shell", `call ${i} kept its metadata`);
+		assert.equal(record?.data.arguments, `echo ${i}`);
+		assert.equal(record?.data.output_preview, `out ${i}`, `call ${i} paired`);
+	}
+	assert.equal(state.pendingCalls.size, 0);
+});
 
+test("processRolloutLine: arguments longer than 2000 characters are kept complete", () => {
+	const { deps, emitted } = makeHarness({ requested: ["function_calls"] });
+	const state = makeRolloutParseState();
+	const args = `{"cmd":"${"a".repeat(3000)}"}`;
 	processRolloutLine({
-		obj: functionCallOutputLine("call_0", "late output"),
+		obj: sessionMetaLine("sess-long-args"),
 		state,
 		deps,
-		file: "rollout-replay.jsonl",
+		file: "r.jsonl",
 	});
+	processRolloutLine({
+		obj: functionCallLine("call_long_args", "shell", args),
+		state,
+		deps,
+		file: "r.jsonl",
+	});
+	processRolloutLine({
+		obj: functionCallOutputLine("call_long_args", "done"),
+		state,
+		deps,
+		file: "r.jsonl",
+	});
+	const calls = emitted.filter((r) => r.stream === "function_calls");
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0]?.data.arguments, args);
+});
 
-	const call0 = emitted.filter(
-		(r) => r.stream === "function_calls" && r.data.call_id === "call_0",
+test("readFullTextFile: a multibyte character straddling 64 KiB survives and the valid rule after it is read", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-codex-rules-"));
+	const path = join(dir, "example.rules");
+	// Pad so the two-byte "é" starts at byte 65535: its second byte is the
+	// first byte past a 64 KiB boundary. A following valid rule must still land.
+	const longRule = `${"p".repeat(64 * 1024 - 1)}\u00e9`;
+	const after = `prefix_rule(pattern=["ls"], decision="allow")`;
+	assert.equal(Buffer.byteLength(longRule), 64 * 1024 + 1);
+	await writeFile(path, `${longRule}\n${after}\n`, "utf8");
+	const text = await readFullTextFile(path);
+	assert.ok(text !== null);
+	const lines = splitRulesLines(text).filter(
+		(l) => l.trim() && !l.startsWith("#"),
 	);
-	assert.equal(
-		call0.length,
-		2,
-		"late output after eviction lands separately instead of being dropped",
-	);
-	assert.equal(
-		call0[1]?.data.name,
-		null,
-		"late output fallback cannot recreate evicted call metadata",
-	);
-	assert.equal(call0[1]?.data.output_preview, "late output");
-	assert.ok(
-		state.pendingCalls.size <= 1024,
-		"late output fallback does not regrow the pending window",
-	);
+	assert.deepEqual(lines, [longRule, after]);
+	const record = buildRuleRecord({
+		ruleset: "example",
+		line: lines[1] as string,
+		index: 1,
+		path,
+		mtime: 1,
+	});
+	assert.equal(record.rule_text, after);
+	assert.equal(record.id, "rules:example:1");
 });
 
 // ─── Invariant 5: source order is preserved across streams ──────────────────
