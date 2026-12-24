@@ -142,7 +142,7 @@ export interface SlackDataBlob {
 		threads_restricted_to?: { type?: string };
 	};
 	purpose?: { value?: string; creator?: string; last_set?: number };
-	reactions?: { name?: string; count?: number; users?: string[] }[];
+	reactions?: SlackReaction[];
 	real_name?: string;
 	reply_count?: number;
 	reply_users?: string[];
@@ -172,12 +172,19 @@ export interface SlackdumpRunResult {
 }
 
 export interface MessagesState {
+	/** Team and user this position belongs to (`slackAccountKey`). */
+	account?: string;
 	archive_dir?: string;
-	/** Last successful base-archive resume, keyed by its stable archive path. */
-	base_archive_resumed_at?: Record<string, string>;
 	channel_last_ts?: Record<string, string>;
+	/** Last completed daily check of the base archive, keyed by archive path. */
+	deep_checked_at?: Record<string, string>;
 	last_ts?: string | null;
 	observed_channel_ids?: string[];
+	/** True once an earlier sync saved another account's data under this
+	 * connection; only deleting that data ends it. */
+	other_account_data?: boolean;
+	/** Newest archive chunk already read, keyed by archive path. */
+	read_chunk_ids?: Record<string, number>;
 	/**
 	 * Last time (ISO timestamp) a scoped archive at this path had `slackdump
 	 * resume` actually invoked against it, keyed by archive path. Lets
@@ -209,11 +216,31 @@ export interface TimeRangeLike {
 	to?: string | null;
 }
 
+/** One emoji on a message. Slack may list fewer `users` than `count`. */
+export interface SlackReaction {
+	count?: number;
+	name?: string;
+	users?: string[];
+}
+
 // ─── Slack Web API response shapes (direct-API gap streams) ────────────
 // stars/user_groups/reminders/dm_read_states are not producible from the
 // slackdump archive (see openspec/changes/complete-slack-bundled-connector-coverage);
 // these shapes mirror the JSON `rusq/slack`'s Go client parses for the same
 // endpoints, permissive on optional fields per Slack's API conventions.
+
+export interface SlackAuthTestResponse {
+	error?: string;
+	ok: boolean;
+	team_id?: string;
+	user_id?: string;
+}
+
+export interface SlackReactionsGetResponse {
+	error?: string;
+	message?: { reactions?: SlackReaction[] };
+	ok: boolean;
+}
 
 export interface SlackApiError {
 	error?: string;

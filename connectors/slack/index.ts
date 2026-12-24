@@ -78,6 +78,7 @@ import {
 	buildDetailGap,
 	buildFullScanCoverageMessage,
 	type CollectContext,
+	createConnectorFailure,
 	type DetailGapMessage,
 	type DetailGapStartEntry,
 	type EmittedMessage,
@@ -89,6 +90,13 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	archiveHoldsOtherAccount,
+	channelsOwedInFull,
+	dropRepeatedArchiveRows,
+	newestMessageChunk,
+	slackAccountKey,
+} from "./archive-upkeep.ts";
 import {
 	buildCanvasRecord,
 	buildChannelCanvasIndex,
@@ -105,13 +113,13 @@ import {
 	buildUserGroupRecord,
 	buildUserRecord,
 	buildWorkspaceRecord,
+	countUnlistedReactions,
 	extractMessageTimeRange,
 	parseBlob,
 	parseMessageRow,
 	selectCommittedMaxTs,
 	toSlackTime,
 	tsToIso,
-	WORKSPACE_LIST_ARROW,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import {
@@ -119,6 +127,8 @@ import {
 	fetchAllStars,
 	fetchAllUserGroups,
 	fetchDmReadStates,
+	fetchMessageReactions,
+	fetchSlackAccount,
 	SLACK_API_RETRYABLE_FAILURE_RE,
 	SlackApiAuthError,
 } from "./slack-api.ts";
@@ -130,6 +140,7 @@ import type {
 	MessageRow,
 	MessagesState,
 	SlackdumpRunResult,
+	SlackReaction,
 	UserRow,
 	WorkspaceRow,
 } from "./types.ts";
@@ -190,6 +201,17 @@ function normalizeStringRecord(value: unknown): Record<string, string> {
 		}
 	}
 	return out;
+}
+
+function normalizeNumberRecord(value: unknown): Record<string, number> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return {};
+	}
+	return Object.fromEntries(
+		Object.entries(value).filter(
+			(entry): entry is [string, number] => typeof entry[1] === "number",
+		),
+	);
 }
 
 function normalizeStringArray(value: unknown): string[] {
@@ -929,30 +951,22 @@ export function runSlackdump(
 }
 
 /**
- * Ensure slackdump has the workspace credentials cached. Idempotent — running
- * `workspace new` with the same token is a no-op if the workspace already
- * exists.
+ * Save this connection's sign-in for slackdump, in a folder of its own that
+ * the caller removes. slackdump acts as whichever sign-in it finds saved, and
+ * by default keeps them in one folder per computer user: a renewed sign-in was
+ * then ignored, and another connection's sign-in could be used instead.
  */
-async function ensureWorkspaceCached({
-	token,
+async function signInSlackdump({
 	cookie,
 	env,
+	token,
 }: {
-	token: string;
 	cookie: string;
-	env: NodeJS.ProcessEnv;
+	env: NodeJS.ProcessEnv & { CACHE_DIR: string };
+	token: string;
 }): Promise<void> {
-	try {
-		const { stdout } = await runSlackdump(["workspace", "list"], {
-			env,
-			timeoutMs: 10_000,
-		});
-		if (WORKSPACE_LIST_ARROW.test(stdout)) {
-			return;
-		}
-	} catch {
-		/* fall through to register */
-	}
+	await rm(env.CACHE_DIR, { force: true, recursive: true });
+	await mkdir(env.CACHE_DIR, { mode: 0o700, recursive: true });
 	await runSlackdump(
 		["workspace", "new", "-token", token, "-cookie", cookie, "-no-encryption"],
 		{
@@ -960,6 +974,40 @@ async function ensureWorkspaceCached({
 			timeoutMs: 30_000,
 		},
 	);
+}
+
+const SLACKDUMP_SIGN_IN_FAILURE_RE =
+	/slackdump_exit_4\b|\b(?:invalid_auth|not_authed|token_revoked|token_expired|account_inactive)\b/;
+
+function isSlackSignInFailure(error: unknown): boolean {
+	return (
+		error instanceof SlackApiAuthError ||
+		(error instanceof Error && SLACKDUMP_SIGN_IN_FAILURE_RE.test(error.message))
+	);
+}
+
+function slackSignInFailure(cause: unknown): Error {
+	return createConnectorFailure(
+		"slack_sign_in_rejected",
+		"Slack no longer accepts the saved sign-in. Sign in to Slack in your browser and enter the new token and cookie.",
+		{
+			cause,
+			recoveryHint: { action: "refresh_credentials", retryable: false },
+			retryable: false,
+		},
+	);
+}
+
+/** Which Slack account the given sign-in belongs to. */
+async function resolveAccountKey(
+	token: string,
+	cookie: string,
+): Promise<string> {
+	try {
+		return slackAccountKey(await fetchSlackAccount(token, cookie));
+	} catch (error) {
+		throw isSlackSignInFailure(error) ? slackSignInFailure(error) : error;
+	}
 }
 
 // ─── Option parsing / credentials ──────────────────────────────────────
@@ -1150,8 +1198,14 @@ interface ArchivePaths {
 // deployment does NOT persist — every container replacement restarted the sync
 // from zero. It now sits under the shared deployment-owned artifact root
 // (src/connector-artifact-root.ts), which lands inside /var/lib/pdpp on Core.
-function resolveArchivePaths(workspace: string): ArchivePaths {
-	const resolved = resolveConnectorArtifactDir("slack", [workspace]);
+function resolveArchivePaths(
+	workspace: string,
+	accountKey?: string,
+): ArchivePaths {
+	const resolved = resolveConnectorArtifactDir(
+		"slack",
+		accountKey === undefined ? [workspace] : [workspace, accountKey],
+	);
 	const archivePath = join(resolved.root, "archive");
 	// default DB name under the archive dir
 	const sqlitePath = join(archivePath, "slackdump.sqlite");
@@ -1240,6 +1294,67 @@ function resolveScopedArchivePaths(
 	};
 }
 
+/**
+ * The archive folder this account may use. The workspace folder is shared by
+ * every connection to that workspace name; when anything in it was downloaded
+ * by another account, this account gets a folder of its own inside it. The
+ * other account's files are neither read nor changed.
+ */
+function resolveAccountArchivePaths(
+	workspace: string,
+	accountKey: string | undefined,
+): ArchivePaths {
+	const shared = resolveArchivePaths(workspace);
+	if (accountKey === undefined) {
+		return shared;
+	}
+	const own = resolveArchivePaths(workspace, accountKey);
+	return existsSync(own.dumpDir) ||
+		[shared, ...listExistingScopedArchivePaths(shared)].some((paths) =>
+			archiveHoldsOtherAccount(paths.sqlitePath, accountKey),
+		)
+		? own
+		: shared;
+}
+
+/**
+ * Whether what this connection saved so far came, in part or whole, from
+ * another Slack account.
+ */
+function savedFromOtherAccount(
+	messagesState: MessagesState | undefined,
+	accountKey: string | undefined,
+): boolean {
+	if (messagesState === undefined || accountKey === undefined) {
+		return false;
+	}
+	if (messagesState.account !== undefined) {
+		return messagesState.account !== accountKey;
+	}
+	return (
+		messagesState.archive_dir !== undefined &&
+		archiveHoldsOtherAccount(
+			join(messagesState.archive_dir, "slackdump.sqlite"),
+			accountKey,
+		)
+	);
+}
+
+async function emitOtherAccountDataNotice(
+	emit: CollectContext["emit"],
+): Promise<void> {
+	await emit({
+		type: "SKIP_RESULT",
+		stream: "messages",
+		reason: "other_account_data_stored",
+		message:
+			"Earlier syncs saved messages from a different Slack account under this connection. " +
+			"This sync and later ones save only your own. To remove the other account's messages, " +
+			"delete this Slack connection together with its saved data, then connect Slack again.",
+		recovery_hint: { action: "manual_action_required", retryable: false },
+	});
+}
+
 interface SelectedScopedArchive {
 	channelIds: readonly string[];
 	paths: ArchivePaths;
@@ -1325,6 +1440,7 @@ function mergeMessagesPassResults(
 	right: MessagesPassResult,
 ): MessagesPassResult {
 	return {
+		allRowsSettled: left.allRowsSettled && right.allRowsSettled,
 		channelMaxTs: selectCommittedChannelLastTs(
 			left.channelMaxTs,
 			right.channelMaxTs,
@@ -1382,6 +1498,7 @@ interface MessageSourceCacheReconciliation {
 	scopedArchives: SelectedScopedArchive[];
 }
 
+// For the scoped archives of channels missing from the main one:
 // `resume -lookback pNd` cannot discover a message older than `now - N days`
 // no matter how often it runs — the window is fixed by the flag, not by
 // invocation frequency. So re-invoking it more often than once per lookback
@@ -1407,56 +1524,6 @@ function archiveDueForResume(
 	const elapsedMs = now - last;
 	const lookbackMs = lookbackDays * 24 * 60 * 60 * 1000;
 	return elapsedMs >= lookbackMs;
-}
-
-// One-time upgrade compatibility: `base_archive_resumed_at` did not exist
-// before this throttle shipped, so a connection whose base archive already
-// completed a real resume under the OLD code has no entry for it — and
-// `archiveDueForResume` treats "no entry" as "due", which replays the entire
-// base archive on the very first post-upgrade run (the live defect this
-// function exists to close). Deriving a synthetic timestamp is only safe
-// when prior STATE proves an ACTUAL completed base-archive resume, not mere
-// archive presence: `emitStateCheckpoints` (and its pre-this-change
-// predecessor) writes `last_ts`/`channel_last_ts` into `messages` STATE only
-// after a run reaches its normal durable-commit path — a failed or
-// interrupted run commits no STATE at all (see
-// "a failed base archive resume remains owed and retries successfully on
-// the next run"), so an on-disk archive with no such committed fact is
-// exactly the interrupted/failed case this must NOT treat as done. Requiring
-// `priorArchive === archivePath` additionally ties the proof to the base
-// archive's own resolved identity, not a stale or differently-scoped path.
-// The derived value is `nowIso` (this run counts as the fact-finding run
-// itself, not a backdated resume) so the very next scheduled run is
-// immediately throttled, while a genuine resume is still due again after one
-// full lookback window from here — the same lossless cadence a real resume
-// timestamp would produce, applied one run later than an already-migrated
-// connection would see it.
-function deriveMigratedBaseArchiveResumedAt(deps: {
-	archivePath: string;
-	isUnscopedMessageBoundary: boolean;
-	messagesState: MessagesState | undefined;
-	nowIso: string;
-	priorArchive: string | undefined;
-}): string | undefined {
-	const {
-		archivePath,
-		isUnscopedMessageBoundary,
-		messagesState,
-		nowIso: nowIsoValue,
-		priorArchive,
-	} = deps;
-	if (!isUnscopedMessageBoundary) {
-		return;
-	}
-	if (priorArchive !== archivePath) {
-		return;
-	}
-	const provenPriorSuccess = Boolean(
-		messagesState?.last_ts ||
-			Object.keys(normalizeStringRecord(messagesState?.channel_last_ts))
-				.length > 0,
-	);
-	return provenPriorSuccess ? nowIsoValue : undefined;
 }
 
 // A failed resume must surface as durable, governor-paced recovery evidence
@@ -1545,6 +1612,7 @@ async function refreshScopedArchive(
 			archivePath: archive.paths.archivePath,
 			childEnv,
 			cookie,
+			deep: true,
 			opts,
 			positionalChannels: [...archive.channelIds],
 			priorArchive: undefined,
@@ -1619,6 +1687,7 @@ async function repairMissingScopedArchive(
 			archivePath: repairPaths.archivePath,
 			childEnv,
 			cookie,
+			deep: true,
 			opts,
 			positionalChannels: [...missingChannelIds],
 			priorArchive: undefined,
@@ -1953,10 +2022,26 @@ function messageFamilyRequestedOnly(
 	) as CollectContext["requested"];
 }
 
+/**
+ * How far an archive was read before. Zero (read everything once more) for an
+ * archive never read this way, and for one rebuilt since, whose chunk ids
+ * started again.
+ */
+function priorReadChunkId(
+	readChunkIds: Record<string, number>,
+	archivePath: string,
+	newestChunkId: number,
+): number {
+	const prior = readChunkIds[archivePath] ?? 0;
+	return prior > newestChunkId ? 0 : prior;
+}
+
 async function mergeScopedMessageArchivePasses(deps: {
 	credentials: SlackCredentials;
 	emit: CollectContext["emit"];
 	messageResult: MessagesPassResult;
+	/** Advanced for each archive read to its end. */
+	readChunkIds: Record<string, number>;
 	requested: CollectContext["requested"];
 	scopedArchives: readonly SelectedScopedArchive[];
 	state: CollectContext["state"];
@@ -1978,20 +2063,28 @@ async function mergeScopedMessageArchivePasses(deps: {
 			readOnly: true,
 		});
 		try {
-			merged = mergeMessagesPassResults(
-				merged,
-				await runRequestedStreams(
-					{ ...deps.streamDeps, db: scopedDb, requested },
-					deps.state,
-					deps.credentials,
-					deps.emit,
-					{
-						allowLegacyMessageCursorFallback: false,
-						ignoreMessageChannelCursors: false,
-						sinceTs: sinceTs ?? null,
-					},
-				),
+			const { archivePath } = archive.paths;
+			const newestChunkId = newestMessageChunk(scopedDb);
+			const result = await runRequestedStreams(
+				{ ...deps.streamDeps, db: scopedDb, requested },
+				deps.state,
+				deps.credentials,
+				deps.emit,
+				{
+					afterChunkId: priorReadChunkId(
+						deps.readChunkIds,
+						archivePath,
+						newestChunkId,
+					),
+					allowLegacyMessageCursorFallback: false,
+					ignoreMessageChannelCursors: false,
+					sinceTs: sinceTs ?? null,
+				},
 			);
+			if (result.allRowsSettled) {
+				deps.readChunkIds[archivePath] = newestChunkId;
+			}
+			merged = mergeMessagesPassResults(merged, result);
 		} finally {
 			scopedDb.close();
 		}
@@ -2227,6 +2320,8 @@ interface RunArchiveDeps {
 	apiConfigPath: string;
 	archivePath: string;
 	childEnv: NodeJS.ProcessEnv;
+	/** The daily, wider form of a resume. See `buildResumeArgs`. */
+	deep: boolean;
 	opts: SlackOpts;
 	positionalChannels: string[];
 	priorArchive: string | undefined;
@@ -2236,6 +2331,78 @@ interface RunArchiveDeps {
 	timeFrom: string | null;
 	timeTo: string | null;
 	useResume: boolean;
+}
+
+const SLACK_CONVERSATION_ID_RE = /^[CDG][A-Z0-9]+$/;
+
+/** Every conversation Slack lists for this account now (one request per 100). */
+async function listSlackChannels(
+	env: NodeJS.ProcessEnv,
+	apiConfigPath: string,
+	memberOnly: boolean,
+): Promise<string[]> {
+	const { stdout } = await runSlackdump(
+		[
+			"list",
+			"channels",
+			"-no-encryption",
+			"-api-config",
+			apiConfigPath,
+			"-b",
+			"-no-json",
+			...(memberOnly ? ["-member-only"] : []),
+		],
+		{ env, timeoutMs: 60 * 60 * 1000 },
+	);
+	return stdout
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => SLACK_CONVERSATION_ID_RE.test(line));
+}
+
+// Under a day, so that a daily sync starting a little early still does it.
+const DEEP_CHECK_INTERVAL_DAYS = 20 / 24;
+const REGULAR_LOOKBACK_DAYS = 1;
+
+/**
+ * What to ask Slack for, in requests Slack rate limits:
+ *
+ * - `resume` re-reads each known channel from its newest message back by
+ *   `-lookback`, with the threads started in that window. One day on every
+ *   sync, LOOKBACK_DAYS once a day, for edits and deletions.
+ * - `-threads` also re-reads every thread already in the archive: at least one
+ *   request each, about 50 a minute, so hours on a large workspace. Once a day
+ *   and only for threads with a reply in the last 30 days.
+ * - `fullHistoryIds` follow the archive path: channels asked for from their
+ *   first message. `-refresh` would find them too, but it ignores
+ *   `-member-only` and downloads every public channel of the workspace.
+ */
+function buildResumeArgs(input: {
+	apiConfigPath: string;
+	deep: boolean;
+	fullHistoryIds: readonly string[];
+	opts: SlackOpts;
+	resumeTarget: string;
+}): string[] {
+	const { deep, opts } = input;
+	// `resume` does not accept `-y` (unlike `archive`): passing it aborts with
+	// "flag provided but not defined". `-lookback` uses ISO 8601 duration
+	// syntax (e.g. "p1w", "p30d"), not Go's `72h`.
+	const lookbackDays = deep
+		? opts.LOOKBACK_DAYS
+		: Math.min(REGULAR_LOOKBACK_DAYS, opts.LOOKBACK_DAYS);
+	return [
+		"resume",
+		"-no-encryption",
+		"-api-config",
+		input.apiConfigPath,
+		"-lookback",
+		`p${String(lookbackDays)}d`,
+		...(deep ? ["-threads", "-skip-stale-threads", "p30d"] : []),
+		...(opts.SKIP_FILES ? ["-files=false"] : []),
+		input.resumeTarget,
+		...input.fullHistoryIds,
+	];
 }
 
 async function runArchiveOrResume(deps: RunArchiveDeps): Promise<void> {
@@ -2264,25 +2431,39 @@ async function runArchiveOrResume(deps: RunArchiveDeps): Promise<void> {
 			: "Downloading your Slack history",
 	);
 	if (useResume && resumeTarget) {
-		// `resume` does not accept `-y` (unlike `archive`): passing it aborts
-		// with "flag provided but not defined".
-		// `-lookback` uses ISO 8601 duration syntax (e.g. "p1w", "p30d"), not
-		// Go's `72h` — slackdump parses it with its own `p`-prefixed parser.
-		const args = [
-			"resume",
-			"-no-encryption",
-			"-api-config",
-			apiConfigPath,
-			"-lookback",
-			`p${opts.LOOKBACK_DAYS}d`,
-			resumeTarget,
-		];
-		await runSlackdump(args, {
-			env: childEnv,
-			progress,
-			progressLabel: "resume",
-			sqlitePath: deps.sqlitePath,
+		const candidates =
+			deps.positionalChannels.length > 0
+				? deps.positionalChannels
+				: await listSlackChannels(childEnv, apiConfigPath, opts.MEMBER_ONLY);
+		const resumedSqlitePath = join(resumeTarget, "slackdump.sqlite");
+		const fullHistoryIds = channelsOwedInFull(resumedSqlitePath, candidates, {
+			includeEmpty: deps.deep,
 		});
+		slackDiagnostic("slackdump_resume_plan", {
+			deep: deps.deep,
+			full_history_channels: fullHistoryIds.length,
+			listed_channels: candidates.length,
+		});
+		await runSlackdump(
+			buildResumeArgs({
+				apiConfigPath,
+				deep: deps.deep,
+				fullHistoryIds,
+				opts,
+				resumeTarget,
+			}),
+			{
+				env: childEnv,
+				progress,
+				progressLabel: "resume",
+				sqlitePath: deps.sqlitePath,
+			},
+		);
+		if (deps.deep) {
+			slackDiagnostic("archive_repeated_rows_dropped", {
+				rows: dropRepeatedArchiveRows(resumedSqlitePath),
+			});
+		}
 		return;
 	}
 	const args = buildArchiveArgs({
@@ -2326,6 +2507,11 @@ type EmitRecordFn = (
 	data: RecordData,
 ) => Promise<boolean> | Promise<void>;
 
+type FetchReactionsFn = (
+	channelId: string,
+	ts: string,
+) => Promise<SlackReaction[] | null>;
+
 /**
  * Subset of the per-stream dependency bag that the unified messages pass
  * actually needs. The sqlite-bound helpers in this file extend this with a
@@ -2339,11 +2525,18 @@ export interface MessagesPassDeps {
 	 */
 	emitRecord: EmitRecordFn;
 	emittedAt: string;
+	/** All reactions of one message; see `fetchMessageReactions`. */
+	fetchReactions?: FetchReactionsFn;
 	progress: CollectContext["progress"];
 	requested: CollectContext["requested"];
 }
 
 export interface MessagesPassResult {
+	/**
+	 * True when no row of this pass needs reading again: every message was
+	 * accepted, and Slack answered every request for a shortened reaction list.
+	 */
+	allRowsSettled: boolean;
 	/**
 	 * The DURABLE per-channel cursor contribution: the max Slack ts among
 	 * rows this pass actually EMITTED and had accepted, per channel. A row
@@ -2512,6 +2705,8 @@ export async function emitMessagesPass(
 		considered: 0,
 		covered: 0,
 	};
+	let allRowsSettled = wantMessages;
+	let fetchReactions: FetchReactionsFn | undefined = deps.fetchReactions;
 	for (const r of rows) {
 		considered += 1;
 		// A row whose Slack `ts` will not parse gets a fabricated `sent_at`
@@ -2538,6 +2733,35 @@ export async function emitMessagesPass(
 			if (accepted) {
 				maxMessageTs = selectMaxSlackTs(maxMessageTs, ts);
 				recordChannelMaxTs(channelMaxTs, r.CHANNEL_ID, ts);
+			} else {
+				allRowsSettled = false;
+			}
+		}
+		// Slack shortens the list of people on a popular reaction, but not its
+		// count. Ask for the full list; whoever is still missing counts as
+		// considered and not covered.
+		if (
+			wantReactions &&
+			fetchReactions &&
+			countUnlistedReactions(parsed.blob.reactions) > 0
+		) {
+			try {
+				const reactions = await fetchReactions(r.CHANNEL_ID, r.TS);
+				if (reactions) {
+					parsed.blob = { ...parsed.blob, reactions };
+				}
+			} catch (error) {
+				slackDiagnostic("full_reactions_unavailable", {
+					error: error instanceof Error ? error.message : String(error),
+				});
+				fetchReactions = undefined;
+			}
+		}
+		if (wantReactions) {
+			const unlisted = countUnlistedReactions(parsed.blob.reactions);
+			reactionCoverage.considered += unlisted;
+			if (unlisted > 0 && deps.fetchReactions && !fetchReactions) {
+				allRowsSettled = false;
 			}
 		}
 		await emitMessageDetails(
@@ -2556,6 +2780,7 @@ export async function emitMessagesPass(
 		);
 	}
 	return {
+		allRowsSettled,
 		channelMaxTs,
 		covered,
 		iteratedChannelMaxTs,
@@ -2603,6 +2828,8 @@ export interface StreamDeps {
 	/** Streams whose source enumeration failed; failed streams must not prove
 	 * coverage, prune fingerprints, or checkpoint STATE in this run. */
 	failedStreams: Set<string>;
+	/** All reactions of one message; see `fetchMessageReactions`. */
+	fetchReactions?: FetchReactionsFn;
 	fingerprintCursors: Map<string, FingerprintCursor>;
 	progress: CollectContext["progress"];
 	requested: CollectContext["requested"];
@@ -3024,6 +3251,12 @@ export async function runUsersStream(deps: StreamDeps): Promise<void> {
  * cardinality is members/files/channels, not message volume.
  */
 interface MessageCursorThresholds {
+	/**
+	 * Newest archive chunk already read. Rows from later chunks are returned
+	 * whatever their `TS`: that is how an edit, a deletion or a late reply to a
+	 * message below the cursor arrives. Absent: only `TS` decides.
+	 */
+	afterChunkId?: number;
 	channelLastTs: Record<string, string>;
 	legacyLastTs: string | null;
 	sinceTs: string | null;
@@ -3049,14 +3282,29 @@ function parseSlackTs(ts: string): [number, number] {
 	return [epochSeconds, microseconds];
 }
 
+// For a thread Slack no longer has, slackdump writes a row with only the
+// channel and timestamps. It says nothing about the message, so an older real
+// row must win over it.
+const HAS_CONTENT_SQL = `(
+        COALESCE(m.TXT, '') != '' OR COALESCE(m.NUM_FILES, 0) > 0 OR
+        CASE WHEN json_valid(CAST(m.DATA AS TEXT)) THEN
+          COALESCE(
+            NULLIF(json_extract(CAST(m.DATA AS TEXT), '$.type'), ''),
+            NULLIF(json_extract(CAST(m.DATA AS TEXT), '$.user'), ''),
+            NULLIF(json_extract(CAST(m.DATA AS TEXT), '$.bot_id'), ''),
+            NULLIF(json_extract(CAST(m.DATA AS TEXT), '$.subtype'), '')
+          ) IS NOT NULL
+        ELSE 1 END
+      )`;
+
 export function buildMessageRowsQuery(thresholds: MessageCursorThresholds): {
-	params: string[];
+	params: (number | string)[];
 	sql: string;
 } {
 	const channelThresholds = Object.entries(thresholds.channelLastTs)
 		.filter(([channelId, ts]) => channelId.length > 0 && ts.length > 0)
 		.sort(([a], [b]) => a.localeCompare(b));
-	const params: string[] = [];
+	const params: (number | string)[] = [];
 	const thresholdCte =
 		channelThresholds.length > 0
 			? `thresholds(channel_id, last_ts) AS (
@@ -3129,11 +3377,18 @@ export function buildMessageRowsQuery(thresholds: MessageCursorThresholds): {
 		// `a IS NULL OR ts > a` composed with `AND <since>` would parse as
 		// `a IS NULL OR (ts > a AND <since>)` — letting an unwalked channel
 		// escape the since boundary entirely.
-		dedupWhere = "WHERE (t.last_ts IS NULL OR m.TS > t.last_ts)";
+		dedupWhere = "t.last_ts IS NULL OR m.TS > t.last_ts";
 	} else if (thresholds.legacyLastTs) {
-		dedupWhere = "WHERE m.TS > ?";
+		dedupWhere = "m.TS > ?";
 		params.push(thresholds.legacyLastTs);
 	}
+	if (dedupWhere && thresholds.afterChunkId !== undefined) {
+		dedupWhere = `${dedupWhere} OR m.CHUNK_ID > ?`;
+		params.push(thresholds.afterChunkId);
+	}
+	dedupWhere = dedupWhere
+		? `WHERE ${HAS_CONTENT_SQL} AND (${dedupWhere})`
+		: `WHERE ${HAS_CONTENT_SQL}`;
 	// Compose since boundary (if supplied) with cursor predicates via AND.
 	// sinceTs is the production output of parseIsoInstantToSlackTs, which
 	// guarantees "seconds.microseconds" format with 6-digit fractional seconds.
@@ -3148,11 +3403,7 @@ export function buildMessageRowsQuery(thresholds: MessageCursorThresholds): {
          CAST(SUBSTR(m.TS, INSTR(m.TS, '.') + 1) AS INTEGER) >= ?)
       )`;
 		params.push(String(sinceSecs), String(sinceSecs), String(sinceMicros));
-		if (dedupWhere) {
-			dedupWhere = `${dedupWhere} AND ${sincePredicate}`;
-		} else {
-			dedupWhere = `WHERE ${sincePredicate}`;
-		}
+		dedupWhere = `${dedupWhere} AND ${sincePredicate}`;
 	}
 
 	return {
@@ -3206,9 +3457,9 @@ function* iterateMessageRows(
  * reactions, and message_attachments streams as requested. Advances
  * maxMessageTs across every row for the post-loop STATE checkpoint.
  *
- * KNOWN LIMITATION: filtering by ts > prior_ts misses thread replies that
- * arrive on old parents (parent ts from 2022, new reply in 2026). See
- * cursor-finality-and-gap-awareness-open-question.md.
+ * What it can see is what slackdump re-read: a first reply to a message older
+ * than the look back, or a new reply to a thread quiet for over 30 days, is
+ * not requested (see `buildResumeArgs`).
  *
  * The loop body (pure over MessageRow[]) is exported as
  * `emitMessagesPass` from this file so integration.test.ts can drive
@@ -3503,13 +3754,16 @@ export async function runDmReadStatesStream(
 
 export interface StateEmitDeps {
 	archivePath: string;
-	baseArchiveResumedAt: Record<string, string>;
+	account: string | undefined;
 	channelLastTs: Record<string, string>;
 	committedMaxTs: string | null;
+	deepCheckedAt: Record<string, string>;
 	emit: CollectContext["emit"];
 	failedStreams: ReadonlySet<string>;
 	fingerprintCursors: Map<string, FingerprintCursor>;
 	observedChannelIds: readonly string[];
+	otherAccountData: boolean;
+	readChunkIds: Record<string, number>;
 	requested: CollectContext["requested"];
 	scopedArchiveResumedAt: Record<string, string>;
 }
@@ -3542,7 +3796,10 @@ export function emitStateCheckpoints(deps: StateEmitDeps): void {
 				channel_last_ts: deps.channelLastTs,
 				observed_channel_ids: [...deps.observedChannelIds].sort(),
 				archive_dir: deps.archivePath,
-				base_archive_resumed_at: deps.baseArchiveResumedAt,
+				...(deps.account === undefined ? {} : { account: deps.account }),
+				...(deps.otherAccountData ? { other_account_data: true } : {}),
+				deep_checked_at: deps.deepCheckedAt,
+				read_chunk_ids: deps.readChunkIds,
 				scoped_archive_resumed_at: deps.scopedArchiveResumedAt,
 				fetched_at: nowIso(),
 			},
@@ -3594,6 +3851,7 @@ interface EnsureArchiveDeps {
 	archivePath: string;
 	childEnv: NodeJS.ProcessEnv;
 	cookie: string;
+	deep: boolean;
 	opts: SlackOpts;
 	positionalChannels: string[];
 	priorArchive: string | undefined;
@@ -3618,8 +3876,12 @@ interface EnsureArchiveDeps {
  * instead of leaving the data stranded.
  */
 async function ensureArchiveOnDisk(deps: EnsureArchiveDeps): Promise<void> {
-	const { archivePath, sqlitePath, progress, childEnv, token, cookie } = deps;
+	const { archivePath, sqlitePath, progress, token, cookie } = deps;
 	const skipSlackdump = process.env.PDPP_SLACK_SKIP_SLACKDUMP === "1";
+	const childEnv = {
+		...deps.childEnv,
+		CACHE_DIR: `${archivePath}-session`,
+	};
 	try {
 		if (skipSlackdump) {
 			slackDiagnostic("slackdump_refresh_skipped", {
@@ -3633,11 +3895,11 @@ async function ensureArchiveOnDisk(deps: EnsureArchiveDeps): Promise<void> {
 				);
 			}
 		} else {
-			slackDiagnostic("ensure_workspace_cached", {
+			slackDiagnostic("slackdump_sign_in", {
 				slackdump_bin: process.env.SLACKDUMP_BIN || "<unset>",
 			});
 			progress("Signing in to Slack");
-			await ensureWorkspaceCached({ token, cookie, env: childEnv });
+			await signInSlackdump({ token, cookie, env: childEnv });
 			// WHY we ship an API-limits config: slackdump's defaults set tier_3 /
 			// tier_4 retries to 3, which exhausts quickly on bot-heavy channels
 			// (thousands of threads × even a low rate of 500 Internal Server Errors
@@ -3653,6 +3915,7 @@ async function ensureArchiveOnDisk(deps: EnsureArchiveDeps): Promise<void> {
 				apiConfigPath,
 				archivePath,
 				childEnv,
+				deep: deps.deep,
 				opts: deps.opts,
 				positionalChannels: deps.positionalChannels,
 				priorArchive: deps.priorArchive,
@@ -3665,45 +3928,17 @@ async function ensureArchiveOnDisk(deps: EnsureArchiveDeps): Promise<void> {
 			});
 		}
 	} catch (e) {
+		if (isSlackSignInFailure(e)) {
+			throw slackSignInFailure(e);
+		}
 		const m = e instanceof Error ? e.message : String(e);
 		throw new Error(`slackdump failed: ${m}`, { cause: e });
+	} finally {
+		await rm(childEnv.CACHE_DIR, { force: true, recursive: true });
 	}
 	if (!existsSync(sqlitePath)) {
 		throw new Error(`slackdump output not found at ${sqlitePath}`);
 	}
-}
-
-/**
- * Refresh the normal workspace archive only when its own successful-resume
- * fact is due. Scoped archives deliberately do not enter this decision: they
- * have separate paths and their own reconciliation lifecycle.
- */
-async function refreshBaseArchiveIfDue(
-	deps: EnsureArchiveDeps & {
-		isUnscopedMessageBoundary: boolean;
-		lastResumedAt: string | undefined;
-		nowIso: string;
-	},
-): Promise<boolean> {
-	const baseResumeDue =
-		!(deps.isUnscopedMessageBoundary && deps.useResume) ||
-		archiveDueForResume(
-			deps.lastResumedAt,
-			deps.opts.LOOKBACK_DAYS,
-			deps.nowIso,
-		);
-	if (baseResumeDue) {
-		await timedPhase("slackdump-subprocess", () => ensureArchiveOnDisk(deps));
-		return deps.isUnscopedMessageBoundary && deps.useResume;
-	}
-	slackDiagnostic("base_archive_not_due_for_resume", {
-		archive_path: deps.archivePath,
-		lookback_days: deps.opts.LOOKBACK_DAYS,
-	});
-	deps.progress("Using the saved copy; Slack was checked recently", {
-		stream: "messages",
-	});
-	return false;
 }
 
 /**
@@ -3774,6 +4009,7 @@ export async function runRequestedStreams(
 	credentials: SlackCredentials,
 	emit: CollectContext["emit"],
 	options: {
+		afterChunkId?: number;
 		allowLegacyMessageCursorFallback?: boolean;
 		ignoreMessageChannelCursors?: boolean;
 		sinceTs?: string | null;
@@ -3802,6 +4038,7 @@ export async function runRequestedStreams(
 	}
 	// Messages, reactions, message_attachments share one pass for efficiency.
 	let result: MessagesPassResult = {
+		allRowsSettled: false,
 		channelMaxTs: {},
 		covered: 0,
 		iteratedChannelMaxTs: {},
@@ -3832,6 +4069,9 @@ export async function runRequestedStreams(
 			{ stream: "messages" },
 		);
 		result = await runMessagesUnifiedPass(deps, {
+			...(options.afterChunkId === undefined
+				? {}
+				: { afterChunkId: options.afterChunkId }),
 			channelLastTs,
 			legacyLastTs: priorTs,
 			sinceTs: options.sinceTs ?? null,
@@ -3967,7 +4207,7 @@ if (isMainModule(import.meta.url)) {
 			}
 		},
 		async collect(ctx: CollectContext): Promise<void> {
-			const { state, requested, credentials, emit, progress } = ctx;
+			const { requested, credentials, emit, progress } = ctx;
 
 			const { workspace, token, cookie } = extractSlackCredentials(credentials);
 			const opts = readSlackOptions();
@@ -3990,7 +4230,23 @@ if (isMainModule(import.meta.url)) {
 				requested.has("message_attachments");
 			const isUnscopedMessageBoundary = positionalChannels.length === 0;
 			const messagesScope = requested.get("messages");
-			const baseArchivePaths = resolveArchivePaths(workspace);
+			const savedMessagesState = ctx.state.messages as
+				| MessagesState
+				| undefined;
+			const account =
+				process.env.PDPP_SLACK_SKIP_SLACKDUMP === "1"
+					? savedMessagesState?.account
+					: await resolveAccountKey(token, cookie);
+			// A position reached with another account's messages says nothing
+			// about this account's: start over.
+			const startOver = savedFromOtherAccount(savedMessagesState, account);
+			const state = startOver ? {} : ctx.state;
+			const otherAccountData =
+				startOver || savedMessagesState?.other_account_data === true;
+			if (otherAccountData) {
+				await emitOtherAccountDataNotice(emit);
+			}
+			const baseArchivePaths = resolveAccountArchivePaths(workspace, account);
 			const { dumpDir } = baseArchivePaths;
 			// State the archive root before any work: on the local-development
 			// fallback this is the run log's only warning that the archive is not
@@ -4022,36 +4278,10 @@ if (isMainModule(import.meta.url)) {
 			);
 			const useResume = Boolean(resumeTarget);
 			const messagesState = state.messages as MessagesState | undefined;
-			const priorBaseArchiveResumedAt = normalizeStringRecord(
-				messagesState?.base_archive_resumed_at,
+			const deepCheckedAt = normalizeStringRecord(
+				messagesState?.deep_checked_at,
 			);
-			const baseArchiveResumedAt = { ...priorBaseArchiveResumedAt };
-			// Upgrade compatibility: a connection whose base archive already
-			// completed a real resume BEFORE this throttle shipped has no
-			// `base_archive_resumed_at` entry yet. Without this, the absent entry
-			// reads as "due" and the first post-upgrade run replays the entire
-			// base archive once more — the exact live defect this closes. Only
-			// fires when prior STATE proves a genuinely completed base-archive
-			// run (never from archive presence alone, which an interrupted/failed
-			// run leaves behind too) and never overrides an existing real fact.
-			const migratedBaseArchiveResumedAt =
-				priorBaseArchiveResumedAt[archivePath] === undefined
-					? deriveMigratedBaseArchiveResumedAt({
-							archivePath,
-							isUnscopedMessageBoundary,
-							messagesState,
-							nowIso: ctx.emittedAt,
-							priorArchive,
-						})
-					: undefined;
-			if (migratedBaseArchiveResumedAt) {
-				baseArchiveResumedAt[archivePath] = migratedBaseArchiveResumedAt;
-				slackDiagnostic("base_archive_throttle_seeded", {
-					archive_path: archivePath,
-					reason:
-						"no base_archive_resumed_at fact yet but prior STATE proves a completed resume before this throttle shipped; seeding the throttle from this run instead of replaying the archive",
-				});
-			}
+			const readChunkIds = normalizeNumberRecord(messagesState?.read_chunk_ids);
 			// Map time_range from messages stream scope into -time-from / -time-to.
 			const { timeFrom, timeTo } = extractMessageTimeRange(
 				messagesScope?.time_range as
@@ -4059,30 +4289,33 @@ if (isMainModule(import.meta.url)) {
 					| undefined,
 			);
 
-			const baseResumeCompleted = await refreshBaseArchiveIfDue({
-				archivePath,
-				childEnv,
-				cookie,
-				isUnscopedMessageBoundary,
-				lastResumedAt:
-					migratedBaseArchiveResumedAt ??
-					priorBaseArchiveResumedAt[archivePath],
-				nowIso: ctx.emittedAt,
-				opts,
-				positionalChannels,
-				priorArchive,
-				progress,
-				resumeTarget,
-				sqlitePath,
-				timeFrom,
-				timeTo,
-				token,
-				useResume,
-			});
-			// This reaches durable STATE only if the entire run commits. A failed
-			// resume, or a later failed run, therefore remains owed and retryable.
-			if (baseResumeCompleted) {
-				baseArchiveResumedAt[archivePath] = ctx.emittedAt;
+			const deep = archiveDueForResume(
+				deepCheckedAt[archivePath],
+				DEEP_CHECK_INTERVAL_DAYS,
+				ctx.emittedAt,
+			);
+			await timedPhase("slackdump-subprocess", () =>
+				ensureArchiveOnDisk({
+					archivePath,
+					childEnv,
+					cookie,
+					deep,
+					opts,
+					positionalChannels,
+					priorArchive,
+					progress,
+					resumeTarget,
+					sqlitePath,
+					timeFrom,
+					timeTo,
+					token,
+					useResume,
+				}),
+			);
+			// Reaches durable STATE only if the entire run commits, so a failed
+			// check stays owed.
+			if (deep && process.env.PDPP_SLACK_SKIP_SLACKDUMP !== "1") {
+				deepCheckedAt[archivePath] = ctx.emittedAt;
 			}
 
 			const db = await timedPhase("archive-open", () =>
@@ -4119,6 +4352,8 @@ if (isMainModule(import.meta.url)) {
 						: ctx.emitRecord(stream, data),
 				emittedAt: ctx.emittedAt,
 				failedStreams: new Set(),
+				fetchReactions: (channelId, ts) =>
+					fetchMessageReactions(token, cookie, channelId, ts),
 				fingerprintCursors,
 				progress,
 				requested,
@@ -4223,8 +4458,14 @@ if (isMainModule(import.meta.url)) {
 			progress("Finished contacting Slack; processing the data now", {
 				phase_boundary: "local_only_phase_started",
 			});
+			const newestChunkId = messageFamilyRequested ? newestMessageChunk(db) : 0;
 			let messageResult = await timedPhase("read-and-emit", () =>
 				runRequestedStreams(deps, state, { workspace, token, cookie }, emit, {
+					afterChunkId: priorReadChunkId(
+						readChunkIds,
+						archivePath,
+						newestChunkId,
+					),
 					allowLegacyMessageCursorFallback: isUnscopedMessageBoundary,
 					ignoreMessageChannelCursors: Boolean(
 						msgResFilter && msgResFilter.size > 0,
@@ -4232,6 +4473,9 @@ if (isMainModule(import.meta.url)) {
 					sinceTs: parseSinceTs(requested, "messages"),
 				}),
 			);
+			if (messageResult.allRowsSettled) {
+				readChunkIds[archivePath] = newestChunkId;
+			}
 			if (
 				messageFamilyRequested &&
 				isUnscopedMessageBoundary &&
@@ -4241,6 +4485,7 @@ if (isMainModule(import.meta.url)) {
 					credentials: { workspace, token, cookie },
 					emit,
 					messageResult,
+					readChunkIds,
 					requested,
 					scopedArchives: reconciledSourceCache.scopedArchives,
 					state,
@@ -4282,14 +4527,17 @@ if (isMainModule(import.meta.url)) {
 				? archivePath
 				: (messagesState?.archive_dir ?? archivePath);
 			emitStateCheckpoints({
+				account,
 				archivePath: stateArchivePath,
-				baseArchiveResumedAt,
 				channelLastTs: committedChannelLastTs,
 				committedMaxTs,
+				deepCheckedAt,
 				emit,
 				failedStreams: deps.failedStreams,
 				fingerprintCursors,
 				observedChannelIds,
+				otherAccountData,
+				readChunkIds,
 				requested,
 				scopedArchiveResumedAt: reconciledSourceCache.scopedArchiveResumedAt,
 			});

@@ -96,10 +96,11 @@ function emitStateFor(
 	stream: string,
 ): void {
 	emitStateCheckpoints({
+		account: undefined,
 		archivePath: "/tmp/slack-test-archive",
-		baseArchiveResumedAt: {},
 		channelLastTs: {},
 		committedMaxTs: null,
+		deepCheckedAt: {},
 		emit: (message) => {
 			messages.push(message);
 			return Promise.resolve();
@@ -107,6 +108,8 @@ function emitStateFor(
 		failedStreams: deps.failedStreams,
 		fingerprintCursors: deps.fingerprintCursors,
 		observedChannelIds: [],
+		otherAccountData: false,
+		readChunkIds: {},
 		requested: requested(stream),
 		scopedArchiveResumedAt: {},
 	});

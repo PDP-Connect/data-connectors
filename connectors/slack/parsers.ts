@@ -27,7 +27,6 @@ import type {
 
 // ─── Module-scoped regexes (Biome useTopLevelRegex) ─────────────────────
 
-export const WORKSPACE_LIST_ARROW = /[=]>/;
 const SLACK_TIME_FRAC = /\..+$/;
 const SLACK_TIME_Z = /Z$/;
 
@@ -364,7 +363,15 @@ function messageContentCounts(parsed: ParsedMessage): Record<string, unknown> {
 }
 
 export function buildMessageRecord(parsed: ParsedMessage): RecordData {
-	const { attachments, blob: d, row: r, channelId, messageId, sentAt, ts } = parsed;
+	const {
+		attachments,
+		blob: d,
+		row: r,
+		channelId,
+		messageId,
+		sentAt,
+		ts,
+	} = parsed;
 	const text = r.TXT ?? d.text ?? null;
 	return {
 		id: messageId,
@@ -383,6 +390,21 @@ export function buildMessageRecord(parsed: ParsedMessage): RecordData {
 		...messageContentCounts(parsed),
 		metadata_event_type: d.metadata?.event_type || null,
 	};
+}
+
+/** How many reactions Slack counted on a message without naming the person. */
+export function countUnlistedReactions(
+	reactions: SlackDataBlob["reactions"],
+): number {
+	if (!Array.isArray(reactions)) {
+		return 0;
+	}
+	let unlisted = 0;
+	for (const reaction of reactions) {
+		const listed = Array.isArray(reaction?.users) ? reaction.users.length : 0;
+		unlisted += Math.max(0, (reaction?.count ?? 0) - listed);
+	}
+	return unlisted;
 }
 
 /** Flatten a parsed message's reactions into one record per (emoji, user). */

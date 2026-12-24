@@ -44,6 +44,7 @@ import {
 } from "./index.ts";
 
 import { selectCommittedMaxTs } from "./parsers.ts";
+import { SLACK_API_STUB_ENV } from "./test-support.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -722,6 +723,7 @@ test("slack connector reports DONE.records_emitted from runtime-counted RECORDs"
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -815,6 +817,7 @@ test("slack connector counts channel-scoped message RECORDs in DONE.records_emit
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -870,6 +873,7 @@ test("slack connector emits a bounded source-partition diagnostic when a prior c
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -961,6 +965,7 @@ test("slack connector heals a missing prior channel from an existing scoped arch
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1042,6 +1047,7 @@ test("slack connector does not emit a missing-partition diagnostic when prior ch
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1116,6 +1122,7 @@ test("slack connector walks a channel with no cursor in full instead of applying
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1131,6 +1138,8 @@ test("slack connector walks a channel with no cursor in full instead of applying
 						last_ts: "1714032000.000000",
 						channel_last_ts: { C1: "1714031000.000000" },
 						observed_channel_ids: ["C1", "C2"],
+						// Both channels' rows were already read once.
+						read_chunk_ids: { [archiveDir]: 1 },
 					},
 				},
 			},
@@ -1218,6 +1227,7 @@ test("slack connector uses an isolated scoped archive for targeted channel backf
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1296,6 +1306,7 @@ test("slack connector emits scoped archive rows even when they are older than th
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1402,6 +1413,7 @@ test("slack archive resolves next to PDPP_DB_PATH, not HOME (survives container 
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				HOME: discardedHome,
 				PDPP_DB_PATH: dbPath,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",

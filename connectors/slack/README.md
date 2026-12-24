@@ -2,16 +2,30 @@
 
 Wraps [slackdump](https://github.com/rusq/slackdump) to pull a workspace's full history into PDPP. Slackdump maintains its own SQLite archive under the deployment-owned artifact root — `<root>/slack/<workspace>/archive/slackdump.sqlite`, where `<root>` is `PDPP_CONNECTOR_ARTIFACT_ROOT` (Core pins it to `/var/lib/pdpp/connector-artifacts`). The connector reads that archive and emits RECORDs. The archive is durable and expensive to rebuild, so it must sit on the deployment's persistent volume; see `src/connector-artifact-root.ts`.
 
-## How "pull only what's missing" works
+## What each sync asks Slack for
 
-Every connector run goes through slackdump's **resume** path as long as an archive exists on disk — whether or not PDPP's own state has been committed. Resume reads the archive's `SESSION` / `V_UNFINISHED_CHANNELS` tables and picks up each channel where the last session stopped:
+The first sync archives every conversation of the account. Each later sync continues that archive with `slackdump resume`:
 
-- A completed session's channels are skipped entirely
-- A partially-fetched channel gets its remaining messages / threads / files pulled
-- New channels added since last run are discovered and dumped
-- Messages newer than the `-lookback` window (default 7 days) in already-dumped channels are delta-fetched
+- **Every sync** re-reads the last day before each channel's newest message, and everything after it.
+- **Conversations opened since** are found by listing the account's own channels and direct messages (`slackdump list channels`, about one request per 100) and are archived in full, from their first message. `resume` alone never finds them.
+- **Once a day** the sync re-reads the last `SLACK_LOOKBACK_DAYS` (default 7) before each channel's newest message, which brings edits and new reactions, and asks for new replies in every thread that had a reply in the last 30 days.
 
-**You never re-pull fully-completed channels.** A second run of a finished workspace takes minutes, not hours.
+Two slackdump options are avoided because of what they cost:
+
+- `-refresh` also finds new conversations, but it ignores `-member-only` and downloads every public channel of the workspace.
+- `-threads` without a limit makes at least one request for every thread ever seen. Slack allows about 50 to 110 a minute, so 10,000 threads take hours. `-skip-stale-threads` removes the quiet ones before any request is made.
+
+Not collected: a reply to a thread that was quiet for more than 30 days, and a first reply to a message older than the re-read days. A message deleted in Slack stays stored, except a deleted thread parent that Slack still reports as deleted. A reaction taken back stays stored.
+
+The connector then reads the archive from where it stopped (`read_chunk_ids` in STATE), so edits and late replies reach PDPP although they are older than the channel's newest stored message. Slack shortens the list of people on a popular reaction. For those messages the connector asks for the full list (`reactions.get`, one paced request each) and reports anyone still missing.
+
+## One account per archive
+
+Before each sync the connector asks Slack which workspace and person the sign-in belongs to (`auth.test`), and gives slackdump that sign-in in a folder of its own that is removed afterwards. Nothing is read from a sign-in slackdump saved earlier. A sign-in that Slack rejects stops the sync and asks for a new one.
+
+If the archive on disk belongs to another workspace or person, it is not read or added to. The account gets its own archive under `<workspace>/<team>-<user>/` and starts over.
+
+**If records of two accounts are already mixed**, the connector cannot tell which stored records belong to whom, so it does not delete any. Each sync reports `other_account_data_stored`. To remove the other account's messages, delete the Slack connection together with its saved data, then connect again. The old folder under `<artifact-root>/slack/<workspace>/` can then be deleted by hand.
 
 ## Retry budget and the "exit 6" class of failure
 
@@ -23,7 +37,7 @@ If a channel still fails after this, resume will pick it up on the next run with
 
 ## Escape hatch: `PDPP_SLACK_SKIP_SLACKDUMP=1`
 
-Set this env var to skip the slackdump refresh step and ingest whatever's already on disk. Useful when you need to get a partial archive into PDPP without waiting for another full resume cycle, or when the Slack API is having a bad day.
+Set this env var to contact Slack for nothing but the direct Web API streams and ingest whatever's already on disk. Useful when you need to get a partial archive into PDPP without waiting for another full resume cycle, or when the Slack API is having a bad day.
 
 ```bash
 PDPP_SLACK_SKIP_SLACKDUMP=1 node bin/orchestrate.js run slack
@@ -166,7 +180,7 @@ set `SLACK_SKIP_FILES=false` to retain bytes locally.
 
 ## Why we dedupe `MESSAGE` rows by `MAX(CHUNK_ID)`
 
-Slackdump writes the same logical message to multiple chunks within a single dump session — once during channel enumeration, again during thread expansion, possibly again during file cataloging, again on every subsequent session that touches the channel. A 574k-row `MESSAGE` table typically contains only 186k distinct `(CHANNEL_ID, TS)` tuples. Each row has a progressively richer `DATA` blob, so picking the `MAX(CHUNK_ID)` per tuple gets the most complete version of each message.
+Slackdump writes the same logical message to multiple chunks within a single dump session — once during channel enumeration, again during thread expansion, possibly again during file cataloging, again on every subsequent session that touches the channel. A 574k-row `MESSAGE` table typically contains only 186k distinct `(CHANNEL_ID, TS)` tuples. Each row has a progressively richer `DATA` blob, so picking the `MAX(CHUNK_ID)` per tuple gets the most complete version of each message. After each daily check the connector deletes the repeated rows that are identical, so the archive does not grow with every sync.
 
 ## Streams emitted
 
