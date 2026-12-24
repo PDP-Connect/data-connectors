@@ -30,6 +30,8 @@ import type { AnnotatedBook, HighlightRecord } from "./types.ts";
 const positionSchema = z.object({
 	/** Each book already read, with its number of highlights and notes. */
 	done: z.record(z.string(), z.number().int().min(0)),
+	/** One of these books that has a highlight with text; see `textSeen`. */
+	text_book: z.string().optional(),
 });
 type Position = z.infer<typeof positionSchema>;
 
@@ -63,8 +65,11 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	// a few, but when no highlight has any, the text has moved on the page and
 	// saving would blank out good records. So books whose highlights have no
 	// text wait until another highlight of this run shows that text can still
-	// be read. An earlier run proves nothing: the page may have changed since.
+	// be read. An earlier run proves nothing, because the page may have changed
+	// since. If this run finds no text, it reads a book again that had some.
 	let textSeen = false;
+	const hasText = (records: HighlightRecord[]): boolean =>
+		records.some((note) => note.highlight_id && note.highlight_text);
 	const textless = new Map<string, HighlightRecord[]>();
 	let problem: Stop | null = null;
 	let pagesRead = 0;
@@ -92,7 +97,10 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		}
 		pagesRead += 1;
 		const highlights = notes.records.filter((note) => note.highlight_id);
-		textSeen ||= highlights.some((note) => note.highlight_text);
+		if (hasText(highlights)) {
+			textSeen = true;
+			position.text_book = book.bookId;
+		}
 		if (highlights.length > 0 && !textSeen) {
 			textless.set(book.bookId, notes.records);
 		} else {
@@ -105,6 +113,13 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		outOfTime = run.budget.shouldStop();
 	}
 
+	const known = books.get(position.text_book ?? "");
+	if (textless.size > 0 && !textSeen && known) {
+		const label = "a notes page read before";
+		const response = await run.get(known.notesPath, label);
+		const notes = response.ok && readNotesPage(response.body, known, label);
+		textSeen = notes ? notes.ok && hasText(notes.records) : false;
+	}
 	if (textSeen) {
 		for (const [bookId, records] of textless) await save(bookId, records);
 	} else if (textless.size > 0) {

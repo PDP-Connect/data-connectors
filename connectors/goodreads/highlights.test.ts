@@ -316,3 +316,23 @@ test("a page change between two parts of a read never blanks saved highlights", 
 	assert.deepEqual(second.skipped, [["highlights", "source_unreadable"]]);
 	assert.deepEqual(second.records("highlights"), []);
 });
+
+test("books whose highlights have no text do not hold up a long read", async () => {
+	const state = (
+		await readGoodreads(HIGHLIGHTS, {
+			pages: {
+				notes: (path, call) =>
+					notesBookOf(path) === "80000099"
+						? { body: "slow down", status: 429 }
+						: PAGE.notes(path, call),
+			},
+		})
+	).state;
+	const second = await readGoodreads(HIGHLIGHTS, {
+		pages: { notes: notesPage("80000099", textless(BOOK_2)) },
+		state,
+	});
+	assert.deepEqual(second.skipped, []);
+	assert.equal(second.records("highlights").length, 2);
+	assert.deepEqual(second.coverage, { highlights: [5, 5] });
+});
