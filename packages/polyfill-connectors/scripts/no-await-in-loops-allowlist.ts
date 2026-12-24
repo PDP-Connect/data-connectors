@@ -3066,17 +3066,24 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_calendar/index.ts",
-			line: 628,
+			line: 629,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_calendar/index.ts",
-			line: 666,
+			line: 667,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.progress(): Collection Profile protocol emission requiring in-order delivery",
+		},
+		{
+			path: "connectors/google_calendar/long-history.test.ts",
+			line: 129,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "run(): each run resumes from the position the previous run saved",
 		},
 		{
 			path: "connectors/google_calendar/time-limited-sync.test.ts",

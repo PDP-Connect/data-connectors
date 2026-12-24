@@ -318,10 +318,19 @@ test("a page cap with a continuation token discloses truncation instead of claim
 			message.type === "SKIP_RESULT" && message.stream === "events",
 	);
 	assert.ok(skip, "a truncated walk must disclose itself to the owner");
-	assert.equal(skip.reason, "older_pages_deferred_page_budget");
-	assert.match(
+	assert.equal(skip.reason, "page_budget_deferred");
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.doesNotMatch(
 		skip.message,
-		/1-page limit/,
+		/primary/,
+		"a calendar id can be an email address, so the sentence must not carry it",
+	);
+	assert.equal(
+		(skip.diagnostics as { page_limit?: number }).page_limit,
+		1,
 		"the disclosed ceiling must be the one actually enforced",
 	);
 	// Coverage IS emitted on a truncated walk — suppressing it would leave the

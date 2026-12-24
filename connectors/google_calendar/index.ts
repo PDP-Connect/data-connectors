@@ -498,11 +498,12 @@ async function persistCalendarEventsResult(args: {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: "events",
-			reason: "older_pages_deferred_page_budget",
-			// The ceiling reported here is the one actually enforced, not the
-			// module default — otherwise a lowered cap would disclose a limit the
-			// walk never applied.
-			message: `Google Calendar ${calendarId}: stopped at the ${String(maxPages)}-page limit with more events listed`,
+			// A host keeps the saved page only for a reason that ends in
+			// `_deferred` with a retry-by-runtime hint.
+			reason: "page_budget_deferred",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			message:
+				"Part of this calendar is not copied yet, and the rest will come on the next sync.",
 			diagnostics: {
 				calendar_id: calendarId,
 				page_limit: maxPages,
