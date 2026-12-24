@@ -1005,7 +1005,7 @@ test("friends page-budget message says the rest continues on the next sync", () 
 	const manifest = JSON.parse(
 		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
 	) as { reason_display_messages: Record<string, string> };
-	const message = manifest.reason_display_messages.friends_deferred_page_budget;
+	const message = manifest.reason_display_messages.friends_page_budget_deferred;
 	assert.ok(message);
 	assert.match(message, /still being collected/i);
 	assert.match(message, /continue on the next sync/i);
@@ -1418,16 +1418,28 @@ test("collectAllStreams: a capped Venmo friends walk is partial and saves its po
 
 	await collectAllStreams(ctx, fetchPath, OWNER_ID, accountUser(), NO_DELAY);
 
+	const read = MAX_FRIENDS_PAGES * page.length;
 	const coverage = messages.find(
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "friends",
 	);
 	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
-	assert.equal(coverage.considered, MAX_FRIENDS_PAGES * page.length + 1);
-	assert.equal(coverage.covered, MAX_FRIENDS_PAGES * page.length);
+	assert.equal(coverage.considered, read);
+	assert.equal(coverage.covered, read);
 	assert.equal(calls.length, MAX_FRIENDS_PAGES);
-	assert.ok(
-		messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "friends"),
+	const skip = messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.stream === "friends",
 	);
+	assert.ok(skip && skip.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "friends_page_budget_deferred");
+	assert.deepEqual(skip.continuation, {
+		boundary: "friends",
+		considered: read,
+		covered: read,
+		owner: "runtime",
+		remaining: true,
+		slice_end: read,
+		slice_start: 0,
+	});
 	const state = messages.find(
 		(m) => m.type === "STATE" && m.stream === "friends",
 	);
@@ -1453,6 +1465,52 @@ test("collectAllStreams: a capped Venmo friends walk is partial and saves its po
 			overlap: page.length,
 		},
 	]);
+});
+
+test("collectAllStreams: a friends list longer than one sync is complete after several, with every friend once", async () => {
+	// One page more than a sync reads; Venmo answers by offset.
+	const size = 200;
+	const total = (MAX_FRIENDS_PAGES + 1) * size;
+	const fetchPath: VenmoPageFetch = (_path, query) => {
+		const offset = Number(query?.offset ?? 0);
+		return Promise.resolve({
+			status: 200,
+			body: JSON.stringify({
+				data: Array.from(
+					{ length: Math.max(0, Math.min(size, total - offset)) },
+					(_, i) => ({
+						id: String(30_000 + offset + i),
+						username: `friend${offset + i}`,
+						display_name: `Friend ${offset + i}`,
+					}),
+				),
+			}),
+		});
+	};
+	const ids: unknown[] = [];
+	const readPerRun: number[] = [];
+	let state: Record<string, unknown> = {};
+	for (let more = true; more; ) {
+		assert.ok(readPerRun.length < 6, "the walk does not end");
+		const { ctx, emitted, messages } = makeCtx(state, ["friends"]);
+		await collectAllStreams(ctx, fetchPath, OWNER_ID, accountUser(), NO_DELAY);
+		for (const entry of emitted) ids.push(entry.data.id);
+		const skip = messages.find((m) => m.type === "SKIP_RESULT");
+		more = skip !== undefined;
+		if (skip?.type === "SKIP_RESULT")
+			readPerRun.push(skip.continuation?.considered ?? 0);
+		const saved = messages.find((m) => m.type === "STATE");
+		assert.ok(saved && saved.type === "STATE");
+		state = { friends: saved.cursor };
+	}
+	// The second sync reads the top of the list again and then most of the rest.
+	assert.equal(readPerRun[0], MAX_FRIENDS_PAGES * size);
+	assert.ok(
+		readPerRun.every((read) => read > 0),
+		"every unfinished sync says that more is to come",
+	);
+	assert.equal(ids.length, total, "nothing twice");
+	assert.equal(new Set(ids).size, total, "nothing missing");
 });
 
 test("collectAllStreams: a capped Venmo transactions walk advances the head date and saves backfill", async () => {
