@@ -28,7 +28,14 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream, type Dirent, type Stats, statSync } from "node:fs";
-import { lstat, open, readdir, readlink, stat } from "node:fs/promises";
+import {
+	lstat,
+	open,
+	readdir,
+	readFile,
+	readlink,
+	stat,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createInterface as createFileReader } from "node:readline";
@@ -1093,6 +1100,10 @@ interface EmitUsageArgs {
  * rather than an incremental cursor — see §6 "per-record fingerprint
  * cursors" in the authoring guide (this is the single-record case of that
  * pattern: one record, gated on the one file's content).
+ *
+ * That one record holds all totals, so it is sent only from a file that was
+ * read whole. Without a file there is nothing to send. Anything else that is
+ * wrong with it throws, and the caller reports it and keeps the old position.
  */
 async function emitUsage({
 	coverage,
@@ -1104,20 +1115,15 @@ async function emitUsage({
 }: EmitUsageArgs): Promise<void> {
 	if (!requested.has("usage")) return;
 	const statsPath = join(claudeHome, "stats-cache.json");
-	const raw = await readBoundedUtf8(statsPath);
-	let parsed: unknown = null;
-	if (raw !== null) {
-		try {
-			parsed = JSON.parse(raw);
-		} catch {
-			coverage?.incomplete("usage");
-			return;
-		}
+	let raw: string;
+	try {
+		raw = await readFile(statsPath, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+		throw error;
 	}
-	const record = buildUsageRecord(parsed);
-	if (
-		markFileContentAndShouldSkip(fileMtimes, newMtimes, statsPath, raw ?? "")
-	) {
+	const record = buildUsageRecord(JSON.parse(raw));
+	if (markFileContentAndShouldSkip(fileMtimes, newMtimes, statsPath, raw)) {
 		coverage?.unchanged("usage", record);
 		return;
 	}

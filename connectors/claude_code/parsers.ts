@@ -610,30 +610,10 @@ interface RawStatsCache {
 	totalSpeculationTimeSavedMs?: unknown;
 }
 
-/**
- * Build the `usage` record from a parsed `stats-cache.json`. `raw` is
- * `null` when the file is absent — an honest `source: "stats-cache-missing"`
- * record with zeroed/empty aggregates, mirroring legacy `buildUsage`'s
- * missing-file branch, rather than skipping the stream entirely.
- */
+/** Build the `usage` record from a parsed `stats-cache.json`. */
 export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 	if (!raw || typeof raw !== "object") {
-		return {
-			id: "usage:aggregate",
-			total_sessions: null,
-			total_messages: null,
-			first_session_date: null,
-			last_computed_date: null,
-			total_speculation_time_saved_ms: null,
-			total_cost_usd_cents: 0,
-			currency: "USD",
-			models: [],
-			daily_activity: [],
-			daily_model_tokens: [],
-			hour_counts: {},
-			longest_session: null,
-			source: "stats-cache-missing",
-		};
+		throw new TypeError("The Claude Code usage file holds no totals");
 	}
 	const stats = raw as RawStatsCache;
 	const models = buildModelUsageRecords(stats.modelUsage);

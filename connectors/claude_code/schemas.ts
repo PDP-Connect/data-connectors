@@ -243,7 +243,7 @@ export const usageSchema = z.object({
 	daily_model_tokens: z.array(dailyModelTokensSchema),
 	hour_counts: z.record(z.string(), z.number().int().min(0)),
 	longest_session: longestSessionSchema,
-	source: z.enum(["stats-cache", "stats-cache-missing"]),
+	source: z.literal("stats-cache"),
 });
 
 const inventoryClassificationSchema = z.enum(["inventory_only", "defer"]);

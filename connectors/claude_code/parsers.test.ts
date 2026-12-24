@@ -384,15 +384,8 @@ test("parseCsvEnv: undefined → []", () => {
 
 // ─── buildUsageRecord ─────────────────────────────────────────────────────
 
-test("buildUsageRecord: null raw → honest missing-file record", () => {
-	const rec = buildUsageRecord(null);
-	assert.equal(rec.id, "usage:aggregate");
-	assert.equal(rec.source, "stats-cache-missing");
-	assert.equal(rec.total_sessions, null);
-	assert.equal(rec.total_cost_usd_cents, 0);
-	assert.deepEqual(rec.models, []);
-	assert.deepEqual(rec.daily_activity, []);
-	assert.equal(rec.longest_session, null);
+test("buildUsageRecord: a file without totals makes no record", () => {
+	assert.throws(() => buildUsageRecord(null), TypeError);
 });
 
 test("buildUsageRecord: real-shaped stats-cache.json parses and converts units", () => {
