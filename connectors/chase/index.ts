@@ -119,6 +119,7 @@ import { validateRecord as validateRecordRaw } from "./schemas.ts";
 import type {
 	ActivityKind,
 	ChaseAccount,
+	CurrentActivityRow,
 	DashboardDiagnostics,
 	DateFillResult,
 	DownloadOptions,
@@ -1509,6 +1510,9 @@ export interface EmitDeps {
 	 *  hash) are globally unique. Optional so legacy callers/tests emit
 	 *  unconditionally. */
 	currentActivityFingerprintCursor?: FingerprintCursor | undefined;
+	/** The saved `current_activity` position. Its `pending` map says which
+	 *  stored records are pending charges. */
+	currentActivityState?: unknown;
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
 	emittedAt: string;
@@ -1859,22 +1863,80 @@ export async function emitTransactionsForAccount(
 	return rejected;
 }
 
+/**
+ * Stored pending charges, record id → activity_date. Null when the position
+ * was saved before this map existed.
+ */
+function readPriorPendingActivity(state: unknown): Map<string, string> | null {
+	const raw = (state as { pending?: unknown } | null | undefined)?.pending;
+	return raw && typeof raw === "object" && !Array.isArray(raw)
+		? new Map(Object.entries(raw as Record<string, string>))
+		: null;
+}
+
+/** Longer than a card authorization stays pending. */
+const PENDING_LOOKBACK_DAYS = 31;
+
+/**
+ * Pending records stored before their ids stopped changing. Each sync gave a
+ * pending charge a new id with that day's date in it, so for the charges on
+ * the dashboard now, look for the id of each recent day.
+ */
+function findDatedPendingActivity(
+	account: ChaseAccount,
+	rows: readonly CurrentActivityRow[],
+	cursor: FingerprintCursor | undefined,
+	today: string,
+): Map<string, string> {
+	const found = new Map<string, string>();
+	for (const row of rows.filter((r) => !r.ui_transaction_id)) {
+		for (let back = 0; back <= PENDING_LOOKBACK_DAYS; back += 1) {
+			const day = new Date(Date.parse(today) - back * 86_400_000)
+				.toISOString()
+				.slice(0, 10);
+			const id = currentActivityId(account.internal_id, {
+				...row,
+				activity_date: day,
+				occurrence: 0,
+				posted_date: null,
+				status: "pending",
+			});
+			if (cursor?.priorFingerprint(id)) {
+				found.set(id, day);
+			}
+		}
+	}
+	return found;
+}
+
+/**
+ * Emit each row, and return the ids by status. `priorPending` gives a pending
+ * charge that Chase shows without a date the day it was first seen, so an
+ * unchanged charge is an unchanged record.
+ */
 export async function emitCurrentActivityForAccount(
 	deps: EmitDeps,
 	account: ChaseAccount,
-	html: string,
+	rows: readonly CurrentActivityRow[],
 	fingerprintCursor?: FingerprintCursor,
-	parsedRows?: ReturnType<typeof parseCurrentActivityDom>,
-): Promise<number> {
-	const rows =
-		parsedRows ?? parseCurrentActivityDom(html, deps.emittedAt.slice(0, 10));
+	priorPending: ReadonlyMap<string, string> = new Map(),
+): Promise<{ ids: Set<string>; pending: Map<string, string> }> {
+	const ids = new Set<string>();
+	const pending = new Map<string, string>();
 	for (const row of rows) {
+		const id = currentActivityId(account.internal_id, row);
+		const activityDate =
+			row.activity_date ?? priorPending.get(id) ?? deps.emittedAt.slice(0, 10);
+		ids.add(id);
+		if (row.status === "pending") {
+			pending.set(id, activityDate);
+		}
 		const record = {
-			id: currentActivityId(account.internal_id, row),
+			id,
 			account_id: account.internal_id,
 			account_name: account.name,
 			status: row.status,
-			activity_date: row.activity_date,
+			activity_date: activityDate,
 			posted_date: row.posted_date,
 			amount: row.amount_cents,
 			currency: "USD",
@@ -1889,9 +1951,9 @@ export async function emitCurrentActivityForAccount(
 		// appended a fresh version differing only in `fetched_at`. A row keyed
 		// by a stable `ui_transaction_id` that transitions pending → posted
 		// (status / posted_date / amount move) IS a fingerprint boundary and
-		// re-emits; a fallback-keyed row whose fields change gets a new id and
-		// appends as a distinct row. Only a byte-identical re-render modulo
-		// `fetched_at` is suppressed.
+		// re-emits; a fallback-keyed row that posts gets a new id, and its
+		// pending record is deleted (see runCurrentActivity). Only a
+		// byte-identical re-render modulo `fetched_at` is suppressed.
 		//
 		// NOTE: current_activity is a PARTIAL scan (only the dashboard's
 		// recent rows), so this cursor is never `dropUnseenIds()`d — pruning ids
@@ -1901,7 +1963,7 @@ export async function emitCurrentActivityForAccount(
 			await deps.emitRecord("current_activity", record);
 		}
 	}
-	return rows.length;
+	return { ids, pending };
 }
 
 /**
@@ -2805,10 +2867,20 @@ export async function runCurrentActivity(
 	// run that emits zero rows (no accounts in scope, ambiguous multi-account
 	// overview, or a parse miss) still surfaces every prior fingerprint and
 	// never re-churns a row the next run re-lists.
+	let pending = readPriorPendingActivity(deps.currentActivityState);
+	const deletedIds: string[] = [];
 	const buildCursor = (): Record<string, unknown> => {
 		const cursor: Record<string, unknown> = { fetched_at: deps.emittedAt };
 		if (fingerprintCursor && fingerprintCursor.size() > 0) {
-			cursor.fingerprints = fingerprintCursor.toState();
+			const fingerprints = fingerprintCursor.toState();
+			// A deleted record must be sent again if the same charge comes back.
+			for (const id of deletedIds) {
+				delete fingerprints[id];
+			}
+			cursor.fingerprints = fingerprints;
+		}
+		if (pending) {
+			cursor.pending = Object.fromEntries(pending);
 		}
 		return cursor;
 	};
@@ -2864,17 +2936,39 @@ export async function runCurrentActivity(
 	} as const;
 	await deps.emit(progressMsg);
 
-	const { rows, unreadableRows } = parseCurrentActivityDomWithCoverage(
-		dashboardHtml,
-		deps.emittedAt.slice(0, 10),
-	);
-	const emitted = await emitCurrentActivityForAccount(
+	const today = deps.emittedAt.slice(0, 10);
+	const { pendingComplete, rows, unreadableRows } =
+		parseCurrentActivityDomWithCoverage(dashboardHtml, today, account.type);
+	const priorPending =
+		pending ??
+		findDatedPendingActivity(account, rows, fingerprintCursor, today);
+	const shown = await emitCurrentActivityForAccount(
 		deps,
 		account,
-		dashboardHtml,
-		fingerprintCursor,
 		rows,
+		fingerprintCursor,
+		priorPending,
 	);
+	const emitted = rows.length;
+	pending = new Map(shown.pending);
+	for (const [id, activityDate] of priorPending) {
+		if (shown.ids.has(id)) {
+			continue;
+		}
+		// Chase drops a pending charge when it posts or is cancelled. Another
+		// account's charges are not on this dashboard, and a charge that may
+		// only be out of view is kept until a sync that shows them all.
+		if (pendingComplete && id.startsWith(`${account.internal_id}|`)) {
+			await deps.emitRecord("current_activity", {
+				id,
+				activity_date: activityDate,
+				deleted: true,
+			});
+			deletedIds.push(id);
+		} else {
+			pending.set(id, activityDate);
+		}
+	}
 	if (unreadableRows > 0) {
 		await deps.emit({
 			type: "SKIP_RESULT",
@@ -3164,6 +3258,7 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "chase",
 		validateRecord,
+		isTombstone: (_stream, data) => data.deleted === true,
 		// Declaring the pair is what makes an absent credential SAY so: the
 		// runtime resolves these fields for THIS connection and raises a
 		// `credentials` INTERACTION naming the missing one. Without the block it
@@ -3216,9 +3311,8 @@ if (isMainModule(import.meta.url)) {
 				startState) as TransactionsStateShape;
 
 			// Track max_seen_date per account across this run so the STATE cursor
-			// reflects "I've seen transactions up to this date" per account. Used
-			// next run to pick the "since_last_statement" activity for incremental
-			// fetches.
+			// reflects "I've seen transactions up to this date" per account. The
+			// next run's export starts just before it.
 			const maxSeenByAccount: Record<string, TransactionCursor> = {
 				...(txState.per_account ?? {}),
 			} as Record<string, TransactionCursor>;
@@ -3262,6 +3356,7 @@ if (isMainModule(import.meta.url)) {
 			const deps: EmitDeps = {
 				capture,
 				currentActivityFingerprintCursor,
+				currentActivityState: startState.current_activity,
 				emit,
 				emitRecord,
 				emittedAt,
@@ -3439,10 +3534,8 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			// Emit STATE for incremental resumption. The per_account cursor drives
-			// the next run's chooseActivity() — when max_seen_date is present and
-			// still FRESH we'll use "since_last_statement" instead of
-			// re-downloading all transactions; a stale cursor falls back to a
-			// bounded date_range export that actually reaches back to it.
+			// the next run's chooseActivity(): with a max_seen_date it exports a
+			// date range that starts just before it, not all transactions.
 			await emitTransactionsStateIfAny(deps);
 		},
 	});

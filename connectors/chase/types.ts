@@ -124,11 +124,18 @@ export interface QfxExtracted {
 export type CurrentActivityStatus = "pending" | "posted" | "unknown";
 
 export interface CurrentActivityRow {
-	activity_date: string;
+	/** Null when Chase shows no date, as for a pending row on the overview. */
+	activity_date: string | null;
+	/** Negative for money out, for every account type. */
 	amount_cents: number;
 	description: string;
 	memo: string | null;
+	/** 0 for the first of several identical rows in one list, then 1, 2, … */
+	occurrence: number;
 	posted_date: string | null;
+	/** The amount with the sign Chase's own text gives it. Part of the record
+	 *  id, so it stays as it was when `amount_cents` is corrected. */
+	shown_amount_cents: number;
 	status: CurrentActivityStatus;
 	ui_transaction_id: string | null;
 }

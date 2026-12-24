@@ -494,6 +494,18 @@ test("parseDashboardAccountsDom: current button-shaped account tiles extract acc
 	assert.equal(checking.last_four, "3444");
 });
 
+test("a checking or savings account with a card brand in its name is a bank account", () => {
+	const accounts = parseDashboardAccountsDom(`
+		<span id="accounts-name-link-button-1-label">Sapphire Checking (...0001)</span>
+		<span id="accounts-name-link-button-2-label">Freedom Savings (...0002)</span>
+		<span id="accounts-name-link-button-3-label">Sapphire Reserve (...0003)</span>
+	`);
+	assert.deepEqual(
+		accounts.map((account) => account.type),
+		["checking", "savings", "credit_card"],
+	);
+});
+
 test("parseDashboardAccountsDom: empty page returns []", () => {
 	assert.deepEqual(
 		parseDashboardAccountsDom("<!doctype html><html><body></body></html>"),
@@ -710,7 +722,7 @@ test("parseCurrentActivityDom: extracts Chase MDS dashboard rows from data-value
 	);
 	assert.deepEqual(
 		rows.map((r) => r.activity_date),
-		["2026-05-15", "2026-05-14", "2026-05-14"],
+		[null, "2026-05-14", "2026-05-14"],
 	);
 	assert.deepEqual(
 		rows.map((r) => r.posted_date),
@@ -745,7 +757,9 @@ test("parseCurrentActivityDom: MDS grouped amounts retain their complete cents a
 				amount_cents: expected,
 				description: "SYNTHETIC LANDLORD",
 				memo: null,
+				occurrence: 0,
 				posted_date: "2026-04-13",
+				shown_amount_cents: expected,
 				status: "posted",
 				ui_transaction_id: null,
 			},
@@ -813,11 +827,13 @@ test("parseCurrentActivityDom: pending counts are not amounts or debit signs", (
 		),
 		[
 			{
-				activity_date: "2026-05-15",
+				activity_date: null,
 				amount_cents: 15804,
 				description: "SYNTHETIC MERCHANT",
 				memo: null,
+				occurrence: 0,
 				posted_date: null,
+				shown_amount_cents: 15804,
 				status: "pending",
 				ui_transaction_id: null,
 			},
@@ -837,7 +853,9 @@ test("parseCurrentActivityDom: no-comma MDS amount preserves all existing row fi
 				amount_cents: 9884,
 				description: "COMMA, MERCHANT",
 				memo: null,
+				occurrence: 0,
 				posted_date: "2026-05-14",
+				shown_amount_cents: 9884,
 				status: "posted",
 				ui_transaction_id: "synthetic_123",
 			},
@@ -1005,7 +1023,7 @@ test("chooseActivity: a since-only scope closes at the deterministic run date", 
 	assert.deepEqual(choice.dateRange, { from: "2026-05-01", to: "2026-08-13" });
 });
 
-test("chooseActivity: FRESH cursor max_seen_date → since_last_statement", () => {
+test("chooseActivity: recent cursor max_seen_date → date_range from just before it", () => {
 	const state: TransactionsStateShape = {
 		per_account: { ID: { max_seen_date: "2026-08-01" } },
 	};
@@ -1016,14 +1034,11 @@ test("chooseActivity: FRESH cursor max_seen_date → since_last_statement", () =
 		"ID",
 		"2026-08-13T12:00:00Z",
 	);
-	assert.equal(choice.activity, "since_last_statement");
+	assert.equal(choice.activity, "date_range");
+	assert.deepEqual(choice.dateRange, { from: "2026-07-27", to: "2026-08-13" });
 });
 
-test("chooseActivity: STALE cursor max_seen_date → bounded date_range", () => {
-	// This case previously asserted `since_last_statement`, which was the
-	// defect: a cursor 165 days behind the run date cannot be reached by
-	// Chase's "Since last statement" window (~30 days), so every scheduled
-	// run skipped the intervening period and still reported success.
+test("chooseActivity: old cursor max_seen_date → date_range from just before it", () => {
 	const state: TransactionsStateShape = {
 		per_account: { ID: { max_seen_date: "2026-03-01" } },
 	};
@@ -1035,7 +1050,7 @@ test("chooseActivity: STALE cursor max_seen_date → bounded date_range", () => 
 		"2026-08-13T12:00:00Z",
 	);
 	assert.equal(choice.activity, "date_range");
-	assert.deepEqual(choice.dateRange, { from: "2026-03-01", to: "2026-08-13" });
+	assert.deepEqual(choice.dateRange, { from: "2026-02-24", to: "2026-08-13" });
 });
 
 test("chooseActivity: no hints → all (bootstrap)", () => {
@@ -1121,7 +1136,7 @@ test("chooseActivity: unparseable explicit dates do not throw", () => {
 		),
 		{
 			activity: "date_range",
-			dateRange: { from: "2026-01-01", to: "2026-08-13" },
+			dateRange: { from: "2025-12-27", to: "2026-08-13" },
 		},
 	);
 });
@@ -1145,7 +1160,8 @@ test("a row with two bare numeric columns is reported unreadable, never guessed"
 	const withStatus =
 		'<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, CHECK 123, 1,234.56, 995.12, Posted"></tr></table>';
 	assert.equal(
-		parseCurrentActivityDomWithCoverage(withStatus, "2026-05-15").unreadableRows,
+		parseCurrentActivityDomWithCoverage(withStatus, "2026-05-15")
+			.unreadableRows,
 		1,
 	);
 	// A single bare amount column is still read.

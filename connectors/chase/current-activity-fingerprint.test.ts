@@ -53,6 +53,7 @@ import {
 	readPriorCurrentActivityFingerprints,
 	runCurrentActivity,
 } from "./index.ts";
+import { parseCurrentActivityDom } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { ChaseAccount } from "./types.ts";
 
@@ -331,7 +332,11 @@ test("readPriorCurrentActivityFingerprints: tolerates missing / legacy / malform
 
 test("current_activity: legacy callers without a cursor still emit unconditionally", async () => {
 	const run = makeDeps(FROZEN_EMITTED_AT_1);
-	await emitCurrentActivityForAccount(run.deps, ACCOUNT, minimalHtml());
+	await emitCurrentActivityForAccount(
+		run.deps,
+		ACCOUNT,
+		parseCurrentActivityDom(minimalHtml(), "2026-05-15", ACCOUNT.type),
+	);
 	assert.equal(
 		run.emitted.filter((r) => r.stream === "current_activity").length,
 		2,

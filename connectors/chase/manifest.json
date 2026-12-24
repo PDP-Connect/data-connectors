@@ -9,7 +9,7 @@
 	},
 	"connector_key": "chase",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-	"version": "0.2.38",
+	"version": "0.2.39",
 	"display_name": "Chase",
 	"brand": {
 		"icon": "icon.svg",
@@ -298,7 +298,7 @@
 		{
 			"name": "current_activity",
 			"required": true,
-			"description": "Chase UI-visible account activity at scrape time. This mutable freshness stream can include pending rows and recently posted current-cycle rows from the signed-in Chase activity UI. It is not the settled QFX ledger; pending rows may change, disappear, or later post under a different QFX FITID.",
+			"description": "Chase UI-visible account activity at scrape time. This mutable freshness stream can include pending rows and recently posted current-cycle rows from the signed-in Chase activity UI. It is not the settled QFX ledger; a pending record is deleted when Chase stops showing the charge as pending, and the charge may later post under a different amount or QFX FITID.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
@@ -312,7 +312,7 @@
 				"properties": {
 					"id": {
 						"type": "string",
-						"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|activity_date|posted_date|amount|description)}. Fallback keys do not promise pending-to-posted continuity."
+						"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|date Chase shows|posted_date|amount as shown|description)}, with a number added for the second and later identical rows. A fallback-keyed pending record does not become the posted one: it is deleted, and the posted row is a new record."
 					},
 					"account_id": {
 						"type": "string"
@@ -328,6 +328,7 @@
 					"activity_date": {
 						"type": "string",
 						"format": "date",
+						"description": "The date Chase shows. Chase shows none for some pending rows; those carry the date of the first sync that saw them.",
 						"x_pdpp_role": "event-time"
 					},
 					"posted_date": {
@@ -339,7 +340,7 @@
 						"x_pdpp_currency_field": "currency",
 						"type": "integer",
 						"x_pdpp_type": "currency_minor_units",
-						"description": "Signed amount in cents. Negative for visible debits, positive for visible credits."
+						"description": "Signed amount in cents. Negative for money out (a card purchase), positive for money in (a deposit, or a payment or refund to a card)."
 					},
 					"currency": {
 						"type": "string",

@@ -91,6 +91,7 @@ import {
 	snapshotDashboardHtmlForCurrentActivity,
 	statementRowOutsideTimeRange,
 } from "./index.ts";
+import { parseCurrentActivityDom } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
 	ChaseAccount,
@@ -648,12 +649,16 @@ test("emitCurrentActivityForAccount: emits pending and posted rows only to curre
 		wantsTransactions: false,
 	});
 	const account = makeAccount();
-	const count = await emitCurrentActivityForAccount(
+	const { ids } = await emitCurrentActivityForAccount(
 		deps,
 		account,
-		readFileSync(join(FIXTURE_DIR, "current-activity-minimal.html"), "utf8"),
+		parseCurrentActivityDom(
+			readFileSync(join(FIXTURE_DIR, "current-activity-minimal.html"), "utf8"),
+			"2026-05-15",
+			account.type,
+		),
 	);
-	assert.equal(count, 2);
+	assert.equal(ids.size, 2);
 	assert.equal(
 		emitted.filter((r) => r.stream === "current_activity").length,
 		2,
