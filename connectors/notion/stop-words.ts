@@ -4,6 +4,10 @@
 import type { NormalizeTerminalError } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 
+/** Notion was busy or out of reach, so the same sync can work later. */
+export const NOTION_NO_RESPONSE =
+	/notion_rate_limited|fetch failed|ECONN|ETIMEDOUT|retry budget|notion_http_5\d\d|retryable status \d+/i;
+
 /**
  * A stopped Notion sync gives DataConnect a reason it knows (a recovery hint)
  * and one plain sentence. The thrown text goes to the run log. This lives
@@ -27,8 +31,7 @@ export const normalizeNotionTerminalError: NormalizeTerminalError = plainStops(
 		},
 		{
 			hint: "retry_by_runtime",
-			match:
-				/notion_rate_limited|fetch failed|ECONN|ETIMEDOUT|retry budget|notion_http_5\d\d|retryable status \d+/i,
+			match: NOTION_NO_RESPONSE,
 			sentence: "Notion did not respond, and the next sync will try again.",
 		},
 		{

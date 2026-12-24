@@ -24,7 +24,10 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { notionPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
-import { normalizeNotionTerminalError } from "./stop-words.ts";
+import {
+	NOTION_NO_RESPONSE,
+	normalizeNotionTerminalError,
+} from "./stop-words.ts";
 
 // Single per-provider send governor + retry layer. `maxAttempts: 1` keeps the
 // 429 throw byte-identical (cross-run cooldown via `retryablePattern`).
@@ -70,10 +73,12 @@ interface NotionProperty {
 }
 
 interface NotionObject {
+	/** The older name of `in_trash`, for the same fact. */
 	archived?: boolean;
 	created_by?: { id?: string } | null;
 	created_time?: string | null;
 	id: string;
+	in_trash?: boolean;
 	last_edited_by?: { id?: string } | null;
 	last_edited_time?: string | null;
 	object?: string;
@@ -90,6 +95,7 @@ interface NotionSearchResponse {
 }
 
 interface NotionSearchFilter {
+	in_trash?: boolean;
 	property: string;
 	value: string;
 }
@@ -440,7 +446,7 @@ function toPageRecord(p: NotionObject): Record<string, unknown> {
 		parent_id: parentId(p.parent),
 		title: extractTitle(p),
 		url: p.url ?? null,
-		archived: p.archived ?? null,
+		archived: p.in_trash ?? p.archived ?? null,
 		created_time: p.created_time ?? null,
 		last_edited_time: p.last_edited_time ?? null,
 		created_by_id: p.created_by?.id ?? null,
@@ -460,7 +466,7 @@ function toDatabaseRecord(d: NotionObject): Record<string, unknown> {
 		parent_type: d.parent?.type ?? null,
 		parent_id: parentId(d.parent),
 		url: d.url ?? null,
-		archived: d.archived ?? null,
+		archived: d.in_trash ?? d.archived ?? null,
 		created_time: d.created_time ?? null,
 		last_edited_time: d.last_edited_time ?? null,
 		property_names: d.properties ? Object.keys(d.properties) : [],
@@ -497,7 +503,20 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 		stream: streamName,
 		phase: "start",
 	});
-	const items = await searchAll(token, filter, progress, streamName);
+	// A search leaves the trash out unless it asks for it. An item trashed
+	// between the two searches is in both; the later answer holds.
+	const live = await searchAll(token, filter, progress, streamName);
+	const trashed = await searchAll(
+		token,
+		{ ...filter, in_trash: true },
+		progress,
+		streamName,
+	);
+	const trashedIds = new Set(trashed.map((item) => item.id));
+	const items = [
+		...live.filter((item) => !trashedIds.has(item.id)),
+		...trashed,
+	];
 	const streamState = state[streamName] as
 		| { last_edited_time?: string; delivered_edits?: Record<string, string> }
 		| undefined;
@@ -538,7 +557,7 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 			streamName === "pages" &&
 			selected &&
 			!unchanged &&
-			item.archived !== true &&
+			record.archived !== true &&
 			validateRecord(streamName, record).ok
 		) {
 			try {
@@ -633,8 +652,8 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	// `buildFullScanCoverageMessage` is deliberately NOT used: it forces
 	// `covered === considered`, which cannot express a dropped page.
 	//
-	// Deletion-safe by construction: Notion reports a deleted page IN-BAND as
-	// `archived: true` rather than omitting it, so a deletion stays inside the
+	// Deletion-safe by construction: a page in the trash is listed by the
+	// search of the trash, so a deletion stays inside the
 	// boundary, is validated like any other row, and counts as covered. The
 	// runtime turns it into a tombstone (`isTombstone`, below). An upstream
 	// deletion is therefore a covered fact, never a coverage gap — which is what
@@ -665,9 +684,8 @@ runConnector({
 	name: "notion",
 	normalizeTerminalError: normalizeNotionTerminalError,
 	validateRecord,
-	retryablePattern: /ECONN|fetch failed|rate_limited/i,
+	retryablePattern: NOTION_NO_RESPONSE,
 	auth: { kind: "env", required: ["NOTION_API_TOKEN"] },
-	// Notion marks deleted items with archived=true rather than omitting them.
 	isTombstone: (_stream, d) => d.archived === true,
 	async collect({
 		state,

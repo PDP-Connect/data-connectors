@@ -87,7 +87,7 @@ async function runWithPages(
 		`
 globalThis.fetch = async (_input, init) => {
   const body = JSON.parse(init?.body ?? "{}");
-  const isPage = body.filter?.value === "page";
+  const isPage = body.filter?.value === "page" && !body.filter.in_trash;
   return new Response(JSON.stringify({
     has_more: false,
     next_cursor: null,

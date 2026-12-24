@@ -124,6 +124,9 @@ globalThis.fetch = async (input, init) => {
   const body = JSON.parse(init?.body ?? "{}");
   const object = body.filter?.value;
   const isPage = object === "page";
+  if (body.filter?.in_trash) {
+    return new Response(JSON.stringify({ results: [], has_more: false, next_cursor: null }), { status: 200, headers: { "content-type": "application/json" } });
+  }
   if (mode === "malformed_success" || mode === "verified_empty") {
     const page = mode === "verified_empty" ? { results: [], has_more: false, next_cursor: null } : {};
     return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
@@ -333,7 +336,14 @@ test("real Notion connector protocol emits no coverage proof or STATE when provi
 		0,
 	);
 	assert.equal(protocolMessagesFor(result.messages, "STATE").length, 0);
-	assert.equal(lastDone(result.messages).status, "failed");
+	const done = lastDone(result.messages);
+	assert.equal(done.status, "failed");
+	// The mock answers 503: an outage passes, so the next sync tries again.
+	assert.equal(done.error?.retryable, true);
+	assert.equal(
+		done.error?.message,
+		"Notion did not respond, and the next sync will try again.",
+	);
 });
 
 const fictionalSummary = {
@@ -496,7 +506,7 @@ globalThis.fetch = async (input, init) => {
     return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
   }
   const body = JSON.parse(init?.body ?? "{}");
-  const isPage = body.filter?.value === "page";
+  const isPage = body.filter?.value === "page" && !body.filter.in_trash;
   return new Response(JSON.stringify({
     has_more: false,
     next_cursor: null,
