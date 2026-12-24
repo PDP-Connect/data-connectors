@@ -1229,7 +1229,14 @@ test("a new reply after a known post in the same module is still read", async ()
 	const app = new FakeWebApp({ pages });
 	const h = harness(app, ["posts"], {
 		state: {
-			posts: { head_ids: ["1990000000000000201"], requested_since: null },
+			posts: {
+				head_ids: ["1990000000000000201"],
+				requested_since: null,
+				history: {
+					originals: { complete: true },
+					replies: { complete: true },
+				},
+			},
 		},
 	});
 	await collectXBrowser(h.ctx, FAST);
@@ -2313,15 +2320,30 @@ test("cap+1 across two runs, with a new post between them, has no repeats or gap
 	assert.equal(cursor.history.likes.complete, true);
 });
 
-test("an old head-only cursor backfills older posts", async () => {
-	const h = harness(new FakeWebApp(), ["likes"], {
+test("a position without history sends every item again, once", async () => {
+	// Items collected before positions had a history may hold a repost cut by X,
+	// so the newest ones are read again like the older ones.
+	const h = harness(new FakeWebApp(), ["posts", "likes"], {
 		state: {
 			likes: { head_ids: LIKE_IDS.slice(0, 2), requested_since: null },
+			posts: {
+				head_ids: POST_IDS.slice(0, 2),
+				reply_head_ids: [],
+				requested_since: null,
+			},
 		},
 	});
 	await collectXBrowser(h.ctx, FAST);
-	assert.deepEqual(h.ids("likes"), LIKE_IDS.slice(2));
+	assert.deepEqual(h.ids("likes"), LIKE_IDS);
+	assert.deepEqual([...h.ids("posts")].sort(), [...POST_IDS].sort());
 	assert.deepEqual(h.skips(), {});
+
+	const again = harness(new FakeWebApp(), ["posts", "likes"], {
+		state: h.states(),
+	});
+	await collectXBrowser(again.ctx, FAST);
+	assert.deepEqual(again.ids("likes"), []);
+	assert.deepEqual(again.ids("posts"), []);
 });
 
 test("an until-only grant reads its granted older posts", async () => {
@@ -2456,10 +2478,9 @@ test("a posts time range stops the walk at the first older post; likes and bookm
 		},
 	});
 	await collectXBrowser(h.ctx, FAST);
-	// The pinned post is older than the range but does not end the walk; the
-	// runtime's own range filter withholds it. 102 is the first older post.
+	// The pinned post is older than the range and is left out, but it does not
+	// end the walk. 102 is the first older post.
 	assert.deepEqual(h.ids("posts"), [
-		"1890000000000000090",
 		"1990000000000000105",
 		"1990000000000000104",
 		"1990000000000000103",
@@ -2475,13 +2496,14 @@ test("a posts time range stops the walk at the first older post; likes and bookm
 		"2026-10-03T00:00:00.000Z",
 	);
 
-	// A later run with no range reads past the stored head: the older posts
-	// the range left out are collected now, and what the first run already
+	// A later run with no range reads past the stored head: the pinned post and
+	// the older posts the range left out are collected now, and what the first run already
 	// saved is not read into the output again.
 	const wider = new FakeWebApp();
 	const h2 = harness(wider, ["posts"], { state: h.states() });
 	await collectXBrowser(h2.ctx, FAST);
 	assert.deepEqual(h2.ids("posts"), [
+		"1890000000000000090",
 		"1990000000000000102",
 		"1990000000000000204",
 	]);
@@ -2489,6 +2511,17 @@ test("a posts time range stops the walk at the first older post; likes and bookm
 		[...new Set([...h.ids("posts"), ...h2.ids("posts")])].sort(),
 		[...POST_IDS].sort(),
 	);
+});
+
+test("a pinned post newer than the range is collected when the range is removed", async () => {
+	const h = harness(new FakeWebApp(), ["posts"], {
+		timeRanges: { posts: { until: "2020-01-01T00:00:00Z" } },
+	});
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("posts"), []);
+	const wider = harness(new FakeWebApp(), ["posts"], { state: h.states() });
+	await collectXBrowser(wider.ctx, FAST);
+	assert.deepEqual([...wider.ids("posts")].sort(), [...POST_IDS].sort());
 });
 
 test("only the profile: the profile page is opened and nothing is scrolled", async () => {

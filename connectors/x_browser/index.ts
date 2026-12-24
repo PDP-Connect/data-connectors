@@ -636,8 +636,8 @@ const cursorSchema = z.object({
 	reply_head_ids: z.array(z.string()).optional(),
 	requested_since: z.string().nullable().optional(),
 	requested_until: z.string().nullable().optional(),
-	// Per-view backfill state. Absent (a cursor from before resumable
-	// budgets) means history may be unread: complete defaults to false.
+	// Per-view backfill state. A cursor without it is from before resumable
+	// budgets and counts as empty.
 	history: z
 		.object({
 			originals: historySchema.optional(),
@@ -1361,15 +1361,18 @@ async function takeItem(
 		}
 		return null;
 	}
-	if (!pinned && plan.until !== null && post.created_at > plan.until) {
+	// A post outside the range is not kept as collected, so a later run with a
+	// wider range still reads it.
+	if (plan.until !== null && post.created_at > plan.until) {
 		// Newer than the granted range: skip it and keep scrolling to the
 		// older posts the grant covers (an until-only grant reads those).
 		return null;
 	}
-	if (!pinned && plan.since !== null && post.created_at < plan.since) {
+	if (plan.since !== null && post.created_at < plan.since) {
 		// Inside a module an out-of-range member is skipped rather than ending
-		// the walk: the module's newest owner post sets the range boundary.
-		return scope === "module" ? null : "older_than_range";
+		// the walk: the module's newest owner post sets the range boundary. The
+		// pinned post sits above the timeline whatever its age.
+		return pinned || scope === "module" ? null : "older_than_range";
 	}
 	const pinnedAndCollected =
 		pinned && !plan.fullWalk && plan.known.has(post.id);
@@ -2160,11 +2163,12 @@ function planStream(
 		}
 	}
 	const stored = cursorSchema.safeParse(ctx.state[stream]);
-	const cursor: StreamCursor = stored.success ? stored.data : {};
+	// A position from before `history` counts as empty. Its posts may be cut
+	// reposts, so they are read again; their ids do not change.
+	const cursor: StreamCursor =
+		stored.success && stored.data.history !== undefined ? stored.data : {};
 	const storedByView = new Map<ViewName, readonly string[]>();
 	if (stream === POSTS_STREAM) {
-		// A cursor written before the split kept every post in `head_ids`;
-		// treating it as the originals head still stops both views.
 		storedByView.set("originals", storedIds(cursor.head_ids));
 		storedByView.set("replies", storedIds(cursor.reply_head_ids));
 	} else {
@@ -2208,8 +2212,8 @@ function planStream(
 					? storedHistory.bottom_cursor
 					: null,
 			knownWalkAfterId: knownWalk,
-			// No stored history (old head-only cursor) or a wider range
-			// than the stored one: older posts may be unread, backfill.
+			// No stored history or a wider range than the stored one: older
+			// posts may be unread, backfill.
 			complete:
 				storedHistory?.complete === true &&
 				!rangeExpanded &&
