@@ -34,6 +34,8 @@ import type { BrowserServices, LegacyContributionDay } from "./types.ts";
 const GITHUB = "https://github.com";
 const API = "https://api.github.com";
 const INVENTORY_PAGE_LIMIT = 60;
+// GitHub serves at most 300 public events, 100 per page.
+const EVENT_PAGE_LIMIT = 3;
 const HISTORY_PAGE_SIZE = 100;
 const HISTORY_PAGE_LIMIT = 10;
 
@@ -190,6 +192,7 @@ export async function collectGitHubBrowser(
 		stream: string,
 		counts: CoverageCounts,
 		metadata: Record<string, unknown> = {},
+		sourceCapped = false,
 	): Promise<void> => inTurn(stream, async () => {
 		if (!(await flush(stream, true, counts))) {
 			await incomplete(stream, "invalid_snapshot_shape", counts);
@@ -199,7 +202,7 @@ export async function collectGitHubBrowser(
 			fetched_at: runAt(),
 			...metadata,
 		}, counts);
-		await emitMessage(fullInventoryCoverage(stream, { kind: "enumerated", complete: true, considered: 1, covered: 1 }));
+		await emitMessage(fullInventoryCoverage(stream, { kind: "enumerated", complete: true, considered: 1, covered: 1, sourceCapped }));
 	});
 	const incomplete = (
 		stream: string,
@@ -267,9 +270,10 @@ export async function collectGitHubBrowser(
 	};
 
 	const collectEvents = () => runIsolated("events", async () => {
-		const evidence = new InventoryEvidence(`${API}/users/${username}/events/public?per_page=100&page=1`, { pages: 3 });
+		const evidence = new InventoryEvidence(`${API}/users/${username}/events/public?per_page=100&page=1`, { pages: EVENT_PAGE_LIMIT });
 		let considered = 0;
 		let covered = 0;
+		let sourceCapped = false;
 		for (let request = evidence.next; request !== null; request = evidence.next) {
 			const response = await fetchJson(request.url, { considered, covered });
 			if (!Array.isArray(response.data)) {
@@ -277,6 +281,10 @@ export async function collectGitHubBrowser(
 				break;
 			}
 			considered += response.data.length;
+			// GitHub ends the list on its last served page whether or not older
+			// events remain, and a page can hold fewer than 100 events. So a walk
+			// that reaches that page cannot tell the end from the cap.
+			sourceCapped ||= request.page >= EVENT_PAGE_LIMIT;
 			const events = response.data.map(raw => parseLegacyEventPageItem(raw));
 			const rows = events.flatMap(parsed => parsed.row === null ? [] : [parsed.row]);
 			const added = evidence.observePage({ ids: rows.map(row => row.id), rowsComplete: events.every(parsed => parsed.complete),
@@ -288,7 +296,7 @@ export async function collectGitHubBrowser(
 		}
 		// Neither a short page nor our loop limit establishes the source end.
 		const reason = evidence.decide(covered);
-		if (reason === null) await complete("events", { considered, covered });
+		if (reason === null) await complete("events", { considered, covered }, {}, sourceCapped);
 		else await incomplete("events", reason, { considered, covered });
 	});
 
@@ -313,15 +321,16 @@ export async function collectGitHubBrowser(
 			);
 			return;
 		}
+		const sourceCapped = issueResult.capped || prResult.capped;
 		await complete(
 			"history",
 			{ considered, covered },
 			{
 				window: "github_author_search",
 				window_limit_per_type: HISTORY_PAGE_SIZE * HISTORY_PAGE_LIMIT,
-				bounded_window:
-					issueResult.capped || prResult.capped,
+				bounded_window: sourceCapped,
 			},
+			sourceCapped,
 		);
 	});
 
@@ -366,11 +375,12 @@ export async function collectGitHubBrowser(
 					});
 					return;
 				}
-				// Singleton presence only, with readable embedded collections.
-				// Never issue self coverage or derive deletes from these fields.
+				// Singleton presence only, with readable embedded collections. The
+				// report says the one record was read; never derive deletes from it.
 				await inTurn("profile", async () => {
 					if (await flush("profile")) {
 						await checkpoint("profile", { fetched_at: runAt() }, { considered: 1, covered: 1 });
+						await emitMessage(fullInventoryCoverage("profile", { kind: "enumerated", complete: true, considered: 1, covered: 1 }));
 					} else await incomplete("profile", "invalid_snapshot_shape");
 				});
 			});
