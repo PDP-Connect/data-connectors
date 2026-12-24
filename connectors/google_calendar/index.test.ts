@@ -272,129 +272,41 @@ test("pages through multiple event pages before advancing the cursor", async () 
 	assert.equal(records.filter((r) => r.stream === "events").length, 2);
 });
 
-test("a page cap with a continuation token discloses truncation instead of claiming coverage", async () => {
-	const fakeClient = new FakeCalendarClient({
-		calendars: [
-			{
-				id: "primary",
-				summary: "Work",
-				primary: true,
-				accessRole: "owner",
-				timeZone: null,
-			},
-		],
-		eventPages: [
-			{
-				events: [makeEvent({ id: "evt1" })],
-				nextPageToken: "page2",
-				nextSyncToken: null,
-			},
-			{
-				events: [makeEvent({ id: "evt2" })],
-				nextPageToken: null,
-				nextSyncToken: "sync-final",
-			},
-		],
-	});
-	const { ctx, messages, records } = makeContext();
+const PRIMARY_CALENDAR: CalendarListEntry = {
+	accessRole: "owner",
+	id: "primary",
+	primary: true,
+	summary: "Work",
+	timeZone: null,
+};
 
-	// The ceiling is hit while the provider still advertises another page. The
-	// run does not fail — it keeps the prefix it enumerated — but it must say so
-	// rather than let a truncated walk read as a complete one.
+test("a page position saved by an older version is read on to the end", async () => {
+	const fakeClient = new FakeCalendarClient({
+		calendars: [PRIMARY_CALENDAR],
+		onListEvents: (_, { pageToken }) => ({
+			events: [makeEvent({ id: pageToken ?? "page1" })],
+			nextPageToken: pageToken === "page2" ? "page3" : null,
+			nextSyncToken: pageToken === "page3" ? "sync-final" : null,
+		}),
+	});
+	const { ctx, messages, records } = makeContext({
+		state: { events: { primary: { next_page_token: "page2" } } },
+		streams: [{ name: "events" }],
+	});
 	await collectGoogleCalendar(ctx, {
 		clientFactory: () => fakeClient,
 		env: ENV,
-		maxPagesPerCalendar: 1,
-		...FAKE_TOKEN,
-	});
-
-	assert.equal(
-		records.filter((r) => r.stream === "events").length,
-		1,
-		"the enumerated prefix may be emitted",
-	);
-	const skip = messages.find(
-		(message): message is Extract<typeof message, { type: "SKIP_RESULT" }> =>
-			message.type === "SKIP_RESULT" && message.stream === "events",
-	);
-	assert.ok(skip, "a truncated walk must disclose itself to the owner");
-	assert.equal(skip.reason, "older_pages_deferred_page_budget");
-	assert.match(
-		skip.message,
-		/1-page limit/,
-		"the disclosed ceiling must be the one actually enforced",
-	);
-	// Coverage IS emitted on a truncated walk — suppressing it would leave the
-	// stream with no denominator at all. What must never happen is a COMPLETE
-	// claim: a truncated calendar is withheld from the covered set, so the
-	// shortfall is visible.
-	const coverage = messages.find(
-		(
-			message,
-		): message is Extract<typeof message, { type: "DETAIL_COVERAGE" }> =>
-			message.type === "DETAIL_COVERAGE" && message.stream === "events",
-	);
-	assert.ok(coverage, "a truncated walk still needs a denominator");
-	const { considered, covered } = coverage;
-	assert.equal(
-		typeof considered,
-		"number",
-		"a coverage claim without a denominator is not a claim",
-	);
-	assert.equal(
-		typeof covered,
-		"number",
-		"a coverage claim without a numerator is not a claim",
-	);
-	assert.ok(
-		(considered as number) > (covered as number),
-		`truncation must read as a shortfall, got ${String(covered)}/${String(considered)}`,
-	);
-	const truncated = messages.find(
-		(message): message is Extract<typeof message, { type: "STATE" }> =>
-			message.type === "STATE" && message.stream === "events",
-	);
-	assert.ok(truncated);
-	assert.equal(
-		(truncated.cursor as { primary: { next_page_token?: string } }).primary
-			.next_page_token,
-		"page2",
-	);
-
-	const resumed = makeContext({ state: { events: truncated.cursor } });
-	await collectGoogleCalendar(resumed.ctx, {
-		clientFactory: () => fakeClient,
-		env: ENV,
-		maxPagesPerCalendar: 1,
 		...FAKE_TOKEN,
 	});
 	assert.deepEqual(
-		fakeClient.calls
-			.filter((call) => call.method === "listEventsPage")
-			.map((call) => call.args),
-		[
-			{ calendarId: "primary", options: {} },
-			{ calendarId: "primary", options: { pageToken: "page2" } },
-		],
+		records.map((r) => r.data.id),
+		["page2", "page3"],
 	);
-	const finished = resumed.messages.find(
-		(message): message is Extract<typeof message, { type: "STATE" }> =>
-			message.type === "STATE" && message.stream === "events",
-	);
-	assert.ok(finished);
-	const finalCalendar = (
-		finished.cursor as {
-			primary: { sync_token?: string; next_page_token?: string };
-		}
-	).primary;
-	assert.equal(finalCalendar.sync_token, "sync-final");
-	assert.equal(finalCalendar.next_page_token, undefined);
-	assert.deepEqual(
-		[...records, ...resumed.records]
-			.filter((row) => row.stream === "events")
-			.map((row) => row.data.id),
-		["evt1", "evt2"],
-	);
+	const { primary } = lastStateCursor(messages, "events") as {
+		primary: { next_page_token?: string; sync_token?: string };
+	};
+	assert.equal(primary.sync_token, "sync-final");
+	assert.equal(primary.next_page_token, undefined);
 });
 
 test("a calendar event-read 503 preserves its prior state and still covers a later calendar", async () => {

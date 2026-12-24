@@ -111,7 +111,6 @@ async function sync(
 	google: FakeGoogle,
 	state: Record<string, unknown> = {},
 	scope: Omit<StreamScope, "name"> = {},
-	maxPagesPerCalendar = 200,
 ) {
 	google.reads = [];
 	const messages: EmittedMessage[] = [];
@@ -144,7 +143,6 @@ async function sync(
 			clientFactory: () => google,
 			getAccessToken: () =>
 				Promise.resolve({ accessToken: "fake", expiresAt: Date.now() + 1e6 }),
-			maxPagesPerCalendar,
 		},
 	);
 
@@ -241,24 +239,26 @@ test("widening the limit with an expired sync token reads the calendar in full o
 	assert.deepEqual(full.reads, ["changes", "full"]);
 });
 
-test("a widened read that stops at the page limit resumes until every event is sent", async () => {
-	for (const pagesRead of [1, 200]) {
+test("widening the limit from a page position an older version saved sends every event", async () => {
+	for (const cutOffIn of ["listing", "changes"]) {
 		const google = new FakeGoogle(threeEvents(), 1);
-		const narrow = await sync(google, {}, SINCE_2026, pagesRead);
+		const narrow = await sync(google, {}, SINCE_2026);
 		google.change(event("new-1", "2026-07-01T09:00:00Z"));
 		google.change(event("new-2", "2026-07-02T09:00:00Z"));
+		const { sync_token, ...position } = (
+			narrow.state.events as { cal: Record<string, unknown> }
+		).cal;
+		const cal = {
+			...position,
+			...(cutOffIn === "changes" ? { sync_token } : {}),
+			next_page_token: "1",
+		};
 
-		const sent = new Set(narrow.sent);
-		let { state } = narrow;
-		for (let run = 0; run < 8; run += 1) {
-			const wide = await sync(google, state, {}, 1);
-			for (const id of wide.sent) sent.add(id);
-			state = wide.state;
-		}
+		const wide = await sync(google, { events: { cal } });
 		assert.deepEqual(
-			[...sent].sort(),
-			["all-day", "new-1", "new-2", "old", "recent"],
-			`first sync read up to ${String(pagesRead)} page(s)`,
+			[...new Set(wide.sent)].sort(),
+			["all-day", "new-1", "new-2", "old"],
+			`cut off while reading the ${cutOffIn}`,
 		);
 	}
 });

@@ -62,7 +62,6 @@ import {
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
-import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_calendarPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
@@ -178,7 +177,6 @@ function refreshFailure(error: unknown): unknown {
 	}
 	return error;
 }
-const MAX_PAGES_PER_CALENDAR = 200;
 
 const httpGovernor = createConnectorHttpGovernor({
 	name: "google_calendar",
@@ -219,6 +217,7 @@ interface EventsCalendarState {
 	readonly fingerprints?: Record<string, string>;
 	readonly sync_token?: string;
 	readonly synced_since?: string;
+	/** Where an older version stopped at its page limit; read once, never written. */
 	readonly next_page_token?: string;
 }
 
@@ -284,12 +283,10 @@ const EVENT_FINGERPRINT_EXCLUDE = ["updated"] as const;
 interface EventsSyncResult {
 	readonly fullResync: boolean;
 	readonly nextSyncToken: string | null;
-	readonly nextPageToken: string | undefined;
-	readonly truncated: boolean;
 }
 
 /**
- * Page through one calendar's events once, either incrementally (`syncToken`
+ * Page through one calendar's events to the last page, either incrementally (`syncToken`
  * set) or as a full listing (`syncToken` absent). Shared by both the
  * incremental attempt, the rejected-saved-page-token retry (page 1 with the
  * sync token kept) and the expired-token full-resync fallback in
@@ -304,72 +301,61 @@ async function pageThroughEvents(args: {
 	readonly client: CalendarClientLike;
 	readonly ctx: CollectContext;
 	readonly cursor: FingerprintCursor;
-	readonly maxPages: number;
 	readonly syncToken: string | undefined;
 	readonly startPageToken?: string | undefined;
 }): Promise<Omit<EventsSyncResult, "fullResync">> {
-	const { calendarId, client, ctx, cursor, maxPages, syncToken } = args;
+	const { calendarId, client, ctx, cursor, syncToken } = args;
 	let pageToken = args.startPageToken;
 	const seenTokens = new Set(pageToken ? [pageToken] : []);
-	let nextSyncToken: string | null = null;
-	const walk = await walkPagesWithCeiling({
-		maxPages,
-		fetchPage: async (pageNumber) => {
-			const page = await requestCalendar(async () => {
-				try {
-					return await client.listEventsPage(calendarId, {
-						...(syncToken ? { syncToken } : {}),
-						...(pageToken ? { pageToken } : {}),
-					});
-				} catch (error) {
-					if (
-						pageNumber === 1 &&
-						args.startPageToken &&
-						isCalendarBadRequest(error)
-					) {
-						throw new SavedCalendarPageRejected(
-							"Google Calendar rejected the saved page position",
-							{ cause: error },
-						);
-					}
-					throw error;
-				}
-			});
-			const nextPageToken = page.nextPageToken ?? undefined;
-			if (nextPageToken) {
-				if (seenTokens.has(nextPageToken))
-					throw new CalendarEventsUnreadableError(
-						"calendar_events_repeated_page_token",
+	for (let pageNumber = 1; ; pageNumber += 1) {
+		const page = await requestCalendar(async () => {
+			try {
+				return await client.listEventsPage(calendarId, {
+					...(syncToken ? { syncToken } : {}),
+					...(pageToken ? { pageToken } : {}),
+				});
+			} catch (error) {
+				if (
+					pageNumber === 1 &&
+					args.startPageToken &&
+					isCalendarBadRequest(error)
+				) {
+					throw new SavedCalendarPageRejected(
+						"Google Calendar rejected the saved page position",
+						{ cause: error },
 					);
-				seenTokens.add(nextPageToken);
-			}
-			await ctx.progress(
-				`Fetched Google Calendar events page ${String(pageNumber)}`,
-				{
-					stream: "events",
-					count: page.events.length,
-				},
-			);
-			for (const event of page.events) {
-				const record = eventRecord(calendarId, event);
-				// The runtime withholds an event the grant leaves out. Do not
-				// fingerprint it, or a later sync that includes it would skip it as
-				// already sent.
-				const selected = ctx.isRecordSelected?.("events", record) ?? true;
-				if (!selected || cursor.shouldEmit(record)) {
-					await ctx.emitRecord("events", record);
 				}
+				throw error;
 			}
-			pageToken = nextPageToken;
-			if (!pageToken) nextSyncToken = page.nextSyncToken;
-			return Boolean(pageToken);
-		},
-	});
-	return {
-		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
-		nextPageToken: walk.truncated ? pageToken : undefined,
-		truncated: walk.truncated,
-	};
+		});
+		const nextPageToken = page.nextPageToken ?? undefined;
+		if (nextPageToken) {
+			if (seenTokens.has(nextPageToken))
+				throw new CalendarEventsUnreadableError(
+					"calendar_events_repeated_page_token",
+				);
+			seenTokens.add(nextPageToken);
+		}
+		await ctx.progress(
+			`Fetched Google Calendar events page ${String(pageNumber)}`,
+			{
+				stream: "events",
+				count: page.events.length,
+			},
+		);
+		for (const event of page.events) {
+			const record = eventRecord(calendarId, event);
+			// The runtime withholds an event the grant leaves out. Do not
+			// fingerprint it, or a later sync that includes it would skip it as
+			// already sent.
+			const selected = ctx.isRecordSelected?.("events", record) ?? true;
+			if (!selected || cursor.shouldEmit(record)) {
+				await ctx.emitRecord("events", record);
+			}
+		}
+		if (!nextPageToken) return { nextSyncToken: page.nextSyncToken };
+		pageToken = nextPageToken;
+	}
 }
 
 interface SyncCalendarEventsArgs {
@@ -377,7 +363,6 @@ interface SyncCalendarEventsArgs {
 	readonly client: CalendarClientLike;
 	readonly ctx: CollectContext;
 	readonly cursor: FingerprintCursor;
-	readonly maxPages: number;
 	readonly priorSyncToken: string | undefined;
 	readonly priorPageToken: string | undefined;
 }
@@ -385,14 +370,13 @@ interface SyncCalendarEventsArgs {
 async function syncCalendarEvents(
 	args: SyncCalendarEventsArgs,
 ): Promise<EventsSyncResult> {
-	const { calendarId, client, ctx, cursor, maxPages, priorSyncToken } = args;
+	const { calendarId, client, ctx, cursor, priorSyncToken } = args;
 	try {
 		const result = await pageThroughEvents({
 			calendarId,
 			client,
 			ctx,
 			cursor,
-			maxPages,
 			syncToken: priorSyncToken,
 			startPageToken: args.priorPageToken,
 		});
@@ -415,7 +399,6 @@ async function syncCalendarEvents(
 					client,
 					ctx,
 					cursor,
-					maxPages,
 					syncToken: priorSyncToken,
 				});
 				return { fullResync: false, ...result };
@@ -430,16 +413,15 @@ async function syncCalendarEvents(
 		}
 		// Expired-token full-resync: discard the saved page and sync tokens. Keep prior
 		// fingerprints while re-listing to avoid emitting duplicates. The caller
-		// drops unseen IDs only if this fresh listing was not truncated.
+		// drops unseen IDs after this fresh listing.
 		const result = await pageThroughEvents({
 			calendarId,
 			client,
 			ctx,
 			cursor,
-			maxPages,
 			syncToken: undefined,
 		});
-		return { fullResync: !result.truncated, ...result };
+		return { fullResync: true, ...result };
 	}
 }
 
@@ -463,61 +445,14 @@ async function syncWidenedCalendarEvents(
 ): Promise<EventsSyncResult> {
 	if (args.priorSyncToken) {
 		const changes = await syncCalendarEvents(args);
-		// An expired token already forced the full listing. A cut-off read of the
-		// changes resumes next sync, before the full listing starts.
-		if (changes.fullResync || changes.truncated) return changes;
+		// An expired token already forced the full listing.
+		if (changes.fullResync) return changes;
 	}
 	return syncCalendarEvents({
 		...args,
 		priorSyncToken: undefined,
 		priorPageToken: undefined,
 	});
-}
-
-async function persistCalendarEventsResult(args: {
-	readonly ctx: CollectContext;
-	readonly calendarId: string;
-	readonly cursor: FingerprintCursor;
-	readonly maxPages: number;
-	readonly nextEventsState: Record<string, EventsCalendarState>;
-	readonly result: EventsSyncResult;
-	readonly syncedSince: string | undefined;
-}): Promise<boolean> {
-	const {
-		ctx,
-		calendarId,
-		cursor,
-		maxPages,
-		nextEventsState,
-		result,
-		syncedSince,
-	} = args;
-	if (result.fullResync) {
-		cursor.dropUnseenIds();
-	}
-	if (result.truncated) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "events",
-			reason: "older_pages_deferred_page_budget",
-			// The ceiling reported here is the one actually enforced, not the
-			// module default — otherwise a lowered cap would disclose a limit the
-			// walk never applied.
-			message: `Google Calendar ${calendarId}: stopped at the ${String(maxPages)}-page limit with more events listed`,
-			diagnostics: {
-				calendar_id: calendarId,
-				page_limit: maxPages,
-				unread_pages: 1,
-			},
-		});
-	}
-	nextEventsState[calendarId] = {
-		...(result.nextSyncToken ? { sync_token: result.nextSyncToken } : {}),
-		...(result.nextPageToken ? { next_page_token: result.nextPageToken } : {}),
-		...(syncedSince ? { synced_since: syncedSince } : {}),
-		fingerprints: cursor.toState(),
-	};
-	return !result.truncated;
 }
 
 /** Structural shape the connector needs from a Calendar client — lets tests
@@ -534,9 +469,6 @@ interface CalendarCollectOptions {
 	readonly clientFactory?: (accessToken: string) => CalendarClientLike;
 	readonly env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
 	readonly getAccessToken?: () => Promise<GoogleAccessToken>;
-	/** Test seam: lowers the page ceiling so truncation is reachable without
-	 *  standing up {@link MAX_PAGES_PER_CALENDAR} pages of fixtures. */
-	readonly maxPagesPerCalendar?: number;
 }
 
 function unreadableSuccess(error: unknown): boolean {
@@ -572,8 +504,6 @@ export async function collectGoogleCalendar(
 	options: CalendarCollectOptions = {},
 ): Promise<void> {
 	const env = options.env ?? process.env;
-	const maxPagesPerCalendar =
-		options.maxPagesPerCalendar ?? MAX_PAGES_PER_CALENDAR;
 	const getAccessToken =
 		options.getAccessToken ??
 		(async (): Promise<GoogleAccessToken> => {
@@ -672,7 +602,6 @@ export async function collectGoogleCalendar(
 			client,
 			ctx,
 			cursor: eventsCursor,
-			maxPages: maxPagesPerCalendar,
 			priorSyncToken: priorCalendarState?.sync_token,
 			priorPageToken: priorCalendarState?.next_page_token,
 		}).catch(async (cause: unknown) => {
@@ -715,24 +644,13 @@ export async function collectGoogleCalendar(
 		// A syncToken response is a PARTIAL delta (only changed/deleted events
 		// surface), so pruning is only valid on the full-resync path — the same
 		// rule Gmail/YNAB apply to their own delta vs. full-scan cursors.
-		if (
-			await persistCalendarEventsResult({
-				ctx,
-				calendarId: entry.id,
-				cursor: eventsCursor,
-				maxPages: maxPagesPerCalendar,
-				nextEventsState,
-				result,
-				// A widened sync cut off while still reading changes has not started
-				// its full listing, so the next sync must still see the old limit.
-				syncedSince:
-					widened && result.truncated && result.nextSyncToken
-						? priorCalendarState?.synced_since
-						: since,
-			})
-		) {
-			coveredCalendarIds.push(entry.id);
-		}
+		if (result.fullResync) eventsCursor.dropUnseenIds();
+		nextEventsState[entry.id] = {
+			...(result.nextSyncToken ? { sync_token: result.nextSyncToken } : {}),
+			...(since ? { synced_since: since } : {}),
+			fingerprints: eventsCursor.toState(),
+		};
+		coveredCalendarIds.push(entry.id);
 		hasEventsCheckpoint = true;
 	}
 
