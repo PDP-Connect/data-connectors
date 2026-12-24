@@ -26,6 +26,7 @@ const PAGE_RECORD = {
 	last_edited_time: "2024-03-15T09:30:00.000Z",
 	created_by_id: "a1b2c3d4-0000-1111-2222-333344445555",
 	last_edited_by_id: "a1b2c3d4-0000-1111-2222-333344445555",
+	body_text: "Heading\nFirst paragraph.",
 };
 
 // A database record exactly as toDatabaseRecord emits it.
@@ -54,6 +55,11 @@ test("pages schema accepts a child page with a dash-stripped parent id and null 
 		title: null,
 	});
 	assert.ok(result.success, JSON.stringify(result.error?.issues));
+});
+
+test("pages schema accepts null body_text (blocks unread) and empty body_text (read, no text)", () => {
+	assert.ok(pagesSchema.safeParse({ ...PAGE_RECORD, body_text: null }).success);
+	assert.ok(pagesSchema.safeParse({ ...PAGE_RECORD, body_text: "" }).success);
 });
 
 test("databases schema accepts a representative emitted record", () => {
