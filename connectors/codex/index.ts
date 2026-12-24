@@ -1461,6 +1461,7 @@ export interface EmitSessionsFromMapsArgs {
 	 */
 	durableCapture?: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected?: (stream: string, record: RecordData) => boolean;
 	/** Sessions whose body reference changed without any count moving. */
 	forceReemit?: ReadonlySet<string>;
 	rolloutAggregates: Map<string, RolloutAggregate>;
@@ -1645,6 +1646,7 @@ export function emitSessionsFromMaps({
 	rolloutAggregates,
 	emitRecord,
 	cursor,
+	isSelected,
 	durableCapture,
 	forceReemit,
 }: EmitSessionsFromMapsArgs): void {
@@ -1654,11 +1656,10 @@ export function emitSessionsFromMaps({
 		const agg = rolloutAggregates.get(id);
 		const prior = cursor?.prior(id);
 		const durable = durableCapture?.(id);
+		const record = buildThreadSessionRecord(id, t, agg, prior, durable);
+		if (!(isSelected?.("sessions", record) ?? true)) continue;
 		if (shouldReemitThreadSession(t, agg, prior, forceReemit?.has(id))) {
-			emitRecord(
-				"sessions",
-				buildThreadSessionRecord(id, t, agg, prior, durable),
-			);
+			emitRecord("sessions", record);
 		}
 		cursor?.note(id, makeThreadFingerprint(t, agg, prior, durable));
 	}
@@ -1682,6 +1683,7 @@ interface EmitSessionsFromRowsArgs {
 	cursor: CarryForwardCursor<ThreadFingerprint>;
 	durableCapture: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected: (stream: string, record: RecordData) => boolean;
 	/** Sessions whose body reference changed without any count moving. */
 	forceReemit: ReadonlySet<string>;
 	rolloutAggregates: Map<string, RolloutAggregate>;
@@ -1693,6 +1695,7 @@ function emitSessionsFromRows({
 	threadsRows,
 	rolloutAggregates,
 	emitRecord,
+	isSelected,
 	cursor,
 	durableCapture,
 	forceReemit,
@@ -1702,16 +1705,12 @@ function emitSessionsFromRows({
 		rolloutAggregates.delete(t.id);
 		const prior = cursor.prior(t.id);
 		const durable = durableCapture(t.id);
+		const record = buildThreadSessionRecord(t.id, t, agg, prior, durable);
+		if (!isSelected("sessions", record)) continue;
 		if (shouldReemitThreadSession(t, agg, prior, forceReemit.has(t.id))) {
-			emitRecord(
-				"sessions",
-				buildThreadSessionRecord(t.id, t, agg, prior, durable),
-			);
+			emitRecord("sessions", record);
 		} else {
-			coverage.unchanged(
-				"sessions",
-				buildThreadSessionRecord(t.id, t, agg, prior, durable),
-			);
+			coverage.unchanged("sessions", record);
 		}
 		cursor.note(t.id, makeThreadFingerprint(t, agg, prior, durable));
 	}
@@ -2902,6 +2901,7 @@ interface EmitSessionsArgs {
 	cursor: CarryForwardCursor<ThreadFingerprint>;
 	durableCapture: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected: (stream: string, record: RecordData) => boolean;
 	forceReemit: ReadonlySet<string>;
 	rolloutAggregates: Map<string, RolloutAggregate>;
 	stateDbPath: string;
@@ -2912,6 +2912,7 @@ function emitSessions({
 	stateDbPath,
 	rolloutAggregates,
 	emitRecord,
+	isSelected,
 	cursor,
 	durableCapture,
 	forceReemit,
@@ -2937,6 +2938,7 @@ function emitSessions({
 			threadsRows: queryThreadsRows(db, coverage),
 			rolloutAggregates,
 			emitRecord,
+			isSelected,
 			cursor,
 			durableCapture,
 			forceReemit,
@@ -3416,13 +3418,21 @@ function fileMtimeMs(path: string): number {
 async function emitGatedInventoryStream(input: {
 	coverage: LocalCollectionCoverage;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected: (stream: string, record: RecordData) => boolean;
 	nowIso: () => string;
 	priorState: unknown;
 	records: readonly RecordData[];
 	stream: string;
 }): Promise<void> {
 	const cursor = openInventoryFingerprintCursor(input.priorState);
+	const retained = new Map<string, string>();
 	for (const record of input.records) {
+		if (!input.isSelected(input.stream, record)) {
+			const id = String(record.id);
+			const previous = cursor.priorFingerprint(id);
+			if (previous !== undefined) retained.set(id, previous);
+			continue;
+		}
 		if (cursor.shouldEmit(record)) {
 			input.emitRecord(input.stream, record);
 			await waitForEmitDrain();
@@ -3434,9 +3444,9 @@ async function emitGatedInventoryStream(input: {
 	const inventoryCursor: Record<string, unknown> = {
 		fetched_at: input.nowIso(),
 	};
-	if (cursor.size() > 0) {
-		inventoryCursor.fingerprints = cursor.toState();
-	}
+	const fingerprints = { ...Object.fromEntries(retained), ...cursor.toState() };
+	if (Object.keys(fingerprints).length > 0)
+		inventoryCursor.fingerprints = fingerprints;
 	emit({ type: "STATE", stream: input.stream, cursor: inventoryCursor });
 	await waitForEmitDrain();
 }
@@ -3479,6 +3489,7 @@ async function emitLocalInventoryStreams(input: {
 	coverage: LocalCollectionCoverage;
 	codexHome: string;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected: (stream: string, record: RecordData) => boolean;
 	inventory: Awaited<ReturnType<typeof buildLocalSourceInventory>>;
 	nowIso: () => string;
 	requested: Map<string, StreamScope>;
@@ -3499,6 +3510,7 @@ async function emitLocalInventoryStreams(input: {
 		await emitGatedInventoryStream({
 			coverage: input.coverage,
 			emitRecord: input.emitRecord,
+			isSelected: input.isSelected,
 			nowIso: input.nowIso,
 			priorState: input.state[stream],
 			records,
@@ -3604,6 +3616,10 @@ async function collect({
 	startMsg,
 }: CollectArgs): Promise<void> {
 	const resFilters = buildResourceFilters(requested);
+	const isSelected = (stream: string, data: RecordData): boolean => {
+		const resources = resFilters.get(stream);
+		return data.id != null && (!resources || resources.has(String(data.id)));
+	};
 	const captureContext = openedCapture?.context ?? null;
 	const captureLedger = new CodexArtifactLedger({
 		enabled: captureContext !== null,
@@ -3696,6 +3712,7 @@ async function collect({
 		coverage,
 		codexHome: dirs.codexHome,
 		emitRecord,
+		isSelected,
 		inventory,
 		nowIso,
 		requested,
@@ -3747,6 +3764,7 @@ async function collect({
 			stateDbPath: dirs.stateDbPath,
 			rolloutAggregates,
 			emitRecord,
+			isSelected,
 			cursor: threadFingerprints,
 			durableCapture: durableCaptureLookup({
 				fileCursors,
