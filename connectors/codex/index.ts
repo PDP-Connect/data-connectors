@@ -2710,7 +2710,7 @@ async function reportRolloutSourceGap(
 
 async function reportPostponedRollouts(
 	requested: Map<string, StreamScope>,
-	files: number,
+	sessions: number,
 ): Promise<void> {
 	for (const stream of ["sessions", "messages", "function_calls"] as const) {
 		if (!requested.has(stream)) continue;
@@ -2718,7 +2718,7 @@ async function reportPostponedRollouts(
 			type: "SKIP_RESULT",
 			stream,
 			reason: "run_cap_deferred",
-			message: `Your Codex history is too long for one sync. The next syncs read the other ${files} sessions.`,
+			message: `Your Codex history is too long for one sync. The next syncs read the other ${sessions} sessions.`,
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
