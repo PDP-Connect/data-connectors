@@ -842,7 +842,8 @@ test("an upload that cannot be read is reported in a plain sentence, never by it
 	const cases = [
 		{
 			stage: "inspect",
-			message: "The uploaded file could not be read, so nothing was imported.",
+			message:
+				"The uploaded file could not be read, so nothing was imported. Upload it again, or export again from the Health app.",
 			setUp: async (dir: string) => {
 				await writeFile(join(dir, "export.xml"), exportTakenOn("2026-09-01"));
 				await chmod(join(dir, "export.xml"), 0o000);
@@ -852,7 +853,7 @@ test("an upload that cannot be read is reported in a plain sentence, never by it
 		{
 			stage: "extract",
 			message:
-				"The export inside the uploaded .zip could not be unpacked, so nothing was imported.",
+				"The export inside the uploaded .zip could not be unpacked, so nothing was imported. Export again from the Health app, or unzip it on a computer and upload the export.xml inside.",
 			setUp: async (dir: string) => {
 				await mkdir(join(dir, "ro"));
 				await writeFile(join(dir, "ro", "export.zip"), zip);
@@ -989,13 +990,67 @@ test("a .zip the reader cannot open is logged by the reader's own reason", async
 		const [skip] = messagesOf(result, "SKIP_RESULT");
 		assert.equal(
 			skip?.message,
-			"The uploaded .zip could not be read, so nothing was imported.",
+			"The uploaded .zip could not be read, so nothing was imported. Export again from the Health app, or unzip it on a computer and upload the export.xml inside.",
 		);
 		assert.match(
 			result.stderr,
 			/\[apple_health-diagnostic\] upload_unreadable \{"stage":"inspect","code":"unsupported_zip_compression_method:9"\}/,
 		);
 	});
+});
+
+test("daily activity rings are named as not included, and are never called read", async () => {
+	const ring = (day: string): string =>
+		` <ActivitySummary dateComponents="${day}" activeEnergyBurned="410" activeEnergyBurnedGoal="500" activeEnergyBurnedUnit="kcal" appleExerciseTime="25" appleExerciseTimeGoal="30" appleStandHours="11" appleStandHoursGoal="12"/>\n`;
+	const withRings = (rings: string): string =>
+		`<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+ <ExportDate value="2026-09-01 12:00:00 -0500"/>
+ <Record type="HKQuantityTypeIdentifierStepCount" unit="count" startDate="2024-06-05 08:00:00 -0500" endDate="2024-06-05 08:05:00 -0500" value="1"/>
+${rings}</HealthData>
+`;
+	for (const [rings, line] of [
+		[
+			ring("2024-06-05"),
+			"Activity rings (daily move, exercise and stand goals) for 1 day not included",
+		],
+		[
+			ring("2024-06-05") + ring("2024-06-06"),
+			"Activity rings (daily move, exercise and stand goals) for 2 days not included",
+		],
+		["", "Every health record and workout in your export was read"],
+	] as const) {
+		await withImportDir({ "export.xml": withRings(rings) }, async (dir) => {
+			const result = await run(dir);
+			const lines = messagesOf(result, "PROGRESS").map((m) =>
+				String(m.message),
+			);
+			assert.equal(lines.at(-1), line);
+			assertUserFacingProgress(result.messages);
+			assert.equal(receiptOf(result, "activity")?.record_count, 1);
+		});
+	}
+});
+
+test("the manifest names the parts of an export that no stream carries", () => {
+	const manifest = JSON.parse(
+		readFileSync(manifestPath("apple_health"), "utf8"),
+	) as {
+		streams: Array<{
+			description: string;
+			display: { detail: string };
+			name: string;
+		}>;
+	};
+	for (const [name, missing] of [
+		["activity", /activity rings[^.]* not included/i],
+		["vital_signs", /ECG recordings[^.]* not included/],
+		["other", /activity rings[^.]* and ECG recordings[^.]* not included/i],
+	] as const) {
+		const stream = manifest.streams.find((s) => s.name === name);
+		assert.match(stream?.description ?? "", missing, name);
+		assert.match(stream?.display.detail ?? "", missing, name);
+	}
 });
 
 test("an export that ends early is never reported as read completely", async () => {
@@ -1014,7 +1069,11 @@ test("an export that ends early is never reported as read completely", async () 
 			),
 			lines.join("\n"),
 		);
-		assert.ok(!lines.includes("Apple Health export read completely"));
+		assert.ok(
+			!lines.includes(
+				"Every health record and workout in your export was read",
+			),
+		);
 		assert.equal(gapSummaryOf(result).truncated, true);
 	});
 });

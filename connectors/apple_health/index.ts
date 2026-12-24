@@ -358,6 +358,10 @@ async function handleTagMatch(
 		await handleCloseTag(closeTag, state, onRecord, onWorkout);
 		return;
 	}
+	if (openTag === "ActivitySummary") {
+		gaps.activitySummariesUncaptured += 1;
+		return;
+	}
 	if (openTag === "WorkoutActivity") {
 		// iOS 16 and later nest a WorkoutActivity in a Workout, with children
 		// of its own that are not the workout's: attached, a single-activity
@@ -918,6 +922,7 @@ async function reportGapSummary(
 		empty_values: gaps.emptyValues,
 		malformed_elements_skipped: gaps.malformedElementsSkipped,
 		workout_routes_uncaptured: gaps.workoutRoutesUncaptured,
+		activity_summaries_uncaptured: gaps.activitySummariesUncaptured,
 		duplicates_discarded: gaps.duplicatesDiscarded,
 		oversized_elements_skipped: oversizedSkipped
 			.map(([kind, n]) => `${kind}:${n}`)
@@ -971,6 +976,11 @@ async function reportGapSummary(
 			`${noun(gaps.workoutRoutesUncaptured, "workout route", "workout routes")} not captured`,
 		);
 	}
+	if (gaps.activitySummariesUncaptured > 0) {
+		parts.push(
+			`Activity rings (daily move, exercise and stand goals) for ${noun(gaps.activitySummariesUncaptured, "day", "days")} not included`,
+		);
+	}
 	if (gaps.duplicatesDiscarded > 0) {
 		parts.push(
 			`${noun(gaps.duplicatesDiscarded, "duplicate", "duplicates")} left out`,
@@ -1008,7 +1018,7 @@ async function reportGapSummary(
 	}
 	await progress(
 		parts.length === 0
-			? "Apple Health export read completely"
+			? "Every health record and workout in your export was read"
 			: parts.join("; "),
 	);
 }
