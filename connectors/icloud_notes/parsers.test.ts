@@ -27,7 +27,7 @@ import {
 	decompressBytes,
 	epochMsToIso,
 	readCloudKitRecordType,
-	readDeletedNote,
+	readDeleted,
 	readFolderRecord,
 	readNoteRecord,
 } from "./parsers.ts";
@@ -395,25 +395,25 @@ test("decodeNoteBodyBytes: empty and attachment-only bodies are absent, not text
 
 // ─── isDeletedNote ───────────────────────────────────────────────────────
 
-test("readDeletedNote: sparse absence is false, malformed present values stay unavailable", async () => {
+test("readDeleted: sparse absence is false, malformed present values stay unavailable", async () => {
 	assert.deepEqual(
-		readDeletedNote({ fields: { Deleted: { value: 1 } } } as CloudKitRecord),
+		readDeleted({ fields: { Deleted: { value: 1 } } } as CloudKitRecord),
 		{ kind: "READ", value: true },
 	);
 	assert.deepEqual(
-		readDeletedNote({ fields: { Deleted: { value: 0 } } } as CloudKitRecord),
+		readDeleted({ fields: { Deleted: { value: 0 } } } as CloudKitRecord),
 		{ kind: "READ", value: false },
 	);
-	assert.deepEqual(readDeletedNote({ fields: {} } as CloudKitRecord), {
+	assert.deepEqual(readDeleted({ fields: {} } as CloudKitRecord), {
 		kind: "EXPLICIT_EMPTY",
 		value: false,
 	});
-	assert.deepEqual(readDeletedNote({} as CloudKitRecord), {
+	assert.deepEqual(readDeleted({} as CloudKitRecord), {
 		kind: "EXPLICIT_EMPTY",
 		value: false,
 	});
 	assert.deepEqual(
-		readDeletedNote({ fields: { Deleted: {} } } as CloudKitRecord),
+		readDeleted({ fields: { Deleted: {} } } as CloudKitRecord),
 		{
 			kind: "UNAVAILABLE",
 			reason: "malformed_field_wrapper",
@@ -421,7 +421,7 @@ test("readDeletedNote: sparse absence is false, malformed present values stay un
 		},
 	);
 	assert.deepEqual(
-		readDeletedNote({
+		readDeleted({
 			fields: { Deleted: { value: "bad" } },
 		} as CloudKitRecord),
 		{
@@ -431,7 +431,7 @@ test("readDeletedNote: sparse absence is false, malformed present values stay un
 		},
 	);
 	assert.deepEqual(
-		readDeletedNote({ fields: { Deleted: { value: null } } } as CloudKitRecord),
+		readDeleted({ fields: { Deleted: { value: null } } } as CloudKitRecord),
 		{
 			kind: "UNAVAILABLE",
 			reason: "expected_deleted_flag",
@@ -609,7 +609,7 @@ test("a known unreadable folder is distinct from a missing folder after a comple
 		"folder_name_unavailable");
 });
 
-test("readNoteRecord: an unresolved folder reference leaves folder_name unavailable", async () => {
+test("readNoteRecord: a folder that a complete scan did not list leaves only the name empty", async () => {
 	const result = await readNoteRecord(
 		{
 			recordName: "note-unresolved-folder",
@@ -628,13 +628,9 @@ test("readNoteRecord: an unresolved folder reference leaves folder_name unavaila
 		new Map(),
 		{ folderScanComplete: true },
 	);
+	assert.equal(result.record?.folder_id, "folder-not-in-snapshot");
 	assert.equal(result.record?.folder_name, null);
-	assert.ok(
-		result.unavailableFields.some(
-			({ field, reason }) =>
-				field === "folder_name" && reason === "folder_name_unresolved",
-		),
-	);
+	assert.deepEqual(result.unavailableFields, []);
 });
 
 test("readNoteRecord: a valid base64 body that cannot be decoded is unavailable", async () => {

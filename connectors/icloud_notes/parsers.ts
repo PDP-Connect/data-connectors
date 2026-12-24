@@ -668,9 +668,11 @@ export interface FolderRecord {
 	name: string | null;
 }
 
-/** Read deletion state without collapsing an unavailable control flag to live. */
-export function readDeletedNote(record: CloudKitRecord): FieldRead<boolean> {
-	return deletedField(record.fields);
+/** Read deletion state without collapsing an unavailable control flag to live.
+ *  CloudKit says a record is gone in two ways: a marker without type or fields
+ *  (`deleted: true`), or the Notes app's own `Deleted` field. */
+export function readDeleted(record: CloudKitRecord): FieldRead<boolean> {
+	return record.deleted === true ? read(true) : deletedField(record.fields);
 }
 
 /** Build a `notes` stream record from a raw CloudKit `Note` record. Per the
@@ -738,13 +740,11 @@ export async function readNoteRecord(
 			folderName = read(resolved);
 		} else if (options.unavailableFolderIds?.has(folderId.value)) {
 			folderName = unavailable("folder_name_unavailable", folderId.value);
+		} else if (options.folderScanComplete === true) {
+			// iCloud lists no such folder. The note is whole without the name.
+			folderName = explicitEmpty(null);
 		} else {
-			folderName = unavailable(
-				options.folderScanComplete === true
-					? "folder_name_unresolved"
-					: "folder_projection_incomplete",
-				folderId.value,
-			);
+			folderName = unavailable("folder_projection_incomplete", folderId.value);
 		}
 	}
 
