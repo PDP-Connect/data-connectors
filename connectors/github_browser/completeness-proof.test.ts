@@ -579,7 +579,8 @@ function assertReplayPublished(result: Awaited<ReturnType<typeof replayAll>>, st
 	assert.ok(result.timeline.findIndex(item => item.kind === "record" && item.stream === stream) <
 		result.timeline.findIndex(item => item.kind === "STATE" && item.stream === stream), stream);
 	assert.equal((result.state[stream] as { fetched_at: string }).fetched_at, replayNow);
-	assert.deepEqual(result.messages.filter(message => message.type === "DETAIL_COVERAGE" && message.stream === stream).map(message => message.whole_stream), [true], stream);
+	assert.deepEqual(result.messages.filter(message => message.type === "DETAIL_COVERAGE" && message.stream === stream).map(message => message.whole_stream),
+		[stream === "events" || stream === "contributions" ? undefined : true], stream);
 }
 
 test("full GitHub replay publishes every manifest stream in one offline collector call", async () => {

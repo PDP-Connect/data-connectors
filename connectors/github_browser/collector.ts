@@ -273,7 +273,6 @@ export async function collectGitHubBrowser(
 		const evidence = new InventoryEvidence(`${API}/users/${username}/events/public?per_page=100&page=1`, { pages: EVENT_PAGE_LIMIT });
 		let considered = 0;
 		let covered = 0;
-		let sourceCapped = false;
 		for (let request = evidence.next; request !== null; request = evidence.next) {
 			const response = await fetchJson(request.url, { considered, covered });
 			if (!Array.isArray(response.data)) {
@@ -281,10 +280,6 @@ export async function collectGitHubBrowser(
 				break;
 			}
 			considered += response.data.length;
-			// GitHub ends the list on its last served page whether or not older
-			// events remain, and a page can hold fewer than 100 events. So a walk
-			// that reaches that page cannot tell the end from the cap.
-			sourceCapped ||= request.page >= EVENT_PAGE_LIMIT;
 			const events = response.data.map(raw => parseLegacyEventPageItem(raw));
 			const rows = events.flatMap(parsed => parsed.row === null ? [] : [parsed.row]);
 			const added = evidence.observePage({ ids: rows.map(row => row.id), rowsComplete: events.every(parsed => parsed.complete),
@@ -296,7 +291,8 @@ export async function collectGitHubBrowser(
 		}
 		// Neither a short page nor our loop limit establishes the source end.
 		const reason = evidence.decide(covered);
-		if (reason === null) await complete("events", { considered, covered }, {}, sourceCapped);
+		// GitHub drops old events, so even a full walk reads a moving window.
+		if (reason === null) await complete("events", { considered, covered }, {}, true);
 		else await incomplete("events", reason, { considered, covered });
 	});
 
@@ -512,7 +508,8 @@ export async function collectGitHubBrowser(
 					);
 					return;
 				}
-				await complete("contributions", { considered: covered, covered });
+				// Only the current and three earlier years are read: a moving window.
+				await complete("contributions", { considered: covered, covered }, {}, true);
 			});
 		}
 	})().finally(() => releaseTurns(BROWSER_LANE_STREAMS)));
