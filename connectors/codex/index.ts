@@ -113,6 +113,7 @@ import {
 	openInventoryFingerprintCursor,
 	reportLocalInventory,
 } from "../../packages/polyfill-connectors/src/local-source-inventory.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { CodexArtifactLedger } from "./artifact-ledger.ts";
 import {
 	buildPromptRecord,
@@ -2804,7 +2805,7 @@ export async function scanRollouts(
 	);
 	addUpSessionFiles(args);
 	if (postponedFiles > 0) {
-		await reportPostponedRollouts(args.requested, postponedFiles);
+		await reportPostponedRollouts(args.requested, postponedFiles, settled.size);
 	}
 	connectorDiagnostic("codex", "rollout_scan_summary", {
 		parsed_items: parsedRollouts,
@@ -2859,16 +2860,24 @@ async function reportRolloutSourceGap(
 async function reportPostponedRollouts(
 	requested: Map<string, StreamScope>,
 	sessions: number,
+	/** Session files read so far, by this run or an earlier one. */
+	readFiles: number,
 ): Promise<void> {
 	for (const stream of ["sessions", "messages", "function_calls"] as const) {
 		if (!requested.has(stream)) continue;
-		emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "run_cap_deferred",
-			message: `Your Codex history is too long for one sync. The next syncs read the other ${sessions} sessions.`,
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
+		emit(
+			moreToCome({
+				stream,
+				reason: "run_cap_deferred",
+				message: `Your Codex history is too long for one sync. The next syncs read the other ${sessions} sessions.`,
+				boundary: "session_files",
+				// A postponed file keeps its earlier position in the STATE.
+				positionSaved: true,
+				read: readFiles,
+				sliceStart: 0,
+				sliceEnd: readFiles,
+			}),
+		);
 	}
 	await waitForEmitDrain();
 }

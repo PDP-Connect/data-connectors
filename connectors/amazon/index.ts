@@ -43,6 +43,7 @@ import {
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import {
@@ -2600,6 +2601,7 @@ export async function walkOrderYears(
 	// unclaimed: its denominator only counts the orders this run listed, so it
 	// would read as complete while other pages were not read this run.
 	let yearSweepFinished = true;
+	let unreadYearFinished = false;
 	for (const year of [...reReads, ...unread]) {
 		const prior = yearsState[String(year)];
 		const reRead = reReads.includes(year);
@@ -2662,13 +2664,37 @@ export async function walkOrderYears(
 				orders_kept: ordersEmittedThisRun,
 				resume_start_index: newResume.get(String(year))?.start_index ?? null,
 			});
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "orders",
-				reason: "amazon_stopped_early",
-				message: `Amazon stopped the order history at ${year}; kept the ${ordersEmittedThisRun} orders read before it.`,
-				diagnostics: { code, year, orders_kept: ordersEmittedThisRun },
-			});
+			// Only our own limit, and only when the next run starts further on. A
+			// run that spent its limit on re-reads would stop here again.
+			const stoppedAtOwnLimit =
+				code === "amazon_walk_page_budget" ||
+				code === "amazon_walk_time_budget";
+			const positionSaved =
+				!reRead &&
+				(unreadYearFinished ||
+					(position?.start_index ?? 0) > (resumeFrom?.start_index ?? 0));
+			const diagnostics = { code, year, orders_kept: ordersEmittedThisRun };
+			await emit(
+				stoppedAtOwnLimit && positionSaved
+					? moreToCome({
+							stream: "orders",
+							reason: "order_history_deferred",
+							message: `Your Amazon order history is too long for one sync. This one stopped in ${year}, and the next syncs read the rest.`,
+							boundary: "order_list_pages",
+							positionSaved,
+							read: flags.listPagesRead ?? 0,
+							sliceStart: 0,
+							sliceEnd: flags.listPagesRead ?? 0,
+							diagnostics,
+						})
+					: {
+							type: "SKIP_RESULT",
+							stream: "orders",
+							reason: "amazon_stopped_early",
+							message: `Amazon stopped the order history at ${year}; kept the ${ordersEmittedThisRun} orders read before it.`,
+							diagnostics,
+						},
+			);
 			// The orders read are real: never follow with "no orders on this store".
 			ordersSeen += ordersEmittedThisRun;
 			// Save fingerprints, hydration and where to continue; the stopped
@@ -2690,6 +2716,7 @@ export async function walkOrderYears(
 
 		ordersSeen += yearOrderCount;
 		if (truncated) yearSweepFinished = false;
+		else if (!reRead) unreadYearFinished = true;
 		// The walk reached the year's end: nothing is left to continue, and
 		// the year state counts every page, including those earlier runs read.
 		newResume.delete(String(year));

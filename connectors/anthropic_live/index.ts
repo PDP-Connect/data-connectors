@@ -82,6 +82,7 @@ import {
 	runConnector,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import {
 	isOutsideTimeRange,
@@ -89,11 +90,11 @@ import {
 } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	buildAccountPlanRecord,
+	buildAccountProfileRecord,
 	buildConversationRecord,
 	buildMessageRecord,
 	buildProjectDocumentRecord,
 	buildProjectRecord,
-	buildAccountProfileRecord,
 	buildUsageLimitRecords,
 	hasReadablePlanOrganizationInventory,
 	omissionsOf,
@@ -1737,12 +1738,18 @@ export async function runConversationStreams(
 
 	if (changed.length > readCount) {
 		for (const plan of plans) {
-			await skip(
-				ctx,
-				plan.stream,
-				"anthropic_live_backlog_deferred",
-				`Read ${readCount} of ${changed.length} changed conversations; the rest remain for the next run.`,
-				true,
+			await ctx.emit(
+				moreToCome({
+					stream: plan.stream,
+					reason: "anthropic_live_backlog_deferred",
+					message: `Read ${readCount} of ${changed.length} changed conversations; the rest remain for the next run.`,
+					boundary: "conversations",
+					// saveState() ran after each conversation counted here.
+					positionSaved: true,
+					read: readCount,
+					sliceStart: 0,
+					sliceEnd: readCount,
+				}),
 			);
 		}
 	} else if (messages) {

@@ -636,6 +636,32 @@ test("falsifiability: a SpreadElement alongside an own literal reason: property 
 	);
 });
 
+test("falsifiability: a _deferred skip without a continuation is reported; moreToCome and other reasons are not", () => {
+	withSyntheticConnectorFile(
+		"index.ts",
+		[
+			"const stream = 'items';",
+			"const hint = { action: 'retry_by_runtime', retryable: true };",
+			"emit({ type: 'SKIP_RESULT', stream, reason: 'page_budget_deferred', recovery_hint: hint });",
+			"emit({ type: 'SKIP_RESULT', stream, reason: 'typed_deferred', continuation });",
+			"emit({ type: 'SKIP_RESULT', stream, reason: 'read_failed' });",
+			"emit(moreToCome({ stream, reason: 'helper_deferred', positionSaved: true }));",
+			"",
+		].join("\n"),
+		(dir) => {
+			const { deferredWithoutContinuation, literalReasons, unresolved } =
+				scanConnectorForReasonEmissions(dir);
+			assert.deepEqual(
+				deferredWithoutContinuation.map(({ line, reason }) => [line, reason]),
+				[[3, "page_budget_deferred"]],
+			);
+			// The helper's reason still needs a text in the manifest.
+			assert.ok(literalReasons.includes("helper_deferred"));
+			assert.deepEqual(unresolved, []);
+		},
+	);
+});
+
 test("USAA's real fix: the pdf_download_* codes are now plain literals, discovered from statement-pdfs.ts + index.ts together", () => {
 	const usaaDir = join(CONNECTORS_DIR, "usaa");
 	assert.ok(

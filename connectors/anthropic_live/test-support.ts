@@ -344,7 +344,14 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
 	const skips = () =>
 		emitted
 			.filter((m) => m.type === "SKIP_RESULT")
-			.map((m) => m as unknown as { stream: string; reason: string });
+			.map(
+				(m) =>
+					m as unknown as {
+						continuation?: unknown;
+						reason: string;
+						stream: string;
+					},
+			);
 	const detailReads = () =>
 		calls
 			.filter((c) => c.includes("tree=True"))

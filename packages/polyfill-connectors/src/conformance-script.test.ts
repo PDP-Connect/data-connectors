@@ -23,6 +23,7 @@ import {
 import {
 	checkCoverageProof,
 	checkEvidence,
+	checkMoreToCome,
 	checkSemantics,
 	checkSharedHelpers,
 	checkVersion,
@@ -675,6 +676,19 @@ test("version: a new connector above 0.1.0 is flagged; 0.1.0 and existing connec
 	assert.equal(checkVersion({ version: "0.1.0" }, null)?.verdict, "PASS");
 	assert.equal(checkVersion({ version: "2.3.0" }, "2.2.0"), null);
 	assert.equal(checkVersion({ version: "2.3.0" }, undefined), null);
+});
+
+// ─── more to come ─────────────────────────────────────────────────────────
+
+test("more to come: a _deferred skip without a continuation is named, and never blocks a review by itself", () => {
+	const step = checkMoreToCome([
+		{ file: "index.ts", line: 12, reason: "page_budget_deferred" },
+	]);
+	assert.equal(step.verdict, "WEAK");
+	assert.equal(step.advisory, true);
+	assert.match(step.detail, /index\.ts:12 page_budget_deferred/);
+	assert.match(step.nextAction ?? "", /moreToCome/);
+	assert.equal(checkMoreToCome([]).verdict, "PASS");
 });
 
 // ─── shared helpers ───────────────────────────────────────────────────────

@@ -846,7 +846,11 @@ async function runOrdersWalk(
 	page: Page,
 	prior: OrdersStateShape,
 	maxListPages: number,
-): Promise<{ orderIds: string[]; state: OrdersStateShape | undefined }> {
+): Promise<{
+	orderIds: string[];
+	skips: Extract<EmittedMessage, { type: "SKIP_RESULT" }>[];
+	state: OrdersStateShape | undefined;
+}> {
 	const { deps, emitted, protocolMessages } = makeRecordingDeps({
 		emittedAt: "2026-06-01T12:00:00.000Z",
 		skipDetail: true,
@@ -874,6 +878,7 @@ async function runOrdersWalk(
 		orderIds: emitted
 			.filter((r) => r.stream === "orders")
 			.map((r) => String(r.data.id)),
+		skips: protocolMessages.filter((m) => m.type === "SKIP_RESULT"),
 		state: last?.cursor,
 	};
 }
@@ -896,6 +901,24 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 	const statesByRun: OrdersStateShape[] = [];
 	for (let run = 0; run < 10; run += 1) {
 		const result = await runOrdersWalk(page, state, 4);
+		const resumeOf = (from: OrdersStateShape) => JSON.stringify(from.resume);
+		for (const skip of result.skips) {
+			// More to come only when the next run starts at another place.
+			assert.equal(
+				skip.continuation !== undefined,
+				resumeOf(result.state ?? {}) !== resumeOf(state),
+				`run ${String(run)}`,
+			);
+			assert.equal(
+				skip.reason,
+				skip.continuation ? "order_history_deferred" : "amazon_stopped_early",
+			);
+		}
+		assert.equal(
+			new Set(result.orderIds).size,
+			result.orderIds.length,
+			"no order twice in one run",
+		);
 		for (const id of result.orderIds) seen.add(id);
 		state = result.state ?? state;
 		statesByRun.push(state);

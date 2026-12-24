@@ -42,6 +42,8 @@
  *          bag, an internal classifier's own return shape, or an unrelated
  *          helper type is out of scope entirely (scanned only insofar as
  *          it feeds an in-scope emission site's resolution).
+ *          The argument of a `moreToCome({ reason: ... })` call is in scope
+ *          too: that shared helper (src/more-to-come.ts) builds a SKIP_RESULT.
  *        - An in-scope `reason:` value that is a plain string literal, or
  *          a ternary whose every branch is (recursively) a plain string
  *          literal, resolves directly.
@@ -110,6 +112,12 @@ import { parse } from "@babel/parser";
 import type { DetailGapMessage } from "@pdpp/connector-protocol";
 
 export interface ReasonEmissionScanResult {
+	/**
+	 * SKIP_RESULT literals whose reason can end in `_deferred` but that carry no
+	 * `continuation`. One host keeps the saved position for that ending; DataConnect
+	 * does so only for the typed `continuation`, so there the next run starts over.
+	 */
+	deferredWithoutContinuation: { file: string; line: number; reason: string }[];
 	/** Reason codes resolved (directly or via one hop) to a finite literal set. */
 	literalReasons: string[];
 	/** In-scope `reason:` values that could not be resolved within one hop. */
@@ -267,6 +275,21 @@ function isEmissionObjectLiteral(obj: ObjectExpressionNode): boolean {
 			EMISSION_TYPES.has(value.value)
 		);
 	});
+}
+
+/** The argument of `moreToCome({ ... })`, which src/more-to-come.ts turns into a SKIP_RESULT. */
+function moreToComeArgument(node: Node): ObjectExpressionNode | null {
+	if (
+		!(
+			isCallExpression(node) &&
+			isIdentifier(node.callee) &&
+			node.callee.name === "moreToCome"
+		)
+	) {
+		return null;
+	}
+	const [argument] = (node as { arguments?: Node[] }).arguments ?? [];
+	return argument && isObjectExpression(argument) ? argument : null;
 }
 
 /** Resolves a value expression that is directly a literal or all-literal ternary. Does NOT resolve identifiers/calls (that's the one-hop step in resolveReasonValue). */
@@ -1023,6 +1046,8 @@ export function scanFileForReasonEmissions(
 	absPath: string,
 ): ReasonEmissionScanResult {
 	const raw = readFileSync(absPath, "utf8");
+	const deferredWithoutContinuation: ReasonEmissionScanResult["deferredWithoutContinuation"] =
+		[];
 	const literalReasons: string[] = [];
 	const unresolved: { file: string; line: number; snippet: string }[] = [];
 
@@ -1041,12 +1066,13 @@ export function scanFileForReasonEmissions(
 		// fail-soft-on-parse-error posture of the RI zero-connector-knowledge
 		// data-load scanner (a parse failure here is a build error elsewhere,
 		// not something this scan should crash on).
-		return { literalReasons, unresolved };
+		return { deferredWithoutContinuation, literalReasons, unresolved };
 	}
 
 	const program = (ast as { program?: Node }).program ?? ast;
 	const ctx: ScanContext = {
 		absPath,
+		deferredWithoutContinuation,
 		literalReasons,
 		program,
 		raw,
@@ -1055,6 +1081,7 @@ export function scanFileForReasonEmissions(
 	walkWithFunctionScope(program, null, ctx);
 
 	return {
+		deferredWithoutContinuation,
 		literalReasons: [...new Set(literalReasons)],
 		unresolved,
 	};
@@ -1063,6 +1090,7 @@ export function scanFileForReasonEmissions(
 /** Mutable accumulators + fixed inputs threaded through the AST walk for one file scan, so the walk/record helpers below don't need to be closures nested inside `scanFileForReasonEmissions` (nesting depth is itself a cognitive-complexity cost). */
 interface ScanContext {
 	absPath: string;
+	deferredWithoutContinuation: ReasonEmissionScanResult["deferredWithoutContinuation"];
 	literalReasons: string[];
 	program: Node;
 	raw: string;
@@ -1130,6 +1158,18 @@ function recordEmissionObjectReasons(
 		);
 		if (resolved) {
 			ctx.literalReasons.push(...resolved);
+			if (isSkipWithoutContinuation(n)) {
+				for (const reason of resolved) {
+					if (!reason.endsWith("_deferred")) {
+						continue;
+					}
+					ctx.deferredWithoutContinuation.push({
+						file: ctx.absPath,
+						line: nodeLine(prop),
+						reason,
+					});
+				}
+			}
 		} else {
 			ctx.unresolved.push({
 				file: ctx.absPath,
@@ -1138,6 +1178,20 @@ function recordEmissionObjectReasons(
 			});
 		}
 	}
+}
+
+function isSkipWithoutContinuation(n: ObjectExpressionNode): boolean {
+	const isSkip = n.properties.some(
+		(prop) =>
+			objectPropertyKeyName(prop) === "type" &&
+			isObjectProperty(prop) &&
+			isStringLiteral(prop.value) &&
+			prop.value.value === "SKIP_RESULT",
+	);
+	return (
+		isSkip &&
+		!n.properties.some((prop) => objectPropertyKeyName(prop) === "continuation")
+	);
 }
 
 /** Walks every child of one AST node, recursing with the (possibly updated) enclosing-function scope. */
@@ -1181,6 +1235,10 @@ function walkWithFunctionScope(
 	if (isObjectExpression(n) && isEmissionObjectLiteral(n)) {
 		recordEmissionObjectReasons(n, nextEnclosing, ctx);
 	}
+	const helperArgument = moreToComeArgument(n);
+	if (helperArgument) {
+		recordEmissionObjectReasons(helperArgument, nextEnclosing, ctx);
+	}
 
 	walkChildrenWithFunctionScope(n, nextEnclosing, ctx);
 }
@@ -1189,6 +1247,8 @@ function walkWithFunctionScope(
 export function scanConnectorForReasonEmissions(
 	connectorDir: string,
 ): ReasonEmissionScanResult {
+	const deferredWithoutContinuation: ReasonEmissionScanResult["deferredWithoutContinuation"] =
+		[];
 	const literalReasons = new Set<string>();
 	const unresolved: { file: string; line: number; snippet: string }[] = [];
 	for (const file of connectorProductionFiles(connectorDir)) {
@@ -1196,7 +1256,12 @@ export function scanConnectorForReasonEmissions(
 		for (const code of result.literalReasons) {
 			literalReasons.add(code);
 		}
+		deferredWithoutContinuation.push(...result.deferredWithoutContinuation);
 		unresolved.push(...result.unresolved);
 	}
-	return { literalReasons: [...literalReasons], unresolved };
+	return {
+		deferredWithoutContinuation,
+		literalReasons: [...literalReasons],
+		unresolved,
+	};
 }
