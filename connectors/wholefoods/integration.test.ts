@@ -1067,7 +1067,7 @@ test("collectOrders remain partials a cancelled order whose detail renders no it
 	const { failures, harness } = await runCollectOrders(
 		ordersSite(
 			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
-			'<html><body><div data-component="cancelled">Cancelled</div></body></html>',
+			'<html><body><div data-component="cancelled">This order has been cancelled</div></body></html>',
 		),
 		["orders", "order_items"],
 	);
@@ -1082,6 +1082,37 @@ test("collectOrders remain partials a cancelled order whose detail renders no it
 	);
 	assert.equal(harness.emitted[0]?.data.status, "Cancelled");
 	assert.equal(harness.emitted[0]?.data.item_count, 0);
+});
+
+test("collectOrders keeps an ordinary order's items when its cancellation element is empty", async () => {
+	const { harness } = await runCollectOrders(
+		ordersSite(
+			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
+			`<html><body><div data-component="cancelled"> </div>${ONE_ITEM_DETAIL}</body></html>`,
+		),
+		["orders", "order_items"],
+	);
+	assert.deepEqual(
+		harness.emitted.map((r) => r.stream),
+		["orders", "order_items"],
+	);
+	assert.equal(harness.emitted[0]?.data.status, null);
+	assert.equal(harness.emitted[0]?.data.item_count, 1);
+});
+
+test("collectOrders reports an order whose items did not load and whose cancellation element is empty", async () => {
+	const { failures, harness } = await runCollectOrders(
+		ordersSite(
+			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
+			'<html><body><div data-component="cancelled"></div></body></html>',
+		),
+		["orders", "order_items"],
+	);
+	assert.deepEqual(harness.emitted, []);
+	assert.match(
+		failures[0]?.message ?? "",
+		/no items and no cancellation evidence \(1 of 1 orders\)/,
+	);
 });
 
 test("collectOrders fails every requested stream when the detail grid container is empty", async () => {
@@ -1139,12 +1170,13 @@ test("collectOrders fails order_items when the detail lists fewer rows than the 
 		["order_items", true],
 	]);
 	assert.doesNotMatch(failures[0]?.message ?? "", /111-1111111-1111111/);
-	// The count mismatch makes this order refresh incomplete, so withhold both rows.
+	// What was read is saved; how many items the order has is not known.
 	assert.deepEqual(stateStreams(harness), []);
 	assert.deepEqual(
 		harness.emitted.map((r) => r.stream),
-		[],
+		["orders", "order_items"],
 	);
+	assert.equal(harness.emitted[0]?.data.item_count, null);
 });
 
 test("collectOrders fails nutrition without its finishing STATE on an unreconciled item count", async () => {
@@ -1464,7 +1496,7 @@ const HIDDEN_WRAPPERS: Array<[label: string, wrap: (inner: string) => string]> =
 
 for (const [label, wrap] of HIDDEN_WRAPPERS) {
 	test(`collectOrders fails every requested stream on a hidden cancellation marker (${label})`, async () => {
-		const detail = `<html><body><div id="line-items"></div>${wrap('<div data-component="cancelled">Cancelled</div>')}</body></html>`;
+		const detail = `<html><body><div id="line-items"></div>${wrap('<div data-component="cancelled">This order has been cancelled</div>')}</body></html>`;
 		const { failures, harness } = await runFast(
 			ordersSite([searchPage(1, [[ORDER_A, "B012345678"]], false)], detail),
 			ALL_ORDER_STREAMS,
@@ -1548,7 +1580,7 @@ test("a visible cancellation marker and visible pagination remain partial", asyn
 	const { failures, harness } = await runFast(
 		ordersSite(
 			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
-			'<html><body><div id="line-items"></div><div data-component="cancelled">Cancelled</div><div hidden data-component="cancelled">stale</div></body></html>',
+			'<html><body><div id="line-items"></div><div data-component="cancelled">This order has been cancelled</div><div hidden data-component="cancelled">stale</div></body></html>',
 		),
 		ALL_ORDER_STREAMS,
 	);
@@ -1678,7 +1710,7 @@ const INERT_WRAPPERS: Array<[label: string, wrap: (inner: string) => string]> =
 
 for (const [label, wrap] of INERT_WRAPPERS) {
 	test(`collectOrders fails every requested stream on an inert cancellation marker (${label})`, async () => {
-		const detail = `<html><body><div id="line-items"></div>${wrap('<div data-component="cancelled">Cancelled</div>')}</body></html>`;
+		const detail = `<html><body><div id="line-items"></div>${wrap('<div data-component="cancelled">This order has been cancelled</div>')}</body></html>`;
 		const { failures, harness } = await runFast(
 			ordersSite([searchPage(1, [[ORDER_A, "B012345678"]], false)], detail),
 			ALL_ORDER_STREAMS,
@@ -1969,7 +2001,7 @@ test("a cancellation page for a different order does not cancel the requested or
 		redirectingOrdersSite([ONE_ROW_SEARCH], () => ({
 			html: ordersWithIdentity(
 				ORDER_OTHER,
-				'<div data-component="cancelled">This order was cancelled</div>',
+				'<div data-component="cancelled">This order has been cancelled</div>',
 			),
 			finalOrderId: ORDER_OTHER,
 		})),
@@ -2806,7 +2838,7 @@ test("final URL A with a header for order B is withheld even when the page menti
 test("final URL A with a header for order B is withheld even when the page mentions A elsewhere (cancellation)", async () => {
 	const { harness } = await runCollectOrders(
 		redirectingOrdersSite([ONE_ROW_SEARCH], () => ({
-			html: `<html><body>${HEADER_B}${INCIDENTAL_A}<div data-component="cancelled">cancelled</div></body></html>`,
+			html: `<html><body>${HEADER_B}${INCIDENTAL_A}<div data-component="cancelled">This order has been cancelled</div></body></html>`,
 			finalOrderId: ORDER_A,
 		})),
 		["orders", "order_items"],

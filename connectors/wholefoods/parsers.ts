@@ -366,14 +366,19 @@ export function hasOrderDetailEvidence(html: string): boolean {
 	return renderedFirst(document, ORDER_DETAIL_EVIDENCE_SELECTOR) !== null;
 }
 
-/** True when the order-detail page renders Amazon's own cancellation marker
- *  as a visible element (a marker inside a script string, or one the markup
- *  hides, does not count). A cancelled order never renders an item grid, so it
- *  is the only page where zero item rows is the source's statement and not a
- *  missing render. */
+// The same statement the Amazon connector requires.
+const CANCELLED_RE = /^(?:this|your) order has been cancelled[.!]?$/i;
+
+/** True when the order-detail page shows Amazon's own statement that the whole
+ *  order is cancelled (text inside a script string, or text the markup hides,
+ *  does not count). The element alone proves nothing: ordinary orders carry it
+ *  empty. A cancelled order never renders an item grid, so it is the only page
+ *  where zero item rows is the source's statement and not a missing render. */
 export function isCancelledOrderDetail(html: string): boolean {
 	const { document } = parseHTML(html);
-	return renderedFirst(document, '[data-component="cancelled"]') !== null;
+	return renderedAll(document, '[data-component="cancelled"]').some((el) =>
+		CANCELLED_RE.test(renderedTextOf(el).replace(WHITESPACE_RE, " ").trim()),
+	);
 }
 
 /** Units on an order detail, comparable to the search page's row count: a

@@ -471,7 +471,7 @@ export const NUTRITION_UNREAD_REASON = "wholefoods_nutrition_unread";
  * units match; an in-store row with `Qty: 3 @ $x each` may be ONE search row,
  * so rows match. Either agreement is a like-with-like match. A count that
  * matches neither means a detail row is missing or extra, and the caller must
- * report the order as unverified.
+ * report the order's item count as unverified.
  */
 function orderDetailCountsMatch(
 	stub: OrderStub,
@@ -860,8 +860,9 @@ function buildNutritionRecord(
 
 /** What `collectOrderStubs` could not prove. */
 interface OrderCollectionOutcome {
-	/** Orders whose detail item list matched neither search count. Neither the
-	 *  order nor its items were emitted, because no end of the item list was
+	/** Orders whose detail item list matched neither search count, or held an
+	 *  item that cannot be saved. The order (with an unknown `item_count`) and
+	 *  its readable items were emitted, but no end of the item list was
 	 *  observed, so `orders`, `order_items` and `nutrition` are not complete. */
 	unverifiedCountOrders: number;
 	/** The first detail page that gave no readable evidence or was not the
@@ -906,9 +907,9 @@ function readOrderDetail(html: string): OrderDetail {
 /** Fetch, verify and emit every discovered order. Auth failures still end the
  *  run. A detail that is unreadable or not the requested order's is skipped
  *  and counted as unreadable. A detail whose item count cannot be reconciled
- *  with the search count is counted as unverified. Either way the order and
- *  its items are withheld, the rest are still read, and the caller reports the
- *  order-derived streams as failed. */
+ *  with the search count is counted as unverified: what it shows is emitted,
+ *  without an item count. Either way the rest are still read, and the caller
+ *  reports the order-derived streams as failed. */
 async function collectOrderStubs({
 	emit,
 	emitRecord,
@@ -1016,12 +1017,20 @@ async function collectOrderStubs({
 				message: `${itemsWithoutAsin} order item(s) had no product ID and were left out`,
 			});
 		}
+		const itemRecords = buildOrderItemRecords(stub.orderId, detail.items);
+		const repeatedItems =
+			detail.items.length - itemsWithoutAsin - itemRecords.length;
+		if (repeatedItems > 0) {
+			await emit({
+				type: "PROGRESS",
+				stream: "orders",
+				message: `${repeatedItems} order item(s) list the same product as another line and were left out`,
+			});
+		}
 		// A cancelled order with no items is the source's own statement that
 		// it has none; everything else needs a count that agrees with search.
 		const orderDetailsVerified = !(
-			itemsWithoutAsin > 0 ||
-			buildOrderItemRecords(stub.orderId, detail.items).length !==
-				detail.items.length ||
+			itemRecords.length !== detail.items.length ||
 			(detail.items.length > 0 && !orderDetailCountsMatch(stub, detail.items))
 		);
 		if (!orderDetailsVerified) {
@@ -1039,28 +1048,26 @@ async function collectOrderStubs({
 			});
 		}
 
-		if (wantsOrders && orderDetailsVerified) {
+		if (wantsOrders) {
 			const orderRecord = buildOrderRecord(
 				stub,
 				detail.orderDateRaw,
 				detail.items,
 				detail.status ?? null,
 			);
+			if (!orderDetailsVerified) orderRecord.item_count = null;
 			if (ordersCursor.shouldEmit(orderRecord)) {
 				await emitRecord("orders", orderRecord);
 			}
 		}
 
-		if (wantsItems && orderDetailsVerified) {
-			for (const itemRecord of buildOrderItemRecords(
-				stub.orderId,
-				detail.items,
-			)) {
+		if (wantsItems) {
+			for (const itemRecord of itemRecords) {
 				await emitRecord("order_items", itemRecord);
 			}
 		}
 
-		if (wantsNutrition && nutritionCursor && orderDetailsVerified) {
+		if (wantsNutrition && nutritionCursor) {
 			for (const item of detail.items) {
 				if (!item.productId || consideredProductIds.has(item.productId)) {
 					continue;
