@@ -1,10 +1,11 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import {
 	connectorEntrypoint,
 	packageRoot,
@@ -25,12 +26,22 @@ function event(uid: string, start: string): string {
 		"\r\n",
 	);
 }
-function sync(dir: string, state: Record<string, unknown> = {}) {
+function sync(
+	dir: string,
+	state: Record<string, unknown> = {},
+	time_range?: { since: string },
+) {
 	return runConnectorProtocolSubprocess({
 		cwd: packageRoot,
 		entrypoint: connectorEntrypoint("ical"),
 		env: { ICAL_IMPORT_DIR: dir, ICAL_SUBSCRIPTION_URL: "" },
-		start: { type: "START", scope: { streams: [{ name: "events" }] }, state },
+		start: {
+			type: "START",
+			scope: {
+				streams: [{ name: "events", ...(time_range && { time_range }) }],
+			},
+			state,
+		},
 	});
 }
 test("iCal re-reads later-added earlier and same-day events under the existing cursor", async (t) => {
@@ -143,10 +154,12 @@ test("iCal keeps complete events but checkpoints only after readable truncated e
 		["B", "A", "C"],
 	);
 	assert.deepEqual(
-		repaired.messages.find((msg) => msg.type === "STATE")?.cursor,
-		{
-			latest_start: "2024-07-05T12:00:00Z",
-		},
+		(
+			repaired.messages.find((msg) => msg.type === "STATE")?.cursor as {
+				latest_start?: string;
+			}
+		).latest_start,
+		"2024-07-05T12:00:00Z",
 	);
 });
 
@@ -173,4 +186,192 @@ test("iCal reports both a malformed container and unreadable events without STAT
 	);
 	assert.match(skips[1]?.message ?? "", /1 unreadable calendar event/);
 	assert.ok(messages.every((message) => message.type !== "STATE"));
+});
+
+type Messages = Awaited<ReturnType<typeof sync>>["messages"];
+
+/** What is stored after the runs, by record id. */
+function store(...runs: Messages[]): Map<string, Record<string, unknown>> {
+	const stored = new Map<string, Record<string, unknown>>();
+	for (const msg of runs.flat()) {
+		if (msg.type !== "RECORD") continue;
+		const id = String(msg.data.id);
+		if (msg.op === "delete") stored.delete(id);
+		else stored.set(id, msg.data);
+	}
+	return stored;
+}
+
+function starts(stored: Map<string, Record<string, unknown>>): unknown[] {
+	return [...stored.values()].map(({ start }) => start).sort();
+}
+
+function positionOf(messages: Messages): Record<string, unknown> {
+	const position = messages.findLast((msg) => msg.type === "STATE");
+	assert.ok(position?.type === "STATE");
+	return { events: position.cursor };
+}
+
+/** The id that every earlier version gave an event. */
+function formerId(calendarName: string, uid: string, start: string): string {
+	return createHash("sha256")
+		.update(`${calendarName}|${uid}|${start}`)
+		.digest("hex")
+		.slice(0, 24);
+}
+
+function titled(title: string, ...events: string[]): string {
+	return calendar(`X-WR-CALNAME:${title}`, ...events);
+}
+
+async function importFolder(t: TestContext): Promise<{
+	dir: string;
+	put: (name: string, text: string) => Promise<void>;
+}> {
+	const dir = await mkdtemp(join(tmpdir(), "ical-audit-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	return { dir, put: (name, text) => writeFile(join(dir, name), text) };
+}
+
+test("a date limit keeps events with a time zone and reports events without one", async (t) => {
+	const { dir, put } = await importFolder(t);
+	await put(
+		"work.ics",
+		calendar(
+			event("zoned", "20270105T150000").replace(
+				"DTSTART:",
+				"DTSTART;TZID=America/Chicago:",
+			),
+			event("old", "20190105T150000Z"),
+			event("floating", "20270105T150000"),
+		),
+	);
+	const { messages } = await sync(dir, {}, { since: "2020-01-01T00:00:00Z" });
+	assert.deepEqual(starts(store(messages)), ["2027-01-05T21:00:00Z"]);
+	const skips = messages.filter((msg) => msg.type === "SKIP_RESULT");
+	assert.deepEqual(
+		skips.map(({ reason }) => reason),
+		["time_zone_unknown"],
+	);
+	assert.match(skips[0]?.message ?? "", /Left out 1 calendar event/);
+});
+
+test("a moved event leaves its old time; an event that is only missing stays", async (t) => {
+	const { dir, put } = await importFolder(t);
+	const gone = event("gone", "20270101T150000Z");
+	await put("work.ics", calendar(event("A", "20270105T150000Z"), gone));
+	const first = await sync(dir);
+	await put("work.ics", calendar(event("A", "20270106T150000Z")));
+	const second = await sync(dir, positionOf(first.messages));
+	assert.deepEqual(starts(store(first.messages, second.messages)), [
+		"2027-01-01T15:00:00Z",
+		"2027-01-06T15:00:00Z",
+	]);
+	const third = await sync(dir, positionOf(second.messages));
+	assert.ok(
+		third.messages.every((msg) => msg.type !== "RECORD" || msg.op !== "delete"),
+	);
+});
+
+test("a UID that a calendar gives to several events never deletes one of them", async (t) => {
+	const { dir, put } = await importFolder(t);
+	const [a, b, c] = ["01", "02", "03"].map((day) =>
+		event("same", `202701${day}T150000Z`),
+	) as [string, string, string];
+	await put("feed.ics", calendar(a, b));
+	const first = await sync(dir);
+	await put("feed.ics", calendar(b));
+	const second = await sync(dir, positionOf(first.messages));
+	await put("feed.ics", calendar(b, c));
+	const third = await sync(dir, positionOf(second.messages));
+	await put("feed.ics", calendar(c));
+	const fourth = await sync(dir, positionOf(third.messages));
+	assert.equal(
+		store(first.messages, second.messages, third.messages, fourth.messages)
+			.size,
+		3,
+	);
+});
+
+test("a second download of a calendar does not store it twice; its newer events win", async (t) => {
+	const { dir, put } = await importFolder(t);
+	await put(
+		"basic.ics",
+		titled(
+			"Home",
+			event("A", "20270105T150000Z"),
+			event("B", "20270107T150000Z"),
+		),
+	);
+	await put("basic (2).ics", titled("Work", event("A", "20270105T150000Z")));
+	const first = await sync(dir);
+	await put("basic (1).ics", titled("Home", event("A", "20270106T150000Z")));
+	const second = await sync(dir, positionOf(first.messages));
+	const summary = (stored: Map<string, Record<string, unknown>>) =>
+		[...stored.values()]
+			.map((record) => `${record.calendar_name} ${record.uid} ${record.start}`)
+			.sort();
+	const expected = [
+		"basic (2) A 2027-01-05T15:00:00Z",
+		"basic A 2027-01-06T15:00:00Z",
+		"basic B 2027-01-07T15:00:00Z",
+	];
+	assert.deepEqual(summary(store(first.messages, second.messages)), expected);
+	// The first download can go: the calendar keeps its name.
+	await rm(join(dir, "basic.ics"));
+	const third = await sync(dir, positionOf(second.messages));
+	assert.deepEqual(
+		summary(store(first.messages, second.messages, third.messages)),
+		expected,
+	);
+});
+
+test("records of an earlier version are repaired in place or replaced, not doubled", async (t) => {
+	const { dir, put } = await importFolder(t);
+	const reminder = "BEGIN:VALARM\r\nUID:alarm-1\r\nEND:VALARM\r\nEND:VEVENT";
+	const zoned = event("zoned", "20270105T150000").replace(
+		"DTSTART:",
+		"DTSTART;TZID=America/Chicago:",
+	);
+	await put(
+		"basic.ics",
+		titled(
+			"Home",
+			zoned,
+			event("reminded", "20270106T150000Z").replace("END:VEVENT", reminder),
+			event("series", "20270107T150000Z"),
+			event("series", "20270115T150000Z").replace(
+				"DTSTART",
+				"RECURRENCE-ID:20270114T150000Z\r\nDTSTART",
+			),
+		),
+	);
+	await put("basic (1).ics", titled("Home", zoned));
+	const kept = [
+		formerId("basic", "zoned", "2027-01-05T15:00:00"),
+		formerId("basic", "series", "2027-01-07T15:00:00Z"),
+	];
+	const earlier = [
+		...kept,
+		formerId("basic (1)", "zoned", "2027-01-05T15:00:00"),
+		formerId("basic", "alarm-1", "2027-01-06T15:00:00Z"),
+		formerId("basic", "series", "2027-01-15T15:00:00Z"),
+	].map((id) => ({
+		type: "RECORD" as const,
+		stream: "events",
+		key: id,
+		data: { id },
+		emitted_at: "2026-12-01T00:00:00Z",
+	}));
+	const { messages } = await sync(dir, {
+		events: { latest_start: "2027-01-15T15:00:00Z" },
+	});
+	const stored = store(earlier, messages);
+	assert.deepEqual(starts(stored), [
+		"2027-01-05T21:00:00Z",
+		"2027-01-06T15:00:00Z",
+		"2027-01-07T15:00:00Z",
+		"2027-01-15T15:00:00Z",
+	]);
+	for (const id of kept) assert.ok(stored.has(id));
 });

@@ -11,15 +11,28 @@ export interface IcsAttendee {
 	role: string | null;
 }
 
+/** A date or date-time as written, with the zone that it names. */
+export interface IcsTime {
+	tzid: string | null;
+	value: string;
+}
+
 export interface IcsEvent {
+	added_dates?: IcsTime[];
 	all_day?: boolean;
 	attendees: IcsAttendee[];
 	calendar_name: string;
 	description?: string;
+	duration?: string;
 	end?: string | null;
 	end_tzid?: string | null;
+	excluded_dates?: IcsTime[];
+	/** The last UID line, a reminder's included: older versions used it. */
+	last_uid?: string;
 	location?: string;
 	organizer_email?: string;
+	/** The occurrence of a series that this event replaces. */
+	recurrence?: IcsTime | null;
 	rrule?: string;
 	start?: string | null;
 	start_tzid?: string | null;
@@ -34,7 +47,13 @@ export interface IcsSource {
 }
 
 export interface IcalState {
-	events?: { latest_start?: string };
+	events?: {
+		/** Calendar name by file name (without a copy number) and title. */
+		calendars?: Record<string, string>;
+		latest_start?: string;
+		/** Record id and start of each event, by calendar, UID and occurrence. */
+		placed?: Record<string, [id: string, start: string]>;
+	};
 }
 
 /** One parsed key/value line from inside a VEVENT block. */
@@ -47,15 +66,18 @@ export interface IcsLine {
 
 /** Shape emitted on the `events` stream. */
 export interface IcsEventOut {
+	added_dates: string[];
 	all_day: boolean;
 	attendees: IcsAttendee[];
 	calendar_name: string;
 	description: string | null;
 	end: string | null;
 	end_tzid: string | null;
+	excluded_dates: string[];
 	id: string;
 	location: string | null;
 	organizer_email: string | null;
+	recurrence_id: string | null;
 	rrule: string | null;
 	start: string;
 	start_tzid: string | null;
