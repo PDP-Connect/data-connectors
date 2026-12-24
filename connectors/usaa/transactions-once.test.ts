@@ -222,16 +222,23 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 		async sync(
 			csvFor: (start: string) => string | null,
 			statements: Statement[] = [],
-			since?: string,
+			range: { since?: string; until?: string } = {},
 		) {
 			const messages: EmittedMessage[] = [];
+			let isPositionKept = true;
 			const deps = {
 				emit: async (m: EmittedMessage) => {
 					messages.push(m);
 				},
 				emitRecord: async (_stream: string, data: Row) => {
-					if (since && String(data.date) < since) {
-						return; // withheld by the runtime
+					// The runtime withholds these, and saves no position after it
+					// withheld one because of the end date.
+					if (range.since && String(data.date) < range.since) {
+						return;
+					}
+					if (range.until && String(data.date) >= range.until) {
+						isPositionKept = false;
+						return;
 					}
 					if (data.deleted === true) {
 						store.delete(data.id);
@@ -241,7 +248,7 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 				},
 			} as unknown as EmitDeps;
 			const { page, starts } = exportPage(csvFor);
-			const cursor = openTransactionFingerprintCursor(saved, since);
+			const cursor = openTransactionFingerprintCursor(saved, range);
 			const position = await runTransactionsStream(
 				deps,
 				{} as BrowserContext,
@@ -280,9 +287,11 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 				cursor,
 				position,
 			);
-			saved.transactions = JSON.parse(
-				JSON.stringify({ ...position, fingerprints: cursor.toState() }),
-			);
+			if (isPositionKept) {
+				saved.transactions = JSON.parse(
+					JSON.stringify({ ...position, fingerprints: cursor.toState() }),
+				);
+			}
 			return { messages, starts };
 		},
 	};
@@ -547,6 +556,45 @@ test("a file with an unreadable row does not end the one-time full read", async 
 	assert.deepEqual(starts, [FULL_START]);
 	assert.deepEqual(one.rows(), [
 		"2026-07-03 -450 COFFEE SHOP 0042 AUSTIN",
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+	]);
+});
+
+test("a sync that ends before the export row keeps the statement row", async () => {
+	const one = owner();
+	const july = bankStatement("07/31/2026", "07/30 COFFEE SHOP -$4.50");
+	const later = "2026-08-01,Coffee Shop,COFFEE SHOP 0042,Dining,-4.50,Posted";
+	await one.sync(() => csv(PAY_CSV), [july]);
+	await one.sync(() => csv(PAY_CSV, later), [july], { until: "2026-08-01" });
+	assert.deepEqual(one.rows(), [
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+		"2026-07-30 -450 COFFEE SHOP",
+	]);
+	const both = [
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+		"2026-08-01 -450 COFFEE SHOP 0042",
+	];
+	await one.sync(() => csv(PAY_CSV, later), [july]);
+	assert.deepEqual(one.rows(), both);
+	// The export row is stored now, so the end date does not bring the copy back.
+	await one.sync(() => csv(PAY_CSV, later), [july], { until: "2026-08-01" });
+	assert.deepEqual(one.rows(), both);
+});
+
+test("a row deleted by an interrupted sync comes back when its export row is another one's", async () => {
+	const one = owner();
+	const first = bankStatement("07/04/2026", "07/03 COFFEE ONE -$4.50");
+	const second = bankStatement("08/04/2026", "07/05 COFFEE TWO -$4.50");
+	const file = () =>
+		csv(PAY_CSV, "2026-07-05,Coffee,COFFEE TWO EXPORT,Dining,-4.50,Posted");
+	await one.sync(() => csv(PAY_CSV), [first]);
+	const position = structuredClone(one.saved.transactions);
+	await one.sync(file, [first]);
+	one.saved.transactions = position; // it stopped before it saved its position
+	await one.sync(file, [first, second]);
+	assert.deepEqual(one.rows(), [
+		"2026-07-03 -450 COFFEE ONE",
+		"2026-07-05 -450 COFFEE TWO EXPORT",
 		"2026-07-15 200000 EMPLOYER PAYROLL",
 	]);
 });
@@ -928,7 +976,7 @@ test("a sync narrowed to later days leaves the old rows for the next full one", 
 			"Fixture Card",
 		),
 	);
-	await one.sync(() => null, [CARD_BOTH], "2024-04-04");
+	await one.sync(() => null, [CARD_BOTH], { since: "2024-04-04" });
 	assert.deepEqual(one.rows(), [
 		"2024-04-03 450 COFFEE SHOP",
 		"2024-04-05 50000 AUTOPAY THANK YOU",

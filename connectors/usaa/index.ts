@@ -1135,6 +1135,9 @@ export function readPriorTransactionFingerprints(
 export interface TransactionFingerprintCursor extends FingerprintCursor {
 	/** Whether an earlier run stored this record, as far as its position says. */
 	isStored: (id: string) => boolean;
+	/** Whether the owner has this record after this run: the request covers its
+	 *  date, or an earlier run stored it. */
+	isKept: (id: string, date: string) => boolean;
 	markDeleted: (id: string) => void;
 	/** Whether to delete this record: the request covers its date, and no
 	 *  earlier run deleted it or `isResend`. */
@@ -1149,9 +1152,9 @@ const DELETED = "deleted";
 
 export function openTransactionFingerprintCursor(
 	state: Record<string, unknown>,
-	/** Start of a narrowed request. The runtime withholds what is older, so
-	 *  this run neither stores nor deletes it. */
-	since?: string,
+	/** The dates of a narrowed request. The runtime withholds what is outside,
+	 *  so this run neither stores nor deletes it. */
+	{ since, until }: { since?: string; until?: string } = {},
 ): TransactionFingerprintCursor {
 	const cursor = openFingerprintCursor(state.transactions, {
 		excludeFromFingerprint: ["fetched_at"],
@@ -1162,10 +1165,14 @@ export function openTransactionFingerprintCursor(
 		deleted.has(id) || cursor.priorFingerprint(id) === DELETED;
 	const isWithheld = (date: unknown): boolean =>
 		since !== undefined && String(date) < since;
+	const isStored = (id: string): boolean =>
+		cursor.priorFingerprint(id) !== undefined && !isDeleted(id);
 	return {
 		...cursor,
-		isStored: (id) =>
-			cursor.priorFingerprint(id) !== undefined && !isDeleted(id),
+		isStored,
+		isKept: (id, date) =>
+			isStored(id) ||
+			!(isWithheld(date) || (until !== undefined && date >= until)),
 		markDeleted: (id) => {
 			deleted.add(id);
 		},
@@ -3641,7 +3648,9 @@ export async function emitPdfStatementTransactions(
 	for (const [key, own] of byAccount) {
 		const { contested, paired } = pairWithExport(
 			[...own.values()],
-			Object.values((position as TransactionsPriorState)[key]?.exported ?? {}),
+			Object.entries((position as TransactionsPriorState)[key]?.exported ?? {})
+				.filter(([id, [date]]) => fingerprintCursor?.isKept(id, date) ?? true)
+				.map(([, row]) => row),
 		);
 		for (const t of paired) {
 			inExport.push(t);
@@ -4584,7 +4593,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 	const transactionsFingerprintCursor = requested.has("transactions")
 		? openTransactionFingerprintCursor(
 				state,
-				requested.get("transactions")?.time_range?.since,
+				requested.get("transactions")?.time_range,
 			)
 		: undefined;
 
