@@ -106,6 +106,10 @@
  *     above the rows read, a stopped or failed walk, an unreadable row and
  *     every ads section without an end signal stay a skip. Skips name their
  *     cause in a `source_reason` token.
+ *     An ads section is proven whole by the list Instagram itself sends for
+ *     it (see ads-source.ts), and rows the dialog did not show are read from
+ *     that list. A categories dialog with no list that says "No categories to
+ *     show" is an empty section.
  *   v0.4.53 — post_likes liker_ordinal is a decimal string, as the
  *     primary-key string rule requires; the value is unchanged.
  *   v0.4.32 — scrape legacy targeting categories before advertiser pagination
@@ -151,7 +155,7 @@
 
 import { jsonEqual as isDeepStrictEqual } from "./mobile.ts";
 import { isMainModule } from "@pdpp/connector-protocol";
-import type { Frame, Page, Request } from "playwright";
+import type { Frame, Page, Request, Response } from "playwright";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import {
 	type BrowserCollectContext,
@@ -178,6 +182,14 @@ import {
 	profileRecord,
 	profileSourceFieldsAreReadable,
 } from "./parsers.ts";
+import {
+	ADS_SOURCE_FIELDS,
+	adsPayloadsOf,
+	readAdsSourceList,
+	readPreloadedAdsPayloadsInPage,
+	type AdsSourceList,
+	type AdsSourceRow,
+} from "./ads-source.ts";
 import { buildAdRecordsWebCrypto, fetchMobileProfileUser } from "./mobile.ts";
 import { adsSchema, followingSchema, postLikesSchema, postsSchema, profileSchema, validateRecord } from "./schemas.ts";
 import type {
@@ -207,7 +219,8 @@ type AdsSurfaceStep =
 	| "control_not_found"
 	| "destination_list_not_found"
 	| "page_script_failed"
-	| "reached_empty";
+	| "reached_empty"
+	| "source_rows_differ";
 
 interface ReachedScrape<T> {
 	items: T[];
@@ -1929,6 +1942,93 @@ async function scrapeDialogListItems(
 	};
 }
 
+/**
+ * Read one ads section from its dialog, then check it against the list that
+ * Instagram sent for it. When every row read is in that list, the section is
+ * the whole list. A row that is not in it, or no such list, proves nothing.
+ */
+export async function scrapeWithAdsSource<T extends string | AdsSourceRow>(
+	page: Page,
+	surface: AdsSurface,
+	observe: boolean,
+	scrape: () => Promise<ReachedScrape<T>>,
+	fromRow: (row: AdsSourceRow) => T,
+): Promise<ReachedScrape<T>> {
+	const payloads: unknown[] = [];
+	const reads: Promise<void>[] = [];
+	const onResponse = (response: Response): void => {
+		if (!response.url().startsWith(`${ACCOUNTS_CENTER_ORIGIN}/`) || !/\/graphql(?:[/?]|$)/.test(response.url())) return;
+		reads.push(Promise.resolve().then(() => response.text())
+			.then((body) => { payloads.push(...adsPayloadsOf(body)); })
+			.catch((): undefined => undefined));
+	};
+	const current = async (): Promise<AdsSourceList | null> => {
+		const preloaded = await page.evaluate(readPreloadedAdsPayloadsInPage, ADS_SOURCE_FIELDS)
+			.catch((): undefined => undefined);
+		await Promise.all(reads);
+		return readAdsSourceList(surface, [...(Array.isArray(preloaded) ? preloaded : []), ...payloads]);
+	};
+	if (observe) page.on("response", onResponse);
+	try {
+		const read = await scrape();
+		let source = await current();
+		if (source?.moreBehind !== undefined) {
+			const first = source.rows;
+			source = observe && await openAllAdTopics(page, source.moreBehind) ? await current() : null;
+			// The full list must hold what the first screen showed.
+			if (source && (source.moreBehind !== undefined ||
+				!first.every((row) => source?.rows.some((full) => full.name === row.name)))) source = null;
+		}
+		if (!source) return read;
+		const nameOf = (item: T): string => typeof item === "string" ? item : item.name;
+		const items = [...new Map(source.rows.map((row) => [row.name, fromRow(row)])).values()];
+		const known = new Set(items.map(nameOf));
+		const extra = read.items.filter((item) => !known.has(nameOf(item)));
+		return extra.length > 0
+			? { items: [...items, ...extra], reached: false, step: "source_rows_differ", surface }
+			: { items, reached: true, step: items.length === 0 ? "reached_empty" : null, surface };
+	} finally {
+		if (observe) page.off("response", onResponse);
+	}
+}
+
+/** Open the full ad-topics list, which the page keeps behind its own button. */
+async function openAllAdTopics(page: Page, label: string): Promise<boolean> {
+	if (!label || !(await safeGoto(page, `${ACCOUNTS_CENTER_ORIGIN}/ads/ad_topics/`))) return false;
+	const button = page.locator('[role="dialog"] [role="button"], [role="dialog"] button')
+		.filter({ hasText: label }).first();
+	try {
+		await Promise.all([
+			page.waitForResponse(async (response) =>
+				/\/graphql(?:[/?]|$)/.test(response.url()) &&
+				readAdsSourceList("ad_topics", adsPayloadsOf(await response.text().catch(() => ""))) !== null,
+			{ timeout: ADS_DIALOG_TIMEOUT_MS }),
+			button.click({ timeout: ADS_DIALOG_TIMEOUT_MS }),
+		]);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** An account with no categories gets a dialog with no list in it at all. */
+async function categoriesDialogSaysEmpty(page: Page, clock: AdsSettleClock): Promise<boolean> {
+	const says = async (): Promise<boolean> => (await page.evaluate(() => {
+		const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((candidate) => {
+			const rect = candidate.getBoundingClientRect();
+			return rect.width > 0 && rect.height > 0;
+		});
+		if (!dialog || dialog.matches('[aria-busy="true"]') ||
+			dialog.querySelector('[role="listitem"], [role="alert"], [role="progressbar"], [aria-busy="true"]')) return false;
+		const texts = Array.from(dialog.querySelectorAll("*"))
+			.map((element) => (element.textContent ?? "").replace(/\s+/g, " ").trim());
+		return texts.includes("Categories associated with you") && texts.includes("No categories to show");
+	}).catch((): undefined => undefined)) === true;
+	if (!(await says())) return false;
+	await clock.sleep(ADS_EMPTY_LIST_SETTLE_MS);
+	return says();
+}
+
 async function waitForStableAdsDialog(
 	page: Page,
 	args: Parameters<typeof classifyAdsDialogInPage>[0],
@@ -2510,7 +2610,9 @@ export async function scrapeTargetingCategories(
 	}
 	const categoryListReady = await waitForAdsList(page);
 	if (!categoryListReady) {
+		const empty = await categoriesDialogSaysEmpty(page, clock);
 		await closeDialog(page);
+		if (empty) return { items: [], reached: true, step: "reached_empty", surface: "targeting_categories" };
 		return {
 			items: [],
 			reached: false,
@@ -2941,13 +3043,13 @@ export async function collectAllStreams(
 			// Targeting categories are a legacy Ads 1.1.0 output. Read them before
 			// advertiser pagination, which can spend the run's remaining time.
 			const categories = await scrapeSurface("targeting_categories", () =>
-				scrapeTargetingCategories(page, adsClock),
+				scrapeWithAdsSource(page, "targeting_categories", !mobile, () => scrapeTargetingCategories(page, adsClock), (row) => row),
 			);
 			const advertisers = await scrapeSurface("advertisers", () =>
-				scrapeAdvertisers(page, adsClock),
+				scrapeWithAdsSource(page, "advertisers", !mobile, () => scrapeAdvertisers(page, adsClock), (row) => row.name),
 			);
 			const adTopics = await scrapeSurface("ad_topics", () =>
-				scrapeAdTopics(page, adsClock),
+				scrapeWithAdsSource(page, "ad_topics", !mobile, () => scrapeAdTopics(page, adsClock), (row) => row.name),
 			);
 			let emittedAds = 0;
 			let fullyReadable = false;
