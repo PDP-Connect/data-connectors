@@ -25,6 +25,8 @@ export type GoogleMapsSegmentKind =
 	| "unrecognized";
 
 export interface StreamTimestampState {
+	/** SHA-256 hex digests of the export files this state already covers. */
+	file_hashes?: string[];
 	last_start_time?: string;
 	last_timestamp?: string;
 }

@@ -363,6 +363,10 @@ async function streamCounts(path: string): Promise<StreamedCounts> {
 			counts.recognizedFormatsSeen.add(event.format);
 			return;
 		}
+		if (event.kind === "oversized") {
+			// Never emitted here: this call keeps the default `throw` mode.
+			return;
+		}
 		accumulateElement(counts, event.format, event.value);
 	});
 	return counts;
