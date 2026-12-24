@@ -117,13 +117,22 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	if (textless.size > 0 && !textSeen && known) {
 		const label = "a notes page read before";
 		const response = await run.get(known.notesPath, label);
-		const notes = response.ok && readNotesPage(response.body, known, label);
-		textSeen = notes ? notes.ok && hasText(notes.records) : false;
+		if (!response.ok) {
+			await writer.stop(response, isRetryable(response) ? position : undefined);
+			return;
+		}
+		const notes = readNotesPage(response.body, known, label);
+		textSeen = notes.ok && hasText(notes.records);
 	}
 	if (textSeen) {
 		for (const [bookId, records] of textless) await save(bookId, records);
 	} else if (textless.size > 0) {
-		problem ??= siteChanged("Goodreads showed none of your highlights' text.");
+		// The next run starts over, which also finds another book with text if
+		// the saved one is gone.
+		await writer.stop(
+			siteChanged("Goodreads showed none of your highlights' text."),
+		);
+		return;
 	}
 	if (problem) {
 		// With books still unread, the next run goes on to those. Otherwise it

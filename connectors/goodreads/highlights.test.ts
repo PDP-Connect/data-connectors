@@ -317,22 +317,42 @@ test("a page change between two parts of a read never blanks saved highlights", 
 	assert.deepEqual(second.records("highlights"), []);
 });
 
+/** The position after a run that read all books but the last. */
+async function allButOneBook() {
+	const first = await readGoodreads(HIGHLIGHTS, {
+		pages: {
+			notes: (path, call) =>
+				notesBookOf(path) === "80000099"
+					? { body: "slow down", status: 429 }
+					: PAGE.notes(path, call),
+		},
+	});
+	return first.state;
+}
+
 test("books whose highlights have no text do not hold up a long read", async () => {
-	const state = (
-		await readGoodreads(HIGHLIGHTS, {
-			pages: {
-				notes: (path, call) =>
-					notesBookOf(path) === "80000099"
-						? { body: "slow down", status: 429 }
-						: PAGE.notes(path, call),
-			},
-		})
-	).state;
 	const second = await readGoodreads(HIGHLIGHTS, {
 		pages: { notes: notesPage("80000099", textless(BOOK_2)) },
-		state,
+		state: await allButOneBook(),
 	});
 	assert.deepEqual(second.skipped, []);
 	assert.equal(second.records("highlights").length, 2);
 	assert.deepEqual(second.coverage, { highlights: [5, 5] });
+});
+
+test("a refused re-check keeps the position and says why", async () => {
+	const state = await allButOneBook();
+	const last = notesPage("80000099", textless(BOOK_2));
+	const second = await readGoodreads(HIGHLIGHTS, {
+		pages: {
+			notes: (path, call) =>
+				notesBookOf(path) === "80000099"
+					? last(path, call)
+					: { body: "slow down", status: 429 },
+		},
+		state,
+	});
+	assert.deepEqual(second.skipped, [["highlights", "rate_limited"]]);
+	assert.deepEqual(second.records("highlights"), []);
+	assert.deepEqual(second.state, state);
 });

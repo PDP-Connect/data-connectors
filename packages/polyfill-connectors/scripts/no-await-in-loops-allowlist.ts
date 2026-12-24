@@ -7357,14 +7357,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/goodreads/highlights.ts",
-			line: 124,
+			line: 128,
 			column: 45,
 			category: "ordered_protocol_emission",
 			note: "Emit the books that waited, one book at a time.",
 		},
 		{
 			path: "connectors/goodreads/highlights.ts",
-			line: 163,
+			line: 172,
 			column: 20,
 			category: "dependent_pagination",
 			note: "The next page needs the token on this one.",
