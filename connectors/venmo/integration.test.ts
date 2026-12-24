@@ -2141,6 +2141,61 @@ test("unselected incomplete user snapshots do not fail requested coverage", asyn
 	}
 });
 
+for (const [name, state] of [
+	["a first sync", {}],
+	[
+		"a sync that an earlier version left stuck before it",
+		{
+			transactions: {
+				last_seen_date_created: "2026-07-02T00:00:00.000Z",
+				version: 2,
+				refresh_fingerprints: {},
+				backfill_before_id: "8802",
+				head_anchor_id: "8802",
+			},
+		},
+	],
+] as const) {
+	test(`a Venmo card purchase does not hide older payments from ${name}`, async () => {
+		const pages: Record<string, unknown[]> = {
+			newest: [story("8802", "2026-07-02T00:00:00Z")],
+			"8802": [
+				{
+					id: "8801",
+					date_created: "2026-07-01T00:00:00Z",
+					type: "authorization",
+					payment: null,
+				},
+			],
+			"8801": [story("8800", "2026-06-01T00:00:00Z")],
+			"8800": [],
+		};
+		const run = makeCtx(state, ["transactions"]);
+		const failures: string[] = [];
+		run.ctx.reportStreamFailure = async (_stream, message) => {
+			failures.push(message);
+		};
+		await collectAllStreams(
+			run.ctx,
+			async (_path, query) => ({
+				status: 200,
+				body: JSON.stringify({ data: pages[query?.before_id ?? "newest"] }),
+			}),
+			OWNER_ID,
+			accountUser(),
+			NO_DELAY,
+		);
+		assert.deepEqual(failures, []);
+		assert.ok(run.emitted.some((row) => row.data.id === "8800"));
+		const saved = run.messages.find((message) => message.type === "STATE");
+		assert.ok(saved?.type === "STATE");
+		assert.equal(
+			(saved.cursor as Record<string, unknown>).backfill_before_id,
+			undefined,
+		);
+	});
+}
+
 for (const reason of ["missing_payment", "unknown_action"]) {
 	test(
 		"ambiguous " + reason + " stories report counts and remain retryable",

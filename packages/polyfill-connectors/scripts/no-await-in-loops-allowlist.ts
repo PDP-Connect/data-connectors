@@ -5313,7 +5313,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/venmo/integration.test.ts",
-			line: 2279,
+			line: 2334,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "collectAllStreams(): each run resumes from the position the previous run saved",
