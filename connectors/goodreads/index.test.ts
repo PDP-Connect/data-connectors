@@ -16,12 +16,14 @@ import {
 	fixtureApi,
 	htmlFixture,
 	inPage,
+	invent,
 	ORIGIN,
 	PAGE,
 	parameter,
 	type ReadOptions,
 	readGoodreads,
 	type Site,
+	signedInAs,
 	signedOut,
 	USER_ID,
 } from "./fake-goodreads.ts";
@@ -38,6 +40,7 @@ import {
 after(skipPoliteDelays());
 
 const PROFILE = { account_profile: {} };
+const OTHER_USER = "90000002";
 
 /** The fixture site, where library page 1 is challenged until a page loads. */
 function challengedOnce(answer: Answer): ReadOptions {
@@ -125,6 +128,68 @@ test("a run with no time left saves nothing new and keeps every saved position",
 		new Set(["goodreads_read_deferred"]),
 	);
 	assert.deepEqual(later.failures, []);
+});
+
+test("another account deletes nothing that was saved from the first one", async () => {
+	const first = await readGoodreads(ALL_STREAMS);
+	const other = signedInAs(OTHER_USER, invent([101, 102, 103]));
+	const second = await readGoodreads(ALL_STREAMS, {
+		...other,
+		state: first.state,
+	});
+	const alone = await readGoodreads(ALL_STREAMS, other);
+	assert.deepEqual(second.skipped, []);
+	for (const stream of Object.keys(ALL_STREAMS)) {
+		assert.deepEqual(second.deleted(stream), [], stream);
+		assert.deepEqual(second.records(stream), alone.records(stream), stream);
+	}
+	assert.deepEqual(second.state, alone.state);
+
+	// The second account's own removals are still found.
+	const third = await readGoodreads(ALL_STREAMS, {
+		...signedInAs(OTHER_USER, invent([101, 103])),
+		state: second.state,
+	});
+	assert.deepEqual(third.deleted("books"), ["95000102"]);
+
+	// Nor does the first account, on its return, delete the second one's.
+	const back = await readGoodreads(ALL_STREAMS, { state: second.state });
+	assert.deepEqual(back.deleted("books"), []);
+	assert.equal(back.records("books").length, 5);
+});
+
+test("a saved position that does not say whose it is deletes nothing", async () => {
+	const { state } = await readGoodreads(ALL_STREAMS);
+	for (const stream of ["books", "highlights", "shelves"]) {
+		state[stream].fingerprints["gone:1"] = "0";
+		delete state[stream].user_id;
+	}
+	const next = await readGoodreads(ALL_STREAMS, { state });
+	for (const stream of ["books", "highlights", "shelves"]) {
+		assert.deepEqual(next.deleted(stream), [], stream);
+	}
+	assert.equal(next.records("books").length, 5);
+});
+
+test("another account does not continue the first one's unfinished read", async () => {
+	const paused = await readGoodreads({ books: {} }, { requests: 4 });
+	assert.equal(paused.state.books.resume.at.page, 2);
+	const other = await readGoodreads(
+		{ books: {} },
+		{ ...signedInAs(OTHER_USER), state: paused.state },
+	);
+	assert.match(other.paths[1] ?? "", /&page=1&/);
+	assert.equal(other.records("books").length, 5);
+});
+
+test("a run that cannot tell whose account it is keeps every saved position", async () => {
+	const { state } = await readGoodreads(ALL_STREAMS, { requests: 6 });
+	assert.equal(state.books.resume.at.page, 2);
+	const next = await readGoodreads(ALL_STREAMS, {
+		pages: { home: signedOut },
+		state,
+	});
+	assert.deepEqual(next.state, state);
 });
 
 test("signed out: every requested stream says so and nothing else is asked for", async () => {

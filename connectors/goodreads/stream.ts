@@ -150,10 +150,15 @@ const SEND_AGAIN = "send-again";
 /**
  * One requested stream.
  *
- * State is `{ fingerprints, resume }`. `fingerprints` holds one hash per saved
- * record: an unchanged record is not sent again, and an id that a complete
- * read no longer finds is deleted. `resume` is present only while a long read
- * is unfinished, and says where the next run continues.
+ * State is `{ user_id, fingerprints, resume }`. `fingerprints` holds one hash
+ * per saved record: an unchanged record is not sent again, and an id that a
+ * complete read no longer finds is deleted. `resume` is present only while a
+ * long read is unfinished, and says where the next run continues.
+ *
+ * `user_id` is the account all of this was read from. Another account's books
+ * say nothing about what is gone from this one, so state from another account,
+ * or from an unnamed one, is not used: nothing is deleted, every record is
+ * sent, and the read starts at the beginning.
  *
  * A run narrowed by a time range or by resources sends what it reads and
  * leaves the fingerprints alone: the runtime drops the records outside the
@@ -175,8 +180,10 @@ export class StreamWriter {
 	private rejected = 0;
 	private readonly selection: string;
 	private readonly tracked: boolean;
+	private readonly userId: unknown;
 
-	constructor(ctx: GoodreadsCollectContext, stream: string) {
+	/** Without `userId` the account is not known, and saved state is kept. */
+	constructor(ctx: GoodreadsCollectContext, stream: string, userId?: string) {
 		this.ctx = ctx;
 		this.stream = stream;
 		const scope = ctx.requested.get(stream);
@@ -188,7 +195,9 @@ export class StreamWriter {
 		this.selection = recordFingerprint({ ...scope });
 		this.tracked = ctx.collectionMode !== undefined && !this.narrowed;
 
-		const saved = objectOrEmpty(ctx.state?.[stream]);
+		const before = objectOrEmpty(ctx.state?.[stream]);
+		this.userId = userId ?? before.user_id;
+		const saved = this.userId === before.user_id ? before : {};
 		this.refresh = this.tracked && ctx.collectionMode === "full_refresh";
 		this.fingerprints = new Map(
 			Object.entries(objectOrEmpty(saved.fingerprints)).map(([id, hash]) => [
@@ -327,6 +336,7 @@ export class StreamWriter {
 			type: "STATE",
 			stream: this.stream,
 			cursor: {
+				user_id: this.userId,
 				...(this.fingerprints.size > 0 || this.tracked
 					? { fingerprints: Object.fromEntries(this.fingerprints) }
 					: {}),

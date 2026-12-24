@@ -265,6 +265,28 @@ export interface ReadOptions {
 	state?: Record<string, unknown>;
 }
 
+/** The same site and API, with `userId` signed in instead of `USER_ID`. */
+export function signedInAs(
+	userId: string,
+	{ api, pages = {} }: Pick<ReadOptions, "api" | "pages"> = {},
+): ReadOptions {
+	return {
+		...(api ? { api } : {}),
+		bookPage: () => nextDataFor(userId),
+		site: (asked, call) => {
+			const path = asked.replaceAll(userId, USER_ID);
+			const page = pageOf(path);
+			if (!page) return { body: "not found", status: 404 };
+			const answer: Answer = (pages[page] ?? PAGES[page])(path, call);
+			return {
+				...answer,
+				body: answer.body.replaceAll(USER_ID, userId),
+				...(answer.url ? { url: answer.url.replaceAll(USER_ID, userId) } : {}),
+			};
+		},
+	};
+}
+
 type Of<T extends EmittedMessage["type"]> = Extract<
 	EmittedMessage,
 	{ type: T }

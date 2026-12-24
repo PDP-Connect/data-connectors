@@ -91,7 +91,7 @@ export async function collectGoodreads(
 /** The account's public numbers and its settings, from two separate pages. */
 async function collectProfile(run: GoodreadsRun): Promise<void> {
 	if (!run.ctx.requested.has(PROFILE)) return;
-	const writer = new StreamWriter(run.ctx, PROFILE);
+	const writer = new StreamWriter(run.ctx, PROFILE, run.userId);
 	const profilePage = await run.get(`/user/show/${run.userId}`, "your profile");
 	const settingsPage = await run.get("/user/edit", "your account settings");
 	const failed = [profilePage, settingsPage].find((page) => !page.ok);

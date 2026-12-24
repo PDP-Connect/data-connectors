@@ -39,7 +39,7 @@ type Position = z.infer<typeof positionSchema>;
 
 export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	if (!run.ctx.requested.has(HIGHLIGHTS)) return;
-	const writer = new StreamWriter(run.ctx, HIGHLIGHTS);
+	const writer = new StreamWriter(run.ctx, HIGHLIGHTS, run.userId);
 	const saved = positionSchema.safeParse(writer.resume);
 	const position: Position = saved.success ? saved.data : { done: {} };
 	if (run.budget.shouldStop()) {

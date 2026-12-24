@@ -157,7 +157,7 @@ test("the library page and the API must name the same books", async () => {
 		const run = await readGoodreads(LIBRARY, {
 			api: invent(inApi).api,
 			pages: invent(onPage).pages,
-			state: { books: { fingerprints: { gone: "0" } } },
+			state: { books: { fingerprints: { gone: "0" }, user_id: USER_ID } },
 		});
 		assert.deepEqual(
 			run.skipped,

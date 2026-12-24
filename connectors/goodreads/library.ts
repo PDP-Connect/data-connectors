@@ -76,7 +76,9 @@ export async function collectLibrary(
 	homeHtml: string,
 ): Promise<void> {
 	const open = (stream: string): StreamWriter | null =>
-		run.ctx.requested.has(stream) ? new StreamWriter(run.ctx, stream) : null;
+		run.ctx.requested.has(stream)
+			? new StreamWriter(run.ctx, stream, run.userId)
+			: null;
 	const books = open(BOOKS);
 	const shelves = open(SHELVES);
 	const summary = open(SUMMARY);
