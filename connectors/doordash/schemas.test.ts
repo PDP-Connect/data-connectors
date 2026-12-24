@@ -28,6 +28,7 @@ const ORDER_RECORD = {
 	delivery_fee_cents: 399,
 	service_fee_cents: 290,
 	total_cents: 4323,
+	currency: "USD",
 	delivery_address: "123 Main St, Apt 4, Austin, TX 78701",
 	payment_method_summary: "Visa ••4242",
 	item_count: 2,
@@ -39,6 +40,7 @@ const ORDER_ITEM_RECORD = {
 	name: "Tonkotsu Original",
 	quantity: 1,
 	unit_price_cents: 1495,
+	currency: "USD",
 	customizations: ["Extra chashu", "Spice level: medium"],
 };
 

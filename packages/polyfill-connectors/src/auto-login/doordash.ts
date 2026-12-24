@@ -5,8 +5,8 @@
  * DoorDash automated session management.
  *
  * Strategy (mirrors `amazon.ts`):
- *   1. Probe session by navigating to /orders and checking DoorDash did not
- *      redirect to /consumer/login or /identity/*.
+ *   1. Probe session by navigating to /orders and checking the browser stayed
+ *      there.
  *   2. If dead, drive DoorDash's own multi-step sign-in form: email field →
  *      "Continue" → password field → "Log In". Confirmed multi-step shape
  *      from the legacy scraper (data-connectors/doordash/doordash-playwright.js).
@@ -46,27 +46,17 @@ export const DOORDASH_LOGIN_FIELDS: LoginCredentialFields = {
 	username: ["DOORDASH_USERNAME"],
 };
 
-const LOGIN_CHALLENGE_PATH = /\/consumer\/login/;
 const ORDERS_URL = "https://www.doordash.com/orders";
+const ORDERS_PAGE_RE =
+	/^https:\/\/www\.doordash\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?orders\/?(?:[?#]|$)/;
 
-/**
- * DoorDash's real sign-in challenge (confirmed by a live 2026-09-22 capture,
- * see the cut-doordash lane report's "Live evidence" section) redirects to
- * the `identity.doordash.com` HOST, not a `/identity/` path segment on
- * `www.doordash.com`. A path-only regex against the full URL string never
- * matches a challenge on a different subdomain — parse the URL and check
- * the hostname explicitly instead of pattern-matching the raw string.
- */
-export function isLoginChallengeUrl(url: string): boolean {
-	if (LOGIN_CHALLENGE_PATH.test(url)) {
-		return true;
-	}
-	try {
-		return new URL(url).hostname === "identity.doordash.com";
-	} catch {
-		return false;
-	}
+/** Only the orders page shows a signed-in session. DoorDash sends a signed-out
+ *  browser to `identity.doordash.com` or `/consumer/login`; a failed load or
+ *  any other page proves nothing. A language may come before the path. */
+export function isOrdersPageUrl(url: string): boolean {
+	return ORDERS_PAGE_RE.test(url);
 }
+
 const CONTINUE_BUTTON_TEXT = /^(continue|continue to log in|next|sign in)$/i;
 const SUBMIT_BUTTON_TEXT = /^(log in|sign in|submit)$/i;
 
@@ -120,14 +110,13 @@ function isMissingVisibleFieldError(error: unknown): boolean {
 }
 
 /** Probe whether the persistent profile already has a live DoorDash session
- *  by navigating to /orders and confirming no redirect to the login/identity
- *  surface. */
+ *  by navigating to /orders and confirming the browser stayed there. */
 async function probeDoorDashSession(page: Page): Promise<boolean> {
 	await page
 		.goto(ORDERS_URL, { waitUntil: "domcontentloaded", timeout: 30_000 })
 		.catch((): undefined => undefined);
 	await page.waitForTimeout(2500);
-	return !isLoginChallengeUrl(page.url());
+	return isOrdersPageUrl(page.url());
 }
 
 async function requestManualLoginForChallenge({

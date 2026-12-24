@@ -331,6 +331,7 @@ test("orderItemRecords: dropping whitespace names preserves the next item's sour
 			name: "Example item",
 			quantity: 2,
 			unit_price_cents: null,
+			currency: null,
 			customizations: [],
 		},
 	]);

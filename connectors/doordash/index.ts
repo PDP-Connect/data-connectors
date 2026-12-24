@@ -75,9 +75,8 @@
  * real response did NOT carry `deliveryStatus` or `orderItems` on any of
  * the 3 orders (both fields absent, not empty-array) — `status` and
  * `item_count` correctly resolve to `null` for every record, and no
- * `order_items` records were ever emitted (there is nothing to emit). No
- * `payment_method_summary` source field was observed, confirming the
- * pre-existing null-only decision below. No incremental cursor/`hasMore`/
+ * `order_items` records were ever emitted. The items were in the response
+ * under another name: see types.ts, source 3. No incremental cursor/`hasMore`/
  * `after` param was observed on the real request either, confirming the
  * full-refresh design. `fixtures/doordash/scrubbed/pilot-real-shape/` is
  * now populated, calibrated by this capture's null/non-null field pattern
@@ -110,6 +109,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	orderItemRecords,
+	orderItems,
 	orderRecord,
 	parseOrdersResponse,
 } from "./parsers.ts";
@@ -382,6 +382,7 @@ export async function collectAllStreams(
 	let ordersCovered = 0;
 	let itemsCovered = 0;
 	let itemsConsidered = 0;
+	let ordersWithUnreadItems = 0;
 	if (wantsOrders && invalidMembers > 0) {
 		connectorDiagnostic("doordash", "shape_check_failed", {
 			stream: "orders",
@@ -442,9 +443,11 @@ export async function collectAllStreams(
 		}
 
 		if (wantsItems) {
-			const items = orderItemRecords(order.id, node.orderItems);
-			itemsConsidered += items.length;
-			for (const item of items) {
+			const { items, unread } = orderItems(node);
+			// An unread item list holds at least one unknown item.
+			itemsConsidered += items.length + (unread ? 1 : 0);
+			if (unread) ordersWithUnreadItems += 1;
+			for (const item of orderItemRecords(order.id, items, order.currency)) {
 				const validation = validateRecord("order_items", item);
 				if (validation.ok) {
 					itemsCovered += 1;
@@ -452,6 +455,18 @@ export async function collectAllStreams(
 				await emitRecord("order_items", item);
 			}
 		}
+	}
+
+	if (ordersWithUnreadItems > 0) {
+		connectorDiagnostic("doordash", "shape_check_failed", {
+			stream: "order_items",
+			reason: "order node without an item list",
+		});
+		await emit({
+			type: "PROGRESS",
+			stream: "order_items",
+			message: `Could not read the items of ${ordersWithUnreadItems} DoorDash order(s)`,
+		});
 	}
 
 	if (incompletePage !== null) {
@@ -477,10 +492,8 @@ export async function collectAllStreams(
 	}
 
 	if (nodes.length === 0 && invalidMembers === 0 && incompletePage === null) {
-		// Zero orders observed across the whole walk is a drift signal, not
-		// necessarily "no data" — the GraphQL response for the order list never
-		// arrived (or arrived empty). Report it so a selector/endpoint break is
-		// visible instead of looking like a quiet, complete, empty run.
+		// DoorDash answered with an empty order list. That may be true, or a
+		// change on their side; say so instead of a quiet, complete, empty run.
 		const reportEmpty = async (stream: string): Promise<void> => {
 			await emit({
 				type: "SKIP_RESULT",
@@ -493,7 +506,7 @@ export async function collectAllStreams(
 					retryable: false,
 				},
 				message:
-					"No getConsumerOrdersWithDetails response was observed on the orders page; the account may have no orders, or DoorDash's endpoint/shape has changed.",
+					"DoorDash showed no orders for this account. If you do have orders there, DoorDash may have changed its orders page.",
 			});
 		};
 		if (wantsOrders) {

@@ -9650,7 +9650,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.42",
+				"version": "0.2.43",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9738,22 +9738,38 @@
 									"type": ["string", "null"]
 								},
 								"subtotal_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"tax_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"tip_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"delivery_fee_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"service_fee_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"total_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
+								},
+								"currency": {
+									"type": ["string", "null"],
+									"description": "ISO 4217 currency of the amounts; null when DoorDash does not say."
 								},
 								"delivery_address": {
 									"type": ["string", "null"]
@@ -9817,7 +9833,13 @@
 									"type": "integer"
 								},
 								"unit_price_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
+								},
+								"currency": {
+									"type": ["string", "null"],
+									"description": "ISO 4217 currency of the amounts; null when DoorDash does not say."
 								},
 								"customizations": {
 									"type": "array"
