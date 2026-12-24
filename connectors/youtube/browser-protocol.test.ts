@@ -461,6 +461,9 @@ test("current empty lockup playlist index, liked message and subscription data c
 			"/feed/playlists": fixture("playlist-index-builtins-only.html"),
 			"/playlist?list=LL": fixture("liked-videos-empty-tab.html"),
 			"/feed/channels": fixture("subscriptions-four-source-items.html"),
+			"/": '<button id="avatar-btn">Account</button><ytd-active-account-header-renderer><span id="channel-handle">@owner</span></ytd-active-account-header-renderer>',
+			"/@owner":
+				'<link rel="canonical" href="https://www.youtube.com/channel/UCowner"><h1 id="title">Owner</h1>',
 		};
 		await page.route("https://www.youtube.com/**", async (route) => {
 			const url = new URL(route.request().url());

@@ -550,6 +550,52 @@ async function readSwitchAccountEmail(
 	}
 }
 
+/** Opens the account menu on the home page and reads whose account it is. */
+async function readAccountMenu(
+	page: BrowserCollectContext["page"],
+): Promise<
+	ReturnType<typeof readOwnAccount> | "home_not_ready" | "header_unreadable"
+> {
+	await page.goto(inEnglish(HOME), { waitUntil: "domcontentloaded" });
+	const avatar =
+		"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn";
+	if ((await waitForContent(page, avatar)) !== "content")
+		return "home_not_ready";
+	await page.locator(avatar).first().click();
+	const header = "ytd-active-account-header-renderer";
+	if ((await waitForContent(page, header)) !== "content")
+		return "header_unreadable";
+	return page.evaluate(
+		readOwnAccount as () => ReturnType<typeof readOwnAccount>,
+	);
+}
+
+/**
+ * The id of the channel that is signed in, or null when YouTube does not show
+ * it. One Google account can hold several channels, each with its own lists,
+ * so the channel is what tells two sets of lists apart. The menu links to the
+ * channel by its handle, which the person can change, so the id is read from
+ * the channel's page.
+ */
+async function readOwnChannelId(
+	page: BrowserCollectContext["page"],
+): Promise<string | null> {
+	try {
+		const account = await readAccountMenu(page);
+		if (typeof account === "string" || !account.channel_url) return null;
+		await page.goto(inEnglish(account.channel_url), {
+			waitUntil: "domcontentloaded",
+		});
+		if ((await waitForChannelIdentity(page)) !== "content") return null;
+		const channel = await page.evaluate(
+			readChannelPage as () => ReturnType<typeof readChannelPage>,
+		);
+		return channel.channel_id;
+	} catch {
+		return null;
+	}
+}
+
 async function waitForChannelIdentity(
 	page: BrowserCollectContext["page"],
 ): Promise<"content" | "unreadable"> {
@@ -677,35 +723,51 @@ function createStreamReporter(ctx: BrowserContext): StreamReporter {
  * the next one. YouTube hides videos that became unavailable and says so in a
  * page alert; the person did not remove those, so with `mayHideEntries` the
  * missing entries stay stored and stay known.
+ *
+ * The ids are saved with the channel they were read from. Another channel has
+ * other lists, so its ids say nothing about what this person removed. When
+ * the channel cannot be read, the saved position stays as it is.
  */
 async function finishList(
-	ctx: BrowserContext,
+	ctx: ListContext,
 	stream: string,
 	ids: ReadonlySet<string>,
 	mayHideEntries: boolean,
 	emptyProof: Record<string, unknown> = {},
 ): Promise<void> {
-	const saved = recordValue(ctx.state?.[stream])?.record_ids;
-	const missing =
-		ctx.canDeleteRecords !== false && Array.isArray(saved)
-			? saved.filter((id): id is string => typeof id === "string" && !ids.has(id))
-			: [];
-	if (!mayHideEntries)
-		for (const id of missing)
-			await ctx.emitRecord(stream, { id, [REMOVED]: true });
-	const known = mayHideEntries ? [...ids, ...missing] : [...ids];
-	const cursor = {
-		...emptyProof,
-		...(ctx.canDeleteRecords !== false && known.length > 0
-			? { record_ids: known.sort() }
-			: {}),
-	};
+	const cursor = { ...emptyProof };
+	const saved = recordValue(ctx.state?.[stream]);
+	const savedIds = Array.isArray(saved?.record_ids) ? saved.record_ids : [];
+	if (ctx.canDeleteRecords !== false && ids.size + savedIds.length > 0) {
+		const channelId = await ctx.ownChannelId();
+		if (channelId === null) {
+			if (savedIds.length > 0) {
+				cursor.channel_id = saved?.channel_id;
+				cursor.record_ids = savedIds;
+			}
+		} else {
+			const missing =
+				saved?.channel_id === channelId
+					? savedIds.filter(
+							(id): id is string => typeof id === "string" && !ids.has(id),
+						)
+					: [];
+			if (!mayHideEntries)
+				for (const id of missing)
+					await ctx.emitRecord(stream, { id, [REMOVED]: true });
+			const known = mayHideEntries ? [...ids, ...missing] : [...ids];
+			if (known.length > 0) {
+				cursor.channel_id = channelId;
+				cursor.record_ids = known.sort();
+			}
+		}
+	}
 	if (Object.keys(cursor).length > 0)
 		await ctx.emit({ type: "STATE", stream, cursor });
 }
 
 async function emitVerifiedEmptyState(
-	ctx: BrowserContext,
+	ctx: ListContext,
 	stream: string,
 	capturedAt: string,
 	mayHideEntries = false,
@@ -1744,6 +1806,11 @@ type BrowserContext = Pick<
 	canDeleteRecords?: boolean;
 };
 
+/** What finishing a list needs, with the signed-in channel read once a run. */
+type ListContext = BrowserContext & {
+	ownChannelId: () => Promise<string | null>;
+};
+
 async function emitCoverageProgress(
 	ctx: Pick<BrowserContext, "progress">,
 	connector: "youtube",
@@ -1797,116 +1864,98 @@ export async function collectYoutubeBrowser(
 		if (fact) fact.emitted_count += 1;
 		await ctx.emitRecord(stream, record);
 	};
+	let channelId: string | null | undefined;
+	const lists: ListContext = {
+		...ctx,
+		ownChannelId: async () => {
+			if (channelId !== undefined) return channelId;
+			channelId = await readOwnChannelId(page);
+			if (channelId === null)
+				await ctx.progress(
+					"YouTube did not show which channel is signed in, so entries you removed there stay saved here.",
+				);
+			return channelId;
+		},
+	};
 	if (requested.has("profile")) {
 		let record: Record<string, unknown> | undefined;
 		let output: (() => Promise<void>) | undefined;
 		try {
-			await page.goto(inEnglish(HOME), { waitUntil: "domcontentloaded" });
-			const homeState = await waitForContent(
-				page,
-				"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
-			);
-			if (homeState !== "content") {
+			const account = await readAccountMenu(page);
+			if (account === "home_not_ready") {
 				output = () =>
 					skipUnreadable(ctx, "profile", "youtube_profile_home_not_ready");
-			} else {
-				await page
-					.locator(
-						"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
-					)
-					.first()
-					.click();
-				const headerState = await waitForContent(
-					page,
-					"ytd-active-account-header-renderer",
-				);
-				if (headerState !== "content") {
-					output = () =>
-						skipUnreadable(
-							ctx,
-							"profile",
-							"youtube_profile_account_header_unreadable",
-						);
-				} else {
-					const account = await page.evaluate(
-						readOwnAccount as () => ReturnType<typeof readOwnAccount>,
+			} else if (account === "header_unreadable") {
+				output = () =>
+					skipUnreadable(
+						ctx,
+						"profile",
+						"youtube_profile_account_header_unreadable",
 					);
-					// The avatar menu itself does not show the email on current YouTube;
-					// the Switch account view does, in the signed-in account's header.
-					const own = {
-						...account,
-						email: account.email ?? (await readSwitchAccountEmail(page)),
-					};
-					if (!own.channel_url) {
-						if (own.email) {
-							record = {
-								id: own.email,
-								channel_id: null,
-								channel_url: null,
-								title: null,
-								handle: null,
-								...(own.email ? { email: own.email } : {}),
-								joined_at: null,
-								avatar_url: null,
-								description: null,
-								country: null,
-								subscriber_count: null,
-								view_count: null,
-								video_count: null,
-							};
-						} else {
-							output = () =>
-								ctx.emit({
-									type: "SKIP_RESULT",
-									stream: "profile",
-									reason: "youtube_profile_channel_link_unavailable",
-									recovery_hint: {
-										action: "retry_by_runtime",
-										retryable: true,
-									},
-									message:
-										"The signed-in account header did not expose an own-channel link.",
-								});
-						}
+			} else {
+				// The avatar menu itself does not show the email on current YouTube;
+				// the Switch account view does, in the signed-in account's header.
+				const own = {
+					...account,
+					email: account.email ?? (await readSwitchAccountEmail(page)),
+				};
+				if (!own.channel_url) {
+					if (own.email) {
+						record = {
+							id: own.email,
+							channel_id: null,
+							channel_url: null,
+							title: null,
+							handle: null,
+							...(own.email ? { email: own.email } : {}),
+							joined_at: null,
+							avatar_url: null,
+							description: null,
+							country: null,
+							subscriber_count: null,
+							view_count: null,
+							video_count: null,
+						};
 					} else {
-						await page.goto(inEnglish(own.channel_url), {
-							waitUntil: "domcontentloaded",
-						});
-						const channelState = await waitForChannelIdentity(page);
-						if (channelState !== "content") {
-							output = () =>
-								skipUnreadable(
-									ctx,
-									"profile",
-									"youtube_profile_channel_page_unreadable",
-								);
-						} else {
-							const channel = await page.evaluate(
-								readChannelPage as () => ReturnType<typeof readChannelPage>,
+						output = () =>
+							ctx.emit({
+								type: "SKIP_RESULT",
+								stream: "profile",
+								reason: "youtube_profile_channel_link_unavailable",
+								recovery_hint: {
+									action: "retry_by_runtime",
+									retryable: true,
+								},
+								message:
+									"The signed-in account header did not expose an own-channel link.",
+							});
+					}
+				} else {
+					await page.goto(inEnglish(own.channel_url), {
+						waitUntil: "domcontentloaded",
+					});
+					const channelState = await waitForChannelIdentity(page);
+					if (channelState !== "content") {
+						output = () =>
+							skipUnreadable(
+								ctx,
+								"profile",
+								"youtube_profile_channel_page_unreadable",
 							);
-							let about: ReturnType<typeof readChannelAbout> | null = null;
-							let aboutUnreadable = false;
-							try {
-								await page.goto(
-									inEnglish(`${own.channel_url.replace(/\/$/, "")}/about`),
-									{ waitUntil: "domcontentloaded" },
-								);
-								const aboutState = await waitForChannelAbout(page);
-								if (aboutState === "unreadable") {
-									output = () =>
-										skipUnreadable(
-											ctx,
-											"profile",
-											"youtube_profile_about_page_unreadable",
-										);
-									aboutUnreadable = true;
-								} else if (aboutState === "content")
-									about = await page.evaluate(
-										readChannelAbout as () => ReturnType<
-											typeof readChannelAbout
-										>,
-									);
-							} catch {
+					} else {
+						const channel = await page.evaluate(
+							readChannelPage as () => ReturnType<typeof readChannelPage>,
+						);
+						channelId = channel.channel_id ?? undefined;
+						let about: ReturnType<typeof readChannelAbout> | null = null;
+						let aboutUnreadable = false;
+						try {
+							await page.goto(
+								inEnglish(`${own.channel_url.replace(/\/$/, "")}/about`),
+								{ waitUntil: "domcontentloaded" },
+							);
+							const aboutState = await waitForChannelAbout(page);
+							if (aboutState === "unreadable") {
 								output = () =>
 									skipUnreadable(
 										ctx,
@@ -1914,24 +1963,37 @@ export async function collectYoutubeBrowser(
 										"youtube_profile_about_page_unreadable",
 									);
 								aboutUnreadable = true;
-							}
-							if (!aboutUnreadable) {
-								record = {
-									id: channel.channel_id ?? own.channel_url,
-									channel_id: channel.channel_id,
-									channel_url: own.channel_url,
-									title: channel.title,
-									handle: channel.handle,
-									...(own.email ? { email: own.email } : {}),
-									joined_at: about?.joined_at ?? null,
-									avatar_url: channel.avatar_url,
-									description: about?.description ?? null,
-									country: about?.country ?? null,
-									subscriber_count: parseCount(about?.subscriber_count_text),
-									view_count: parseCount(about?.view_count_text),
-									video_count: parseCount(about?.video_count_text),
-								};
-							}
+							} else if (aboutState === "content")
+								about = await page.evaluate(
+									readChannelAbout as () => ReturnType<
+										typeof readChannelAbout
+									>,
+								);
+						} catch {
+							output = () =>
+								skipUnreadable(
+									ctx,
+									"profile",
+									"youtube_profile_about_page_unreadable",
+								);
+							aboutUnreadable = true;
+						}
+						if (!aboutUnreadable) {
+							record = {
+								id: channel.channel_id ?? own.channel_url,
+								channel_id: channel.channel_id,
+								channel_url: own.channel_url,
+								title: channel.title,
+								handle: channel.handle,
+								...(own.email ? { email: own.email } : {}),
+								joined_at: about?.joined_at ?? null,
+								avatar_url: channel.avatar_url,
+								description: about?.description ?? null,
+								country: about?.country ?? null,
+								subscriber_count: parseCount(about?.subscriber_count_text),
+								view_count: parseCount(about?.view_count_text),
+								video_count: parseCount(about?.video_count_text),
+							};
 						}
 					}
 				}
@@ -1977,7 +2039,7 @@ export async function collectYoutubeBrowser(
 				} else if (state === "empty") {
 					if (result.evidence.kind === "page-data-empty")
 						await emitVerifiedEmptyState(
-							ctx,
+							lists,
 							"subscriptions",
 							capturedAt,
 							result.evidence.page?.hasAlert,
@@ -2004,7 +2066,7 @@ export async function collectYoutubeBrowser(
 					});
 				if (subscriptions.length > 0 && !streams.hasFailed("subscriptions"))
 					await finishList(
-						ctx,
+						lists,
 						"subscriptions",
 						new Set(subscriptions.map((channel) => channel.channel_url)),
 						result.evidence.page?.hasAlert === true,
@@ -2160,7 +2222,7 @@ export async function collectYoutubeBrowser(
 		for (const stream of ["playlists", "playlist_items"])
 			if (requested.has(stream))
 				await emitVerifiedEmptyState(
-					ctx,
+					lists,
 					stream,
 					capturedAt,
 					playlistIndexMayHideEntries,
@@ -2172,14 +2234,14 @@ export async function collectYoutubeBrowser(
 			!streams.hasFailed("playlists")
 		)
 			await finishList(
-				ctx,
+				lists,
 				"playlists",
 				new Set(playlistLinks.map((playlist) => playlist.id)),
 				playlistIndexMayHideEntries,
 			);
 		if (playlistItemIds.size > 0 && !streams.hasFailed("playlist_items"))
 			await finishList(
-				ctx,
+				lists,
 				"playlist_items",
 				playlistItemIds,
 				playlistItemsMayBeHidden,
@@ -2192,7 +2254,7 @@ export async function collectYoutubeBrowser(
 		requested.has("playlist_items")
 	)
 		await emitVerifiedEmptyState(
-			ctx,
+			lists,
 			"playlist_items",
 			capturedAt,
 			playlistItemsMayBeHidden,
@@ -2217,13 +2279,13 @@ export async function collectYoutubeBrowser(
 		}
 		if (result.verifiedEmpty)
 			await emitVerifiedEmptyState(
-				ctx,
+				lists,
 				stream,
 				capturedAt,
 				mayHideVideos(result),
 			);
 		else if (result.exhausted)
-			await finishList(ctx, stream, ids, mayHideVideos(result));
+			await finishList(lists, stream, ids, mayHideVideos(result));
 	}
 	if (requested.get("watch_history")?.time_range) {
 		await ctx.emit({
@@ -2297,7 +2359,7 @@ export async function collectYoutubeBrowser(
 					reportHistoryTraversal(result.historyDiagnostics);
 			}
 			if (result.verifiedEmpty) {
-				await emitVerifiedEmptyState(ctx, "watch_history", capturedAt);
+				await emitVerifiedEmptyState(lists, "watch_history", capturedAt);
 			} else if (
 				!result.blocked &&
 				// A walk that stopped early replaces a complete cursor with a

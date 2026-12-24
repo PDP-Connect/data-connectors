@@ -2007,8 +2007,10 @@ class DocumentPage {
 		this.responseListeners.delete(listener);
 		return this;
 	}
+	readonly visits: string[] = [];
 	async goto(url: string) {
 		this.url = url;
+		this.visits.push(url);
 		for (const response of this.historyResponsesOnGoto.splice(0))
 			this.emitHistoryResponse(response.requested, response.next);
 	}
@@ -2089,10 +2091,11 @@ class DocumentPage {
 	}
 	private inPage<T>(run: () => T): T {
 		const { document, window } = parseHTML(this.pageFor(this.url));
-		Object.defineProperty(window, "location", {
-			configurable: true,
-			value: new URL(this.url || "https://www.youtube.com/"),
-		});
+		for (const owner of [window, document])
+			Object.defineProperty(owner, "location", {
+				configurable: true,
+				value: new URL(this.url || "https://www.youtube.com/"),
+			});
 		(window as unknown as { scrollBy: () => void }).scrollBy = () => undefined;
 		const globals = globalThis as Record<string, unknown>;
 		const previous = { document: globals.document, window: globals.window };
@@ -2156,29 +2159,43 @@ class DocumentPage {
 	}
 }
 
+/** The pages that show which channel is signed in; null shows none. */
+function ownChannelPage(url: string, channel: string | null): string | null {
+	const pathname = url && new URL(url).pathname;
+	if (pathname === "/")
+		return `${SIGNED_IN}${channel ? `<ytd-active-account-header-renderer><span id="channel-handle">@${channel}</span></ytd-active-account-header-renderer>` : ""}`;
+	return channel && pathname === `/@${channel}`
+		? `<link rel="canonical" href="https://www.youtube.com/channel/${channel}"><h1 id="title">Owner</h1>`
+		: null;
+}
+
 async function collectFromDocuments(
 	pageFor: (url: string) => string,
 	streams: string[],
 	forcedReadiness?: "content" | "empty",
 	state: Record<string, unknown> = {},
 	pageOptions: ConstructorParameters<typeof DocumentPage>[2] = {},
+	channel: string | null = "UCowner",
 ) {
 	const records = new Map<string, Record<string, unknown>[]>();
 	const messages: Record<string, unknown>[] = [];
 	const diagnostics: string[] = [];
+	const page = new DocumentPage(
+		(url) => {
+			const own = ownChannelPage(url, channel);
+			if (own !== null) return own;
+			const html = pageFor(url);
+			return url.includes("/feed/history") && !html.includes("avatar-btn")
+				? `${SIGNED_IN}${html}`
+				: html;
+		},
+		forcedReadiness,
+		pageOptions,
+	);
 	setConnectorDiagnosticSink((line) => diagnostics.push(line));
 	try {
 		await collectYoutubeBrowser({
-			page: new DocumentPage(
-				(url) => {
-					const html = pageFor(url);
-					return url.includes("/feed/history") && !html.includes("avatar-btn")
-						? `${SIGNED_IN}${html}`
-						: html;
-				},
-				forcedReadiness,
-				pageOptions,
-			) as never,
+			page: page as never,
 			requested: new Map(streams.map((name) => [name, { name }])) as never,
 			state,
 			emitRecord: async (stream, data) => {
@@ -2197,7 +2214,7 @@ async function collectFromDocuments(
 		messages
 			.filter((message) => message.stream === stream)
 			.map((message) => message.reason ?? message.type);
-	return { records, messages, outcome, diagnostics };
+	return { records, messages, outcome, diagnostics, visits: page.visits };
 }
 
 test("finding 1: a matching source total without a terminal marker still fails", async () => {
@@ -4008,6 +4025,95 @@ test("a deleted playlist takes its items with it", async () => {
 	assert.deepEqual(deletedIds(second, "playlist_items"), [
 		await youtubeRecordId("playlist_item|PL2|one"),
 	]);
+});
+
+const LIST_STREAMS = [
+	"subscriptions",
+	"playlists",
+	"playlist_items",
+	"likes",
+	"watch_later",
+];
+
+/** One run over every list of `channel`, whose lists hold these entries. */
+const readLists = (
+	channel: string | null,
+	entries: string[],
+	state: Record<string, unknown> = {},
+	streams = LIST_STREAMS,
+) =>
+	collectFromDocuments(
+		(url) => {
+			if (url.includes("feed/channels")) return channelList(entries);
+			if (url.includes("feed/playlists"))
+				return `${SIGNED_IN}${entries.map((id) => `<a href="/playlist?list=PL${id}">${id}</a>`).join("")}${pageData(tabbedData({ gridRenderer: { items: entries.map((id) => ({ gridPlaylistRenderer: { playlistId: `PL${id}` } })) } }))}${END_OF_PLAYLIST_INDEX}`;
+			return `${SIGNED_IN}<h1 id="title">List</h1>${videoListPage(entries)}`;
+		},
+		streams,
+		undefined,
+		state,
+		{},
+		channel,
+	);
+
+const savedState = (result: { messages: Record<string, unknown>[] }) =>
+	Object.fromEntries(
+		LIST_STREAMS.map((stream) => [stream, savedCursor(result, stream)]),
+	);
+
+test("another channel deletes nothing that was saved from the first one", async () => {
+	const first = await readLists("UCfirst", ["a", "b"]);
+	const second = await readLists("UCsecond", ["c", "d"], savedState(first));
+	for (const stream of LIST_STREAMS)
+		assert.deepEqual(deletedIds(second, stream), [], stream);
+	assert.deepEqual(
+		savedState(second),
+		savedState(await readLists("UCsecond", ["c", "d"])),
+	);
+
+	// What the second channel's owner removes is still found.
+	const third = await readLists("UCsecond", ["c"], savedState(second));
+	assert.deepEqual(deletedIds(third, "playlists"), ["PLd"]);
+	for (const stream of LIST_STREAMS)
+		assert.notDeepEqual(deletedIds(third, stream), [], stream);
+
+	// Nor does the first channel, on its return, delete the second one's.
+	const back = await readLists("UCfirst", ["a", "b"], savedState(second));
+	for (const stream of LIST_STREAMS)
+		assert.deepEqual(deletedIds(back, stream), [], stream);
+});
+
+test("a run that cannot tell which channel it reads deletes nothing and keeps the position", async () => {
+	const state = savedState(await readLists("UCfirst", ["a", "b"]));
+	const unknown = await readLists(null, ["a"], state);
+	for (const stream of LIST_STREAMS)
+		assert.deepEqual(deletedIds(unknown, stream), [], stream);
+	assert.deepEqual(savedState(unknown), state);
+	const next = await readLists("UCfirst", ["a"], savedState(unknown));
+	assert.deepEqual(deletedIds(next, "playlists"), ["PLb"]);
+});
+
+test("a saved position without its channel deletes nothing", async () => {
+	const state = Object.fromEntries(
+		LIST_STREAMS.map((stream) => [stream, { record_ids: ["gone"] }]),
+	);
+	const next = await readLists("UCfirst", ["a"], state);
+	for (const stream of LIST_STREAMS)
+		assert.deepEqual(deletedIds(next, stream), [], stream);
+	assert.deepEqual(savedState(next), savedState(await readLists("UCfirst", ["a"])));
+});
+
+test("the signed-in channel is read once a run", async () => {
+	const homeVisits = (result: { visits: string[] }) =>
+		result.visits.filter((url) => new URL(url).pathname === "/").length;
+	const lists = await readLists("UCfirst", ["a"]);
+	assert.equal(homeVisits(lists), 1);
+	// The profile has read it already.
+	const both = await readLists("UCfirst", ["a"], {}, ["profile", ...LIST_STREAMS]);
+	assert.equal(homeVisits(both), 1);
+	assert.deepEqual(savedState(both), savedState(lists));
+	const hidden = await readLists(null, ["a"]);
+	assert.equal(homeVisits(hidden), 1);
 });
 
 test("a host that cannot delete records gets no delete and no list position", async () => {
