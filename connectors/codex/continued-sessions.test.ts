@@ -8,7 +8,14 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readFile,
+	rename,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -177,6 +184,18 @@ for (const missing of [FIRST, LATER]) {
 		assert.deepEqual([run.sent, run.deleted], [[], []]);
 	});
 }
+
+test("nothing is deleted when the files name another session inside", async () => {
+	const home = await splitSession();
+	await Promise.all(
+		[FIRST, LATER].map(async (file) => {
+			const text = await readFile(join(home, file), "utf8");
+			await put(home, file, text.replaceAll(A, A.replace("019", "059")));
+		}),
+	);
+	const run = await collect(home, await positionOfOldVersion(home));
+	assert.deepEqual(run.deleted, []);
+});
 
 test("nothing is deleted without a saved position", async () => {
 	// Nobody can tell then whether another file of the session was stored.

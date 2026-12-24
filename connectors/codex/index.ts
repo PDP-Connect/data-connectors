@@ -2391,6 +2391,7 @@ async function moveOldMessageKeys(
 			const sentBefore = args.fileCursors[key] || cursor?.old_keys === "moved";
 			const usable =
 				sentBefore &&
+				cursor?.session_id === sessionId &&
 				cursor?.old_keys !== "kept" &&
 				!cursor?.jsonl_gaps?.length;
 			return entry && cursor && usable ? [{ cursor, entry, key }] : [];
