@@ -778,7 +778,7 @@ test("a second burst preserves the first head gap's continuation", async () => {
 				result.messages.some(
 					(message) =>
 						message.type === "SKIP_RESULT" &&
-						message.reason === "stream_collection_failed",
+						message.reason === "transactions_deferred",
 				),
 			);
 		}
@@ -1856,7 +1856,7 @@ test("semantics: mutable anchor and older collected payment refresh while malfor
 	);
 });
 
-test("semantics: capped enumeration reports portable failure then resumes to observed exhaustion", async () => {
+test("semantics: capped enumeration is deferred, not failed, then resumes to observed exhaustion", async () => {
 	const history = Array.from(
 		{ length: MAX_TRANSACTION_PAGES * 50 + 1 },
 		(_, i) => story(String(800000 - i), "2026-01-01T00:00:00Z"),
@@ -1870,8 +1870,15 @@ test("semantics: capped enumeration reports portable failure then resumes to obs
 		NO_DELAY,
 	);
 	assert.deepEqual(
-		first.messages.filter((m) => m.type === "SKIP_RESULT").map((m) => m.reason),
-		["stream_collection_failed"],
+		first.messages
+			.filter((m) => m.type === "SKIP_RESULT")
+			.map((m) => [m.reason, m.recovery_hint]),
+		[
+			[
+				"transactions_deferred",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		],
 	);
 	const state = first.messages.find(
 		(m) => m.type === "STATE" && m.stream === "transactions",
@@ -2235,5 +2242,68 @@ test("genuinely empty feed completes but error plus empty data does not", async 
 			NO_DELAY,
 		),
 		/venmo_invalid_response/,
+	);
+});
+
+test("a long history with new payments and a stopped run in between ends complete", async () => {
+	const pageSize = 50;
+	const older = Array.from(
+		{ length: MAX_TRANSACTION_PAGES * pageSize * 2 + 75 },
+		(_, i) => story(String(900_000 - i), "2026-01-01T00:00:00Z"),
+	);
+	let history = older;
+	let cursor: Record<string, unknown> = {};
+	const collected: string[] = [];
+	const reasons: string[][] = [];
+	for (let run = 0; run < 5; run += 1) {
+		const { ctx, emitted, messages } = makeCtx({ transactions: cursor }, [
+			"transactions",
+		]);
+		const { fetchPath } = makeStatefulVenmoFetch(history);
+		let requests = 0;
+		// The second run dies part way, before it can save a position.
+		const stops = run === 1;
+		const collect = collectAllStreams(
+			ctx,
+			(path, query) => {
+				requests += 1;
+				if (stops && requests === 150)
+					return Promise.reject(new Error("synthetic stop"));
+				return fetchPath(path, query);
+			},
+			OWNER_ID,
+			accountUser(),
+			NO_DELAY,
+		);
+		if (stops) {
+			await assert.rejects(collect);
+			assert.ok(!messages.some((m) => m.type === "STATE"));
+			continue;
+		}
+		await collect;
+		collected.push(...emitted.map((entry) => String(entry.data.id)));
+		reasons.push(
+			messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.reason] : [])),
+		);
+		const saved = messages.find((m) => m.type === "STATE");
+		assert.ok(saved && saved.type === "STATE");
+		cursor = saved.cursor as Record<string, unknown>;
+		history = [
+			story(String(1_000_000 + run), "2026-02-01T00:00:00Z"),
+			...history,
+		];
+		if (!cursor.backfill_before_id) break;
+	}
+	history = history.slice(1); // Added after the last run.
+	assert.ok(reasons.length >= 3, "the history must need several runs");
+	assert.deepEqual(reasons.at(-1), []);
+	assert.ok(
+		reasons.slice(0, -1).every((r) => r.join() === "transactions_deferred"),
+	);
+	assert.equal(new Set(collected).size, collected.length, "nothing twice");
+	assert.deepEqual(
+		[...collected].sort(),
+		history.map(({ id }) => id).sort(),
+		"nothing skipped",
 	);
 });

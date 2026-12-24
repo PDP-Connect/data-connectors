@@ -1092,12 +1092,17 @@ export async function collectAllStreams(
 						.last_seen_date_created
 				: undefined;
 		if (truncated) {
-			await reportVenmoStreamFailure(
-				ctx,
-				"transactions",
-				`Venmo transaction enumeration is incomplete; saved positions retain unread history (limit ${MAX_TRANSACTION_PAGES} pages per run)`,
-				{ retryable: false },
-			);
+			// A failed stream loses its saved position. A host keeps it for a
+			// reason that ends in `_deferred` with a retry-by-runtime hint.
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "transactions",
+				reason: "transactions_deferred",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message:
+					"Some older Venmo transactions are not copied yet, and the rest will come on the next sync.",
+				diagnostics: { page_limit: MAX_TRANSACTION_PAGES },
+			});
 		}
 		if (blockedByRejected) {
 			const reason =
