@@ -5,8 +5,8 @@
  * When a person goes back to an earlier turn, Codex continues the session in a
  * second file. Up to 0.3.28 both files used the session's line numbers as
  * message keys, so their messages replaced each other. Nobody can tell from a
- * saved position whose text such a row holds now, so the repair may add rows
- * but never touch one.
+ * saved position whose text such a row holds now, so the repair only adds rows.
+ * Only a file whose lines were rewritten can still replace a row; see #910.
  */
 
 import assert from "node:assert/strict";
@@ -185,70 +185,93 @@ function receive(
 
 const ALL = ["f1", null, "f3", null, "f5"];
 const CONTINUED = ["a1", "a2", "a3", "a4"];
-const OVERLAPS: Record<string, { old: Files[]; now?: Files; gone?: string[] }> =
-	{
-		"the later file is longer": {
-			old: [
-				{ [FIRST]: ["f1", null] },
-				{ [FIRST]: ["f1", null], [LATER]: CONTINUED },
-			],
-		},
-		"the first file is longer": {
-			old: [{ [FIRST]: ALL }, { [FIRST]: ALL, [LATER]: ["a1", "a2"] }],
-		},
-		"no line has a message in both": {
-			old: [{ [FIRST]: ["f1", null], [LATER]: [null, "a2"] }],
-		},
-		"three files": {
-			old: [
-				{ [FIRST]: ALL, [LATER]: CONTINUED },
-				{ [FIRST]: ALL, [LATER]: CONTINUED, [THIRD]: ["b1", null, "b3"] },
-			],
-		},
-		"the first file was shortened after the later one was read": {
-			old: [
-				{ [FIRST]: ["f1"], [LATER]: CONTINUED },
-				{ [FIRST]: ["x1", "x2", "x3"], [LATER]: CONTINUED },
-				{ [FIRST]: ["x1"], [LATER]: CONTINUED },
-			],
-		},
-		"the first file was replaced by another text": {
-			old: [
-				{ [FIRST]: ALL, [LATER]: CONTINUED },
-				{ [FIRST]: ["y1", "y2", null, "y4", "y5", "y6"], [LATER]: CONTINUED },
-				{ [FIRST]: [null, null, "z3"], [LATER]: CONTINUED },
-			],
-		},
-		"the first file is replaced just before the update": {
-			old: [{ [FIRST]: ALL, [LATER]: CONTINUED }],
-			now: { [FIRST]: ["y1", "y2", "y3", "y4"], [LATER]: CONTINUED },
-		},
-		"the later file was rewritten": {
-			old: [
-				{ [FIRST]: ALL, [LATER]: CONTINUED },
-				{ [FIRST]: ALL, [LATER]: [null, "c2", null, null] },
-			],
-		},
-		"both files grew just before the update": {
-			old: [{ [FIRST]: ["f1"], [LATER]: CONTINUED }],
-			now: { [FIRST]: ["f1", "f2", "f3"], [LATER]: [...CONTINUED, "a5", "a6"] },
-		},
-		"the first file grew after the later one was deleted": {
-			old: [{ [FIRST]: ["f1"], [LATER]: CONTINUED }],
-			now: { [FIRST]: ["f1", "f2", "f3"] },
-			gone: [LATER],
-		},
-		"the first file is gone": {
-			old: [{ [FIRST]: ALL, [LATER]: CONTINUED, [THIRD]: ["b1", "b2"] }],
-			now: { [LATER]: CONTINUED, [THIRD]: ["b1", "b2"] },
-			gone: [FIRST],
-		},
-		"a line of the first file is damaged": {
-			old: [{ [FIRST]: ["f1", DAMAGED, "f3"], [LATER]: CONTINUED }],
-		},
-	};
+interface Overlap {
+	old: Files[];
+	now?: Files;
+	/** Files that disappeared after the last sync of the old version. */
+	gone?: string[];
+	/** Files that disappeared before it: only their path is still known. */
+	goneBefore?: string[];
+	/** Rows by line that a rewritten file replaces with other text (#910). */
+	replaced?: Record<number, string>;
+}
+const OVERLAPS: Record<string, Overlap> = {
+	"the later file is longer": {
+		old: [
+			{ [FIRST]: ["f1", null] },
+			{ [FIRST]: ["f1", null], [LATER]: CONTINUED },
+		],
+	},
+	"the first file is longer": {
+		old: [{ [FIRST]: ALL }, { [FIRST]: ALL, [LATER]: ["a1", "a2"] }],
+	},
+	"no line has a message in both": {
+		old: [{ [FIRST]: ["f1", null], [LATER]: [null, "a2"] }],
+	},
+	"three files": {
+		old: [
+			{ [FIRST]: ALL, [LATER]: CONTINUED },
+			{ [FIRST]: ALL, [LATER]: CONTINUED, [THIRD]: ["b1", null, "b3"] },
+		],
+	},
+	"the first file was shortened after the later one was read": {
+		old: [
+			{ [FIRST]: ["f1"], [LATER]: CONTINUED },
+			{ [FIRST]: ["x1", "x2", "x3"], [LATER]: CONTINUED },
+			{ [FIRST]: ["x1"], [LATER]: CONTINUED },
+		],
+	},
+	"the first file was replaced by another text": {
+		old: [
+			{ [FIRST]: ALL, [LATER]: CONTINUED },
+			{ [FIRST]: ["y1", "y2", null, "y4", "y5", "y6"], [LATER]: CONTINUED },
+			{ [FIRST]: [null, null, "z3"], [LATER]: CONTINUED },
+		],
+	},
+	"the first file is replaced just before the update": {
+		old: [{ [FIRST]: ALL, [LATER]: CONTINUED }],
+		now: { [FIRST]: ["y1", "y2", "y3", "y4", "y5"], [LATER]: CONTINUED },
+		replaced: { 6: "y5" },
+	},
+	"the later file was rewritten": {
+		old: [
+			{ [FIRST]: ALL, [LATER]: CONTINUED },
+			{ [FIRST]: ALL, [LATER]: [null, "c2", null, null] },
+		],
+	},
+	"both files grew just before the update": {
+		old: [{ [FIRST]: ["f1"], [LATER]: CONTINUED }],
+		now: { [FIRST]: ["f1", "f2", "f3"], [LATER]: [...CONTINUED, "a5", "a6"] },
+	},
+	"the first file grew after the later one was deleted": {
+		old: [{ [FIRST]: ["f1"], [LATER]: CONTINUED }],
+		now: { [FIRST]: ["f1", "f2", "f3"] },
+		gone: [LATER],
+	},
+	"the later file was deleted while the old version ran": {
+		old: [{ [FIRST]: ALL, [LATER]: CONTINUED }],
+		now: { [FIRST]: ALL },
+		goneBefore: [LATER],
+	},
+	"the first file grew after that": {
+		old: [{ [FIRST]: ["f1"], [LATER]: CONTINUED }],
+		now: { [FIRST]: ["f1", "f2", "f3"] },
+		goneBefore: [LATER],
+	},
+	"the first file is gone": {
+		old: [{ [FIRST]: ALL, [LATER]: CONTINUED, [THIRD]: ["b1", "b2"] }],
+		now: { [LATER]: CONTINUED, [THIRD]: ["b1", "b2"] },
+		gone: [FIRST],
+	},
+	"a line of the first file is damaged": {
+		old: [{ [FIRST]: ["f1", DAMAGED, "f3"], [LATER]: CONTINUED }],
+	},
+};
 
-for (const [name, { old, now, gone = [] }] of Object.entries(OVERLAPS)) {
+for (const [
+	name,
+	{ old, now, gone = [], goneBefore = [], replaced = {} },
+] of Object.entries(OVERLAPS)) {
 	/** Disk, stored rows and saved position just before the first new sync. */
 	const setUp = async () => {
 		const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
@@ -260,9 +283,12 @@ for (const [name, { old, now, gone = [] }] of Object.entries(OVERLAPS)) {
 		await write(last);
 		const state = await positionOfOldVersion(home);
 		await write(now ?? {});
-		for (const file of gone) await rm(join(home, file));
+		for (const file of [...gone, ...goneBefore]) await rm(join(home, file));
+		for (const file of goneBefore) delete state.file_cursors[join(home, file)];
 		const held = storedByOldVersion(old);
-		return { before: new Map(held), files: now ?? last, held, home, state };
+		const before = new Map(held);
+		for (const number of Object.keys(replaced)) before.delete(`${A}:${number}`);
+		return { before, files: now ?? last, held, home, state };
 	};
 	const assertWhole = (
 		held: Map<string, string>,
@@ -283,6 +309,8 @@ for (const [name, { old, now, gone = [] }] of Object.entries(OVERLAPS)) {
 		const run = await collect(start.home, start.state);
 		receive(start.held, run);
 		assertWhole(start.held, start);
+		for (const [number, text] of Object.entries(replaced))
+			assert.equal(start.held.get(`${A}:${number}`), text);
 		// Then the session is settled, also when its files are touched.
 		const next = await collect(start.home, run.state);
 		assert.deepEqual([next.sent, next.deleted], [[], []]);

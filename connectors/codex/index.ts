@@ -575,9 +575,9 @@ type RolloutDirectoryErrorHandler = (
 /**
  * Whether a session file can hold something on or after the start date. Its
  * folder and name only tell when the session began: Codex adds to the same file
- * when a person resumes it later. It never writes to a file otherwise, and keeps
- * the time of the last change when it compresses or archives one, so an older
- * file that has not changed since holds nothing newer.
+ * when a person resumes it later. When it compresses, archives or rewrites a
+ * file, it keeps the time of the last change, so an older file that has not
+ * changed since holds nothing newer.
  */
 async function mayHoldInRange(
 	path: string,
@@ -1238,7 +1238,8 @@ function registerFunctionCall(
 	payload: RolloutPayload,
 	ts: string | null,
 	ordinal: number | undefined,
-	/** The ID this call was stored under, if an earlier run sent it. */
+	/** The ID an earlier run gave this call. It is not sent again until its
+	 *  output arrives. */
 	sentId?: string,
 ): void {
 	const { sessionId } = state;
@@ -1793,6 +1794,9 @@ interface ParseRolloutFileArgs {
 	messagesSentThroughLine: number;
 	/** Except those up to this line, which have to be sent under other keys. */
 	resendThroughLine: number;
+	/** The file changed in another way than by growing, so a call without an
+	 *  output may be stored with one. Such a call waits for its output. */
+	rewritten: boolean;
 	/** By session, the lines whose shared keys a later file has used; see
 	 *  `RolloutFileCursor.shared_lines`. */
 	sharedLines: ReadonlyMap<string, number>;
@@ -1937,7 +1941,8 @@ async function parseRolloutFile(
 		processRolloutLine({ obj, state, deps, file: args.file });
 		await waitForEmitDrain();
 	}
-	flushPendingCalls(state, deps);
+	if (args.rewritten) state.pendingCalls.clear();
+	else flushPendingCalls(state, deps);
 	await waitForEmitDrain();
 	if (state.sessionId) {
 		args.rolloutAggregates.set(state.sessionId, {
@@ -2256,6 +2261,14 @@ function sharedLinesBySession(
 		}),
 	);
 	const bySession = new Map<string, number>();
+	// A later file that disappeared leaves only its path, which does not tell how
+	// many lines it shared. Take all, unless the first file was settled before.
+	for (const [key, file] of files) {
+		const { continuationId, sessionId } = rolloutFilenameIdentity(file) ?? {};
+		if (!(continuationId && sessionId) || cursors[key]) continue;
+		if (cursors[sessionId]?.shared_lines === undefined)
+			bySession.set(sessionId, Number.MAX_SAFE_INTEGER);
+	}
 	for (const [key, cursor] of Object.entries(cursors)) {
 		if (!cursor.session_id) continue;
 		const shared = sharedLinesOf(files.get(key) ?? "", cursor, bySession);
@@ -2468,6 +2481,7 @@ async function processRolloutEntry(
 	const result = await parseRolloutFile({
 		messagesSentThroughLine,
 		resendThroughLine,
+		rewritten: action.kind === "unsafe_full",
 		sharedLines: args.sharedLines,
 		priorCursor: isAppend ? cursor : undefined,
 		path: entry.path,

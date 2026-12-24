@@ -241,6 +241,24 @@ test("a call still running at one sync gets its output at a later one", async ()
 	assert.deepEqual((await collect(home, third.state)).records, []);
 });
 
+test("a file cut off before an output leaves the stored output alone", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const path = await session(home, WITH_CALL, {}, [
+		call("call_slow"),
+		answer("call_slow"),
+	]);
+	const first = await collect(home);
+	await session(home, WITH_CALL, {}, [call("call_slow")]);
+	const cut = await collect(home, first.state);
+	assert.deepEqual(cut.calls, []);
+
+	await appendFile(path, line("response_item", answer("call_slow", "again")));
+	assert.deepEqual(
+		rows(await collect(home, cut.state)),
+		new Map([["call_slow", `${WITH_CALL} exec again`]]),
+	);
+});
+
 test("a call that uses the ID of an open call again is sent", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
 	const path = await session(home, WITH_CALL, {}, [call("call_slow")]);

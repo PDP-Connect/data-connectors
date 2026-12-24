@@ -53,7 +53,7 @@ export interface RolloutFileCursor {
 	 *  versions dropped some, saved a late output apart from its call, and let a
 	 *  forked session take the place of the original's calls. */
 	calls_complete?: true;
-	/** Calls without an output so far: the ID of the stored record and where in
+	/** Calls without an output so far: the ID of the call's record and where in
 	 *  the file the call is, by `call_id`. */
 	open_calls?: Record<string, OpenCall>;
 	/** Up to 0.3.28 all files of a session used the keys `<session>:<line>`, so
