@@ -53,7 +53,6 @@ import {
 	sampleUniform,
 	scanWhatsAppChatIdentity,
 	scanWhatsAppChatIdentityStream,
-	splitWhatsAppChatLines,
 	streamWhatsAppChatMessagesAsync,
 	type WhatsAppChatSummary,
 	WhatsAppMessageLimitExceededError,
@@ -80,8 +79,6 @@ interface WhatsAppCursors {
 	messages: FingerprintCursor;
 }
 const SUPPORTED_EXPORT_EXTENSIONS = [".txt", ".zip"] as const;
-const MAX_DISCOVERY_DEPTH = 3;
-const MAX_DISCOVERY_ENTRIES = 10_000;
 const MESSAGE_PROGRESS_INTERVAL = 500;
 const ATTACHMENT_PROGRESS_INTERVAL = 25;
 const STREAM_PRIORITY = ["chats", "messages", "attachments"] as const;
@@ -158,28 +155,27 @@ function uploadBlob(args: {
 	});
 }
 
+// Iterative walk with no depth or entry-count cut: an export deep in a
+// large folder tree is found, never silently skipped. Sequential readdir
+// awaits (sequential file reads only); symlinked directories are not
+// followed (Dirent.isDirectory() is false for them), so cycles cannot
+// loop the walk. An unreadable directory throws, as before -- loud, not
+// a silent gap -- so no bound remains that would need a reported skip.
 async function discoverExportFiles(importDir: string): Promise<string[]> {
 	const found: string[] = [];
-	let visited = 0;
-	async function walk(dir: string, depth: number): Promise<void> {
-		if (depth > MAX_DISCOVERY_DEPTH || visited >= MAX_DISCOVERY_ENTRIES) {
-			return;
-		}
+	const stack: string[] = [importDir];
+	while (stack.length > 0) {
+		const dir = stack.pop() as string;
 		const entries = await readdir(dir, { withFileTypes: true });
 		for (const entry of entries) {
-			visited += 1;
-			if (visited > MAX_DISCOVERY_ENTRIES) {
-				return;
-			}
 			const path = join(dir, entry.name);
 			if (entry.isDirectory()) {
-				await walk(path, depth + 1);
+				stack.push(path);
 			} else if (entry.isFile() && isSupportedExportFile(entry.name)) {
 				found.push(path);
 			}
 		}
 	}
-	await walk(importDir, 0);
 	return [...new Set(found)].sort();
 }
 
@@ -322,8 +318,8 @@ async function emitMessageRecords(
  * `linesForPass` returns a FRESH line source each call -- pass 1
  * (identity scan) and pass 2 (message emission) each call it once, so
  * neither pass depends on the other having buffered anything. For the zip
- * path this just re-splits the already-in-memory (MAX_CHAT_TEXT_BYTES-
- * bounded) chat text; for the .txt path it opens a fresh
+ * path this decodes the chat entry line by line in chunks (no size gate);
+ * for the .txt path it opens a fresh
  * createReadStream/readline pair over the file.
  */
 interface ParsedExportSource {
@@ -342,8 +338,9 @@ interface ParsedExportSource {
  * Zip path: the archive is read via a file descriptor and
  * extractWhatsAppChatArtifactFromFile (bounded-zip-archive.ts's file-backed
  * reader) -- the archive's bytes are never buffered whole. The chat .txt
- * entry found inside is bounded to MAX_CHAT_TEXT_BYTES (parsers.ts) before
- * being materialized as one string; media attachments are returned lazily
+ * entry found inside is decoded line by line in chunks (parsers.ts), so
+ * a very large chat imports instead of being skipped; media attachments
+ * are returned lazily
  * (data() per entry, read one at a time during emission -- see
  * emitAttachmentRecords) and never held all at once.
  *
@@ -398,7 +395,7 @@ async function parseZipExportFile(
 			attachments: artifact.mediaFiles,
 			closeSource,
 			fileTitle: artifact.chatFileName,
-			linesForPass: () => splitWhatsAppChatLines(artifact.text),
+			linesForPass: () => artifact.chatLines(),
 		},
 	};
 }

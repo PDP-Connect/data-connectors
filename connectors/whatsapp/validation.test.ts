@@ -569,7 +569,7 @@ function sparseZipFixture(
 	// huge entry-data region in between is never written (a sparse hole), so
 	// creating this fixture costs no real disk or memory.
 	const GIB = 1024 * 1024 * 1024;
-	const hugeDeclaredSize = GIB + 999_999; // > 1 GiB, comfortably larger than any sane buffer for a "preview" call
+	const hugeDeclaredSize = 3 * GIB; // past the 2 GiB per-entry zip safety policy, so it is rejected as too_large without inflating
 	const nameBuf = Buffer.from("WhatsApp Chat - Huge.txt", "utf8");
 
 	const localHeader = Buffer.alloc(30);
@@ -645,17 +645,12 @@ test("countertest: validateWhatsAppChatExportArtifactFromFile's .zip path does n
 				grewBy < 100 * 1024 * 1024,
 				`RSS grew by ${grewBy} bytes validating a ${size}-byte declared archive -- expected a bounded read, not proportional to file size`,
 			);
-			// The declared entry is a .txt over MAX_CHAT_TEXT_BYTES (parsers.ts),
-			// so it's skipped by findChatTextEntry's fast declared-size check and
-			// no chat entry is found -- "unsupported" (no other .txt in this
-			// fixture), not "too_large" (that status is for the zip-bomb
-			// maxEntryUncompressedBytes/maxTotalUncompressedBytes policy, a
-			// different, larger bound this fixture doesn't trip). Either
-			// classification confirms the call actually exercised the
-			// zip-reading path (not a short-circuit before touching the file at
-			// all) rather than the memory bound being trivially satisfied by
-			// doing nothing.
-			assert.equal(result.status, "unsupported");
+			// The declared entry is past the per-entry zip safety policy, the
+			// one size bound that remains now that chat text itself is
+			// streamed with no size gate -- so it surfaces as the named
+			// "too_large" outcome, never a silent skip, and is rejected
+			// without inflating the declared bytes.
+			assert.equal(result.status, "too_large");
 		} finally {
 			closeSync(fd);
 		}
@@ -736,5 +731,38 @@ test("countertest: validateWhatsAppChatExportArtifactFromFile's .txt path alloca
 		}
 	} finally {
 		rmSync(dir, { force: true, recursive: true });
+	}
+});
+
+test("a zip chat entry far larger than the decode chunk imports fully", () => {
+	// Lowered bound seam: WHATSAPP_CHAT_TEXT_CHUNK_BYTES=16 makes this
+	// small fixture span hundreds of decode chunks, the same streaming
+	// path a >200 MiB chat entry takes at the default chunk size. On the
+	// base there was no seam and no streaming: an entry over the 200 MiB
+	// chat-text cap was silently continued, extract returned null, and
+	// the chat was skipped with no reason.
+	const original = process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES;
+	process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES = "16";
+	try {
+		const lines: string[] = [];
+		for (let i = 0; i < 200; i += 1) {
+			lines.push(
+				`[6/5/24, 9:15:22 AM] Alice: message ${i} caf\u00e9 with enough text to span chunks`,
+			);
+		}
+		const zip = makeStoredZip([
+			{ name: "WhatsApp Chat - Alice.txt", data: lines.join("\r\n") },
+		]);
+		const validation = validateWhatsAppChatExportArtifact(zip, {
+			fileName: "WhatsApp Chat - Alice.zip",
+		});
+		assert.equal(validation.status, "valid");
+		assert.equal(validation.estimated_messages, 200);
+	} finally {
+		if (original === undefined) {
+			delete process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES;
+		} else {
+			process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES = original;
+		}
 	}
 });
