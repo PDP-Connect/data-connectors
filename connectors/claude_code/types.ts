@@ -140,6 +140,8 @@ export interface ClaudeMessagesCursorV1 {
 	 * 3 once every file cursor states which streams it covers.
 	 */
 	local_jsonl_cursor_version: 1 | 2 | 3;
+	/** Start date the runtime applied to what these positions passed. */
+	read_since?: string;
 }
 
 export interface ClaudeSessionsCursorV1 {
@@ -149,6 +151,8 @@ export interface ClaudeSessionsCursorV1 {
 	file_cursors: Record<string, ClaudeSessionFileCursorV1>;
 	file_mtimes: Record<string, number>;
 	local_jsonl_cursor_version: 1;
+	/** Start date the runtime applied to the sessions sent so far. */
+	read_since?: string;
 	session_aggregates: Record<string, SessionAccumulator>;
 }
 

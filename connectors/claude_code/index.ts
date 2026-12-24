@@ -75,6 +75,7 @@ import {
 	openInventoryFingerprintCursor,
 	reportLocalInventory,
 } from "../../packages/polyfill-connectors/src/local-source-inventory.ts";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	ATTACHMENT_PREVIEW_CHARS,
 	applyProjectDirScope,
@@ -3237,16 +3238,30 @@ if (isMainModule(import.meta.url)) {
 					}
 					throw error;
 				}
+				// The runtime drops records before the start date, but the saved
+				// positions pass them. An earlier start date, or none, therefore
+				// needs what the positions skipped.
+				const readSince = enumerationScope?.since;
+				const priorSessionsSince = typedState.sessions?.read_since;
+				const priorMessagesSince = typedState.messages?.read_since;
+				const startsEarlierThan = (prior: string | undefined): boolean =>
+					prior !== undefined &&
+					(readSince === undefined ||
+						isOutsideTimeRange({ since: prior }, readSince));
+				const sessionsWidened = startsEarlierThan(priorSessionsSince);
+				const messagesWidened = startsEarlierThan(priorMessagesSince);
 				// STATE is stream-keyed per Collection Profile. JSONL child emits and
 				// session aggregation use separate cursors so sessions can backfill
 				// without re-emitting unchanged child records. Fall back to top-level
 				// for pre-stream-keyed message state.
-				const messageFileMtimes: Record<string, number> =
-					streamFileMtimes(typedState, "messages") ??
-					typedState.file_mtimes ??
-					{};
-				const sessionFileMtimes =
-					streamFileMtimes(typedState, "sessions") ?? {};
+				const messageFileMtimes: Record<string, number> = messagesWidened
+					? {}
+					: (streamFileMtimes(typedState, "messages") ??
+						typedState.file_mtimes ??
+						{});
+				const sessionFileMtimes = sessionsWidened
+					? {}
+					: (streamFileMtimes(typedState, "sessions") ?? {});
 				const skillsMtimes = streamFileMtimes(typedState, "skills") ?? {};
 				const slashCommandMtimes =
 					streamFileMtimes(typedState, "slash_commands") ?? {};
@@ -3334,9 +3349,10 @@ if (isMainModule(import.meta.url)) {
 					// are believed only where they state their coverage.
 					const messageCursorVersion = messageRaw?.local_jsonl_cursor_version;
 					const priorChildCursors =
-						messageCursorVersion === MESSAGES_CURSOR_VERSION ||
-						messageCursorVersion === AMBIGUOUS_MESSAGES_CURSOR_VERSION ||
-						(messageCursorVersion === 1 && !requested.has("messages"))
+						!messagesWidened &&
+						(messageCursorVersion === MESSAGES_CURSOR_VERSION ||
+							messageCursorVersion === AMBIGUOUS_MESSAGES_CURSOR_VERSION ||
+							(messageCursorVersion === 1 && !requested.has("messages")))
 							? readChildFileCursors(
 									messageRaw?.file_cursors,
 									messageCursorVersion !== AMBIGUOUS_MESSAGES_CURSOR_VERSION,
@@ -3406,6 +3422,7 @@ if (isMainModule(import.meta.url)) {
 								fetched_at: string;
 								local_jsonl_cursor_version: 1;
 								session_aggregates: Record<string, SessionAccumulator>;
+								read_since?: string;
 								source_gaps: Record<string, ClaudeSourceGap>;
 								session_rebuild_required: boolean;
 						  }
@@ -3528,6 +3545,20 @@ if (isMainModule(import.meta.url)) {
 						for (const cursor of Object.values(nextSessionCursors))
 							await reportGaps(cursor.jsonl_gaps);
 						await reportSourceGaps(["sessions"], sessionSourceGaps);
+						// The saved summaries are whole, so only the sessions the earlier
+						// start date left out have to be sent now.
+						const sentSessionAggregates =
+							sessionsWidened && priorSessionsSince
+								? Object.fromEntries(
+										Object.entries(priorSessionAggregates).filter(
+											([, session]) =>
+												!isOutsideTimeRange(
+													{ since: priorSessionsSince },
+													session.started_at,
+												),
+										),
+									)
+								: priorSessionAggregates;
 						await emitChangedSessions({
 							coverage,
 							emitRecord,
@@ -3543,7 +3574,7 @@ if (isMainModule(import.meta.url)) {
 											([sessionId]) => !changedLegacySessionIds.has(sessionId),
 										),
 									)
-								: priorSessionAggregates,
+								: sentSessionAggregates,
 							requested,
 						});
 						const sessionAggregates = Object.fromEntries(sessionAccumulators);
@@ -3553,6 +3584,7 @@ if (isMainModule(import.meta.url)) {
 							fetched_at: nowIso(),
 							local_jsonl_cursor_version: 1 as const,
 							session_aggregates: sessionAggregates,
+							...(readSince ? { read_since: readSince } : {}),
 							source_gaps: sessionSourceGaps,
 							session_rebuild_required:
 								rebuildAll &&
@@ -3711,6 +3743,7 @@ if (isMainModule(import.meta.url)) {
 					if (requested.has("messages") || requested.has("attachments")) {
 						const cursor = {
 							file_cursors: nextChildCursors,
+							...(readSince ? { read_since: readSince } : {}),
 							source_gaps: childSourceGaps,
 							file_mtimes: newMessageFileMtimes,
 							fetched_at: nowIso(),
