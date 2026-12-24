@@ -1,0 +1,68 @@
+# Copyright The PDP-Connect Contributors
+# SPDX-License-Identifier: Apache-2.0
+name: Connector conformance
+
+# Checks the source declaration of every published connector, and what the iCal connector collects, with the PDPP
+# conformance suite. It fails when a rule fails, or when a rule in conformance/v3/passing.json no longer passes.
+on:
+  pull_request:
+    paths:
+      - "conformance/**"
+      - "connectors/ical/**"
+      - "packages/connector-installer-core/**"
+      - "package-lock.json"
+      - ".github/workflows/connector-conformance.yml"
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connector-conformance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts
+      - run: node --test conformance/v3/*.test.mjs
+      - name: List the declarations people install today
+        run: node conformance/v3/generate-subjects.mjs
+      - name: Install the suite
+        run: |
+          set -euo pipefail
+          . conformance/suite.env
+          [[ "$PDPP_SUITE_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          git init -q "$RUNNER_TEMP/suite"
+          cd "$RUNNER_TEMP/suite"
+          git fetch -q --depth=1 https://github.com/PDP-Connect/pdpp.git "$PDPP_SUITE_COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          corepack pnpm install --frozen-lockfile --filter '@pdpp/conformance-suite...'
+      - name: Measure
+        run: |
+          set -euo pipefail
+          product="$(git rev-parse HEAD)"
+          cd "$RUNNER_TEMP/suite/packages/conformance-suite"
+          # Exit 2: some rules have no result yet, for example those that need a signed statement.
+          node --import tsx src/run/main.ts run --product "$GITHUB_WORKSPACE/conformance/v3" \
+            --pin "product=$product" --out "$RUNNER_TEMP/result" || [[ $? == 1 || $? == 2 ]]
+      - name: Compare with the rules that passed before
+        run: |
+          set -o pipefail
+          node conformance/v3/check-result.mjs "$RUNNER_TEMP/result" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: connector-conformance
+          path: ${{ runner.temp }}/result
+          if-no-files-found: ignore

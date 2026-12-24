@@ -1,66 +1,46 @@
-# Conformance kit, contract `/3`
+# Conformance kit for the connectors
 
-This kit gives the PDPP conformance suite 60 published connector declarations to check, and runs one connector, `ical`, so the suite can judge what it collects. It supplies files only; the suite owns cases, peers and verdicts.
+This kit lets the PDPP conformance suite (`packages/conformance-suite` in PDP-Connect/pdpp) check the connectors in this repository. The kit supplies files. The suite owns the rules, the test servers and the verdicts.
 
-## Role
+## What is checked
 
-`collection-runtime` plus `source-declaration`. A connector in this repository reads a platform's interface and writes RECORD envelopes. It is not an authorization server, resource server or client. The contract (section 4.10) gives that role a `collect` verb, an upstream peer serving recorded responses, and a published source declaration as the subject.
+- **Source declarations:** the published declaration of the newest version of every connector, as people install it. Two connectors for one service can publish the same declaration; it is checked once.
+- **Collection:** one connector, `ical`, runs against `fixtures/ical-basic`. No other connector runs here.
 
-## What is collected and what is declaration-only
-
-- Collected: `ical` only, in the run `ical-basic` (`parameters.json` `collect.runs`), on `fixtures/ical-basic`.
-- Declaration-only: the other 59 subjects. The suite checks their published source declarations; none of those connectors runs. Checking 60 declarations does not mean 60 connector binaries ran.
+A connector reads a platform and writes records. It is not an authorization server, a resource server or a client, so the rules for those roles do not apply.
 
 ## Files
 
-- `declaration.json`: roles, product, and the two capability answers (no processing permissions, no extension profiles). `product.version` is the repository version, the `version` in the root `package.json`; a test checks that they match.
-- `parameters.json`: pins, the subjects, and one collect run. The subjects are generated; do not edit them by hand.
-- `published-declarations.json`: the record of published source-declaration digests, one entry per connector version (`connector_key`, `version`, `digest`). It was seeded from the subjects measured for #860; this repository has no other committed record of them (the publish workflow reports each digest only in its run output). Add an entry when a version is published.
-- `generate-subjects.mjs`: builds the subjects from each `connectors/<folder>/manifest.json` (`connector_key`, `version`) and the record. It never invents a digest. `--write` rewrites `parameters.json`; `--check` fails unless `parameters.json` equals the output and every subject has a recorded digest for its manifest version with no digest shared by two connectors; `--check-equal` checks only equality.
-- `generate-subjects.test.mjs`: `node --test conformance/v3/generate-subjects.test.mjs`. The publication test is marked `todo` until the record catches up (below).
-- `launch`: verbs `prepare`, `up`, `collect`, `release` (and `down`, the same as `release`).
-- `fixtures/ical-basic/calendar.ics`: four synthetic events: a UTC event, a zoned recurring event with a folded description, its moved override, and an all-day event.
-- `PRODUCT-FINDINGS.md`: connector defects the kit review found, for the connector owners.
+| File | Purpose |
+| --- | --- |
+| `../suite.env` | The commit of the suite |
+| `declaration.json` | The roles and the product. `product.version` is the version in the root `package.json`; a test checks it |
+| `parameters.json` | The run. `subjects` is written by `generate-subjects.mjs`; do not edit it by hand |
+| `generate-subjects.mjs` | Reads the signed connector catalogue and lists the declaration of each newest version |
+| `launch` | `prepare` (checks the checkout, installs dependencies), `collect` (runs `ical`), `release` |
+| `passing.json` | The rules that must keep passing |
+| `check-result.mjs` | Compares a run with `passing.json` |
+| `PRODUCT-FINDINGS.md` | Connector defects the review of the kit found, for the connector owners |
 
-## Subjects that lag the manifests
+## Run it
 
-`generate-subjects.mjs --check` currently fails, and that failure is the record of what is out of date:
-
-- 29 subjects keep an older version because no digest is recorded for their manifest version: amazon, anthropic-live, apple-contacts, chase, chatgpt, claude-code, codex, doordash, garmin-browser, gmail, google-calendar, groupme, heb, jellyfin, meta, notion, oura, oura-browser, reddit, shopify, spotify, steam, strava, strava-browser, usaa, venmo, whatsapp, wholefoods, ynab.
-- 3 pairs share one digest: anthropic and anthropic-live, oura and oura-browser, strava and strava-browser. Each pair names one `source.id`, and `scripts/build-connector-oci-artifact.mjs` builds one declaration per source, so the shared bytes may be correct; the owner decides whether the suite should take one subject per source or per connector.
-
-To fix a lagging subject, add the published digest for the manifest version to `published-declarations.json` (the `source_declaration_digest` in the published artifact's `config.json`), then run `node conformance/v3/generate-subjects.mjs --write`.
-
-## Launcher
-
-- `prepare` refuses any modified or untracked file in the checkout, the kit included. It then checks the subjects against the generator, runs `npm ci --ignore-scripts` at the repository root unless `node_modules` was installed from the current `package-lock.json` (it keeps the lockfile hash in `node_modules/.conformance-lock-sha256`), and prints the checkout SHA as its final stdout line, `{"built":{"product":"…"}}`.
-- `up` needs `PDPP_STATE_DIR`. It starts a responder that answers `GET /` with 200 for the health check and serves no files, and records its PID in `$PDPP_STATE_DIR/up.pid`. It is not a collector, and a passing health check is not collection evidence.
-- `collect` replaces the shell with `node connectors/ical/index.ts`, so a signal to the launcher reaches node. It reads its calendar from the upstream peer at `/calendar.ics`.
-- `release` and `down` stop the process `up` recorded.
-
-## Product pin
-
-`pins.product` in `parameters.json` is the commit the kit was last measured against. A run tests the checkout it is started from: pass `--pin "product=<sha>"` with that checkout's SHA (below), and `prepare` reports the SHA it built. Update `pins.product` when a new run receipt is recorded for a later commit.
-
-## Run
-
-From a suite checkout at the commit in `parameters.json` (`pins.suite`), with its dependencies installed:
+CI runs it weekly and on pull requests that touch it (`.github/workflows/connector-conformance.yml`). To run it here, commit your changes, check out the suite at the commit in `../suite.env`, install its dependencies, then:
 
 ```sh
 product=/path/to/data-connectors
-product_sha=$(git -C "$product" rev-parse HEAD)
+node "$product/conformance/v3/generate-subjects.mjs"
 node --import tsx src/run/main.ts run --product "$product/conformance/v3" \
-  --pin "product=$product_sha" --executor suite --out /path/to/new-empty-dir
+  --pin "product=$(git -C "$product" rev-parse HEAD)" --out /path/to/new-empty-dir
+node "$product/conformance/v3/check-result.mjs" /path/to/new-empty-dir
 ```
 
-Run under `nice -n 19`. The launcher needs `node` and `git` on its fixed `PATH`.
+`prepare` refuses changed or untracked files, except `parameters.json`.
 
-## What a run shows today
+## Read the result
 
-The older run reported in the pull request reached the placeholder health check but did not execute `collect`. The current suite pin and this fixture need an exact run receipt before a collection claim can be made.
+- The run ends with exit code 2 while some rules have no result. Those rules need a signed statement, a test server that stores records, or data that `ical` never sends (deletes, keys of several parts).
+- `run.json` has two notes about `ical` that are not verdicts. Its record keys are hashes, so the suite cannot find them in the calendar file. When the calendar cannot be read, it reports the skipped stream and an empty `covered` list, and ends with exit code 0.
 
-The fixture can populate every declared `events` field across its four events. The override supplies `RECURRENCE-ID`, but the current connector reads it as another event with the same UID and a different DTSTART (`PRODUCT-FINDINGS.md`, item 3). This fixture does not establish recurrence expansion or stable occurrence identity.
+## When the suite moves on
 
-## Older kit
-
-The earlier file-input kit (PRs #860, #861, unmerged) is a separate runner invocation against an older suite pin. Its how-to describes that runner and does not apply to `/3`, so it is not folded in.
+`.github/workflows/follow-conformance-suite.yml` opens a pull request with the new suite commit and measures it. If a rule fails, read it and fix the connector. If more rules pass, record them with `node conformance/v3/check-result.mjs RESULT_FOLDER --record`.
