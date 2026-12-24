@@ -37,7 +37,7 @@ const FARE_LINE_ITEM_RE =
 	/data-testid="fare_line_item_label_([a-z0-9_]+)"[^>]*>([^<]+)<[\s\S]*?data-testid="fare_line_item_amount_\1"[^>]*>([^<]+)</g;
 const CURRENCY_CODE_RE = /(?<![A-Z])[A-Z]{3}(?![A-Z$])/;
 const CURRENCY_CODES = new Set(Intl.supportedValuesOf("currency"));
-const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|[€£¥]/;
+const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|[€£¥₹₩]/;
 const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	US$: "USD",
 	CA$: "CAD",
@@ -48,28 +48,50 @@ const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	"€": "EUR",
 	"£": "GBP",
 	"¥": "JPY",
+	NT$: "TWD",
+	"₹": "INR",
+	"₩": "KRW",
 };
 /** A bare "$" before a number written the United States way ("$1,234.50"). */
 const US_DOLLAR_RE =
 	/(?<![A-Z])\$\s*[-−]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?(?![\d.,])/;
-/** The currencies with three decimals in ISO 4217 (list of 2026-09-17). */
-const THREE_DECIMAL_CURRENCIES = new Set([
-	"BHD",
-	"IQD",
-	"JOD",
-	"KWD",
-	"LYD",
-	"OMR",
-	"TND",
-]);
+/** The currencies without two decimals in ISO 4217 (list of 2026-09-17). A
+ *  fixed list: `Intl` gives 0 for HUF or PKR, which have 2 in the standard. */
+const CURRENCY_DECIMALS: Record<string, number> = {
+	BHD: 3,
+	BIF: 0,
+	CLF: 4,
+	CLP: 0,
+	DJF: 0,
+	GNF: 0,
+	IQD: 3,
+	ISK: 0,
+	JOD: 3,
+	JPY: 0,
+	KMF: 0,
+	KRW: 0,
+	KWD: 3,
+	LYD: 3,
+	OMR: 3,
+	PYG: 0,
+	RWF: 0,
+	TND: 3,
+	UGX: 0,
+	UYI: 0,
+	UYW: 4,
+	VND: 0,
+	VUV: 0,
+	XAF: 0,
+	XOF: 0,
+	XPF: 0,
+};
 
 /**
- * A shown amount ("$18.42", "40,95 €", "1.234,50 €", "¥1,500") -> the amount
- * times 100, in every currency, because the app divides every amount by 100.
- * The last separator is the decimal point when the digits after it fit the
- * currency's decimals; every other separator groups thousands. Null when the
- * text is no amount, or when "3.500" has no known currency: it can be 3500 or
- * 3.5.
+ * A shown amount ("$18.42", "40,95 €", "1.234,50 €", "¥1,500") -> integer
+ * minor units of its currency. The last separator is the decimal point when
+ * the digits after it fit the currency's decimals; every other separator
+ * groups thousands. Null when the text is no amount, or when it shows neither
+ * decimals nor a known currency ("₪250"), so the minor unit is unknown.
  */
 export function parseCurrencyCents(
 	raw: string | null | undefined,
@@ -80,23 +102,18 @@ export function parseCurrencyCents(
 		return null;
 	}
 	const code = parseCurrencyCode(text);
+	const decimals = CURRENCY_DECIMALS[code ?? ""] ?? 2;
 	const fraction =
-		number.match(
-			code && THREE_DECIMAL_CURRENCIES.has(code)
-				? /[.,](\d{1,3})$/
-				: /[.,](\d{1,2})$/,
-		)?.[1] ?? "";
+		number.match(decimals === 3 ? /[.,](\d{1,3})$/ : /[.,](\d{1,2})$/)?.[1] ??
+		"";
 	const whole = fraction ? number.slice(0, -fraction.length - 1) : number;
-	if (
-		!AMOUNT_GROUPED_RE.test(whole) ||
-		!(code || fraction || !whole.includes("."))
-	) {
+	if (!(AMOUNT_GROUPED_RE.test(whole) && (code || fraction))) {
 		return null;
 	}
-	const cents = Math.round(
-		Number(`${whole.replace(NON_DIGIT_RE, "")}.${fraction}`) * 100,
+	const units = Math.round(
+		Number(`${whole.replace(NON_DIGIT_RE, "")}.${fraction}`) * 10 ** decimals,
 	);
-	return AMOUNT_NEGATIVE_RE.test(text) ? -cents : cents;
+	return AMOUNT_NEGATIVE_RE.test(text) ? -units : units;
 }
 
 /**

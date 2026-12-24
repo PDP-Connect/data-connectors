@@ -50,7 +50,46 @@ export function canonicalShopUrl(value: string): string {
 	return value;
 }
 
-const CENTS_PER_UNIT = 100;
+/** The currencies without two decimals in ISO 4217 (list of 2026-09-17). A
+ *  fixed list: `Intl` gives 0 for HUF or PKR, which have 2 in the standard. */
+const CURRENCY_DECIMALS: Record<string, number> = {
+	BHD: 3,
+	BIF: 0,
+	CLF: 4,
+	CLP: 0,
+	DJF: 0,
+	GNF: 0,
+	IQD: 3,
+	ISK: 0,
+	JOD: 3,
+	JPY: 0,
+	KMF: 0,
+	KRW: 0,
+	KWD: 3,
+	LYD: 3,
+	OMR: 3,
+	PYG: 0,
+	RWF: 0,
+	TND: 3,
+	UGX: 0,
+	UYI: 0,
+	UYW: 4,
+	VND: 0,
+	VUV: 0,
+	XAF: 0,
+	XOF: 0,
+	XPF: 0,
+};
+
+/** An amount in its currency's minor unit: 18.42 USD is 1842, 1500 JPY is 1500. */
+function minorUnits(amount: number, currency: unknown): number {
+	const decimals =
+		typeof currency === "string"
+			? CURRENCY_DECIMALS[currency.toUpperCase()]
+			: undefined;
+	return Math.round(amount * 10 ** (decimals ?? 2));
+}
+
 const SHOP_ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 
 function isValidShopDateTime(value: unknown): value is string {
@@ -760,7 +799,7 @@ function parseOrderWithCoverage(
 			Number.isFinite(parsed) &&
 			(typeof amount !== "string" || amount.trim().length > 0)
 		) {
-			totalCents = Math.round(parsed * CENTS_PER_UNIT);
+			totalCents = minorUnits(parsed, price.currencyCode);
 			fields.push(field("total", "READ"));
 		} else {
 			fields.push(field("total", "UNAVAILABLE", "malformed_value"));

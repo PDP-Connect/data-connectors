@@ -23666,7 +23666,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.52",
+				"version": "0.2.53",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -29184,7 +29184,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.45",
+				"version": "1.0.46",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",

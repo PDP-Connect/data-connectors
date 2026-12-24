@@ -54,7 +54,7 @@ test("parseCurrencyCode: resolves a known currency symbol", () => {
 	assert.equal(parseCurrencyCode("CHF21.31"), "CHF");
 });
 
-// Shown text -> [amount times 100, currency].
+// Shown text -> [minor units, currency].
 for (const [shown, cents, currency] of [
 	// A bare "$" stays US dollars while the number is written that way.
 	["$18.42", 1842, "USD"],
@@ -73,15 +73,17 @@ for (const [shown, cents, currency] of [
 	["1.234,50 €", 123_450, "EUR"],
 	["1\u202f234,50 €", 123_450, "EUR"],
 	["CHF1’234.50", 123_450, "CHF"],
-	// The app divides by 100 in every currency.
-	["¥1,500", 150_000, "JPY"],
+	["¥1,500", 1500, "JPY"],
+	["₩12,000", 12_000, "KRW"],
 	["HUF 3.450", 345_000, "HUF"],
 	["PKR 550.50", 55_050, "PKR"],
 	["COP 12500.50", 1_250_050, "COP"],
-	["KWD 1.250", 125, "KWD"],
-	["JOD 3.50", 350, "JOD"],
-	["₹250", 25_000, null],
-	["NT$150", 15_000, null],
+	["KWD 1.250", 1250, "KWD"],
+	["JOD 3.50", 3500, "JOD"],
+	["₹250", 25_000, "INR"],
+	["NT$150", 15_000, "TWD"],
+	// No decimals shown and no known currency: the minor unit is unknown.
+	["₪250", null, null],
 	["€1,234", 123_400, "EUR"],
 	["-€6.44", -644, "EUR"],
 	["€-6.44", -644, "EUR"],
