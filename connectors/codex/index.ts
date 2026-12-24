@@ -1477,7 +1477,11 @@ function durableCaptureLookup(args: {
 		const cursor = args.newFileCursors[id] ?? args.fileCursors[id];
 		if (cursor) {
 			const sha256 = cursor.captured_sha256;
-			return sha256 === undefined ? undefined : { sha256 };
+			if (sha256 !== undefined) return { sha256 };
+			// The body of a compressed file is not saved, in this run or a later one.
+			return cursor.compressed_bytes === undefined
+				? undefined
+				: { sha256: null };
 		}
 		const retained = args.retained(id);
 		return retained === undefined ? undefined : { sha256: retained };
@@ -2273,16 +2277,21 @@ async function processRolloutEntry(
 	// It gives up the marker on a bare `utimes` touch, which re-captures once,
 	// idempotently, on the next enabled run: the right trade, since a touch is
 	// indistinguishable from a rewrite by stat alone.
+	//
+	// A compressed file can be compared only by content, which `captureProof`
+	// does below for every candidate.
 	const priorStillDescribesFile =
-		cursor !== undefined &&
-		builtCursor.size_bytes === cursor.size_bytes &&
-		builtCursor.mtime_ms === cursor.mtime_ms &&
-		fileStillAtRolloutBoundary(entry.path, {
-			size: builtCursor.offset_bytes,
-			mtimeMs: builtCursor.mtime_ms,
-		})
+		cursor !== undefined && isCompressedRolloutFile(entry.file)
 			? cursor.captured_sha256
-			: undefined;
+			: cursor !== undefined &&
+					builtCursor.size_bytes === cursor.size_bytes &&
+					builtCursor.mtime_ms === cursor.mtime_ms &&
+					fileStillAtRolloutBoundary(entry.path, {
+						size: builtCursor.offset_bytes,
+						mtimeMs: builtCursor.mtime_ms,
+					})
+				? cursor.captured_sha256
+				: undefined;
 	const marker = args.captureLedger?.capturedMarker(
 		cursorKey,
 		captured ?? priorStillDescribesFile,
@@ -2327,14 +2336,9 @@ async function captureRolloutBody(
 	boundary: { size: number; mtimeMs: number },
 ): Promise<string | undefined> {
 	if (!args.captureLedger?.enabled) return undefined;
-	// A stored body is the plain JSONL. A digest taken before the file was
-	// compressed stays on its cursor; without one, the record says so.
-	if (isCompressedRolloutFile(path)) {
-		const aggregate = args.rolloutAggregates.get(sessionId ?? "");
-		if (aggregate && !args.fileCursors[cursorKey]?.captured_sha256)
-			aggregate.artifactCapture = "unavailable";
-		return undefined;
-	}
+	// A stored body is the plain JSONL, so a compressed file is never one. The
+	// session record says so; see `durableCaptureLookup`.
+	if (isCompressedRolloutFile(path)) return undefined;
 	if (!fileStillAtRolloutBoundary(path, boundary)) return undefined;
 	const result = await (args.captureFile ?? captureFileArtifact)({
 		context: args.captureContext ?? null,

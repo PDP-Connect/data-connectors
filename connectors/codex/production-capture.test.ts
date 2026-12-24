@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
+import { zstdCompressSync } from "node:zlib";
 import {
 	type CollectorRunResult,
 	LocalDeviceBlobSpool,
@@ -1253,4 +1254,58 @@ test("a failed capture of a new generation reports failure, not the retained dig
 		undefined,
 		"a generation this run failed to hold leaves no retained reference behind",
 	);
+});
+
+/** Replace the rollout by its `.zst` form, as a compressor would. */
+async function compressRollout(source: Source, mtime?: Date): Promise<void> {
+	const { atime, mtime: original } = statSync(source.rolloutPath);
+	const target = `${source.rolloutPath}.zst`;
+	await writeFile(target, zstdCompressSync(await readFile(source.rolloutPath)));
+	utimesSync(target, atime, mtime ?? original);
+	await rm(source.rolloutPath);
+}
+
+test("a session compressed before its first sync keeps saying that its file is not saved", async () => {
+	const source = await makeSource();
+	await compressRollout(source);
+	writeThreadsDb(source, { title: "before", updatedAt: 1_776_000_100 });
+	const harness = await makeHarness(source);
+	await harness.run();
+	assert.equal(
+		latestStoredSession(harness.ingested)?.artifact_capture,
+		"unavailable",
+	);
+	// Only the title changes; the record is replaced as a whole.
+	writeThreadsDb(source, { title: "after", updatedAt: 1_776_000_200 });
+	await harness.run();
+	const stored = latestStoredSession(harness.ingested);
+	assert.equal(stored?.title, "after");
+	assert.equal(stored?.artifact_capture, "unavailable");
+});
+
+test("a session read again after compression keeps its saved file, until it has grown", async () => {
+	const source = await makeSource();
+	const harness = await makeHarness(source);
+	await harness.run();
+	const saved = latestStoredSession(harness.ingested)?.artifact_sha256;
+	assert.equal(saved, createHash("sha256").update(source.body).digest("hex"));
+
+	// Another modification time makes the connector read the file again.
+	await compressRollout(source, new Date(Date.now() - 600_000));
+	await harness.run();
+	const reread = latestStoredSession(harness.ingested);
+	assert.equal(reread?.artifact_capture, "captured");
+	assert.equal(reread?.artifact_sha256, saved);
+
+	const longer = Buffer.concat([
+		source.body,
+		Buffer.from(jsonlLines([messageLine("more")])),
+	]);
+	await writeFile(`${source.rolloutPath}.zst`, zstdCompressSync(longer));
+	const past = new Date(Date.now() - 300_000);
+	utimesSync(`${source.rolloutPath}.zst`, past, past);
+	await harness.run();
+	const grown = latestStoredSession(harness.ingested);
+	assert.equal(grown?.artifact_capture, "unavailable");
+	assert.equal(grown?.artifact_sha256, null);
 });

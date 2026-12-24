@@ -234,7 +234,8 @@ export function extractRolloutUuidFromFilename(name: string): string | null {
  * second place to re-derive that rule.
  */
 export interface SessionCaptureState {
-	sha256: string;
+	/** Null when it is known that the body is not held. */
+	sha256: string | null;
 }
 
 export function buildThreadSessionRecord(
@@ -311,7 +312,7 @@ function artifactCaptureFields(
 	}
 	if (durableCapture) {
 		return {
-			artifact_capture: "captured",
+			artifact_capture: durableCapture.sha256 ? "captured" : "unavailable",
 			artifact_sha256: durableCapture.sha256,
 		};
 	}
