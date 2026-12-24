@@ -495,6 +495,64 @@ test("a current export, placed as Google's zip unpacks, imports every list", asy
 	);
 });
 
+test("an export that names its playlist files with a space imports every list", async () => {
+	await withExportDir(
+		{
+			[`${YT}/playlists/playlists.csv`]: PLAYLISTS_CSV,
+			[`${YT}/playlists/Road _ trip_ 2024 videos.csv`]: videosCsv("vid1"),
+			[`${YT}/playlists/Cooking videos.csv`]: videosCsv("vid2"),
+			[`${YT}/playlists/Liked videos videos.csv`]: videosCsv("vidLike1"),
+			[`${YT}/playlists/Watch later videos.csv`]: videosCsv("vidWL1"),
+		},
+		async (dir) => {
+			const result = await run(dir, ["playlist_items", "likes", "watch_later"]);
+			assert.deepEqual(skipsOf(result), []);
+			assert.deepEqual(
+				recordsOf(result, "playlist_items")
+					.map((r) => `${r.playlist_id} ${r.video_id}`)
+					.sort(),
+				["PLcooking vid2", "PLroadtrip vid1"],
+			);
+			assert.deepEqual(
+				recordsOf(result, "likes").map((r) => r.video_id),
+				["vidLike1"],
+			);
+			assert.deepEqual(
+				recordsOf(result, "watch_later").map((r) => r.video_id),
+				["vidWL1"],
+			);
+		},
+	);
+});
+
+test("playlists without any file of their videos are reported", async () => {
+	await withExportDir(
+		{
+			[`${YT}/playlists/playlists.csv`]: PLAYLISTS_CSV,
+			[`${YT}/playlists/Cooking.txt`]: "vid2",
+			[`${YT}/playlists/Watch later-videos.csv`]: videosCsv("vidWL1"),
+		},
+		async (dir) => {
+			const result = await run(dir, ["playlists", "playlist_items"]);
+			assert.equal(recordsOf(result, "playlists").length, 2);
+			assert.deepEqual(
+				messagesOf(result, "SKIP_RESULT").map((m) => [
+					m.stream,
+					m.reason,
+					m.message,
+				]),
+				[
+					[
+						"playlist_items",
+						"file_not_found_in_export",
+						"Your export lists 2 playlists, but no file with the videos in them was found.",
+					],
+				],
+			);
+		},
+	);
+});
+
 test("rows that can't be read are reported for each list", async () => {
 	await withExportDir(
 		{

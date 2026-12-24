@@ -316,8 +316,11 @@ export function parsePlaylistsCsv(text: string): PlaylistRecord[] {
 
 // ── playlist items (playlists/<title>-videos.csv) ───────────────────────────
 
-/** `<title>-videos.csv`, or `<title>-videos(1).csv` for a second playlist with the same title. */
-const PLAYLIST_FILE_RE = /^(.*)-videos(\(\d+\))?\.csv$/iu;
+/**
+ * `<title>-videos.csv` or `<title> videos.csv` (exports have either form), and
+ * `<title>-videos(1).csv` for a second playlist with the same title.
+ */
+const PLAYLIST_FILE_RE = /^(.*)[-\s]videos(\(\d+\))?\.csv$/iu;
 
 /** The playlist title in a per-playlist file's name, or null for any other file. */
 export function playlistFileTitle(

@@ -17,7 +17,7 @@
  *   - profile             channels/channel.csv
  *   - subscriptions       subscriptions/subscriptions.csv
  *   - playlists           playlists/playlists.csv
- *   - playlist_items      playlists/<title>-videos.csv
+ *   - playlist_items      playlists/<title>-videos.csv or <title> videos.csv
  *   - likes               playlists/Liked videos-videos.csv
  *   - watch_later         playlists/Watch later-videos.csv
  *   - watch_history       history/watch-history.json (shared parser, same
@@ -249,18 +249,23 @@ async function collectSubscriptions(
 	}
 }
 
-const LIKES_FILE = "Liked videos-videos.csv";
-const WATCH_LATER_FILE = "Watch later-videos.csv";
+const LIKES_TITLE = "Liked videos";
+const WATCH_LATER_TITLE = "Watch later";
 
-/** The files of the owner's playlists; likes and Watch later are streams of their own. */
-function listPlaylistItemFiles(playlistsDir: string): string[] {
+/** Likes and Watch later are streams of their own, not playlists of the owner's. */
+function isNamedList(title: string | null): boolean {
+	return title === LIKES_TITLE || title === WATCH_LATER_TITLE;
+}
+
+/** The per-playlist files of the export, each with the title in its name. */
+function listPlaylistFiles(
+	playlistsDir: string,
+): { fileName: string; numbered: boolean; title: string }[] {
 	try {
-		return readdirSync(playlistsDir).filter(
-			(name) =>
-				playlistFileTitle(name) !== null &&
-				name !== LIKES_FILE &&
-				name !== WATCH_LATER_FILE,
-		);
+		return readdirSync(playlistsDir).flatMap((fileName) => {
+			const file = playlistFileTitle(fileName);
+			return file ? [{ fileName, ...file }] : [];
+		});
 	} catch {
 		return [];
 	}
@@ -319,7 +324,18 @@ async function collectPlaylists(
 	if (!wantsItems) {
 		return;
 	}
-	const itemFiles = listPlaylistItemFiles(playlistsDir);
+	const itemFiles = listPlaylistFiles(playlistsDir)
+		.filter(({ numbered, title }) => numbered || !isNamedList(title))
+		.map(({ fileName }) => fileName);
+	const ownPlaylists = playlists.filter(({ title }) => !isNamedList(title));
+	if (itemFiles.length === 0 && ownPlaylists.length > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: PLAYLIST_ITEMS_STREAM,
+			reason: "file_not_found_in_export",
+			message: `Your export lists ${ownPlaylists.length} ${ownPlaylists.length === 1 ? "playlist" : "playlists"}, but no file with the videos in ${ownPlaylists.length === 1 ? "it" : "them"} was found.`,
+		});
+	}
 	if (itemsFact) {
 		itemsFact.expected_file_present = itemFiles.length > 0;
 		itemsFact.enumerated_count = 0;
@@ -363,8 +379,8 @@ async function collectPlaylists(
 
 /**
  * Liked videos and Watch later are Takeout's own playlist export files
- * (Google's documented naming: "Liked videos-videos.csv" and
- * "Watch later-videos.csv" under playlists/), read with the shared
+ * ("Liked videos-videos.csv" and "Watch later-videos.csv" under playlists/,
+ * or with a space instead of the hyphen), read with the shared
  * per-item CSV parser but mapped to their own record shapes rather than
  * playlist_items — see D2/D3 in CONTRACTS.md on stream granularity.
  */
@@ -372,13 +388,18 @@ async function collectNamedPlaylistStream(
 	ctx: CollectContext,
 	root: string,
 	stream: typeof LIKES_STREAM | typeof WATCH_LATER_STREAM,
-	fileName: string,
+	title: typeof LIKES_TITLE | typeof WATCH_LATER_TITLE,
 	coverage: Map<string, CoverageFact>,
 ): Promise<void> {
 	if (!ctx.requested.has(stream)) {
 		return;
 	}
-	const path = join(root, "playlists", fileName);
+	const playlistsDir = join(root, "playlists");
+	const fileName =
+		listPlaylistFiles(playlistsDir).find(
+			(file) => !file.numbered && file.title === title,
+		)?.fileName ?? `${title}-videos.csv`;
+	const path = join(playlistsDir, fileName);
 	const text = await readTextIf(path);
 	const fact = coverage.get(stream);
 	if (fact) fact.expected_file_present = Boolean(text);
@@ -600,14 +621,14 @@ runConnector({
 			ctx,
 			canonicalRoot,
 			LIKES_STREAM,
-			LIKES_FILE,
+			LIKES_TITLE,
 			coverage,
 		);
 		await collectNamedPlaylistStream(
 			ctx,
 			canonicalRoot,
 			WATCH_LATER_STREAM,
-			WATCH_LATER_FILE,
+			WATCH_LATER_TITLE,
 			coverage,
 		);
 		await collectWatchHistory(
