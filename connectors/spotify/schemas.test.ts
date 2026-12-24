@@ -132,6 +132,21 @@ const RECENTLY_PLAYED_RECORD = {
 	context_type: "playlist",
 };
 
+test("only a user's collection extends the context URI, and only for contexts", () => {
+	const context = (uri: string) =>
+		recentlyPlayedContextsSchema.safeParse({
+			id: uri,
+			uri,
+			last_played_time: 1720000000123,
+			last_played_track_uri: null,
+		}).success;
+	assert.equal(context("spotify:user:synthetic:collection"), true);
+	assert.equal(context("spotify:user::collection"), false);
+	assert.equal(context("spotify:user:synthetic:collection:"), false);
+	assert.equal(context("spotify:user:synthetic:elsewhere"), false);
+	assert.equal(context("not a uri"), false);
+});
+
 test("playlists schema accepts a representative emitted record", () => {
 	const result = playlistsSchema.safeParse(PLAYLIST_RECORD);
 	assert.ok(result.success, JSON.stringify(result.error?.issues));

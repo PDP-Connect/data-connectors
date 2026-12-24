@@ -57,6 +57,38 @@ test("recent context rows keep covered rows and withhold malformed rows whole", 
 	});
 });
 
+test("Liked Songs and the lists below it are collected as recently played contexts", async () => {
+	const uris = [
+		"spotify:playlist:playlist1",
+		"spotify:user:synthetic.user-1:collection",
+		"spotify:user:synthetic.user-1:collection:your-episodes",
+		"spotify:user:synthetic.user-1:collection:artist:artist1",
+	];
+	const { ctx, emittedRecords } = makeContext(
+		{
+			...webFixture,
+			recent_context_pages: [
+				{
+					playContexts: uris.map((uri, index) => ({
+						uri,
+						lastPlayedTime: 1720000000123 + index,
+						lastPlayedTrackUri: "spotify:track:track1",
+					})),
+				},
+			],
+			sourceCounts: {},
+		},
+		["recently_played_contexts"],
+	);
+	await spotifyCollect(ctx);
+	assert.deepEqual(
+		emittedRecords
+			.filter((r) => r.stream === "recently_played_contexts")
+			.map((r) => r.data.id),
+		uris,
+	);
+});
+
 test("top track rows are withheld whole when a mapped artist field is malformed", () => {
 	const page = (items: unknown[]) => ({
 		data: { me: { profile: { topTracks: { items, totalCount: items.length } } } },
@@ -1421,6 +1453,15 @@ test("a recently-played 403 fails that stream alone, is not retryable, and logs 
 	assert.equal(spotifyRetryablePattern.test("spotify_retryable_status_404"), false);
 	assert.equal(spotifyRetryablePattern.test("spotify_retryable_status_429"), true);
 	assert.equal(spotifyRetryablePattern.test("spotify_retryable_status_503"), true);
+	for (const code of [
+		"spotify_library_total_changed",
+		"spotify_library_identity_repeated",
+		"spotify_playlist_total_changed",
+		"spotify_saved_tracks_total_changed",
+		"spotify_saved_tracks_identity_repeated",
+	]) {
+		assert.equal(spotifyRetryablePattern.test(code), true, code);
+	}
 });
 
 test("a player without the userTopContent hash fails only the ranked lists", async () => {
@@ -1686,15 +1727,18 @@ test("a ranking whose total changes between pages omits only that stream", async
 		top_track_pages: [],
 		sourceCounts: {},
 	};
-	const failures: string[] = [];
+	const failures: unknown[] = [];
 	const { ctx, emittedRecords } = makeContext(data, ["recently_played_contexts", "top_artists"]);
 	await spotifyCollect({
 		...ctx,
-		reportStreamFailure: async (stream) => {
-			failures.push(stream);
+		reportStreamFailure: async (stream, _message, options) => {
+			failures.push([stream, options?.recoveryHint]);
 		},
 	});
-	assert.deepEqual(failures, ["top_artists"]);
+	// The next sync reads a list that no longer moves, so no new connector is needed.
+	assert.deepEqual(failures, [
+		["top_artists", { action: "retry_by_runtime", retryable: true }],
+	]);
 	assert.equal(emittedRecords.filter((r) => r.stream === "recently_played_contexts").length, 1);
 	assert.equal(emittedRecords.some((r) => r.stream === "top_artists"), false);
 });
