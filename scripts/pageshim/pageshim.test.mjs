@@ -216,8 +216,14 @@ for (const name of pageShimConnectors(
 			console.log("PAGESHIM_CRYPTO_IMPACT " + JSON.stringify({connector:name,before:beforeHash,after:afterHash,changed:beforeHash!==afterHash}));
 			if (name === "chatgpt") await assertFingerprintBundle(buildPageshim, join(out, "fingerprint-crypto.js"));
 		});
+		// A case may grant its scopes a time range, so that a run is not cut short by a history budget.
 		const run = (o) =>
-			runHarness({ bundle: built.outfile, fixtures: c.fixtures, ...o });
+			runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				...o,
+				...(o.scopes === c.scopes && c.grants ? { scopes: c.grants } : {}),
+			});
 
 		await t.test("stubs only Node-only modules", () => {
 			for (const spec of built.stubbed)
@@ -380,7 +386,7 @@ test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout",
 	const r = await runHarness({
 		bundle: built.outfile,
 		fixtures: c.fixtures,
-		scopes: c.scopes,
+		scopes: c.grants,
 		loginAfterMs: 45_000,
 		resultStreaming: true,
 		resultSpoolDirectory: join(out, "oura_browser-slow-sign-in"),
@@ -1730,7 +1736,7 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 	const r = await runHarness({
 		bundle: built.outfile,
 		fixtures: { ...c.fixtures, resolve },
-		scopes: c.scopes,
+		scopes: c.grants,
 	});
 	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 	assert.match(r.data.status, /^Partial:/);
@@ -1745,7 +1751,7 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 		],
 	);
 	for (const e of r.result.errors) {
-		assert.match(e.reason, /did not prove complete coverage/);
+		assert.match(e.reason, /did not finish reading this date range/);
 		assert.equal(r.states?.[e.scope], undefined);
 	}
 });
@@ -4027,7 +4033,7 @@ test("discord_browser: a session that expires part way ends the run", {
 test("oura_browser: API v2 replay preserves the legacy fields on PageShim", { timeout: 180_000 }, async () => {
   const { pageshimCase: c, FIXTURE_DAY } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-parity.js") });
-  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes });
+  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.grants });
   assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
   assert.deepEqual(r.result.errors, []);
   assert.deepEqual(r.result.exportSummary, c.exportSummary);
@@ -4041,7 +4047,7 @@ test("oura_browser: API v2 replay preserves the legacy fields on PageShim", { ti
 test("oura_browser: cached API token works after the portal cookie expires", { timeout: 180_000 }, async () => {
   const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-token.js") });
-  const r = await runHarness({ bundle: built.outfile, fixtures: cachedTokenWithoutCookieFixtures, scopes: c.scopes,
+  const r = await runHarness({ bundle: built.outfile, fixtures: cachedTokenWithoutCookieFixtures, scopes: c.grants,
     loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
   assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
   assert.equal(r.calls.showBrowser, undefined, "a valid cached token needs no sign-in");
@@ -4073,7 +4079,7 @@ test("oura_browser: a signed-out cached grant outage does not open mobile login"
 });
 
 test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {
-  const { pageshimCase: c, resolveFixture } = await import("./fixtures/oura_browser.mjs");
+  const { pageshimCase: c, resolveFixture, FIXTURE_RANGE } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-partial.js") });
   const resolve = (raw) => {
     const response = resolveFixture(raw);
@@ -4086,13 +4092,15 @@ test("oura_browser: an unproven API v2 page upserts read rows without STATE on b
   };
   for (const resultStreaming of [false, true]) {
     const r = await runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve },
-      scopes: ["oura.sleep"], resultStreaming,
+      // The walk starts at the oldest day and stops at the first chunk it cannot prove, so the
+      // grant must cover the fixture's day for rows to be read before that stop.
+      scopes: [{ name: "oura.sleep", time_range: FIXTURE_RANGE }], resultStreaming,
       resultSpoolDirectory: join(out, "oura-v2-partial-" + resultStreaming) });
     assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
     const result = resultStreaming ? r.streamDone : r.result;
     assert.ok(result.exportSummary.count > 0);
     assert.equal(result.errors[0].errorClass, "partial");
-    assert.match(result.errors[0].reason, /did not prove complete coverage/);
+    assert.match(result.errors[0].reason, /did not finish reading this date range/);
     assert.deepEqual(r.stateMessages, []);
     assert.deepEqual(r.states, {});
     assert.match(r.data.status, /^Partial:/);
@@ -4111,6 +4119,33 @@ test("oura_browser: explicit ranges beyond 90 days fetch to the exclusive end", 
   assert.ok(fixture.windows.some((window) => window.start === "2020-01-01"));
   assert.equal(fixture.windows.at(-1).end, "2020-04-02");
   assert.equal(r.states["oura.sleep"].next_day, "2020-04-02");
+});
+
+test("oura_browser: a history longer than one run's budget resumes from the checkpoint instead of restarting on PageShim", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, recordingDailyFixture } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-resume.js") });
+  const run = (initialState, label) => {
+    const fixture = recordingDailyFixture();
+    return runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve: fixture.resolve },
+      // Daily rows from 2020 to today need far more than the 48 history requests one run may make.
+      scopes: [{ name: "oura.sleep", time_range: { since: "2020-01-01" } }], initialState,
+      resultStreaming: true, resultSpoolDirectory: join(out, `oura-v2-resume-${label}`) }).then((r) => ({ r, fixture }));
+  };
+  const { r: first, fixture: firstFixture } = await run(undefined, "one");
+  assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+  assert.equal(first.streamDone.errors[0].code, "oura_browser_window_deferred");
+  assert.deepEqual(first.streamDone.errors[0].recovery_hint, { action: "retry_by_runtime", retryable: true });
+  assert.match(first.data.status, /^Partial:/);
+  const saved = first.states["oura.sleep"];
+  assert.ok(saved, "the budget stop must keep the history checkpoint on the phone host");
+  assert.ok(saved.history_next > "2020-01-01" && saved.history_next < saved.history_end, JSON.stringify(saved));
+  const historyStarts = (fixture) => fixture.windows.filter((window) => window.start < "2026-01-01").map((window) => window.start);
+  assert.equal(historyStarts(firstFixture)[0], "2020-01-01");
+  const { r: second, fixture: secondFixture } = await run(first.states, "two");
+  assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+  assert.equal(historyStarts(secondFixture)[0], saved.history_next, "run 2 must start where run 1 stopped");
+  assert.ok(!historyStarts(secondFixture).includes("2020-01-01"), "run 2 must not read the first chunk again");
+  assert.ok(second.states["oura.sleep"].history_next > saved.history_next);
 });
 
 test("icloud_notes: owner-bound profile, browser decompression and state replay", { timeout: 120_000 }, async () => {
