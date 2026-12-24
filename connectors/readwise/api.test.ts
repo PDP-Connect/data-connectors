@@ -255,3 +255,65 @@ test("fetchExportPage maps 401 to an auth failure", async () => {
 		/readwise_auth_failed/,
 	);
 });
+
+test("an export page far over the unparsed-text bound imports fully as a stream", async () => {
+	const books = Array.from({ length: 40 }, (_, i) => ({
+		user_book_id: 1000 + i,
+		title: `Book ${i} ${"x".repeat(200)}`,
+		highlights: [
+			{
+				id: 2000 + i,
+				text: `Braces } ] and "quotes" and \\ slash and emoji 🚀 ${"y".repeat(200)}`,
+			},
+		],
+	}));
+	const payload = JSON.stringify({
+		count: books.length,
+		results: books,
+		nextPageCursor: 7,
+	});
+	assert.ok(payload.length > 64 * 100);
+	const bytes = new TextEncoder().encode(payload);
+	const streamed: string[] = [];
+	const read = createExportReader(
+		async () =>
+			new Response(
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						// Tiny slices split multi-byte characters, escapes
+						// and strings across chunk boundaries.
+						for (let i = 0; i < bytes.length; i += 3) {
+							controller.enqueue(bytes.slice(i, i + 3));
+						}
+						controller.close();
+					},
+				}),
+			),
+		async () => {},
+		{ maxUnparsedChars: 64 },
+	);
+	const page = await read("fixture-token", null, null, async (book) => {
+		streamed.push(String(book.user_book_id));
+	});
+	assert.equal(page.nextPageCursor, "7");
+	assert.deepEqual(page.results, []);
+	assert.deepEqual(
+		streamed,
+		books.map((book) => String(book.user_book_id)),
+	);
+});
+
+test("a truncated export page is rejected instead of returning a partial page", async () => {
+	const payload = JSON.stringify({
+		results: [{ user_book_id: 11, highlights: [{ id: 101, text: "kept" }] }],
+		nextPageCursor: null,
+	});
+	const read = createExportReader(
+		async () => new Response(payload.slice(0, payload.length - 20)),
+		async () => {},
+		{ maxUnparsedChars: 16 },
+	);
+	await assert.rejects(read("fixture-token", null, null), {
+		message: "readwise_invalid_export",
+	});
+});
