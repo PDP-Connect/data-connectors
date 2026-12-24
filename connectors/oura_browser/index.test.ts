@@ -391,10 +391,10 @@ test("an interrupted walk resumes its unread window and still collects new days"
   const resume = harness({ streams: ["readiness"], openRange: true, state: savedReadiness(cut),
     answers: () => ({ data: [], next_token: null }) });
   await collectOuraBrowser(resume.ctx, ACCESS, UNBOUNDED);
-  assert.equal(resume.calls[0]?.start, "2017-09-24");
+  assert.equal(resume.calls[0]?.start, "2017-09-23", "days read before are read again, up to the open history");
   assert.ok(resume.calls.some(call => call.start === "2015-01-31"));
   assert.ok(!resume.calls.some(call => call.start === "2015-01-01"));
-  assert.ok(resume.calls.some(call => call.start === "2017-09-24"));
+  assert.equal(resume.calls[0]?.end, "2017-09-25");
   noSkip(resume);
 });
 
@@ -418,7 +418,7 @@ test("a first run on a long history saves STATE after its chunk budget and the n
   now = Date.parse("2026-09-24T12:00:00Z");
   const second = harness({ streams: ["readiness"], openRange: true, answers, state: savedReadiness(first) });
   await collectOuraBrowser(second.ctx, ACCESS);
-  assert.equal(second.calls[0]?.start, "2026-09-24");
+  assert.deepEqual([second.calls[0]?.start, second.calls[0]?.end], ["2026-09-23", "2026-09-25"]);
   assert.ok(second.calls.some(call => call.start === saved.history_next));
   assert.ok(!second.calls.some(call => call.start === "2015-01-01"));
 });
@@ -512,7 +512,7 @@ test("after a completed open history walk the next run reads the new day and rer
   now = Date.parse("2016-01-04T12:00:00Z");
   const second = harness({ streams: ["readiness"], openRange: true, answers, state: savedReadiness(first) });
   await collectOuraBrowser(second.ctx, ACCESS, UNBOUNDED);
-  assert.deepEqual(second.calls.map(call => call.start), ["2016-01-04", "2016-01-02"]);
+  assert.deepEqual(second.calls.map(call => [call.start, call.end]), [["2015-11-22", "2015-12-22"], ["2015-12-22", "2016-01-05"]]);
   noSkip(second);
 });
 
@@ -530,6 +530,59 @@ test("a day Oura revises after a completed run is read again on the next run", a
   await collectOuraBrowser(second.ctx, ACCESS, UNBOUNDED);
   assert.equal(second.records.find(record => record.data.id === id(905))?.data.score, 82);
   // Proved history stays skipped: only the last days and the new day are requested.
-  assert.ok(second.calls.every(call => (call.start ?? "") >= "2016-01-02"));
+  assert.ok(second.calls.every(call => (call.start ?? "") >= "2015-11-22"));
   noSkip(second);
+});
+
+test("nights that reach Oura late are read even when the last run was long ago", async t => {
+  let now = Date.parse("2016-03-10T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const first = harness({ streams: ["readiness"], openRange: true, answers: () => ({ data: [], next_token: null }) });
+  await collectOuraBrowser(first.ctx, ACCESS, UNBOUNDED);
+  noSkip(first);
+  // The ring held these days when the first run read them; it synced afterwards.
+  const late = ["2016-01-28", "2016-03-04", "2016-03-10"].map((day, n) => ({ ...replay.daily_readiness[0], id: id(910 + n), day }));
+  now = Date.parse("2016-07-01T12:00:00Z");
+  const second = harness({ streams: ["readiness"], openRange: true, state: savedReadiness(first), answers: inclusiveWindow(late) });
+  await collectOuraBrowser(second.ctx, ACCESS, UNBOUNDED);
+  assert.deepEqual(second.records.map(record => record.data.day), late.map(row => row.day));
+  noSkip(second);
+});
+
+test("a history walk that was almost done reads its last days again before it closes", async t => {
+  let now = Date.parse("2016-03-10T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  // 2015-01-01 plus 14 chunks of 30 days is 2016-02-25: only the last chunk of history fails.
+  const cut = harness({ streams: ["readiness"], openRange: true, answers: (_endpoint, _token, { start }) =>
+    start === "2016-02-25" ? { status: 503 } : { data: [], next_token: null } });
+  await collectOuraBrowser(cut.ctx, ACCESS, UNBOUNDED);
+  assert.equal((savedReadiness(cut).readiness as { history_next: string }).history_next, "2016-02-25");
+  const late = { ...replay.daily_readiness[0], id: id(920), day: "2016-02-20" };
+  now = Date.parse("2016-07-01T12:00:00Z");
+  const second = harness({ streams: ["readiness"], openRange: true, state: savedReadiness(cut), answers: inclusiveWindow([late]) });
+  await collectOuraBrowser(second.ctx, ACCESS, UNBOUNDED);
+  assert.deepEqual(second.records.map(record => record.data.day), ["2016-02-20"]);
+  noSkip(second);
+});
+
+test("an interrupted run never moves its saved position backwards", async t => {
+  let now = Date.parse("2016-01-03T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const first = harness({ streams: ["readiness"], openRange: true, answers: () => ({ data: [], next_token: null }) });
+  await collectOuraBrowser(first.ctx, ACCESS, UNBOUNDED);
+  now = Date.parse("2016-01-20T12:00:00Z");
+  // The first re-read chunk is read; the chunk with the new days fails.
+  const cut = harness({ streams: ["readiness"], openRange: true, state: savedReadiness(first),
+    answers: (_endpoint, _token, { start }) => start === "2015-11-22" ? { data: [], next_token: null } : { status: 503 } });
+  await collectOuraBrowser(cut.ctx, ACCESS, UNBOUNDED);
+  assert.equal(cut.messages.some(message => message.type === "STATE"), false);
+  assert.ok(cut.messages.some(message => message.type === "SKIP_RESULT"));
+});
+
+test("a night carries the temperature deviation Oura puts in its readiness", async () => {
+  const h = harness({ streams: ["sleep"], answers: (endpoint) => ({ next_token: null, data: endpoint === "sleep"
+    ? [{ ...replay.sleep[0], readiness: { score: 80, temperature_deviation: -0.3, contributors: {} } }, { ...replay.sleep[0], id: id(102), readiness: null }]
+    : [] }) });
+  await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
+  assert.deepEqual(h.records.map(({ data }) => data.temperature_delta), [-0.3, null]);
 });

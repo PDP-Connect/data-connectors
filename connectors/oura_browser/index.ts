@@ -24,11 +24,16 @@ const CHUNK_DAYS = 30;
 // the requested streams, so every run reaches STATE even if the host stops it
 // early; the next run continues from the saved checkpoint. Every request counts, with rows or
 // without, so the empty years before an account began cannot loop for ever. New days and the
-// two-day refresh are read outside this budget.
+// days read again are read outside this budget.
 const HISTORY_REQUESTS_PER_RUN = 48;
 interface RequestBudget { remaining: number }
-// Oura finishes recent days after the fact, so this many days before today are read on every run.
-const MUTABLE_OVERLAP_DAYS = 2;
+// A ring keeps its days until it next meets the phone, so a day can reach Oura long after a run
+// has read past it. Every run reads again at least as many days before its saved position as a
+// ring can store. Oura Ring 5 stores up to three days, Ring 4 and Gen3 up to seven:
+// https://support.ouraring.com/hc/en-us/articles/360025428394-Product-Safety-Use
+// Rings before Gen3 are reported to store up to six weeks; Oura's page for them is no longer
+// readable, so the longer number is used. It also covers scores Oura corrects later.
+const OVERLAP_DAYS = 6 * 7 + 1;
 
 interface DailySleep {
   contributors?: Record<string, unknown>;
@@ -54,7 +59,7 @@ interface SleepSession {
   lowest_heart_rate?: number | null;
   rem_sleep_duration?: number | null;
   restless_periods?: number | null;
-  temperature_delta?: number | null;
+  readiness?: { temperature_deviation?: number | null } | null;
   time_in_bed?: number | null;
   total_sleep_duration?: number | null;
   type?: string | null;
@@ -203,6 +208,10 @@ function addDays(value: string, days: number): string {
   return result.toISOString().slice(0, 10);
 }
 
+function laterDay(a: string, b: string): string {
+  return a > b ? a : b;
+}
+
 interface OuraCursor {
   /** Key of the account whose inventory this cursor describes. */
   account?: string;
@@ -299,7 +308,7 @@ function sleepRecord(session: SleepSession, daily?: DailySleep): RecordData {
     average_heart_rate: session.average_heart_rate ?? null,
     lowest_heart_rate: session.lowest_heart_rate ?? null,
     average_hrv: session.average_hrv ?? null,
-    temperature_delta: session.temperature_delta ?? null,
+    temperature_delta: session.readiness?.temperature_deviation ?? null,
     sleep_score: daily?.score ?? null,
     daily_sleep_id: daily?.id ?? null,
     daily_sleep_timestamp: daily?.timestamp ?? null,
@@ -432,25 +441,22 @@ export async function collectOuraBrowser(
     const historyEnd = saved?.historyEnd ?? (until && untilEnd <= today ? endDate : addDays(endDate, -1));
     const historyStart = saved?.historyNext ?? startDate;
     const forwardStart = saved?.forwardNext ?? addDays(historyEnd, 1);
-    // Oura revises recent days after the ring syncs them (scores change), so the newest
-    // proved days are read again on every run. Days an unfinished history walk has not
-    // reached are left to that walk.
     const historyOpen = historyStart <= historyEnd;
-    const refreshFromDay = addDays(today, -MUTABLE_OVERLAP_DAYS);
-    const refreshFloor = historyOpen ? addDays(historyEnd, 1) : startDate;
-    const rereadFrom = refreshFromDay > refreshFloor ? refreshFromDay : refreshFloor;
-    const priorForwardDay = addDays(forwardStart, -1);
-    const rereadTo = priorForwardDay < endDate ? priorForwardDay : endDate;
+    // Days before the saved position are read again; see OVERLAP_DAYS. While older history is
+    // still open, its own walk takes the part of them that lies in that history.
+    const overlapStart = laterDay(addDays(forwardStart, -OVERLAP_DAYS), startDate);
+    const historyFrom = overlapStart < historyStart ? overlapStart : historyStart;
+    const forwardFrom = historyOpen ? laterDay(overlapStart, addDays(historyEnd, 1)) : overlapStart;
     const dayAfterHistory = addDays(historyEnd, 1);
     let historyNext = historyStart;
     let forwardNext = forwardStart;
     const failures = new Set<CoverageFailure>();
     const records: RecordData[] = [];
-    async function readBatch(track: "history" | "forward" | "reread", from: string, to: string, budget?: RequestBudget) {
+    async function readBatch(track: "history" | "forward", from: string, to: string, budget?: RequestBudget) {
       if (from > to) return;
       const result = await fetchWindow(ctx, accessToken, stream, from, to, budget);
-      if (track === "history") historyNext = result.nextDay;
-      else if (track === "forward") forwardNext = result.nextDay;
+      if (track === "history") historyNext = laterDay(historyStart, result.nextDay);
+      else forwardNext = laterDay(forwardStart, result.nextDay);
       for (const failure of result.failures) failures.add(failure);
       const data = result.data;
       const scores = stream === "sleep" ? dailyScoreByDay(data.daily_sleeps ?? []) : null;
@@ -463,11 +469,8 @@ export async function collectOuraBrowser(
     }
     plans.push({
       historyOpen,
-      async fresh() {
-        await readBatch("forward", forwardStart, endDate);
-        await readBatch("reread", rereadFrom, rereadTo);
-      },
-      history: (budget) => readBatch("history", historyStart, historyEnd, budget),
+      fresh: () => readBatch("forward", forwardFrom, endDate),
+      history: (budget) => readBatch("history", historyFrom, historyEnd, budget),
       async finish() {
         for (const record of oneRecordPerId(records)) await ctx.emitRecord(stream, record);
         const cursor: OuraCursor = {
