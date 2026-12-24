@@ -62,7 +62,7 @@ export interface RolloutFileCursor {
 	captured_sha256?: string;
 	/** On-disk size of the `.jsonl.zst` this cursor was last checked against.
 	 *  Every other size and offset here counts uncompressed bytes. */
-	compressed_bytes?: number;
+	compressed_bytes?: number | undefined;
 	jsonl_gaps?: RolloutJsonlGap[];
 	first_ts: string | null;
 	function_call_count: number;

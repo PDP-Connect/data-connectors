@@ -2114,9 +2114,9 @@ async function processRolloutEntry(
 	// Stored once this run has read the file as far as it can, never on a
 	// deferral: the same compressed bytes give the same result, so the next run
 	// can trust the cursor without unpacking them.
-	const measured = isCompressedRolloutFile(entry.file)
-		? { compressed_bytes: st.size }
-		: {};
+	const measured = {
+		compressed_bytes: isCompressedRolloutFile(entry.file) ? st.size : undefined,
+	};
 
 	// Legacy fast path: no rich cursor yet, but the legacy mtime matches — the
 	// previously-emitted records stay valid. Carry the (absent) cursor forward.
@@ -2255,46 +2255,14 @@ async function processRolloutEntry(
 		result.sessionId,
 		{ size: builtCursor.offset_bytes, mtimeMs: builtCursor.mtime_ms },
 	);
-	// The prior digest may be carried forward ONLY when the bytes it vouches for
-	// are still the bytes this cursor describes. `captured_sha256` is defined as
-	// "sha256 of the rollout file's complete bytes as of `size_bytes`", so a
-	// parse that moved the committed boundary invalidates it: on a capture-less
-	// run `capturedMarker` returns `priorCaptured` unchanged, which would stamp
-	// the OLD digest at the NEW size and make `isSettled` treat the appended
-	// bytes as already held — they would never be captured.
-	//
-	// The condition is the skip path's own criterion — size AND mtime both equal
-	// — so the only file we vouch for is one `decideRolloutAction` would itself
-	// have called unchanged. Size equality alone is not enough: a same-length
-	// in-place rewrite keeps `size_bytes` and changes the bytes, and on a
-	// capture-less run that would carry a digest of content the file no longer
-	// holds (the next enabled run then matches size and mtime, skips, and the
-	// rewritten bytes are never captured).
-	//
-	// This still keeps the marker for the case it exists for — a
-	// `sourceGaps`-forced full reparse of an untouched file, where size and
-	// mtime both hold and dropping the marker would force a needless re-capture.
-	// It gives up the marker on a bare `utimes` touch, which re-captures once,
-	// idempotently, on the next enabled run: the right trade, since a touch is
-	// indistinguishable from a rewrite by stat alone.
-	//
-	// A compressed file can be compared only by content, which `captureProof`
-	// does below for every candidate.
-	const priorStillDescribesFile =
-		cursor !== undefined && isCompressedRolloutFile(entry.file)
-			? cursor.captured_sha256
-			: cursor !== undefined &&
-					builtCursor.size_bytes === cursor.size_bytes &&
-					builtCursor.mtime_ms === cursor.mtime_ms &&
-					fileStillAtRolloutBoundary(entry.path, {
-						size: builtCursor.offset_bytes,
-						mtimeMs: builtCursor.mtime_ms,
-					})
-				? cursor.captured_sha256
-				: undefined;
+	// `captured_sha256` is the digest of the file's bytes up to `size_bytes`. The
+	// prior one stays only if that is still true: `captureProof` hashes the bytes
+	// this run committed and drops a digest that does not match, so appended or
+	// rewritten bytes are never taken as held. A new modification time or a
+	// compressed form does not change the bytes and keeps the digest.
 	const marker = args.captureLedger?.capturedMarker(
 		cursorKey,
-		captured ?? priorStillDescribesFile,
+		captured ?? cursor?.captured_sha256,
 	);
 	args.newFileCursors[cursorKey] = {
 		...builtCursor,

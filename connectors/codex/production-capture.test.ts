@@ -1297,6 +1297,17 @@ test("a session read again after compression keeps its saved file, until it has 
 	assert.equal(reread?.artifact_capture, "captured");
 	assert.equal(reread?.artifact_sha256, saved);
 
+	// Back to plain with yet another time, while saving is turned off.
+	await rm(`${source.rolloutPath}.zst`);
+	await writeFile(source.rolloutPath, source.body);
+	utimesSync(source.rolloutPath, new Date(0), new Date(1_776_500_000_000));
+	await harness.run({ capture: false });
+	const restored = latestStoredSession(harness.ingested);
+	assert.equal(restored?.artifact_capture, "captured");
+	assert.equal(restored?.artifact_sha256, saved);
+	assert.equal(cursorFor(harness.state())?.compressed_bytes, undefined);
+	await rm(source.rolloutPath);
+
 	const longer = Buffer.concat([
 		source.body,
 		Buffer.from(jsonlLines([messageLine("more")])),
