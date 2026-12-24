@@ -192,8 +192,45 @@ for (const status of [403, 404]) {
 							stream: "gists",
 							reason: "not_available",
 							message:
-								"GitHub did not let this token read gists. The token needs this access: gist",
+								"GitHub did not let this token read gists. The token needs one of these accesses: gist",
 							diagnostics: { http_status: status },
+							recovery_hint: {
+								action: "manual_action_required",
+								retryable: false,
+							},
+						},
+					],
+				);
+			},
+		);
+	});
+}
+
+for (const type of ["FORBIDDEN", "INSUFFICIENT_SCOPES"]) {
+	test(`a ${type} answer with HTTP 200 is a refusal, not an unfinished read`, async () => {
+		await fixture(
+			["contributions", "starred"],
+			(path) => {
+				if (path === "/user") return Response.json({ id: 42, login: "octo" });
+				return path === "/graphql"
+					? Response.json({
+							data: null,
+							errors: [{ type, message: "private answer text" }],
+						})
+					: healthy(path);
+			},
+			async (run, _seen, messages, records) => {
+				await run();
+				assert.deepEqual(records, ["starred:12"]);
+				assert.deepEqual(
+					messages.filter((message) => message.type === "SKIP_RESULT"),
+					[
+						{
+							type: "SKIP_RESULT",
+							stream: "contributions",
+							reason: "not_available",
+							message: "GitHub did not let this token read contributions.",
+							diagnostics: { http_status: 200 },
 							recovery_hint: {
 								action: "manual_action_required",
 								retryable: false,

@@ -75,7 +75,10 @@ import {
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { RetryBudget } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { githubPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
-import { startsEarlier } from "../../packages/polyfill-connectors/src/start-date.ts";
+import {
+	planRead,
+	type ReadPlan,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
 import type { ConsentTimeField } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	API_BASE as BASE,
@@ -301,6 +304,9 @@ function githubHttpError(raw: GhRawResponse): Error {
 	return error;
 }
 
+// GraphQL refuses a read inside an HTTP 200 answer.
+const GRAPHQL_REFUSALS = new Set(["FORBIDDEN", "INSUFFICIENT_SCOPES"]);
+
 function parseGithubJson<T>(body: string): T {
 	try {
 		return JSON.parse(body) as T;
@@ -431,22 +437,22 @@ const GITHUB_WEB_ORIGIN = "https://github.com";
  * `connectors/github/github-playwright.js:309-316` scraped them from the
  * public profile page DOM instead. This is one bounded, unauthenticated GET
  * of `https://github.com/{login}` per run (the public profile page needs no
- * token) followed by the pure `parseAchievementsHtml`. Returns `null` (not
- * `[]`) on a non-2xx response or a request failure — distinguishes "the page
- * was not read" from "the page was read and has zero badges" per the
- * nullable-enrichment contract on `userSchema.achievements`.
+ * token) followed by the pure `parseAchievementsHtml`. "no page" is GitHub's
+ * 404 for an account without a public profile: an answer, not a failed read.
+ * "unread" is any other non-2xx response or a request failure.
  */
 async function fetchProfileAchievements(
 	login: string,
-): Promise<GitHubAchievement[] | null> {
+): Promise<GitHubAchievement[] | "no page" | "unread"> {
 	try {
 		const res = await fetch(
 			`${GITHUB_WEB_ORIGIN}/${encodeURIComponent(login)}`,
 			{ headers: { "User-Agent": USER_AGENT } },
 		);
-		return res.ok ? parseAchievementsHtml(await res.text()) : null;
+		if (res.status === 404) return "no page";
+		return res.ok ? parseAchievementsHtml(await res.text()) : "unread";
 	} catch {
-		return null;
+		return "unread";
 	}
 }
 
@@ -558,6 +564,11 @@ async function ghGraphQl<T>(
 		throw githubHttpError(raw);
 	}
 	const parsed = parseGithubJson<GitHubGraphQlResponse>(raw.body);
+	if (parsed.errors?.some(({ type }) => GRAPHQL_REFUSALS.has(type ?? ""))) {
+		const error = new Error("github_graphql_refused");
+		refusedGithubReads.set(error, raw);
+		throw error;
+	}
 	if (parsed.errors && parsed.errors.length > 0) {
 		throw malformedGithubResponse(
 			`GitHub GraphQL request failed: ${parsed.errors.map((e) => e.message ?? e.type ?? "unknown error").join("; ")}`,
@@ -604,33 +615,21 @@ export interface StreamCtx {
 	userCursor?: Record<string, unknown>;
 }
 
-/**
- * A stream's saved position, unless this run's start date reaches further back
- * than the one the position was read under: then nothing is prior. `finished`
- * goes into the STATE of a completed read. `unfinished` goes into that of a
- * read that stopped early, so the next run still knows what it owes.
- */
-function savedPosition(
+type SavedPosition = Record<string, string | null | undefined>;
+
+/** The stream's `planRead`, which also tells the person when it reads again. */
+async function planStream(
 	ctx: StreamCtx,
 	stream: string,
-	field: string,
 	format?: ConsentTimeField["format"],
-) {
-	const saved = ctx.state[stream] as
-		| Record<string, string | undefined>
-		| undefined;
-	const since = ctx.requested.get(stream)?.time_range?.since;
-	const readSince = saved?.read_since;
-	return {
-		prior: startsEarlier(since, readSince, format)
-			? undefined
-			: (saved?.[field] ?? undefined),
-		finished: since ? { read_since: since } : {},
-		unfinished: {
-			[field]: saved?.[field] ?? null,
-			...(readSince ? { read_since: readSince } : {}),
-		},
-	};
+): Promise<ReadPlan<SavedPosition>> {
+	const plan = planRead(
+		ctx.state[stream] as SavedPosition | undefined,
+		ctx.requested.get(stream)?.time_range?.since,
+		format,
+	);
+	if (plan.readAgain) await ctx.progress(plan.readAgain, { stream });
+	return plan;
 }
 
 async function failGithubPagination(
@@ -916,8 +915,12 @@ class ResumedGithubList {
 		return next;
 	}
 
-	async checkpoint(state: Record<string, unknown>): Promise<boolean> {
+	async checkpoint(saved: object): Promise<boolean> {
 		if (!this.incomplete) return false;
+		const { list_resume: _previous, ...state } = saved as Record<
+			string,
+			unknown
+		>;
 		// Keep the completed watermark frozen until the last page is proved.
 		// If the boundary vanished, omit it so the next run restarts safely.
 		await this.ctx.emit({
@@ -1033,12 +1036,18 @@ export async function collectUser(ctx: StreamCtx): Promise<void> {
 		// `achievements` is a bounded, best-effort enrichment fetched separately
 		// from `/user` (see fetchProfileAchievements) — merged onto the record
 		// without touching userRecord()'s existing fields.
-		const readAchievements = await fetchProfileAchievements(u.login);
 		const userState = ctx.state.user as
-			| { achievements?: GitHubAchievement[] }
+			| { achievements?: GitHubAchievement[] | null }
 			| undefined;
-		const achievements = readAchievements ?? userState?.achievements ?? null;
-		if (!readAchievements) {
+		const page = await fetchProfileAchievements(u.login);
+		const lastKnown = userState?.achievements;
+		const achievements =
+			page === "unread"
+				? lastKnown
+				: page === "no page"
+					? (lastKnown ?? [])
+					: page;
+		if (page === "unread") {
 			await ctx.emit({
 				type: "SKIP_RESULT",
 				stream: "user",
@@ -1048,17 +1057,23 @@ export async function collectUser(ctx: StreamCtx): Promise<void> {
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 			});
 		}
-		const entityRec = { ...userRecord(u), achievements };
+		const entityRec = {
+			...userRecord(u),
+			achievements: achievements ?? null,
+		};
 		const userFpCursor = openFingerprintCursor(ctx.state.user, {
 			excludeFromFingerprint: [],
 		});
-		if (userFpCursor.shouldEmit(entityRec)) {
+		// An older version sent the badges without saving them here. Until they
+		// are read again, a profile without them must not replace that one.
+		const badgesUnknown = userState !== undefined && achievements === undefined;
+		if (!badgesUnknown && userFpCursor.shouldEmit(entityRec)) {
 			await ctx.emitRecord("user", entityRec);
 		}
 		const userCursor: Record<string, unknown> = {
 			fetched_at: nowIso(),
 			fingerprints: userFpCursor.toState(),
-			...(achievements ? { achievements } : {}),
+			...(badgesUnknown ? {} : { achievements: entityRec.achievements }),
 		};
 		// Record the cursor so `collect` can re-emit it at run end with the final
 		// learned pacing interval merged in (warm-start carrier).
@@ -1204,8 +1219,8 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		stream: "starred",
 		phase: "start",
 	});
-	const position = savedPosition(ctx, "starred", "last_starred_at");
-	const priorStarred = position.prior;
+	const plan = await planStream(ctx, "starred");
+	const priorStarred = plan.prior?.last_starred_at;
 	let latestStarred: string | null | undefined = priorStarred;
 	let path: string | null =
 		"/user/starred?per_page=100&sort=created&direction=desc";
@@ -1267,7 +1282,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		);
 		pageIndex += 1;
 	}
-	if (await walk.checkpoint(position.unfinished)) return;
+	if (await walk.checkpoint(plan.unfinished)) return;
 	// Stream-level skip evidence: a run that silently drops malformed/unavailable
 	// starred entries must not look complete. One bounded summary per run (count
 	// only — there is nothing to identify; `repo` was absent). No per-item flood.
@@ -1298,7 +1313,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		stream: "starred",
 		cursor: {
 			last_starred_at: latestStarred || null,
-			...position.finished,
+			...plan.finished,
 		},
 	});
 }
@@ -1969,8 +1984,8 @@ export async function collectEvents(ctx: StreamCtx): Promise<void> {
 		phase: "start",
 	});
 	const { data: me } = await gh<GitHubUser>(ctx, "/user");
-	const position = savedPosition(ctx, "events", "last_created_at");
-	const priorCreatedAt = position.prior;
+	const plan = await planStream(ctx, "events");
+	const priorCreatedAt = plan.prior?.last_created_at;
 	let latestCreatedAt: string | null | undefined = priorCreatedAt;
 	let droppedTotal = 0;
 	let totalSeen = 0;
@@ -2037,7 +2052,7 @@ export async function collectEvents(ctx: StreamCtx): Promise<void> {
 		stream: "events",
 		cursor: {
 			last_created_at: latestCreatedAt || null,
-			...position.finished,
+			...plan.finished,
 		},
 	});
 }
@@ -2089,7 +2104,7 @@ export function resolveContributionWindows(
  * its own day, but only once it reaches the default branch, so merging a
  * branch raises the counts of the days it was written on.
  */
-const CONTRIBUTION_REREAD_DAYS = 90;
+const CONTRIBUTION_REREAD_DAYS = 365;
 
 function daysBefore(date: string, days: number): string {
 	return new Date(Date.parse(date) - days * 86_400_000)
@@ -2103,14 +2118,9 @@ export async function collectContributions(ctx: StreamCtx): Promise<void> {
 		phase: "start",
 	});
 	const req = ctx.requested.get("contributions");
-	const position = savedPosition(ctx, "contributions", "last_date", "date");
+	const plan = await planStream(ctx, "contributions", "date");
 	const now = new Date();
-	// A position after today comes from a read that ran to the end of the year.
-	// The days up to today were then saved before they happened.
-	const priorDate =
-		position.prior && position.prior <= now.toISOString().slice(0, 10)
-			? position.prior
-			: undefined;
+	const priorDate = plan.prior?.last_date;
 	const rereadFrom = priorDate
 		? daysBefore(priorDate, CONTRIBUTION_REREAD_DAYS)
 		: null;
@@ -2183,7 +2193,7 @@ export async function collectContributions(ctx: StreamCtx): Promise<void> {
 					([id]) => id.slice(-"YYYY-MM-DD".length) >= keepFrom,
 				),
 			),
-			...position.finished,
+			...plan.finished,
 		},
 	});
 }
@@ -2339,8 +2349,8 @@ export async function collectOrganizations(ctx: StreamCtx): Promise<void> {
 export async function collectGists(ctx: StreamCtx): Promise<void> {
 	await ctx.progress("Fetching gists", { stream: "gists", phase: "start" });
 	const req = ctx.requested.get("gists");
-	const position = savedPosition(ctx, "gists", "last_updated_at");
-	const priorUpdated = position.prior;
+	const plan = await planStream(ctx, "gists");
+	const priorUpdated = plan.prior?.last_updated_at;
 	const sinceParam = req?.time_range?.since || priorUpdated || null;
 	const until = req?.time_range?.until || null;
 	let latestUpdated: string | null | undefined = priorUpdated;
@@ -2381,7 +2391,7 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
 		);
 		pageIndex += 1;
 	}
-	if (await walk.checkpoint(position.unfinished)) return;
+	if (await walk.checkpoint(plan.unfinished)) return;
 	// Every gist enumerated AND evaluated in the run's boundary (full page walk,
 	// nothing left unvisited); `until`-filtered gists were still accounted for
 	// (see `collectIssues` for the same reasoning), so `covered` equals the same
@@ -2392,7 +2402,7 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
 		stream: "gists",
 		cursor: {
 			last_updated_at: latestUpdated || null,
-			...position.finished,
+			...plan.finished,
 		},
 	});
 }
@@ -2463,7 +2473,7 @@ export async function collectGithub(
 						reason: "not_available",
 						message: `GitHub did not let this token read ${stream}.${
 							refusal.acceptedAccess
-								? ` The token needs this access: ${refusal.acceptedAccess}`
+								? ` The token needs one of these accesses: ${refusal.acceptedAccess}`
 								: ""
 						}`,
 						diagnostics: { http_status: refusal.status },

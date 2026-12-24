@@ -37,6 +37,7 @@ async function sync(
 	state: Record<string, unknown>,
 	since?: string,
 ): Promise<{
+	progress: string[];
 	records: Record<string, unknown>[];
 	skips: string[];
 	state: Record<string, unknown>;
@@ -71,6 +72,7 @@ async function sync(
 		);
 	const records: Record<string, unknown>[] = [];
 	const skips: string[] = [];
+	const progress: string[] = [];
 	const next = { ...state };
 	await collect({
 		emit: (msg) => {
@@ -88,13 +90,16 @@ async function sync(
 			retrySleep: advance,
 		}),
 		isRecordSelected,
-		progress: () => Promise.resolve(),
+		progress: (message) => {
+			progress.push(message);
+			return Promise.resolve();
+		},
 		requested: new Map([[stream, scope]]),
 		state,
 		token: "fixture-only",
 	});
 	mocked.mock.restore();
-	return { records, skips, state: next };
+	return { progress, records, skips, state: next };
 }
 
 const ids = (records: Record<string, unknown>[]): unknown[] =>
@@ -171,6 +176,34 @@ for (const [stream, collect, reply] of lists) {
 	});
 }
 
+const readsAgain = (progress: string[]): number =>
+	progress.filter((line) => line.startsWith("Reading everything again")).length;
+
+for (const [stream, collect, reply] of lists) {
+	if (stream === "repositories") continue; // Always reads its whole list.
+	test(`${stream}: a position without a noted start date is read once more, and the sync says so`, async (t) => {
+		const field = {
+			starred: "last_starred_at",
+			gists: "last_updated_at",
+			events: "last_created_at",
+		}[stream] as string;
+		const older = { [stream]: { [field]: NEW } };
+		const first = await sync(t, stream, collect, reply, older);
+		assert.deepEqual(ids(first.records), ["1", "2"]);
+		assert.equal(readsAgain(first.progress), 1);
+
+		const second = await sync(t, stream, collect, reply, first.state);
+		assert.ok(!ids(second.records).includes("1"), "only once");
+		assert.equal(readsAgain(second.progress), 0);
+	});
+}
+
+test("a first sync does not say that it reads again", async (t) => {
+	const reply: Reply = () => [{ starred_at: NEW, repo: repo(2, NEW) }];
+	const first = await sync(t, "starred", collectStarred, reply, {});
+	assert.equal(readsAgain(first.progress), 0);
+});
+
 test("starred: an earlier start date keeps asking until its list is read to the end", async (t) => {
 	const { __setMaxGithubListPages } = await import("./index.ts");
 	const reply: Reply = (url) => {
@@ -190,14 +223,22 @@ test("starred: an earlier start date keeps asking until its list is read to the 
 	assert.deepEqual(ids(bounded.records), ["3"]);
 	__setMaxGithubListPages(1);
 	t.after(() => __setMaxGithubListPages(200));
-	let { state } = bounded;
-	const seen = new Set<unknown>();
-	for (let run = 0; run < 4; run += 1) {
-		const next = await sync(t, "starred", collectStarred, reply, state);
-		for (const id of ids(next.records)) seen.add(id);
-		state = next.state;
-	}
-	assert.deepEqual([...seen].sort(), ["1", "2", "3"]);
+	const everyRun = async (from: Record<string, unknown>) => {
+		let state = from;
+		const seen = new Set<unknown>();
+		for (let run = 0; run < 4; run += 1) {
+			const next = await sync(t, "starred", collectStarred, reply, state);
+			for (const id of ids(next.records)) seen.add(id);
+			state = next.state;
+		}
+		assert.deepEqual([...seen].sort(), ["1", "2", "3"]);
+		assert.deepEqual(state.starred, {
+			last_starred_at: NEW,
+			read_since: null,
+		});
+	};
+	await everyRun(bounded.state);
+	await everyRun({ starred: { last_starred_at: NEW } });
 });
 
 // ─── Contributions ───────────────────────────────────────────────────────
@@ -263,6 +304,32 @@ test("contributions: a day counted before it ended is corrected by the next sync
 			[`42:${day(0)}`, 9],
 		],
 		"the changed days replace their record; the unchanged day is not sent",
+	);
+});
+
+test("contributions: an old day that an older version counted halfway is corrected once", async (t) => {
+	const reply = calendar({ [day(120)]: 9, [day(0)]: 1 });
+	const run = (state: Record<string, unknown>) =>
+		sync(t, "contributions", collectContributions, reply, state);
+	const first = await run({ contributions: { last_date: day(1) } });
+	assert.deepEqual(
+		first.records.map((record) => [record.id, record.contribution_count]),
+		[
+			[`42:${day(120)}`, 9],
+			[`42:${day(0)}`, 1],
+		],
+	);
+	assert.deepEqual((await run(first.state)).records, []);
+});
+
+test("contributions: a branch merged after eleven months corrects its days", async (t) => {
+	const run = (counts: Record<string, number>, state = {}) =>
+		sync(t, "contributions", collectContributions, calendar(counts), state);
+	const first = await run({ [day(330)]: 1, [day(0)]: 1 });
+	const second = await run({ [day(330)]: 7, [day(0)]: 1 }, first.state);
+	assert.deepEqual(
+		second.records.map((record) => [record.id, record.contribution_count]),
+		[[`42:${day(330)}`, 7]],
 	);
 });
 
@@ -358,4 +425,40 @@ test("user: a profile page that cannot be read keeps the last known badges", asy
 	const none = profile("New", () => new Response("<html></html>"));
 	const fourth = await sync(t, "user", collectUser, none, third.state);
 	assert.deepEqual(fourth.records[0]?.achievements, []);
+});
+
+const profileReply =
+	(name: string, page: () => Response): Reply =>
+	(url) =>
+		url.host === "github.com"
+			? page()
+			: { id: 42, login: "octocat", name, created_at: OLD };
+
+test("user: a profile sent by an older version is not replaced while its badges are unknown", async (t) => {
+	const older = { user: { fingerprints: { 42: "sent-before" } } };
+	const unread = profileReply("Octo", () => new Response("", { status: 503 }));
+	const first = await sync(t, "user", collectUser, unread, older);
+	assert.deepEqual(first.records, []);
+	assert.deepEqual(first.skips, ["github_achievements_not_read"]);
+
+	const read = profileReply("Octo", () => new Response("<html></html>"));
+	const second = await sync(t, "user", collectUser, read, first.state);
+	assert.deepEqual(second.records[0]?.achievements, []);
+	assert.deepEqual(second.skips, []);
+});
+
+test("user: a profile first sent without badges still changes while its page is unread", async (t) => {
+	const unread = (name: string) =>
+		profileReply(name, () => new Response("", { status: 503 }));
+	const first = await sync(t, "user", collectUser, unread("Octo"), {});
+	assert.equal(first.records[0]?.achievements, null);
+	const second = await sync(t, "user", collectUser, unread("New"), first.state);
+	assert.equal(second.records[0]?.name, "New");
+});
+
+test("user: an account without a public profile page finishes", async (t) => {
+	const none = profileReply("Octo", () => new Response("", { status: 404 }));
+	const first = await sync(t, "user", collectUser, none, {});
+	assert.deepEqual(first.records[0]?.achievements, []);
+	assert.deepEqual(first.skips, []);
 });

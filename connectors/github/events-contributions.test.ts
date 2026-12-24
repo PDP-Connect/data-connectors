@@ -194,7 +194,10 @@ test("collectEvents: emits one record per well-formed event and a STATE cursor",
 		["2", "1"],
 	);
 	const state = states.find((s) => s.stream === "events");
-	assert.deepEqual(state?.cursor, { last_created_at: "2026-06-02T00:00:00Z" });
+	assert.deepEqual(state?.cursor, {
+		last_created_at: "2026-06-02T00:00:00Z",
+		read_since: null,
+	});
 });
 
 test("collectEvents: keeps a late event at the saved second without an upstream since param (emit-side incrementality)", async (t: TestContext) => {
@@ -206,7 +209,7 @@ test("collectEvents: keeps a late event at the saved second without an upstream 
 		],
 	]);
 	const { ctx, records } = makeCtx(["events"], {
-		events: { last_created_at: "2026-06-02T00:00:00Z" },
+		events: { last_created_at: "2026-06-02T00:00:00Z", read_since: null },
 	});
 	await collectEvents(ctx);
 
@@ -222,7 +225,7 @@ test("collectEvents: an earlier upper bound does not rewind the saved event curs
 		[eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z")],
 	]);
 	const { ctx, states } = makeCtx(["events"], {
-		events: { last_created_at: prior },
+		events: { last_created_at: prior, read_since: null },
 	});
 	await collectEvents({
 		...ctx,
@@ -235,6 +238,7 @@ test("collectEvents: an earlier upper bound does not rewind the saved event curs
 	});
 	assert.deepEqual(states.find((state) => state.stream === "events")?.cursor, {
 		last_created_at: prior,
+		read_since: null,
 	});
 });
 
@@ -337,7 +341,7 @@ test("collectContributions: emits one record per day and a STATE cursor", async 
 		]),
 	);
 	const { ctx, records, states } = makeCtx(["contributions"], {
-		contributions: { last_date: "2025-12-31" },
+		contributions: { last_date: "2025-12-31", read_since: null },
 	});
 	await collectContributions(ctx);
 
@@ -357,22 +361,22 @@ test("collectContributions: emits one record per day and a STATE cursor", async 
 	]);
 });
 
-test("collectContributions: reads again only the last 90 days before the stored cursor", async (t: TestContext) => {
+test("collectContributions: reads again only the last 365 days before the stored cursor", async (t: TestContext) => {
 	installContributionsFetch(t, () =>
 		graphQlContributionsResponse([
-			{ date: "2026-03-02", count: 1 },
-			{ date: "2026-03-03", count: 3 },
+			{ date: "2025-05-31", count: 1 },
+			{ date: "2025-06-01", count: 3 },
 			{ date: "2026-06-02", count: 5 },
 		]),
 	);
 	const { ctx, records } = makeCtx(["contributions"], {
-		contributions: { last_date: "2026-06-01" },
+		contributions: { last_date: "2026-06-01", read_since: null },
 	});
 	await collectContributions(ctx);
 
 	assert.deepEqual(
 		records.map((r) => r.data.date),
-		["2026-03-03", "2026-06-02"],
+		["2026-06-02", "2025-06-01"],
 	);
 });
 
@@ -385,7 +389,7 @@ test("collectContributions: a GraphQL errors[] response fails as a malformed res
 		return jsonResponse({ errors: [{ message: "field not found" }] });
 	});
 	const { ctx } = makeCtx(["contributions"], {
-		contributions: { last_date: "2026-01-01" },
+		contributions: { last_date: "2026-01-01", read_since: null },
 	});
 
 	await assert.rejects(
@@ -441,7 +445,7 @@ test("collectContributions: clipped windows do not emit spillover days twice", a
 		);
 	});
 	const { ctx, records, states } = makeCtx(["contributions"], {
-		contributions: { last_date: `${first}-12-30` },
+		contributions: { last_date: `${previous}-12-01`, read_since: null },
 	});
 	await collectContributions(ctx);
 	assert.deepEqual(seen, [String(year), String(previous), String(first)]);
