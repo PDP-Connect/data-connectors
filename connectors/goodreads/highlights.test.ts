@@ -184,12 +184,14 @@ test("a notes page that does not show every item it counts is not saved", async 
 	assert.equal(later.state.highlights.resume, undefined);
 });
 
+/** The notes page as if Goodreads had moved the highlights' text elsewhere. */
+const textless = (page: string): string =>
+	page.replace(
+		/<div class="noteHighlightTextContainer__highlightContainer">[\s\S]*?<\/span>\s*<\/div>\s*<\/div>/g,
+		"",
+	);
+
 test("when no highlight has text the page has changed, and nothing is saved", async () => {
-	const textless = (page: string) =>
-		page.replace(
-			/<div class="noteHighlightTextContainer__highlightContainer">[\s\S]*?<\/span>\s*<\/div>\s*<\/div>/g,
-			"",
-		);
 	assert.doesNotMatch(textless(BOOK_1), /highlightText/);
 	const none = await readGoodreads(HIGHLIGHTS, {
 		pages: {
@@ -291,4 +293,26 @@ test("a rate limit after some books keeps their place for the next run", async (
 	const second = await readGoodreads(HIGHLIGHTS, { state: first.state });
 	assert.equal(second.records("highlights").length, 2);
 	assert.deepEqual(second.coverage, { highlights: [5, 5] });
+});
+
+test("a page change between two parts of a read never blanks saved highlights", async () => {
+	const first = await readGoodreads(HIGHLIGHTS, {
+		pages: {
+			notes: (path, call) =>
+				notesBookOf(path) === "80000099"
+					? { body: "slow down", status: 429 }
+					: PAGE.notes(path, call),
+		},
+	});
+	assert.equal(first.records("highlights").length, 3);
+	const second = await readGoodreads(HIGHLIGHTS, {
+		pages: {
+			notes: (path) => ({
+				body: textless(NOTES_PAGES[notesBookOf(path)] as string),
+			}),
+		},
+		state: first.state,
+	});
+	assert.deepEqual(second.skipped, [["highlights", "source_unreadable"]]);
+	assert.deepEqual(second.records("highlights"), []);
 });

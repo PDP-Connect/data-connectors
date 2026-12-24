@@ -30,8 +30,6 @@ import type { AnnotatedBook, HighlightRecord } from "./types.ts";
 const positionSchema = z.object({
 	/** Each book already read, with its number of highlights and notes. */
 	done: z.record(z.string(), z.number().int().min(0)),
-	/** Whether any highlight so far had text; see `collectHighlights`. */
-	text_seen: z.boolean(),
 });
 type Position = z.infer<typeof positionSchema>;
 
@@ -39,9 +37,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	if (!run.ctx.requested.has(HIGHLIGHTS)) return;
 	const writer = new StreamWriter(run.ctx, HIGHLIGHTS);
 	const saved = positionSchema.safeParse(writer.resume);
-	const position: Position = saved.success
-		? saved.data
-		: { done: {}, text_seen: false };
+	const position: Position = saved.success ? saved.data : { done: {} };
 	if (run.budget.shouldStop()) {
 		await writer.pause(position);
 		return;
@@ -66,7 +62,9 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	// Goodreads shows some highlights without their text. That is normal for
 	// a few, but when no highlight has any, the text has moved on the page and
 	// saving would blank out good records. So books whose highlights have no
-	// text wait until another highlight shows that text can still be read.
+	// text wait until another highlight of this run shows that text can still
+	// be read. An earlier run proves nothing: the page may have changed since.
+	let textSeen = false;
 	const textless = new Map<string, HighlightRecord[]>();
 	let problem: Stop | null = null;
 	let pagesRead = 0;
@@ -94,8 +92,8 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		}
 		pagesRead += 1;
 		const highlights = notes.records.filter((note) => note.highlight_id);
-		position.text_seen ||= highlights.some((note) => note.highlight_text);
-		if (highlights.length > 0 && !position.text_seen) {
+		textSeen ||= highlights.some((note) => note.highlight_text);
+		if (highlights.length > 0 && !textSeen) {
 			textless.set(book.bookId, notes.records);
 		} else {
 			await save(book.bookId, notes.records);
@@ -107,7 +105,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		outOfTime = run.budget.shouldStop();
 	}
 
-	if (position.text_seen) {
+	if (textSeen) {
 		for (const [bookId, records] of textless) await save(bookId, records);
 	} else if (textless.size > 0) {
 		problem ??= siteChanged("Goodreads showed none of your highlights' text.");
