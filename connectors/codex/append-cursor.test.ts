@@ -50,7 +50,11 @@ import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connecto
 import { CodexArtifactLedger } from "./artifact-ledger.ts";
 import { scanRollouts } from "./index.ts";
 import { epochToIso } from "./parsers.ts";
-import type { RolloutFileCursor, RolloutJsonlGap, RolloutSourceGap } from "./types.ts";
+import type {
+	RolloutFileCursor,
+	RolloutJsonlGap,
+	RolloutSourceGap,
+} from "./types.ts";
 
 test("unrepresentable Codex thread epochs are treated as missing timestamps", () => {
 	assert.equal(epochToIso(Number.MAX_SAFE_INTEGER), null);
@@ -109,9 +113,6 @@ function messageLine(
 	});
 }
 
-// call_ids must match the function_calls schema (`call_` + 24 alphanumerics)
-// or the record is shape-rejected before emit — use real-shaped ids so the
-// test asserts on emit, not on schema validation.
 const CALL_A = "call_AAAAAAAAAAAAAAAAAAAAAAAA";
 const CALL_B = "call_BBBBBBBBBBBBBBBBBBBBBBBB";
 
@@ -618,26 +619,42 @@ test("replaced-prefix rollout file (same size, changed head) full-reparses via t
 
 test("session fingerprint recovery skips malformed siblings and keeps recorded zero", async () => {
 	const { readPriorThreadFingerprints } = await import("./index.ts");
-	const result = readPriorThreadFingerprints({ state: { sessions: {
-		thread_fingerprints: {
-			malformed: [],
-			healthy: { updated_at: 8, message_count: 0, function_call_count: 2 },
+	const result = readPriorThreadFingerprints({
+		state: {
+			sessions: {
+				thread_fingerprints: {
+					malformed: [],
+					healthy: { updated_at: 8, message_count: 0, function_call_count: 2 },
+				},
+			},
 		},
-	} } });
-	assert.deepEqual([...result], [
-		["healthy", { updated_at: 8, message_count: 0, function_call_count: 2 }],
-	]);
+	});
+	assert.deepEqual(
+		[...result],
+		[["healthy", { updated_at: 8, message_count: 0, function_call_count: 2 }]],
+	);
 });
 
 test("wrong-type session fingerprint fields stay unknown without losing good fields", async () => {
 	const { readPriorThreadFingerprints } = await import("./index.ts");
-	const result = readPriorThreadFingerprints({ state: { sessions: {
-		thread_fingerprints: {
-			partial: { updated_at: "8", message_count: 3, function_call_count: false, retained_sha256: "" },
+	const result = readPriorThreadFingerprints({
+		state: {
+			sessions: {
+				thread_fingerprints: {
+					partial: {
+						updated_at: "8",
+						message_count: 3,
+						function_call_count: false,
+						retained_sha256: "",
+					},
+				},
+			},
 		},
-	} } });
+	});
 	assert.deepEqual(result.get("partial"), {
-		updated_at: null, message_count: 3, function_call_count: null,
+		updated_at: null,
+		message_count: 3,
+		function_call_count: null,
 	});
 });
 
@@ -761,13 +778,21 @@ test("a deferred (active-write) new file is NOT skipped next run — it parses o
 
 test("a rollout is eligible at the exact quiet-window cutoff", async () => {
 	const { shouldDeferActiveRolloutFile } = await import("./index.ts");
-	assert.equal(shouldDeferActiveRolloutFile({ nowMs: 1000, quietMs: 100, mtimeMs: 901 }), true);
-	assert.equal(shouldDeferActiveRolloutFile({ nowMs: 1000, quietMs: 100, mtimeMs: 900 }), false);
+	assert.equal(
+		shouldDeferActiveRolloutFile({ nowMs: 1000, quietMs: 100, mtimeMs: 901 }),
+		true,
+	);
+	assert.equal(
+		shouldDeferActiveRolloutFile({ nowMs: 1000, quietMs: 100, mtimeMs: 900 }),
+		false,
+	);
 });
 
 test("a changed body reference re-emits a session with an unchanged timestamp", async () => {
 	const { shouldReemitThreadSession } = await import("./index.ts");
-	const thread = { id: "synthetic-thread", updated_at: 8 } as Parameters<typeof shouldReemitThreadSession>[0];
+	const thread = { id: "synthetic-thread", updated_at: 8 } as Parameters<
+		typeof shouldReemitThreadSession
+	>[0];
 	const prior = { updated_at: 8, message_count: 0, function_call_count: 0 };
 	assert.equal(shouldReemitThreadSession(thread, undefined, prior), false);
 	assert.equal(shouldReemitThreadSession(thread, undefined, prior, true), true);
@@ -1484,7 +1509,6 @@ test("Codex skips external and dangling rollout links and retains prior gaps", a
 			saved,
 		);
 		assert.equal(gapsFor(messages, "malformed_jsonl_line").length, 1);
-
 	};
 	check(first.messages);
 	const repeated = await runCodex({

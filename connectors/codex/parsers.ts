@@ -47,13 +47,21 @@ export function extractMessageText(payload: RolloutPayload): string | null {
 	return parts.join("\n") || null;
 }
 
+/** The text of an output that Codex wrote as a list of parts. A part without
+ *  text, such as an image, is named by its type. */
+function outputText(output: unknown): string | null {
+	if (!Array.isArray(output) || output.length === 0) return null;
+	const parts = output.map((part) => part?.text ?? `[${part?.type}]`);
+	return parts.join("\n");
+}
+
 export function payloadOutputPreview(
 	output: unknown,
 	max = PDPP_PREVIEW_MAX_CHARS,
 ): { preview: string | null; binaryReason: string | null } {
 	let toPreview: unknown = output;
 	if (typeof output !== "string" && output !== null && output !== undefined) {
-		toPreview = JSON.stringify(output);
+		toPreview = outputText(output) ?? JSON.stringify(output);
 	}
 	const r = safeTextPreview(toPreview, max);
 	return {
