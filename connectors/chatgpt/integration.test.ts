@@ -6337,6 +6337,7 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
 			messages: {
 				enumeration_version: 1,
 				last_update_time: "2026-06-15T00:00:00.000Z",
+				read_since: null,
 			},
 		} as CollectContext["state"],
 		{ detailPacing: { random: () => 0, sleep: () => undefined } },
@@ -6385,6 +6386,7 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
 				{
 					enumeration_version: 1,
 					last_update_time: "2026-06-15T00:00:00.000Z",
+					read_since: null,
 				},
 			],
 			[

@@ -70,7 +70,10 @@ import {
 } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { startsEarlier } from "../../packages/polyfill-connectors/src/start-date.ts";
+import {
+	planRead,
+	type ReadSince,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	advanceDetailProgress,
@@ -8004,31 +8007,34 @@ export async function runConversationsAndMessagesStreams(
 }
 
 /**
- * The saved state, with `messages` asking for the whole list again when its
- * position was read under a later start date than this run's. The list position
- * says how new the read conversations are, not which older messages the start
+ * A `messages` position that asks for the whole list again. The list position
+ * says how new the read conversations are, not which older messages a start
  * date left out of them. Dropping `enumeration_version` is how a messages
  * cursor asks for every conversation; the 404 obligations and pacing stay.
  */
-function reopenMessagesForEarlierStart(
-	state: CollectContext["state"],
-	since: string | undefined,
-): CollectContext["state"] {
-	const saved = state.messages;
-	if (
-		!isChatGptJsonObject(saved) ||
-		typeof saved.read_since !== "string" ||
-		!startsEarlier(since, saved.read_since)
-	) {
-		return state;
-	}
+function withoutListPosition(saved: object): Record<string, unknown> {
 	const {
 		enumeration_version: _enumeration,
 		backfill: _backfill,
 		primary_backfill: _primaryBackfill,
 		...messages
-	} = saved;
-	return { ...state, messages };
+	} = saved as Record<string, unknown>;
+	return messages;
+}
+
+/**
+ * The start date the messages are read under. The conversation list follows
+ * the conversations' start date and the runtime drops messages by their own,
+ * so with two different dates the later one says what was left out.
+ */
+function messagesStartDate(
+	requested: StreamDeps["requested"],
+): string | undefined {
+	const list = requested.get("conversations")?.time_range?.since;
+	const own = requested.get("messages")?.time_range?.since;
+	return list && (!own || isOutsideTimeRange({ since: list }, own))
+		? list
+		: own;
 }
 
 async function walkConversationsAndMessages(
@@ -8040,12 +8046,22 @@ async function walkConversationsAndMessages(
 		detailBackfillLimit?: number;
 	} = {},
 ): Promise<void> {
-	const messagesSince =
-		inputDeps.requested.get("messages")?.time_range?.since ??
-		inputDeps.requested.get("conversations")?.time_range?.since;
-	const state = reopenMessagesForEarlierStart(savedState, messagesSince);
-	const readSinceField = (since: unknown): { read_since?: unknown } =>
-		since === undefined ? {} : { read_since: since };
+	const savedMessages: ReadSince | undefined = isChatGptJsonObject(
+		savedState.messages,
+	)
+		? savedState.messages
+		: undefined;
+	const plan = planRead(savedMessages, messagesStartDate(inputDeps.requested));
+	const readAgain = inputDeps.requested.has("messages") ? plan.readAgain : null;
+	const state =
+		readAgain && savedMessages
+			? { ...savedState, messages: withoutListPosition(savedMessages) }
+			: savedState;
+	/** `read_since` as it was, or none when the saved position has none. */
+	const unfinished: ReadSince =
+		plan.unfinished.read_since === undefined
+			? {}
+			: { read_since: plan.unfinished.read_since };
 	let primaryList: ConversationListResult | null = null;
 	const deps: StreamDeps = {
 		...inputDeps,
@@ -8073,9 +8089,7 @@ async function walkConversationsAndMessages(
 						...(savedPrimary === null
 							? {}
 							: { primary_backfill: savedPrimary }),
-						...(message.stream === "messages"
-							? readSinceField(stored.read_since)
-							: {}),
+						...(message.stream === "messages" ? unfinished : {}),
 					},
 				});
 			}
@@ -8102,11 +8116,9 @@ async function walkConversationsAndMessages(
 						? { last_update_time: previousWatermark ?? null }
 						: {}),
 					...(message.stream === "messages"
-						? readSinceField(
-								migrationStarted || !isChatGptJsonObject(previous)
-									? messagesSince
-									: previous.read_since,
-							)
+						? migrationStarted
+							? plan.finished
+							: unfinished
 						: {}),
 				},
 			});
@@ -8307,6 +8319,7 @@ async function walkConversationsAndMessages(
 		);
 		return;
 	}
+	if (readAgain) await deps.progress(readAgain, { stream: "messages" });
 	// Finish search's saved suffix before restarting primary, so primary
 	// cannot consume the request budget and repeatedly starve search.
 	// A skipped primary pass leaves its interval unread: hold the existing

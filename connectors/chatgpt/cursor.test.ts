@@ -43,13 +43,13 @@ import {
 	withEmptyConversationDetails,
 } from "./__fixtures__/empty-conversation-details.ts";
 import { withEmptyPrimaryList } from "./__fixtures__/empty-primary-list.ts";
+import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
 import {
 	ChatGptRecoverableRetryExhaustedError,
 	ChatGptRunBudget,
 	runConversationsAndMessagesStreams as runStreams,
 	type StreamDeps,
 } from "./index.ts";
-import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
 	ChatGptApi,
@@ -613,7 +613,10 @@ test("runConversationsAndMessagesStreams: a conversation only the conversations 
 				detail_version: 2,
 				detail_frontier: null,
 			},
-			messages: { last_update_time: "2026-04-22T10:00:00.000Z" },
+			messages: {
+				last_update_time: "2026-04-22T10:00:00.000Z",
+				read_since: null,
+			},
 		},
 		{ detailPacing: NO_DETAIL_WAITS },
 	);
@@ -875,7 +878,10 @@ test("runConversationsAndMessagesStreams: a conversation only the conversations 
 				detail_version: 2,
 				detail_frontier: null,
 			},
-			messages: { last_update_time: "2026-04-22T10:00:00.000Z" },
+			messages: {
+				last_update_time: "2026-04-22T10:00:00.000Z",
+				read_since: null,
+			},
 		},
 		{ detailPacing: NO_DETAIL_WAITS },
 	);
@@ -1432,7 +1438,10 @@ test("runConversationsAndMessagesStreams: both streams do not start a second det
 				detail_version: 2,
 				detail_frontier: null,
 			},
-			messages: { last_update_time: "2026-04-22T10:00:00.000Z" },
+			messages: {
+				last_update_time: "2026-04-22T10:00:00.000Z",
+				read_since: null,
+			},
 		},
 		{ detailPacing: NO_DETAIL_WAITS },
 	);
@@ -1511,6 +1520,7 @@ test("runConversationsAndMessagesStreams: messages backfill is independent from 
 	assert.deepEqual(messagesState.cursor, {
 		enumeration_version: 1,
 		last_update_time: "2026-04-22T10:00:00.000Z",
+		read_since: null,
 	});
 });
 
@@ -1547,7 +1557,10 @@ test("runConversationsAndMessagesStreams: coalesces divergent parent/message cur
 			detail_frontier: null,
 			detail_ids: { "2026-04-22T10:00:00.000Z": ["conv-mid"] },
 		},
-		messages: { last_update_time: "2026-04-22T09:00:00.000Z" },
+		messages: {
+			last_update_time: "2026-04-22T09:00:00.000Z",
+			read_since: null,
+		},
 	});
 
 	assert.deepEqual(fetches, [
@@ -1590,6 +1603,7 @@ test("runConversationsAndMessagesStreams: coalesces divergent parent/message cur
 	assert.deepEqual(messagesState.cursor, {
 		enumeration_version: 1,
 		last_update_time: "2026-04-22T11:00:00.000Z",
+		read_since: null,
 	});
 });
 
@@ -1909,8 +1923,15 @@ for (const [where, inPrimary] of [
 			state: Record<string, unknown>,
 			timeRange?: { since: string },
 			extra: Partial<StreamDeps> = {},
-		): Promise<{ messages: unknown[]; state: Record<string, unknown> }> => {
+			conversationsRange = timeRange,
+		): Promise<{
+			messages: unknown[];
+			postponed: unknown[];
+			said: string[];
+			state: Record<string, unknown>;
+		}> => {
 			const { deps, emitted, protocolMessages } = makeDeps(api, []);
+			const said: string[] = [];
 			await runStreams(
 				{
 					...deps,
@@ -1920,10 +1941,19 @@ for (const [where, inPrimary] of [
 						stream !== "messages" ||
 						timeRange === undefined ||
 						String(record.create_time) >= timeRange.since,
+					progress: (text) => {
+						if (text.startsWith("Reading everything again")) said.push(text);
+						return Promise.resolve();
+					},
 					requested: new Map(
-						["conversations", "messages"].map((name) => [
+						(
+							[
+								["conversations", conversationsRange],
+								["messages", timeRange],
+							] as const
+						).map(([name, range]) => [
 							name,
-							{ name, ...(timeRange ? { time_range: timeRange } : {}) },
+							{ name, ...(range ? { time_range: range } : {}) },
 						]),
 					),
 					...extra,
@@ -1939,9 +1969,14 @@ for (const [where, inPrimary] of [
 				messages: emitted
 					.filter((r) => r.stream === "messages")
 					.map((r) => String(r.data.id).split(":")[1]),
+				postponed: protocolMessages
+					.filter((m) => m.type === "DETAIL_GAP" && m.stream === "messages")
+					.map((m) => (m as { record_key?: unknown }).record_key),
+				said,
 				state: next,
 			};
 		};
+		const everything = ["both-new", "both-old", "june"];
 
 		const bounded = await sync({}, { since });
 		assert.deepEqual(bounded.messages, ["both-new"]);
@@ -1952,11 +1987,8 @@ for (const [where, inPrimary] of [
 		assert.deepEqual(recoveryOnly.messages, []);
 
 		const widened = await sync(recoveryOnly.state);
-		assert.deepEqual([...widened.messages].sort(), [
-			"both-new",
-			"both-old",
-			"june",
-		]);
+		assert.deepEqual([...widened.messages].sort(), everything);
+		assert.equal(widened.said.length, 1);
 
 		reads.length = 0;
 		const settled = await sync(widened.state);
@@ -1965,5 +1997,43 @@ for (const [where, inPrimary] of [
 
 		const narrowed = await sync(widened.state, { since });
 		assert.deepEqual(narrowed.messages, [], "a later start date reads nothing");
+
+		// Saved by an older version, after the start date was already removed.
+		const { read_since: _unknown, ...position } = settled.state
+			.messages as Record<string, unknown>;
+		const older = { ...settled.state, messages: position };
+		const again = await sync(older);
+		assert.deepEqual([...again.messages].sort(), everything);
+		assert.equal(again.said.length, 1);
+		const after = await sync(again.state);
+		assert.deepEqual([after.messages, after.said], [[], []], "only once");
+
+		// A planned stop keeps what is left, and does not start over.
+		reads.length = 0;
+		const stopped = await sync(older, undefined, {
+			runBudget: new ChatGptRunBudget({ maxFetches: 1 }),
+		});
+		assert.equal(stopped.said.length, 1);
+		assert.deepEqual(
+			[...new Set([...reads, ...stopped.postponed])].sort(),
+			["chat-both", "chat-june"],
+			"each chat was read or is owed",
+		);
+		assert.ok(stopped.postponed.length > 0);
+		assert.deepEqual((await sync(stopped.state)).said, []);
+
+		// The list follows the conversations' start date, the messages their own.
+		const uneven = await sync(
+			{},
+			{ since: "2026-06-01T00:00:00Z" },
+			{},
+			{ since },
+		);
+		assert.ok(!uneven.messages.includes("june"));
+		const even = await sync(uneven.state, { since: "2026-06-01T00:00:00Z" });
+		assert.ok(even.messages.includes("june"));
+
+		const first = await sync({});
+		assert.deepEqual(first.said, [], "a first sync does not read again");
 	});
 }
