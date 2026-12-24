@@ -3624,6 +3624,7 @@ export async function emitPdfStatementTransactions(
 	const rows = new Map<string, StatementTxnRecord>();
 	const superseded: StatementTxnRecord[] = [];
 	const byAccount = new Map<string, Map<string, StatementTxnRecord>>();
+	const cards = new Set<string>();
 	for (const row of indexRows) {
 		const ok = hydrationSuccess(hydrationResults.get(row.rowIndex));
 		if (!ok) {
@@ -3633,6 +3634,9 @@ export async function emitPdfStatementTransactions(
 		const read = await readPdfStatement(deps, row, ok, account, counters);
 		superseded.push(...read.superseded);
 		const key = isProven && (account?.account_id_raw || account?.last_four);
+		if (key && statementKind(account) === "credit_card") {
+			cards.add(key);
+		}
 		for (const t of read.txns) {
 			rows.set(t.id, t);
 			if (key) {
@@ -3651,6 +3655,7 @@ export async function emitPdfStatementTransactions(
 			Object.entries((position as TransactionsPriorState)[key]?.exported ?? {})
 				.filter(([id, [date]]) => fingerprintCursor?.isKept(id, date) ?? true)
 				.map(([, row]) => row),
+			cards.has(key),
 		);
 		for (const t of paired) {
 			inExport.push(t);

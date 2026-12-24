@@ -824,7 +824,12 @@ export function parseCreditCardEra(
  * Find the statement rows of one account that the export has too. USAA words
  * and dates the same transaction differently in the two, so a row pairs with an
  * export row of the same amount at most `PAIR_MAX_DAYS` away, one to one,
- * nearest dates first. Rows with the same sign pair before rows without it.
+ * nearest dates first.
+ *
+ * On a bank account the sign must be the same too: a purchase only a statement
+ * has is not the refund only the export has. No card export was seen, so the
+ * sign it gives a purchase is not known. Rows of a card pair with either sign,
+ * those with the same sign first.
  *
  * `contested` rows also have an export row in reach, but it is or can be the
  * one of another statement row. Another statement can change which one pairs.
@@ -834,6 +839,7 @@ export function pairWithExport<
 >(
 	statementRows: readonly T[],
 	exportRows: Iterable<readonly [date: string, amount: number]>,
+	isCard: boolean,
 ): { contested: Set<T>; paired: Set<T> } {
 	const byAmount = new Map<number, { amount: number; date: string }[]>();
 	for (const [date, amount] of exportRows) {
@@ -849,7 +855,10 @@ export function pairWithExport<
 				otherSign: row.amount === other.amount ? 0 : 1,
 				row,
 			}))
-			.filter(({ days }) => days <= PAIR_MAX_DAYS),
+			.filter(
+				({ days, otherSign }) =>
+					days <= PAIR_MAX_DAYS && (isCard || otherSign === 0),
+			),
 	);
 	candidates.sort(
 		(a, b) =>

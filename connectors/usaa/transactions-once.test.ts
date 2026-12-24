@@ -599,6 +599,55 @@ test("a row deleted by an interrupted sync comes back when its export row is ano
 	]);
 });
 
+test("a row an interrupted sync sent again is deleted again when it gets an export row", async () => {
+	const one = owner();
+	const first = bankStatement("07/04/2026", "07/03 COFFEE ONE -$4.50");
+	const second = bankStatement("08/04/2026", "07/05 COFFEE TWO -$4.50");
+	const two = "2026-07-05,Coffee,COFFEE TWO EXPORT,Dining,-4.50,Posted";
+	const late = "2026-07-03,Coffee,COFFEE ONE EXPORT,Dining,-4.50,Posted";
+	await one.sync(() => csv(PAY_CSV, two), [first]);
+	const position = structuredClone(one.saved.transactions);
+	await one.sync(() => csv(PAY_CSV, two), [first, second]);
+	assert.ok(one.rows().includes("2026-07-03 -450 COFFEE ONE"));
+	one.saved.transactions = position; // it stopped before it saved its position
+	await one.sync(() => csv(PAY_CSV, two, late), [first, second]);
+	assert.deepEqual(one.rows(), [
+		"2026-07-03 -450 COFFEE ONE EXPORT",
+		"2026-07-05 -450 COFFEE TWO EXPORT",
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+	]);
+});
+
+test("a sync that starts after the export row keeps the statement row", async () => {
+	const one = owner();
+	const july = bankStatement("07/31/2026", "07/02 COFFEE SHOP -$4.50");
+	const file = () =>
+		csv(PAY_CSV, "2026-06-30,Coffee Shop,COFFEE SHOP 0042,Dining,-4.50,Posted");
+	await one.sync(file, [july], { since: "2026-07-01" });
+	assert.deepEqual(one.rows(), [
+		"2026-07-02 -450 COFFEE SHOP",
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+	]);
+	await one.sync(file, [july]);
+	assert.deepEqual(one.rows(), [
+		"2026-06-30 -450 COFFEE SHOP 0042",
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+	]);
+});
+
+test("a bank purchase is not taken for a refund that only the export has", async () => {
+	const one = owner();
+	await one.sync(
+		() => csv(PAY_CSV, "2026-08-01,Shop,SHOP REFUND,Shopping,50.00,Posted"),
+		[bankStatement("07/31/2026", "07/29 SHOP -$50.00")],
+	);
+	assert.deepEqual(one.rows(), [
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+		"2026-07-29 -5000 SHOP",
+		"2026-08-01 5000 SHOP REFUND",
+	]);
+});
+
 /** The same seed gives the same cases. */
 function dice(seed: number) {
 	let a = seed;
@@ -803,10 +852,12 @@ test("generated: every row left out has an export row of its own", () => {
 			}));
 		const statement = rows(from(0, 25));
 		const exported = rows(from(0, 25));
+		const isCard = chance(0.5);
 		const paired = [
 			...pairWithExport(
 				statement,
 				exported.map((e) => [e.date, e.amount] as const),
+				isCard,
 			).paired,
 		];
 		const owned = new Map<number, (typeof paired)[number]>();
@@ -816,7 +867,7 @@ test("generated: every row left out has an export row of its own", () => {
 				if (
 					seen.has(i) ||
 					days > 5 ||
-					Math.abs(e.amount) !== Math.abs(row.amount)
+					(e.amount !== row.amount && !(isCard && e.amount === -row.amount))
 				) {
 					return false;
 				}
@@ -835,7 +886,7 @@ test("generated: every row left out has an export row of its own", () => {
 	}
 });
 
-test("a purchase left out of the export is not taken for its refund", () => {
+test("a card purchase left out of the export is not taken for its refund", () => {
 	const row = (id: string, date: string, amount: number) => ({
 		amount,
 		date,
@@ -845,11 +896,11 @@ test("a purchase left out of the export is not taken for its refund", () => {
 	const refund = row("refund", "2026-07-05", 2000);
 	const inExport = [["2026-07-03", 2000]] as const;
 	assert.deepEqual(
-		[...pairWithExport([purchase, refund], inExport).paired],
+		[...pairWithExport([purchase, refund], inExport, true).paired],
 		[refund],
 	);
 	assert.deepEqual(
-		[...pairWithExport([purchase], [["2026-07-02", 2000]]).paired],
+		[...pairWithExport([purchase], [["2026-07-02", 2000]], true).paired],
 		[purchase],
 		"a source that shows the other sign is still paired",
 	);
@@ -933,6 +984,21 @@ test("a card statement under one TRANSACTIONS heading is read as a card statemen
 		],
 	);
 	assert.deepEqual(one.rows(), ["2024-04-03 -450 COFFEE SHOP"]);
+});
+
+test("a card purchase is stored once when the export shows it without a minus", async () => {
+	const one = owner([card]);
+	await one.sync(
+		() => csv("2024-04-03,Coffee,COFFEE SHOP 0042,Dining,4.50,Posted"),
+		[
+			cardStatement(
+				"TRANSACTIONS",
+				"04/03 04/04 COFFEE SHOP 4.50",
+				"TOTAL 4.50",
+			),
+		],
+	);
+	assert.deepEqual(one.rows(), ["2024-04-03 450 COFFEE SHOP 0042"]);
 });
 
 test("card rows an earlier version stored with the wrong sign or text are replaced", async () => {
