@@ -18,12 +18,14 @@ import type {
 import { fixtureData, polarApi, type SiteData } from "./fake-polar.ts";
 import {
 	activityRequest,
+	addDays,
 	classify,
 	collectPolarFlow,
 	grantDays,
 	localDay,
 	makeEnsureSession,
 	nightlyRequest,
+	PLANS,
 	type PageFetch,
 	type PolarCollectContext,
 	pageFetch,
@@ -913,8 +915,31 @@ test("a later run reads from overlap days before the saved cursor", async () => 
 	const days = s.fetches
 		.filter((f) => f.url.startsWith("/api/activity-timeline/loadFour"))
 		.map((f) => new URL(f.url, FLOW).searchParams.get("day"));
-	// From 2026-11-02 (next_day - 3) to today: windows 11-02..11-05, asked for their third day.
-	assert.deepEqual(days, ["2026-11-04"]);
+	// From 2026-10-14 (next_day - 22) to today, four days a window, each asked for its third day.
+	assert.deepEqual(days, [
+		"2026-10-16",
+		"2026-10-20",
+		"2026-10-24",
+		"2026-10-28",
+		"2026-11-01",
+		"2026-11-05",
+	]);
+});
+
+test("days a device kept for 21 days and sent late are read by the next run, in every stream", () => {
+	// Daily runs kept moving the cursor over empty days until the device synced on 11-05.
+	const oldestStored = addDays("2026-11-05", -21);
+	for (const plan of Object.values(PLANS)) {
+		const { segments } = planDays(
+			{ next_day: "2026-11-05", floor: "2011-01-01" },
+			"2026-11-05",
+			{},
+			false,
+			plan,
+		);
+		const recent = segments.find((segment) => segment.kind === "recent");
+		assert.ok(recent && recent.from <= oldestStored, `from ${recent?.from}`);
+	}
 });
 
 test("signed out: every stream is skipped as sign_in_required, with no cursor", async () => {
@@ -1012,6 +1037,8 @@ test("a hold is retried once: the next run at the same day moves the cursor past
 	});
 	// Still reported, so the drop is visible, but no longer pinning the stream.
 	assert.equal(skipsOf(out)[0]?.reason, "source_unreadable");
+	// Its day is inside the days every run reads again, so the text may still promise that.
+	assert.match(String(skipsOf(out)[0]?.message), /read again on the next run/u);
 
 	// A hold from an earlier day is a new hold, not a retry.
 	const other = context(
@@ -1027,6 +1054,32 @@ test("a hold is retried once: the next run at the same day moves the cursor past
 		held_at: "2026-11-01",
 		heart_rate_version: 1,
 	});
+});
+
+test("an unreadable record passed on the second try is not promised a third", async () => {
+	const data = fixtureData();
+	const bad = data.training[0];
+	assert.ok(bad);
+	bad.duration = "45 min";
+	const run = async (state: Record<string, unknown>) => {
+		const { ctx, out } = context(site({ data }), ["training_sessions"], state, {
+			training_sessions: { since: "2026-10-01" },
+		});
+		await collectPolarFlow(
+			ctx,
+			{ sleep: instant },
+			new Date("2026-12-20T21:30:00.000Z"),
+		);
+		return {
+			message: String(skipsOf(out)[0]?.message),
+			cursor: stateOf(out, "training_sessions"),
+		};
+	};
+	const first = await run({});
+	assert.match(first.message, /read again on the next run/u);
+	const second = await run({ training_sessions: first.cursor });
+	assert.match(second.message, /now skipped\. A full refresh/u);
+	assert.doesNotMatch(second.message, /next run/u);
 });
 
 test("a clean run clears an old hold", async () => {

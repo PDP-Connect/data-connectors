@@ -89,32 +89,41 @@ export interface StreamPlan {
 	overlapDays: number;
 	maxWindowsPerRun: number;
 }
+/**
+ * Each run reads again at least as many days as the device can store, so days that reach Polar
+ * Flow late are still found. The largest number Polar publishes is 21 days (Polar Active: "There
+ * is room for 21 days in the diary",
+ * https://support.polar.com/e_manuals/Active/Polar_Active_user_manual_English/ch03.html; the Loop
+ * manual says 12). Its watch manuals give no number of days. One more day covers the day that was
+ * under way at the last run.
+ */
+const OVERLAP_DAYS = 21 + 1;
 export const PLANS: Record<RangeStream, StreamPlan> = {
 	// The web app's training list asks for a month at a time.
 	training_sessions: {
 		windowDays: 31,
 		recentDays: 730,
-		overlapDays: 14,
+		overlapDays: OVERLAP_DAYS,
 		maxWindowsPerRun: 40,
 	},
-	// loadFour answers [day-2, day+1]: four days per request. Today is partial, so the last days are re-read.
+	// loadFour answers [day-2, day+1]: four days per request.
 	daily_activity: {
 		windowDays: 4,
 		recentDays: 90,
-		overlapDays: 3,
+		overlapDays: OVERLAP_DAYS,
 		maxWindowsPerRun: 100,
 	},
 	// The sleep report answers 30 to 365 days per request.
 	sleep: {
 		windowDays: 365,
 		recentDays: 365,
-		overlapDays: 7,
+		overlapDays: OVERLAP_DAYS,
 		maxWindowsPerRun: 5,
 	},
 	nightly_recharge: {
 		windowDays: 28,
 		recentDays: 365,
-		overlapDays: 7,
+		overlapDays: OVERLAP_DAYS,
 		maxWindowsPerRun: 20,
 	},
 };
@@ -1171,6 +1180,21 @@ interface Walk {
 	unreadable: number;
 	/** The cursor day an unreadable record held, for the one retry on the next run. */
 	heldAt?: string;
+	/** Windows with unreadable records that no longer hold their stretch (it was held last run). */
+	released: Array<{
+		kind: DaySegment["kind"];
+		to: string;
+		unreadable: number;
+	}>;
+}
+
+/** How many of a walk's unreadable records lie in days the next run does not read again. */
+function passedFor(walk: Walk, cursor: Cursor | null): number {
+	if (cursor === null) return 0;
+	const readAgainFrom = addDays(cursor.next_day, -OVERLAP_DAYS);
+	return walk.released
+		.filter((w) => w.kind === "history" || w.to < readAgainFrom)
+		.reduce((sum, w) => sum + w.unreadable, 0);
 }
 
 /**
@@ -1197,6 +1221,7 @@ async function walkStream(
 		deferred: false,
 		progressed: 0,
 		unreadable: 0,
+		released: [],
 	};
 	const held: Record<DaySegment["kind"], boolean> = {
 		recent: false,
@@ -1225,7 +1250,13 @@ async function walkStream(
 				return walk;
 			}
 			walk.progressed += 1;
-			if (read.unreadable > 0 && !release[segment.kind]) {
+			if (read.unreadable > 0 && release[segment.kind]) {
+				walk.released.push({
+					kind: segment.kind,
+					to: w.to,
+					unreadable: read.unreadable,
+				});
+			} else if (read.unreadable > 0) {
 				const heldDay =
 					segment.kind === "recent" ? cursor.next_day : cursor.history_day;
 				if (
@@ -1299,7 +1330,12 @@ async function finish(
 				? "source_limit_reached"
 				: null;
 	if (reason) {
-		const unreadableMessage = `${walk.unreadable} record(s) were not in the shape expected and were not saved in full; their days are read once more on the next run.`;
+		const passed = passedFor(walk, cursor);
+		const unreadableMessage = `${walk.unreadable} record(s) were not in the shape expected and were not saved in full; ${
+			passed === 0
+				? "their days are read again on the next run."
+				: `the days of ${passed} of them were read twice and are now skipped. A full refresh reads them again.`
+		}`;
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream,
@@ -1382,6 +1418,7 @@ export async function collectPolarFlow(
 			deferred: false,
 			progressed: 0,
 			unreadable: 0,
+			released: [],
 		};
 		if (stream === "profile") {
 			if (!stop && me.ok) {
