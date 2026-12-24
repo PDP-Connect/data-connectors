@@ -5201,14 +5201,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/uber/index.ts",
-			line: 530,
+			line: 575,
 			column: 13,
 			category: "dependent_pagination",
 			note: "The Activities response supplies the token for the next request.",
 		},
 		{
 			path: "connectors/uber/index.ts",
-			line: 637,
+			line: 692,
 			column: 16,
 			category: "provider_pacing_backpressure",
 			note: "collectAllStreams(): trip and receipt detail requests share one politely paced loop, and records are emitted in trip order.",
@@ -7420,7 +7420,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/uber/integration.test.ts",
-			line: 1402,
+			line: 1423,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each non-restart status (401, 403, 429) is driven through its own run before asserting the saved token is not retried.",

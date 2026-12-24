@@ -3,10 +3,14 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makeCollectorCheckpointHarness } from "../../packages/polyfill-connectors/src/test-fixtures/collector-checkpoint.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { makeCollectorCheckpointHarness } from "../../packages/polyfill-connectors/src/test-fixtures/collector-checkpoint.ts";
 
-const position = { next_page_token: "page-2", streams: "trips" };
+const position = {
+	next_page_token: "page-2",
+	streams: "trips",
+	fresh_ids: ["newest"],
+};
 
 function tripIds(messages: EmittedMessage[]): unknown[] {
 	return messages.flatMap((m) => (m.type === "RECORD" ? [m.data.id] : []));
