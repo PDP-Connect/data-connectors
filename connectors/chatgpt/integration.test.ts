@@ -13254,6 +13254,46 @@ test("runAccountPlanStream: a thrown 403 or exhausted retry ends only this strea
 	assert.equal(skipOf(unauthorized), undefined);
 });
 
+for (const [stream, run] of [
+	["custom_gpts", runCustomGptsStream],
+	["custom_instructions", runCustomInstructionsStream],
+	["shared_conversations", runSharedConversationsStream],
+] as const) {
+	test(`${stream}: a thrown 403 or exhausted retry ends only this stream; a 401 still ends the run`, async () => {
+		// The live client throws these; it never returns them as an answer.
+		const runWith = async (error: Error): Promise<RecordingHarness> => {
+			const harness = makeHarness({ requested: [stream] });
+			harness.deps.api.fetch = () => Promise.reject(error);
+			await run(harness.deps);
+			return harness;
+		};
+		const outcome = (harness: RecordingHarness): unknown[] =>
+			harness.messages
+				.filter((m) => m.type !== "PROGRESS")
+				.map((m) => (m.type === "SKIP_RESULT" ? [m.stream, m.reason] : m));
+
+		const forbidden = await runWith(
+			new Error("apiFetch got 403 on GET /synthetic (auth - not retryable)"),
+		);
+		assert.deepEqual(outcome(forbidden), [[stream, "not_available"]]);
+
+		const exhausted = await runWith(
+			new ChatGptRecoverableRetryExhaustedError(
+				"apiFetch got 503 on GET /synthetic after retry budget exhausted",
+				{ class: "rate_limited", httpStatus: 503 },
+			),
+		);
+		assert.deepEqual(outcome(exhausted), [[stream, "http_error"]]);
+
+		await assert.rejects(
+			runWith(
+				new Error("apiFetch got 401 on GET /synthetic (auth - not retryable)"),
+			),
+			/got 401/,
+		);
+	});
+}
+
 test("runAccountPlanStream: 403 → SKIP_RESULT('not_available'), no record, no STATE", async () => {
 	const { deps, emitted, messages } = makeAccountPlanHarness({
 		status: 403,

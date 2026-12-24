@@ -70,6 +70,7 @@ import {
 } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startsEarlier } from "../../packages/polyfill-connectors/src/start-date.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	advanceDetailProgress,
@@ -2728,6 +2729,38 @@ export async function runMemoriesStream(deps: StreamDeps): Promise<void> {
 }
 
 /**
+ * Fetch for a stream the account may not offer. The live client throws on 403
+ * and on an exhausted retry budget. These streams run before conversations, so
+ * those end this stream only: the skip is reported and the answer is null. A
+ * 401 or a planned budget deferral still ends the run.
+ */
+async function fetchOptionalStream(
+	deps: StreamDeps,
+	stream: string,
+	endpointLabel: string,
+	path: string,
+): Promise<ChatGptFetchResult | null> {
+	try {
+		return await deps.api.fetch(path);
+	} catch (err) {
+		const forbidden =
+			err instanceof Error && /^apiFetch got 403 /.test(err.message);
+		if (!forbidden && !(err instanceof ChatGptRecoverableRetryExhaustedError))
+			throw err;
+		deps.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: forbidden ? "not_available" : "http_error",
+			message: `${endpointLabel} ${err.message}`,
+			recovery_hint: forbidden
+				? { action: "not_retriable", retryable: false }
+				: { action: "retry_by_runtime", retryable: true },
+		});
+		return null;
+	}
+}
+
+/**
  * Fetch /user_system_messages and emit at most one custom_instructions
  * record (there is only one per user). 404/403 → SKIP "not_available";
  * other non-200 → SKIP "http_error".
@@ -2754,7 +2787,13 @@ export async function runCustomInstructionsStream(
 		stream: "custom_instructions",
 		message: "Fetching custom instructions",
 	});
-	const res = await deps.api.fetch("/user_system_messages");
+	const res = await fetchOptionalStream(
+		deps,
+		"custom_instructions",
+		"user_system_messages",
+		"/user_system_messages",
+	);
+	if (!res) return;
 	if (res.status === 404 || res.status === 403) {
 		deps.emit({
 			type: "SKIP_RESULT",
@@ -2848,28 +2887,13 @@ export async function runAccountPlanStream(
 		stream: "account_plan",
 		message: "Fetching account plan",
 	});
-	let res: ChatGptFetchResult;
-	try {
-		res = await deps.api.fetch(ACCOUNTS_CHECK_PATH);
-	} catch (err) {
-		// The live client throws on 403 and on an exhausted retry budget. The
-		// plan is optional and runs before conversations, so those end this
-		// stream only; a 401 or a planned budget deferral still ends the run.
-		const forbidden =
-			err instanceof Error && /^apiFetch got 403 /.test(err.message);
-		if (!forbidden && !(err instanceof ChatGptRecoverableRetryExhaustedError))
-			throw err;
-		deps.emit({
-			type: "SKIP_RESULT",
-			stream: "account_plan",
-			reason: forbidden ? "not_available" : "http_error",
-			message: `accounts_check ${err.message}`,
-			recovery_hint: forbidden
-				? { action: "not_retriable", retryable: false }
-				: { action: "retry_by_runtime", retryable: true },
-		});
-		return;
-	}
+	const res = await fetchOptionalStream(
+		deps,
+		"account_plan",
+		"accounts_check",
+		ACCOUNTS_CHECK_PATH,
+	);
+	if (!res) return;
 	if (res.status === 404 || res.status === 403) {
 		deps.emit({
 			type: "SKIP_RESULT",
@@ -3635,7 +3659,16 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 		const qs = cursor
 			? `?cursor=${encodeURIComponent(cursor)}&limit=100`
 			: "?limit=100";
-		const res = await deps.api.fetch(`/gizmos/mine${qs}`);
+		const res = await fetchOptionalStream(
+			deps,
+			"custom_gpts",
+			"gizmos/mine",
+			`/gizmos/mine${qs}`,
+		);
+		if (!res) {
+			anyError = true;
+			break;
+		}
 		const page = classifyChatGptListPage<unknown>(res, {
 			stream: "custom_gpts",
 			endpointLabel: "gizmos/mine",
@@ -3744,9 +3777,16 @@ export async function runSharedConversationsStream(
 	let page = 0;
 	const seenShareIds = new Set<string>();
 	for (;;) {
-		const reply = await deps.api.fetch(
+		const reply = await fetchOptionalStream(
+			deps,
+			"shared_conversations",
+			"shared_conversations",
 			`/shared_conversations?offset=${offset}&limit=${limit}&order=created`,
 		);
+		if (!reply) {
+			sawError = true;
+			break;
+		}
 		const classified = classifyChatGptListPage<RawSharedConversation>(reply, {
 			stream: "shared_conversations",
 			endpointLabel: "shared_conversations",
@@ -7963,15 +8003,49 @@ export async function runConversationsAndMessagesStreams(
 	}
 }
 
+/**
+ * The saved state, with `messages` asking for the whole list again when its
+ * position was read under a later start date than this run's. The list position
+ * says how new the read conversations are, not which older messages the start
+ * date left out of them. Dropping `enumeration_version` is how a messages
+ * cursor asks for every conversation; the 404 obligations and pacing stay.
+ */
+function reopenMessagesForEarlierStart(
+	state: CollectContext["state"],
+	since: string | undefined,
+): CollectContext["state"] {
+	const saved = state.messages;
+	if (
+		!isChatGptJsonObject(saved) ||
+		typeof saved.read_since !== "string" ||
+		!startsEarlier(since, saved.read_since)
+	) {
+		return state;
+	}
+	const {
+		enumeration_version: _enumeration,
+		backfill: _backfill,
+		primary_backfill: _primaryBackfill,
+		...messages
+	} = saved;
+	return { ...state, messages };
+}
+
 async function walkConversationsAndMessages(
 	inputDeps: StreamDeps,
-	state: CollectContext["state"],
+	savedState: CollectContext["state"],
 	options: {
 		detailPacing?: ConversationDetailPacingOptions;
 		/** History conversations to read per run; see `CONVERSATION_BACKFILL_PER_RUN`. */
 		detailBackfillLimit?: number;
 	} = {},
 ): Promise<void> {
+	const messagesSince =
+		inputDeps.requested.get("messages")?.time_range?.since ??
+		inputDeps.requested.get("conversations")?.time_range?.since;
+	const state = reopenMessagesForEarlierStart(savedState, messagesSince);
+	const readSinceField = (since: unknown): { read_since?: unknown } =>
+		since === undefined ? {} : { read_since: since };
 	let primaryList: ConversationListResult | null = null;
 	const deps: StreamDeps = {
 		...inputDeps,
@@ -7999,6 +8073,9 @@ async function walkConversationsAndMessages(
 						...(savedPrimary === null
 							? {}
 							: { primary_backfill: savedPrimary }),
+						...(message.stream === "messages"
+							? readSinceField(stored.read_since)
+							: {}),
 					},
 				});
 			}
@@ -8023,6 +8100,13 @@ async function walkConversationsAndMessages(
 					// A failed primary walk cannot authorize a newer stream watermark.
 					...(primaryList.truncated
 						? { last_update_time: previousWatermark ?? null }
+						: {}),
+					...(message.stream === "messages"
+						? readSinceField(
+								migrationStarted || !isChatGptJsonObject(previous)
+									? messagesSince
+									: previous.read_since,
+							)
 						: {}),
 				},
 			});
@@ -8254,7 +8338,9 @@ async function walkConversationsAndMessages(
 		wantsMessages,
 		priorConversationsCursor,
 		priorMessagesCursor:
-			migrateMessages && primaryList.items.length > 0
+			migrateMessages &&
+			(primaryList.items.length > 0 ||
+				(state !== savedState && !primaryList.truncated))
 				? null
 				: priorMessagesCursor,
 		listForCursor,

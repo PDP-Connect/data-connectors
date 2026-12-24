@@ -1826,3 +1826,144 @@ test("runConversationsAndMessagesStreams: conversations alone does not read a re
 		);
 	}
 });
+
+// ─── An earlier start date: the messages follow the conversations ─────────
+
+for (const [where, inPrimary] of [
+	["both lists", true],
+	["only the search list, as for archived chats,", false],
+] as const) {
+	test(`runConversationsAndMessagesStreams: removing the start date reads the messages it left out of chats in ${where}`, async () => {
+		const message = (id: string, time: string): ChatGptNode => ({
+			id,
+			parent: null,
+			children: [],
+			message: {
+				id,
+				author: { role: "user" },
+				content: { content_type: "text", parts: [id] },
+				create_time: Date.parse(time) / 1000,
+				metadata: {},
+			},
+		});
+		const detail = (id: string, nodes: ChatGptNode[]): ChatGptFetchResult => ({
+			status: 200,
+			json: {
+				conversation_id: id,
+				title: id,
+				current_node: nodes.at(-1)?.id ?? null,
+				create_time: 1_780_000_000,
+				update_time: 1_780_000_000,
+				mapping: Object.fromEntries(
+					nodes.map((node, index) => [
+						node.id,
+						{
+							...node,
+							parent: nodes[index - 1]?.id ?? null,
+							children: nodes[index + 1] ? [nodes[index + 1]?.id] : [],
+						},
+					]),
+				),
+			} as ChatGptFetchResult["json"],
+		});
+		const list = [
+			makeListItem("chat-both", "2026-12-10T10:00:00Z"),
+			makeListItem("chat-june", "2026-06-15T10:00:00Z"),
+		];
+		const details = new Map([
+			[
+				"chat-june",
+				detail("chat-june", [message("june", "2026-06-15T09:00:00Z")]),
+			],
+			[
+				"chat-both",
+				detail("chat-both", [
+					message("both-old", "2026-07-01T09:00:00Z"),
+					message("both-new", "2026-12-10T09:00:00Z"),
+				]),
+			],
+		]);
+		const reads: string[] = [];
+		const searchApi = makePagingApi({
+			list: () => list,
+			detail: (id) => {
+				reads.push(id);
+				return details.get(id) ?? { status: 404, json: null };
+			},
+		});
+		const api: ChatGptApi = {
+			...searchApi,
+			fetch: (path, options) =>
+				path.startsWith("/conversations?")
+					? Promise.resolve({
+							status: 200,
+							json: {
+								items: inPrimary && path.includes("offset=0&") ? list : [],
+								total: inPrimary ? list.length : 0,
+							},
+						})
+					: searchApi.fetch(path, options),
+		};
+		const since = "2026-12-01T00:00:00Z";
+		const sync = async (
+			state: Record<string, unknown>,
+			timeRange?: { since: string },
+			extra: Partial<StreamDeps> = {},
+		): Promise<{ messages: unknown[]; state: Record<string, unknown> }> => {
+			const { deps, emitted, protocolMessages } = makeDeps(api, []);
+			await runStreams(
+				{
+					...deps,
+					api,
+					// What the runtime does with a start date.
+					isRecordSelected: (stream, record) =>
+						stream !== "messages" ||
+						timeRange === undefined ||
+						String(record.create_time) >= timeRange.since,
+					requested: new Map(
+						["conversations", "messages"].map((name) => [
+							name,
+							{ name, ...(timeRange ? { time_range: timeRange } : {}) },
+						]),
+					),
+					...extra,
+				},
+				state,
+				{ detailPacing: NO_DETAIL_WAITS },
+			);
+			const next = { ...state };
+			for (const m of protocolMessages) {
+				if (m.type === "STATE") next[m.stream] = m.cursor;
+			}
+			return {
+				messages: emitted
+					.filter((r) => r.stream === "messages")
+					.map((r) => String(r.data.id).split(":")[1]),
+				state: next,
+			};
+		};
+
+		const bounded = await sync({}, { since });
+		assert.deepEqual(bounded.messages, ["both-new"]);
+
+		const recoveryOnly = await sync(bounded.state, undefined, {
+			recoveryOnly: true,
+		});
+		assert.deepEqual(recoveryOnly.messages, []);
+
+		const widened = await sync(recoveryOnly.state);
+		assert.deepEqual([...widened.messages].sort(), [
+			"both-new",
+			"both-old",
+			"june",
+		]);
+
+		reads.length = 0;
+		const settled = await sync(widened.state);
+		assert.deepEqual(settled.messages, []);
+		assert.deepEqual(reads, [], "the next sync reads nothing again");
+
+		const narrowed = await sync(widened.state, { since });
+		assert.deepEqual(narrowed.messages, [], "a later start date reads nothing");
+	});
+}
