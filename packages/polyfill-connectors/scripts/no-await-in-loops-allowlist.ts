@@ -4463,7 +4463,8 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Read the cache on each attempt in turn to assert it never refetches or rebinds.",
-		},		{
+		},
+		{
 			path: "connectors/shopify/order-history-api.test.ts",
 			line: 867,
 			column: 3,
