@@ -571,17 +571,38 @@ test("session builders use first event when metadata timestamp is invalid", () =
 	}
 });
 
-test("buildRuleRecord: ellipsis fits within 4000 characters", () => {
+test("buildRuleRecord: a long rule is kept complete, not cut to a preview", () => {
+	const line = "x".repeat(5000);
 	const record = buildRuleRecord({
 		ruleset: "invented",
-		line: "x".repeat(5000),
+		line,
 		index: 0,
 		path: "/invented/example.rules",
 		mtime: 1,
 	});
-	assert.equal(typeof record.rule_text, "string");
-	assert.equal((record.rule_text as string).length, 4000);
-	assert.equal(record.rule_text, `${"x".repeat(3999)}…`);
+	assert.equal(record.rule_text, line);
+});
+
+test("buildPromptRecord/buildSkillRecord: long bodies are kept complete", () => {
+	const body = "y".repeat(30_000);
+	const prompt = buildPromptRecord({
+		fileName: "long.md",
+		meta: {},
+		body,
+		path: "/invented/long.md",
+		mtimeMs: 1000,
+	});
+	const skill = buildSkillRecord({
+		dirName: "long",
+		meta: {},
+		body,
+		path: "/invented/long/SKILL.md",
+		mtimeMs: 1000,
+	});
+	assert.equal(prompt.content, body);
+	assert.equal(skill.content, body);
+	assert.equal(prompt.id, "prompts:long.md");
+	assert.equal(skill.id, "skills:long");
 });
 
 test("epochToIso keeps the last four-digit year and supported fractions", () => {
