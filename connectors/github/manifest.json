@@ -9,7 +9,7 @@
 	},
 	"connector_key": "github",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-	"version": "0.7.14",
+	"version": "0.7.15",
 	"display_name": "GitHub",
 	"brand": {
 		"icon": "icon.svg",
@@ -842,7 +842,7 @@
 				"label": "Your recent activity",
 				"detail": "Event type, timestamp, and repository for each public activity event, limited to at most 300 events from the past 30 days."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
