@@ -896,7 +896,7 @@ for (const format of ["rows", "header-only", "empty"] as const) {
 			name: "Fixture checking",
 			raw_text: "Fixture checking",
 		};
-		const original = { since: "2025-01-02", until: "2025-02-01" };
+		const original = { since: "2024-12-02", until: "2025-02-01" };
 		let persisted: Record<string, unknown> = {
 			transactions: {
 				"fixture-account": {
@@ -983,7 +983,7 @@ for (const format of ["rows", "header-only", "empty"] as const) {
 		);
 		assert.equal(
 			replay.probe.events().find((event) => event.startsWith("submit:")),
-			"submit:01/02/2025",
+			"submit:12/02/2024",
 		);
 		assert.deepEqual(
 			replay.messages

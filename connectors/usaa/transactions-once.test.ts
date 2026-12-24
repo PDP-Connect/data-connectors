@@ -24,7 +24,7 @@ import {
 	openTransactionFingerprintCursor,
 	runTransactionsStream,
 } from "./index.ts";
-import { hashId } from "./parsers.ts";
+import { hashId, pairWithExport } from "./parsers.ts";
 import type { DashboardAccount, HydrationResult } from "./types.ts";
 
 // A refused export leaves its 45 s wait for a file behind. It must not hold
@@ -378,7 +378,7 @@ test("copies stored by an earlier version go away at the next sync, and older st
 		"2026-07-15 200000 EMPLOYER PAYROLL",
 	]);
 	const next = await one.sync(() => csv(PAY_CSV), [JULY, JANUARY_2025]);
-	assert.deepEqual(next.starts, ["07/10/2026"], "then only the overlap");
+	assert.deepEqual(next.starts, ["05/31/2026"], "then only the overlap");
 	assert.equal(one.rows().length, 3);
 });
 
@@ -425,6 +425,420 @@ test("the statement of a closed account with the same name keeps its transaction
 	const closed = { ...JULY, reference: "Fixture Checking *5555" };
 	await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [closed]);
 	assert.equal(one.rows().length, 4);
+});
+
+// ─── Pairing ─────────────────────────────────────────────────────────────
+
+/** An export that holds `rows` from the start it was asked for. */
+const exportOf =
+	(rows: readonly string[]) =>
+	(start: string): string => {
+		const [m, d, y] = start.split("/");
+		return csv(...rows.filter((row) => row.slice(0, 10) >= `${y}-${m}-${d}`));
+	};
+const bankStatement = (delivered: string, ...rows: string[]): Statement => ({
+	delivered,
+	lines: [
+		`Statement Closing Date ${delivered.slice(0, 6)}${delivered.slice(8)}`,
+		"TRANSACTIONS",
+		...rows,
+		"ENDING BALANCE",
+	],
+});
+
+for (const [name, before] of [
+	["already stored", true],
+	["on a new connection", false],
+] as const) {
+	test(`a file that starts later than asked loses no older statement row, ${name}`, async () => {
+		const one = owner();
+		if (before) {
+			one.saved.transactions["acct-1"] = { last_date: "2026-07-15" };
+			one.had(pdfRow("2025-06-09", -90_000, "RENT CHECK", "2025-06"));
+		}
+		const rent = bankStatement("06/30/2025", "06/09 RENT CHECK -$900.00");
+		const late = "2025-12-01,Grocer,GROCER,Food,-20.00,Posted";
+		for (let i = 0; i < 2; i += 1) {
+			await one.sync(() => csv(late, PAY_CSV), [rent]);
+			assert.deepEqual(one.rows(), [
+				"2025-06-09 -90000 RENT CHECK",
+				"2025-12-01 -2000 GROCER",
+				"2026-07-15 200000 EMPLOYER PAYROLL",
+			]);
+		}
+	});
+}
+
+const HOTEL = "2026-08-01,Hotel,HOTEL FINAL,Travel,-310.00,Posted";
+const GROCER_10 = "2026-08-10,Grocer,GROCER,Food,-20.00,Posted";
+const GROCER_18 = "2026-08-18,Grocer,GROCER,Food,-22.00,Posted";
+const AUGUST = bankStatement(
+	"08/19/2026",
+	"08/01 HOTEL FINAL -$310.00",
+	"08/10 GROCER -$20.00",
+	"08/18 GROCER -$22.00",
+);
+
+test("a transaction USAA adds under an older date is stored once", async () => {
+	const one = owner();
+	await one.sync(exportOf([GROCER_10]));
+	await one.sync(exportOf([GROCER_10, HOTEL, GROCER_18]), [AUGUST]);
+	assert.deepEqual(one.rows(), [
+		"2026-08-01 -31000 HOTEL FINAL",
+		"2026-08-10 -2000 GROCER",
+		"2026-08-18 -2200 GROCER",
+	]);
+});
+
+test("a transaction that never gets into the export is kept from the statement", async () => {
+	const one = owner();
+	await one.sync(exportOf([GROCER_10]));
+	await one.sync(exportOf([GROCER_10, GROCER_18]), [AUGUST]);
+	assert.equal(one.rows().length, 3);
+	assert.ok(one.rows().includes("2026-08-01 -31000 HOTEL FINAL"));
+});
+
+test("the two sources date a transaction differently at the first day of the export", async () => {
+	const one = owner();
+	await one.sync(
+		exportOf([
+			"2025-03-27,Before,BEFORE THE EXPORT,Other,-11.00,Posted",
+			"2025-03-28,First,FIRST DAY,Other,-12.00,Posted",
+			PAY_CSV,
+		]),
+		[
+			bankStatement(
+				"03/31/2025",
+				"03/28 BEFORE -$11.00",
+				"03/27 FIRST DAY OF IT -$12.00",
+			),
+		],
+	);
+	assert.deepEqual(one.rows(), [
+		"2025-03-28 -1100 BEFORE",
+		"2025-03-28 -1200 FIRST DAY",
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+	]);
+});
+
+test("after a break longer than the export reaches, nothing is stored twice", async () => {
+	const one = owner();
+	one.saved.transactions["acct-1"] = {
+		exported: { old: ["2024-11-01", -100] },
+		last_date: "2024-11-01",
+	};
+	const file = (start: string) =>
+		start === "09/17/2024" ? null : csv(COFFEE_CSV, PAY_CSV);
+	for (let i = 0; i < 2; i += 1) {
+		await one.sync(file, [JULY]);
+		assert.equal(one.rows().length, 2);
+	}
+});
+
+test("a file with an unreadable row does not end the one-time full read", async () => {
+	const one = owner();
+	one.saved.transactions["acct-1"] = { last_date: "2026-07-15" };
+	one.had(
+		pdfRow("2026-07-03", -450, "COFFEE SHOP 0042", "2026-07"),
+		pdfRow("2026-07-15", 200_000, "EMPLOYER PAYROLL", "2026-07"),
+	);
+	await one.sync(() => csv(PAY_CSV, "someday,X,X,X,-1.00,Posted"), [JULY]);
+	const { starts } = await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [JULY]);
+	assert.deepEqual(starts, [FULL_START]);
+	assert.deepEqual(one.rows(), [
+		"2026-07-03 -450 COFFEE SHOP 0042 AUSTIN",
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+	]);
+});
+
+/** The same seed gives the same cases. */
+function dice(seed: number) {
+	let a = seed;
+	const next = (): number => {
+		a = (a + 0x6d2b79f5) | 0;
+		let t = Math.imul(a ^ (a >>> 15), 1 | a);
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+		return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+	};
+	return {
+		chance: (p: number) => next() < p,
+		from: (low: number, high: number) =>
+			low + Math.floor(next() * (high - low + 1)),
+	};
+}
+
+const DAY = 24 * 3600 * 1000;
+const NOW = Date.parse("2026-08-20T12:00Z");
+const iso = (at: number): string => new Date(at).toISOString().slice(0, 10);
+
+/**
+ * One owner over six syncs, about 20 days apart. Some syncs are refused, read
+ * only part of the statements, or stop before the position is saved. The
+ * export file can start later than asked, and can get a row weeks late.
+ *
+ * `daily` repeats one amount every day with the same date in both sources.
+ * Otherwise one to three equal amounts fall on one day, at least 11 days from
+ * the next ones, and each statement row is dated up to five days away.
+ */
+async function generatedOwner(seed: number, daily: boolean): Promise<void> {
+	const { chance, from } = dice(seed);
+	const fileStart = chance(0.5) ? iso(NOW - from(60, 400) * DAY) : "";
+	const wasStoredTwice = !fileStart && chance(0.3);
+	const real: {
+		added: number;
+		cents: number;
+		day: string;
+		group: string;
+		n: number;
+		onStatement: string | null;
+	}[] = [];
+	for (const cents of daily ? [-290] : [-450, -2000, 200_000]) {
+		let at = NOW - from(daily ? 90 : 500, daily ? 120 : 540) * DAY;
+		while (at < NOW + 100 * DAY) {
+			const lacksStatement = !daily && chance(0.1);
+			for (let k = daily ? 1 : from(1, 3); k > 0; k -= 1) {
+				const shift = daily ? 0 : from(-5, 5);
+				real.push({
+					added: !daily && chance(0.15) ? at + from(1, 40) * DAY : at,
+					cents,
+					day: iso(at),
+					group: `${cents} ${iso(at)}`,
+					n: real.length,
+					onStatement: lacksStatement && k === 1 ? null : iso(at + shift * DAY),
+				});
+			}
+			at += (daily ? 1 : from(11, 40)) * DAY;
+		}
+	}
+	const money = (cents: number): string => (cents / 100).toFixed(2);
+	const one = owner();
+	const inExport = new Set<number>();
+	const inPosition = new Set<number>();
+	if (wasStoredTwice) {
+		const old = real.filter((t) => t.added <= NOW - 20 * DAY);
+		one.saved.transactions["acct-1"] = { last_date: old.at(-1)?.day };
+		one.had(
+			...old.flatMap((t) =>
+				t.onStatement && t.onStatement < iso(NOW - 25 * DAY)
+					? [
+							pdfRow(
+								t.onStatement,
+								t.cents,
+								`STATEMENT ${t.n} X`,
+								t.onStatement.slice(0, 7),
+							),
+						]
+					: [],
+			),
+		);
+	}
+	try {
+		for (let step = 0; step < 6; step += 1) {
+			const now = NOW + step * 20 * DAY;
+			mock.timers.setTime(now);
+			const isLast = step === 5;
+			const isRefused = !isLast && chance(0.2);
+			const isCut = !isLast && chance(0.2);
+			const lacksStatement = !isLast && chance(0.2);
+			const months = new Map<string, typeof real>();
+			for (const t of real) {
+				const month = t.onStatement?.slice(0, 7);
+				if (month && month < iso(now).slice(0, 7)) {
+					months.set(month, [...(months.get(month) ?? []), t]);
+				}
+			}
+			const read = [...months].filter(() => !(lacksStatement && chance(0.3)));
+			const position = structuredClone(one.saved.transactions);
+			await one.sync(
+				(start) => {
+					if (isRefused) {
+						return null;
+					}
+					const [m, d, y] = start.split("/");
+					const file = real.filter(
+						(t) =>
+							t.added <= now &&
+							t.day <= iso(now) &&
+							t.day >= `${y}-${m}-${d}` &&
+							t.day >= fileStart,
+					);
+					for (const { n } of file) {
+						inExport.add(n);
+						if (!isCut) {
+							inPosition.add(n);
+						}
+					}
+					return csv(
+						...file.map(
+							(t) =>
+								`${t.day},Shop,EXPORT ${t.n} X,Other,${money(t.cents)},Posted`,
+						),
+					);
+				},
+				read.map(([month, rows]) => {
+					const [year, m] = month.split("-").map(Number);
+					const [y, mm, dd] = iso(Date.UTC(year ?? 0, m ?? 0, 0)).split("-");
+					return bankStatement(
+						`${mm}/${dd}/${y}`,
+						...rows.map(
+							(t) =>
+								`${t.onStatement?.slice(5).replace("-", "/")} STATEMENT ${t.n} X ${money(t.cents)}`,
+						),
+					);
+				}),
+			);
+			if (isCut) {
+				one.saved.transactions = position;
+			}
+
+			const stored = [...one.store.values()].map((r) => {
+				const [, source, n] = String(r.original_description).match(
+					/^(\w+) (\d+) X$/,
+				) ?? ["", "", ""];
+				return { n: Number(n), source };
+			});
+			const exported = stored.filter((r) => r.source === "EXPORT");
+			assert.deepEqual(
+				exported.map((r) => r.n).sort((a, b) => a - b),
+				[...inExport].sort((a, b) => a - b),
+				`seed ${seed}, sync ${step}: every export row is stored`,
+			);
+			const onStatements = new Set(
+				read.flatMap(([, rows]) => rows.map((t) => t.n)),
+			);
+			const count = (group: string, has: (n: number) => boolean): number =>
+				real.filter((t) => t.group === group && has(t.n)).length;
+			for (const group of new Set(real.map((t) => t.group))) {
+				const have = stored.filter((r) => real[r.n]?.group === group).length;
+				const shown = Math.max(
+					count(group, (n) => inExport.has(n)),
+					count(group, (n) => onStatements.has(n)),
+				);
+				const label = `seed ${seed}, sync ${step}, ${group}`;
+				// While a statement is not read, a row beside it can pair with one
+				// of its export rows. It comes back when the statement is read.
+				if (!(daily && lacksStatement)) {
+					assert.ok(have >= shown, `${label}: ${have} of ${shown} stored`);
+				}
+				// The oldest rows of a failed sync can be out of reach for the next.
+				const isKnown =
+					count(group, (n) => inExport.has(n) && !inPosition.has(n)) === 0;
+				if (isKnown && !(isRefused || lacksStatement)) {
+					assert.equal(have, shown, `${label}: stored once`);
+				}
+			}
+		}
+	} finally {
+		mock.timers.setTime(NOW);
+	}
+}
+
+for (const [name, daily] of [
+	["equal amounts, dated up to five days apart", false],
+	["the same amount every day", true],
+] as const) {
+	test(`generated: nothing is missing or stored twice, ${name}`, async () => {
+		for (let seed = 1; seed <= 25; seed += 1) {
+			await generatedOwner(seed, daily);
+		}
+	});
+}
+
+test("generated: every row left out has an export row of its own", () => {
+	for (let seed = 1; seed <= 300; seed += 1) {
+		const { chance, from } = dice(seed);
+		const rows = (size: number) =>
+			Array.from({ length: size }, (_, i) => ({
+				amount: from(1, 2) * 100 * (chance(0.2) ? 1 : -1),
+				date: iso(NOW + from(0, 30) * DAY),
+				id: String(i),
+			}));
+		const statement = rows(from(0, 25));
+		const exported = rows(from(0, 25));
+		const paired = [
+			...pairWithExport(
+				statement,
+				exported.map((e) => [e.date, e.amount] as const),
+			).paired,
+		];
+		const owned = new Map<number, (typeof paired)[number]>();
+		const claim = (row: (typeof paired)[number], seen: Set<number>): boolean =>
+			exported.some((e, i) => {
+				const days = Math.abs(Date.parse(e.date) - Date.parse(row.date)) / DAY;
+				if (
+					seen.has(i) ||
+					days > 5 ||
+					Math.abs(e.amount) !== Math.abs(row.amount)
+				) {
+					return false;
+				}
+				seen.add(i);
+				const holder = owned.get(i);
+				if (holder && !claim(holder, seen)) {
+					return false;
+				}
+				owned.set(i, row);
+				return true;
+			});
+		assert.ok(
+			paired.every((row) => claim(row, new Set())),
+			`seed ${seed}`,
+		);
+	}
+});
+
+test("a purchase left out of the export is not taken for its refund", () => {
+	const row = (id: string, date: string, amount: number) => ({
+		amount,
+		date,
+		id,
+	});
+	const purchase = row("purchase", "2026-07-02", -2000);
+	const refund = row("refund", "2026-07-05", 2000);
+	const inExport = [["2026-07-03", 2000]] as const;
+	assert.deepEqual(
+		[...pairWithExport([purchase, refund], inExport).paired],
+		[refund],
+	);
+	assert.deepEqual(
+		[...pairWithExport([purchase], [["2026-07-02", 2000]]).paired],
+		[purchase],
+		"a source that shows the other sign is still paired",
+	);
+});
+
+// ─── Parser by account ───────────────────────────────────────────────────
+
+test("a bank statement whose only row has two dates keeps its sign", async () => {
+	const withdrawal = "01/09 01/08 ATM WITHDRAWAL -$40.00";
+	const stored = pdfRow("2025-01-09", -4000, "01/08 ATM WITHDRAWAL", "2025-01");
+	const one = owner();
+	one.had(stored);
+	await one.sync(() => null, [bankStatement("01/31/2025", withdrawal)]);
+	assert.deepEqual(one.rows(), ["2025-01-09 -4000 01/08 ATM WITHDRAWAL"]);
+
+	const closed = owner();
+	closed.had({ ...stored, id: "other" });
+	await closed.sync(
+		() => null,
+		[
+			{
+				delivered: "01/31/2025",
+				lines: [
+					"BEGINNING BALANCE $100.00",
+					"TRANSACTIONS",
+					withdrawal,
+					"ENDING BALANCE $60.00",
+				],
+				reference: "Old Account *5555",
+			},
+		],
+	);
+	assert.deepEqual(
+		[...new Set([...closed.store.values()].map((r) => r.amount))],
+		[-4000],
+		"also when the account is no longer on the dashboard",
+	);
 });
 
 // ─── Card statements ─────────────────────────────────────────────────────
@@ -557,7 +971,7 @@ test("a pending charge is stored only when it posts, even much later with anothe
 	const { starts } = await one.sync(() =>
 		csv("2026-08-01,Fuel Stop,FUEL STOP 77,Auto,-41.20,Posted", later),
 	);
-	assert.deepEqual(starts, ["07/27/2026"], "reads back to the hold");
+	assert.deepEqual(starts, ["06/17/2026"], "reads back past the hold");
 	assert.deepEqual(one.rows(), [
 		"2026-07-15 200000 EMPLOYER PAYROLL",
 		"2026-08-01 -4120 FUEL STOP 77",
@@ -572,7 +986,7 @@ test("a failed export keeps the day of the oldest hold", async () => {
 	);
 	await one.sync(() => null);
 	const { starts } = await one.sync(() => csv(HOLD));
-	assert.deepEqual(starts, ["07/27/2026"]);
+	assert.deepEqual(starts, ["06/17/2026"]);
 });
 
 test("a pending charge an earlier version stored goes away while it is still pending", async () => {

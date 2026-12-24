@@ -235,9 +235,10 @@ export interface BillingKv {
 
 /** Per-account incremental watermark entry in the transactions cursor. */
 export interface TransactionsAccountCursor {
-	/** The days the CSV export has been read for. The export is the source for
-	 *  these days; statements add the days outside them. */
-	export_read?: { from: string; to: string };
+	/** Date and amount of every stored transaction of this account that came from
+	 *  the CSV export, by record id. Statement rows are paired with these. A
+	 *  position without it is from before the pairing. */
+	exported?: Record<string, [date: string, amount: number]>;
 	last_date: string | null;
 	/** Date of the oldest row that was still pending. It is not stored until it
 	 *  posts, so the next export starts no later than this. */
@@ -317,6 +318,9 @@ export interface StatementTxnRecord {
 	original_description: string;
 	source: string;
 }
+
+/** The kinds of USAA statement, each with its own parser. */
+export type StatementKind = "credit_card" | "modern_checking";
 
 export interface ParseMetaOk {
 	closingMonth?: number;

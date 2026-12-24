@@ -112,7 +112,10 @@ const BACKFILL_DAYS_2Y = 2 * 365 * MS_PER_DAY;
 const BACKFILL_DAYS_1Y = 365 * MS_PER_DAY;
 const BACKFILL_DAYS_3MO = 90 * MS_PER_DAY;
 export const BACKFILL_17MO = 17 * DAYS_PER_MONTH * MS_PER_DAY;
-export const INCREMENTAL_OVERLAP_MS = 5 * MS_PER_DAY;
+/** USAA can add a transaction to the export weeks after its date. */
+export const INCREMENTAL_OVERLAP_MS = 45 * MS_PER_DAY;
+/** How far apart the export and a statement can date the same transaction. */
+const PAIR_MAX_DAYS = 5;
 
 // ─── Hash + URL helpers ──────────────────────────────────────────────────
 
@@ -815,6 +818,65 @@ export function parseCreditCardEra(
 	}
 	return Object.defineProperty(txns, "rejected", { value: rejected }) as
 		ParsedStatementTxn[] & { readonly rejected: number };
+}
+
+/**
+ * Find the statement rows of one account that the export has too. USAA words
+ * and dates the same transaction differently in the two, so a row pairs with an
+ * export row of the same amount at most `PAIR_MAX_DAYS` away, one to one,
+ * nearest dates first. Rows with the same sign pair before rows without it.
+ *
+ * `contested` rows also have an export row in reach, but it is or can be the
+ * one of another statement row. Another statement can change which one pairs.
+ */
+export function pairWithExport<
+	T extends { amount: number; date: string; id: string },
+>(
+	statementRows: readonly T[],
+	exportRows: Iterable<readonly [date: string, amount: number]>,
+): { contested: Set<T>; paired: Set<T> } {
+	const byAmount = new Map<number, { amount: number; date: string }[]>();
+	for (const [date, amount] of exportRows) {
+		const size = Math.abs(amount);
+		byAmount.set(size, [...(byAmount.get(size) ?? []), { amount, date }]);
+	}
+	const candidates = statementRows.flatMap((row) =>
+		(byAmount.get(Math.abs(row.amount)) ?? [])
+			.map((other) => ({
+				days:
+					Math.abs(Date.parse(row.date) - Date.parse(other.date)) / MS_PER_DAY,
+				other,
+				otherSign: row.amount === other.amount ? 0 : 1,
+				row,
+			}))
+			.filter(({ days }) => days <= PAIR_MAX_DAYS),
+	);
+	candidates.sort(
+		(a, b) =>
+			a.otherSign - b.otherSign ||
+			a.days - b.days ||
+			a.row.date.localeCompare(b.row.date) ||
+			a.other.date.localeCompare(b.other.date) ||
+			a.row.id.localeCompare(b.row.id),
+	);
+	const paired = new Set<T>();
+	const taken = new Set<object>();
+	const reach = new Map<object, number>();
+	for (const { other } of candidates) {
+		reach.set(other, (reach.get(other) ?? 0) + 1);
+	}
+	for (const { other, row } of candidates) {
+		if (!(paired.has(row) || taken.has(other))) {
+			paired.add(row);
+			taken.add(other);
+		}
+	}
+	const contested = new Set(
+		candidates
+			.filter(({ other }) => (reach.get(other) ?? 0) > 1)
+			.map(({ row }) => row),
+	);
+	return { contested, paired };
 }
 
 // ─── Check-number extraction (shared) ────────────────────────────────────

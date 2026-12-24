@@ -111,6 +111,7 @@ test("emitCsvTransactions: CSV with data rows but zero usable transactions emits
 	assert.doesNotMatch(msg, /0000|Test Checking|acct-raw/);
 	assert.deepEqual(result, {
 		dataRows: 2,
+		exported: {},
 		latest: null,
 		usableCount: 0,
 		malformedCsv: true,
@@ -139,7 +140,12 @@ test("emitCsvTransactions: header-only CSV reports no data rows by ordinal", asy
 	);
 	const msg = skips[0]?.type === "SKIP_RESULT" ? skips[0].message : "";
 	assert.match(msg, /CSV had no data rows for account 1\/1/);
-	assert.deepEqual(result, { dataRows: 0, latest: null, usableCount: 0 });
+	assert.deepEqual(result, {
+		dataRows: 0,
+		exported: {},
+		latest: null,
+		usableCount: 0,
+	});
 });
 
 test("emitCsvTransactions: a parseable CSV emits transactions and NO parse-loss SKIP_RESULT", async () => {
@@ -165,7 +171,14 @@ test("emitCsvTransactions: a parseable CSV emits transactions and NO parse-loss 
 	);
 	assert.deepEqual(
 		result,
-		{ dataRows: 2, latest: "2026-01-06", usableCount: 2 },
+		{
+			dataRows: 2,
+			exported: Object.fromEntries(
+				harness.emitted.map(({ data }) => [data.id, [data.date, data.amount]]),
+			),
+			latest: "2026-01-06",
+			usableCount: 2,
+		},
 		"returns parse outcome plus latest transaction date seen",
 	);
 });

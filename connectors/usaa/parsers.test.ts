@@ -898,7 +898,7 @@ test("fileUrlForPath: absolute path → file:// URL", () => {
 test("BACKFILL_17MO / INCREMENTAL_OVERLAP_MS: expected values", () => {
 	const MS_PER_DAY = 24 * 3600 * 1000;
 	assert.equal(BACKFILL_17MO, 17 * 30 * MS_PER_DAY);
-	assert.equal(INCREMENTAL_OVERLAP_MS, 5 * MS_PER_DAY);
+	assert.equal(INCREMENTAL_OVERLAP_MS, 45 * MS_PER_DAY);
 });
 
 // ─── Real-fixture gate (skipped if no local raw captures) ────────────────

@@ -189,7 +189,7 @@
 		{
 			"name": "transactions",
 			"required": true,
-			"description": "USAA transactions. Primary key is a stable synthetic hash of (account_id, date, amount, original_description, ordinal-within-tuple) because USAA's CSV export does not expose transaction IDs. Amounts are in cents (integer, signed): money out is negative. Transactions come from two provenances: the 18-month CSV export (`source: 'csv_export'`) and parsed statement PDFs for older history (`source: 'pdf_statement_<YYYY-MM>'`). A day the export covers comes from the export only, so a transaction that is in both is stored once. A pending transaction is stored when it posts.",
+			"description": "USAA transactions. Primary key is a stable synthetic hash of (account_id, date, amount, original_description, ordinal-within-tuple) because USAA's CSV export does not expose transaction IDs. Amounts are in cents (integer, signed): money out is negative. Transactions come from two provenances: the 18-month CSV export (`source: 'csv_export'`) and parsed statement PDFs for older history (`source: 'pdf_statement_<YYYY-MM>'`). A statement row is stored only when the export has no row with the same amount within five days, so a transaction that is in both is stored once. A pending transaction is stored when it posts.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
