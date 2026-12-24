@@ -148,6 +148,28 @@ test("contribution summary requires the full rolling year and three complete pri
 	assert.equal(snapshot?.yearTotals[0]?.year, 2026);
 });
 
+test("this year's total counts this year's days, not the last twelve months", () => {
+	const once = (from: string, to: string) =>
+		calendarDays(from, to).map((day) => ({ ...day, count: 1 }));
+	const snapshot = buildContributionSnapshot(
+		[
+			{ days: once("2025-03-02", "2026-03-01"), total: 365, year: 2026 },
+			...[2025, 2024, 2023].map((year) => {
+				const days = once(`${year}-01-01`, `${year}-12-31`);
+				return { days, total: days.length, year };
+			}),
+		],
+		"2026-03-01T12:00:00Z",
+	);
+	assert.equal(snapshot?.totalContributionsLastYear, 365);
+	assert.deepEqual(snapshot?.yearTotals, [
+		{ total: 60, year: 2026 },
+		{ total: 365, year: 2025 },
+		{ total: 366, year: 2024 },
+		{ total: 365, year: 2023 },
+	]);
+});
+
 test("the rolling contribution graph may end on the viewer's date, the day before the UTC date", async () => {
 	// A scrubbed GitHub profile graph, saved at 2026-12-03T00:18Z by a viewer
 	// in America/Toronto: GitHub drew it through 2026-12-02, the viewer's date,

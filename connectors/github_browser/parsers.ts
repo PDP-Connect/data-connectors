@@ -1233,7 +1233,17 @@ export function buildContributionSnapshot(
 				? { count: topDay.count, date: topDay.date }
 				: null,
 		totalContributionsLastYear: latestYearGraph.total,
-		yearTotals: graphs.map(({ total, year }) => ({ total, year })),
+		// The first graph covers the last twelve months, so its own total also
+		// counts the end of the year before.
+		yearTotals: graphs.map(({ total, year }, index) => ({
+			total:
+				index === 0
+					? days
+							.filter((day) => day.date.startsWith(`${year}-`))
+							.reduce((sum, day) => sum + day.count, 0)
+					: total,
+			year,
+		})),
 	};
 }
 

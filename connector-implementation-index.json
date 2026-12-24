@@ -12840,7 +12840,7 @@
 					{
 						"name": "contributions",
 						"required": true,
-						"description": "One legacy aggregate of contribution days and available summaries. Missing or blocked year views retain readable days without completion; completion requires all four views.",
+						"description": "One legacy aggregate of contribution days and available summaries. The snapshot is saved only when all four year views could be read; otherwise nothing is saved in that run and the last snapshot stays.",
 						"display": {
 							"label": "Your GitHub contributions",
 							"detail": "Your contribution days and yearly summaries, as shown on your profile page."
@@ -12942,7 +12942,7 @@
 						"description": "One legacy aggregate snapshot of authored issues and pull requests. Each type completes after exactly min(stable total_count, 1000) valid distinct items; totals above 1000 describe a bounded search window. Otherwise the snapshot and checkpoint are withheld.",
 						"display": {
 							"label": "Your GitHub issues and pull requests",
-							"detail": "A snapshot of the issues and pull requests you have written. GitHub search shows at most 1000 of each type."
+							"detail": "A snapshot of the issues and pull requests you have written in public repositories. GitHub search shows at most 1000 of each type."
 						},
 						"semantics": "mutable_state",
 						"schema": {
