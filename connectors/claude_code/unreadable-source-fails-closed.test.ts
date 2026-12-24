@@ -34,6 +34,7 @@ const RUNNING_AS_ROOT =
 	typeof process.getuid === "function" && process.getuid() === 0;
 
 async function runSkills(home: string): Promise<{
+	done: string | undefined;
 	records: number;
 	states: number;
 	unreadable: number;
@@ -59,6 +60,7 @@ async function runSkills(home: string): Promise<{
 		},
 	});
 	return {
+		done: result.messages.find((m) => m.type === "DONE")?.status,
 		records: result.messages.filter(
 			(m) => m.type === "RECORD" && m.stream === "skills",
 		).length,
@@ -130,11 +132,8 @@ test("a genuinely missing skills directory is still an honest empty enumeration"
 
 		const outcome = await runSkills(home);
 
-		// The distinction that matters: absence is NOT reported as a source
-		// failure. (Verified against the unmodified connector, an absent skills
-		// directory also produces no STATE — the stream is simply not exercised.
-		// This guard must not change that; it must only stop an UNREADABLE
-		// directory from checkpointing.)
+		assert.equal(outcome.done, "succeeded");
+		assert.equal(outcome.states, 1);
 		assert.equal(
 			outcome.unreadable,
 			0,
