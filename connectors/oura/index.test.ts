@@ -1536,7 +1536,9 @@ async function syncActivity(
 	rows: Array<{ day: string; id: string }>,
 	streams?: readonly StreamScope[],
 ) {
-	const { ctx, messages, records } = makeContext({ state, streams });
+	const { ctx, messages, records } = makeContext(
+		streams ? { state, streams } : { state },
+	);
 	const requested = await withOuraPages(
 		[{ data: rows, next_token: null }],
 		async (urls) => {
