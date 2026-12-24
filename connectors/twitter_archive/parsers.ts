@@ -60,6 +60,11 @@ function unwrapObject<T>(raw: unknown, key: string): T | null {
 		: null;
 }
 
+/** The text X archived for a post, which writes `&`, `<` and `>` as codes. */
+export function archivedText(t: TweetShape | null): string | null {
+	return t?.full_text ?? t?.text ?? null;
+}
+
 /**
  * Build a single `tweets`-stream record from an unwrapped TweetShape.
  * Returns null when the row or its creation timestamp is unreadable.
@@ -71,7 +76,11 @@ export function buildTweetRecord(t: TweetShape | null): TweetOut | null {
 	}
 	return {
 		id: t.id_str || t.id || null,
-		text: t.full_text ?? t.text ?? null,
+		text:
+			archivedText(t)
+				?.replaceAll("&lt;", "<")
+				.replaceAll("&gt;", ">")
+				.replaceAll("&amp;", "&") ?? null,
 		created_at: createdAt,
 		favorite_count: toIntOrNull(t.favorite_count),
 		retweet_count: toIntOrNull(t.retweet_count),
@@ -91,6 +100,9 @@ export function buildTweetRecord(t: TweetShape | null): TweetOut | null {
 
 // The end of a cut post: an ellipsis, then any links X added after it.
 const CUT_POST_RE = /^([\s\S]*\S)\s*…(?:\s+https?:\/\/\S+)*\s*$/;
+// X cuts at 280 characters and counts some, such as Chinese ones, as two. A
+// shorter text that ends in an ellipsis was written that way.
+const MIN_CUT_LENGTH = 100;
 const REPLY_NAMES_RE = /^(?:@\w+ )+/;
 const SHORT_LINK_RE = /https?:\/\/t\.co\/[A-Za-z0-9]+/g;
 
@@ -157,21 +169,17 @@ export class LongTextMatcher {
 		const names = record.in_reply_to_status_id
 			? (REPLY_NAMES_RE.exec(cut)?.[0] ?? "")
 			: "";
+		const body = cut.slice(names.length);
+		if (body.length < MIN_CUT_LENGTH) {
+			return;
+		}
 		const urls = (
 			Array.isArray(tweet?.entities?.urls) ? tweet.entities.urls : []
 		) as ({ expanded_url?: unknown; url?: unknown } | null)[];
-		// Posts escape these three characters; full texts do not.
 		const opening = expandLinks(
-			cut
-				.slice(names.length)
-				.replaceAll("&lt;", "<")
-				.replaceAll("&gt;", ">")
-				.replaceAll("&amp;", "&"),
+			body,
 			urls.map((url) => [url?.url, url?.expanded_url]),
 		);
-		if (!opening) {
-			return;
-		}
 		const second = record.created_at.slice(0, 19);
 		const fits = (this.#bySecond.get(second) ?? []).filter(
 			(long) =>

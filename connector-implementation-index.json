@@ -29162,6 +29162,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"archive_incomplete": "Some files of the export archive are missing",
 					"archive_malformed": "The export archive could not be read",
 					"archive_unreadable_rows": "Some export entries could not be read",
 					"archive_not_found": "We couldn't find an export archive to read",

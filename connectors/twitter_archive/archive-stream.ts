@@ -16,8 +16,13 @@
 // current element, not by source byte size. This mirrors the apple_health
 // streaming-XML reference shape.
 
-import { createReadStream, existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import {
+	createReadStream,
+	existsSync,
+	readdirSync,
+	readFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { JSONParser } from "@streamparser/json";
 
 // 64 KB read buffer balances memory against syscalls on large archives,
@@ -156,6 +161,17 @@ function* drain(pending: unknown[]): Generator<unknown> {
 	pending.length = 0;
 }
 
+/** The part number in `<name>.js` (0) or `<name>-part<N>.js`, else null. */
+function partNumber(file: string, name: string): number | null {
+	if (file === `${name}.js`) {
+		return 0;
+	}
+	const part = file.startsWith(`${name}-part`)
+		? /^\d+(?=\.js$)/.exec(file.slice(`${name}-part`.length))
+		: null;
+	return part ? Number(part[0]) : null;
+}
+
 /**
  * The files that hold one kind of data. A large archive splits it into
  * `<name>.js`, `<name>-part1.js`, `<name>-part2.js`, …
@@ -167,18 +183,64 @@ export function archiveFiles(importDir: string, name: string): string[] {
 	}
 	const parts: { file: string; part: number }[] = [];
 	for (const file of readdirSync(dataDir)) {
-		if (file === `${name}.js`) {
-			parts.push({ file, part: 0 });
-		} else if (file.startsWith(`${name}-part`)) {
-			const part = /^\d+(?=\.js$)/.exec(file.slice(`${name}-part`.length));
-			if (part) {
-				parts.push({ file, part: Number(part[0]) });
-			}
+		const part = partNumber(file, name);
+		if (part !== null) {
+			parts.push({ file, part });
 		}
 	}
 	return parts
 		.sort((a, b) => a.part - b.part)
 		.map(({ file }) => join(dataDir, file));
+}
+
+/**
+ * The names of the data files that an archive lists in `data/manifest.js` as
+ * having entries. Empty when there is no readable list.
+ */
+function listedFiles(importDir: string): string[] {
+	try {
+		const text = readFileSync(join(importDir, "data", "manifest.js"), "utf8");
+		const { dataTypes } = JSON.parse(text.slice(text.indexOf("{"))) as {
+			dataTypes: Record<
+				string,
+				{ files?: { count?: unknown; fileName?: unknown }[] }
+			>;
+		};
+		return Object.values(dataTypes)
+			.flatMap((type) => type.files ?? [])
+			.filter((file) => Number(file.count) !== 0)
+			.map((file) => basename(String(file.fileName)));
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * The files that an archive should have for these kinds of data but that are
+ * not there: those it lists, and the first gap in the part numbers.
+ */
+export function missingArchiveFiles(
+	importDir: string,
+	names: readonly string[],
+): string[] {
+	const listed = listedFiles(importDir);
+	return names.flatMap((name) => {
+		const present = new Set(
+			archiveFiles(importDir, name).map((path) => basename(path)),
+		);
+		const missing = new Set(
+			listed.filter(
+				(file) => partNumber(file, name) !== null && !present.has(file),
+			),
+		);
+		const gap = [...present].findIndex(
+			(file, index) => partNumber(file, name) !== index,
+		);
+		if (gap >= 0) {
+			missing.add(gap === 0 ? `${name}.js` : `${name}-part${gap}.js`);
+		}
+		return [...missing];
+	});
 }
 
 /** Every entry of several archive files, in file order. */

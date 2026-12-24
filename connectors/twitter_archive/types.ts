@@ -63,6 +63,8 @@ export interface DMEntry {
 }
 
 export interface StreamState {
+	/** Tweets already sent with X's codes for `&`, `<` and `>` decoded. */
+	decoded_ids?: string[];
 	/** Tweets already sent with the full text of a long post. */
 	full_text_ids?: string[];
 	last_created_at?: string;
