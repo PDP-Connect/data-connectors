@@ -160,6 +160,25 @@ function stubFetchByPath(
 	};
 }
 
+/** Answers the re-read that follows a finished forward walk with an empty page,
+ *  without passing it on: the tests that use this count the walk's requests. */
+function answerRereadEmpty(inner: typeof globalThis.fetch): typeof fetch {
+	let walkedForward = false;
+	return (async (input: RequestInfo | URL) => {
+		const url = new URL(typeof input === "string" ? input : input.toString());
+		const forward = url.searchParams.has("after_id");
+		if (walkedForward && url.pathname.endsWith("/messages") && !forward) {
+			return new Response(
+				JSON.stringify({ response: { count: 0, messages: [] } }),
+				{ status: 200 },
+			);
+		}
+		const response = await inner(input);
+		walkedForward = forward && response.ok;
+		return response;
+	}) as typeof globalThis.fetch;
+}
+
 /** Route by call ORDER for group-messages page fetches (after the initial
  *  `/groups` list fetch, which is always answered with a single group). */
 function stubGroupWalk(opts: {
@@ -171,7 +190,7 @@ function stubGroupWalk(opts: {
 } {
 	const original = globalThis.fetch;
 	let messageFetchCount = 0;
-	globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+	globalThis.fetch = answerRereadEmpty(((input: RequestInfo | URL): Promise<Response> => {
 		const url = new URL(typeof input === "string" ? input : input.toString());
 		if (url.pathname === "/v3/groups") {
 			return Promise.resolve(
@@ -189,7 +208,7 @@ function stubGroupWalk(opts: {
 		return Promise.resolve(
 			new Response(JSON.stringify(page?.body), { status: page?.status ?? 200 }),
 		);
-	}) as typeof globalThis.fetch;
+	}) as typeof globalThis.fetch);
 	return {
 		fetchCount: () => messageFetchCount,
 		restore: () => {
@@ -535,7 +554,7 @@ function stubGroupWalkPastOldCap(
 	const totalPages = OLD_CAP + pageCountBeyondCap;
 	let messageFetchCount = 0;
 	const original = globalThis.fetch;
-	globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+	globalThis.fetch = answerRereadEmpty(((input: RequestInfo | URL): Promise<Response> => {
 		const url = new URL(typeof input === "string" ? input : input.toString());
 		if (url.pathname === "/v3/groups") {
 			return Promise.resolve(
@@ -560,7 +579,7 @@ function stubGroupWalkPastOldCap(
 				{ status: 200 },
 			),
 		);
-	}) as typeof globalThis.fetch;
+	}) as typeof globalThis.fetch);
 	return {
 		fetchCount: () => messageFetchCount,
 		totalPages,
@@ -767,7 +786,7 @@ function stubFirstFetchStatus(
 	const original = globalThis.fetch;
 	const responseInit =
 		firstFetchStatus === 429 ? { headers: { "retry-after": "0" } } : {};
-	globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+	globalThis.fetch = answerRereadEmpty(((input: RequestInfo | URL): Promise<Response> => {
 		const url = new URL(typeof input === "string" ? input : input.toString());
 		if (url.pathname === "/v3/groups") {
 			return Promise.resolve(
@@ -801,7 +820,7 @@ function stubFirstFetchStatus(
 				},
 			),
 		);
-	}) as typeof globalThis.fetch;
+	}) as typeof globalThis.fetch);
 	return {
 		fetchCount: () => messageFetchCount,
 		restore: () => {
@@ -1438,5 +1457,264 @@ test("forward malformed null preserves valid-prefix emission before failed outco
 		assert.equal(walk.fetchCount(), 1);
 	} finally {
 		walk.restore();
+	}
+});
+
+// ─── Likes and edits on messages that are already stored ────────────────────
+
+/** One group whose messages the test can change between runs. Answers
+ *  `before_id` and `after_id` the way GroupMe documents them. */
+function stubLiveGroup(messages: Record<string, unknown>[]): {
+	requests: URLSearchParams[];
+	restore: () => void;
+} {
+	const original = globalThis.fetch;
+	const requests: URLSearchParams[] = [];
+	globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+		const url = new URL(typeof input === "string" ? input : input.toString());
+		if (url.pathname === "/v3/groups") {
+			return Promise.resolve(
+				new Response(JSON.stringify({ response: [group()] }), { status: 200 }),
+			);
+		}
+		requests.push(url.searchParams);
+		const limit = Number(url.searchParams.get("limit"));
+		const after = url.searchParams.get("after_id");
+		const before = url.searchParams.get("before_id");
+		const position = (id: string) => messages.findIndex((m) => m.id === id);
+		const page =
+			after === null
+				? messages
+						.slice(0, before === null ? undefined : position(before))
+						.slice(-limit)
+						.reverse()
+				: messages.slice(position(after) + 1).slice(0, limit);
+		return Promise.resolve(
+			new Response(
+				JSON.stringify({
+					response: { count: messages.length, messages: page },
+				}),
+				{ status: 200 },
+			),
+		);
+	}) as typeof globalThis.fetch;
+	return {
+		requests,
+		restore: () => {
+			globalThis.fetch = original;
+		},
+	};
+}
+
+/** One sync through `collect()`; returns what it sent and the next state. */
+async function syncOnce(
+	state: Record<string, unknown>,
+	options: {
+		since?: string;
+		uploader?: (url: string) => Promise<{
+			blob_id: string;
+			mime_type: string;
+			sha256: string;
+			size_bytes: number;
+		}>;
+	} = {},
+): Promise<{
+	attachments: RecordData[];
+	messages: RecordData[];
+	state: Record<string, unknown>;
+}> {
+	const harness = makeRecordingEmit(validateRecord);
+	const streams: StreamScope[] = [
+		{
+			name: "group_messages",
+			...(options.since ? { time_range: { since: options.since } } : {}),
+		},
+		{ name: "attachments" },
+	];
+	await collect(
+		{
+			assist: () => Promise.resolve("asst_test"),
+			capture: null,
+			completeAssistance: () => Promise.resolve(),
+			credentials: { GROUPME_ACCESS_TOKEN: TOKEN },
+			detailGaps: [],
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			emittedAt: "2026-08-09T00:00:00.000Z",
+			progress: () => Promise.resolve(),
+			requestDetailGapPage: () => Promise.resolve([]),
+			requested: new Map(streams.map((s) => [s.name, s])),
+			scope: { streams },
+			sendInteraction: () =>
+				Promise.resolve({
+					request_id: "int_test",
+					status: "cancelled" as const,
+					type: "INTERACTION_RESPONSE" as const,
+				}),
+			state,
+		} as CollectContext,
+		options.uploader ? { uploader: options.uploader } : {},
+	);
+	const next = { ...state };
+	for (const message of harness.protocolMessages) {
+		if (message.type === "STATE") {
+			next[message.stream] = message.cursor;
+		}
+	}
+	const sent = (stream: string) =>
+		harness.emitted
+			.filter((r) => r.stream === stream)
+			.map((r) => r.data as RecordData);
+	return {
+		attachments: sent("attachments"),
+		messages: sent("group_messages"),
+		state: next,
+	};
+}
+
+test("likes added after a message was stored arrive on the next sync", async () => {
+	const messages = Array.from({ length: 3 }, (_, i) =>
+		groupMessage({ id: `m-${String(i)}`, created_at: 1_700_000_100 + i }),
+	);
+	const server = stubLiveGroup(messages);
+	try {
+		const first = await syncOnce({});
+		assert.equal(first.messages.length, 3);
+
+		// The newest message is the resume point itself: it must be re-read too.
+		messages[2] = { ...messages[2], favorited_by: ["u1", "u2", "u3"] };
+		messages.push(groupMessage({ id: "m-3", created_at: 1_700_000_200 }));
+		const second = await syncOnce(first.state);
+		assert.deepEqual(
+			second.messages.map((m) => [m.id, m.like_count]),
+			[
+				["m-3", 0],
+				["m-2", 3],
+			],
+			"the new message and the liked one, nothing unchanged",
+		);
+
+		server.requests.length = 0;
+		const third = await syncOnce(second.state);
+		assert.deepEqual(third.messages, [], "a quiet group sends nothing");
+		assert.equal(server.requests.length, 2, "one request more per group");
+	} finally {
+		server.restore();
+	}
+});
+
+test("the re-read covers the 100 messages before the new ones, however many are new", async () => {
+	const messages = Array.from({ length: 150 }, (_, i) =>
+		groupMessage({ id: `m-${String(i)}`, created_at: 1_700_000_100 + i }),
+	);
+	const server = stubLiveGroup(messages);
+	try {
+		const first = await syncOnce({});
+		for (const old of [49, 50, 149]) {
+			messages[old] = { ...messages[old], favorited_by: ["u1"] };
+		}
+		for (let i = 150; i < 400; i += 1) {
+			messages.push(
+				groupMessage({ id: `m-${String(i)}`, created_at: 1_700_000_100 + i }),
+			);
+		}
+		const second = await syncOnce(first.state);
+		assert.equal(second.messages.length, 252);
+		assert.deepEqual(
+			second.messages.filter((m) => m.like_count === 1).map((m) => m.id),
+			["m-149", "m-50"],
+			"message 49 is older than the re-read reaches",
+		);
+	} finally {
+		server.restore();
+	}
+});
+
+test("a re-read picture message keeps its saved picture and is not downloaded again", async () => {
+	const picture = (name: string) => ({
+		attachments: [{ type: "image", url: `https://i.groupme.com/${name}` }],
+	});
+	const messages = [
+		groupMessage({ id: "m-0", ...picture("a.jpg") }),
+		groupMessage({ id: "m-1", ...picture("b.jpg") }),
+	];
+	const downloads: string[] = [];
+	const uploader = (url: string) => {
+		downloads.push(url);
+		return Promise.resolve({
+			blob_id: `blob-of-${url}`,
+			mime_type: "image/jpeg",
+			sha256: "a".repeat(64),
+			size_bytes: 4,
+		});
+	};
+	const server = stubLiveGroup(messages);
+	try {
+		const first = await syncOnce({}, { uploader });
+		assert.equal(downloads.length, 2);
+
+		const quiet = await syncOnce(first.state, { uploader });
+		assert.deepEqual(quiet.messages, []);
+
+		messages[0] = { ...messages[0], favorited_by: ["u1"] };
+		const second = await syncOnce(quiet.state, { uploader });
+		assert.equal(downloads.length, 2, "no picture is downloaded again");
+		assert.deepEqual(second.attachments, []);
+		assert.equal(second.messages.length, 1);
+		assert.equal(second.messages[0]?.like_count, 1);
+		assert.deepEqual(second.messages[0]?.attachments, [
+			{
+				type: "image",
+				url: "https://i.groupme.com/a.jpg",
+				name: null,
+				blob_id: "blob-of-https://i.groupme.com/a.jpg",
+			},
+		]);
+	} finally {
+		server.restore();
+	}
+});
+
+test("a stored picture message whose saved picture is not known is left as it is", async () => {
+	const messages = [
+		groupMessage({
+			id: "m-0",
+			attachments: [{ type: "image", url: "https://i.groupme.com/a.jpg" }],
+		}),
+		groupMessage({ id: "m-1", favorited_by: ["u1"] }),
+	];
+	const server = stubLiveGroup(messages);
+	try {
+		// State as an earlier version saved it: a position, no picture ids.
+		const run = await syncOnce({
+			group_messages: { cursors: { "group-1": "m-1" }, fingerprints: {} },
+		});
+		assert.deepEqual(
+			run.messages.map((m) => m.id),
+			["m-1"],
+			"sending m-0 without its picture would erase the stored reference",
+		);
+	} finally {
+		server.restore();
+	}
+});
+
+test("the re-read stays inside a requested start date", async () => {
+	const messages = [
+		groupMessage({ id: "m-0", created_at: 1_700_000_000 }),
+		groupMessage({ id: "m-1", created_at: 1_700_000_100 }),
+	];
+	const server = stubLiveGroup(messages);
+	try {
+		const run = await syncOnce(
+			{ group_messages: { cursors: { "group-1": "m-1" }, fingerprints: {} } },
+			{ since: new Date(1_700_000_050_000).toISOString() },
+		);
+		assert.deepEqual(
+			run.messages.map((m) => m.id),
+			["m-1"],
+		);
+	} finally {
+		server.restore();
 	}
 });
