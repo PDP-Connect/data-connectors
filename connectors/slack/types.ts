@@ -142,7 +142,7 @@ export interface SlackDataBlob {
 		threads_restricted_to?: { type?: string };
 	};
 	purpose?: { value?: string; creator?: string; last_set?: number };
-	reactions?: SlackReaction[];
+	reactions?: { name?: string; count?: number; users?: string[] }[];
 	real_name?: string;
 	reply_count?: number;
 	reply_users?: string[];
@@ -217,11 +217,7 @@ export interface TimeRangeLike {
 }
 
 /** One emoji on a message. Slack may list fewer `users` than `count`. */
-export interface SlackReaction {
-	count?: number;
-	name?: string;
-	users?: string[];
-}
+export type SlackReaction = NonNullable<SlackDataBlob["reactions"]>[number];
 
 // ─── Slack Web API response shapes (direct-API gap streams) ────────────
 // stars/user_groups/reminders/dm_read_states are not producible from the

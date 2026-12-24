@@ -65,8 +65,13 @@ export function archiveHoldsOtherAccount(
 			.prepare(
 				"SELECT DISTINCT TEAM_ID AS teamId, USER_ID AS userId FROM WORKSPACE",
 			)
-			.all() as unknown as SlackAccount[];
-		return rows.some((row) => slackAccountKey(row) !== accountKey);
+			.iterate() as Iterable<unknown> as Iterable<SlackAccount>;
+		for (const row of rows) {
+			if (slackAccountKey(row) !== accountKey) {
+				return true;
+			}
+		}
+		return false;
 	});
 }
 
@@ -86,13 +91,13 @@ export function channelsOwedInFull(
 		if (!hasTable(db, "CHUNK")) {
 			return [];
 		}
-		const ids = (sql: string): Set<unknown> =>
-			new Set(
-				db
-					.prepare(sql)
-					.all()
-					.map((row) => row.id),
-			);
+		const ids = (sql: string): Set<unknown> => {
+			const found = new Set<unknown>();
+			for (const row of db.prepare(sql).iterate()) {
+				found.add(row.id);
+			}
+			return found;
+		};
 		const finished = ids(
 			"SELECT DISTINCT CHANNEL_ID AS id FROM CHUNK WHERE TYPE_ID = 0 AND FINAL = 1",
 		);
