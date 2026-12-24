@@ -1,6 +1,8 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ReadSince } from "../../packages/polyfill-connectors/src/start-date.ts";
+
 // Shapes for the Slack connector. Extracted from index.ts so parsers.ts
 // and tests can import them without pulling in the slackdump subprocess
 // runtime entry.
@@ -38,7 +40,7 @@ export interface SlackdumpRunResult {
 	stdout: string;
 }
 
-export interface MessagesState {
+export interface MessagesState extends ReadSince {
 	/** Team and user this position belongs to (`slackAccountKey`). */
 	account?: string;
 	archive_dir?: string;

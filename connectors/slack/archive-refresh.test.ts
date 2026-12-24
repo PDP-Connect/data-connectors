@@ -113,6 +113,8 @@ interface Harness {
 		listed?: string[];
 		resources?: string[];
 		refreshSql?: string;
+		/** Start date of `messages`. */
+		since?: string;
 		state?: Record<string, unknown>;
 		streams?: string[];
 	}) => Promise<{ messages: EmittedMessage[]; stderr: string }>;
@@ -210,6 +212,9 @@ async function withHarness(body: (h: Harness) => Promise<void>): Promise<void> {
 							streams: (options.streams ?? ["messages"]).map((name) => ({
 								name,
 								...(options.resources ? { resources: options.resources } : {}),
+								...(options.since && name === "messages"
+									? { time_range: { since: options.since } }
+									: {}),
 							})),
 						},
 						...(options.detailGaps ? { detail_gaps: options.detailGaps } : {}),
@@ -1054,5 +1059,91 @@ test("an unfinished channel Slack no longer lists is said without promising anot
 		assert.doesNotMatch(spoken, /The next sync tries again/);
 		assert.deepEqual(messageCoverage(messages), [1, 1]);
 		assert.deepEqual(gapMessages(messages), []);
+	});
+});
+
+test("reading everything again does not bring back a deleted or edited message", async () => {
+	await withHarness(async (h) => {
+		const edited = ts(5);
+		const deleted = ts(4);
+		await h.seed(
+			h.baseArchive,
+			OWN +
+				C1 +
+				messageSql("C1", edited, 1, said("before the edit")) +
+				messageSql("C1", deleted, 1, said("before the deletion")) +
+				chunkSql(3, "C1") +
+				messageSql("C1", edited, 3, said("after the edit")) +
+				messageSql("C1", deleted, 3, {
+					hidden: true,
+					subtype: "tombstone",
+					text: "This message was deleted.",
+					type: "message",
+					user: "USLACKBOT",
+				}),
+		);
+		await h.seed(
+			join(h.workspaceDir, "archive-scoped", "missed"),
+			OWN +
+				C1 +
+				messageSql("C1", edited, 1, said("before the edit")) +
+				messageSql("C1", deleted, 1, said("before the deletion")) +
+				chunkSql(2, "C2") +
+				channelSql("C2", 2) +
+				messageSql("C2", ts(3), 2, said("missed channel")),
+		);
+		const env = { PDPP_SLACK_SKIP_SLACKDUMP: "1" };
+		const first = await h.run({
+			env,
+			state: { messages: { observed_channel_ids: ["C1", "C2"] } },
+		});
+		const state = nextState(first.messages);
+		const settled = await h.run({ env, state });
+		assert.deepEqual(texts(settled.messages), []);
+
+		// The position of an older version does not say which start date it had.
+		const { read_since: _none, ...older } = state.messages as Record<
+			string,
+			unknown
+		>;
+		const again = await h.run({ env, state: { messages: older } });
+		assert.match(progressTexts(again.messages), /Reading everything again/);
+		const sent = texts(again.messages);
+		assert.ok(sent.includes("missed channel"));
+		assert.ok(sent.includes("after the edit"));
+		assert.ok(!sent.includes("before the edit"));
+		assert.ok(!sent.includes("before the deletion"));
+	});
+});
+
+test("after an earlier or removed start date, the older messages arrive, once", async () => {
+	await withHarness(async (h) => {
+		await h.seed(
+			h.baseArchive,
+			OWN +
+				C1 +
+				messageSql("C1", ts(20), 1, said("old")) +
+				messageSql("C1", ts(2), 1, said("new")),
+		);
+		const isoDaysAgo = (days: number): string =>
+			new Date((NOW_S - days * DAY_S) * 1000).toISOString();
+		const first = await h.run({ since: isoDaysAgo(10) });
+		assert.deepEqual(texts(first.messages), ["new"]);
+
+		const later = await h.run({
+			since: isoDaysAgo(1),
+			state: nextState(first.messages),
+		});
+		assert.deepEqual(texts(later.messages), []);
+
+		const reactionsOnly = await h.run({
+			state: nextState(later.messages),
+			streams: ["reactions"],
+		});
+		const removed = await h.run({ state: nextState(reactionsOnly.messages) });
+		assert.deepEqual(texts(removed.messages), ["new", "old"]);
+
+		const next = await h.run({ state: nextState(removed.messages) });
+		assert.deepEqual(texts(next.messages), []);
 	});
 });

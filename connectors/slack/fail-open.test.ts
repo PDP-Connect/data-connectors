@@ -111,6 +111,7 @@ function emitStateFor(
 		otherAccountData: false,
 		owedReactions: new Set(),
 		readChunkIds: {},
+		readSince: { read_since: null },
 		requested: requested(stream),
 		scopedArchiveResumedAt: {},
 	});

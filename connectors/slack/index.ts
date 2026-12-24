@@ -91,6 +91,10 @@ import {
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
+	planRead,
+	type ReadSince,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
+import {
 	archiveHasOtherSignIn,
 	archiveHoldsOtherAccountMessages,
 	channelsOwedInFull,
@@ -3834,6 +3838,7 @@ export interface StateEmitDeps {
 	otherAccountData: boolean;
 	owedReactions: ReadonlySet<string>;
 	readChunkIds: Record<string, number>;
+	readSince: ReadSince;
 	requested: CollectContext["requested"];
 	scopedArchiveResumedAt: Record<string, string>;
 }
@@ -3873,6 +3878,7 @@ export function emitStateCheckpoints(deps: StateEmitDeps): void {
 					: {}),
 				deep_checked_at: deps.deepCheckedAt,
 				read_chunk_ids: deps.readChunkIds,
+				...deps.readSince,
 				scoped_archive_resumed_at: deps.scopedArchiveResumedAt,
 				fetched_at: nowIso(),
 			},
@@ -4364,7 +4370,18 @@ if (isMainModule(import.meta.url)) {
 			const deepCheckedAt = normalizeStringRecord(
 				messagesState?.deep_checked_at,
 			);
-			const readChunkIds = normalizeNumberRecord(messagesState?.read_chunk_ids);
+			// The archive holds every message whatever the start date, so reading
+			// again asks Slack for nothing more. Without `messages` in this run its
+			// position stays as it is.
+			const messagesPlan = messagesScope
+				? planRead(messagesState, messagesScope.time_range?.since)
+				: undefined;
+			if (messagesPlan?.readAgain) {
+				progress(messagesPlan.readAgain, { stream: "messages" });
+			}
+			const readPosition = messagesPlan ? messagesPlan.prior : messagesState;
+			const readState = { ...state, messages: readPosition };
+			const readChunkIds = normalizeNumberRecord(readPosition?.read_chunk_ids);
 			// Map time_range from messages stream scope into -time-from / -time-to.
 			const { timeFrom, timeTo } = extractMessageTimeRange(
 				messagesScope?.time_range as
@@ -4442,7 +4459,7 @@ if (isMainModule(import.meta.url)) {
 				requested,
 			};
 			const priorChannelLastTs = normalizeStringRecord(
-				messagesState?.channel_last_ts,
+				readPosition?.channel_last_ts,
 			);
 			const priorObservedChannelIds =
 				readPriorObservedChannelIds(messagesState);
@@ -4542,20 +4559,26 @@ if (isMainModule(import.meta.url)) {
 			);
 			const newestChunkId = messageFamilyRequested ? newestMessageChunk(db) : 0;
 			let messageResult = await timedPhase("read-and-emit", () =>
-				runRequestedStreams(deps, state, { workspace, token, cookie }, emit, {
-					afterChunkId: priorReadChunkId(
-						readChunkIds,
-						archivePath,
-						newestChunkId,
-					),
-					allowLegacyMessageCursorFallback: isUnscopedMessageBoundary,
-					// The channel positions were reached in another archive. They say
-					// nothing about this one until it has been read once itself.
-					ignoreMessageChannelCursors:
-						Boolean(msgResFilter?.size) &&
-						readChunkIds[archivePath] === undefined,
-					sinceTs: parseSinceTs(requested, "messages"),
-				}),
+				runRequestedStreams(
+					deps,
+					readState,
+					{ workspace, token, cookie },
+					emit,
+					{
+						afterChunkId: priorReadChunkId(
+							readChunkIds,
+							archivePath,
+							newestChunkId,
+						),
+						allowLegacyMessageCursorFallback: isUnscopedMessageBoundary,
+						// The channel positions were reached in another archive. They say
+						// nothing about this one until it has been read once itself.
+						ignoreMessageChannelCursors:
+							Boolean(msgResFilter?.size) &&
+							readChunkIds[archivePath] === undefined,
+						sinceTs: parseSinceTs(requested, "messages"),
+					},
+				),
 			);
 			if (messageResult.allRowsSettled) {
 				readChunkIds[archivePath] = newestChunkId;
@@ -4572,7 +4595,7 @@ if (isMainModule(import.meta.url)) {
 					readChunkIds,
 					requested,
 					scopedArchives: reconciledSourceCache.scopedArchives,
-					state,
+					state: readState,
 					streamDeps: deps,
 				});
 			}
@@ -4607,7 +4630,7 @@ if (isMainModule(import.meta.url)) {
 				fingerprintCursors,
 			);
 
-			const priorMaxTs = messagesState?.last_ts || null;
+			const priorMaxTs = readPosition?.last_ts || null;
 			const committedMaxTs = selectCommittedMaxTs(
 				priorMaxTs,
 				messageResult.maxMessageTs,
@@ -4641,6 +4664,9 @@ if (isMainModule(import.meta.url)) {
 				otherAccountData,
 				owedReactions: deps.owedReactions ?? new Set(),
 				readChunkIds,
+				readSince: messagesPlan?.finished ?? {
+					read_since: messagesState?.read_since,
+				},
 				requested,
 				scopedArchiveResumedAt: reconciledSourceCache.scopedArchiveResumedAt,
 			});

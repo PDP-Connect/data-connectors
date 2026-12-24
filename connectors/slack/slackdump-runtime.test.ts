@@ -1122,6 +1122,7 @@ test("slack connector walks a channel with no cursor in full instead of applying
 						observed_channel_ids: ["C1", "C2"],
 						// Both channels' rows were already read once.
 						read_chunk_ids: { [archiveDir]: 1 },
+						read_since: null,
 					},
 				},
 			},
