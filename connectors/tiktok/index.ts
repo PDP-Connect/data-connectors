@@ -245,6 +245,97 @@ const STREAMS = [
 ] as const;
 type Stream = (typeof STREAMS)[number];
 
+/**
+ * Per-list resume position saved in STATE alongside the count. A position is
+ * only ever reused for the exact account, list, and collection it was saved
+ * for; anything else (including malformed state) is discarded and that list
+ * restarts from the top. `cursor` is the next unread page; `headIds` are the
+ * first-page ids a fresh-head re-read stops at, `boundaryIds` the last ids
+ * before `cursor`, used to detect a stale/rejected cursor honestly.
+ */
+export interface TikTokResumePosition {
+	v: 1;
+	account: string;
+	list: string;
+	collection: string | null;
+	cursor: string;
+	headIds: string[];
+	boundaryIds: string[];
+}
+
+const isIdList = (value: unknown): value is string[] =>
+	Array.isArray(value) && value.every((id) => typeof id === "string");
+
+/** Read and validate a saved resume position; null means start fresh. */
+export function parseResumePosition(
+	state: Record<string, unknown>,
+	stream: string,
+	account: string,
+	collection: string | null = null,
+): TikTokResumePosition | null {
+	const cursor = state[stream];
+	if (typeof cursor !== "object" || cursor === null) return null;
+	const resume = (cursor as { resume?: unknown }).resume;
+	if (typeof resume !== "object" || resume === null) return null;
+	const r = resume as Record<string, unknown>;
+	if (
+		r.v !== 1 ||
+		r.account !== account ||
+		r.list !== stream ||
+		(r.collection ?? null) !== collection ||
+		typeof r.cursor !== "string" ||
+		r.cursor === "" ||
+		!isIdList(r.headIds) ||
+		!isIdList(r.boundaryIds)
+	) {
+		return null;
+	}
+	return {
+		v: 1,
+		account,
+		list: stream,
+		collection,
+		cursor: r.cursor,
+		headIds: [...r.headIds],
+		boundaryIds: [...r.boundaryIds],
+	};
+}
+
+/** Per-collection resume map saved under collection_items STATE. */
+export function parseCollectionResume(
+	state: Record<string, unknown>,
+	account: string,
+	collection: string,
+): TikTokResumePosition | null {
+	const cursor = state[COLLECTION_ITEMS];
+	if (typeof cursor !== "object" || cursor === null) return null;
+	const resume = (cursor as { resume?: unknown }).resume;
+	if (typeof resume !== "object" || resume === null) return null;
+	const collections = (resume as { collections?: unknown }).collections;
+	if (typeof collections !== "object" || collections === null) return null;
+	const entry = (collections as Record<string, unknown>)[collection];
+	return parseResumePosition(
+		{ [COLLECTION_ITEMS]: { resume: entry } },
+		COLLECTION_ITEMS,
+		account,
+		collection,
+	);
+}
+
+/**
+ * The deferred outcome for a list stopped by the page cap or the run request
+ * budget: STATE (with resume) is emitted first, then this SKIP_RESULT. The
+ * `_deferred` reason plus retry_by_runtime hint keep the checkpoint
+ * unblocked and the list incomplete until a later run reaches its end; no
+ * uncovered counts are reported for a deferred list.
+ */
+export const TIKTOK_LIST_DEFERRED = {
+	reason: "tiktok_list_deferred",
+	message:
+		"This list was too long to finish in one run, so the rest will be read next time.",
+	recovery_hint: { action: "retry_by_runtime", retryable: true },
+} as const;
+
 const realDelay = (ms: number): Promise<void> =>
 	new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -899,6 +990,55 @@ export async function ensureTikTokSession(
 
 // ─── list walks ──────────────────────────────────────────────────────────
 
+/** Resume options for one list walk; absent means the legacy fresh walk. */
+interface WalkResumeOptions {
+	/** Cursor of the next unread page (deep continuation), default top. */
+	startCursor?: string | undefined;
+	/** Ids already emitted this run (fresh-head), deduped in the deep walk. */
+	seenIds?: Set<string>;
+	/** Saved head ids: stop after the first page intersecting them. */
+	stopAtIds?: ReadonlySet<string> | undefined;
+}
+
+/**
+ * A resumable list stopped by the page cap or the run request budget. The
+ * caller saves `nextCursor` in STATE and reports the list deferred; it is
+ * not a failure and the list stays incomplete until a later run ends it.
+ */
+export class ListDeferred extends Error {
+	readonly nextCursor: string;
+	readonly headIds: string[];
+	readonly boundaryIds: string[];
+	readonly read: number;
+	readonly total: number | null;
+	readonly pages: number;
+	/** Entries read before the stop that could not be read; deferring past
+	 * them would skip them for good, so callers fail instead of deferring. */
+	readonly unreadable: number;
+	readonly failedFields: string[];
+	constructor(
+		nextCursor: string,
+		headIds: string[],
+		boundaryIds: string[],
+		read: number,
+		total: number | null,
+		pages: number,
+		unreadable = 0,
+		failedFields: string[] = [],
+	) {
+		super("tiktok_list_deferred");
+		this.name = "ListDeferred";
+		this.nextCursor = nextCursor;
+		this.headIds = headIds;
+		this.boundaryIds = boundaryIds;
+		this.read = read;
+		this.total = total;
+		this.pages = pages;
+		this.unreadable = unreadable;
+		this.failedFields = failedFields;
+	}
+}
+
 interface WalkResult {
 	/** Entries the pages returned, repeats included. */
 	entries: number;
@@ -916,6 +1056,12 @@ interface WalkResult {
 	stopped: boolean;
 	total: number | null;
 	unreadable: number;
+	/** First-page ids of this walk (fresh-head stop set for next run). */
+	headIds?: string[];
+	/** Last-page ids before the next cursor. */
+	boundaryIds?: string[];
+	/** Cursor after the last page read, when TikTok gave one. */
+	nextCursor?: string | null;
 }
 
 /**
@@ -934,10 +1080,13 @@ async function walkItemList(
 	maxPages: number,
 	onItem: (item: Item) => Promise<void>,
 	stopAfterPage?: (page: ItemPage) => boolean,
+	resume?: WalkResumeOptions,
 ): Promise<WalkResult> {
 	const seenCursors = new Set<string>();
-	const seenIds = new Set<string>();
-	let cursor = "0";
+	const seenIds = resume?.seenIds ?? new Set<string>();
+	let cursor = resume?.startCursor ?? "0";
+	let headIds: string[] = [];
+	let boundaryIds: string[] = [];
 	let read = 0;
 	let entries = 0;
 	let unreadable = 0;
@@ -945,17 +1094,49 @@ async function walkItemList(
 	const failedFields = new Set<string>();
 	for (let pages = 0; ; pages += 1) {
 		if (pages >= maxPages) {
+			if (resume)
+				throw new ListDeferred(
+					cursor,
+					headIds,
+					boundaryIds,
+					read,
+					total,
+					pages,
+					unreadable,
+					[...failedFields],
+				);
 			throw new TikTokStop(
 				"incomplete",
 				`${path} still had more after ${maxPages} pages`,
 			);
 		}
 		seenCursors.add(cursor);
-		const json = await api.get(path, {
-			...base,
-			count: ITEM_PAGE_SIZE,
-			cursor,
-		});
+		let json: unknown;
+		try {
+			json = await api.get(path, {
+				...base,
+				count: ITEM_PAGE_SIZE,
+				cursor,
+			});
+		} catch (error) {
+			if (
+				resume &&
+				error instanceof TikTokStop &&
+				error.stop === "request_limit"
+			) {
+				throw new ListDeferred(
+					cursor,
+					headIds,
+					boundaryIds,
+					read,
+					total,
+					pages,
+					unreadable,
+					[...failedFields],
+				);
+			}
+			throw error;
+		}
 		const page = parseItemPage(json);
 		if (!page) {
 			throw new TikTokStop(
@@ -988,7 +1169,12 @@ async function walkItemList(
 			await onItem(item);
 			read += 1;
 		}
-		if (!page.hasMore || stopAfterPage?.(page) === true) {
+		if (pages === 0) headIds = page.items.map((item) => item.id);
+		boundaryIds = page.items.map((item) => item.id);
+		const reachedSavedHead =
+			resume?.stopAtIds !== undefined &&
+			page.items.some((item) => resume.stopAtIds?.has(item.id));
+		if (!page.hasMore || stopAfterPage?.(page) === true || reachedSavedHead) {
 			return {
 				entries,
 				read,
@@ -997,6 +1183,9 @@ async function walkItemList(
 				unreadable,
 				failedFields: [...failedFields],
 				pages: pages + 1,
+				headIds,
+				boundaryIds,
+				nextCursor: page.cursor,
 			};
 		}
 		if (added === 0 && page.unreadable === 0) {
@@ -1024,32 +1213,72 @@ async function walkUserList(
 	maxPages: number,
 	onUser: (user: User) => Promise<void>,
 	stopAfterPage?: () => boolean,
+	resume?: WalkResumeOptions,
 ): Promise<{
 	read: number;
 	stopped: boolean;
 	total: number | null;
 	unreadable: number;
+	headIds?: string[];
+	boundaryIds?: string[];
+	nextCursor?: string | null;
+	pages: number;
 }> {
 	const seenCursors = new Set<number>();
-	const seenIds = new Set<string>();
-	let minCursor = 0;
+	const seenIds = resume?.seenIds ?? new Set<string>();
+	const start =
+		resume?.startCursor === undefined ? 0 : Number(resume.startCursor);
+	let minCursor = Number.isFinite(start) ? start : 0;
+	let headIds: string[] = [];
+	let boundaryIds: string[] = [];
+	let read = 0;
 	let unreadable = 0;
 	let total: number | null = null;
 	for (let pages = 0; ; pages += 1) {
 		if (pages >= maxPages) {
+			if (resume)
+				throw new ListDeferred(
+					String(minCursor),
+					headIds,
+					boundaryIds,
+					read,
+					total,
+					pages,
+					unreadable,
+				);
 			throw new TikTokStop(
 				"incomplete",
 				`/api/user/list/ still had more after ${maxPages} pages`,
 			);
 		}
 		seenCursors.add(minCursor);
-		const json = await api.get("/api/user/list/", {
-			secUid,
-			count: USER_PAGE_SIZE,
-			maxCursor: "0",
-			minCursor: String(minCursor),
-			scene,
-		});
+		let json: unknown;
+		try {
+			json = await api.get("/api/user/list/", {
+				secUid,
+				count: USER_PAGE_SIZE,
+				maxCursor: "0",
+				minCursor: String(minCursor),
+				scene,
+			});
+		} catch (error) {
+			if (
+				resume &&
+				error instanceof TikTokStop &&
+				error.stop === "request_limit"
+			) {
+				throw new ListDeferred(
+					String(minCursor),
+					headIds,
+					boundaryIds,
+					read,
+					total,
+					pages,
+					unreadable,
+				);
+			}
+			throw error;
+		}
 		const page = parseUserPage(json);
 		if (!page) {
 			throw new TikTokStop(
@@ -1064,8 +1293,14 @@ async function walkUserList(
 			if (seenIds.has(user.id)) continue;
 			seenIds.add(user.id);
 			added += 1;
+			read += 1;
 			await onUser(user);
 		}
+		if (pages === 0) headIds = page.users.map((user) => user.id);
+		boundaryIds = page.users.map((user) => user.id);
+		const reachedSavedHead =
+			resume?.stopAtIds !== undefined &&
+			page.users.some((user) => resume.stopAtIds?.has(user.id));
 		if (!page.hasMore) {
 			if (page.isTruncated) {
 				throw new TikTokStop(
@@ -1073,10 +1308,28 @@ async function walkUserList(
 					`TikTok cut this list short after ${seenIds.size} accounts`,
 				);
 			}
-			return { read: seenIds.size, stopped: false, total, unreadable };
+			return {
+				read,
+				stopped: false,
+				total,
+				unreadable,
+				headIds,
+				boundaryIds,
+				nextCursor: page.minCursor === null ? null : String(page.minCursor),
+				pages: pages + 1,
+			};
 		}
-		if (stopAfterPage?.() === true) {
-			return { read: seenIds.size, stopped: true, total, unreadable };
+		if (stopAfterPage?.() === true || reachedSavedHead) {
+			return {
+				read,
+				stopped: true,
+				total,
+				unreadable,
+				headIds,
+				boundaryIds,
+				nextCursor: page.minCursor === null ? null : String(page.minCursor),
+				pages: pages + 1,
+			};
 		}
 		if (added === 0 && page.unreadable === 0) {
 			throw new TikTokStop(
@@ -1799,27 +2052,46 @@ export async function collectTikTok(
 	};
 
 	/** One read of the Favorites collections list to hasMore:false. */
-	const listCollectionsOnce = async (): Promise<{
+	const listCollectionsOnce = async (
+		resume?: WalkResumeOptions,
+	): Promise<{
 		entries: number;
 		list: Collection[];
 		pages: number;
 		total: number | null;
+		stopped?: boolean;
+		headIds?: string[];
+		boundaryIds?: string[];
+		nextCursor?: string | null;
 	}> => {
 		const seenCursors = new Set<string>();
+		const seenIds = resume?.seenIds ?? new Set<string>();
 		const byId = new Map<string, Collection>();
 		let entries = 0;
 		let total: number | null = null;
-		let cursor = "0";
+		let headIds: string[] = [];
+		let boundaryIds: string[] = [];
+		let cursor = resume?.startCursor ?? "0";
 		for (let pages = 0; ; pages += 1) {
 			if (pages >= maxPages) {
+				if (resume)
+					throw new ListDeferred(
+						cursor,
+						headIds,
+						boundaryIds,
+						byId.size,
+						total,
+						pages,
+					);
 				throw new TikTokStop(
 					"incomplete",
 					`/api/user/collection_list/ still had more after ${maxPages} pages`,
 				);
 			}
 			seenCursors.add(cursor);
-			const page = parseCollectionPage(
-				await api.get("/api/user/collection_list/", {
+			let json: unknown;
+			try {
+				json = await api.get("/api/user/collection_list/", {
 					secUid,
 					count: ITEM_PAGE_SIZE,
 					cursor,
@@ -1827,8 +2099,25 @@ export async function collectTikTok(
 					// id) and publicOnly; false asks for private collections too.
 					appId: "1988",
 					publicOnly: "false",
-				}),
-			);
+				});
+			} catch (error) {
+				if (
+					resume &&
+					error instanceof TikTokStop &&
+					error.stop === "request_limit"
+				) {
+					throw new ListDeferred(
+						cursor,
+						headIds,
+						boundaryIds,
+						byId.size,
+						total,
+						pages,
+					);
+				}
+				throw error;
+			}
+			const page = parseCollectionPage(json);
 			if (!page) {
 				throw new TikTokStop(
 					"unreadable",
@@ -1849,15 +2138,38 @@ export async function collectTikTok(
 				page.total === 1 &&
 				byId.size === 0 &&
 				pages === 0 &&
+				(resume?.startCursor === undefined || resume.startCursor === "0") &&
 				pendingGaps.size === 0;
 			if (!preCollectionEmpty && page.total !== null)
 				total = Math.max(total ?? 0, page.total);
 			let added = 0;
 			entries += page.collections.length;
 			for (const collection of page.collections) {
-				if (byId.has(collection.collectionId)) continue;
+				if (
+					byId.has(collection.collectionId) ||
+					seenIds.has(collection.collectionId)
+				)
+					continue;
+				seenIds.add(collection.collectionId);
 				byId.set(collection.collectionId, collection);
 				added += 1;
+			}
+			if (pages === 0) headIds = page.collections.map((c) => c.collectionId);
+			boundaryIds = page.collections.map((c) => c.collectionId);
+			const reachedSavedHead =
+				resume?.stopAtIds !== undefined &&
+				page.collections.some((c) => resume.stopAtIds?.has(c.collectionId));
+			if (page.hasMore && reachedSavedHead) {
+				return {
+					entries,
+					list: [...byId.values()],
+					pages: pages + 1,
+					total,
+					stopped: true,
+					headIds,
+					boundaryIds,
+					nextCursor: page.cursor,
+				};
 			}
 			if (!page.hasMore) {
 				if (pages > 0 && added === 0 && total === null) {
@@ -1871,6 +2183,10 @@ export async function collectTikTok(
 					list: [...byId.values()],
 					pages: pages + 1,
 					total,
+					stopped: false,
+					headIds,
+					boundaryIds,
+					nextCursor: page.cursor,
 				};
 			}
 			const next = page.cursor;
@@ -2177,14 +2493,102 @@ export async function collectTikTok(
 		[FOLLOWERS]: () => walkUsers(FOLLOWERS, FOLLOWERS_SCENE),
 	};
 
+	/** Saved resume for one list, or null on a full refresh / mismatch. */
+	const savedResume = (
+		stream: Stream,
+		collection: string | null = null,
+	): TikTokResumePosition | null =>
+		ctx.collectionMode === "full_refresh"
+			? null
+			: parseResumePosition(ctx.state ?? {}, stream, account.id, collection);
+	const resumePosition = (
+		stream: Stream,
+		cursor: string,
+		headIds: string[],
+		boundaryIds: string[],
+		collection: string | null = null,
+	): TikTokResumePosition => ({
+		v: 1,
+		account: account.id,
+		list: stream,
+		collection,
+		cursor,
+		headIds,
+		boundaryIds,
+	});
+	/**
+	 * End one list deferred: STATE carrying its resume first, then the
+	 * retryable SKIP_RESULT, bypassing fail() so no failure is reported and
+	 * the checkpoint keeps the position. Other lists still run.
+	 */
+	const emitDeferred = async (
+		stream: Stream,
+		count: number,
+		resume: TikTokResumePosition,
+	): Promise<void> => {
+		await ctx.emit({ type: "STATE", stream, cursor: { count, resume } });
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "tiktok_list_deferred",
+			message: TIKTOK_LIST_DEFERRED.message,
+			recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint,
+		});
+		finished.add(stream);
+	};
+	/**
+	 * Budget stop for a list this run could not start (or could not settle):
+	 * a wired resumable list with a saved position defers with that position
+	 * kept whole, so the checkpoint stays unblocked and only that list is
+	 * retried. Resource-scoped walks neither read nor advance the position,
+	 * collections are not wired yet, and a list with no saved position has
+	 * no start position to save, so those keep the run-stop failure.
+	 * Returns true when the stream was settled here (deferred, or failed
+	 * by assertSafe for withheld unsafe records).
+	 */
+	const deferBudgetStarved = async (stream: Stream): Promise<boolean> => {
+		if (
+			stream !== LIKES &&
+			stream !== FAVORITES &&
+			stream !== FOLLOWING &&
+			stream !== FOLLOWERS
+		)
+			return false;
+		if (resourceTracker(stream)) return false;
+		const prior = savedResume(stream);
+		if (!prior) return false;
+		try {
+			assertSafe(stream);
+		} catch (error) {
+			if (!(error instanceof TikTokStop)) throw error;
+			await fail(stream, error);
+			return true;
+		}
+		await emitDeferred(stream, 0, prior);
+		return true;
+	};
+	/**
+	 * A deep walk refused with TikTok's own status code, or answering a page
+	 * this connector does not recognise, is treated as a stale/rejected saved
+	 * cursor: that list alone restarts from the top (once, below), and no
+	 * other list's saved position is touched. Auth/challenge/rate/server
+	 * stops are not cursor rejections and keep their run/stream meaning.
+	 */
+	const isRejectedCursor = (error: unknown): boolean =>
+		error instanceof TikTokStop &&
+		(error.stop === "status_error" || error.stop === "unreadable");
+
 	async function walkSaved(
 		stream: typeof LIKES | typeof FAVORITES,
 		path: AllowedPath,
 	): Promise<void> {
 		// Every run walks the whole list to hasMore:false (or until every
 		// requested resource was read); the host keeps one record per video
-		// id, so videos seen before are not duplicated.
+		// id, so videos seen before are not duplicated. A resource-scoped
+		// walk neither reads nor advances the saved full-list position; an
+		// unscoped walk resumes it (fresh head, then the saved deep cursor).
 		const named = resourceTracker(stream);
+		const prior = named ? null : savedResume(stream);
 		const emitted = new Set<string>();
 		const onItem = async (item: Item): Promise<void> => {
 			named?.see(item.id);
@@ -2192,65 +2596,240 @@ export async function collectTikTok(
 			emitted.add(item.id);
 			await emitBuilt(stream, () => buildSavedVideoRecord(item, notes));
 		};
-		const readOnce = async (): Promise<{ ids: string[]; walk: WalkResult }> => {
+		const readOnce = async (opts?: {
+			seenIds?: Set<string>;
+			stopAtIds?: ReadonlySet<string>;
+			startCursor?: string;
+			pages?: number;
+		}): Promise<{ ids: string[]; walk: WalkResult }> => {
 			const ids: string[] = [];
 			const walk = await walkItemList(
 				api,
 				path,
 				ownList,
-				maxPages,
+				opts?.pages ?? maxPages,
 				async (item) => {
 					ids.push(item.id);
 					await onItem(item);
 				},
 				() => named?.done() === true,
+				named
+					? undefined
+					: {
+							seenIds: opts?.seenIds ?? new Set<string>(),
+							stopAtIds: opts?.stopAtIds,
+							startCursor: opts?.startCursor,
+						},
 			);
 			// Unreadable entries fail the stream whatever the count says.
 			assertComplete(stream, { ...walk, total: null });
 			return { ids, walk };
 		};
-		let { ids, walk } = await readOnce();
-		assertSafe(stream);
-		let total = walk.total;
-		let confirmed = false;
-		// TikTok counts more than it listed (a video its author removed stays
-		// in the count): the list is complete only when a walk without repeated
-		// rows reads the same ids twice in a row (settleCount). A re-read is
-		// sent only while the run's request budget covers it: otherwise only
-		// this stream ends incomplete, and no other stream loses its requests.
-		for (
-			let attempt = 1;
-			!walk.stopped &&
-			!confirmed &&
-			total !== null &&
-			walk.read < total &&
-			walk.read > 0 &&
-			walk.entries === walk.read &&
-			attempt < MAX_STABLE_READS;
-			attempt += 1
-		) {
-			if (api.remaining() < walk.pages) {
-				connectorDiagnostic("tiktok", "count_reread_skipped", {
-					stream,
-					pages: walk.pages,
-					remaining: api.remaining(),
-				});
-				break;
-			}
-			const again = await readOnce();
+		// Settle/stable re-reads run only on a walk that read the whole
+		// list from the top in this run (a first walk, or a fresh head
+		// that reached hasMore:false and so clears any saved position):
+		// a resumed deep walk never re-reads, and a deferred list ends
+		// deferred instead of settling a partial count.
+		const settleAndState = async (first: {
+			ids: string[];
+			walk: WalkResult;
+		}): Promise<void> => {
+			let { ids, walk } = first;
 			assertSafe(stream);
-			if (again.walk.total !== null) total = Math.max(total, again.walk.total);
-			confirmed = sameIds(ids, again.ids);
-			({ ids, walk } = again);
-		}
-		if (!walk.stopped)
-			settleCount(stream, {
-				confirmed,
-				entries: walk.entries,
-				read: walk.read,
-				total,
+			let total = walk.total;
+			let confirmed = false;
+			// TikTok counts more than it listed (a video its author removed
+			// stays in the count): the list is complete only when a walk
+			// without repeated rows reads the same ids twice in a row
+			// (settleCount). A re-read is sent only while the run's request
+			// budget covers it: otherwise only this stream ends incomplete,
+			// and no other stream loses its requests.
+			for (
+				let attempt = 1;
+				!walk.stopped &&
+				!confirmed &&
+				total !== null &&
+				walk.read < total &&
+				walk.read > 0 &&
+				walk.entries === walk.read &&
+				attempt < MAX_STABLE_READS;
+				attempt += 1
+			) {
+				if (api.remaining() < walk.pages) {
+					connectorDiagnostic("tiktok", "count_reread_skipped", {
+						stream,
+						pages: walk.pages,
+						remaining: api.remaining(),
+					});
+					break;
+				}
+				const again = await readOnce();
+				assertSafe(stream);
+				if (again.walk.total !== null)
+					total = Math.max(total, again.walk.total);
+				confirmed = sameIds(ids, again.ids);
+				({ ids, walk } = again);
+			}
+			if (!walk.stopped)
+				settleCount(stream, {
+					confirmed,
+					entries: walk.entries,
+					read: walk.read,
+					total,
+				});
+			await ctx.emit({ type: "STATE", stream, cursor: { count: walk.read } });
+		};
+		try {
+			if (!prior) {
+				await settleAndState(await readOnce());
+				return;
+			}
+			// Fresh head first: re-read from the top (new entries surface)
+			// until a page meets the saved head, then continue the saved
+			// deep cursor with the page budget that remains. Ids read in
+			// the head are deduped out of the deep walk.
+			const seenIds = new Set<string>();
+			const head = await readOnce({
+				seenIds,
+				stopAtIds: new Set(prior.headIds),
 			});
-		await ctx.emit({ type: "STATE", stream, cursor: { count: walk.read } });
+			assertSafe(stream);
+			if (!head.walk.stopped) {
+				// The head walk reached hasMore:false: the whole list was
+				// read from the top, so the saved position is cleared and
+				// the count settles as on a first walk.
+				await settleAndState(head);
+				return;
+			}
+			const headIds = head.walk.headIds ?? prior.headIds;
+			const remaining = maxPages - head.walk.pages;
+			if (remaining <= 0) {
+				assertComplete(stream, {
+					read: head.walk.read,
+					total: null,
+					unreadable: head.walk.unreadable,
+					failedFields: head.walk.failedFields ?? [],
+				});
+				await emitDeferred(
+					stream,
+					head.walk.read,
+					resumePosition(stream, prior.cursor, headIds, prior.boundaryIds),
+				);
+				return;
+			}
+			let deep: { ids: string[]; walk: WalkResult };
+			try {
+				deep = await readOnce({
+					seenIds,
+					startCursor: prior.cursor,
+					pages: remaining,
+				});
+			} catch (error) {
+				if (error instanceof ListDeferred) {
+					assertComplete(stream, {
+						read: head.walk.read + error.read,
+						total: null,
+						unreadable: head.walk.unreadable + error.unreadable,
+						failedFields: error.failedFields,
+					});
+					assertSafe(stream);
+					await emitDeferred(
+						stream,
+						head.walk.read + error.read,
+						resumePosition(
+							stream,
+							error.nextCursor,
+							headIds,
+							error.boundaryIds.length > 0
+								? error.boundaryIds
+								: prior.boundaryIds,
+						),
+					);
+					return;
+				}
+				if (!isRejectedCursor(error)) throw error;
+				// Rejected saved cursor: restart only this list from the
+				// top, once, with the page budget that remains. A fresh
+				// seen set (the head overlap would otherwise read as a
+				// page adding nothing new); onItem dedupes records, and
+				// the restart count is the whole list's distinct count.
+				// A refusal here too propagates honestly, no second retry.
+				try {
+					deep = await readOnce({
+						seenIds: new Set<string>(),
+						pages: remaining,
+					});
+				} catch (restartError) {
+					if (!(restartError instanceof ListDeferred)) throw restartError;
+					assertComplete(stream, {
+						read: restartError.read,
+						total: null,
+						unreadable: restartError.unreadable,
+						failedFields: restartError.failedFields,
+					});
+					assertSafe(stream);
+					await emitDeferred(
+						stream,
+						restartError.read,
+						resumePosition(
+							stream,
+							restartError.nextCursor,
+							restartError.headIds.length > 0 ? restartError.headIds : headIds,
+							restartError.boundaryIds,
+						),
+					);
+					return;
+				}
+				assertSafe(stream);
+				await ctx.emit({
+					type: "STATE",
+					stream,
+					cursor: { count: deep.walk.read },
+				});
+				return;
+			}
+			assertSafe(stream);
+			// No total check and no settle: the middle of the list was read
+			// by earlier runs, so this run's distinct count is not the
+			// list's size (unreadable entries were asserted per walk).
+			assertComplete(stream, {
+				read: head.walk.read + deep.walk.read,
+				total: null,
+				unreadable: head.walk.unreadable + deep.walk.unreadable,
+			});
+			await ctx.emit({
+				type: "STATE",
+				stream,
+				cursor: { count: head.walk.read + deep.walk.read },
+			});
+		} catch (error) {
+			if (!(error instanceof ListDeferred)) throw error;
+			// Cap/budget in the head walk (or a first unscoped walk, incl.
+			// a stable re-read): save the next unread cursor. Zero pages
+			// read (budget-starved before this list started) keeps the
+			// prior position whole.
+			assertComplete(stream, {
+				read: error.read,
+				total: null,
+				unreadable: error.unreadable,
+				failedFields: error.failedFields,
+			});
+			assertSafe(stream);
+			await emitDeferred(
+				stream,
+				error.read,
+				error.pages === 0 && prior
+					? prior
+					: resumePosition(
+							stream,
+							error.nextCursor,
+							error.headIds.length > 0 ? error.headIds : (prior?.headIds ?? []),
+							error.boundaryIds.length > 0
+								? error.boundaryIds
+								: (prior?.boundaryIds ?? []),
+						),
+			);
+		}
 	}
 
 	async function walkUsers(
@@ -2258,20 +2837,200 @@ export async function collectTikTok(
 		scene: string,
 	): Promise<void> {
 		const named = resourceTracker(stream);
-		const walk = await walkUserList(
-			api,
-			secUid,
-			scene,
-			maxPages,
-			(user) => {
-				named?.see(user.id);
-				return emitBuilt(stream, () => buildUserRecord(user, notes));
-			},
-			() => named?.done() === true,
-		);
-		assertComplete(stream, walk);
-		assertSafe(stream);
-		await ctx.emit({ type: "STATE", stream, cursor: { count: walk.read } });
+		// A resource-scoped walk neither reads nor advances the saved
+		// full-list position; an unscoped walk resumes it (see below).
+		const prior = named ? null : savedResume(stream);
+		const seenIds = new Set<string>();
+		const onUser = (user: User): Promise<void> => {
+			named?.see(user.id);
+			return emitBuilt(stream, () => buildUserRecord(user, notes));
+		};
+		try {
+			if (!prior) {
+				const walk = await walkUserList(
+					api,
+					secUid,
+					scene,
+					maxPages,
+					onUser,
+					() => named?.done() === true,
+					named ? undefined : { seenIds },
+				);
+				assertComplete(stream, walk);
+				assertSafe(stream);
+				await ctx.emit({
+					type: "STATE",
+					stream,
+					cursor: { count: walk.read },
+				});
+				return;
+			}
+			// Fresh head first: re-read from the top (new entries surface)
+			// until a page meets the saved head, then continue the saved
+			// deep cursor with the page budget that remains. Ids read in
+			// the head are deduped out of the deep walk.
+			const head = await walkUserList(
+				api,
+				secUid,
+				scene,
+				maxPages,
+				onUser,
+				undefined,
+				{ seenIds, stopAtIds: new Set(prior.headIds) },
+			);
+			assertSafe(stream);
+			if (!head.stopped) {
+				// The head walk reached hasMore:false: the whole list was
+				// read from the top, so the saved position is cleared.
+				assertComplete(stream, head);
+				await ctx.emit({
+					type: "STATE",
+					stream,
+					cursor: { count: head.read },
+				});
+				return;
+			}
+			const headIds = head.headIds ?? prior.headIds;
+			const remaining = maxPages - head.pages;
+			if (remaining <= 0) {
+				assertComplete(stream, {
+					read: head.read,
+					total: null,
+					unreadable: head.unreadable,
+				});
+				await emitDeferred(
+					stream,
+					head.read,
+					resumePosition(stream, prior.cursor, headIds, prior.boundaryIds),
+				);
+				return;
+			}
+			let deep: Awaited<ReturnType<typeof walkUserList>>;
+			try {
+				deep = await walkUserList(
+					api,
+					secUid,
+					scene,
+					remaining,
+					onUser,
+					undefined,
+					{ seenIds, startCursor: prior.cursor },
+				);
+			} catch (error) {
+				if (error instanceof ListDeferred) {
+					assertComplete(stream, {
+						read: head.read + error.read,
+						total: null,
+						unreadable: head.unreadable + error.unreadable,
+					});
+					assertSafe(stream);
+					await emitDeferred(
+						stream,
+						head.read + error.read,
+						resumePosition(
+							stream,
+							error.nextCursor,
+							headIds,
+							error.boundaryIds.length > 0
+								? error.boundaryIds
+								: prior.boundaryIds,
+						),
+					);
+					return;
+				}
+				if (!isRejectedCursor(error)) throw error;
+				// Rejected saved cursor: restart only this list from the
+				// top, once, with the page budget that remains. A fresh
+				// seen set (head overlap would read as a page adding
+				// nothing new); records already emitted this run are
+				// not emitted again, and the restart count is the whole
+				// list's distinct count. A refusal here too propagates.
+				try {
+					deep = await walkUserList(
+						api,
+						secUid,
+						scene,
+						remaining,
+						async (user) => {
+							if (seenIds.has(user.id)) return;
+							seenIds.add(user.id);
+							await onUser(user);
+						},
+						undefined,
+						{ seenIds: new Set<string>() },
+					);
+				} catch (restartError) {
+					if (!(restartError instanceof ListDeferred)) throw restartError;
+					assertComplete(stream, {
+						read: restartError.read,
+						total: null,
+						unreadable: restartError.unreadable,
+					});
+					assertSafe(stream);
+					await emitDeferred(
+						stream,
+						restartError.read,
+						resumePosition(
+							stream,
+							restartError.nextCursor,
+							restartError.headIds.length > 0 ? restartError.headIds : headIds,
+							restartError.boundaryIds,
+						),
+					);
+					return;
+				}
+				assertSafe(stream);
+				assertComplete(stream, {
+					read: deep.read,
+					total: null,
+					unreadable: deep.unreadable,
+				});
+				await ctx.emit({
+					type: "STATE",
+					stream,
+					cursor: { count: deep.read },
+				});
+				return;
+			}
+			assertSafe(stream);
+			// No total check: the middle of the list was read by earlier
+			// runs, so this run's distinct count is not the list's size.
+			assertComplete(stream, {
+				read: head.read + deep.read,
+				total: null,
+				unreadable: head.unreadable + deep.unreadable,
+			});
+			await ctx.emit({
+				type: "STATE",
+				stream,
+				cursor: { count: head.read + deep.read },
+			});
+		} catch (error) {
+			if (!(error instanceof ListDeferred)) throw error;
+			// Cap/budget in the head walk (or a first unscoped walk): save
+			// the next unread cursor. Zero pages read (budget-starved
+			// before this list started) keeps the prior position whole.
+			assertComplete(stream, {
+				read: error.read,
+				total: null,
+				unreadable: error.unreadable,
+			});
+			assertSafe(stream);
+			await emitDeferred(
+				stream,
+				error.read,
+				error.pages === 0 && prior
+					? prior
+					: resumePosition(
+							stream,
+							error.nextCursor,
+							error.headIds.length > 0 ? error.headIds : (prior?.headIds ?? []),
+							error.boundaryIds.length > 0
+								? error.boundaryIds
+								: (prior?.boundaryIds ?? []),
+						),
+			);
+		}
 	}
 
 	if (ctx.recoveryOnly === true) {
@@ -2302,7 +3061,21 @@ export async function collectTikTok(
 		} catch (error) {
 			if (!(error instanceof TikTokStop)) throw error;
 			if (RUN_STOPS.has(error.stop)) {
-				await stopRun(error);
+				if (error.stop === "request_limit") {
+					// Budget exhausted: resumable lists with a saved
+					// position defer (position kept whole) instead of
+					// failing; everything else unfinished fails as before.
+					connectorDiagnostic("tiktok", "run_stopped", {
+						stop: error.stop,
+					});
+					for (const pending of requested) {
+						if (finished.has(pending)) continue;
+						if (!(await deferBudgetStarved(pending)))
+							await fail(pending, error);
+					}
+				} else {
+					await stopRun(error);
+				}
 				if (error.stop === "auth") throw error;
 				break;
 			}
