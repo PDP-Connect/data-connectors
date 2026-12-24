@@ -397,9 +397,12 @@ test("postRecord: a post without a comment count or a place has null for both", 
 	assert.equal(postRecord(makeEdge({ comment_count: 0 }))?.comment_count, 0);
 });
 
-test("postRecord: a place name too long to save costs only the place, not the post", () => {
-	for (const [length, saved] of [[500, true], [501, false]] as const) {
-		const name = "p".repeat(length);
+test("postRecord: a place name that cannot be saved costs only the place, not the post", () => {
+	for (const [name, saved] of [
+		["p".repeat(500), true],
+		["p".repeat(501), false],
+		["Synthetic\u0007 Cafe", false],
+	] as const) {
 		const record = postRecord(makeEdge({ location: { name } }));
 		assert.equal(record?.location_name, saved ? name : null);
 		assert.equal(validateRecord("posts", record ?? {}).ok, true);
