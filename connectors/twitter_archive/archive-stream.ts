@@ -16,7 +16,8 @@
 // current element, not by source byte size. This mirrors the apple_health
 // streaming-XML reference shape.
 
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { JSONParser } from "@streamparser/json";
 
 // 64 KB read buffer balances memory against syscalls on large archives,
@@ -155,7 +156,36 @@ function* drain(pending: unknown[]): Generator<unknown> {
 	pending.length = 0;
 }
 
-/** Whether the archive file exists on disk (present-but-empty vs. absent). */
-export function archiveExists(path: string): boolean {
-	return existsSync(path);
+/**
+ * The files that hold one kind of data. A large archive splits it into
+ * `<name>.js`, `<name>-part1.js`, `<name>-part2.js`, …
+ */
+export function archiveFiles(importDir: string, name: string): string[] {
+	const dataDir = join(importDir, "data");
+	if (!existsSync(dataDir)) {
+		return [];
+	}
+	const parts: { file: string; part: number }[] = [];
+	for (const file of readdirSync(dataDir)) {
+		if (file === `${name}.js`) {
+			parts.push({ file, part: 0 });
+		} else if (file.startsWith(`${name}-part`)) {
+			const part = /^\d+(?=\.js$)/.exec(file.slice(`${name}-part`.length));
+			if (part) {
+				parts.push({ file, part: Number(part[0]) });
+			}
+		}
+	}
+	return parts
+		.sort((a, b) => a.part - b.part)
+		.map(({ file }) => join(dataDir, file));
+}
+
+/** Every entry of several archive files, in file order. */
+export async function* streamArchiveFiles(
+	paths: readonly string[],
+): AsyncGenerator<unknown> {
+	for (const path of paths) {
+		yield* streamJsArchive(path);
+	}
 }
