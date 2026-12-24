@@ -1,7 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import {
 	hasZipLocalFileSignature,
@@ -101,7 +101,8 @@ export class WhatsAppMessageLimitExceededError extends Error {
 }
 
 export interface ParsedWhatsAppMessage {
-	author: string;
+	/** `null` for a line WhatsApp wrote itself ("Bob added Carl"). */
+	author: string | null;
 	content: string;
 	has_attachment?: boolean;
 	id: string;
@@ -143,14 +144,17 @@ export interface WhatsAppChatSummary {
 	 *  reconciliation-alias cursor (index.ts's openChatIdentityCursor) before
 	 *  treating it as final and driving streamWhatsAppChatMessages with it. */
 	chatId: string;
+	/** `null` when the file never shows it: its dates cannot be read. */
+	dateOrder: DateOrder | null;
 	firstSentAt: string | null;
 	/** Best-effort reconciliation lookup key — see deriveChatIdentityKey. */
 	identityKey: string;
 	lastSentAt: string | null;
 	messageCount: number;
-	/** Fixed-size UNIFORM RANDOM sample of message content fingerprints
-	 *  (reservoir sampling, not fixed-stride) — see scanWhatsAppChatIdentity's
-	 *  doc comment for why stride sampling was replaced. */
+	/** Every fingerprint of this file the caller already knew, then a fixed-size
+	 *  UNIFORM RANDOM sample of all of them (reservoir sampling, not
+	 *  fixed-stride) — see scanWhatsAppChatIdentity's doc comment for why
+	 *  stride sampling was replaced. */
 	messageFingerprintSample: string[];
 	/** Order-sensitive digest of all parsed messages, not of the random sample. */
 	transcriptDigest: string;
@@ -163,18 +167,36 @@ export interface WhatsAppChatSummary {
 //   iOS: [YYYY-MM-DD, HH:MM:SS] Author: Message
 //   Android: M/D/YY, H:MM - Author: Message
 //   Android: DD/MM/YYYY, HH:MM - Author: Message
-const LINE_RE =
+//   Android: D/M/YY, H:MM p. m. - Author: Message
+// iOS puts an invisible left-to-right mark before the bracket of some lines.
+// A line WhatsApp wrote itself ("Bob added Carl") has no author.
+const HEAD_RE =
+	/^[\s\u200e\u200f]*(\[)?(\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap](?:m|\.\s?m\.))?)(\])?(\s*[-–]?\s*)(.*)$/is;
+const SPACED_DASH_RE = /^\s+[-–]\s+$/;
+const AUTHORED_RE = /^([^:]+?):\s?(.*)$/s;
+const QUOTE_RE = /["“”„«»]/g;
+const ENDS_QUOTED_RE = /["“”„«»]\W*$/;
+// How version 0.2.40 read a line. Stored message ids were made from that
+// reading, so it stays the rule that names a message. Never "improve" it.
+const NAMING_RE =
 	/^\s*(?:\[)?(\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[APap][Mm])?)(?:\])?\s*[-–]?\s*([^:]+?):\s?(.*)$/;
 export const WHATSAPP_ATTACHMENT_RE =
-	/<attached: |<Media omitted>|image omitted|video omitted|audio omitted|document omitted/i;
+	/<attached: |\(file attached\)|<Media omitted>|image omitted|video omitted|audio omitted|document omitted/i;
+// The two shapes that name an attached file. The words around the name are in
+// the phone's language, so only the shape is read:
+//   Android: IMG-1.jpg (file attached)     iOS: <attached: 1-PHOTO.jpg>
+const ANDROID_ATTACHMENT_NAME_RE = /^[\u200e\u200f]*(.+) \([^()\n]+\)(?:\n|$)/;
+const IOS_ATTACHMENT_NAME_RE = /<[^<>:\n]+: ([^<>\n]+)>/;
 const TXT_EXT_RE = /\.txt$/i;
 export const ZIP_EXT_RE = /\.zip$/i;
 const WHATSAPP_TITLE_PREFIX_RE = /^WhatsApp Chat - /;
 const WHATSAPP_LINE_SPLIT_RE = /\r?\n/;
 const WHATSAPP_EXPORT_PROBE_RE =
 	/\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}.*(?:-|]).*?:/;
+const DATE_RE = /^(\d+)([/\-.])(\d+)\2(\d+)$/;
 const basename = zipBasename;
-const WHATSAPP_TIME_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([APap][Mm]))?$/;
+const WHATSAPP_TIME_RE =
+	/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([ap])\.?\s?m\.?)?$/i;
 
 // WhatsApp .txt/.zip exports carry NO native, durable chat identifier at
 // all — not in the file format, not in the filename (which the OS/WhatsApp
@@ -250,6 +272,13 @@ export function mintChatId(identityKey: string, salt: string): string {
  * which disambiguates true duplicates without reintroducing position-based
  * fragility for the common (non-duplicate) case.
  */
+/** What a message id is made from. */
+export interface MessageName {
+	author: string;
+	content: string;
+	sent_at: string;
+}
+
 /**
  * The chat-independent content fingerprint used as BOTH the message id's
  * suffix (see deriveMessageId) AND, separately, the overlap-detection
@@ -260,87 +289,66 @@ export function mintChatId(identityKey: string, salt: string): string {
  * recompute it or reach into message.id's string shape.
  */
 export function messageContentFingerprint(
-	message: Pick<ParsedWhatsAppMessage, "author" | "content" | "sent_at">,
+	message: MessageName,
 	occurrenceIndex: number,
 ): string {
-	const key = `${message.author}${message.sent_at}${message.content}${occurrenceIndex}`;
-	return createHash("sha256")
-		.update(key)
+	return fingerprintOf(hashName(message), occurrenceIndex);
+}
+
+function fingerprintOf(nameHash: Hash, occurrenceIndex: number): string {
+	return nameHash
+		.copy()
+		.update(String(occurrenceIndex))
 		.digest("hex")
 		.slice(0, MESSAGE_ID_HASH_LENGTH);
 }
 
-/** Fixed-size occurrence-map key; preserve the legacy concatenation exactly. */
-export function occurrenceKey(
-	author: string,
-	sent_at: string,
-	content: string,
-): string {
-	return createHash("sha256")
-		.update(`${author}${sent_at}${content}`)
-		.digest("hex");
-}
-
-function deriveMessageId(
-	chatId: string,
-	message: Pick<ParsedWhatsAppMessage, "author" | "content" | "sent_at">,
-	occurrenceIndex: number,
-): string {
-	return `${chatId}:${messageContentFingerprint(message, occurrenceIndex)}`;
+/** Hash of a message's name; preserve the legacy concatenation exactly. */
+function hashName({ author, sent_at, content }: MessageName): Hash {
+	return createHash("sha256").update(`${author}${sent_at}${content}`);
 }
 
 export function nowIso(): string {
 	return new Date().toISOString();
 }
 
-function parseWhatsAppDateParts(
-	dateStr: string,
-): { day: number; month: number; year: number } | null {
-	let separator = ".";
-	if (dateStr.includes("/")) {
-		separator = "/";
-	} else if (dateStr.includes("-")) {
-		separator = "-";
-	}
-	const parts = dateStr.split(separator);
-	if (parts.length !== 3) {
-		return null;
-	}
-	const [firstRaw, secondRaw, thirdRaw] = parts;
-	const first = Number(firstRaw);
-	const second = Number(secondRaw);
-	const third = Number(thirdRaw);
-	if (![first, second, third].every(Number.isInteger)) {
-		return null;
-	}
+/** For the person: why a chat was not imported and what settles it. */
+export const DATE_ORDER_UNKNOWN =
+	"its dates can be read as day/month or as month/day, and nothing in the file shows which. To avoid storing wrong dates, nothing was imported. Export this chat again once it has a message from the 13th of a month or later.";
 
-	let day: number;
-	let month: number;
-	let year: number;
-	if ((firstRaw?.length ?? 0) === 4) {
-		year = first;
-		month = second;
-		day = third;
-	} else {
-		year = third;
-		if (third >= 70 && third < 100) {
-			year = 1900 + third;
-		} else if (third < 70) {
-			year = 2000 + third;
-		}
-		if (first > 12 && second <= 12) {
-			day = first;
-			month = second;
-		} else {
-			month = first;
-			day = second;
-		}
-	}
+/** Which comes first in this file's dates. One phone, so one per file. */
+export type DateOrder = "day_first" | "month_first";
 
-	if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31) {
-		return null;
+interface CalendarDate {
+	day: number;
+	month: number;
+	year: number;
+}
+
+function realDate(year: number, month: number, day: number) {
+	// Independent of local DST gaps.
+	const calendar = new Date(Date.UTC(year, month - 1, day));
+	return year >= 1970 &&
+		calendar.getUTCFullYear() === year &&
+		calendar.getUTCMonth() === month - 1 &&
+		calendar.getUTCDate() === day
+		? { day, month, year }
+		: null;
+}
+
+/** Every way to read a written date; `null` where it is no real date. */
+function readDate(dateStr: string): Record<DateOrder, CalendarDate | null> {
+	const [, first = "", , second, third] = DATE_RE.exec(dateStr) ?? [];
+	const [a, b, c] = [Number(first), Number(second), Number(third)];
+	if (first.length === 4) {
+		const date = realDate(a, b, c);
+		return { day_first: date, month_first: date };
 	}
-	return { day, month, year };
+	const year = c >= 100 ? c : c + (c >= 70 ? 1900 : 2000);
+	return {
+		day_first: realDate(year, b, a),
+		month_first: realDate(year, a, b),
+	};
 }
 
 function parseWhatsAppTimeParts(
@@ -367,9 +375,9 @@ function parseWhatsAppTimeParts(
 		if (hour < 1 || hour > 12) {
 			return null;
 		}
-		if (meridiem === "pm" && hour !== 12) {
+		if (meridiem === "p" && hour !== 12) {
 			hour += 12;
-		} else if (meridiem === "am" && hour === 12) {
+		} else if (meridiem === "a" && hour === 12) {
 			hour = 0;
 		}
 	}
@@ -386,36 +394,82 @@ function parseWhatsAppTimeParts(
 	return { hour, minute, second };
 }
 
+/** A date the file's order makes impossible is read the only way it can be. */
 export function parseWhatsAppDateTime(
 	dateStr: string,
 	timeStr: string,
+	order: DateOrder,
 ): string | null {
-	const dateParts = parseWhatsAppDateParts(dateStr);
-	const timeParts = parseWhatsAppTimeParts(timeStr);
-	if (!(dateParts && timeParts)) {
-		return null;
-	}
-	// Validate the calendar independently of local DST gaps. Time components
-	// are already range-checked by parseWhatsAppTimeParts.
-	const calendar = new Date(
-		Date.UTC(dateParts.year, dateParts.month - 1, dateParts.day),
-	);
-	if (
-		calendar.getUTCFullYear() !== dateParts.year ||
-		calendar.getUTCMonth() !== dateParts.month - 1 ||
-		calendar.getUTCDate() !== dateParts.day
-	) {
+	const dates = readDate(dateStr);
+	const date = dates[order] ?? dates.day_first ?? dates.month_first;
+	const time = parseWhatsAppTimeParts(timeStr);
+	if (!(date && time)) {
 		return null;
 	}
 	// Preserve local-time interpretation, including Date's gap/repeat handling.
 	return new Date(
-		dateParts.year,
-		dateParts.month - 1,
-		dateParts.day,
-		timeParts.hour,
-		timeParts.minute,
-		timeParts.second,
+		date.year,
+		date.month - 1,
+		date.day,
+		time.hour,
+		time.minute,
+		time.second,
 	).toISOString();
+}
+
+/**
+ * Finds the one date order of a file. 03/04 alone says nothing; the file as a
+ * whole usually does. Evidence against an order is a date it makes impossible
+ * (13/04 has no month 13) or a step back in time, since an export runs forward.
+ * A line that contradicts both orders is a quoted or late one and says nothing.
+ */
+class DateOrderEvidence {
+	private readonly against = { day_first: 0, month_first: 0 };
+	private readonly previous = { day_first: 0, month_first: 0 };
+	private twoReadings = false;
+	private slashed = false;
+
+	push(dateStr: string): void {
+		const dates = readDate(dateStr);
+		const contradicts = (order: DateOrder): boolean => {
+			const date = dates[order] ?? dates.day_first ?? dates.month_first;
+			if (!date) {
+				return false;
+			}
+			const day = date.year * 10_000 + date.month * 100 + date.day;
+			const stepsBack = day < this.previous[order];
+			this.previous[order] = day;
+			return stepsBack || !dates[order];
+		};
+		const day = contradicts("day_first");
+		const month = contradicts("month_first");
+		if (day !== month) {
+			this.against[day ? "day_first" : "month_first"] += 1;
+		}
+		const { day_first: d, month_first: m } = dates;
+		if (d && m && d.day !== m.day) {
+			this.twoReadings = true;
+			this.slashed ||= dateStr.includes("/");
+		}
+	}
+
+	/** `null`: the file has dates with two readings and nothing decides. */
+	decide(): DateOrder | null {
+		const { day_first: day, month_first: month } = this.against;
+		if (day !== month) {
+			return day < month ? "day_first" : "month_first";
+		}
+		// No language writes the month first with dots or dashes (Unicode CLDR).
+		return this.twoReadings && this.slashed ? null : "day_first";
+	}
+}
+
+/** The file names a message may refer to, whatever the phone's language. */
+export function attachmentNamesIn(content: string): string[] {
+	return [
+		ANDROID_ATTACHMENT_NAME_RE.exec(content)?.[1],
+		IOS_ATTACHMENT_NAME_RE.exec(content)?.[1],
+	].filter((name) => name !== undefined);
 }
 
 /** Splits an already-in-memory chat-text string into lines for the sync
@@ -653,72 +707,174 @@ export function extractWhatsAppChatArtifact(
 }
 
 /**
- * A message with its `id` still unassigned -- `id` depends on the final,
- * reconciled chatId (see WhatsAppChatSummary.chatId's doc comment), which
- * is only known after a full pass has completed. Both streaming passes
+ * A message as the file has it: `id` depends on the final, reconciled chatId
+ * (see WhatsAppChatSummary.chatId's doc comment) and `sent_at` on the file's
+ * date order, both only known after a full pass. Both streaming passes
  * (scanWhatsAppChatIdentity, streamWhatsAppChatMessages) drive the SAME
  * `RawWhatsAppLineReader` core so the message-boundary/continuation-line
  * logic is defined in exactly one place; only the per-message ACTION
  * differs (summarize vs. assign-id-and-emit).
  */
 interface RawWhatsAppMessage {
-	author: string;
+	author: string | null;
 	content: string;
-	has_attachment: boolean;
+	date: string;
+	/** What its id is made from: this message as version 0.2.40 read it. */
+	name: MessageName;
+	time: string;
+}
+
+/**
+ * Version 0.2.40 took the lines it did not recognise for more text of the
+ * message above. This is that message: stored under an id of its own if that
+ * version imported the chat, and now replaced by the messages it held. Its
+ * text can be thousands of lines long, so it is kept as a running hash.
+ */
+interface ReplacedMessage {
+	nameHash: Hash;
 	sent_at: string;
+}
+
+/** What one more line completed. */
+interface CompletedMessages {
+	message: RawWhatsAppMessage | null;
+	replaced: ReplacedMessage | null;
+}
+
+interface LineHead {
+	author: string | null;
+	content: string;
+	date: string;
+	time: string;
+}
+
+/** `Bob changed the subject to "Trip: May"`: the colon is not an author's. */
+function quotesItsFirstColon(text: string): boolean {
+	const before = text.slice(0, text.indexOf(":"));
+	return (
+		(before.match(QUOTE_RE)?.length ?? 0) % 2 === 1 && ENDS_QUOTED_RE.test(text)
+	);
+}
+
+function readHead(line: string): LineHead | null {
+	const match = HEAD_RE.exec(line);
+	if (!match) {
+		return null;
+	}
+	const [, open, date = "", time = "", close, gap = "", text = ""] = match;
+	const authored = AUTHORED_RE.exec(text);
+	if (authored && (open || !quotesItsFirstColon(text))) {
+		return {
+			author: (authored[1] ?? "").trim(),
+			content: authored[2] ?? "",
+			date,
+			time,
+		};
+	}
+	// Text that merely starts with a date is no line of its own.
+	return text && ((open && close) || SPACED_DASH_RE.test(gap))
+		? { author: null, content: text, date, time }
+		: null;
+}
+
+function readNamingHead(line: string): LineHead | null {
+	const match = NAMING_RE.exec(line);
+	return match
+		? {
+				author: (match[3] ?? "").trim(),
+				content: match[4] ?? "",
+				date: match[1] ?? "",
+				time: match[2] ?? "",
+			}
+		: null;
+}
+
+/** Version 0.2.40 read every date month first where it could. Names keep that:
+ *  they must not depend on what a file shows about its order. */
+function nameOf(head: LineHead): MessageName | null {
+	const sentAt = parseWhatsAppDateTime(head.date, head.time, "month_first");
+	return sentAt
+		? { author: head.author ?? "", content: head.content, sent_at: sentAt }
+		: null;
 }
 
 /**
  * Incremental line-consumption core: recognizes message boundaries
  * (timestamped lines) vs. continuation lines (folded into the current
- * message's content), and calls `onMessage` once a message is fully known
+ * message's content), and returns a message once it is fully known
  * -- either because the NEXT timestamped line started (mid-stream) or EOF
- * was reached (finish). Holds at most ONE pending message at a time, plus
- * whatever bounded state `onMessage`'s caller chooses to keep across calls
- * -- never an array sized by message count. `onMessage` may throw (e.g.
- * WhatsAppMessageLimitExceededError); the reader does not catch it.
+ * was reached (finish). Holds at most ONE pending message at a time -- never
+ * an array sized by message count.
  */
 class RawWhatsAppLineReader {
 	private current: RawWhatsAppMessage | null = null;
-	private readonly onMessage: (message: RawWhatsAppMessage) => void;
+	private currentHadName = false;
+	private replaced: ReplacedMessage | null = null;
 	readonly participants = new Set<string>();
+	/** As version 0.2.40 listed them: saved chat identities are made of these. */
+	readonly namingParticipants = new Set<string>();
 
-	constructor(onMessage: (message: RawWhatsAppMessage) => void) {
-		this.onMessage = onMessage;
-	}
-
-	pushLine(line: string): void {
-		const match = LINE_RE.exec(line);
-		// A line can match LINE_RE's shape yet carry an impossible date (31/02,
+	pushLine(line: string): CompletedMessages | null {
+		// A line can have a message's shape yet carry an impossible date (31/02,
 		// year < 1970). Stamping nowIso() there would date the message to the
 		// run -- non-deterministic, and `sent_at` is the manifest's semantic-time
 		// source. Fold it into the preceding message instead, exactly as a
 		// non-matching continuation line: the text survives, no date is invented.
-		const sentAt = match
-			? parseWhatsAppDateTime(match[1] ?? "", match[2] ?? "")
-			: null;
-		if (match && sentAt) {
-			if (this.current) {
-				this.onMessage(this.current);
+		const namingHead = readNamingHead(line);
+		const storedName = namingHead && nameOf(namingHead);
+		const head = readHead(line) ?? namingHead;
+		const name = storedName ?? (head && nameOf(head));
+		if (!(head && name)) {
+			if (this.current && line.trim()) {
+				this.current.content += `\n${line}`;
+				this.current.name.content += `\n${line}`;
+				this.replaced?.nameHash.update(`\n${line}`);
 			}
-			const author = (match[3] ?? "").trim();
-			this.participants.add(author);
-			this.current = {
-				author,
-				content: match[4] || "",
-				has_attachment: false,
-				sent_at: sentAt,
-			};
-		} else if (this.current && line.trim()) {
-			this.current.content += `\n${line}`;
+			return null;
 		}
+		const completed: CompletedMessages = {
+			message: this.current,
+			replaced: null,
+		};
+		if (storedName) {
+			completed.replaced = this.replaced;
+			this.replaced = null;
+			this.namingParticipants.add(storedName.author);
+		} else {
+			// An earlier, shorter export may have ended right here.
+			completed.replaced = this.replaced && {
+				...this.replaced,
+				nameHash: this.replaced.nameHash.copy(),
+			};
+			if (!this.replaced && this.currentHadName && this.current) {
+				const { name } = this.current;
+				this.replaced = { nameHash: hashName(name), sent_at: name.sent_at };
+			}
+			this.replaced?.nameHash.update(`\n${line}`);
+		}
+		if (head.author !== null) this.participants.add(head.author);
+		this.current = { ...head, name: { ...name } };
+		this.currentHadName = storedName !== null;
+		return completed;
 	}
 
-	finish(): void {
-		if (this.current) {
-			this.onMessage(this.current);
-			this.current = null;
-		}
+	finish(): CompletedMessages {
+		const completed = { message: this.current, replaced: this.replaced };
+		this.current = null;
+		this.replaced = null;
+		return completed;
+	}
+}
+
+/** Counts equal messages, so each of them gets its own name. */
+class OccurrenceCounter {
+	private readonly seen = new Map<string, number>();
+
+	fingerprint(nameHash: Hash): string {
+		const key = nameHash.copy().digest("hex");
+		const occurrenceIndex = this.seen.get(key) ?? 0;
+		this.seen.set(key, occurrenceIndex + 1);
+		return fingerprintOf(nameHash, occurrenceIndex);
 	}
 }
 
@@ -778,38 +934,52 @@ export function sampleUniform<T>(items: readonly T[], capacity: number): T[] {
 	return sampler.toArray();
 }
 
-/**
- * Pass 1 of 2: a single streaming read that determines chat identity and
- * summary aggregates WITHOUT holding every message in memory. Bounded
- * state only: a Set of participant names (realistically a few hundred
- * entries at most, even for a large group), a running min/max timestamp,
- * a few counters, and a fixed-size reservoir sample of message
- * fingerprints. The message-count policy cap (WhatsAppMessageLimitExceededError)
- * is enforced here too, since this pass already visits every message.
- *
- * Message ids assigned during this pass use the PROVISIONAL chatId (see
- * WhatsAppChatSummary.chatId) -- fine for fingerprinting (the fingerprint
- * itself does not depend on chatId), but the real per-message ids used for
- * actual record emission are assigned fresh in pass 2
- * (streamWhatsAppChatMessages), which is only ever driven with the FINAL,
- * reconciled chatId.
- */
 /** Shared bounded-state accumulator for pass 1, driven by both the sync
  *  and async wrappers below so the aggregate-tracking logic (min/max
  *  timestamps, counters, reservoir sample) exists in exactly one place. */
 class ChatIdentityAccumulator {
 	private readonly maxMessageCount = resolveMaxMessageCount();
-	private readonly occurrenceSeen = new Map<string, number>();
+	private readonly occurrences = new OccurrenceCounter();
+	private readonly replacedOccurrences = new OccurrenceCounter();
+	private readonly dateOrder = new DateOrderEvidence();
+	private readonly recognised = new Set<string>();
 	private readonly fingerprintSampler = new ReservoirSampler<string>(
 		MESSAGE_FINGERPRINT_SAMPLE_SIZE,
 	);
 	private readonly transcriptHash = createHash("sha256");
 	private messageCount = 0;
 	private attachmentMessageCount = 0;
-	private firstSentAt: string | null = null;
-	private lastSentAt: string | null = null;
+	private readonly range: Record<
+		DateOrder,
+		{ first: string | null; last: string | null }
+	> = {
+		day_first: { first: null, last: null },
+		month_first: { first: null, last: null },
+	};
+	private readonly knownFingerprints: ReadonlySet<string>;
 
-	onMessage = (message: RawWhatsAppMessage): void => {
+	constructor(knownFingerprints: ReadonlySet<string>) {
+		this.knownFingerprints = knownFingerprints;
+	}
+
+	private recognise(fingerprint: string): void {
+		if (this.knownFingerprints.has(fingerprint)) {
+			this.recognised.add(fingerprint);
+		}
+	}
+
+	push(completed: CompletedMessages | null): void {
+		if (completed?.replaced) {
+			this.recognise(
+				this.replacedOccurrences.fingerprint(completed.replaced.nameHash),
+			);
+		}
+		if (completed?.message) {
+			this.pushMessage(completed.message);
+		}
+	}
+
+	private pushMessage(message: RawWhatsAppMessage): void {
 		this.messageCount += 1;
 		if (this.messageCount > this.maxMessageCount) {
 			throw new WhatsAppMessageLimitExceededError(
@@ -820,44 +990,51 @@ class ChatIdentityAccumulator {
 		if (WHATSAPP_ATTACHMENT_RE.test(message.content)) {
 			this.attachmentMessageCount += 1;
 		}
-		if (this.firstSentAt === null || message.sent_at < this.firstSentAt) {
-			this.firstSentAt = message.sent_at;
+		this.dateOrder.push(message.date);
+		for (const order of ["day_first", "month_first"] as const) {
+			const range = this.range[order];
+			const sentAt = parseWhatsAppDateTime(message.date, message.time, order);
+			if (sentAt && (range.first === null || sentAt < range.first)) {
+				range.first = sentAt;
+			}
+			if (sentAt && (range.last === null || sentAt > range.last)) {
+				range.last = sentAt;
+			}
 		}
-		if (this.lastSentAt === null || message.sent_at > this.lastSentAt) {
-			this.lastSentAt = message.sent_at;
-		}
-		const dedupeKey = occurrenceKey(
-			message.author,
-			message.sent_at,
-			message.content,
-		);
-		const occurrenceIndex = this.occurrenceSeen.get(dedupeKey) ?? 0;
-		this.occurrenceSeen.set(dedupeKey, occurrenceIndex + 1);
+		const { author, content, sent_at } = message.name;
 		this.transcriptHash
-			.update(
-				JSON.stringify([message.author, message.sent_at, message.content]),
-			)
+			.update(JSON.stringify([author, sent_at, content]))
 			.update("\n");
-		this.fingerprintSampler.push(
-			messageContentFingerprint(message, occurrenceIndex),
-		);
-	};
+		const fingerprint = this.occurrences.fingerprint(hashName(message.name));
+		this.recognise(fingerprint);
+		this.fingerprintSampler.push(fingerprint);
+	}
 
 	toSummary(
 		filename: string,
-		participants: readonly string[],
+		reader: RawWhatsAppLineReader,
 	): WhatsAppChatSummary {
-		const identityKey = deriveChatIdentityKey(participants);
+		const participants = [...reader.participants];
+		const identityKey = deriveChatIdentityKey(
+			reader.namingParticipants.size > 0
+				? [...reader.namingParticipants]
+				: participants,
+		);
+		const dateOrder = this.dateOrder.decide();
+		const range = dateOrder && this.range[dateOrder];
 		return {
 			attachmentMessageCount: this.attachmentMessageCount,
 			chatId: mintChatId(identityKey, ""),
-			firstSentAt: this.firstSentAt,
+			dateOrder,
+			firstSentAt: range?.first ?? null,
 			identityKey,
-			lastSentAt: this.lastSentAt,
+			lastSentAt: range?.last ?? null,
 			messageCount: this.messageCount,
-			messageFingerprintSample: this.fingerprintSampler.toArray(),
+			messageFingerprintSample: [
+				...new Set([...this.recognised, ...this.fingerprintSampler.toArray()]),
+			],
 			transcriptDigest: this.transcriptHash.digest("hex"),
-			participants: [...participants],
+			participants,
 			title: whatsappChatTitleFromFilename(filename),
 		};
 	}
@@ -879,18 +1056,23 @@ class ChatIdentityAccumulator {
  * actual record emission are assigned fresh in pass 2
  * (streamWhatsAppChatMessages), which is only ever driven with the FINAL,
  * reconciled chatId.
+ *
+ * `knownFingerprints` are the ones saved for already imported chats. A random
+ * sample of a long chat seldom hits a second random sample of the same chat,
+ * so every message is checked against them.
  */
 export function scanWhatsAppChatIdentity(
 	filename: string,
 	lines: Iterable<string>,
+	knownFingerprints: ReadonlySet<string> = new Set(),
 ): WhatsAppChatSummary {
-	const accumulator = new ChatIdentityAccumulator();
-	const reader = new RawWhatsAppLineReader(accumulator.onMessage);
+	const accumulator = new ChatIdentityAccumulator(knownFingerprints);
+	const reader = new RawWhatsAppLineReader();
 	for (const line of lines) {
-		reader.pushLine(line);
+		accumulator.push(reader.pushLine(line));
 	}
-	reader.finish();
-	return accumulator.toSummary(filename, [...reader.participants]);
+	accumulator.push(reader.finish());
+	return accumulator.toSummary(filename, reader);
 }
 
 /**
@@ -902,124 +1084,138 @@ export function scanWhatsAppChatIdentity(
 export async function scanWhatsAppChatIdentityStream(
 	filename: string,
 	lines: AsyncIterable<string>,
+	knownFingerprints: ReadonlySet<string> = new Set(),
 ): Promise<WhatsAppChatSummary> {
-	const accumulator = new ChatIdentityAccumulator();
-	const reader = new RawWhatsAppLineReader(accumulator.onMessage);
+	const accumulator = new ChatIdentityAccumulator(knownFingerprints);
+	const reader = new RawWhatsAppLineReader();
 	for await (const line of lines) {
-		reader.pushLine(line);
+		accumulator.push(reader.pushLine(line));
 	}
-	reader.finish();
-	return accumulator.toSummary(filename, [...reader.participants]);
+	accumulator.push(reader.finish());
+	return accumulator.toSummary(filename, reader);
+}
+
+/** One step of pass 2. `replaced` is what version 0.2.40 stored in place of
+ *  this and later messages; it must go, or their text is stored twice. */
+export type WhatsAppChatStep =
+	| { kind: "message"; message: ParsedWhatsAppMessage }
+	| { kind: "replaced"; message: { id: string; sent_at: string } };
+
+/**
+ * Turns completed messages into steps: assigns the real content-addressed id
+ * and the date the file's order gives.
+ *
+ * Re-enforces WHATSAPP_MAX_MESSAGE_COUNT independently of pass 1
+ * (ChatIdentityAccumulator). Pass 1 and pass 2 read the file separately;
+ * normally that's harmless because pass 2 re-reads the exact same
+ * already-validated bytes pass 1 scanned, but a caller whose two passes are
+ * NOT provably reading the same content (e.g. a source that changed between
+ * passes) would otherwise let pass 2's message count grow unbounded with no
+ * policy backstop of its own -- a silent bypass of a cap that is supposed to
+ * be memory-bounding, not merely a pass-1 formality.
+ */
+class ChatMessageSteps {
+	private readonly maxMessageCount = resolveMaxMessageCount();
+	private readonly occurrences = new OccurrenceCounter();
+	private readonly replacedOccurrences = new OccurrenceCounter();
+	private messageCount = 0;
+	private readonly chatId: string;
+	private readonly dateOrder: DateOrder;
+
+	constructor(chatId: string, dateOrder: DateOrder) {
+		this.chatId = chatId;
+		this.dateOrder = dateOrder;
+	}
+
+	from(completed: CompletedMessages | null): WhatsAppChatStep[] {
+		const steps: WhatsAppChatStep[] = [];
+		if (completed?.replaced) {
+			const fingerprint = this.replacedOccurrences.fingerprint(
+				completed.replaced.nameHash,
+			);
+			steps.push({
+				kind: "replaced",
+				message: {
+					id: `${this.chatId}:${fingerprint}`,
+					sent_at: completed.replaced.sent_at,
+				},
+			});
+		}
+		if (completed?.message) {
+			steps.push({
+				kind: "message",
+				message: this.finishMessage(completed.message),
+			});
+		}
+		return steps;
+	}
+
+	private finishMessage(raw: RawWhatsAppMessage): ParsedWhatsAppMessage {
+		this.messageCount += 1;
+		if (this.messageCount > this.maxMessageCount) {
+			throw new WhatsAppMessageLimitExceededError(
+				this.messageCount,
+				this.maxMessageCount,
+			);
+		}
+		return {
+			author: raw.author,
+			content: raw.content,
+			has_attachment: WHATSAPP_ATTACHMENT_RE.test(raw.content),
+			id: `${this.chatId}:${this.occurrences.fingerprint(hashName(raw.name))}`,
+			sent_at:
+				parseWhatsAppDateTime(raw.date, raw.time, this.dateOrder) ??
+				raw.name.sent_at,
+		};
+	}
 }
 
 /**
  * Pass 2 of 2: re-streams the SAME chat text, now with the FINAL, already-
- * reconciled chatId (see WhatsAppChatSummary.chatId's doc comment), and
- * calls `onMessage` once per message with its real content-addressed id
- * assigned -- never materializing a message array. `onMessage` is called
- * synchronously in file order; a caller needing async work per message
- * (e.g. emitRecord) should await inside its own loop after collecting
- * each callback's message via a one-slot handoff, or use
+ * reconciled chatId (see WhatsAppChatSummary.chatId's doc comment) and the
+ * file's date order, and calls `onStep` once per message -- never
+ * materializing a message array. `onStep` is called synchronously in file
+ * order; a caller needing async work per message (e.g. emitRecord) uses
  * streamWhatsAppChatMessagesAsync below.
  *
- * Re-enforces WHATSAPP_MAX_MESSAGE_COUNT independently of pass 1, mirroring
- * streamWhatsAppChatMessagesAsync's identical guard (see that function's
- * doc comment for why). Not on any production call path today (index.ts
- * only drives the async variant below) but kept in lockstep so a future
- * caller of this sync variant does not silently inherit an unbounded pass.
+ * Not on any production call path today (index.ts only drives the async
+ * variant below) but kept in lockstep.
  */
 export function streamWhatsAppChatMessages(
 	lines: Iterable<string>,
 	chatId: string,
-	onMessage: (message: ParsedWhatsAppMessage) => void,
+	dateOrder: DateOrder,
+	onStep: (step: WhatsAppChatStep) => void,
 ): void {
-	const maxMessageCount = resolveMaxMessageCount();
-	let messageCount = 0;
-	const occurrenceSeen = new Map<string, number>();
-	const reader = new RawWhatsAppLineReader((raw) => {
-		messageCount += 1;
-		if (messageCount > maxMessageCount) {
-			throw new WhatsAppMessageLimitExceededError(
-				messageCount,
-				maxMessageCount,
-			);
-		}
-		const hasAttachment = WHATSAPP_ATTACHMENT_RE.test(raw.content);
-		const dedupeKey = occurrenceKey(raw.author, raw.sent_at, raw.content);
-		const occurrenceIndex = occurrenceSeen.get(dedupeKey) ?? 0;
-		occurrenceSeen.set(dedupeKey, occurrenceIndex + 1);
-		onMessage({
-			author: raw.author,
-			content: raw.content,
-			has_attachment: hasAttachment,
-			id: deriveMessageId(chatId, raw, occurrenceIndex),
-			sent_at: raw.sent_at,
-		});
-	});
+	const steps = new ChatMessageSteps(chatId, dateOrder);
+	const reader = new RawWhatsAppLineReader();
 	for (const line of lines) {
-		reader.pushLine(line);
+		steps.from(reader.pushLine(line)).forEach(onStep);
 	}
-	reader.finish();
+	steps.from(reader.finish()).forEach(onStep);
 }
 
 /**
- * Async variant of streamWhatsAppChatMessages: `onMessage` may return a
+ * Async variant of streamWhatsAppChatMessages: `onStep` may return a
  * Promise (e.g. to await emitRecord before the next message is parsed),
  * and is awaited in strict file order -- at most one message's emission is
  * ever in flight, which is what keeps this bounded rather than racing
  * ahead and buffering results.
- *
- * Re-enforces WHATSAPP_MAX_MESSAGE_COUNT independently of pass 1
- * (ChatIdentityAccumulator.onMessage). Pass 1 and pass 2 read the file
- * separately; normally that's harmless because pass 2 re-reads the exact
- * same already-validated bytes pass 1 scanned, but a caller whose two
- * passes are NOT provably reading the same content (e.g. a source that
- * changed between passes) would otherwise let pass 2's message count grow
- * unbounded with no policy backstop of its own -- a silent bypass of a cap
- * that is supposed to be memory-bounding, not merely a pass-1 formality.
  */
 export async function streamWhatsAppChatMessagesAsync(
 	lines: AsyncIterable<string> | Iterable<string>,
 	chatId: string,
-	onMessage: (message: ParsedWhatsAppMessage) => Promise<void> | void,
+	dateOrder: DateOrder,
+	onStep: (step: WhatsAppChatStep) => Promise<void> | void,
 ): Promise<void> {
-	const maxMessageCount = resolveMaxMessageCount();
-	let messageCount = 0;
-	const occurrenceSeen = new Map<string, number>();
-	let pending: Promise<void> | void | undefined;
-	const reader = new RawWhatsAppLineReader((raw) => {
-		messageCount += 1;
-		if (messageCount > maxMessageCount) {
-			throw new WhatsAppMessageLimitExceededError(
-				messageCount,
-				maxMessageCount,
-			);
-		}
-		const hasAttachment = WHATSAPP_ATTACHMENT_RE.test(raw.content);
-		const dedupeKey = occurrenceKey(raw.author, raw.sent_at, raw.content);
-		const occurrenceIndex = occurrenceSeen.get(dedupeKey) ?? 0;
-		occurrenceSeen.set(dedupeKey, occurrenceIndex + 1);
-		pending = onMessage({
-			author: raw.author,
-			content: raw.content,
-			has_attachment: hasAttachment,
-			id: deriveMessageId(chatId, raw, occurrenceIndex),
-			sent_at: raw.sent_at,
-		});
-	});
+	const steps = new ChatMessageSteps(chatId, dateOrder);
+	const reader = new RawWhatsAppLineReader();
 	for await (const line of lines) {
-		reader.pushLine(line);
-		// pushLine only calls onMessage when a NEW message boundary starts
-		// (the just-finished message is what's pending) -- awaiting here, not
-		// after the loop, is what keeps at most one emission in flight rather
-		// than racing ahead through the whole file first.
-		if (pending) {
-			await pending;
-			pending = undefined;
+		for (const step of steps.from(reader.pushLine(line))) {
+			await onStep(step);
 		}
 	}
-	reader.finish();
-	if (pending) {
-		await pending;
+	for (const step of steps.from(reader.finish())) {
+		await onStep(step);
 	}
 }

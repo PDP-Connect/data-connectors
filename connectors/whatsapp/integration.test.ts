@@ -15,60 +15,12 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { makeStoredZip } from "./test-support.ts";
 
 const WHATSAPP_ENTRYPOINT = connectorEntrypoint("whatsapp");
 
-const VALID_EXPORT = `[6/5/24, 9:15:22 AM] Alice: Hello
-[6/5/24, 9:16:00 AM] Bob: <attached: IMG-20240605-WA0001.jpg>`;
-
-function zipHeader(signature: number, size: number): Buffer {
-	const header = Buffer.alloc(size);
-	header.writeUInt32LE(signature, 0);
-	return header;
-}
-
-function makeStoredZip(
-	entries: readonly { name: string; data: string | Buffer }[],
-): Buffer {
-	const chunks: Buffer[] = [];
-	const central: Buffer[] = [];
-	let offset = 0;
-	for (const entry of entries) {
-		const name = Buffer.from(entry.name, "utf8");
-		const data = Buffer.isBuffer(entry.data)
-			? entry.data
-			: Buffer.from(entry.data, "utf8");
-		const local = zipHeader(0x04_03_4b_50, 30);
-		local.writeUInt16LE(0x08_00, 6);
-		local.writeUInt16LE(0, 8);
-		local.writeUInt32LE(0, 14);
-		local.writeUInt32LE(data.length, 18);
-		local.writeUInt32LE(data.length, 22);
-		local.writeUInt16LE(name.length, 26);
-		chunks.push(local, name, data);
-
-		const directory = zipHeader(0x02_01_4b_50, 46);
-		directory.writeUInt16LE(20, 4);
-		directory.writeUInt16LE(20, 6);
-		directory.writeUInt16LE(0x08_00, 8);
-		directory.writeUInt16LE(0, 10);
-		directory.writeUInt32LE(0, 16);
-		directory.writeUInt32LE(data.length, 20);
-		directory.writeUInt32LE(data.length, 24);
-		directory.writeUInt16LE(name.length, 28);
-		directory.writeUInt32LE(offset, 42);
-		central.push(directory, name);
-		offset += local.length + name.length + data.length;
-	}
-	const centralStart = offset;
-	const centralBytes = Buffer.concat(central);
-	const end = zipHeader(0x06_05_4b_50, 22);
-	end.writeUInt16LE(entries.length, 8);
-	end.writeUInt16LE(entries.length, 10);
-	end.writeUInt32LE(centralBytes.length, 12);
-	end.writeUInt32LE(centralStart, 16);
-	return Buffer.concat([...chunks, centralBytes, end]);
-}
+const VALID_EXPORT = `[6/15/24, 9:15:22 AM] Alice: Hello
+[6/15/24, 9:16:00 AM] Bob: <attached: IMG-20240605-WA0001.jpg>`;
 
 function records(
 	messages: readonly EmittedMessage[],
@@ -416,8 +368,8 @@ test("WhatsApp connector reports a rejected export on all requested affected str
 
 test("WhatsApp keeps prior fingerprints when one of two exports is rejected", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-prune-"));
-	const fixtureA = "[6/5/24, 9:15:22 AM] Fixture A: First ordinary message";
-	const fixtureB = "[6/5/24, 9:15:22 AM] Fixture B: Second ordinary message";
+	const fixtureA = "[6/15/24, 9:15:22 AM] Fixture A: First ordinary message";
+	const fixtureB = "[6/15/24, 9:15:22 AM] Fixture B: Second ordinary message";
 	const run = (state: Record<string, unknown> = {}) =>
 		runConnectorProtocolSubprocess({
 			cwd: PACKAGE_ROOT,
@@ -556,10 +508,10 @@ test("WhatsApp connector's collect() rejects an export past the message-count ca
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-msg-cap-"));
 	try {
 		const lines = [
-			"[6/5/24, 9:15:22 AM] Alice: one",
-			"[6/5/24, 9:16:00 AM] Alice: two",
-			"[6/5/24, 9:17:00 AM] Alice: three",
-			"[6/5/24, 9:18:00 AM] Alice: four",
+			"[6/15/24, 9:15:22 AM] Alice: one",
+			"[6/15/24, 9:16:00 AM] Alice: two",
+			"[6/15/24, 9:17:00 AM] Alice: three",
+			"[6/15/24, 9:18:00 AM] Alice: four",
 		].join("\n");
 		await writeFile(join(importRoot, "WhatsApp Chat - Alice.txt"), lines);
 		const result = await runConnectorProtocolSubprocess({
@@ -749,7 +701,7 @@ test("WhatsApp keeps distinct saturated-alias transcripts separate and stable on
 			Array.from(
 				{ length: 60 },
 				(_, index) =>
-					`[6/5/24, 9:15:22 AM] ${index % 2 === 0 ? "Alice" : "Bob"}: ${topic} message ${index}`,
+					`[6/15/24, 9:15:22 AM] ${index % 2 === 0 ? "Alice" : "Bob"}: ${topic} message ${index}`,
 			).join("\n");
 		await Promise.all([
 			writeFile(join(importRoot, "a.txt"), makeExport("first")),

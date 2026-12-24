@@ -27,9 +27,9 @@ import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connecto
 
 const WHATSAPP_ENTRYPOINT = connectorEntrypoint("whatsapp");
 
-const CHAT_EXPORT = `[6/5/24, 9:15:22 AM] Alice: Hello
-[6/5/24, 9:16:00 AM] Bob: <attached: IMG-20240605-WA0001.jpg>
-[6/5/24, 9:17:00 AM] Bob: <attached: IMG-20240605-WA0002.jpg>`;
+const CHAT_EXPORT = `[6/15/24, 9:15:22 AM] Alice: Hello
+[6/15/24, 9:16:00 AM] Bob: <attached: IMG-20240605-WA0001.jpg>
+[6/15/24, 9:17:00 AM] Bob: <attached: IMG-20240605-WA0002.jpg>`;
 
 function zipHeader(signature: number, size: number): Buffer {
 	const header = Buffer.alloc(size);
@@ -195,9 +195,7 @@ test("WhatsApp attachments - media that fails to extract reads as a coverage sho
 			"the missing upload credential is reported exactly once for the run",
 		);
 		assert.equal(
-			mediaSkips[0]?.type === "SKIP_RESULT"
-				? mediaSkips[0].reason
-				: undefined,
+			mediaSkips[0]?.type === "SKIP_RESULT" ? mediaSkips[0].reason : undefined,
 			"media_exceeds_bounded_read_policy",
 		);
 	} finally {

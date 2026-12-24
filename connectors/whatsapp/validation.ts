@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import {
+	DATE_ORDER_UNKNOWN,
 	extractWhatsAppChatArtifact,
 	extractWhatsAppChatArtifactFromFile,
 	looksLikeWhatsAppChatExport,
@@ -148,6 +149,8 @@ function buildValidationFromSummary(
 		status = "duplicate";
 	} else if (summary.messageCount === 0) {
 		status = "empty";
+	} else if (summary.dateOrder === null) {
+		status = "unsupported";
 	}
 
 	const warnings: string[] = [];
@@ -180,7 +183,10 @@ function buildValidationFromSummary(
 			referenced_media_files: attachmentCount,
 			status: mediaCoverageStatus(mediaFileCount, attachmentCount),
 		},
-		remediation: remediationFor(status),
+		remediation:
+			status === "unsupported"
+				? `This chat cannot be imported yet: ${DATE_ORDER_UNKNOWN}`
+				: remediationFor(status),
 		source_identity:
 			summary.messageCount > 0
 				? {
