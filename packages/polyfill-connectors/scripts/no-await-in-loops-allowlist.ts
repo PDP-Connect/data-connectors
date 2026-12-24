@@ -6831,6 +6831,27 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "fs.unlink(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
+			path: "src/record-deletion.test.ts",
+			line: 82,
+			column: 19,
+			category: "test_assertion_sequencing",
+			note: "settleList(): each read starts from the position the previous read saved",
+		},
+		{
+			path: "src/record-deletion.test.ts",
+			line: 298,
+			column: 19,
+			category: "test_assertion_sequencing",
+			note: "settleList(): each read starts from the position the previous read saved",
+		},
+		{
+			path: "src/record-deletion.ts",
+			line: 251,
+			column: 9,
+			category: "ordered_protocol_emission",
+			note: "send(): deletions are sent one by one, in order, before the stream's STATE",
+		},
+		{
 			path: "src/reference-blob-uploader.test.ts",
 			line: 48,
 			column: 11,
