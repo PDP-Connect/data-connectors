@@ -91,6 +91,10 @@ const statesOf = (messages: EmittedMessage[]) =>
 			m.type === "STATE" ? [[String(m.stream), m.cursor]] : [],
 		),
 	);
+const RETRY_LATER = [
+	"collection_interrupted",
+	{ action: "retry_by_runtime", retryable: true },
+];
 const skipsOf = (messages: EmittedMessage[]) =>
 	messages.flatMap((m) =>
 		m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
@@ -505,6 +509,7 @@ test("collect: a first run delivers every stream and a cursor for each day strea
 			floor: "2016-01-01",
 			history_from: "2016-01-01",
 			next_day: "2026-12-09",
+			planned: ["2026-11-08::3", "2026-11-12::4"],
 		},
 	});
 	assert.equal(paths[0], "/account/query");
@@ -533,12 +538,13 @@ test("collect: a resumed run reads from the overlap before its cursor only", asy
 	await collectCorosBrowser(ctx, FAST, NOW);
 	assert.deepEqual(
 		paths.filter((p) => p.startsWith("/activity/query")),
-		["/activity/query?size=50&pageNumber=1&startDay=20261026&endDay=20261111"],
+		["/activity/query?size=50&pageNumber=1&startDay=20261010&endDay=20261111"],
 	);
 	// The strength session on 20 October is before the overlap.
 	assert.deepEqual(idsOf(records, "activities"), [
 		"476000000000000203",
 		"476000000000000202",
+		"476000000000000201",
 	]);
 });
 
@@ -790,7 +796,7 @@ test("collect: a renamed activity id field skips activities and keeps that histo
 	assert.ok(cursor.next_day < "2026-11-01", cursor.next_day);
 });
 
-test("collect: one unreadable row among good ones reports the bad row and advances through the good windows", async () => {
+test("collect: one unreadable row among good ones is said, and its window is owed, while the walk goes on", async () => {
 	const data = fixtureData();
 	const base = data.activities[1] as Record<string, unknown>;
 	data.activities.push({ ...base, labelId: "476000000000000299", avgHr: 900 });
@@ -800,16 +806,17 @@ test("collect: one unreadable row among good ones reports the bad row and advanc
 	assert.equal(idsOf(records, "activities").length, 3);
 	const progress = messages.find((m) => m.type === "PROGRESS");
 	assert.equal(progress?.type === "PROGRESS" && progress.count, 1);
-	assert.deepEqual(skipsOf(messages), []);
+	assert.deepEqual(skipsOf(messages), [["activities", ...RETRY_LATER]]);
 	assert.deepEqual(statesOf(messages).activities, {
 		v: 2,
 		floor: "2016-01-01",
 		history_from: "2016-01-01",
 		next_day: "2026-11-12",
+		history_debt: [{ from: "2026-11-04", to: "2026-11-11" }],
 	});
 });
 
-test("collect: the next sync rereads a corrected row inside the overlap", async () => {
+test("collect: the next sync rereads a corrected row and owes nothing", async () => {
 	const data = fixtureData();
 	const activity = data.activities[1] as Record<string, unknown>;
 	const id = "476000000000000299";
@@ -825,6 +832,7 @@ test("collect: the next sync rereads a corrected row inside the overlap", async 
 		floor: "2016-01-01",
 		history_from: "2016-01-01",
 		next_day: "2026-11-12",
+		history_debt: [{ from: "2026-11-04", to: "2026-11-11" }],
 	});
 
 	data.activities[data.activities.length - 1] = { ...activity, labelId: id };
@@ -833,6 +841,104 @@ test("collect: the next sync rereads a corrected row inside the overlap", async 
 	assert.ok(idsOf(second.records, "activities").includes(id));
 	assert.ok(
 		!second.messages.some((m) => m.type === "PROGRESS" && m.count === 1),
+	);
+	assert.deepEqual(skipsOf(second.messages), []);
+	assert.equal(
+		(statesOf(second.messages).activities as DayCursor).history_debt,
+		undefined,
+	);
+});
+
+test("collect: an unreadable activity is found once readable, months after the overlap passed it", async () => {
+	const data = fixtureData();
+	const activity = data.activities[1] as Record<string, unknown>;
+	const id = "476000000000000299";
+	data.activities.push({ ...activity, labelId: id, avgHr: 900 });
+	const { page } = fakePage(corosApi(data));
+	let state: Record<string, unknown> = {};
+	for (const now of [
+		"2026-11-10T18:00:00Z",
+		"2026-11-11T18:00:00Z",
+		"2027-02-11T18:00:00Z",
+	]) {
+		const run = context(page, { activities: undefined }, state);
+		await collectCorosBrowser(run.ctx, FAST, new Date(now));
+		assert.deepEqual(skipsOf(run.messages), [["activities", ...RETRY_LATER]]);
+		state = statesOf(run.messages);
+		const { history_debt } = state.activities as DayCursor;
+		assert.equal(history_debt?.length, 1, `${now}: one window, not one a run`);
+	}
+	data.activities[data.activities.length - 1] = { ...activity, labelId: id };
+	const last = context(page, { activities: undefined }, state);
+	await collectCorosBrowser(last.ctx, FAST, new Date("2027-02-12T18:00:00Z"));
+	assert.ok(idsOf(last.records, "activities").includes(id));
+	assert.deepEqual(skipsOf(last.messages), []);
+});
+
+test("collect: a planned workout moved to another day, or taken off the calendar, is deleted under its old day", async () => {
+	const data = fixtureData();
+	const { page } = fakePage(corosApi(data));
+	const first = context(page, { planned_workouts: undefined });
+	await collectCorosBrowser(first.ctx, FAST, NOW);
+	assert.deepEqual(
+		(statesOf(first.messages).planned_workouts as DayCursor).planned,
+		["2026-11-08::3", "2026-11-12::4"],
+	);
+	const deletes = (run: typeof first) =>
+		run.records.filter((r) => r.data.deleted === true).map((r) => r.data);
+	assert.deepEqual(deletes(first), []);
+
+	// One moved a day, the other removed.
+	data.schedule.entities = data.schedule.entities.flatMap((row) => {
+		const entity = row as Record<string, unknown>;
+		if (String(entity.happenDay) === "20261112") return [];
+		return String(entity.happenDay) === "20261108"
+			? [{ ...entity, happenDay: 20261109 }]
+			: [entity];
+	});
+	const second = context(
+		page,
+		{ planned_workouts: undefined },
+		statesOf(first.messages),
+	);
+	await collectCorosBrowser(second.ctx, FAST, NOW);
+	assert.ok(
+		idsOf(second.records, "planned_workouts").includes("2026-11-09::3"),
+	);
+	assert.deepEqual(deletes(second), [
+		{ id: "2026-11-08::3", date: "2026-11-08", deleted: true },
+		{ id: "2026-11-12::4", date: "2026-11-12", deleted: true },
+	]);
+	const third = context(
+		page,
+		{ planned_workouts: undefined },
+		statesOf(second.messages),
+	);
+	await collectCorosBrowser(third.ctx, FAST, NOW);
+	assert.deepEqual(deletes(third), []);
+});
+
+test("collect: days with an unreadable calendar row delete nothing", async () => {
+	const data = fixtureData();
+	const { page } = fakePage(corosApi(data));
+	const first = context(page, { planned_workouts: undefined });
+	await collectCorosBrowser(first.ctx, FAST, NOW);
+	data.schedule.entities = data.schedule.entities.map((row) =>
+		String((row as Record<string, unknown>).happenDay) === "20261108"
+			? { ...(row as Record<string, unknown>), idInPlan: null }
+			: row,
+	);
+	const second = context(
+		page,
+		{ planned_workouts: undefined },
+		statesOf(first.messages),
+	);
+	await collectCorosBrowser(second.ctx, FAST, NOW);
+	assert.ok(!second.records.some((r) => r.data.deleted === true));
+	assert.ok(
+		(statesOf(second.messages).planned_workouts as DayCursor).planned?.includes(
+			"2026-11-08::3",
+		),
 	);
 });
 
@@ -1283,6 +1389,7 @@ test("collect: planned workouts walk the full past plan history", async () => {
 		floor: "2016-01-01",
 		history_from: "2016-01-01",
 		next_day: "2026-12-09",
+		planned: ["2026-11-08::3", "2026-11-12::4"],
 	});
 });
 
