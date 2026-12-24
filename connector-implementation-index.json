@@ -13834,7 +13834,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -13982,17 +13982,22 @@
 					},
 					{
 						"name": "events",
-						"description": "Calendar events from the official Google Calendar API: recurrence, attendees, and syncToken-based incremental sync with in-band deletion tombstones (status: cancelled).",
+						"description": "Calendar events from the official Google Calendar API: recurrence, attendees, and syncToken-based incremental sync. An event on several calendars is one record for each. A deleted event is deleted here; a cancelled date of a repeating event stays, with status cancelled and the start it had in the series.",
 						"display": {
 							"label": "Your Google Calendar events",
-							"detail": "Event title, description, location, start/end time, all-day flag, organizer, attendees with RSVP status, recurrence rule, and update timestamp. Deleted events are recorded as deletions."
+							"detail": "Event title, description, location, start/end time, all-day flag, organizer, attendees with RSVP status, recurrence rule, and update timestamp. An event on several calendars is kept once for each. Deleted events are recorded as deletions; a cancelled date of a repeating event is kept and marked cancelled."
 						},
 						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
 								"id": {
-									"type": "string"
+									"type": "string",
+									"description": "<calendar_id>/<event_id>. Google's event ids are unique within one calendar only."
+								},
+								"event_id": {
+									"type": "string",
+									"description": "Google's own id of the event."
 								},
 								"calendar_id": {
 									"type": "string"
@@ -14017,7 +14022,8 @@
 								"start": {
 									"type": ["string", "null"],
 									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"x_pdpp_role": "event-time",
+									"description": "An all-day event starts at midnight in the calendar's time zone; start_date has its date. A cancelled date of a repeating event has the start it had in the series."
 								},
 								"start_date": {
 									"type": ["string", "null"]
@@ -14045,7 +14051,13 @@
 									"type": ["array", "null"]
 								},
 								"recurring_event_id": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"description": "The event_id of the repeating event on the same calendar."
+								},
+								"original_start": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "For a changed or cancelled date of a repeating event: when it was due in the series."
 								},
 								"html_link": {
 									"type": ["string", "null"]

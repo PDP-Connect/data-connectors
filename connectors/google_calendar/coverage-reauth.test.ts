@@ -101,6 +101,7 @@ function eventPage(id: string): EventsPage {
 				htmlLink: null,
 				location: null,
 				organizer: null,
+				originalStartTime: null,
 				recurrence: null,
 				recurringEventId: null,
 				start: {
@@ -136,7 +137,7 @@ test("a page failure in one calendar marks events incomplete while the others st
 		}),
 	});
 	assert.ok(
-		records.some((r) => r.stream === "events" && r.data.id === "evt-good"),
+		records.some((r) => r.stream === "events" && r.data.id === "good/evt-good"),
 		"the readable calendar still emits",
 	);
 	const events = coverageFor(messages, "events");

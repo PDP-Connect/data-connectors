@@ -6,7 +6,11 @@ import { test } from "node:test";
 import { makeCollectorCheckpointHarness } from "../../packages/polyfill-connectors/src/test-fixtures/collector-checkpoint.ts";
 
 test("Google Calendar saves readable calendars' positions with a retryable events skip", async (t) => {
-	const prior = { sync_token: "fixture-old", fingerprints: {} };
+	const prior = {
+		sync_token: "fixture-old",
+		fingerprints: {},
+		unconfirmed: [],
+	};
 	const collector = makeCollectorCheckpointHarness(t, {
 		events: { refused: prior },
 	});
@@ -32,7 +36,7 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 				return {
 					events: [{
 						id, attendees: [], description: null, end: null, htmlLink: null,
-						location: null, organizer: null, recurrence: null, recurringEventId: null,
+						location: null, organizer: null, originalStartTime: null, recurrence: null, recurringEventId: null,
 						start: { date: "2026-08-01", dateTime: null, timeZone: null },
 						status: "confirmed", summary: "Event", updated: "2026-08-01T00:00:00Z",
 					}],
@@ -66,7 +70,7 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 		messages.flatMap((m) =>
 			m.type === "RECORD" && m.stream === "events" ? [m.data.id] : [],
 		),
-		["first", "last"],
+		["first/first", "last/last"],
 	);
 	assert.equal(result.done?.status, "succeeded");
 	const events = result.flushedState?.events as

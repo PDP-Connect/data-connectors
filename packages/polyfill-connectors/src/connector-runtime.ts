@@ -1892,7 +1892,12 @@ export function makeEmitRecord(deps: {
 		if (selection === "skip") return Promise.resolve();
 		if (selection === "tombstone") {
 			counters.totalEmitted += 1;
-			const fields = keyFieldsFor(stream) ?? ["id"];
+			const fields = [...(keyFieldsFor(stream) ?? ["id"])];
+			// DataConnect holds a delete to the time limit too, and ends the run
+			// when the delete does not carry the time that admits it.
+			const consent = timeRangeFieldFor(stream);
+			if (requested.get(stream)?.time_range && consent)
+				fields.push(consent.field);
 			return emit({
 				type: "RECORD",
 				stream,

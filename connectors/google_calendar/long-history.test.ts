@@ -23,6 +23,7 @@ function event(id: string): CalendarEvent {
 		htmlLink: null,
 		location: null,
 		organizer: null,
+		originalStartTime: null,
 		recurrence: null,
 		recurringEventId: null,
 		start: { date: null, dateTime: "2026-08-01T09:00:00Z", timeZone: "UTC" },
@@ -161,7 +162,7 @@ test("a calendar longer than one run is complete after several, with events adde
 	assert.equal(new Set(collected).size, collected.length, "nothing twice");
 	assert.deepEqual(
 		[...collected].sort(),
-		calendar.events.map(({ id }) => id).sort(),
+		calendar.events.map(({ id }) => `primary/${id}`).sort(),
 		"nothing skipped",
 	);
 });
@@ -181,7 +182,7 @@ test("a run that stops in the middle continues from the last saved page", async 
 	assert.equal(new Set(saved).size, saved.length, "nothing twice");
 	assert.deepEqual(
 		saved,
-		calendar.events.map(({ id }) => id),
+		calendar.events.map(({ id }) => `primary/${id}`),
 	);
 });
 
