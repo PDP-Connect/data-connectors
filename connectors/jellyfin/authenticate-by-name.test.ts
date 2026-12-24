@@ -36,6 +36,7 @@ import {
 	buildMediaBrowserAuthHeader,
 	collect,
 	deriveStableDeviceId,
+	normalizeJellyfinTerminalError,
 } from "./index.ts";
 
 /** Build a real CollectContext — same protocol shape runConnector() builds. */
@@ -514,39 +515,73 @@ test("a rejected sign-in asks for new credentials", async () => {
 	}
 });
 
-test("e2e: a transport fault during the FIRST AuthenticateByName is forced non-retryable, even though its message matches every retryable transport pattern", async () => {
-	// The stored password goes out over the wire the instant fetch() is called;
-	// an ECONNREFUSED/fetch-failed here cannot be told apart from "reached the
-	// server". A retryable classification would let a fresh process redispatch
-	// and resend the identical password (mode 1). This is jellyfin's non-browser
-	// equivalent of the browser connectors' onCredentialSubmit marker.
+const signIn = (baseUrl: string) =>
+	collect(
+		makeContext({
+			credentials: {
+				base_url: baseUrl,
+				username: "alice",
+				password: "stored-password",
+			},
+			streams: [{ name: "libraries" }],
+		}).ctx,
+	);
+
+test("e2e: a server that is off at the FIRST AuthenticateByName may be tried again at the next sync", async () => {
+	// A refused connection carries nothing: the password was never sent.
 	const server = new FakeJellyfinAuthServer();
 	const baseUrl = await server.start();
-	await server.stop(); // now unreachable: fetch throws a bare transport error
+	await server.stop();
 
-	const { ctx } = makeContext({
-		credentials: {
-			base_url: baseUrl,
-			username: "alice",
-			password: "stored-password",
-		},
-		streams: [{ name: "libraries" }],
+	await assert.rejects(signIn(baseUrl), (err: unknown) => {
+		assert.ok(err instanceof Error);
+		const { code, retryable } = err as { code?: string; retryable?: boolean };
+		assert.equal(code, "jellyfin_session_failed");
+		assert.equal(retryable, true);
+		const shown = normalizeJellyfinTerminalError({
+			message: err.message,
+			retryable: true,
+			code: "jellyfin_session_failed",
+		});
+		assert.equal(shown.recovery_hint, "retry_by_runtime");
+		assert.equal(
+			shown.message,
+			"Jellyfin did not respond, and the next sync will try again.",
+		);
+		return true;
 	});
+});
 
-	await assert.rejects(
-		() => collect(ctx),
-		(err: unknown) => {
-			assert.ok(err instanceof Error);
-			assert.match(err.message, /jellyfin_session_failed/);
-			assert.equal(
-				(err as { retryable?: boolean }).retryable,
-				false,
-				"first-auth transport faults must be non-retryable — the password was already sent",
+test("e2e: a connection that breaks during the FIRST AuthenticateByName is forced non-retryable, even though its message matches every retryable transport pattern", async () => {
+	// The stored password was on the wire. A retryable classification would let
+	// a fresh process redispatch and resend the identical password (mode 1).
+	// This is jellyfin's non-browser equivalent of the browser connectors'
+	// onCredentialSubmit marker.
+	let sent = 0;
+	const server = createServer((req) => {
+		sent += 1;
+		req.socket.destroy();
+	});
+	const baseUrl = await new Promise<string>((resolve) => {
+		server.listen(0, "127.0.0.1", () => {
+			resolve(
+				`http://127.0.0.1:${(server.address() as { port: number }).port}`,
 			);
-			assert.equal((err as { code?: string }).code, "jellyfin_session_failed");
+		});
+	});
+	try {
+		await assert.rejects(signIn(baseUrl), (err: unknown) => {
+			assert.ok(err instanceof Error);
+			assert.match(err.message, /jellyfin_session_failed: .*fetch failed/);
+			const { code, retryable } = err as { code?: string; retryable?: boolean };
+			assert.equal(retryable, false, "the password was already sent");
+			assert.equal(code, "jellyfin_session_failed");
 			return true;
-		},
-	);
+		});
+		assert.equal(sent, 1);
+	} finally {
+		await new Promise((resolve) => server.close(() => resolve(undefined)));
+	}
 });
 
 test("e2e: AuthenticateByName response missing AccessToken fails the run rather than proceeding without a credential", async () => {
