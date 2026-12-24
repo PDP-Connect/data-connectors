@@ -54,9 +54,17 @@ test("parseCurrencyCode: resolves a known currency symbol", () => {
 	assert.equal(parseCurrencyCode("CHF21.31"), "CHF");
 });
 
-// Shown text -> [minor units, currency]. Several countries use a bare "$".
+// Shown text -> [amount times 100, currency].
 for (const [shown, cents, currency] of [
-	["$18.42", 1842, null],
+	// A bare "$" stays US dollars while the number is written that way.
+	["$18.42", 1842, "USD"],
+	["$1,234.50", 123_450, "USD"],
+	["$12", 1200, "USD"],
+	["-$5", -500, "USD"],
+	["$18.42 (USD)", 1842, "USD"],
+	["$1.234,50", 123_450, null],
+	["18.42 $", 1842, null],
+	["$3.500", null, null],
 	["US$18.42", 1842, "USD"],
 	["CA$18.42", 1842, "CAD"],
 	["18.42 CAD", 1842, "CAD"],
@@ -65,15 +73,20 @@ for (const [shown, cents, currency] of [
 	["1.234,50 €", 123_450, "EUR"],
 	["1\u202f234,50 €", 123_450, "EUR"],
 	["CHF1’234.50", 123_450, "CHF"],
-	["¥1,500", 1500, "JPY"],
-	["KWD 1.250", 1250, "KWD"],
+	// The app divides by 100 in every currency.
+	["¥1,500", 150_000, "JPY"],
+	["HUF 3.450", 345_000, "HUF"],
+	["PKR 550.50", 55_050, "PKR"],
+	["COP 12500.50", 1_250_050, "COP"],
+	["KWD 1.250", 125, "KWD"],
+	["JOD 3.50", 350, "JOD"],
+	["₹250", 25_000, null],
+	["NT$150", 15_000, null],
 	["€1,234", 123_400, "EUR"],
 	["-€6.44", -644, "EUR"],
 	["€-6.44", -644, "EUR"],
 	["−6,44 €", -644, "EUR"],
 	["(€6.44)", -644, "EUR"],
-	// No decimals shown and no known currency: the minor unit is unknown.
-	["$3.500", null, null],
 	["€1.23.4", null, "EUR"],
 ] as const) {
 	test(`the shown amount ${JSON.stringify(shown)} is ${String(cents)} ${String(currency)}`, () => {
@@ -392,6 +405,28 @@ test("parseFareBreakdown: does not combine labels and amounts with different ite
 	assert.deepEqual(parseFareBreakdown(html), []);
 });
 
+test("parseFareBreakdown: reads the text a browser shows, not its HTML codes", () => {
+	const html = ["1&nbsp;234,50 €", "CHF1&#39;234.50", "&euro;40.95"]
+		.map(
+			(amount, index) =>
+				`<span data-testid="fare_line_item_label_line_${index}">Taxes &amp; fees</span>` +
+				`<span data-testid="fare_line_item_amount_line_${index}">${amount}</span>`,
+		)
+		.join("");
+	assert.deepEqual(
+		parseFareBreakdown(html).map(({ amountRaw, label }) => [
+			label,
+			parseCurrencyCents(amountRaw),
+			parseCurrencyCode(amountRaw),
+		]),
+		[
+			["Taxes & fees", 123_450, "EUR"],
+			["Taxes & fees", 123_450, "CHF"],
+			["Taxes & fees", 4095, "EUR"],
+		],
+	);
+});
+
 test("receiptRecord: builds a full detail record from fare_breakdown lines", () => {
 	const fareBreakdown = [
 		{ amountRaw: "€40.95", label: "Trip fare", slug: "trip_fare" },
@@ -416,7 +451,7 @@ test("receiptRecord: builds a full detail record from fare_breakdown lines", () 
 	// fare_total's own line — the settled/converted total — is the source of truth.
 	assert.equal(record.fare_total, "$47.43");
 	assert.equal(record.fare_total_cents, 4743);
-	assert.equal(record.currency, null);
+	assert.equal(record.currency, "USD");
 	// fare_total's own line is excluded from the itemized breakdown (it IS the total).
 	assert.deepEqual(record.fare_breakdown, [
 		{ label: "Trip fare", amount_cents: 4095 },

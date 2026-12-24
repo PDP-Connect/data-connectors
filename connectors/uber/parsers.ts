@@ -16,6 +16,7 @@
  * HTML supplies the itemized fare breakdown consumed by `receiptRecord`.
  */
 
+import { parseHTML } from "linkedom";
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type {
 	UberActivity,
@@ -29,14 +30,14 @@ import type {
 // Digits with separators: "1,234.50", "1.234,50", "1’234.50", "1 234,50".
 const AMOUNT_NUMBER_RE = /\d+(?:[.,'’\s]\d+)*/;
 const AMOUNT_GROUPED_RE = /^\d{1,3}(?:[.,'’\s]\d{2,3})*[.,'’\s]\d{3}$|^\d+$/;
-const AMOUNT_NEGATIVE_RE = /^[^\d]*[-−]|\(.*\)$/;
+const AMOUNT_NEGATIVE_RE = /^[^\d]*[-−]|^\(.*\)$/;
 const NON_DIGIT_RE = /\D/g;
 const TRIP_URL_UUID_RE = /\/trips\/([a-f0-9-]+)/i;
 const FARE_LINE_ITEM_RE =
 	/data-testid="fare_line_item_label_([a-z0-9_]+)"[^>]*>([^<]+)<[\s\S]*?data-testid="fare_line_item_amount_\1"[^>]*>([^<]+)</g;
 const CURRENCY_CODE_RE = /(?<![A-Z])[A-Z]{3}(?![A-Z$])/;
 const CURRENCY_CODES = new Set(Intl.supportedValuesOf("currency"));
-const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|[$€£¥]/;
+const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|[€£¥]/;
 const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	US$: "USD",
 	CA$: "CAD",
@@ -48,23 +49,27 @@ const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	"£": "GBP",
 	"¥": "JPY",
 };
-
-/** How many decimals a currency has: 2 for USD, 0 for JPY, 3 for KWD. */
-function currencyDecimals(code: string): number {
-	return (
-		new Intl.NumberFormat("en", {
-			style: "currency",
-			currency: code,
-		}).resolvedOptions().maximumFractionDigits ?? 2
-	);
-}
+/** A bare "$" before a number written the United States way ("$1,234.50"). */
+const US_DOLLAR_RE =
+	/(?<![A-Z])\$\s*[-−]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?(?![\d.,])/;
+/** The currencies with three decimals in ISO 4217 (list of 2026-09-17). */
+const THREE_DECIMAL_CURRENCIES = new Set([
+	"BHD",
+	"IQD",
+	"JOD",
+	"KWD",
+	"LYD",
+	"OMR",
+	"TND",
+]);
 
 /**
- * A shown amount ("$18.42", "40,95 €", "1.234,50 €", "¥1,500") -> integer
- * minor units of its currency. The last separator is the decimal point when
- * the digits after it fit the currency's decimals; every other separator
- * groups thousands. Null when the text is no amount, or when it shows neither
- * decimals nor a known currency ("$3.500"), so the minor unit is unknown.
+ * A shown amount ("$18.42", "40,95 €", "1.234,50 €", "¥1,500") -> the amount
+ * times 100, in every currency, because the app divides every amount by 100.
+ * The last separator is the decimal point when the digits after it fit the
+ * currency's decimals; every other separator groups thousands. Null when the
+ * text is no amount, or when "3.500" has no known currency: it can be 3500 or
+ * 3.5.
  */
 export function parseCurrencyCents(
 	raw: string | null | undefined,
@@ -75,23 +80,30 @@ export function parseCurrencyCents(
 		return null;
 	}
 	const code = parseCurrencyCode(text);
-	const decimals = code ? currencyDecimals(code) : 2;
 	const fraction =
-		number.match(decimals === 3 ? /[.,](\d{3})$/ : /[.,](\d{1,2})$/)?.[1] ?? "";
+		number.match(
+			code && THREE_DECIMAL_CURRENCIES.has(code)
+				? /[.,](\d{1,3})$/
+				: /[.,](\d{1,2})$/,
+		)?.[1] ?? "";
 	const whole = fraction ? number.slice(0, -fraction.length - 1) : number;
-	if (!(AMOUNT_GROUPED_RE.test(whole) && (code || fraction))) {
+	if (
+		!AMOUNT_GROUPED_RE.test(whole) ||
+		!(code || fraction || !whole.includes("."))
+	) {
 		return null;
 	}
-	const units = Math.round(
-		Number(`${whole.replace(NON_DIGIT_RE, "")}.${fraction}`) * 10 ** decimals,
+	const cents = Math.round(
+		Number(`${whole.replace(NON_DIGIT_RE, "")}.${fraction}`) * 100,
 	);
-	return AMOUNT_NEGATIVE_RE.test(text) ? -units : units;
+	return AMOUNT_NEGATIVE_RE.test(text) ? -cents : cents;
 }
 
 /**
  * The ISO 4217 code a shown amount names, by code ("CHF21.31") or by a symbol
- * of one country ("€40.95", "CA$18.42"). Null for a bare "$": the United
- * States, Canada, Australia, Mexico and others all use it.
+ * ("€40.95", "CA$18.42"). Canada, Australia, Mexico and others also show a
+ * bare "$". It is read as US dollars, as before, until the trip's country is
+ * known, but not when the number is written another way ("$3.500", "18.42 $").
  */
 export function parseCurrencyCode(
 	raw: string | null | undefined,
@@ -101,7 +113,10 @@ export function parseCurrencyCode(
 		return code;
 	}
 	const symbol = raw?.match(CURRENCY_SYMBOL_RE)?.[0];
-	return (symbol && CURRENCY_SYMBOL_TO_CODE[symbol]) || null;
+	if (symbol) {
+		return CURRENCY_SYMBOL_TO_CODE[symbol] ?? null;
+	}
+	return raw && US_DOLLAR_RE.test(raw) ? "USD" : null;
 }
 
 /**
@@ -239,6 +254,13 @@ export function tripRecord(
 	};
 }
 
+/** The text a browser shows for a piece of HTML text: "1&nbsp;234" -> "1 234". */
+function shownText(html: string | undefined): string | undefined {
+	return parseHTML(`<p>${html ?? ""}</p>`)
+		.document.querySelector("p")
+		?.textContent?.trim();
+}
+
 /** Extract `{label, amountCents}` fare-breakdown lines from a GetReceipt `receiptData` HTML blob via structural `data-testid` attributes (never text-regex over rendered content — see authoring guide §2). */
 export function parseFareBreakdown(
 	receiptDataHtml: string | null | undefined,
@@ -249,8 +271,8 @@ export function parseFareBreakdown(
 	const lines: UberFareBreakdownLine[] = [];
 	for (const m of receiptDataHtml.matchAll(FARE_LINE_ITEM_RE)) {
 		const slug = m[1];
-		const label = m[2]?.trim();
-		const amountRaw = m[3]?.trim();
+		const label = shownText(m[2]);
+		const amountRaw = shownText(m[3]);
 		if (slug && label && amountRaw) {
 			lines.push({ amountRaw, label, slug });
 		}
