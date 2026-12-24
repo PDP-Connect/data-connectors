@@ -184,7 +184,6 @@ function safeAll<T>(db: DatabaseSync, sql: string): T[] | null {
 	}
 }
 
-const SOURCE_PARTITION_MISSING_REASON = "source_partition_missing";
 const OPTIONAL_STREAM_FAILED_REASON = "optional_stream_failed";
 const MAX_MISSING_CHANNEL_IDS_IN_DIAGNOSTIC = 100;
 const SLACK_TS_PATTERN = /^(\d+)\.(\d{6})$/;
@@ -471,166 +470,87 @@ function archiveChannelReachability(
 	return out;
 }
 
-async function emitMissingChannelDiagnostic(
-	emit: CollectContext["emit"],
-	missingChannelIds: readonly string[],
-): Promise<void> {
-	if (missingChannelIds.length === 0) {
-		return;
-	}
-	const visibleIds = missingChannelIds.slice(
-		0,
-		MAX_MISSING_CHANNEL_IDS_IN_DIAGNOSTIC,
-	);
-	await emit({
-		type: "SKIP_RESULT",
-		stream: "messages",
-		reason: SOURCE_PARTITION_MISSING_REASON,
-		message:
-			missingChannelIds.length === 1
-				? `Slack archive is missing previously observed channel ${visibleIds[0]}; message coverage is partial.`
-				: `Slack archive is missing ${String(missingChannelIds.length)} previously observed channels; message coverage is partial.`,
-		diagnostics: {
-			missing_channel_ids: visibleIds,
-			missing_count: missingChannelIds.length,
-			truncated: visibleIds.length < missingChannelIds.length,
-		},
-		recovery_hint: {
-			action: "retry_by_runtime",
-			retryable: true,
-		},
+// None of the reports below is a SKIP_RESULT. The server drops a stream's
+// position when a skip names it, and these conditions can last for months: every
+// sync would read the whole archive again and repeat the daily thread sweep. The
+// position stays true without them: the archive and `observed_channel_ids` show
+// at each sync which channels are still owed. Channels a later sync can still
+// collect count as considered and not covered.
+
+function channelCount(ids: readonly string[], kind = "channel"): string {
+	return `${String(ids.length)} ${kind}${ids.length === 1 ? "" : "s"}`;
+}
+
+function logUncollectedChannels(state: string, ids: readonly string[]): void {
+	slackDiagnostic("uncollected_channels", {
+		channel_ids: ids.slice(0, MAX_MISSING_CHANNEL_IDS_IN_DIAGNOSTIC).join(","),
+		count: ids.length,
+		state,
 	});
 }
 
-/**
- * Emit the per-channel message-completeness evidence for this archive: the
- * set of inventoried channels slackdump never proved it finished walking.
- *
- * Before this existed, a channel that the archive simply never visited was
- * indistinguishable from a channel with no messages — an invisible hole
- * (403 of this owner's 973 channels hold zero messages, 278 of them public).
- * This converts that into durable, operator-visible evidence.
- *
- * Emits nothing when the archive carries no `CHUNK` bookkeeping at all: an
- * archive that cannot report finality cannot prove anything is missing
- * either, and inventing a gap from absent evidence is the same defect as
- * inventing coverage from it.
- */
-async function emitUnprovenChannelDiagnostic(
-	emit: CollectContext["emit"],
-	db: DatabaseSync,
-	messageFamilyRequested: boolean,
-	memberOnly: boolean,
-): Promise<void> {
-	if (!messageFamilyRequested) {
+function reportMissingChannels(
+	progress: CollectContext["progress"],
+	missingChannelIds: readonly string[],
+): void {
+	if (missingChannelIds.length === 0) {
 		return;
 	}
-	const inventory = archiveInventoryChannelIds(db);
+	logUncollectedChannels("missing", missingChannelIds);
+	progress(
+		`Could not find ${channelCount(missingChannelIds)} seen in earlier syncs, so newer messages there are missing`,
+		{ stream: "messages" },
+	);
+}
+
+/**
+ * Report the channels of this archive that slackdump never proved it finished
+ * walking, and return how many of them this account's syncs should have
+ * collected. Without this, a channel the archive never visited looks the same
+ * as a channel with no messages.
+ *
+ * Reports nothing when the archive carries no `CHUNK` bookkeeping at all: an
+ * archive that cannot report finality cannot prove anything is missing.
+ */
+function reportUnfinishedChannels(
+	progress: CollectContext["progress"],
+	db: DatabaseSync,
+	memberOnly: boolean,
+): number {
 	const finalized = archiveFinalizedChannelIds(db);
 	if (finalized.size === 0) {
-		return;
-	}
-	const unproven = unprovenChannelIds(inventory, finalized);
-	if (unproven.length === 0) {
-		return;
+		return 0;
 	}
 	const { inScope, outOfScope } = partitionUnprovenChannels(
-		unproven,
+		unprovenChannelIds(archiveInventoryChannelIds(db), finalized),
 		archiveChannelReachability(db),
 		memberOnly,
 	);
-	// Split the in-scope gap by whether slackdump ever opened a messages chunk
-	// for the channel. Both are gaps, but they have different causes and
-	// different fixes, and reporting them as one bucket is what made this
-	// owner's real defect unreadable for months: "unproven history, a
-	// re-archive is required" was emitted every run while every run was
-	// choosing `resume`, which by construction could never close it.
 	const untouched = untouchedChannelIds(db);
 	const neverRequested = inScope.filter((id) => untouched.has(id));
 	const startedUnfinished = inScope.filter((id) => !untouched.has(id));
 	if (neverRequested.length > 0) {
-		const visibleIds = neverRequested.slice(
-			0,
-			MAX_MISSING_CHANNEL_IDS_IN_DIAGNOSTIC,
+		logUncollectedChannels("never_requested", neverRequested);
+		progress(
+			`${channelCount(neverRequested)} ${neverRequested.length === 1 ? "has" : "have"} not been downloaded yet. The next sync tries again`,
+			{ stream: "messages" },
 		);
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "channel_history_never_requested",
-			message:
-				`${String(neverRequested.length)} in-scope Slack channel(s) hold no message data at all: the ` +
-				"archive's channel enumeration was cut short before it reached them, so their history has never been " +
-				"requested even once. This is recoverable — a full archive pass (not a resume) collects them.",
-			diagnostics: {
-				inventory_count: inventory.size,
-				finalized_count: finalized.size,
-				never_requested_count: neverRequested.length,
-				never_requested_channel_ids: visibleIds,
-				truncated: visibleIds.length < neverRequested.length,
-			},
-			recovery_hint: {
-				action: "retry_by_runtime",
-				retryable: true,
-			},
-		});
 	}
 	if (startedUnfinished.length > 0) {
-		const visibleIds = startedUnfinished.slice(
-			0,
-			MAX_MISSING_CHANNEL_IDS_IN_DIAGNOSTIC,
+		logUncollectedChannels("not_finalized", startedUnfinished);
+		progress(
+			`${channelCount(startedUnfinished)} ${startedUnfinished.length === 1 ? "is" : "are"} only partly downloaded. The next sync tries again`,
+			{ stream: "messages" },
 		);
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "channel_history_not_finalized",
-			message:
-				`Slack archive lists ${String(inventory.size)} channels but slackdump proved a finished message walk for only ` +
-				`${String(finalized.size)}; ${String(startedUnfinished.length)} in-scope channel(s) were walked ` +
-				"part-way and never finished. Their messages are partial. A further archive pass is required to close this.",
-			diagnostics: {
-				inventory_count: inventory.size,
-				finalized_count: finalized.size,
-				unproven_count: startedUnfinished.length,
-				unproven_channel_ids: visibleIds,
-				truncated: visibleIds.length < startedUnfinished.length,
-			},
-			recovery_hint: {
-				action: "retry_by_runtime",
-				retryable: true,
-			},
-		});
 	}
 	if (outOfScope.length > 0) {
-		const visibleIds = outOfScope.slice(
-			0,
-			MAX_MISSING_CHANNEL_IDS_IN_DIAGNOSTIC,
+		logUncollectedChannels("out_of_member_scope", outOfScope);
+		progress(
+			`Left out ${channelCount(outOfScope, "public channel")} you are not a member of. Set the Slack option MEMBER_ONLY to false to collect every channel`,
+			{ stream: "messages" },
 		);
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "channel_history_out_of_member_scope",
-			message:
-				`${String(outOfScope.length)} public Slack channel(s) were never walked because this account is not a member ` +
-				"of them. This is a setting you control: set the connector's Slack option MEMBER_ONLY to false and run a " +
-				"full archive to collect every channel the workspace lists for you, including channels you have left and " +
-				"channels that have been archived. Their messages are not lost — they have simply never been requested.",
-			diagnostics: {
-				inventory_count: inventory.size,
-				finalized_count: finalized.size,
-				out_of_scope_count: outOfScope.length,
-				out_of_scope_channel_ids: visibleIds,
-				truncated: visibleIds.length < outOfScope.length,
-				collect_by_setting: "SLACK_MEMBER_ONLY=false",
-			},
-			recovery_hint: {
-				// `not_retriable` (not a free-form token) — RECOVERY_ACTIONS is a closed
-				// set in the runtime's gap normalizer; an unrecognized action is
-				// silently replaced by a regex guess over the reason/message text.
-				action: "not_retriable",
-				retryable: false,
-			},
-		});
 	}
+	return inScope.length;
 }
 
 function selectCommittedChannelLastTs(
@@ -1340,20 +1260,10 @@ function savedFromOtherAccount(
 	);
 }
 
-async function emitOtherAccountDataNotice(
-	emit: CollectContext["emit"],
-): Promise<void> {
-	await emit({
-		type: "SKIP_RESULT",
-		stream: "messages",
-		reason: "other_account_data_stored",
-		message:
-			"Earlier syncs saved messages from a different Slack account under this connection. " +
-			"This sync and later ones save only your own. To remove the other account's messages, " +
-			"delete this Slack connection together with its saved data, then connect Slack again.",
-		recovery_hint: { action: "manual_action_required", retryable: false },
-	});
-}
+const OTHER_ACCOUNT_DATA_NOTICE =
+	"Earlier syncs saved messages from a different Slack account under this connection. " +
+	"Syncs now save only your own. To remove the other account's messages, " +
+	"delete this Slack connection together with its saved data, then connect Slack again";
 
 interface SelectedScopedArchive {
 	channelIds: readonly string[];
@@ -2078,6 +1988,8 @@ async function mergeScopedMessageArchivePasses(deps: {
 					),
 					allowLegacyMessageCursorFallback: false,
 					ignoreMessageChannelCursors: false,
+					// It can also hold older copies of channels the main archive has.
+					onlyChannelIds: archive.channelIds,
 					sinceTs: sinceTs ?? null,
 				},
 			);
@@ -2931,6 +2843,7 @@ async function emitEnumerationFailureGap(
 async function declareMergedMessageCoverage(
 	deps: StreamDeps,
 	result: MessagesPassResult,
+	uncollectedChannels: number,
 ): Promise<void> {
 	if (
 		!(
@@ -2947,7 +2860,8 @@ async function declareMergedMessageCoverage(
 			stateStream: "messages",
 			requiredKeys: [],
 			hydratedKeys: [],
-			considered: result.considered,
+			// How many messages those channels hold is unknown: at least one each.
+			considered: result.considered + uncollectedChannels,
 			covered: result.covered,
 		}),
 	);
@@ -3259,6 +3173,8 @@ interface MessageCursorThresholds {
 	afterChunkId?: number;
 	channelLastTs: Record<string, string>;
 	legacyLastTs: string | null;
+	/** Read only these channels. Absent: every channel of the archive. */
+	onlyChannelIds?: readonly string[];
 	sinceTs: string | null;
 }
 
@@ -3389,6 +3305,10 @@ export function buildMessageRowsQuery(thresholds: MessageCursorThresholds): {
 	dedupWhere = dedupWhere
 		? `WHERE ${HAS_CONTENT_SQL} AND (${dedupWhere})`
 		: `WHERE ${HAS_CONTENT_SQL}`;
+	if (thresholds.onlyChannelIds !== undefined) {
+		dedupWhere = `${dedupWhere} AND m.CHANNEL_ID IN (${thresholds.onlyChannelIds.map(() => "?").join(", ")})`;
+		params.push(...thresholds.onlyChannelIds);
+	}
 	// Compose since boundary (if supplied) with cursor predicates via AND.
 	// sinceTs is the production output of parseIsoInstantToSlackTs, which
 	// guarantees "seconds.microseconds" format with 6-digit fractional seconds.
@@ -4012,6 +3932,7 @@ export async function runRequestedStreams(
 		afterChunkId?: number;
 		allowLegacyMessageCursorFallback?: boolean;
 		ignoreMessageChannelCursors?: boolean;
+		onlyChannelIds?: readonly string[];
 		sinceTs?: string | null;
 	} = {},
 ): Promise<MessagesPassResult> {
@@ -4074,6 +3995,9 @@ export async function runRequestedStreams(
 				: { afterChunkId: options.afterChunkId }),
 			channelLastTs,
 			legacyLastTs: priorTs,
+			...(options.onlyChannelIds === undefined
+				? {}
+				: { onlyChannelIds: options.onlyChannelIds }),
 			sinceTs: options.sinceTs ?? null,
 		});
 		// The messages/reactions/message_attachments DETAIL_COVERAGE is NOT
@@ -4244,7 +4168,7 @@ if (isMainModule(import.meta.url)) {
 			const otherAccountData =
 				startOver || savedMessagesState?.other_account_data === true;
 			if (otherAccountData) {
-				await emitOtherAccountDataNotice(emit);
+				progress(OTHER_ACCOUNT_DATA_NOTICE, { stream: "messages" });
 			}
 			const baseArchivePaths = resolveAccountArchivePaths(workspace, account);
 			const { dumpDir } = baseArchivePaths;
@@ -4401,25 +4325,14 @@ if (isMainModule(import.meta.url)) {
 					}),
 			);
 
-			if (reconciledSourceCache.missingChannelIds.length > 0) {
-				await emitMissingChannelDiagnostic(
-					emit,
-					reconciledSourceCache.missingChannelIds,
-				);
-			}
-
-			// The existing diagnostic above compares the archive against this
-			// connector's OWN prior state, so a channel never archived in the
-			// first place is invisible to it forever. This one compares the
-			// archive's inventory against slackdump's own per-channel
-			// end-of-pagination marker — a source-side fact — and so surfaces
-			// exactly that never-visited hole.
-			await emitUnprovenChannelDiagnostic(
-				emit,
-				db,
-				messageFamilyRequested,
-				opts.MEMBER_ONLY,
-			);
+			reportMissingChannels(progress, reconciledSourceCache.missingChannelIds);
+			// Compares the archive with slackdump's own end-of-pagination marker,
+			// so it also finds a channel no sync has ever observed.
+			const uncollectedChannels =
+				reconciledSourceCache.missingChannelIds.length +
+				(messageFamilyRequested
+					? reportUnfinishedChannels(progress, db, opts.MEMBER_ONLY)
+					: 0);
 
 			// Register the opt-in __uploads reclaim once every archive this run
 			// actually read is known: the base/scoped archive, every scoped archive
@@ -4493,7 +4406,11 @@ if (isMainModule(import.meta.url)) {
 				});
 			}
 
-			await declareMergedMessageCoverage(deps, messageResult);
+			await declareMergedMessageCoverage(
+				deps,
+				messageResult,
+				uncollectedChannels,
+			);
 
 			// Drop fingerprint entries for IDs that disappeared from the source
 			// since the prior run on streams we actually requested. Streams the

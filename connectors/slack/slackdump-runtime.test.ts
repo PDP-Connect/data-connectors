@@ -849,7 +849,13 @@ test("slack connector counts channel-scoped message RECORDs in DONE.records_emit
 	}
 });
 
-test("slack connector emits a bounded source-partition diagnostic when a prior channel is missing", async () => {
+const reportsMissingChannel = (messages: EmittedMessage[]): boolean =>
+	messages.some(
+		(m) =>
+			m.type === "PROGRESS" && /seen in earlier syncs/.test(m.message ?? ""),
+	);
+
+test("slack connector reports a previously seen channel that is missing without a skip", async () => {
 	const artifactRoot = await mkdtemp(
 		join(tmpdir(), "pdpp-slack-missing-channel-"),
 	);
@@ -897,23 +903,13 @@ test("slack connector emits a bounded source-partition diagnostic when a prior c
 			},
 		});
 
-		const gap = result.messages.find(
-			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
-				message.type === "SKIP_RESULT" &&
-				message.reason === "source_partition_missing",
-		);
-		assert.ok(gap, "expected source_partition_missing SKIP_RESULT");
-		assert.equal(gap.stream, "messages");
-		assert.deepEqual(
-			(gap.diagnostics as { missing_channel_ids?: string[] })
-				.missing_channel_ids,
-			["C_MISSING"],
-		);
-		assert.deepEqual(gap.recovery_hint, {
-			action: "retry_by_runtime",
-			retryable: true,
-		});
-		assert.match(gap.message, /coverage is partial/);
+		assert.ok(reportsMissingChannel(result.messages));
+		assert.match(result.stderr, /uncollected_channels.*C_MISSING/);
+		const coverage = result.messages.find(
+			(message) =>
+				message.type === "DETAIL_COVERAGE" && message.stream === "messages",
+		) as { considered?: number; covered?: number } | undefined;
+		assert.deepEqual([coverage?.considered, coverage?.covered], [2, 1]);
 
 		const cursor = messagesState(result);
 		assert.deepEqual(cursor.observed_channel_ids, ["C_MISSING", "C_PRESENT"]);
@@ -989,14 +985,7 @@ test("slack connector heals a missing prior channel from an existing scoped arch
 			},
 		});
 
-		assert.equal(
-			result.messages.some(
-				(message) =>
-					message.type === "SKIP_RESULT" &&
-					message.reason === "source_partition_missing",
-			),
-			false,
-		);
+		assert.equal(reportsMissingChannel(result.messages), false);
 		const records = result.messages.filter(
 			(message): message is Extract<EmittedMessage, { type: "RECORD" }> =>
 				message.type === "RECORD" && message.stream === "messages",
@@ -1068,14 +1057,7 @@ test("slack connector does not emit a missing-partition diagnostic when prior ch
 			},
 		});
 
-		assert.equal(
-			result.messages.some(
-				(message) =>
-					message.type === "SKIP_RESULT" &&
-					message.reason === "source_partition_missing",
-			),
-			false,
-		);
+		assert.equal(reportsMissingChannel(result.messages), false);
 		assert.deepEqual(messagesState(result).observed_channel_ids, ["C_PRESENT"]);
 	} finally {
 		await rm(artifactRoot, { recursive: true, force: true });

@@ -19,13 +19,15 @@ Not collected: a reply to a thread that was quiet for more than 30 days, and a f
 
 The connector then reads the archive from where it stopped (`read_chunk_ids` in STATE), so edits and late replies reach PDPP although they are older than the channel's newest stored message. Slack shortens the list of people on a popular reaction. For those messages the connector asks for the full list (`reactions.get`, one paced request each) and reports anyone still missing.
 
+Channels the archive does not hold in full are counted in the progress messages, listed in the run log, and lower the coverage of `messages`. They are not reported as a skip: the server drops the position of a stream that a skip names, so every sync would read the whole archive again and repeat the daily `-threads` sweep.
+
 ## One account per archive
 
 Before each sync the connector asks Slack which workspace and person the sign-in belongs to (`auth.test`), and gives slackdump that sign-in in a folder of its own that is removed afterwards. Nothing is read from a sign-in slackdump saved earlier. A sign-in that Slack rejects stops the sync and asks for a new one.
 
 If the archive on disk belongs to another workspace or person, it is not read or added to. The account gets its own archive under `<workspace>/<team>-<user>/` and starts over.
 
-**If records of two accounts are already mixed**, the connector cannot tell which stored records belong to whom, so it does not delete any. Each sync reports `other_account_data_stored`. To remove the other account's messages, delete the Slack connection together with its saved data, then connect again. The old folder under `<artifact-root>/slack/<workspace>/` can then be deleted by hand.
+**If records of two accounts are already mixed**, the connector cannot tell which stored records belong to whom, so it does not delete any. Each sync says so in its progress messages. To remove the other account's messages, delete the Slack connection together with its saved data, then connect again. The old folder under `<artifact-root>/slack/<workspace>/` can then be deleted by hand.
 
 ## Retry budget and the "exit 6" class of failure
 

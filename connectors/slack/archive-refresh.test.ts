@@ -240,22 +240,25 @@ const texts = (messages: EmittedMessage[]): unknown[] =>
 		.map((record) => record.data.text)
 		.sort();
 
+/** What the server saves: a skip that names a stream drops its position. */
 function nextState(messages: EmittedMessage[]): Record<string, unknown> {
+	const skipped = new Set(
+		messages.map((m) => (m.type === "SKIP_RESULT" ? m.stream : null)),
+	);
 	const out: Record<string, unknown> = {};
 	for (const m of messages) {
-		if (m.type === "STATE") {
+		if (m.type === "STATE" && !skipped.has(m.stream)) {
 			out[m.stream] = m.cursor;
 		}
 	}
 	return out;
 }
 
-const skips = (messages: EmittedMessage[]) =>
-	messages.filter((m) => m.type === "SKIP_RESULT") as {
-		message: string;
-		reason: string;
-		recovery_hint?: { action: string };
-	}[];
+const progressTexts = (messages: EmittedMessage[]): string =>
+	messages
+		.map((m) => (m.type === "PROGRESS" ? m.message : ""))
+		.filter(Boolean)
+		.join("\n");
 
 function resumeCall(calls: Call[]): string[] {
 	const call = calls.find(({ args }) => args[0] === "resume");
@@ -536,7 +539,7 @@ test("a folder holding another Slack account's download is left alone and never 
 			OWN + chunkSql(1, "C5") + messageSql("C5", ts(2), 1, said("my own"));
 		const first = await h.run({ listed: ["C5"], refreshSql });
 		assert.deepEqual(texts(first.messages), ["my own"]);
-		assert.deepEqual(skips(first.messages), []);
+		assert.doesNotMatch(progressTexts(first.messages), /different Slack/);
 		const archive = (await h.calls()).find(({ args }) => args[0] === "archive");
 		const ownDir = dirname(
 			archive?.args[(archive?.args.indexOf("-o") ?? 0) + 1] ?? "",
@@ -585,19 +588,19 @@ test("a connection that already saved another account's messages starts over and
 			["my own"],
 			"the other account's position does not hide this account's messages",
 		);
-		const notice = skips(first.messages).find(
-			({ reason }) => reason === "other_account_data_stored",
-		);
-		assert.match(notice?.message ?? "", /delete .*connect Slack again/i);
-		assert.equal(notice?.recovery_hint?.action, "manual_action_required");
+		const notice = /delete this Slack connection .*connect Slack again/i;
+		assert.match(progressTexts(first.messages), notice);
 
-		const second = await h.run({ state: nextState(first.messages) });
-		assert.ok(
-			skips(second.messages).some(
-				({ reason }) => reason === "other_account_data_stored",
-			),
+		const second = await h.run({
+			listed: ["C1"],
+			state: nextState(first.messages),
+		});
+		assert.match(
+			progressTexts(second.messages),
+			notice,
 			"the notice stays until the mixed data is gone",
 		);
+		assert.deepEqual(texts(second.messages), [], "nothing is read twice");
 	});
 });
 
@@ -622,4 +625,78 @@ test("a sign-in Slack rejects asks for a new sign-in", async () => {
 			assert.equal(done.error?.retryable, false);
 		});
 	}
+});
+
+test("channels that could not be collected are reported without losing the position", async () => {
+	await withHarness(async (h) => {
+		await h.seed(
+			h.baseArchive,
+			`${OWN + C1 + messageSql("C1", ts(3), 1, said("a"))}
+			INSERT INTO CHUNK VALUES (2, 1, 0, 100, 0, 'C2', 0);` +
+				channelSql("C2", 2) +
+				channelSql("C3", 2) +
+				`INSERT INTO CHANNEL VALUES ('C4', 2, 'C4', '{"is_channel":true,"is_member":false}');`,
+		);
+		const env = { PDPP_SLACK_SKIP_SLACKDUMP: "1" };
+		const first = await h.run({
+			env,
+			state: { messages: { observed_channel_ids: ["C1", "C9"] } },
+		});
+		assert.deepEqual(texts(first.messages), ["a"]);
+		const said1 = progressTexts(first.messages);
+		assert.match(said1, /1 channel seen in earlier syncs/);
+		assert.match(said1, /1 channel has not been downloaded yet/);
+		assert.match(said1, /1 channel is only partly downloaded/);
+		assert.match(said1, /1 public channel you are not a member of/);
+		const coverage = first.messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "messages",
+		) as { considered?: number; covered?: number } | undefined;
+		assert.deepEqual(
+			[coverage?.considered, coverage?.covered],
+			[4, 1],
+			"C2, C3 and C9 count as missing; C4 is left out by a setting",
+		);
+
+		const second = await h.run({ env, state: nextState(first.messages) });
+		assert.deepEqual(texts(second.messages), [], "nothing is read twice");
+	});
+});
+
+test("a separate archive for a missed channel does not bring back old messages of other channels", async () => {
+	await withHarness(async (h) => {
+		const edited = ts(5);
+		const deleted = ts(4);
+		await h.seed(
+			h.baseArchive,
+			OWN +
+				C1 +
+				messageSql("C1", edited, 1, said("new text")) +
+				messageSql("C1", deleted, 1, {
+					hidden: true,
+					subtype: "tombstone",
+					text: "This message was deleted.",
+					type: "message",
+					user: "USLACKBOT",
+				}),
+		);
+		await h.seed(
+			join(h.workspaceDir, "archive-scoped", "missed"),
+			OWN +
+				C1 +
+				messageSql("C1", edited, 1, said("old text")) +
+				messageSql("C1", deleted, 1, said("before the deletion")) +
+				chunkSql(2, "C2") +
+				channelSql("C2", 2) +
+				messageSql("C2", ts(3), 2, said("missed channel")),
+		);
+		const { messages } = await h.run({
+			env: { PDPP_SLACK_SKIP_SLACKDUMP: "1" },
+			state: { messages: { observed_channel_ids: ["C1", "C2"] } },
+		});
+		const sent = texts(messages);
+		assert.ok(sent.includes("missed channel"));
+		assert.ok(sent.includes("new text"));
+		assert.ok(!sent.includes("old text"));
+		assert.ok(!sent.includes("before the deletion"));
+	});
 });

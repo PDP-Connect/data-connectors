@@ -741,7 +741,8 @@ test("SLACK_RECLAIM_UPLOADS=1 reclaims a repair archive that was successfully cr
 		assert.ok(
 			result.messages.some(
 				(m) =>
-					m.type === "SKIP_RESULT" && m.reason === "source_partition_missing",
+					m.type === "PROGRESS" &&
+					/seen in earlier syncs/.test(m.message ?? ""),
 			),
 			"C0MISSING is still reported missing (repair did not recover it)",
 		);
