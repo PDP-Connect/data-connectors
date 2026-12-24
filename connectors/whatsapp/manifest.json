@@ -9,7 +9,7 @@
 	},
 	"connector_key": "whatsapp",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-	"version": "0.2.38",
+	"version": "0.2.39",
 	"display_name": "WhatsApp (chat export)",
 	"brand": {
 		"icon": "icon.svg",
@@ -219,12 +219,13 @@
 		},
 		{
 			"name": "attachments",
+			"required": true,
 			"description": "Media files included in WhatsApp chat export zip files.",
 			"display": {
 				"label": "Your WhatsApp media attachments",
 				"detail": "Filename, MIME type, size, linked chat/message when detectable, and a blob reference when the media file was retained."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
