@@ -61,6 +61,7 @@ test("an empty activity page before the declared end does not advance the cursor
 				floor: "2016-01-01",
 				history_from: "2016-01-01",
 				next_day: "2026-11-09",
+				account: "472000000000000101",
 			},
 		],
 	);

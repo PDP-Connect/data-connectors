@@ -25,6 +25,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	accountId,
 	activityPage,
 	activityRecord,
 	dailyRecord,
@@ -67,14 +68,14 @@ export const WINDOW_DAYS: Record<DayStream, number> = {
 /**
  * Days before its cursor a stream reads again every run: a watch syncs days later what it stored,
  * COROS scores days after the fact, and a plan's future days are always re-read because they
- * change. COROS publishes hours of workouts a watch holds, not days of daily data, so both take
- * four weeks, longer than any maker of such devices publishes (Polar's 21 days is the most). The
- * cursor stands two days past the run that saved it, hence thirty.
+ * change. COROS publishes hours of workouts a watch holds, not days of daily data, so activities
+ * take four weeks before the last run, and daily metrics the one request of 28 days that ends with
+ * it: both longer than any maker of such devices publishes (Polar's 21 days is the most). The
+ * cursor stands two days past the run that saved it.
  */
-const LATE_SYNC_DAYS = 28 + 2;
 export const OVERLAP_DAYS: Record<DayStream, number> = {
-	activities: LATE_SYNC_DAYS,
-	daily_metrics: LATE_SYNC_DAYS,
+	activities: 28 + 2,
+	daily_metrics: WINDOW_DAYS.daily_metrics,
 	planned_workouts: PLAN_AHEAD_DAYS + 7,
 };
 const RATE_LIMIT_RETRIES = 2;
@@ -516,8 +517,13 @@ export interface DayCursor {
 	next_day: string;
 	/** Windows whose rows were not all readable, though the walk moved past them. */
 	history_debt?: HistoryDebt[];
-	/** Planned workouts only: the ids saved from the days every run reads again. */
-	planned?: string[];
+	/** The COROS user the position is of. Absent from a position saved before it was kept. */
+	account?: string;
+	/**
+	 * Planned workouts only: per COROS user, the ids saved from the days the next run reads again,
+	 * and older ones no run could check yet.
+	 */
+	planned?: Record<string, string[]>;
 }
 type HistoryDebt = { from: string; to: string };
 type Range = { since?: string; until?: string };
@@ -553,7 +559,10 @@ export function readCursor(value: unknown): DayCursor | null {
 	}
 	if (v !== CURSOR_VERSION || !isDay(history_from)) return null;
 	if (history_from < floor || history_from > next_day) return null;
-	const { history_debt, planned, retry } = value as Record<string, unknown>;
+	const { account, history_debt, planned, retry } = value as Record<
+		string,
+		unknown
+	>;
 	if (history_debt !== undefined && !Array.isArray(history_debt)) return null;
 	const windows = [
 		...(history_debt ?? []),
@@ -572,8 +581,18 @@ export function readCursor(value: unknown): DayCursor | null {
 		history_from,
 		next_day,
 		...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
-		...(Array.isArray(planned)
-			? { planned: planned.filter((id) => typeof id === "string") }
+		...(typeof account === "string" ? { account } : {}),
+		...(planned && typeof planned === "object" && !Array.isArray(planned)
+			? {
+					planned: Object.fromEntries(
+						Object.entries(planned).map(([user, ids]) => [
+							user,
+							Array.isArray(ids)
+								? ids.filter((id) => typeof id === "string")
+								: [],
+						]),
+					),
+				}
 			: {}),
 	};
 }
@@ -698,13 +717,12 @@ export function planDays(
 		...w,
 		kind: "recent" as const,
 	}));
-	if (usable && usable.next_day < recentFrom) {
-		// Days between the cursor and the newest window: read after the newest, oldest first,
-		// so the cursor only advances over them contiguously.
-		const gapFrom =
-			addDays(usable.next_day, -OVERLAP_DAYS[stream]) > historyFrom
-				? addDays(usable.next_day, -OVERLAP_DAYS[stream])
-				: historyFrom;
+	const overlapFrom = usable && addDays(usable.next_day, -OVERLAP_DAYS[stream]);
+	if (overlapFrom && overlapFrom < recentFrom) {
+		// The overlap counts from the last run, not from today: after a pause its days lie before
+		// the newest window. Read after the newest, oldest first, so the cursor only advances over
+		// them contiguously.
+		const gapFrom = overlapFrom > historyFrom ? overlapFrom : historyFrom;
 		windows.push(
 			...windowsOf(gapFrom, addDays(recentFrom, -1), size).map((w) => ({
 				...w,
@@ -910,9 +928,18 @@ async function collectDays(
 	p: Pacing,
 	run: Run,
 	today: string,
+	account: string | null,
 ): Promise<Failure | null> {
 	const range = ctx.requested.get(stream)?.time_range;
-	const previousCursor = readCursor(ctx.state[stream]);
+	const stored = readCursor(ctx.state[stream]);
+	// Another COROS user's position says nothing about what this one's days hold.
+	const previousCursor =
+		stored?.account !== undefined &&
+		account !== null &&
+		stored.account !== account
+			? null
+			: stored;
+	const owner = account ?? stored?.account;
 	const plan = planDays(
 		stream,
 		previousCursor,
@@ -965,14 +992,36 @@ async function collectDays(
 	const historyKeys = new Set(
 		plan.windows.filter((w) => w.kind === "history").map(debtKey),
 	);
-	const retries = [...debt.values()]
-		.filter((w) => readable(w) && !historyKeys.has(debtKey(w)))
-		.map((w) => ({ ...w, kind: "debt" as const }));
 	// A workout's id holds its day, so one moved to another day, or taken off the calendar, leaves
-	// its old id behind: gone from days read whole, it is deleted.
+	// its old id behind.
 	const saved = new Set(
-		stream === "planned_workouts" ? previousCursor?.planned : [],
+		stream === "planned_workouts" && account !== null
+			? stored?.planned?.[account]
+			: [],
 	);
+	const holds = (w: HistoryDebt, id: string): boolean =>
+		id.slice(0, 10) >= w.from && id.slice(0, 10) <= w.to;
+	const owed = [...debt.values()].filter(
+		(w) => readable(w) && !historyKeys.has(debtKey(w)),
+	);
+	// Days older than this run reads, whose saved ids no run could check yet.
+	const unchecked = [...saved]
+		.filter(
+			(id) =>
+				holds({ from: plan.floor, to: plan.to }, id) &&
+				!plan.windows.some((w) => holds(w, id)) &&
+				!owed.some((w) => holds(w, id)),
+		)
+		.map((id) => id.slice(0, 10))
+		.sort();
+	const retries = [
+		...owed,
+		...windowsOf(
+			unchecked[0] ?? plan.to,
+			unchecked.at(-1) ?? addDays(plan.to, -1),
+			WINDOW_DAYS[stream],
+		),
+	].map((w) => ({ ...w, kind: "debt" as const }));
 	const windows = [
 		...plan.windows.filter((w) => w.kind !== "history"),
 		...retries,
@@ -981,6 +1030,8 @@ async function collectDays(
 	const recentFrom = plan.windows.find((w) => w.kind === "recent")?.from;
 	const gapPending = plan.windows.some((w) => w.kind === "gap");
 	const seen = new Set<string>();
+	/** The windows read through with every row readable. */
+	const whole = new Set<HistoryDebt>();
 	for (const window of windows) {
 		const read = await readWindow(ctx, stream, window, p, run);
 		if (!read.ok) {
@@ -1017,6 +1068,7 @@ async function collectDays(
 				readableRows -= 1;
 			}
 		}
+		if (unreadable === unreadableBefore) whole.add(window);
 		if (window.kind === "history" || window.kind === "debt") {
 			if (unreadable > unreadableBefore) owe(window);
 			else debt.delete(debtKey(window));
@@ -1027,26 +1079,19 @@ async function collectDays(
 			failure = SHAPELESS(`Every ${stream} row of one window`);
 			break;
 		}
-		if (unreadable > unreadableBefore) {
-			owe(window);
-		} else {
-			for (const id of saved) {
-				const date = id.slice(0, 10);
-				if (date < window.from || date > window.to || seen.has(id)) continue;
-				saved.delete(id);
-				await ctx.emitRecord(stream, { id, date, deleted: true });
-			}
-		}
-		if (window.kind === "gap") {
-			nextDay = addDays(window.to, 1);
-			if (recentFrom !== undefined && nextDay >= recentFrom) {
-				// The gap is closed and the newest days were already read this run.
-				const recentThrough = addDays(plan.to, 1);
-				if (recentThrough > nextDay) nextDay = recentThrough;
-			}
-		} else if (window.kind === "recent" && !gapPending) {
-			const through = addDays(window.to, 1);
-			if (nextDay === undefined || through > nextDay) nextDay = through;
+		if (unreadable > unreadableBefore) owe(window);
+		// The last gap window meets the newest days, already read this run.
+		const through = addDays(
+			window.kind === "gap" && addDays(window.to, 1) === recentFrom
+				? plan.to
+				: window.to,
+			1,
+		);
+		if (
+			(window.kind === "gap" || !gapPending) &&
+			(nextDay === undefined || through > nextDay)
+		) {
+			nextDay = through;
 		}
 		readTo = window.to;
 	}
@@ -1058,27 +1103,50 @@ async function collectDays(
 				"Some COROS records could not be read. The next run reads their days again.",
 		};
 	}
+	// An id COROS no longer lists is deleted only once every newer day, where a moved workout would
+	// be, was read whole, and only if the calendar listed anything: COROS leaves the lists out of an
+	// empty calendar's answer, so a changed answer looks just like one.
+	const oldest = [...saved].sort()[0]?.slice(0, 10) ?? "";
+	const provable =
+		seen.size > 0 && windows.every((w) => whole.has(w) || w.to < oldest);
+	const checked = (id: string): boolean =>
+		provable && [...whole].some((w) => holds(w, id));
+	const gone = [...saved].filter((id) => checked(id) && !seen.has(id));
+	for (const id of gone) {
+		await ctx.emitRecord(stream, { id, date: id.slice(0, 10), deleted: true });
+	}
+	if (saved.size > 0 && seen.size === 0 && failure === null) {
+		await ctx.emit({
+			type: "PROGRESS",
+			stream,
+			count: saved.size,
+			message: `COROS answered with an empty training calendar. ${saved.size} planned workout(s) saved before were kept.`,
+		});
+	}
 	await finishStream(ctx, stream, unreadable, failure);
 	if (stream !== "activities") {
 		// A failure above already skipped the stream, so it stays incomplete until a later
 		// run walks history_from down to the floor; the cursor names the first unread day.
 		if (nextDay !== undefined) {
-			const planned =
-				stream === "planned_workouts"
-					? [...new Set([...saved, ...seen])].filter(
-							// Older days are not read again, unless a failure left them unread.
-							(id) =>
-								(recentFrom !== undefined && id >= recentFrom) ||
-								(failure !== null && saved.has(id)),
-						)
-					: [];
+			// The next run reads its overlap again; an older id is kept only until a run checked it.
+			const rereadFrom = addDays(nextDay, -OVERLAP_DAYS[stream]);
+			const planned = [...new Set([...saved, ...seen])].filter(
+				(id) =>
+					!gone.includes(id) &&
+					(id >= rereadFrom || (saved.has(id) && !checked(id))),
+			);
 			const cursor: DayCursor = {
 				v: CURSOR_VERSION,
 				floor: plan.floor,
 				history_from: historyFrom,
 				next_day: nextDay,
 				...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
-				...(planned.length > 0 ? { planned } : {}),
+				...(owner !== undefined ? { account: owner } : {}),
+				...(stream === "planned_workouts" && account !== null
+					? { planned: { ...stored?.planned, [account]: planned } }
+					: stored?.planned
+						? { planned: stored.planned }
+						: {}),
 			};
 			await ctx.emit({ type: "STATE", stream, cursor });
 		}
@@ -1101,6 +1169,7 @@ async function collectDays(
 			history_from: plan.floor,
 			next_day: next,
 			...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
+			...(owner !== undefined ? { account: owner } : {}),
 		};
 		await ctx.emit({ type: "STATE", stream, cursor });
 	}
@@ -1126,6 +1195,7 @@ export async function collectCorosBrowser(
 
 	const account = await fetchData(ctx.page, PROBE_PATH, p, run, readOnOrigin);
 	let stop: Failure | null = account.ok ? null : account;
+	const user = account.ok ? accountId(account.data) : null;
 	for (const stream of streams) {
 		if (stop) {
 			await finishStream(ctx, stream, 0, stop);
@@ -1135,7 +1205,7 @@ export async function collectCorosBrowser(
 		if (stream === "profile") {
 			failure = await collectProfile(ctx, account, p, run);
 		} else {
-			failure = await collectDays(ctx, stream, p, run, today);
+			failure = await collectDays(ctx, stream, p, run, today, user);
 		}
 		if (
 			failure &&
