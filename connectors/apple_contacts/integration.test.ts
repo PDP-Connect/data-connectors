@@ -1431,3 +1431,228 @@ test("apple_contacts integration: an iCloud group vCard becomes a group, not a p
 		await server.close();
 	}
 });
+
+// ─── Contacts and groups that are gone ───────────────────────────────────
+
+const CARD = "/addressbooks/owner/card/";
+
+/** One address book that is synced several times, each time from the position
+ *  that the sync before it saved. */
+async function startSyncedBook(
+	options: Partial<Parameters<typeof startFakeCardDavServer>[0]> = {},
+	state: Record<string, unknown> = {},
+) {
+	const server = await startFakeCardDavServer({
+		username: USERNAME,
+		password: PASSWORD,
+		enforceRfc6578IncrementalSemantics: true,
+		...options,
+	});
+	return {
+		close: server.close,
+		state,
+		deletedHrefs: server.deletedHrefs,
+		put(uid: string, fields: Partial<Parameters<typeof buildVCard>[0]> = {}) {
+			server.contacts.set(uid, {
+				uid,
+				href: `${CARD}${uid}.vcf`,
+				vcard: buildVCard({ uid, fn: uid, ...fields }),
+			});
+		},
+		remove(uid: string) {
+			server.contacts.delete(uid);
+		},
+		async sync(collectionMode?: "full_refresh") {
+			const { messages } = await runConnectorProtocolSubprocess({
+				cwd: CWD,
+				entrypoint: ENTRYPOINT,
+				start: {
+					...startMessage(state),
+					...(collectionMode ? { collection_mode: collectionMode } : {}),
+				},
+				env: {
+					APPLE_ID: USERNAME,
+					APPLE_APP_SPECIFIC_PASSWORD: PASSWORD,
+					APPLE_CARDDAV_ORIGIN: server.origin,
+				},
+			});
+			const sent: string[] = [];
+			const deleted: string[] = [];
+			for (const message of messages) {
+				if (message.type === "STATE") state[message.stream] = message.cursor;
+				if (message.type !== "RECORD" || message.stream === "address_books")
+					continue;
+				const name = String(message.key).split(/::(?:group::)?/)[1] ?? "";
+				(message.op === "delete" ? deleted : sent).push(
+					`${message.stream}/${name.replace(`${server.origin}${CARD}`, "")}`,
+				);
+			}
+			const done = messages.findLast((m) => m.type === "DONE");
+			assert.ok(done?.type === "DONE");
+			return {
+				deleted: deleted.sort(),
+				sent: sent.sort(),
+				status: done.status,
+			};
+		},
+	};
+}
+
+for (const [name, options] of [
+	["a change feed", {}],
+	["full lists only", { disableSyncCollection: true }],
+] as const) {
+	test(`a contact that was deleted at the source is deleted when the book is read in full, on a server with ${name}`, async () => {
+		const book = await startSyncedBook(options);
+		try {
+			book.put("alice");
+			book.put("bob");
+			await book.sync();
+			book.remove("bob");
+			const full = await book.sync("full_refresh");
+			assert.deepEqual(full.deleted, ["contacts/bob.vcf"]);
+			assert.deepEqual(full.sent, []);
+			const again = await book.sync("full_refresh");
+			assert.deepEqual(again.deleted, [], "the deletion is not repeated");
+		} finally {
+			await book.close();
+		}
+	});
+}
+
+test("a contact or group that a full list lacks but the server still has is kept", async () => {
+	let hidden = false;
+	const book = await startSyncedBook({
+		omitFromListing: (href) => hidden && /(?:bob|family)\.vcf$/.test(href),
+	});
+	try {
+		book.put("alice");
+		book.put("bob");
+		book.put("family", { groupMemberUids: ["alice"] });
+		await book.sync();
+		hidden = true;
+		assert.deepEqual((await book.sync("full_refresh")).deleted, []);
+		book.remove("bob");
+		book.remove("family");
+		assert.deepEqual(
+			(await book.sync("full_refresh")).deleted,
+			["contact_groups/uid:family", "contacts/bob.vcf"],
+			"they are still known, and deleted once the server says so",
+		);
+	} finally {
+		await book.close();
+	}
+});
+
+test("a stored contact that is listed but cannot be fetched is kept", async () => {
+	let unavailable = false;
+	const book = await startSyncedBook({
+		syncCollectionOmitsAddressData: true,
+		omitMultigetBody: (href) => unavailable && href.endsWith("/bob.vcf"),
+	});
+	try {
+		book.put("alice");
+		book.put("bob");
+		await book.sync();
+		unavailable = true;
+		assert.deepEqual((await book.sync("full_refresh")).deleted, []);
+	} finally {
+		await book.close();
+	}
+});
+
+test("a contact that is deleted and then restored unchanged is sent again", async () => {
+	const book = await startSyncedBook();
+	try {
+		book.put("alice");
+		await book.sync();
+		book.remove("alice");
+		book.deletedHrefs.add(`${CARD}alice.vcf`);
+		assert.deepEqual((await book.sync()).deleted, ["contacts/alice.vcf"]);
+		book.put("alice");
+		book.deletedHrefs.clear();
+		assert.deepEqual((await book.sync("full_refresh")).sent, [
+			"contacts/alice.vcf",
+		]);
+	} finally {
+		await book.close();
+	}
+});
+
+test("a group that was renamed or deleted at the source does not stay", async () => {
+	const book = await startSyncedBook();
+	try {
+		book.put("alice", { categories: ["Family", "Work"] });
+		book.put("club", { groupMemberUids: ["alice"] });
+		assert.deepEqual((await book.sync()).sent, [
+			"contact_groups/Family",
+			"contact_groups/Work",
+			"contact_groups/uid:club",
+			"contacts/alice.vcf",
+		]);
+		book.put("alice", { categories: ["Relatives", "Work"] });
+		book.remove("club");
+		const second = await book.sync();
+		assert.deepEqual(second.deleted, [
+			"contact_groups/Family",
+			"contact_groups/uid:club",
+		]);
+		assert.deepEqual(second.sent, [
+			"contact_groups/Relatives",
+			"contact_groups/Work",
+		]);
+		assert.deepEqual((await book.sync()).deleted, []);
+	} finally {
+		await book.close();
+	}
+});
+
+test("an answer without any contact deletes no group", async () => {
+	let hidden = false;
+	const book = await startSyncedBook({ omitFromListing: () => hidden });
+	try {
+		book.put("alice", { categories: ["Family"] });
+		await book.sync();
+		hidden = true;
+		assert.deepEqual((await book.sync()).deleted, []);
+	} finally {
+		await book.close();
+	}
+});
+
+test("another account's address book deletes nothing of the first one", async () => {
+	// The saved position belongs to a book's URL, and that names the account.
+	const first = await startSyncedBook();
+	first.put("alice", { categories: ["Family"] });
+	first.put("club", { groupMemberUids: ["alice"] });
+	await first.sync();
+	await first.close();
+	const other = await startSyncedBook({}, first.state);
+	try {
+		other.put("bob");
+		const run = await other.sync("full_refresh");
+		assert.deepEqual(run.deleted, []);
+		assert.deepEqual(run.sent, ["contacts/bob.vcf"]);
+	} finally {
+		await other.close();
+	}
+});
+
+test("a sync token that the server rejects is replaced by a full read", async () => {
+	let rejected = false;
+	const book = await startSyncedBook({ rejectSyncToken: () => rejected });
+	try {
+		book.put("alice");
+		book.put("bob");
+		await book.sync();
+		rejected = true;
+		book.put("carol");
+		book.remove("bob");
+		const run = await book.sync();
+		assert.equal(run.status, "succeeded");
+		assert.deepEqual(run.sent, ["contacts/carol.vcf"]);
+		assert.deepEqual(run.deleted, ["contacts/bob.vcf"]);
+	} finally {
+		await book.close();
+	}
+});

@@ -331,6 +331,18 @@ async function cancelBody(response: DiscoveryFetchResponse): Promise<void> {
 	await response.body?.cancel().catch((): undefined => undefined);
 }
 
+/** True when an error answer says that the sync token is not valid any more.
+ *  RFC 6578 §3.2 names this error but no HTTP status for it. */
+async function namesInvalidSyncToken(
+	response: DiscoveryFetchResponse,
+): Promise<boolean> {
+	const body = await readBoundedText(response, MAX_RESPONSE_BYTES);
+	return (
+		body.kind === "ok" &&
+		/<(?:[A-Za-z_][\w.-]*:)?valid-sync-token[\s/>]/i.test(body.text)
+	);
+}
+
 function extractAllHrefBlocks(xml: string): string[] {
 	const responseRe = /<[^:>]*:?response[^>]*>([\s\S]*?)<\/[^:>]*:?response>/gi;
 	const blocks: string[] = [];
@@ -506,11 +518,11 @@ function hrefPathOnly(href: string): string {
 
 const MULTIGET_BODY = (
 	hrefs: readonly string[],
+	properties = "<D:getetag/>\n    <C:address-data/>",
 ): string => `<?xml version="1.0" encoding="utf-8" ?>
 <C:addressbook-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
   <D:prop>
-    <D:getetag/>
-    <C:address-data/>
+    ${properties}
   </D:prop>
 ${hrefs.map((href) => `  <D:href>${xmlEscapeText(hrefPathOnly(href))}</D:href>`).join("\n")}
 </C:addressbook-multiget>`;
@@ -551,7 +563,11 @@ export async function syncCollectionReport(args: {
 			truncated: false,
 		};
 	}
-	if (res.status === 507) {
+	const failed = res.status < 200 || res.status >= 300;
+	if (
+		res.status === 507 ||
+		(failed && priorSyncToken && (await namesInvalidSyncToken(res.response)))
+	) {
 		await cancelBody(res.response);
 		// A stale token permits one retry. A 507 without a prior token
 		// cannot prove inventory, so use the addressbook-query fallback.
@@ -565,7 +581,7 @@ export async function syncCollectionReport(args: {
 			...(priorSyncToken ? { syncToken: "" } : {}),
 		};
 	}
-	if (res.status < 200 || res.status >= 300) {
+	if (failed) {
 		await cancelBody(res.response);
 		throw new Error(
 			`carddav_sync_collection_failed: status=${String(res.status)}`,
@@ -793,6 +809,50 @@ export async function addressbookMultiget(args: {
 		await fetchBatch(hrefs.slice(start, start + MULTIGET_CHUNK_SIZE));
 	}
 	return { resources, gaps };
+}
+
+/**
+ * The hrefs that the server says do not exist. A multiget answers with a 404
+ * for each of those (RFC 6352 §8.7). Any other answer, or none, proves
+ * nothing: a contact can be missing from a list and still exist.
+ */
+export async function findGoneHrefs(args: {
+	authHeader: string;
+	bookUrl: string;
+	fetchImpl: DiscoveryFetch;
+	hrefs: readonly string[];
+	trustedOrigins: string[];
+}): Promise<Set<string>> {
+	const { authHeader, bookUrl, fetchImpl, hrefs, trustedOrigins } = args;
+	const gone = new Set<string>();
+	for (let start = 0; start < hrefs.length; start += MULTIGET_CHUNK_SIZE) {
+		const chunk = hrefs.slice(start, start + MULTIGET_CHUNK_SIZE);
+		const res = await davRequest(
+			fetchImpl,
+			bookUrl,
+			"REPORT",
+			authHeader,
+			{ Depth: "1" },
+			MULTIGET_BODY(chunk, "<D:getetag/>"),
+			trustedOrigins,
+		);
+		if (res.status < 200 || res.status >= 300) {
+			break;
+		}
+		const missing = new Set(
+			extractAllHrefBlocks(res.text)
+				.filter((block) => contactResponseOf(block).status === 404)
+				.map((block) =>
+					resolveMemberHref(extractTag(block, "href"), res.finalUrl),
+				),
+		);
+		for (const href of chunk) {
+			if (missing.has(resolveMemberHref(href, res.finalUrl))) {
+				gone.add(href);
+			}
+		}
+	}
+	return gone;
 }
 
 /**

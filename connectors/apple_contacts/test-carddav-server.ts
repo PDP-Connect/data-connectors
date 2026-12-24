@@ -40,7 +40,13 @@ export interface FakeServerOptions {
 	 * mistaken for an empty INVENTORY.
 	 */
 	enforceRfc6578IncrementalSemantics?: boolean;
+	/** Leaves a contact out of every list, while it can still be fetched by its
+	 *  address: a list that is missing something. */
+	omitFromListing?: (href: string) => boolean;
 	omitMultigetBody?: (href: string) => boolean;
+	/** Answers a sync-collection REPORT that carries a token with the
+	 *  `valid-sync-token` error (RFC 6578 §3.2). */
+	rejectSyncToken?: () => boolean;
 	/** When true, `addressbook-multiget` answers 404 for every requested href.
 	 *  Models a member the server enumerated but whose body it will not hand
 	 *  over, so the client must report considered-but-not-covered rather than a
@@ -166,7 +172,9 @@ export async function startFakeCardDavServer(
 		syncReportRedirectsToUnsafeOrigin = false,
 		syncCollectionOmitsAddressData = false,
 		multigetReturnsNoBodies = false,
+		omitFromListing,
 		omitMultigetBody,
+		rejectSyncToken,
 	} = options;
 	const contacts = new Map<string, FakeContact>();
 	const deletedHrefs = new Set<string>();
@@ -229,8 +237,11 @@ export async function startFakeCardDavServer(
 		res.end(responseBody);
 	};
 
+	const listedContacts = (): FakeContact[] =>
+		[...contacts.values()].filter((c) => !omitFromListing?.(c.href));
+
 	const contactResponseBlocks = (): string =>
-		[...contacts.values()]
+		listedContacts()
 			.map(
 				(c) =>
 					`<D:response><D:href>${c.href}</D:href><D:propstat><D:prop><D:getetag>"${c.uid}-${String(changeCounter)}"</D:getetag><C:address-data>${xmlEscape(c.vcard)}</C:address-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`,
@@ -239,7 +250,7 @@ export async function startFakeCardDavServer(
 
 	/** Members enumerated with `getetag` only — no inlined `address-data`. */
 	const etagOnlyResponseBlocks = (): string =>
-		[...contacts.values()]
+		listedContacts()
 			.map(
 				(c) =>
 					`<D:response><D:href>${c.href}</D:href><D:propstat><D:prop><D:getetag>"${c.uid}-${String(changeCounter)}"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`,
@@ -303,6 +314,13 @@ export async function startFakeCardDavServer(
 		if (disableSyncCollection) {
 			res.writeHead(501, { "Content-Type": "text/plain" });
 			res.end("not implemented");
+			return;
+		}
+		if (requestedSyncToken && rejectSyncToken?.()) {
+			res.writeHead(403, { "Content-Type": "application/xml" });
+			res.end(
+				`<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="${NS_D}"><D:valid-sync-token/></D:error>`,
+			);
 			return;
 		}
 		const newToken = `sync-token-${String(changeCounter)}`;

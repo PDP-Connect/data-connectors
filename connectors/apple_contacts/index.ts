@@ -25,9 +25,9 @@
  *     cursor (fingerprint-cursor.ts), the same primitive YNAB/Slack/Gmail
  *     use for full-rescan sources.
  *   - Tombstones are only emitted when the server actually reports a
- *     deletion (sync-collection 404 response, or absence from a full
- *     rescan whose cursor pruning proves the prior id vanished at the
- *     source) — never fabricated.
+ *     deletion: a 404 in a sync-collection response, or a 404 for a contact
+ *     that a full list no longer has and that is then asked for by its href.
+ *     Absence from a list alone never deletes a contact.
  *
  * Auth: APPLE_ID (account email) + APPLE_APP_SPECIFIC_PASSWORD, HTTP Basic.
  * Credentials are never logged; vCard bodies are never logged (PROGRESS
@@ -60,6 +60,7 @@ import {
 	addressbookQueryAll,
 	CardDavStructuralError,
 	type ContactGap,
+	findGoneHrefs,
 	listAddressBooks,
 	syncCollectionReport,
 	type VCardResource,
@@ -201,6 +202,11 @@ function addressBookId(url: string): string {
 
 function contactId(bookUrl: string, href: string): string {
 	return `${addressBookId(bookUrl)}::${href}`;
+}
+
+/** The href that `contactId` put into this id. */
+function contactHref(bookUrl: string, id: string): string {
+	return id.slice(contactId(bookUrl, "").length);
 }
 
 /** Stable id for group membership. Apple group vCards carry a provider UID;
@@ -427,6 +433,34 @@ async function emitAddressBookRecordIfRequested(args: {
 	return true;
 }
 
+/** The saved groups of one book: record id -> href of the group's own vCard,
+ *  or null for a group that exists only as a CATEGORIES word on contacts. */
+type SavedGroups = Record<string, string | null>;
+
+/** Send a delete for each saved group that is gone, and return the others.
+ *  `savedGroups` are the ones that a complete snapshot no longer has. */
+async function deleteGoneGroups(
+	savedGroups: SavedGroups,
+	snapshotHasContacts: boolean,
+	findGone: (hrefs: readonly string[]) => Promise<Set<string>>,
+	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+): Promise<SavedGroups> {
+	const gone = await findGone(
+		Object.values(savedGroups).filter((href) => href !== null),
+	);
+	const kept: SavedGroups = {};
+	for (const [id, href] of Object.entries(savedGroups)) {
+		// A CATEGORIES group is gone when no contact carries the word. An
+		// answer without any contact is no proof of that.
+		if (href === null ? snapshotHasContacts : gone.has(href)) {
+			await emitRecord("contact_groups", { id, deleted: true });
+		} else {
+			kept[id] = href;
+		}
+	}
+	return kept;
+}
+
 async function emitContactGroupsIfRequested(args: {
 	bookUrl: string;
 	boundaryEstablished: boolean;
@@ -436,6 +470,8 @@ async function emitContactGroupsIfRequested(args: {
 		cursor: unknown;
 	}) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	findGone: (hrefs: readonly string[]) => Promise<Set<string>>;
+	newState: Record<string, unknown>;
 	requested: Map<string, unknown>;
 	seenCards: Array<{ card: ParsedVCard; uid: string }>;
 }): Promise<{ emitted: number; anchor: GroupAnchor }> {
@@ -444,6 +480,8 @@ async function emitContactGroupsIfRequested(args: {
 		boundaryEstablished,
 		emit,
 		emitRecord,
+		findGone,
+		newState,
 		requested,
 		seenCards,
 	} = args;
@@ -461,15 +499,43 @@ async function emitContactGroupsIfRequested(args: {
 		return { emitted: 0, anchor };
 	}
 
+	const hrefOfGroup = new Map(
+		groups.map(({ card, uid }) => [
+			groupId(bookUrl, "", card.uid ?? uid),
+			contactHref(bookUrl, uid),
+		]),
+	);
+	const current: SavedGroups = {};
 	let groupsEmitted = 0;
 	for (const group of deriveGroups(bookUrl, seenCards)) {
 		await emitRecord("contact_groups", group);
+		const id = String(group.id);
+		current[id] = hrefOfGroup.get(id) ?? null;
 		groupsEmitted += 1;
 	}
+	const bookKey = addressBookId(bookUrl);
+	const savedBooks =
+		(newState.contact_groups as { groups?: Record<string, SavedGroups> })
+			?.groups ?? {};
+	const unlisted = Object.fromEntries(
+		Object.entries(savedBooks[bookKey] ?? {}).filter(
+			([id]) => !(id in current),
+		),
+	);
+	const kept = await deleteGoneGroups(
+		unlisted,
+		contacts.length > 0,
+		findGone,
+		emitRecord,
+	);
+	newState.contact_groups = {
+		fetched_at: nowIso(),
+		groups: { ...savedBooks, [bookKey]: { ...current, ...kept } },
+	};
 	await emit({
 		type: "STATE",
 		stream: "contact_groups",
-		cursor: { fetched_at: nowIso() },
+		cursor: newState.contact_groups,
 	});
 	return {
 		emitted: groupsEmitted,
@@ -742,9 +808,26 @@ export async function collectAddressBook(
 	let resourcesEnumerated = 0;
 	let unparseableResources = 0;
 	const contactGaps: ContactGap[] = [];
+	const listedIds = new Set<string>();
+	const deletedIds = new Set<string>();
+	const deleteContact = async (href: string): Promise<void> => {
+		await emitRecord("contacts", contactTombstone(book.url, href));
+		deletedIds.add(contactId(book.url, href));
+	};
+	const findGone = (hrefs: readonly string[]): Promise<Set<string>> =>
+		findGoneHrefs({
+			bookUrl: book.url,
+			authHeader,
+			fetchImpl,
+			hrefs,
+			trustedOrigins,
+		}).catch((err: unknown) => {
+			throw classifyCardDavRequestFailure(err, { retryableByDefault: true });
+		});
 
 	const emitContactRecord = async (resource: VCardResource): Promise<void> => {
 		resourcesEnumerated += 1;
+		listedIds.add(contactId(book.url, resource.href));
 		const [card] = parseVCards(resource.vcardText);
 		if (!card) {
 			// The server enumerated this resource, but its vCard body didn't parse
@@ -813,7 +896,7 @@ export async function collectAddressBook(
 		contactGaps.push(...multigetGaps);
 		for (const deletedHref of resolvedSyncResult.deletedHrefs) {
 			if (requested.has("contacts")) {
-				await emitRecord("contacts", contactTombstone(book.url, deletedHref));
+				await deleteContact(deletedHref);
 			}
 		}
 		connectorDiagnostic("apple_contacts", "address_book_synced", {
@@ -846,7 +929,6 @@ export async function collectAddressBook(
 		unparseableResources += unreadable;
 		// Already counted via `unreadable`; named here for the gap report.
 		contactGaps.push(...gaps);
-		if (unparseableResources === 0) entityCursor.dropUnseenIds();
 		connectorDiagnostic("apple_contacts", "address_book_synced", {
 			path: "bounded_full_snapshot",
 			contacts: contactCount,
@@ -856,6 +938,21 @@ export async function collectAddressBook(
 			count: contactCount,
 			total: contactCount,
 		});
+	}
+
+	// A full list says nothing about a contact that it lacks, so the server is
+	// asked for each of them. One that is not confirmed gone stays in the saved
+	// position, and the next full read asks again.
+	if (contactsBoundaryEstablished && requested.has("contacts")) {
+		for (const { href } of contactGaps) {
+			listedIds.add(contactId(book.url, href));
+		}
+		const unlisted = Object.keys(entityCursor.toState())
+			.filter((id) => !(listedIds.has(id) || deletedIds.has(id)))
+			.map((id) => contactHref(book.url, id));
+		for (const href of await findGone(unlisted)) {
+			await deleteContact(href);
+		}
 	}
 
 	let groupCards = seenCards;
@@ -887,6 +984,8 @@ export async function collectAddressBook(
 			boundaryEstablished: groupsBoundaryEstablished,
 			emit,
 			emitRecord,
+			findGone,
+			newState,
 			requested,
 			seenCards: groupCards,
 		});
@@ -931,7 +1030,12 @@ export async function collectAddressBook(
 			? priorSync?.sync_token
 			: resolvedSyncResult.syncToken;
 	contactsState[bookKey] = {
-		fingerprints: entityCursor.toState(),
+		// A deleted contact is forgotten, so that it is sent again if it returns.
+		fingerprints: Object.fromEntries(
+			Object.entries(entityCursor.toState()).filter(
+				([id]) => !deletedIds.has(id),
+			),
+		),
 		initial_sync_completed: initialSyncCompleted,
 		...(supportsSync && safeSyncToken ? { sync_token: safeSyncToken } : {}),
 	};
