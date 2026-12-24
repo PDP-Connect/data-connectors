@@ -722,7 +722,7 @@ test("planDays reads kept days last, only inside the grant, and never a day the 
 			// Starts before the grant and ends in the history segment: nothing left to read again.
 			span("2026-06-01", "2026-06-21"),
 			span("2026-07-01", "2026-07-02"),
-			// Ends inside the overlap week.
+			// Ends inside the overlap.
 			span("2026-09-10", "2026-09-16"),
 			// After the owner's today.
 			span("2026-09-25", "2026-09-30"),
@@ -853,14 +853,14 @@ test("planDays keeps the retry list, and where reading it again stopped, through
 	});
 });
 
-test("planDays re-reads the overlap it is given before the cursor, never before the floor: a week for daily streams, for range streams from four weeks before the last run's day", () => {
+test("planDays re-reads the overlap it is given before the cursor, never before the floor: fifteen days for daily streams, for range streams from four weeks before the last run's day", () => {
 	assert.deepEqual(OVERLAP, {
-		daily_summaries: 7,
+		daily_summaries: 15,
 		sleep: 29,
 		hrv: 29,
-		training_status: 7,
+		training_status: 15,
 		activities: 29,
-		heart_rate: 7,
+		heart_rate: 15,
 	});
 	const forward = (
 		overlap: number,
@@ -870,7 +870,7 @@ test("planDays re-reads the overlap it is given before the cursor, never before 
 	assert.deepEqual(forward(OVERLAP.daily_summaries), [
 		{
 			kind: "forward",
-			from: "2026-09-15",
+			from: "2026-09-07",
 			to: "2026-09-23",
 			since: "2026-06-24",
 		},
@@ -905,7 +905,7 @@ test("planDays re-reads the overlap it is given before the cursor, never before 
 
 test("planDays never reads before the grant's start, though the overlap reaches back past it, and leaves the days it cuts off owed a read", () => {
 	for (const [since, overlap, reread] of [
-		["2026-09-17", OVERLAP.daily_summaries, "2026-09-15"],
+		["2026-09-17", OVERLAP.daily_summaries, "2026-09-07"],
 		["2026-09-10", OVERLAP.hrv, "2026-08-24"],
 	] as const) {
 		const plan = planDays(CURSOR, "2026-09-21", { since }, false, overlap);

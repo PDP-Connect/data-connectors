@@ -53,8 +53,14 @@ export const PROBE_PATH = "/gc-api/userprofile-service/userprofile/settings";
  * reaches HISTORY_FLOOR, across as many paced runs as that takes.
  */
 export const INITIAL_DAYS = 90;
-/** A daily stream re-reads the last week each run: Garmin scores training status after the day, and watches sync late. */
-export const OVERLAP_DAYS = 7;
+/**
+ * A daily stream reads again at least as many days as the watch can store, so days that reach
+ * Garmin Connect late are still read. Garmin: "Your device stores up to 14 days of activity
+ * tracking and heart rate monitoring data"
+ * (https://www8.garmin.com/manuals/webhelp/vivoactive4_4S/EN-US/GUID-EF643552-007C-4BDB-9EAF-B872E2FCCE84.html).
+ * The cursor is the day after the last run's: hence one more day.
+ */
+export const OVERLAP_DAYS = 14 + 1;
 /** The widest window Garmin's sleep range accepts (29 days answers 400); HRV and activities read the same. */
 export const WINDOW_DAYS = 28;
 /**
