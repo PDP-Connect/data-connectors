@@ -52,6 +52,10 @@ export interface RolloutFileCursor {
 	/** This file's tool calls were read by 0.3.28 or newer. Earlier versions
 	 *  dropped custom tool calls, and calls with an ID over 29 characters. */
 	all_calls_sent?: true;
+	/** Messages of a file that continues a session, sent by 0.3.28 or older under
+	 *  the keys of the first file: "moved" when none is left there, "kept" when a
+	 *  file was rewritten, so that what is there can no longer be told apart. */
+	old_keys?: "moved" | "kept";
 	/** Physical newline count, separate from the historical record-key counter. */
 	source_line_count?: number;
 	/**

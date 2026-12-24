@@ -161,6 +161,7 @@ test("Codex cursor only keeps capture proof for committed bytes", async (t) => {
 		let captures = 0;
 		// Fake storage only; the real scanner parses the fixture and commits its cursor.
 		await scanRollouts({
+			deleteMessage: async () => undefined,
 			activeQuietMs: 0,
 			captureLedger: new CodexArtifactLedger({ enabled: true }),
 			captureFile: async ({ path }) => {
@@ -1250,6 +1251,7 @@ test("rollout scanner propagates emission failures even when they have filesyste
 	});
 	await assert.rejects(
 		scanRollouts({
+			deleteMessage: async () => undefined,
 			activeQuietMs: 0,
 			emitRecord: () => {
 				throw transportError;

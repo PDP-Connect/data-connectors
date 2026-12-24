@@ -55,8 +55,8 @@ its body was saved before it was compressed.
 4. **Filename (and therefore the embedded session UUID) is preserved
    verbatim across the move.** The connector identifies a rollout file by the
    UUID suffix in its filename (see `extractRolloutUuidFromFilename` in
-   `parsers.ts`), which is confirmed to be byte-identical to the
-   `session_id`/`id` field inside the file's own `session_meta` JSON line.
+   `parsers.ts`). This is the session's UUID, or `<session>_<rollout>` for a
+   file in which Codex continues a session after going back to an earlier turn.
    Renaming the file, or writing it under the archive root with a different
    name, breaks this identity and would look like a brand-new session to the
    connector.
@@ -72,7 +72,7 @@ its body was saved before it was compressed.
   files are treated as one logical set (see `scanRollouts` in `index.ts`).
 - **Identity is UUID-based, never path-based.** The per-file parse cursor
   (`RolloutFileCursor`, persisted in STATE as `file_cursors`) is keyed by the
-  session UUID extracted from the filename, not by the file's path. A file
+  last UUID in the filename, not by the file's path. A file
   relocated from the primary root to the archive root is recognized as the
   SAME file: the next scan does not reparse it from scratch and does not
   re-emit its already-emitted `messages`/`function_calls` records. See
