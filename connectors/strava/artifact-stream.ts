@@ -25,7 +25,10 @@ export const ZIP_POLICY = {
 
 export interface ActivitiesCsvSource {
 	readonly close: () => void;
-	readonly stream: AsyncIterable<string>;
+	/** When the ZIP says the file was written, without a time zone; null for a bare CSV. */
+	readonly madeAt: string | null;
+	/** The CSV's text from its start. Each call reads it again. */
+	readonly read: () => AsyncIterable<string>;
 }
 
 export type ActivitiesCsvSourceResult =
@@ -41,6 +44,68 @@ function closeStream(stream: ReturnType<typeof createReadStream>): void {
 		return;
 	}
 	stream.destroy();
+}
+
+function rereadable(
+	madeAt: string | null,
+	open: () => ReturnType<typeof createReadStream>,
+): ActivitiesCsvSource {
+	let stream: ReturnType<typeof createReadStream> | null = null;
+	const close = () => {
+		if (stream) closeStream(stream);
+	};
+	return {
+		close,
+		madeAt,
+		read: () => {
+			close();
+			stream = open();
+			return stream;
+		},
+	};
+}
+
+/** Larger ZIP directories than this, about 700,000 files, are not searched for a date. */
+const MAX_DIRECTORY_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The date a ZIP's directory gives `activities.csv`, which Strava writes anew for every export.
+ * The shared reader, which has already accepted the archive, does not report dates. Null when the
+ * archive does not say.
+ */
+function entryMadeAt(fd: number, fileSize: number): string | null {
+	const readAt = (from: number, length: number): Buffer => {
+		const bytes = Buffer.alloc(length);
+		return bytes.subarray(0, readSync(fd, bytes, 0, length, from));
+	};
+	const tailLength = Math.min(fileSize, 22 + 0xff_ff);
+	const tail = readAt(fileSize - tailLength, tailLength);
+	const end = tail.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
+	if (end < 0 || end + 22 > tail.length) return null;
+	const size = tail.readUInt32LE(end + 12);
+	if (size > MAX_DIRECTORY_BYTES) return null;
+	const directory = readAt(tail.readUInt32LE(end + 16), size);
+	for (let i = 0; i + 46 <= directory.length; ) {
+		if (directory.readUInt32LE(i) !== 0x02_01_4b_50) return null;
+		const nameEnd = i + 46 + directory.readUInt16LE(i + 28);
+		const name = directory.toString("utf8", i + 46, nameEnd);
+		if (name === ACTIVITIES_CSV || name.endsWith(`/${ACTIVITIES_CSV}`)) {
+			return dosDate(
+				directory.readUInt16LE(i + 14),
+				directory.readUInt16LE(i + 12),
+			);
+		}
+		i =
+			nameEnd + directory.readUInt16LE(i + 30) + directory.readUInt16LE(i + 32);
+	}
+	return null;
+}
+
+/** MS-DOS date and time (APPNOTE 4.4.6) as ISO text without a zone; null when it is no date. */
+function dosDate(date: number, time: number): string | null {
+	const pad = (n: number) => String(n).padStart(2, "0");
+	const text = `${String(1980 + (date >> 9))}-${pad((date >> 5) & 15)}-${pad(date & 31)}T${pad(time >> 11)}:${pad((time >> 5) & 63)}:${pad((time & 31) * 2)}`;
+	return Number.isNaN(Date.parse(`${text}Z`)) ? null : text;
 }
 
 /**
@@ -75,18 +140,16 @@ export async function streamActivitiesCsvFromFile(
 			return { ok: false, message: "The uploaded file could not be read." };
 		}
 
-		const stream = createReadStream("", {
-			autoClose: false,
-			encoding: "utf8",
-			fd,
-			start: 0,
-		});
 		return {
 			ok: true,
-			source: {
-				close: () => closeStream(stream),
-				stream,
-			},
+			source: rereadable(null, () =>
+				createReadStream("", {
+					autoClose: false,
+					encoding: "utf8",
+					fd,
+					start: 0,
+				}),
+			),
 		};
 	}
 
@@ -107,16 +170,18 @@ export async function streamActivitiesCsvFromFile(
 				message: `The archive does not contain ${ACTIVITIES_CSV}. Upload the ZIP Strava emailed you, or the ${ACTIVITIES_CSV} from inside it.`,
 			};
 		}
-		const stream = createReadStream(scratchPath, { encoding: "utf8" });
+		const source = rereadable(entryMadeAt(fd, fileSize), () =>
+			createReadStream(scratchPath, { encoding: "utf8" }),
+		);
 		extracted = true;
 		return {
 			ok: true,
 			source: {
+				...source,
 				close: () => {
-					closeStream(stream);
+					source.close();
 					rmSync(scratchDir, { force: true, recursive: true });
 				},
-				stream,
 			},
 		};
 	} catch (error) {

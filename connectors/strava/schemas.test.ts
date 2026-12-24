@@ -17,9 +17,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { manifestPath } from "../../packages/polyfill-connectors/src/connector-paths.ts";
-import {
-	activitiesSchema,
-} from "./schemas.ts";
+import { activitiesSchema } from "./schemas.ts";
 
 const MANIFEST_PATH = manifestPath("strava");
 
@@ -62,8 +60,6 @@ const ACTIVITY = {
 	freshness: "snapshot" as const,
 	exported_at: "2026-09-12T09:14:00.000Z",
 };
-
-
 
 test("activities schema accepts a representative record", () => {
 	const result = activitiesSchema.safeParse(ACTIVITY);
@@ -121,7 +117,9 @@ test("exported_at is present-and-nullable, never merely optional", () => {
 
 // ── Manifest parity ──────────────────────────────────────────────────────────
 
-for (const [streamName, zodSchema] of [["activities", activitiesSchema]] as const) {
+for (const [streamName, zodSchema] of [
+	["activities", activitiesSchema],
+] as const) {
 	test(`${streamName}: Zod and the published JSON Schema declare the same fields`, () => {
 		const manifestFields = Object.keys(
 			stream(streamName).schema.properties,
@@ -165,10 +163,6 @@ test("the published schema carries no location or identity field, by any spellin
 		}
 	}
 });
-
-
-
-
 
 test("each stream marks exactly one primary-title field", () => {
 	for (const streamName of ["activities"]) {

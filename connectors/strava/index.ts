@@ -48,6 +48,7 @@
  * because a reader holds records rather than the manifest.
  */
 
+import { createHash } from "node:crypto";
 import {
 	closeSync,
 	openSync,
@@ -60,7 +61,10 @@ import { join } from "node:path";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	openFingerprintCursor,
+	recordFingerprint,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	ACTIVITIES_CSV,
@@ -87,9 +91,65 @@ const COLLECTION_SKIP_REASON: Record<CollectionReason, string> = {
 	records_unreadable: "records_unreadable",
 };
 
+/** What tells one export from another, and an older from a newer one. */
+interface ExportIdentity {
+	/** SHA-1 of its activities.csv: the same content is the same export. */
+	digest: string;
+	/** When the ZIP says activities.csv was written, without a time zone. */
+	made_at?: string;
+	/** The start of its newest activity, whether or not that one was in range. */
+	newest_start: string;
+}
+
 interface ActivitiesState {
 	last_start_time?: string;
 	fingerprints?: Record<string, string>;
+	/** The newest export imported so far. */
+	export?: ExportIdentity;
+	/** Every optional column an imported export had, so a saved record may hold a value for it. */
+	columns?: string[];
+}
+
+const RUN_FIELDS = ["exported_at"];
+
+/** Record fields whose column an export may lack, in the order they are named. */
+const OPTIONAL_COLUMNS = {
+	calories_kcal: "calories",
+	gear: "gear",
+	moving_time_s: "movingTimeS",
+	average_heartrate: "averageHeartRate",
+	max_heartrate: "maxHeartRate",
+	total_elevation_gain_m: "elevationGainM",
+} as const satisfies Record<string, keyof ColumnIndex>;
+
+/**
+ * Why this file must not replace what is saved, or null when it may. A file older than the last
+ * one imported holds older values. Its newest activity tells its age, or the date inside the ZIP;
+ * the uploaded file's own date is only when it was copied here.
+ */
+function whyKeep(
+	file: ExportIdentity | null,
+	state: ActivitiesState | undefined,
+): string | null {
+	const OLDER = "this export is older than the last one you imported";
+	const last = state?.export;
+	if (!file) return null;
+	if (!last) {
+		// A position saved before exports were told apart: the file it was saved from is
+		// usually still in the folder, with that position as its newest activity.
+		const position = canonicalStartCursor(state?.last_start_time);
+		return position && startIsBefore(file.newest_start, position)
+			? OLDER
+			: null;
+	}
+	if (file.digest === last.digest) return null;
+	if (file.made_at && last.made_at && file.made_at !== last.made_at) {
+		return file.made_at < last.made_at ? OLDER : null;
+	}
+	if (startIsAfter(file.newest_start, last.newest_start)) return null;
+	return startIsBefore(file.newest_start, last.newest_start)
+		? OLDER
+		: "this file does not show whether it is newer than the last export you imported. Import the ZIP Strava emailed you, or an export made after your next activity";
 }
 
 interface StravaState {
@@ -196,7 +256,8 @@ async function openActivitiesCsv(filePath: string): Promise<CsvSourceResult> {
 					result.source.close();
 					closeSync(fd);
 				},
-				stream: result.source.stream,
+				madeAt: result.source.madeAt,
+				read: result.source.read,
 			},
 		};
 	} catch (error) {
@@ -222,6 +283,72 @@ function isOutsideRequestedTimeRange(
 	return (
 		timeRange !== undefined && isOutsideTimeRange(timeRange, localDay, "date")
 	);
+}
+
+const OPTIONAL_FIELDS = Object.keys(OPTIONAL_COLUMNS);
+const missingFields = (columns: ColumnIndex): string[] =>
+	Object.entries(OPTIONAL_COLUMNS)
+		.filter(([, column]) => columns[column] === null)
+		.map(([field]) => field);
+
+interface ExportSurvey {
+	/** Null for a file without a readable activity. */
+	readonly identity: ExportIdentity | null;
+	/** Index of a last row with fewer cells than the header: the file was cut inside it. */
+	readonly cutRow: number | null;
+}
+
+/** Read the file once, saving nothing, to learn which export it is and whether it is whole. */
+async function surveyExport(
+	source: ActivitiesCsvSource,
+): Promise<ExportSurvey> {
+	const hash = createHash("sha1");
+	async function* hashed() {
+		for await (const chunk of source.read()) {
+			hash.update(chunk);
+			yield chunk;
+		}
+	}
+	const found: {
+		cutRow: number | null;
+		header: ColumnIndex | null;
+		index: number;
+		newest: string | null;
+		width: number;
+	} = { cutRow: null, header: null, index: -1, newest: null, width: 0 };
+	await streamCsvRows(hashed(), (row) => {
+		found.index += 1;
+		if (found.index === 0) {
+			const resolved = resolveColumns(row);
+			found.header = "occurrences" in resolved ? resolved : null;
+			found.width = row.length;
+			return;
+		}
+		if (!found.header || (row.length === 1 && row[0]?.trim() === "")) return;
+		found.cutRow = row.length < found.width ? found.index : null;
+		if (found.cutRow !== null) return;
+		const start = canonicalStartCursor(
+			buildActivityRecord(row, found.header, null)?.start_time,
+		);
+		if (start && (!found.newest || startIsAfter(start, found.newest))) {
+			found.newest = start;
+		}
+	});
+	const { cutRow, newest } = found;
+	if (newest === null) return { cutRow, identity: null };
+	// A day before its own newest activity, in every time zone, is not when the file was made.
+	const { madeAt } = source;
+	const plausible =
+		madeAt !== null &&
+		startIsAfter(`${madeAt.slice(0, 10)}T23:59:59-14:00`, newest);
+	return {
+		cutRow,
+		identity: {
+			digest: hash.digest("hex"),
+			...(plausible ? { made_at: madeAt } : {}),
+			newest_start: newest,
+		},
+	};
 }
 
 async function collectActivities(
@@ -299,10 +426,21 @@ async function collectActivities(
 	let emitted = 0;
 	// An activity is saved when it is new or differs from the saved one, whatever
 	// its date: an edit in Strava does not move it in time. When the file was made
-	// is not part of the activity. A full refresh starts from nothing.
-	const saved = openFingerprintCursor(fullRefresh ? undefined : state, {
-		excludeFromFingerprint: ["exported_at"],
+	// is not part of the activity. A full refresh saves the unchanged ones too.
+	const saved = openFingerprintCursor(state, {
+		excludeFromFingerprint: RUN_FIELDS,
 	});
+	const position = canonicalStartCursor(state?.last_start_time);
+	const fingerprints = state?.fingerprints;
+	/** Saved, or perhaps saved: before fingerprints a position was all that was kept. */
+	const maybeSaved = (record: ActivityRecord): boolean =>
+		saved.priorFingerprint(record.id) !== undefined ||
+		(!fingerprints &&
+			position !== null &&
+			!startIsAfter(record.start_time, position));
+	const hadColumns = state?.columns ?? (position ? OPTIONAL_FIELDS : []);
+	let keep: string | null = null;
+	let kept = 0;
 	let unreadable = 0;
 	// Rows a bounded import cannot place, because Activity Date gives no local day.
 	let unplaced = 0;
@@ -315,9 +453,15 @@ async function collectActivities(
 		loadFailure: LoadFailure | null;
 	} = { columns: null, headerSeen: false, loadFailure: null };
 	let truncated = false;
+	let survey: ExportSurvey | null = null;
+	let rowIndex = -1;
 
 	try {
-		const parsed = await streamCsvRows(source.stream, async (row) => {
+		// Which export this is must be known before the first of its values is saved.
+		survey = await surveyExport(source);
+		keep = whyKeep(survey.identity, state);
+		const parsed = await streamCsvRows(source.read(), async (row) => {
+			rowIndex += 1;
 			if (!parseState.headerSeen) {
 				parseState.headerSeen = true;
 				const resolved = resolveColumns(row);
@@ -330,6 +474,13 @@ async function collectActivities(
 					return;
 				}
 				parseState.columns = resolved;
+				// A saved value is not replaced by none because this file has no column for it.
+				const lost = missingFields(resolved).filter((field) =>
+					hadColumns.includes(field),
+				);
+				if (keep === null && lost.length > 0) {
+					keep = `this export has no ${lost.map((field) => field.replace(/_(?:kcal|s|m)$/, "").replaceAll("_", " ")).join(", ")}`;
+				}
 				return;
 			}
 			const resolvedColumns = parseState.columns;
@@ -338,6 +489,9 @@ async function collectActivities(
 			}
 			if (row.length === 1 && row[0]?.trim() === "") {
 				return; // trailing newline
+			}
+			if (rowIndex === survey?.cutRow) {
+				return; // its last cells, and the end of the one before, are missing
 			}
 			const record: ActivityRecord | null = buildActivityRecord(
 				row,
@@ -355,7 +509,13 @@ async function collectActivities(
 			if (isOutsideRequestedTimeRange(record.start_date_local, timeRange)) {
 				return;
 			}
-			if (!saved.shouldEmit({ ...record })) {
+			if (keep !== null && maybeSaved(record)) {
+				const same =
+					saved.priorFingerprint(record.id) ===
+					recordFingerprint({ ...record }, RUN_FIELDS);
+				if (!same) kept += 1;
+				if (!(same && fullRefresh)) return;
+			} else if (!saved.shouldEmit({ ...record }) && !fullRefresh) {
 				return;
 			}
 			// Apply the requested time range before emitRecord. The runtime repeats
@@ -389,7 +549,7 @@ async function collectActivities(
 				});
 			}
 		});
-		truncated = Boolean(parsed.error);
+		truncated = Boolean(parsed.error) || survey.cutRow !== null;
 	} catch (error) {
 		await emit({
 			type: "SKIP_RESULT",
@@ -469,14 +629,7 @@ async function collectActivities(
 	// Keep the source-coverage facts visible after removing the dedicated
 	// coverage stream. This message contains only schema field names,
 	// counts, and timestamps; it never includes activity content.
-	const fieldsUnavailable = [
-		resolvedColumns.calories === null ? "calories_kcal" : null,
-		resolvedColumns.gear === null ? "gear" : null,
-		resolvedColumns.movingTimeS === null ? "moving_time_s" : null,
-		resolvedColumns.averageHeartRate === null ? "average_heartrate" : null,
-		resolvedColumns.maxHeartRate === null ? "max_heartrate" : null,
-		resolvedColumns.elevationGainM === null ? "total_elevation_gain_m" : null,
-	].filter((field): field is string => field !== null);
+	const fieldsUnavailable = missingFields(resolvedColumns);
 	const coverageStatus =
 		truncated || unreadable > 0 || unplaced > 0 || fieldsUnavailable.length > 0
 			? "partial"
@@ -504,6 +657,14 @@ async function collectActivities(
 			? "some details were not in your export"
 			: null,
 	].filter((reason): reason is string => reason !== null);
+	if (kept > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream: ACTIVITIES_STREAM,
+			count: kept,
+			message: `Kept ${String(kept)} saved Strava ${kept === 1 ? "activity" : "activities"} as before: ${String(keep)}.`,
+		});
+	}
 	await emit({
 		type: "PROGRESS",
 		stream: ACTIVITIES_STREAM,
@@ -514,6 +675,10 @@ async function collectActivities(
 				: `Finished Strava activities: ${String(emitted)} saved`,
 	});
 
+	const newest =
+		survey?.identity && whyKeep(survey.identity, state) === null
+			? survey.identity
+			: state?.export;
 	// An unread or unplaced activity may predate the newest good row.
 	// Keep the previous cursor so a corrected export can recover it.
 	await emit({
@@ -521,6 +686,11 @@ async function collectActivities(
 		stream: ACTIVITIES_STREAM,
 		cursor: {
 			fingerprints: saved.toState(),
+			...(newest ? { export: newest } : {}),
+			columns: OPTIONAL_FIELDS.filter(
+				(field) =>
+					hadColumns.includes(field) || !fieldsUnavailable.includes(field),
+			),
 			last_start_time:
 				truncated || unreadable > 0 || unplaced > 0
 					? (since ?? null)
