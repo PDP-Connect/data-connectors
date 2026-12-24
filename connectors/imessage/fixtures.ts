@@ -12,12 +12,40 @@
 
 import Database from "better-sqlite3";
 
+/** An `attributedBody` with this text, in the layout that Messages writes. */
+export function attributedBodyOf(text: string): Buffer {
+	const utf8 = Buffer.from(text);
+	const length = Buffer.alloc(3);
+	length.writeUInt8(0x81);
+	length.writeUInt16LE(utf8.length, 1);
+	const className = (name: string) =>
+		Buffer.concat([
+			Buffer.from([0x84, 0x84, name.length]),
+			Buffer.from(name, "latin1"),
+			Buffer.from([0]),
+		]);
+	return Buffer.concat([
+		Buffer.from([0x04, 0x0b]),
+		Buffer.from("streamtyped", "latin1"),
+		Buffer.from([0x81, 0xe8, 0x03, 0x84, 0x01, 0x40, 0x84]),
+		className("NSAttributedString"),
+		className("NSObject"),
+		Buffer.from([0x85, 0x92, 0x84]),
+		className("NSString"),
+		Buffer.from([0x94, 0x84, 0x01, 0x2b]),
+		utf8.length < 0x80 ? Buffer.from([utf8.length]) : length,
+		utf8,
+		Buffer.from([0x86, 0x84, 0x02, 0x69, 0x49, 0x01, 0x01, 0x92]),
+	]);
+}
+
 export interface FixtureHandle {
 	id: string;
 	rowid: number;
 }
 
 export interface FixtureMessage {
+	attributedBody?: Uint8Array;
 	chatId: number;
 	/** null simulates a chat.db row with message.date = NULL. */
 	dateAppleSec: number | bigint | null;
@@ -71,7 +99,8 @@ function createSchema(db: Database.Database, opts: ChatDbFixtureOptions): void {
       text TEXT,
       date INTEGER,
       date_read INTEGER,
-      cache_has_attachments INTEGER
+      cache_has_attachments INTEGER,
+      attributedBody BLOB
     );
     CREATE TABLE chat_message_join (
       chat_id INTEGER,
@@ -139,14 +168,15 @@ function insertMessages(
 	messages: FixtureMessage[],
 ): void {
 	const insertMessage = db.prepare(
-		`INSERT INTO message (ROWID, guid, handle_id, service, is_from_me, text, date, date_read, cache_has_attachments)
-     VALUES (@rowid, @guid, @handleRowid, @service, @isFromMe, @text, @date, @dateRead, @hasAttachments)`,
+		`INSERT INTO message (ROWID, guid, handle_id, service, is_from_me, text, date, date_read, cache_has_attachments, attributedBody)
+     VALUES (@rowid, @guid, @handleRowid, @service, @isFromMe, @text, @date, @dateRead, @hasAttachments, @attributedBody)`,
 	);
 	const insertChatMessageJoin = db.prepare(
 		"INSERT INTO chat_message_join (chat_id, message_id) VALUES (?, ?)",
 	);
 	for (const m of messages) {
 		insertMessage.run({
+			attributedBody: m.attributedBody ?? null,
 			date: m.dateAppleSec,
 			dateRead: m.dateReadAppleSec ?? null,
 			guid: m.guid,

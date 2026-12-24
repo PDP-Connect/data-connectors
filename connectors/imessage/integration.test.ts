@@ -28,7 +28,9 @@ import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connecto
 import {
 	ADJACENT_APPLE_NANOS,
 	appleSecFromUnixMs,
+	attributedBodyOf,
 	buildChatDbFixture,
+	type FixtureMessage,
 } from "./fixtures.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -334,7 +336,7 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: t0 - 1 } },
+			{ messages: { last_apple_date: t0 - 1, last_rowid: "0" } },
 		);
 		const firstMsgs = records(first.messages, "messages");
 		assert.equal(firstMsgs.length, 2);
@@ -342,15 +344,16 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			(s) => s.stream === "messages",
 		);
 		assert.ok(firstState, "expected a messages STATE checkpoint");
-		const cursor = (firstState.cursor as { last_apple_date: string })
-			.last_apple_date;
-		assert.equal(cursor, String(t0 + 120));
+		assert.deepEqual(firstState.cursor, {
+			last_apple_date: String(t0 + 120),
+			last_rowid: "2",
+		});
 
 		const second = await runImessage(
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: t0 } },
+			{ messages: { last_apple_date: t0, last_rowid: "1" } },
 		);
 		const secondMsgs = records(second.messages, "messages");
 		// The message at the saved instant is replayed under its stable id so a
@@ -1785,7 +1788,12 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: ADJACENT_APPLE_NANOS[0].toString() } },
+			{
+				messages: {
+					last_apple_date: ADJACENT_APPLE_NANOS[0].toString(),
+					last_rowid: "4",
+				},
+			},
 		);
 		assert.deepEqual(
 			records(messages, "messages").map((row) => row.id),
@@ -1833,4 +1841,150 @@ test("an undated message in two chats is counted once", async () => {
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
+});
+
+const DAY_SEC = 86_400;
+const NOON = appleSecFromUnixMs(Date.parse("2026-12-20T12:00:00.000Z"));
+
+function message(
+	rowid: number,
+	guid: string,
+	daysAgo: number,
+	rest: Partial<FixtureMessage> = {},
+): FixtureMessage {
+	return {
+		chatId: 1,
+		dateAppleSec: NOON - daysAgo * DAY_SEC,
+		guid,
+		handleRowid: 10,
+		isFromMe: false,
+		rowid,
+		text: guid,
+		...rest,
+	};
+}
+
+/** Runs the messages stream against a new database with these messages. */
+async function syncMessages(
+	messages: FixtureMessage[],
+	position?: Record<string, unknown>,
+) {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-sync-"));
+	try {
+		const dbPath = join(dir, "chat.db");
+		buildChatDbFixture(dbPath, {
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages,
+		});
+		const run = await runImessage(
+			dbPath,
+			["messages"],
+			{},
+			position ? { messages: position } : {},
+		);
+		return {
+			skipped: skips(run.messages),
+			position: states(run.messages)[0]?.cursor as
+				| Record<string, unknown>
+				| undefined,
+			texts: Object.fromEntries(
+				records(run.messages, "messages").map((row) => [row.id, row.text]),
+			),
+		};
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+}
+
+test("a message whose text is only in attributedBody arrives with its text", async () => {
+	const body = attributedBodyOf("See you at 7");
+	const { skipped, texts } = await syncMessages([
+		message(1, "plain", 3),
+		message(2, "null-text", 2, { text: null, attributedBody: body }),
+		message(3, "empty-text", 1, { text: "", attributedBody: body }),
+		message(4, "no-text-at-all", 0, { text: null }),
+	]);
+	assert.deepEqual(texts, {
+		plain: "plain",
+		"null-text": "See you at 7",
+		"empty-text": "See you at 7",
+		"no-text-at-all": null,
+	});
+	assert.deepEqual(skipped, []);
+});
+
+test("a message whose text cannot be read is saved and reported", async () => {
+	const { skipped, texts } = await syncMessages([
+		message(1, "broken", 1, {
+			text: null,
+			attributedBody: Buffer.from("not a known format"),
+		}),
+	]);
+	assert.deepEqual(texts, { broken: null });
+	assert.deepEqual(
+		skipped.map(({ reason }) => reason),
+		["message_text_unreadable"],
+	);
+	assert.match(skipped[0]?.message ?? "", /Saved 1 message/);
+});
+
+test("messages that arrive late or change later are collected; old known ones are not read again", async () => {
+	const before = [
+		message(1, "old", 40),
+		message(2, "edited", 2),
+		message(3, "newest", 0),
+	];
+	const first = await syncMessages(before);
+	assert.deepEqual(first.position, {
+		last_apple_date: String(NOON),
+		last_rowid: "3",
+	});
+	const second = await syncMessages(
+		[
+			message(1, "old", 40),
+			message(2, "edited", 2, { text: "corrected" }),
+			message(3, "newest", 0),
+			message(4, "late", 30),
+		],
+		first.position,
+	);
+	assert.deepEqual(second.texts, {
+		late: "late",
+		edited: "corrected",
+		newest: "newest",
+	});
+	assert.deepEqual(second.position, {
+		last_apple_date: String(NOON),
+		last_rowid: "4",
+	});
+});
+
+test("a position of an earlier version, or of a larger database, reads everything once", async () => {
+	const messages = [message(1, "old", 40), message(2, "newest", 0)];
+	for (const position of [
+		{ last_apple_date: String(NOON) },
+		{ last_apple_date: String(NOON), last_rowid: "900" },
+	]) {
+		const run = await syncMessages(messages, position);
+		assert.deepEqual(run.texts, { old: "old", newest: "newest" });
+		assert.equal(run.position?.last_rowid, "2");
+	}
+});
+
+test("a database that cannot be opened names Full Disk Access", async () => {
+	const result = await runConnectorProtocolSubprocess({
+		allowFailedDone: true,
+		cwd: PACKAGE_ROOT,
+		entrypoint: ENTRYPOINT,
+		env: { IMESSAGE_DB_PATH: "/nonexistent/chat.db" },
+		start: {
+			type: "START",
+			scope: { streams: [{ name: "messages" }] },
+			state: {},
+		},
+	});
+	const done = result.messages.findLast((msg) => msg.type === "DONE");
+	assert.ok(done?.type === "DONE");
+	assert.match(done.error?.message ?? "", /Full Disk Access/);
 });

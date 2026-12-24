@@ -39,6 +39,11 @@ test("every resume range reads the date index, never the whole message table", (
 				.all(...query.params) as Array<{ detail: string }>;
 			const details = plan.map((step) => step.detail).join(" | ");
 			if (name === "unusable") continue;
+			if (name === "late") {
+				assert.match(details, /SEARCH m USING INTEGER PRIMARY KEY/, details);
+				assert.doesNotMatch(details, /SCAN m|TEMP B-TREE/, details);
+				continue;
+			}
 			assert.match(
 				details,
 				/SEARCH m USING (COVERING )?INDEX message_idx_date/,
@@ -93,4 +98,20 @@ test("a seconds cursor and a larger value in nanoseconds select the same rows", 
 	);
 	assert.deepEqual(bySeconds, byNanos);
 	assert.deepEqual(bySeconds, ["edge", "just-after-edge", "later"]);
+});
+
+test("rows added after the last run are read whatever their date, once", () => {
+	const db = messageDb([
+		[1, 900, "known-old"],
+		[2, 2_000, "known-new"],
+		[3, 800, "late-seconds"],
+		[4, 700_000_000_000, "late-nanos"],
+		[5, 3_000, "added-new"],
+	]);
+	assert.deepEqual(
+		[...queryMessageRows(db, 1_000_000_000_000n, false, 2n)].map(
+			(row) => row.guid,
+		),
+		["late-seconds", "late-nanos", "known-new", "added-new"],
+	);
 });
