@@ -867,14 +867,15 @@ test("collectAllStreams: posts and post_likes both derive from the same timeline
 	assert.equal(unkeyedLike.id, "");
 	assert.equal(unkeyedLike.pk, "");
 	// The walk ended on the source's own end signal, but
-	// one liker has no source identity: posts completes, post_likes does not.
+	// one liker has no source identity: posts completes. The likers Instagram
+	// sampled were all read, so post_likes is counted without a checkpoint.
 	assert.deepEqual(
 		harness.protocolMessages
 			.filter((m) => m.type === "STATE")
 			.map((m) => (m as { stream: string }).stream),
 		["posts"],
 	);
-	assert.deepEqual(unprovenInventories(harness), ["post_likes"]);
+	assert.deepEqual(unprovenInventories(harness), []);
 });
 
 test("collectAllStreams: an unrequested posts stream never emits STATE", async () => {
