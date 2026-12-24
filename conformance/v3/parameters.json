@@ -5,7 +5,7 @@
   "subject": {
     "id": "pdp-connect-data-connectors",
     "pins": {
-      "suite": "e84e3b887d3a6c1090224f1c3c52d80fa69e6996",
+      "suite": "7c20c4c773318debdd04939d951a2e47a603be7b",
       "product": "a40f0cbcbd7f9a44ccac6244064fc7f27d61beae"
     }
   },
@@ -18,17 +18,9 @@
     ],
     "verbs": [
       "prepare",
-      "up",
       "collect",
       "release"
     ]
-  },
-  "listeners": [
-    "APP"
-  ],
-  "addresses": {
-    "app": "{listener.APP}",
-    "health": "{app}/"
   },
   "peers": {
     "needs": [
