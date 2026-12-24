@@ -1,18 +1,15 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// The Slack source's record builders, copied from the archive profile
-// (connectors/slack/parsers.ts and connectors/slack/types.ts) so this
-// published connector imports no file from that held connector. The publish
-// version check hashes every file a connector imports
-// (scripts/connector-artifact-inputs.mjs), so importing them made any edit to
-// the held connector require a slack_browser release.
-//
-// Both profiles must still produce the same record for the same Slack object.
-// archive-parity.test.ts compares these builders and the schemas in
-// schemas.ts against the archive profile's; change both together.
+// The record builders of the Slack source. Both Slack connectors use them, so
+// the same Slack object always gives the same record. They live here because
+// this connector is published and connectors/slack is not: the publish version
+// check hashes every file a connector imports
+// (scripts/connector-artifact-inputs.mjs), so this one may not import from the
+// other (import-boundary.test.ts). The other way round is fine.
 
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { slackDisplayText } from "./message-display-text.ts";
 
 // ─── Row and blob shapes ────────────────────────────────────────────────
 
@@ -455,7 +452,16 @@ function messageContentCounts(parsed: ParsedMessage): Record<string, unknown> {
 }
 
 export function buildMessageRecord(parsed: ParsedMessage): RecordData {
-	const { blob: d, row: r, channelId, messageId, sentAt, ts } = parsed;
+	const {
+		attachments,
+		blob: d,
+		row: r,
+		channelId,
+		messageId,
+		sentAt,
+		ts,
+	} = parsed;
+	const text = r.TXT ?? d.text ?? null;
 	return {
 		id: messageId,
 		channel_id: channelId,
@@ -466,7 +472,8 @@ export function buildMessageRecord(parsed: ParsedMessage): RecordData {
 		ts,
 		sent_at: sentAt,
 		...messageThreadFields(parsed),
-		text: r.TXT ?? d.text ?? null,
+		text,
+		display_text: slackDisplayText(text, d.blocks, attachments),
 		edited_ts: d.edited?.ts || null,
 		edited_by: d.edited?.user || null,
 		...messageContentCounts(parsed),

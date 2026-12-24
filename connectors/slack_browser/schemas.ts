@@ -6,11 +6,8 @@
  * browser profile reads.
  *
  * The browser profile emits the same records as the archive profile for the
- * streams it declares. The record schemas below are copies of the archive
- * profile's (connectors/slack/schemas.ts), kept here so this published
- * connector imports nothing from that held connector; archive-parity.test.ts
- * asserts they still accept and reject the same records, and index.test.ts
- * asserts the two manifests carry identical stream contracts.
+ * streams it declares: connectors/slack uses the record schemas below, and
+ * index.test.ts asserts the two manifests carry identical stream contracts.
  *
  * The Web API schemas are deliberately loose: a message, channel or user
  * object keeps every field Slack sent, because the record builders in
@@ -22,6 +19,7 @@
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
 import { z } from "zod";
 import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schema-registry.ts";
+import { SLACK_DISPLAY_TEXT_LIMIT } from "./message-display-text.ts";
 
 // Module-scoped regexes (Biome useTopLevelRegex).
 const SLACK_TS_RE = /^\d{10}\.\d{1,6}$/; // "seconds.micros" format, not ISO
@@ -134,6 +132,10 @@ export const messagesSchema = z.object({
 	subtype: z.string().nullable(), // "bot_message", "channel_join", etc. or null
 	is_tombstone: z.boolean(),
 	text: pdppSafeText.max(10_000_000).nullable(), // Very large messages allowed
+	display_text: pdppSafeText
+		.max(SLACK_DISPLAY_TEXT_LIMIT)
+		.nullable()
+		.optional(),
 	edited_ts: slackTsSchema,
 	edited_by: slackIdSchema,
 	has_files: z.boolean(),
@@ -267,7 +269,6 @@ export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 };
 
 export const validateRecord = makeValidateRecord(SCHEMAS);
-
 
 // ─── Web API answers ────────────────────────────────────────────────────
 
