@@ -37,7 +37,7 @@ const SPOTIFY_WEB_HOME = "https://open.spotify.com/";
 // began returning on 6 Nov 2026) fails the same way on every attempt. A list
 // that changed while its pages were read reads normally on the next sync.
 export const spotifyRetryablePattern =
-	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_profile_attributes_unavailable\b|spotify_session_check_inconclusive\b|spotify_\w+_(?:total_changed|count_changed|identity_repeated)\b/i;
+	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_profile_attributes_unavailable\b|spotify_session_check_inconclusive\b|spotify_\w+_(?:total_changed|count_changed|identity_repeated|repeated_identity)\b/i;
 
 /**
  * Streams that read one source surface each. A failure on that surface fails

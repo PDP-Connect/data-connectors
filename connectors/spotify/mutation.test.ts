@@ -1684,6 +1684,36 @@ test("a browser network failure or bridge timeout on recently played is retryabl
 	);
 });
 
+test("something played between two pages of recently played asks for another try, not a new connector", async () => {
+	const failures: unknown[] = [];
+	const context = (index: number) => ({
+		uri: `spotify:album:album${index}`,
+		lastPlayedTime: 1_720_000_000_000 - index,
+		lastPlayedTrackUri: null,
+	});
+	const before = Array.from({ length: 70 }, (_, index) => context(index));
+	// The new context moves every other row one place down, so the last row of
+	// page 1 comes again as the first row of page 2.
+	const after = [{ ...context(0), uri: "spotify:album:justplayed", lastPlayedTime: 1_720_000_001_000 }, ...before];
+	const result = await collectWithInPageFetch(["recently_played_contexts"], profileAndTopFixture, undefined, {
+		recentlyPlayed: (url) => {
+			const offset = Number(new URL(url).searchParams.get("offset"));
+			const list = offset === 0 ? before : after;
+			return new Response(JSON.stringify({ playContexts: list.slice(offset, offset + 50) }), { status: 200 });
+		},
+		reportStreamFailure: async (_stream, _message, options) => {
+			failures.push(options);
+		},
+	});
+	assert.equal(result.emittedRecords.some((r) => r.stream === "recently_played_contexts"), false);
+	assert.deepEqual(failures, [
+		{
+			recoveryHint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { original_reason: "spotify_recently_played_repeated_identity" },
+		},
+	]);
+});
+
 test("a player missing only userTopContent is loaded once more before the ranked lists are given up", async () => {
 	const gotos: unknown[] = [];
 	const failures: string[] = [];
