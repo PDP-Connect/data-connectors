@@ -4177,7 +4177,7 @@ for (const kind of ["login-wall", "consent-wall", "evidence-mid-read", "session-
 			});
 			assertCleanRun(run);
 			assert.deepEqual(run.ret, { ok: true });
-			assert.ok(run.pageNavigations.includes("https://www.youtube.com/feed/history"), "home authentication must succeed");
+			assert.ok(run.pageNavigations.includes("https://www.youtube.com/feed/history?hl=en"), "home authentication must succeed");
 			const result = resultStreaming ? run.streamDone : run.result;
 			const file = run.streamScopeFiles["youtube.watch_history"];
 			const scope = resultStreaming ? (file ? JSON.parse(await readFile(file, "utf8")) : undefined)
@@ -4224,7 +4224,7 @@ test("youtube: avatar click exposes owner identity and own-channel about navigat
 		assert.equal(owner.id, ownChannel ? "UCsyntheticOwner" : "synthetic@example.test");
 		if (ownChannel) {
 			assert.deepEqual(run.pageNavigations.filter(url => url.includes("/@")), [
-				"https://www.youtube.com/@synthetic-owner", "https://www.youtube.com/@synthetic-owner/about",
+				"https://www.youtube.com/@synthetic-owner?hl=en", "https://www.youtube.com/@synthetic-owner/about?hl=en",
 			]);
 			assert.equal(owner.channel_id, "UCsyntheticOwner");
 			assert.equal(owner.channel_url, "https://www.youtube.com/@synthetic-owner");
