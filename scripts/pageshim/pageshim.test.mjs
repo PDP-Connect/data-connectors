@@ -3853,7 +3853,7 @@ test("oura_browser: a signed-out cached grant outage does not open mobile login"
 });
 
 test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {
-  const { pageshimCase: c, resolveFixture } = await import("./fixtures/oura_browser.mjs");
+  const { pageshimCase: c, resolveFixture, FIXTURE_RANGE } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-partial.js") });
   const resolve = (raw) => {
     const response = resolveFixture(raw);
@@ -3868,7 +3868,7 @@ test("oura_browser: an unproven API v2 page upserts read rows without STATE on b
     const r = await runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve },
       // The walk starts at the oldest day and stops at the first chunk it cannot prove, so the
       // grant must cover the fixture's day for rows to be read before that stop.
-      scopes: [{ name: "oura.sleep", time_range: { since: "2026-09-01", until: "2026-10-01" } }], resultStreaming,
+      scopes: [{ name: "oura.sleep", time_range: FIXTURE_RANGE }], resultStreaming,
       resultSpoolDirectory: join(out, "oura-v2-partial-" + resultStreaming) });
     assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
     const result = resultStreaming ? r.streamDone : r.result;
