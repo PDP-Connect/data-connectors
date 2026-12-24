@@ -1,0 +1,619 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * What a person ends up with after several syncs. Each test runs the real
+ * entrypoint once per sync against a changed Signal database, and applies the
+ * records to a store the way a server does (same id replaces, `delete`
+ * removes). All data is synthetic.
+ */
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import {
+	connectorEntrypoint,
+	packageRoot as PACKAGE_ROOT,
+} from "../../packages/polyfill-connectors/src/connector-paths.ts";
+import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import {
+	type FixtureMessage,
+	type MockSigtopOptions,
+	type SignalExportFixtureOptions,
+	setupMockSigtop,
+} from "./fixtures.ts";
+
+const CHAT_A = "11111111-1111-4111-8111-111111111111";
+const CHAT_B = "44444444-4444-4444-8444-444444444444";
+const FRIEND = "66666666-6666-4666-8666-666666666666";
+const FIRST = "22222222-2222-4222-8222-222222222222";
+const SECOND = "55555555-5555-4555-8555-555555555555";
+const T0 = Date.parse("2024-06-05T13:00:00.123Z");
+const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
+
+type Row = Record<string, unknown>;
+
+interface SyncOptions {
+	allowFailedDone?: boolean;
+	env?: Record<string, string>;
+	fullRefresh?: boolean;
+	streams: (string | { name: string; resources: string[] })[];
+}
+
+/** One person's Signal: a store that lives across syncs, and a private temp folder. */
+class Person {
+	readonly tmp: string;
+	state: Record<string, unknown> = {};
+	readonly #dir: string;
+	readonly #streams = new Map<string, Map<string, Row>>();
+	#syncs = 0;
+
+	constructor(dir: string) {
+		this.#dir = dir;
+		this.tmp = join(dir, "tmp");
+		mkdirSync(this.tmp);
+	}
+
+	static async create(t: TestContext): Promise<Person> {
+		const dir = await mkdtemp(join(tmpdir(), "signal-repeat-sync-"));
+		t.after(() => rm(dir, { force: true, recursive: true }));
+		return new Person(dir);
+	}
+
+	/** This connector's folders in the temp folder; the test runner's own cache is there too. */
+	folders(): string[] {
+		return readdirSync(this.tmp)
+			.filter((name) => name.startsWith("pdpp-signal-"))
+			.sort();
+	}
+
+	/** The records of a stream the person has now, by id. */
+	stored(stream: string): Map<string, Row> {
+		const known = this.#streams.get(stream) ?? new Map<string, Row>();
+		this.#streams.set(stream, known);
+		return known;
+	}
+
+	async sync(
+		database: SignalExportFixtureOptions,
+		options: SyncOptions,
+		sigtop: Omit<MockSigtopOptions, "fixtureDbPath"> = {},
+	): Promise<readonly EmittedMessage[]> {
+		this.#syncs += 1;
+		const { messages } = await runConnectorProtocolSubprocess({
+			allowFailedDone: options.allowFailedDone ?? false,
+			cwd: PACKAGE_ROOT,
+			entrypoint: connectorEntrypoint("signal"),
+			env: {
+				PDPP_BLOB_UPLOAD_TOKEN: "",
+				PDPP_RS_URL: "",
+				RS_URL: "",
+				SIGNAL_ATTACHMENTS_EXPORT_DIR: "",
+				SIGTOP_BIN: setupMockSigtop(
+					join(this.#dir, `sync-${this.#syncs}`),
+					database,
+					sigtop,
+				),
+				TMPDIR: this.tmp,
+				...options.env,
+			},
+			start: {
+				collection_mode: options.fullRefresh ? "full_refresh" : "incremental",
+				scope: {
+					streams: options.streams.map((s) =>
+						typeof s === "string" ? { name: s } : s,
+					),
+				},
+				state: this.state,
+				type: "START",
+			},
+		});
+		for (const m of messages) {
+			if (m.type === "STATE") this.state[m.stream] = m.cursor;
+			if (m.type !== "RECORD") continue;
+			if (m.op === "delete") this.stored(m.stream).delete(String(m.key));
+			else this.stored(m.stream).set(String(m.key), m.data);
+		}
+		return messages;
+	}
+}
+
+function message(id: string, more: Partial<FixtureMessage> = {}) {
+	return {
+		body: "hello",
+		conversationId: CHAT_A,
+		id,
+		json: "{}",
+		sentAt: T0,
+		...more,
+	};
+}
+
+function reactedWith(...emoji: string[]): string {
+	return JSON.stringify({
+		reactions: emoji.map((e) => ({ emoji: e, fromId: FRIEND })),
+	});
+}
+
+function sentIds(messages: readonly EmittedMessage[], stream: string) {
+	return messages.flatMap((m) =>
+		m.type === "RECORD" && m.stream === stream ? [m.key] : [],
+	);
+}
+
+function skipReasons(messages: readonly EmittedMessage[]) {
+	return messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.reason] : []));
+}
+
+function sha256(value: string | Buffer): string {
+	return createHash("sha256").update(value).digest("hex");
+}
+
+// ─── Reactions ──────────────────────────────────────────────────────────
+
+test("a reaction added after its message was synced arrives", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages", "reactions"];
+	await person.sync({ messages: [message(FIRST)] }, { streams });
+	await person.sync(
+		{ messages: [message(FIRST, { json: reactedWith("👍") })] },
+		{ streams },
+	);
+	assert.deepEqual(
+		[...person.stored("reactions").values()].map((r) => r.emoji),
+		["👍"],
+	);
+});
+
+test("a changed reaction replaces the old one, and a removed one goes", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages", "reactions"];
+	const emoji = () =>
+		[...person.stored("reactions").values()].map((r) => r.emoji);
+	for (const [reactions, expected] of [
+		[["👍"], ["👍"]],
+		[["❤️"], ["❤️"]],
+		[[], []],
+	] as const) {
+		await person.sync(
+			{ messages: [message(FIRST, { json: reactedWith(...reactions) })] },
+			{ streams },
+		);
+		assert.deepEqual(emoji(), expected);
+	}
+});
+
+test("a reaction stays when its message is gone or no longer lists reactions at all", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["reactions"];
+	const both = [FIRST, SECOND].map((id) =>
+		message(id, { json: reactedWith("👍") }),
+	);
+	await person.sync({ messages: both }, { streams });
+	// FIRST expired in Signal; SECOND's details cannot be read this time.
+	await person.sync(
+		{ messages: [message(SECOND, { json: "{broken" })] },
+		{ streams },
+	);
+	assert.equal(person.stored("reactions").size, 2);
+	// SECOND is readable again without the reaction: now it was removed.
+	await person.sync(
+		{ messages: [message(SECOND, { json: reactedWith() })] },
+		{ streams },
+	);
+	assert.deepEqual(
+		[...person.stored("reactions").values()].map((r) => r.message_id),
+		[FIRST],
+	);
+});
+
+// ─── Messages ───────────────────────────────────────────────────────────
+
+test("an edited message and one deleted for everyone are brought up to date, and nothing else is sent", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages"];
+	const third = "77777777-7777-4777-8777-777777777777";
+	await person.sync(
+		{ messages: [message(FIRST), message(SECOND), message(third)] },
+		{ streams },
+	);
+	const second = await person.sync(
+		{
+			messages: [
+				message(FIRST, {
+					body: "hello, edited",
+					json: JSON.stringify({ editHistory: [{}, {}] }),
+				}),
+				message(SECOND, {
+					body: null,
+					json: JSON.stringify({ deletedForEveryone: true, reactions: [] }),
+				}),
+				message(third),
+			],
+		},
+		{ streams },
+	);
+	const messages = person.stored("messages");
+	assert.equal(messages.get(FIRST)?.body, "hello, edited");
+	assert.equal(messages.get(FIRST)?.is_edited, true);
+	assert.equal(messages.get(SECOND)?.body, null);
+	assert.equal(messages.get(third)?.body, "hello");
+	assert.deepEqual(sentIds(second, "messages").sort(), [FIRST, SECOND]);
+});
+
+test("a message from a phone with a clock in the future does not hide later messages", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages"];
+	const future = message(FIRST, { sentAt: Date.parse("2099-01-01T00:00:00Z") });
+	await person.sync({ messages: [future] }, { streams });
+	const second = await person.sync(
+		{ messages: [future, message(SECOND)] },
+		{ streams },
+	);
+	assert.ok(person.stored("messages").has(SECOND));
+	assert.deepEqual(skipReasons(second), []);
+});
+
+test("a message that a sync from an older version skipped arrives, under the same ids", async (t) => {
+	const person = await Person.create(t);
+	person.state = {
+		messages: {
+			emitted_ids: [SECOND],
+			emitted_ids_complete: true,
+			last_sent_at_ms: T0 + 1000,
+		},
+	};
+	await person.sync(
+		{ messages: [message(FIRST), message(SECOND, { sentAt: T0 + 1000 })] },
+		{ streams: ["messages"] },
+	);
+	assert.deepEqual([...person.stored("messages").keys()], [FIRST, SECOND]);
+});
+
+test("a full refresh sends every message and reaction again", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages", "reactions"];
+	const database = {
+		messages: [message(FIRST, { json: reactedWith("👍") }), message(SECOND)],
+	};
+	await person.sync(database, { streams });
+	const quiet = await person.sync(database, { streams });
+	assert.deepEqual(sentIds(quiet, "messages"), []);
+	assert.deepEqual(sentIds(quiet, "reactions"), []);
+	const full = await person.sync(database, { fullRefresh: true, streams });
+	assert.equal(sentIds(full, "messages").length, 2);
+	assert.equal(sentIds(full, "reactions").length, 1);
+});
+
+test("a message outside a run's scope is sent once the scope includes it", async (t) => {
+	const person = await Person.create(t);
+	const database = { messages: [message(FIRST), message(SECOND)] };
+	await person.sync(database, {
+		streams: [{ name: "messages", resources: [FIRST] }],
+	});
+	assert.deepEqual([...person.stored("messages").keys()], [FIRST]);
+	await person.sync(database, { streams: ["messages"] });
+	assert.equal(person.stored("messages").size, 2);
+});
+
+test("a message keeps has_attachments when Signal Desktop moves its attachments to their own table", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages"];
+	await person.sync(
+		{
+			messages: [
+				message(FIRST, { json: JSON.stringify({ attachments: [{}] }) }),
+				message(SECOND),
+			],
+		},
+		{ streams },
+	);
+	const picture = { contentType: "image/jpeg", fileName: null, size: 4 };
+	const third = "77777777-7777-4777-8777-777777777777";
+	await person.sync(
+		{
+			messageAttachments: [
+				{ ...picture, messageId: FIRST },
+				{ ...picture, attachmentType: "preview", messageId: SECOND },
+				{ ...picture, messageId: third },
+			],
+			messages: [message(FIRST), message(SECOND), message(third)],
+		},
+		{ streams },
+	);
+	const stored = person.stored("messages");
+	assert.equal(stored.get(FIRST)?.has_attachments, true);
+	assert.equal(stored.get(SECOND)?.has_attachments, false, "only a preview");
+	assert.equal(stored.get(third)?.has_attachments, true, "new since");
+});
+
+// ─── Attachments ────────────────────────────────────────────────────────
+
+const PICTURE = Buffer.from("first picture");
+const OTHER_PICTURE = Buffer.from("another picture");
+const TWO_PICTURES: SignalExportFixtureOptions = {
+	messageAttachments: [
+		{
+			contentType: "image/jpeg",
+			fileName: "image.jpg",
+			messageId: FIRST,
+			size: PICTURE.length,
+		},
+		{
+			contentType: "image/png",
+			fileName: "image.jpg",
+			messageId: SECOND,
+			size: OTHER_PICTURE.length,
+		},
+	],
+	messages: [
+		message(FIRST),
+		message(SECOND, { conversationId: CHAT_B, sentAt: T0 + 5000 }),
+	],
+};
+
+function exported(
+	bytes: Buffer,
+	sentAt: number,
+	filename: string,
+	conversationDir = "Alex",
+) {
+	return { bytes, conversationDir, filename, sentAt };
+}
+
+test("each picture is stored once, whatever its exported name is in the next sync", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["attachments"];
+	await person.sync(
+		TWO_PICTURES,
+		{ streams },
+		{
+			attachments: [
+				exported(PICTURE, T0, "image.jpg"),
+				exported(OTHER_PICTURE, T0 + 5000, "image-2.jpg"),
+			],
+		},
+	);
+	const before = [...person.stored("attachments").keys()].sort();
+	assert.equal(before.length, 2);
+	// The first message expired, so its picture no longer takes the name; the
+	// contact was renamed as well.
+	await person.sync(
+		TWO_PICTURES,
+		{ streams },
+		{
+			attachments: [
+				exported(OTHER_PICTURE, T0 + 5000, "image.jpg", "Alex from work"),
+			],
+		},
+	);
+	assert.deepEqual([...person.stored("attachments").keys()].sort(), before);
+	assert.deepEqual(
+		[...person.stored("attachments").values()]
+			.map((a) => a.content_sha256)
+			.sort(),
+		[sha256(PICTURE), sha256(OTHER_PICTURE)].sort(),
+	);
+});
+
+test("the same picture twice in one message is stored twice, and a large one keeps its id", async (t) => {
+	const person = await Person.create(t);
+	const attachments = [
+		exported(PICTURE, T0, "image.jpg"),
+		exported(PICTURE, T0, "image-2.jpg"),
+	];
+	const streams = ["attachments"];
+	await person.sync(TWO_PICTURES, { streams }, { attachments });
+	assert.equal(person.stored("attachments").size, 2);
+	await person.sync(
+		TWO_PICTURES,
+		{ env: { PDPP_SIGNAL_MAX_ATTACHMENT_BYTES: "3" }, streams },
+		{ attachments },
+	);
+	assert.deepEqual(
+		[...person.stored("attachments").values()].map((a) => a.hydration_status),
+		["too_large", "too_large"],
+	);
+});
+
+test("two pictures with one name are each tied to their own message", async (t) => {
+	const person = await Person.create(t);
+	await person.sync(
+		TWO_PICTURES,
+		{ streams: ["attachments"] },
+		{
+			attachments: [
+				exported(PICTURE, T0, "image.jpg", "Alex"),
+				exported(OTHER_PICTURE, T0 + 5000, "image.jpg", "Sam"),
+			],
+		},
+	);
+	const link = (bytes: Buffer) => {
+		const row = [...person.stored("attachments").values()].find(
+			(a) => a.content_sha256 === sha256(bytes),
+		);
+		return [row?.message_id, row?.content_type];
+	};
+	assert.deepEqual(link(PICTURE), [FIRST, "image/jpeg"]);
+	assert.deepEqual(link(OTHER_PICTURE), [SECOND, "image/png"]);
+});
+
+test("a picture that fits two messages is tied to neither", async (t) => {
+	const person = await Person.create(t);
+	const twin = { contentType: "image/jpeg", fileName: null, size: 13 };
+	await person.sync(
+		{
+			messageAttachments: [
+				{ ...twin, messageId: FIRST },
+				{ ...twin, messageId: SECOND },
+			],
+			messages: [message(FIRST), message(SECOND)],
+		},
+		{ streams: ["attachments"] },
+		{ attachments: [exported(PICTURE, T0, "attachment-1.jpg")] },
+	);
+	const [row] = person.stored("attachments").values();
+	assert.equal(row?.message_id, null);
+	assert.equal(row?.content_type, "image/jpeg");
+});
+
+test("a folder the person chose keeps its ids, its files and its certain links", async (t) => {
+	const person = await Person.create(t);
+	const exportDir = join(dirname(person.tmp), "kept");
+	const options = {
+		env: { SIGNAL_ATTACHMENTS_EXPORT_DIR: exportDir },
+		streams: ["attachments"],
+	};
+	// Exported by an older version, so the files do not carry the send time.
+	const attachments = [
+		{ bytes: PICTURE, conversationDir: "Alex", filename: "image.jpg" },
+		{ bytes: OTHER_PICTURE, conversationDir: "Alex", filename: "trip.png" },
+	];
+	await person.sync(
+		{
+			...TWO_PICTURES,
+			messageAttachments: [
+				...(TWO_PICTURES.messageAttachments ?? []),
+				{
+					contentType: "image/png",
+					fileName: "trip.png",
+					messageId: SECOND,
+					size: 1,
+				},
+			],
+		},
+		options,
+		{ attachments },
+	);
+	const stored = person.stored("attachments");
+	const image = join(exportDir, "Alex", "image.jpg");
+	const trip = join(exportDir, "Alex", "trip.png");
+	assert.deepEqual(
+		[...stored.keys()].sort(),
+		[sha256(image), sha256(trip)].sort(),
+	);
+	assert.equal(stored.get(sha256(image))?.message_id, null, "name used twice");
+	assert.equal(stored.get(sha256(trip))?.message_id, SECOND);
+	assert.ok(existsSync(image), "the person's own folder is not deleted");
+});
+
+test("attachments that could be exported arrive when others could not, and the run says so", async (t) => {
+	const person = await Person.create(t);
+	const messages = await person.sync(
+		TWO_PICTURES,
+		{ streams: ["attachments"] },
+		{
+			attachments: [exported(PICTURE, T0, "image.jpg")],
+			exportAttachmentsExitCode: 1,
+			exportAttachmentsStderr:
+				'skipping attachment without path (conversation: "Alex")\n',
+		},
+	);
+	assert.equal(person.stored("attachments").size, 1);
+	assert.deepEqual(
+		skipReasons(messages).filter((r) => r !== "blob_upload_unavailable"),
+		["attachments_incomplete"],
+	);
+	assert.ok(!JSON.stringify(messages).includes("Alex"), "names a contact");
+});
+
+test("a run fails without naming a chat when no attachment could be exported", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["attachments"];
+	const never = 'skipping attachment without path (conversation: "Alex")\n';
+	const failed = await person.sync(
+		TWO_PICTURES,
+		{ allowFailedDone: true, streams },
+		{
+			attachments: [],
+			exportAttachmentsExitCode: 1,
+			exportAttachmentsStderr: `${never}cannot read the database\n`,
+		},
+	);
+	assert.match(JSON.stringify(failed), /cannot read the database/);
+	assert.ok(!JSON.stringify(failed).includes("Alex"), "names a contact");
+	const nothing = await person.sync(
+		TWO_PICTURES,
+		{ streams },
+		{
+			attachments: [],
+			exportAttachmentsExitCode: 1,
+			exportAttachmentsStderr: never,
+		},
+	);
+	assert.ok(skipReasons(nothing).includes("attachments_incomplete"));
+});
+
+// ─── Decrypted copies on disk ───────────────────────────────────────────
+
+test("no decrypted copy stays on disk after a sync, or after one that failed", async (t) => {
+	const person = await Person.create(t);
+	const attachments = [exported(PICTURE, T0, "image.jpg")];
+	const streams = ["messages", "attachments"];
+	await person.sync(TWO_PICTURES, { streams }, { attachments });
+	assert.deepEqual(person.folders(), [], "after a sync");
+	await person.sync(
+		TWO_PICTURES,
+		{ allowFailedDone: true, streams },
+		{ exportDatabaseWritesNothing: true },
+	);
+	assert.deepEqual(person.folders(), [], "database did not open");
+	await person.sync(
+		TWO_PICTURES,
+		{ allowFailedDone: true, streams: ["attachments"] },
+		{ attachments, exportDatabaseExitCode: 1 },
+	);
+	assert.deepEqual(person.folders(), [], "attachments were exported");
+});
+
+test("copies left by earlier syncs are deleted, and the doubled records with them", async (t) => {
+	const person = await Person.create(t);
+	const longAgo = new Date(Date.now() - TWO_DAYS_MS);
+	const leave = (folder: string, files: Record<string, Buffer>) => {
+		const ids = Object.entries(files).map(([name, bytes]) => {
+			const file = join(person.tmp, folder, name);
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, bytes);
+			return sha256(file);
+		});
+		utimesSync(join(person.tmp, folder), longAgo, longAgo);
+		return ids;
+	};
+	leave("pdpp-signal-aB3xYz", { "export.sqlite": Buffer.from("messages") });
+	const uuid = "pdpp-signal-attachments-88888888-8888-4888-8888-88888888888";
+	const doubled = leave(`${uuid}1`, { "Alex/image.jpg": PICTURE });
+	// Signal has deleted the picture that had the name then. It is as large as
+	// the one that has the name now.
+	const [gone, renamed] = leave(`${uuid}2`, {
+		"Alex/image.jpg": Buffer.from("older picture"),
+		"Alex/image-2.jpg": PICTURE,
+	});
+	for (const id of [...doubled, gone, renamed]) {
+		person.stored("attachments").set(String(id), { id });
+	}
+	mkdirSync(join(person.tmp, "pdpp-signal-other-tool"));
+	mkdirSync(join(person.tmp, "pdpp-signal-nowRun"));
+
+	await person.sync(
+		TWO_PICTURES,
+		{ streams: ["attachments"] },
+		{ attachments: [exported(PICTURE, T0, "image.jpg")] },
+	);
+	assert.equal(person.stored("attachments").size, 2);
+	assert.ok(person.stored("attachments").has(String(gone)), "not lost");
+	assert.deepEqual(person.folders(), [
+		"pdpp-signal-nowRun",
+		"pdpp-signal-other-tool",
+	]);
+});

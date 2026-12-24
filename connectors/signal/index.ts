@@ -43,14 +43,15 @@
  *     targets a freshly `mkdtemp`'d path it never pre-creates. This is
  *     the connector's PRIMARY data-access mechanism for `messages`,
  *     `conversations`, and `reactions`: opened read-only with
- *     `node:sqlite`'s `DatabaseSync`, queried with real bound `?`
- *     parameters (no manual SQL-string interpolation of the cursor value
- *     — `node:sqlite` supports positional bound parameters the same way
- *     `imessage`/`slack` already use them). One export, shared across all
- *     three streams, deleted at the end of the run.
- *   - `sigtop export-attachments -i <dir>` — real incremental support
- *     native to the tool: a `.incremental` marker file in `<dir>` skips
- *     attachments already exported by a prior run. Attachment BYTES are
+ *     `node:sqlite`'s `DatabaseSync`. One export, shared across all three
+ *     streams, deleted at the end of the run.
+ *   - `sigtop export-attachments -M [-i] <dir>` — writes one folder per
+ *     conversation. `-M` gives each file its message's send time, which is
+ *     how a file is tied to its message: a file's name is not unique and can
+ *     change between exports. `-i`, used only for a folder the person chose
+ *     and keeps, records what was exported in `<dir>/.incremental` and skips
+ *     it next time. It exits non-zero when even one attachment could not be
+ *     exported, after writing the others. Attachment BYTES are
  *     encrypted at rest by Signal Desktop itself (a per-attachment
  *     `localKey`); only sigtop knows how to decrypt them, so this
  *     connector never reads Signal's raw `attachments.noindex/` tree
@@ -89,9 +90,9 @@
  * machinery — all of that was earned by specific production incidents
  * that have no analog here yet (see slack/index.ts's own module doc for
  * that history). This connector starts at imessage's complexity budget:
- * one subprocess call per concern, a plain incremental cursor,
- * schema-drift tolerance via `tableExists`. Additional complexity is
- * warranted only by a real observed failure, not preemptively.
+ * one subprocess call per concern, schema-drift tolerance via `tableExists`.
+ * Additional complexity is warranted only by a real observed failure, not
+ * preemptively.
  *
  * Reachability probe and mock-mutation check are permanently and
  * correctly UNKNOWN for this connector: it has no network surface at all
@@ -111,10 +112,11 @@
  */
 
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import {
 	closeSync,
+	createReadStream,
 	constants as fsConstants,
 	fstatSync,
 	mkdtempSync,
@@ -123,9 +125,9 @@ import {
 	realpathSync,
 	rmSync,
 } from "node:fs";
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMainModule } from "@pdpp/connector-protocol";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
@@ -136,6 +138,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	makeReferenceBlobUploader,
 	type ReferenceBlobRef,
@@ -155,20 +158,12 @@ import { validateRecord } from "./schemas.ts";
 const PROGRESS_INTERVAL_ROWS = 10_000;
 const ATTACHMENT_PROGRESS_INTERVAL = 25;
 /**
- * Cap on ids listed in the unreachable-backfill diagnostic. The full count
- * is always reported; only the id sample is bounded, so a large hole stays
- * legible without unbounded diagnostic growth. Mirrors slack's
- * `MAX_MISSING_CHANNEL_IDS_IN_DIAGNOSTIC`.
+ * Cap on the messages whose fingerprint is kept between syncs, so the saved
+ * state cannot grow without limit. Older ones are only sent again each sync.
  */
-const MAX_UNREACHABLE_IDS_IN_DIAGNOSTIC = 50;
-/**
- * Cap on the durable emitted-id cursor. A Signal Desktop replica is a
- * bounded local store (this owner's is ~4.7k messages), so this holds the
- * whole history for realistic accounts while still refusing to grow without
- * limit. When it binds, the backfill check reports "cannot prove" rather
- * than a clean bill — see `mergeEmittedIds`.
- */
-const MAX_EMITTED_ID_CURSOR = 200_000;
+const MAX_REMEMBERED_MESSAGES = 200_000;
+/** 64 bits are enough to notice a change, and keep the saved state small. */
+const FINGERPRINT_LENGTH = 16;
 
 // Conservative default cap for local attachment reads, matching imessage's
 // / Gmail's documented-default pattern (25 MiB). Operators can raise/lower
@@ -290,12 +285,16 @@ export function runSigtop(
 				return;
 			}
 			settled = true;
-			child.kill("SIGKILL");
-			reject(
-				new Error(
-					`sigtop_timeout: '${args[0] ?? ""}' did not complete within ${timeoutMs}ms`,
-				),
-			);
+			// Settle only once it is gone, so that the caller can delete what it
+			// was writing.
+			const fail = () =>
+				reject(
+					new Error(
+						`sigtop_timeout: '${args[0] ?? ""}' did not complete within ${timeoutMs}ms`,
+					),
+				);
+			if (child.exitCode !== null || child.signalCode !== null) fail();
+			else child.once("exit", fail).kill("SIGKILL");
 		}, timeoutMs);
 		timer.unref?.();
 
@@ -332,24 +331,6 @@ export function runSigtop(
 	});
 }
 
-/**
- * Validate + coerce a STATE-supplied cursor value to a non-negative
- * integer. Even though this connector now queries via bound `?`
- * parameters (no manual SQL-string interpolation — see
- * `openExportedDatabase`'s callers), an untrusted STATE cursor is still
- * coerced defensively before use: anything that is not a finite
- * non-negative integer (NaN, Infinity, negative, non-numeric) coerces to
- * 0, matching imessage's since-defaults-to-0 behavior on first run or a
- * malformed cursor.
- */
-export function parseCursorMs(value: unknown): number {
-	const n = Number(value);
-	if (!Number.isFinite(n) || n < 0) {
-		return 0;
-	}
-	return Math.floor(n);
-}
-
 // Returns true when `table` exists in the opened database. Signal
 // Desktop's schema has changed columns/tables across app versions (e.g.
 // `message_attachments` only exists from schema version 1360 onward — see
@@ -380,42 +361,72 @@ function columnExists(
 }
 
 /**
- * Decrypts Signal's full database to a fresh temp file via
- * `sigtop export-database` and opens it read-only with `node:sqlite`.
- * Caller owns closing the DB and removing the temp directory (see
- * `withExportedDatabase`) — kept separate so tests can drive the open step
- * without spawning a real sigtop process.
+ * Runs `fn` with a new folder only this user can read, and deletes it
+ * whatever happens: what sigtop writes there is decrypted.
  */
-async function exportAndOpenDatabase(): Promise<{
-	db: DatabaseSync;
-	tmpDir: string;
-}> {
-	const tmpDir = mkdtempSync(join(tmpdir(), "pdpp-signal-"));
-	// sigtop's export-database opens its target with O_EXCL and fails if it
-	// already exists — this path must be reserved (a fresh dir) but never
-	// pre-created as a file.
-	const dbFile = join(tmpDir, "export.sqlite");
-	const result = await runSigtop(["export-database", dbFile]);
-	if (result.code !== 0) {
-		rmSync(tmpDir, { force: true, recursive: true });
-		throw new Error(
-			`sigtop_export_database_failed: exit code ${String(result.code)}: ${result.stderr.trim()}`,
-		);
+async function withScratchFolder<T>(
+	fn: (dir: string) => Promise<T>,
+): Promise<T> {
+	const dir = mkdtempSync(join(tmpdir(), "pdpp-signal-"));
+	try {
+		return await fn(dir);
+	} finally {
+		rmSync(dir, { force: true, maxRetries: 3, recursive: true });
 	}
-	const db = new DatabaseSync(dbFile, { readOnly: true });
-	return { db, tmpDir };
 }
 
-/** Runs `fn` against a freshly exported+opened database, always cleaning up. */
-async function withExportedDatabase<T>(
+/** Runs `fn` against a freshly exported and opened copy of Signal's database. */
+function withExportedDatabase<T>(
 	fn: (db: DatabaseSync) => Promise<T>,
 ): Promise<T> {
-	const { db, tmpDir } = await exportAndOpenDatabase();
-	try {
-		return await fn(db);
-	} finally {
-		db.close();
-		rmSync(tmpDir, { force: true, recursive: true });
+	return withScratchFolder(async (dir) => {
+		// sigtop's export-database opens its target with O_EXCL and fails if it
+		// already exists, so the file is never created here.
+		const dbFile = join(dir, "export.sqlite");
+		const result = await runSigtop(["export-database", dbFile]);
+		if (result.code !== 0) {
+			throw new Error(
+				`sigtop_export_database_failed: exit code ${String(result.code)}: ${result.stderr.trim()}`,
+			);
+		}
+		const db = new DatabaseSync(dbFile, { readOnly: true });
+		try {
+			return await fn(db);
+		} finally {
+			db.close();
+		}
+	});
+}
+
+const SCRATCH_FOLDER = /^pdpp-signal-[A-Za-z0-9]{6}$/;
+/** Versions up to 0.1.5 exported every sync's attachments here and kept them. */
+const KEPT_ATTACHMENTS_FOLDER = /^pdpp-signal-attachments-[0-9a-f-]{36}$/;
+/** Long enough that no running sync still uses the folder. */
+const LEFTOVER_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Temporary folders of earlier syncs that nothing deleted, for example because the process was killed. */
+async function leftoverFolders(name: RegExp): Promise<string[]> {
+	const out: string[] = [];
+	const entries = await readdir(tmpdir(), { withFileTypes: true });
+	for (const entry of entries) {
+		if (!(entry.isDirectory() && name.test(entry.name))) continue;
+		const dir = join(tmpdir(), entry.name);
+		const info = await stat(dir).catch(() => null);
+		if (info && Date.now() - info.mtimeMs > LEFTOVER_AGE_MS) out.push(dir);
+	}
+	return out;
+}
+
+/** Deletes folders of decrypted copies; one that cannot be deleted is left for the next sync. */
+function deleteFolders(dirs: readonly string[]): void {
+	for (const dir of dirs) {
+		try {
+			rmSync(dir, { force: true, recursive: true });
+		} catch {
+			console.error(
+				"signal: could not delete a temporary folder of an earlier sync",
+			);
+		}
 	}
 }
 
@@ -467,16 +478,24 @@ function messagesSelect(db: DatabaseSync): string {
 		hasSourceServiceId && hasConversationServiceId
 			? "LEFT JOIN conversations AS c ON m.sourceServiceId = c.serviceId"
 			: "";
+	// Current Signal Desktop versions keep a message's attachments in their own
+	// table and remove them from its json.
+	const attachmentRowsExpr = tableExists(db, "message_attachments")
+		? `EXISTS (SELECT 1 FROM message_attachments AS a WHERE ${ROOT_ATTACHMENT} AND a.messageId = m.id)`
+		: "0";
 	return `
     SELECT m.id AS id, m.conversationId AS conversationId, ${senderExpr} AS sourceServiceId,
            m.sent_at AS sentAt, ${receivedExpr} AS receivedAtMs, m.body AS body, m.type AS type,
-           m.json AS json
+           m.json AS json, ${attachmentRowsExpr} AS hasAttachmentRows
     FROM messages AS m
     ${joinClause}
-    WHERE (m.sent_at > ? OR m.sent_at IS NULL)
     ORDER BY m.sent_at ASC
   `;
 }
+
+/** What sigtop exports: the message's own attachments, not those of its edits, quote or link preview. */
+const ROOT_ATTACHMENT =
+	"a.attachmentType = 'attachment' AND a.editHistoryIndex = -1";
 
 function conversationsSelect(): string {
 	return `
@@ -486,356 +505,101 @@ function conversationsSelect(): string {
   `;
 }
 
-/**
- * Validate a source-measured row total: must be a finite, non-negative
- * integer. Fail closed — a missing or malformed count is NOT zero and NOT
- * "complete". Mirrors jellyfin's `validateTotalRecordCount` discipline
- * (connectors/jellyfin/index.ts), minus the monotonicity rule: Signal
- * Desktop legitimately DELETES rows (disappearing messages expire, the
- * owner deletes a thread), so a decreasing total here is ordinary source
- * behavior rather than the provider-side anomaly it is for Jellyfin.
- */
-export function validateSourceTotal(value: unknown, label: string): number {
-	if (typeof value !== "number") {
-		throw new Error(`signal_source_total_not_number: ${label}`);
-	}
-	if (!Number.isFinite(value)) {
-		throw new Error(`signal_source_total_not_finite: ${label}`);
-	}
-	if (!Number.isInteger(value)) {
-		throw new Error(`signal_source_total_not_integer: ${label}`);
-	}
-	if (value < 0) {
-		throw new Error(`signal_source_total_negative: ${label}`);
-	}
-	return value;
+/** A saved state value as an object; anything else reads as empty. */
+function savedObject(value: unknown): Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: {};
 }
 
 /**
- * The `messages` completeness anchor: `SELECT COUNT(*)` over Signal
- * Desktop's own `messages` table, measured at the SOURCE boundary (the
- * decrypted database) and independent of what this run enumerated or
- * emitted.
- *
- * This is a genuine external anchor — it is the source's own count, not a
- * number this connector derived from its own output. It is what makes the
- * `messages` stream's `considered` an objectively-measured denominator
- * rather than a tautology.
- *
- * CEILING, stated honestly: Signal Desktop is a linked-device REPLICA, not
- * the account of record. Messages that Signal Desktop never received (sent
- * before this device was linked, or expired before it synced) are absent
- * from this table and therefore absent from this denominator too. This
- * anchor proves "we hold everything the local replica holds"; it cannot
- * prove "we hold everything the Signal account ever had." No local anchor
- * can, and this connector does not claim otherwise.
- *
- * Fails closed: a query error or a malformed count throws rather than
- * defaulting to zero, because an unmeasurable boundary is not an empty one.
+ * Sends messages that are new or changed since the last sync. Every sync
+ * reads all rows, because an edit, a deletion or a late message can touch any
+ * of them and no date tells which.
  */
-function countSourceMessages(db: DatabaseSync): number {
-	let row: unknown;
-	try {
-		row = db.prepare("SELECT COUNT(*) AS total FROM messages").get();
-	} catch (err: unknown) {
-		const msg = err instanceof Error ? err.message : String(err);
-		throw new Error(`signal_source_total_query_failed: messages: ${msg}`, {
-			cause: err,
-		});
-	}
-	const total = (row as { total?: unknown } | undefined)?.total;
-	return validateSourceTotal(
-		typeof total === "bigint" ? Number(total) : total,
-		"messages",
-	);
-}
+class MessageSync {
+	readonly #ctx: CollectContext;
+	readonly #prior: Record<string, unknown>;
+	readonly #next = new Map<string, unknown>();
 
-/**
- * Read the durable emitted-id cursor tolerantly. A missing, malformed, or
- * legacy (pre-cursor) value yields an EMPTY set, which is safe: an empty
- * prior set combined with a `since` of 0 (the only state a cold start can
- * be in) puts nothing below the watermark, so no false gap can be reported.
- * A legacy cursor that DOES carry `last_sent_at_ms` but no `emitted_ids`
- * would report every below-watermark id as unreachable on its first
- * post-deploy run — see `readPriorEmittedIds`'s caller, which suppresses
- * the finding in exactly that case.
- */
-export function parseEmittedIds(value: unknown): Set<string> {
-	if (!Array.isArray(value)) {
-		return new Set();
+	constructor(ctx: CollectContext) {
+		this.#ctx = ctx;
+		this.#prior = savedObject(savedObject(ctx.state.messages).fingerprints);
 	}
-	const out = new Set<string>();
-	for (const entry of value) {
-		if (typeof entry === "string" && entry !== "") {
-			out.add(entry);
+
+	async send(record: RecordData): Promise<void> {
+		const { collectionMode, emitRecord, isRecordSelected } = this.#ctx;
+		const id = String(record.id);
+		const prior = this.#prior[id];
+		if (!(isRecordSelected?.("messages", record) ?? true)) {
+			// Not sent, so not remembered as sent either.
+			if (prior !== undefined) this.#next.set(id, prior);
+			return;
 		}
+		const fingerprint = recordFingerprint(record).slice(0, FINGERPRINT_LENGTH);
+		if (collectionMode === "full_refresh" || prior !== fingerprint) {
+			await emitRecord("messages", record);
+		}
+		// A record that fails its check was reported, not stored.
+		if (validateRecord("messages", record).ok) this.#next.set(id, fingerprint);
 	}
-	return out;
+
+	cursor(): Record<string, unknown> {
+		return {
+			fingerprints: Object.fromEntries(
+				[...this.#next].slice(-MAX_REMEMBERED_MESSAGES),
+			),
+		};
+	}
 }
 
 /**
- * Merge the prior emitted-id set with this run's, newest-last, bounded.
- *
- * The bound matters: this set is a durable cursor, and an unbounded one
- * grows without limit on a large account. Keeping the NEWEST ids is the
- * right truncation because the check only ever asks about ids at or below
- * the watermark — and the watermark advances, so the oldest ids are the
- * ones least likely to be re-offered by a backfill. When truncation is in
- * force the check degrades to "cannot prove", never to a false clean bill:
- * `reconcileMessageAnchor`'s caller reports the truncation explicitly.
+ * Sends reactions that are new since the last sync, and deletes those that
+ * were changed or taken back. A reaction is only deleted when its message is
+ * there and lists its reactions without it; one whose message is gone stays.
  */
-export function mergeEmittedIds(
-	prior: ReadonlySet<string>,
-	current: readonly string[],
-): string[] {
-	const merged = [...prior, ...current];
-	return merged.length > MAX_EMITTED_ID_CURSOR
-		? merged.slice(merged.length - MAX_EMITTED_ID_CURSOR)
-		: merged;
-}
+class ReactionSync {
+	readonly #ctx: CollectContext;
+	readonly #prior: Record<string, unknown>;
+	readonly #next: Record<string, string[]> = {};
+	unreadable = 0;
 
-interface QueriedMessageRows {
-	/** Ids this run actually emitted, for the durable emitted-id cursor. */
-	emittedIds: string[];
-	latestMs: number;
-	reactionSourceRows: Array<{ id: string; json: string | null }>;
-	skippedNullDate: number;
-	/** Rows this run's cursor window enumerated (the in-window denominator). */
-	windowConsidered: number;
-	/** Rows this run's cursor window accounted for (emitted or deliberately skipped). */
-	windowCovered: number;
-}
+	constructor(ctx: CollectContext) {
+		this.#ctx = ctx;
+		this.#prior = savedObject(savedObject(ctx.state.reactions).by_message);
+	}
 
-/**
- * How this run's cursor window relates to the source's own holdings.
- *
- * `sourceTotal` is the objective anchor (every row Signal Desktop holds),
- * reported as a stream-level fact and NOT substituted for the per-window
- * `considered`: `isHealthyBoundedContinuation`
- * (reference-implementation/server/continuation-proof.ts) admits a bounded
- * window only when `considered === covered`, so folding a stream-level
- * total into the window denominator would pin every incremental run to a
- * permanent false `partial`.
- *
- * `unreachableCount` is the load-bearing part: source ids sitting at-or-below
- * the cursor watermark that this connector has NOT previously emitted. A
- * forward-only `sent_at > ?` filter can never revisit them.
- *
- * WHY A SET, NOT A COUNT. A scalar comparison cannot work here, in both
- * directions:
- *
- *   - `sourceTotal - belowWatermark` is identically the in-window row count
- *     when both are measured from the same database in the same instant.
- *     It is a tautology: it cannot fire, not even on the backfill hole it
- *     would be written to catch. (Verified numerically against the live
- *     4,739-row database before this design was chosen.)
- *   - Counts also conflate "missing upstream", "surplus", and "duplicated".
- *     PDPP is a preservation product: it deliberately RETAINS records the
- *     source later deletes, so held-but-absent-upstream is expected correct
- *     behavior, never a defect. A two-way count check flags successful
- *     preservation as loss — backwards.
- *
- * A set difference distinguishes the three cases. Only `upstream-present
- * AND never-emitted` is a real gap; `held-but-gone-upstream` is preservation
- * working and is deliberately not reported here.
- */
-interface MessageAnchorReconciliation {
-	belowWatermark: number;
-	sourceTotal: number;
-	/**
-	 * How many below-watermark source ids were never emitted. This is the full
-	 * count, independent of how many ids `unreachableIdSample` retained.
-	 */
-	unreachableCount: number;
-	/**
-	 * At most `MAX_UNREACHABLE_IDS_IN_DIAGNOSTIC` ids, kept for the diagnostic.
-	 * The full id list is deliberately NOT materialized: the below-watermark
-	 * row set is unbounded (it grows with the whole Signal history), while the
-	 * only consumers are a count and a capped sample.
-	 */
-	unreachableIdSample: string[];
-}
-
-/**
- * Reconcile the source's own rows against the cursor watermark and the set
- * of ids prior runs already emitted.
- *
- * Every input is measured at the SOURCE boundary (the decrypted database)
- * except `priorEmittedIds`, which is this connector's own durable cursor.
- * Fails closed: a malformed count or an unreadable query throws rather than
- * defaulting to "complete".
- *
- * Deletion-safe by construction: it only ever asks "which source ids have
- * we never emitted", never "do our holdings match the source count". A row
- * deleted from Signal Desktop simply stops appearing in the source set; it
- * produces no finding.
- */
-function reconcileMessageAnchor(
-	db: DatabaseSync,
-	since: number,
-	priorEmittedIds: ReadonlySet<string>,
-): MessageAnchorReconciliation {
-	const sourceTotal = countSourceMessages(db);
-	// Streamed with `iterate()`, not `.all()`: the below-watermark set is
-	// bounded only by the size of the owner's whole Signal history, and the
-	// two facts derived from it (a count, and a capped id sample) both fold
-	// row-by-row. Materializing the full list would put the entire message
-	// history in memory to compute a number.
-	//
-	// A cold start (no prior cursor) has emitted nothing yet, so every
-	// below-watermark id would look "unreachable". But a cold start has
-	// `since === 0`, which puts nothing below the watermark — the set is
-	// empty and no false finding is possible.
-	let belowWatermarkRows = 0;
-	let unreachableCount = 0;
-	const unreachableIdSample: string[] = [];
-	try {
-		const iter = db
-			.prepare(
-				"SELECT id AS id FROM messages WHERE sent_at IS NOT NULL AND sent_at <= ?",
-			)
-			.iterate(since) as IterableIterator<{ id?: unknown }>;
-		for (const row of iter) {
-			belowWatermarkRows += 1;
-			const { id } = row;
-			if (typeof id === "string" && !priorEmittedIds.has(id)) {
-				unreachableCount += 1;
-				if (unreachableIdSample.length < MAX_UNREACHABLE_IDS_IN_DIAGNOSTIC) {
-					unreachableIdSample.push(id);
-				}
+	async send(messageId: string, rawJson: string | null): Promise<void> {
+		const { collectionMode, emitRecord, isRecordSelected } = this.#ctx;
+		const saved = this.#prior[messageId];
+		const prior = new Set<unknown>(Array.isArray(saved) ? saved : []);
+		const json = parseMessageJson(rawJson);
+		const kept = new Set<string>();
+		const reactions = extractReactionsFromMessageJson(messageId, json);
+		this.unreadable += reactions.droppedCount;
+		for (const reaction of reactions) {
+			const record = buildReactionRecord(reaction);
+			const id = String(record.id);
+			if (!(isRecordSelected?.("reactions", record) ?? true)) continue;
+			if (collectionMode === "full_refresh" || !prior.has(id)) {
+				await emitRecord("reactions", record);
+			}
+			if (validateRecord("reactions", record).ok) kept.add(id);
+		}
+		for (const id of prior) {
+			if (typeof id !== "string" || kept.has(id)) continue;
+			if (Array.isArray(json.reactions)) {
+				await emitRecord("reactions", { id, removed: true });
+			} else {
+				kept.add(id);
 			}
 		}
-	} catch (err: unknown) {
-		const msg = err instanceof Error ? err.message : String(err);
-		throw new Error(
-			`signal_source_total_query_failed: messages_below_watermark: ${msg}`,
-			{ cause: err },
-		);
+		if (kept.size > 0) this.#next[messageId] = [...kept];
 	}
-	const belowWatermark = validateSourceTotal(
-		belowWatermarkRows,
-		"messages_below_watermark",
-	);
-	if (belowWatermark > sourceTotal) {
-		throw new Error(
-			`signal_source_total_inconsistent: below-watermark ${String(belowWatermark)} exceeds source total ${String(sourceTotal)}`,
-		);
-	}
-	return { belowWatermark, sourceTotal, unreachableCount, unreachableIdSample };
-}
 
-/**
- * Runs the messages query and builds every row's record + cursor
- * contribution, WITHOUT emitting anything — pure row-shaping over an
- * already-open database. Kept separate from `emitMessageRowsAndReactions`
- * so a `reactions`-only request (no `messages` in scope) can walk the same
- * rows to derive reactions without also emitting `messages` RECORD/
- * SKIP_RESULT traffic for a stream nobody asked for.
- */
-function queryMessageRows(
-	db: DatabaseSync,
-	since: number,
-): {
-	latestMs: number;
-	rows: Array<{
-		built: ReturnType<typeof buildMessageRecord>;
-		raw: SignalMessageRow;
-	}>;
-} {
-	const iter = db
-		.prepare(messagesSelect(db))
-		.iterate(since) as IterableIterator<SignalMessageRow>;
-	let latestMs = since;
-	const rows: Array<{
-		built: ReturnType<typeof buildMessageRecord>;
-		raw: SignalMessageRow;
-	}> = [];
-	for (const r of iter) {
-		const built = buildMessageRecord(r);
-		if (built.sentAtMs !== null && built.sentAtMs > latestMs) {
-			latestMs = built.sentAtMs;
-		}
-		rows.push({ built, raw: r });
+	cursor(): Record<string, unknown> {
+		return { by_message: this.#next };
 	}
-	return { latestMs, rows };
-}
-
-async function emitMessageRowsAndReactions({
-	db,
-	emitRecord,
-	emitReactions,
-	progress,
-	since,
-}: {
-	db: DatabaseSync;
-	emitRecord: (stream: string, data: RecordData) => Promise<void>;
-	emitReactions: boolean;
-	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
-	since: number;
-}): Promise<QueriedMessageRows> {
-	const { latestMs, rows } = queryMessageRows(db, since);
-	let itemOrdinal = 0;
-	let skippedNullDate = 0;
-	// Measured at the enumeration site from the rows the source handed back —
-	// never aliased to the emitted count. A row skipped for an unusable date
-	// raises `windowConsidered` without raising `windowCovered`, so it reads
-	// `partial` exactly as it should.
-	const windowConsidered = rows.length;
-	let windowCovered = 0;
-	const emittedIds: string[] = [];
-	const reactionSourceRows: Array<{ id: string; json: string | null }> = [];
-	for (const { built, raw } of rows) {
-		itemOrdinal += 1;
-		if (built.sentAtMs === null) {
-			// No usable timestamp on this row (neither sent_at nor
-			// received_at_ms) — no honest cursor position. Skip with a
-			// diagnostic rather than fabricating the run's wall clock (see
-			// imessage's identical null-date-skip-not-fabricate rule).
-			skippedNullDate += 1;
-			continue;
-		}
-		await emitRecord("messages", built.record);
-		windowCovered += 1;
-		emittedIds.push(raw.id);
-		if (emitReactions) {
-			reactionSourceRows.push({ id: raw.id, json: raw.json });
-		}
-		if (itemOrdinal % PROGRESS_INTERVAL_ROWS === 0) {
-			connectorDiagnostic("signal", "stage_progress", {
-				phase: "emit",
-				pass: "emit",
-				stream: "messages",
-				item: itemOrdinal,
-			});
-			await progress(`Imported ${itemOrdinal} messages`, {
-				stream: "messages",
-			});
-		}
-	}
-	return {
-		emittedIds,
-		latestMs,
-		reactionSourceRows,
-		skippedNullDate,
-		windowConsidered,
-		windowCovered,
-	};
-}
-
-async function emitReactionRowsFromMessages(
-	reactionSourceRows: ReadonlyArray<{ id: string; json: string | null }>,
-	emitRecord: (stream: string, data: RecordData) => Promise<void>,
-): Promise<number> {
-	let dropped = 0;
-	for (const row of reactionSourceRows) {
-		const json = parseMessageJson(row.json);
-		const reactions = extractReactionsFromMessageJson(row.id, json);
-		dropped += reactions.droppedCount;
-		for (const reaction of reactions) {
-			await emitRecord("reactions", buildReactionRecord(reaction));
-		}
-	}
-	return dropped;
 }
 
 async function emitConversationRows(
@@ -1029,56 +793,121 @@ function uploadAttachmentBlob(args: {
 	});
 }
 
-function attachmentRecordId(localPath: string): string {
-	return createHash("sha256").update(localPath).digest("hex");
+function sha256(value: string): string {
+	return createHash("sha256").update(value).digest("hex");
 }
 
-interface AttachmentMetadata {
-	contentType: string | null;
-	messageId: string | null;
-	size: number | null;
+/** The digest of a file of any size; null when it cannot be read. */
+async function fileDigest(path: string): Promise<string | null> {
+	const hash = createHash("sha256");
+	try {
+		for await (const chunk of createReadStream(path)) hash.update(chunk);
+	} catch {
+		return null;
+	}
+	return hash.digest("hex");
 }
 
 /**
- * Best-effort metadata join: keyed by the exported file's basename against
- * `message_attachments.fileName` (schema >= 1360 only — see this file's
- * module doc). sigtop does not preserve a stable per-attachment id across
- * its export step and Signal's own DB row, so a filename collision (two
- * different attachments across different messages sharing an identical
- * original filename, e.g. two photos both literally named "IMG_0001.jpg")
- * can join to the wrong metadata row. This degrades gracefully: a wrong or
- * missing join leaves message_id/content_type null/best-effort rather than
- * corrupting the attachment's actual bytes/hash, which are read directly
- * from the exported file regardless of whether the join succeeded.
+ * The id of an exported attachment. In a folder the person keeps, its path
+ * never changes, so the path is the id. A temporary folder is new each sync,
+ * and the names in it change when a contact is renamed or an older message
+ * expires; there the id is made of when the attachment was sent and what it
+ * holds, and a counter for the same picture sent twice at once.
  */
-function buildAttachmentMetadataIndex(
-	db: DatabaseSync,
-): Map<string, AttachmentMetadata> {
-	const index = new Map<string, AttachmentMetadata>();
-	if (!tableExists(db, "message_attachments")) {
-		return index;
+class AttachmentIds {
+	readonly #keptFolder: boolean;
+	readonly #seen = new Map<string, number>();
+
+	constructor(keptFolder: boolean) {
+		this.#keptFolder = keptFolder;
 	}
-	const rows = db
-		.prepare(
-			"SELECT messageId, contentType, fileName, size FROM message_attachments",
-		)
-		.iterate() as IterableIterator<{
-		contentType: string | null;
-		fileName: string | null;
-		messageId: string | null;
-		size: number | null;
-	}>;
-	for (const r of rows) {
-		if (r.fileName) {
-			index.set(r.fileName, {
-				contentType: r.contentType,
-				messageId: r.messageId,
-				size: r.size,
-			});
+
+	/** Null when the id needs the content and that could not be read. */
+	idFor(file: ExportedFile, digest: string | null): string | null {
+		if (this.#keptFolder) return sha256(file.path);
+		if (digest === null) return null;
+		const sent = `${file.sentAtMs}:${digest}`;
+		const count = this.#seen.get(sent) ?? 0;
+		this.#seen.set(sent, count + 1);
+		return sha256(`${sent}:${count}`);
+	}
+}
+
+interface AttachmentRow {
+	contentType: string | null;
+	fileName: string | null;
+	messageId: string;
+	sentAt: number | null;
+	size: number | null;
+}
+
+/** The one value all rows share, or null. */
+function shared<T>(values: readonly (T | null)[]): T | null {
+	const [first = null] = values;
+	return values.every((value) => value === first) ? first : null;
+}
+
+/**
+ * Ties exported files to their rows in Signal's own table (schema >= 1360
+ * only, see this file's module doc). A file has its message's send time and
+ * the row's size. In a folder the person keeps, files exported by an older
+ * version do not have that time: there a name that only one message uses
+ * will do. Where several messages fit, the file is tied to none.
+ */
+class AttachmentLinks {
+	readonly #bySending = new Map<string, AttachmentRow[]>();
+	readonly #byName = new Map<string, AttachmentRow[]>();
+
+	constructor(db: DatabaseSync, keptFolder: boolean) {
+		if (!tableExists(db, "message_attachments")) return;
+		const rows = db
+			.prepare(
+				`SELECT a.messageId, a.contentType, a.fileName, a.size, m.sent_at AS sentAt
+         FROM message_attachments AS a JOIN messages AS m ON m.id = a.messageId
+         WHERE ${ROOT_ATTACHMENT}`,
+			)
+			.iterate() as IterableIterator<AttachmentRow>;
+		const add = (
+			index: Map<string, AttachmentRow[]>,
+			key: string,
+			row: AttachmentRow,
+		) => {
+			const known = index.get(key);
+			if (known) known.push(row);
+			else index.set(key, [row]);
+		};
+		for (const row of rows) {
+			add(this.#bySending, `${row.sentAt ?? 0}:${row.size}`, row);
+			if (keptFolder && row.fileName) add(this.#byName, row.fileName, row);
 		}
 	}
-	return index;
+
+	find(file: ExportedFile): {
+		contentType: string | null;
+		messageId: string | null;
+	} {
+		const rows =
+			this.#bySending.get(`${file.sentAtMs}:${file.size}`) ??
+			this.#byName.get(basename(file.path)) ??
+			[];
+		const messageId = shared(rows.map((row) => row.messageId));
+		return {
+			contentType: shared(rows.map((row) => row.contentType)),
+			messageId,
+		};
+	}
 }
+
+interface ExportedFile {
+	path: string;
+	/** The file's time, which sigtop set to the message's send time. */
+	sentAtMs: number;
+	size: number;
+}
+
+/** sigtop's own list of what it exported, in a folder used with `-i`. */
+const INCREMENTAL_MARKER = ".incremental";
 
 /**
  * Recursively lists every regular file under `dir`. sigtop's
@@ -1091,8 +920,10 @@ function buildAttachmentMetadataIndex(
  * regardless, but skipping them here avoids walking into an
  * attacker-controlled subtree during enumeration itself.
  */
-async function listExportedAttachmentFiles(dir: string): Promise<string[]> {
-	const out: string[] = [];
+async function listExportedAttachmentFiles(
+	dir: string,
+): Promise<ExportedFile[]> {
+	const out: ExportedFile[] = [];
 	async function walk(current: string): Promise<void> {
 		let entries: Dirent[];
 		try {
@@ -1104,8 +935,15 @@ async function listExportedAttachmentFiles(dir: string): Promise<string[]> {
 			const full = join(current, entry.name);
 			if (entry.isDirectory()) {
 				await walk(full);
-			} else if (entry.isFile()) {
-				out.push(full);
+			} else if (entry.isFile() && entry.name !== INCREMENTAL_MARKER) {
+				const info = await stat(full).catch(() => null);
+				if (info) {
+					out.push({
+						path: full,
+						sentAtMs: Math.round(info.mtimeMs),
+						size: info.size,
+					});
+				}
 			}
 		}
 	}
@@ -1113,27 +951,26 @@ async function listExportedAttachmentFiles(dir: string): Promise<string[]> {
 	return out;
 }
 
-async function resolveAttachmentHydration(
+function readExportedAttachment(
 	localPath: string,
-	contentType: string,
-	id: string,
 	maxBytes: number,
 	exportRoot: string,
+): AttachmentHydrationResult {
+	const safe = resolveSafeAttachmentPath(localPath, exportRoot);
+	if (safe.ok && safe.path) return readAttachmentFileSync(safe.path, maxBytes);
+	return {
+		...missingAttachmentResult(),
+		hydrationError:
+			"attachment file is missing, unreadable, or outside the trusted export root.",
+	};
+}
+
+async function uploadExportedAttachment(
+	local: AttachmentHydrationResult,
+	contentType: string,
+	id: string,
 	reportBlobUploadGap: () => Promise<void>,
 ): Promise<AttachmentHydrationResult> {
-	const safe = resolveSafeAttachmentPath(localPath, exportRoot);
-	if (!(safe.ok && safe.path)) {
-		return {
-			blobRef: null,
-			bytes: null,
-			contentSha256: null,
-			hydrationError:
-				"attachment file is missing, unreadable, or outside the trusted export root.",
-			hydrationStatus: "missing",
-			sizeBytes: null,
-		};
-	}
-	const local = readAttachmentFileSync(safe.path, maxBytes);
 	if (!(local.hydrationStatus === "deferred" && local.bytes)) {
 		return local;
 	}
@@ -1162,51 +999,66 @@ async function resolveAttachmentHydration(
 	}
 }
 
+/**
+ * Sends one record per exported file. Returns how many could not be read, and
+ * how often each content was stored.
+ */
 async function emitAttachmentRows({
-	emitRecord,
+	ctx,
 	exportRoot,
 	files,
-	maxBytes,
-	metadataIndex,
-	progress,
-	reportBlobUploadGap,
+	ids,
+	links,
 }: {
-	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	ctx: CollectContext;
 	exportRoot: string;
-	files: readonly string[];
-	maxBytes: number;
-	metadataIndex: Map<string, AttachmentMetadata>;
-	reportBlobUploadGap: () => Promise<void>;
-	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
-}): Promise<number> {
+	files: readonly ExportedFile[];
+	ids: AttachmentIds;
+	links: AttachmentLinks;
+}): Promise<{ stored: Map<string, number>; unread: number }> {
+	const { emit, emitRecord, progress } = ctx;
+	const maxBytes = resolveMaxAttachmentBytes(process.env);
+	const reportBlobUploadGap = makeBlobUploadGapReporter({
+		connector: "signal",
+		emit,
+		stream: "attachments",
+	});
 	let emitted = 0;
-	for (const localPath of files) {
-		const filename = localPath.split(sep).at(-1) || `attachment-${emitted}`;
-		const meta = metadataIndex.get(filename) ?? null;
-		const contentType = meta?.contentType || "application/octet-stream";
-		const id = attachmentRecordId(localPath);
-		const result = await resolveAttachmentHydration(
-			localPath,
+	let unread = 0;
+	const stored = new Map<string, number>();
+	for (const file of files) {
+		const local = readExportedAttachment(file.path, maxBytes, exportRoot);
+		const digest = local.contentSha256 ?? (await fileDigest(file.path));
+		const id = ids.idFor(file, digest);
+		if (id === null) {
+			unread += 1;
+			continue;
+		}
+		const link = links.find(file);
+		const contentType = link.contentType || "application/octet-stream";
+		const result = await uploadExportedAttachment(
+			local,
 			contentType,
 			id,
-			maxBytes,
-			exportRoot,
 			reportBlobUploadGap,
 		);
 
 		await emitRecord("attachments", {
 			id,
-			message_id: meta?.messageId ?? null,
+			message_id: link.messageId,
 			conversation_id: null,
-			filename,
+			filename: basename(file.path),
 			content_type: contentType,
-			size_bytes: result.sizeBytes ?? meta?.size ?? null,
+			size_bytes: result.sizeBytes ?? file.size,
 			content_sha256: result.contentSha256,
 			hydration_status: result.hydrationStatus,
 			hydration_error: result.hydrationError,
 			blob_ref: result.blobRef,
 		});
 		emitted += 1;
+		if (digest !== null && result.hydrationStatus !== "failed") {
+			stored.set(digest, (stored.get(digest) ?? 0) + 1);
+		}
 
 		if (emitted % ATTACHMENT_PROGRESS_INTERVAL === 0) {
 			connectorDiagnostic("signal", "stage_progress", {
@@ -1220,17 +1072,52 @@ async function emitAttachmentRows({
 			});
 		}
 	}
-	return emitted;
+	return { stored, unread };
 }
 
-async function collectAttachments(ctx: CollectContext): Promise<void> {
-	const { emit, emitRecord, progress } = ctx;
-	const maxBytes = resolveMaxAttachmentBytes(process.env);
-	const exportRoot =
-		process.env.SIGNAL_ATTACHMENTS_EXPORT_DIR ||
-		join(tmpdir(), `pdpp-signal-attachments-${randomUUID()}`);
-	await mkdir(exportRoot, { recursive: true });
+/**
+ * Versions up to 0.1.5 stored every attachment again on each sync, under an
+ * id made of its path in that sync's own temporary folder. Where the folder
+ * is still there, those ids are known exactly: as many copies of a content
+ * are deleted as this sync stored. Any other is of an attachment that Signal
+ * no longer has, or that failed this time, so it stays.
+ */
+async function deleteDoubledCopies(
+	folders: readonly string[],
+	stored: ReadonlyMap<string, number>,
+	emitRecord: CollectContext["emitRecord"],
+): Promise<void> {
+	for (const folder of folders) {
+		const left = new Map(stored);
+		for (const { path } of await listExportedAttachmentFiles(folder)) {
+			const digest = (await fileDigest(path)) ?? "";
+			const count = left.get(digest) ?? 0;
+			if (count === 0) continue;
+			left.set(digest, count - 1);
+			await emitRecord("attachments", { id: sha256(path), removed: true });
+		}
+	}
+}
 
+/** Folders to delete once the server has stored this sync. */
+const foldersToDelete: string[] = [];
+
+async function collectAttachments(ctx: CollectContext): Promise<void> {
+	const keptFolder = process.env.SIGNAL_ATTACHMENTS_EXPORT_DIR;
+	if (keptFolder) {
+		await mkdir(keptFolder, { recursive: true });
+		await collectAttachmentsInto(keptFolder, true, ctx);
+		return;
+	}
+	await withScratchFolder((dir) => collectAttachmentsInto(dir, false, ctx));
+}
+
+async function collectAttachmentsInto(
+	exportRoot: string,
+	keptFolder: boolean,
+	ctx: CollectContext,
+): Promise<void> {
+	const { emit, emitRecord, progress } = ctx;
 	connectorDiagnostic("signal", "stage_progress", {
 		phase: "index",
 		pass: "index",
@@ -1240,16 +1127,26 @@ async function collectAttachments(ctx: CollectContext): Promise<void> {
 	await progress("Exporting your Signal attachments", {
 		stream: "attachments",
 	});
-	const result = await runSigtop(["export-attachments", "-i", exportRoot]);
-	if (result.code !== 0) {
-		throw new Error(
-			`sigtop_export_attachments_failed: exit code ${String(result.code)}: ${result.stderr.trim()}`,
-		);
-	}
-
+	const result = await runSigtop([
+		"export-attachments",
+		"-M",
+		...(keptFolder ? ["-i"] : []),
+		exportRoot,
+	]);
 	const files = await listExportedAttachmentFiles(exportRoot);
-	const metadataIndex = await withExportedDatabase((db) =>
-		Promise.resolve(buildAttachmentMetadataIndex(db)),
+	if (result.code !== 0 && files.length === 0) {
+		// A line per attachment that Signal Desktop never downloaded names the
+		// chat, so it is not quoted; alone, such lines are no failure.
+		const lines = result.stderr.trim().split("\n");
+		const errors = lines.filter((line) => !line.includes("(conversation: "));
+		if (errors.length > 0) {
+			throw new Error(
+				`sigtop_export_attachments_failed: exit code ${String(result.code)}: ${errors.join("\n")}`,
+			);
+		}
+	}
+	const links = await withExportedDatabase((db) =>
+		Promise.resolve(new AttachmentLinks(db, keptFolder)),
 	);
 
 	connectorDiagnostic("signal", "stage_progress", {
@@ -1261,28 +1158,34 @@ async function collectAttachments(ctx: CollectContext): Promise<void> {
 	await progress("Importing your Signal attachments", {
 		stream: "attachments",
 	});
-	const emitted = await emitAttachmentRows({
-		emitRecord,
+	const { stored, unread } = await emitAttachmentRows({
+		ctx,
 		exportRoot,
 		files,
-		maxBytes,
-		metadataIndex,
-		progress,
-		reportBlobUploadGap: makeBlobUploadGapReporter({
-			connector: "signal",
-			emit,
-			stream: "attachments",
-		}),
+		ids: new AttachmentIds(keptFolder),
+		links,
 	});
-	if (emitted === 0) {
+	if (result.code !== 0 || unread > 0) {
+		// sigtop's own text names the chats, so it is not repeated here.
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "attachments",
+			reason: "attachments_incomplete",
+			message:
+				"Some attachments could not be exported, for example because Signal Desktop has not downloaded them. All others were imported.",
+		});
+	}
+	if (files.length === 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "attachments",
 			reason: "no_attachments_exported",
-			message:
-				"sigtop export-attachments produced no files for this account (or all attachments were already exported by a prior incremental run).",
+			message: "sigtop export-attachments produced no files for this account.",
 		});
 	}
+	const leftovers = await leftoverFolders(KEPT_ATTACHMENTS_FOLDER);
+	await deleteDoubledCopies(leftovers, stored, emitRecord);
+	foldersToDelete.push(...leftovers);
 	await emit({
 		type: "STATE",
 		stream: "attachments",
@@ -1291,116 +1194,18 @@ async function collectAttachments(ctx: CollectContext): Promise<void> {
 }
 
 /**
- * Emit the `messages` completeness evidence for one run: the in-window
- * coverage declaration plus, when the source holds rows the forward-only
- * cursor will never revisit, an explicit gap.
- *
- * Two facts, deliberately kept separate:
- *
- *  1. DETAIL_COVERAGE carries the WINDOW's own `considered`/`covered` —
- *     rows this run enumerated vs rows it accounted for. It must NOT carry
- *     the stream-level source total: `isHealthyBoundedContinuation`
- *     (reference-implementation/server/continuation-proof.ts) admits a
- *     bounded window only when `considered === covered`, so substituting a
- *     stream-level total would pin every incremental run to a permanent
- *     false `partial`.
- *
- *  2. The backfill hole is reported as a SET difference: source ids at or
- *     below the watermark that no prior run ever emitted. A forward-only
- *     `sent_at > ?` filter can never revisit those rows, so without this
- *     evidence a re-link backfill carrying older `sent_at` values would be
- *     permanently invisible.
- *
- *     Deliberately one-directional. Ids this connector holds that are GONE
- *     from Signal Desktop are NOT reported: PDPP retains records the source
- *     deletes, so held-but-absent-upstream is preservation working as
- *     intended, not a gap. Only upstream-present-and-never-emitted counts.
- */
-async function emitMessageAnchorEvidence(
-	emit: CollectContext["emit"],
-	anchor: MessageAnchorReconciliation,
-	result: QueriedMessageRows,
-	since: number,
-	proveBackfill: boolean,
-): Promise<void> {
-	if (!proveBackfill) {
-		// A legacy cursor (watermark, no emitted-id set) cannot distinguish
-		// "already emitted" from "newly backfilled". Say so plainly rather than
-		// reporting either a false gap or an unearned clean bill.
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "backfill_check_unproven_legacy_cursor",
-			message:
-				"Below-watermark backfill could not be checked this run: the messages cursor predates the emitted-id set. " +
-				"A full refresh can establish that set from emitted records.",
-			diagnostics: {
-				source_total: anchor.sourceTotal,
-				below_watermark: anchor.belowWatermark,
-			},
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
-	} else if (anchor.unreachableCount > 0) {
-		const sample = anchor.unreachableIdSample;
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "source_rows_below_watermark_unreachable",
-			message:
-				`Signal Desktop holds ${String(anchor.unreachableCount)} message(s) at or below the cursor watermark that this ` +
-				"connector has never emitted — a backfill carrying older sent_at values. The forward-only sent_at cursor cannot " +
-				"revisit them; re-run with collection_mode=full_refresh to recover them.",
-			diagnostics: {
-				source_total: anchor.sourceTotal,
-				below_watermark: anchor.belowWatermark,
-				unreachable_count: anchor.unreachableCount,
-				unreachable_ids: sample,
-				truncated: sample.length < anchor.unreachableCount,
-				watermark_sent_at_ms: since,
-			},
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
-	}
-	await emit(
-		buildDetailCoverageMessage({
-			stream: "messages",
-			stateStream: "messages",
-			requiredKeys: [],
-			hydratedKeys: [],
-			considered: result.windowConsidered,
-			covered: result.windowCovered,
-		}),
-	);
-}
-
-/**
  * Runs the messages/reactions pass against an already-open exported
- * database: derives both streams from the same row scan (reactions live
- * inside each message's own json blob, not a standalone table — see
- * parsers.ts), emitting only the streams actually requested. Extracted
- * from `collect()` to keep that function's cognitive complexity bounded —
- * this is one cohesive concern (one query, two derived streams), not
- * incidental nesting.
+ * database: one pass over the message rows feeds both streams (reactions live
+ * inside each message's own json, not in a table — see parsers.ts), and only
+ * the requested ones are sent.
  */
-async function collectMessagesAndReactions({
-	db,
-	ctx,
-	emitMessages,
-	emitReactions,
-	priorEmittedIds,
-	proveBackfill,
-	since,
-}: {
-	ctx: CollectContext;
-	db: DatabaseSync;
-	emitMessages: boolean;
-	emitReactions: boolean;
-	priorEmittedIds: ReadonlySet<string>;
-	/** False on a legacy cursor with no emitted-id set — see the caller. */
-	proveBackfill: boolean;
-	since: number;
-}): Promise<void> {
-	const { emit, emitRecord, progress } = ctx;
+async function collectMessagesAndReactions(
+	db: DatabaseSync,
+	ctx: CollectContext,
+): Promise<void> {
+	const { emit, progress, requested } = ctx;
+	const messages = requested.has("messages") ? new MessageSync(ctx) : null;
+	const reactions = requested.has("reactions") ? new ReactionSync(ctx) : null;
 	connectorDiagnostic("signal", "stage_progress", {
 		phase: "index",
 		pass: "index",
@@ -1409,78 +1214,79 @@ async function collectMessagesAndReactions({
 	});
 	await progress("Reading your Signal messages", { stream: "messages" });
 
-	// Measured BEFORE the emit pass, at the source boundary, so the anchor
-	// cannot be contaminated by anything this run emitted. Throws on a
-	// malformed or unreadable count — an unmeasurable boundary is not an
-	// empty one.
-	const anchor = reconcileMessageAnchor(db, since, priorEmittedIds);
-
-	let result: QueriedMessageRows;
+	let considered = 0;
+	let undated = 0;
 	try {
-		result = await emitMessageRowsAndReactions({
-			db,
-			// A reactions-only request (messages not in scope) must not emit
-			// `messages` RECORD/SKIP_RESULT traffic for a stream nobody asked
-			// for — route through a no-op in that case.
-			emitRecord: emitMessages ? emitRecord : () => Promise.resolve(),
-			emitReactions,
-			progress,
-			since,
-		});
+		const rows = db
+			.prepare(messagesSelect(db))
+			.iterate() as IterableIterator<SignalMessageRow>;
+		for (const row of rows) {
+			considered += 1;
+			const { record } = buildMessageRecord(row);
+			if (record.sent_at === null) {
+				// Neither sent_at nor received_at_ms is usable: report it rather
+				// than make up a date.
+				undated += 1;
+				continue;
+			}
+			await messages?.send(record);
+			await reactions?.send(row.id, row.json);
+			if (considered % PROGRESS_INTERVAL_ROWS === 0) {
+				connectorDiagnostic("signal", "stage_progress", {
+					phase: "emit",
+					pass: "emit",
+					stream: "messages",
+					item: considered,
+				});
+				await progress(`Read ${considered} messages`, { stream: "messages" });
+			}
+		}
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
 		throw new Error(`signal_db_query_failed: ${msg}`, { cause: err });
 	}
 
-	if (emitReactions) {
-		connectorDiagnostic("signal", "stage_progress", {
-			phase: "emit",
-			pass: "emit",
-			stream: "reactions",
-			detail: "deriving from message json",
-		});
-		await progress("Importing reactions", { stream: "reactions" });
-		const droppedReactions = await emitReactionRowsFromMessages(
-			result.reactionSourceRows,
-			emitRecord,
-		);
-		if (droppedReactions > 0) {
+	if (reactions) {
+		if (reactions.unreadable > 0) {
 			await emit({
 				type: "SKIP_RESULT",
 				stream: "reactions",
 				reason: "invalid_record",
-				message: `Skipped ${droppedReactions} Signal reaction(s) with a missing emoji or sender.`,
+				message: `Skipped ${reactions.unreadable} Signal reaction(s) with a missing emoji or sender.`,
 			});
 		}
 		await emit({
 			type: "STATE",
 			stream: "reactions",
-			cursor: { synced_at: new Date().toISOString() },
+			cursor: reactions.cursor(),
 		});
 	}
 
-	if (emitMessages) {
-		if (result.skippedNullDate > 0) {
+	if (messages) {
+		if (undated > 0) {
 			await emit({
 				type: "SKIP_RESULT",
 				stream: "messages",
 				reason: "message_date_unusable",
-				message: `Skipped ${result.skippedNullDate} message(s) with a missing or unusable sent_at/received_at_ms; they cannot be placed on the sent_at cursor without fabricating a timestamp.`,
+				message: `Skipped ${undated} message(s) with a missing or unusable sent_at/received_at_ms; they cannot be dated without fabricating a timestamp.`,
 			});
 		}
-		await emitMessageAnchorEvidence(emit, anchor, result, since, proveBackfill);
+		// Signal Desktop is a linked device: this covers every message it holds,
+		// not those it never received.
+		await emit(
+			buildDetailCoverageMessage({
+				stream: "messages",
+				stateStream: "messages",
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered,
+				covered: considered - undated,
+			}),
+		);
 		await emit({
 			type: "STATE",
 			stream: "messages",
-			cursor: {
-				last_sent_at_ms: result.latestMs,
-				// Union of what prior runs emitted and what this run emitted. This
-				// is what makes the backfill check a SET comparison rather than a
-				// count: without it there is no way to tell a below-watermark row
-				// we already have from one a re-link just introduced.
-				emitted_ids: mergeEmittedIds(priorEmittedIds, result.emittedIds),
-				emitted_ids_complete: proveBackfill,
-			},
+			cursor: messages.cursor(),
 		});
 	}
 }
@@ -1515,40 +1321,16 @@ async function collectConversations(
 async function collectMessagesConversationsReactions(
 	ctx: CollectContext,
 ): Promise<void> {
-	const { state, requested } = ctx;
-	const emitMessages = requested.has("messages");
-	const emitReactions = requested.has("reactions");
-	const emitConversationsStream = requested.has("conversations");
-	if (!(emitMessages || emitReactions || emitConversationsStream)) {
+	const { requested } = ctx;
+	const fromMessages = requested.has("messages") || requested.has("reactions");
+	if (!(fromMessages || requested.has("conversations"))) {
 		return;
 	}
 	await withExportedDatabase(async (db) => {
-		if (emitMessages || emitReactions) {
-			const messagesState = (state.messages ?? {}) as {
-				emitted_ids?: unknown;
-				emitted_ids_complete?: unknown;
-				last_sent_at_ms?: number;
-			};
-			// Reactions derive from the full local source independently of a
-			// messages checkpoint unless messages are part of this same run.
-			const since = emitMessages
-				? parseCursorMs(messagesState.last_sent_at_ms ?? 0)
-				: 0;
-			const priorEmittedIds = parseEmittedIds(messagesState.emitted_ids);
-			const hasCompleteEmittedIds =
-				messagesState.emitted_ids_complete === true &&
-				Array.isArray(messagesState.emitted_ids);
-			await collectMessagesAndReactions({
-				ctx,
-				db,
-				emitMessages,
-				emitReactions,
-				priorEmittedIds,
-				proveBackfill: since === 0 || hasCompleteEmittedIds,
-				since,
-			});
+		if (fromMessages) {
+			await collectMessagesAndReactions(db, ctx);
 		}
-		if (emitConversationsStream) {
+		if (requested.has("conversations")) {
 			await collectConversations(db, ctx);
 		}
 	});
@@ -1576,7 +1358,10 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "signal",
 		validateRecord,
+		isTombstone: (_stream, data) => data.removed === true,
+		onDurableCommit: () => deleteFolders(foldersToDelete),
 		async collect(ctx) {
+			deleteFolders(await leftoverFolders(SCRATCH_FOLDER));
 			await runHealthCheck(ctx);
 			await collectMessagesConversationsReactions(ctx);
 			if (ctx.requested.has("attachments")) {
