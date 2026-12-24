@@ -178,6 +178,14 @@ for (const missing of [FIRST, LATER]) {
 	});
 }
 
+test("nothing is deleted without a saved position", async () => {
+	// Nobody can tell then whether another file of the session was stored.
+	const home = await splitSession();
+	await collect(home);
+	const run = await collect(home);
+	assert.deepEqual([run.sent.length, run.deleted], [4, []]);
+});
+
 test("nothing is deleted, then or later, once a file was rewritten", async () => {
 	const home = await splitSession();
 	const old = await positionOfOldVersion(home);
