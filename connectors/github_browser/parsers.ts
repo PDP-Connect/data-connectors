@@ -1178,7 +1178,7 @@ export function buildContributionSnapshot(
 		return null;
 	}
 	const rollingStart = new Date(`${rollingEnd}T00:00:00Z`);
-	rollingStart.setUTCDate(rollingStart.getUTCDate() - 364);
+	rollingStart.setUTCFullYear(rollingStart.getUTCFullYear() - 1, rollingStart.getUTCMonth(), rollingStart.getUTCDate() + 1);
 	const rollingStartDate = rollingStart.toISOString().slice(0, 10);
 	for (const [index, graph] of graphs.entries()) {
 		if (new Set(graph.days.map((day) => day.date)).size !== graph.days.length)

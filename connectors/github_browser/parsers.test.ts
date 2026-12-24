@@ -170,6 +170,22 @@ test("this year's total counts this year's days, not the last twelve months", ()
 	]);
 });
 
+test("on the last day of a leap year, this year's total still counts 1 January", () => {
+	const once = (from: string, to: string) =>
+		calendarDays(from, to).map((day) => ({ ...day, count: 1 }));
+	const snapshot = buildContributionSnapshot(
+		[
+			{ days: once("2027-12-26", "2028-12-31"), total: 372, year: 2028 },
+			...[2027, 2026, 2025].map((year) => {
+				const days = once(`${year}-01-01`, `${year}-12-31`);
+				return { days, total: days.length, year };
+			}),
+		],
+		"2028-12-31T12:00:00Z",
+	);
+	assert.deepEqual(snapshot?.yearTotals[0], { total: 366, year: 2028 });
+});
+
 test("the rolling contribution graph may end on the viewer's date, the day before the UTC date", async () => {
 	// A scrubbed GitHub profile graph, saved at 2026-12-03T00:18Z by a viewer
 	// in America/Toronto: GitHub drew it through 2026-12-02, the viewer's date,
