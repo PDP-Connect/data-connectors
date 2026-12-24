@@ -88,6 +88,7 @@ const COLLECTION_SKIP_REASON: Record<CollectionReason, string> = {
 
 interface ActivitiesState {
 	last_start_time?: string;
+	seen_ids?: string[];
 }
 
 interface StravaState {
@@ -297,6 +298,7 @@ async function collectActivities(
 	});
 
 	let emitted = 0;
+	const seenIds = new Set<string>(state?.seen_ids ?? []);
 	let unreadable = 0;
 	// Rows a bounded import cannot place, because Activity Date gives no local day.
 	let unplaced = 0;
@@ -342,14 +344,6 @@ async function collectActivities(
 				unreadable += 1;
 				return;
 			}
-			// The cursor makes a re-import of an overlapping archive cheap: Strava's
-			// activity ids are stable across exports, so the second archive collapses
-			// onto the first rather than double-counting.
-			// Strictly before: an activity at the cursor's own instant may be new
-			// (ids make a re-emit idempotent). Compared as instants, not text.
-			if (since && startIsBefore(record.start_time, since)) {
-				return;
-			}
 			if (timeRange && record.start_date_local === null) {
 				unplaced += 1;
 				return;
@@ -357,6 +351,13 @@ async function collectActivities(
 			if (isOutsideRequestedTimeRange(record.start_date_local, timeRange)) {
 				return;
 			}
+			// Identity is the stable activity id, not start time: an older or
+			// overlapping replacement export still imports its unique rows.
+			// A full refresh re-emits whole so source edits propagate.
+			if (!fullRefresh && seenIds.has(String(record.id))) {
+				return;
+			}
+			seenIds.add(String(record.id));
 			// Apply the requested time range before emitRecord. The runtime repeats
 			// this guard so emitted activities obey the requested period.
 			await emitRecord(ACTIVITIES_STREAM, { ...record });
@@ -519,6 +520,7 @@ async function collectActivities(
 		type: "STATE",
 		stream: ACTIVITIES_STREAM,
 		cursor: {
+			seen_ids: [...seenIds],
 			last_start_time:
 				truncated || unreadable > 0 || unplaced > 0
 					? (since ?? null)
