@@ -14887,7 +14887,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.8",
+				"version": "0.1.9",
 				"display_name": "Google Messages (via gmcli)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14935,10 +14935,10 @@
 					{
 						"name": "messages",
 						"required": true,
-						"description": "Copies messages already present in the paired Google Messages helper's local archive. The connector reads the whole requested date range and saves only new or changed messages; it cannot copy messages that have not reached the helper archive.",
+						"description": "Copies messages already present in the paired Google Messages helper's local archive. The connector reads the whole requested date range and saves only new or changed messages; it cannot copy messages that have not reached the helper archive. A photo, video or other file is named by its type; the file itself is not copied.",
 						"display": {
 							"label": "Your Google Messages",
-							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
+							"detail": "Message id, conversation id/name, sender identifier, body text, whether it carries a photo, video or other file and of which type (the file itself is not copied), sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -14960,6 +14960,14 @@
 								"body": {
 									"type": "string",
 									"x_pdpp_role": "primary-title"
+								},
+								"has_media": {
+									"type": "boolean",
+									"description": "True when the message carries a photo, video, sound or other file. Its body is empty when it has no caption."
+								},
+								"mime_type": {
+									"type": ["string", "null"],
+									"description": "The type of that file, such as image/jpeg."
 								},
 								"sent_at": {
 									"type": "string",
@@ -15003,6 +15011,7 @@
 					"gmcli_not_installed": "The Google Messages helper tool isn't installed on this device",
 					"gmcli_not_paired": "Your Android device isn't paired with the Google Messages helper tool",
 					"gmcli_query_failed": "We couldn't read your Google Messages data from the helper tool",
+					"gmcli_messages_unreadable": "Some messages have no date or have details we can't read, so they weren't copied. All your other messages were read",
 					"gmcli_schema_drift": "The Google Messages helper tool returned data in a format we didn't expect"
 				},
 				"options_schema": {

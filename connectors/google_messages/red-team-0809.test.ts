@@ -75,10 +75,12 @@ interface RawChat {
 }
 
 interface RawMessage {
-	body: string;
+	body?: string;
 	conversation_id: string;
 	is_from_me: boolean;
+	media_id?: string;
 	message_id: string;
+	mime_type?: string;
 	sender_id: string;
 	source_platform: string;
 	status: number;
@@ -728,4 +730,111 @@ test("an older saved state read under a narrow choice still sends the rest once 
 		projectState(narrow),
 	);
 	assert.deepEqual(idsOf(records(wide, "messages")), new Set(["a_2000"]));
+});
+
+test("a message without a date is reported, and every other message still arrives", async () => {
+	const chats = [
+		chat({ conversation_id: "new", last_message_time_ms: T0 + 9000 }),
+		chat({ conversation_id: "old", last_message_time_ms: T0 + 100 }),
+	];
+	const undated = msg({
+		conversation_id: "new",
+		message_id: "undated",
+		timestamp_ms: 0,
+	});
+	const archive = [
+		...rowsAt("new", [8000, 9000]),
+		undated,
+		...rowsAt("old", [100]),
+	];
+	const first = await collectOnce(archiveInvoker(chats, archive));
+	assert.deepEqual(
+		idsOf(records(first, "messages")),
+		new Set(["new_8000", "new_9000", "old_100"]),
+	);
+	const skips = first.filter((m) => m.type === "SKIP_RESULT");
+	assert.equal(skips.length, 1);
+	assert.equal(skips[0]?.reason, "gmcli_messages_unreadable");
+	assert.match(String(skips[0]?.message), /^1 message /);
+	const coverage = first.find((m) => m.type === "DETAIL_COVERAGE");
+	assert.equal(coverage?.considered, 4);
+	assert.equal(coverage?.covered, 3);
+
+	const second = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(first),
+	);
+	assert.deepEqual(records(second, "messages"), []);
+
+	const dated = archive.map((row) =>
+		row === undated ? { ...row, timestamp_ms: T0 + 8500 } : row,
+	);
+	const third = await collectOnce(
+		archiveInvoker(chats, dated),
+		projectState(second),
+	);
+	assert.deepEqual(idsOf(records(third, "messages")), new Set(["undated"]));
+	assert.equal(
+		third.some((m) => m.type === "SKIP_RESULT"),
+		false,
+	);
+});
+
+for (const [undatedCount, datedCount] of [
+	[1, 501],
+	[501, 1],
+] as const) {
+	test(`${undatedCount} undated and ${datedCount} dated messages in one conversation are read to the end`, async () => {
+		const chats = [
+			chat({ conversation_id: "long", last_message_time_ms: T0 + 9000 }),
+			chat({ conversation_id: "old", last_message_time_ms: T0 }),
+		];
+		const undated = Array.from({ length: undatedCount }, (_, i) =>
+			msg({
+				conversation_id: "long",
+				message_id: `undated_${i}`,
+				timestamp_ms: 0,
+			}),
+		);
+		const dated = rowsAt(
+			"long",
+			Array.from({ length: datedCount }, (_, i) => i + 1),
+		);
+		const out = await collectOnce(
+			archiveInvoker(chats, [...undated, ...dated, ...rowsAt("old", [0])]),
+		);
+		assert.equal(records(out, "messages").length, datedCount + 1);
+		assert.ok(idsOf(records(out, "messages")).has("old_0"));
+	});
+}
+
+test("a photo without a caption says that it is one, and stored messages are corrected in place", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
+	];
+	const [text, photo] = rowsAt("a", [1000, 2000]) as [RawMessage, RawMessage];
+	delete photo.body;
+	photo.media_id = "synthetic-media";
+	photo.mime_type = "image/jpeg";
+	const archive = archiveInvoker(chats, [text, photo]);
+	const out = await collectOnce(archive, {
+		messages: {
+			fingerprints: { a_1000: "earlier", a_2000: "earlier" },
+			sent_only: true,
+		},
+	});
+	assert.deepEqual(
+		records(out, "messages")
+			.map((r) => [r.id, r.body, r.has_media, r.mime_type])
+			.sort(),
+		[
+			["a_1000", "body for a_1000", false, null],
+			["a_2000", "", true, "image/jpeg"],
+		],
+	);
+	assert.deepEqual(
+		records(await collectOnce(archive, projectState(out)), "messages"),
+		[],
+		"each is sent once",
+	);
 });

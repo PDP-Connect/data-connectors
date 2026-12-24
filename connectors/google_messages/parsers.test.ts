@@ -100,7 +100,7 @@ test("parseGmcliMessagesJson throws a typed GmcliError on missing required field
 	);
 });
 
-test("parseGmcliMessagesJson rejects a zero timestamp_ms rather than stamping 1970 on sent_at", () => {
+test("parseGmcliMessagesJson gives a zero timestamp_ms no date rather than stamping 1970 on sent_at", () => {
 	const zeroTs = JSON.stringify([
 		{
 			message_id: "m1",
@@ -110,14 +110,9 @@ test("parseGmcliMessagesJson rejects a zero timestamp_ms rather than stamping 19
 			is_from_me: true,
 		},
 	]);
-	assert.throws(
-		() => parseGmcliMessagesJson(zeroTs),
-		(err: unknown) => {
-			assert.ok(err instanceof GmcliError);
-			assert.equal(err.kind, "query_failed");
-			return true;
-		},
-	);
+	const [message] = parseGmcliMessagesJson(zeroTs);
+	assert.equal(message?.sent_at, null);
+	assert.equal(messagesSchema.safeParse(message).success, false);
 });
 
 test("parseGmcliMessagesJson throws a typed GmcliError on non-JSON output", () => {

@@ -42,8 +42,9 @@
  * gmcli supplies no archive-change cursor. Repeat runs re-read the archive
  * and emit only records whose contents are new or changed.
  *
- *   - Media attachments are NOT downloaded. gmcli has a `gmcli media
- *     download` subcommand; it is explicitly out of scope for this cut.
+ *   - Media attachments are NOT downloaded, only named by `has_media` and
+ *     `mime_type`. gmcli has a `gmcli media download` subcommand; it is
+ *     explicitly out of scope for this cut.
  *
  * FIELD PROVENANCE: gmcli's `--json` struct field names ARE independently
  * verified against gmkit's actual Go source (fetched from
@@ -222,9 +223,13 @@ interface ParsedGmcliMessage {
 	readonly chat_id: string;
 	readonly chat_name: string | null;
 	readonly direction: "incoming" | "outgoing";
+	readonly has_media: boolean;
 	readonly id: string;
+	readonly mime_type: string | null;
 	readonly sender_id: string | null;
-	readonly sent_at: string;
+	/** Null when the archive has no date for the message. gmcli stores 0 when
+	 *  Google sent none. Such a message is reported, not copied. */
+	readonly sent_at: string | null;
 }
 
 function asNullableString(value: unknown): string | null {
@@ -232,8 +237,7 @@ function asNullableString(value: unknown): string | null {
 }
 
 // A zero/negative timestamp_ms is gmcli reporting "no timestamp", not the
-// epoch — returning null routes it to the missing-required-field throw below
-// rather than stamping 1970-01-01 on `sent_at` (the semantic-time source).
+// epoch — null keeps 1970-01-01 off `sent_at` (the semantic-time source).
 function isoFromEpochMs(value: unknown): string | null {
 	return typeof value === "number" && Number.isFinite(value) && value > 0
 		? new Date(value).toISOString()
@@ -321,9 +325,11 @@ function parseGmcliMessageRow(
 			: typeof row.body === "string"
 				? row.body
 				: null;
-	const sentAt = isoFromEpochMs(row.timestamp_ms);
 	const isFromMe = typeof row.is_from_me === "boolean" ? row.is_from_me : null;
-	if (!(id && chatId && body !== null && sentAt && isFromMe !== null)) {
+	if (
+		!(id && chatId && body !== null && isFromMe !== null) ||
+		typeof row.timestamp_ms !== "number"
+	) {
 		throw new GmcliError(
 			"gmcli Message entry is missing a required field (message_id, conversation_id, body, timestamp_ms, is_from_me) — schema drift from what this connector expects",
 			"query_failed",
@@ -335,7 +341,9 @@ function parseGmcliMessageRow(
 		chat_name: chatName,
 		sender_id: asNullableString(row.sender_id),
 		body,
-		sent_at: sentAt,
+		has_media: Boolean(row.media_id || row.mime_type),
+		mime_type: asNullableString(row.mime_type),
+		sent_at: isoFromEpochMs(row.timestamp_ms),
 		direction: isFromMe ? "outgoing" : "incoming",
 	};
 }
@@ -463,7 +471,7 @@ async function messagePage(
 	const result = await invoke(args);
 	const messages = parseGmcliMessagesJson(result.stdout, chat.name);
 	for (const row of messages) {
-		const at = Date.parse(row.sent_at);
+		const at = row.sent_at === null ? 0 : Date.parse(row.sent_at);
 		if (
 			row.chat_id !== chat.id ||
 			(since !== undefined && at < since) ||
@@ -499,8 +507,10 @@ async function fetchChatMessages(
 		}
 		if (page.length < MESSAGE_PAGE_SIZE) break;
 		let boundary = Number.POSITIVE_INFINITY;
-		for (const row of page)
-			boundary = Math.min(boundary, Date.parse(row.sent_at));
+		for (const { sent_at } of page)
+			if (sent_at !== null) boundary = Math.min(boundary, Date.parse(sent_at));
+		// Messages without a date sort last, so only such messages are left.
+		if (boundary === Number.POSITIVE_INFINITY) break;
 		// SQLite does not promise a stable secondary order at the same ms.
 		// Prove that the entire boundary bucket was read before moving past it.
 		for (let limit = MESSAGE_PAGE_SIZE; ; limit = growLimit(limit)) {
@@ -731,6 +741,17 @@ export async function collect(
 				outcome.message ?? "Google Messages could not be read this time.",
 		});
 		return;
+	}
+
+	const unreadable = considered - covered;
+	if (unreadable > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "messages",
+			reason: "gmcli_messages_unreadable",
+			message: `${String(unreadable)} ${unreadable === 1 ? "message" : "messages"} from Google Messages could not be copied, because the helper tool gave no date or gave details we can't read. All other messages were read.`,
+			diagnostics: { unreadable_messages: unreadable },
+		});
 	}
 
 	const parsed = { length: considered };
