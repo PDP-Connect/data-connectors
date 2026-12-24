@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { makeEmitRecord } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
@@ -348,4 +350,63 @@ test("a large second page that truncates mid-stream emits parsed books but never
 		ctx.protocolMessages.some((message) => message.type === "STATE"),
 		false,
 	);
+});
+
+/** Serves one export page in ten pieces, `gapMs` apart, over real HTTP. */
+async function withSlowPage(
+	gapMs: number,
+	stallAfter: number | null,
+	use: (fetchPage: typeof fetch) => Promise<void>,
+): Promise<void> {
+	const body = JSON.stringify({
+		nextPageCursor: null,
+		results: [{ user_book_id: 21, highlights: [] }],
+	});
+	const size = Math.ceil(body.length / 10);
+	const server = createServer(async (_request, response) => {
+		response.writeHead(200, { "Content-Type": "application/json" });
+		for (let piece = 0; piece < 10; piece += 1) {
+			if (piece === stallAfter) return;
+			response.write(body.slice(piece * size, (piece + 1) * size));
+			await new Promise((resolve) => setTimeout(resolve, gapMs));
+		}
+		response.end();
+	});
+	await new Promise<void>((resolve) =>
+		server.listen(0, "127.0.0.1", () => resolve()),
+	);
+	const { port } = server.address() as AddressInfo;
+	try {
+		await use((_input, init) => fetch(`http://127.0.0.1:${port}/`, init));
+	} finally {
+		server.closeAllConnections();
+		await new Promise((resolve) => server.close(resolve));
+	}
+}
+
+test("a page that takes longer than the time limit still imports while data keeps arriving", async () => {
+	await withSlowPage(200, null, async (fetchPage) => {
+		const read = createExportReader(fetchPage, async () => {}, {
+			silenceMs: 1_000,
+		});
+		const started = performance.now();
+		const page = await read("synthetic-token", null, null);
+		assert.ok(
+			performance.now() - started > 1_000,
+			"the read outlasts the limit",
+		);
+		assert.deepEqual(
+			page.results.map((book) => book.user_book_id),
+			[21],
+		);
+	});
+});
+
+test("a page that stops arriving fails with a retryable timeout", async () => {
+	await withSlowPage(1, 5, async (fetchPage) => {
+		const read = createExportReader(fetchPage, async () => {}, {
+			silenceMs: 200,
+		});
+		await assert.rejects(read("synthetic-token", null, null), /timeout/);
+	});
 });

@@ -70,31 +70,38 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 	[
 		{
 			path: "connectors/readwise/api.ts",
-			line: 422,
+			line: 450,
 			column: 18,
 			category: "dependent_file_cursor",
 			note: "Read each bounded response chunk before advancing the same body reader.",
 		},
 		{
 			path: "connectors/readwise/api.ts",
-			line: 258,
+			line: 261,
 			column: 10,
 			category: "dependent_file_cursor",
 			note: "Each parser step consumes the buffer the previous step left, in order.",
 		},
 		{
 			path: "connectors/readwise/api.ts",
-			line: 264,
+			line: 267,
 			column: 10,
 			category: "dependent_file_cursor",
 			note: "Each parser step consumes the buffer the previous step left, in order.",
 		},
 		{
 			path: "connectors/readwise/api.ts",
-			line: 426,
+			line: 456,
 			column: 5,
 			category: "dependent_file_cursor",
 			note: "Each slice feeds the parser in order; parser state depends on the previous slice.",
+		},
+		{
+			path: "connectors/readwise/index.test.ts",
+			line: 371,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "withSlowPage(): the local server sends one piece, waits, then sends the next.",
 		},
 		{
 			path: "connectors/readwise/index.ts",

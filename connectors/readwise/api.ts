@@ -21,6 +21,9 @@ export const EXPORT_URL = "https://readwise.io/api/v2/export/";
 // buffering, not page size: one book may exceed it, a whole page may not
 // be rejected for exceeding it.
 const DEFAULT_MAX_UNPARSED_CHARS = 64 * 1024;
+// How long Readwise may stay silent, before the answer or between two pieces
+// of it. It does not bound the whole read, so a slow line can finish a page.
+const DEFAULT_SILENCE_MS = 30_000;
 const id = z.number().int().positive().safe();
 const maybeText = z.string().nullish();
 const tag = z.object({ id: id.optional(), name: z.string().optional() });
@@ -408,8 +411,32 @@ class ExportPageParser {
 	}
 }
 
+/** Aborts one request when nothing has arrived for `limitMs` since `wait()`. */
+function silenceLimit(limitMs: number) {
+	const controller = new AbortController();
+	let timer: NodeJS.Timeout | undefined;
+	return {
+		signal: controller.signal,
+		wait: () => {
+			clearTimeout(timer);
+			timer = setTimeout(
+				() =>
+					controller.abort(
+						new DOMException(
+							"The operation was aborted due to timeout",
+							"TimeoutError",
+						),
+					),
+				limitMs,
+			);
+		},
+		stop: () => clearTimeout(timer),
+	};
+}
+
 async function readPage(
 	response: Response,
+	silence: ReturnType<typeof silenceLimit>,
 	maxUnparsedChars: number,
 	onBook?: OnBook,
 ): Promise<ExportPage> {
@@ -419,7 +446,10 @@ async function readPage(
 	const parser = new ExportPageParser(onBook);
 	try {
 		while (true) {
+			silence.wait();
 			const chunk = await reader.read();
+			// Handing books on is this side's time, not Readwise's silence.
+			silence.stop();
 			if (chunk.done) break;
 			const text = decoder.decode(chunk.value, { stream: true });
 			for (let i = 0; i < text.length; i += maxUnparsedChars) {
@@ -430,6 +460,7 @@ async function readPage(
 		if (tail !== "") await parser.feed(tail);
 		await parser.finish();
 	} catch (error) {
+		silence.stop();
 		await reader.cancel().catch(() => {});
 		throw error;
 	}
@@ -439,13 +470,14 @@ async function readPage(
 export function createExportReader(
 	fetchImpl: typeof fetch = fetch,
 	retrySleep?: (ms: number) => Promise<void>,
-	options?: { maxUnparsedChars?: number },
+	options?: { maxUnparsedChars?: number; silenceMs?: number },
 ) {
 	const maxUnparsedChars =
 		options?.maxUnparsedChars ?? DEFAULT_MAX_UNPARSED_CHARS;
 	if (!Number.isSafeInteger(maxUnparsedChars) || maxUnparsedChars < 1) {
 		throw new RangeError("maxUnparsedChars must be a positive integer");
 	}
+	const silenceMs = options?.silenceMs ?? DEFAULT_SILENCE_MS;
 	const governor = createConnectorHttpGovernor({
 		name: "readwise",
 		// Highlight EXPORT uses the base quota of 240 requests/minute per token.
@@ -462,33 +494,40 @@ export function createExportReader(
 		try {
 			const { value } = await governor.request(
 				async () => {
-					const response = await fetchImpl(
-						exportPageUrl(cursor, updatedAfter),
-						{
-							headers: {
-								Authorization: `Token ${token}`,
-								Accept: "application/json",
+					const silence = silenceLimit(silenceMs);
+					silence.wait();
+					try {
+						const response = await fetchImpl(
+							exportPageUrl(cursor, updatedAfter),
+							{
+								headers: {
+									Authorization: `Token ${token}`,
+									Accept: "application/json",
+								},
+								redirect: "error",
+								signal: silence.signal,
 							},
-							redirect: "error",
-							signal: AbortSignal.timeout(30_000),
-						},
-					);
-					if (!response.ok) await response.body?.cancel();
-					return response;
+						);
+						if (!response.ok) await response.body?.cancel();
+						return { response, silence };
+					} finally {
+						silence.stop();
+					}
 				},
-				(response) => ({
+				({ response, silence }) => ({
 					status: response.status,
 					headers: {
 						"retry-after": response.headers.get("Retry-After") ?? undefined,
 					},
-					value: response,
+					value: { response, silence },
 				}),
 			);
-			if (value.status === 401 || value.status === 403) {
+			const { response, silence } = value;
+			if (response.status === 401 || response.status === 403) {
 				throw new Error("readwise_auth_failed");
 			}
-			if (!value.ok) throw new Error(`readwise_http_${value.status}`);
-			return await readPage(value, maxUnparsedChars, onBook);
+			if (!response.ok) throw new Error(`readwise_http_${response.status}`);
+			return await readPage(response, silence, maxUnparsedChars, onBook);
 		} catch (error) {
 			if (error instanceof ConnectorRateLimitedError) throw error;
 			if (error instanceof RetryExhaustedError) {
