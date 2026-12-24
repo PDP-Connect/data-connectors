@@ -30,6 +30,8 @@ interface Script {
 	changedMonths?: string[];
 	locations?: Record<string, unknown>[];
 	months?: string[];
+	/** The YNAB user the access token belongs to. */
+	user?: string;
 }
 
 function month(date: string): Record<string, unknown> {
@@ -85,6 +87,7 @@ async function sync(
 ): Promise<{
 	deleted: string[];
 	monthsRead: string[];
+	said: string[];
 	state: Record<string, unknown>;
 }> {
 	const messages: EmittedMessage[] = [];
@@ -112,6 +115,7 @@ async function sync(
 		return Promise.resolve({ data } as T);
 	};
 	const answer = (path: string, delta: boolean): unknown => {
+		if (path === "/user") return { user: { id: script.user ?? "user-1" } };
 		if (path === "/budgets") {
 			return {
 				budgets: (script.budgets ?? [BUDGET]).map((id) => ({
@@ -159,6 +163,9 @@ async function sync(
 				: [],
 		),
 		monthsRead,
+		said: messages.flatMap((message) =>
+			message.type === "PROGRESS" ? [message.message] : [],
+		),
 		state: next,
 	};
 }
@@ -213,37 +220,113 @@ test("a budget planned months ahead still re-reads the current month", async () 
 	assert.deepEqual(unnamed.monthsRead, months.slice(2));
 });
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+for (const [stream, rows] of [
+	["accounts", (ids: string[]) => ({ accounts: ids.map(account) })],
+	["payee_locations", (ids: string[]) => ({ locations: ids.map(location) })],
+	["budgets", (ids: string[]) => ({ budgets: ids })],
+] as const) {
+	test(`${stream}: a row is deleted once two lists in a row leave it out`, async () => {
+		const first = await sync([stream], rows([KEPT, GONE]));
+		assert.deepEqual(first.deleted, []);
+		const second = await sync([stream], rows([KEPT]), first.state);
+		assert.deepEqual(second.deleted, []);
+		const third = await sync([stream], rows([KEPT]), second.state);
+		assert.deepEqual(third.deleted, [`${stream} ${GONE}`]);
+		const fourth = await sync([stream], rows([KEPT]), third.state);
+		assert.deepEqual(fourth.deleted, []);
+	});
+
+	test(`${stream}: a row that comes back starts the count again`, async () => {
+		const first = await sync([stream], rows([KEPT, GONE]));
+		const second = await sync([stream], rows([KEPT]), first.state);
+		const back = await sync([stream], rows([KEPT, GONE]), second.state);
+		const again = await sync([stream], rows([KEPT]), back.state);
+		assert.deepEqual(
+			[second.deleted, back.deleted, again.deleted],
+			[[], [], []],
+		);
+	});
+
+	test(`${stream}: an empty list deletes nothing until it has lasted 7 days`, async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 7, 1) });
+		const first = await sync([stream], rows([KEPT, GONE]));
+		const empty = await sync([stream], rows([]), first.state);
+		assert.deepEqual(empty.deleted, []);
+		assert.ok(
+			empty.said.some((message) =>
+				message.startsWith("YNAB no longer lists 2 of 2 saved"),
+			),
+		);
+		t.mock.timers.tick(6 * DAY_MS);
+		const sixDays = await sync([stream], rows([]), empty.state);
+		assert.deepEqual(sixDays.deleted, []);
+
+		// The full list is back: nothing was lost, and the count starts again.
+		const back = await sync([stream], rows([KEPT, GONE]), sixDays.state);
+		t.mock.timers.tick(2 * DAY_MS);
+		const emptyAgain = await sync([stream], rows([]), back.state);
+		assert.deepEqual([back.deleted, emptyAgain.deleted], [[], []]);
+
+		t.mock.timers.tick(DAY_MS);
+		const sevenDays = await sync([stream], rows([]), sixDays.state);
+		assert.deepEqual(
+			sevenDays.deleted.sort(),
+			[KEPT, GONE].map((id) => `${stream} ${id}`),
+		);
+	});
+}
+
 for (const [stream, rows] of [
 	["accounts", (ids: string[]) => ({ accounts: ids.map(account) })],
 	["payee_locations", (ids: string[]) => ({ locations: ids.map(location) })],
 ] as const) {
-	test(`${stream}: a row YNAB stopped listing is deleted once`, async () => {
-		const first = await sync([stream], rows([KEPT, GONE]));
-		assert.deepEqual(first.deleted, []);
-		const second = await sync([stream], rows([KEPT]), first.state);
-		assert.deepEqual(second.deleted, [`${stream} ${GONE}`]);
-		const third = await sync([stream], rows([KEPT]), second.state);
-		assert.deepEqual(third.deleted, []);
-	});
-
-	test(`${stream}: an unreadable row holds deletions until a clean list`, async () => {
-		const first = await sync([stream], rows([KEPT, GONE]));
-		const broken = rows([KEPT]);
-		for (const row of Object.values(broken)[0] ?? []) {
-			row.name = 7;
-			row.payee_id = 7;
+	test(`${stream}: an unreadable row holds deletions at every sync`, async () => {
+		const broken = () => {
+			const script = rows([KEPT]);
+			for (const row of Object.values(script)[0] ?? []) {
+				row.name = 7;
+				row.payee_id = 7;
+			}
+			return script;
+		};
+		let { state } = await sync([stream], rows([KEPT, GONE]));
+		for (const _ of [1, 2, 3]) {
+			const run = await sync([stream], broken(), state);
+			assert.deepEqual(run.deleted, []);
+			state = run.state;
 		}
-		const second = await sync([stream], broken, first.state);
-		assert.deepEqual(second.deleted, []);
-		const third = await sync([stream], rows([KEPT]), second.state);
-		assert.deepEqual(third.deleted, [`${stream} ${GONE}`]);
+		const clean = await sync([stream], rows([KEPT]), state);
+		const agreed = await sync([stream], rows([KEPT]), clean.state);
+		assert.deepEqual(agreed.deleted, [`${stream} ${GONE}`]);
 	});
 }
 
-test("budgets: a budget YNAB stopped listing is deleted once", async () => {
-	const first = await sync(["budgets"], { budgets: [BUDGET, OTHER_BUDGET] });
-	const second = await sync(["budgets"], { budgets: [BUDGET] }, first.state);
-	assert.deepEqual(second.deleted, [`budgets ${OTHER_BUDGET}`]);
-	const third = await sync(["budgets"], { budgets: [BUDGET] }, second.state);
-	assert.deepEqual(third.deleted, []);
+test("budgets: a token of another YNAB user deletes nothing", async () => {
+	const mine = await sync(["budgets"], { budgets: [BUDGET, OTHER_BUDGET] });
+	let { state } = mine;
+	for (const _ of [1, 2, 3]) {
+		const theirs = await sync(
+			["budgets"],
+			{ budgets: [KEPT, GONE, CATEGORY], user: "user-2" },
+			state,
+		);
+		assert.deepEqual(theirs.deleted, []);
+		state = theirs.state;
+	}
+	// A position saved before the user was: whose budgets these are is unknown.
+	const { user_id: _, ...unknownUser } = mine.state.budgets as Record<
+		string,
+		unknown
+	>;
+	const once = await sync(
+		["budgets"],
+		{ budgets: [BUDGET] },
+		{
+			budgets: unknownUser,
+		},
+	);
+	const twice = await sync(["budgets"], { budgets: [BUDGET] }, once.state);
+	assert.deepEqual([once.deleted, twice.deleted], [[], []]);
 });

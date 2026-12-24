@@ -344,7 +344,7 @@ test("budgets considered: an invalid summary is considered but not covered", asy
 	assert.equal(cov?.covered, 1);
 });
 
-test("budgets considered: an empty inventory clears fingerprints for a later reappearance", async () => {
+test("budgets considered: an empty inventory keeps the known budgets", async () => {
 	const budget = makeBudget();
 	const returningBudget = makeBudget({ id: budget.id });
 	const run = async (budgets: YnabBudget[], state = {}) => {
@@ -355,6 +355,7 @@ test("budgets considered: an empty inventory clears fingerprints for a later rea
 			newState: {},
 			emit: h.emit,
 			trackAndEmit: h.trackAndEmit,
+			userId: "user-1",
 		});
 		return h;
 	};
@@ -362,21 +363,12 @@ test("budgets considered: an empty inventory clears fingerprints for a later rea
 	const first = await run([budget]);
 	assert.deepEqual(first.emitted.map(({ data }) => (data as { id: string }).id), [budget.id]);
 	const empty = await run([], nextStateFrom(first.messages));
-	assert.deepEqual(
-		empty.emitted.map(({ data }) => data),
-		[{ id: budget.id, deleted: true }],
-		"the budget YNAB no longer lists is deleted",
-	);
+	assert.deepEqual(empty.emitted, [], "one empty list deletes nothing");
 	const cov = budgetsSelfCoverage(empty.messages);
 	assert.equal(cov?.considered, 0);
 	assert.equal(cov?.covered, 0);
-	assert.deepEqual(
-		(nextStateFrom(empty.messages).budgets as { fingerprints: object })
-			.fingerprints,
-		{},
-	);
 	const returned = await run([returningBudget], nextStateFrom(empty.messages));
-	assert.deepEqual(returned.emitted.map(({ data }) => (data as { id: string }).id), [budget.id]);
+	assert.deepEqual(returned.emitted, [], "the returning budget is unchanged");
 	const returnedCoverage = budgetsSelfCoverage(returned.messages);
 	assert.equal(returnedCoverage?.considered, 1);
 	assert.equal(returnedCoverage?.covered, 1);

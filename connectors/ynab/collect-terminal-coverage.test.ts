@@ -157,6 +157,9 @@ function fakeRequest(budgets: readonly BudgetFixture[]): {
 			options?.knowledge,
 		]);
 
+		if (path === "/user") {
+			return Promise.resolve({ data: { user: { id: "user-1" } } } as T);
+		}
 		if (path === "/budgets") {
 			return Promise.resolve({
 				data: { budgets: budgets.map((b) => budgetSummary(b.id)) },
@@ -1052,7 +1055,7 @@ test("ynabCollect: a run on an established (many-runs-old) connection still prov
 // gone from the second run's committed cursor, not just that the record
 // wasn't re-emitted.
 
-test("ynabCollect: an account present in run 1 and absent from run 2's full list is pruned from committed accounts STATE", async () => {
+test("ynabCollect: an account absent from the full lists of runs 2 and 3 is pruned from committed accounts STATE by run 3", async () => {
 	const runOneFixtures: BudgetFixture[] = [
 		{ id: BUDGET_A, accounts: [account(ACCOUNT_1), account(ACCOUNT_2)] },
 	];
@@ -1109,8 +1112,30 @@ test("ynabCollect: an account present in run 1 and absent from run 2's full list
 		"ACCOUNT_1 is still present this run, so its fingerprint must survive into committed STATE",
 	);
 	assert.ok(
-		!(ACCOUNT_2 in secondFingerprints),
-		"ACCOUNT_2 was absent from run 2's full list — dropUnseenIds must remove its fingerprint from committed STATE, or a future re-creation of ACCOUNT_2 would silently no-op against the stale entry",
+		ACCOUNT_2 in secondFingerprints,
+		"one list without ACCOUNT_2 is not proof of deletion, so run 2 keeps its fingerprint",
+	);
+
+	const { request: requestThree } = fakeRequest(runTwoFixtures);
+	const third = makeCtx(["accounts"], {
+		accounts: secondStateMsg.cursor as Record<string, unknown>,
+	});
+	await ynabCollect(third.ctx, requestThree);
+	const thirdStateMsg = third.messages.find(
+		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+			m.type === "STATE" && m.stream === "accounts",
+	);
+	assert.ok(thirdStateMsg, "run 3 commits an accounts STATE cursor");
+	const thirdFingerprints =
+		(
+			thirdStateMsg.cursor as Record<
+				string,
+				{ fingerprints?: Record<string, string> }
+			>
+		)[BUDGET_A]?.fingerprints ?? {};
+	assert.ok(
+		!(ACCOUNT_2 in thirdFingerprints),
+		"the second list without ACCOUNT_2 removes its fingerprint, or a re-created ACCOUNT_2 would silently no-op against the stale entry",
 	);
 
 	const secondCov = coverageFor(second.messages, "accounts");
