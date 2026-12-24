@@ -2480,7 +2480,7 @@ export interface StreamDeps {
 	emittedMessageIdsThisRun?: Set<string>;
 	/** Run-scoped count of messages emitted without `content` (see OmittedMessageContentTally). */
 	omittedMessageContent?: OmittedMessageContentTally;
-	/** Source parent node id each message was emitted with this run, by record id; the stream is append-only. */
+	/** Source parent node id each message was emitted with this run, by record id; a run keeps the first one. */
 	emittedMessageParentsThisRun?: Map<string, string | null>;
 	/** The run's 404/410 detail answers and the obligations it inherited; see detail-not-found.ts. */
 	detailNotFound?: DetailNotFoundTracker;
@@ -3252,7 +3252,7 @@ export async function processConversationDetail(
 			retained.msg.parent_id = reconciled.parent_id;
 		}
 	}
-	// `messages` is append_only: a record already emitted keeps its payload. A
+	// A message already emitted in this run keeps its payload. A
 	// repeat detail whose repair would relink it keeps the emitted parent and
 	// reports the conversation as structurally incomplete instead.
 	let emittedParentConflict = false;
