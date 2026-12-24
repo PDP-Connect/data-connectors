@@ -2951,13 +2951,15 @@ export async function collectAnthropic({
 	let resumedLinkDead = false;
 
 	if (isSessionRefused(organizationsRead)) {
-		await skipEveryStream({
+		await skipEveryStream((stream) => ({
+			type: "SKIP_RESULT",
+			stream,
 			reason: "session_expired",
 			message:
 				"Claude no longer accepts this sign-in. Sign in to Claude again.",
 			recovery_hint: { action: "refresh_credentials", retryable: false },
 			diagnostics: { http_status: organizationsRead.status },
-		});
+		}));
 		return;
 	}
 
@@ -3022,22 +3024,26 @@ export async function collectAnthropic({
 	}
 
 	if (organizationsRead.organizations === null) {
-		await skipEveryStream({
+		await skipEveryStream((stream) => ({
+			type: "SKIP_RESULT",
+			stream,
 			reason: "organizations_unavailable",
 			message: "Claude did not give your account's organizations.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 			diagnostics: { http_status: organizationsRead.status },
-		});
+		}));
 		return;
 	}
 	const org = selectChatOrganization(organizations);
 	if (!org) {
-		await skipEveryStream({
+		await skipEveryStream((stream) => ({
+			type: "SKIP_RESULT",
+			stream,
 			reason: "no_chat_organization",
 			message:
 				"No chat-capable Claude organization could be resolved from the session.",
 			recovery_hint: { action: "refresh_credentials", retryable: false },
-		});
+		}));
 		return;
 	}
 	const organizationId = org.uuid;
@@ -3130,15 +3136,12 @@ export async function collectAnthropic({
 
 	/** Every requested stream is skipped: a stream with no record and no skip
 	 * counts as complete and empty. */
-	async function skipEveryStream(skip: {
-		reason: string;
-		message: string;
-		recovery_hint: { action: string; retryable: boolean };
-		diagnostics?: Record<string, unknown>;
-	}): Promise<void> {
+	async function skipEveryStream(
+		skip: (stream: string) => EmittedMessage,
+	): Promise<void> {
 		for (const stream of ALL_STREAMS) {
 			if (requested.has(stream)) {
-				await emit({ type: "SKIP_RESULT", stream, ...skip });
+				await emit(skip(stream));
 			}
 		}
 	}
