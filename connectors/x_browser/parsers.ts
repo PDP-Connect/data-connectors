@@ -28,14 +28,6 @@
  * guesses.
  */
 
-import { safeTextPreview } from "@pdpp/connector-protocol/safe-text-preview";
-
-/** Long posts (`note_tweet`) run to 25,000 characters. */
-const POST_TEXT_MAX_CHARS = 30_000;
-const SHORT_TEXT_MAX_CHARS = 500;
-const URL_MAX_CHARS = 2048;
-const MAX_LIST_ENTRIES = 50;
-
 const NUMERIC_ID_RE = /^\d{1,30}$/;
 const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
 /** `Mon Mar 10 20:19:52 +0000 2025`. `Date.parse` does not read it on every engine. */
@@ -187,19 +179,14 @@ function handle(value: unknown): string | null {
 	return typeof value === "string" && HANDLE_RE.test(value) ? value : null;
 }
 
-function text(value: unknown, maxChars: number): string | null {
-	if (typeof value !== "string") {
-		return null;
-	}
-	return safeTextPreview(value, maxChars).preview;
+// No length cap: X's own limits (280 characters, 25,000 for long posts) are
+// the only bound, and cutting here would drop real content X already sent.
+function text(value: unknown): string | null {
+	return typeof value === "string" ? value : null;
 }
 
 function webUrl(value: unknown): string | null {
-	return typeof value === "string" &&
-		WEB_URL_RE.test(value) &&
-		value.length <= URL_MAX_CHARS
-		? value
-		: null;
+	return typeof value === "string" && WEB_URL_RE.test(value) ? value : null;
 }
 
 /** A non-negative whole number, from a number or a digit string. */
@@ -322,7 +309,7 @@ function entityStrings(
 	accept: (value: unknown) => string | null,
 ): string[] {
 	const out: string[] = [];
-	for (const entry of list(dig(entities, key)).slice(0, MAX_LIST_ENTRIES)) {
+	for (const entry of list(dig(entities, key))) {
 		const value = accept(dig(entry, field));
 		if (value !== null && !out.includes(value)) {
 			out.push(value);
@@ -336,10 +323,10 @@ function postMedia(legacy: unknown): PostMedia[] {
 	const source =
 		extended.length > 0 ? extended : list(dig(legacy, "entities", "media"));
 	const out: PostMedia[] = [];
-	for (const entry of source.slice(0, MAX_LIST_ENTRIES)) {
+	for (const entry of source) {
 		const url = webUrl(dig(entry, "media_url_https"));
 		if (url !== null) {
-			out.push({ type: text(dig(entry, "type"), 40), url });
+			out.push({ type: text(dig(entry, "type")), url });
 		}
 	}
 	return out;
@@ -409,13 +396,11 @@ export function buildPostRecord(
 		created_at: createdAt,
 		// A long post's full text is in note_tweet; legacy.full_text is its
 		// truncated head.
-		text:
-			text(noteText, POST_TEXT_MAX_CHARS) ??
-			text(dig(legacy, "full_text"), POST_TEXT_MAX_CHARS),
-		lang: text(dig(legacy, "lang"), 40),
+		text: text(noteText) ?? text(dig(legacy, "full_text")),
+		lang: text(dig(legacy, "lang")),
 		author_id: authorId,
 		author_handle: authorHandle,
-		author_name: text(dig(author, "core", "name"), SHORT_TEXT_MAX_CHARS),
+		author_name: text(dig(author, "core", "name")),
 		conversation_id: numericId(dig(legacy, "conversation_id_str")),
 		in_reply_to_post_id: numericId(dig(legacy, "in_reply_to_status_id_str")),
 		in_reply_to_handle: handle(dig(legacy, "in_reply_to_screen_name")),
@@ -430,7 +415,7 @@ export function buildPostRecord(
 		bookmark_count: count(dig(legacy, "bookmark_count")),
 		view_count: count(dig(post, "views", "count")),
 		hashtags: entityStrings(entities, "hashtags", "text", (value) =>
-			text(value, 280),
+			text(value),
 		),
 		mention_handles: entityStrings(
 			entities,
@@ -543,7 +528,13 @@ function addInstruction(page: PageAccumulator, instruction: unknown): void {
 		const rawModule = dig(instruction, "moduleEntryId");
 		const module = typeof rawModule === "string" ? rawModule : null;
 		for (const item of list(dig(instruction, "moduleItems"))) {
-			addPostResult(page, dig(item, "item", "itemContent"), null, false, module);
+			addPostResult(
+				page,
+				dig(item, "item", "itemContent"),
+				null,
+				false,
+				module,
+			);
 		}
 	}
 	// TimelineClearCache and any other instruction carry no posts.
@@ -611,10 +602,10 @@ export function parseProfileBody(body: string): ProfileParse {
 		profile: {
 			id,
 			handle: screenName,
-			name: text(dig(user, "core", "name"), SHORT_TEXT_MAX_CHARS),
+			name: text(dig(user, "core", "name")),
 			url: `https://x.com/${screenName}`,
-			bio: text(dig(user, "profile_bio", "description"), 2000),
-			location: text(dig(user, "location", "location"), SHORT_TEXT_MAX_CHARS),
+			bio: text(dig(user, "profile_bio", "description")),
+			location: text(dig(user, "location", "location")),
 			website_url: webUrl(dig(user, "website", "url")),
 			avatar_url: webUrl(dig(user, "avatar", "image_url")),
 			banner_url: webUrl(dig(user, "banner", "image_url")),

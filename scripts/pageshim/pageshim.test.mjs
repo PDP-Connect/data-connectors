@@ -3646,6 +3646,13 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 		assert.deepEqual(r.states["x.bookmarks"], {
 			head_ids: ["1990000000000000401", "1950000000000000402"],
 			requested_since: null,
+			requested_until: null,
+			history: {
+				bookmarks: {
+					resume_after_id: "1950000000000000402",
+					complete: true,
+				},
+			},
 		});
 		// Scrolling made the app ask for the later pages of likes.
 		assert.ok(requests.includes("Likes@synthetic-likes-bottom-1"));
@@ -3700,6 +3707,49 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 				{ records: [] },
 				scope,
 			);
+	});
+
+	await t.test("a list cut by the per-run budget keeps its checkpoint and the next run resumes below it", async () => {
+		const capped = await buildPageshim({
+			connector: "x_browser",
+			outfile: join(out, "x_browser-budget.js"),
+			extraDefines: {
+				PAGESHIM_X_ACTION_DELAY_MS: "300",
+				PAGESHIM_X_VIEW_POST_CAP: "3",
+			},
+		});
+		const allLikes = [
+			"1990000000000000301",
+			"1980000000000000302",
+			"1990000000000000303",
+			"1970000000000000304",
+			"1960000000000000305",
+		];
+		const { fixtures } = observed();
+		const first = await runHarness({
+			bundle: capped.outfile,
+			fixtures,
+			scopes: ["x.likes"],
+		});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.deepEqual(ids(first.result["x.likes"]), allLikes.slice(0, 3));
+		// The cut is reported as a partial list, and its checkpoint is kept
+		// because the stop is a _deferred retry_by_runtime skip.
+		assert.deepEqual(first.result.errors.map((e) => e.scope), ["x.likes"]);
+		assert.equal(first.result.errors[0].errorClass, "partial");
+		assert.deepEqual(Object.keys(first.states), ["x.likes"]);
+		const second = await runHarness({
+			bundle: capped.outfile,
+			fixtures: observed().fixtures,
+			scopes: ["x.likes"],
+			initialState: first.states,
+		});
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		// Run 2 continues below run 1's last post: no repeats, nothing skipped.
+		assert.deepEqual(ids(second.result["x.likes"]), allLikes.slice(3));
+		assert.deepEqual(second.result.errors, []);
 	});
 
 	await t.test("an old shell without initialState does not receive STATE", async () => {
