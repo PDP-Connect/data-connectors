@@ -4963,7 +4963,8 @@ export async function emitChangedThreads(
  * fingerprint `emitChangedThreads` records for it is never committed.
  */
 async function refreshThreads(
-	client: Pick<ImapFlow, "fetch" | "search" | "usable">,
+	client: Pick<ImapFlow, "fetch" | "search"> &
+		Partial<Pick<ImapFlow, "usable">>,
 	seeds: readonly ThreadSeed[],
 	cursor: FingerprintCursor,
 	emitRecord: EmitRecordFn,
