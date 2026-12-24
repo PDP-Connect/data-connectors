@@ -13,23 +13,17 @@
  * directory) into YOUTUBE_TAKEOUT_DIR (defaults to
  * ~/.pdpp/imports/youtube/).
  *
- * Streams (see docs/migration/connector-cutover/capability-map.json,
- * source "youtube"):
- *   - profile             channel.csv                       UNVERIFIED path/columns
- *   - subscriptions       subscriptions/subscriptions.csv   UNVERIFIED path/columns
- *   - playlists           playlists/playlists.csv           UNVERIFIED path/columns
- *   - playlist_items      playlists/<name>-videos.csv       UNVERIFIED path/columns
- *   - likes               playlists/Liked videos-videos.csv UNVERIFIED path/columns
- *   - watch_later         playlists/Watch later-videos.csv  UNVERIFIED path/columns
- *   - watch_history       history/watch-history.json        VERIFIED (shared parser,
- *                                                            same file format as
- *                                                            google_takeout.youtube_watch_history)
+ * Streams, under "YouTube and YouTube Music/":
+ *   - profile             channels/channel.csv
+ *   - subscriptions       subscriptions/subscriptions.csv
+ *   - playlists           playlists/playlists.csv
+ *   - playlist_items      playlists/<title>-videos.csv
+ *   - likes               playlists/Liked videos-videos.csv
+ *   - watch_later         playlists/Watch later-videos.csv
+ *   - watch_history       history/watch-history.json (shared parser, same
+ *                         file as google_takeout.youtube_watch_history)
  *
- * "UNVERIFIED" means: no fixture or repo evidence confirms this file's
- * existence, path, or column names in a real Takeout export. The parsers
- * are written from Google's documented Takeout conventions and are
- * defensive (null the field rather than guess). Each stream
- * declares its static verification state in the manifest.
+ * Where the CSV paths and columns come from: see parsers.ts.
  *
  * Accepts either a .zip archive (as downloaded from Takeout) or an
  * already-extracted directory in YOUTUBE_TAKEOUT_DIR, following the
@@ -45,15 +39,17 @@ import type { CollectContext } from "../../packages/polyfill-connectors/src/conn
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { WatchHistoryEntry } from "../../packages/polyfill-connectors/src/youtube-watch-history.ts";
 import {
+	buildLikeRecordFromCsvRow,
 	buildPlaylistItemRecordFromCsvRow,
 	buildPlaylistRecordFromCsvRow,
 	buildProfileRecordFromChannelCsvRow,
 	buildSubscriptionRecordFromCsvRow,
 	buildWatchHistoryRecordFromEntry,
+	buildWatchLaterRecordFromCsvRow,
 	hashId,
-	parseCsvRows,
-	parseLikesCsv,
-	parseWatchLaterCsv,
+	parseCsvTable,
+	playlistFileTitle,
+	playlistIdForFile,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { YoutubeState } from "./types.ts";
@@ -109,6 +105,18 @@ async function emitCoverageProgress(
 	for (const fact of sorted) {
 		connectorDiagnostic("youtube_takeout", "coverage", { ...fact });
 	}
+	for (const fact of sorted) {
+		const total = fact.enumerated_count ?? 0;
+		const skipped = total - fact.emitted_count;
+		if (skipped > 0) {
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: fact.stream,
+				reason: "records_unreadable",
+				message: `Skipped ${skipped} of ${total} ${total === 1 ? "entry" : "entries"} in your export that couldn't be read.`,
+			});
+		}
+	}
 	const saved = sorted.reduce((sum, fact) => sum + fact.emitted_count, 0);
 	await ctx.emit({
 		type: "PROGRESS",
@@ -135,41 +143,32 @@ function resolveExportRoot(importDir: string): {
 	if (!existsSync(importDir)) {
 		return { root: null, sawZipOnly: false };
 	}
-	let entries: string[] = [];
-	try {
-		entries = readdirSync(importDir);
-	} catch {
-		return { root: null, sawZipOnly: false };
+	// Google's zip unpacks to Takeout/YouTube and YouTube Music/…; the person
+	// can place the Takeout folder, the YouTube folder or its contents here.
+	// With more than one there, Takeout is the later download.
+	const root = [
+		join(importDir, "Takeout", "YouTube and YouTube Music"),
+		join(importDir, "YouTube and YouTube Music"),
+	].find((path) => existsSync(path));
+	if (root) {
+		return { root, sawZipOnly: false };
 	}
-	// The extracted export's own top-level folder is literally named this by
-	// Takeout; accept either the import dir itself (owner extracted directly
-	// into it) or one level of that named subfolder.
-	const named = entries.find((name) => name === "YouTube and YouTube Music");
-	if (named) {
-		return { root: join(importDir, named), sawZipOnly: false };
-	}
-	const looksExtracted =
-		existsSync(join(importDir, "history")) ||
-		existsSync(join(importDir, "subscriptions")) ||
-		existsSync(join(importDir, "playlists")) ||
-		existsSync(join(importDir, "Channel"));
-	if (looksExtracted) {
+	if (
+		["history", "subscriptions", "playlists", "channels"].some((name) =>
+			existsSync(join(importDir, name)),
+		)
+	) {
 		return { root: importDir, sawZipOnly: false };
 	}
-	const sawZipOnly = entries.some((name) =>
-		name.toLowerCase().endsWith(".zip"),
-	);
-	return { root: null, sawZipOnly };
-}
-
-async function readJsonIf(path: string): Promise<unknown> {
-	if (!existsSync(path)) {
-		return null;
-	}
 	try {
-		return JSON.parse(await readFile(path, "utf8")) as unknown;
+		return {
+			root: null,
+			sawZipOnly: readdirSync(importDir).some((name) =>
+				name.toLowerCase().endsWith(".zip"),
+			),
+		};
 	} catch {
-		return null;
+		return { root: null, sawZipOnly: false };
 	}
 }
 
@@ -192,7 +191,7 @@ async function collectProfile(
 	if (!ctx.requested.has(PROFILE_STREAM)) {
 		return;
 	}
-	const path = join(root, "Channel", "channel.csv");
+	const path = join(root, "channels", "channel.csv");
 	const text = await readTextIf(path);
 	const fact = coverage.get(PROFILE_STREAM);
 	if (fact) fact.expected_file_present = Boolean(text);
@@ -205,23 +204,16 @@ async function collectProfile(
 		});
 		return;
 	}
-	const rows = parseCsvRows(text);
-	const [header, ...body] = rows;
-	if (!header || body.length === 0) {
-		return;
+	const { columns, rows } = parseCsvTable(text);
+	if (fact) fact.enumerated_count = rows.length;
+	for (const row of rows) {
+		const record = buildProfileRecordFromChannelCsvRow(row, columns, null);
+		if (!record) {
+			continue;
+		}
+		await ctx.emitRecord(PROFILE_STREAM, { ...record });
+		if (fact) fact.emitted_count += 1;
 	}
-	const columns = new Map(header.map((name, i) => [name.trim(), i]));
-	const record = buildProfileRecordFromChannelCsvRow(
-		body[0] ?? [],
-		columns,
-		null,
-	);
-	if (!record) {
-		return;
-	}
-	if (fact) fact.enumerated_count = body.length;
-	await ctx.emitRecord(PROFILE_STREAM, { ...record });
-	if (fact) fact.emitted_count += 1;
 }
 
 async function collectSubscriptions(
@@ -245,20 +237,9 @@ async function collectSubscriptions(
 		});
 		return;
 	}
-	const rows = parseCsvRows(text);
-	const [header, ...body] = rows;
-	if (!header) {
-		return;
-	}
-	if (fact)
-		fact.enumerated_count = body.filter(
-			(row) => !(row.length === 1 && row[0]?.trim() === ""),
-		).length;
-	const columns = new Map(header.map((name, i) => [name.trim(), i]));
-	for (const row of body) {
-		if (row.length === 1 && row[0]?.trim() === "") {
-			continue;
-		}
+	const { columns, rows } = parseCsvTable(text);
+	if (fact) fact.enumerated_count = rows.length;
+	for (const row of rows) {
 		const record = buildSubscriptionRecordFromCsvRow(row, columns);
 		if (!record) {
 			continue;
@@ -268,15 +249,18 @@ async function collectSubscriptions(
 	}
 }
 
-interface PlaylistFileEntry {
-	name: string;
-}
+const LIKES_FILE = "Liked videos-videos.csv";
+const WATCH_LATER_FILE = "Watch later-videos.csv";
 
-function listPlaylistItemFiles(playlistsDir: string): PlaylistFileEntry[] {
+/** The files of the owner's playlists; likes and Watch later are streams of their own. */
+function listPlaylistItemFiles(playlistsDir: string): string[] {
 	try {
-		return readdirSync(playlistsDir)
-			.filter((name) => name.toLowerCase().endsWith("-videos.csv"))
-			.map((name) => ({ name }));
+		return readdirSync(playlistsDir).filter(
+			(name) =>
+				playlistFileTitle(name) !== null &&
+				name !== LIKES_FILE &&
+				name !== WATCH_LATER_FILE,
+		);
 	} catch {
 		return [];
 	}
@@ -320,22 +304,13 @@ async function collectPlaylists(
 		return;
 	}
 
-	const rows = parseCsvRows(text);
-	const [header, ...body] = rows;
-	const columns = new Map((header ?? []).map((name, i) => [name.trim(), i]));
-	if (playlistsFact)
-		playlistsFact.enumerated_count = body.filter(
-			(row) => !(row.length === 1 && row[0]?.trim() === ""),
-		).length;
-	for (const row of body) {
-		if (row.length === 1 && row[0]?.trim() === "") {
-			continue;
-		}
-		const record = buildPlaylistRecordFromCsvRow(row, columns);
-		if (!record) {
-			continue;
-		}
-		if (wantsPlaylists) {
+	const { columns, rows } = parseCsvTable(text);
+	const playlists = rows.flatMap(
+		(row) => buildPlaylistRecordFromCsvRow(row, columns) ?? [],
+	);
+	if (wantsPlaylists) {
+		if (playlistsFact) playlistsFact.enumerated_count = rows.length;
+		for (const record of playlists) {
 			await ctx.emitRecord(PLAYLISTS_STREAM, { ...record });
 			if (playlistsFact) playlistsFact.emitted_count += 1;
 		}
@@ -349,33 +324,25 @@ async function collectPlaylists(
 		itemsFact.expected_file_present = itemFiles.length > 0;
 		itemsFact.enumerated_count = 0;
 	}
-	for (const file of itemFiles) {
-		const itemText = await readTextIf(join(playlistsDir, file.name));
+	let unidentified = 0;
+	for (const fileName of itemFiles) {
+		const itemText = await readTextIf(join(playlistsDir, fileName));
 		if (!itemText) {
 			continue;
 		}
-		const itemRows = parseCsvRows(itemText);
-		const [itemHeader, ...itemBody] = itemRows;
+		const items = parseCsvTable(itemText);
 		if (itemsFact)
 			itemsFact.enumerated_count =
-				(itemsFact.enumerated_count ?? 0) +
-				itemBody.filter((row) => !(row.length === 1 && row[0]?.trim() === ""))
-					.length;
-		const itemColumns = new Map(
-			(itemHeader ?? []).map((n, i) => [n.trim(), i]),
-		);
-		// The per-item file is named after the playlist, not keyed by its id;
-		// derive a stable playlist_id from the filename since the item rows
-		// carry no playlist identifier of their own.
-		const derivedPlaylistId = hashId(`playlist_file|${file.name}`);
-		for (const row of itemBody) {
-			if (row.length === 1 && row[0]?.trim() === "") {
-				continue;
-			}
+				(itemsFact.enumerated_count ?? 0) + items.rows.length;
+		const playlistId = playlistIdForFile(fileName, playlists);
+		if (playlistId === null && items.rows.length > 0) {
+			unidentified += 1;
+		}
+		for (const row of items.rows) {
 			const record = buildPlaylistItemRecordFromCsvRow(
 				row,
-				itemColumns,
-				derivedPlaylistId,
+				items.columns,
+				playlistId ?? hashId(`playlist_file|${fileName}`),
 			);
 			if (!record) {
 				continue;
@@ -383,6 +350,14 @@ async function collectPlaylists(
 			await ctx.emitRecord(PLAYLIST_ITEMS_STREAM, { ...record });
 			if (itemsFact) itemsFact.emitted_count += 1;
 		}
+	}
+	if (unidentified > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: PLAYLIST_ITEMS_STREAM,
+			reason: "playlist_not_identified",
+			message: `The videos of ${unidentified} ${unidentified === 1 ? "playlist" : "playlists"} were imported without a link to the playlist, because the export doesn't say which playlist they belong to.`,
+		});
 	}
 }
 
@@ -416,10 +391,17 @@ async function collectNamedPlaylistStream(
 		});
 		return;
 	}
-	const records =
-		stream === LIKES_STREAM ? parseLikesCsv(text) : parseWatchLaterCsv(text);
-	if (fact) fact.enumerated_count = records.length;
-	for (const record of records) {
+	const build =
+		stream === LIKES_STREAM
+			? buildLikeRecordFromCsvRow
+			: buildWatchLaterRecordFromCsvRow;
+	const { columns, rows } = parseCsvTable(text);
+	if (fact) fact.enumerated_count = rows.length;
+	for (const row of rows) {
+		const record = build(row, columns);
+		if (!record) {
+			continue;
+		}
 		await ctx.emitRecord(stream, { ...record });
 		if (fact) fact.emitted_count += 1;
 	}
@@ -496,8 +478,25 @@ async function collectWatchHistory(
 		return;
 	}
 	const path = join(root, "history", "watch-history.json");
-	const json = (await readJsonIf(path)) as WatchHistoryEntry[] | null;
 	const fact = coverage.get(WATCH_HISTORY_STREAM);
+	let json: WatchHistoryEntry[] | null = null;
+	try {
+		if (existsSync(path)) {
+			json = JSON.parse(await readFile(path, "utf8"));
+		}
+	} catch (error) {
+		if (error instanceof SyntaxError) {
+			if (fact) fact.expected_file_present = true;
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: WATCH_HISTORY_STREAM,
+				reason: "export_file_damaged",
+				message:
+					"This file is damaged or incomplete. Download the export again.",
+			});
+			return;
+		}
+	}
 	if (fact) fact.expected_file_present = Array.isArray(json);
 	if (!Array.isArray(json)) {
 		await ctx.emit({
@@ -601,14 +600,14 @@ runConnector({
 			ctx,
 			canonicalRoot,
 			LIKES_STREAM,
-			"Liked videos-videos.csv",
+			LIKES_FILE,
 			coverage,
 		);
 		await collectNamedPlaylistStream(
 			ctx,
 			canonicalRoot,
 			WATCH_LATER_STREAM,
-			"Watch later-videos.csv",
+			WATCH_LATER_FILE,
 			coverage,
 		);
 		await collectWatchHistory(

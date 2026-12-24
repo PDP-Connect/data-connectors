@@ -317,7 +317,7 @@ test("playlists + playlist_items: an index file with one per-item CSV emits both
 	await withExportDir(
 		{
 			"YouTube and YouTube Music/playlists/playlists.csv":
-				"Playlist Id,Playlist Name\nPL1,My Mix\n",
+				"Playlist Id,Playlist Title (Original)\nPL1,My Mix\n",
 			"YouTube and YouTube Music/playlists/My Mix-videos.csv":
 				"Video Id,Playlist Video Creation Timestamp\nvid1,2024-01-01T00:00:00Z\nvid2,2024-01-02T00:00:00Z\n",
 		},
@@ -334,9 +334,9 @@ test("playlists + playlist_items: an index file with one per-item CSV emits both
 	);
 });
 
-// playlist_items.playlist_id is derived from the per-playlist file name, not
-// read from playlists.csv, so it cannot join to playlists.id. Any declared
-// relationship must join on the records the connector emits.
+// Any declared relationship must join on the records the connector emits.
+// playlist_items to playlists is not declared: a file of a playlist whose
+// title is not unique can't be linked to its playlist.
 test("every declared relationship joins emitted child rows to a parent row", async () => {
 	const manifest = JSON.parse(
 		await readFile(new URL("./manifest.json", import.meta.url), "utf8"),
@@ -350,7 +350,7 @@ test("every declared relationship joins emitted child rows to a parent row", asy
 	await withExportDir(
 		{
 			"YouTube and YouTube Music/playlists/playlists.csv":
-				"Playlist Id,Playlist Name\nPL1,My Mix\n",
+				"Playlist Id,Playlist Title (Original)\nPL1,My Mix\n",
 			"YouTube and YouTube Music/playlists/My Mix-videos.csv":
 				"Video Id,Playlist Video Creation Timestamp\nvid1,2024-01-01T00:00:00Z\n",
 		},
@@ -399,6 +399,189 @@ test("an extracted export directly in the import dir (no wrapping folder) is als
 		async (dir) => {
 			const result = await run(dir, ["watch_history"]);
 			assert.equal(recordsOf(result, "watch_history").length, 1);
+		},
+	);
+});
+
+// The column names, folder names and trailing blank lines of current exports,
+// as public Takeout importers and a published field list of a real export give
+// them; all values are invented.
+const PLAYLISTS_CSV = [
+	"Playlist ID,Add new videos to top,Playlist title (original),Playlist title (original) language,Playlist create timestamp,Playlist update timestamp,Playlist video order,Playlist visibility",
+	"PLroadtrip,False,Road / trip: 2024,,2024-01-01T00:00:00+00:00,2024-01-02T00:00:00+00:00,Manual,Private",
+	"PLcooking,False,Cooking,,2024-01-01T00:00:00+00:00,2024-01-02T00:00:00+00:00,Manual,Public",
+	"",
+].join("\n");
+const videosCsv = (...ids: string[]) =>
+	`Video ID,Playlist video creation timestamp\n${ids.map((id) => `${id},2024-01-15T10:30:00+00:00\n`).join("")}\n\n\n`;
+const YT = "Takeout/YouTube and YouTube Music";
+
+function skipsOf(result: { messages?: unknown[] }) {
+	return messagesOf(result, "SKIP_RESULT").map(({ stream, reason }) => [
+		stream,
+		reason,
+	]);
+}
+
+test("a current export, placed as Google's zip unpacks, imports every list", async () => {
+	await withExportDir(
+		{
+			[`${YT}/channels/channel.csv`]:
+				"Channel ID,Channel title (original),Channel visibility\nUCfirst,My channel,Public\nUCsecond,My other channel,Public\n",
+			[`${YT}/subscriptions/subscriptions.csv`]:
+				"Channel ID,Channel URL,Channel title\nUCbaker,http://www.youtube.com/channel/UCbaker,Baker\n",
+			[`${YT}/playlists/playlists.csv`]: PLAYLISTS_CSV,
+			[`${YT}/playlists/Road _ trip_ 2024-videos.csv`]: videosCsv(
+				"vid1",
+				"vid2",
+			),
+			[`${YT}/playlists/Cooking-videos.csv`]: videosCsv("vid2"),
+			[`${YT}/playlists/Liked videos-videos.csv`]: videosCsv("vidLike1"),
+			[`${YT}/playlists/Watch later-videos.csv`]: videosCsv("vidWL1"),
+			[`${YT}/history/watch-history.json`]: WATCH_HISTORY_JSON,
+		},
+		async (dir) => {
+			const result = await run(dir, [
+				"profile",
+				"subscriptions",
+				"playlists",
+				"playlist_items",
+				"likes",
+				"watch_later",
+			]);
+			assert.deepEqual(skipsOf(result), []);
+			assert.deepEqual(
+				recordsOf(result, "profile").map((r) => [r.id, r.title]),
+				[
+					["UCfirst", "My channel"],
+					["UCsecond", "My other channel"],
+				],
+			);
+			assert.deepEqual(
+				recordsOf(result, "subscriptions").map((r) => [
+					r.channel_id,
+					r.channel_title,
+				]),
+				[["UCbaker", "Baker"]],
+			);
+			assert.deepEqual(
+				recordsOf(result, "playlists").map((r) => [
+					r.id,
+					r.title,
+					r.visibility,
+				]),
+				[
+					["PLroadtrip", "Road / trip: 2024", "Private"],
+					["PLcooking", "Cooking", "Public"],
+				],
+			);
+			// Each video names its own playlist; likes and Watch later are lists
+			// of their own, not playlists.
+			assert.deepEqual(
+				recordsOf(result, "playlist_items")
+					.map((r) => `${r.playlist_id} ${r.video_id}`)
+					.sort(),
+				["PLcooking vid2", "PLroadtrip vid1", "PLroadtrip vid2"],
+			);
+			assert.deepEqual(
+				recordsOf(result, "likes").map((r) => r.video_id),
+				["vidLike1"],
+			);
+			assert.deepEqual(
+				recordsOf(result, "watch_later").map((r) => r.video_id),
+				["vidWL1"],
+			);
+		},
+	);
+});
+
+test("rows that can't be read are reported for each list", async () => {
+	await withExportDir(
+		{
+			"YouTube and YouTube Music/subscriptions/subscriptions.csv":
+				"Kanal-ID,Kanal-URL,Kanaltitel\nUCa,http://a,A\nUCb,http://b,B\n",
+			"YouTube and YouTube Music/playlists/playlists.csv": PLAYLISTS_CSV,
+			"YouTube and YouTube Music/playlists/Cooking-videos.csv":
+				"Video ID,Playlist video creation timestamp\nvid1,2024-01-15T10:30:00+00:00\n,2024-01-15T10:30:00+00:00\n",
+			"YouTube and YouTube Music/playlists/Liked videos-videos.csv":
+				"Video-ID,Zeitstempel\nvidLike1,2024-01-15T10:30:00+00:00\n",
+		},
+		async (dir) => {
+			const result = await run(dir, [
+				"subscriptions",
+				"playlists",
+				"playlist_items",
+				"likes",
+			]);
+			assert.deepEqual(skipsOf(result), [
+				["likes", "records_unreadable"],
+				["playlist_items", "records_unreadable"],
+				["subscriptions", "records_unreadable"],
+			]);
+			assert.deepEqual(
+				messagesOf(result, "SKIP_RESULT").map((m) => m.message),
+				[
+					"Skipped 1 of 1 entry in your export that couldn't be read.",
+					"Skipped 1 of 2 entries in your export that couldn't be read.",
+					"Skipped 2 of 2 entries in your export that couldn't be read.",
+				],
+			);
+		},
+	);
+});
+
+test("two playlists with the same name: their videos are kept, and the missing link is reported", async () => {
+	await withExportDir(
+		{
+			"YouTube and YouTube Music/playlists/playlists.csv":
+				"Playlist ID,Playlist title (original)\nPL1,Mix\nPL2,Mix\nPL3,Other\n",
+			"YouTube and YouTube Music/playlists/Mix-videos.csv": videosCsv("vid1"),
+			"YouTube and YouTube Music/playlists/Mix-videos(1).csv":
+				videosCsv("vid2"),
+			"YouTube and YouTube Music/playlists/Other-videos.csv": videosCsv("vid3"),
+		},
+		async (dir) => {
+			const result = await run(dir, ["playlist_items"]);
+			const items = recordsOf(result, "playlist_items");
+			assert.deepEqual(items.map((r) => r.video_id).sort(), [
+				"vid1",
+				"vid2",
+				"vid3",
+			]);
+			assert.deepEqual(
+				items
+					.filter((r) => String(r.playlist_id).startsWith("PL"))
+					.map((r) => [r.playlist_id, r.video_id]),
+				[["PL3", "vid3"]],
+			);
+			assert.deepEqual(skipsOf(result), [
+				["playlist_items", "playlist_not_identified"],
+			]);
+		},
+	);
+});
+
+test("a cut-off watch history is reported as damaged, not as missing", async () => {
+	await withExportDir(
+		{
+			"YouTube and YouTube Music/history/watch-history.json":
+				WATCH_HISTORY_JSON.slice(0, 60),
+		},
+		async (dir) => {
+			const result = await run(dir, ["watch_history"]);
+			assert.deepEqual(
+				messagesOf(result, "SKIP_RESULT").map(({ reason, message }) => [
+					reason,
+					message,
+				]),
+				[
+					[
+						"export_file_damaged",
+						"This file is damaged or incomplete. Download the export again.",
+					],
+				],
+			);
+			assert.deepEqual(messagesOf(result, "STATE"), []);
 		},
 	);
 });

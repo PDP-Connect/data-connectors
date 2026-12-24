@@ -12,14 +12,13 @@
  *     src/youtube-watch-history.ts module, whose file path and shape were
  *     confirmed from connectors/google_takeout (existing fixtures/tests).
  *   - profile, subscriptions, playlists, playlist_items, likes, watch_later:
- *     UNVERIFIED. No fixture or repo evidence confirms these files exist in
- *     a real "YouTube and YouTube Music" Takeout export, their exact path,
- *     or their exact column names. The parsers below are written against
- *     Google's publicly documented Takeout CSV/JSON conventions for this
- *     export, but every parser is defensive (tolerates missing/renamed
- *     columns by nulling the field, never guessing) specifically because
- *     that evidence is missing. Do not read a passing parser test as proof
- *     these files exist in the real export — the report says so explicitly.
+ *     no owner export has been imported yet. Paths and column names come from
+ *     public Takeout importers that agree with each other (for example
+ *     chronicle-app/chronicle, getBoolean/youtube_takeout_manager,
+ *     looechao/YoutubeAutoSubscribe) and a published field list of a real
+ *     export (rajm012/YT-WrapUp). Letter case differs between exports, so
+ *     columns are found without regard to case. A field with no column stays
+ *     null, and a row without its id is reported by the caller.
  */
 
 import { createHash } from "node:crypto";
@@ -184,12 +183,24 @@ export function parseCsvRows(text: string): string[][] {
 	return rows;
 }
 
-function headerIndex(header: readonly string[]): Map<string, number> {
+export function headerIndex(header: readonly string[]): Map<string, number> {
 	const map = new Map<string, number>();
 	header.forEach((name, index) => {
-		map.set(name.trim(), index);
+		map.set(name.trim().toLowerCase(), index);
 	});
 	return map;
+}
+
+/** A CSV file's columns by name, and its rows without the blank lines Takeout adds. */
+export function parseCsvTable(text: string): {
+	columns: Map<string, number>;
+	rows: string[][];
+} {
+	const [header = [], ...body] = parseCsvRows(text);
+	return {
+		columns: headerIndex(header),
+		rows: body.filter((row) => row.length > 1 || row[0]?.trim() !== ""),
+	};
 }
 
 function cell(
@@ -197,20 +208,16 @@ function cell(
 	columns: ReadonlyMap<string, number>,
 	name: string,
 ): string | undefined {
-	const index = columns.get(name);
+	const index = columns.get(name.toLowerCase());
 	return index === undefined ? undefined : row[index];
 }
 
-// ── profile (channel.csv, UNVERIFIED path/columns) ─────────────────────────
+// ── profile (channels/channel.csv) ─────────────────────────────────────────
 
 /**
- * UNVERIFIED (see file header). Google's documented Takeout channel export
- * is a single-row CSV under "YouTube and YouTube Music/Channel/channel.csv"
- * with columns "Channel Id" and "Channel Url". Handle/title/stats are not
- * in that file at all as far as any evidence in this repo shows — those
- * fields are always null from this parser until a real export proves
- * otherwise, and the connector reports the gap with a skip result
- * rather than presenting them as "collected but empty".
+ * One row per channel of the account: "Channel ID", "Channel title
+ * (original)", "Channel visibility". Handle and statistics are not in the
+ * file and stay null.
  */
 export function buildProfileRecordFromChannelCsvRow(
 	row: readonly string[],
@@ -224,7 +231,7 @@ export function buildProfileRecordFromChannelCsvRow(
 	return {
 		id,
 		channel_url: trimmedOrNull(cell(row, columns, "Channel Url")),
-		title: null,
+		title: trimmedOrNull(cell(row, columns, "Channel Title (Original)")),
 		handle: null,
 		email,
 		joined_at: null,
@@ -237,14 +244,11 @@ export function buildProfileRecordFromChannelCsvRow(
 	};
 }
 
-// ── subscriptions (subscriptions.csv, UNVERIFIED path/columns) ─────────────
+// ── subscriptions (subscriptions/subscriptions.csv) ─────────────────────────
 
 /**
- * UNVERIFIED (see file header). Google's documented Takeout subscriptions
- * export is "YouTube and YouTube Music/subscriptions/subscriptions.csv"
- * with columns "Channel Id", "Channel Url", "Channel Title". No verified
- * source states this file carries verification, notifications, or
- * subscriber-count columns, so those fields are always null here.
+ * Columns "Channel ID", "Channel URL", "Channel title". Verification,
+ * notifications and subscriber count are not in the file and stay null.
  */
 export function buildSubscriptionRecordFromCsvRow(
 	row: readonly string[],
@@ -269,33 +273,19 @@ export function buildSubscriptionRecordFromCsvRow(
 }
 
 export function parseSubscriptionsCsv(text: string): SubscriptionRecord[] {
-	const rows = parseCsvRows(text);
-	const [header, ...body] = rows;
-	if (!header) {
-		return [];
-	}
-	const columns = headerIndex(header);
-	const out: SubscriptionRecord[] = [];
-	for (const row of body) {
-		if (row.length === 1 && row[0]?.trim() === "") {
-			continue;
-		}
-		const record = buildSubscriptionRecordFromCsvRow(row, columns);
-		if (record) {
-			out.push(record);
-		}
-	}
-	return out;
+	const { columns, rows } = parseCsvTable(text);
+	return rows.flatMap(
+		(row) => buildSubscriptionRecordFromCsvRow(row, columns) ?? [],
+	);
 }
 
-// ── playlists (playlists.csv, UNVERIFIED path/columns) ──────────────────────
+// ── playlists (playlists/playlists.csv) ─────────────────────────────────────
 
 /**
- * UNVERIFIED (see file header). Google's documented Takeout playlists
- * export is "YouTube and YouTube Music/playlists/playlists.csv" listing
- * "Playlist Id" and "Playlist Name" per row; per-playlist item files live
- * alongside it as "<Playlist Name>-videos.csv". No verified source states
- * this index file carries owner/visibility/video-count/view-count columns.
+ * The list of playlists: "Playlist ID", "Playlist title (original)",
+ * "Playlist visibility" among others. The videos are in one file per playlist
+ * beside it. Owner, video count and view count are not in the file and stay
+ * null.
  */
 export function buildPlaylistRecordFromCsvRow(
 	row: readonly string[],
@@ -307,7 +297,7 @@ export function buildPlaylistRecordFromCsvRow(
 	}
 	return {
 		id,
-		title: trimmedOrNull(cell(row, columns, "Playlist Name")),
+		title: trimmedOrNull(cell(row, columns, "Playlist Title (Original)")),
 		url: null,
 		owner: null,
 		owner_url: null,
@@ -318,33 +308,59 @@ export function buildPlaylistRecordFromCsvRow(
 }
 
 export function parsePlaylistsCsv(text: string): PlaylistRecord[] {
-	const rows = parseCsvRows(text);
-	const [header, ...body] = rows;
-	if (!header) {
-		return [];
-	}
-	const columns = headerIndex(header);
-	const out: PlaylistRecord[] = [];
-	for (const row of body) {
-		if (row.length === 1 && row[0]?.trim() === "") {
-			continue;
-		}
-		const record = buildPlaylistRecordFromCsvRow(row, columns);
-		if (record) {
-			out.push(record);
-		}
-	}
-	return out;
+	const { columns, rows } = parseCsvTable(text);
+	return rows.flatMap(
+		(row) => buildPlaylistRecordFromCsvRow(row, columns) ?? [],
+	);
 }
 
-// ── playlist items (<Playlist Name>-videos.csv, UNVERIFIED path/columns) ───
+// ── playlist items (playlists/<title>-videos.csv) ───────────────────────────
+
+/** `<title>-videos.csv`, or `<title>-videos(1).csv` for a second playlist with the same title. */
+const PLAYLIST_FILE_RE = /^(.*)-videos(\(\d+\))?\.csv$/iu;
+
+/** The playlist title in a per-playlist file's name, or null for any other file. */
+export function playlistFileTitle(
+	fileName: string,
+): { numbered: boolean; title: string } | null {
+	const match = PLAYLIST_FILE_RE.exec(fileName);
+	return match
+		? { numbered: match[2] !== undefined, title: match[1] ?? "" }
+		: null;
+}
 
 /**
- * UNVERIFIED (see file header). Google's documented per-playlist item
- * export lists one row per video with columns "Video Id" and
- * "Playlist Video Creation Timestamp". No verified source states this file
- * carries title/channel/duration/thumbnail columns — those come from
- * enrichment this connector does not perform, so they are always null.
+ * The id of the playlist a per-playlist file belongs to. The file holds no
+ * id, only the title in its name, where Takeout replaces characters a file
+ * name can't hold ("CS 194/294" becomes "CS 194_294"). Null when no playlist
+ * has the title or more than one does.
+ */
+export function playlistIdForFile(
+	fileName: string,
+	playlists: readonly PlaylistRecord[],
+): string | null {
+	const file = playlistFileTitle(fileName);
+	if (!file || file.numbered) {
+		return null;
+	}
+	const exact = (title: string) => title.normalize("NFC");
+	const plain = (title: string) =>
+		exact(title)
+			.toLowerCase()
+			.replace(/[^\p{L}\p{M}\p{N}]/gu, "");
+	for (const form of [exact, plain]) {
+		const wanted = form(file.title);
+		const found = playlists.filter(({ title }) => form(title ?? "") === wanted);
+		if (wanted !== "" && found.length > 0) {
+			return found.length === 1 ? (found[0]?.id ?? null) : null;
+		}
+	}
+	return null;
+}
+
+/**
+ * Columns "Video ID" and "Playlist video creation timestamp". Title, channel,
+ * duration and thumbnail are not in the file and stay null.
  */
 export function buildPlaylistItemRecordFromCsvRow(
 	row: readonly string[],
@@ -372,34 +388,17 @@ export function parsePlaylistItemsCsv(
 	text: string,
 	playlistId: string,
 ): PlaylistItemRecord[] {
-	const rows = parseCsvRows(text);
-	const [header, ...body] = rows;
-	if (!header) {
-		return [];
-	}
-	const columns = headerIndex(header);
-	const out: PlaylistItemRecord[] = [];
-	for (const row of body) {
-		if (row.length === 1 && row[0]?.trim() === "") {
-			continue;
-		}
-		const record = buildPlaylistItemRecordFromCsvRow(row, columns, playlistId);
-		if (record) {
-			out.push(record);
-		}
-	}
-	return out;
+	const { columns, rows } = parseCsvTable(text);
+	return rows.flatMap(
+		(row) => buildPlaylistItemRecordFromCsvRow(row, columns, playlistId) ?? [],
+	);
 }
 
 // ── likes / watch later (playlist-shaped, share the item CSV shape) ────────
 
 /**
- * UNVERIFIED (see file header). "Liked videos" and "Watch later" are
- * playlists in YouTube's own data model (ids "LL" and "WL" respectively in
- * the legacy scraper), so this connector treats their Takeout export, if
- * present, as another `<Playlist Name>-videos.csv` under playlists/ and
- * reads it with the same per-item parser, mapped to the likes/watch_later
- * record shape instead of playlist_items.
+ * "Liked videos" and "Watch later" are playlists in YouTube's own model, with
+ * a file of the same shape, mapped to the likes and watch_later records.
  */
 export function buildLikeRecordFromCsvRow(
 	row: readonly string[],
@@ -422,23 +421,8 @@ export function buildLikeRecordFromCsvRow(
 }
 
 export function parseLikesCsv(text: string): LikeRecord[] {
-	const rows = parseCsvRows(text);
-	const [header, ...body] = rows;
-	if (!header) {
-		return [];
-	}
-	const columns = headerIndex(header);
-	const out: LikeRecord[] = [];
-	for (const row of body) {
-		if (row.length === 1 && row[0]?.trim() === "") {
-			continue;
-		}
-		const record = buildLikeRecordFromCsvRow(row, columns);
-		if (record) {
-			out.push(record);
-		}
-	}
-	return out;
+	const { columns, rows } = parseCsvTable(text);
+	return rows.flatMap((row) => buildLikeRecordFromCsvRow(row, columns) ?? []);
 }
 
 export function buildWatchLaterRecordFromCsvRow(
@@ -462,21 +446,8 @@ export function buildWatchLaterRecordFromCsvRow(
 }
 
 export function parseWatchLaterCsv(text: string): WatchLaterRecord[] {
-	const rows = parseCsvRows(text);
-	const [header, ...body] = rows;
-	if (!header) {
-		return [];
-	}
-	const columns = headerIndex(header);
-	const out: WatchLaterRecord[] = [];
-	for (const row of body) {
-		if (row.length === 1 && row[0]?.trim() === "") {
-			continue;
-		}
-		const record = buildWatchLaterRecordFromCsvRow(row, columns);
-		if (record) {
-			out.push(record);
-		}
-	}
-	return out;
+	const { columns, rows } = parseCsvTable(text);
+	return rows.flatMap(
+		(row) => buildWatchLaterRecordFromCsvRow(row, columns) ?? [],
+	);
 }
