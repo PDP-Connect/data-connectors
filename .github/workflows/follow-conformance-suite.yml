@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: PDP-Connect/pdpp/.github/actions/follow-conformance-suite@7c20c4c773318debdd04939d951a2e47a603be7b
+      - uses: PDP-Connect/pdpp/.github/actions/follow-conformance-suite@5db8a4f4c35a2210571ae79f611f0dfc11b599e9
         with:
           pin-file: conformance/suite.env
           pin-keys: PDPP_SUITE_COMMIT
