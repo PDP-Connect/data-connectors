@@ -35,7 +35,7 @@ jobs:
         with:
           node-version: "24"
       - run: npm ci --ignore-scripts
-      - run: node --test conformance/v3/*.test.mjs
+      - run: node --test conformance/v3/check-result.test.mjs conformance/v3/generate-subjects.test.mjs
       - name: List the declarations people install today
         run: node conformance/v3/generate-subjects.mjs
       - name: Install the suite
