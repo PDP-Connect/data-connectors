@@ -90,12 +90,12 @@ export interface StreamPlan {
 	maxWindowsPerRun: number;
 }
 /**
- * Each run reads again at least as many days as the device can store, so days that reach Polar
- * Flow late are still found. The largest number Polar publishes is 21 days (Polar Active: "There
- * is room for 21 days in the diary",
+ * Days can reach Polar Flow late, when a device that stored them syncs. Each run reads this many
+ * days before its position again to find them. It is a margin, not a known limit: Polar's watch
+ * manuals give no number of days. 21 is the largest number it publishes for any device (Polar
+ * Active: "There is room for 21 days in the diary",
  * https://support.polar.com/e_manuals/Active/Polar_Active_user_manual_English/ch03.html; the Loop
- * manual says 12). Its watch manuals give no number of days. One more day covers the day that was
- * under way at the last run.
+ * manual says 12). One more day covers the day that was under way at the last run.
  */
 const OVERLAP_DAYS = 21 + 1;
 export const PLANS: Record<RangeStream, StreamPlan> = {
@@ -616,7 +616,9 @@ async function fetchJson(
  * `history_floor` and the history days go away. A cursor saved before the full-history walk has
  * no history days; planDays starts the walk from its `floor`.
  */
-type HeartRateDebt = { id: number; day: string };
+type SessionDay = { id: number; day: string };
+/** `saved`: an earlier run sent this session whole, so it is not sent again without its samples. */
+type HeartRateDebt = SessionDay & { saved?: true };
 
 export interface DayCursor {
 	next_day?: string;
@@ -627,6 +629,10 @@ export interface DayCursor {
 	heart_rate_version?: 1;
 	heart_rate_pending?: HeartRateDebt[];
 	held_at?: string;
+	/** Windows read before that could not be read again, older than the days every run reads again. */
+	owed?: Window[];
+	/** Training sessions sent whole, of the days the next run reads again. */
+	sent?: SessionDay[];
 }
 /** A cursor a run reads from: both recent days set. */
 export interface Cursor {
@@ -637,6 +643,28 @@ export interface Cursor {
 	heart_rate_version?: 1;
 	heart_rate_pending?: HeartRateDebt[];
 	held_at?: string;
+	/** Windows read before that could not be read again, older than the days every run reads again. */
+	owed?: Window[];
+	/** Training sessions sent whole, of the days the next run reads again. */
+	sent?: SessionDay[];
+}
+
+function sessionDays(value: unknown[]): HeartRateDebt[] {
+	const unique = new Map<number, HeartRateDebt>();
+	for (const item of value as Array<Partial<HeartRateDebt> | null>) {
+		if (
+			!item ||
+			typeof item !== "object" ||
+			typeof item.id !== "number" ||
+			!Number.isSafeInteger(item.id) ||
+			item.id < 1 ||
+			!isDay(item.day)
+		)
+			continue;
+		const { id, day, saved } = item;
+		unique.set(id, { id, day, ...(saved === true ? { saved } : {}) });
+	}
+	return [...unique.values()];
 }
 
 export function readCursor(value: unknown): DayCursor {
@@ -649,6 +677,8 @@ export function readCursor(value: unknown): DayCursor {
 		held_at,
 		heart_rate_version,
 		heart_rate_pending,
+		owed,
+		sent,
 	} = value as Record<string, unknown>;
 	if (!isDay(next_day) || !isDay(floor) || floor > next_day) return {};
 	const cursor: DayCursor = { next_day, floor };
@@ -663,20 +693,16 @@ export function readCursor(value: unknown): DayCursor {
 	}
 	if (isDay(held_at)) cursor.held_at = held_at;
 	if (heart_rate_version === 1) cursor.heart_rate_version = 1;
-	if (Array.isArray(heart_rate_pending)) {
-		const unique = new Map<number, HeartRateDebt>();
-		for (const item of heart_rate_pending) {
-			if (
-				!item ||
-				typeof item !== "object" ||
-				!Number.isSafeInteger(item.id) ||
-				item.id < 1 ||
-				!isDay(item.day)
-			)
-				continue;
-			unique.set(item.id, { id: item.id, day: item.day });
-		}
-		cursor.heart_rate_pending = [...unique.values()];
+	if (Array.isArray(heart_rate_pending))
+		cursor.heart_rate_pending = sessionDays(heart_rate_pending);
+	if (Array.isArray(sent)) cursor.sent = sessionDays(sent);
+	if (Array.isArray(owed)) {
+		const valid = owed.filter(
+			(w: Partial<Window> | null): w is Window =>
+				isDay(w?.from) && isDay(w.to) && w.from <= w.to,
+		);
+		if (valid.length > 0)
+			cursor.owed = valid.map(({ from, to }) => ({ from, to }));
 	}
 	return cursor;
 }
@@ -710,16 +736,55 @@ export function localDay(now: Date, offset: string | null): string {
 	return new Date(now.getTime() + minutes * 60_000).toISOString().slice(0, 10);
 }
 
-/** One stretch of days a run reads, and which cursor day its windows move. */
+/** One stretch of days a run reads, and which cursor day its windows move ("again" moves none). */
 export interface DaySegment extends Window {
-	kind: "recent" | "history";
+	kind: "recent" | "again" | "history";
 }
+
+/** The first day the next run reads again. Never before `floor`: older days are the history walk's. */
+const readAgainFrom = (
+	cursor: Pick<Cursor, "next_day" | "floor">,
+	overlapDays = OVERLAP_DAYS,
+): string => {
+	const from = addDays(cursor.next_day, -overlapDays);
+	return from < cursor.floor ? cursor.floor : from;
+};
+
+/** Whether the position says this day was read. */
+const covers = (cursor: DayCursor, day: string): boolean =>
+	(cursor.floor !== undefined &&
+		cursor.next_day !== undefined &&
+		day >= cursor.floor &&
+		day < cursor.next_day) ||
+	(cursor.history_floor !== undefined &&
+		cursor.history_day !== undefined &&
+		day >= cursor.history_floor &&
+		day < cursor.history_day);
+
+/** Stretches in day order, with those that meet or overlap made one. */
+function joined(stretches: Window[]): Window[] {
+	const out: Window[] = [];
+	for (const { from, to } of [...stretches].sort((a, b) =>
+		a.from < b.from ? -1 : 1,
+	)) {
+		const last = out.at(-1);
+		if (last === undefined || from > addDays(last.to, 1))
+			out.push({ from, to });
+		else if (to > last.to) last.to = to;
+	}
+	return out;
+}
+
+const inGrant = (w: Window, since: string | undefined, last: string): boolean =>
+	(since === undefined || w.from >= since) && w.to <= last;
 
 /**
  * Pure: the cursor this run starts from and the stretches of days it reads, newest stretch
  * first so the newest data is read on every run even while older history is still walking back.
- * The recent stretch re-reads `overlapDays` before `next_day` (Polar scores days late and
- * devices sync late) and reads on to today or the grant's `until`. The history stretch walks
+ * The recent stretch reads from `next_day` to today or the grant's `until`. After it, so that an
+ * old day Polar refuses cannot keep a new one out, come the days read before: `overlapDays`
+ * before `next_day` (Polar scores days late and devices sync late) and the days still owed from
+ * runs that could not read them again. The history stretch walks
  * oldest first from `history_day` towards `floor`, back to HISTORY_FLOOR or the grant's `since`,
  * whichever is later; empty windows are read like any other, so a quiet stretch of years never
  * stops the walk. A first run, a full refresh, a grant starting past the cursor, or a cursor
@@ -759,6 +824,7 @@ export function planDays(
 		cursor = {
 			next_day: next > tomorrow ? tomorrow : next,
 			floor,
+			...(prev.owed !== undefined ? { owed: prev.owed } : {}),
 			...(prev.history_day !== undefined && prev.history_floor !== undefined
 				? {
 						history_day: prev.history_day,
@@ -785,10 +851,15 @@ export function planDays(
 	}
 	const segments: DaySegment[] = [];
 	if (last >= cursor.floor) {
-		let from = addDays(cursor.next_day, -plan.overlapDays);
-		if (from < cursor.floor) from = cursor.floor;
+		if (cursor.next_day <= last)
+			segments.push({ kind: "recent", from: cursor.next_day, to: last });
+		let from = readAgainFrom(cursor, plan.overlapDays);
 		if (since !== undefined && from < since) from = since;
-		if (from <= last) segments.push({ kind: "recent", from, to: last });
+		const before = addDays(cursor.next_day, -1);
+		const to = before < last ? before : last;
+		const again = (cursor.owed ?? []).filter((w) => inGrant(w, since, last));
+		if (from <= to) again.push({ from, to });
+		for (const w of joined(again)) segments.push({ kind: "again", ...w });
 	}
 	if (cursor.history_day !== undefined) {
 		const historyTo =
@@ -862,9 +933,15 @@ async function deliver(
 	return !(await emitClean(ctx, stream, built.record, issues));
 }
 
+/** A record not sent, or not whole. `holds`: its window is worth one more read on the next run. */
+interface Missed {
+	day: string;
+	holds: boolean;
+}
+
 interface WindowRead {
 	failure: Failure | null;
-	unreadable: number;
+	missed: Missed[];
 }
 
 const unreadableAnswer = (): Failure => ({
@@ -888,6 +965,27 @@ interface Run {
 	heartRatePending: Map<number, HeartRateDebt>;
 	heartRateVisited: Set<number>;
 	heartRateGrant: DayRange;
+	/** The position before this run, and the sessions sent whole that it remembers. */
+	before: DayCursor;
+	sent: Map<number, SessionDay>;
+}
+
+/**
+ * Whether an earlier run sent this session whole. The position remembers the sessions of the days
+ * every run reads again; for older days, and a position from before it did, a day that was read
+ * counts as sent.
+ */
+function sentBefore(run: Run, id: number, day: string): boolean {
+	const debt = run.heartRatePending.get(id);
+	if (debt) return debt.saved === true;
+	if (run.sent.has(id)) return true;
+	const { sent, next_day, floor } = run.before;
+	const remembered =
+		sent !== undefined &&
+		next_day !== undefined &&
+		floor !== undefined &&
+		day >= readAgainFrom({ next_day, floor });
+	return !remembered && covers(run.before, day);
 }
 
 /** Issue keys: samples in a shape the connector cannot read, and samples Polar did not serve. */
@@ -899,16 +997,18 @@ interface SamplesRead {
 	/** A lost sign-in or a rate limit, which stop the window as any other read's would. */
 	failure: Failure | null;
 	deferred?: true;
-	unreadable: boolean;
+	/** Why there are no samples although the session recorded some. */
+	missing?: typeof SAMPLES_SHAPE | typeof SAMPLES_UNANSWERED;
 }
 
 /**
  * A session's heart rate samples, read right after its summary, as the web app's analysis page
  * loads the two together (so without a pause of its own). Not asked for a session that recorded
  * no heart rate. A 404 is a session without details. Any other answer that does not give the
- * samples (an unexpected shape, a 5xx, a timeout on a very long session) ships the session without
- * them and counts it unreadable: the window is read once more on the next run, and after that the
- * hold is released (walkStream), so one session's samples can never pin the stream.
+ * samples (an unexpected shape, a 5xx, a timeout on a very long session) is `missing`: a session
+ * no run has sent whole ships without them, one that was sent stays as it was saved. An unanswered
+ * read holds the window for one more read on the next run, and after that the hold is released
+ * (walkStream), so one session's samples can never pin the stream.
  */
 async function readHeartRate(
 	run: Run,
@@ -916,10 +1016,10 @@ async function readHeartRate(
 	summary: TrainingSummaryResponse | null,
 ): Promise<SamplesRead> {
 	if (!recordedHeartRate(row, summary)) {
-		return { samples: null, failure: null, unreadable: false };
+		return { samples: null, failure: null };
 	}
 	if ((run.p.now ?? Date.now)() >= run.heartRateDeadline) {
-		return { samples: null, failure: null, unreadable: false, deferred: true };
+		return { samples: null, failure: null, deferred: true };
 	}
 	const detail = await fetchJson(
 		run.ctx.page,
@@ -928,11 +1028,9 @@ async function readHeartRate(
 		{ notFoundIsEmpty: true },
 	);
 	if (!detail.ok) {
-		const stops =
-			detail.reason === "sign_in_required" || detail.retryAfterMs !== undefined;
-		return stops
-			? { samples: null, failure: detail, unreadable: false }
-			: { samples: null, failure: null, unreadable: true };
+		return stopsStream(detail)
+			? { samples: null, failure: detail }
+			: { samples: null, failure: null, missing: SAMPLES_UNANSWERED };
 	}
 	// An empty answer (a JSON null, which the in-page read turns into {}) is a session without
 	// details, as a 404 is.
@@ -942,26 +1040,25 @@ async function readHeartRate(
 			!Array.isArray(detail.json) &&
 			Object.keys(detail.json).length === 0)
 	) {
-		return { samples: null, failure: null, unreadable: false };
+		return { samples: null, failure: null };
 	}
 	const samples = heartRateSamples(detail.json, row.id);
 	if (samples === "unreadable") {
 		// A shape the connector cannot read is the connector's to fix: a re-read repeats it, so it
 		// is reported but does not hold the cursor.
-		run.issues.training_sessions.add(SAMPLES_SHAPE);
-		return { samples: null, failure: null, unreadable: false };
+		return { samples: null, failure: null, missing: SAMPLES_SHAPE };
 	}
-	return { samples, failure: null, unreadable: false };
+	return { samples, failure: null };
 }
 
-/** Says which sessions shipped without heart rate samples although they recorded some. */
+/** Says why sessions that recorded heart rate have no samples from this run. */
 async function reportHeartRate(run: Run): Promise<void> {
 	if (run.issues.training_sessions.has(SAMPLES_SHAPE)) {
 		await run.ctx.emit({
 			type: "PROGRESS",
 			stream: "training_sessions",
 			message:
-				"Some heart rate samples were not in the shape expected; those sessions were saved without them.",
+				"Some heart rate samples were not in the shape expected. New sessions were saved without them; sessions saved before were left as they are.",
 			count: 0,
 		});
 	}
@@ -970,7 +1067,7 @@ async function reportHeartRate(run: Run): Promise<void> {
 			type: "PROGRESS",
 			stream: "training_sessions",
 			message:
-				"Polar did not answer for some heart rate samples; those sessions were saved without them and are read again on the next run.",
+				"Polar did not answer for some heart rate samples. New sessions were saved without them; sessions saved before were left as they are.",
 			count: 0,
 		});
 	}
@@ -989,10 +1086,10 @@ async function readTraining(
 		trainingHistoryRequest(run.user, w),
 		p,
 	);
-	if (!list.ok) return { failure: list, unreadable: 0 };
+	if (!list.ok) return { failure: list, missed: [] };
 	const rows = trainingHistoryRows(list.json);
-	if (rows === null) return { failure: unreadableAnswer(), unreadable: 0 };
-	let unreadable = 0;
+	if (rows === null) return { failure: unreadableAnswer(), missed: [] };
+	const missed: Missed[] = [];
 	const ordered = rows.map(parseTrainingRow);
 	const isPending = (row: TrainingHistoryRow | null) =>
 		row !== null && run.heartRatePending.has(row.id);
@@ -1003,7 +1100,7 @@ async function readTraining(
 		const start = row === null ? null : localTime(row.startDate);
 		if (row === null || start === null) {
 			run.issues.training_sessions.add("(source row)");
-			unreadable += 1;
+			missed.push({ day: w.from, holds: true });
 			continue;
 		}
 		// Held to the window asked for: a row dated outside it is left to its own window.
@@ -1027,13 +1124,21 @@ async function readTraining(
 		// not the JSON expected also ships the list fields, but counts as unreadable, so the window
 		// is read again and the stream reports it. Anything else stops the window.
 		if (!detail.ok && detail.reason !== "source_unreadable") {
-			return { failure: detail, unreadable };
+			return { failure: detail, missed };
 		}
+		const savedWhole = sentBefore(run, row.id, day);
+		if (savedWhole) run.sent.set(row.id, { id: row.id, day });
 		const summary = detail.ok ? parseTrainingSummary(detail.json) : null;
 		const summaryUnreadable =
 			!detail.ok || (detail.json !== null && summary === null);
-		if (summaryUnreadable)
+		if (summaryUnreadable) {
 			run.issues.training_sessions.add("(analysis summary)");
+			// Sent with the list fields only, it would empty what an earlier sync saved.
+			if (savedWhole) {
+				missed.push({ day, holds: true });
+				continue;
+			}
+		}
 		const hr = await readHeartRate(
 			run,
 			row,
@@ -1041,24 +1146,36 @@ async function readTraining(
 		);
 		if (hr.deferred) {
 			// Do not replace samples an earlier sync saved with a null value.
-			run.heartRatePending.set(row.id, { id: row.id, day });
+			run.heartRatePending.set(row.id, {
+				id: row.id,
+				day,
+				...(savedWhole ? { saved: true } : {}),
+			});
 			continue;
 		}
-		if (hr.failure) return { failure: hr.failure, unreadable };
-		if (hr.unreadable) run.issues.training_sessions.add(SAMPLES_UNANSWERED);
-		const undelivered = await deliver(
-			ctx,
-			"training_sessions",
-			trainingSessionRecord(row, summary, hr.samples),
-			run.issues.training_sessions,
-		);
-		if (undelivered || summaryUnreadable || hr.unreadable) unreadable += 1;
-		else {
+		if (hr.failure) return { failure: hr.failure, missed };
+		const holds = summaryUnreadable || hr.missing === SAMPLES_UNANSWERED;
+		if (hr.missing) {
+			run.issues.training_sessions.add(hr.missing);
+			missed.push({ day, holds });
+		} else if (summaryUnreadable) missed.push({ day, holds });
+		const undelivered =
+			!(hr.missing && savedWhole) &&
+			(await deliver(
+				ctx,
+				"training_sessions",
+				trainingSessionRecord(row, summary, hr.samples),
+				run.issues.training_sessions,
+			));
+		if (undelivered) {
+			if (!hr.missing && !summaryUnreadable) missed.push({ day, holds: true });
+		} else if (!holds) {
 			run.heartRateVisited.add(row.id);
 			run.heartRatePending.delete(row.id);
+			if (!hr.missing) run.sent.set(row.id, { id: row.id, day });
 		}
 	}
-	return { failure: null, unreadable };
+	return { failure: null, missed };
 }
 function inHeartRateGrant(run: Run, day: string): boolean {
 	const { since, until } = run.heartRateGrant;
@@ -1073,7 +1190,7 @@ async function revisitHeartRate(
 	run: Run,
 	walk: Walk,
 	maxWindows: number,
-): Promise<void> {
+): Promise<Failure | null> {
 	const byDay = new Map<string, Set<number>>();
 	for (const { id, day } of run.heartRatePending.values()) {
 		if (!inHeartRateGrant(run, day)) continue;
@@ -1088,31 +1205,30 @@ async function revisitHeartRate(
 			walk.progressed >= maxWindows ||
 			(run.p.now ?? Date.now)() >= run.heartRateDeadline
 		)
-			return;
+			return null;
 		const read = await readTraining(run, { from: day, to: day }, ids);
 		walk.progressed += 1;
-		walk.unreadable += read.unreadable;
-		if (read.failure) {
-			walk.failure = read.failure;
-			return;
-		}
+		for (const { day, holds } of read.missed)
+			walk.missed.push({ day, holds, readAgain: holds });
+		if (read.failure) return read.failure;
 	}
+	return null;
 }
 
 async function readActivity(run: Run, w: Window): Promise<WindowRead> {
 	const { ctx, p } = run;
 	await p.sleep(p.requestDelayMs);
 	const outcome = await fetchJson(ctx.page, activityRequest(w, run.today), p);
-	if (!outcome.ok) return { failure: outcome, unreadable: 0 };
+	if (!outcome.ok) return { failure: outcome, missed: [] };
 	const days = activityDays(outcome.json);
-	if (days === null) return { failure: unreadableAnswer(), unreadable: 0 };
-	let unreadable = 0;
+	if (days === null) return { failure: unreadableAnswer(), missed: [] };
+	const missed: Missed[] = [];
 	for (const [day, value] of Object.entries(days).sort(([a], [b]) =>
 		a < b ? -1 : 1,
 	)) {
 		if (!isDay(day)) {
 			run.issues.daily_activity.add("(day key)");
-			unreadable += 1;
+			missed.push({ day: w.from, holds: true });
 			continue;
 		}
 		if (!within(day, w)) continue;
@@ -1124,10 +1240,10 @@ async function readActivity(run: Run, w: Window): Promise<WindowRead> {
 				run.issues.daily_activity,
 			)
 		) {
-			unreadable += 1;
+			missed.push({ day, holds: true });
 		}
 	}
-	return { failure: null, unreadable };
+	return { failure: null, missed };
 }
 
 async function readRows(
@@ -1144,23 +1260,24 @@ async function readRows(
 		p,
 		{ notFoundIsEmpty: sleep ? false : "not_html" },
 	);
-	if (!outcome.ok) return { failure: outcome, unreadable: 0 };
-	if (outcome.json === null) return { failure: null, unreadable: 0 };
+	if (!outcome.ok) return { failure: outcome, missed: [] };
+	if (outcome.json === null) return { failure: null, missed: [] };
 	const rows = sleep ? sleepRows(outcome.json) : nightlyRows(outcome.json);
-	if (rows === null) return { failure: unreadableAnswer(), unreadable: 0 };
-	let unreadable = 0;
+	if (rows === null) return { failure: unreadableAnswer(), missed: [] };
+	const missed: Missed[] = [];
 	for (const row of rows) {
 		const date = rowDate(row);
 		if (date === null) {
 			run.issues[stream].add("(row date)");
-			unreadable += 1;
+			missed.push({ day: w.from, holds: true });
 			continue;
 		}
 		if (!within(date, w)) continue;
 		const built = sleep ? sleepRecord(row) : nightlyRechargeRecord(row);
-		if (await deliver(ctx, stream, built, run.issues[stream])) unreadable += 1;
+		if (await deliver(ctx, stream, built, run.issues[stream]))
+			missed.push({ day: date, holds: true });
 	}
-	return { failure: null, unreadable };
+	return { failure: null, missed };
 }
 
 function readWindow(
@@ -1177,25 +1294,25 @@ interface Walk {
 	failure: Failure | null;
 	deferred: boolean;
 	progressed: number;
-	unreadable: number;
+	/** The records not sent or not whole. `readAgain`: the position stays before them. */
+	missed: Array<Missed & { readAgain: boolean }>;
+	/** The windows of days read before that this run has not read again. */
+	unread: Set<Window>;
 	/** The cursor day an unreadable record held, for the one retry on the next run. */
 	heldAt?: string;
-	/** Windows with unreadable records that no longer hold their stretch (it was held last run). */
-	released: Array<{
-		kind: DaySegment["kind"];
-		to: string;
-		unreadable: number;
-	}>;
 }
 
-/** How many of a walk's unreadable records lie in days the next run does not read again. */
+/** How many of a walk's missed records lie in days the next run does not read again. */
 function passedFor(walk: Walk, cursor: Cursor | null): number {
 	if (cursor === null) return 0;
-	const readAgainFrom = addDays(cursor.next_day, -OVERLAP_DAYS);
-	return walk.released
-		.filter((w) => w.kind === "history" || w.to < readAgainFrom)
-		.reduce((sum, w) => sum + w.unreadable, 0);
+	const from = readAgainFrom(cursor);
+	return walk.missed.filter(({ day, readAgain }) => !readAgain && day < from)
+		.length;
 }
+
+/** Whether a failure would meet the next request too: a lost sign-in, or a rate limit. */
+const stopsStream = (failure: Failure): boolean =>
+	failure.reason === "sign_in_required" || failure.retryAfterMs !== undefined;
 
 /**
  * Reads a stream's stretches in order, each oldest first, at most maxWindowsPerRun windows in
@@ -1206,69 +1323,88 @@ function passedFor(walk: Walk, cursor: Cursor | null): number {
  * what reads and the other stretch still moves. A hold is retried once: with the stretch's
  * release (the previous run held at this same day), an unreadable record no longer holds it, so
  * one record Polar keeps serving in a shape the connector cannot read does not pin the stream.
- * `held_at` records a hold for that.
+ * `held_at` records a hold for that. Days read before hold nothing and stop nothing: a window of
+ * them that Polar refuses is reported and owed (`owed`), and the walk goes on, unless the sign-in
+ * was lost or Polar asked to wait.
  */
 async function walkStream(
 	run: Run,
 	stream: RangeStream,
 	cursor: Cursor,
 	segments: DaySegment[],
-	release: Record<DaySegment["kind"], boolean>,
+	release: { recent: boolean; history: boolean },
 ): Promise<Walk> {
 	const plan = PLANS[stream];
 	const walk: Walk = {
 		failure: null,
 		deferred: false,
 		progressed: 0,
-		unreadable: 0,
-		released: [],
+		missed: [],
+		unread: new Set(),
 	};
-	const held: Record<DaySegment["kind"], boolean> = {
-		recent: false,
-		history: false,
-	};
+	const stretches = segments.map(({ kind, from, to }) => ({
+		kind,
+		list: windows(from, to, plan.windowDays),
+	}));
+	for (const { kind, list } of stretches)
+		if (kind === "again") for (const w of list) walk.unread.add(w);
+	const held = { recent: false, history: false };
 	let returnedToPending = false;
-	for (const segment of segments) {
+	for (const segment of stretches) {
 		if (
 			stream === "training_sessions" &&
 			segment.kind === "history" &&
 			!returnedToPending
 		) {
-			await revisitHeartRate(run, walk, plan.maxWindowsPerRun);
+			const failure = await revisitHeartRate(run, walk, plan.maxWindowsPerRun);
 			returnedToPending = true;
-			if (walk.failure) return walk;
+			if (failure) {
+				walk.failure ??= failure;
+				return walk;
+			}
 		}
-		for (const w of windows(segment.from, segment.to, plan.windowDays)) {
+		for (const w of segment.list) {
 			if (walk.progressed >= plan.maxWindowsPerRun) {
 				walk.deferred = true;
 				return walk;
 			}
 			const read = await readWindow(run, stream, w);
-			walk.unreadable += read.unreadable;
+			if (segment.kind === "again") {
+				for (const record of read.missed)
+					walk.missed.push({ ...record, readAgain: read.failure !== null });
+				if (read.failure === null) {
+					walk.progressed += 1;
+					walk.unread.delete(w);
+				} else if (stopsStream(read.failure)) {
+					walk.failure ??= read.failure;
+					return walk;
+				} else {
+					walk.failure ??= {
+						...read.failure,
+						message:
+							"Your newest Polar days are saved. Some older days could not be read again; the next sync tries them again.",
+					};
+				}
+				continue;
+			}
+			const holds = read.missed.some((record) => record.holds);
+			if (holds && !release[segment.kind]) held[segment.kind] = true;
+			for (const record of read.missed)
+				walk.missed.push({
+					...record,
+					readAgain: held[segment.kind] || read.failure !== null,
+				});
 			if (read.failure) {
-				walk.failure = read.failure;
+				walk.failure ??= read.failure;
 				return walk;
 			}
 			walk.progressed += 1;
-			if (read.unreadable > 0 && release[segment.kind]) {
-				walk.released.push({
-					kind: segment.kind,
-					to: w.to,
-					unreadable: read.unreadable,
-				});
-			} else if (read.unreadable > 0) {
+			if (held[segment.kind]) {
 				const heldDay =
 					segment.kind === "recent" ? cursor.next_day : cursor.history_day;
-				if (
-					!held[segment.kind] &&
-					walk.heldAt === undefined &&
-					heldDay !== undefined
-				) {
-					walk.heldAt = heldDay;
-				}
-				held[segment.kind] = true;
+				if (heldDay !== undefined) walk.heldAt ??= heldDay;
+				continue;
 			}
-			if (held[segment.kind]) continue;
 			if (segment.kind === "recent") {
 				if (w.from <= cursor.next_day && w.to >= cursor.next_day) {
 					cursor.next_day = addDays(w.to, 1);
@@ -1289,7 +1425,7 @@ async function walkStream(
 		}
 	}
 	if (stream === "training_sessions" && !returnedToPending) {
-		await revisitHeartRate(run, walk, plan.maxWindowsPerRun);
+		walk.failure ??= await revisitHeartRate(run, walk, plan.maxWindowsPerRun);
 	}
 	return walk;
 }
@@ -1298,6 +1434,25 @@ async function walkStream(
 function markHold(cursor: Cursor, walk: Walk): void {
 	if (walk.heldAt !== undefined) cursor.held_at = walk.heldAt;
 	else delete cursor.held_at;
+}
+
+/** After a walk: the days not read again stay owed, as far as the next run would not reach them. */
+function markOwed(cursor: Cursor, walk: Walk, segments: DaySegment[]): void {
+	const from = readAgainFrom(cursor);
+	const notAsked = (cursor.owed ?? []).filter(
+		(w) =>
+			!segments.some(
+				(segment) =>
+					segment.kind === "again" &&
+					w.from >= segment.from &&
+					w.to <= segment.to,
+			),
+	);
+	const owed = joined([...notAsked, ...walk.unread])
+		.filter((w) => w.from < from)
+		.map((w) => (w.to < from ? w : { from: w.from, to: addDays(from, -1) }));
+	if (owed.length > 0) cursor.owed = owed;
+	else delete cursor.owed;
 }
 
 /**
@@ -1313,28 +1468,29 @@ async function finish(
 	issues: Set<string>,
 	samplesPending = false,
 ): Promise<void> {
-	if (walk.unreadable > 0) {
+	const unreadable = walk.missed.length;
+	if (unreadable > 0) {
 		await ctx.emit({
 			type: "PROGRESS",
 			stream,
-			count: walk.unreadable,
-			message: `${walk.unreadable} record(s) unreadable.`,
+			count: unreadable,
+			message: `${unreadable} record(s) unreadable.`,
 		});
 	}
 	const deferredTraining = stream === "training_sessions" && walk.deferred;
 	const reason: Reason | null = walk.failure
 		? walk.failure.reason
-		: walk.unreadable > 0
+		: unreadable > 0
 			? "source_unreadable"
 			: walk.deferred && !deferredTraining
 				? "source_limit_reached"
 				: null;
 	if (reason) {
 		const passed = passedFor(walk, cursor);
-		const unreadableMessage = `${walk.unreadable} record(s) were not in the shape expected and were not saved in full; ${
+		const unreadableMessage = `${unreadable} record(s) were not in the shape expected and were not saved in full; ${
 			passed === 0
 				? "their days are read again on the next run."
-				: `the days of ${passed} of them were read twice and are now skipped. A full refresh reads them again.`
+				: `${passed} of them are now skipped. A full refresh reads them again.`
 		}`;
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -1343,13 +1499,13 @@ async function finish(
 			recovery_hint: hintFor(reason),
 			message:
 				walk.failure?.message ??
-				(walk.unreadable > 0
+				(unreadable > 0
 					? unreadableMessage
 					: "Read as much as one run allows; the next run continues from the saved day."),
 			...(issues.size > 0
 				? {
 						diagnostics: {
-							unreadable: walk.unreadable,
+							unreadable,
 							fields: [...issues].sort().slice(0, 20),
 						},
 					}
@@ -1359,7 +1515,7 @@ async function finish(
 	if (
 		(deferredTraining || samplesPending) &&
 		!walk.failure &&
-		walk.unreadable === 0
+		unreadable === 0
 	) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -1411,26 +1567,29 @@ export async function collectPolarFlow(
 		heartRatePending: new Map(),
 		heartRateVisited: new Set(),
 		heartRateGrant: {},
+		before: {},
+		sent: new Map(),
 	};
 	for (const stream of streams) {
 		const empty: Walk = {
 			failure: stop,
 			deferred: false,
 			progressed: 0,
-			unreadable: 0,
-			released: [],
+			missed: [],
+			unread: new Set(),
 		};
 		if (stream === "profile") {
 			if (!stop && me.ok) {
-				empty.unreadable = (await deliver(
+				const undelivered = await deliver(
 					ctx,
 					"profile",
 					profileRecord(me.json),
 					issues.profile,
-				))
-					? 1
-					: 0;
-				if (empty.unreadable > 0) empty.failure = unreadableAnswer();
+				);
+				if (undelivered) {
+					empty.missed.push({ day: today, holds: true, readAgain: true });
+					empty.failure = unreadableAnswer();
+				}
 			}
 			await finish(ctx, stream, empty, null, issues.profile);
 			continue;
@@ -1439,6 +1598,8 @@ export async function collectPolarFlow(
 		const range = grantDays(ctx.requested.get(stream)?.time_range);
 		if (stream === "training_sessions") {
 			run.heartRateGrant = range;
+			run.before = prev;
+			run.sent = new Map((prev.sent ?? []).map((entry) => [entry.id, entry]));
 			run.heartRatePending = new Map(
 				(prev.heart_rate_pending ?? []).map((entry) => [entry.id, entry]),
 			);
@@ -1473,14 +1634,19 @@ export async function collectPolarFlow(
 					planned.segments,
 					release,
 				);
-		if (!stop) markHold(planned.cursor, walk);
+		if (!stop) {
+			markHold(planned.cursor, walk);
+			markOwed(planned.cursor, walk, planned.segments);
+		}
 		let samplesPending = false;
 		let saved = planned.cursor;
 		if (stream === "training_sessions") {
 			await reportHeartRate(run);
 			const incompleteRescan =
 				rescanTraining &&
-				(walk.failure || walk.unreadable > 0 || planned.segments.length === 0);
+				(walk.failure ||
+					walk.missed.some(({ holds }) => holds) ||
+					planned.segments.length === 0);
 			if (
 				incompleteRescan &&
 				prev.floor !== undefined &&
@@ -1491,19 +1657,23 @@ export async function collectPolarFlow(
 			} else if (!incompleteRescan) {
 				saved.heart_rate_version = 1;
 			}
+			// A position from before `sent` keeps its rule until the days read again were all read.
+			if (
+				prev.sent !== undefined ||
+				prev.next_day === undefined ||
+				(!walk.failure && walk.unread.size === 0)
+			) {
+				const from = readAgainFrom(saved);
+				saved.sent = [...run.sent.values()].filter(
+					({ day }) => day >= from || !covers(saved, day),
+				);
+			}
 			const pending = [...run.heartRatePending.values()];
 			if (pending.length > 0) saved.heart_rate_pending = pending;
 			else delete saved.heart_rate_pending;
 			samplesPending = pending.some(({ day }) => inHeartRateGrant(run, day));
 		}
-		await finish(
-			ctx,
-			stream,
-			walk,
-			saved,
-			issues[stream],
-			samplesPending,
-		);
+		await finish(ctx, stream, walk, saved, issues[stream], samplesPending);
 		if (walk.failure?.reason === "sign_in_required") stop = walk.failure;
 	}
 }
