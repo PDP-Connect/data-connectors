@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import test from "node:test";
 import {
 	checkManifest,
@@ -434,8 +434,9 @@ test("no-HTTP reasons support one-line block, multi-line block and line comments
 });
 
 test("JSON no-HTTP note only qualifies UNKNOWN and PASS mock mutation findings", () => {
-	const directory = mkdtempSync(join(connectorsDir, "conformance-no-http-"));
-	const connector = basename(directory);
+	// Outside connectors/: other test files list that folder at the same time.
+	const directory = mkdtempSync(join(tmpdir(), "conformance-no-http-"));
+	const connector = relative(connectorsDir, directory);
 	try {
 		writeFileSync(
 			join(directory, "index.ts"),
