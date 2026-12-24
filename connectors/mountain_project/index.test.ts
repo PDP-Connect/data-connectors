@@ -271,7 +271,7 @@ test("a second run over an unchanged account re-emits nothing but still proves e
 	);
 });
 
-test("a second run emits only the changed record and drops a removed one from the cursor", async () => {
+test("a second run emits only the changed record and deletes a removed one", async () => {
 	const first = harness(fakePage({}), ["ticks", "saved_routes"]);
 	await collectMountainProject(first.ctx, { requestDelayMs: 0 });
 	const prior = stateAfter(first);
@@ -304,13 +304,118 @@ test("a second run emits only the changed record and drops a removed one from th
 	await collectMountainProject(second.ctx, { requestDelayMs: 0 });
 
 	assert.deepEqual(
-		second.records.map((r) => [r.stream, r.data.id]),
-		[["ticks", "105700001:2026-10-04:2"]],
+		second.records.map((r) => [r.stream, r.data.id, r.data.deleted]),
+		[
+			["ticks", "105700001:2026-10-04:2", undefined],
+			["saved_routes", "105700102", true],
+		],
 	);
 	assert.equal(second.records[0]?.data.notes, "Warm-up lap, felt stiff.");
 	const after = stateAfter(second);
 	assert.deepEqual(fingerprintIds(after, "saved_routes"), ["105700101"]);
 	assert.equal(fingerprintIds(after, "ticks").length, 7);
+});
+
+/** The signed-in site with this tick export; the profile counts `count` ticks. */
+const siteWithTicks = (ticks: string, count = 7) =>
+	fakePage({
+		route: (path) =>
+			path === `/user/${USER_ID}`
+				? html(
+						PROFILE_HTML.replace("View All 7", `View All ${count}`),
+						`${ORIGIN}${PROFILE_PATH}`,
+					)
+				: path.includes("/tick-export")
+					? csv(ticks, `${ORIGIN}${path}`)
+					: signedInSite(path),
+	});
+const tickIds = (h: Harness) =>
+	of(h, "ticks").map((r) => [r.data.id, r.data.date, r.data.deleted === true]);
+
+test("a tick moved to another day replaces the old one instead of adding a climb", async () => {
+	const first = harness(fakePage({}), ["ticks"]);
+	await collectMountainProject(first.ctx, { requestDelayMs: 0 });
+	const moved = TICK_CSV.replace("2025-07-01", "2025-07-02");
+	const second = harness(siteWithTicks(moved), ["ticks"], stateAfter(first));
+	await collectMountainProject(second.ctx, { requestDelayMs: 0 });
+	assert.deepEqual(tickIds(second), [
+		["105700005:2025-07-02:1", "2025-07-02", false],
+		["105700005:2025-07-01:1", "2025-07-01", true],
+	]);
+	const third = harness(siteWithTicks(moved), ["ticks"], stateAfter(second));
+	await collectMountainProject(third.ctx, { requestDelayMs: 0 });
+	assert.deepEqual(tickIds(third), [], "a delete is sent once");
+});
+
+test("one of three same-day ticks removed leaves two climbs", async () => {
+	const first = harness(fakePage({}), ["ticks"]);
+	await collectMountainProject(first.ctx, { requestDelayMs: 0 });
+	const lines = TICK_CSV.split("\n");
+	const at = lines.findIndex((line) => line.includes("Warm-up lap."));
+	assert.ok(at > 0);
+	const fewer = lines.filter((_line, index) => index !== at).join("\n");
+	const second = harness(siteWithTicks(fewer, 6), ["ticks"], stateAfter(first));
+	await collectMountainProject(second.ctx, { requestDelayMs: 0 });
+	assert.deepEqual(
+		tickIds(second).filter(([, , deleted]) => deleted),
+		[["105700001:2026-10-04:3", "2026-10-04", true]],
+	);
+});
+
+test("nothing is deleted without the profile's count, and the delete follows later", async () => {
+	const first = harness(fakePage({}), ["ticks"]);
+	await collectMountainProject(first.ctx, { requestDelayMs: 0 });
+	const empty = `${TICK_CSV.split("\n")[0]}\n`;
+	const uncounted = harness(
+		fakePage({
+			route: (path) =>
+				path === `/user/${USER_ID}`
+					? html("", `${ORIGIN}${PROFILE_PATH}`, 500)
+					: csv(empty, `${ORIGIN}${path}`),
+		}),
+		["ticks"],
+		stateAfter(first),
+	);
+	await collectMountainProject(uncounted.ctx, { requestDelayMs: 0 });
+	assert.deepEqual(tickIds(uncounted), []);
+	const counted = harness(
+		siteWithTicks(empty, 0),
+		["ticks"],
+		stateAfter(uncounted),
+	);
+	await collectMountainProject(counted.ctx, { requestDelayMs: 0 });
+	assert.equal(tickIds(counted).filter(([, , deleted]) => deleted).length, 7);
+});
+
+test("signing in to another account deletes nothing of the first one", async () => {
+	const first = harness(fakePage({}), ["ticks"]);
+	await collectMountainProject(first.ctx, { requestDelayMs: 0 });
+	const state = stateAfter(first) as { ticks: Record<string, unknown> };
+	const other = {
+		ticks: { ...state.ticks, user_id: "999000000002" },
+	};
+	const moved = TICK_CSV.replace("2025-07-01", "2025-07-02");
+	const second = harness(siteWithTicks(moved), ["ticks"], other);
+	await collectMountainProject(second.ctx, { requestDelayMs: 0 });
+	assert.deepEqual(tickIds(second), [
+		["105700005:2025-07-02:1", "2025-07-02", false],
+	]);
+	const third = harness(siteWithTicks(moved), ["ticks"], stateAfter(second));
+	await collectMountainProject(third.ctx, { requestDelayMs: 0 });
+	assert.deepEqual(tickIds(third), []);
+});
+
+test("a tick outside a narrower range is still in the list and is not deleted", async () => {
+	const first = harness(fakePage({}), ["ticks"]);
+	await collectMountainProject(first.ctx, { requestDelayMs: 0 });
+	const second = harness(fakePage({}), ["ticks"], stateAfter(first));
+	second.ctx.isRecordSelected = (_stream, data) =>
+		String(data.date) >= "2026-01-01";
+	await collectMountainProject(second.ctx, { requestDelayMs: 0 });
+	assert.deepEqual(
+		of(second, "ticks").filter((r) => r.data.deleted === true),
+		[],
+	);
 });
 
 test("a record outside the selected range is not fingerprinted, so widening the range later emits it", async () => {

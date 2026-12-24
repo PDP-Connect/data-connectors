@@ -524,9 +524,12 @@ async function emitInventory(
 		unreadable: number;
 		duplicates: number;
 		expectedCount: number | null;
+		userId: string;
 	},
 ): Promise<void> {
-	const cursor = openFingerprintCursor(ctx.state?.[stream]);
+	const prior = ctx.state?.[stream] as { user_id?: unknown } | undefined;
+	const cursor = openFingerprintCursor(prior);
+	const saved = Object.keys(cursor.toState());
 	let considered = 0;
 	let invalid = 0;
 	let emitted = 0;
@@ -591,13 +594,31 @@ async function emitInventory(
 		return;
 	}
 	await ctx.emit(buildFullScanCoverageMessage(stream, considered));
-	// The list is whole: an id it no longer carries is gone from the source.
-	cursor.dropUnseenIds();
+	// A saved record the whole list no longer carries was removed on Mountain
+	// Project, or its tick was moved to another day and now has another id.
+	// Only the same account's list can show that, and only one that matches the
+	// profile's own count; without the count the ids are kept for the next run.
+	const listed = new Set(
+		records.map((record) => (record as { id: string }).id),
+	);
+	const gone =
+		prior?.user_id === details.userId
+			? saved.filter((id) => !listed.has(id))
+			: [];
+	if (gone.length === 0 || details.expectedCount !== null) {
+		for (const id of gone) {
+			// The runtime needs the date to match a delete to the selected range.
+			const date = stream === TICKS ? { date: id.split(":")[1] } : {};
+			await ctx.emitRecord(stream, { id, ...date, deleted: true });
+		}
+		cursor.dropUnseenIds();
+	}
 	await ctx.emit({
 		type: "STATE",
 		stream,
 		cursor: {
 			full_scan_at: nowIso(),
+			user_id: details.userId,
 			rows: details.rows,
 			fingerprints: cursor.toState(),
 		},
@@ -712,6 +733,7 @@ export async function collectMountainProject(
 					unreadable: built.unreadable,
 					duplicates: 0,
 					expectedCount: profile?.tick_count ?? null,
+					userId,
 				});
 			}
 		}
@@ -743,6 +765,7 @@ export async function collectMountainProject(
 					unreadable: built.unreadable,
 					duplicates: built.duplicates,
 					expectedCount: profile?.todo_count ?? null,
+					userId,
 				});
 			}
 		}
@@ -753,6 +776,7 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "mountain_project",
 		validateRecord,
+		isTombstone: (_stream, data) => data.deleted === true,
 		retryablePattern:
 			/mountain_project_(?:rate_limited|server_error|network_error|interrupted)|fetch failed/i,
 		browser: { profileName: "mountain_project" },

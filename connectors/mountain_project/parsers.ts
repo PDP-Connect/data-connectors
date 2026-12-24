@@ -286,8 +286,8 @@ export interface BuiltRecords<T> {
  * in export order (`<route_id>:<date>:<n>`, n from 1). The export lists the
  * newest tick first, so two ticks of the same route on the same day swap or
  * shift keys when one is added or deleted; that is the limit of what the
- * export identifies, and the fingerprint gate in index.ts re-emits the rows
- * whose content moved.
+ * export identifies. The fingerprint gate in index.ts re-emits the rows whose
+ * content moved, and deletes an id the whole list no longer has.
  */
 export function buildTickRecords(
 	rows: ReadonlyArray<Record<string, string>>,
