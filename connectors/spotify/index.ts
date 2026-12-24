@@ -159,12 +159,20 @@ interface SpotifyProfile {
 export interface BrowserData {
 	playlistRevisionUnproven?: boolean;
 	/**
-	 * Library rows the connector cannot map (folders and row types it does not
-	 * know). They are skipped, not failed, and count as uncovered in the
+	 * Library rows the connector cannot map (folders it could not open and row
+	 * types it does not know). They are skipped, not failed, and count as uncovered in the
 	 * playlists and playlist_items coverage. `types` maps a bounded GraphQL type
 	 * name to its row count; it never carries a URI or other row content.
 	 */
 	librarySkipped?: { count: number; types: Record<string, number> };
+	/**
+	 * The playlists came from the flattened library list, because the default
+	 * list has folders. The rows and counts are real, but that every folder was
+	 * opened is Spotify's behavior, not something the response states. So the
+	 * playlists and playlist_items reads save no full-scan checkpoint and make
+	 * no whole-stream claim.
+	 */
+	libraryFoldersFlattened?: true;
 	/**
 	 * Playlist rows whose `__typename` the connector does not map. Each is
 	 * skipped and counted as an uncovered playlist_items row instead of failing
@@ -200,12 +208,13 @@ export interface BrowserData {
 	/** Isolated streams that failed in the page; their rows are dropped. */
 	streamFailures?: Partial<Record<SpotifyIsolatedStream, SpotifyStreamFailure>>;
 	/**
-	 * Ranked lists read to Spotify's own total in every time window (a total
-	 * of at most 100, every row returned). Nothing lies beyond the request
-	 * bound, so the list is complete, not capped; with a total of 0 it
-	 * exports as "collected, none".
+	 * Ranked lists read to Spotify's own total in every time window, every row
+	 * returned. The list is complete; with a total of 0 it exports as
+	 * "collected, none".
 	 */
 	topProvenComplete?: Partial<Record<"top_artists" | "top_tracks", { rows: number; total: number }>>;
+	/** Why a ranked list ended before Spotify's total. Its earlier rows are kept. */
+	topStopped?: Partial<Record<"top_artists" | "top_tracks", string>>;
 	diagnostics?: SpotifyCollectorDiagnostics;
 }
 
@@ -1872,9 +1881,13 @@ export const spotifyPageCollector = async (
 
 		if (wanted.has("playlists") || wanted.has("playlist_items")) {
 			try {
-			const playlistUris: string[] = [];
 			let playlistRowSkippedCount = 0;
 			const playlistRowSkippedTypes: Record<string, number> = {};
+			// One walk of the library list to Spotify's own total. `flatten`
+			// asks for every row as itself, including the rows inside folders.
+			const readLibrary = async (flatten: boolean) => {
+			const playlistUris: string[] = [];
+			let folderCount = 0;
 			let libraryOffset = 0;
 			const libraryLimit = 200;
 			const libraryPageSignatures = new Set<string>();
@@ -1894,10 +1907,10 @@ export const spotifyPageCollector = async (
 					features: ["LIKED_SONGS", "YOUR_EPISODES"],
 					limit: libraryLimit,
 					offset: libraryOffset,
-					flatten: false,
+					flatten,
 					expandedFolders: [],
 					folderUri: null,
-					includeFoldersWhenFlattening: true,
+					includeFoldersWhenFlattening: !flatten,
 					withCuration: false,
 				});
 				const library = libData?.data?.me?.libraryV3;
@@ -1950,11 +1963,12 @@ export const spotifyPageCollector = async (
 						"PreRelease",
 					];
 					if (!supportedLibraryTypes.includes(typeName)) {
-						// A folder (its playlists are not traversed) or a row type this
-						// connector does not know. It may hide playlists, so it is a
+						// A folder row (its playlists are not in this list) or a row type
+						// this connector does not know. It may hide playlists, so it is a
 						// coverage gap, not a failure: skip it and count it. Only a
 						// bounded GraphQL type name is kept, never row content.
 						librarySkippedCount += 1;
+						if (typeName === "Folder") folderCount += 1;
 						const knownSkippedTypes = Object.keys(librarySkippedTypes);
 						const typeLabel = !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(typeName)
 							? "unparseable"
@@ -2033,6 +2047,35 @@ export const spotifyPageCollector = async (
 			) {
 				throw new Error("spotify_library_count_mismatch");
 			}
+			return {
+				playlistUris, folderCount, libraryOffset, libraryPageCount, libraryRawCount,
+				libraryExpectedCount, libraryTerminal, librarySkippedCount, librarySkippedTypes,
+			};
+			};
+			let library = await readLibrary(false);
+			let foldersFlattened = false;
+			if (library.folderCount > 0) {
+				// The default list names a folder but not the playlists in it. The
+				// same request with `flatten` lists them. Use that list only when it
+				// was read to its own total, has no folder row left, still holds every
+				// playlist of the first list, and adds some. Otherwise nothing shows
+				// that the folders were opened, and their rows stay a counted gap.
+				const flat = await readLibrary(true).catch(() => null);
+				const flatUris = new Set(flat?.playlistUris);
+				if (
+					flat && flat.folderCount === 0 &&
+					flat.playlistUris.length > library.playlistUris.length &&
+					library.playlistUris.every((uri) => flatUris.has(uri))
+				) {
+					library = flat;
+					foldersFlattened = true;
+				}
+			}
+			const {
+				playlistUris, libraryOffset, libraryPageCount, libraryRawCount,
+				libraryExpectedCount, libraryTerminal, librarySkippedCount, librarySkippedTypes,
+			} = library;
+			if (foldersFlattened) result.libraryFoldersFlattened = true;
 			const libraryProof: SpotifyEndEvidence = {
 				stream: wanted.has("playlists") ? "playlists" : "playlist_items",
 				operation: "libraryV3",
@@ -2510,6 +2553,7 @@ export const spotifyPageCollector = async (
 				delete result.sourceCounts.playlists;
 				delete result.sourceCounts.playlist_items;
 				delete result.librarySkipped;
+				delete result.libraryFoldersFlattened;
 				delete result.playlistRowsSkipped;
 				if (revision) result.playlistRevisionUnproven = true;
 				else {
@@ -2891,60 +2935,63 @@ export const spotifyPageCollector = async (
 
 		if (wanted.has("top_artists") || wanted.has("top_tracks")) {
 			const pageSize = 50;
-			const maxItems = 100;
+			// A stop for a total that never ends: 40 pages are 2,000 rows in one
+			// window. A ranking past it is reported unfinished.
+			const maxPages = 40;
 			for (const stream of ["top_artists", "top_tracks"] as const) {
 				if (!wanted.has(stream) || result.streamFailures?.[stream]) continue;
+				const key = stream === "top_artists" ? "topArtists" : "topTracks";
 				const pages = stream === "top_artists" ? result.top_artist_pages : result.top_track_pages;
+				// A page Spotify refuses or cuts short ends the read. The pages
+				// before it hold valid rows, so they stay, and the ranking is
+				// reported unfinished. Only a ranking with no page at all fails.
+				let firstStop: unknown = null;
 				try {
-			for (const timeRange of ["SHORT_TERM", "LONG_TERM"] as const) {
-				{
-					const key = stream === "top_artists" ? "topArtists" : "topTracks";
-					const seenPages = new Set<string>();
-					let offset = 0;
-					let expectedTotal: number | null = null;
-					while (offset < maxItems) {
-						const limit = Math.min(pageSize, maxItems - offset);
-						const data = await gql("userTopContent", {
-							includeTopArtists: stream === "top_artists",
-							topArtistsInput: { offset, limit, sortBy: "AFFINITY", timeRange },
-							includeTopTracks: stream === "top_tracks",
-							topTracksInput: { offset, limit, sortBy: "AFFINITY", timeRange },
-						});
-						const page = data?.data?.me?.profile?.[key];
-						const items = page?.items;
-						const total = count(page?.totalCount);
-						if (!Array.isArray(items) || total === null) {
-							throw new Error(`spotify_top_content_${stream}_malformed`);
-						}
-						if (expectedTotal !== null && total !== expectedTotal) {
-							throw new Error(`spotify_top_content_${stream}_count_changed`);
-						}
-						expectedTotal = total;
-						if (items.length > limit || items.length > Math.max(0, total - offset)) {
-							throw new Error(`spotify_top_content_${stream}_invalid_page_size`);
-						}
-						const signature = pageSignature(items);
-						if (items.length > 0 && seenPages.has(signature)) {
-							throw new Error(`spotify_top_content_${stream}_pagination_no_progress`);
-						}
-						seenPages.add(signature);
-						pages.push({ timeRange, payload: data });
-						const nextOffset = offset + items.length;
-						if (nextOffset >= total || nextOffset >= maxItems) break;
-						if (items.length === 0) {
-							throw new Error(`spotify_top_content_${stream}_pagination_stalled`);
-						}
-						if (nextOffset <= offset) {
-							throw new Error(`spotify_top_content_${stream}_pagination_no_progress`);
-						}
-						offset = nextOffset;
+					for (const timeRange of ["SHORT_TERM", "LONG_TERM"] as const) {
+						const seenPages = new Set<string>();
+						let offset = 0;
+						let expectedTotal: number | null = null;
+						// Page until Spotify's own total: that total, not a local
+						// bound, is the end of the ranking.
+						const stop = async (): Promise<string | null> => {
+							while (seenPages.size < maxPages) {
+								const data = await gql("userTopContent", {
+									includeTopArtists: stream === "top_artists",
+									topArtistsInput: { offset, limit: pageSize, sortBy: "AFFINITY", timeRange },
+									includeTopTracks: stream === "top_tracks",
+									topTracksInput: { offset, limit: pageSize, sortBy: "AFFINITY", timeRange },
+								});
+								const page = data?.data?.me?.profile?.[key];
+								const items = page?.items;
+								const total = count(page?.totalCount);
+								if (!Array.isArray(items) || total === null) return "malformed";
+								if (expectedTotal !== null && total !== expectedTotal) return "count_changed";
+								expectedTotal = total;
+								if (items.length > pageSize || items.length > Math.max(0, total - offset)) return "invalid_page_size";
+								const signature = pageSignature(items);
+								if (items.length > 0 && seenPages.has(signature)) return "pagination_no_progress";
+								seenPages.add(signature);
+								pages.push({ timeRange, payload: data });
+								offset += items.length;
+								if (offset >= total) return null;
+								if (items.length === 0) return "pagination_stalled";
+							}
+							return "page_limit";
+						};
+						const reason = await stop();
+						if (reason) firstStop ??= new Error(`spotify_top_content_${stream}_${reason}`);
 					}
-				}
-			}
 				} catch (error) {
-					pages.splice(0);
-					failStream(stream, error);
+					firstStop ??= error;
 				}
+				if (firstStop === null) continue;
+				failStream(stream, firstStop);
+				if (pages.length === 0) continue;
+				result.topStopped = {
+					...result.topStopped,
+					[stream]: result.streamFailures?.[stream]?.code ?? "spotify_stream_failed",
+				};
+				delete result.streamFailures?.[stream];
 			}
 		}
 
@@ -3169,6 +3216,8 @@ async function collectSpotifyWebDataObserved(
 			const failure = again?.streamFailures?.[stream];
 			if (again && !failure) {
 				delete evaluated.streamFailures[stream];
+				const stopped = again.topStopped?.[stream];
+				if (stopped) evaluated.topStopped = { ...evaluated.topStopped, [stream]: stopped };
 				if (stream === "top_artists") evaluated.top_artist_pages = again.top_artist_pages ?? [];
 				else evaluated.top_track_pages = again.top_track_pages ?? [];
 			} else if (failure) {
@@ -3220,9 +3269,14 @@ async function collectSpotifyWebDataObserved(
 				counts.covered += parsed.rows.length;
 				const key = stream === "top_artists" ? "topArtists" : "topTracks";
 				// parseTopRows has already proven the total is the same on every
-				// page. A total above the 100-row bound leaves rows unread.
+				// page. The window is complete only when every row it reported was read.
 				const windowTotal = readPath(payloads[0], "data", "me", "profile", key, "totalCount");
-				if (typeof windowTotal !== "number" || parsed.considered !== windowTotal) {
+				if (
+					typeof windowTotal !== "number" ||
+					parsed.considered !== windowTotal ||
+					parsed.rows.length !== windowTotal ||
+					parsed.withheld !== 0
+				) {
 					windowsComplete = false;
 				} else {
 					total += windowTotal;
@@ -3232,7 +3286,7 @@ async function collectSpotifyWebDataObserved(
 			evaluated.sourceCounts[stream] = counts;
 			if (windowsComplete) {
 				evaluated.topProvenComplete ??= {};
-				evaluated.topProvenComplete[stream] = { rows: counts.considered, total };
+				evaluated.topProvenComplete[stream] = { rows: counts.covered, total };
 			}
 		} catch (error) {
 			evaluated[stream] = [];
@@ -3633,9 +3687,9 @@ export async function spotifyCollect({
 			counts,
 			emit,
 			emitRecord,
-			proven && !rowsSkipped,
+			proven && !rowsSkipped && !data.libraryFoldersFlattened,
 		);
-		if (proven) {
+		if (proven && !data.libraryFoldersFlattened) {
 			await fullScanState(stream, proof);
 		}
 		if (librarySkipped) {
@@ -3644,7 +3698,7 @@ export async function spotifyCollect({
 				stream,
 				reason: "spotify_library_rows_unsupported",
 				message:
-					"Some library entries (folders or entry types this connector does not read yet) were skipped, so playlists inside them may be missing.",
+					"Some library entries (folders that could not be opened, or entry types this connector does not read yet) were skipped, so playlists inside them may be missing.",
 				recovery_hint: {
 					action: "retry_on_connector_upgrade",
 					retryable: false,
@@ -3730,7 +3784,8 @@ export async function spotifyCollect({
 				stream,
 				reason: "spotify_source_row_unavailable",
 				message: "One or more rows had unavailable mapped fields; each affected row was withheld whole.",
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				// Spotify returns the same row next time, so a retry reads nothing new.
+				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
 			});
 		}
 		if (stream === "recently_played_contexts") {
@@ -3776,10 +3831,9 @@ export async function spotifyCollect({
 				message: "Spotify did not provide a request-bound terminal boundary; no checkpoint was saved.",
 				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
 			});
-		} else if (data.topProvenComplete?.[stream]) {
-			// Every window was read to Spotify's own total (at most 100): no
-			// row is beyond the request bound, so the ranking is complete,
-			// whether it holds 0 rows or 40. The checkpoint is what lets
+		} else if (data.topProvenComplete?.[stream] && counts.covered === counts.considered) {
+			// Every window was read to Spotify's own total, whatever it is, so
+			// the ranking is complete, whether it holds 0 rows or 400. The checkpoint is what lets
 			// PageShim and RSS export it as collected instead of degraded (or,
 			// when empty, omitted). Until 0.1.58 only a total of 0 counted, so
 			// every short ranking was reported capped and the run partial.
@@ -3798,13 +3852,19 @@ export async function spotifyCollect({
 					},
 				},
 			});
-		} else {
+		} else if (data.topStopped?.[stream] || counts.covered === counts.considered) {
+			// The rows read before the stop are exported above. Every sync reads
+			// the ranking from its first row, so there is no work for a host to
+			// resume: a retryable hint would hold the whole import as unfinished.
 			await emit({
 				type: "SKIP_RESULT",
 				stream,
-				reason: "spotify_ranked_list_capped",
-				message: "The connector requests at most 100 ranking rows per time window; rows beyond that bound are unobserved, so no full-scan state was saved.",
+				reason: "spotify_ranked_list_incomplete",
+				message: "Spotify did not return this whole ranking. The entries it returned were saved.",
 				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+				diagnostics: {
+					source_reason: data.topStopped?.[stream] ?? "spotify_top_content_total_not_reached",
+				},
 			});
 		}
 	}

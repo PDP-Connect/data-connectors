@@ -102,6 +102,7 @@ test("r4 live-shaped profile remains a singleton and empty stars have source evi
  const starsUrl = profileUrl + "?page=1&tab=stars";
  assert.equal(inspectInventoryPage(page(starsUrl, owner + emptyStarred + terminal), "starred", "sample-user", 1, 0, 0).complete, true);
  const records: unknown[] = [];
+ const types: string[] = [];
  const services: BrowserServices = {
   openPage: async url => page(url, html),
   fetchPublicJson: async url => ({ requestedUrl: url, responseUrl: url, status: 200, data: [] }),
@@ -109,8 +110,9 @@ test("r4 live-shaped profile remains a singleton and empty stars have source evi
  };
  await collectGitHubBrowser({
   requested: new Set(["profile"]), state: {}, progress: async () => {},
-  emit: async message => { assert.notEqual(message.type, "DETAIL_COVERAGE"); },
+  emit: async message => { types.push(message.type); },
   emitRecord: async (_stream, data) => { records.push(data); },
  }, services);
  assert.equal(records.length, 1);
+ assert.deepEqual(types, ["STATE", "DETAIL_COVERAGE"]);
 });
