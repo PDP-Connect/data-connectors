@@ -3363,3 +3363,88 @@ test("a provider denial of a ranking is a retryable partial, other rankings stil
 	assert.ok(!result.emittedRecords.some((r) => r.stream === "top_artists"));
 	assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === "top_tracks"));
 });
+
+/** A library whose default list holds one playlist and a folder. `flat` is what
+ *  Spotify answers to the same request with `flatten`. */
+async function collectLibraryWithFolder(flat: () => unknown) {
+	const flattens: unknown[] = [];
+	const page = (types: Array<[string, string]>) => ({
+		data: { me: { libraryV3: { offset: 0, totalCount: types.length,
+			items: types.map(([__typename, uri]) => ({ item: { data: { __typename, uri } } })) } } },
+	});
+	const result = await collectSavedTracks(
+		(_offset, _index, operationName, variables) => {
+			if (operationName === "libraryV3") {
+				flattens.push([variables?.flatten, variables?.includeFoldersWhenFlattening]);
+				if (variables?.flatten !== true) {
+					return page([
+						["Playlist", "spotify:playlist:pl1"],
+						["Folder", "spotify:user:owner:folder:f1"],
+					]);
+				}
+				const answer = flat();
+				return Array.isArray(answer) ? page(answer as Array<[string, string]>) : answer;
+			}
+			return {
+				data: { playlistV2: { uri: String(variables?.uri), content: {
+					offset: variables?.offset, totalCount: 1, items: [completePlaylistTrackItem()],
+				} } },
+			};
+		},
+		{ requested: ["playlists", "playlist_items"] },
+	);
+	const of = (stream: string) => ({
+		ids: result.emittedRecords.filter((r) => r.stream === stream).map((r) => r.data.id),
+		skips: result.messages.flatMap((m) => m.type === "SKIP_RESULT" && m.stream === stream ? [m.reason] : []),
+		state: result.messages.some((m) => m.type === "STATE" && m.stream === stream),
+		coverage: selfCoverage(result.messages, stream),
+	});
+	return { flattens, playlists: of("playlists"), items: of("playlist_items") };
+}
+
+test("playlists inside a folder are read from the flattened list, without a whole-stream claim", async () => {
+	const { flattens, playlists, items } = await collectLibraryWithFolder(() => [
+		["Playlist", "spotify:playlist:pl1"],
+		["Playlist", "spotify:playlist:inside1"],
+		["Playlist", "spotify:playlist:inside2"],
+	]);
+	assert.deepEqual(flattens, [[false, true], [true, false]]);
+	assert.deepEqual(playlists.ids, ["pl1", "inside1", "inside2"]);
+	assert.equal(items.ids.length, 3);
+	for (const read of [playlists, items]) {
+		assert.deepEqual(read.skips, []);
+		assert.equal(read.state, false);
+		assert.deepEqual(read.coverage.map((c) => c.whole), [false]);
+	}
+	assert.deepEqual(playlists.coverage.map((c) => [c.considered, c.covered]), [[3, 3]]);
+});
+
+test("an unknown row in the flattened list is still a skip", async () => {
+	const { playlists, items } = await collectLibraryWithFolder(() => [
+		["Playlist", "spotify:playlist:pl1"],
+		["Playlist", "spotify:playlist:inside1"],
+		["FutureType", "spotify:future:x"],
+	]);
+	assert.deepEqual(playlists.ids, ["pl1", "inside1"]);
+	for (const read of [playlists, items]) {
+		assert.deepEqual(read.skips, ["spotify_library_rows_unsupported"]);
+		assert.equal(read.state, false);
+	}
+});
+
+for (const [name, flat] of [
+	["still names the folder", () => [["Playlist", "spotify:playlist:pl1"], ["Playlist", "spotify:playlist:inside1"], ["Folder", "spotify:user:owner:folder:f1"]]],
+	["adds no playlist", () => [["Playlist", "spotify:playlist:pl1"]]],
+	["lost a playlist of the default list", () => [["Playlist", "spotify:playlist:inside1"], ["Playlist", "spotify:playlist:inside2"]]],
+	["cannot be read", () => ({ data: { me: {} } })],
+] as const) {
+	test(`a folder stays a skip when the flattened list ${name}`, async () => {
+		const { playlists, items } = await collectLibraryWithFolder(flat);
+		assert.deepEqual(playlists.ids, ["pl1"]);
+		assert.deepEqual(playlists.coverage.map((c) => [c.considered, c.covered, c.whole]), [[2, 1, false]]);
+		for (const read of [playlists, items]) {
+			assert.deepEqual(read.skips, ["spotify_library_rows_unsupported"]);
+			assert.equal(read.state, false);
+		}
+	});
+}

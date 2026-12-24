@@ -159,12 +159,20 @@ interface SpotifyProfile {
 export interface BrowserData {
 	playlistRevisionUnproven?: boolean;
 	/**
-	 * Library rows the connector cannot map (folders and row types it does not
-	 * know). They are skipped, not failed, and count as uncovered in the
+	 * Library rows the connector cannot map (folders it could not open and row
+	 * types it does not know). They are skipped, not failed, and count as uncovered in the
 	 * playlists and playlist_items coverage. `types` maps a bounded GraphQL type
 	 * name to its row count; it never carries a URI or other row content.
 	 */
 	librarySkipped?: { count: number; types: Record<string, number> };
+	/**
+	 * The playlists came from the flattened library list, because the default
+	 * list has folders. The rows and counts are real, but that every folder was
+	 * opened is Spotify's behavior, not something the response states. So the
+	 * playlists and playlist_items reads save no full-scan checkpoint and make
+	 * no whole-stream claim.
+	 */
+	libraryFoldersFlattened?: true;
 	/**
 	 * Playlist rows whose `__typename` the connector does not map. Each is
 	 * skipped and counted as an uncovered playlist_items row instead of failing
@@ -1871,9 +1879,13 @@ export const spotifyPageCollector = async (
 
 		if (wanted.has("playlists") || wanted.has("playlist_items")) {
 			try {
-			const playlistUris: string[] = [];
 			let playlistRowSkippedCount = 0;
 			const playlistRowSkippedTypes: Record<string, number> = {};
+			// One walk of the library list to Spotify's own total. `flatten`
+			// asks for every row as itself, including the rows inside folders.
+			const readLibrary = async (flatten: boolean) => {
+			const playlistUris: string[] = [];
+			let folderCount = 0;
 			let libraryOffset = 0;
 			const libraryLimit = 200;
 			const libraryPageSignatures = new Set<string>();
@@ -1893,10 +1905,10 @@ export const spotifyPageCollector = async (
 					features: ["LIKED_SONGS", "YOUR_EPISODES"],
 					limit: libraryLimit,
 					offset: libraryOffset,
-					flatten: false,
+					flatten,
 					expandedFolders: [],
 					folderUri: null,
-					includeFoldersWhenFlattening: true,
+					includeFoldersWhenFlattening: !flatten,
 					withCuration: false,
 				});
 				const library = libData?.data?.me?.libraryV3;
@@ -1949,11 +1961,12 @@ export const spotifyPageCollector = async (
 						"PreRelease",
 					];
 					if (!supportedLibraryTypes.includes(typeName)) {
-						// A folder (its playlists are not traversed) or a row type this
-						// connector does not know. It may hide playlists, so it is a
+						// A folder row (its playlists are not in this list) or a row type
+						// this connector does not know. It may hide playlists, so it is a
 						// coverage gap, not a failure: skip it and count it. Only a
 						// bounded GraphQL type name is kept, never row content.
 						librarySkippedCount += 1;
+						if (typeName === "Folder") folderCount += 1;
 						const knownSkippedTypes = Object.keys(librarySkippedTypes);
 						const typeLabel = !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(typeName)
 							? "unparseable"
@@ -2032,6 +2045,35 @@ export const spotifyPageCollector = async (
 			) {
 				throw new Error("spotify_library_count_mismatch");
 			}
+			return {
+				playlistUris, folderCount, libraryOffset, libraryPageCount, libraryRawCount,
+				libraryExpectedCount, libraryTerminal, librarySkippedCount, librarySkippedTypes,
+			};
+			};
+			let library = await readLibrary(false);
+			let foldersFlattened = false;
+			if (library.folderCount > 0) {
+				// The default list names a folder but not the playlists in it. The
+				// same request with `flatten` lists them. Use that list only when it
+				// was read to its own total, has no folder row left, still holds every
+				// playlist of the first list, and adds some. Otherwise nothing shows
+				// that the folders were opened, and their rows stay a counted gap.
+				const flat = await readLibrary(true).catch(() => null);
+				const flatUris = new Set(flat?.playlistUris);
+				if (
+					flat && flat.folderCount === 0 &&
+					flat.playlistUris.length > library.playlistUris.length &&
+					library.playlistUris.every((uri) => flatUris.has(uri))
+				) {
+					library = flat;
+					foldersFlattened = true;
+				}
+			}
+			const {
+				playlistUris, libraryOffset, libraryPageCount, libraryRawCount,
+				libraryExpectedCount, libraryTerminal, librarySkippedCount, librarySkippedTypes,
+			} = library;
+			if (foldersFlattened) result.libraryFoldersFlattened = true;
 			const libraryProof: SpotifyEndEvidence = {
 				stream: wanted.has("playlists") ? "playlists" : "playlist_items",
 				operation: "libraryV3",
@@ -2509,6 +2551,7 @@ export const spotifyPageCollector = async (
 				delete result.sourceCounts.playlists;
 				delete result.sourceCounts.playlist_items;
 				delete result.librarySkipped;
+				delete result.libraryFoldersFlattened;
 				delete result.playlistRowsSkipped;
 				if (revision) result.playlistRevisionUnproven = true;
 				else {
@@ -3643,9 +3686,9 @@ export async function spotifyCollect({
 			counts,
 			emit,
 			emitRecord,
-			proven && !rowsSkipped,
+			proven && !rowsSkipped && !data.libraryFoldersFlattened,
 		);
-		if (proven) {
+		if (proven && !data.libraryFoldersFlattened) {
 			await fullScanState(stream, proof);
 		}
 		if (librarySkipped) {
@@ -3654,7 +3697,7 @@ export async function spotifyCollect({
 				stream,
 				reason: "spotify_library_rows_unsupported",
 				message:
-					"Some library entries (folders or entry types this connector does not read yet) were skipped, so playlists inside them may be missing.",
+					"Some library entries (folders that could not be opened, or entry types this connector does not read yet) were skipped, so playlists inside them may be missing.",
 				recovery_hint: {
 					action: "retry_on_connector_upgrade",
 					retryable: false,
