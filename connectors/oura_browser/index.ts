@@ -212,6 +212,8 @@ function laterDay(a: string, b: string): string {
   return a > b ? a : b;
 }
 
+interface DayRange { from: string; to: string }
+
 interface OuraCursor {
   /** Key of the account whose inventory this cursor describes. */
   account?: string;
@@ -222,11 +224,40 @@ interface OuraCursor {
   history_end?: string;
   history_next?: string;
   forward_next?: string;
+  /** Days that could not be read again and that the next run would not reach by itself. */
+  owed?: DayRange[];
 }
 
 function isUtcDay(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
     requestedUtcDay(value) === value;
+}
+
+/** The stored owed days, or null when they are not days between `start` and `end`. */
+function owedDays(value: unknown, start: string, end: string): DayRange[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return null;
+  const ranges = value as Array<Partial<DayRange> | null>;
+  return ranges.every((range) => isUtcDay(range?.from) && isUtcDay(range.to) &&
+    range.from >= start && range.from <= range.to && range.to <= end) ? ranges as DayRange[] : null;
+}
+
+/** The days of `ranges`, each once, oldest first, in windows of one request each. */
+function chunksOf(ranges: DayRange[]): DayRange[] {
+  const joined: DayRange[] = [];
+  for (const { from, to } of [...ranges].sort((a, b) => a.from < b.from ? -1 : 1)) {
+    const last = joined.at(-1);
+    if (last && from <= addDays(last.to, 1)) last.to = laterDay(last.to, to);
+    else joined.push({ from, to });
+  }
+  return joined.flatMap(({ from, to }) => {
+    const chunks: DayRange[] = [];
+    for (let start = from; start <= to; start = addDays(start, CHUNK_DAYS)) {
+      const end = addDays(start, CHUNK_DAYS - 1);
+      chunks.push({ from: start, to: end < to ? end : to });
+    }
+    return chunks;
+  });
 }
 
 async function fetchWindow(
@@ -247,16 +278,21 @@ async function fetchWindow(
     const to = chunkEnd.toISOString().slice(0, 10);
     await ctx.progress(`Fetching ${stream}: ${from} to ${to}`, { stream });
     const failures = new Set<CoverageFailure>();
+    let scoresRead = false;
     for (const endpoint of endpoints) {
       try {
         if (endpoint === "daily_sleep") {
           const result = await fetchCollection<DailySleep>(ctx.page, token, endpoint, from, to, budget);
           if (!result.complete) failures.add(result.failure ?? "incomplete");
+          scoresRead = result.complete;
           data.daily_sleeps = [...(data.daily_sleeps ?? []), ...result.rows];
         } else if (endpoint === "sleep") {
           const result = await fetchCollection<SleepSession>(ctx.page, token, endpoint, from, to, budget);
           if (!result.complete) failures.add(result.failure ?? "incomplete");
-          data.sleeps = [...(data.sleeps ?? []), ...result.rows];
+          // A session carries its day's score. Sent without a score that was not read, it would
+          // empty the one an earlier sync saved; so it waits for a run that reads both. The day
+          // after `to`, which Oura may add to either answer, belongs to the next chunk.
+          if (scoresRead) data.sleeps = [...(data.sleeps ?? []), ...result.rows.filter((row) => row.day <= to)];
         } else if (endpoint === "daily_readiness") {
           const result = await fetchCollection<DailyReadiness>(ctx.page, token, endpoint, from, to, budget);
           if (!result.complete) failures.add(result.failure ?? "incomplete");
@@ -408,6 +444,7 @@ export async function collectOuraBrowser(
   const plans: Array<{
     historyOpen: boolean;
     fresh: () => Promise<void>;
+    again: () => Promise<void>;
     history: (budget?: RequestBudget) => Promise<void>;
     finish: () => Promise<void>;
   }> = [];
@@ -429,13 +466,14 @@ export async function collectOuraBrowser(
     if (startDate > endDate) continue;
     const stateSince = ctx.requested.get(stream)?.time_range?.since ?? null;
     const stateUntil = rawUntil ?? null;
+    const owedBefore = owedDays(previous?.owed, startDate, endDate);
     // Legacy cursors prove only the old snapshot, not full history. Restart from the assumption once.
     const saved = previous?.requested_since === stateSince && previous.requested_until === stateUntil &&
       isUtcDay(previous.history_end) && isUtcDay(previous.history_next) && isUtcDay(previous.forward_next) &&
       previous.history_end >= addDays(startDate, -1) && previous.history_end <= endDate &&
       previous.history_next >= startDate && previous.history_next <= addDays(previous.history_end, 1) &&
-      previous.forward_next > previous.history_end
-      ? { historyEnd: previous.history_end, historyNext: previous.history_next, forwardNext: previous.forward_next }
+      previous.forward_next > previous.history_end && owedBefore !== null
+      ? { historyEnd: previous.history_end, historyNext: previous.history_next, forwardNext: previous.forward_next, owed: owedBefore }
       : null;
     // An open range reads its newest day on a separate track even when older history is interrupted.
     const historyEnd = saved?.historyEnd ?? (until && untilEnd <= today ? endDate : addDays(endDate, -1));
@@ -444,20 +482,26 @@ export async function collectOuraBrowser(
     const historyOpen = historyStart <= historyEnd;
     // Days before the saved position are read again; see OVERLAP_DAYS. While older history is
     // still open, its own walk takes the part of them that lies in that history.
-    const overlapStart = laterDay(addDays(forwardStart, -OVERLAP_DAYS), startDate);
-    const historyFrom = overlapStart < historyStart ? overlapStart : historyStart;
-    const forwardFrom = historyOpen ? laterDay(overlapStart, addDays(historyEnd, 1)) : overlapStart;
+    const overlapFrom = (position: string) => laterDay(addDays(position, -OVERLAP_DAYS), startDate);
+    const dayBeforeNew = addDays(forwardStart, -1) < endDate ? addDays(forwardStart, -1) : endDate;
+    const overlap = historyOpen
+      ? [{ from: overlapFrom(forwardStart), to: addDays(historyStart, -1) },
+        { from: laterDay(overlapFrom(forwardStart), addDays(historyEnd, 1)), to: dayBeforeNew }]
+      : [{ from: overlapFrom(forwardStart), to: dayBeforeNew }];
+    const readAgain = chunksOf([...(saved?.owed ?? []), ...overlap.filter(({ from, to }) => from <= to)]);
+    const notReadAgain: DayRange[] = [];
+    let sourceStopped = false;
+    let newDaysRead = false;
     const dayAfterHistory = addDays(historyEnd, 1);
     let historyNext = historyStart;
     let forwardNext = forwardStart;
     const failures = new Set<CoverageFailure>();
     const records: RecordData[] = [];
-    async function readBatch(track: "history" | "forward", from: string, to: string, budget?: RequestBudget) {
-      if (from > to) return;
+    async function readDays(from: string, to: string, budget?: RequestBudget) {
       const result = await fetchWindow(ctx, accessToken, stream, from, to, budget);
-      if (track === "history") historyNext = laterDay(historyStart, result.nextDay);
-      else forwardNext = laterDay(forwardStart, result.nextDay);
       for (const failure of result.failures) failures.add(failure);
+      // A bad row or answer concerns its own days; anything else would meet the next request too.
+      if (result.failures.some((failure) => failure !== "incomplete" && failure !== "invalid_json")) sourceStopped = true;
       const data = result.data;
       const scores = stream === "sleep" ? dailyScoreByDay(data.daily_sleeps ?? []) : null;
       const batchRecords = scores
@@ -466,20 +510,37 @@ export async function collectOuraBrowser(
       for (const record of batchRecords) {
         if (typeof record.day === "string" && record.day >= from && record.day <= to) records.push(record);
       }
+      return result;
     }
     plans.push({
       historyOpen,
-      fresh: () => readBatch("forward", forwardFrom, endDate),
-      history: (budget) => readBatch("history", historyFrom, historyEnd, budget),
+      async fresh() {
+        if (forwardStart <= endDate) forwardNext = (await readDays(forwardStart, endDate)).nextDay;
+        newDaysRead = failures.size === 0;
+      },
+      async again() {
+        for (const days of readAgain) {
+          if (sourceStopped || (await readDays(days.from, days.to)).failures.length > 0) notReadAgain.push(days);
+        }
+      },
+      async history(budget) {
+        historyNext = (await readDays(historyStart, historyEnd, budget)).nextDay;
+      },
       async finish() {
         for (const record of oneRecordPerId(records)) await ctx.emitRecord(stream, record);
+        // The next run reads again from its own overlap on; only what lies before it must be remembered.
+        const nextOverlap = overlapFrom(forwardNext);
+        const owed = notReadAgain.filter(({ from }) => from < nextOverlap)
+          .map(({ from, to }) => ({ from, to: to < nextOverlap ? to : addDays(nextOverlap, -1) }));
         const cursor: OuraCursor = {
           account: access.account, api_v2: true, requested_since: stateSince, requested_until: stateUntil,
           history_end: historyEnd, history_next: historyNext, forward_next: forwardNext,
           next_day: historyNext < dayAfterHistory ? historyNext : forwardNext,
+          ...(owed.length > 0 ? { owed } : {}),
         };
         // Save only proved progress. A cursor is not a completeness claim while the SKIP_RESULT remains.
-        if (failures.size === 0 || historyNext > historyStart || forwardNext > forwardStart) {
+        if (failures.size === 0 || historyNext > historyStart || forwardNext > forwardStart ||
+          JSON.stringify(owed) !== JSON.stringify(saved?.owed ?? [])) {
           await ctx.emit({ type: "STATE", stream, cursor });
         }
         if (failures.size > 0) {
@@ -491,6 +552,8 @@ export async function collectOuraBrowser(
           const message = onlySignIn ? "Sign in to Oura again to finish this sync."
           : onlyAccess ? "Check your Oura account permissions to finish this sync."
           : failures.has("run_budget") ? "Some older Oura records still need to be read."
+          : newDaysRead && !historyOpen
+          ? "Your newest Oura days are saved. Some older days could not be read again; the next sync tries them again."
           : "Oura did not finish reading this date range.";
           // A run that only ran out of its history budget is a planned stop: the cursor above is proved
           // progress and the next run continues from it. The `_deferred` reason is what lets the phone
@@ -511,6 +574,8 @@ export async function collectOuraBrowser(
   }
   // A slow archive must not defer fresh reads for any requested stream.
   for (const plan of plans) await plan.fresh();
+  // Nor may a day that was read before and cannot be read now.
+  for (const plan of plans) await plan.again();
   let remaining = historyRequestsPerRun;
   let pending = plans.filter((plan) => plan.historyOpen).length;
   for (const plan of plans) {

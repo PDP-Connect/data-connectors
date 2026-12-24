@@ -391,7 +391,8 @@ test("an interrupted walk resumes its unread window and still collects new days"
   const resume = harness({ streams: ["readiness"], openRange: true, state: savedReadiness(cut),
     answers: () => ({ data: [], next_token: null }) });
   await collectOuraBrowser(resume.ctx, ACCESS, UNBOUNDED);
-  assert.equal(resume.calls[0]?.start, "2017-09-23", "days read before are read again, up to the open history");
+  assert.deepEqual(resume.calls.slice(0, 2).map(call => call.start), ["2017-09-24", "2017-09-23"],
+    "the new day first, then the days read before, up to the open history");
   assert.ok(resume.calls.some(call => call.start === "2015-01-31"));
   assert.ok(!resume.calls.some(call => call.start === "2015-01-01"));
   assert.equal(resume.calls[0]?.end, "2017-09-25");
@@ -418,7 +419,7 @@ test("a first run on a long history saves STATE after its chunk budget and the n
   now = Date.parse("2026-09-24T12:00:00Z");
   const second = harness({ streams: ["readiness"], openRange: true, answers, state: savedReadiness(first) });
   await collectOuraBrowser(second.ctx, ACCESS);
-  assert.deepEqual([second.calls[0]?.start, second.calls[0]?.end], ["2026-09-23", "2026-09-25"]);
+  assert.deepEqual([second.calls[0]?.start, second.calls[0]?.end], ["2026-09-24", "2026-09-25"]);
   assert.ok(second.calls.some(call => call.start === saved.history_next));
   assert.ok(!second.calls.some(call => call.start === "2015-01-01"));
 });
@@ -512,7 +513,7 @@ test("after a completed open history walk the next run reads the new day and rer
   now = Date.parse("2016-01-04T12:00:00Z");
   const second = harness({ streams: ["readiness"], openRange: true, answers, state: savedReadiness(first) });
   await collectOuraBrowser(second.ctx, ACCESS, UNBOUNDED);
-  assert.deepEqual(second.calls.map(call => [call.start, call.end]), [["2015-11-22", "2015-12-22"], ["2015-12-22", "2016-01-05"]]);
+  assert.deepEqual(second.calls.map(call => [call.start, call.end]), [["2016-01-04", "2016-01-05"], ["2015-11-22", "2015-12-22"], ["2015-12-22", "2016-01-04"]]);
   noSkip(second);
 });
 
@@ -571,7 +572,7 @@ test("an interrupted run never moves its saved position backwards", async t => {
   const first = harness({ streams: ["readiness"], openRange: true, answers: () => ({ data: [], next_token: null }) });
   await collectOuraBrowser(first.ctx, ACCESS, UNBOUNDED);
   now = Date.parse("2016-01-20T12:00:00Z");
-  // The first re-read chunk is read; the chunk with the new days fails.
+  // The first of the older days would be read; the new days, read before them, fail.
   const cut = harness({ streams: ["readiness"], openRange: true, state: savedReadiness(first),
     answers: (_endpoint, _token, { start }) => start === "2015-11-22" ? { data: [], next_token: null } : { status: 503 } });
   await collectOuraBrowser(cut.ctx, ACCESS, UNBOUNDED);
@@ -585,4 +586,122 @@ test("a night carries the temperature deviation Oura puts in its readiness", asy
     : [] }) });
   await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
   assert.deepEqual(h.records.map(({ data }) => data.temperature_delta), [-0.3, null]);
+});
+
+type Answers = NonNullable<NonNullable<Parameters<typeof harness>[0]>["answers"]>;
+
+/** Open syncs on the days given, each from the position the one before saved. */
+function syncs(mock: { method: (object: typeof Date, name: "now", value: () => number) => unknown }, stream: string) {
+  let now = 0;
+  mock.method(Date, "now", () => now);
+  let state: Record<string, unknown> = {};
+  return async (today: string, answers: Answers = () => ({ data: [], next_token: null })) => {
+    now = Date.parse(`${today}T12:00:00Z`);
+    const h = harness({ streams: [stream], openRange: true, state, answers });
+    await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
+    const saved = h.messages.find(message => message.type === "STATE");
+    if (saved?.type === "STATE") state = { [stream]: saved.cursor };
+    const skip = h.messages.find(message => message.type === "SKIP_RESULT");
+    return { ...h, cursor: state[stream] as Record<string, unknown>, note: skip?.type === "SKIP_RESULT" ? skip.message : null };
+  };
+}
+const sessionsOf = (h: Pick<ReturnType<typeof harness>, "records">) => h.records
+  .filter(({ data }) => data.record_type === "sleep_session")
+  .map(({ data }) => [data.id, data.sleep_score, data.daily_sleep_id]);
+
+for (const status of [503, 403]) {
+  test(`a saved night keeps its score when the daily scores answer ${status} on the re-read`, async t => {
+    const sync = syncs(t.mock, "sleep");
+    const nights = [["2016-02-10", 1], ["2016-03-11", 2]] as const;
+    const good: Answers = (endpoint, token, window) => inclusiveWindow(nights.map(([day, n]) => endpoint === "sleep"
+      ? { ...replay.sleep[0], id: id(700 + n), day } : { ...replay.daily_sleep[0], id: id(710 + n), day, score: 80 + n }))(endpoint, token, window);
+    assert.deepEqual(sessionsOf(await sync("2016-03-10", good)), [[id(701), 81, id(711)]]);
+    const cut = await sync("2016-03-11", (endpoint, token, window) =>
+      endpoint === "daily_sleep" && String(window.start) < "2016-03-01" ? { status } : good(endpoint, token, window));
+    // The new night is whole; the saved one is not sent without its score.
+    assert.deepEqual(sessionsOf(cut), [[id(702), 82, id(712)]]);
+    assert.equal(cut.cursor.forward_next, "2016-03-12");
+    assert.ok(cut.note);
+    const next = await sync("2016-03-12", good);
+    assert.deepEqual(sessionsOf(next).sort(), [[id(701), 81, id(711)], [id(702), 82, id(712)]]);
+    noSkip(next);
+  });
+}
+
+test("a session for the day after a chunk is not sent without that day's score", async () => {
+  // Only the sleep answer holds the day after the first chunk, and that day's own score does not load.
+  const h = harness({ streams: ["sleep"], ...WINDOW, answers: (endpoint, token, window) =>
+    endpoint === "sleep" ? inclusiveWindow([{ ...replay.sleep[0], id: id(701), day: BOUNDARY }])(endpoint, token, window)
+      : window.start === BOUNDARY ? { status: 503 } : { data: [], next_token: null } });
+  await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
+  assert.deepEqual(sessionsOf(h), []);
+  assert.ok(h.messages.some(message => message.type === "SKIP_RESULT"));
+});
+
+const BAD_DAY = "2016-02-01";
+const holdsBadDay = (window: { start: string | null; end: string | null }) =>
+  String(window.start) <= BAD_DAY && String(window.end) > BAD_DAY;
+const badRow: Answer = { data: [{ ...replay.daily_readiness[0], id: "", day: BAD_DAY }], next_token: null };
+
+for (const [name, broken] of [["one bad row", badRow], ["a 503", { status: 503 }]] as const) {
+  test(`${name} in days read before does not stop new days, and the old days stay owed`, async t => {
+    const sync = syncs(t.mock, "readiness");
+    const good = inclusiveWindow([BAD_DAY, "2016-03-11", "2016-05-01"]
+      .map((day, n) => ({ ...replay.daily_readiness[0], id: id(801 + n), day })));
+    const bad: Answers = (endpoint, token, window) => holdsBadDay(window) ? broken : good(endpoint, token, window);
+    await sync("2016-03-10");
+    const second = await sync("2016-03-11", bad);
+    assert.deepEqual(second.records.map(({ data }) => data.day), ["2016-03-11"]);
+    assert.equal(second.cursor.forward_next, "2016-03-12");
+    assert.equal(second.note, "Your newest Oura days are saved. Some older days could not be read again; the next sync tries them again.");
+    // Weeks later the bad day lies before the days every sync reads again.
+    const third = await sync("2016-05-01", bad);
+    assert.ok(third.records.some(({ data }) => data.day === "2016-05-01"));
+    assert.ok(third.note);
+    assert.ok(third.cursor.owed);
+    const fourth = await sync("2016-05-02", good);
+    assert.ok(fourth.records.some(({ data }) => data.day === BAD_DAY));
+    noSkip(fourth);
+    assert.equal(fourth.cursor.owed, undefined);
+    const fifth = await sync("2016-05-03", good);
+    assert.ok(fifth.calls.every(call => String(call.start) > "2016-03-01"));
+  });
+}
+
+test("days not read again because the new days stopped halfway stay owed", async t => {
+  const sync = syncs(t.mock, "readiness");
+  const good = inclusiveWindow([{ ...replay.daily_readiness[0], id: id(811), day: BAD_DAY }]);
+  await sync("2016-03-10");
+  // Two months later the first 30 new days load and the next ones do not: nothing more is asked for.
+  const cut = await sync("2016-05-10", (endpoint, token, window) =>
+    window.start === "2016-04-10" ? { status: 503 } : good(endpoint, token, window));
+  assert.deepEqual(cut.calls.map(call => call.start), ["2016-03-11", "2016-04-10"]);
+  assert.equal(cut.cursor.forward_next, "2016-04-10");
+  assert.deepEqual(cut.cursor.owed, [{ from: "2016-01-28", to: "2016-02-26" }]);
+  const next = await sync("2016-05-11", good);
+  assert.deepEqual(next.records.map(({ data }) => data.day), [BAD_DAY]);
+  noSkip(next);
+});
+
+test("days Oura keeps refusing are asked for once a sync and do not grow", async t => {
+  const sync = syncs(t.mock, "readiness");
+  await sync("2016-03-10");
+  const bad: Answers = (_endpoint, _token, window) => holdsBadDay(window) ? badRow : { data: [], next_token: null };
+  const dayOf = (n: number) => new Date(Date.parse("2016-04-15") + n * 86_400_000).toISOString().slice(0, 10);
+  const runs: Array<Awaited<ReturnType<typeof sync>>> = [];
+  for (let n = 0; n < 40; n++) runs.push(await sync(dayOf(n), bad));
+  assert.deepEqual(runs.at(-1)?.cursor.owed, runs[0]?.cursor.owed);
+  for (const run of runs) {
+    assert.equal(run.calls.filter(call => holdsBadDay(call)).length, 1);
+    assert.ok(run.calls.length <= 5, `${run.calls.length} requests`);
+  }
+});
+
+test("a saved position with damaged owed days starts the inventory again", async t => {
+  const { cursor: whole } = await syncs(t.mock, "readiness")("2016-03-10");
+  for (const owed of ["x", [null], [{ from: "2016-02-02", to: "2016-02-01" }], [{ from: "2016-02-01", to: "2017-02-01" }]]) {
+    const h = harness({ streams: ["readiness"], openRange: true, state: { readiness: { ...whole, owed } } });
+    await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
+    assert.ok(h.calls.some(call => call.start === "2015-01-01"), JSON.stringify(owed));
+  }
 });
