@@ -26,57 +26,90 @@ import type {
 } from "./types.ts";
 
 // Module-scoped regexes (Biome useTopLevelRegex).
-const CURRENCY_NUMBER_RE = /(\d+(?:\.\d+)?)/;
-const CURRENCY_NEGATIVE_SIGN_RE = /^-|\(.*\)$/;
-const CURRENCY_THOUSANDS_RE = /,/g;
-const CENTS_MULTIPLIER = 100;
+// Digits with separators: "1,234.50", "1.234,50", "1’234.50", "1 234,50".
+const AMOUNT_NUMBER_RE = /\d+(?:[.,'’\s]\d+)*/;
+const AMOUNT_GROUPED_RE = /^\d{1,3}(?:[.,'’\s]\d{2,3})*[.,'’\s]\d{3}$|^\d+$/;
+const AMOUNT_NEGATIVE_RE = /^[^\d]*[-−]|\(.*\)$/;
+const NON_DIGIT_RE = /\D/g;
 const TRIP_URL_UUID_RE = /\/trips\/([a-f0-9-]+)/i;
 const FARE_LINE_ITEM_RE =
 	/data-testid="fare_line_item_label_([a-z0-9_]+)"[^>]*>([^<]+)<[\s\S]*?data-testid="fare_line_item_amount_\1"[^>]*>([^<]+)</g;
-const CURRENCY_SYMBOL_RE = /^\s*(\$|€|£|CHF|¥)/;
+const CURRENCY_CODE_RE = /(?<![A-Z])[A-Z]{3}(?![A-Z$])/;
+const CURRENCY_CODES = new Set(Intl.supportedValuesOf("currency"));
+const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|[$€£¥]/;
 const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
-	$: "USD",
+	US$: "USD",
+	CA$: "CAD",
+	A$: "AUD",
+	NZ$: "NZD",
+	MX$: "MXN",
+	R$: "BRL",
 	"€": "EUR",
 	"£": "GBP",
-	CHF: "CHF",
 	"¥": "JPY",
 };
 
-/** "$18.42" / "-$4.50" / "(4.50)" / "CHF21.31" / "€40.95" -> integer cents. Null on unparseable input — never guessed. */
-export function parseCurrencyCents(
-	raw: string | null | undefined,
-): number | null {
-	if (!raw) {
-		return null;
-	}
-	const s = String(raw).trim();
-	const negative = CURRENCY_NEGATIVE_SIGN_RE.test(s);
-	const stripped = s.replace(CURRENCY_THOUSANDS_RE, "");
-	const m = stripped.match(CURRENCY_NUMBER_RE);
-	if (!m?.[1]) {
-		return null;
-	}
-	const cents = Math.round(Number(m[1]) * CENTS_MULTIPLIER);
-	return negative ? -cents : cents;
+/** How many decimals a currency has: 2 for USD, 0 for JPY, 3 for KWD. */
+function currencyDecimals(code: string): number {
+	return (
+		new Intl.NumberFormat("en", {
+			style: "currency",
+			currency: code,
+		}).resolvedOptions().maximumFractionDigits ?? 2
+	);
 }
 
 /**
- * A currency-symbol-prefixed display string ("$18.42", "CHF21.31", "€40.95")
- * -> an ISO 4217 code, from the closed symbol table observed live. Null for
- * an unrecognized or ambiguous symbol (e.g. a bare "$" cannot itself
- * disambiguate USD/CAD/AUD) — never guessed.
+ * A shown amount ("$18.42", "40,95 €", "1.234,50 €", "¥1,500") -> integer
+ * minor units of its currency. The last separator is the decimal point when
+ * the digits after it fit the currency's decimals; every other separator
+ * groups thousands. Null when the text is no amount, or when it shows neither
+ * decimals nor a known currency ("$3.500"), so the minor unit is unknown.
+ */
+export function parseCurrencyCents(
+	raw: string | null | undefined,
+): number | null {
+	const text = raw?.trim() ?? "";
+	const number = text.match(AMOUNT_NUMBER_RE)?.[0];
+	if (!number) {
+		return null;
+	}
+	const code = parseCurrencyCode(text);
+	const decimals = code ? currencyDecimals(code) : 2;
+	const fraction =
+		number.match(decimals === 3 ? /[.,](\d{3})$/ : /[.,](\d{1,2})$/)?.[1] ?? "";
+	const whole = fraction ? number.slice(0, -fraction.length - 1) : number;
+	if (!(AMOUNT_GROUPED_RE.test(whole) && (code || fraction))) {
+		return null;
+	}
+	const units = Math.round(
+		Number(`${whole.replace(NON_DIGIT_RE, "")}.${fraction}`) * 10 ** decimals,
+	);
+	return AMOUNT_NEGATIVE_RE.test(text) ? -units : units;
+}
+
+/**
+ * The ISO 4217 code a shown amount names, by code ("CHF21.31") or by a symbol
+ * of one country ("€40.95", "CA$18.42"). Null for a bare "$": the United
+ * States, Canada, Australia, Mexico and others all use it.
  */
 export function parseCurrencyCode(
 	raw: string | null | undefined,
 ): string | null {
-	if (!raw) {
-		return null;
+	const code = raw?.match(CURRENCY_CODE_RE)?.[0];
+	if (code && CURRENCY_CODES.has(code)) {
+		return code;
 	}
-	const m = String(raw).match(CURRENCY_SYMBOL_RE);
-	if (!m?.[1]) {
-		return null;
-	}
-	return CURRENCY_SYMBOL_TO_CODE[m[1]] ?? null;
+	const symbol = raw?.match(CURRENCY_SYMBOL_RE)?.[0];
+	return (symbol && CURRENCY_SYMBOL_TO_CODE[symbol]) || null;
+}
+
+/**
+ * Whether the trip list shows that this trip cost nothing ("$0.00 •
+ * Canceled"). Uber has no receipt for such a trip.
+ */
+export function activityCostNothing(activity: UberActivity): boolean {
+	return parseCurrencyCents(activity.description?.split("•")[0]) === 0;
 }
 
 /**

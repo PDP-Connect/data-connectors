@@ -18,10 +18,9 @@
  *     because it has no independent hydration lane (both streams are
  *     fetched together in the same per-trip loop; see index.ts).
  *
- * `currency` on `receipts` is derived from the fare_total line's leading
- * currency symbol via a closed, small symbol table (parsers.ts's
- * `parseCurrencyCode`) — null when the symbol is missing or ambiguous,
- * never guessed. `trips.fare_total` keeps the raw display string as
+ * `currency` on `receipts` is derived from the fare_total line's currency
+ * code or symbol (parsers.ts's `parseCurrencyCode`) — null when it is
+ * missing or ambiguous, as a bare "$" is, never guessed. `trips.fare_total` keeps the raw display string as
  * currency is not resolved at list-detail-hydration time on `trips`
  * (see the report's CONTRACT-CHANGE-REQUEST for `trips`'s own currency
  * field).

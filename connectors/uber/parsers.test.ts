@@ -50,10 +50,37 @@ test("tripRecord preserves the sign of a padded refund fare", () => {
 });
 
 test("parseCurrencyCode: resolves a known currency symbol", () => {
-	assert.equal(parseCurrencyCode("$18.42"), "USD");
 	assert.equal(parseCurrencyCode("€40.95"), "EUR");
 	assert.equal(parseCurrencyCode("CHF21.31"), "CHF");
 });
+
+// Shown text -> [minor units, currency]. Several countries use a bare "$".
+for (const [shown, cents, currency] of [
+	["$18.42", 1842, null],
+	["US$18.42", 1842, "USD"],
+	["CA$18.42", 1842, "CAD"],
+	["18.42 CAD", 1842, "CAD"],
+	["40,95 €", 4095, "EUR"],
+	["R$ 21,50", 2150, "BRL"],
+	["1.234,50 €", 123_450, "EUR"],
+	["1\u202f234,50 €", 123_450, "EUR"],
+	["CHF1’234.50", 123_450, "CHF"],
+	["¥1,500", 1500, "JPY"],
+	["KWD 1.250", 1250, "KWD"],
+	["€1,234", 123_400, "EUR"],
+	["-€6.44", -644, "EUR"],
+	["€-6.44", -644, "EUR"],
+	["−6,44 €", -644, "EUR"],
+	["(€6.44)", -644, "EUR"],
+	// No decimals shown and no known currency: the minor unit is unknown.
+	["$3.500", null, null],
+	["€1.23.4", null, "EUR"],
+] as const) {
+	test(`the shown amount ${JSON.stringify(shown)} is ${String(cents)} ${String(currency)}`, () => {
+		assert.equal(parseCurrencyCents(shown), cents);
+		assert.equal(parseCurrencyCode(shown), currency);
+	});
+}
 
 test("parseCurrencyCode: returns null for an unrecognized or missing symbol", () => {
 	assert.equal(parseCurrencyCode("18.42"), null);
@@ -389,7 +416,7 @@ test("receiptRecord: builds a full detail record from fare_breakdown lines", () 
 	// fare_total's own line — the settled/converted total — is the source of truth.
 	assert.equal(record.fare_total, "$47.43");
 	assert.equal(record.fare_total_cents, 4743);
-	assert.equal(record.currency, "USD");
+	assert.equal(record.currency, null);
 	// fare_total's own line is excluded from the itemized breakdown (it IS the total).
 	assert.deepEqual(record.fare_breakdown, [
 		{ label: "Trip fare", amount_cents: 4095 },

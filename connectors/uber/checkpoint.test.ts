@@ -40,7 +40,9 @@ test("Uber commits a partial page's starting position and replays that page on t
 			collect(ctx) {
 				return collectAllStreams(ctx, async (name, _query, vars) => {
 					if (name === "Activities") {
-						const past = vars.nextPageToken === "page-2"
+						const past = vars.profileType === "BUSINESS"
+							? { activities: [] }
+							: vars.nextPageToken === "page-2"
 							? { activities: [{uuid: "older"}, {uuid: "oldest"}] }
 							: { activities: [{uuid: "newest"}], nextPageToken: "page-2" };
 						return { status: 200, body: JSON.stringify({data: {activities: {past}}}) };
