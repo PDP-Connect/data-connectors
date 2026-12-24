@@ -50,18 +50,7 @@ export function canonicalShopUrl(value: string): string {
 	return value;
 }
 
-/** An amount in its currency's minor unit: 18.42 USD is 1842, 1500 JPY is 1500. */
-function minorUnits(amount: number, currency: unknown): number {
-	const decimals =
-		typeof currency === "string" && /^[A-Z]{3}$/i.test(currency)
-			? new Intl.NumberFormat("en", {
-					style: "currency",
-					currency,
-				}).resolvedOptions().maximumFractionDigits
-			: undefined;
-	return Math.round(amount * 10 ** (decimals ?? 2));
-}
-
+const CENTS_PER_UNIT = 100;
 const SHOP_ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 
 function isValidShopDateTime(value: unknown): value is string {
@@ -771,7 +760,7 @@ function parseOrderWithCoverage(
 			Number.isFinite(parsed) &&
 			(typeof amount !== "string" || amount.trim().length > 0)
 		) {
-			totalCents = minorUnits(parsed, price.currencyCode);
+			totalCents = Math.round(parsed * CENTS_PER_UNIT);
 			fields.push(field("total", "READ"));
 		} else {
 			fields.push(field("total", "UNAVAILABLE", "malformed_value"));
