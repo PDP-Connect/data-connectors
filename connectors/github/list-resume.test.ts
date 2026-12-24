@@ -50,6 +50,7 @@ function mockFetch(t: TestContext, implementation: GithubFetch): void {
 }
 
 interface CapturedSkip {
+	continuation?: unknown;
 	reason: string;
 }
 
@@ -78,7 +79,10 @@ function makeCtx(
 		ctx: {
 			emit: (msg) => {
 				if (msg.type === "SKIP_RESULT") {
-					skips.push({ reason: msg.reason });
+					skips.push({
+						reason: msg.reason,
+						...(msg.continuation ? { continuation: msg.continuation } : {}),
+					});
 				} else if (msg.type === "DETAIL_COVERAGE") {
 					coverages.push({ covered: msg.covered });
 				} else {
@@ -185,7 +189,20 @@ test("a capped repo scan rechecks the prefix before advancing its watermark", as
 		first.records.map((item) => item.data.id),
 		["3", "2"],
 	);
-	assert.equal(first.skips[0]?.reason, "github_pagination_cap_exceeded");
+	assert.deepEqual(first.skips, [
+		{
+			reason: "github_history_deferred",
+			continuation: {
+				boundary: "list items",
+				considered: 2,
+				covered: 2,
+				owner: "runtime",
+				remaining: true,
+				slice_end: 2,
+				slice_start: 0,
+			},
+		},
+	]);
 	const cursor = first.states[0]?.cursor as {
 		list_resume?: { next: string };
 		last_pushed_at: unknown;
@@ -318,6 +335,7 @@ test("a capped repository sweep advances its window, catches a newly visible mid
 	});
 	let cursor: Record<string, unknown> | undefined;
 	const emitted = new Set<string>();
+	const reasons = new Set<string>();
 	let completed = false;
 	for (let run = 0; run < 16 && !completed; run += 1) {
 		const h = makeCtx(["repositories"], cursor ? { repositories: cursor } : {});
@@ -331,10 +349,23 @@ test("a capped repository sweep advances its window, catches a newly visible mid
 		completed = h.skips.length === 0;
 		if (!completed) {
 			assert.equal(cursor.last_pushed_at, null);
+			// More to come only behind a place to go on from; the run that starts
+			// over because the count changed says so with a plain skip.
+			assert.equal(
+				h.skips[0]?.continuation !== undefined,
+				Object.hasOwn(cursor, "list_resume"),
+			);
+			for (const skip of h.skips) reasons.add(skip.reason);
 		}
 	}
 	assert.equal(completed, true);
-	assert.ok(emitted.has("99"));
-	assert.ok(emitted.has("1"));
+	assert.deepEqual([...reasons].sort(), [
+		"github_history_deferred",
+		"github_pagination_cap_exceeded",
+	]);
+	assert.deepEqual(
+		[...emitted].map(Number).sort((a, b) => a - b),
+		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 99],
+	);
 	assert.equal(Object.hasOwn(cursor as object, "list_resume"), false);
 });

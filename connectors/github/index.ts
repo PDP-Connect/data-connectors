@@ -69,6 +69,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { RetryBudget } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { githubPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
@@ -692,6 +693,8 @@ class ResumedGithubList {
 	private windowLookahead = false;
 	readonly startPath: string;
 	incomplete = false;
+	/** This run stopped at its own page cap, not at a row it could not place. */
+	private capped = false;
 
 	private readonly ctx: StreamCtx;
 	private readonly stream: string;
@@ -769,6 +772,7 @@ class ResumedGithubList {
 		// the head instead).
 		if (this.phase === "scan" && this.scanPages >= maxGithubListPages) {
 			this.incomplete = true;
+			this.capped = true;
 			return false;
 		}
 		if (this.seen.has(path)) {
@@ -870,7 +874,15 @@ class ResumedGithubList {
 		return next;
 	}
 
-	async checkpoint(state: Record<string, unknown>): Promise<boolean> {
+	/**
+	 * `read` counts the items this run evaluated; `allStored` is false when one
+	 * of them could not be kept.
+	 */
+	async checkpoint(
+		state: Record<string, unknown>,
+		read: number,
+		allStored = true,
+	): Promise<boolean> {
 		if (!this.incomplete) return false;
 		// Keep the completed watermark frozen until the last page is proved.
 		// If the boundary vanished, omit it so the next run restarts safely.
@@ -882,13 +894,32 @@ class ResumedGithubList {
 				...(this.lastPage ? { list_resume: this.lastPage } : {}),
 			},
 		});
-		await this.ctx.emit({
-			type: "SKIP_RESULT",
-			stream: this.stream,
-			reason: "github_pagination_cap_exceeded",
-			message: "Some GitHub history remains to be read on a later sync.",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
+		const message = "Some GitHub history remains to be read on a later sync.";
+		// Only the run's own page cap, with a place saved beyond the last run's,
+		// is more to come. A saved row that vanished or a count that changed
+		// makes the next run start over.
+		const stoppedAtOwnCap =
+			this.capped &&
+			this.lastPage !== null &&
+			this.lastPage.next !== this.prior?.next;
+		await this.ctx.emit(
+			stoppedAtOwnCap && allStored
+				? moreToCome({
+						stream: this.stream,
+						reason: "github_history_deferred",
+						message,
+						boundary: "list items",
+						positionSaved: true,
+						read,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream: this.stream,
+						reason: "github_pagination_cap_exceeded",
+						message,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					},
+		);
 		return true;
 	}
 }
@@ -1137,10 +1168,13 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 		pageIndex += 1;
 	}
 	if (
-		await walk.checkpoint({
-			last_pushed_at: priorPushed ?? null,
-			list_reconciliation_pending: true,
-		})
+		await walk.checkpoint(
+			{
+				last_pushed_at: priorPushed ?? null,
+				list_reconciliation_pending: true,
+			},
+			totalEvaluated,
+		)
 	)
 		return;
 	// The run evaluated `totalEvaluated` repositories against the incremental
@@ -1276,7 +1310,14 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		);
 		pageIndex += 1;
 	}
-	if (await walk.checkpoint({ last_starred_at: priorStarred ?? null })) return;
+	if (
+		await walk.checkpoint(
+			{ last_starred_at: priorStarred ?? null },
+			totalEvaluated,
+			droppedTotal === 0,
+		)
+	)
+		return;
 	// Stream-level skip evidence: a run that silently drops malformed/unavailable
 	// starred entries must not look complete. One bounded summary per run (count
 	// only — there is nothing to identify; `repo` was absent). No per-item flood.
@@ -1416,7 +1457,10 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		);
 		pageIndex += 1;
 	}
-	if (await walk.checkpoint({ last_updated_at: priorUpdated ?? null })) return;
+	if (
+		await walk.checkpoint({ last_updated_at: priorUpdated ?? null }, totalSeen)
+	)
+		return;
 	// `totalSeen` is every issue the run enumerated AND evaluated in its
 	// `[since, until]` boundary (every fetched page is walked in full by
 	// `emitIssuesPage`, so nothing is left unvisited). `until`-filtered items are
@@ -2307,7 +2351,7 @@ export async function collectOrganizations(ctx: StreamCtx): Promise<void> {
 		);
 		pageIndex += 1;
 	}
-	if (await walk.checkpoint({})) return;
+	if (await walk.checkpoint({}, totalSeen)) return;
 	await declareListConsidered(ctx, "organizations", totalSeen, totalSeen);
 	await ctx.emit({
 		type: "STATE",
@@ -2361,7 +2405,10 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
 		);
 		pageIndex += 1;
 	}
-	if (await walk.checkpoint({ last_updated_at: priorUpdated ?? null })) return;
+	if (
+		await walk.checkpoint({ last_updated_at: priorUpdated ?? null }, totalSeen)
+	)
+		return;
 	// Every gist enumerated AND evaluated in the run's boundary (full page walk,
 	// nothing left unvisited); `until`-filtered gists were still accounted for
 	// (see `collectIssues` for the same reasoning), so `covered` equals the same

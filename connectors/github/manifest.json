@@ -1122,6 +1122,7 @@
 	],
 	"reason_display_messages": {
 		"github_event_missing_fields": "We skipped some activity events that were missing required details",
+		"github_history_deferred": "This run read as many GitHub pages as it safely can. Everything read is saved, and the next sync continues from there",
 		"github_pagination_cap_exceeded": "GitHub returned more pages than this run could safely scan, so collection stopped before claiming complete coverage",
 		"github_pagination_repeated_next": "GitHub repeated a pagination link, so collection stopped before claiming complete coverage",
 		"github_pinned_item_missing_identity": "We skipped a pinned repository whose identity was unavailable",
