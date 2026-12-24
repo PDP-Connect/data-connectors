@@ -11,17 +11,28 @@ on.
 ## Roots
 
 - **Primary root** — `CODEX_SESSIONS_DIR` (default `$CODEX_HOME/sessions`).
-  Codex CLI itself reads and writes here. This is the only root Codex knows
-  about.
+  Codex CLI itself reads and writes here.
+- **Codex's own archive** — `$CODEX_HOME/archived_sessions`. Codex CLI moves a
+  session's file here when the session is archived, and back to its dated
+  folder when it is restored. The files lie flat, without date folders. The
+  external archiver has nothing to do with this root, and the invariants below
+  do not describe it.
 - **Archive root** — `CODEX_SESSIONS_ARCHIVE_DIR` (default
   `$CODEX_HOME/sessions-archive`). The archiver's relocation target. Codex CLI
   never reads or writes here.
 
-Both roots use the identical `yyyy/mm/dd/rollout-<timestamp>-<uuid>.jsonl`
-layout. A file's relative path under the archive root (e.g.
+The primary root and the archive root use the identical
+`yyyy/mm/dd/rollout-<timestamp>-<uuid>.jsonl` layout. A file's relative path under the archive root (e.g.
 `2026/04/15/rollout-2026-04-15T12-26-06-<uuid>.jsonl`) is expected to be
 identical to its relative path was under the primary root before the move —
 only the root changes.
+
+In any root a rollout can also be stored as `<name>.jsonl.zst`. Codex CLI can do
+this for files that have not changed for a week (its setting
+`local_thread_store_compression`, off by default), and turns such a file back
+into plain JSONL before it appends to it. When both forms are present, the plain
+one is read. A compressor must keep the file's modification time; otherwise the
+file is read once more and its records are sent again unchanged.
 
 ## Invariants the archiver MUST uphold
 
@@ -53,8 +64,8 @@ only the root changes.
 
 ## What the connector guarantees, given the invariants above
 
-- **Both roots are scanned and merged.** `CODEX_SESSIONS_DIR` and
-  `CODEX_SESSIONS_ARCHIVE_DIR` are walked independently and their rollout
+- **All roots are scanned and merged.** `CODEX_SESSIONS_DIR`,
+  `archived_sessions` and `CODEX_SESSIONS_ARCHIVE_DIR` are walked independently and their rollout
   files are treated as one logical set (see `scanRollouts` in `index.ts`).
 - **Identity is UUID-based, never path-based.** The per-file parse cursor
   (`RolloutFileCursor`, persisted in STATE as `file_cursors`) is keyed by the
@@ -87,11 +98,9 @@ only the root changes.
 
 ## Naming note
 
-The Codex `state_5.sqlite#threads.archived` field (see `schemas.ts`,
-`parsers.ts`, `types.ts`) is an existing, UNRELATED concept: it is Codex's own
-in-app "user archived this thread" boolean, set inside the Codex CLI itself
-and stored in its state database. It has nothing to do with this document's
-filesystem-relocation archive. Code and comments for the concept described in
-this document intentionally avoid the bare words `archived`/`isArchived` to
-prevent the two from being conflated; see `sessions_archive` /
-`archiveBaseDir` / `CODEX_SESSIONS_ARCHIVE_DIR` for the names actually used.
+Codex's own archive and the external archiver's are different things with
+similar names. `state_5.sqlite#threads.archived` (see `schemas.ts`,
+`parsers.ts`, `types.ts`) and the `archived_sessions` folder both mean "this
+session was archived in Codex". The names `sessions_archive`, `archiveBaseDir`
+and `CODEX_SESSIONS_ARCHIVE_DIR` mean the external relocation that this document
+is about. Keep the two sets of names apart.

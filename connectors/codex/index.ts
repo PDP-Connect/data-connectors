@@ -42,15 +42,17 @@
  *   CODEX_PROMPTS_DIR        default $CODEX_HOME/prompts
  *   CODEX_SKILLS_DIR         default $CODEX_HOME/skills
  *
- * Two rollout roots: `CODEX_SESSIONS_DIR` is where Codex itself writes and
- * appends rollout files. A separate, external archival policy (outside this
- * repo — see connectors/codex/ARCHIVAL-CONTRACT.md) one-way-moves rollout
- * files older than some threshold into `CODEX_SESSIONS_ARCHIVE_DIR`, using
- * the same yyyy/mm/dd layout. Codex itself never writes to the archive root.
- * This connector scans BOTH roots and merges them; rollout files are
- * identified by the session UUID embedded in their filename (see
- * `extractRolloutUuidFromFilename` in parsers.ts), never by path, so a file
- * relocated from one root to the other is recognized as the same file and is
+ * Three rollout roots, scanned and merged (see ARCHIVAL-CONTRACT.md):
+ *   - `CODEX_SESSIONS_DIR`, where Codex writes and appends rollout files.
+ *   - `$CODEX_HOME/archived_sessions`, a flat folder. Codex moves a session's
+ *     file there when the session is archived, and back when it is restored.
+ *   - `CODEX_SESSIONS_ARCHIVE_DIR`, filled by an external archival policy, not
+ *     by Codex, with the same yyyy/mm/dd layout as the first root.
+ * In each root a cold file can also be stored compressed, as `.jsonl.zst`.
+ *
+ * Rollout files are identified by the session UUID embedded in their filename
+ * (see `extractRolloutUuidFromFilename` in parsers.ts), never by path, so a
+ * file that is moved or compressed is recognized as the same file and is
  * neither reparsed from scratch nor double-emitted.
  */
 
@@ -68,7 +70,9 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
+import { pipeline } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import * as zlib from "node:zlib";
 import {
 	type EmittedMessage,
 	isMainModule,
@@ -119,12 +123,14 @@ import {
 	extendTimestampRange,
 	extractMessageText,
 	extractRolloutUuidFromFilename,
-	isRolloutFile,
+	isCompressedRolloutFile,
 	isSkippableRulesLine,
 	parseFrontmatter,
 	payloadOutputPreview,
 	RULES_SUFFIX_RE,
+	rolloutFilenameDate,
 	type SessionCaptureState,
+	selectRolloutFiles,
 	splitRulesLines,
 	type TimestampRange,
 	TWO_DIGIT_DIR_RE,
@@ -336,6 +342,36 @@ class RolloutSourceError extends Error {
 	}
 }
 
+/** Bytes `start`..`end` (inclusive) of a compressed rollout's plain content. */
+async function* readCompressedChunks(
+	path: string,
+	start: number,
+	end = Number.POSITIVE_INFINITY,
+): AsyncGenerator<Buffer> {
+	// Node added zstd in 22.15; the collector still accepts 22.14.
+	if (typeof zlib.createZstdDecompress !== "function") {
+		throw Object.assign(
+			new Error("This Node.js version cannot read zstd files"),
+			{ code: "ERR_ZSTD_UNAVAILABLE" },
+		);
+	}
+	const plain = pipeline(
+		createReadStream(path),
+		zlib.createZstdDecompress(),
+		() => {
+			// The error also reaches the loop below, which reports it.
+		},
+	);
+	let position = 0;
+	for await (const chunk of plain) {
+		const from = Math.max(0, start - position);
+		const to = Math.min(chunk.length, end + 1 - position);
+		if (to > from) yield chunk.subarray(from, to);
+		position += chunk.length;
+		if (position > end) return;
+	}
+}
+
 /** Only filesystem failures are wrapped; consumer/transport errors stay fatal. */
 async function* readRolloutChunks(
 	path: string,
@@ -343,10 +379,13 @@ async function* readRolloutChunks(
 	end?: number,
 ): AsyncGenerator<Buffer> {
 	try {
-		for await (const chunk of createReadStream(path, {
-			start,
-			...(end === undefined ? {} : { end }),
-		})) {
+		const chunks = isCompressedRolloutFile(path)
+			? readCompressedChunks(path, start, end)
+			: createReadStream(path, {
+					start,
+					...(end === undefined ? {} : { end }),
+				});
+		for await (const chunk of chunks) {
 			yield chunk as Buffer;
 		}
 	} catch (error) {
@@ -531,12 +570,10 @@ async function* walkDayFiles(
 	if (files === null) {
 		return;
 	}
-	for (const f of files) {
-		if (isRolloutFile(f)) {
-			if (await isRolloutSymlink(join(dayPath, f), onSymlink, onDirectoryError))
-				continue;
-			yield { path: join(dayPath, f), year, month, day, file: f };
-		}
+	for (const f of selectRolloutFiles(files)) {
+		if (await isRolloutSymlink(join(dayPath, f), onSymlink, onDirectoryError))
+			continue;
+		yield { path: join(dayPath, f), year, month, day, file: f };
 	}
 }
 
@@ -613,7 +650,8 @@ async function* walkYearMonths(
 	}
 }
 
-// Recursively walk the yyyy/mm/dd hierarchy and yield rollout-*.jsonl paths.
+// Yield the rollout files of one root: those in its yyyy/mm/dd hierarchy, and
+// those directly in it, which is how Codex lays out archived_sessions/.
 export async function* walkRollouts(
 	baseDir: string,
 	scope?: EnumerationScope | null,
@@ -629,6 +667,13 @@ export async function* walkRollouts(
 	const years = await listIfExists(baseDir, onDirectoryError, onSymlink);
 	if (years === null) {
 		return;
+	}
+	for (const file of selectRolloutFiles(years)) {
+		const date = rolloutFilenameDate(file);
+		if (date && !dateDirectoryInRange(date, scope)) continue;
+		const path = join(baseDir, file);
+		if (await isRolloutSymlink(path, onSymlink, onDirectoryError)) continue;
+		yield { day: "", month: "", year: "", ...date, path, file };
 	}
 	for (const y of years) {
 		if (!YEAR_DIR_RE.test(y)) {
@@ -1839,7 +1884,7 @@ export function decideRolloutAction(input: {
  *  only — it plays no role in cursor identity or record emission. */
 interface RolloutRoot {
 	baseDir: string;
-	label: "sessions" | "sessions_archive";
+	label: "sessions" | "archived_sessions" | "sessions_archive";
 }
 
 interface ScanRolloutsArgs {
@@ -1876,22 +1921,12 @@ interface ScanRolloutsResult {
 	scanOutcome: "complete" | "unreadable" | "parse_error";
 }
 
-/** Carry a file's prior cursor forward verbatim into the next STATE, and keep
- *  the legacy mtime map populated so a downgrade still has a usable cursor.
- *  The rich cursor is carried under its UUID key (stable across a relocation
- *  between roots); the legacy mtime map stays path-keyed, matching its
- *  pre-existing path+mtime fast-path semantics. */
-function carryFileCursorForward(
-	args: ScanRolloutsArgs,
-	entry: { file: string; path: string },
-	mtime: number,
-): void {
-	const cursorKey = cursorKeyForEntry(entry);
-	const prior = args.fileCursors[cursorKey];
-	if (prior) {
-		args.newFileCursors[cursorKey] = prior;
-	}
-	args.newMtimes[entry.path] = mtime;
+/** Saved read failures of this rollout. Matched by cursor key, because the file
+ *  can fail at one path and then be archived or compressed to another. */
+function sourceGapPaths(args: ScanRolloutsArgs, cursorKey: string): string[] {
+	return Object.keys(args.sourceGaps).filter(
+		(path) => cursorKeyForEntry({ path, file: basename(path) }) === cursorKey,
+	);
 }
 
 /** Report that the sessions folder is unreadable and return the empty scan result. */
@@ -1985,6 +2020,25 @@ async function buildFileCursorAfterParse(
 	};
 }
 
+/**
+ * How many bytes of plain content a rollout holds, the unit every cursor size
+ * and offset uses. A compressed file has to be read through to know that, so a
+ * file unchanged since its cursor last measured it is answered from the cursor.
+ */
+async function plainRolloutSize(
+	path: string,
+	st: Stats,
+	cursor: RolloutFileCursor | undefined,
+): Promise<number> {
+	if (!isCompressedRolloutFile(path)) return st.size;
+	if (cursor?.compressed_bytes === st.size && cursor.mtime_ms === st.mtimeMs) {
+		return cursor.size_bytes;
+	}
+	let size = 0;
+	for await (const chunk of readRolloutChunks(path, 0)) size += chunk.length;
+	return size;
+}
+
 /** Resolve the append-safe action for one file: recompute the prefix guard
  *  only when there is a cursor and the file grew (the only path that tails). */
 async function resolveRolloutAction(
@@ -1992,7 +2046,7 @@ async function resolveRolloutAction(
 	st: Stats,
 	cursor: RolloutFileCursor | undefined,
 ): Promise<RolloutAction> {
-	const sizeBytes = Number(st.size);
+	const sizeBytes = await plainRolloutSize(path, st, cursor);
 	let guardMatches = false;
 	if (
 		cursor &&
@@ -2055,6 +2109,12 @@ async function processRolloutEntry(
 	args.seenCursorKeysThisScan.add(cursorKey);
 
 	const cursor = args.fileCursors[cursorKey];
+	const gapPaths = sourceGapPaths(args, cursorKey);
+	// Stored only once this run has settled the file, never on a deferral: it
+	// is what lets the next run trust the cursor without unpacking the file.
+	const measured = isCompressedRolloutFile(entry.file)
+		? { compressed_bytes: st.size }
+		: {};
 
 	// Legacy fast path: no rich cursor yet, but the legacy mtime matches — the
 	// previously-emitted records stay valid. Carry the (absent) cursor forward.
@@ -2078,7 +2138,7 @@ async function processRolloutEntry(
 	if (
 		!cursor &&
 		!legacyEntryNeedsCapture &&
-		!args.sourceGaps[entry.path] &&
+		gapPaths.length === 0 &&
 		args.fileMtimes[entry.path] === mtime
 	) {
 		args.newMtimes[entry.path] = mtime;
@@ -2086,8 +2146,7 @@ async function processRolloutEntry(
 	}
 
 	let action = await resolveRolloutAction(entry.path, st, cursor);
-	if (args.sourceGaps[entry.path] && action.kind === "skip")
-		action = { kind: "full" };
+	if (gapPaths.length > 0 && action.kind === "skip") action = { kind: "full" };
 	if (action.kind === "skip") {
 		// An unchanged file is normally settled work. It is NOT settled when its
 		// body is still owed: the prior run parsed the lines but did not durably
@@ -2109,6 +2168,7 @@ async function processRolloutEntry(
 			if (cursor) {
 				args.newFileCursors[cursorKey] = {
 					...cursor,
+					...measured,
 					...(captured !== undefined ? { captured_sha256: captured } : {}),
 				};
 				args.newMtimes[entry.path] = mtime;
@@ -2122,7 +2182,8 @@ async function processRolloutEntry(
 				return "skipped";
 			}
 		}
-		carryFileCursorForward(args, entry, mtime);
+		if (cursor) args.newFileCursors[cursorKey] = { ...cursor, ...measured };
+		args.newMtimes[entry.path] = mtime;
 		return "skipped";
 	}
 
@@ -2230,10 +2291,11 @@ async function processRolloutEntry(
 	);
 	args.newFileCursors[cursorKey] = {
 		...builtCursor,
+		...measured,
 		...(await captureProof(entry.path, builtCursor.size_bytes, marker)),
 	};
 	args.newMtimes[entry.path] = mtime;
-	delete args.sourceGaps[entry.path];
+	for (const path of gapPaths) delete args.sourceGaps[path];
 	return "parsed";
 }
 
@@ -2268,6 +2330,9 @@ async function captureRolloutBody(
 ): Promise<string | undefined> {
 	if (
 		!args.captureLedger?.enabled ||
+		// A stored body is the plain JSONL. A digest taken before the file was
+		// compressed stays on its cursor.
+		isCompressedRolloutFile(path) ||
 		!fileStillAtRolloutBoundary(path, boundary)
 	) {
 		return undefined;
@@ -2318,8 +2383,9 @@ async function rootExists(
 }
 
 /**
- * Scan every rollout root (today: `sessions/` and `sessions-archive/`, see
- * ARCHIVAL-CONTRACT.md) and merge their results into one logical scan.
+ * Scan every rollout root (`sessions/`, `archived_sessions/` and
+ * `sessions-archive/`, see ARCHIVAL-CONTRACT.md) and merge their results into
+ * one logical scan.
  *
  * Root existence is evaluated independently: a host that has never had
  * anything archived yet (sessions-archive/ absent) is normal, not an error —
@@ -2406,8 +2472,8 @@ export async function scanRollouts(
 				await reportMalformedRolloutGap(args.requested, gap);
 		}
 	};
-	// Sequential, not Promise.all: `args.roots` is a short, fixed list (today:
-	// two — the primary and archive roots), and each check is a single cheap
+	// Sequential, not Promise.all: `args.roots` is a short, fixed list (the
+	// primary root and the two archive roots), and each check is a single cheap
 	// listIfExists(). No ordering or parallelism benefit is worth the added
 	// concurrency surface.
 	const rootChecks: Array<{
@@ -2684,6 +2750,7 @@ async function readStartMessage(): Promise<StartMessage> {
 
 interface CodexDirs {
 	archiveBaseDir: string;
+	archivedSessionsDir: string;
 	baseDir: string;
 	codexHome: string;
 	promptsDir: string;
@@ -2704,6 +2771,10 @@ function resolveCodexDirs(): CodexDirs {
 		archiveBaseDir:
 			process.env.CODEX_SESSIONS_ARCHIVE_DIR ||
 			join(codexHome, "sessions-archive"),
+		// Where Codex itself moves a session that is archived, and from where it
+		// moves it back. Not a coverage store of its own: the server checks the
+		// store list as a fixed set, and an unreadable folder is reported anyway.
+		archivedSessionsDir: join(codexHome, "archived_sessions"),
 		stateDbPath:
 			process.env.CODEX_STATE_DB || join(codexHome, "state_5.sqlite"),
 		rulesDir: process.env.CODEX_RULES_DIR || join(codexHome, "rules"),
@@ -2806,6 +2877,7 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 		}
 	}
 	const sourceLines = num(v.source_line_count);
+	const compressedBytes = num(v.compressed_bytes);
 	// Absent (a pre-capture cursor, or a run with no spool) is a legitimate
 	// state meaning "body state unknown", not corruption: unlike the six fields
 	// above it is never load-bearing for the tail/skip decision, so a missing
@@ -2824,6 +2896,7 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 			: {}),
 		...(capturedSha !== null ? { captured_sha256: capturedSha } : {}),
 		...(v.jsonl_gaps !== undefined ? { jsonl_gaps: gaps } : {}),
+		...(compressedBytes !== null ? { compressed_bytes: compressedBytes } : {}),
 		mtime_ms: mtime,
 		size_bytes: size,
 		offset_bytes: offset,
@@ -3408,6 +3481,7 @@ async function collect({
 			captureLedger,
 			roots: [
 				{ baseDir: dirs.baseDir, label: "sessions" },
+				{ baseDir: dirs.archivedSessionsDir, label: "archived_sessions" },
 				{ baseDir: dirs.archiveBaseDir, label: "sessions_archive" },
 			],
 			fileCursors,

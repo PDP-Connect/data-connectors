@@ -155,8 +155,46 @@ export function parseFrontmatter(text: string): ParsedFrontmatter {
 
 // ─── Rollout directory filtering ────────────────────────────────────────
 
+const COMPRESSED_ROLLOUT_SUFFIX = ".zst";
+
+/** Codex can rewrite a cold rollout as `<name>.jsonl.zst` in the same folder. */
+export function isCompressedRolloutFile(name: string): boolean {
+	return name.endsWith(COMPRESSED_ROLLOUT_SUFFIX);
+}
+
 export function isRolloutFile(name: string): boolean {
-	return name.startsWith("rollout-") && name.endsWith(".jsonl");
+	return (
+		name.startsWith("rollout-") &&
+		(name.endsWith(".jsonl") ||
+			name.endsWith(`.jsonl${COMPRESSED_ROLLOUT_SUFFIX}`))
+	);
+}
+
+/**
+ * The rollout files among one folder's entries. While Codex compresses or
+ * unpacks a rollout both forms can be present; the plain one is the one Codex
+ * appends to, so it wins, as it does in Codex itself.
+ */
+export function selectRolloutFiles(names: readonly string[]): string[] {
+	const present = new Set(names);
+	return names.filter(
+		(name) =>
+			isRolloutFile(name) &&
+			!(
+				isCompressedRolloutFile(name) &&
+				present.has(name.slice(0, -COMPRESSED_ROLLOUT_SUFFIX.length))
+			),
+	);
+}
+
+const ROLLOUT_FILENAME_DATE_RE = /^rollout-(\d{4})-(\d{2})-(\d{2})T/;
+
+/** The date in a rollout filename, equal to its yyyy/mm/dd folder in sessions/. */
+export function rolloutFilenameDate(
+	name: string,
+): { day: string; month: string; year: string } | null {
+	const [, year, month, day] = name.match(ROLLOUT_FILENAME_DATE_RE) ?? [];
+	return year && month && day ? { day, month, year } : null;
 }
 
 // A real on-disk rollout filename looks like
@@ -166,14 +204,14 @@ export function isRolloutFile(name: string): boolean {
 // regex pulls it straight off the filename — no file I/O — so the rollout
 // scan can identify a file by session UUID before ever opening it.
 const ROLLOUT_FILENAME_UUID_RE =
-	/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+	/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i;
 
 /**
  * Extract the trailing session UUID from a rollout filename, or `null` when
  * the name doesn't carry the expected suffix (e.g. a legacy/malformed file
  * name). This is a pure, I/O-free identity hint used to key the per-file
  * parse cursor by session UUID instead of by path, so a rollout file that is
- * later relocated (e.g. archived to a second root; see
+ * later relocated or compressed (e.g. archived to a second root; see
  * ARCHIVAL-CONTRACT.md) is still recognized as the SAME file and is not
  * fully reparsed — the file's content-derived identity never changes even
  * when its location does.
