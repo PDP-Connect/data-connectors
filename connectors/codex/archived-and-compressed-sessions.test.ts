@@ -200,6 +200,29 @@ test("a damaged compressed session is reported, read later from its new place, a
 	assert.deepEqual((await collect(home, second.state)).skips, []);
 });
 
+test("a readable copy in another folder is used when the first copy is damaged", async () => {
+	const home = await newHome();
+	await put(`${activePath(home, A)}.zst`, "not compressed");
+	await put(archivedPath(home, A), session(A, "one"));
+	const run = await collect(home);
+	assert.deepEqual(run.texts, ["one"]);
+});
+
+test("an unfinished last line of a compressed session is reported on every run and read once finished", async () => {
+	const home = await newHome();
+	await put(activePath(home, A), session(A, "one") + message("two").trimEnd());
+	const path = await compress(activePath(home, A));
+	const first = await collect(home);
+	const second = await collect(home, first.state);
+	for (const run of [first, second])
+		assert.deepEqual(run.skips, ["truncated_jsonl_tail"]);
+	assert.deepEqual([...first.texts, ...second.texts], ["one"]);
+
+	await rm(path);
+	await put(activePath(home, A), session(A, "one", "two"));
+	assert.deepEqual((await collect(home, second.state)).texts, ["two"]);
+});
+
 test("a chosen start date also applies to archived sessions", async () => {
 	const home = await newHome();
 	await put(archivedPath(home, A, "2026-03-01"), session(A, "old"));

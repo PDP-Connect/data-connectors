@@ -342,6 +342,8 @@ class RolloutSourceError extends Error {
 	}
 }
 
+const ZSTD_UNAVAILABLE = "ERR_ZSTD_UNAVAILABLE";
+
 /** Bytes `start`..`end` (inclusive) of a compressed rollout's plain content. */
 async function* readCompressedChunks(
 	path: string,
@@ -352,7 +354,7 @@ async function* readCompressedChunks(
 	if (typeof zlib.createZstdDecompress !== "function") {
 		throw Object.assign(
 			new Error("This Node.js version cannot read zstd files"),
-			{ code: "ERR_ZSTD_UNAVAILABLE" },
+			{ code: ZSTD_UNAVAILABLE },
 		);
 	}
 	const plain = pipeline(
@@ -668,13 +670,6 @@ export async function* walkRollouts(
 	if (years === null) {
 		return;
 	}
-	for (const file of selectRolloutFiles(years)) {
-		const date = rolloutFilenameDate(file);
-		if (date && !dateDirectoryInRange(date, scope)) continue;
-		const path = join(baseDir, file);
-		if (await isRolloutSymlink(path, onSymlink, onDirectoryError)) continue;
-		yield { day: "", month: "", year: "", ...date, path, file };
-	}
 	for (const y of years) {
 		if (!YEAR_DIR_RE.test(y)) {
 			continue;
@@ -689,6 +684,13 @@ export async function* walkRollouts(
 			onDirectoryError,
 			onSymlink,
 		);
+	}
+	for (const file of selectRolloutFiles(years)) {
+		const date = rolloutFilenameDate(file);
+		if (date && !dateDirectoryInRange(date, scope)) continue;
+		const path = join(baseDir, file);
+		if (await isRolloutSymlink(path, onSymlink, onDirectoryError)) continue;
+		yield { day: "", month: "", year: "", ...date, path, file };
 	}
 }
 
@@ -1888,6 +1890,9 @@ interface RolloutRoot {
 }
 
 interface ScanRolloutsArgs {
+	/** Paths in `sourceGaps` from earlier runs, by cursor key: a file can fail at
+	 *  one path and then be archived or compressed to another. */
+	priorGapPaths: ReadonlyMap<string, string[]>;
 	sourceGaps: Record<string, RolloutSourceGap>;
 	activeQuietMs: number;
 	captureFile?: RolloutBodyCapture;
@@ -1919,14 +1924,6 @@ interface ScanRolloutsResult {
 	messagesExamined: number;
 	parsedFiles: number;
 	scanOutcome: "complete" | "unreadable" | "parse_error";
-}
-
-/** Saved read failures of this rollout. Matched by cursor key, because the file
- *  can fail at one path and then be archived or compressed to another. */
-function sourceGapPaths(args: ScanRolloutsArgs, cursorKey: string): string[] {
-	return Object.keys(args.sourceGaps).filter(
-		(path) => cursorKeyForEntry({ path, file: basename(path) }) === cursorKey,
-	);
 }
 
 /** Report that the sessions folder is unreadable and return the empty scan result. */
@@ -2109,9 +2106,10 @@ async function processRolloutEntry(
 	args.seenCursorKeysThisScan.add(cursorKey);
 
 	const cursor = args.fileCursors[cursorKey];
-	const gapPaths = sourceGapPaths(args, cursorKey);
-	// Stored only once this run has settled the file, never on a deferral: it
-	// is what lets the next run trust the cursor without unpacking the file.
+	const gapPaths = args.priorGapPaths.get(cursorKey) ?? [];
+	// Stored once this run has read the file as far as it can, never on a
+	// deferral: the same compressed bytes give the same result, so the next run
+	// can trust the cursor without unpacking them.
 	const measured = isCompressedRolloutFile(entry.file)
 		? { compressed_bytes: st.size }
 		: {};
@@ -2400,8 +2398,14 @@ async function rootExists(
  * turn and folds the counts together.
  */
 export async function scanRollouts(
-	args: ScanRolloutsArgs,
+	input: Omit<ScanRolloutsArgs, "priorGapPaths">,
 ): Promise<ScanRolloutsResult> {
+	const priorGapPaths = new Map<string, string[]>();
+	for (const path of Object.keys(input.sourceGaps)) {
+		const key = cursorKeyForEntry({ path, file: basename(path) });
+		priorGapPaths.set(key, [...(priorGapPaths.get(key) ?? []), path]);
+	}
+	const args: ScanRolloutsArgs = { ...input, priorGapPaths };
 	const reportedCursorKeys = new Set<string>();
 	const priorPaths = new Set([
 		...Object.keys(args.fileMtimes),
@@ -2584,6 +2588,9 @@ export async function scanRollouts(
 					scanOutcome = "unreadable";
 					// Preserve the retry boundary, including a partially emitted file.
 					const key = cursorKeyForEntry(entry);
+					// Not seen yet, then: another folder may hold a readable copy, as
+					// when Codex archives the file while this scan runs.
+					args.seenCursorKeysThisScan.delete(key);
 					const prior = args.fileCursors[key];
 					if (prior) args.newFileCursors[key] = prior;
 					else delete args.newFileCursors[key];
@@ -2654,7 +2661,9 @@ async function reportRolloutSourceGap(
 				stream,
 				reason: "rollout_source_read_error",
 				message:
-					"Codex could not read a rollout source; it will retry while other files continue",
+					gap.error_code === ZSTD_UNAVAILABLE
+						? "A compressed Codex session was not read, because that needs Node.js 22.15 or newer; other sessions continue"
+						: "Codex could not read a rollout source; it will retry while other files continue",
 				diagnostics: { ...gap },
 			});
 	}

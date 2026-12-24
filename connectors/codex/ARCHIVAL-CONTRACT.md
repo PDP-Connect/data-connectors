@@ -30,8 +30,8 @@ only the root changes.
 In any root a rollout can also be stored as `<name>.jsonl.zst`. Codex CLI can do
 this for files that have not changed for a week (its setting
 `local_thread_store_compression`, off by default), and turns such a file back
-into plain JSONL before it appends to it. When both forms are present, the plain
-one is read. A compressor must keep the file's modification time; otherwise the
+into plain JSONL before it appends to it. When one folder holds both forms, the
+plain one is read. A compressor must keep the file's modification time; otherwise the
 file is read once more and its records are sent again unchanged.
 
 ## Invariants the archiver MUST uphold
