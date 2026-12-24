@@ -23,7 +23,8 @@ import type {
 /** Reddit's old web JSON caps per-page at 100 for listings. */
 export const PAGE_LIMIT = 100;
 
-/** Safety cap on pagination loops. 100 pages * 100 items = 10k records. */
+/** Loop guard. Reddit itself ends a listing at about 1,000 items (10 pages),
+ *  so a walk that reaches 100 pages is not getting anywhere. */
 export const MAX_PAGES = 100;
 
 /** Bound on emitted text-field length. Reddit permits up to 40k chars in
