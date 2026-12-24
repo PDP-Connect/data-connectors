@@ -10,8 +10,10 @@ import type { EmittedMessage } from "../../packages/polyfill-connectors/src/conn
  * be withheld by the caller before invoking this helper.
  *
  * A complete read is marked `whole_stream`, the only claim a host counts as
- * covering the stream. `sourceCapped` keeps the plain counts for a snapshot of
- * a window that the source may have cut off: it is saved, but it is not whole.
+ * covering the stream. A host may then remove saved records the read did not
+ * return. `sourceCapped` keeps the plain counts for a snapshot of a window that
+ * the source may have cut off or that moves with time: it is saved, but it is
+ * not whole and never authorizes a removal.
  */
 export function fullInventoryCoverage(
 	stream: string,
