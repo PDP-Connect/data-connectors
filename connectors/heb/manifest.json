@@ -265,6 +265,7 @@
 						"type": ["string", "null"]
 					},
 					"line_total_cents": {
+						"x_pdpp_role": "amount",
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency": "USD",
 						"type": ["integer", "null"]
