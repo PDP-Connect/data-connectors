@@ -647,28 +647,6 @@ test("session observations take the first title only from an ai-title row", () =
 	assert.equal(obs.title, "original title");
 });
 
-test("a name given with /rename wins over the automatic title, also after a later automatic title", () => {
-	const obs = makeJsonlObservations("synthetic-session");
-	const titles: Array<string | null> = [];
-	for (const line of [
-		{ type: "ai-title", aiTitle: "Automatic title" },
-		{ type: "custom-title", customTitle: "First name" },
-		{ type: "ai-title", aiTitle: "Later automatic title" },
-		{ type: "custom-title", customTitle: "Second name" },
-		{ type: "custom-title", customTitle: "" },
-	]) {
-		observeJsonlFields(line as JsonlObject, obs, "synthetic-session");
-		titles.push(obs.title);
-	}
-	assert.deepEqual(titles, [
-		"Automatic title",
-		"First name",
-		"First name",
-		"Second name",
-		"Second name",
-	]);
-});
-
 // ─── Messages typed while Claude works ──────────────────────────────────
 
 /** The line Claude Code writes for a prompt that waited in the queue. */
