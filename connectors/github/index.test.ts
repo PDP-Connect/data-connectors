@@ -813,7 +813,10 @@ test("collectPullRequests: incremental run (cursor set) issues one unwindowed up
 		return Promise.resolve(jsonResponse({}));
 	});
 	const { ctx, records } = makeCtx(["pull_requests"], {
-		pull_requests: { last_updated_at: "2026-05-03T00:30:00+05:30" },
+		pull_requests: {
+			last_updated_at: "2026-05-03T00:30:00+05:30",
+			read_since: null,
+		},
 	});
 
 	await collectPullRequests(ctx);
@@ -1752,7 +1755,10 @@ for (const failure of ["429", "transport"] as const) {
 			replay.states,
 			[
 				{
-					cursor: { last_updated_at: "2026-05-02T00:00:00Z" },
+					cursor: {
+						last_updated_at: "2026-05-02T00:00:00Z",
+						read_since: null,
+					},
 					stream: REPLAY_STREAM,
 				},
 			],

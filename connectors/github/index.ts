@@ -22,12 +22,12 @@
  *   - issues via `since` + updated_at
  *   - pull_requests via updated_at (search ordered desc)
  *   - gists via `since` + updated_at
- *   - events via created_at (emit-side skip; the Events API has no `since`
- *     param). GitHub.com's public events timeline returns at most 300
+ *   - events: no cursor. An event can appear up to six hours after it happened,
+ *     so all that GitHub offers is read every run. GitHub.com's public events timeline returns at most 300
  *     events from the past 30 days; older history is not available from
  *     GitHub to any caller, not a connector gap.
  *   - contributions via date (daily counts, GraphQL `contributionsCollection`).
- *     Counts keep changing after the day, so the last 90 days are read again
+ *     Counts keep changing after the day, so the last 365 days are read again
  *     each run and only the days that changed are emitted.
  *   - pinned_repositories, organizations: no cursor. Both are small
  *     (pins capped at 6 by GitHub; org membership lists are typically small)
@@ -297,6 +297,22 @@ function acceptedAccess(headers: Headers): string | null {
 	);
 }
 
+/**
+ * A list also answers 200 when this token is not approved for a company that
+ * uses its own sign-in. That company's items are then missing, and only this
+ * header says so: `partial-results; organizations=21955855,20582480`.
+ */
+function noteCompaniesLeftOut(ctx: StreamCtx, headers: Headers): void {
+	const ids = /^partial-results; *organizations=(.+)$/i.exec(
+		headers.get("x-github-sso") ?? "",
+	)?.[1];
+	if (!ids) return;
+	ctx.companiesLeftOut = Math.max(
+		ctx.companiesLeftOut ?? 0,
+		ids.split(",").length,
+	);
+}
+
 function githubHttpError(raw: GhRawResponse): Error {
 	const error = new Error(`github_http_${String(raw.status)}`);
 	if (raw.status >= 500 && raw.status < 600) unreadGithubResponse(error);
@@ -344,6 +360,7 @@ async function gh<T>(
 						"User-Agent": USER_AGENT,
 					},
 				});
+				noteCompaniesLeftOut(ctx, res.headers);
 				const response = {
 					acceptedAccess: acceptedAccess(res.headers),
 					body: await res.text().catch((): string => ""),
@@ -489,6 +506,7 @@ async function ghGraphQl<T>(
 					},
 					body: JSON.stringify({ query, variables }),
 				});
+				noteCompaniesLeftOut(ctx, res.headers);
 				const response = {
 					acceptedAccess: acceptedAccess(res.headers),
 					body: await res.text().catch((): string => ""),
@@ -590,6 +608,8 @@ function parseGithubListResponse<T>(data: unknown, stream: string): T[] {
 // ─── Stream collectors ──────────────────────────────────────────────────
 
 export interface StreamCtx {
+	/** Companies whose data GitHub left out of the stream that is being read. */
+	companiesLeftOut?: number;
 	emit: (
 		msg:
 			| { type: "STATE"; stream: string; cursor: unknown }
@@ -600,6 +620,8 @@ export interface StreamCtx {
 	httpGovernor: ConnectorHttpGovernor;
 	isRecordSelected?: CollectContext["isRecordSelected"];
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
+	/** What was saved before a full refresh, which does not start from it. */
+	savedBefore?: Record<string, unknown>;
 	requested: Map<
 		string,
 		{ name?: string; time_range?: { since?: string; until?: string } }
@@ -683,7 +705,8 @@ type ListResumeState = {
 	page: string;
 	next: string;
 	last: string;
-	headIds: string[];
+	// The newest time in the list when the sweep began (see `finishedAt`).
+	newest: string | null;
 	// Reconciled streams only: distinct ids collected by the sweep so far,
 	// and the full-page size, so the terminal page can verify the count
 	// against the provider's own page geometry.
@@ -726,12 +749,12 @@ function sameListEndpoint(
 }
 
 class ResumedGithubList {
-	private phase: "head" | "overlap" | "lookahead" | "scan" | "window";
+	private phase: "scan" | "window";
 	private seen = new Set<string>();
 	private scanPages = 0;
 	private lastPage: ListResumeState | null = null;
 	private readonly prior: ListResumeState | null;
-	private headIds: string[] = [];
+	private newest: string | null = null;
 	private readonly reconcile: boolean;
 	private allIds = new Set<string>();
 	private pageSize = 0;
@@ -766,11 +789,7 @@ class ResumedGithubList {
 			sameListEndpoint(head, candidate.next) &&
 			typeof candidate.last === "string" &&
 			candidate.last.length > 0 &&
-			Array.isArray(candidate.headIds) &&
-			candidate.headIds.length > 0 &&
-			candidate.headIds.every(
-				(id) => typeof id === "string" && id.length > 0,
-			) &&
+			candidate.newest !== undefined &&
 			// A reconciled sweep can only carry forward a position whose
 			// collected ids are recorded; older saved positions restart.
 			(!reconcilePrefix ||
@@ -782,21 +801,19 @@ class ResumedGithubList {
 					typeof candidate.pageSize === "number" &&
 					candidate.pageSize > 0));
 		this.prior = candidateUsable && candidate ? candidate : null;
-		// A repository can become visible anywhere in pushed-at order; two
-		// matching endpoints cannot prove that the pages between are unchanged,
-		// so a reconciled stream never leaps over its prefix. Instead each
-		// bounded run re-reads the saved overlap page, verifies its anchor,
-		// and advances the window by up to the page cap; the sweep only
-		// completes when the distinct ids collected across every run match
-		// the total implied by the terminal page. A row that became visible
+		// Each bounded run re-reads the saved page, verifies its anchor, and
+		// advances the window by up to the page cap. What changed in the pages
+		// before it is read after the sweep, from `finishedAt`. A repository
+		// has no such time: it can become visible anywhere in pushed-at order,
+		// so a reconciled sweep only completes when the distinct ids collected
+		// across every run match the total implied by the terminal page. A row that became visible
 		// in the already-read prefix shifts the window and breaks that
 		// count, which restarts the sweep from the head instead of
 		// completing over it.
-		this.phase = this.prior ? (reconcilePrefix ? "window" : "head") : "scan";
-		this.startPath =
-			this.phase === "window" && this.prior ? this.prior.page : head;
-		if (this.phase === "window" && this.prior) {
-			this.headIds = this.prior.headIds;
+		this.phase = this.prior ? "window" : "scan";
+		this.startPath = this.prior?.page ?? head;
+		if (this.prior) {
+			this.newest = this.prior.newest;
 			this.allIds = new Set(this.prior.seenIds ?? []);
 			this.pageSize = this.prior.pageSize ?? 0;
 		}
@@ -830,16 +847,29 @@ class ResumedGithubList {
 		return true;
 	}
 
-	advance(page: string, next: string | null, ids: string[]): string | null {
+	/**
+	 * The time to save when the list was read to its end. A sweep over several
+	 * runs saves the newest time from when it began: whatever changed after
+	 * that may be in a page read before the change, so the next run reads it.
+	 */
+	finishedAt(latest: string | null | undefined): string | null | undefined {
+		return this.prior ? this.newest : latest;
+	}
+
+	advance(
+		page: string,
+		next: string | null,
+		ids: string[],
+		newest: string | null = null,
+	): string | null {
 		const keys = ids.filter(Boolean);
 		this.read += ids.length;
-		if (page === this.head) this.headIds = keys;
+		if (page === this.head) this.newest = newest;
 		if (this.reconcile) {
 			if (next && this.pageSize === 0) this.pageSize = ids.length;
 			for (const key of keys) this.allIds.add(key);
 		}
 		if (this.phase === "window" && this.prior) {
-			this.scanPages += 1;
 			if (!keys.includes(this.prior.last)) {
 				// A shift can push the saved anchor across one page boundary.
 				if (!this.windowLookahead && next) {
@@ -849,31 +879,6 @@ class ResumedGithubList {
 				}
 				this.incomplete = true;
 				this.lastPage = null;
-				return null;
-			}
-			this.phase = "scan";
-		} else if (this.phase !== "scan" && this.prior) {
-			if (this.phase === "head") {
-				// If the fresh head does not overlap, a whole page of inserts or
-				// a reordered listing may hide changes in the old prefix.
-				const previousHead = new Set(this.prior.headIds);
-				if (!keys.some((id) => previousHead.has(id))) {
-					this.incomplete = true;
-					return null;
-				}
-				if (this.prior.page !== page) {
-					this.phase = "overlap";
-					return this.prior.page;
-				}
-			}
-			if (!keys.includes(this.prior.last)) {
-				// A prepend can push the old last row across one page boundary.
-				// If the old boundary still cannot be located, do not advance.
-				if (this.phase !== "lookahead" && next) {
-					this.phase = "lookahead";
-					return next;
-				}
-				this.incomplete = true;
 				return null;
 			}
 			this.phase = "scan";
@@ -896,17 +901,14 @@ class ResumedGithubList {
 		}
 		const last = keys.at(-1);
 		this.lastPage =
-			next &&
-			last &&
-			sameListEndpoint(this.head, next) &&
-			this.headIds.length > 0
+			next && last && sameListEndpoint(this.head, next)
 				? {
 						head: this.head,
 						scope: this.scope,
 						page,
 						next,
 						last,
-						headIds: this.headIds,
+						newest: this.newest,
 						...(this.reconcile
 							? {
 									seenIds: [...this.allIds],
@@ -1027,6 +1029,17 @@ async function declareListConsidered(
 	covered?: number,
 ): Promise<void> {
 	if (!Number.isInteger(considered) || considered < 0) {
+		return;
+	}
+	if (ctx.companiesLeftOut) {
+		// Without a coverage count the stream is not shown as complete. Not a
+		// SKIP_RESULT: this lasts until the person acts, and a skip would stop
+		// the server from saving the position, so all would be read every time.
+		const one = ctx.companiesLeftOut === 1;
+		await ctx.progress(
+			`GitHub left out the data of ${one ? "a company" : `${String(ctx.companiesLeftOut)} companies`} that ${one ? "uses its" : "use their"} own sign-in. To include it, open your token on GitHub, choose "Configure SSO" and approve the token there`,
+			{ stream },
+		);
 		return;
 	}
 	await ctx.emit(
@@ -1237,9 +1250,12 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 	const plan = await planStream(ctx, "starred");
 	const priorStarred = plan.prior?.last_starred_at;
 	let latestStarred: string | null | undefined = priorStarred;
-	let path: string | null =
-		"/user/starred?per_page=100&sort=created&direction=desc";
-	const walk = new ResumedGithubList(ctx, "starred", path);
+	const walk = new ResumedGithubList(
+		ctx,
+		"starred",
+		"/user/starred?per_page=100&sort=created&direction=desc",
+	);
+	let path: string | null = walk.startPath;
 	let stop = false;
 	let pageIndex = 0;
 	let totalSeen = 0;
@@ -1294,6 +1310,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 			path,
 			page.nextUrl,
 			entries.map((item) => listItemId(item.repo?.id)),
+			latestStarred,
 		);
 		pageIndex += 1;
 	}
@@ -1324,7 +1341,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		type: "STATE",
 		stream: "starred",
 		cursor: {
-			last_starred_at: latestStarred || null,
+			last_starred_at: walk.finishedAt(latestStarred) || null,
 			...plan.finished,
 		},
 	});
@@ -1376,13 +1393,9 @@ async function emitIssuesPage(
 export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	await ctx.progress("Fetching issues", { stream: "issues", phase: "start" });
 	const req = ctx.requested.get("issues");
-	const issuesState = ctx.state.issues as
-		| { last_updated_at?: string }
-		| undefined;
-	const priorUpdated = issuesState?.last_updated_at;
-	// Prefer explicit scope time_range.since over stored cursor (narrower wins).
-	const explicitSince = req?.time_range?.since;
-	const sinceParam = explicitSince || priorUpdated || null;
+	const plan = await planStream(ctx, "issues");
+	const priorUpdated = plan.prior?.last_updated_at;
+	const sinceParam = laterIso(req?.time_range?.since, priorUpdated);
 	const until = req?.time_range?.until || null;
 	let latestUpdated: string | null | undefined = priorUpdated;
 	const qs = [
@@ -1396,16 +1409,16 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		// GitHub's `since` is exclusive and timestamps have one-second
 		// resolution, so a stored cursor is shifted back one second: an issue
 		// edited in the cursor's second is re-read (idempotent) instead of
-		// being excluded forever. An explicit time_range window is not moved.
+		// being excluded forever. A start date is not moved.
 		const cursorMs = Date.parse(sinceParam);
 		const querySince =
-			explicitSince || !Number.isFinite(cursorMs)
+			sinceParam !== priorUpdated || !Number.isFinite(cursorMs)
 				? sinceParam
 				: new Date(cursorMs - 1000).toISOString().replace(/\.000Z$/, "Z");
 		qs.push(`since=${encodeURIComponent(querySince)}`);
 	}
-	let path: string | null = `/issues?${qs.join("&")}`;
-	const walk = new ResumedGithubList(ctx, "issues", path);
+	const walk = new ResumedGithubList(ctx, "issues", `/issues?${qs.join("&")}`);
+	let path: string | null = walk.startPath;
 	let pageIndex = 0;
 	let totalSeen = 0;
 	while (path) {
@@ -1434,10 +1447,11 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 			path,
 			page.nextUrl,
 			items.map((item) => listItemId(item.id)),
+			latestUpdated,
 		);
 		pageIndex += 1;
 	}
-	if (await walk.checkpoint({ last_updated_at: priorUpdated ?? null })) return;
+	if (await walk.checkpoint(plan.unfinished)) return;
 	// `totalSeen` is every issue the run enumerated AND evaluated in its
 	// `[since, until]` boundary (every fetched page is walked in full by
 	// `emitIssuesPage`, so nothing is left unvisited). `until`-filtered items are
@@ -1451,7 +1465,10 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	await ctx.emit({
 		type: "STATE",
 		stream: "issues",
-		cursor: { last_updated_at: latestUpdated || priorUpdated || null },
+		cursor: {
+			last_updated_at: walk.finishedAt(latestUpdated) || null,
+			...plan.finished,
+		},
 	});
 }
 
@@ -1515,11 +1532,13 @@ function parsePrSearchResponse(data: unknown): {
 
 interface PullDetailResult {
 	detail: GitHubPullDetail | null;
-	/** True when the detail fetch failed (non-fatally), so the emitted PR record
-	 *  is degraded to search-summary fields only (merged_at, commits, diff stats,
-	 *  reviewers absent). False when there was simply no detail to fetch. */
-	detailFailed: boolean;
+	/** Why there is no detail: `refused` will not change by itself, `failed` may
+	 *  work next time. Null when it was read, or when there is none to read. */
+	missing: "refused" | "failed" | null;
 }
+
+/** GitHub lists the pull request but does not let this token open it. */
+const LASTING_REFUSAL_PATTERN = /^github_http_(?:403|404|410|451)$/;
 
 async function fetchPullDetail(
 	ctx: StreamCtx,
@@ -1527,14 +1546,14 @@ async function fetchPullDetail(
 	number: number | undefined,
 ): Promise<PullDetailResult> {
 	if (!(repoFull && number !== undefined)) {
-		return { detail: null, detailFailed: false };
+		return { detail: null, missing: null };
 	}
 	try {
 		const r = await gh<GitHubPullDetail>(
 			ctx,
 			`/repos/${repoFull}/pulls/${String(number)}`,
 		);
-		return { detail: r.data, detailFailed: false };
+		return { detail: r.data, missing: null };
 	} catch (e) {
 		// Non-fatal: emit what we have from search. Rate-limit errors
 		// bubble up from gh() and abort the whole run (retryable).
@@ -1542,7 +1561,10 @@ async function fetchPullDetail(
 		if (PR_ERROR_BUBBLE_PATTERN.test(msg)) {
 			throw e;
 		}
-		return { detail: null, detailFailed: true };
+		return {
+			detail: null,
+			missing: LASTING_REFUSAL_PATTERN.test(msg) ? "refused" : "failed",
+		};
 	}
 }
 
@@ -1605,6 +1627,8 @@ export function isoYear(iso: string | null | undefined): number | null {
 interface PrPageResult {
 	/** PRs emitted with degraded detail because the per-PR detail fetch failed. */
 	detailFailed: number;
+	/** PRs GitHub lists but does not let this token open. */
+	refused: number;
 	/** PR records actually emitted after since/until filters. */
 	emitted: number;
 	/** Items this page the loop actually inspected (walked up to and including
@@ -1619,6 +1643,7 @@ interface PrWindowResult {
 	/** True when this window's reported total exceeded the search cap (gap). */
 	capTruncated: boolean;
 	detailFailed: number;
+	refused: number;
 	emitted: number;
 	/** Items across this window's pages the loop actually evaluated (see
 	 *  `PrPageResult.evaluated`) — excludes any page tail past a `since` stop. */
@@ -1631,7 +1656,8 @@ interface PrWindowResult {
 }
 
 interface PrItemResult {
-	detailFailed: boolean;
+	emitted: boolean;
+	missing: PullDetailResult["missing"];
 	latest: string | null | undefined;
 }
 
@@ -1642,11 +1668,13 @@ async function emitPullRequestItem(
 ): Promise<PrItemResult> {
 	const repoFull = repoFullFromUrl(it.repository_url);
 	// Fetch PR detail for fields not in search summary.
-	const { detail, detailFailed } = await fetchPullDetail(
-		ctx,
-		repoFull,
-		it.number,
-	);
+	const { detail, missing } = await fetchPullDetail(ctx, repoFull, it.number);
+	const latest = laterIso(latestIn, it.updated_at);
+	// The record that was sent before has its details. One without them would
+	// replace it.
+	if (missing === "refused" && wasSentBefore(ctx, it.created_at)) {
+		return { emitted: false, missing, latest };
+	}
 	// Streaming is intentional: a later fatal detail/page failure retains this
 	// already-emitted idempotent record. The collector withholds coverage and
 	// STATE until the collection succeeds; a retry re-emits the same stable key
@@ -1655,7 +1683,24 @@ async function emitPullRequestItem(
 		"pull_requests",
 		pullRequestRecord(it, detail, repoFull),
 	);
-	return { detailFailed, latest: laterIso(latestIn, it.updated_at) };
+	return { emitted: true, missing, latest };
+}
+
+/** Was a pull request of this date in what an earlier sync read? */
+function wasSentBefore(
+	ctx: StreamCtx,
+	createdAt: string | null | undefined,
+): boolean {
+	const saved = (ctx.savedBefore ?? ctx.state).pull_requests as
+		| SavedPosition
+		| undefined;
+	return Boolean(
+		createdAt &&
+			saved?.last_updated_at &&
+			saved.read_since !== undefined &&
+			Date.parse(createdAt) <= Date.parse(saved.last_updated_at) &&
+			!isBeforeSince(createdAt, saved.read_since),
+	);
 }
 
 async function emitPullRequestPage(
@@ -1667,24 +1712,24 @@ async function emitPullRequestPage(
 ): Promise<PrPageResult> {
 	let latest = latestIn;
 	let detailFailed = 0;
+	let refused = 0;
 	let emitted = 0;
 	let evaluated = 0;
 	for (const it of items) {
 		evaluated += 1;
 		if (isBeforeSince(it.updated_at, sinceParam)) {
-			return { detailFailed, emitted, evaluated, latest, stop: true };
+			return { detailFailed, refused, emitted, evaluated, latest, stop: true };
 		}
 		if (isAtOrAfterUntil(it.created_at, until)) {
 			continue;
 		}
 		const item = await emitPullRequestItem(ctx, it, latest);
 		latest = cursorBeforeUntil(item.latest, until, latest);
-		emitted += 1;
-		if (item.detailFailed) {
-			detailFailed += 1;
-		}
+		if (item.emitted) emitted += 1;
+		if (item.missing === "failed") detailFailed += 1;
+		if (item.missing === "refused") refused += 1;
 	}
-	return { detailFailed, emitted, evaluated, latest, stop: false };
+	return { detailFailed, refused, emitted, evaluated, latest, stop: false };
 }
 
 /**
@@ -1711,6 +1756,7 @@ async function drainPrSearchWindow(
 	let pageIndex = pageIndexStart;
 	let fetchedCount = 0;
 	let detailFailed = 0;
+	let refused = 0;
 	let emitted = 0;
 	let evaluated = 0;
 	let reportedTotal = 0;
@@ -1759,6 +1805,7 @@ async function drainPrSearchWindow(
 		({ latest } = result);
 		({ stop } = result);
 		detailFailed += result.detailFailed;
+		refused += result.refused;
 		emitted += result.emitted;
 		evaluated += result.evaluated;
 		fetchedCount += items.length;
@@ -1778,6 +1825,7 @@ async function drainPrSearchWindow(
 	return {
 		capTruncated: reportedTotal > PR_SEARCH_RESULT_CAP,
 		detailFailed,
+		refused,
 		emitted,
 		evaluated,
 		fetched: fetchedCount,
@@ -1793,11 +1841,9 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		phase: "start",
 	});
 	const req = ctx.requested.get("pull_requests");
-	const prState = ctx.state.pull_requests as
-		| { last_updated_at?: string }
-		| undefined;
-	const priorUpdated = prState?.last_updated_at;
-	const sinceParam = req?.time_range?.since || priorUpdated || null;
+	const plan = await planStream(ctx, "pull_requests");
+	const priorUpdated = plan.prior?.last_updated_at;
+	const sinceParam = laterIso(req?.time_range?.since, priorUpdated);
 	const until = req?.time_range?.until || null;
 	let latestUpdated: string | null | undefined = priorUpdated;
 
@@ -1811,6 +1857,7 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	const windows = resolvePrSearchWindows(sinceParam, me.created_at);
 
 	let detailFailedTotal = 0;
+	let refusedTotal = 0;
 	let emittedCount = 0;
 	let fetchedTotal = 0;
 	let evaluatedTotal = 0;
@@ -1829,6 +1876,7 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		);
 		latestUpdated = result.latest;
 		detailFailedTotal += result.detailFailed;
+		refusedTotal += result.refused;
 		emittedCount += result.emitted;
 		fetchedTotal += result.fetched;
 		evaluatedTotal += result.evaluated;
@@ -1856,6 +1904,14 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 				total_seen: fetchedTotal,
 			},
 		});
+	}
+	// Not a SKIP_RESULT: the answer will not change, and a skip would stop the
+	// server from saving this stream's position, so all would be read every time.
+	if (refusedTotal > 0) {
+		await ctx.progress(
+			`GitHub did not let us open ${String(refusedTotal)} of your pull requests. What an earlier sync saved of ${refusedTotal === 1 ? "it" : "them"} stays as it is`,
+			{ stream: "pull_requests" },
+		);
 	}
 	// Terminal-gap evidence: a window whose reported total exceeded the search
 	// cap could not be fully drained, so the oldest PRs in that window were never
@@ -1891,20 +1947,20 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	// `evaluatedTotal` (not `fetchedTotal`) excludes any page tail past a `since`
 	// stop match that the loop never visited (see `emitPullRequestPage`); every
 	// evaluated PR was either emitted (possibly detail-degraded, but not dropped)
-	// or is the stop match confirming the rest is already known, so `covered`
-	// equals the same count.
+	// or is the stop match confirming the rest is already known. `covered` leaves
+	// out the ones GitHub did not let us open.
 	if (capTruncatedWindows === 0) {
 		await declareListConsidered(
 			ctx,
 			"pull_requests",
 			evaluatedTotal,
-			evaluatedTotal,
+			evaluatedTotal - refusedTotal,
 		);
 	}
 	await ctx.emit({
 		type: "STATE",
 		stream: "pull_requests",
-		cursor: { last_updated_at: latestUpdated || priorUpdated || null },
+		cursor: { last_updated_at: latestUpdated || null, ...plan.finished },
 	});
 }
 
@@ -1949,46 +2005,14 @@ async function emitGistsPage(
 /**
  * GitHub.com's public events timeline returns at most 300 events from the
  * past 30 days; older history is not available from GitHub to any caller.
- * There is no `since` query param, so incrementality is emit-side: skip any
- * event whose `created_at` is strictly before the stored cursor. Events at
- * the saved second keep their stable IDs when re-emitted, preserving late ties. This limit is stated honestly in the manifest
- * description, not silently truncated.
+ * This limit is stated honestly in the manifest description, not silently
+ * truncated. An event can appear up to six hours after it happened, behind
+ * events that were already read, so every run reads all pages. Events keep
+ * their ids, and the server ignores a record that it already has.
+ * https://docs.github.com/en/rest/activity/events
  */
 const GITHUB_EVENTS_MAX_PAGES = 3;
 const GITHUB_EVENTS_PER_PAGE = 100;
-
-function emitEventsPage(
-	ctx: StreamCtx,
-	items: GitHubEvent[],
-	priorCreatedAt: string | null | undefined,
-	latestIn: string | null | undefined,
-): {
-	droppedMalformed: number;
-	emitted: Promise<void>[];
-	latest: string | null | undefined;
-	stop: boolean;
-} {
-	let latest = latestIn;
-	let droppedMalformed = 0;
-	const emitted: Promise<void>[] = [];
-	for (const e of items) {
-		if (priorCreatedAt && e.created_at && e.created_at < priorCreatedAt) {
-			return { droppedMalformed, emitted, latest, stop: true };
-		}
-		const rec = eventRecord(e);
-		if (!rec) {
-			droppedMalformed += 1;
-			continue;
-		}
-		emitted.push(ctx.emitRecord("events", rec));
-		latest = cursorBeforeUntil(
-			laterIso(latest, e.created_at),
-			streamUntil(ctx, "events"),
-			latest,
-		);
-	}
-	return { droppedMalformed, emitted, latest, stop: false };
-}
 
 export async function collectEvents(ctx: StreamCtx): Promise<void> {
 	await ctx.progress("Fetching activity events", {
@@ -1996,23 +2020,15 @@ export async function collectEvents(ctx: StreamCtx): Promise<void> {
 		phase: "start",
 	});
 	const { data: me } = await gh<GitHubUser>(ctx, "/user");
-	const plan = await planStream(ctx, "events");
-	const priorCreatedAt = plan.prior?.last_created_at;
-	let latestCreatedAt: string | null | undefined = priorCreatedAt;
 	let droppedTotal = 0;
 	let totalSeen = 0;
-	let stop = false;
-	for (
-		let pageIndex = 0;
-		pageIndex < GITHUB_EVENTS_MAX_PAGES && !stop;
-		pageIndex += 1
-	) {
+	for (let pageIndex = 0; pageIndex < GITHUB_EVENTS_MAX_PAGES; pageIndex += 1) {
 		const pageExtra = {
 			stream: "events",
 			phase: "fetch",
 			page_index: pageIndex,
 			total_seen: totalSeen,
-			cursor_present: pageIndex > 0 || Boolean(priorCreatedAt),
+			cursor_present: pageIndex > 0,
 		};
 		await ctx.progress("Fetching GitHub events page", pageExtra);
 		const { data } = await gh<unknown>(
@@ -2030,14 +2046,14 @@ export async function collectEvents(ctx: StreamCtx): Promise<void> {
 			item_count: items.length,
 			total_seen: totalSeen,
 		});
-		const result = emitEventsPage(ctx, items, priorCreatedAt, latestCreatedAt);
-		await Promise.all(result.emitted);
-		latestCreatedAt = result.latest;
-		droppedTotal += result.droppedMalformed;
-		({ stop } = result);
-		if (items.length < GITHUB_EVENTS_PER_PAGE) {
-			break;
-		}
+		const records = items.flatMap((event) => {
+			const rec = eventRecord(event);
+			return rec ? [rec] : [];
+		});
+		await Promise.all(records.map((rec) => ctx.emitRecord("events", rec)));
+		droppedTotal += items.length - records.length;
+		// GitHub can fill a page only in part before the last one.
+		if (items.length === 0) break;
 	}
 	if (droppedTotal > 0) {
 		// Not a SKIP_RESULT: the event stays as it is, and a skip would stop the
@@ -2049,9 +2065,8 @@ export async function collectEvents(ctx: StreamCtx): Promise<void> {
 	}
 	// The provider's own window is the honest boundary here (there is no
 	// larger inventory to compare against — everything older than 30 days is
-	// unavailable to any caller, not just this connector), so a full,
-	// non-early-stopped walk of the window can declare `considered` against
-	// what was actually enumerated this run.
+	// unavailable to any caller, not just this connector), so a full walk of the
+	// window can declare `considered` against what was actually enumerated.
 	await declareListConsidered(
 		ctx,
 		"events",
@@ -2061,10 +2076,7 @@ export async function collectEvents(ctx: StreamCtx): Promise<void> {
 	await ctx.emit({
 		type: "STATE",
 		stream: "events",
-		cursor: {
-			last_created_at: latestCreatedAt || null,
-			...plan.finished,
-		},
+		cursor: { fetched_at: nowIso() },
 	});
 }
 
@@ -2320,8 +2332,12 @@ export async function collectOrganizations(ctx: StreamCtx): Promise<void> {
 		stream: "organizations",
 		phase: "start",
 	});
-	let path: string | null = "/user/orgs?per_page=100";
-	const walk = new ResumedGithubList(ctx, "organizations", path);
+	const walk = new ResumedGithubList(
+		ctx,
+		"organizations",
+		"/user/orgs?per_page=100",
+	);
+	let path: string | null = walk.startPath;
 	let pageIndex = 0;
 	let totalSeen = 0;
 	while (path) {
@@ -2362,15 +2378,15 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
 	const req = ctx.requested.get("gists");
 	const plan = await planStream(ctx, "gists");
 	const priorUpdated = plan.prior?.last_updated_at;
-	const sinceParam = req?.time_range?.since || priorUpdated || null;
+	const sinceParam = laterIso(req?.time_range?.since, priorUpdated);
 	const until = req?.time_range?.until || null;
 	let latestUpdated: string | null | undefined = priorUpdated;
 	const qs = ["per_page=100"];
 	if (sinceParam) {
 		qs.push(`since=${encodeURIComponent(sinceParam)}`);
 	}
-	let path: string | null = `/gists?${qs.join("&")}`;
-	const walk = new ResumedGithubList(ctx, "gists", path);
+	const walk = new ResumedGithubList(ctx, "gists", `/gists?${qs.join("&")}`);
+	let path: string | null = walk.startPath;
 	let pageIndex = 0;
 	let totalSeen = 0;
 	while (path) {
@@ -2399,6 +2415,7 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
 			path,
 			page.nextUrl,
 			items.map((item) => listItemId(item.id)),
+			latestUpdated,
 		);
 		pageIndex += 1;
 	}
@@ -2412,14 +2429,31 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
 		type: "STATE",
 		stream: "gists",
 		cursor: {
-			last_updated_at: latestUpdated || null,
+			last_updated_at: walk.finishedAt(latestUpdated) || null,
 			...plan.finished,
 		},
 	});
 }
 
+/**
+ * A full refresh reads everything again, so it does not use the saved
+ * positions. The learned pace and the last known badges say nothing about what
+ * was read, and stay.
+ */
+function stateForFullRefresh(
+	state: Record<string, unknown>,
+): Record<string, unknown> {
+	if (!state.user) return {};
+	const { fingerprints: _sent, ...user } = state.user as Record<
+		string,
+		unknown
+	>;
+	return { user };
+}
+
 export async function collectGithub(
 	{
+		collectionMode,
 		state,
 		requested,
 		credentials,
@@ -2441,7 +2475,9 @@ export async function collectGithub(
 	const httpGovernor = governor ?? restoreGithubPacing(state);
 	const ctx: StreamCtx = {
 		token,
-		state,
+		state:
+			collectionMode === "full_refresh" ? stateForFullRefresh(state) : state,
+		savedBefore: state,
 		requested,
 		emit,
 		emitRecord,
@@ -2468,6 +2504,7 @@ export async function collectGithub(
 		await preceding;
 		const affected = streams.filter((stream) => requested.has(stream));
 		if (!affected.length) return;
+		ctx.companiesLeftOut = 0;
 		try {
 			await collect(ctx);
 		} catch (error) {

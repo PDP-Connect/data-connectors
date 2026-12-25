@@ -10,7 +10,6 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
-	collectEvents,
 	collectGists,
 	collectIssues,
 	collectStarred,
@@ -78,7 +77,10 @@ test("collectIssues: until applies to created_at, and the cursor stays below unt
 	const { ctx, ids, cursor } = makeCtx("issues");
 	await collectIssues(ctx);
 	assert.deepEqual(ids().sort(), [1, 3].map(String).sort());
-	assert.deepEqual(cursor(), { last_updated_at: "2026-06-04T23:59:59.000Z" });
+	assert.deepEqual(cursor(), {
+		last_updated_at: "2026-06-04T23:59:59.000Z",
+		read_since: null,
+	});
 });
 
 test("collectGists: until applies to created_at", async (t) => {
@@ -118,25 +120,6 @@ test("collectStarred: a star at or after until does not move the cursor past unt
 	]);
 	const { ctx, cursor } = makeCtx("starred");
 	await collectStarred(ctx);
-	assert.ok(
-		JSON.stringify(cursor()).includes(CAPPED),
-		JSON.stringify(cursor()),
-	);
-});
-
-test("collectEvents: an event at or after until does not move the cursor past until", async (t) => {
-	mockList(t, [
-		{
-			id: "e1",
-			type: "WatchEvent",
-			created_at: "2026-06-06T00:00:00Z",
-			repo: { name: "acme/r" },
-			actor: { login: "octocat" },
-			payload: {},
-		},
-	]);
-	const { ctx, cursor } = makeCtx("events");
-	await collectEvents(ctx);
 	assert.ok(
 		JSON.stringify(cursor()).includes(CAPPED),
 		JSON.stringify(cursor()),

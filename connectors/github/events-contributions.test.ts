@@ -194,52 +194,7 @@ test("collectEvents: emits one record per well-formed event and a STATE cursor",
 		["2", "1"],
 	);
 	const state = states.find((s) => s.stream === "events");
-	assert.deepEqual(state?.cursor, {
-		last_created_at: "2026-06-02T00:00:00Z",
-		read_since: null,
-	});
-});
-
-test("collectEvents: keeps a late event at the saved second without an upstream since param (emit-side incrementality)", async (t: TestContext) => {
-	installEventsFetch(t, [
-		[
-			eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z"),
-			eventItem("2", "WatchEvent", "2026-06-02T00:00:00Z"),
-			eventItem("1", "PushEvent", "2026-06-01T00:00:00Z"),
-		],
-	]);
-	const { ctx, records } = makeCtx(["events"], {
-		events: { last_created_at: "2026-06-02T00:00:00Z", read_since: null },
-	});
-	await collectEvents(ctx);
-
-	assert.deepEqual(
-		records.map((r) => r.data.id),
-		["3", "2"],
-	);
-});
-
-test("collectEvents: an earlier upper bound does not rewind the saved event cursor", async (t: TestContext) => {
-	const prior = "2026-06-02T00:00:00Z";
-	installEventsFetch(t, [
-		[eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z")],
-	]);
-	const { ctx, states } = makeCtx(["events"], {
-		events: { last_created_at: prior, read_since: null },
-	});
-	await collectEvents({
-		...ctx,
-		requested: new Map([
-			[
-				"events",
-				{ name: "events", time_range: { until: "2026-06-01T00:00:00Z" } },
-			],
-		]),
-	});
-	assert.deepEqual(states.find((state) => state.stream === "events")?.cursor, {
-		last_created_at: prior,
-		read_since: null,
-	});
+	assert.deepEqual(Object.keys(state?.cursor ?? {}), ["fetched_at"]);
 });
 
 test("collectEvents: malformed entries are dropped and said once", async (t: TestContext) => {
@@ -257,19 +212,6 @@ test("collectEvents: malformed entries are dropped and said once", async (t: Tes
 	assert.equal(
 		progresses.filter(({ message }) => /gave 1 activity event/.test(message))
 			.length,
-		1,
-	);
-});
-
-test("collectEvents: stops paginating once a page returns fewer than a full page", async (t: TestContext) => {
-	installEventsFetch(t, [
-		[eventItem("1", "PushEvent", "2026-06-01T00:00:00Z")],
-	]);
-	const { ctx, progresses } = makeCtx(["events"]);
-	await collectEvents(ctx);
-
-	assert.equal(
-		progresses.filter(({ extra }) => extra?.phase === "page").length,
 		1,
 	);
 });

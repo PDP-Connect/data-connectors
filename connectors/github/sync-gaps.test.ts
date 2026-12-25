@@ -76,7 +76,7 @@ function installPrWindow(t: TestContext, missingDetail: boolean) {
 		) {
 			fetchedDetails.push(url.pathname);
 			if (missingDetail && url.pathname === "/repos/owner/b/pulls/2")
-				return json({ message: "Not Found" }, 404);
+				return json({ message: "Unprocessable" }, 422);
 			return json({ merged_at: `${year}-07-01T00:00:00Z`, commits: 1 });
 		}
 		throw new Error(`Unexpected fixture route: ${url.pathname}`);
@@ -176,17 +176,19 @@ function installIssues(t: TestContext, items: ReturnType<typeof issue>[]) {
 test("stored issue cursor overlaps by one second and restores the boundary record", async (t) => {
 	const queried = installIssues(t, [issue(1, cursor), issue(2, next)]);
 	const { ctx, records } = capture("issues", {
-		issues: { last_updated_at: cursor },
+		issues: { last_updated_at: cursor, read_since: null },
 	});
 	await collectIssues(ctx);
 	assert.deepEqual(queried, ["2026-06-01T00:00:09Z"]);
 	assert.equal(records.length, 2);
 });
 
-test("explicit issue scope since takes precedence verbatim", async (t) => {
-	const since = "2026-06-01T00:00:00.000Z";
+test("a start date later than the stored issue cursor is sent as it is", async (t) => {
+	const since = "2026-07-01T00:00:00.000Z";
 	const queried = installIssues(t, []);
-	const { ctx } = capture("issues", { issues: { last_updated_at: cursor } });
+	const { ctx } = capture("issues", {
+		issues: { last_updated_at: cursor, read_since: null },
+	});
 	ctx.requested.set("issues", { name: "issues", time_range: { since } });
 	await collectIssues(ctx);
 	assert.deepEqual(queried, [since]);
@@ -202,11 +204,17 @@ test("unbounded issues send no since", async (t) => {
 test("empty issue page preserves the previous checkpoint", async (t) => {
 	installIssues(t, []);
 	const { ctx, emitted } = capture("issues", {
-		issues: { last_updated_at: cursor },
+		issues: { last_updated_at: cursor, read_since: null },
 	});
 	await collectIssues(ctx);
 	assert.deepEqual(
 		emitted.filter((event) => event.type === "STATE"),
-		[{ type: "STATE", stream: "issues", cursor: { last_updated_at: cursor } }],
+		[
+			{
+				type: "STATE",
+				stream: "issues",
+				cursor: { last_updated_at: cursor, read_since: null },
+			},
+		],
 	);
 });

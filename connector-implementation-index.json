@@ -11294,7 +11294,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.17",
+				"version": "0.7.18",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",

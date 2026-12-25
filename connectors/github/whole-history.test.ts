@@ -11,7 +11,6 @@ import type { StreamScope } from "../../packages/polyfill-connectors/src/connect
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	collectContributions,
-	collectEvents,
 	collectGists,
 	collectRepositories,
 	collectStarred,
@@ -148,22 +147,6 @@ const lists: [string, Collect, Reply][] = [
 				(gist) => gist.updated_at >= (url.searchParams.get("since") ?? ""),
 			),
 	],
-	[
-		"events",
-		collectEvents,
-		(url) =>
-			url.pathname === "/user"
-				? { id: 42, login: "octocat" }
-				: [
-						["2", NEW],
-						["1", OLD],
-					].map(([id, created_at]) => ({
-						id,
-						type: "PushEvent",
-						created_at,
-						repo: { name: "fixture/repo" },
-					})),
-	],
 ];
 
 for (const [stream, collect, reply] of lists) {
@@ -193,7 +176,6 @@ for (const [stream, collect, reply] of lists) {
 		const field = {
 			starred: "last_starred_at",
 			gists: "last_updated_at",
-			events: "last_created_at",
 		}[stream] as string;
 		const older = { [stream]: { [field]: NEW } };
 		const first = await sync(t, stream, collect, reply, older);
@@ -260,29 +242,6 @@ const lasting: [string, Collect, string, Reply][] = [
 			{ starred_at: OLD, repo: repo(1, OLD) },
 		],
 	],
-	[
-		"events",
-		collectEvents,
-		"last_created_at",
-		(url) =>
-			url.pathname === "/user"
-				? { id: 42, login: "octocat" }
-				: [
-						{
-							id: "2",
-							type: "PushEvent",
-							created_at: NEW,
-							repo: { name: "fixture/repo" },
-						},
-						{ id: "x", type: "PushEvent", created_at: null, repo: null },
-						{
-							id: "1",
-							type: "PushEvent",
-							created_at: OLD,
-							repo: { name: "fixture/repo" },
-						},
-					],
-	],
 ];
 
 for (const [stream, collect, field, reply] of lasting) {
@@ -290,9 +249,7 @@ for (const [stream, collect, field, reply] of lasting) {
 		const older = { [stream]: { [field]: NEW } };
 		const first = await sync(t, stream, collect, reply, older);
 		assert.deepEqual(ids(first.records), ["1", "2"]);
-		assert.ok(
-			first.progress.some((line) => /(^| )1 (starred|activity) /.test(line)),
-		);
+		assert.ok(first.progress.some((line) => line.startsWith("1 starred ")));
 		const second = await sync(t, stream, collect, reply, first.state);
 		assert.equal(readsAgain(second.progress), 0);
 		assert.ok(!ids(second.records).includes("1"));
@@ -310,7 +267,7 @@ test("starred: when the saved page can no longer be found, the next sync starts 
 				page: `${head}&page=2`,
 				next: `${head}&page=3`,
 				last: "7",
-				headIds: ["9", "8"],
+				newest: NEW,
 			},
 		},
 	};
