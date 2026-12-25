@@ -323,6 +323,8 @@ export interface Read {
 	retries: number[];
 	/** Each SKIP_RESULT, as [stream, reason]. */
 	skipped: (string | undefined)[][];
+	/** Why a stream ended early with its place saved; it then has a shortfall. */
+	endedEarly: (stream: string) => string | undefined;
 	skips: Of<"SKIP_RESULT">[];
 	/** The saved state after this run: what it began with, then each STATE. */
 	state: Record<string, Json>;
@@ -484,6 +486,16 @@ export async function readGoodreads(
 				.map((m) => m.data),
 		retries,
 		skipped: skips.map((skip) => [skip.stream, skip.reason]),
+		endedEarly: (stream) => {
+			const at = messages.findIndex(
+				(message) =>
+					message.type === "DETAIL_COVERAGE" &&
+					message.stream === stream &&
+					(message.considered ?? 0) > (message.covered ?? 0),
+			);
+			const line = messages[at - 1];
+			return line?.type === "PROGRESS" ? line.message : undefined;
+		},
 		skips,
 		state: {
 			...state,

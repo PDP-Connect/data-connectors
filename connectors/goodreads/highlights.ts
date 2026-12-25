@@ -71,6 +71,12 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		const { unread: _before, ...rest } = position;
 		return unread.size > 0 ? { ...rest, unread: [...unread.keys()] } : rest;
 	};
+	/** Where the next run goes on: the old place when this run read no book. */
+	const placeAfterStop = (): unknown =>
+		textless.size > 0 ||
+		Object.keys(position.done).some((id) => !previouslyDone.has(id))
+			? place()
+			: writer.resume;
 	const save = async (bookId: string, records: HighlightRecord[]) => {
 		const hash = recordFingerprint({ records });
 		// A finished book may be rechecked when another book stays unread
@@ -101,6 +107,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	let interrupted = false;
 	let pagesRead = 0;
 	let outOfTime = false;
+	let slowedDown: Stop | null = null;
 	const waiting = new Set(position.textless);
 	const later = new Set([...waiting, ...unread.keys()]);
 	const inOrder = [...books.values()].sort(
@@ -124,7 +131,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		const response = await run.get(book.notesPath, label);
 		if (!response.ok) {
 			if (response.reason === "rate_limited" && pagesRead > 0) {
-				outOfTime = true;
+				slowedDown = response;
 				break;
 			}
 			// One page with an error is that book's own trouble. Two in a row are
@@ -135,7 +142,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 			if (!thisBookOnly) {
 				await writer.stop(
 					response,
-					isRetryable(response) ? place() : undefined,
+					isRetryable(response) ? placeAfterStop() : undefined,
 				);
 				return;
 			}
@@ -168,6 +175,17 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 			{ count: index + 1, stream: HIGHLIGHTS, total: books.size },
 		);
 	}
+	if (slowedDown) {
+		if (textSeen) {
+			for (const [bookId, records] of textless) await save(bookId, records);
+		}
+		const tried = textSeen ? [] : [...new Set([...waiting, ...textless.keys()])];
+		await writer.stop(
+			slowedDown,
+			tried.length > 0 ? { ...place(), textless: tried } : placeAfterStop(),
+		);
+		return;
+	}
 	const problem = [...unread.values()].find((stop) => stop !== null);
 
 	const known = books.get(position.text_book ?? "");
@@ -175,7 +193,10 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		const label = "a notes page read before";
 		const response = await run.get(known.notesPath, label);
 		if (!response.ok) {
-			await writer.stop(response, isRetryable(response) ? place() : undefined);
+			await writer.stop(
+				response,
+				isRetryable(response) ? placeAfterStop() : undefined,
+			);
 			return;
 		}
 		const notes = readNotesPage(response.body, known, label);

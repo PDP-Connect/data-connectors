@@ -42,6 +42,7 @@ import { wholeSummarySchema } from "./schemas.ts";
 import {
 	BOOKS,
 	type GoodreadsRun,
+	endsSync,
 	isRetryable,
 	readAgain,
 	SHELVES,
@@ -88,8 +89,13 @@ export async function collectLibrary(
 		for (const writer of writers) await writer.pause(writer.resume, 0);
 		return;
 	}
+	if (run.ended) {
+		for (const writer of writers) await writer.stopBeforeReading(run.ended);
+		return;
+	}
 	const api = await readShelvings(run, homeHtml);
 	if (!api.ok) {
+		if (endsSync(api.stop)) run.ended = api.stop;
 		for (const writer of writers) await writer.stopBeforeReading(api.stop);
 		return;
 	}
@@ -133,11 +139,8 @@ async function collectBooks(
 			`page ${page} of your library`,
 		);
 		if (!response.ok) {
-			if (response.reason === "rate_limited" && pagesRead > 0) {
-				for (const writer of writers) await writer.pause(position, pagesRead);
-			} else {
-				await stopAll(response, isRetryable(response) ? position : undefined);
-			}
+			const place = pagesRead > 0 ? position : (saved ?? undefined);
+			await stopAll(response, isRetryable(response) ? place : undefined);
 			return;
 		}
 		const listing = parseListingPage(response.body);
@@ -360,6 +363,7 @@ async function collectShelves(
 		parseShelfNode,
 	);
 	if (!shelves.ok) {
+		if (endsSync(shelves)) run.ended = shelves;
 		await writer.stop(shelves);
 		return;
 	}
@@ -370,6 +374,7 @@ async function collectShelves(
 		parseShelfNode,
 	);
 	if (!tags.ok) {
+		if (endsSync(tags)) run.ended = tags;
 		await writer.stop(tags);
 		return;
 	}

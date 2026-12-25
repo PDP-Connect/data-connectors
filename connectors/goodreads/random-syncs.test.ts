@@ -3,17 +3,21 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import {
 	consentTimeFieldResolver,
 	type DetailGapStartEntry,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { skipPoliteDelays } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
-import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
-import { apiFixture, invent, NOTES_PAGES, notesBookOf, readGoodreads, USER_ID, type Pages } from "./fake-goodreads.ts";
+import { assertPlaceMoves } from "../_conformance/host-model/moves-on.ts";
+import { assertSyncs, type KnownFault, runOnce, runSyncs, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
+import { type Answer, apiFixture, CHALLENGE, invent, NOTES_PAGES, notesBookOf, readGoodreads, USER_ID, type Pages } from "./fake-goodreads.ts";
 import { CONNECTOR_CONFIG } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
+
+after(skipPoliteDelays());
 
 const MANIFEST = JSON.parse(
 	readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
@@ -275,4 +279,79 @@ test("more books arrive while a shelf's printed pages are resumed", async () => 
 		for (const n of current) assert.equal(stored.get(reviewId(n))?.book_id, bookId(n));
 		assert.equal(stored.get(reviewId(114))?.title, "Revised Book 114");
 	}
+});
+
+// Every sync meets the same trouble again. The place must still move, so that
+// what lies behind the trouble is read in the end.
+const MANY = Array.from({ length: 450 }, (_, i) => 450 - i);
+const NOTED = Array.from({ length: 9 }, (_, i) => 10 + i);
+const TROUBLE: Record<string, Answer> = {
+	"an outage": { body: "busy", status: 503 },
+	"a slow-down": { body: "slow down", status: 429 },
+	"an account check": CHALLENGE,
+};
+/** The site gives `answer` from request `n` on. */
+const from = (n: number, answer: Answer, page: Pages["library"]): Pages["library"] => {
+	let asked = 0;
+	return (path, call) => (++asked >= n ? answer : page(path, call));
+};
+/** The desktop app from before December does not read the counts of a stop. */
+const oldDesktop = (stream: string, host: Host): KnownFault[] => host.name === "desktop"
+	? [{ check: "false_complete", stream, why: "it shows the stream as complete until the next syncs have read the rest" }]
+	: [];
+const movesOn = (stream: "books" | "highlights", rows: string[], options: () => Parameters<typeof readGoodreads>[1], host: Host) =>
+	runSyncs({
+		host, manifest: MANIFEST, streams: [stream], validateRecord,
+		isTombstone: CONNECTOR_CONFIG.isTombstone,
+		rows: () => ({ [stream]: rows }),
+		collect: async (ctx) => {
+			await readGoodreads({ [stream]: {} }, {
+				...options(),
+				mode: host.name === "phone" ? "phone" : "incremental",
+				collectContext: ctx,
+			});
+		},
+	});
+
+for (const [label, answer] of Object.entries(TROUBLE)) {
+	test(`${label} at the third page of every sync does not stop the library`, async () => {
+		const site = invent(MANY);
+		for (const host of HOSTS) assertSyncs(await movesOn("books", MANY.map(reviewId), () => ({
+			...site, pages: { ...site.pages, library: from(3, answer, site.pages.library!) },
+		}), host), oldDesktop("books", host));
+	});
+	test(`${label} at the third notes page of every sync does not stop the highlights`, async () => {
+		const source = { ...initial(), notes: new Map(NOTED.map((n) => [n, 0])) };
+		for (const host of HOSTS) assertSyncs(await movesOn("highlights",
+			NOTED.flatMap((n) => [highlightId(n), otherHighlightId(n)]), () => {
+				const site = fake(source, {});
+				return { ...site, pages: { ...site.pages, notes: from(3, answer, site.pages.notes!) } };
+			}, host), oldDesktop("highlights", host));
+	});
+}
+
+test("a refused book and one that the request leaves out do not cost the place of a long library", async () => {
+	const site = invent(MANY);
+	const api: typeof site.api = (op, call, visit) => {
+		const answer = site.api(op, call, visit);
+		if (op !== "GoodreadsShelvings") return answer;
+		const body = JSON.parse(answer.body);
+		for (const { node } of body.data.getUserShelvings.edges)
+			if (node.book.legacyId === Number(bookId(449))) node.book.details = { publisher: "x".repeat(2001) };
+		return { ...answer, body: JSON.stringify(body) };
+	};
+	// The desktop app from before December drops the place at every planned pause.
+	for (const host of HOSTS.filter(({ name }) => name !== "desktop")) await assertPlaceMoves({
+		host, manifest: MANIFEST, validateRecord, isTombstone: CONNECTOR_CONFIG.isTombstone,
+		timeRangeFieldFor: consentTimeFieldResolver("goodreads"),
+		stream: { name: "books", time_range: { since: date(2) } },
+		refused: reviewId(449), leftOut: reviewId(1),
+		wanted: () => MANY.filter((n) => n !== 449 && n !== 1).map(reviewId),
+		collect: async (ctx) => {
+			await readGoodreads({ books: { time_range: { since: date(2) } } }, {
+				...site, api, requests: 9, collectContext: ctx,
+				mode: host.name === "phone" ? "phone" : "incremental",
+			});
+		},
+	});
 });
