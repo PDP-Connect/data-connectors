@@ -45,6 +45,8 @@ async function createTempDir(prefix: string): Promise<string> {
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const IDS: Record<string, string> = {
+	"other-1": "00000000-0000-4000-8000-000000000008",
+	"other-2": "00000000-0000-4000-8000-000000000009",
 	partial: "00000000-0000-4000-8000-000000000005",
 	"sub-1": "00000000-0000-4000-8000-000000000002",
 	"sub-later": "00000000-0000-4000-8000-000000000007",
@@ -515,7 +517,7 @@ test("M17: matching legacy mtimes establish rich state without transcript replay
 	assert.equal(
 		(migrated.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		3,
+		5,
 	);
 });
 
@@ -600,7 +602,7 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 		};
 		assert.equal(
 			cursor.local_jsonl_cursor_version,
-			stream === "messages" ? 3 : 1,
+			stream === "messages" ? 5 : 3,
 			`${stream} writes its current cursor version`,
 		);
 		assert.equal(
@@ -1041,7 +1043,7 @@ test("legacy baseline migration writes bounded private rich state", async () => 
 		file_cursors?: Record<string, unknown>;
 		session_aggregates?: Record<string, unknown>;
 	};
-	assert.equal(childCursor.local_jsonl_cursor_version, 3);
+	assert.equal(childCursor.local_jsonl_cursor_version, 5);
 	assert.equal(Object.keys(childCursor.file_cursors ?? {}).length, 2);
 	assert.equal(
 		Object.keys(sessionCursor.session_aggregates ?? {}).length,
@@ -1356,14 +1358,14 @@ test("M24: Claude mtime touch queues no transcript records while advancing its d
 		assert.equal(
 			(persistedState.messages as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			3,
+			5,
 			"first migration commits the current child cursor",
 		);
 		assert.equal(
 			(persistedState.sessions as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			1,
-			"first migration commits the session v1 cursor",
+			3,
+			"first migration commits the current session cursor",
 		);
 		assert.ok(
 			statePuts >= 1,
@@ -2323,7 +2325,7 @@ test("messages cursor v1 (before prose) forces one full re-read that emits prose
 	assert.equal(
 		(rerun.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		3,
+		5,
 	);
 
 	// After the re-read the new cursor is steady again.
@@ -2599,7 +2601,7 @@ test("a cursor stored by an attachments-only run gives messages turned on later 
 		streams: ["messages", "attachments"],
 	});
 	assert.equal(steady.records.length, 0, "the debt is paid once");
-	assert.equal(stateVersion(both.states), 3);
+	assert.equal(stateVersion(both.states), 5);
 	for (const cursor of childCursors(both.states))
 		assert.deepEqual(
 			cursor.unemitted_streams,
@@ -2632,7 +2634,7 @@ test("a cursor stored by a messages-only run gives attachments turned on later e
 test("an old cursor keeps the stream it cannot vouch for owed when only the other stream runs", async () => {
 	const legacy = await materializeLegacy("attachments");
 	const attachmentsAgain = await run({ ...legacy, streams: ["attachments"] });
-	assert.equal(stateVersion(attachmentsAgain.states), 3);
+	assert.equal(stateVersion(attachmentsAgain.states), 5);
 	for (const cursor of childCursors(attachmentsAgain.states))
 		assert.deepEqual(cursor.unemitted_streams, ["messages"]);
 	const steady = await run({
@@ -2820,4 +2822,388 @@ test("a replay that cannot finish keeps the owed streams owed", async () => {
 		...LEGACY_MESSAGE_IDS,
 	]);
 	assert.deepEqual(result.cursor.unemitted_streams, []);
+});
+
+// ── Messages typed while Claude works, names and workflow journals ──────
+
+const JOURNAL_LINE = JSON.stringify({ type: "started", key: "step-1" });
+
+/** One session with a queued message, a rename and a workflow journal. */
+async function makeRenamedSource() {
+	const source = await makeSource();
+	const titleLine = (type: string, field: string, title: string) =>
+		JSON.stringify({ type, [field]: title, sessionId: SESSION_ID });
+	await writeFile(
+		source.top,
+		`${[
+			transcriptLine("top-1", "2026-07-21T00:00:00Z"),
+			titleLine("ai-title", "aiTitle", "Automatic title"),
+			transcriptLine("top-2", "2026-07-21T00:00:30Z", {
+				type: "attachment",
+				message: undefined,
+				attachment: {
+					type: "queued_command",
+					prompt: "stop",
+					commandMode: "prompt",
+				},
+			}),
+			titleLine("custom-title", "customTitle", "First name"),
+			titleLine("custom-title", "customTitle", "My name"),
+			titleLine("custom-title", "customTitle", ""),
+			titleLine("ai-title", "aiTitle", "Later automatic title"),
+		].join("\n")}\n`,
+	);
+	const journal = join(
+		dirname(source.subagent),
+		"workflows",
+		"wf_1",
+		"journal.jsonl",
+	);
+	await mkdir(dirname(journal), { recursive: true });
+	await writeFile(journal, `${JOURNAL_LINE}\nnot json\n${JOURNAL_LINE}\n`);
+	return { ...source, journal, titleLine };
+}
+
+function sessionRow(
+	records: Awaited<ReturnType<typeof run>>["records"],
+	id: string,
+) {
+	const rows = records.filter(
+		(record) => record.stream === "sessions" && record.data.id === id,
+	);
+	assert.ok(rows.length <= 1, `session ${id} is sent once`);
+	return rows[0]?.data;
+}
+
+test("a session has its queued message and given name, and a workflow journal is no session", async () => {
+	const source = await makeRenamedSource();
+	const first = await run(source);
+	assert.deepEqual(
+		recordIds(first.records, "messages").sort(),
+		[IDS["top-1"], IDS["top-2"], IDS["sub-1"]].sort(),
+	);
+	const row = sessionRow(first.records, SESSION_ID);
+	assert.equal(row?.title, "My name");
+	assert.equal(row?.message_count, 2);
+	assert.equal(sessionRow(first.records, "journal"), undefined);
+
+	// Renamed again after the first sync, then an automatic title.
+	await appendText(
+		source.top,
+		`${source.titleLine("custom-title", "customTitle", "My second name")}\n${source.titleLine("ai-title", "aiTitle", "Last automatic title")}\n`,
+	);
+	const second = await run({ ...source, state: first.states });
+	assert.equal(sessionRow(second.records, SESSION_ID)?.title, "My second name");
+	assert.equal(recordIds(second.records, "messages").length, 0);
+});
+
+test("files that 0.3.46 has read are read once more for queued messages and names", async () => {
+	const source = await makeRenamedSource();
+	const current = await run(source);
+	const messages = structuredClone(current.states.messages) as {
+		file_cursors: Record<string, Record<string, unknown>>;
+		local_jsonl_cursor_version: number;
+	};
+	const sessions = structuredClone(current.states.sessions) as {
+		file_cursors: Record<
+			string,
+			{ observation: Record<string, unknown> } & Record<string, unknown>
+		>;
+		local_jsonl_cursor_version: number;
+		session_aggregates: Record<string, Record<string, unknown>>;
+	};
+	// What 0.3.46 saves for the same files: the automatic title, one message,
+	// the journal as a session, and the journal's unreadable line.
+	messages.local_jsonl_cursor_version = 3;
+	sessions.local_jsonl_cursor_version = 1;
+	const topCursor = sessions.file_cursors[source.top];
+	const childCursor = messages.file_cursors[source.top];
+	const aggregate = sessions.session_aggregates[SESSION_ID];
+	assert.ok(topCursor && childCursor && aggregate);
+	topCursor.observation.title = "Automatic title";
+	topCursor.observation.messageCount = 1;
+	aggregate.title = "Automatic title";
+	aggregate.message_count = 1;
+	const journalGaps = {
+		jsonl_gaps: [
+			{
+				path: source.journal,
+				line_number: 2,
+				byte_offset: JOURNAL_LINE.length + 1,
+				reason: "malformed_jsonl_line",
+			},
+		],
+	};
+	messages.file_cursors[source.journal] = { ...childCursor, ...journalGaps };
+	sessions.file_cursors[source.journal] = { ...topCursor, ...journalGaps };
+	sessions.session_aggregates.journal = { ...aggregate, id: "journal" };
+	const oldState = { messages, sessions };
+
+	const after = await run({ ...source, state: oldState });
+	assert.deepEqual(
+		recordIds(after.records, "messages"),
+		[IDS["top-2"]],
+		"only the message that 0.3.46 left out is sent",
+	);
+	const row = sessionRow(after.records, SESSION_ID);
+	assert.equal(row?.title, "My name");
+	assert.equal(row?.message_count, 2);
+	assert.equal(sessionRow(after.records, "journal"), undefined);
+	assert.ok(
+		!JSON.stringify(after.messages).includes("malformed_jsonl_line"),
+		"an unreadable line of a journal is no longer reported as missing",
+	);
+	const steady = await run({ ...source, state: after.states });
+	assert.equal(steady.records.length, 0, "the files are read again only once");
+
+	// A sync without messages in between does not lose the queued message.
+	const attachmentsOnly = await run({
+		...source,
+		state: oldState,
+		streams: ["attachments"],
+	});
+	const later = await run({
+		...source,
+		state: { ...oldState, messages: attachmentsOnly.states.messages },
+	});
+	assert.deepEqual(recordIds(later.records, "messages"), [IDS["top-2"]]);
+});
+
+// ── The same message in two sessions ────────────────────────────────────
+
+const COPY_SESSION = "33333333-3333-4333-8333-333333333333";
+const THIRD_SESSION = "44444444-4444-4444-8444-444444444444";
+
+/**
+ * A session and its copy: the copy's file repeats a message and a typed message
+ * under the same ids and its own session, then goes on. The first file also
+ * holds a given name and then one line of a third session, which has a file and
+ * a title of its own.
+ */
+async function makeCopiedSource() {
+	const source = await makeSource();
+	const typed = {
+		type: "attachment",
+		message: undefined,
+		attachment: { type: "queued_command", prompt: "stop" },
+	};
+	const lines = (sessionId: string) => [
+		transcriptLine("top-1", "2026-07-21T00:00:00Z", { sessionId }),
+		transcriptLine("top-2", "2026-07-21T00:00:30Z", { sessionId, ...typed }),
+	];
+	const file = (sessionId: string) =>
+		join(dirname(source.top), `${sessionId}.jsonl`);
+	const title = (
+		type: string,
+		field: string,
+		value: string,
+		sessionId: string,
+	) => JSON.stringify({ type, [field]: value, sessionId });
+	const [copy, third] = [file(COPY_SESSION), file(THIRD_SESSION)];
+	await writeFile(
+		source.top,
+		`${[
+			...lines(SESSION_ID),
+			title("custom-title", "customTitle", "Name of the first", SESSION_ID),
+			transcriptLine("other-1", "2026-07-21T00:03:00Z", {
+				sessionId: THIRD_SESSION,
+			}),
+		].join("\n")}\n`,
+	);
+	await writeFile(
+		copy,
+		`${[
+			...lines(COPY_SESSION),
+			transcriptLine("top-3", "2026-07-21T00:02:00Z", {
+				sessionId: COPY_SESSION,
+			}),
+		].join("\n")}\n`,
+	);
+	await writeFile(
+		third,
+		`${[
+			transcriptLine("other-2", "2026-07-21T00:04:00Z", {
+				sessionId: THIRD_SESSION,
+			}),
+			title("ai-title", "aiTitle", "Title of the third", THIRD_SESSION),
+		].join("\n")}\n`,
+	);
+	return { ...source, copy, third };
+}
+
+interface SavedMessages {
+	file_cursors: Record<string, Record<string, unknown>>;
+	file_mtimes: Record<string, number>;
+	local_jsonl_cursor_version: number;
+}
+
+/** The positions an older version saves after it read the same files. */
+function savedBy(
+	version: "0.3.46" | "0.3.47",
+	states: Record<string, unknown>,
+) {
+	const saved = structuredClone(states) as {
+		messages: SavedMessages;
+		sessions: {
+			local_jsonl_cursor_version: number;
+			session_aggregates: Record<string, Record<string, unknown>>;
+		};
+	};
+	const old = version === "0.3.46";
+	saved.messages.local_jsonl_cursor_version = old ? 3 : 4;
+	saved.sessions.local_jsonl_cursor_version = old ? 1 : 2;
+	return saved;
+}
+
+/** What a server keeps: the same key replaces. Here, each message's session. */
+function store(
+	records: Awaited<ReturnType<typeof run>>["records"],
+	stored = new Map<string, unknown>(),
+): Map<string, unknown> {
+	for (const record of records)
+		if (record.stream === "messages")
+			stored.set(String(record.data.id), record.data.session_id);
+	return stored;
+}
+
+test("a message whose copied session has no file any more stays in that session", async () => {
+	const source = await makeCopiedSource();
+	const first = await run(source);
+	const stored = store(first.records);
+	assert.equal(stored.get(IDS["top-1"] ?? ""), COPY_SESSION);
+	// 0.3.46 did not send the typed message.
+	stored.delete(IDS["top-2"] ?? "");
+	await rm(source.copy);
+
+	const after = await run({
+		...source,
+		state: savedBy("0.3.46", first.states),
+	});
+	assert.deepEqual(recordIds(after.records, "messages"), [IDS["top-2"]]);
+	store(after.records, stored);
+	assert.equal(stored.get(IDS["top-1"] ?? ""), COPY_SESSION);
+	assert.equal(stored.get(IDS["top-2"] ?? ""), SESSION_ID);
+	const steady = await run({ ...source, state: after.states });
+	assert.equal(steady.records.length, 0, "a second sync sends nothing");
+});
+
+test("a typed message in two files stays in its session when that file goes", async () => {
+	const source = await makeCopiedSource();
+	const first = await run(source);
+	const after = await run({
+		...source,
+		state: savedBy("0.3.46", first.states),
+	});
+	assert.deepEqual(recordIds(after.records, "messages"), [
+		IDS["top-2"],
+		IDS["top-2"],
+	]);
+	assert.equal(store(after.records).get(IDS["top-2"] ?? ""), COPY_SESSION);
+	await rm(source.copy);
+	const later = await run({ ...source, state: after.states });
+	assert.equal(recordIds(later.records, "messages").length, 0);
+});
+
+test("a replay that stops halfway goes on later and sends each typed message once", {
+	skip: process.getuid?.() === 0,
+}, async (t) => {
+	const source = await makeCopiedSource();
+	t.after(() => chmod(source.top, 0o600));
+	const first = await run(source);
+	await chmod(source.top, 0o000);
+	const halfway = await run({
+		...source,
+		state: savedBy("0.3.46", first.states),
+	});
+	const typedOf = (result: typeof halfway) =>
+		result.records
+			.filter((record) => record.stream === "messages")
+			.map((record) => [record.data.id, record.data.session_id]);
+	assert.deepEqual(typedOf(halfway), [[IDS["top-2"], COPY_SESSION]]);
+
+	// Still unreadable, and a sync without messages: the debt stays.
+	const again = await run({ ...source, state: halfway.states });
+	assert.deepEqual(typedOf(again), []);
+	await chmod(source.top, 0o600);
+	const attachmentsOnly = await run({
+		...source,
+		state: again.states,
+		streams: ["attachments"],
+	});
+	const finished = await run({
+		...source,
+		state: { ...again.states, messages: attachmentsOnly.states.messages },
+	});
+	assert.deepEqual(typedOf(finished), [[IDS["top-2"], SESSION_ID]]);
+	const steady = await run({ ...source, state: finished.states });
+	assert.equal(steady.records.length, 0);
+	assert.ok(!JSON.stringify(steady.states).includes("typed_messages_owed"));
+});
+
+test("a file that 0.3.47 could not read owes only its typed message", async () => {
+	const source = await makeCopiedSource();
+	const first = await run(source);
+	await rm(source.copy);
+	const state = savedBy("0.3.47", first.states);
+	const cursor = state.messages.file_cursors[source.top];
+	assert.ok(cursor);
+	cursor.unemitted_streams = ["messages"];
+	delete state.messages.file_mtimes[source.top];
+	const after = await run({ ...source, state });
+	assert.deepEqual(recordIds(after.records, "messages"), [IDS["top-2"]]);
+	const steady = await run({ ...source, state: after.states });
+	assert.equal(steady.records.length, 0);
+});
+
+test("messages that an attachments-only sync of 0.3.47 never sent are all sent", async () => {
+	const source = await makeCopiedSource();
+	const only = await run({ ...source, streams: ["attachments"] });
+	const messages = structuredClone(only.states.messages) as SavedMessages;
+	messages.local_jsonl_cursor_version = 4;
+	const after = await run({ ...source, state: { messages } });
+	assert.deepEqual(
+		[...store(after.records).keys()].sort(),
+		["top-1", "top-2", "top-3", "other-1", "other-2", "sub-1"]
+			.map((id) => IDS[id])
+			.sort(),
+	);
+});
+
+test("a history that 0.3.46 stored and 0.3.47 read again keeps its messages and gets its name back", async () => {
+	const source = await makeCopiedSource();
+	const first = await run(source);
+	const stored = store(first.records);
+	assert.equal(
+		sessionRow(first.records, THIRD_SESSION)?.title,
+		"Title of the third",
+	);
+	assert.equal(
+		sessionRow(first.records, SESSION_ID)?.title,
+		"Name of the first",
+	);
+
+	// 0.3.47 sends every message again and gives the third session the name of
+	// the first one.
+	const replay = savedBy("0.3.47", first.states);
+	for (const cursor of Object.values(replay.messages.file_cursors))
+		cursor.unemitted_streams = ["messages"];
+	const by0347 = await run({ ...source, state: replay });
+	assert.ok(recordIds(by0347.records, "messages").length > stored.size);
+	const before = new Map(store(by0347.records, stored));
+	const state = savedBy("0.3.47", by0347.states);
+	const third = state.sessions.session_aggregates[THIRD_SESSION];
+	assert.ok(third);
+	third.title = "Name of the first";
+
+	await rm(source.copy);
+	const after = await run({ ...source, state });
+	assert.equal(recordIds(after.records, "messages").length, 0);
+	assert.deepEqual(store(after.records, stored), before);
+	assert.deepEqual(
+		after.records.map((record) => [record.data.id, record.data.title]),
+		[[THIRD_SESSION, "Title of the third"]],
+		"only the session with the wrong name is sent again",
+	);
+	const steady = await run({ ...source, state: after.states });
+	assert.equal(steady.records.length, 0);
 });

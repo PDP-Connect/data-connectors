@@ -29,7 +29,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -39,8 +39,8 @@ import { walkRollouts } from "../../../connectors/codex/index.ts";
 import { connectorsDir as CONNECTORS_DIR } from "./connector-paths.ts";
 
 /**
- * Malformed content for codex's excluded rollout. `walkRollouts` prunes whole
- * calendar-year directories before listing their files, so this content is
+ * Malformed content for codex's excluded rollout. `walkRollouts` leaves out a
+ * file that was begun and last changed before the boundary, so this content is
  * never opened when the boundary holds; a connector that reads it anyway
  * would surface a parse complaint, betraying the read the boundary should
  * have prevented.
@@ -110,18 +110,21 @@ async function seedClaudeHome(): Promise<{
 	return { claudeHome, projectsDir };
 }
 
-/** Codex rollouts in two calendar years; the out-of-range year is poisoned. */
+/**
+ * Codex rollouts in two calendar years; the out-of-range year is poisoned. Its
+ * last change is in that year too: Codex adds to a resumed session in the folder
+ * of the day it began, so a file changed since the boundary has to be read.
+ */
 async function seedCodexHome(): Promise<string> {
 	const codexHome = await mkdtemp(join(tmpdir(), "pdpp-codex-home-"));
 	const oldDir = join(codexHome, "sessions", "2020", "01", "05");
 	const newDir = join(codexHome, "sessions", "2026", "07", "01");
 	await mkdir(oldDir, { recursive: true });
 	await mkdir(newDir, { recursive: true });
-	await writeFile(
-		join(oldDir, "rollout-2020-01-05T00-00-00-sess2020.jsonl"),
-		POISONED_SENTINEL,
-		"utf8",
-	);
+	const oldRollout = join(oldDir, "rollout-2020-01-05T00-00-00-sess2020.jsonl");
+	await writeFile(oldRollout, POISONED_SENTINEL, "utf8");
+	const lastChange = new Date("2020-01-05T01:00:00.000Z");
+	await utimes(oldRollout, lastChange, lastChange);
 	await writeFile(
 		join(newDir, "rollout-2026-07-01T00-00-00-sess2026.jsonl"),
 		`${JSON.stringify({
@@ -215,7 +218,7 @@ test("claude_code discovery prunes out-of-root projects before any file is opene
 	);
 });
 
-test("codex discovery prunes a whole out-of-range calendar year before listing it", async () => {
+test("codex discovery leaves out a session that began and ended before the boundary", async () => {
 	const codexHome = await seedCodexHome();
 	const sessionsDir = join(codexHome, "sessions");
 
@@ -237,7 +240,7 @@ test("codex discovery prunes a whole out-of-range calendar year before listing i
 	assert.equal(
 		bounded.some((path) => path.includes(join("sessions", "2020"))),
 		false,
-		"a calendar year entirely before the boundary must be pruned, not walked and filtered",
+		"a session last changed before the boundary must never reach the scan stage",
 	);
 	assert.ok(
 		bounded.some((path) => path.includes(join("sessions", "2026"))),
@@ -289,7 +292,7 @@ test("claude_code: a real scoped run never reads the excluded project's session"
 	);
 });
 
-test("codex: a real scoped run never enumerates the pruned year", async () => {
+test("codex: a real scoped run never opens a session that ended before the boundary", async () => {
 	const codexHome = await seedCodexHome();
 	const env = { CODEX_HOME: codexHome };
 
@@ -318,12 +321,12 @@ test("codex: a real scoped run never enumerates the pruned year", async () => {
 	assert.match(
 		bounded,
 		/"total_items":1\b/,
-		"a whole calendar year before the boundary must be pruned from the walk, not walked and filtered",
+		"a session last changed before the boundary must not count as an item to scan",
 	);
 	assert.equal(
 		bounded.includes(CODEX_SENTINEL_PATH),
 		false,
-		"the pruned year's rollout must never be opened by any code path",
+		"the old session's rollout must never be opened by any code path",
 	);
 });
 

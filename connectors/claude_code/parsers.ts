@@ -178,6 +178,38 @@ export function extractProse(obj: JsonlObject): string | null {
 		: textPreview(text || null, MESSAGE_CONTENT_PREVIEW_CHARS);
 }
 
+// ─── Messages typed while Claude works ──────────────────────────────────
+
+/**
+ * The user message in a `queued_command` attachment line, or null. Claude Code
+ * writes a prompt typed while it is working only as such a line, never as a
+ * `user` line. The same line type also carries task notifications and messages
+ * from other agents (`commandMode`, `isMeta`, `origin`), which no person typed.
+ */
+export function queuedUserMessage(obj: JsonlObject): JsonlObject | null {
+	const queued = obj.attachment;
+	if (obj.type !== "attachment" || queued?.type !== "queued_command") {
+		return null;
+	}
+	const { prompt } = queued;
+	if (
+		obj.isMeta === true ||
+		queued.isMeta === true ||
+		(queued.commandMode ?? "prompt") !== "prompt" ||
+		(queued.origin?.kind ?? "human") !== "human" ||
+		!(typeof prompt === "string" || Array.isArray(prompt)) ||
+		prompt.length === 0
+	) {
+		return null;
+	}
+	return {
+		...obj,
+		type: "user",
+		message: { role: "user", content: prompt },
+		imagePasteIds: queued.imagePasteIds,
+	};
+}
+
 // ─── Frontmatter parsing ────────────────────────────────────────────────
 
 function stripQuotes(value: string): string {
@@ -317,6 +349,7 @@ export function mergeSessionObservations(
 	}
 	// First-non-null: Claude Code writes at most one `ai-title` row per
 	// session (mirrors legacy `summarizeTranscript`'s `title = title || ...`).
+	// A `custom-title` row replaces it where that row is read.
 	if (obs.title && !acc.title) {
 		acc.title = obs.title;
 	}
@@ -610,32 +643,27 @@ interface RawStatsCache {
 	totalSpeculationTimeSavedMs?: unknown;
 }
 
-/**
- * Build the `usage` record from a parsed `stats-cache.json`. `raw` is
- * `null` when the file is absent — an honest `source: "stats-cache-missing"`
- * record with zeroed/empty aggregates, mirroring legacy `buildUsage`'s
- * missing-file branch, rather than skipping the stream entirely.
- */
+/** Build the `usage` record from a parsed `stats-cache.json`. All totals are one
+ *  record, so a file without one of the main parts, or with days of which none
+ *  can be read, would empty the stored one. */
 export function buildUsageRecord(raw: unknown): Record<string, unknown> {
-	if (!raw || typeof raw !== "object") {
-		return {
-			id: "usage:aggregate",
-			total_sessions: null,
-			total_messages: null,
-			first_session_date: null,
-			last_computed_date: null,
-			total_speculation_time_saved_ms: null,
-			total_cost_usd_cents: 0,
-			currency: "USD",
-			models: [],
-			daily_activity: [],
-			daily_model_tokens: [],
-			hour_counts: {},
-			longest_session: null,
-			source: "stats-cache-missing",
-		};
-	}
-	const stats = raw as RawStatsCache;
+	const stats = (raw ?? {}) as RawStatsCache;
+	const totalSessions = readNonNegInt(stats.totalSessions);
+	const totalMessages = readNonNegInt(stats.totalMessages);
+	const days = buildDailyActivityRecords(stats.dailyActivity);
+	const dayTokens = buildDailyModelTokensRecords(stats.dailyModelTokens);
+	if (
+		totalSessions === null ||
+		totalMessages === null ||
+		!Array.isArray(stats.dailyActivity) ||
+		!Array.isArray(stats.dailyModelTokens) ||
+		(stats.dailyActivity.length > 0 && days.length === 0) ||
+		(stats.dailyModelTokens.length > 0 && dayTokens.length === 0) ||
+		!stats.modelUsage ||
+		typeof stats.modelUsage !== "object" ||
+		Array.isArray(stats.modelUsage)
+	)
+		throw new TypeError("The Claude Code usage file is not complete");
 	const models = buildModelUsageRecords(stats.modelUsage);
 	const totalCostUsdCents = models.reduce(
 		(sum, m) => sum + (m.cost_usd_cents as number),
@@ -643,8 +671,8 @@ export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 	);
 	return {
 		id: "usage:aggregate",
-		total_sessions: readNonNegInt(stats.totalSessions),
-		total_messages: readNonNegInt(stats.totalMessages),
+		total_sessions: totalSessions,
+		total_messages: totalMessages,
 		first_session_date: readStr(stats.firstSessionDate),
 		last_computed_date: readStr(stats.lastComputedDate),
 		total_speculation_time_saved_ms: readNonNegInt(
@@ -653,8 +681,8 @@ export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 		total_cost_usd_cents: totalCostUsdCents,
 		currency: "USD",
 		models,
-		daily_activity: buildDailyActivityRecords(stats.dailyActivity),
-		daily_model_tokens: buildDailyModelTokensRecords(stats.dailyModelTokens),
+		daily_activity: days,
+		daily_model_tokens: dayTokens,
 		hour_counts: buildHourCounts(stats.hourCounts),
 		longest_session: buildLongestSession(stats.longestSession),
 		source: "stats-cache",

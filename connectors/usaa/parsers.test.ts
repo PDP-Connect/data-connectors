@@ -570,16 +570,16 @@ FEES CHARGED
 test("parseCreditCardEra: extracts rows from PURCHASES / PAYMENTS AND CREDITS sections", () => {
 	const closing: StatementClosing = { closingMonth: 1, closingYear: 2026 };
 	const txns = parseCreditCardEra(CREDIT_FIXTURE, { closing });
-	// 1 credit (trailing-minus) + 2 purchases
+	// 1 credit (trailing minus, money in) + 2 purchases (money out)
 	assert.equal(txns.length, 3);
 	const credit = txns.find((t) => t.description === "REF9 AUTOPAY THANK YOU");
 	assert.ok(credit);
-	assert.equal(credit.amount, -50_000);
+	assert.equal(credit.amount, 50_000);
 	// Jan closing, Dec txn → prior year 2025.
 	assert.equal(credit.iso, "2025-12-28");
 	const coffee = txns.find((t) => t.description === "REF1 COFFEE SHOP");
 	assert.ok(coffee);
-	assert.equal(coffee.amount, 450);
+	assert.equal(coffee.amount, -450);
 	assert.equal(coffee.iso, "2025-12-15");
 });
 
@@ -827,13 +827,13 @@ test("buildCreditCardBillingStatsRecord: date-scoped key carries the volatile fi
 	assert.equal(stat.minimum_payment_met, true);
 });
 
-test("buildCreditCardBillingStatsRecord: minimum_payment_met=false when label absent", () => {
+test("buildCreditCardBillingStatsRecord: minimum_payment_met is unknown when label absent", () => {
 	const stat = buildCreditCardBillingStatsRecord(
 		makeAccount(),
 		{},
 		"2026-04-22",
 	);
-	assert.equal(stat.minimum_payment_met, false);
+	assert.equal(stat.minimum_payment_met, null);
 });
 
 // ─── resolveAccountIdForRef ──────────────────────────────────────────────
@@ -898,7 +898,7 @@ test("fileUrlForPath: absolute path → file:// URL", () => {
 test("BACKFILL_17MO / INCREMENTAL_OVERLAP_MS: expected values", () => {
 	const MS_PER_DAY = 24 * 3600 * 1000;
 	assert.equal(BACKFILL_17MO, 17 * 30 * MS_PER_DAY);
-	assert.equal(INCREMENTAL_OVERLAP_MS, 5 * MS_PER_DAY);
+	assert.equal(INCREMENTAL_OVERLAP_MS, 45 * MS_PER_DAY);
 });
 
 // ─── Real-fixture gate (skipped if no local raw captures) ────────────────

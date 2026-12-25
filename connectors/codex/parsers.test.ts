@@ -86,6 +86,20 @@ test("extractMessageText: developer input_text part with real text → joined st
 	);
 });
 
+// Terminal output that a person pastes often has colour codes. Their ESC
+// character may not be stored; the rest of the message may.
+test("extractMessageText: a message with an ESC character keeps its text, without that character", () => {
+	const got = extractMessageText({
+		content: [
+			{ type: "input_text", text: "why \u001b[31mred\u001b[0m?" },
+			{ type: "input_text", text: "line\ttwo\n\u0000end" },
+		],
+	});
+	assert.equal(got, "why [31mred[0m?\nline\ttwo\nend");
+	assert.equal(textPreview(got, 5000), got);
+	assert.equal(extractMessageText({ content: [{ text: "\u001b" }] }), null);
+});
+
 // ─── payloadOutputPreview ────────────────────────────────────────────────
 
 test("payloadOutputPreview: string output passes through under cap", () => {
@@ -96,6 +110,19 @@ test("payloadOutputPreview: string output passes through under cap", () => {
 test("payloadOutputPreview: object output is JSON-stringified", () => {
 	const result = payloadOutputPreview({ a: 1 });
 	assert.deepEqual(result, { preview: '{"a":1}', binaryReason: null });
+});
+
+test("payloadOutputPreview: terminal output with colour codes keeps its text", () => {
+	const text = "\u001b[31mfailed\u001b[0m 3 tests";
+	const kept = { preview: "[31mfailed[0m 3 tests", binaryReason: null };
+	assert.deepEqual(payloadOutputPreview(text), kept);
+	assert.deepEqual(payloadOutputPreview([{ type: "input_text", text }]), kept);
+});
+
+test("payloadOutputPreview: a list with U+0000 stays without a preview", () => {
+	const result = payloadOutputPreview([{ type: "input_text", text: "ELF\u0000" }]);
+	assert.equal(result.preview, null);
+	assert(result.binaryReason?.includes("U+0000"));
 });
 
 // ─── epochToIso ──────────────────────────────────────────────────────────

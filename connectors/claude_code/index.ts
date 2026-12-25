@@ -92,6 +92,7 @@ import {
 	mergeSessionObservations,
 	parseCsvEnv,
 	parseFrontmatter,
+	queuedUserMessage,
 	SESSION_DIR_PREFIX_RE,
 	TOOL_RESULT_PREVIEW_CHARS,
 	textPreview,
@@ -303,6 +304,14 @@ function updateSessionAccumulatorFromCurrentLine(
 		lastTimestamp: obj.timestamp ?? null,
 		messageCount: messageCountDelta,
 	});
+	// A name the person gave with `/rename` replaces any title; the last wins. It
+	// is not kept in `obs`, which goes on to the other sessions of the file.
+	const session = sessionAccumulators.get(
+		obs.subagentSessionId ?? obs.sessionId,
+	);
+	if (session && obj.type === "custom-title" && obj.customTitle) {
+		session.title = obj.customTitle;
+	}
 }
 
 // ─── Type predicates ────────────────────────────────────────────────────
@@ -315,10 +324,37 @@ function updateSessionAccumulatorFromCurrentLine(
  * none). A version 2 cursor cannot say: a run that requested one stream
  * advanced the shared offset past lines the other never emitted. Its files
  * are replayed once for each requested stream (see `readChildFileCursors`).
- * The sessions cursor keeps its own version 1.
+ * 4 = first format whose messages include those typed while Claude works. It
+ * made every version 3 file owe all its messages once more.
+ * 5 = first format where a file can owe the typed messages alone. Two files can
+ * hold the same message under two sessions, so sending one again can move it to
+ * another conversation (see `readChildFileCursors`).
  */
-export const MESSAGES_CURSOR_VERSION = 3 as const;
+export const MESSAGES_CURSOR_VERSION = 5 as const;
+const WHOLE_REPLAY_MESSAGES_CURSOR_VERSION = 4 as const;
+const UNQUEUED_MESSAGES_CURSOR_VERSION = 3 as const;
 const AMBIGUOUS_MESSAGES_CURSOR_VERSION = 2 as const;
+/** Formats whose offsets a run that syncs messages can go on from. */
+const MESSAGES_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
+	AMBIGUOUS_MESSAGES_CURSOR_VERSION,
+	UNQUEUED_MESSAGES_CURSOR_VERSION,
+	WHOLE_REPLAY_MESSAGES_CURSOR_VERSION,
+	MESSAGES_CURSOR_VERSION,
+]);
+
+/**
+ * Sessions cursor format. 2 = first format that read given names and counted
+ * the messages typed while Claude works, but a given name could also reach
+ * another session of the same file; 3 = first format without that fault. Older
+ * sessions are built from their files once more, and only the changed ones are
+ * sent.
+ */
+const SESSIONS_CURSOR_VERSION = 3 as const;
+const SESSIONS_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
+	1,
+	2,
+	SESSIONS_CURSOR_VERSION,
+]);
 
 export function isMessageType(type: string | undefined): boolean {
 	return type === "user" || type === "assistant";
@@ -515,7 +551,9 @@ export interface ProcessJsonlLineArgs {
  * Invariants:
  *   - No session id yet (malformed rollout order) → no emits.
  *   - message types ("user", "assistant") → bump `obs.messageCount`
- *     unconditionally, emit only if the `messages` stream is requested.
+ *     unconditionally, emit only if the `messages` stream is requested. An
+ *     attachment line that holds a message typed while Claude works counts
+ *     as a user message too (see `queuedUserMessage`).
  *   - attachment types (attachment, file-history-snapshot,
  *     permission-mode, last-prompt) → emit only if the `attachments`
  *     stream is requested.
@@ -540,16 +578,17 @@ export async function processJsonlLine({
 	}
 	const { uuid, type } = obj;
 	const isMessage = isMessageType(type);
-	if (isMessage) {
+	const message = isMessage ? obj : queuedUserMessage(obj);
+	if (message) {
 		obs.messageCount += 1;
 	}
 	if (buildOnly || !uuid) {
 		return false;
 	}
-	if (isMessage && deps.requested.has("messages")) {
+	if (message && deps.requested.has("messages")) {
 		await deps.emitRecord(
 			"messages",
-			buildMessageRecord(obj, sessionId, uuid, obs.subagentSessionId),
+			buildMessageRecord(message, sessionId, uuid, obs.subagentSessionId),
 		);
 	}
 	if (!deps.requested.has("attachments")) {
@@ -1093,6 +1132,10 @@ interface EmitUsageArgs {
  * rather than an incremental cursor — see §6 "per-record fingerprint
  * cursors" in the authoring guide (this is the single-record case of that
  * pattern: one record, gated on the one file's content).
+ *
+ * That one record holds all totals, so it is sent only from a file that was
+ * read whole. Without a file there is nothing to send. Anything else that is
+ * wrong with it throws, and the caller reports it and keeps the old position.
  */
 async function emitUsage({
 	coverage,
@@ -1104,20 +1147,15 @@ async function emitUsage({
 }: EmitUsageArgs): Promise<void> {
 	if (!requested.has("usage")) return;
 	const statsPath = join(claudeHome, "stats-cache.json");
-	const raw = await readBoundedUtf8(statsPath);
-	let parsed: unknown = null;
-	if (raw !== null) {
-		try {
-			parsed = JSON.parse(raw);
-		} catch {
-			coverage?.incomplete("usage");
-			return;
-		}
+	let raw = "";
+	try {
+		for await (const chunk of createReadStream(statsPath, "utf8")) raw += chunk;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+		throw error;
 	}
-	const record = buildUsageRecord(parsed);
-	if (
-		markFileContentAndShouldSkip(fileMtimes, newMtimes, statsPath, raw ?? "")
-	) {
+	const record = buildUsageRecord(JSON.parse(raw));
+	if (markFileContentAndShouldSkip(fileMtimes, newMtimes, statsPath, raw)) {
 		coverage?.unchanged("usage", record);
 		return;
 	}
@@ -1466,6 +1504,15 @@ async function processTopLevelJsonl(
 	}
 }
 
+/**
+ * A workflow run writes its steps to `subagents/workflows/<run>/journal.jsonl`,
+ * beside the transcripts of its agents. It holds no conversation. Positions and
+ * gaps saved for one by an earlier version are dropped where they are read.
+ */
+function isWorkflowJournal(path: string): boolean {
+	return basename(path) === "journal.jsonl";
+}
+
 async function readSubagentFiles(
 	subagentsDir: string,
 	onDirectoryError?: DirectoryReadFailure,
@@ -1473,7 +1520,10 @@ async function readSubagentFiles(
 ): Promise<string[]> {
 	const files = await readFilesRecursively(
 		subagentsDir,
-		(ent) => ent.isFile() && ent.name.endsWith(".jsonl"),
+		(ent) =>
+			ent.isFile() &&
+			ent.name.endsWith(".jsonl") &&
+			!isWorkflowJournal(ent.name),
 		onDirectoryError,
 		onSymlink ?? (async () => {}),
 	);
@@ -1838,10 +1888,35 @@ function readUnemittedStreams(
 	return known.length === value.length ? known : [...CHILD_STREAMS];
 }
 
-/** `trustCoverage` is false for a cursor format that never recorded it. */
+/**
+ * What a file still owes `messages`, by the format that saved its position.
+ *
+ * A version 3 file whose messages were sent lacks only the typed ones. Version 4
+ * made such a file owe all of them, and that debt stayed where the file could
+ * not be read. A file that the last run did read can owe messages that no run
+ * has ever sent (a sync of attachments alone), so there the whole debt stands.
+ */
+function readMessagesDebt(input: {
+	messagesOwed: boolean;
+	readByLastRun: boolean;
+	typedOwed: boolean;
+	version: unknown;
+}): "all" | "typed" | "none" {
+	const { messagesOwed, readByLastRun, typedOwed, version } = input;
+	if (version === UNQUEUED_MESSAGES_CURSOR_VERSION)
+		return messagesOwed ? "all" : "typed";
+	if (messagesOwed)
+		return version === WHOLE_REPLAY_MESSAGES_CURSOR_VERSION && !readByLastRun
+			? "typed"
+			: "all";
+	return typedOwed ? "typed" : "none";
+}
+
+/** `readPaths` holds the files that the run which saved `value` has read. */
 function readChildFileCursors(
 	value: unknown,
-	trustCoverage: boolean,
+	version: unknown,
+	readPaths: Record<string, number>,
 ): Record<string, ClaudeChildFileCursorV1> {
 	if (!isRecord(value)) {
 		return {};
@@ -1849,6 +1924,7 @@ function readChildFileCursors(
 	const out: Record<string, ClaudeChildFileCursorV1> = {};
 	for (const [path, cursor] of Object.entries(value)) {
 		if (
+			!isWorkflowJournal(path) &&
 			isRecord(cursor) &&
 			isLocalJsonlPhysicalCursorV1(cursor) &&
 			hasValidJsonlGaps(cursor) &&
@@ -1856,16 +1932,31 @@ function readChildFileCursors(
 		) {
 			const {
 				attachments_owed_from_bytes: owedFrom,
+				typed_messages_owed: typedOwed,
 				unemitted_streams: unemitted,
 				...physical
 			} = cursor;
+			// Version 2 never recorded which streams its offsets cover.
+			const owed = readUnemittedStreams(
+				unemitted,
+				version !== AMBIGUOUS_MESSAGES_CURSOR_VERSION,
+			);
+			const messagesDebt = readMessagesDebt({
+				messagesOwed: owed.includes("messages"),
+				readByLastRun: readPaths[path] !== undefined,
+				typedOwed: typedOwed === true,
+				version,
+			});
 			out[path] = {
 				...physical,
 				current_session_id: cursor.current_session_id as string | null,
 				...(isOwedOffset(owedFrom, cursor.committed_offset_bytes)
 					? { attachments_owed_from_bytes: owedFrom }
 					: {}),
-				unemitted_streams: readUnemittedStreams(unemitted, trustCoverage),
+				...(messagesDebt === "typed" ? { typed_messages_owed: true } : {}),
+				unemitted_streams: owed.filter(
+					(stream) => stream !== "messages" || messagesDebt === "all",
+				),
 			};
 		}
 	}
@@ -1881,6 +1972,7 @@ function readSessionFileCursors(value: unknown): {
 	}
 	const out: Record<string, ClaudeSessionFileCursorV1> = {};
 	for (const [path, cursor] of Object.entries(value)) {
+		if (isWorkflowJournal(path)) continue;
 		const observation = isRecord(cursor)
 			? readJsonlObservations(cursor.observation)
 			: undefined;
@@ -2208,6 +2300,7 @@ function readSourceGaps(value: unknown): Record<string, ClaudeSourceGap> {
 	const gaps: Record<string, ClaudeSourceGap> = {};
 	for (const [path, gap] of Object.entries(value)) {
 		if (
+			!isWorkflowJournal(path) &&
 			isRecord(gap) &&
 			gap.path === path &&
 			gap.reason === "source_read_error" &&
@@ -2377,7 +2470,8 @@ async function replayCommittedPrefix(input: {
 	attachmentsFrom: number | undefined;
 	cursor: ClaudeChildFileCursorV1;
 	deps: LineEmitDeps;
-	messages: boolean;
+	/** `typed` sends only the messages typed while Claude works. */
+	messages: "all" | "typed" | "none";
 	source: ClaudeJsonlSource;
 	subagentSessionId: string | null;
 	telemetry: LocalJsonlTelemetry;
@@ -2398,11 +2492,12 @@ async function replayCommittedPrefix(input: {
 			),
 		),
 	});
-	const messagesDeps = input.messages ? only(["messages"]) : undefined;
+	const messagesDeps =
+		input.messages === "none" ? undefined : only(["messages"]);
 	const attachmentsDeps =
 		input.attachmentsFrom === undefined ? undefined : only(["attachments"]);
 	const bothDeps =
-		input.messages && input.attachmentsFrom !== undefined
+		messagesDeps && input.attachmentsFrom !== undefined
 			? only(["messages", "attachments"])
 			: undefined;
 	const observation = makeJsonlObservations(
@@ -2422,7 +2517,10 @@ async function replayCommittedPrefix(input: {
 		const attachments =
 			input.attachmentsFrom !== undefined &&
 			byteOffset >= input.attachmentsFrom;
-		const deps = input.messages
+		const messages =
+			input.messages === "all" ||
+			(input.messages === "typed" && queuedUserMessage(obj) !== null);
+		const deps = messages
 			? attachments
 				? bothDeps
 				: messagesDeps
@@ -2571,10 +2669,18 @@ export async function scanChildSource(input: {
 		: emitAttachments
 			? priorOwedFrom
 			: undefined;
-	const replayMessages = lateStreams.includes("messages");
+	const typedMessagesOwed = input.cursor?.typed_messages_owed === true;
+	const replayMessages = lateStreams.includes("messages")
+		? "all"
+		: typedMessagesOwed && input.requested.has("messages")
+			? "typed"
+			: "none";
 	let replayOwedFrom: number | undefined;
 	let replaySkipped = false;
-	if (input.cursor && (replayMessages || attachmentsFrom !== undefined)) {
+	if (
+		input.cursor &&
+		(replayMessages !== "none" || attachmentsFrom !== undefined)
+	) {
 		const replay = await replayCommittedPrefix({
 			attachmentsFrom,
 			cursor: input.cursor,
@@ -2632,8 +2738,16 @@ export async function scanChildSource(input: {
 			? debtsKept && lateStreams.includes(stream)
 			: advanced || input.cursor?.unemitted_streams?.includes(stream),
 	);
+	// The typed messages are settled by their replay, by a rebuild, or by the
+	// whole replay that the file owes instead.
+	const typedStillOwed =
+		typedMessagesOwed &&
+		!rebuilt &&
+		!unemittedStreams.includes("messages") &&
+		(debtsKept || !input.requested.has("messages"));
 	const {
 		attachments_owed_from_bytes: _settled,
+		typed_messages_owed: _typed,
 		unemitted_streams: _covered,
 		...physical
 	} = result.cursor as ClaudeChildFileCursorV1;
@@ -2644,6 +2758,7 @@ export async function scanChildSource(input: {
 			...(owedFrom === undefined
 				? {}
 				: { attachments_owed_from_bytes: owedFrom }),
+			...(typedStillOwed ? { typed_messages_owed: true } : {}),
 			unemitted_streams: unemittedStreams,
 		},
 	};
@@ -3233,7 +3348,11 @@ if (isMainModule(import.meta.url)) {
 					}
 					if (requested.has("messages") || requested.has("attachments")) {
 						for (const cursor of Object.values(
-							readChildFileCursors(typedState.messages?.file_cursors, true),
+							readChildFileCursors(
+								typedState.messages?.file_cursors,
+								MESSAGES_CURSOR_VERSION,
+								{},
+							),
 						))
 							await reportGaps(cursor.jsonl_gaps);
 					}
@@ -3348,11 +3467,12 @@ if (isMainModule(import.meta.url)) {
 					// mtimes must not baseline (suppress) that re-read.
 					const messageUsesLegacyJsonlMtimes =
 						messageRaw?.local_jsonl_cursor_version !== 1 &&
-						messageRaw?.local_jsonl_cursor_version !==
-							AMBIGUOUS_MESSAGES_CURSOR_VERSION &&
-						messageRaw?.local_jsonl_cursor_version !== MESSAGES_CURSOR_VERSION;
-					const sessionsUsesLegacyJsonlMtimes =
-						sessionsRaw?.local_jsonl_cursor_version !== 1;
+						!MESSAGES_CURSOR_VERSIONS.has(
+							messageRaw?.local_jsonl_cursor_version,
+						);
+					const sessionsUsesLegacyJsonlMtimes = !SESSIONS_CURSOR_VERSIONS.has(
+						sessionsRaw?.local_jsonl_cursor_version,
+					);
 					const messageLegacyJsonlMtimes = readLegacyJsonlMtimes(
 						messageUsesLegacyJsonlMtimes
 							? (messageRaw?.file_mtimes ?? typedState.file_mtimes)
@@ -3366,33 +3486,29 @@ if (isMainModule(import.meta.url)) {
 					// A v1 cursor stays usable (incremental) for a run that does not
 					// sync messages; only a messages run ignores its offsets. A v2
 					// cursor never recorded which streams its offsets cover, so its
-					// files owe every requested stream one replay; v1 and v3 files
-					// are believed only where they state their coverage.
+					// files owe every requested stream one replay; files of the other
+					// versions are believed only where they state their coverage.
 					const messageCursorVersion = messageRaw?.local_jsonl_cursor_version;
 					const priorChildCursors =
 						!childrenWidened &&
-						(messageCursorVersion === MESSAGES_CURSOR_VERSION ||
-							messageCursorVersion === AMBIGUOUS_MESSAGES_CURSOR_VERSION ||
+						(MESSAGES_CURSOR_VERSIONS.has(messageCursorVersion) ||
 							(messageCursorVersion === 1 && !requested.has("messages")))
 							? readChildFileCursors(
 									messageRaw?.file_cursors,
-									messageCursorVersion !== AMBIGUOUS_MESSAGES_CURSOR_VERSION,
+									messageCursorVersion,
+									messageFileMtimes,
 								)
 							: {};
-					const decodedSessionCursors =
-						sessionsRaw?.local_jsonl_cursor_version === 1
-							? readSessionFileCursors(sessionsRaw.file_cursors)
-							: { cursors: {}, valid: false };
-					const decodedSessionAggregates =
-						sessionsRaw?.local_jsonl_cursor_version === 1
-							? readSessionAggregates(sessionsRaw.session_aggregates)
-							: { aggregates: {}, valid: false };
+					const decodedSessionCursors = sessionsUsesLegacyJsonlMtimes
+						? { cursors: {}, valid: false }
+						: readSessionFileCursors(sessionsRaw?.file_cursors);
+					const decodedSessionAggregates = sessionsUsesLegacyJsonlMtimes
+						? { aggregates: {}, valid: false }
+						: readSessionAggregates(sessionsRaw?.session_aggregates);
 					const priorSessionCursors = decodedSessionCursors.cursors;
 					const priorSessionAggregates = decodedSessionAggregates.aggregates;
 					const sessionSnapshotIsValid =
-						sessionsRaw?.local_jsonl_cursor_version === 1 &&
-						decodedSessionCursors.valid &&
-						decodedSessionAggregates.valid;
+						decodedSessionCursors.valid && decodedSessionAggregates.valid;
 					const sources = await discoverClaudeJsonlSources(
 						baseDir,
 						emit,
@@ -3441,7 +3557,7 @@ if (isMainModule(import.meta.url)) {
 								file_cursors: Record<string, ClaudeSessionFileCursorV1>;
 								file_mtimes: Record<string, number>;
 								fetched_at: string;
-								local_jsonl_cursor_version: 1;
+								local_jsonl_cursor_version: typeof SESSIONS_CURSOR_VERSION;
 								session_aggregates: Record<string, SessionAccumulator>;
 								read_since?: string;
 								source_gaps: Record<string, ClaudeSourceGap>;
@@ -3457,6 +3573,8 @@ if (isMainModule(import.meta.url)) {
 						);
 						let rebuildAll =
 							sessionsRaw?.session_rebuild_required === true ||
+							sessionsRaw?.local_jsonl_cursor_version !==
+								SESSIONS_CURSOR_VERSION ||
 							!sessionSnapshotIsValid ||
 							missingRichCursorForKnownFile ||
 							Object.keys(priorSessionCursors).some(
@@ -3604,7 +3722,7 @@ if (isMainModule(import.meta.url)) {
 							file_cursors: nextSessionCursors,
 							file_mtimes: newSessionFileMtimes,
 							fetched_at: nowIso(),
-							local_jsonl_cursor_version: 1 as const,
+							local_jsonl_cursor_version: SESSIONS_CURSOR_VERSION,
 							session_aggregates: sessionAggregates,
 							...(sessionsSince ? { read_since: sessionsSince } : {}),
 							source_gaps: sessionSourceGaps,

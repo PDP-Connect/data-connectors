@@ -313,7 +313,7 @@ export async function validateStravaAccountExportArtifactFromFile(
 
 	const accumulator = new ValidationAccumulator();
 	try {
-		const parsed = await streamCsvRows(opened.source.stream, async (row) => {
+		const parsed = await streamCsvRows(opened.source.read(), async (row) => {
 			accumulator.accept(row, null);
 		});
 		return accumulator.result(

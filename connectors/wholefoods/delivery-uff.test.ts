@@ -115,7 +115,7 @@ test("delivery row without a product link remains countable and priced, without 
 	assert.equal(connector.buildOrderItemRecords(ORDER_ID, items).length, 30);
 });
 
-test("delivery count mismatch withholds same-key rows and reports PROGRESS", async () => {
+test("delivery count mismatch saves the rows read, leaves the count unknown and reports PROGRESS", async () => {
 	const mismatchStub = { ...STUB, expectedItemCount: 33 };
 	const harness = makeRecordingEmit(validateRecord);
 	await connector.collectOrderStubs({
@@ -130,13 +130,15 @@ test("delivery count mismatch withholds same-key rows and reports PROGRESS", asy
 		wantsNutrition: false,
 		wantsOrders: true,
 	});
-	assert.equal(
-		harness.emitted.filter((record) => record.stream === "orders").length,
-		0,
+	assert.deepEqual(
+		harness.emitted
+			.filter((record) => record.stream === "orders")
+			.map((record) => record.data.item_count),
+		[null],
 	);
 	assert.equal(
 		harness.emitted.filter((record) => record.stream === "order_items").length,
-		0,
+		31,
 	);
 	const warning = harness.protocolMessages.find((message) => {
 		const progress = message as { type?: string; message?: string };

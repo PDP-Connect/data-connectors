@@ -18,6 +18,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	bootstrapFacts,
 	type Cycle,
@@ -43,8 +44,13 @@ export const HISTORY_FALLBACK = "2015-01-01T00:00:00.000Z";
 export const WINDOW_DAYS = 30;
 /** Each request reaches a day past both edges, so a cycle near one, if shorter than the pad, is returned whatever WHOOP's edge rule; it is kept only by the window its start falls in. */
 const PAD_DAYS = 1;
-/** Re-read the last week each run: WHOOP scores sleep and recovery after the fact. */
-export const OVERLAP_DAYS = 7;
+/**
+ * Each run reads again at least as many days as the device can store, so nights and workouts that
+ * reach WHOOP late are still found. WHOOP: the device "stores up to 14 days of unsynced data"
+ * (https://support.whoop.com/s/article/Why-is-my-WHOOP-Catching-Up); one more day covers the cycle
+ * that was under way when the device went out of reach.
+ */
+export const OVERLAP_DAYS = 14 + 1;
 /**
  * A cycle runs from one sleep to the next, so the one under way where a run starts delivering
  * usually began within a day of it: the walk starts this long before, and its first window holds
@@ -132,7 +138,7 @@ export async function pageFetch(
 				const timer = setTimeout(() => controller.abort(), 30_000);
 				try {
 					const res = await fetch(`${apiBase}${path}`, {
-						credentials: "include",
+						credentials: "omit",
 						headers: {
 							accept: "application/json",
 							authorization: `bearer ${token}`,
@@ -284,13 +290,11 @@ export const ensureSession = makeEnsureSession();
 type Reason =
 	| "collection_interrupted"
 	| "sign_in_required"
-	| "source_limit_reached"
 	| "source_unreadable";
 /** A bare object literal, so the reason scan resolves SKIP_REASON[x]. */
 const SKIP_REASON: Record<Reason, string> = {
 	collection_interrupted: "collection_interrupted",
 	sign_in_required: "sign_in_required",
-	source_limit_reached: "source_limit_reached",
 	source_unreadable: "source_unreadable",
 };
 /** A `function`, so the recovery-hint scan reads its literals. */
@@ -376,6 +380,35 @@ export function classify(r: PageFetch, now = Date.now()): Outcome {
 	};
 }
 
+/** How many more times a read is made when the page threw it away mid-navigation. */
+export const NAVIGATION_RETRIES = 3;
+export const NAVIGATION_SETTLE_MS = 1500;
+
+/**
+ * A collection read, made again when the page dropped it (a navigation under way, as WHOOP renews
+ * its session on a saved sign-in): a pause for the page to land, then the same read, a few times at
+ * most. Collection only: the readiness probes poll the page the owner is typing into, and never wait.
+ */
+async function settledRead(
+	page: Pick<Page, "evaluate" | "goto">,
+	path: string,
+	p: Pacing,
+	read: typeof readOnOrigin,
+): Promise<PageFetch> {
+	let r = await read(page, path);
+	for (
+		let retry = 0;
+		retry < NAVIGATION_RETRIES &&
+		r.kind === "network_error" &&
+		(r.message === "evaluate_failed" || r.message === "no_result");
+		retry += 1
+	) {
+		await p.sleep(NAVIGATION_SETTLE_MS);
+		r = await read(page, path);
+	}
+	return r;
+}
+
 async function fetchJson(
 	page: Pick<Page, "evaluate" | "goto">,
 	path: string,
@@ -383,7 +416,7 @@ async function fetchJson(
 	read: typeof readOnOrigin = pageFetch,
 ): Promise<Outcome> {
 	for (let attempt = 0; ; attempt += 1) {
-		const outcome = classify(await read(page, path));
+		const outcome = classify(await settledRead(page, path, p, read));
 		if (outcome.ok || outcome.retryAfterMs === undefined) return outcome;
 		if (
 			attempt >= RATE_LIMIT_RETRIES ||
@@ -494,7 +527,7 @@ export interface StreamPlan {
 	until: number | null;
 }
 
-/** Where a run resumed from a cursor delivers again from: the week before its end, which WHOOP may still be scoring, and not before its floor. */
+/** Where a run resumed from a cursor delivers again from: OVERLAP_DAYS before its end, and not before its floor. */
 const resumeAt = (floor: number, through: number): number =>
 	Math.max(through - OVERLAP_DAYS * DAY_MS, floor);
 
@@ -502,7 +535,7 @@ const resumeAt = (floor: number, through: number): number =>
  * Pure: one stream's plan. Its grant starts at its own start, or the account's (a day early, for
  * the time zone). It delivers afresh from there when it has no cursor, on full_refresh, or when
  * that start lies outside what its cursor delivered (a grant widened back, or moved past).
- * Otherwise it delivers again from the week before its cursor, which WHOOP may still be scoring,
+ * Otherwise it delivers again from OVERLAP_DAYS before its cursor,
  * and the cursor keeps only what the grant still covers.
  */
 export function planStream(
@@ -541,8 +574,8 @@ export function planStream(
 
 /**
  * A stretch of the walk: the cycles from `start` to `end`, delivered from `delivery` on to its
- * streams. `settled`: every one is delivered to its grant's end, so the stretch re-reads that last
- * week alone, about nine days and one step back, and draws on no window budget.
+ * streams. `settled`: every one is delivered to its grant's end, so the stretch re-reads its last
+ * OVERLAP_DAYS alone, and one step back, and draws on no window budget.
  */
 export interface Stretch {
 	delivery: number;
@@ -552,7 +585,7 @@ export interface Stretch {
 	settled: boolean;
 }
 
-/** Delivered to its grant's end: a run only re-reads its last week. */
+/** Delivered to its grant's end: a run only re-reads its last OVERLAP_DAYS. */
 const settledPlan = (plan: StreamPlan): boolean =>
 	plan.until !== null && Date.parse(plan.cursor.through) >= plan.until;
 
@@ -560,8 +593,8 @@ const settledPlan = (plan: StreamPlan): boolean =>
  * Pure: what one run walks. Each stream reads from two days before where it delivers, for the
  * cycle under way there, to its grant's end or `now`. Reads that overlap are one stretch, read
  * once, oldest first, and the gap between two stretches is not read: a grant that ended long ago
- * re-reads only its last week, which WHOOP may still have been scoring when last read. A settled
- * stream's read joins only other settled ones, so its week is a stretch of its own, outside the
+ * re-reads only its last OVERLAP_DAYS, which may have been synced or scored late. A settled
+ * stream's read joins only other settled ones, so it is a stretch of its own, outside the
  * run's window budget, however other reads overlap it.
  */
 export function stretchesOf(
@@ -726,7 +759,7 @@ async function emitClean(
  * stretch starts two days before the earliest instant its streams deliver from and reads the
  * cycle under way there wherever it began; each window's cycles yield the requested streams'
  * records, each held to its own stream's grant, and each stream's cursor moves only over what its
- * grant let it deliver. Every stream ends with its unreadable count, any skip and its cursor.
+ * grant let it deliver, none past a window with a record it could not read. Every stream ends with its unreadable count, any skip and its cursor.
  */
 export async function collectWhoopBrowser(
 	ctx: WhoopCollectContext,
@@ -759,10 +792,11 @@ export async function collectWhoopBrowser(
 		sleeps: 0,
 		workouts: 0,
 	};
-	const memberCaps = new Map<Stream, number>();
+	/** Per stream: the start of the first window with a record it could not read. */
+	const held = new Map<Stream, number>();
 	const plans = new Map<Stream, StreamPlan>();
 	let windows = 0;
-	/** Windows that re-read a week already delivered to its grant's end: not held to maxWindowsPerRun. */
+	/** Windows that re-read days already delivered to its grant's end: not held to maxWindowsPerRun. */
 	let rereads = 0;
 	let deferred = false;
 	if (facts) {
@@ -814,8 +848,13 @@ export async function collectWhoopBrowser(
 						),
 					),
 			);
+		/** Counts a record this run could not read, and holds its stream at that window, so the next run reads it again. */
+		const miss = (stream: Stream, from: number): void => {
+			unreadable[stream] += 1;
+			held.set(stream, Math.min(from, held.get(stream) ?? from));
+		};
 		/** A window read and kept, counted toward the run's windows, with what it could not read. */
-		const tally = (window: Window & { ok: true }): void => {
+		const tally = (window: Window & { ok: true }, from: number): void => {
 			windows += 1;
 			if (window.lost.length > 0) clean = false;
 			for (const { key, lost } of window.lost) {
@@ -824,9 +863,11 @@ export async function collectWhoopBrowser(
 				for (const stream of streams) {
 					// As for a record that does not build: counted where this run delivers, or when it
 					// cannot be placed.
-					unreadable[stream] += lost[stream].filter(
-						(startAt) => startAt === undefined || delivers(stream, startAt),
-					).length;
+					for (const startAt of lost[stream]) {
+						if (startAt === undefined || delivers(stream, startAt)) {
+							miss(stream, from);
+						}
+					}
 				}
 			}
 		};
@@ -855,7 +896,7 @@ export async function collectWhoopBrowser(
 					const window = await read(from, to);
 					if (!window.ok) return window;
 					if (window.unreadable && !passable(window)) return SHAPELESS;
-					tally(window);
+					tally(window, from);
 					if (window.unreadable) lostLast = true;
 					else if (window.cycles.length > 0) {
 						latest = window.cycles.at(-1) ?? latest;
@@ -917,7 +958,7 @@ export async function collectWhoopBrowser(
 					stop = SHAPELESS;
 					break;
 				}
-				tally(window);
+				tally(window, from);
 				const cycles = window.cycles;
 				covered ||= cycles.some((cycle) => cycle.startMs <= delivery);
 				if (!covered && window.end > delivery) {
@@ -951,14 +992,7 @@ export async function collectWhoopBrowser(
 								!clean &&
 								(startAt === undefined || delivers(stream, startAt))
 							) {
-								unreadable[stream] += 1;
-								if (stream === "workouts" || stream === "recoveries") {
-									// Replay this whole window, even when the malformed member has no parseable start.
-									memberCaps.set(
-										stream,
-										Math.min(from, memberCaps.get(stream) ?? from),
-									);
-								}
+								miss(stream, from);
 							}
 						}
 					}
@@ -971,7 +1005,7 @@ export async function collectWhoopBrowser(
 					const reach = Math.min(
 						window.end,
 						plan.until ?? Number.POSITIVE_INFINITY,
-						(ownerStream ? memberCaps.get(ownerStream) : undefined) ??
+						(ownerStream ? held.get(ownerStream) : undefined) ??
 							Number.POSITIVE_INFINITY,
 					);
 					if (reach > Date.parse(plan.cursor.through)) {
@@ -1021,13 +1055,13 @@ export async function collectWhoopBrowser(
 				message: `${count} record(s) unreadable.`,
 			});
 		}
+		const plan = plans.get(stream);
+		const saved = plan !== undefined && (windows > 0 || !failure);
 		const reason: Reason | null = failure
 			? failure.reason
-			: memberCaps.has(stream)
+			: held.has(stream)
 				? "source_unreadable"
-				: deferred
-					? "source_limit_reached"
-					: null;
+				: null;
 		if (reason) {
 			await ctx.emit({
 				type: "SKIP_RESULT",
@@ -1036,14 +1070,36 @@ export async function collectWhoopBrowser(
 				recovery_hint: hintFor(reason),
 				message:
 					failure?.message ??
-					(memberCaps.has(stream)
-						? "WHOOP returned an unreadable record in this stream. Its window remains pending."
-						: null) ??
-					`Read ${windows} windows; the next run continues from the saved point.`,
+					"WHOOP returned an unreadable record in this stream. Its window remains pending.",
+				// The saved cursor stops where the unread days begin. Without this word the app would
+				// drop it, and read the same days again on every run.
+				...(saved
+					? {
+							continuation: {
+								boundary: "windows",
+								considered: windows + 1,
+								covered: windows,
+								owner: "runtime" as const,
+								remaining: true as const,
+								slice_start: 0,
+								slice_end: windows,
+							},
+						}
+					: {}),
 			});
+		} else if (deferred) {
+			await ctx.emit(
+				moreToCome({
+					stream,
+					reason: "whoop_browser_history_deferred",
+					message: `Read ${windows} windows; the next run continues from the saved point.`,
+					boundary: "windows",
+					positionSaved: true,
+					read: windows,
+				}),
+			);
 		}
-		const plan = plans.get(stream);
-		if (plan && (windows > 0 || !failure)) {
+		if (saved) {
 			await ctx.emit({ type: "STATE", stream, cursor: { ...plan.cursor } });
 		}
 	}

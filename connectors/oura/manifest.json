@@ -9,7 +9,7 @@
 	},
 	"connector_key": "oura",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-	"version": "0.1.37",
+	"version": "0.1.39",
 	"display_name": "Oura",
 	"brand": {
 		"icon": "icon.svg",
@@ -27,7 +27,7 @@
 		"credential_capture": {
 			"kind": "personal_access_token",
 			"label": "Oura personal access token",
-			"description": "Use an Oura Ring personal access token for the account this connection should collect.",
+			"description": "Oura stopped issuing personal access tokens in December 2025. Use this connection only if you still have a token that works. Otherwise add the Oura connection that signs in with your browser.",
 			"submit_label": "Create Oura connection and start first sync",
 			"fields": [
 				{
@@ -37,8 +37,7 @@
 					"required": true,
 					"secret": true,
 					"autocomplete": "off",
-					"help_url": "https://cloud.ouraring.com/personal-access-tokens",
-					"help_text": "Create a personal access token in your Oura account developer settings, then paste it here.",
+					"help_text": "Paste a personal access token you already have. New ones can no longer be created.",
 					"env": ["OURA_PERSONAL_ACCESS_TOKEN"]
 				}
 			]
@@ -327,7 +326,8 @@
 		}
 	],
 	"reason_display_messages": {
-		"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+		"oura_history_deferred": "Some of your older Oura history is still being collected and will continue on the next sync.",
+		"older_pages_deferred_page_budget": "Some of your older Oura history is still being collected and will continue on the next sync.",
 		"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 	}
 }

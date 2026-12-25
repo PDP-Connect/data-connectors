@@ -7,11 +7,10 @@
 				"amazon_empty_history_after_prior_orders": "Amazon showed no orders for a year that had orders before, so this run stopped and kept your stored orders",
 				"empty_first_page_without_diagnostics": "The first page came back empty and we couldn't tell why",
 				"item_count_shortfall": "An order lists more items than we could save",
-				"list_page_order_id_not_found": "We skipped some order cards on this page because we couldn't find their order IDs",
 				"empty_first_page_without_terminal_signal": "The first page came back empty with no sign it was really the end",
 				"list_page_navigation_failed": "We couldn't load an orders page, so we stopped before advancing",
 				"list_page_readiness_timeout": "The orders page took too long to load, so try again.",
-				"list_page_shape_check_failed": "The page didn't look like we expected",
+				"list_page_read_failed": "We couldn't read an orders page, so the next sync reads it again",
 				"no_orders_text": "This account shows no orders to import",
 				"older_pages_deferred_page_budget": "Some older orders from one year are not collected yet, and a later run will finish them",
 				"pagination_exhausted": "We reached the end of the available pages",
@@ -128,6 +127,7 @@
 			"reason_display_messages": {
 				"account_no_longer_discovered": "An account we tracked before is no longer listed on your dashboard",
 				"ambiguous_multi_account_overview": "We couldn't tell which account view to use",
+				"multi_account_activity_saved_earlier": "Chase shows recent activity of all your accounts together, so we don't save it. Activity saved earlier may include your other accounts.",
 				"qfx_download_failed": "We couldn't download the transactions file",
 				"qfx_parse_failed": "We couldn't read the transactions file",
 				"qfx_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
@@ -214,8 +214,9 @@
 			"connector_key": "coros-browser",
 			"reason_display_messages": {
 				"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
+				"coros_browser_history_deferred": "This run read as much COROS history as one run allows. The next sync continues from there.",
 				"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
-				"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
+				"source_limit_reached": "This run had no requests left for this part of COROS. The next sync reads it.",
 				"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
 			}
 		}
@@ -284,7 +285,7 @@
 			"reason_display_messages": {
 				"collection_interrupted": "Garmin Connect stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 				"sign_in_required": "Garmin Connect needs you to sign in again before this can continue.",
-				"source_limit_reached": "This run read as much Garmin history as one run allows. The next run continues from where this one stopped.",
+				"garmin_browser_history_deferred": "This run read as much Garmin history as one run allows. The next run continues from where this one stopped.",
 				"source_unreadable": "Garmin Connect answered with something this connector doesn't recognise, so nothing more was read. Garmin may have changed its site; please report this rather than retrying."
 			}
 		}
@@ -661,7 +662,8 @@
 		"manifest": {
 			"connector_key": "oura",
 			"reason_display_messages": {
-				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+				"oura_history_deferred": "Some of your older Oura history is still being collected and will continue on the next sync.",
+				"older_pages_deferred_page_budget": "Some of your older Oura history is still being collected and will continue on the next sync.",
 				"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 			}
 		}
@@ -671,7 +673,9 @@
 		"manifest": {
 			"connector_key": "oura-browser",
 			"reason_display_messages": {
-				"oura_browser_window_deferred": "This run read at most 90 days of Oura history. Later days will be retried from the saved checkpoint.",
+				"oura_browser_account_action_needed": "Sign in to Oura again, or check what your Oura account may read, to finish this sync. The days read so far are saved.",
+				"oura_browser_days_deferred": "Oura could not give some days this time. The other days are saved. Each missing day is asked for again on later syncs, on three days at most, and then left out.",
+				"oura_browser_window_deferred": "This run read only part of your Oura history. The rest will be read on later runs.",
 				"stream_collection_failed": "Observed Oura records were imported, but the source did not prove the inventory complete. Retry to refresh."
 			}
 		}
@@ -697,9 +701,11 @@
 		"manifest": {
 			"connector_key": "polar-flow",
 			"reason_display_messages": {
+				"polar_flow_heart_rate_deferred": "The workouts read so far are saved. Later syncs add the heart rate samples still missing, and older training history.",
 				"collection_interrupted": "Polar Flow stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 				"sign_in_required": "Polar Flow needs you to sign in again before this can continue.",
-				"source_limit_reached": "This run read as much Polar Flow history as one run allows. The next run continues from where this one stopped.",
+				"polar_flow_days_deferred": "Polar Flow did not give some of your data. Each missing part is asked for again on later syncs, on three days at most, and then left out.",
+				"polar_flow_history_deferred": "This sync read as much Polar Flow history as one sync allows. The next sync continues from where this one stopped.",
 				"source_unreadable": "Polar Flow answered with something this connector doesn't recognise, so nothing more was read. Polar may have changed its site; please report this rather than retrying."
 			}
 		}
@@ -862,6 +868,8 @@
 				"records_unreadable": "Some activities in your Strava list couldn't be read and were skipped — everything else was collected normally.",
 				"sign_in_required": "Strava needs you to sign in again before this can continue.",
 				"source_limit_reached": "This run reached a source limit. The next run will retry the remaining activity work.",
+				"strava_browser_list_deferred": "Your newest Strava activities are saved. The older part of your list still has to be checked for changes, and the next run continues with it.",
+				"strava_browser_details_deferred": "Strava activity summaries are saved, but some activities' details are still being collected. The next run continues with them.",
 				"source_unreadable": "Strava answered with a page this connector doesn't recognise, so nothing more was read. Strava may have changed its site — please report this rather than retrying."
 			}
 		}
@@ -904,10 +912,11 @@
 		"manifest": {
 			"connector_key": "uber",
 			"reason_display_messages": {
-				"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
-				"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
+				"business_trips_unread": "Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
+				"trips_run_budget_deferred": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 				"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
-				"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
+				"trips_page_deferred": "Uber did not answer for part of the trip history; the next run goes on from there",
+				"trips_detail_deferred": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 			}
 		}
 	},
@@ -916,10 +925,12 @@
 		"manifest": {
 			"connector_key": "usaa",
 			"reason_display_messages": {
+				"stream_collection_failed": "USAA listed different statements with the same details, so some statements were not saved.",
 				"credit_card_export_unverified": "We couldn't confirm the credit card export",
 				"csv_no_data_rows": "The transactions file had no rows to import",
 				"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
 				"csv_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
+				"dashboard_not_shown": "USAA didn't show your accounts page, so we couldn't read this",
 				"export_affordance_missing": "We couldn't find the export controls on this page",
 				"export_error": "The export couldn't be downloaded",
 				"export_no_download": "The export didn't produce a downloadable file",
@@ -950,7 +961,7 @@
 			"connector_key": "venmo",
 			"reason_display_messages": {
 				"friends_deferred_page_budget": "We stopped after reading 200 pages of your Venmo friends. Older friends may remain uncollected because each run reads the same capped window",
-				"transactions_deferred_page_budget": "Some Venmo transaction history is still pending. Saved positions let later runs resume it while refreshing recent activity. A large volume of new activity may delay completion",
+				"transactions_deferred": "Some older Venmo transactions are not copied yet, and the rest will come on the next sync.",
 				"transactions_schema_blocked": "A Venmo transaction could not be validated. The unread history after that record will be retried"
 			}
 		}
@@ -985,8 +996,8 @@
 			"connector_key": "wholefoods",
 			"reason_display_messages": {
 				"wholefoods_filter_pending": "Whole Foods filter support isn't wired up yet",
-				"wholefoods_order_item_asin_missing": "Some Whole Foods items lacked a source product ID and were omitted from item records",
-				"wholefoods_order_item_count_unverified": "Some Whole Foods orders were imported, but their item counts could not be checked against your order history",
+				"wholefoods_order_item_asin_missing": "Some items had no product ID on the order page and were left out. The orders they belong to were saved.",
+				"wholefoods_order_item_count_unverified": "Some Whole Foods orders were saved without an item count, and some of their items may be missing. An item had no product ID, one product was on two lines, or the order page and your order history show different numbers of items.",
 				"stream_collection_failed": "Observed Whole Foods records were imported, but the source did not prove the inventory complete. Retry to refresh.",
 				"wholefoods_nutrition_unread": "Some Whole Foods products' nutrition panels could not be read, so those products have no nutrition row. Retry to read them."
 			}
@@ -997,7 +1008,9 @@
 		"manifest": {
 			"connector_key": "whoop",
 			"reason_display_messages": {
-				"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
+				"whoop_account_unreadable": "WHOOP did not share your account details this time, so they were not updated.",
+				"whoop_history_deferred": "More WHOOP history remains and will be copied on the next sync.",
+				"whoop_record_unreadable": "Some WHOOP records could not be read, so they were not saved.",
 				"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 			}
 		}
@@ -1009,8 +1022,8 @@
 			"reason_display_messages": {
 				"collection_interrupted": "WHOOP stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 				"sign_in_required": "WHOOP needs you to sign in again before this can continue.",
-				"source_limit_reached": "This run read as much WHOOP history as one run allows. The next run continues from where this one stopped.",
-				"source_unreadable": "WHOOP answered with something this connector doesn't recognise, so nothing more was read. WHOOP may have changed its app; please report this rather than retrying."
+				"whoop_browser_history_deferred": "This run read as much WHOOP history as one run allows. The next run continues from where this one stopped.",
+				"source_unreadable": "WHOOP answered with something this connector doesn't recognise, so some of your data was not saved. WHOOP may have changed its app; please report this rather than retrying."
 			}
 		}
 	},

@@ -8,7 +8,7 @@
  * index.ts header). These tests don't spin up a real browser — they build a
  * fake Playwright `Page` whose `goto`/`evaluate` no-op and whose
  * `waitForResponse` is driven by `collectOrderNodes`'s injectable
- * `waitForResponseFn`/`scrollFn` hooks, then drive `collectAllStreams`
+ * `nextResponse`/`scrollFn` hooks, then drive `collectAllStreams`
  * through `makeRecordingEmit(validateRecord)` — the same harness Reddit's
  * integration suite uses. Every emitted record passes through the real Zod
  * schema the runtime applies in production.
@@ -21,18 +21,17 @@
  */
 
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import type { Page } from "playwright";
-import {
-	assertUserFacingProgress,
-	setConnectorDiagnosticSink,
-} from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
+import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	collectAllStreams,
 	collectOrderNodes,
-	waitForOrdersResponse,
+	listenForOrders,
+	type OrdersResponse,
 } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 import type { DoorDashOrderNode } from "./types.ts";
@@ -67,7 +66,7 @@ function graphqlEnvelope(nodes: (DoorDashOrderNode | null)[]) {
 }
 
 /** Minimal fake Page: goto/evaluate no-op. Not used directly by
- *  collectOrderNodes when scrollFn/waitForResponseFn are injected, but
+ *  collectOrderNodes when scrollFn/nextResponse are injected, but
  *  collectAllStreams's ctx.page type requires a Page-shaped value. */
 function fakePage(): Page {
 	return {
@@ -110,7 +109,7 @@ function makeCtx(
 
 // ─── collectOrderNodes: pagination shape ─────────────────────────────────
 
-test("collectOrderNodes: single page, no scroll continuation when the scroll yields nothing new", async () => {
+test("collectOrderNodes: single page ends complete on an explicit empty page", async () => {
 	const page = fakePage();
 	const firstBody = graphqlEnvelope([
 		makeOrderNode("order-1"),
@@ -121,12 +120,12 @@ test("collectOrderNodes: single page, no scroll continuation when the scroll yie
 		page,
 		delay: async () => undefined,
 		scrollFn: async () => undefined,
-		waitForResponseFn: async (_p, action) => {
+		nextResponse: async (action) => {
 			waitCalls += 1;
 			await action();
 			return waitCalls === 1
 				? { kind: "body", body: firstBody }
-				: { kind: "none" };
+				: { kind: "body", body: graphqlEnvelope([]) };
 		},
 	});
 	assert.equal(result.nodes.length, 2);
@@ -134,7 +133,7 @@ test("collectOrderNodes: single page, no scroll continuation when the scroll yie
 	assert.equal(
 		waitCalls,
 		2,
-		"one initial load + one scroll that found nothing",
+		"one initial load + one scroll that returned the empty terminal page",
 	);
 });
 
@@ -144,18 +143,18 @@ test("collectOrderNodes: dedupes overlapping orderUuid across pages", async () =
 		graphqlEnvelope([makeOrderNode("order-1"), makeOrderNode("order-2")]),
 		// Scroll refetch overlaps order-2, adds order-3.
 		graphqlEnvelope([makeOrderNode("order-2"), makeOrderNode("order-3")]),
-		null,
+		graphqlEnvelope([]),
 	];
 	let call = 0;
 	const result = await collectOrderNodes({
 		page,
 		delay: async () => undefined,
 		scrollFn: async () => undefined,
-		waitForResponseFn: async (_p, action) => {
+		nextResponse: async (action) => {
 			await action();
 			const body = pageBodies[call];
 			call += 1;
-			return body == null ? { kind: "none" } : { kind: "body", body };
+			return { kind: "body", body };
 		},
 	});
 	assert.deepEqual(
@@ -172,7 +171,7 @@ test("collectOrderNodes: walks 45 unique pages before an observed empty result",
 		page,
 		delay: async () => undefined,
 		scrollFn: async () => undefined,
-		waitForResponseFn: async (_p, action) => {
+		nextResponse: async (action) => {
 			await action();
 			call += 1;
 			// Every page (including the ceiling page) returns exactly one NEW
@@ -189,22 +188,22 @@ test("collectOrderNodes: walks 45 unique pages before an observed empty result",
 	assert.equal(result.nodes.length, 45);
 });
 
-test("collectOrderNodes: no response observed at all returns zero nodes, not truncated", async () => {
+test("collectOrderNodes: no response observed at all returns zero nodes, incomplete", async () => {
 	const page = fakePage();
 	const result = await collectOrderNodes({
 		page,
 		delay: async () => undefined,
 		scrollFn: async () => undefined,
-		waitForResponseFn: async (_p, action) => {
+		nextResponse: async (action) => {
 			await action();
 			return { kind: "none" };
 		},
 	});
 	assert.equal(result.nodes.length, 0);
-	assert.equal(result.truncated, false);
+	assert.equal(result.truncated, true);
+	assert.equal(result.incompletePage, 0);
+	assert.equal(result.boundaryOrderId, null);
 });
-
-type OrdersResponse = Awaited<ReturnType<typeof waitForOrdersResponse>>;
 
 async function walkResponses(responses: OrdersResponse[]) {
 	let calls = 0,
@@ -215,7 +214,7 @@ async function walkResponses(responses: OrdersResponse[]) {
 		scrollFn: async () => {
 			scrolls += 1;
 		},
-		waitForResponseFn: async (_page, action) => {
+		nextResponse: async (action) => {
 			await action();
 			return responses[calls++] ?? { kind: "none" };
 		},
@@ -248,7 +247,7 @@ test("collectOrderNodes: isolated duplicate pages do not stop or accumulate acro
 		responseWith("synthetic-2"),
 		responseWith("synthetic-2"),
 		responseWith("synthetic-3"),
-		{ kind: "none" },
+		responseWith(),
 	]);
 	assert.deepEqual(
 		result.nodes.map((node) => node.orderUuid),
@@ -259,47 +258,76 @@ test("collectOrderNodes: isolated duplicate pages do not stop or accumulate acro
 	assert.equal(scrolls, 5);
 });
 
-test("collectOrderNodes: two consecutive zero-add pages end cleanly", async () => {
-	const { result, calls } = await walkResponses([
+test("collectOrderNodes: two consecutive zero-add pages do not end the walk", async () => {
+	const { result } = await walkResponses([
 		responseWith("synthetic-1"),
 		responseWith("synthetic-1"),
 		responseWith("synthetic-1"),
-		responseWith("unreachable"),
+		responseWith("older"),
+		responseWith(),
 	]);
-	assert.equal(result.nodes.length, 1);
+	assert.deepEqual(
+		result.nodes.map((node) => node.orderUuid),
+		["synthetic-1", "older"],
+	);
 	assert.equal(result.truncated, false);
-	assert.equal(calls, 3);
 });
 
-function capturePage(
-	bodies: ("none" | "unreadable" | { body: unknown })[],
+const ORDERS_QUERY_URL =
+	"https://www.doordash.com/graphql/getConsumerOrdersWithDetails";
+
+/** The page parts the orders walk uses. Each wait serves the next response. */
+function servePage(
+	next: () => { ok: () => boolean; json: () => Promise<unknown> } | undefined,
+	onRequest?: (listener: (request: unknown) => void) => void,
 ): Page {
-	let call = 0;
+	const listeners = new Set<(response: unknown) => void>();
 	return {
-		...fakePage(),
+		evaluate: async () => undefined,
+		goto: async () => null,
+		on: (event: string, listener: (message: unknown) => void) => {
+			if (event === "response") listeners.add(listener);
+			else onRequest?.(listener);
+		},
+		off: (_event: string, listener: (message: unknown) => void) => {
+			listeners.delete(listener);
+		},
 		waitForResponse: async () => {
-			const next = bodies[call++] ?? "none";
-			if (next === "none") throw new Error("synthetic timeout");
-			return {
-				ok: () => true,
-				json: async () => {
-					if (next === "unreadable")
-						throw new SyntaxError("synthetic non-JSON response");
-					return next.body;
-				},
-			};
+			const response = next();
+			if (!response) throw new Error("synthetic timeout");
+			for (const listener of listeners)
+				listener({ ...response, url: () => ORDERS_QUERY_URL });
+			return response;
 		},
 	} as unknown as Page;
 }
 
-test("waitForOrdersResponse distinguishes absence from unreadable JSON", async () => {
+function capturePage(
+	bodies: ("none" | "unreadable" | { body: unknown })[],
+	onRequest?: (listener: (request: unknown) => void) => void,
+): Page {
+	let call = 0;
+	return servePage(() => {
+		const next = bodies[call++] ?? "none";
+		if (next === "none") return undefined;
+		return {
+			ok: () => true,
+			json: async () => {
+				if (next === "unreadable")
+					throw new SyntaxError("synthetic non-JSON response");
+				return next.body;
+			},
+		};
+	}, onRequest);
+}
+
+test("listenForOrders distinguishes absence from unreadable JSON", async () => {
 	assert.deepEqual(
-		await waitForOrdersResponse(capturePage(["none"]), async () => undefined),
+		await listenForOrders(capturePage(["none"])).next(async () => undefined),
 		{ kind: "none" },
 	);
 	assert.deepEqual(
-		await waitForOrdersResponse(
-			capturePage(["unreadable"]),
+		await listenForOrders(capturePage(["unreadable"])).next(
 			async () => undefined,
 		),
 		{
@@ -307,8 +335,7 @@ test("waitForOrdersResponse distinguishes absence from unreadable JSON", async (
 		},
 	);
 	assert.deepEqual(
-		await waitForOrdersResponse(
-			capturePage([{ body: null }]),
+		await listenForOrders(capturePage([{ body: null }])).next(
 			async () => undefined,
 		),
 		{
@@ -350,28 +377,19 @@ test("collectAllStreams: unreadable scroll emits incomplete-history signal for b
 for (const failure of ["timeout", "503"] as const) {
 	test(`collectAllStreams: first orders request fails with ${failure} and scrolling sends no request`, async () => {
 		const harness = makeRecordingEmit(validateRecord);
-		let observeRequest: ((request: { url: () => string }) => void) | undefined;
+		let observeRequest: ((request: unknown) => void) | undefined;
 		let waitCount = 0;
 		const page = {
-			...fakePage(),
-			on: (_event: string, listener: typeof observeRequest) => {
-				observeRequest = listener;
-			},
-			off: () => {
-				observeRequest = undefined;
-			},
-			goto: async () => {
-				observeRequest?.({
-					url: () =>
-						"https://www.doordash.com/graphql/getConsumerOrdersWithDetails",
-				});
-			},
-			waitForResponse: async () => {
-				if (waitCount++ === 0 && failure === "503") {
-					return { ok: () => false, status: () => 503 };
-				}
-				throw new Error("synthetic timeout");
-			},
+			...servePage(
+				() =>
+					waitCount++ === 0 && failure === "503"
+						? { ok: () => false, json: async () => undefined }
+						: undefined,
+				(listener) => {
+					observeRequest = listener;
+				},
+			),
+			goto: async () => observeRequest?.({ url: () => ORDERS_QUERY_URL }),
 		} as unknown as Page;
 		await collectAllStreams(
 			makeCtx(harness, ["orders"], page),
@@ -390,7 +408,11 @@ for (const failure of ["timeout", "503"] as const) {
 				{
 					reason: "doordash_orders_response_unreadable",
 					recovery_hint: { action: "retry_by_runtime", retryable: true },
-					diagnostics: { page_index: 0, total_seen: 0 },
+					diagnostics: {
+						page_index: 0,
+						total_seen: 0,
+						boundary_order_id: null,
+					},
 				},
 			],
 		);
@@ -464,57 +486,33 @@ test("collectAllStreams: order_items only, one unreadable order row holds item c
 		(coverage.considered ?? 0) > (coverage.covered ?? 0),
 		"an unreadable order must leave item coverage partial, never 0 of 0",
 	);
-	assert.ok(
-		harness.protocolMessages.some(
-			(message) =>
-				message.type === "PROGRESS" && message.stream === "order_items",
-		),
-		"order_items reports the skipped order",
+	assert.deepEqual(
+		harness.protocolMessages
+			.filter((message) => message.type === "DETAIL_GAP")
+			.map((message) => [message.stream, message.record_key]),
+		[["order_items", "unread-orders"]],
+		"the unread order is kept as a gap",
 	);
 });
 
 // ─── collectAllStreams: scope filtering + RECORD/split behavior ─────────
 
-/**
- * collectAllStreams calls the real page.waitForResponse-based
- * `waitForOrdersResponse`, which this harness cannot satisfy without a real
- * browser. To exercise collectAllStreams' record-splitting and scope-gating
- * logic without a browser, these tests reimplement the same
- * request/response wiring collectAllStreams performs, but through
- * `collectOrderNodes` directly (the same function collectAllStreams calls),
- * then apply collectAllStreams' own record-building loop inline via a tiny
- * local harness that mirrors it exactly. This keeps the test honest about
- * what's proven (splitting + scope-gating logic) vs. what needs a live
- * browser (the actual GraphQL response capture).
- */
+/** The whole sync, on a page that serves `nodes` and then the end of the list. */
 async function runCollectAllStreamsWithNodes(
 	nodes: DoorDashOrderNode[],
 	requestedStreams: string[],
 ): Promise<ReturnType<typeof makeRecordingEmit>> {
 	const harness = makeRecordingEmit(validateRecord);
-	const page = fakePage();
+	let served = false;
+	const page = servePage(() => ({
+		ok: () => true,
+		json: async () => {
+			if (served) return graphqlEnvelope([]);
+			served = true;
+			return graphqlEnvelope(nodes);
+		},
+	}));
 	const ctx = makeCtx(harness, requestedStreams, page);
-	// Patch collectOrderNodes indirectly by driving collectAllStreams with a
-	// page whose waitForResponse-shaped calls are impossible to hit in a
-	// browserless test; instead, call the two pure halves collectAllStreams
-	// composes (collectOrderNodes + the record loop) by exercising
-	// collectAllStreams through a page stub that fakes `waitForResponse`.
-	(page as unknown as { waitForResponse: unknown }).waitForResponse = async (
-		predicate: (res: { url: () => string }) => boolean,
-	) => {
-		void predicate;
-		let resolved = false;
-		return {
-			ok: () => true,
-			json: async () => {
-				if (resolved) {
-					return null;
-				}
-				resolved = true;
-				return graphqlEnvelope(nodes);
-			},
-		};
-	};
 	await collectAllStreams(ctx, async () => undefined);
 	return harness;
 }
@@ -630,45 +628,39 @@ test("collectAllStreams: never emits a STATE message (full refresh only, no incr
 	assert.equal(stateMessages.length, 0);
 });
 
-test("collectAllStreams: order missing orderUuid is a record-level diagnostic, not a RECORD and not a stream SKIP_RESULT", async () => {
+test("collectAllStreams: an order without an ID gives no RECORD and leaves a gap in the streams it is missing from", async () => {
 	const diagnostics: string[] = [];
 	setConnectorDiagnosticSink((line) => diagnostics.push(line));
 	let harness: Awaited<ReturnType<typeof runCollectAllStreamsWithNodes>>;
 	try {
 		harness = await runCollectAllStreamsWithNodes(
-			[makeOrderNode("order-1", { orderUuid: null })],
-			["orders"],
+			[makeOrderNode("order-1", { orderUuid: null }), makeOrderNode("order-2")],
+			["orders", "order_items"],
 		);
 	} finally {
 		setConnectorDiagnosticSink(undefined);
 	}
-	// The mock page serves the same bad node on every page, so the line repeats.
-	assert.ok(diagnostics.length >= 1);
-	for (const line of diagnostics) {
-		assert.equal(
-			line,
-			'[doordash-diagnostic] shape_check_failed {"stream":"orders","reason":"order node missing orderUuid"}',
-		);
-	}
-	assert.equal(harness.emitted.length, 0);
-	// One bad node must not skip the whole orders stream: Desktop drops every
-	// order of the run for a stream-level skip.
-	assert.equal(
-		harness.protocolMessages.filter(
-			(m) => m.type === "SKIP_RESULT" && m.reason === "shape_check_failed",
-		).length,
-		0,
+	assert.deepEqual(diagnostics, [
+		'[doordash-diagnostic] shape_check_failed {"stream":"orders","reason":"order node missing orderUuid"}',
+		'[doordash-diagnostic] shape_check_failed {"stream":"order_items","reason":"order node missing orderUuid"}',
+	]);
+	// The readable order is still saved.
+	assert.deepEqual(
+		harness.emitted
+			.filter((record) => record.stream === "orders")
+			.map((record) => record.data.id),
+		["order-2"],
 	);
-	assert.ok(
-		harness.protocolMessages.some(
-			(m) =>
-				m.type === "PROGRESS" &&
-				m.stream === "orders" &&
-				m.message === "Skipped an order DoorDash returned without an ID",
+	assert.deepEqual(
+		harness.protocolMessages.flatMap((message) =>
+			message.type === "SKIP_RESULT" || message.type === "DETAIL_GAP"
+				? [[message.type, message.stream]]
+				: [],
 		),
-	);
-	assertUserFacingProgress(
-		harness.protocolMessages.filter((m) => m.type === "PROGRESS"),
+		[
+			["DETAIL_GAP", "orders"],
+			["DETAIL_GAP", "order_items"],
+		],
 	);
 });
 
@@ -734,7 +726,11 @@ for (const errorPage of [0, 1]) {
 				stream,
 				reason: "doordash_orders_response_unreadable",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
-				diagnostics: { page_index: errorPage, total_seen: 2 },
+				diagnostics: {
+					page_index: errorPage,
+					total_seen: 2,
+					boundary_order_id: "older",
+				},
 			})),
 		);
 		assert.equal(
@@ -744,48 +740,211 @@ for (const errorPage of [0, 1]) {
 	});
 }
 
+test("an unrecognized successful page stays incomplete after an explicit empty page", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const streams = ["orders", "order_items"] as const;
+	const page = capturePage([
+		{ body: graphqlEnvelope([makeOrderNode("visible")]) },
+		{ body: { data: { unexpected: [] } } },
+		{ body: graphqlEnvelope([]) },
+	]);
+	await collectAllStreams(
+		makeCtx(harness, [...streams], page),
+		async () => undefined,
+	);
+	assert.deepEqual(
+		harness.emitted
+			.filter((row) => row.stream === "orders")
+			.map((row) => row.data.id),
+		["visible"],
+	);
+	assert.deepEqual(
+		harness.protocolMessages
+			.filter((message) => message.type === "SKIP_RESULT")
+			.map(({ stream, reason, diagnostics }) => [
+				stream,
+				reason,
+				(diagnostics as { page_index?: number } | undefined)?.page_index,
+			]),
+		streams.map((stream) => [stream, "doordash_orders_response_unreadable", 1]),
+	);
+	assert.equal(
+		harness.protocolMessages.some((message) => message.type === "STATE"),
+		false,
+	);
+});
+
 test("DoorDash does not read a failed HTTP response as empty JSON", async () => {
-	const page = {
-		...fakePage(),
-		waitForResponse: async () => ({
-			ok: () => false,
-			json: async () => graphqlEnvelope([]),
-		}),
-	} as unknown as Page;
-	assert.deepEqual(await waitForOrdersResponse(page, async () => undefined), {
+	const page = servePage(() => ({
+		ok: () => false,
+		json: async () => graphqlEnvelope([]),
+	}));
+	assert.deepEqual(await listenForOrders(page).next(async () => undefined), {
 		kind: "unreadable",
 	});
 });
 
 test("a scroll that sends an orders request without a response leaves history incomplete", async () => {
-	let observeRequest: ((request: { url: () => string }) => void) | undefined;
-	const page = {
-		...capturePage([
+	let observeRequest: ((request: unknown) => void) | undefined;
+	const page = capturePage(
+		[
 			{ body: graphqlEnvelope([makeOrderNode("newer")]) },
 			{ body: graphqlEnvelope([makeOrderNode("older")]) },
 			"none",
-		]),
-		on: (_event: string, listener: typeof observeRequest) => {
+		],
+		(listener) => {
 			observeRequest = listener;
 		},
-		off: () => {
-			observeRequest = undefined;
-		},
-	} as unknown as Page;
+	);
 	let scroll = 0;
 	const result = await collectOrderNodes({
 		page,
 		delay: async () => undefined,
 		scrollFn: async () => {
 			if (++scroll === 2) {
-				observeRequest?.({
-					url: () =>
-						"https://www.doordash.com/graphql/getConsumerOrdersWithDetails",
-				});
+				observeRequest?.({ url: () => ORDERS_QUERY_URL });
 			}
 		},
 	});
 	assert.equal(result.nodes.length, 2);
 	assert.equal(result.incompletePage, 2);
-	assert.equal(observeRequest, undefined);
+});
+
+test("orders that DoorDash loads between two scrolls are read", async () => {
+	const events = new EventEmitter();
+	const send = (...ids: string[]) =>
+		events.emit("response", {
+			url: () => ORDERS_QUERY_URL,
+			ok: () => true,
+			json: async () => graphqlEnvelope(ids.map((id) => makeOrderNode(id))),
+		});
+	const page = {
+		goto: async () => void send("newest"),
+		on: (name: string, listener: () => void) => events.on(name, listener),
+		off: (name: string, listener: () => void) => events.off(name, listener),
+		waitForResponse: () =>
+			new Promise((resolve) => events.once("response", resolve)),
+	} as unknown as Page;
+	let pauses = 0;
+	let scrolls = 0;
+	const result = await collectOrderNodes({
+		page,
+		// The page loads two more pages by itself during the first pause.
+		delay: async () => {
+			pauses += 1;
+			if (pauses === 1) {
+				send("older");
+				send("oldest");
+			}
+		},
+		scrollFn: async () => {
+			scrolls += 1;
+			if (scrolls === 1) send("second");
+			else send();
+		},
+	});
+	assert.deepEqual(
+		result.nodes.map((node) => node.orderUuid),
+		["newest", "second", "older", "oldest"],
+	);
+	assert.equal(result.truncated, false);
+	assert.equal(events.listenerCount("response"), 0);
+});
+
+// ─── Slow or repeated pages never end history ────────────────────────────
+
+const itemNames = (nodes: DoorDashOrderNode[]) =>
+	nodes.flatMap((node) =>
+		(node.orderItems ?? []).map((item) => `${node.orderUuid}:${item.name}`),
+	);
+
+test("first idle scroll response does not drop older orders", async () => {
+	const { result } = await walkResponses([
+		responseWith("newest"),
+		{ kind: "none" },
+		responseWith("older"),
+		responseWith(),
+	]);
+	assert.deepEqual(
+		result.nodes.map((node) => node.orderUuid),
+		["newest", "older"],
+	);
+	assert.deepEqual(itemNames(result.nodes), [
+		"newest:Tonkotsu Original",
+		"older:Tonkotsu Original",
+	]);
+	assert.equal(result.truncated, false);
+	assert.equal(result.incompletePage, null);
+});
+
+test("two repeated pages then a valid next page keeps every order", async () => {
+	const { result } = await walkResponses([
+		responseWith("newest"),
+		responseWith("newest"),
+		responseWith("newest"),
+		responseWith("older"),
+		responseWith(),
+	]);
+	assert.deepEqual(
+		result.nodes.map((node) => node.orderUuid),
+		["newest", "older"],
+	);
+	assert.deepEqual(itemNames(result.nodes), [
+		"newest:Tonkotsu Original",
+		"older:Tonkotsu Original",
+	]);
+	assert.equal(result.truncated, false);
+});
+
+test("a delayed valid page after idle scrolls is still read", async () => {
+	const { result } = await walkResponses([
+		responseWith("newest"),
+		{ kind: "none" },
+		{ kind: "none" },
+		responseWith("older"),
+		responseWith(),
+	]);
+	assert.deepEqual(
+		result.nodes.map((node) => node.orderUuid),
+		["newest", "older"],
+	);
+	assert.equal(result.truncated, false);
+	assert.equal(result.boundaryOrderId, "older");
+});
+
+test("explicit empty terminal page turns a partial walk complete", async () => {
+	const partial = await walkResponses([
+		responseWith("newest", "middle"),
+		{ kind: "none" },
+		{ kind: "none" },
+		{ kind: "none" },
+		{ kind: "none" },
+		{ kind: "none" },
+		responseWith("unreached"),
+	]);
+	assert.deepEqual(
+		partial.result.nodes.map((node) => node.orderUuid),
+		["newest", "middle"],
+	);
+	assert.equal(partial.result.truncated, true);
+	assert.equal(partial.result.boundaryOrderId, "middle");
+
+	// The next sync re-reads from the newest orders, passes the saved
+	// boundary, and only the explicit empty page certifies completion.
+	const resumed = await walkResponses([
+		responseWith("newest", "middle"),
+		responseWith("oldest"),
+		responseWith(),
+	]);
+	assert.deepEqual(
+		resumed.result.nodes.map((node) => node.orderUuid),
+		["newest", "middle", "oldest"],
+	);
+	assert.deepEqual(itemNames(resumed.result.nodes), [
+		"newest:Tonkotsu Original",
+		"middle:Tonkotsu Original",
+		"oldest:Tonkotsu Original",
+	]);
+	assert.equal(resumed.result.truncated, false);
+	assert.equal(resumed.result.incompletePage, null);
 });

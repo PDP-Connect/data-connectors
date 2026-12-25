@@ -150,6 +150,16 @@ function transactionTitle(
 	return parts.length === 0 ? undefined : parts.join(TITLE_SEPARATOR);
 }
 
+/** Every type in venmo_api's TransactionType except `payment`. */
+const KNOWN_UNSUPPORTED = new Set([
+	"transfer",
+	"refund",
+	"top_up",
+	"authorization",
+	"atm_withdrawal",
+	"disbursement",
+]);
+
 /**
  * Transaction ("story") record. `ownerId` is the authenticated profile's own
  * id, used only to derive `is_owner_actor` — never persisted as a foreign
@@ -170,11 +180,10 @@ export function parseTransactionStory(
 		return { kind: "ambiguous", reason: "malformed_story" };
 	}
 	const { payment } = story;
-	// Only observed, named exclusions are safe to skip. Unknown shapes are
-	// unfinished inventory, not evidence of an empty transaction history.
-	const knownUnsupported = new Set(["transfer", "refund"]);
+	// Only named exclusions are safe to skip. Unknown shapes are unfinished
+	// inventory, not evidence of an empty transaction history.
 	if (payment == null) {
-		return typeof story.type === "string" && knownUnsupported.has(story.type)
+		return typeof story.type === "string" && KNOWN_UNSUPPORTED.has(story.type)
 			? { kind: "unsupported" }
 			: { kind: "ambiguous", reason: "missing_payment" };
 	}
@@ -186,7 +195,7 @@ export function parseTransactionStory(
 		return { kind: "ambiguous", reason: "missing_action" };
 	}
 	if (actionRaw !== "pay" && actionRaw !== "charge") {
-		return typeof actionRaw === "string" && knownUnsupported.has(actionRaw)
+		return typeof actionRaw === "string" && KNOWN_UNSUPPORTED.has(actionRaw)
 			? { kind: "unsupported" }
 			: { kind: "ambiguous", reason: "unknown_action" };
 	}

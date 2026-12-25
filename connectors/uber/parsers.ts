@@ -16,6 +16,7 @@
  * HTML supplies the itemized fare breakdown consumed by `receiptRecord`.
  */
 
+import { parseHTML } from "linkedom";
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type {
 	UberActivity,
@@ -26,57 +27,102 @@ import type {
 } from "./types.ts";
 
 // Module-scoped regexes (Biome useTopLevelRegex).
-const CURRENCY_NUMBER_RE = /(\d+(?:\.\d+)?)/;
-const CURRENCY_NEGATIVE_SIGN_RE = /^-|\(.*\)$/;
-const CURRENCY_THOUSANDS_RE = /,/g;
-const CENTS_MULTIPLIER = 100;
+// Digits with separators: "1,234.50", "1.234,50", "1’234.50", "1 234,50".
+const AMOUNT_NUMBER_RE = /\d+(?:[.,'’\s]\d+)*/;
+const AMOUNT_GROUPED_RE = /^\d{1,3}(?:[.,'’\s]\d{2,3})*[.,'’\s]\d{3}$|^\d+$/;
+/** "-€6.44", "–6,44 €" (long dash), "6,44- €", "6,44 €-" or "(€6.44)". */
+const AMOUNT_NEGATIVE_RE = /^\D*[-−–]|\d\s*[-−–]\D{0,4}$|[-−–]$|^\(.*\)$/;
+const NON_DIGIT_RE = /\D/g;
 const TRIP_URL_UUID_RE = /\/trips\/([a-f0-9-]+)/i;
 const FARE_LINE_ITEM_RE =
 	/data-testid="fare_line_item_label_([a-z0-9_]+)"[^>]*>([^<]+)<[\s\S]*?data-testid="fare_line_item_amount_\1"[^>]*>([^<]+)</g;
-const CURRENCY_SYMBOL_RE = /^\s*(\$|€|£|CHF|¥)/;
+const CURRENCY_CODE_RE = /(?<![A-Z])[A-Z]{3}(?![A-Z$])/;
+const CURRENCY_CODES = new Set(Intl.supportedValuesOf("currency"));
+const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|CN¥|(?<![A-Z])[€£¥]/;
 const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
-	$: "USD",
+	US$: "USD",
+	CA$: "CAD",
+	A$: "AUD",
+	NZ$: "NZD",
+	MX$: "MXN",
+	R$: "BRL",
 	"€": "EUR",
 	"£": "GBP",
-	CHF: "CHF",
 	"¥": "JPY",
+	"CN¥": "CNY",
 };
+/** A bare "$", which names no country, before a number ("$1,234.50"). */
+const BARE_DOLLAR_RE =
+	/(?<![A-Z])\$\s*[-−–]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?(?![\d.,])/;
+/** The currencies with three decimals in ISO 4217 (list of 2026-09-17), but
+ *  not the Iraqi dinar: it is written in whole dinars, so "IQD 5,000" is 5000. */
+const THREE_DECIMAL_CURRENCIES = new Set([
+	"BHD",
+	"JOD",
+	"KWD",
+	"LYD",
+	"OMR",
+	"TND",
+]);
 
-/** "$18.42" / "-$4.50" / "(4.50)" / "CHF21.31" / "€40.95" -> integer cents. Null on unparseable input — never guessed. */
+/**
+ * A shown amount ("$18.42", "40,95 €", "1.234,50 €", "¥1,500") -> the amount
+ * times 100, in every currency, because the app divides every amount by 100.
+ * The last separator is the decimal point when the digits after it fit the
+ * currency's decimals; every other separator groups thousands. Null when the
+ * text is no amount, or when "3.500" has no known currency: it can be 3500 or
+ * 3.5.
+ */
 export function parseCurrencyCents(
 	raw: string | null | undefined,
 ): number | null {
-	if (!raw) {
+	const text = raw?.trim() ?? "";
+	const number = text.match(AMOUNT_NUMBER_RE)?.[0];
+	if (!number) {
 		return null;
 	}
-	const s = String(raw).trim();
-	const negative = CURRENCY_NEGATIVE_SIGN_RE.test(s);
-	const stripped = s.replace(CURRENCY_THOUSANDS_RE, "");
-	const m = stripped.match(CURRENCY_NUMBER_RE);
-	if (!m?.[1]) {
+	const code = parseCurrencyCode(text);
+	const fraction =
+		number.match(
+			code && THREE_DECIMAL_CURRENCIES.has(code)
+				? /[.,](\d{1,3})$/
+				: /[.,](\d{1,2})$/,
+		)?.[1] ?? "";
+	const whole = fraction ? number.slice(0, -fraction.length - 1) : number;
+	if (
+		!AMOUNT_GROUPED_RE.test(whole) ||
+		!(code || fraction || !whole.includes("."))
+	) {
 		return null;
 	}
-	const cents = Math.round(Number(m[1]) * CENTS_MULTIPLIER);
-	return negative ? -cents : cents;
+	const cents = Math.round(
+		Number(`${whole.replace(NON_DIGIT_RE, "")}.${fraction}`) * 100,
+	);
+	return AMOUNT_NEGATIVE_RE.test(text) ? -cents : cents;
 }
 
 /**
- * A currency-symbol-prefixed display string ("$18.42", "CHF21.31", "€40.95")
- * -> an ISO 4217 code, from the closed symbol table observed live. Null for
- * an unrecognized or ambiguous symbol (e.g. a bare "$" cannot itself
- * disambiguate USD/CAD/AUD) — never guessed.
+ * The ISO 4217 code a shown amount names, by code ("CHF21.31") or by a symbol
+ * ("€40.95", "CA$18.42"). Null for a bare "$": Canada, Australia, Mexico and
+ * others show it too, and nothing here says in which country the trip was.
  */
 export function parseCurrencyCode(
 	raw: string | null | undefined,
 ): string | null {
-	if (!raw) {
-		return null;
+	const code = raw?.match(CURRENCY_CODE_RE)?.[0];
+	if (code && CURRENCY_CODES.has(code)) {
+		return code;
 	}
-	const m = String(raw).match(CURRENCY_SYMBOL_RE);
-	if (!m?.[1]) {
-		return null;
-	}
-	return CURRENCY_SYMBOL_TO_CODE[m[1]] ?? null;
+	const symbol = raw?.match(CURRENCY_SYMBOL_RE)?.[0];
+	return symbol ? (CURRENCY_SYMBOL_TO_CODE[symbol] ?? null) : null;
+}
+
+/**
+ * Whether the trip list shows that this trip cost nothing ("$0.00 •
+ * Canceled"). Uber has no receipt for such a trip.
+ */
+export function activityCostNothing(activity: UberActivity): boolean {
+	return parseCurrencyCents(activity.description?.split("•")[0]) === 0;
 }
 
 /**
@@ -185,6 +231,7 @@ export function tripRecord(
 		driver_name: trip.driver || null,
 		fare_total: trip.fare ?? null,
 		fare_total_cents: parseCurrencyCents(trip.fare),
+		currency: parseCurrencyCode(trip.fare),
 		distance_meters: parseDistanceMeters(
 			receiptSummary?.distance,
 			receiptSummary?.distanceLabel,
@@ -206,6 +253,13 @@ export function tripRecord(
 	};
 }
 
+/** The text a browser shows for a piece of HTML text: "1&nbsp;234" -> "1 234". */
+function shownText(html: string | undefined): string | undefined {
+	return parseHTML(`<p>${html ?? ""}</p>`)
+		.document.querySelector("p")
+		?.textContent?.trim();
+}
+
 /** Extract `{label, amountCents}` fare-breakdown lines from a GetReceipt `receiptData` HTML blob via structural `data-testid` attributes (never text-regex over rendered content — see authoring guide §2). */
 export function parseFareBreakdown(
 	receiptDataHtml: string | null | undefined,
@@ -216,8 +270,8 @@ export function parseFareBreakdown(
 	const lines: UberFareBreakdownLine[] = [];
 	for (const m of receiptDataHtml.matchAll(FARE_LINE_ITEM_RE)) {
 		const slug = m[1];
-		const label = m[2]?.trim();
-		const amountRaw = m[3]?.trim();
+		const label = shownText(m[2]);
+		const amountRaw = shownText(m[3]);
 		if (slug && label && amountRaw) {
 			lines.push({ amountRaw, label, slug });
 		}
@@ -226,12 +280,36 @@ export function parseFareBreakdown(
 }
 
 /**
+ * The total of a receipt that shows none: the sum of its lines, which is the
+ * fare Uber shows for the trip. Null when the lines name more than one currency
+ * or none, or when one has no amount. Lines that all show a bare "$" are in one
+ * currency, although it is not known which.
+ */
+function sumOfLines(
+	lines: readonly UberFareBreakdownLine[],
+): { cents: number; currency: string | null } | null {
+	const unitOf = (raw: string | undefined): string | null =>
+		parseCurrencyCode(raw) ?? (raw && BARE_DOLLAR_RE.test(raw) ? "$" : null);
+	const unit = unitOf(lines[0]?.amountRaw);
+	let total = 0;
+	for (const { amountRaw } of lines) {
+		const cents = parseCurrencyCents(amountRaw);
+		if (!unit || unitOf(amountRaw) !== unit || cents === null) {
+			return null;
+		}
+		total += cents;
+	}
+	return unit ? { cents: total, currency: unit === "$" ? null : unit } : null;
+}
+
+/**
  * 1:1 `receipts` record per trip, built entirely from the fare-breakdown
  * lines parsed out of `GetReceipt`'s HTML blob (fare_breakdown, currency,
  * and the receipt's headline total) — see capability-map.json's
  * `uber.receipts` field_map. Returns null when `GetReceipt` produced no
  * fare-breakdown evidence at all (neither a total line nor any itemized
- * line) — an honest "not hydrated" signal, not a record of all nulls.
+ * line), or no total line and no sum either: an honest "not hydrated" signal,
+ * not an empty total in place of a good one stored earlier.
  */
 export function receiptRecord(
 	tripId: string,
@@ -242,7 +320,21 @@ export function receiptRecord(
 	}
 	const totalLine = fareBreakdown.find((l) => l.slug === "fare_total");
 	const breakdownLines = fareBreakdown.filter((l) => l.slug !== "fare_total");
+	const lines = breakdownLines.map((l) => ({
+		label: l.label,
+		amount_cents: parseCurrencyCents(l.amountRaw),
+		currency: parseCurrencyCode(l.amountRaw),
+	}));
 	const fareRaw = totalLine?.amountRaw ?? null;
+	const total = totalLine
+		? {
+				cents: parseCurrencyCents(fareRaw),
+				currency: parseCurrencyCode(fareRaw),
+			}
+		: sumOfLines(breakdownLines);
+	if (!total) {
+		return null;
+	}
 	return {
 		// The runtime's emit gate requires a literal `id` field regardless of
 		// the manifest's declared `primary_key` (see connector-runtime.ts's
@@ -252,13 +344,10 @@ export function receiptRecord(
 		// receipts RECORD was silently dropped because this field was missing.
 		id: tripId,
 		trip_id: tripId,
-		currency: parseCurrencyCode(fareRaw),
+		currency: total.currency,
 		fare_total: fareRaw,
-		fare_total_cents: parseCurrencyCents(fareRaw),
-		fare_breakdown: breakdownLines.map((l) => ({
-			label: l.label,
-			amount_cents: parseCurrencyCents(l.amountRaw),
-		})),
+		fare_total_cents: total.cents,
+		fare_breakdown: lines,
 	};
 }
 

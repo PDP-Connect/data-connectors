@@ -4,12 +4,10 @@
 /**
  * Tests for the two cursor defects that let Chase collection stall silently.
  *
- * 1. `chooseActivity` picked "Since last statement" whenever a cursor
- *    existed, with no check that the cursor was recent enough for that
- *    option's window to reach it. Chase's "Since last statement" covers the
- *    current cycle only (~30 days), so once a cursor fell behind, every
- *    scheduled run downloaded a QFX, saw nothing older, and reported
- *    success — no run could ever reach back across the gap.
+ * 1. `chooseActivity` picked "Since last statement" for a recent cursor.
+ *    That option starts at the last statement, not at the cursor, so when a
+ *    statement closed after the last run, the days between the cursor and the
+ *    statement were never downloaded and the run still reported success.
  *
  * 2. `per_account` cursors were carried forward wholesale, so an account
  *    that disappeared from `discoverAccounts()` kept its cursor forever and
@@ -27,11 +25,12 @@ import type { TransactionCursor, TransactionsStateShape } from "./types.ts";
 
 const ACCOUNT = "acct-1";
 const RUN_DATE = "2026-08-20";
+const RUN_TIME = `${RUN_DATE}T18:00:00.000Z`;
 
 function stateWithCursor(maxSeenDate: string): TransactionsStateShape {
 	return {
 		per_account: {
-			[ACCOUNT]: { max_seen_date: maxSeenDate } as TransactionCursor,
+			[ACCOUNT]: { max_seen_date: maxSeenDate, no_gaps: true },
 		},
 	};
 }
@@ -67,7 +66,7 @@ test("chooseActivity honours an explicit time_range over any cursor", () => {
 		stateWithCursor("2026-08-19"),
 		"transactions",
 		ACCOUNT,
-		RUN_DATE,
+		RUN_TIME,
 	);
 	assert.equal(choice.activity, "date_range");
 	assert.deepEqual(choice.dateRange, { from: "2026-05-01", to: "2026-07-31" });
@@ -79,86 +78,113 @@ test("chooseActivity bootstraps with 'all' when there is no cursor", () => {
 		{},
 		"transactions",
 		ACCOUNT,
-		RUN_DATE,
+		RUN_TIME,
 	);
 	assert.equal(choice.activity, "all");
 });
 
-// ─── chooseActivity: the staleness fix ───────────────────────────────────
+// ─── chooseActivity: an export starts before the saved position ──────────
 
-test("chooseActivity uses 'since_last_statement' for a FRESH cursor", () => {
-	// The incremental fast path must still work — this is the common case.
+test("chooseActivity starts just before the cursor, however recent it is", () => {
+	// A run on Aug 1 saw everything to Jul 31, and a statement closed on Aug 5.
+	// "Since last statement" on Aug 8 would leave out Aug 1 to Aug 5.
+	for (const [cursor, runDate, from] of [
+		["2026-07-31", "2026-08-08", "2026-06-16"],
+		["2026-08-19", RUN_DATE, "2026-07-05"],
+		["2026-07-26", RUN_DATE, "2026-06-11"],
+		["2026-05-22", RUN_DATE, "2026-04-07"],
+	] as const) {
+		assert.deepEqual(
+			chooseActivity(
+				new Map(),
+				stateWithCursor(cursor),
+				"transactions",
+				ACCOUNT,
+				`${runDate}T18:00:00.000Z`,
+			),
+			{ activity: "date_range", dateRange: { from, to: runDate } },
+		);
+	}
+});
+
+test("chooseActivity reads everything when the position may have days missing before it", () => {
+	// Versions that used "Since last statement" could leave such days, and a
+	// later export of another kind hid that it had been used.
+	for (const last_activity of [
+		"since_last_statement",
+		"date_range",
+		"all",
+	] as const) {
+		const state = {
+			per_account: {
+				[ACCOUNT]: { last_activity, max_seen_date: "2026-08-19" },
+			},
+		};
+		assert.deepEqual(
+			chooseActivity(new Map(), state, "transactions", ACCOUNT, RUN_TIME),
+			{ activity: "all" },
+		);
+	}
+});
+
+test("chooseActivity never asks for a day that has not begun in the US", () => {
+	// 8 PM on Aug 19 in New York is already Aug 20 in UTC.
 	const choice = chooseActivity(
 		new Map(),
 		stateWithCursor("2026-08-19"),
 		"transactions",
 		ACCOUNT,
-		RUN_DATE,
+		"2026-08-20T00:30:00.000Z",
 	);
-	assert.equal(choice.activity, "since_last_statement");
+	assert.deepEqual(choice.dateRange, { from: "2026-07-05", to: "2026-08-19" });
 });
 
-test("chooseActivity still uses 'since_last_statement' at the freshness edge", () => {
-	// 25 days: the last age that is still considered fresh.
-	const choice = chooseActivity(
-		new Map(),
-		stateWithCursor("2026-07-26"),
-		"transactions",
-		ACCOUNT,
-		RUN_DATE,
-	);
-	assert.equal(choice.activity, "since_last_statement");
+test("a request with a start date never asks for a day that has not begun in the US", () => {
+	const rangeFor = (time_range: { since: string; until?: string }) =>
+		chooseActivity(
+			new Map([["transactions", { time_range }]]),
+			{},
+			"transactions",
+			ACCOUNT,
+			"2026-08-20T00:30:00.000Z",
+		).dateRange;
+	assert.deepEqual(rangeFor({ since: "2026-08-01" }), {
+		from: "2026-08-01",
+		to: "2026-08-19",
+	});
+	assert.deepEqual(rangeFor({ since: "2026-08-20" }), {
+		from: "2026-08-19",
+		to: "2026-08-19",
+	});
+	assert.deepEqual(rangeFor({ since: "2026-08-01", until: "2026-12-01" }), {
+		from: "2026-08-01",
+		to: "2026-08-19",
+	});
 });
 
-test("chooseActivity falls back to a bounded date_range for a STALE cursor", () => {
-	// This is the defect: a 90-day-old cursor previously still produced
-	// "since_last_statement", whose window could not reach it, so the gap
-	// between them was never re-downloaded by any scheduled run.
-	const choice = chooseActivity(
-		new Map(),
-		stateWithCursor("2026-05-22"),
-		"transactions",
-		ACCOUNT,
-		RUN_DATE,
-	);
-	assert.equal(choice.activity, "date_range");
-	assert.deepEqual(choice.dateRange, { from: "2026-05-22", to: RUN_DATE });
-});
-
-test("chooseActivity date_range starts AT the cursor, keeping a safe overlap", () => {
-	const choice = chooseActivity(
-		new Map(),
-		stateWithCursor("2026-01-15"),
-		"transactions",
-		ACCOUNT,
-		RUN_DATE,
-	);
-	// Starting at (not after) the cursor re-sees one day; stable transaction
-	// ids make that a suppression, not a duplicate.
-	assert.equal(choice.dateRange?.from, "2026-01-15");
-});
-
-test("chooseActivity treats an unparseable cursor as unprovable, not fresh", () => {
+test("chooseActivity reads everything when the cursor is not a date", () => {
 	const choice = chooseActivity(
 		new Map(),
 		stateWithCursor("garbage"),
 		"transactions",
 		ACCOUNT,
-		RUN_DATE,
+		RUN_TIME,
 	);
-	assert.equal(choice.activity, "date_range");
+	assert.equal(choice.activity, "all");
 });
 
-test("chooseActivity treats a future-dated cursor as unprovable", () => {
-	// Clock skew must not be read as maximally fresh.
+test("chooseActivity never starts after the run date", () => {
 	const choice = chooseActivity(
 		new Map(),
 		stateWithCursor("2027-01-01"),
 		"transactions",
 		ACCOUNT,
-		RUN_DATE,
+		RUN_TIME,
 	);
-	assert.equal(choice.activity, "date_range");
+	assert.deepEqual(choice, {
+		activity: "date_range",
+		dateRange: { from: "2026-07-06", to: RUN_DATE },
+	});
 });
 
 // ─── prunePerAccountCursors ──────────────────────────────────────────────
