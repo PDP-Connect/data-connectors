@@ -361,7 +361,7 @@ for (const status of [403, 415]) {
 	});
 }
 
-test("photos stream retries an unreadable file without losing a readable sibling or acknowledging STATE", async (t) => {
+test("a photo that cannot be read has one record, under the same id, once it can be read", async (t) => {
 	if (process.platform === "win32" || process.getuid?.() === 0) {
 		t.skip("requires POSIX file mode enforcement on the fixture");
 		return;
@@ -370,10 +370,15 @@ test("photos stream retries an unreadable file without losing a readable sibling
 	try {
 		const unreadableName = "IMG_unreadable.jpg";
 		const unreadable = join(dir, unreadableName);
-		await writeFile(unreadable, TINY_JPEG_A, { mode: 0o600 });
+		await writeFile(
+			unreadable,
+			Buffer.concat([TINY_JPEG_A, Buffer.from("B")]),
+			{
+				mode: 0o600,
+			},
+		);
 		await writeFile(join(dir, "IMG_readable.jpg"), TINY_JPEG_A);
 		await chmod(unreadable, 0);
-		const info = await stat(unreadable);
 		await assert.rejects(readFile(unreadable), { code: "EACCES" });
 		await withBlobServer(
 			async (req) => {
@@ -391,31 +396,21 @@ test("photos stream retries an unreadable file without losing a readable sibling
 				};
 			},
 			async (baseUrl) => {
-				const { messages, photos } = await runApplePhotos(dir, {
+				const env = {
 					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
-				});
-				assert.equal(photos.length, 2);
-				const failed = photos.find(
-					(photo) => photo.filename === unreadableName,
+				};
+				const { messages, photos } = await runApplePhotos(dir, env);
+				assert.deepEqual(
+					photos.map((photo) => [photo.filename, photo.hydration_status]),
+					[["IMG_readable.jpg", "hydrated"]],
 				);
-				const sibling = photos.find(
-					(photo) => photo.filename === "IMG_readable.jpg",
-				);
-				assert.equal(failed?.hydration_status, "failed");
-				assert.equal(failed?.content_sha256, null);
-				assert.equal(failed?.blob_ref, null);
-				assert.equal(
-					failed?.id,
-					createHash("sha256")
-						.update(JSON.stringify(["photo-path", unreadable, info.size]))
-						.digest("hex")
-						.slice(0, 24),
-				);
-				assert.equal(sibling?.hydration_status, "hydrated");
-				assert.equal(
-					sibling?.content_sha256,
-					createHash("sha256").update(TINY_JPEG_A).digest("hex"),
+				await chmod(unreadable, 0o600);
+				const later = await runApplePhotos(dir, env);
+				assert.deepEqual(
+					new Set([...photos, ...later.photos].map((photo) => photo.id)).size,
+					2,
+					"one stored record for each photo",
 				);
 				assertPhotoGap(messages, "photo_file_read_incomplete", {
 					action: "retry_by_runtime",
