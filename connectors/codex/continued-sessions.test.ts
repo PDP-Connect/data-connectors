@@ -427,15 +427,27 @@ for (const [name, forget] of Object.entries({
 	});
 }
 
-test("a session repaired by 0.3.29 or 0.3.30 is not sent again", async () => {
-	const home = await splitSession();
-	const { state } = await collect(home);
+test("a session that 0.3.30 repaired keeps what only the server has when the first file grows", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
+	const files: Files = { [FIRST]: ["f1"], [LATER]: ["a1"] };
+	await put(home, FIRST, fileText(["f1"]));
+	await put(home, LATER, fileText(["a1"]));
+	const { sent, state } = await collect(home);
+	// 0.3.28 saw the later file become shorter. 0.3.30 then sent both files again
+	// under separate keys, and could not know of the lines that were gone.
+	const held = storedByOldVersion([{ ...files, [LATER]: CONTINUED }, files]);
+	receive(held, { deleted: [], sent });
 	for (const [key, cursor] of Object.entries(state.file_cursors)) {
 		delete cursor.shared_lines;
 		if (key === B) cursor.old_keys = "moved";
 	}
+	const before = new Map(held);
+	await put(home, FIRST, fileText(["f1", "f2", "f3", "f4"]));
 	const run = await collect(home, state);
-	assert.deepEqual([run.sent, run.deleted], [[], []]);
+	receive(held, run);
+	for (const [id, text] of before) assert.equal(held.get(id), text, id);
+	const all = new Set(held.values());
+	for (const text of ["f1", "f2", "f3", "f4", "a1"]) assert.ok(all.has(text));
 	assert.deepEqual((await collect(home, run.state)).sent, []);
 });
 
