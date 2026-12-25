@@ -136,6 +136,16 @@ Constants in `index.ts`:
   `MAX_REQUESTS_PER_RUN` (100); at Discord's fixed 25 results per search page,
   1,000 messages is 40 pages. Re-emitting messages the host already stored is
   expected; the host de-duplicates by id.
+- Work left for a later run (a limit, a server that was refused or is still
+  being indexed) must not hold back the servers that were read. DataConnect
+  drops the new STATE of a stream that has any SKIP_RESULT, so there it is
+  progress text plus a `DETAIL_COVERAGE` below complete. The phone host has no
+  such report but keeps STATE for a skip whose reason ends in `_deferred`, so
+  its entry file asks for the skip `discord_run_limit_deferred`. A run that
+  Discord stops (rate limit, repeated refusals, an account check) still sends
+  a skip on both.
+- STATE names its account (`owner_id`). A position of another account, or one
+  without an account, is not used: that account starts its own.
 - Discord caps a search listing's result offset at 9,975. When a walk would
   page past that ceiling, it restarts the listing below the oldest message
   seen so far (a `max_id` bound) with the offset reset, so results beyond

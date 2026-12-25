@@ -87,7 +87,10 @@ import type {
 	EnsureSessionArgs,
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	emitDetailCoverage,
+	runConnector,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	apiGetExpression,
 	DISCORD_ORIGIN,
@@ -181,12 +184,12 @@ type DiscordPage = Pick<Page, "evaluate" | "goto">;
 
 export interface DiscordCollectOptions {
 	/**
-	 * Accepted for hosts that pass it. Work left for a later run — a limit, a
-	 * server whose search was refused or not ready, or a saved gap — is always
-	 * one SKIP_RESULT named `discord_run_limit_deferred` with a
-	 * retry-by-runtime hint. That is the form a host that discards a skipped
-	 * stream's STATE keeps STATE for, so a run with unread servers never
-	 * reports complete there either.
+	 * How to report work left for a later run: a limit, a server whose search
+	 * was refused or not ready, or a saved gap. DataConnect does not save the
+	 * STATE of a stream that has any SKIP_RESULT, so by default it is progress
+	 * text plus a coverage below complete. The phone host has no such report,
+	 * but saves STATE for a skip whose reason ends in `_deferred`; it passes
+	 * "skip_result".
 	 */
 	deferredWork?: "progress" | "skip_result";
 	/** Test seams. Production uses the constants above and the real clock. */
@@ -238,6 +241,8 @@ interface ServerCursor {
 
 /** The `messages` cursor. Ids, instants and offsets only. */
 interface MessagesState {
+	/** The account this position belongs to. Another account starts its own. */
+	owner_id?: string;
 	/** Server ids in the order later runs search them. */
 	queue?: string[];
 	servers?: Record<string, ServerCursor>;
@@ -984,8 +989,12 @@ function validInstant(value: unknown): number | null {
 		: null;
 }
 
-function readMessagesState(value: unknown): Required<MessagesState> {
-	const state = (value ?? {}) as MessagesState;
+function readMessagesState(
+	value: unknown,
+	ownerId: string,
+): Required<Omit<MessagesState, "owner_id">> {
+	const saved = (value ?? {}) as MessagesState;
+	const state = saved.owner_id === ownerId ? saved : {};
 	const queue = Array.isArray(state.queue)
 		? state.queue.filter((id): id is string => snowflake(id) !== null)
 		: [];
@@ -1154,8 +1163,26 @@ async function emitStop(
 /** Report work left for a later run that is not a failure of this one. */
 async function emitDeferred(
 	ctx: DiscordCollectContext,
-	message: string,
+	deferredWork: DiscordCollectOptions["deferredWork"],
+	{
+		message,
+		saved,
+		waiting,
+	}: { message: string; saved: number; waiting: number },
 ): Promise<void> {
+	if (deferredWork !== "skip_result") {
+		await ctx.emit({ type: "PROGRESS", stream: MESSAGES, message });
+		await emitDetailCoverage(ctx, {
+			stream: MESSAGES,
+			stateStream: MESSAGES,
+			requiredKeys: [],
+			hydratedKeys: [],
+			// How many messages are left is unknown: at least one per server.
+			considered: saved + Math.max(waiting, 1),
+			covered: saved,
+		});
+		return;
+	}
 	await ctx.emit({
 		type: "SKIP_RESULT",
 		stream: MESSAGES,
@@ -1334,7 +1361,10 @@ export async function collectDiscordBrowser(
 	}
 
 	const fullRefresh = ctx.collectionMode === "full_refresh";
-	const stored = readMessagesState(fullRefresh ? null : ctx.state[MESSAGES]);
+	const stored = readMessagesState(
+		fullRefresh ? null : ctx.state[MESSAGES],
+		ownerId,
+	);
 	const joined = new Set(serverIds);
 	const cursors: Record<string, ServerCursor> = {};
 	for (const [id, cursor] of Object.entries(stored.servers)) {
@@ -1453,19 +1483,21 @@ export async function collectDiscordBrowser(
 			indexingServers > 0
 				? ` Discord is still preparing the search of ${plural(indexingServers, "server", "servers")}, so messages from there may be missing until a later run reads it again.`
 				: "";
-		await emitDeferred(
-			ctx,
-			(limitReached || unattempted > 0
-				? waiting > 0
-					? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(waiting, "server is", "servers are")} left for the next run.`
-					: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
-				: skippedServers > 0
-					? waiting > skippedServers
-						? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(waiting, "server is", "servers are")} left for the next run.`
-						: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
-					: `${plural(waiting, "server", "servers")} ${waiting === 1 ? "still has" : "still have"} messages left to search in the next run.`) +
+		await emitDeferred(ctx, options.deferredWork, {
+			saved,
+			waiting,
+			message:
+				(limitReached || unattempted > 0
+					? waiting > 0
+						? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(waiting, "server is", "servers are")} left for the next run.`
+						: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
+					: skippedServers > 0
+						? waiting > skippedServers
+							? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(waiting, "server is", "servers are")} left for the next run.`
+							: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
+						: `${plural(waiting, "server", "servers")} ${waiting === 1 ? "still has" : "still have"} messages left to search in the next run.`) +
 				indexingNote,
-		);
+		});
 	}
 
 	connectorDiagnostic("discord_browser", "coverage", {
@@ -1496,7 +1528,7 @@ export async function collectDiscordBrowser(
 	await ctx.emit({
 		type: "STATE",
 		stream: MESSAGES,
-		cursor: { queue: nextQueue, servers: cursors },
+		cursor: { owner_id: ownerId, queue: nextQueue, servers: cursors },
 	});
 }
 

@@ -391,7 +391,10 @@ function harness(
 	return { ctx, messages, records, of, cursor, skips };
 }
 
-/** Collection with no real waiting; `pauses` receives every delay asked for. */
+/**
+ * Collection with no real waiting, as the phone host runs it; `pauses`
+ * receives every delay asked for.
+ */
 function fast(
 	pauses: number[] = [],
 	extra: DiscordCollectOptions = {},
@@ -400,11 +403,21 @@ function fast(
 		delay: async (ms) => {
 			pauses.push(ms);
 		},
+		deferredWork: "skip_result",
 		now: () => NOW,
 		random: () => 0.5,
 		...extra,
 	};
 }
+
+/** What DataConnect saves: any skip of a stream drops that stream's new STATE. */
+const savedByDataConnect = (
+	h: ReturnType<typeof harness>,
+	before: Record<string, unknown>,
+): Record<string, unknown> =>
+	h.skips().some((skip) => skip.stream === "messages")
+		? before
+		: { messages: h.cursor("messages") };
 
 /** The pauses between API requests, apart from the half-second page polls. */
 const requestPauses = (pauses: number[]) =>
@@ -545,6 +558,7 @@ test("a run reads the four streams with the client's own headers", async () => {
 	assert.equal(h.of("messages")[0]?.server_name, `Synthetic ${SERVER_A}`);
 	assert.deepEqual(h.skips(), []);
 	assert.deepEqual(h.cursor("messages"), {
+		owner_id: OWNER,
 		queue: [SERVER_A, SERVER_B],
 		servers: {
 			[SERVER_A]: {
@@ -1537,6 +1551,7 @@ test("a 300-message server still writes complete coverage", async () => {
 test("a legacy cursor without recorded bounds is not trusted", async () => {
 	const listing = messagesBy(OWNER, 5);
 	const legacy = {
+		owner_id: OWNER,
 		queue: [SERVER_A],
 		servers: {
 			[SERVER_A]: {
@@ -1561,6 +1576,7 @@ test("a stored resume marker is dropped rather than trusted", async () => {
 	// An old cursor could carry a valid-looking range plus a resume offset that
 	// skipped an uncovered interval. It must not be trusted.
 	const legacy = {
+		owner_id: OWNER,
 		queue: [SERVER_A],
 		servers: {
 			[SERVER_A]: {
@@ -1678,6 +1694,7 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 		],
 	);
 	assert.deepEqual(first.cursor("messages"), {
+		owner_id: OWNER,
 		queue: [SERVER_B, SERVER_A],
 		servers: {
 			[SERVER_A]: {
@@ -1701,6 +1718,7 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 	assert.equal(second.of("messages").length, 33);
 	const afterSecond = second.cursor("messages");
 	assert.deepEqual(afterSecond, {
+		owner_id: OWNER,
 		queue: [SERVER_B, SERVER_A],
 		servers: {
 			[SERVER_A]: {
@@ -1930,43 +1948,125 @@ test("a server over budget moves to the back so every other is read first", asyn
 	assert.equal(aAfterFourth?.resume, undefined);
 });
 
-test("the message limit is a deferred skip the phone host keeps STATE for, in either mode", async () => {
-	const check = async (
-		deferredWork: "progress" | "skip_result" | undefined,
-	) => {
-		const fake = fakeDiscord({
-			respond: discordApi({ [SERVER_A]: messagesBy(OWNER, 30) }),
-		});
-		const h = harness(fake, ["messages"]);
-		await collectDiscordBrowser(
-			h.ctx,
-			fast([], { maxMessages: 10, ...(deferredWork ? { deferredWork } : {}) }),
-		);
-		assert.equal(h.of("messages").length, 10);
-		// PageShim keeps a skipped stream's STATE only for a skip whose reason ends in
-		// `_deferred`, hinted retry_by_runtime, with no uncovered-inventory counts.
-		assert.deepEqual(
-			h.skips().map((skip) => [skip.reason, skip.recovery_hint]),
+test("the message limit is a deferred skip the phone host keeps STATE for", async () => {
+	const fake = fakeDiscord({
+		respond: discordApi({ [SERVER_A]: messagesBy(OWNER, 30) }),
+	});
+	const h = harness(fake, ["messages"]);
+	await collectDiscordBrowser(h.ctx, fast([], { maxMessages: 10 }));
+	assert.equal(h.of("messages").length, 10);
+	// PageShim keeps a skipped stream's STATE only for a skip whose reason ends in
+	// `_deferred`, hinted retry_by_runtime, with no uncovered-inventory counts.
+	assert.deepEqual(
+		h.skips().map((skip) => [skip.reason, skip.recovery_hint]),
+		[
 			[
-				[
-					"discord_run_limit_deferred",
-					{ action: "retry_by_runtime", retryable: true },
-				],
+				"discord_run_limit_deferred",
+				{ action: "retry_by_runtime", retryable: true },
 			],
-		);
-		assert.deepEqual(
-			h.messages.filter((m) => m.type === "SKIP_RESULT" && "diagnostics" in m),
-			[],
-		);
-		assert.ok(h.cursor("messages"));
-		assertUserFacingProgress(h.messages);
+		],
+	);
+	assert.deepEqual(
+		h.messages.filter(
+			(m) =>
+				m.type === "DETAIL_COVERAGE" ||
+				(m.type === "SKIP_RESULT" && "diagnostics" in m),
+		),
+		[],
+	);
+	assert.ok(h.cursor("messages"));
+	assertUserFacingProgress(h.messages);
+});
+
+test("on DataConnect a server that never gets ready does not hold back the others", async () => {
+	const never = messagesBy(OWNER, 40);
+	const small = messagesBy(OWNER, 5, NOW - 3 * DAY_MS);
+	const listings = discordApi({ [SERVER_A]: never, [SERVER_B]: small });
+	const respond: Responder = (path, call) => {
+		const answer = listings(path, call);
+		return path.startsWith(`/guilds/${SERVER_A}/`)
+			? {
+					...answer,
+					body: {
+						...(answer.body as object),
+						doing_deep_historical_index: true,
+					},
+				}
+			: answer;
 	};
-	await Promise.all(
-		([undefined, "progress", "skip_result"] as const).map(check),
+	let state: Record<string, unknown> = {};
+	const sent: string[][] = [];
+	for (let run = 0; run < 3; run += 1) {
+		const h = harness(fakeDiscord({ respond }), ["messages"], state);
+		// As DataConnect runs it: no option about deferred work.
+		const { deferredWork: _phone, ...options } = fast([], { maxMessages: 30 });
+		await collectDiscordBrowser(h.ctx, options);
+		sent.push(h.of("messages").map((record) => String(record.id)));
+		const coverage = h.messages.find((m) => m.type === "DETAIL_COVERAGE") as
+			| { considered?: number; covered?: number }
+			| undefined;
+		assert.ok(
+			(coverage?.covered ?? 0) < (coverage?.considered ?? 0),
+			"the run still reports that something is missing",
+		);
+		assertUserFacingProgress(h.messages);
+		state = savedByDataConnect(h, state);
+	}
+	const all = new Set(sent.flat());
+	assert.deepEqual(
+		small.filter((message) => !all.has(message.id)),
+		[],
+		"the small server is read",
+	);
+	assert.notDeepEqual(sent[1], sent[0], "the second run does not start over");
+});
+
+test("a second Discord account starts its own position", async () => {
+	const mine = messagesBy(OWNER, 3);
+	const first = harness(
+		fakeDiscord({ respond: discordApi({ [SERVER_A]: mine }) }),
+		["messages"],
+	);
+	await collectDiscordBrowser(first.ctx, fast());
+	assert.deepEqual(first.skips(), []);
+
+	const theirs = messagesBy(OTHER, 80, NOW - 30 * DAY_MS);
+	const second = harness(
+		fakeDiscord({
+			respond: (path) => {
+				if (path === "/users/@me") {
+					return ok({ ...(USER as Record<string, unknown>), id: OTHER });
+				}
+				if (path === "/users/@me/guilds") {
+					return ok([{ id: SERVER_A, name: "Synthetic" }]);
+				}
+				const params = new URL(path, ORIGIN).searchParams;
+				const maxId = params.get("max_id");
+				const minId = params.get("min_id");
+				const offset = Number(params.get("offset"));
+				const all = theirs.filter(
+					(message) =>
+						(maxId === null || BigInt(message.id) <= BigInt(maxId)) &&
+						(minId === null || BigInt(message.id) > BigInt(minId)),
+				);
+				return ok({
+					total_results: all.length,
+					messages: all.slice(offset, offset + 25).map((message) => [message]),
+				});
+			},
+		}),
+		["messages"],
+		{ messages: first.cursor("messages") },
+	);
+	await collectDiscordBrowser(second.ctx, fast());
+	assert.equal(second.of("messages").length, 80);
+	assert.equal(
+		(second.cursor("messages") as { owner_id?: string }).owner_id,
+		OTHER,
 	);
 });
 
-test("a host that drops STATE on other skips gets refused servers as a deferred skip", async () => {
+test("the phone host gets refused servers as a deferred skip", async () => {
 	const refuse = (path: string) =>
 		path.startsWith(`/guilds/${SERVER_A}/`)
 			? { status: 403, body: fixture("missing-access.json") }
@@ -1978,7 +2078,7 @@ test("a host that drops STATE on other skips gets refused servers as a deferred 
 		),
 	});
 	const h = harness(fake, ["messages"]);
-	await collectDiscordBrowser(h.ctx, fast([], { deferredWork: "progress" }));
+	await collectDiscordBrowser(h.ctx, fast());
 	assert.equal(h.of("messages").length, 2);
 	// The refused server also stays queued, which is the deferred skip's own case.
 	assert.deepEqual(
@@ -1998,7 +2098,7 @@ test("a known complete server that does not answer keeps a phone run incomplete 
 	const oldA = messagesBy(OWNER, 1, NOW - 2 * DAY_MS);
 	const oldB = messagesBy(OWNER, 1, NOW - 2 * DAY_MS - 60_000);
 	const fresh = messagesBy(OWNER, 1, NOW - DAY_MS);
-	const phone = fast([], { deferredWork: "progress" });
+	const phone = fast();
 	const firstFake = fakeDiscord({
 		respond: discordApi({ [SERVER_A]: oldA, [SERVER_B]: oldB }),
 	});
@@ -2468,6 +2568,7 @@ test("messages in age-restricted channels are collected, also below a head an ol
 				: listing.filter((message) => !restricted.has(message.id)),
 		})(path, call);
 	const older = {
+		owner_id: OWNER,
 		queue: [SERVER_A],
 		servers: {
 			[SERVER_A]: { newest_id: listing[0]?.id, floor_ms: 0, until_ms: null },
