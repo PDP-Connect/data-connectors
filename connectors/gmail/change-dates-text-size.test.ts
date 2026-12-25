@@ -1230,7 +1230,7 @@ test("signing in to another Gmail account deletes no label of the first one", as
 
 test("labels saved before the account was noted stay, and the next deletion counts", async () => {
 	const { state } = await syncLabels(["INBOX", "Old", "Work"], {});
-	const { account: _, ...released } = state.labels;
+	const { account: _, ...released } = state.labels as Loose;
 	const updated = await syncLabels(["INBOX", "Work"], { labels: released });
 	assert.deepEqual(labelsOf(updated), []);
 	assert.match(linesOf(updated).join(), /1 label/);
@@ -1241,7 +1241,7 @@ test("labels saved before the account was noted stay, and the next deletion coun
 test("changing the account together with the update deletes no label of the old one", async () => {
 	const other = "second@example.com";
 	const { state } = await syncLabels(["INBOX", "Old"], {});
-	const { account: _, ...released } = state.labels;
+	const { account: _, ...released } = state.labels as Loose;
 	const first = await syncLabels(["INBOX", "New"], { labels: released }, null, other);
 	assert.deepEqual(labelsOf(first), [["New", undefined]]);
 	const second = await syncLabels(["INBOX", "New"], first.state, null, other);
