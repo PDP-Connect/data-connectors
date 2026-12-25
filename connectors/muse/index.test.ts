@@ -3339,6 +3339,74 @@ test("resume: activity budget stop checkpoints, next run re-reads head and drain
 	assert.equal(second.states("activities")[0]?.resume, undefined);
 });
 
+test("resume: six new activities across two-row pages do not skip the head gap", async () => {
+	const day = (fixture("activity").days as Json[])[0] ?? {};
+	const template = ((day.activities as Json[]) ?? [])[0] ?? {};
+	const item = (i: number) => ({
+		...template,
+		message_id: `00000000-0000-4000-8000-${String(i + 1000).padStart(12, "0")}`,
+		timestamp: new Date(Date.UTC(2026, 0, 31, 12) + i * 60_000)
+			.toISOString()
+			.replace(".000Z", "Z"),
+	});
+	let all = Array.from({ length: 12 }, (_, i) => item(-i));
+	const { gateway } = fakeGateway({
+		"activity.list": (p) => {
+			const before = typeof p.before === "string" ? Date.parse(p.before) : Infinity;
+			const page = all.filter((a) => Date.parse(a.timestamp) < before).slice(0, 2);
+			return { days: [{ ...day, count: page.length, activities: page }] };
+		},
+	});
+	const stored = new Set<string>();
+	let state: Record<string, unknown> = {};
+	const sync = async () => {
+		const h = harness({ streams: ["activities"], state });
+		await collectMuseWith(h.ctx, gateway, { activity: 2 });
+		assert.deepEqual(h.failures, []);
+		for (const record of h.records("activities")) stored.add(String(record.message_id));
+		const cursor = h.states("activities")[0];
+		assert.ok(cursor, "a safe continuation was emitted");
+		state = { activities: cursor };
+		return { cursor, pending: h.of("SKIP_RESULT", "activities").length > 0 };
+	};
+	assert.equal((await sync()).pending, true);
+	all = [...Array.from({ length: 6 }, (_, i) => item(6 - i)), ...all];
+	const gap = await sync();
+	assert.equal(gap.pending, true);
+	assert.ok(gap.cursor.activity_head_gap, "the unread head window is saved separately");
+	let finished = false;
+	for (let i = 0; i < 40; i++) {
+		if (i < 4) all = [item(7 + i), ...all];
+		// biome-ignore lint/performance/noAwaitInLoops: model successive syncs with their saved positions.
+		const next = await sync();
+		if (!next.pending) {
+			finished = true;
+			assert.deepEqual([...stored].sort(), all.map((a) => String(a.message_id)).sort());
+			break;
+		}
+	}
+	assert.equal(finished, true, "the two saved windows eventually close");
+});
+
+test("resume: old activity cursor without a head witness restarts its window", async () => {
+	const { gateway, calls } = fakeGateway({
+		"activity.list": (p) => p.before == null ? fixture("activity") : { days: [] },
+	});
+	const h = harness({
+		streams: ["activities"],
+		state: { activities: {
+			version: 2,
+			newest_timestamp: null,
+			resume: { cursor: "2026-01-01T00:00:00Z", boundary_id: "old-boundary" },
+		} },
+	});
+	await collectMuseWith(h.ctx, gateway, { activity: 5 });
+	assert.deepEqual(h.failures, []);
+	assert.equal(calls.filter((call) => call.method === "activity.list")[0]?.params.before, null);
+	assert.equal(calls.some((call) => call.method === "activity.list" && call.params.before === "2026-01-01T00:00:00Z"), false);
+	assert.equal(h.states("activities")[0]?.resume, undefined);
+});
+
 test("resume: goals budget stop checkpoints, next run re-reads head and drains", async () => {
 	const goal = (id: string) => ({
 		...((fixture("goals-tracking").goals as Json[])[0] ?? {}),
@@ -3581,7 +3649,17 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 	const first = harness({ streams: ["conversations", "messages"] });
 	await collectMuseWith(first.ctx, gateway, { history: 1 });
 	assert.equal(first.of("DETAIL_GAP", "messages").length, 0);
-	assert.equal(first.of("DETAIL_COVERAGE", "messages").length, 0);
+	const coverage = first.of("DETAIL_COVERAGE", "messages")[0]?.m;
+	assert.ok(coverage);
+	assert.ok(!(coverage.required_keys as string[]).includes(SIDE_CHAT));
+	assert.ok(!(coverage.hydrated_keys as string[]).includes(SIDE_CHAT));
+	assert.deepEqual(coverage.required_keys, coverage.hydrated_keys);
+	assert.equal(
+		coverage.considered,
+		(coverage.required_keys as string[]).length + 1,
+	);
+	assert.equal(coverage.covered, (coverage.hydrated_keys as string[]).length);
+	assert.equal(first.of("DETAIL_COVERAGE", "conversations").length, 1);
 	for (const stream of ["conversations", "messages"]) {
 		const [deferred] = first.of("SKIP_RESULT", stream).map(({ m }) => m);
 		assert.equal(deferred?.reason, "page_budget_deferred");
@@ -3595,14 +3673,16 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 	assert.deepEqual(historyResume[SIDE_CHAT], {
 		cursor: 71,
 		boundary_id: "m-71",
+		head_id: "m-120",
+		head_seq: 120,
 	});
-	// A new message arrives at the head between runs.
-	side = pagedHistory(121);
+	// More than two pages arrive at the head between runs.
+	side = pagedHistory(240);
 	const second = harness({
 		streams: ["conversations", "messages"],
 		state: { conversations: first.states("conversations")[0] },
 	});
-	await collectMuseWith(second.ctx, gateway, { history: 10 });
+	await collectMuseWith(second.ctx, gateway, { history: 3 });
 	assert.equal(second.of("DETAIL_GAP", "messages").length, 0);
 	const sideIds = (h: ReturnType<typeof harness>) =>
 		h
@@ -3610,8 +3690,36 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 			.filter((r) => r.session_id === SIDE_CHAT)
 			.map((r) => String(r.id));
 	assert.ok(!sideIds(second).some((id) => id.endsWith("m-71")));
-	const union = new Set([...sideIds(first), ...sideIds(second)]);
-	assert.equal(union.size, 121);
-	assert.ok([...union].some((id) => id.endsWith("m-121")));
-	assert.equal(second.states("conversations")[0]?.history_resume, undefined);
+	assert.ok(second.states("conversations")[0]?.history_resume);
+	side = pagedHistory(245);
+	const third = harness({
+		streams: ["conversations", "messages"],
+		state: { conversations: second.states("conversations")[0] },
+	});
+	await collectMuseWith(third.ctx, gateway, { history: 4 });
+	const union = new Set([...sideIds(first), ...sideIds(second), ...sideIds(third)]);
+	assert.equal(union.size, 245);
+	assert.ok([...union].some((id) => id.endsWith("m-245")));
+	assert.equal(third.states("conversations")[0]?.history_resume, undefined);
+});
+
+test("resume: an old history cursor without a head anchor replays rather than skipping a middle page", async () => {
+	const side = pagedHistory(240);
+	const { gateway } = fakeGateway({
+		"chat.history": (p) =>
+			p.session_id === SIDE_CHAT ? side(p) : historyFor(String(p.session_id)),
+	});
+	const h = harness({
+		streams: ["conversations", "messages"],
+		state: { conversations: {
+			version: 3, chats: {},
+			history_resume: { [SIDE_CHAT]: { cursor: 71, boundary_id: "m-71" } },
+		} },
+	});
+	await collectMuseWith(h.ctx, gateway, { history: 10 });
+	const ids = h.records("messages")
+		.filter((r) => r.session_id === SIDE_CHAT)
+		.map((r) => String(r.id));
+	assert.equal(new Set(ids).size, 240);
+	assert.equal(h.states("conversations")[0]?.history_resume, undefined);
 });

@@ -166,6 +166,12 @@ interface ResumeCursor {
 	boundary_id: string;
 }
 
+interface HistoryResumeCursor extends ResumeCursor {
+	/** First message of the contiguous prefix already copied. */
+	head_id?: string;
+	head_seq?: number;
+}
+
 function parseResumeCursor(value: unknown): ResumeCursor | null {
 	if (typeof value !== "object" || value === null) return null;
 	const v = value as Record<string, unknown>;
@@ -748,7 +754,7 @@ interface ConversationsCursor {
 	/** Budget-stopped chat-list walks, per view, to continue next run. */
 	resume?: { active?: ResumeCursor; archived?: ResumeCursor };
 	/** Budget-stopped chat histories, by chat id, to continue next run. */
-	history_resume?: Record<string, ResumeCursor>;
+	history_resume?: Record<string, HistoryResumeCursor>;
 }
 
 function parseConversationsCursor(value: unknown): ConversationsCursor | null {
@@ -785,14 +791,23 @@ function parseConversationsCursor(value: unknown): ConversationsCursor | null {
 			: null;
 	const active = resumeRaw ? parseResumeCursor(resumeRaw.active) : null;
 	const archived = resumeRaw ? parseResumeCursor(resumeRaw.archived) : null;
-	const historyResume: Record<string, ResumeCursor> = {};
+	const historyResume: Record<string, HistoryResumeCursor> = {};
 	if (typeof v.history_resume === "object" && v.history_resume !== null) {
 		for (const [id, value] of Object.entries(
 			v.history_resume as Record<string, unknown>,
 		)) {
 			const parsed = parseResumeCursor(value);
-			if (parsed !== null && typeof parsed.cursor === "number")
-				historyResume[id] = parsed;
+			if (parsed !== null && typeof parsed.cursor === "number") {
+				const head = (value as Record<string, unknown>).head_id;
+				const seq = (value as Record<string, unknown>).head_seq;
+				historyResume[id] = {
+					...parsed,
+					...(typeof head === "string" && head !== "" &&
+						typeof seq === "number" && Number.isFinite(seq)
+						? { head_id: head, head_seq: seq }
+						: {}),
+				};
+			}
 		}
 	}
 	return {
@@ -1056,7 +1071,7 @@ type HistoryOutcome =
 			kind: "deferred";
 			errorClass: string;
 			message: string;
-			resume: ResumeCursor;
+			resume: HistoryResumeCursor;
 	  }
 	| { kind: "gap"; errorClass: string; message: string };
 
@@ -1072,12 +1087,15 @@ async function hydrateChat(
 	sessionId: string,
 	sinceMs: number | null = null,
 	budget: number = MAX_HISTORY_PAGES,
-	resume: ResumeCursor | null = null,
+	resume: HistoryResumeCursor | null = null,
 ): Promise<HistoryOutcome> {
 	const seen = new Set<string>();
-	if (resume !== null) seen.add(resume.boundary_id);
 	let cursor: number | null = null;
-	let jumpToResume = resume !== null;
+	// Old checkpoints have no head anchor. Replay them instead of jumping
+	// across a range we cannot prove was copied.
+	let jumpToResume = resume?.head_id !== undefined && resume.head_seq !== undefined;
+	let headId: string | undefined;
+	let headSeq: number | undefined;
 	// Set when an event was left out; the chat is then a gap, never hydrated.
 	let notFinal = 0;
 	let unsafe = 0;
@@ -1170,8 +1188,7 @@ async function hydrateChat(
 			page.events.every((e) => e.occurred_at_ms < sinceMs);
 		if (
 			fresh.length === 0 &&
-			(page.events.length > 0 || page.hasMore) &&
-			!(resume !== null && pageIndex <= 1)
+			(page.events.length > 0 || page.hasMore)
 		) {
 			return {
 				kind: "gap",
@@ -1204,6 +1221,8 @@ async function hydrateChat(
 		}
 		let smallest: number | null = null;
 		let boundaryId = "";
+		let greatest: number | null = null;
+		let greatestId = "";
 		for (const e of page.events) {
 			if (typeof e.seq !== "number" || !Number.isFinite(e.seq)) {
 				return {
@@ -1216,6 +1235,31 @@ async function hydrateChat(
 				smallest = e.seq;
 				boundaryId = e.message_id;
 			}
+			if (greatest === null || e.seq > greatest) {
+				greatest = e.seq;
+				greatestId = e.message_id;
+			}
+		}
+		if (headId === undefined && greatest !== null) {
+			headId = greatestId;
+			headSeq = greatest;
+		}
+		// Only jump after meeting a message from the copied prefix. If the
+		// current page has already passed the old tail, keep walking from here.
+		const joined =
+			jumpToResume &&
+			resume !== null &&
+			page.events.some((event) =>
+				event.message_id === resume.head_id && event.seq === resume.head_seq);
+		const next = joined && smallest !== null && resume !== null
+			? Math.min(smallest, resume.cursor as number)
+			: smallest;
+		if (next === null || (cursor !== null && next >= cursor)) {
+			return {
+				kind: "gap",
+				errorClass: "muse_history_cursor_stuck",
+				message: "chat.history paging cursor did not move back",
+			};
 		}
 		if (pageIndex + 1 >= budget && smallest !== null) {
 			// Persist only an otherwise clean history read stopped at its page budget.
@@ -1224,26 +1268,21 @@ async function hydrateChat(
 				kind: "deferred",
 				errorClass: "muse_history_page_cap",
 				message: `chat history is longer than ${budget} pages`,
-				resume:
-					jumpToResume && resume !== null
-						? resume
-						: { cursor: smallest, boundary_id: boundaryId },
+				resume: {
+					cursor: next,
+					boundary_id: next !== smallest && resume !== null
+						? resume.boundary_id
+						: boundaryId,
+					...(headId !== undefined && headSeq !== undefined
+						? { head_id: headId, head_seq: headSeq }
+						: {}),
+				},
 			};
 		}
-		if (jumpToResume && resume !== null && pageIndex === 0) {
-			// Head re-read done; continue from the checkpoint cursor.
-			cursor = resume.cursor as number;
+		if (joined) {
 			jumpToResume = false;
-			continue;
 		}
-		if (smallest === null || (cursor !== null && smallest >= cursor)) {
-			return {
-				kind: "gap",
-				errorClass: "muse_history_cursor_stuck",
-				message: "chat.history paging cursor did not move back",
-			};
-		}
-		cursor = smallest;
+		cursor = next;
 	}
 	return {
 		kind: "gap",
@@ -1399,7 +1438,7 @@ async function hydrateChats(
 	pending: ReadonlyMap<string, readonly PendingGap[]> = new Map(),
 	beforeChat?: (sessionId: string) => Promise<ParentOutcome>,
 	budgets: MusePageBudgets = {},
-	historyResume: Record<string, ResumeCursor> = {},
+	historyResume: Record<string, HistoryResumeCursor> = {},
 	deferred: Set<string> = new Set(),
 ): Promise<Map<string, number | null>> {
 	// Pushed down: a chat is read back only as far as the messages window.
@@ -1472,15 +1511,19 @@ async function hydrateChats(
 	}
 	if (blocked.length > 0) throw new ParentsBlocked(blocked);
 
-	if (deferred.size === 0) {
-		await emitDetailCoverage(ctx, {
-			stream: MESSAGES,
-			stateStream: CONVERSATIONS,
-			requiredKeys: required,
-			hydratedKeys: hydrated,
-			gapKeys: gaps,
-		});
-	}
+	await emitDetailCoverage(ctx, {
+		stream: MESSAGES,
+		stateStream: CONVERSATIONS,
+		// The host keeps no position while a required key is neither read nor a
+		// stored gap. A paused chat is neither: its own saved position brings the
+		// next run back to it. So it is counted below, and not listed here.
+		requiredKeys: required.filter((id) => !deferred.has(id)),
+		hydratedKeys: hydrated,
+		gapKeys: gaps,
+		...(deferred.size > 0
+			? { considered: required.length, covered: hydrated.length }
+			: {}),
+	});
 	if (gaps.length > 0) {
 		connectorDiagnostic("muse", "message_gaps", { count: gaps.length });
 	}
@@ -1537,7 +1580,7 @@ export async function runChatStreams(
 		? pendingMessageGaps(ctx)
 		: new Map<string, PendingGap[]>();
 	const historyDeferred = new Set<string>();
-	const historyResume: Record<string, ResumeCursor> = {
+	const historyResume: Record<string, HistoryResumeCursor> = {
 		...(ctx.collectionMode === "full_refresh"
 			? {}
 			: (parseConversationsCursor(ctx.state[CONVERSATIONS])?.history_resume ??
@@ -1836,7 +1879,9 @@ export async function runChatStreams(
 		// Pages copied on earlier runs are not listed again; their marks stand.
 		for (const [id, mark] of Object.entries(prior)) marks[id] ??= mark;
 	}
-	if (historyDeferred.size === 0) {
+	// A complete parent inventory is independent of a paused child walk.
+	// A resumed list is not a fresh whole-stream inventory.
+	if (historyDeferred.size === 0 || !stored?.resume) {
 		await ctx.emit(buildFullScanCoverageMessage(CONVERSATIONS, listed.length));
 	}
 	await ctx.emit({
@@ -1985,15 +2030,62 @@ function priorActivityWatermark(ctx: MuseCtx): string | null {
 	return zonedIsoToIso(c.newest_timestamp);
 }
 
-/** The resume cursor a budget-stopped activity walk checkpointed, if any. */
-function priorActivityResume(ctx: MuseCtx): ResumeCursor | null {
+interface ActivityHead {
+	ids: string[];
+	oldest: string;
+	newest: string;
+}
+
+interface ActivityHeadGap {
+	cursor: string;
+	head: ActivityHead;
+	matched: boolean;
+}
+
+/** Only a saved head proves which newer part was already scanned. */
+function parseActivityHead(value: unknown): ActivityHead | null {
+	if (typeof value !== "object" || value === null) return null;
+	const v = value as Record<string, unknown>;
+	if (
+		!Array.isArray(v.ids) ||
+		v.ids.length === 0 ||
+		v.ids.length > ACTIVITY_LIMIT ||
+		!v.ids.every((id) => typeof id === "string" && id.length > 0)
+	) return null;
+	const oldest = zonedIsoToIso(v.oldest);
+	const newest = zonedIsoToIso(v.newest);
+	if (oldest === null || newest === null || oldest > newest) return null;
+	return { ids: v.ids, oldest, newest };
+}
+
+function priorActivityWalk(ctx: MuseCtx): {
+	head: ActivityHead;
+	resume: ResumeCursor | null;
+	headGap: ActivityHeadGap | null;
+	tailReady: boolean;
+} | null {
 	if (ctx.collectionMode === "full_refresh") return null;
 	const v = ctx.state[ACTIVITIES];
 	if (typeof v !== "object" || v === null) return null;
 	const c = v as Record<string, unknown>;
 	if (c.version !== ACTIVITY_CURSOR_VERSION) return null;
+	const head = parseActivityHead(c.activity_head);
+	// Earlier resumes did not prove the head. Walk the same window again.
+	if (head === null) return null;
 	const resume = parseResumeCursor(c.resume);
-	return resume !== null && typeof resume.cursor === "string" ? resume : null;
+	if (c.resume !== undefined &&
+		(resume === null || typeof resume.cursor !== "string" || zonedIsoToIso(resume.cursor) === null))
+		return null;
+	let headGap: ActivityHeadGap | null = null;
+	if (c.activity_head_gap !== undefined) {
+		if (typeof c.activity_head_gap !== "object" || c.activity_head_gap === null) return null;
+		const gap = c.activity_head_gap as Record<string, unknown>;
+		const candidate = parseActivityHead(gap.head);
+		if (typeof gap.cursor !== "string" || zonedIsoToIso(gap.cursor) === null ||
+			candidate === null || typeof gap.matched !== "boolean") return null;
+		headGap = { cursor: gap.cursor, head: candidate, matched: gap.matched };
+	}
+	return { head, resume, headGap, tailReady: c.activity_tail_ready === true && resume !== null && headGap === null };
 }
 
 /** A time bound in the shape activity.list takes: UTC `Z`, whole seconds unless the bound had a fraction. */
@@ -2043,16 +2135,28 @@ export async function runActivities(
 	let before: string | null = ceiling;
 	// A bounded run never checkpoints resume state it cannot prove covers
 	// only its window; it keeps the prior watermark and resume untouched.
-	let resume = ranged ? null : priorActivityResume(ctx);
-	let pendingResume: ResumeCursor | null = null;
-	let boundaryId = "";
+	const held = ranged ? null : priorActivityWalk(ctx);
+	let resume = held?.resume ?? null;
+	let head = held?.head ?? null;
+	let phase: "head" | "tail" =
+		held && !held.tailReady ? "head" : "tail";
+	let newHead = held?.headGap?.head ?? null;
+	let matched = held?.headGap?.matched ?? false;
+	const freshHead = held === null || (phase === "head" && !held.headGap);
+	let tailPages = 0;
+	let incomplete = false;
+	let needsHead = false;
+	let boundaryId = resume?.boundary_id ?? "";
+	if (phase === "head") before = held?.headGap?.cursor ?? ceiling;
+	else if (resume) before = String(resume.cursor);
+	if (head && (newest === null || head.newest > newest)) newest = head.newest;
 	const budget = pageBudget(budgets.activity, MAX_ACTIVITY_PAGES);
 	try {
 		for (let pageIndex = 0; ; pageIndex++) {
 			if (pageIndex >= budget) {
-				// Budget stop, not the end: checkpoint where to continue.
-				if (!ranged && before !== null)
-					pendingResume = { cursor: before, boundary_id: boundaryId };
+				incomplete = true;
+				if (phase === "tail" && before !== null)
+					resume = { cursor: before, boundary_id: boundaryId };
 				break;
 			}
 			const params: Record<string, unknown> = {
@@ -2069,7 +2173,13 @@ export async function runActivities(
 				);
 			}
 			// The source's end: a page with no days, so no time to page back from.
-			if (items.length === 0) break;
+			if (items.length === 0) {
+				if (phase === "head") head = newHead ?? head;
+				resume = null;
+				needsHead = head !== null && !freshHead;
+				break;
+			}
+			if (phase === "tail") tailPages += 1;
 			// A page with nothing new is expected after an inclusive request (see
 			// nextActivityCursor), which decides whether the walk can go on.
 			let freshCount = 0;
@@ -2093,11 +2203,42 @@ export async function runActivities(
 					oldestRaw = a.timestamp;
 				}
 			}
-			if (oldestRaw === null || oldestIso === null) break;
+			if (oldestRaw === null || oldestIso === null)
+				throw new StreamFailure("Muse's activity page has no usable time; nothing was checkpointed.");
+			const pageHead = {
+				ids: items.map(activityId),
+				oldest: oldestIso,
+				newest: items.reduce((latest, item) => {
+					const time = zonedIsoToIso(item.timestamp);
+					return time !== null && time > latest ? time : latest;
+				}, oldestIso),
+			};
+			if (phase === "head") {
+				newHead ??= pageHead;
+				matched ||= head !== null && pageHead.ids.some((id) => head?.ids.includes(id));
+			} else if (head === null) head = pageHead;
 			// Equality may split a timestamp bucket across pages. Drain it
 			// through the normal inclusive cursor and deduplication checks;
 			// only genuinely older activity proves we crossed the watermark.
-			if (stopAt !== null && oldestIso < stopAt) break;
+			if (stopAt !== null && oldestIso < stopAt) {
+				if (phase === "head") head = newHead ?? head;
+				resume = null;
+				needsHead = head !== null && !freshHead;
+				break;
+			}
+			// Only jump after reading across the saved head, not just one page.
+			// A timestamp tie is drained before it can settle that boundary.
+			if (phase === "head" && head !== null && matched && oldestIso < head.oldest) {
+				head = newHead ?? head;
+				if (resume === null) {
+					needsHead = !freshHead;
+					break;
+				}
+				phase = "tail";
+				before = String(resume.cursor);
+				boundaryId = resume.boundary_id;
+				continue;
+			}
 			const tiedFullPage =
 				items.length >= ACTIVITY_LIMIT &&
 				items.every((a) => zonedIsoToIso(a.timestamp) === oldestIso);
@@ -2120,16 +2261,7 @@ export async function runActivities(
 					"Muse's activity log has more activities at one time than a page holds, or did not page back; nothing was checkpointed.",
 				);
 			}
-			if (resume !== null && pageIndex === 0) {
-				// Head re-read done (new items above); continue older activity
-				// from the checkpoint, skipping its boundary record if the
-				// inclusive cursor returns it again.
-				seen.add(resume.boundary_id);
-				before = String(resume.cursor);
-				resume = null;
-			} else {
-				before = next;
-			}
+			before = next;
 		}
 		if (unsafeTextCount(tally, ACTIVITIES) > 0)
 			throw unsafeTextFailure(tally, ACTIVITIES);
@@ -2137,34 +2269,38 @@ export async function runActivities(
 		await failStreams(ctx, [ACTIVITIES], error);
 		return;
 	}
-	if (pendingResume !== null) {
-		// Incomplete until the terminal page: the watermark does not move,
-		// the resume cursor is checkpointed, and the stream reports failure
-		// so no reader treats this partial walk as complete.
-		await ctx.emit({
-			type: "STATE",
-			stream: ACTIVITIES,
-			cursor: {
-				version: ACTIVITY_CURSOR_VERSION,
-				newest_timestamp: prior,
-				resume: pendingResume,
-			},
-		});
+	if (incomplete || needsHead) {
+		if (ranged || head === null) {
+			await deferStreams(ctx, [ACTIVITIES], "Some activity was not copied within this sync's page budget.");
+			return;
+		}
+		const cursor = {
+			version: ACTIVITY_CURSOR_VERSION,
+			newest_timestamp: prior,
+			activity_head: head,
+			...(resume ? { resume } : {}),
+			...(incomplete && phase === "head" && before && newHead
+				? { activity_head_gap: { cursor: before, head: newHead, matched } }
+				: {}),
+			...(incomplete && phase === "tail" && tailPages === 0
+				? { activity_tail_ready: true }
+				: {}),
+		};
+		await ctx.emit({ type: "STATE", stream: ACTIVITIES, cursor });
 		await deferStreams(
 			ctx,
 			[ACTIVITIES],
-			"Some older activity has not been copied yet and will continue on the next sync.",
-			{ from: priorActivityResume(ctx), read: seen.size, to: pendingResume },
+			"Some activity has not been copied yet and will continue on the next sync.",
+			{ from: ctx.state[ACTIVITIES] ?? null, read: seen.size, to: cursor },
 		);
 		return;
 	}
 	await ctx.emit({
 		type: "STATE",
 		stream: ACTIVITIES,
-		cursor: {
-			version: ACTIVITY_CURSOR_VERSION,
-			newest_timestamp: ranged ? prior : newest,
-		},
+		cursor: ranged && ctx.state[ACTIVITIES] !== undefined
+			? ctx.state[ACTIVITIES]
+			: { version: ACTIVITY_CURSOR_VERSION, newest_timestamp: ranged ? prior : newest },
 	});
 }
 
