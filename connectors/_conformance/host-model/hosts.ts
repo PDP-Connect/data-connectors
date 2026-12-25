@@ -22,6 +22,7 @@ import {
 	streamsCheckpointedBy,
 } from "./data-connect/checkpoint-commit-decision.ts";
 import { CollectionOutcome } from "./phone-outcome.mjs";
+import { checkServerMessages } from "./server-messages.ts";
 
 type Message<T extends EmittedMessage["type"]> = Extract<
 	EmittedMessage,
@@ -136,6 +137,7 @@ const desktopTakesGap = (gap: Loose): boolean =>
  * (`handleSkipResultMessage`) and which ends may commit (`handleDoneClose`).
  */
 function decideServer(run: SyncRun): Kept {
+	checkServerMessages(run);
 	const skips = ofType(run, "SKIP_RESULT");
 	const omissions: ReportedOmission[] = [];
 	for (const skip of skips) {

@@ -74,6 +74,62 @@
 			"sha256": "8875f4d996cd2bb65423f437a3e18b76b781a5a1aec7ca767b6dc96d562e55e9"
 		},
 		{
+			"host": "server",
+			"rule": "the form of a saved position",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "function validateStateMessage(",
+			"last": "}",
+			"sha256": "11388099b22bb7f5b7acc36e4c82caeb4e725ba7fdc0e54c5c674bbe37c60989"
+		},
+		{
+			"host": "server",
+			"rule": "the form of a notice",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "function validateSkipResultMessage(",
+			"last": "}",
+			"sha256": "dec0af887e7578e20129512d7016f2b275fdb4850488f17e036cf9b62b75a79b"
+		},
+		{
+			"host": "server",
+			"rule": "the form of a recovery hint",
+			"file": "reference-implementation/runtime/connector-gap-bounding.ts",
+			"first": "export function isValidRecoveryHintShape(",
+			"last": "}",
+			"sha256": "c2e24e2b785d4b9a1debd5ee495c054cf198fb7095bc3bae853d1aa6645fa878"
+		},
+		{
+			"host": "server",
+			"rule": "the actions of a recovery hint",
+			"file": "reference-implementation/runtime/connector-gap-bounding.ts",
+			"first": "export const RECOVERY_ACTIONS",
+			"last": "]);",
+			"sha256": "8d7e194d0ca7ddada4b9468ab933c7c6e12b499e891d6b5e7c99c8c22b94d2c9"
+		},
+		{
+			"host": "server",
+			"rule": "the form of a coverage report",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "function validateDetailCoverageMessage(",
+			"last": "}",
+			"sha256": "4f805ab69dba3d0536783a2765111b69e07394d294c9d7631a1800d86debdba6"
+		},
+		{
+			"host": "server",
+			"rule": "the keys of a coverage report",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "function validateCoverageKeySets(",
+			"last": "}",
+			"sha256": "51c5929e380bdbc5d896239a1c42e6c5839dcecca7e13bc87035913bcfd46a1a"
+		},
+		{
+			"host": "server",
+			"rule": "which streams may send a coverage report",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "function validateDetailCoverageAgainstManifest(",
+			"last": "}",
+			"sha256": "c38c73bb6deee3fcfb90666ca5b72d8c467b06025f4c2815fa64c98e72ef5542"
+		},
+		{
 			"host": "desktop",
 			"rule": "nothing of a failed sync is stored",
 			"file": "src-tauri/src/commands/pdpp_installed_connector.rs",
