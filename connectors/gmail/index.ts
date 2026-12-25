@@ -1128,6 +1128,28 @@ async function emitRejectedAttachmentGap(
 }
 
 /**
+ * Delete the row that an earlier version stored for this file under a wrong
+ * part number. Call it only once the file's own row is sent: a sync that stops
+ * in between, or a file that cannot be read now, then loses nothing.
+ */
+async function deleteMisnumberedRow(
+	deps: Pick<PerMessageDeps, "emitDelete">,
+	msg: FetchMessageObject,
+	stored: AttachmentRecord,
+): Promise<void> {
+	for (const [id, rightId] of misnumberedAttachmentIds(
+		msg.bodyStructure,
+		stored.message_id,
+	)) {
+		if (rightId !== stored.id) continue;
+		await deps.emitDelete?.("attachments", {
+			id,
+			message_received_at: stored.message_received_at,
+		});
+	}
+}
+
+/**
  * Emit this message's attachment records. Returns the reason an attachment
  * is still owed, or null when every one has a creditable outcome: hydrated,
  * or a DETAIL_GAP. An accepted too_large or deferred record has neither, and
@@ -1142,16 +1164,6 @@ async function emitAttachmentRecords(
 ): Promise<string | null> {
 	if (!deps.requested.has("attachments") || attachments.length === 0) {
 		return null;
-	}
-	// Rows an earlier version stored with another part's content.
-	for (const id of misnumberedAttachmentIds(
-		msg.bodyStructure,
-		String(msg.emailId),
-	).keys()) {
-		await deps.emitDelete?.("attachments", {
-			id,
-			message_received_at: attachments[0]?.message_received_at,
-		});
 	}
 	let owed: string | null = null;
 	const recoveredAttachmentGapIds =
@@ -1215,6 +1227,7 @@ async function emitAttachmentRecords(
 		if (!emitted || hydrated.hydration_status !== "hydrated") {
 			continue;
 		}
+		await deleteMisnumberedRow(deps, msg, hydrated);
 		const recoveredGaps = findRecoveredAttachmentDetailGaps(
 			deps.detailGaps,
 			hydrated,
@@ -3288,10 +3301,12 @@ async function settleServedAttachmentRecoveryAttempt(
 		attachmentCoverage?: AttachmentDetailCoverage;
 		detailGaps?: readonly DetailGapStartEntry[] | undefined;
 		emitProtocol: (msg: EmittedMessage) => Promise<void>;
+		emitDelete?: EmitRecordFn | undefined;
 		emitRecord: EmitRecordFn;
 	},
 	state: ServedAttachmentRecoveryState,
 	gap: DetailGapStartEntry,
+	message: FetchMessageObject,
 	hydration: AttachmentHydrationResult,
 ): Promise<void> {
 	const hydrated = hydration.record;
@@ -3374,6 +3389,7 @@ async function settleServedAttachmentRecoveryAttempt(
 	}
 	if (emitFailure && !gapEmitted) throw emitFailure.error;
 	if (emitted && hydrated.hydration_status === "hydrated") {
+		await deleteMisnumberedRow(deps, message, hydrated);
 		// `gap` itself does not match the record when it holds an old part number.
 		const recoveredGaps = new Set([
 			...findRecoveredAttachmentDetailGaps(
@@ -3456,6 +3472,7 @@ async function processServedAttachmentRecoveryGap(
 		attachmentCoverage?: AttachmentDetailCoverage;
 		detailGaps?: readonly DetailGapStartEntry[] | undefined;
 		emitProtocol: (msg: EmittedMessage) => Promise<void>;
+		emitDelete?: EmitRecordFn | undefined;
 		emitRecord: EmitRecordFn;
 		hydrateAttachment: HydrateAttachmentFn;
 		requested?: ReadonlyMap<string, StreamRequest>;
@@ -3579,7 +3596,13 @@ async function processServedAttachmentRecoveryGap(
 	});
 
 	const hydration = await deps.hydrateAttachment(loadedMessage, attachment);
-	await settleServedAttachmentRecoveryAttempt(deps, state, gap, hydration);
+	await settleServedAttachmentRecoveryAttempt(
+		deps,
+		state,
+		gap,
+		loadedMessage,
+		hydration,
+	);
 	return false;
 }
 
@@ -3589,6 +3612,7 @@ export async function recoverServedAttachmentGaps(
 		attachmentCoverage?: AttachmentDetailCoverage;
 		detailGaps?: readonly DetailGapStartEntry[] | undefined;
 		emitProtocol: (msg: EmittedMessage) => Promise<void>;
+		emitDelete?: EmitRecordFn | undefined;
 		emitRecord: EmitRecordFn;
 		hydrateAttachment: HydrateAttachmentFn;
 		requested?: ReadonlyMap<string, StreamRequest>;
@@ -3634,6 +3658,7 @@ export async function recoverServedAttachmentGaps(
 		detailGaps: deps.detailGaps,
 		emitProtocol: deps.emitProtocol,
 		emitRecord: deps.emitRecord,
+		emitDelete: deps.emitDelete,
 		hydrateAttachment: deps.hydrateAttachment,
 		...(deps.requested ? { requested: deps.requested } : {}),
 	};
@@ -3674,6 +3699,7 @@ async function recoverServedAttachmentGapsIfRequested(
 		attachmentCoverage: AttachmentDetailCoverage | undefined;
 		detailGaps: readonly DetailGapStartEntry[] | undefined;
 		emitProtocol: (msg: EmittedMessage) => Promise<void>;
+		emitDelete?: EmitRecordFn | undefined;
 		emitRecord: EmitRecordFn;
 		hydrateAttachment: HydrateAttachmentFn;
 		requested?: ReadonlyMap<string, StreamRequest>;
@@ -3690,6 +3716,7 @@ async function recoverServedAttachmentGapsIfRequested(
 		detailGaps: deps.detailGaps,
 		emitProtocol: deps.emitProtocol,
 		emitRecord: deps.emitRecord,
+		emitDelete: deps.emitDelete,
 		hydrateAttachment: deps.hydrateAttachment,
 		...(deps.requested ? { requested: deps.requested } : {}),
 		recoveredAttachmentGapIds: deps.recoveredAttachmentGapIds,
@@ -5309,6 +5336,7 @@ export async function runAllMailPasses(
 			detailGaps: deps.detailGaps,
 			emitProtocol: emit,
 			emitRecord: deps.emitRecord,
+			emitDelete: deps.emitDelete,
 			hydrateAttachment,
 			requested: deps.requested,
 			recoveredAttachmentGapIds,

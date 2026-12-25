@@ -995,6 +995,41 @@ test("files inside a forwarded e-mail are read from their own parts", async () =
 	);
 });
 
+test("a sync that stops anywhere while it renumbers files loses none, and the next one finishes", async () => {
+	const { protocol } = await withBlobStore(() =>
+		sync(mailbox([withForwardedFile(1)]), {}, ["attachments"]),
+	);
+	const sent = records(protocol, "attachments");
+	const apply = (stored: Map<string, unknown>, upTo: number) => {
+		for (const row of sent.slice(0, upTo)) {
+			if (row.op === "delete") stored.delete(row.key);
+			else stored.set(row.key, row.data.filename);
+		}
+	};
+	for (let stop = 0; stop <= sent.length; stop += 1) {
+		const stored = new Map<string, unknown>([
+			["e1:2.1.2", "ticket.pdf"],
+			["e1:2.1.3", "map.pdf"],
+		]);
+		apply(stored, stop);
+		assert.deepEqual(
+			[...new Set(stored.values())].sort(),
+			["map.pdf", "ticket.pdf"],
+			`stopped after ${stop}`,
+		);
+		// A stopped sync saves no position, so the next one sends all again.
+		apply(stored, sent.length);
+		assert.deepEqual([...stored.keys()].sort(), ["e1:2.2", "e1:2.3"]);
+	}
+});
+
+test("a file that cannot be read now keeps its row under the wrong part number", async () => {
+	const m = mailbox([withForwardedFile(1)]);
+	// Without a file store no file is read.
+	const r = await sync(m, {}, ["attachments"]);
+	assert.deepEqual(records(r.protocol, "attachments"), []);
+});
+
 test("a forwarded e-mail that is a file only has its file at part 1", () => {
 	const forwarded = (part: string, inner: MessageStructureObject) =>
 		({
@@ -1044,9 +1079,13 @@ test("a waiting retry under a wrong part number gets the right file", async () =
 		sync(m, read.state, ["attachments"], undefined, [gap]),
 	);
 	assert.deepEqual(m.control.downloads, ["2.3"]);
+	// The right row first, then the one under the wrong part number goes.
 	assert.deepEqual(
-		records(r.protocol, "attachments").map((x) => x.key),
-		["e1:2.3"],
+		records(r.protocol, "attachments").map((x) => [x.key, x.op]),
+		[
+			["e1:2.3", undefined],
+			["e1:2.1.3", "delete"],
+		],
 	);
 	assert.deepEqual(
 		(r.protocol as unknown as Loose[])
