@@ -298,13 +298,13 @@
 		{
 			"name": "current_activity",
 			"required": true,
-			"description": "Chase UI-visible account activity at scrape time. This mutable freshness stream can include pending rows and recently posted current-cycle rows from the signed-in Chase activity UI. It is not the settled QFX ledger; the charge may later post under a different amount or QFX FITID. A pending record without a UI id is deleted when Chase's own count of pending charges shows that it is gone, when the same purchase appears as posted, or when a complete transactions export reaches 31 days past the last day it was shown as pending. Until then it is kept, so it can stay for some time after the charge is gone. A record with a UI id is never deleted.",
+			"description": "Recent posted activity that the signed-in Chase activity UI shows at scrape time. A charge appears here once it has posted; pending charges are not collected. It is not the settled QFX ledger, and it holds only what the UI lists on the day of a sync. Pending records can remain from earlier versions of this connector; such a record without a UI id is deleted when a sync sees the same purchase and amount, pending or posted, within 31 days.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
 				"label": "Your current Chase activity",
-				"detail": "Pending and current-cycle activity visible in Chase's account UI. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
+				"detail": "Recent posted activity visible in Chase's account UI. Pending charges appear once they post. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -312,7 +312,7 @@
 				"properties": {
 					"id": {
 						"type": "string",
-						"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|date Chase shows|posted_date|amount as shown|description)}, with a number added for the second and later identical rows. A fallback-keyed pending record does not become the posted one: the posted row is a new record, and the pending record is deleted once the charge is known to be gone."
+						"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|date Chase shows|posted_date|amount as shown|description)}, with a number added for the second and later identical rows."
 					},
 					"account_id": {
 						"type": "string"
@@ -323,12 +323,12 @@
 					},
 					"status": {
 						"type": "string",
-						"description": "pending | posted | unknown"
+						"description": "posted | unknown. pending only on records from earlier versions of this connector."
 					},
 					"activity_date": {
 						"type": "string",
 						"format": "date",
-						"description": "The date Chase shows. Chase shows none for some pending rows; those carry the date of the first sync that saw them.",
+						"description": "The date Chase shows.",
 						"x_pdpp_role": "event-time"
 					},
 					"posted_date": {

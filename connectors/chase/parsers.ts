@@ -69,7 +69,6 @@ const MDS_BARE_AMOUNT_RE =
 	/,\s*([+-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})\s*(?=,\s*(?:(?:Posted|Completed|Pending)\s*,?)?\s*$|$)/gi;
 const ACTIVITY_DEBIT_WORD_RE = /\bwithdrawal\b|\bpurchase\b|\bdebit\b/i;
 const PENDING_RE = /\bpending\b/i;
-const PENDING_COUNT_RE = /^\s*pending\s*\((\d+)\)/i;
 const POSTED_RE = /\bposted\b|\bcompleted\b/i;
 const MONTH_DOT_RE = /\.$/;
 const DIGIT_RE = /\d/;
@@ -647,8 +646,9 @@ function parseMdsActivityDataValues(
 
 	if (status === "pending") {
 		// Chase's dashboard activity table renders pending authorizations with
-		// "Pending (N)" in the Date column and no per-row date.
-		activityDate = null;
+		// "Pending (N)" in the Date column and no per-row date. Use the fetch date
+		// as the UI-visible activity date while keeping status=pending.
+		activityDate = referenceDateIso;
 	} else if (DATE_MONTH_RE.test(`${first}, ${second}`)) {
 		activityDate = parseVisibleDate(`${first}, ${second}`, referenceDateIso);
 		descriptionStart = 2;
@@ -658,7 +658,7 @@ function parseMdsActivityDataValues(
 		status = activityDate ? "posted" : status;
 	}
 
-	if (!activityDate && status !== "pending") {
+	if (!activityDate) {
 		return null;
 	}
 
@@ -715,7 +715,7 @@ function hasParseableCurrentActivityDescendant(
 function currentActivityContent(row: CurrentActivityRow): string {
 	return [
 		row.status,
-		row.activity_date ?? "",
+		row.activity_date,
 		row.posted_date ?? "",
 		row.shown_amount_cents,
 		row.description.toLowerCase(),
@@ -837,55 +837,34 @@ export function parseCurrentActivityDom(
 	).rows;
 }
 
-/**
- * Whether the page proves that every pending charge was read: Chase labels them
- * "Pending (N)", and N were read. With no such label there is no proof, because
- * a page without its pending part looks the same as one with nothing pending.
- */
-function readEveryPendingRow(
-	pendingCounts: ReadonlySet<number>,
-	rows: readonly CurrentActivityRow[],
-): boolean {
-	const pending = rows.filter((row) => row.status === "pending").length;
-	return (
-		pendingCounts.size > 0 &&
-		[...pendingCounts].every((count) => count === pending)
-	);
-}
-
 export function parseCurrentActivityDomWithCoverage(
 	html: string,
 	referenceDateIso: string,
 	accountType: ChaseAccountType = "unknown",
-): {
-	pendingComplete: boolean;
-	rows: CurrentActivityRow[];
-	unreadableRows: number;
-} {
+): { rows: CurrentActivityRow[]; unreadableRows: number } {
 	const { document } = parseHTML(html);
 	const { add, rows } = currentActivityCollector();
-	const pendingCounts = new Set<number>();
-	const activityTables = new Set<Element | null>();
 	let unreadableRows = 0;
 	for (const el of document.querySelectorAll<HTMLElement>(
 		CURRENT_ACTIVITY_MDS_ROW_SELECTOR,
 	)) {
-		const raw = el.getAttribute("data-values") ?? "";
-		const pendingCount = PENDING_COUNT_RE.exec(raw)?.[1];
-		if (pendingCount) {
-			pendingCounts.add(Number(pendingCount));
-		}
 		const row = parseMdsCurrentActivityRow(el, referenceDateIso, accountType);
 		if (row) {
 			add(el, row);
-			activityTables.add(el.closest("table"));
 		} else {
-			const description = raw.slice(raw.indexOf(",") + 1);
-			if (/\p{L}/u.test(normalizeDescription(description))) unreadableRows++;
+			const raw = el.getAttribute("data-values") ?? "";
+			const [date = "", next = "", ...rest] = raw.split(",");
+			const description = /^\s*\d{4}\s*$/.test(next)
+				? rest.join(",")
+				: [next, ...rest].join(",");
+			if (
+				(PENDING_RE.test(date) || parseVisibleDate(date, referenceDateIso)) &&
+				/\p{L}/u.test(normalizeDescription(description))
+			)
+				unreadableRows++;
 		}
 	}
 
-	const undatedRows: Element[] = [];
 	for (const el of document.querySelectorAll<HTMLElement>(
 		CURRENT_ACTIVITY_SELECTOR,
 	)) {
@@ -903,28 +882,19 @@ export function parseCurrentActivityDomWithCoverage(
 		);
 		if (row) {
 			add(el, row);
-			activityTables.add(el.closest("table"));
 		} else if (
 			el.matches("tr") &&
 			!el.querySelector(CURRENT_ACTIVITY_SELECTOR)
 		) {
 			const text = normWhitespace(textOf(el));
-			if (!/\p{L}/u.test(normalizeDescription(text))) continue;
-			if (parseVisibleDate(text, referenceDateIso)) unreadableRows++;
-			else if (AMOUNT_RE.test(text)) undatedRows.push(el);
+			if (
+				parseVisibleDate(text, referenceDateIso) &&
+				/\p{L}/u.test(normalizeDescription(text))
+			)
+				unreadableRows++;
 		}
 	}
-	// An amount without a date is activity only in a table of activity. Account
-	// balances are in tables too.
-	unreadableRows += undatedRows.filter((el) =>
-		activityTables.has(el.closest("table")),
-	).length;
-	return {
-		pendingComplete:
-			unreadableRows === 0 && readEveryPendingRow(pendingCounts, rows),
-		rows,
-		unreadableRows,
-	};
+	return { rows, unreadableRows };
 }
 
 // ─── Statements DOM parsing ──────────────────────────────────────────────

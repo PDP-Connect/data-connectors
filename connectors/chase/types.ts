@@ -124,8 +124,7 @@ export interface QfxExtracted {
 export type CurrentActivityStatus = "pending" | "posted" | "unknown";
 
 export interface CurrentActivityRow {
-	/** Null when Chase shows no date, as for a pending row on the overview. */
-	activity_date: string | null;
+	activity_date: string;
 	/** Negative for money out, for every account type. */
 	amount_cents: number;
 	description: string;

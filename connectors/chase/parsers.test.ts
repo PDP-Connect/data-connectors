@@ -746,7 +746,7 @@ test("parseCurrentActivityDom: extracts Chase MDS dashboard rows from data-value
 	);
 	assert.deepEqual(
 		rows.map((r) => r.activity_date),
-		[null, "2026-05-14", "2026-05-14"],
+		["2026-05-15", "2026-05-14", "2026-05-14"],
 	);
 	assert.deepEqual(
 		rows.map((r) => r.posted_date),
@@ -851,7 +851,7 @@ test("parseCurrentActivityDom: pending counts are not amounts or debit signs", (
 		),
 		[
 			{
-				activity_date: null,
+				activity_date: "2026-05-15",
 				amount_cents: 15804,
 				description: "SYNTHETIC MERCHANT",
 				memo: null,
@@ -1030,38 +1030,6 @@ test("chooseActivity: offset bounds become UTC source dates", () => {
 		"2026-08-13T12:00:00Z",
 	);
 	assert.deepEqual(choice.dateRange, { from: "2026-02-28", to: "2026-03-31" });
-});
-
-test("an activity row whose date is neither a date nor Pending is unreadable", () => {
-	const unreadable = (rows: string) =>
-		parseCurrentActivityDomWithCoverage(
-			`<table>${rows}</table><table><tr><td>Total Checking (...0002)</td> <td>$1,234.00</td></tr></table>`,
-			"2026-05-15",
-		).unreadableRows;
-	const mds = (values: string) =>
-		`<tr class="mds-activity-table__row" data-values="${values}"></tr>`;
-	const posted = mds("May 14, 2026,GROCER,$20.00,");
-	assert.equal(unreadable(posted), 0, "a table of accounts is not activity");
-	assert.equal(
-		unreadable(posted + mds("Processing (2),FUEL STATION,$50.00,")),
-		1,
-	);
-	assert.equal(unreadable(posted + mds("Processing,FUEL STATION,,")), 1);
-	assert.equal(unreadable(posted + mds(",FUEL STATION,$50.00,")), 1);
-	assert.equal(unreadable(posted + mds(",,,")), 0, "an empty row");
-
-	const plain =
-		"<tr><td>May 14, 2026</td> <td>GROCER</td> <td>$20.00</td></tr>";
-	for (const word of ["Processing (2)", "Pending (2)"]) {
-		const row = `<tr><td>${word}</td> <td>FUEL STATION</td> <td>$50.00</td></tr>`;
-		assert.equal(unreadable(row + plain), 1, word);
-		assert.equal(unreadable(row + posted), 1, word);
-	}
-	assert.equal(
-		unreadable(`<tr><th>Date</th> <th>Description</th></tr>${plain}`),
-		0,
-		"a heading",
-	);
 });
 
 test("chooseActivity: a since-only scope closes at the deterministic run date", () => {
