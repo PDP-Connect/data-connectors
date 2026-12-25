@@ -566,7 +566,11 @@ test("collect: nutrition remains partial when the last advertised page is also o
 			listHtmlForPage: (pageNum) => pagedOrdersList(pageNum, 2, dateForPage),
 		}),
 		// The checkpoint a previous healthy run of this account emitted.
-		{ state: { orders: { checkpoint: "2026-07-01", read_to_end: true } } },
+		{
+			state: {
+				orders: { checkpoint: "2026-07-01", read_to_end: { nutrition: null } },
+			},
+		},
 	);
 
 	await hebConnector.collect(ctx);
@@ -583,7 +587,11 @@ test("collect: nutrition still fails when the resume boundary stops the walk bef
 			listHtml: "",
 			listHtmlForPage: (pageNum) => pagedOrdersList(pageNum, 3, dateForPage),
 		}),
-		{ state: { orders: { checkpoint: "2026-07-01", read_to_end: true } } },
+		{
+			state: {
+				orders: { checkpoint: "2026-07-01", read_to_end: { nutrition: null } },
+			},
+		},
 	);
 
 	await hebConnector.collect(ctx);
@@ -608,7 +616,12 @@ test("collect: a full refresh ignores the resume boundary and reads the whole or
 			}),
 			{
 				collectionMode: "full_refresh",
-				state: { orders: { checkpoint: "2026-07-01", read_to_end: true } },
+				state: {
+					orders: {
+						checkpoint: "2026-07-01",
+						read_to_end: { nutrition: null },
+					},
+				},
 			},
 		);
 
@@ -801,7 +814,8 @@ test("recorded source shape: first-page empty history completes all dependent st
 		findMessages(ctx.protocolMessages, "STATE")
 			.map((m) => m.stream)
 			.sort(),
-		["nutrition", "orders"],
+		// The orders position is saved again once nutrition was read.
+		["nutrition", "orders", "orders"],
 	);
 	assert.deepEqual(
 		findMessages(ctx.protocolMessages, "DETAIL_COVERAGE")
@@ -929,7 +943,8 @@ test("collect: an empty page is expected once every earlier order is past H-E-B'
 	const ctx = await collectEmptyPageAfterListedOrders("2020-01-15");
 	assert.deepEqual(
 		findMessages(ctx.protocolMessages, "STATE").map((m) => m.stream),
-		["orders"],
+		// Saved again once nutrition was read.
+		["orders", "orders"],
 	);
 });
 

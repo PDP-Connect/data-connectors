@@ -77,7 +77,13 @@ function sitePage(site: Site, visits: string[]): Page {
 		goto: async (target: string) => {
 			visits.push(target);
 			url = target;
-			const answer = site[Number(new URL(target).searchParams.get("page")) - 1];
+			const page = new URL(target).searchParams.get("page");
+			// An order's own page: this site does not show its items.
+			if (page === null) {
+				content = html("Unavailable");
+				return { ok: () => false };
+			}
+			const answer = site[Number(page) - 1];
 			assert.notEqual(answer, undefined, `unexpected page: ${target}`);
 			content = typeof answer === "string" ? answer : html("Unavailable");
 			return { ok: () => typeof answer === "string" };
@@ -92,10 +98,15 @@ async function run(
 	site: Site,
 	overrides: Partial<BrowserCollectContext> = {},
 	streams = ["orders"],
+	/** The start date chosen for every stream. */
+	since?: string,
 ) {
 	const harness = makeRecordingEmit(validateRecord);
 	const failedReads: Array<{ stream: string; reason: unknown }> = [];
 	const visits: string[] = [];
+	const chosen = streams.map((name) =>
+		since ? { name, time_range: { since } } : { name },
+	);
 	let thrown: unknown = null;
 	const realSetTimeout = globalThis.setTimeout;
 	globalThis.setTimeout = ((callback: () => void) => {
@@ -123,8 +134,8 @@ async function run(
 				});
 			},
 			requestDetailGapPage: async () => [],
-			requested: new Map(streams.map((name) => [name, { name }])),
-			scope: { streams: streams.map((name) => ({ name })) },
+			requested: new Map(chosen.map((stream) => [stream.name, stream])),
+			scope: { streams: chosen },
 			sendInteraction: () => Promise.reject(new Error("not expected")),
 			state: {},
 			...overrides,
@@ -152,7 +163,15 @@ async function run(
 		orderIds: harness.emitted
 			.filter((r) => r.stream === "orders")
 			.map((r) => r.data.id),
-		pagesRead: visits.map((v) => Number(new URL(v).searchParams.get("page"))),
+		/** Orders whose own page was opened for its items. */
+		itemsAskedFor: new Set(
+			visits
+				.filter((v) => !v.includes("page="))
+				.map((v) => new URL(v).pathname.split("/").at(-1)),
+		),
+		pagesRead: visits
+			.filter((v) => v.includes("page="))
+			.map((v) => Number(new URL(v).searchParams.get("page"))),
 		saved: of("STATE").map((m) => m.stream),
 		skips: of("SKIP_RESULT"),
 		thrown,
@@ -167,7 +186,7 @@ function assertComplete(outcome: Outcome, orders: string[]): void {
 	assert.deepEqual(outcome.skips, []);
 	assert.deepEqual(outcome.orderIds, orders);
 	assert.deepEqual(outcome.saved, ["orders"]);
-	assert.equal(outcome.cursor?.read_to_end, true);
+	assert.deepEqual(outcome.cursor?.read_to_end, { orders: null });
 	assert.deepEqual(outcome.coverage, [
 		["orders", orders.length, orders.length],
 	]);
@@ -303,7 +322,7 @@ test("a list that shrinks to empty is not complete", async () => {
 			state: {
 				orders: {
 					checkpoint: new Date().toISOString().slice(0, 10),
-					read_to_end: true,
+					read_to_end: { orders: null },
 				},
 			},
 		}),
@@ -405,6 +424,60 @@ test("an order withheld by the date range arrives once the range includes it", a
 		state: { orders: before.cursor },
 	});
 	assertComplete(after, [A]);
+});
+
+/** Like the runtime, withholds the orders before `since`. */
+const from = (since: string) => {
+	const isRecordSelected = (_stream: string, data: Record<string, unknown>) =>
+		String(data.order_date) >= since;
+	return { isRecordSelected };
+};
+
+test("older orders arrive after the start date is moved back or removed", async () => {
+	const site = [
+		listPage(1, 3, order(A)),
+		listPage(2, 3, order(B, OLD)),
+		listPage(3, 3, order(C, "Jan 2, 2024")),
+	];
+	const recent = await run(site, from("2026-01-01"), ["orders"], "2026-01-01");
+	assert.deepEqual(recent.pagesRead, [1, 2, 3]);
+	const state = { orders: recent.cursor };
+
+	// The same or a later start date asks for nothing new: stop early.
+	for (const since of ["2026-01-01", "2026-02-01T00:00:00Z"]) {
+		const same = await run(site, { state }, ["orders"], since);
+		assert.deepEqual(same.pagesRead, [1, 2]);
+	}
+	const earlier = await run(
+		site,
+		{ ...from("2024-01-03"), state },
+		["orders"],
+		"2024-01-03",
+	);
+	assert.deepEqual(earlier.pagesRead, [1, 2, 3]);
+	const all = await run(site, { state });
+	assert.deepEqual(all.pagesRead, [1, 2, 3]);
+	assert.ok([B, C].every((id) => all.orderIds.includes(id)));
+	assert.deepEqual(all.cursor?.read_to_end, { orders: null });
+});
+
+test("items that are switched on later are read for the older orders too", async () => {
+	const orders = await run(THREE_PAGES);
+	const items = await run(THREE_PAGES, { state: { orders: orders.cursor } }, [
+		"orders",
+		"order_items",
+	]);
+	assert.deepEqual(
+		[A, B, C].filter((id) => !items.itemsAskedFor.has(id)),
+		[],
+	);
+});
+
+test("a list that gets shorter during the read is all we could see", async () => {
+	assertAllWeCouldSee(
+		await run([listPage(1, 3, order(A)), listPage(2, 2, order(B, OLD))]),
+		"2024-01-05",
+	);
 });
 
 test("an account without orders completes its items too", async () => {

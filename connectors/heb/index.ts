@@ -38,6 +38,7 @@ import {
 	type ProbeSessionArgs,
 	politeDelay,
 	runConnector,
+	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type FingerprintCursor,
@@ -2336,6 +2337,9 @@ export async function runForwardScan(
 	// list/item records and two DETAIL_GAPs for one logical order (S5).
 	const seenOrderIds = new Set<string>();
 	let stoppedAtBoundary = false;
+	// The highest last page H-E-B named. A list that ends before it became
+	// shorter during the read, so an order can have moved to a page already read.
+	let highestLastPage = 0;
 	const everyPageAnswered = () =>
 		pages.every((read) => read.responseSucceeded === true);
 	// Walk until the list itself ends (advertised max page, terminal page, or
@@ -2360,6 +2364,7 @@ export async function runForwardScan(
 			// shared page to any order-detail URL (fix for the item-enriched scan
 			// silently truncating after page 1: detail HTML has no pagination nav).
 			const { maxPage, orders } = listPage;
+			highestLastPage = Math.max(highestLastPage, maxPage);
 			sourceReportedEmpty =
 				pageNum === 1 && listPage.sourceReportedEmpty === true;
 			pages.push(listPage.evidence);
@@ -2411,7 +2416,11 @@ export async function runForwardScan(
 				// (`loadListPage` then sets `maxPage` to this page): that is no proof.
 				if (sourceReportedEmpty) {
 					end = { kind: "proven", proof: "empty_state" };
-				} else if (listPage.isLastPage && everyPageAnswered()) {
+				} else if (
+					listPage.isLastPage &&
+					pageNum === highestLastPage &&
+					everyPageAnswered()
+				) {
 					end = { kind: "proven", proof: "end_signal" };
 				}
 				return false;
@@ -2653,6 +2662,43 @@ async function loadListPage(
 	});
 }
 
+const ORDER_DERIVED_STREAMS = ["orders", "order_items", "nutrition"] as const;
+
+/** Those of `streams` that this sync sends, each with its start date. A stream
+ *  limited to named records is left out: it does not send every order. */
+function startDates(
+	requested: ReadonlyMap<string, StreamScope>,
+	streams: readonly string[],
+): Record<string, string | null> {
+	return Object.fromEntries(
+		streams.flatMap((stream) => {
+			const scope = requested.get(stream);
+			return scope && !scope.resources
+				? [[stream, scope.time_range?.since ?? null]]
+				: [];
+		}),
+	);
+}
+
+/** True when the read that saved `readToEnd` sent all that is asked for now:
+ *  each stream, from the same start date or an earlier one. */
+function wasReadToEnd(
+	readToEnd: OrdersStateShape["read_to_end"],
+	requested: ReadonlyMap<string, StreamScope>,
+): boolean {
+	return ORDER_DERIVED_STREAMS.every((stream) => {
+		const scope = requested.get(stream);
+		if (!scope) return true;
+		const readFrom = readToEnd?.[stream];
+		if (readFrom === undefined) return false;
+		const since = scope.time_range?.since;
+		return (
+			readFrom === null ||
+			(since !== undefined && Date.parse(since) >= Date.parse(readFrom))
+		);
+	});
+}
+
 /** Build the next `orders` STATE cursor from this run's newest order_date
  *  (falling back to the prior checkpoint when no order was seen) and the
  *  fingerprint cursor, if any.
@@ -2672,6 +2718,7 @@ export function buildOrdersStateCursor(
 	newestOrderDate: string | null,
 	ordersState: OrdersStateShape,
 	ordersFingerprintCursor: FingerprintCursor | undefined,
+	readToEnd: Record<string, string | null>,
 	truncated = false,
 ): OrdersStateShape {
 	const nextCheckpoint = truncated
@@ -2679,7 +2726,7 @@ export function buildOrdersStateCursor(
 		: (newestOrderDate ?? ordersState.checkpoint);
 	const cursor: OrdersStateShape = {
 		...(nextCheckpoint === undefined ? {} : { checkpoint: nextCheckpoint }),
-		read_to_end: true,
+		read_to_end: readToEnd,
 	};
 	if (ordersFingerprintCursor && ordersFingerprintCursor.size() > 0) {
 		cursor.fingerprints = ordersFingerprintCursor.toState();
@@ -2729,9 +2776,11 @@ export async function emitOrdersCoverage(
 export interface OrdersStateShape {
 	checkpoint?: string;
 	fingerprints?: Record<string, string>;
-	/** Set when H-E-B showed the end of the list this position covers. Only
-	 *  such a position lets a later sync stop at orders it already has. */
-	read_to_end?: boolean;
+	/** Set when H-E-B showed the end of the list this position covers: the
+	 *  streams that read sent, each with its start date (null: from the first
+	 *  order on). A later sync may stop at orders it already has only if that
+	 *  read sent all that is asked for now. */
+	read_to_end?: Record<string, string | null>;
 }
 
 /**
@@ -3269,9 +3318,11 @@ export const hebConnector: BrowserConnectorConfig = {
 		const ordersState = (state.orders ?? {}) as OrdersStateShape;
 		// An explicit full refresh ignores the resume checkpoint and walks the
 		// whole order history. So does a sync whose saved position does not come
-		// from a proven read: it would hide the orders that read never reached.
+		// from a proven read of all that is asked for now: it would hide the orders
+		// that read did not reach or did not send.
 		const boundary =
-			collectionMode === "full_refresh" || ordersState.read_to_end !== true
+			collectionMode === "full_refresh" ||
+			!wasReadToEnd(ordersState.read_to_end, requested)
 				? null
 				: resumeBoundary(ordersState.checkpoint);
 		// This connection's own record that H-E-B has listed orders for this
@@ -3440,6 +3491,17 @@ export const hebConnector: BrowserConnectorConfig = {
 		const listComplete = scan.end.kind === "proven" && readFailure === null;
 		deps.emptyOrderHistoryProven = scan.sourceReportedEmpty;
 		deps.inventoryEvidence = scan.evidence;
+		const ordersPosition = (streams: readonly string[]) => ({
+			type: "STATE" as const,
+			stream: "orders",
+			cursor: buildOrdersStateCursor(
+				scan.newestOrderDate,
+				ordersState,
+				ordersFingerprintCursor,
+				startDates(requested, streams),
+				scan.truncated,
+			),
+		});
 		if (wantsOrders) {
 			if (readFailure !== null) {
 				await reportReadFailure(
@@ -3450,16 +3512,7 @@ export const hebConnector: BrowserConnectorConfig = {
 					{ source_reason: readFailure },
 				);
 			} else if (listComplete) {
-				await emit({
-					type: "STATE",
-					stream: "orders",
-					cursor: buildOrdersStateCursor(
-						scan.newestOrderDate,
-						ordersState,
-						ordersFingerprintCursor,
-						scan.truncated,
-					),
-				});
+				await emit(ordersPosition(["orders", "order_items"]));
 				if (ordersCoverage) await emitOrdersCoverage(deps, ordersCoverage);
 			} else {
 				await emitUnprovenOrders(
@@ -3491,6 +3544,10 @@ export const hebConnector: BrowserConnectorConfig = {
 					reportStreamFailure,
 				},
 			);
+			// A product page that failed to load is read again only if the next
+			// sync meets its order again.
+			if (wantsOrders && listComplete && readFailures === 0)
+				await emit(ordersPosition(ORDER_DERIVED_STREAMS));
 			const itemCountShort = itemCountTallies
 				? summarizeItemCounts(itemCountTallies).short > 0
 				: false;

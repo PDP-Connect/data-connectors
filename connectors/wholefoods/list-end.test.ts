@@ -66,11 +66,10 @@ interface Site {
 	search: Array<string | number>;
 }
 
-function sitePage({
-	details = detail,
-	product = PRODUCT_WITH_PANEL,
-	search,
-}: Site): Page {
+function sitePage(
+	{ details = detail, product = PRODUCT_WITH_PANEL, search }: Site,
+	pagesRead: number[],
+): Page {
 	let html = "";
 	let url = "";
 	return {
@@ -86,7 +85,9 @@ function sitePage({
 				html = product;
 				return null;
 			}
-			const answer = search[Number(searchParams.get("page") ?? "1") - 1];
+			const pageNum = Number(searchParams.get("page") ?? "1");
+			pagesRead.push(pageNum);
+			const answer = search[pageNum - 1];
 			assert.notEqual(answer, undefined, `unexpected page: ${target}`);
 			if (typeof answer === "number") {
 				html = "<html><body>Something went wrong</body></html>";
@@ -105,12 +106,13 @@ type Skip = Extract<EmittedMessage, { type: "SKIP_RESULT" }>;
 async function run(site: Site, streams = ALL, state: object = {}) {
 	const harness = makeRecordingEmit(validateRecord);
 	const failedReads: string[] = [];
+	const pagesRead: number[] = [];
 	let thrown: unknown = null;
 	try {
 		await collectOrders({
 			emit: harness.emit,
 			emitRecord: harness.emitRecord,
-			page: sitePage(site),
+			page: sitePage(site, pagesRead),
 			progress: async () => {},
 			reportStreamFailure: async (stream) => {
 				failedReads.push(stream);
@@ -132,6 +134,7 @@ async function run(site: Site, streams = ALL, state: object = {}) {
 		orderIds: harness.emitted
 			.filter((r) => r.stream === "orders")
 			.map((r) => r.data.id),
+		pagesRead,
 		/** Streams that saved a position: the runtime's "this one finished". */
 		saved: of("STATE").map((m) => m.stream),
 		skips: of("SKIP_RESULT") as Skip[],
@@ -427,4 +430,40 @@ test("the second sync of an unchanged list sends no order again and still comple
 		second.coverage.map((m) => [m.considered, m.covered]),
 		[[2, 2]],
 	);
+});
+
+const C = "333-3333333-3333333";
+const ROW_C = row(C, "May 8, 2024");
+
+test("a list whose total changes during the read is all we could see", async () => {
+	const outcome = await run({
+		search: [
+			searchPage(summary(3), ROW_A, pagination(1, nextLink(2))),
+			// One order left the list, and the next one moved to page 1.
+			searchPage(summary(2), ROW_C, pagination(2, DISABLED_NEXT)),
+		],
+	});
+	assertAllWeCouldSee(outcome, "2024-05-08");
+	assert.deepEqual(outcome.orderIds, [A, C]);
+});
+
+test("pages that can go on for ever are a failed read", async () => {
+	const unreadable = searchPage(
+		ROW_WITHOUT_ORDER_ID,
+		pagination(null, nextLink(2)),
+	);
+	const byTurns = [ROW_A, ROW_B].map((orderRow) =>
+		searchPage(orderRow, pagination(null, nextLink(2))),
+	);
+	for (const pages of [[unreadable], byTurns]) {
+		// More pages than the read may ask for; the site fails after them.
+		const search = Array.from(
+			{ length: 6 },
+			(_, index) => pages[index % pages.length] ?? "",
+		);
+		const outcome = await run({ search });
+		assertFailedRead(outcome);
+		// It stops at the first page that shows nothing new.
+		assert.equal(outcome.pagesRead.length, pages.length === 1 ? 1 : 3);
+	}
 });

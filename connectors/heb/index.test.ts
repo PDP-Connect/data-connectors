@@ -3577,6 +3577,7 @@ test("buildOrdersStateCursor: a truncated scan must not advance the orders check
 		"2026-07-14",
 		priorState,
 		undefined,
+		{ orders: null },
 		true,
 	);
 	assert.equal(
@@ -3589,6 +3590,7 @@ test("buildOrdersStateCursor: a truncated scan must not advance the orders check
 		"2026-07-14",
 		priorState,
 		undefined,
+		{ orders: null },
 		false,
 	);
 	assert.equal(

@@ -389,7 +389,9 @@ async function walkSearchPages(
 ): Promise<ProvenListEnd> {
 	const maxPages = options.maxPages ?? Number.POSITIVE_INFINITY;
 	const seen = new Set<string>();
-	let previousRowSignature: string | null = null;
+	const readPages = new Set<string>();
+	let firstTotal: number | null = null;
+	let totalChanged = false;
 	// A saved page number is only the position in the previous view. Orders
 	// can be removed as well as added, so neither a head read nor the final
 	// page proves that a skipped middle was covered. Start at the head and
@@ -424,6 +426,10 @@ async function walkSearchPages(
 			stubs: pageStubs,
 		} = searchPage;
 		unreadableRows += searchPage.unreadableRows;
+		firstTotal ??= searchPage.statedOrderTotal;
+		totalChanged ||=
+			searchPage.statedOrderTotal !== null &&
+			searchPage.statedOrderTotal !== firstTotal;
 		if (
 			pageStubs.length === 0 &&
 			searchPage.unreadableRows === 0 &&
@@ -444,7 +450,7 @@ async function walkSearchPages(
 			);
 		if (selectedPage !== null && selectedPage < pageNum)
 			throw servedOtherPage();
-		if (rowSignature && rowSignature === previousRowSignature) {
+		if (rowSignature && readPages.has(rowSignature)) {
 			throw new OrderEnumerationUnprovenError(
 				"Whole Foods order pagination repeated a page",
 			);
@@ -493,9 +499,22 @@ async function walkSearchPages(
 					`Whole Foods order search showed ${unreadableRows} row(s) without a readable order number`,
 				);
 			}
+			// An order that left or joined the list during the read moves others
+			// between the pages, and one of them can be on no page that was read.
+			if (totalChanged) {
+				throw noOrderListEnd(
+					"Whole Foods order search changed its stated number of orders during the read",
+				);
+			}
 			return proveSearchEnd(searchPage, pageNum, stubs.length);
 		}
-		previousRowSignature = rowSignature;
+		// Nothing shows that the next request would reach another page.
+		if (pageStubs.length === 0 && selectedPage === null) {
+			throw new OrderEnumerationUnprovenError(
+				"Whole Foods order search showed a page without a readable order or a page number",
+			);
+		}
+		if (rowSignature) readPages.add(rowSignature);
 		pageNum += 1;
 		await politeDelay(POLITE_DELAY_MS);
 	}
