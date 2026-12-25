@@ -779,6 +779,27 @@ async function settleMissing(
 		: { fingerprints };
 }
 
+/**
+ * What a list with an unreadable row saves: it settles nothing, so a record that
+ * was already missing keeps its date unless this list names it.
+ */
+function keepMissing(
+	cursor: FingerprintCursor,
+	prior: unknown,
+	listedIds: readonly string[],
+): ListedCheckpoint {
+	const listed = new Set(listedIds);
+	const missing = Object.entries(
+		(prior as Partial<ListedCheckpoint> | undefined)?.missing_since ?? {},
+	).filter(([id]) => !listed.has(id));
+	return {
+		fingerprints: cursor.toState(),
+		...(missing.length > 0
+			? { missing_since: Object.fromEntries(missing) }
+			: {}),
+	};
+}
+
 async function checkpointScopedRows(
 	ctx: BudgetCtx,
 	stream: string,
@@ -1885,18 +1906,23 @@ async function collectPayeeLocations(
 			await trackAndEmit("payee_locations", record);
 		}
 	}
+	const prior = (
+		state.payee_locations as Record<string, unknown> | undefined
+	)?.[budgetId];
 	const listed =
 		covered === res.data.payee_locations.length
 			? await settleMissing(
 					"payee_locations",
 					cursor,
-					(state.payee_locations as Record<string, unknown> | undefined)?.[
-						budgetId
-					],
+					prior,
 					emit,
 					trackAndEmit,
 				)
-			: { fingerprints: cursor.toState() };
+			: keepMissing(
+					cursor,
+					prior,
+					res.data.payee_locations.map((loc) => loc.id),
+				);
 	const payeeLocsState =
 		(newState.payee_locations as
 			| Record<string, Partial<ListedCheckpoint>>
@@ -2906,19 +2932,26 @@ export async function emitBudgetsStream(
 			covered,
 		},
 	);
-	const sameUser = userId !== undefined && prior?.user_id === userId;
-	// Another user's budgets are not in this list, and that says nothing about
-	// them: forget them without deleting them.
-	if (!sameUser) cursor.dropUnseenIds();
-	const listed =
-		sameUser && covered === budgets.length
-			? await settleMissing("budgets", cursor, prior, emit, trackAndEmit)
-			: { fingerprints: cursor.toState() };
-	const budgetsCursor = {
-		fetched_at: nowIso(),
-		...(userId === undefined ? {} : { user_id: userId }),
-		...listed,
+	const settle = async (): Promise<object> => {
+		// Whose budgets these are is unknown: this list settles nothing.
+		if (userId === undefined && prior?.user_id !== undefined) return prior;
+		const sameUser = userId !== undefined && prior?.user_id === userId;
+		// Another user's budgets are not in this list, and that says nothing about
+		// them: forget them without deleting them.
+		if (!sameUser) cursor.dropUnseenIds();
+		const user = userId === undefined ? {} : { user_id: userId };
+		if (!sameUser) return { ...user, fingerprints: cursor.toState() };
+		const listed =
+			covered === budgets.length
+				? await settleMissing("budgets", cursor, prior, emit, trackAndEmit)
+				: keepMissing(
+						cursor,
+						prior,
+						budgets.map((b) => b.id),
+					);
+		return { ...user, ...listed };
 	};
+	const budgetsCursor = { ...(await settle()), fetched_at: nowIso() };
 	await emit({ type: "STATE", stream: "budgets", cursor: budgetsCursor });
 	newState.budgets = budgetsCursor;
 }
@@ -3176,18 +3209,30 @@ export async function ynabCollect(
 	});
 
 	if (requested.has("budgets")) {
-		const user = await request<YnabUserResponse>("/user", token, {}, progress, {
-			stream: "budgets",
-			phase: "fetch",
-			cursor_present: false,
-		});
+		// The user is only needed to tell a deleted budget from another user's.
+		let userId: string | undefined;
+		try {
+			const user = await request<YnabUserResponse>(
+				"/user",
+				token,
+				{},
+				progress,
+				{ stream: "budgets", phase: "fetch", cursor_present: false },
+			);
+			userId = user.data?.user?.id;
+		} catch {
+			await runProgress(
+				"YNAB did not say whose budgets these are. Budgets that are no longer listed are kept until it does",
+				{ stream: "budgets" },
+			);
+		}
 		await emitBudgetsStream({
 			budgets,
 			state,
 			newState,
 			emit,
 			trackAndEmit,
-			userId: user.data?.user?.id,
+			userId,
 		});
 	}
 

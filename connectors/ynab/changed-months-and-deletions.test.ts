@@ -30,8 +30,10 @@ interface Script {
 	changedMonths?: string[];
 	locations?: Record<string, unknown>[];
 	months?: string[];
-	/** The YNAB user the access token belongs to. */
-	user?: string;
+	/** Every budget in the list has a name that cannot be read. */
+	unreadableBudgets?: true;
+	/** The YNAB user the access token belongs to; null: YNAB does not say. */
+	user?: string | null;
 }
 
 function month(date: string): Record<string, unknown> {
@@ -92,6 +94,7 @@ async function sync(
 }> {
 	const messages: EmittedMessage[] = [];
 	const monthsRead: string[] = [];
+	const said: string[] = [];
 	const emit = (message: EmittedMessage): Promise<void> => {
 		messages.push(message);
 		return Promise.resolve();
@@ -111,6 +114,9 @@ async function sync(
 		_token: string,
 		options?: { knowledge?: number },
 	): Promise<T> => {
+		if (path === "/user" && script.user === null) {
+			return Promise.reject(new Error("ynab_http_error 503"));
+		}
 		const data = answer(path, options?.knowledge !== undefined);
 		return Promise.resolve({ data } as T);
 	};
@@ -120,7 +126,7 @@ async function sync(
 			return {
 				budgets: (script.budgets ?? [BUDGET]).map((id) => ({
 					id,
-					name: "Household",
+					name: script.unreadableBudgets ? 7 : "Household",
 				})),
 			};
 		}
@@ -146,7 +152,10 @@ async function sync(
 			emit,
 			emitRecord: wire.emit,
 			isRecordSelected: wire.isSelected,
-			progress: () => Promise.resolve(),
+			progress: (message: string) => {
+				said.push(message);
+				return Promise.resolve();
+			},
 			requested,
 			state,
 		} as unknown as CollectContext,
@@ -163,9 +172,12 @@ async function sync(
 				: [],
 		),
 		monthsRead,
-		said: messages.flatMap((message) =>
-			message.type === "PROGRESS" ? [message.message] : [],
-		),
+		said: [
+			...said,
+			...messages.flatMap((message) =>
+				message.type === "PROGRESS" ? [message.message] : [],
+			),
+		],
 		state: next,
 	};
 }
@@ -329,4 +341,42 @@ test("budgets: a token of another YNAB user deletes nothing", async () => {
 	);
 	const twice = await sync(["budgets"], { budgets: [BUDGET] }, once.state);
 	assert.deepEqual([once.deleted, twice.deleted], [[], []]);
+});
+
+const unreadableLists: [string, (ids: string[]) => Script, Script][] = [
+	[
+		"payee_locations",
+		(ids: string[]) => ({ locations: ids.map(location) }),
+		{ locations: [{ ...location(KEPT), payee_id: 7 }] },
+	],
+	[
+		"budgets",
+		(ids: string[]) => ({ budgets: ids }),
+		{ budgets: [KEPT], unreadableBudgets: true },
+	],
+];
+for (const [stream, listed, broken] of unreadableLists) {
+	test(`${stream}: an unreadable row does not start the count of a missing row again`, async () => {
+		const first = await sync([stream], listed([KEPT, GONE]));
+		const missing = await sync([stream], listed([KEPT]), first.state);
+		const unreadable = await sync([stream], broken, missing.state);
+		assert.deepEqual([missing.deleted, unreadable.deleted], [[], []]);
+		const agreed = await sync([stream], listed([KEPT]), unreadable.state);
+		assert.deepEqual(agreed.deleted, [`${stream} ${GONE}`]);
+	});
+}
+
+test("budgets: a sync where YNAB does not name its user goes on and deletes nothing", async () => {
+	const first = await sync(["budgets"], { budgets: [KEPT, GONE] });
+	const missing = await sync(["budgets"], { budgets: [KEPT] }, first.state);
+	const unnamed = await sync(
+		["budgets", "payee_locations"],
+		{ budgets: [KEPT], locations: [location(CATEGORY)], user: null },
+		missing.state,
+	);
+	assert.deepEqual(unnamed.deleted, []);
+	assert.ok("payee_locations" in unnamed.state, "the other data is read");
+	assert.ok(unnamed.said.some((message) => message.includes("whose budgets")));
+	const named = await sync(["budgets"], { budgets: [KEPT] }, unnamed.state);
+	assert.deepEqual(named.deleted, [`budgets ${GONE}`]);
 });
