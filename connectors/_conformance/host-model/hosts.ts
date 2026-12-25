@@ -69,8 +69,16 @@ export interface Host {
 	tellsMode: boolean;
 	/** Whether a requested full refresh still receives the saved position. */
 	fullRefreshGetsState: boolean;
-	/** Whether a DETAIL_GAP is remembered and handed to the next sync. */
-	remembersGaps: boolean;
+	/**
+	 * Whether a sync with no saved position is a full refresh to the connector.
+	 * On the server that holds when the owner starts it, not the schedule.
+	 */
+	firstSyncIsFullRefresh: boolean;
+	/**
+	 * The DETAIL_GAP reasons this host remembers. The runtime derives the same
+	 * set from START to decide what `itemNotRead` sends.
+	 */
+	storedGapReasons: ReadonlySet<string>;
 	decide: (run: SyncRun) => Kept;
 }
 
@@ -91,12 +99,14 @@ const staged = (run: SyncRun): string[] => [
 	...new Set(ofType(run, "STATE").map((m) => m.stream)),
 ];
 
-/** The gap reasons the server accepts (`RETRYABLE_DETAIL_GAP_REASONS`). */
-const RETRYABLE_GAP_REASONS: ReadonlySet<unknown> = new Set([
+/** The gap reasons the server accepts: `RETRYABLE_DETAIL_GAP_REASONS` and the permanent one. */
+const PERMANENT_GAP_REASON = "source_unrepresentable";
+const SERVER_GAP_REASONS: ReadonlySet<unknown> & ReadonlySet<string> = new Set([
 	"rate_limited",
 	"retry_exhausted",
 	"temporary_unavailable",
 	"upstream_pressure",
+	PERMANENT_GAP_REASON,
 ]);
 
 type Loose = Record<string, unknown>;
@@ -104,9 +114,8 @@ type Loose = Record<string, unknown>;
 /** `validateDetailGapClassification`: any other gap ends the sync as failed. */
 const serverTakesGap = (gap: Loose): boolean =>
 	gap.status === "pending" &&
-	(gap.retryable === true
-		? RETRYABLE_GAP_REASONS.has(gap.reason)
-		: gap.retryable === false && gap.reason === "source_unrepresentable");
+	SERVER_GAP_REASONS.has(gap.reason) &&
+	gap.retryable === (gap.reason !== PERMANENT_GAP_REASON);
 
 /** A permanent gap is stored and never served again: nothing more will come. */
 const isOpen = (gap: object): boolean => (gap as Loose).retryable !== false;
@@ -138,14 +147,18 @@ function decideServer(run: SyncRun): Kept {
 		else if (skip.continuation == null)
 			omissions.push({ source: "retryable_skip", stream });
 	}
-	const certifiedStreamFailure =
-		run.done.code === "stream_collection_failed" &&
-		skips.some((s) => s.stream && s.reason === "stream_collection_failed");
+	// After a reported stream failure only a failed end with the same code is
+	// accepted; the server refuses any other end, also a succeeded one.
+	const acceptedEnd = skips.some(
+		(s) => s.stream && s.reason === "stream_collection_failed",
+	)
+		? run.done.status === "failed" &&
+			run.done.code === "stream_collection_failed"
+		: run.done.status === "succeeded";
 	const refused = ofType(run, "DETAIL_GAP").some(
 		(gap) => !serverTakesGap({ ...gap }),
 	);
-	if (refused || (run.done.status !== "succeeded" && !certifiedStreamFailure))
-		return { ...NOTHING, rows: true };
+	if (refused || !acceptedEnd) return { ...NOTHING, rows: true };
 
 	const reports = ofType(run, "DETAIL_COVERAGE");
 	const coverageByStateStream = new Map<string, CoverageReport[]>();
@@ -276,7 +289,8 @@ export const server: Host = {
 	carriesDeletions: true,
 	tellsMode: true,
 	fullRefreshGetsState: true,
-	remembersGaps: true,
+	firstSyncIsFullRefresh: true,
+	storedGapReasons: SERVER_GAP_REASONS,
 	decide: decideServer,
 };
 
@@ -285,7 +299,8 @@ export const desktop: Host = {
 	carriesDeletions: true,
 	tellsMode: true,
 	fullRefreshGetsState: false,
-	remembersGaps: false,
+	firstSyncIsFullRefresh: false,
+	storedGapReasons: new Set(),
 	decide: decideDesktop,
 };
 
@@ -294,7 +309,8 @@ export const phone: Host = {
 	carriesDeletions: false,
 	tellsMode: false,
 	fullRefreshGetsState: false,
-	remembersGaps: false,
+	firstSyncIsFullRefresh: false,
+	storedGapReasons: new Set(),
 	decide: decidePhone,
 };
 

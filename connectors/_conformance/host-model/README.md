@@ -44,8 +44,9 @@ A fault that exists today is marked, with the reason: `assertSyncs(report, [{ ch
 
 | | Server | Desktop app | Phone |
 |---|---|---|---|
-| A stream or the sync fails | rows stay | nothing of the sync is stored, for any stream | rows stay |
+| A stream or the sync fails | rows stay; after a reported stream failure the other streams keep their positions, but only if the sync ends as that failure | nothing of the sync is stored, for any stream | rows stay |
 | Position sent beside a notice | dropped, unless the notice has a valid `continuation` | always dropped | dropped, unless the reason ends in `_deferred` and the notice asks for a retry |
+| A sync with no saved position | the connector is told `full_refresh` | told `incremental` | told nothing |
 | Full refresh | only adds; the saved position is still given | replaces every stream without a notice; no position given | replaces a full-inventory stream only when the whole list is proven read; no position given |
 | Deletions | applied | applied | never arrive |
 | `DETAIL_GAP` | remembered and handed back; unknown reasons fail the sync | forgotten, position kept; a permanent one fails the sync | forgotten, position dropped |
@@ -66,5 +67,9 @@ node connectors/_conformance/host-model/check-originals.mjs <data-connect checko
 - What the fake source does not do. A source that never reorders or fails proves nothing about reordering or failures.
 - A host refusing a record or a message, other than a `DETAIL_GAP`: scope, field and time-range checks are not modelled.
 - The server's full judgment of "complete". The model asks for the least the server needs.
+- A first sync that the server's schedule starts. It is told `incremental`, with an empty position; the model always uses `full_refresh`, as when the owner starts it.
+- The server waiting with a remembered gap, or giving up on it. The model hands every open gap to every sync.
+- Vana's desktop app, a fourth host with rules of its own. "Desktop app" here is DataConnect's.
 - The local collector, which has a rule of its own (Codex, Claude Code, iMessage and others).
+- `ctx.itemNotRead`, until the connector runtime has it. The model passes on the runtime's own function.
 - Sign-in, real pages, timeouts, two syncs at once, and gaps a connector asks for page by page.

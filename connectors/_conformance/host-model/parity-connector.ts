@@ -20,6 +20,14 @@ export const wiring = {
 	isTombstone: (_stream: string, data: RecordData) => data.deleted === true,
 };
 
+const unread = (reason: string): Record<string, unknown> => ({
+	stream: "unread",
+	recordKey: reason,
+	reason,
+	message: "One item was not read.",
+	otherwise: { reason: "item_not_read" },
+});
+
 const steps: Record<string, (ctx: CollectContext) => Promise<void>> = {
 	plain: async (ctx) => {
 		await ctx.emitRecord("plain", { id: "gone", deleted: true });
@@ -28,8 +36,22 @@ const steps: Record<string, (ctx: CollectContext) => Promise<void>> = {
 	},
 	given: (ctx) =>
 		ctx.emitRecord("given", {
-			id: JSON.stringify([ctx.state, ctx.collectionMode, ctx.recoveryOnly]),
+			id: JSON.stringify([
+				ctx.state,
+				ctx.collectionMode,
+				ctx.recoveryOnly,
+				ctx.detailGaps,
+			]),
 		}),
+	unread: async (ctx) => {
+		// Not every version of the runtime has this call.
+		const { itemNotRead } = ctx as unknown as {
+			itemNotRead?: (item: Record<string, unknown>) => Promise<void>;
+		};
+		await itemNotRead?.(unread("rate_limited"));
+		await itemNotRead?.(unread("source_unrepresentable"));
+		await itemNotRead?.(unread("connector_transform_failed"));
+	},
 	failing: async (ctx) =>
 		ctx.reportStreamFailure?.("failing", "Not read.", { retryable: true }),
 	unproven: (ctx) =>

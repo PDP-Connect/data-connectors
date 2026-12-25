@@ -1,6 +1,6 @@
 {
 	"repository": "https://github.com/PDP-Connect/data-connect",
-	"commit": "62b10133b6626fb2913e574009ac3fa4c147a1ca",
+	"commit": "40962c9db994af793fe9c4fdd2c8d1bec02cf861",
 	"originals": [
 		{
 			"host": "server",
@@ -40,6 +40,38 @@
 			"first": "export const RETRYABLE_DETAIL_GAP_REASONS = [",
 			"last": "export const PERMANENT_DETAIL_GAP_REASON = \"source_unrepresentable\" as const;",
 			"sha256": "feab5c559ee4d7e221a3f5d6394f07364d372ad824197792fcf3e1b5933e0a02"
+		},
+		{
+			"host": "server",
+			"rule": "what a sync is started with",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "  const startMsg = {",
+			"last": "  };",
+			"sha256": "97a2263571b8844ea6e9d9870ee847425490a6424aeeeb7b12a3bfbe862df021"
+		},
+		{
+			"host": "server",
+			"rule": "the capabilities a sync is started with",
+			"file": "reference-implementation/runtime/collection-profile-support.ts",
+			"first": "export const REFERENCE_COLLECTION_PROFILE_SUPPORT = ",
+			"last": "});",
+			"sha256": "8cd0d0bc233e16abdd6c3fbe0d1944f9c098d15aeb5b18f8f3d1ee7092f976c7"
+		},
+		{
+			"host": "server",
+			"rule": "when a sync is a full refresh",
+			"file": "reference-implementation/runtime/controller.ts",
+			"first": "  function deriveCollectionState(",
+			"last": "  }",
+			"sha256": "c91ba109d4235560dfcde17b7be07c3783b8935c4261a5022de222bdfcef511f"
+		},
+		{
+			"host": "server",
+			"rule": "which end is refused after a failed stream",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "      // A stream-scoped failure reported by SKIP_RESULT ends the run as a failed",
+			"last": "      }",
+			"sha256": "8875f4d996cd2bb65423f437a3e18b76b781a5a1aec7ca767b6dc96d562e55e9"
 		},
 		{
 			"host": "desktop",
@@ -88,6 +120,14 @@
 			"first": "        \"DETAIL_GAP\" => {",
 			"last": "        }",
 			"sha256": "c6e9dd270bb020c518985b132780f4be6d09f8baaa1f848b804108957d12f501"
+		},
+		{
+			"host": "desktop",
+			"rule": "what a sync is started with",
+			"file": "src-tauri/src/commands/pdpp_connector.rs",
+			"first": "pub struct PdppStart {",
+			"last": "}",
+			"sha256": "b923d1aae67910fd24497f742a8760d44a903c3fd7f0ceb45ca41f633bf17863"
 		}
 	]
 }

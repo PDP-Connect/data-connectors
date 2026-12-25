@@ -10,7 +10,14 @@ import {
 	type CollectContext,
 	type EmittedMessage,
 } from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { desktop, HOSTS, type Host, phone, server } from "./hosts.ts";
+import {
+	desktop,
+	HOSTS,
+	type Host,
+	phone,
+	type SyncRun,
+	server,
+} from "./hosts.ts";
 import { assertSyncs, runSyncs, type SyncPlan } from "./run-syncs.ts";
 
 const STREAM = "notes";
@@ -316,6 +323,79 @@ test("a stream that fails once is not called stuck", async () => {
 			}),
 		);
 	});
+});
+
+test("only the server calls a sync with no saved position a full refresh", async () => {
+	const rows = notes(1);
+	const modes: Record<string, unknown[]> = {};
+	await eachHost(async (host) => {
+		const seen: unknown[] = [];
+		modes[host.name] = seen;
+		const collect = whole(() => rows);
+		await run(
+			host,
+			{ rows },
+			(ctx) => {
+				seen.push(ctx.collectionMode);
+				return collect(ctx);
+			},
+			{ changes: { 2: () => undefined } },
+		);
+	});
+	assert.deepEqual(modes, {
+		server: ["full_refresh", "incremental"],
+		desktop: ["incremental", "incremental"],
+		phone: [undefined, undefined],
+	});
+});
+
+test("a failed list that is reported, and a sync that then ends as succeeded, is refused by the server", async () => {
+	const rows = notes(5);
+	const collect = async (ctx: CollectContext): Promise<void> => {
+		await whole(() => rows)(ctx);
+		// Sent directly, so the runtime does not know that the sync must fail.
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "other",
+			reason: "stream_collection_failed",
+			message: "Not read.",
+		} as EmittedMessage);
+	};
+	const streams = [STREAM, "other"];
+	const report = await run(server, { rows }, collect, { streams });
+	assert.deepEqual(report.syncs.at(-1)?.positions, {});
+	assert.equal(report.syncs.at(-1)?.stored[STREAM], 5);
+	assert.deepEqual(
+		report.faults.map((f) => [f.check, f.stream]),
+		streams.map((stream) => ["stuck", stream]),
+	);
+});
+
+test("a failed list keeps the other lists' positions on the server, also when an error ends the sync", () => {
+	const ended = (done: SyncRun["done"]): string[] =>
+		server.decide({
+			messages: [
+				{ type: "STATE", stream: STREAM, cursor: {} },
+				{
+					type: "SKIP_RESULT",
+					stream: "other",
+					reason: "stream_collection_failed",
+					message: "Not read.",
+				},
+			],
+			done,
+			fullRefresh: false,
+			knownGaps: [],
+			manifest: [{ name: STREAM }, { name: "other" }],
+			requested: new Map(
+				[STREAM, "other"].map((name) => [name, { name }] as const),
+			),
+			withheldAtOrAfterUntil: new Set(),
+		}).positions;
+	const code = "stream_collection_failed";
+	assert.deepEqual(ended({ status: "failed", code, threw: true }), [STREAM]);
+	assert.deepEqual(ended({ status: "failed", threw: true }), []);
+	assert.deepEqual(ended({ status: "succeeded", threw: false }), []);
 });
 
 test("the server remembers a gap and hands it back; the other hosts forget it", async () => {

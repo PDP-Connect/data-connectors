@@ -8,6 +8,7 @@
  */
 
 import assert from "node:assert/strict";
+import * as connectorRuntime from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type CollectContext,
 	type DetailGapStartEntry,
@@ -23,6 +24,18 @@ import {
 	portableUnprovenEnumerationSkip,
 } from "../../../packages/polyfill-connectors/src/unproven-enumeration.ts";
 import type { Host, StreamFacts, SyncRun } from "./hosts.ts";
+
+/**
+ * The runtime's own `itemNotRead` (#997). Until the runtime has it, no
+ * connector gets the call, here or in a real sync. The same change makes a
+ * thrown error after a reported stream failure end as that stream failure.
+ */
+const { itemNotRead } = connectorRuntime as {
+	itemNotRead?: (
+		item: never,
+		storedGaps: ReadonlySet<string>,
+	) => EmittedMessage;
+};
 
 type EmitDeps = Parameters<typeof makeEmitRecord>[0];
 type Rows = Record<string, Iterable<string>>;
@@ -147,8 +160,18 @@ export async function runOnce(
 		isTombstone: host.carriesDeletions ? plan.isTombstone : undefined,
 		recordKeyFields: plan.recordKeyFields,
 		timeRangeFieldFor,
+		...{ storedGaps: host.storedGapReasons },
 	});
-	const knownGaps = host.remembersGaps ? [...kept.gaps.values()] : [];
+	const knownGaps = host.storedGapReasons.size ? [...kept.gaps.values()] : [];
+	const state =
+		fullRefresh && !host.fullRefreshGetsState ? {} : saved(kept.positions);
+	const firstSync = Object.keys(state).length === 0;
+	const withItemNotRead: object = itemNotRead
+		? {
+				itemNotRead: (item: never) =>
+					send(itemNotRead(item, host.storedGapReasons)),
+			}
+		: {};
 	const ctx: Partial<CollectContext> = {
 		credentials: {},
 		detailGaps: knownGaps,
@@ -179,11 +202,16 @@ export async function runOnce(
 		},
 		requestDetailGapPage: async () => [],
 		requested,
-		state:
-			fullRefresh && !host.fullRefreshGetsState ? {} : saved(kept.positions),
+		state,
 		...(host.tellsMode
-			? { collectionMode: fullRefresh ? "full_refresh" : "incremental" }
+			? {
+					collectionMode:
+						fullRefresh || (firstSync && host.firstSyncIsFullRefresh)
+							? "full_refresh"
+							: "incremental",
+				}
 			: {}),
+		...withItemNotRead,
 	};
 	let done: SyncRun["done"] = { status: "succeeded", threw: false };
 	let error: string | undefined;
@@ -199,7 +227,9 @@ export async function runOnce(
 		// A mistake in the test must not pass for a failed sync.
 		if (thrown instanceof assert.AssertionError) throw thrown;
 		error = thrown instanceof Error ? thrown.message : String(thrown);
-		const code = thrown instanceof TerminalError ? thrown.code : undefined;
+		const ownCode = thrown instanceof TerminalError ? thrown.code : undefined;
+		const code =
+			streamFailed && itemNotRead ? "stream_collection_failed" : ownCode;
 		done = { status: "failed", threw: true, ...(code ? { code } : {}) };
 	}
 	return {
