@@ -12,6 +12,7 @@ import {
 	type collectYoutubeBrowser,
 	hasYoutubeSession,
 	historyIdentity,
+	inEnglish,
 	parseCount,
 	resolveWatchedDate,
 	videoIdentity,
@@ -66,7 +67,9 @@ export async function collectYoutubeHistoryPageShim(
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	try {
-		await ctx.page.goto("https://www.youtube.com/feed/history");
+		await ctx.page.goto(
+			inEnglish("https://www.youtube.com/feed/history"),
+		);
 	} catch {
 		await ctx.emit({
 			type: "SKIP_RESULT",

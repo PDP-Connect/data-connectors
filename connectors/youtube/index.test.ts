@@ -10,11 +10,18 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	collectYoutubeBrowser,
+	historyIdentity,
 	readPageReadiness,
 	resolveWatchedDate,
+	youtubeConnectorConfig,
+	youtubeRecordId,
 } from "./index.ts";
 import { readSubscriptions } from "./browser-dom.ts";
-import { enumerationEnded, readListEnd } from "./page-evidence.ts";
+import {
+	enumerationEnded,
+	readHistoryResponseEvidence,
+	readListEnd,
+} from "./page-evidence.ts";
 import { validateRecord } from "./schemas.ts";
 
 const VIDEO = {
@@ -601,6 +608,35 @@ test("history resumes after the last seen video checkpoint", async () => {
 	assert.equal(secondState.backfill_anchor_id, VIDEO_HISTORY_KEY("video109"));
 	assert.equal(secondState.position, 109);
 	assert.equal(secondState.complete, true);
+});
+
+test("finding the history anchor does not start a second clock", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const videos = [0, 1, 2, 3].map((i) => ({
+		...VIDEO,
+		video_id: `video${i}`,
+		video_url: `https://www.youtube.com/watch?v=video${i}`,
+	}));
+	const ids: unknown[] = [];
+	const messages: Record<string, unknown>[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		state: { watch_history: { last_seen_video_id: "video1", position: 1 } },
+		emitRecord: async (_stream, data) => {
+			ids.push(data.video_id);
+			if (data.video_id === "video0") now = 179_500;
+			if (data.video_id === "video1") now = 180_100;
+		},
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async () => undefined,
+		progress: async () => undefined,
+	});
+	assert.deepEqual(ids, ["video0", "video1"]);
+	const cursor = messages.find((message) => message.type === "STATE")?.cursor as Record<string, unknown>;
+	assert.equal(cursor.complete, false);
+	assert.equal(cursor.stop_reason, "time-budget");
 });
 
 test("history checkpoints an accounted prefix but reports a pending continuation", async () => {
@@ -1971,8 +2007,10 @@ class DocumentPage {
 		this.responseListeners.delete(listener);
 		return this;
 	}
+	readonly visits: string[] = [];
 	async goto(url: string) {
 		this.url = url;
+		this.visits.push(url);
 		for (const response of this.historyResponsesOnGoto.splice(0))
 			this.emitHistoryResponse(response.requested, response.next);
 	}
@@ -2053,10 +2091,11 @@ class DocumentPage {
 	}
 	private inPage<T>(run: () => T): T {
 		const { document, window } = parseHTML(this.pageFor(this.url));
-		Object.defineProperty(window, "location", {
-			configurable: true,
-			value: new URL(this.url || "https://www.youtube.com/"),
-		});
+		for (const owner of [window, document])
+			Object.defineProperty(owner, "location", {
+				configurable: true,
+				value: new URL(this.url || "https://www.youtube.com/"),
+			});
 		(window as unknown as { scrollBy: () => void }).scrollBy = () => undefined;
 		const globals = globalThis as Record<string, unknown>;
 		const previous = { document: globals.document, window: globals.window };
@@ -2120,29 +2159,43 @@ class DocumentPage {
 	}
 }
 
+/** The pages that show which channel is signed in; null shows none. */
+function ownChannelPage(url: string, channel: string | null): string | null {
+	const pathname = url && new URL(url).pathname;
+	if (pathname === "/")
+		return `${SIGNED_IN}${channel ? `<ytd-active-account-header-renderer><span id="channel-handle">@${channel}</span></ytd-active-account-header-renderer>` : ""}`;
+	return channel && pathname === `/@${channel}`
+		? `<link rel="canonical" href="https://www.youtube.com/channel/${channel}"><h1 id="title">Owner</h1>`
+		: null;
+}
+
 async function collectFromDocuments(
 	pageFor: (url: string) => string,
 	streams: string[],
 	forcedReadiness?: "content" | "empty",
 	state: Record<string, unknown> = {},
 	pageOptions: ConstructorParameters<typeof DocumentPage>[2] = {},
+	channel: string | null = "UCowner",
 ) {
 	const records = new Map<string, Record<string, unknown>[]>();
 	const messages: Record<string, unknown>[] = [];
 	const diagnostics: string[] = [];
+	const page = new DocumentPage(
+		(url) => {
+			const own = ownChannelPage(url, channel);
+			if (own !== null) return own;
+			const html = pageFor(url);
+			return url.includes("/feed/history") && !html.includes("avatar-btn")
+				? `${SIGNED_IN}${html}`
+				: html;
+		},
+		forcedReadiness,
+		pageOptions,
+	);
 	setConnectorDiagnosticSink((line) => diagnostics.push(line));
 	try {
 		await collectYoutubeBrowser({
-			page: new DocumentPage(
-				(url) => {
-					const html = pageFor(url);
-					return url.includes("/feed/history") && !html.includes("avatar-btn")
-						? `${SIGNED_IN}${html}`
-						: html;
-				},
-				forcedReadiness,
-				pageOptions,
-			) as never,
+			page: page as never,
 			requested: new Map(streams.map((name) => [name, { name }])) as never,
 			state,
 			emitRecord: async (stream, data) => {
@@ -2161,7 +2214,7 @@ async function collectFromDocuments(
 		messages
 			.filter((message) => message.stream === stream)
 			.map((message) => message.reason ?? message.type);
-	return { records, messages, outcome, diagnostics };
+	return { records, messages, outcome, diagnostics, visits: page.visits };
 }
 
 test("finding 1: a matching source total without a terminal marker still fails", async () => {
@@ -2206,8 +2259,8 @@ test("a playlist index and each playlist with explicit end markers complete", as
 	]);
 	assert.equal(records.get("playlists")?.length, 1);
 	assert.equal(records.get("playlist_items")?.length, 1);
-	assert.deepEqual(outcome("playlists"), []);
-	assert.deepEqual(outcome("playlist_items"), []);
+	assert.deepEqual(outcome("playlists"), ["STATE"]);
+	assert.deepEqual(outcome("playlist_items"), ["STATE"]);
 });
 
 test("playlist item collection continues when playlist header details are unreadable", async () => {
@@ -2221,7 +2274,7 @@ test("playlist item collection continues when playlist header details are unread
 	assert.equal(records.get("playlists")?.length, undefined);
 	assert.equal(records.get("playlist_items")?.length, 1);
 	assert.deepEqual(outcome("playlists"), ["stream_collection_failed"]);
-	assert.deepEqual(outcome("playlist_items"), []);
+	assert.deepEqual(outcome("playlist_items"), ["STATE"]);
 });
 
 test("finding 1: a list with a next page still pending fails with stream_collection_failed", async () => {
@@ -3589,4 +3642,552 @@ test("zero readable history rows do not write STATE or report end after an earli
 	assert.equal(result.failures.length, 1);
 	assert.ok(result.progress.some((line) =>
 		line.includes("watch history incomplete (empty-unproven; 0 rows parsed, 0 repeated rows)")));
+});
+
+test("history needing cap+1 scroll loads resumes across runs with a new watch between them", async () => {
+	const videos = historyVideos(403);
+	const first = await runHistory(growingHistoryPage(videos, { loaded: 1, perScroll: 1 }));
+	assert.equal(first.records.length, 401);
+	assert.equal(first.failures.length, 1);
+	assert.equal(first.states.length, 1);
+	assert.equal(first.states[0]?.complete, false);
+	assert.equal(first.states[0]?.stop_reason, "scroll-budget");
+	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video400"));
+	const added = { ...VIDEO, video_id: "new-watch", video_url: "https://www.youtube.com/watch?v=new-watch" };
+	const updated = [added, ...videos];
+	const second = await runHistory(
+		growingHistoryPage(updated, { loaded: 1, perScroll: 1 }),
+		{ watch_history: first.states[0] },
+	);
+	assert.deepEqual(second.failures, []);
+	assert.equal(second.records[0]?.video_id, "new-watch");
+	assert.ok(second.records.some((record) => record.video_id === "video402"));
+	assert.equal(second.states.length, 1);
+	assert.equal(second.states[0]?.complete, true);
+	assert.equal(second.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
+});
+
+test("repeated watches on different days are kept and an exact repeat after 500 rows is not re-emitted", async () => {
+	const repeat = { ...VIDEO, video_id: "repeat", video_url: "https://www.youtube.com/watch?v=repeat", watched_date_label: "Today" };
+	const videos = [repeat, ...historyVideos(501), repeat, { ...repeat, watched_date_label: "Yesterday" }];
+	const { records, states, failures } = await runHistory(historyFixturePage(videos));
+	assert.deepEqual(failures, []);
+	assert.deepEqual(
+		records.filter((record) => record.video_id === "repeat").map((record) => record.watched_date_label),
+		["Today", "Yesterday"],
+	);
+	assert.equal(states[0]?.complete, true);
+});
+
+test("an old bare last_seen_video_id cursor backfills older history across the scroll budget", async () => {
+	const videos = historyVideos(406);
+	const first = await runHistory(
+		growingHistoryPage(videos, { loaded: 1, perScroll: 1 }),
+		{ watch_history: { last_seen_video_id: "video2" } },
+	);
+	// Two scrolls reach the old cursor's video; 400 more use the budget.
+	assert.equal(first.failures.length, 1);
+	assert.equal(first.states[0]?.complete, false);
+	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
+	const second = await runHistory(
+		growingHistoryPage(videos, { loaded: 1, perScroll: 1 }),
+		{ watch_history: first.states[0] },
+	);
+	assert.deepEqual(second.failures, []);
+	assert.ok(second.records.some((record) => record.video_id === "video405"));
+	assert.equal(second.states[0]?.complete, true);
+	assert.equal(second.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video405"));
+});
+
+// ── Dates, Shorts, long lists and removed items ─────────────────────────────
+
+test("every YouTube page is opened in English, and its address is not stored", async () => {
+	const opened: string[] = [];
+	const { records } = await collectFromDocuments(
+		(url) => {
+			opened.push(url);
+			if (url.includes("feed/playlists"))
+				return `${SIGNED_IN}<a href="/playlist?list=PL1">My list</a>`;
+			if (url.includes("feed/channels")) return channelRow;
+			return url.includes("feed/history") ? historyRow : playlistRow;
+		},
+		[
+			"subscriptions",
+			"playlists",
+			"playlist_items",
+			"likes",
+			"watch_later",
+			"watch_history",
+		],
+	);
+	assert.ok(opened.length > 0);
+	assert.deepEqual(
+		opened.filter((url) => new URL(url).searchParams.get("hl") !== "en"),
+		[],
+	);
+	assert.equal(JSON.stringify([...records.values()]).includes("hl=en"), false);
+});
+
+test("a dated label gives one id on every collection day, in any language", () => {
+	const video = { ...VIDEO, watched_date_label: "12. Dez. 2025" };
+	assert.equal(
+		historyIdentity(video, new Date(2025, 11, 24, 12)),
+		historyIdentity(video, new Date(2025, 11, 25, 12)),
+	);
+	assert.notEqual(
+		historyIdentity(video, new Date(2025, 11, 24, 12)),
+		historyIdentity(
+			{ ...VIDEO, watched_date_label: "13. Dez. 2025" },
+			new Date(2025, 11, 24, 12),
+		),
+	);
+});
+
+test("day-first English dates resolve like month-first ones", () => {
+	const now = new Date(2025, 11, 24, 12);
+	assert.equal(resolveWatchedDate("12 Dec 2025", now), "2025-12-12");
+	assert.equal(resolveWatchedDate("Dec 12, 2025", now), "2025-12-12");
+	assert.equal(resolveWatchedDate("30 Dec", now), "2024-12-30");
+	assert.equal(resolveWatchedDate("31 Feb 2025", now), null);
+});
+
+const shortsShelf = (count: number) => ({
+	reelShelfRenderer: {
+		items: Array.from({ length: count }, (_, index) => ({
+			shortsLockupViewModel: { entityId: `short-${index}` },
+		})),
+	},
+});
+
+test("a history with a Shorts shelf reads to its end", async () => {
+	const data = tabbedData({
+		sectionListRenderer: {
+			contents: [
+				{
+					itemSectionRenderer: {
+						contents: [
+							{ lockupViewModel: { contentId: "aaaaaaaaaaa" } },
+							shortsShelf(3),
+							{ lockupViewModel: { contentId: "bbbbbbbbbbb" } },
+						],
+					},
+				},
+			],
+		},
+	});
+	const { records, messages } = await collectFromDocuments(
+		() => `${historyCards(["aaaaaaaaaaa", "bbbbbbbbbbb"])}${pageData(data)}`,
+		["watch_history"],
+	);
+	assert.equal(records.get("watch_history")?.length, 2);
+	assert.deepEqual(
+		messages.map((message) => message.type),
+		["STATE"],
+	);
+});
+
+test("Shorts on a later history page are not counted as unread rows", () => {
+	const evidence = readHistoryResponseEvidence(
+		{
+			onResponseReceivedActions: [
+				{
+					appendContinuationItemsAction: {
+						continuationItems: [
+							{
+								itemSectionRenderer: {
+									contents: [
+										{ lockupViewModel: { contentId: "aaaaaaaaaaa" } },
+										shortsShelf(3),
+									],
+								},
+							},
+						],
+					},
+				},
+			],
+		},
+		"token",
+		new Set(),
+	);
+	assert.equal(evidence.itemCount, 1);
+});
+
+/** Subscriptions or a playlist index that shows `step` more entries per scroll. */
+function growingListPage(total: number, step: number): FixturePage {
+	const page = new FixturePage();
+	const evaluate = page.evaluate.bind(page);
+	let rendered = step;
+	page.locator = ((selector: string) => ({
+		first: () => ({ click: async () => undefined }),
+		count: async () =>
+			selector.includes("continuation") ? Number(rendered < total) : rendered,
+	})) as never;
+	page.evaluate = async (fn: Function, arg?: unknown) => {
+		if (typeof arg === "string" && fn.toString().includes("scrollBy")) {
+			rendered = Math.min(total, rendered + step);
+			return undefined;
+		}
+		if (fn.name === "readSubscriptions")
+			return Array.from({ length: rendered }, (_, index) => ({
+				channel_url: `https://www.youtube.com/@channel${index}`,
+				channel_id: null,
+				channel_title: `Channel ${index}`,
+				handle: `@channel${index}`,
+				avatar_url: null,
+				description: null,
+				subscriber_count_text: null,
+				is_verified: false,
+				notifications: null,
+			}));
+		if (fn.name === "readPlaylistLinks")
+			return Array.from({ length: rendered }, (_, index) => ({
+				id: `PL${index}`,
+				url: `https://www.youtube.com/playlist?list=PL${index}`,
+			}));
+		return evaluate(fn, arg);
+	};
+	return page;
+}
+
+for (const stream of ["subscriptions", "playlists"])
+	test(`${stream} are read past the first pages`, async () => {
+		const ids = new Set<unknown>();
+		await collectYoutubeBrowser({
+			page: growingListPage(300, 30) as never,
+			requested: new Map([[stream, { name: stream }]]) as never,
+			emitRecord: async (_stream, data) => {
+				ids.add(data.id);
+			},
+			emit: async () => undefined,
+			reportStreamFailure: async () => undefined,
+			progress: async () => undefined,
+		});
+		assert.equal(ids.size, 300);
+	});
+
+const videoRow = (videoId: string) =>
+	`<ytd-playlist-video-renderer><a href="/watch?v=${videoId}"></a><h3>${videoId}</h3></ytd-playlist-video-renderer>`;
+const videoListPage = (videoIds: string[], extra: Record<string, unknown> = {}) =>
+	`${videoIds.map(videoRow).join("")}${headerTotal(`${videoIds.length} videos`)}${END_OF_LIST}${pageData(
+		{
+			...tabbedData({
+				playlistVideoListRenderer: {
+					contents: videoIds.map((videoId) => ({
+						playlistVideoRenderer: { videoId },
+					})),
+				},
+			}),
+			...extra,
+		},
+	)}`;
+
+test("a playlist that holds a video twice reads to its end", async () => {
+	const { records, outcome } = await collectFromDocuments(
+		() => `${SIGNED_IN}${videoListPage(["one", "two", "one"])}`,
+		["likes"],
+	);
+	assert.equal(records.get("likes")?.length, 2);
+	assert.deepEqual(outcome("likes"), ["STATE"]);
+});
+
+const channelList = (handles: string[]) =>
+	`${SIGNED_IN}${handles
+		.map(
+			(handle) =>
+				`<ytd-channel-renderer><a id="main-link" href="/@${handle}"></a><ytd-channel-name><yt-formatted-string id="text">${handle}</yt-formatted-string></ytd-channel-name></ytd-channel-renderer>`,
+		)
+		.join("")}${pageData(
+		tabbedData({
+			sectionListRenderer: {
+				contents: handles.map((handle) => ({
+					channelRenderer: { channelId: handle },
+				})),
+			},
+		}),
+	)}`;
+
+const savedCursor = (result: { messages: Record<string, unknown>[] }, stream: string) =>
+	result.messages.findLast(
+		(message) => message.type === "STATE" && message.stream === stream,
+	)?.cursor;
+
+/** Ids the desktop runtime deletes, by the connector's own delete rule. */
+const deletedIds = (
+	result: { records: Map<string, Record<string, unknown>[]> },
+	stream: string,
+) =>
+	(result.records.get(stream) ?? [])
+		.filter((data) => youtubeConnectorConfig.isTombstone(stream, data))
+		.map((data) => data.id);
+
+test("a channel the person left is deleted after a complete read", async () => {
+	const first = await collectFromDocuments(
+		() => channelList(["stays", "leaves"]),
+		["subscriptions"],
+	);
+	assert.deepEqual(deletedIds(first, "subscriptions"), []);
+	const state = { subscriptions: savedCursor(first, "subscriptions") };
+	const second = await collectFromDocuments(
+		() => channelList(["stays"]),
+		["subscriptions"],
+		undefined,
+		state,
+	);
+	assert.deepEqual(deletedIds(second, "subscriptions"), [
+		"https://www.youtube.com/@leaves",
+	]);
+	const third = await collectFromDocuments(
+		() => channelList(["stays"]),
+		["subscriptions"],
+		undefined,
+		{ subscriptions: savedCursor(second, "subscriptions") },
+	);
+	assert.deepEqual(deletedIds(third, "subscriptions"), []);
+});
+
+test("a like the person removed is deleted, also when it was the last one", async () => {
+	const first = await collectFromDocuments(
+		() => `${SIGNED_IN}${videoListPage(["one", "two"])}`,
+		["likes"],
+	);
+	const state = { likes: savedCursor(first, "likes") };
+	const second = await collectFromDocuments(
+		() => `${SIGNED_IN}${videoListPage(["one"])}`,
+		["likes"],
+		undefined,
+		state,
+	);
+	assert.deepEqual(deletedIds(second, "likes"), [
+		await youtubeRecordId("likes|two"),
+	]);
+	const emptied = await collectFromDocuments(
+		() =>
+			`${SIGNED_IN}${pageData(tabbedData({ sectionListRenderer: { contents: [{ itemSectionRenderer: { contents: [{ messageRenderer: { text: { simpleText: "No videos in this playlist yet" } } }] } }] } }))}`,
+		["likes"],
+		undefined,
+		state,
+	);
+	assert.equal(deletedIds(emptied, "likes").length, 2);
+});
+
+test("nothing is deleted when the list was not read to its end", async () => {
+	const first = await collectFromDocuments(
+		() => `${SIGNED_IN}${videoListPage(["one", "two"])}`,
+		["likes"],
+	);
+	const second = await collectFromDocuments(
+		() => `${SIGNED_IN}${videoRow("one")}${headerTotal("2 videos")}`,
+		["likes"],
+		undefined,
+		{ likes: savedCursor(first, "likes") },
+	);
+	assert.deepEqual(deletedIds(second, "likes"), []);
+	assert.equal(savedCursor(second, "likes"), undefined);
+});
+
+test("a video YouTube hides as unavailable stays stored and is still known", async () => {
+	const first = await collectFromDocuments(
+		() => `${SIGNED_IN}${videoListPage(["one", "two"])}`,
+		["likes"],
+	);
+	const hidden = await collectFromDocuments(
+		() =>
+			`${SIGNED_IN}${videoListPage(["one"], {
+				alerts: [
+					{
+						alertWithButtonRenderer: {
+							type: "INFO",
+							text: { simpleText: "Unavailable videos are hidden" },
+						},
+					},
+				],
+			})}`,
+		["likes"],
+		undefined,
+		{ likes: savedCursor(first, "likes") },
+	);
+	assert.deepEqual(deletedIds(hidden, "likes"), []);
+	assert.deepEqual(savedCursor(hidden, "likes"), savedCursor(first, "likes"));
+});
+
+test("a deleted playlist takes its items with it", async () => {
+	const pages = (playlists: string[]) => (url: string) =>
+		url.includes("feed/playlists")
+			? `${SIGNED_IN}${playlists.map((id) => `<a href="/playlist?list=${id}">${id}</a>`).join("")}${pageData(tabbedData({ gridRenderer: { items: playlists.map((playlistId) => ({ gridPlaylistRenderer: { playlistId } })) } }))}${END_OF_PLAYLIST_INDEX}`
+			: `${SIGNED_IN}<h1 id="title">List</h1>${videoListPage(["one"])}`;
+	const streams = ["playlists", "playlist_items"];
+	const first = await collectFromDocuments(pages(["PL1", "PL2"]), streams);
+	const second = await collectFromDocuments(pages(["PL1"]), streams, undefined, {
+		playlists: savedCursor(first, "playlists"),
+		playlist_items: savedCursor(first, "playlist_items"),
+	});
+	assert.deepEqual(deletedIds(second, "playlists"), ["PL2"]);
+	assert.deepEqual(deletedIds(second, "playlist_items"), [
+		await youtubeRecordId("playlist_item|PL2|one"),
+	]);
+});
+
+const LIST_STREAMS = [
+	"subscriptions",
+	"playlists",
+	"playlist_items",
+	"likes",
+	"watch_later",
+];
+
+/** One run over every list of `channel`, whose lists hold these entries. */
+const readLists = (
+	channel: string | null,
+	entries: string[],
+	state: Record<string, unknown> = {},
+	streams = LIST_STREAMS,
+) =>
+	collectFromDocuments(
+		(url) => {
+			if (url.includes("feed/channels")) return channelList(entries);
+			if (url.includes("feed/playlists"))
+				return `${SIGNED_IN}${entries.map((id) => `<a href="/playlist?list=PL${id}">${id}</a>`).join("")}${pageData(tabbedData({ gridRenderer: { items: entries.map((id) => ({ gridPlaylistRenderer: { playlistId: `PL${id}` } })) } }))}${END_OF_PLAYLIST_INDEX}`;
+			return `${SIGNED_IN}<h1 id="title">List</h1>${videoListPage(entries)}`;
+		},
+		streams,
+		undefined,
+		state,
+		{},
+		channel,
+	);
+
+const savedState = (result: { messages: Record<string, unknown>[] }) =>
+	Object.fromEntries(
+		LIST_STREAMS.map((stream) => [stream, savedCursor(result, stream)]),
+	);
+
+test("another channel deletes nothing that was saved from the first one", async () => {
+	const first = await readLists("UCfirst", ["a", "b"]);
+	const second = await readLists("UCsecond", ["c", "d"], savedState(first));
+	for (const stream of LIST_STREAMS)
+		assert.deepEqual(deletedIds(second, stream), [], stream);
+	assert.deepEqual(
+		savedState(second),
+		savedState(await readLists("UCsecond", ["c", "d"])),
+	);
+
+	// What the second channel's owner removes is still found.
+	const third = await readLists("UCsecond", ["c"], savedState(second));
+	assert.deepEqual(deletedIds(third, "playlists"), ["PLd"]);
+	for (const stream of LIST_STREAMS)
+		assert.notDeepEqual(deletedIds(third, stream), [], stream);
+
+	// Nor does the first channel, on its return, delete the second one's.
+	const back = await readLists("UCfirst", ["a", "b"], savedState(second));
+	for (const stream of LIST_STREAMS)
+		assert.deepEqual(deletedIds(back, stream), [], stream);
+});
+
+test("a run that cannot tell which channel it reads deletes nothing and keeps the position", async () => {
+	const state = savedState(await readLists("UCfirst", ["a", "b"]));
+	const unknown = await readLists(null, ["a"], state);
+	for (const stream of LIST_STREAMS)
+		assert.deepEqual(deletedIds(unknown, stream), [], stream);
+	assert.deepEqual(savedState(unknown), state);
+	const next = await readLists("UCfirst", ["a"], savedState(unknown));
+	assert.deepEqual(deletedIds(next, "playlists"), ["PLb"]);
+});
+
+test("a saved position without its channel deletes nothing", async () => {
+	const state = Object.fromEntries(
+		LIST_STREAMS.map((stream) => [stream, { record_ids: ["gone"] }]),
+	);
+	const next = await readLists("UCfirst", ["a"], state);
+	for (const stream of LIST_STREAMS)
+		assert.deepEqual(deletedIds(next, stream), [], stream);
+	assert.deepEqual(savedState(next), savedState(await readLists("UCfirst", ["a"])));
+});
+
+test("the signed-in channel is read once a run", async () => {
+	const homeVisits = (result: { visits: string[] }) =>
+		result.visits.filter((url) => new URL(url).pathname === "/").length;
+	const lists = await readLists("UCfirst", ["a"]);
+	assert.equal(homeVisits(lists), 1);
+	// The profile has read it already.
+	const both = await readLists("UCfirst", ["a"], {}, ["profile", ...LIST_STREAMS]);
+	assert.equal(homeVisits(both), 1);
+	assert.deepEqual(savedState(both), savedState(lists));
+	const hidden = await readLists(null, ["a"]);
+	assert.equal(homeVisits(hidden), 1);
+});
+
+const EMPTY_LIST = { itemSectionRenderer: { contents: [{ messageRenderer: { text: { simpleText: "No videos in this playlist yet" } } }] } };
+
+/** One run in which likes and the only playlist are proven empty. */
+const readEmptyLists = async (options: { canDeleteRecords?: boolean; alerts?: unknown[] }) => {
+	const messages: Record<string, unknown>[] = [];
+	const lists = {
+		...tabbedData({ sectionListRenderer: { contents: [EMPTY_LIST] } }),
+		...(options.alerts ? { alerts: options.alerts } : {}),
+	};
+	await collectYoutubeBrowser({
+		page: new DocumentPage((url) =>
+			url.includes("feed/playlists")
+				? `${SIGNED_IN}<a href="/playlist?list=PL1">My list</a>${pageData(tabbedData({ gridRenderer: { items: [{ gridPlaylistRenderer: { playlistId: "PL1" } }] } }))}${END_OF_PLAYLIST_INDEX}`
+				: `${SIGNED_IN}<ytd-message-renderer>No videos</ytd-message-renderer>${pageData(lists)}`,
+		) as never,
+		requested: new Map(["playlist_items", "likes"].map((name) => [name, { name }])) as never,
+		...(options.canDeleteRecords === undefined ? {} : { canDeleteRecords: options.canDeleteRecords }),
+		emitRecord: async () => undefined,
+		emit: async (message) => {
+			messages.push(message as Record<string, unknown>);
+		},
+		reportStreamFailure: failureReporter(messages),
+		progress: async () => undefined,
+	});
+	const of = (type: string) =>
+		messages.filter((message) => message.type === type).map((message) => message.stream);
+	return { whole: of("DETAIL_COVERAGE"), saved: of("STATE") };
+};
+
+test("an empty list replaces nothing while YouTube hides videos in it", async () => {
+	const streams = ["playlist_items", "likes"];
+	assert.deepEqual(await readEmptyLists({}), { whole: streams, saved: streams });
+	const hidden = await readEmptyLists({
+		alerts: [
+			{
+				alertWithButtonRenderer: {
+					type: "INFO",
+					text: { simpleText: "Unavailable videos are hidden" },
+				},
+			},
+		],
+	});
+	assert.deepEqual(hidden, { whole: [], saved: streams });
+});
+
+test("an empty list replaces nothing on a host that cannot delete records", async () => {
+	assert.deepEqual(await readEmptyLists({ canDeleteRecords: false }), {
+		whole: [],
+		saved: ["playlist_items", "likes"],
+	});
+});
+
+test("a host that cannot delete records gets no delete and no list position", async () => {
+	const messages: Record<string, unknown>[] = [];
+	const records: Record<string, unknown>[] = [];
+	await collectYoutubeBrowser({
+		page: new DocumentPage(() => channelList(["stays"])) as never,
+		requested: new Map([["subscriptions", { name: "subscriptions" }]]) as never,
+		state: { subscriptions: { record_ids: ["https://www.youtube.com/@leaves"] } },
+		canDeleteRecords: false,
+		emitRecord: async (_stream, data) => {
+			records.push(data);
+		},
+		emit: async (message) => {
+			messages.push(message as Record<string, unknown>);
+		},
+		reportStreamFailure: failureReporter(messages),
+		progress: async () => undefined,
+	});
+	assert.deepEqual(
+		records.map((record) => record.id),
+		["https://www.youtube.com/@stays"],
+	);
+	assert.deepEqual(messages, []);
 });

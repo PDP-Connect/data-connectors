@@ -84,20 +84,22 @@ export interface ListEnd {
 	 * It vetoes every kind of end evidence.
 	 */
 	readonly pageBlocked: boolean;
+	/** The page data carries an alert, such as "Unavailable videos are hidden". */
+	readonly hasAlert?: boolean;
 	/** Latest target-list response; bootstrap page data is not terminal evidence. */
 	readonly latestHistoryResponse: HistoryResponseEvidence | null;
 }
 
 /**
- * Continuation facts from one history browse response. The source is a
- * string so the same code runs in Node (Desktop's response tracker) and in
- * the page (the mobile continuation walk); see the module comment.
+ * Continuation facts from one history browse response. Shorts are not counted:
+ * no history reader collects them. The source is a string so the same code runs
+ * in Node (Desktop's response tracker) and in the page (the mobile continuation
+ * walk); see the module comment.
  */
 export const HISTORY_RESPONSE_EVIDENCE_SOURCE = `(value, requestedContinuation, previouslyRequested) => {
 	const ITEM_KEYS = new Set([
 		"videoRenderer", "gridVideoRenderer", "playlistVideoRenderer", "playlistPanelVideoRenderer",
 		"compactVideoRenderer", "videoWithContextRenderer", "richItemRenderer", "lockupViewModel",
-		"shortsLockupViewModel", "reelItemRenderer",
 	]);
 	const asObject = (node) =>
 		typeof node === "object" && node !== null && !Array.isArray(node) ? node : null;
@@ -333,6 +335,8 @@ const PAGE_DATA_HELPERS = String.raw`
 		"shortsLockupViewModel", "reelItemRenderer", "channelRenderer", "gridChannelRenderer",
 		"gridPlaylistRenderer", "playlistRenderer", "compactPlaylistRenderer",
 	];
+	// Shown in history but not collected, so not rows to account for.
+	const SHORTS_KEYS = ["shortsLockupViewModel", "reelItemRenderer"];
 	const isBuiltInLockup = (value) => {
 		const find = (node) => {
 			if (Array.isArray(node)) return node.some(find);
@@ -454,7 +458,7 @@ const PAGE_DATA_HELPERS = String.raw`
 			visited += 1;
 			if (visited > 10000) { bounded = false; break; }
 			for (const [key, child] of Object.entries(node)) {
-				if (ITEM_KEYS.includes(key)) { items += 1; rendererCounts[key] = (rendererCounts[key] ?? 0) + 1; continue; }
+				if (ITEM_KEYS.includes(key)) { if (!SHORTS_KEYS.includes(key)) items += 1; rendererCounts[key] = (rendererCounts[key] ?? 0) + 1; continue; }
 				if (key === "continuationItemRenderer" && isObject(child)) {
 					hasContinuation = true;
 					const command = child.continuationEndpoint?.continuationCommand ?? child.continuationCommand;
@@ -546,22 +550,20 @@ const PAGE_DATA_HELPERS = String.raw`
 		}
 		return facts;
 	};
-	const pageDataFacts = (playlistIndex) => {
+	const pageDataCandidates = () => {
 		const candidates = [window.ytInitialData];
 		for (const script of Array.from(document.querySelectorAll("script"))) {
 			const parsed = readJsonText(script.textContent ?? "");
 			if (parsed) candidates.push(parsed);
 		}
-		return candidates.map((data) => regionFacts(data, playlistIndex)).filter((facts) => facts !== null);
+		return candidates;
 	};
-	const historyDataFacts = () => {
-		const candidates = [window.ytInitialData];
-		for (const script of Array.from(document.querySelectorAll("script"))) {
-			const parsed = readJsonText(script.textContent ?? "");
-			if (parsed) candidates.push(parsed);
-		}
-		return candidates.map(historyBootstrapFacts).filter((facts) => facts !== null);
-	};
+	const pageDataFacts = (playlistIndex) =>
+		pageDataCandidates().map((data) => regionFacts(data, playlistIndex)).filter((facts) => facts !== null);
+	const historyDataFacts = () =>
+		pageDataCandidates().map(historyBootstrapFacts).filter((facts) => facts !== null);
+	const hasAlert = () =>
+		pageDataCandidates().some((data) => isObject(data) && Array.isArray(data.alerts) && data.alerts.length > 0);
 `;
 
 const PAGE_READINESS_FUNCTION = `({ content, empty, playlistIndex }) => {
@@ -648,6 +650,7 @@ const LIST_END_FUNCTION = `(request) => {
 		domHasEndMarker: /(?:no more (?:videos|items)|end of (?:the )?list|you(?:'|’)ve reached the end)/i.test(endText),
 		pageBlocked: !sessionPresent || hasPageWall() || hasDomLoading() || !onTargetRoute(kind) ||
 			facts.some((f) => f.rejectedMessage || f.loading),
+		...(hasAlert() ? { hasAlert: true } : {}),
 		latestHistoryResponse:
 			kind === "history" && typeof request !== "string"
 				? request.latestHistoryResponse ?? null
