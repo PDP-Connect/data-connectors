@@ -4213,6 +4213,31 @@ test("a channel the person left is deleted after a complete read", async () => {
 	assert.deepEqual(deletedIds(third, "subscriptions"), []);
 });
 
+test("a channel with a new address that cannot be stored keeps its old record", async () => {
+	const first = await collectFromDocuments(
+		() => channelList(["stays", "old"]),
+		["subscriptions"],
+	);
+	// The new address comes with a title longer than a record can hold.
+	const moved = await collectFromDocuments(
+		() => channelList(["stays", "new"]).replace(">new<", `>${"n".repeat(501)}<`),
+		["subscriptions"],
+		undefined,
+		{ subscriptions: savedCursor(first, "subscriptions") },
+	);
+	assert.deepEqual(deletedIds(moved, "subscriptions"), []);
+	// Once the new record is stored, the old one goes.
+	const stored = await collectFromDocuments(
+		() => channelList(["stays", "new"]),
+		["subscriptions"],
+		undefined,
+		{ subscriptions: savedCursor(moved, "subscriptions") },
+	);
+	assert.deepEqual(deletedIds(stored, "subscriptions"), [
+		"https://www.youtube.com/@old",
+	]);
+});
+
 test("a like the person removed is deleted, also when it was the last one", async () => {
 	const first = await collectFromDocuments(
 		() => `${SIGNED_IN}${videoListPage(["one", "two"])}`,

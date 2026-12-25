@@ -289,6 +289,37 @@ for (const host of PLACE_HOSTS) {
 		assert.notDeepEqual(memory.positions.posts, before);
 	});
 
+	test(`an unreadable post above the place does not move it at every sync, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("posts", 90);
+		facebook.at("posts", 1).damage = "errored";
+		const memory = new HostMemory(host);
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		const before = JSON.stringify(memory.positions.posts);
+		for (let n = 0; n < 2; n += 1) {
+			facebook.now += 3_600_000;
+			const run = await memory.sync(facebook, { name: "posts" }, { maxPages: 2 });
+			assert.equal(run.complete, false);
+			assert.equal(JSON.stringify(memory.positions.posts), before);
+		}
+	});
+
+	test(`a new unreadable post is not forgotten at the end of the list, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("posts", 180);
+		const memory = new HostMemory(host);
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		facebook.add("posts", 1, { damage: "errored" });
+		facebook.now += 3_600_000;
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		for (let n = 2; n <= 13; n += 1) facebook.add("posts", n);
+		facebook.now += 3_600_000;
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		facebook.now += 3_600_000;
+		const run = await memory.sync(facebook, { name: "posts" }, { maxPages: 80 });
+		assert.equal(run.complete, false);
+	});
+
 	test(`a pinned post does not hide new posts or the place, ${host.name}`, async () => {
 		const facebook = new FakeFacebook();
 		facebook.fill("posts", 90);

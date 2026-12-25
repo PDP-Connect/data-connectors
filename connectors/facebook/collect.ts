@@ -1209,7 +1209,14 @@ async function readPlacedList(
 	// progress to the server, which stops a list that stays where it is.
 	const moved = from?.next_cursor !== walked.place.next_cursor;
 	const saved_at = from && !moved ? from.saved_at : emittedAt;
-	await save({ account, ...walked.place, saved_at, unread });
+	// Nor does a run that met nothing new count the same damaged items again.
+	const metNew = !from || moved || from.newest_time !== walked.place.newest_time;
+	await save({
+		account,
+		...walked.place,
+		saved_at,
+		unread: metNew ? unread : Math.max(from.unread, reader.unread),
+	});
 }
 
 function restartedLately(saved: SavedPlace, now: string): boolean {
