@@ -4543,7 +4543,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/oura/index.test.ts",
-			line: 1505,
+			line: 1479,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "each sync run resumes from the previous run's STATE, so the five runs must run in order",
@@ -4557,8 +4557,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/oura/index.ts",
-			line: 815,
-			column: 3,
 			line: 870,
 			column: 26,
 			category: "ordered_protocol_emission",
@@ -4566,7 +4564,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/oura/index.ts",
-			line: 959,
 			line: 1017,
 			column: 3,
 			category: "ordered_protocol_emission",
