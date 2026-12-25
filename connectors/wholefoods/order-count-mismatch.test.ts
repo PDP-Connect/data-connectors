@@ -83,13 +83,18 @@ function pageServing(htmlByOrder: Record<string, string>): Page {
 	} as unknown as Page;
 }
 
-async function runOrders(stubs: OrderStub[], html: Record<string, string>) {
+async function runOrders(
+	stubs: OrderStub[],
+	html: Record<string, string>,
+	state?: { fingerprints: Record<string, string> },
+) {
 	const harness = makeRecordingEmit(validateRecord);
 	const progressUpdates: { message: string; details?: unknown }[] = [];
-	await connector.collectOrderStubs({
+	const ordersCursor = openFingerprintCursor(state);
+	const outcome = await connector.collectOrderStubs({
 		emit: harness.emit,
 		emitRecord: harness.emitRecord,
-		ordersCursor: openFingerprintCursor(undefined),
+		ordersCursor,
 		page: pageServing(html),
 		progress: (message, details) => {
 			progressUpdates.push({ message, details });
@@ -101,7 +106,12 @@ async function runOrders(stubs: OrderStub[], html: Record<string, string>) {
 		wantsNutrition: false,
 		wantsOrders: true,
 	});
-	return { ...harness, progressUpdates };
+	return {
+		...harness,
+		progressUpdates,
+		outcome,
+		orderMarks: ordersCursor.toState(),
+	};
 }
 
 const A = "111-1111111-1111111";
@@ -219,6 +229,38 @@ test("a count mismatch saves order 2 and its items with an unknown item count", 
 		stream: "orders",
 		total: 3,
 	});
+});
+
+test("an unknown count preserves a remembered order while new orders are saved", async () => {
+	const first = await runOrders([stub(A, 3)], { [A]: FIXTURE });
+	const marks = { fingerprints: first.orderMarks };
+	const second = await runOrders(
+		[stub(A, 9), stub(B, 9), stub(C, 3)],
+		{ [A]: FIXTURE, [B]: FIXTURE, [C]: FIXTURE },
+		marks,
+	);
+	assert.deepEqual(
+		second.emitted
+			.filter((r) => r.stream === "orders")
+			.map((r) => [r.data.id, r.data.item_count]),
+		[
+			[B, null],
+			[C, 3],
+		],
+	);
+	assert.equal(second.orderMarks[A], first.orderMarks[A]);
+	assert.equal(second.outcome.preservedCountOrders, 1);
+	assert.equal(
+		second.emitted.filter((r) => r.stream === "order_items").length,
+		9,
+	);
+	const third = await runOrders(
+		[stub(A, 3)],
+		{ [A]: FIXTURE },
+		{ fingerprints: second.orderMarks },
+	);
+	assert.equal(third.emitted.filter((r) => r.stream === "orders").length, 0);
+	assert.equal(third.outcome.preservedCountOrders, 0);
 });
 
 test("an online row without an ASIN keeps its order, omits the item record, and reports PROGRESS", async () => {

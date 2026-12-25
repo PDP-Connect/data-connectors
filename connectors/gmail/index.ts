@@ -55,8 +55,10 @@ import {
 	type DetailGapMessage,
 	type DetailGapStartEntry,
 	describeUnexpectedFailure,
+	itemNotRead,
 	type NormalizeTerminalError,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { storedGapReasons } from "../../packages/polyfill-connectors/src/gap-reasons.ts";
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
@@ -5832,6 +5834,7 @@ export function makeEmitRecord(
 	emittedAt: string,
 	incTotal: () => void,
 	write: (msg: EmittedMessage) => Promise<void> = emit,
+	storedGaps: ReadonlySet<string> = new Set(),
 ): EmitRecordFn {
 	return async (
 		stream: string,
@@ -5852,13 +5855,33 @@ export function makeEmitRecord(
 		// Validate record against schema.
 		const validation = validateRecord(stream, data);
 		if (!validation.ok) {
-			await write({
-				type: "SKIP_RESULT",
-				stream,
-				reason: "schema_validation_failed",
-				message: `${stream} ${canonical}: ${validation.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
-				diagnostics: { issues: validation.issues },
-			});
+			// Only a stable Gmail ID can be recovered from the selected mailbox.
+			if (stream === "messages" && GMAIL_MESSAGE_ID_RE.test(canonical)) {
+				await write(
+					itemNotRead(
+						{
+							stream,
+							recordKey: canonical,
+							reason: "connector_transform_failed",
+							locator: {
+								kind: "gmail.message_delta_snippet_detail",
+								message_id: canonical,
+							},
+							message: "A Gmail record did not match its schema.",
+							otherwise: { reason: "schema_validation_failed" },
+						},
+						storedGaps,
+					) as EmittedMessage,
+				);
+			} else {
+				await write({
+					type: "SKIP_RESULT",
+					stream,
+					reason: "schema_validation_failed",
+					message: `${stream} ${canonical}: ${validation.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
+					diagnostics: { issues: validation.issues },
+				});
+			}
 			return false;
 		}
 
@@ -5950,7 +5973,13 @@ async function main(): Promise<void> {
 	const countRecord = () => {
 		totalEmitted += 1;
 	};
-	const emitRecord = makeEmitRecord(resFilters, emittedAt, countRecord);
+	const emitRecord = makeEmitRecord(
+		resFilters,
+		emittedAt,
+		countRecord,
+		emit,
+		storedGapReasons(startMsg),
+	);
 	const emitDelete = makeEmitDelete(resFilters, emittedAt, countRecord);
 
 	const client = new ImapFlow({

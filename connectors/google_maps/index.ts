@@ -546,6 +546,69 @@ async function hashTimelineFile(file: string): Promise<string> {
 	return hash.digest("hex");
 }
 
+/** Last recorded time from the export, not its file name or file metadata. */
+async function readTimelineAge(file: string): Promise<string | undefined> {
+	let latest: string | undefined;
+	let unproven = false;
+	await streamGoogleMapsExport(
+		file,
+		async (event) => {
+			if (event.kind === "shape") return;
+			if (event.kind === "oversized") {
+				unproven = true;
+				return;
+			}
+			const parsed = parseGoogleMapsExportElement(event.format, event.value);
+			const times = [
+				...parsed.points.map((point) => point.timestamp),
+				...parsed.segments.map(
+					(segment) => segment.end_time ?? segment.start_time,
+				),
+			];
+			// A segment without a visit or trip says nothing about the age.
+			for (const time of times) {
+				const timestamp = normalizePersistedCursor(time);
+				if (!timestamp) unproven = true;
+				else if (!latest || timestamp > latest) latest = timestamp;
+			}
+		},
+		{ oversizedElement: "event" },
+	);
+	return unproven ? undefined : latest;
+}
+
+/** The first accepted copy of an ID wins. Read co-present newer exports first. */
+async function orderTimelineFiles(
+	files: readonly string[],
+	priorHashes: ReadonlySet<string>,
+): Promise<string[]> {
+	if (files.length < 2) return [...files];
+	const ordered: Array<{
+		file: string;
+		age: string | undefined;
+		known: boolean;
+	}> = [];
+	for (const file of files) {
+		let known = false;
+		let age: string | undefined;
+		try {
+			known = priorHashes.has(await hashTimelineFile(file));
+			age = await readTimelineAge(file);
+		} catch {
+			// Normal parsing reports the source failure. No age inferred from it.
+		}
+		ordered.push({ file, age, known });
+	}
+	const allAgesKnown = ordered.every((entry) => entry.age !== undefined);
+	ordered.sort((a, b) => {
+		if (allAgesKnown && a.age !== b.age) return a.age! > b.age! ? -1 : 1;
+		// With equal or unproven age, prefer an already imported artifact;
+		// the existing discovery order breaks any remaining tie.
+		return Number(b.known) - Number(a.known);
+	});
+	return ordered.map((entry) => entry.file);
+}
+
 async function loadExports(
 	ctx: CollectContext,
 	importDir: string,
@@ -636,7 +699,10 @@ async function loadExports(
 	}
 
 	let fileOrdinal = 0;
-	for (const file of files) {
+	for (const file of await orderTimelineFiles(
+		files,
+		new Set([...pointFileHashes, ...segmentFileHashes]),
+	)) {
 		fileOrdinal += 1;
 		connectorDiagnostic("google_maps", "source_file_parse", {
 			phase: "parse",

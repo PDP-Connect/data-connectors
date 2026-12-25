@@ -97,9 +97,7 @@
 			"people older_pages_deferred_page_budget": "index.test.ts"
 		},
 		"google_maps": {
-			"timeline_points element_unaccounted": "artifact-reconciliation.test.ts",
-			"timeline_points timeline_points_not_found": "coverage.test.ts",
-			"timeline_segments element_unaccounted": "artifact-reconciliation.test.ts"
+			"timeline_points timeline_points_not_found": "coverage.test.ts"
 		},
 		"google_maps_data_portability": {
 			"archive_jobs archive_export_incomplete": "index.test.ts"
