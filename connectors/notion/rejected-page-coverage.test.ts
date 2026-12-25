@@ -345,7 +345,8 @@ test("rejected page holds the watermark across retries until repaired", async ()
 		);
 		assert.equal(rejected.length, 1, "B is retried, not suppressed");
 		assert.ok(rejected[0]?.type === "SKIP_RESULT");
-		assert.match(rejected[0].message, new RegExp(BAD_PAGE_ID));
+		assert.match(rejected[0].message, /^\S+: ./);
+		assert.doesNotMatch(JSON.stringify(rejected[0]), new RegExp(BAD_PAGE_ID));
 	}
 	const repaired = await runWithPages(
 		`[${page(BAD_PAGE_ID, "B fixed", false, T4)},

@@ -625,13 +625,13 @@ export function withholdsBoundedProgress(
 }
 
 /**
- * The message for a row the shape check refused. The plain skip carries the
- * row in its diagnostics; the stored gap never does.
+ * The message for a row the shape check refused. It names the fields and what
+ * is wrong with each, and never the row's own content: a person may send this
+ * report to somebody else. Only the stored gap has the row's key.
  */
 function refusedRow(
 	stream: string,
 	recordKey: string,
-	data: RecordData,
 	issues: ReadonlyArray<{ path: string; message: string }>,
 	storedGaps: ReadonlySet<string>,
 ): EmittedMessage {
@@ -640,10 +640,10 @@ function refusedRow(
 			stream,
 			recordKey,
 			reason: "connector_transform_failed",
-			message: `${String(data.id)}: ${issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
+			message: issues.map((i) => `${i.path}: ${i.message}`).join("; "),
 			otherwise: {
 				reason: "shape_check_failed",
-				diagnostics: { id: data.id, issues, record: data },
+				diagnostics: { issues },
 			},
 		},
 		storedGaps,
@@ -2034,13 +2034,7 @@ export function makeEmitRecord(deps: {
 			// as delivered, or no later sync sends it.
 			recordRefused(data);
 			return emit(
-				refusedRow(
-					stream,
-					identity.canonical,
-					data,
-					validation.issues,
-					storedGaps,
-				),
+				refusedRow(stream, identity.canonical, validation.issues, storedGaps),
 			);
 		}
 		// Present only when the record was RETAINED despite carrying a value the
