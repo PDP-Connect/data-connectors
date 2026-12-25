@@ -1121,6 +1121,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"github_details_deferred": "GitHub did not give the details of some pull requests this time. Everything else was saved, and the next sync asks for them again.",
 		"pr_search_incomplete_results": "GitHub gave only part of a pull request search. What it gave was saved, and the next sync asks again.",
 		"github_achievements_not_read": "GitHub's profile page could not be read, so your achievement badges are the last known ones",
 		"github_history_deferred": "Some GitHub history remains to be read on a later sync.",

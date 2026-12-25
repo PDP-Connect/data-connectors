@@ -503,6 +503,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"wholefoods_nutrition_deferred": "The nutrition facts of some Whole Foods products could not be read this time. Your orders were saved, and a later sync tries again.",
 		"wholefoods_filter_pending": "Whole Foods filter support isn't wired up yet",
 		"wholefoods_order_item_asin_missing": "Some items had no product ID on the order page and were left out. The orders they belong to were saved.",
 		"wholefoods_order_item_count_unverified": "Some Whole Foods orders were saved without an item count, and some of their items may be missing. An item had no product ID, one product was on two lines, or the order page and your order history show different numbers of items.",
