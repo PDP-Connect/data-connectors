@@ -3723,3 +3723,47 @@ test("resume: an old history cursor without a head anchor replays rather than sk
 	assert.equal(new Set(ids).size, 240);
 	assert.equal(h.states("conversations")[0]?.history_resume, undefined);
 });
+
+test("recovery alone retains the saved conversations list boundary", async () => {
+	const { gateway } = fakeGateway();
+	const resume = { active: { cursor: "fixture-next", boundary_id: "fixture-chat" } };
+	const h = harness({
+		recoveryOnly: true,
+		state: { conversations: {
+			version: 3, chats: {}, resume,
+			history_resume: { [SIDE_CHAT]: { cursor: 1, boundary_id: "fixture-message" } },
+		} },
+		detailGaps: [{
+			gap_id: "g1", status: "pending", stream: "messages",
+			record_key: SIDE_CHAT,
+			detail_locator: { kind: "muse.chat_history", chat_id: SIDE_CHAT },
+		}],
+	});
+	await collectMuseWith(h.ctx, gateway);
+	assert.deepEqual(h.states("conversations")[0]?.resume, resume);
+	assert.equal(h.states("conversations")[0]?.history_resume, undefined);
+});
+
+test("a failed per-chat revision probe leaves only that chat owed", async () => {
+	const marks = {
+		[SIDE_CHAT]: { updated_at_ms: 1792610689000, transcript_revision: 31 },
+		[MAIN_CHAT]: { updated_at_ms: 1792612428000, transcript_revision: 31 },
+	};
+	const { gateway } = fakeGateway({
+		"chat.history": (p) => {
+			if (p.session_id === SIDE_CHAT)
+				throw new MuseRpcError("server_error", "fixture revision unavailable");
+			const h = historyFor(String(p.session_id));
+			h.transcript_revision = 32;
+			return h;
+		},
+	});
+	const h = harness({
+		streams: ["conversations", "messages"],
+		state: { conversations: { version: 3, chats: marks } },
+	});
+	await collectMuseWith(h.ctx, gateway);
+	assert.deepEqual(h.of("DETAIL_COVERAGE", "messages")[0]?.m.gap_keys, [SIDE_CHAT]);
+	assert.ok(h.records("messages").some((r) => r.session_id === MAIN_CHAT));
+	assert.deepEqual(h.failures, []);
+});

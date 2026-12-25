@@ -30,6 +30,10 @@ import {
 	packageRoot as PACKAGE_ROOT,
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	hostStore,
+	storesAtEachStop,
+} from "../../packages/polyfill-connectors/src/replace-records-test-helper.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 
 const GOOGLE_TAKEOUT_ENTRYPOINT = connectorEntrypoint("google_takeout");
@@ -77,6 +81,10 @@ async function runTakeoutImport(
 	streams: readonly string[],
 	env: Record<string, string> = {},
 	state?: Record<string, unknown>,
+	photoScope?: {
+		resources?: string[];
+		time_range?: { since?: string; until?: string };
+	},
 ): Promise<{ messages: EmittedMessage[]; stderr: string }> {
 	return await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -90,7 +98,12 @@ async function runTakeoutImport(
 		},
 		start: {
 			...(state === undefined ? {} : { state }),
-			scope: { streams: streams.map((name) => ({ name })) },
+			scope: {
+				streams: streams.map((name) => ({
+					name,
+					...(name === "photos" ? photoScope : {}),
+				})),
+			},
 			type: "START",
 		},
 	});
@@ -152,6 +165,36 @@ async function withBlobServer<T>(
 			server.close((err) => (err ? reject(err) : done()));
 		});
 	}
+}
+
+/** The same import with a place that takes the files. */
+async function runTakeoutImportWithFiles(
+	...[root, streams, env, state, scope]: Parameters<typeof runTakeoutImport>
+) {
+	return await withBlobServer(
+		async (req) => {
+			const body = await readRequestBody(req);
+			const sha256 = createHash("sha256").update(body).digest("hex");
+			return {
+				body: {
+					blob_id: `blob_sha256_${sha256}`,
+					mime_type: "image/jpeg",
+					object: "blob",
+					sha256,
+					size_bytes: body.byteLength,
+				},
+				status: 200,
+			};
+		},
+		async (baseUrl) =>
+			await runTakeoutImport(
+				root,
+				streams,
+				{ PDPP_BLOB_UPLOAD_TOKEN: "test-token", PDPP_RS_URL: baseUrl, ...env },
+				state,
+				scope,
+			),
+	);
 }
 
 test("photos stream discovers files, matches sidecars, and skips unsupported files", async () => {
@@ -1073,8 +1116,184 @@ test("a file over the old size limit replaces the record that an earlier import 
 			],
 		);
 		assert.equal(sent.at(-1)?.op, "delete", "after the new record");
+		const old = String(sent.at(-1)?.key);
+		const next = String(kept.find((m) => m.data.filename === clip)?.key);
+		const before = new Map([[old, { id: old }]]);
+		for (const at of storesAtEachStop(messages, before))
+			assert.ok(
+				at.has(old) || at.has(next),
+				"neither replacement nor earlier photo survived",
+			);
+		assert.ok(!hostStore(messages, before).has(old));
+		// A second target already waited under this same old id. It is not
+		// in today's export, so the newly discovered target alone cannot settle it.
+		const missing = "f".repeat(24);
+		const { messages: pending } = await runTakeoutImportWithFiles(
+			importRoot,
+			["photos"],
+			{},
+			{
+				photos: {
+					replacing: { [old]: ["2020-07-01T08:00:00.000Z", [missing]] },
+				},
+			},
+		);
+		assert.ok(
+			!pending.some(
+				(m) => m.type === "RECORD" && m.op === "delete" && m.key === old,
+			),
+		);
+		const pair = (
+			savedByServer(pending)?.replacing as Record<string, [string, string[]]>
+		)[old];
+		assert.deepEqual(new Set(pair?.[1]), new Set([missing, next]));
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+// Start from an older identity already waiting; the whole fresh run still has
+// to send its target, even though the file's contents have not changed.
+for (const limit of ["shape", "ids", "dates", "poorer-copy"] as const) {
+	test(`a replacement held by ${limit} keeps the old photo until a later full import`, async () => {
+		const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-replacement-"));
+		try {
+			const dir = join(root, "Photos", "Fictional");
+			await mkdir(dir, { recursive: true });
+			const filename = "fictional.jpg";
+			await writeFile(join(dir, filename), TINY_JPEG_A);
+			const oldTime = "2024-01-01T00:00:00.000Z";
+			const newTime = "2024-03-01T00:00:00.000Z";
+			await utimes(join(dir, filename), new Date(newTime), new Date(newTime));
+			const id = createHash("sha256")
+				.update(
+					`photo|${createHash("sha256").update(TINY_JPEG_A).digest("hex")}`,
+				)
+				.digest("hex")
+				.slice(0, 24);
+			const old = createHash("sha256")
+				.update(`photo|${oldTime}|${filename}`)
+				.digest("hex")
+				.slice(0, 24);
+			const pair = [oldTime, [id]];
+			const initial = {
+				last_timestamp: oldTime,
+				replacing: { [old]: pair },
+				...(limit === "poorer-copy" ? { ids_with_details: [id] } : {}),
+			};
+			const details = (description: string) =>
+				writeFile(
+					join(dir, filename + ".json"),
+					JSON.stringify({
+						title: filename,
+						description,
+						photoTakenTime: { timestamp: String(Date.parse(newTime) / 1000) },
+					}),
+				);
+			if (limit === "shape") await details("invalid\u0000description");
+			const scope =
+				limit === "ids"
+					? { resources: [old] }
+					: limit === "dates"
+						? { time_range: { until: newTime } }
+						: undefined;
+			const first = (
+				await runTakeoutImportWithFiles(
+					root,
+					["photos"],
+					{},
+					{ photos: initial },
+					scope,
+				)
+			).messages;
+			const before = new Map<string, Record<string, unknown>>([
+				[old, { id: old, event_time: oldTime }],
+			]);
+			if (limit === "poorer-copy")
+				before.set(id, { id, description: "fictional richer copy" });
+			assert.ok(!first.some((m) => m.type === "RECORD" && m.op === "delete"));
+			// A record after the end date makes the runtime keep the old position.
+			const kept = savedByServer(first) ?? initial;
+			assert.deepEqual(kept.replacing, initial.replacing);
+			assert.ok(
+				progressMessages(first, "photos").some((s) =>
+					s.includes("older photo record"),
+				),
+			);
+			for (const at of storesAtEachStop(first, before))
+				assert.ok(at.has(old), "a held target must not remove its old record");
+
+			await details("fictional details");
+			const later = (
+				await runTakeoutImportWithFiles(root, ["photos"], {}, { photos: kept })
+			).messages;
+			const held = hostStore(first, before);
+			for (const at of storesAtEachStop(later, held))
+				assert.ok(
+					at.has(old) || at.has(id),
+					"a stop must leave at least one identity",
+				);
+			assert.deepEqual([...hostStore(later, held).keys()], [id]);
+			assert.equal(savedByServer(later)?.replacing, undefined);
+
+			// A stop before the position commits repeats the same pending pair.
+			const repeated = (
+				await runTakeoutImportWithFiles(root, ["photos"], {}, { photos: kept })
+			).messages;
+			for (const at of storesAtEachStop(later, held))
+				assert.deepEqual([...hostStore(repeated, at).keys()], [id]);
+		} finally {
+			await rm(root, { force: true, recursive: true });
+		}
+	});
+}
+
+test("an older id that still names a current richer photo is not removed", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-shared-old-"));
+	try {
+		const dir = join(root, "Photos", "Fictional");
+		await mkdir(dir, { recursive: true });
+		const eventTime = "2024-01-01T00:00:00.000Z";
+		for (const [name, bytes] of [
+			["a.jpg", TINY_JPEG_A],
+			["b.jpg", TINY_JPEG_B],
+		] as const) {
+			await writeFile(join(dir, name), bytes);
+			await utimes(join(dir, name), new Date(eventTime), new Date(eventTime));
+		}
+		const photoId = (bytes: Buffer) =>
+			createHash("sha256")
+				.update(`photo|${createHash("sha256").update(bytes).digest("hex")}`)
+				.digest("hex")
+				.slice(0, 24);
+		const old = photoId(TINY_JPEG_A),
+			next = photoId(TINY_JPEG_B);
+		const { messages } = await runTakeoutImport(
+			root,
+			["photos"],
+			{},
+			{
+				photos: {
+					ids_with_details: [old],
+					replacing: { [old]: [eventTime, [next]] },
+				},
+			},
+		);
+		assert.ok(
+			!messages.some(
+				(m) => m.type === "RECORD" && m.op === "delete" && m.key === old,
+			),
+		);
+		const before = new Map([
+			[old, { id: old, description: "fictional richer copy" }],
+		]);
+		assert.deepEqual(
+			new Set(hostStore(messages, before).keys()),
+			new Set([old, next]),
+		);
+		assert.equal(savedByServer(messages)?.replacing, undefined);
+	} finally {
+		await rm(root, { force: true, recursive: true });
 	}
 });
 

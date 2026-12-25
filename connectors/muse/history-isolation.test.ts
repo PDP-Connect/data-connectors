@@ -61,7 +61,12 @@ async function assertIsolated(code: string) {
 	const { run, events, failures, historyCalls } = fixture(new MuseRpcError(code, "simulated history error"));
 	await run();
 	assert.deepEqual(historyCalls, ["fixture-first", "fixture-second"]);
-	assert.deepEqual(failures, [{ stream: "messages", retryable: true }]);
+	// The chat is owed by itself; the messages of the others go on.
+	assert.deepEqual(failures, []);
+	assert.deepEqual(
+		events.flatMap((event) => (event.type === "DETAIL_GAP" ? [event.record_key] : [])),
+		["fixture-second"],
+	);
 	assert.ok(!events.some((event) => event.type === "STATE" && event.stream === "messages"));
 	const parentRecords = events.filter((event) => event.type === "FIXTURE_RECORD" && event.stream === "conversations");
 	assert.deepEqual(parentRecords.map((event) => event.type === "FIXTURE_RECORD" && event.data.id), Object.keys(chats));

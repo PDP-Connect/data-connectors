@@ -48,6 +48,7 @@ import {
 	ReferenceBlobUploadFailure,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import { trackReplacements } from "../../packages/polyfill-connectors/src/replace-records.ts";
 import {
 	adsLeftOutMessage,
 	isAdEntry,
@@ -77,6 +78,7 @@ import type {
 	LocationFile,
 	PhotoMetadataFile,
 	PhotoRecord,
+	PhotoReplacements,
 	SearchHistoryEntry,
 	StreamTimestampState,
 	WatchHistoryEntry,
@@ -676,6 +678,32 @@ async function hydratePhotoOriginal(args: {
 /** The parts of a record that a delete needs. */
 type FormerRecord = Pick<PhotoRecord, "event_time" | "id">;
 
+// Only identifiers and the former record's actual timestamp belong in a position.
+const PHOTO_ID_RE = /^[0-9a-f]{24}$/;
+function savedPhotoReplacements(value: unknown): PhotoReplacements {
+	const kept: PhotoReplacements = {};
+	if (!value || typeof value !== "object" || Array.isArray(value)) return kept;
+	for (const [id, pair] of Object.entries(value)) {
+		if (!PHOTO_ID_RE.test(id) || !Array.isArray(pair) || pair.length !== 2)
+			continue;
+		const [eventTime, by] = pair;
+		if (
+			typeof eventTime !== "string" ||
+			!Number.isFinite(Date.parse(eventTime)) ||
+			new Date(eventTime).toISOString() !== eventTime ||
+			!Array.isArray(by) ||
+			!by.length ||
+			!by.every(
+				(next) =>
+					typeof next === "string" && PHOTO_ID_RE.test(next) && next !== id,
+			)
+		)
+			continue;
+		kept[id] = [eventTime, [...new Set<string>(by)]];
+	}
+	return kept;
+}
+
 /**
  * A file over 25 MiB was once not read, so its record got an id made from its
  * date and name instead of its content. That record has to be deleted, or the
@@ -785,6 +813,7 @@ async function emitPhotos(
 	sidecarsByDir: Map<string, FolderSidecars>,
 	savedLatest: string | undefined,
 	storedWithDetails: Set<string>,
+	replacing: PhotoReplacements,
 ): Promise<{
 	latest: string | undefined;
 	processedItems: number;
@@ -795,8 +824,9 @@ async function emitPhotos(
 	unreadableFiles: number;
 	damagedDetails: number;
 }> {
-	const { emit, emitRecord } = ctx;
+	const { emit } = ctx;
 	const stream = "photos";
+	const replacements = trackReplacements(ctx, validateRecord, stream);
 	let latest: string | undefined = savedLatest;
 	let processedItems = 0;
 	let missingTimeCount = 0;
@@ -807,7 +837,12 @@ async function emitPhotos(
 	let damagedDetails = 0;
 	// An album holds a second copy of a photo, often without the details file.
 	const idsWithDetails = new Set<string>();
-	const formerRecords: FormerRecord[] = [];
+	const currentIds = new Set<string>();
+	const mismatchedFormerDates = new Set<string>();
+	const awaited = new Set(Object.values(replacing).flatMap(([, by]) => by));
+	// An invalid record may be another file's awaited target discovered later.
+	// Delay its ordinary shape-refusal notice until all associations are known.
+	const refused: PhotoRecord[] = [];
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -831,17 +866,19 @@ async function emitPhotos(
 		}
 
 		const { record, retryableUpload, ownerActionUpload, sizeRefused } = result;
-		// Only a file whose record is stored under its new id loses the old one.
-		if (
-			result.formerRecord &&
-			validateRecord(stream, { ...record }).ok &&
-			ctx.isRecordSelected?.(stream, { ...record }) !== false
-		) {
-			formerRecords.push(result.formerRecord);
+		currentIds.add(record.id);
+		// Join every candidate for one old id before asking the shared guard.
+		// Selection, shape, and the richer-copy rule may all hold a target back.
+		const former = result.formerRecord;
+		if (former && former.id !== record.id) {
+			const [eventTime, by] = replacing[former.id] ?? [former.event_time, []];
+			if (eventTime !== former.event_time) mismatchedFormerDates.add(former.id);
+			replacing[former.id] = [eventTime, [...new Set([...by, record.id])]];
+			awaited.add(record.id);
 		}
 		// A record that breaks a limit is refused, so its details aren't stored.
-		const detailsAccepted =
-			result.hasDetails && validateRecord(stream, { ...record }).ok;
+		const valid = validateRecord(stream, { ...record }).ok;
+		const detailsAccepted = result.hasDetails && valid;
 		if (detailsAccepted) {
 			idsWithDetails.add(record.id);
 		} else if (idsWithDetails.has(record.id)) {
@@ -854,14 +891,14 @@ async function emitPhotos(
 		// earlier import stored. Its file has been uploaded, or counted above.
 		if (!result.hasDetails && storedWithDetails.has(record.id)) continue;
 		if (result.detailsDamaged) damagedDetails += 1;
-		// A record outside the person's selection is not stored.
-		if (
-			detailsAccepted &&
-			ctx.isRecordSelected?.(stream, { ...record }) !== false
-		) {
-			storedWithDetails.add(record.id);
+		// Do not send a record outside the person's selection. The archive is
+		// reread next time; a withheld record must not hold the waiting pairs back.
+		const selected = ctx.isRecordSelected?.(stream, { ...record }) !== false;
+		if (detailsAccepted && selected) storedWithDetails.add(record.id);
+		if (selected) {
+			if (valid) await replacements.emitRecord({ ...record });
+			else refused.push(record);
 		}
-		await emitRecord(stream, { ...record });
 
 		if (processedItems % 10_000 === 0) {
 			await emitImportStep(emit, stream, processedItems, mediaEntries.length);
@@ -871,11 +908,34 @@ async function emitPhotos(
 			latest = record.event_time;
 		}
 	}
-	// After the new records, so that a run cut short leaves one too many, not none.
-	const removals = formerRecords.map(({ event_time, id }) =>
-		emitRecord(stream, { deleted: true, event_time, id }),
-	);
-	await Promise.all(removals);
+	// Ordinary shape failures still get their existing runtime diagnostic.
+	// An awaited shape failure instead keeps its compact waiting pair and gets
+	// a progress notice, so it cannot prevent that position being saved.
+	for (const record of refused) {
+		if (!awaited.has(record.id)) await replacements.emitRecord({ ...record });
+	}
+	// Some current id is itself a former id: never delete it, even if its
+	// current record was filtered or the poorer copy was not sent today.
+	for (const id of currentIds) delete replacing[id];
+	// Unknown files could still require an old identity. Only settle pairs
+	// after a readable inventory, and only after all new emissions.
+	if (unreadableFiles === 0 && missingTimeCount === 0) {
+		for (const [id, [event_time, by]] of Object.entries(replacing)) {
+			if (
+				!mismatchedFormerDates.has(id) &&
+				(await replacements.replace({ deleted: true, event_time, id }, by))
+			)
+				delete replacing[id];
+		}
+	}
+	const waiting = Object.keys(replacing).length;
+	if (waiting > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message: `${waiting} older photo record(s) stay until all their replacements can be stored.`,
+		});
+	}
 
 	if (missingTimeCount > 0) {
 		await emit({
@@ -1009,6 +1069,7 @@ async function collectPhotos(
 	diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
 	const storedWithDetails = new Set(streamState?.ids_with_details);
+	const replacing = savedPhotoReplacements(streamState?.replacing);
 	const {
 		latest,
 		missingTimeCount,
@@ -1023,6 +1084,7 @@ async function collectPhotos(
 		sidecarsByDir,
 		savedLatest,
 		storedWithDetails,
+		replacing,
 	);
 	// Told as progress, not as a skip: a skip makes the host drop this stream's
 	// STATE, and with it `ids_with_details` and `pending_photo_ids`. The host
@@ -1130,6 +1192,7 @@ async function collectPhotos(
 				...(pendingPhotoIds.length > 0
 					? { pending_photo_ids: pendingPhotoIds }
 					: {}),
+				...(Object.keys(replacing).length > 0 ? { replacing } : {}),
 			},
 		});
 	}

@@ -286,8 +286,9 @@ interface OuraStreamCursor {
 }
 
 /**
- * Days before `last_day` that no run has saved, `until` not included: they were outside the range
- * asked for, and the runtime saves nothing outside it. A run that is asked for them starts there.
+ * Days that a run left outside its requested range, `until` not included.
+ * The interval may conservatively include days already saved. A later run
+ * that asks for any of it starts there; ordinary overlap alone is not enough.
  */
 interface UnreadDays {
 	from: string;
@@ -402,6 +403,26 @@ function streamCursor(
 interface EndpointWalk<T> {
 	resume: OuraResumeEntry[];
 	rows: T[];
+	/** Newest day any remaining tail may contain; null when not proven. */
+	owedThrough: string | null | undefined;
+}
+
+function oldestDay(rows: readonly OuraRow[]): string | null {
+	if (rows.some(({ day }) => dayBefore(day) !== day)) return null;
+	return rows.reduce<string | null>(
+		(oldest, row) => (oldest === null || row.day < oldest ? row.day : oldest),
+		null,
+	);
+}
+
+function mergeOwedThrough(
+	a: string | null | undefined,
+	b: string | null | undefined,
+): string | null | undefined {
+	if (a === null || b === null) return null;
+	if (a === undefined) return b;
+	if (b === undefined) return a;
+	return a > b ? a : b;
 }
 
 /**
@@ -414,13 +435,13 @@ interface EndpointWalk<T> {
  * older ones, and the stream stays incomplete until every tail is read to
  * its end.
  */
-async function walkEndpoint<T>(args: {
+async function walkEndpoint<T extends OuraRow>(args: {
 	endpoint: string;
 	governor: OuraHttpGovernor;
 	maxPages: number;
 	pending: readonly OuraResumeEntry[];
-	/** False only when a tail is saved but no day has been seen yet, so new
-	 *  data cannot be told apart from the saved tail's own walk. */
+	/** False when a tail is saved but no day has been seen yet, unless
+	 *  previously excluded days are now requested. */
 	readFresh: boolean;
 	startDate: string;
 	token: string;
@@ -430,6 +451,7 @@ async function walkEndpoint<T>(args: {
 	const rows: T[] = [];
 	const resume: OuraResumeEntry[] = [];
 	let budget = maxPages;
+	let freshThrough: string | null | undefined;
 
 	if (readFresh) {
 		const freshBudget =
@@ -444,6 +466,7 @@ async function walkEndpoint<T>(args: {
 		rows.push(...fresh.rows);
 		budget -= fresh.pagesFetched;
 		if (fresh.truncated && fresh.nextToken) {
+			freshThrough = oldestDay(fresh.rows);
 			resume.push({
 				endpoint,
 				next_token: fresh.nextToken,
@@ -461,7 +484,11 @@ async function walkEndpoint<T>(args: {
 	});
 	rows.push(...resumed.rows);
 	resume.push(...resumed.resume);
-	return { rows, resume };
+	return {
+		rows,
+		resume,
+		owedThrough: mergeOwedThrough(freshThrough, resumed.owedThrough),
+	};
 }
 
 /** A saved page position the provider no longer accepts. Only a request
@@ -484,7 +511,7 @@ function isRejectedResumeToken(error: unknown): boolean {
  *  rather than retrying the dead token forever. Rows read from the tail
  *  before the rejection are not emitted; the restart re-reads them under
  *  their stable ids. */
-async function resumePending<T>(args: {
+async function resumePending<T extends OuraRow>(args: {
 	budget: number;
 	endpoint: string;
 	governor: OuraHttpGovernor;
@@ -494,7 +521,11 @@ async function resumePending<T>(args: {
 	const { budget, endpoint, governor, pending, token } = args;
 	const [head, ...rest] = pending;
 	if (!head || budget < 1) {
-		return { rows: [], resume: [...pending] };
+		return {
+			rows: [],
+			resume: [...pending],
+			owedThrough: pending.length > 0 ? null : undefined,
+		};
 	}
 	// A saved page position is replayed with the query it came from. A tail that
 	// starts over is a new query, so it names its first day.
@@ -514,6 +545,7 @@ async function resumePending<T>(args: {
 		if (head.next_token !== null && isRejectedResumeToken(error)) {
 			return {
 				rows: [],
+				owedThrough: null,
 				resume: [
 					{ endpoint, next_token: null, start_date: head.start_date },
 					...rest,
@@ -525,6 +557,7 @@ async function resumePending<T>(args: {
 	if (fetched.truncated) {
 		return {
 			rows: fetched.rows,
+			owedThrough: rest.length > 0 ? null : oldestDay(fetched.rows),
 			resume: [
 				{
 					endpoint,
@@ -542,7 +575,11 @@ async function resumePending<T>(args: {
 		pending: rest,
 		token,
 	});
-	return { rows: [...fetched.rows, ...tail.rows], resume: tail.resume };
+	return {
+		rows: [...fetched.rows, ...tail.rows],
+		resume: tail.resume,
+		owedThrough: tail.owedThrough,
+	};
 }
 
 /**
@@ -676,47 +713,103 @@ function unreadDays(value: unknown): UnreadDays | undefined {
 		: undefined;
 }
 
-/** The day a run reads from, and the days it leaves unread because they are before its range. */
+/** Merge owed ranges conservatively rather than discarding a disjoint side. */
+function mergeUnread(ranges: readonly UnreadDays[]): UnreadDays | undefined {
+	const [first, ...rest] = ranges.filter(({ from, until }) => from < until);
+	return (
+		first &&
+		rest.reduce(
+			(all, days) => ({
+				from: days.from < all.from ? days.from : all.from,
+				until: days.until > all.until ? days.until : all.until,
+			}),
+			first,
+		)
+	);
+}
+
+/** Plan a fresh walk and retain either side of existing debt outside this range. */
 function planRead(
 	state: Record<string, unknown>,
 	requested: Requested,
 	stream: string,
-): { startDate: string; unread: UnreadDays | undefined } {
+): { startDate: string; unread: UnreadDays | undefined; revisit: boolean } {
 	const cursor = state[stream] as OuraStreamCursor | undefined;
-	const since = dayBefore(requested.get(stream)?.time_range?.since);
+	const range = requested.get(stream)?.time_range;
+	const since = dayBefore(range?.since);
+	const until = dayBefore(range?.until);
 	const skipped = unreadDays(cursor?.unread);
 	let start = dayBefore(cursor?.last_day, OVERLAP_DAYS) ?? HISTORY_START;
-	if (
+	const revisit = Boolean(
 		skipped &&
-		skipped.from < start &&
-		(since === null || since < skipped.until)
-	)
-		start = skipped.from;
-	if (since === null) return { startDate: start, unread: undefined };
-	// A saved tail reads on in its own range, whose days before `since` are not saved now.
-	const tails = resumeEntries(state, stream).map(
-		(entry) => entry.start_date ?? HISTORY_START,
+			(since === null || since < skipped.until) &&
+			(until === null || until > skipped.from),
 	);
-	const left = [start, ...tails]
-		.filter((from) => from < since)
-		.map((from) => ({ from, until: since }));
-	if (skipped && skipped.from < since) {
-		const until = skipped.until < since ? skipped.until : since;
-		left.push({ from: skipped.from, until });
+	if (revisit && skipped && skipped.from < start) start = skipped.from;
+
+	const left: UnreadDays[] = [];
+	if (since !== null) {
+		// A saved tail reads on in its own range, whose earlier days are not saved now.
+		const tails = resumeEntries(state, stream).map(
+			(entry) => entry.start_date ?? HISTORY_START,
+		);
+		left.push(
+			...[start, ...tails]
+				.filter((from) => from < since)
+				.map((from) => ({ from, until: since })),
+		);
 	}
-	const [first, ...others] = left;
+	if (skipped) {
+		if (since !== null && skipped.from < since) {
+			left.push({
+				from: skipped.from,
+				until: skipped.until < since ? skipped.until : since,
+			});
+		}
+		if (until !== null && skipped.until > until) {
+			left.push({
+				from: skipped.from > until ? skipped.from : until,
+				until: skipped.until,
+			});
+		}
+	}
 	return {
-		startDate: start > since ? start : since,
-		unread:
-			first &&
-			others.reduce(
-				(all, days) => ({
-					from: days.from < all.from ? days.from : all.from,
-					until: days.until > all.until ? days.until : all.until,
-				}),
-				first,
-			),
+		startDate: since !== null && since > start ? since : start,
+		unread: mergeUnread(left),
+		revisit,
 	};
+}
+
+/**
+ * A page token may be consumed under a narrower date range. Record the
+ * excluded days before saving that position, including the supporting sleep
+ * rows not yet emitted by the join. When no fresh walk ran, keep old debt.
+ */
+function unreadAfterWalk(
+	state: Record<string, unknown>,
+	requested: Requested,
+	stream: string,
+	planned: UnreadDays | undefined,
+	rows: readonly OuraRow[],
+	readFresh: boolean,
+): UnreadDays | undefined {
+	const range = requested.get(stream)?.time_range;
+	const since = dayBefore(range?.since);
+	const until = dayBefore(range?.until);
+	const previous = unreadDays(
+		(state[stream] as OuraStreamCursor | undefined)?.unread,
+	);
+	const ranges: UnreadDays[] = planned ? [planned] : [];
+	if (!readFresh && previous) ranges.push(previous);
+	for (const { day } of rows) {
+		if (dayBefore(day) !== day) continue;
+		if (since !== null && day < since) ranges.push({ from: day, until: since });
+		if (until !== null && day >= until) {
+			const nextDay = dayBefore(day, -1);
+			if (nextDay) ranges.push({ from: until, until: nextDay });
+		}
+	}
+	return mergeUnread(ranges);
 }
 
 /**
@@ -840,12 +933,13 @@ async function runStream<T extends OuraRow>(
 	} = args;
 	const { streamName, endpoint, toRecord } = config;
 	await progress(`Fetching ${streamName}`, { stream: streamName });
-	const { startDate, unread } = planRead(state, requested, streamName);
+	const { startDate, unread, revisit } = planRead(state, requested, streamName);
 	const streamState = state[streamName] as OuraStreamCursor | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
 	const pending = resumeEntries(state, streamName).filter(
 		(entry) => entry.endpoint === endpoint,
 	);
+	const readFresh = pending.length === 0 || priorDay !== null || revisit;
 	let walked: EndpointWalk<T>;
 	try {
 		walked = await walkEndpoint<T>({
@@ -853,7 +947,7 @@ async function runStream<T extends OuraRow>(
 			governor,
 			maxPages,
 			pending,
-			readFresh: pending.length === 0 || priorDay !== null,
+			readFresh,
 			startDate,
 			token,
 		});
@@ -885,7 +979,7 @@ async function runStream<T extends OuraRow>(
 		cursor: streamCursor(
 			newestDay(rows, priorDay, requested, streamName),
 			resume,
-			unread,
+			unreadAfterWalk(state, requested, streamName, unread, rows, readFresh),
 		),
 	});
 }
@@ -916,7 +1010,7 @@ async function collectSleep(
 	} = args;
 	const streamName = "sleep";
 	await progress(`Fetching ${streamName}`, { stream: streamName });
-	const { startDate, unread } = planRead(state, requested, streamName);
+	const { startDate, unread, revisit } = planRead(state, requested, streamName);
 	const streamState = state[streamName] as OuraStreamCursor | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
 	const pending = resumeEntries(state, streamName);
@@ -927,8 +1021,9 @@ async function collectSleep(
 	const savedJoin = sleepJoinEntries(state);
 	// Each endpoint reads new data first, then resumes its own saved tail.
 	// With a tail saved but no day seen yet, neither endpoint can tell new
-	// data from the tail's own walk, so both go straight to resuming.
-	const readFresh = pending.length === 0 || priorDay !== null;
+	// data from the tail's own walk, so both go straight to resuming unless
+	// previously excluded days are now requested.
+	const readFresh = pending.length === 0 || priorDay !== null || revisit;
 
 	const [sessionWalk, dailyWalk] = await Promise.allSettled([
 		walkEndpoint<OuraSleepSession>({
@@ -992,43 +1087,38 @@ async function collectSleep(
 		sessionsById.set(row.id, row);
 	}
 
-	// Emit a session once it is joined, or once the daily walk is complete
-	// and its day provably has no daily document. While a daily tail is
-	// still owed, an unmatched session is held in the cursor instead of
-	// emitted with a null score its tail would have filled. Daily rows are
-	// likewise carried while a session tail is owed, but only for days the
-	// unread session tail can still contain: pages arrive newest first, so
-	// no session older than the oldest day read this run is still owed a
-	// score for a newer day, and a later nap for that oldest day is kept.
-	// Fresh days are therefore never added to the held rows, so the held
-	// set cannot grow with each sync while a long tail drains. When no
-	// session row was read at all, days before the prior `last_day` are
-	// the bound. A held row is dropped only when the other side's tail has
-	// exhausted, which is also when the cursor returns to { last_day }.
+	// Emit a session once it is joined, or when the daily walk is complete.
+	// While a daily tail is owed, unmatched sessions stay in the cursor.
+	// Keep daily rows for every still-owed session tail, not merely the
+	// oldest row in the union of fresh and resumed walks. An unread fresh
+	// tail can contain more recent days than the oldest resumed tail.
+	// If a tail was not reached or restarted, its upper day is unknown;
+	// conservatively hold the scores until the remaining tails are read.
+	// Excluded rows are represented by unread days instead of copying them
+	// into the join cursor under the narrower request.
+	const range = requested.get(streamName)?.time_range;
+	const since = dayBefore(range?.since);
+	const until = dayBefore(range?.until);
+	const inRange = ({ day }: OuraRow) =>
+		(since === null || day >= since) && (until === null || day < until);
 	const dailyOwed = dailySleep.resume.length > 0;
 	const sessionsOwed = sessions.resume.length > 0;
 	const heldSessions: OuraSleepSession[] = [];
 	for (const row of sessionsById.values()) {
 		const daily = dailySleepByDay.get(row.day);
 		if (!daily && dailyOwed) {
-			heldSessions.push(row);
+			if (inRange(row)) heldSessions.push(row);
 			continue;
 		}
 		await emitRecord(streamName, sleepRecord(row, daily));
 	}
-	const oldestSessionDay = sessions.rows.reduce<string | null>(
-		(oldest, row) => (oldest === null || row.day < oldest ? row.day : oldest),
-		null,
-	);
-	const heldDaily = !sessionsOwed
-		? []
-		: oldestSessionDay !== null
-			? [...dailySleepByDay.values()].filter(
-					(row) => row.day <= oldestSessionDay,
-				)
-			: priorDay !== null
-				? [...dailySleepByDay.values()].filter((row) => row.day < priorDay)
-				: [...dailySleepByDay.values()];
+	const heldDaily = sessionsOwed
+		? [...dailySleepByDay.values()].filter(
+				(row) =>
+					inRange(row) &&
+					(sessions.owedThrough == null || row.day <= sessions.owedThrough),
+			)
+		: [];
 	const sleepJoin: OuraSleepJoin = {
 		...(heldDaily.length > 0 ? { daily_sleep: heldDaily } : {}),
 		...(heldSessions.length > 0 ? { sessions: heldSessions } : {}),
@@ -1046,7 +1136,14 @@ async function collectSleep(
 		cursor: streamCursor(
 			newestDay([...sessionsById.values()], priorDay, requested, streamName),
 			resume,
-			unread,
+			unreadAfterWalk(
+				state,
+				requested,
+				streamName,
+				unread,
+				[...sessionsById.values(), ...dailySleepByDay.values()],
+				readFresh,
+			),
 			sleepJoin,
 		),
 	});

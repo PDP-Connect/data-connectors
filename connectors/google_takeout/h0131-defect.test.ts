@@ -15,6 +15,13 @@ const emitPhotos = runInNewContext(
 	stripTypeScriptTypes(source.slice(start, end)) + "\nemitPhotos",
 	{
 		makeBlobUploadGapReporter: () => async () => {},
+		trackReplacements: (run: {
+			emitRecord: (stream: string, record: unknown) => Promise<void>;
+		}) => ({
+			emitRecord: (record: unknown) => run.emitRecord("photos", record),
+			replace: async () => false,
+		}),
+		validateRecord: () => ({ ok: true }),
 		buildPhotoRecordForFile: async ({ time }: { time: string | null }) =>
 			time === null
 				? null
@@ -40,6 +47,7 @@ test("reports photos with no date and imports photos at or before the saved curs
 		new Map(),
 		since,
 		new Set(),
+		{},
 	);
 	assert.equal(result.latest, newer);
 	assert.equal(records.length, 2);

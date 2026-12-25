@@ -321,6 +321,42 @@ test("a stored contact that the page leaves out keeps its names", async () => {
 	assert.deepEqual([...saved.ids].sort(), [PEER, OTHER].sort());
 });
 
+test("limited contacts keep a prior name-protection id until a full inventory drops it", async () => {
+	const page = (includeOther: boolean, namesOther: boolean) => ({
+		chats: () => [chatRow(PEER), ...(includeOther ? [chatRow(OTHER)] : [])],
+		groups: () => [],
+		contacts: (ids: string[]) =>
+			ids
+				.filter((id) => id !== OTHER || namesOther)
+				.map((id) => ({ id, name: id === PEER ? "Ada" : "Ben" })),
+	});
+	const full = await run(page(true, true), { streams: ["contacts"] });
+	const limited = await run(page(true, true), {
+		streams: ["contacts"],
+		state: { contacts: stateOf(full, "contacts")?.cursor },
+		scopes: { contacts: { resources: [PEER] } },
+	});
+	const retained = stateOf(limited, "contacts")?.cursor as { ids: string[] };
+	assert.deepEqual([...retained.ids].sort(), [PEER, OTHER].sort());
+	assert.deepEqual(limited.calls.contactIds, [[PEER]]);
+	const wide = await run(page(true, false), {
+		streams: ["contacts"],
+		state: { contacts: retained },
+	});
+	assert.deepEqual(
+		recordsOf(wide, "contacts").map((r) => r.data.id),
+		[PEER],
+	);
+	const gone = await run(page(false, false), {
+		streams: ["contacts"],
+		state: { contacts: stateOf(wide, "contacts")?.cursor },
+	});
+	assert.deepEqual(
+		(stateOf(gone, "contacts")?.cursor as { ids: string[] }).ids,
+		[PEER],
+	);
+});
+
 test("review 1 #1: messages without chats is refused, not collected", async () => {
 	const r = await run(
 		{ chats: () => [chatRow(PEER)] },

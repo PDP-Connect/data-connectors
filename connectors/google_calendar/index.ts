@@ -549,15 +549,25 @@ export interface CalendarClientLike {
 		options: { pageToken?: string; syncToken?: string; timeMin?: string },
 	) => Promise<import("./api.ts").EventsPage>;
 }
-/** Retry individual gaps without spending the rest of a calendar's page budget. */
-async function recoverEventGaps(
+/** Noted events asked for again in one sync, for each calendar. */
+const EVENT_GAPS_PER_SYNC = 10;
+
+/**
+ * Retry individual gaps without spending the rest of a calendar's page budget.
+ * The order is random: the host hands the gaps out in the same order each time,
+ * so a few events that always fail would keep the others from their turn.
+ */
+export async function recoverEventGaps(
 	ctx: CollectContext,
 	client: CalendarClientLike,
 	calendars: readonly CalendarListEntry[],
 	maxPages: number,
+	random: () => number = Math.random,
 ): Promise<Map<string, number>> {
 	const used = new Map<string, number>();
-	const limit = ctx.recoveryOnly ? maxPages : Math.min(1, Math.max(0, maxPages - 1));
+	const limit = ctx.recoveryOnly
+		? maxPages
+		: Math.min(EVENT_GAPS_PER_SYNC, Math.max(Math.min(1, maxPages - 1), Math.floor(maxPages / 2)));
 	if (!client.getEvent || limit === 0) return used;
 	const allowed = new Set(calendars.map((calendar) => calendar.id));
 	const resources = ctx.requested.get("events")?.resources;
@@ -565,7 +575,10 @@ async function recoverEventGaps(
 	let rateLimited = false;
 	const recoverPage = async (gaps: CollectContext["detailGaps"]): Promise<number> => {
 		let fresh = 0;
-		for (const gap of gaps) {
+		const inTurn = gaps
+			.map((gap) => ({ gap, turn: random() }))
+			.sort((a, b) => a.turn - b.turn);
+		for (const { gap } of inTurn) {
 			if (seen.has(gap.gap_id)) continue;
 			seen.add(gap.gap_id);
 			fresh += 1;

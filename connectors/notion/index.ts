@@ -19,6 +19,7 @@ import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/
 import {
 	buildDetailCoverageMessage,
 	buildDetailGap,
+	type ItemNotRead,
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -83,6 +84,8 @@ interface NotionObject {
 	created_time?: string | null;
 	/** On a data source: where its database is. */
 	database_parent?: NotionParent | null;
+	data_sources?: unknown;
+	listed_sources?: readonly NotionObject[];
 	id: string;
 	in_trash?: boolean;
 	last_edited_by?: { id?: string } | null;
@@ -519,6 +522,7 @@ function groupByDatabase(sources: NotionObject[]): NotionObject[] {
 						...first,
 						id,
 						parent: first.database_parent ?? null,
+						listed_sources: all,
 						properties: live.length > 0
 							? Object.assign({}, ...used.map((source) => source.properties))
 							: {},
@@ -526,6 +530,25 @@ function groupByDatabase(sources: NotionObject[]): NotionObject[] {
 				]
 			: [];
 	});
+}
+
+/** An empty column list needs positive evidence from the database and its own sources. */
+function provenNoLiveSources(database: NotionObject, listed: NotionObject): boolean {
+	// A live source without columns says so itself.
+	if (listed.listed_sources?.some((source) => (source.in_trash ?? source.archived) === false)) return true;
+	if (!Array.isArray(database.data_sources) || !listed.listed_sources) return false;
+	const sources = new Map(listed.listed_sources.map((source) => [source.id, source]));
+	const seen = new Set<string>();
+	return database.data_sources.every((entry: unknown) => {
+		if (typeof entry !== "object" || entry === null || !("id" in entry) ||
+			typeof entry.id !== "string" || !entry.id || seen.has(entry.id)) return false;
+		seen.add(entry.id);
+		const source = sources.get(entry.id);
+		return source !== undefined && (source.in_trash ?? source.archived) === true &&
+			source.in_trash !== false && source.archived !== false;
+	}) && listed.listed_sources.every((source) =>
+		(source.in_trash ?? source.archived) === true && source.in_trash !== false && source.archived !== false,
+	);
 }
 
 /**
@@ -540,6 +563,9 @@ function gapErrorOf(error: unknown): { class: string; httpStatus?: number } {
 	if (message === "notion_database_trash_status_unknown") {
 		return { class: "database_trash_status_unknown" };
 	}
+	if (message === "notion_database_columns_unproven") {
+		return { class: "database_columns_unproven" };
+	}
 	const http = /^notion_http_(\d+):/.exec(message);
 	return http
 		? { class: `notion_http_${http[1]}`, httpStatus: Number(http[1]) }
@@ -551,6 +577,7 @@ function gapErrorOf(error: unknown): { class: string; httpStatus?: number } {
 interface RunStreamArgs {
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: Record<string, unknown>) => Promise<void>;
+	itemNotRead?: ((item: ItemNotRead) => Promise<void>) | undefined;
 	filter: NotionSearchFilter;
 	isRecordSelected?:
 		| ((stream: string, data: Record<string, unknown>) => boolean)
@@ -572,6 +599,7 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 		token,
 		emit,
 		emitRecord,
+		itemNotRead,
 		progress,
 	} = args;
 	await progress(`Searching ${streamName}`, {
@@ -640,6 +668,10 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 				) {
 					throw new Error("notion_database_trash_status_unknown");
 				}
+				if (!inTrash && Object.keys(listed.properties ?? {}).length === 0 &&
+					!provenNoLiveSources(database, listed)) {
+					throw new Error("notion_database_columns_unproven");
+				}
 				item = { ...database, properties: listed.properties ?? {} };
 			} catch (error) {
 				gapError = gapErrorOf(error);
@@ -683,6 +715,17 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 				(!earliestRejected || item.last_edited_time < earliestRejected)
 			) {
 				earliestRejected = item.last_edited_time;
+			}
+			if (gapError.class === "database_columns_unproven" && itemNotRead) {
+				await itemNotRead({
+					stream: streamName,
+					recordKey: item.id,
+					reason: "temporary_unavailable",
+					locator: { kind: "notion.database", database_id: item.id },
+					message: "Could not confirm a Notion database's columns; previously saved columns are unchanged.",
+					otherwise: { reason: "notion_database_columns_unproven", recovery_hint: { action: "retry_by_runtime", retryable: true } },
+				});
+				continue;
 			}
 			await emit(
 				buildDetailGap({
@@ -788,6 +831,7 @@ runConnector({
 		emit,
 		emitRecord,
 		progress,
+		itemNotRead,
 		isRecordSelected,
 	}) {
 		const token = credentials.NOTION_API_TOKEN;
@@ -819,6 +863,7 @@ runConnector({
 				token,
 				emit,
 				emitRecord,
+				itemNotRead,
 				progress,
 			});
 		}

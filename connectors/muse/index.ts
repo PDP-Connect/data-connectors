@@ -1440,6 +1440,7 @@ async function hydrateChats(
 	budgets: MusePageBudgets = {},
 	historyResume: Record<string, HistoryResumeCursor> = {},
 	deferred: Set<string> = new Set(),
+	probeFailures: ReadonlyMap<string, string> = new Map(),
 ): Promise<Map<string, number | null>> {
 	// Pushed down: a chat is read back only as far as the messages window.
 	const sinceMs = boundMs(requestedWindow(ctx, MESSAGES).since);
@@ -1447,7 +1448,8 @@ async function hydrateChats(
 	// `resources`, is complete for this scope but not for the chat: it never
 	// clears a gap an earlier run left. (A message withheld at or after
 	// `until` already makes the runtime hold the recovery receipt.)
-	const partialScope = sinceMs !== null || hasResources(ctx, MESSAGES);
+	const partialScope = sinceMs !== null ||
+		requestedWindow(ctx, MESSAGES).until !== null || hasResources(ctx, MESSAGES);
 	const hydrated: string[] = [];
 	const revisions = new Map<string, number | null>();
 	const gaps: string[] = [];
@@ -1465,15 +1467,18 @@ async function hydrateChats(
 			blocked.push(parent.reason);
 			continue;
 		}
-		const outcome = await hydrateChat(
-			ctx,
-			gateway,
-			tally,
-			sessionId,
-			sinceMs,
-			pageBudget(budgets.history, MAX_HISTORY_PAGES),
-			partialScope ? null : (historyResume[sessionId] ?? null),
-		);
+		const probeFailure = probeFailures.get(sessionId);
+		const outcome: HistoryOutcome = probeFailure !== undefined
+			? { kind: "gap", errorClass: probeFailure, message: "chat revision could not be read" }
+			: await hydrateChat(
+					ctx,
+					gateway,
+					tally,
+					sessionId,
+					sinceMs,
+					pageBudget(budgets.history, MAX_HISTORY_PAGES),
+					partialScope ? null : (historyResume[sessionId] ?? null),
+				);
 		if (!partialScope && outcome.kind === "deferred") {
 			// The phone host withholds a checkpoint if this run emits a detail gap.
 			// A clean budget stop is a deferral, not an unreadable chat.
@@ -1481,7 +1486,7 @@ async function hydrateChats(
 			deferred.add(sessionId);
 			continue;
 		}
-		if (!partialScope) delete historyResume[sessionId];
+		if (!partialScope && probeFailure === undefined) delete historyResume[sessionId];
 		const pendingHere = pending.has(sessionId);
 		if (outcome.kind === "hydrated" && !(partialScope && pendingHere)) {
 			hydrated.push(sessionId);
@@ -1634,13 +1639,14 @@ export async function runChatStreams(
 				historyDeferred,
 			);
 			if (JSON.stringify(historyResume) !== historyResumeBefore) {
+				const saved = parseConversationsCursor(ctx.state[CONVERSATIONS]);
 				await ctx.emit({
 					type: "STATE",
 					stream: CONVERSATIONS,
 					cursor: {
 						version: CHATS_CURSOR_VERSION,
-						chats:
-							parseConversationsCursor(ctx.state[CONVERSATIONS])?.chats ?? {},
+						chats: saved?.chats ?? {},
+						...(saved?.resume ? { resume: saved.resume } : {}),
 						...(Object.keys(historyResume).length > 0
 							? { history_resume: historyResume }
 							: {}),
@@ -1726,23 +1732,28 @@ export async function runChatStreams(
 			}))
 			.sort((a, b) => (a.updatedMs ?? 0) - (b.updatedMs ?? 0));
 		const counts = { unsafe: 0 };
-		let revisionProbe: string | null = null;
+		const probeFailures = new Map<string, string>();
 		try {
 			for (const c of chats) {
 				if (historyResume[c.id]) changedIds.add(c.id);
-				revisionProbe = c.id;
-				if (
-					!(await chatUnchanged(
-						gateway,
-						c.id,
-						c.updatedMs,
-						prior[c.id],
-						messagesWindow,
-					))
-				)
+				try {
+					if (
+						!(await chatUnchanged(
+							gateway,
+							c.id,
+							c.updatedMs,
+							prior[c.id],
+							messagesWindow,
+						))
+					)
+						changedIds.add(c.id);
+				} catch (error) {
+					if (!(error instanceof MuseRpcError) ||
+						(error.code !== "server_error" && error.code !== "bad_answer")) throw error;
 					changedIds.add(c.id);
+					probeFailures.set(c.id, `muse_history_${error.code}`);
+				}
 			}
-			revisionProbe = null;
 			// Retry earlier gaps first, then every chat that changed. A gapped
 			// chat the inventory did not list gets its parent from sessions.get
 			// (it may have moved between the two views during the walk); it is
@@ -1764,27 +1775,15 @@ export async function runChatStreams(
 				budgets,
 				historyResume,
 				historyDeferred,
+				probeFailures,
 			);
 		} catch (error) {
-			if (
-				revisionProbe !== null &&
-				inventory.proven &&
-				unsafeTextCount(tally, CONVERSATIONS) === 0 &&
-				error instanceof MuseRpcError &&
-				(error.code === "server_error" || error.code === "bad_answer")
-			) {
-				// The list is still complete. Invalidate the unread chat's
-				// transcript mark, but finish the conversations stream.
-				changedIds.add(revisionProbe);
-				await failStreams(ctx, [MESSAGES], error);
-			} else {
-				await failStreams(
-					ctx,
-					[CONVERSATIONS, MESSAGES].filter((s) => ctx.requested.has(s)),
-					error,
-				);
-				return;
-			}
+			await failStreams(
+				ctx,
+				[CONVERSATIONS, MESSAGES].filter((s) => ctx.requested.has(s)),
+				error,
+			);
+			return;
 		}
 	}
 
@@ -2364,19 +2363,25 @@ export async function runGoals(
 			const cursors = new Set<string>();
 			let cursor: PageCursor | null = null;
 			const headOnly = resume !== null && variantIndex < resume.variant;
-			let jumpToResume = resume !== null && variantIndex === resume.variant;
-			if (jumpToResume && resume !== null) {
+			// Earlier head reconciliation may not consume the last available page
+			// needed to advance the saved variant.
+			if (headOnly && budget - pagesUsed <= (resume?.cursor ? 2 : 1)) continue;
+			let jumpToResume = resume !== null && variantIndex === resume.variant && resume.cursor !== "";
+			if (jumpToResume && resume !== null && budget - pagesUsed === 1) {
+				cursor = resume.cursor as PageCursor;
+				jumpToResume = false;
+			}
+			if (resume !== null && variantIndex === resume.variant && resume.boundary_id !== "") {
 				seen.add(resume.boundary_id);
 				variantSeen.add(resume.boundary_id);
 			}
 			for (let pageIndex = 0; ; pageIndex++) {
 				if (pagesUsed >= budget) {
-					if (cursor !== null)
-						pendingResume = {
-							variant: variantIndex,
-							cursor: cursor as string | number,
-							boundary_id: [...variantSeen].at(-1) ?? "",
-						};
+					pendingResume = {
+						variant: variantIndex,
+						cursor: cursor ?? "",
+						boundary_id: [...variantSeen].at(-1) ?? "",
+					};
 					break;
 				}
 				pagesUsed += 1;

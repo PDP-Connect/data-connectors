@@ -1189,6 +1189,7 @@ export type WhatsAppCollectContext = Pick<
 	BrowserCollectContext,
 	"emit" | "emitRecord"
 > & {
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	/** Saved positions by stream; absent means a first run. */
 	state?: BrowserCollectContext["state"];
 	/** The requested streams; absent means every stream (direct callers). */
@@ -2027,7 +2028,17 @@ export async function collectWith(
 		}
 		const priorIds = (ctx.state?.[CONTACTS] as { ids?: unknown } | undefined)
 			?.ids;
-		const storedIds = new Set<unknown>(Array.isArray(priorIds) ? priorIds : []);
+		const storedIds = new Set<string>(
+			Array.isArray(priorIds)
+				? priorIds.filter((id): id is string => typeof id === "string")
+				: [],
+		);
+		// A limited read proves nothing about the other contacts.
+		const retainedIds = new Set<string>(
+			contactBounds.resources !== null || contactBounds.timeBounded
+				? storedIds
+				: [],
+		);
 		const keptIds: string[] = [];
 		const contactRecords: RecordData[] = [];
 		let unsafeContacts = 0;
@@ -2050,8 +2061,13 @@ export async function collectWith(
 			contactRecords.push(built.record);
 		}
 		if (!contactsFailed) {
-			for (const record of contactRecords)
+			for (const record of contactRecords) {
+				const id = String(record.id);
+				const selected = ctx.isRecordSelected?.(CONTACTS, record) ?? true;
 				await ctx.emitRecord(CONTACTS, record);
+				// Runtime may omit a record. Keep its prior knowledge, never invent it.
+				if (selected || storedIds.has(id)) retainedIds.add(id);
+			}
 		}
 		if (contactsFailed) {
 			await failStream(
@@ -2080,7 +2096,10 @@ export async function collectWith(
 				stream: CONTACTS,
 				cursor: {
 					version: CURSOR_VERSION,
-					ids: [...contactRecords.map((r) => String(r.id)), ...keptIds],
+					ids: [
+						...retainedIds,
+						...keptIds.filter((id) => !retainedIds.has(id)),
+					],
 				},
 			});
 		}
@@ -2351,6 +2370,7 @@ export type WhatsAppRunContext = Pick<
 		Pick<
 			BrowserCollectContext,
 			| "detailGaps"
+			| "isRecordSelected"
 			| "recoveryOnly"
 			| "reportStreamFailure"
 			| "requestDetailGapPage"
@@ -2400,6 +2420,9 @@ export async function collect(
 			{
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
+				...(ctx.isRecordSelected
+					? { isRecordSelected: ctx.isRecordSelected }
+					: {}),
 				requested: ctx.requested,
 				detailGaps: ctx.detailGaps ?? [],
 				recoveryOnly: ctx.recoveryOnly === true,

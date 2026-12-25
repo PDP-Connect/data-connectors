@@ -1965,9 +1965,9 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		});
 	}
 	if (incompleteWindows > 0) {
-		throw createConnectorFailure("github_pagination_gap", "GitHub pull-request search returned incomplete results", {
-			retryable: true,
-		});
+		// The incomplete-list notice above is the result for this stream.
+		// Keep the saved position and allow unrelated collectors to run.
+		return;
 	}
 
 	// Declare the enumerated inventory as `considered` ONLY when every window

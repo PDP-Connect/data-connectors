@@ -1163,7 +1163,7 @@ test("history preserves the same video when its watch date differs", async () =>
 	assert.notEqual(history[0]?.id, history[1]?.id);
 });
 
-test("unresolved localized history dates keep section rows distinct and incomplete", async () => {
+test("unresolved localized history dates keep section rows distinct and finish the proven walk", async () => {
 	const page = new FixturePage();
 	page.evaluate = async (fn: Function, arg?: unknown) => {
 		if (fn.name === "hasYoutubeSessionOnCurrentPage") return true;
@@ -1212,7 +1212,9 @@ test("unresolved localized history dates keep section rows distinct and incomple
 	assert.equal(history.length, 2);
 	assert.notEqual(history[0]?.id, history[1]?.id);
 	assert.deepEqual(history.map((record) => record.watched_date), [null, null]);
-	assert.equal((messages.find((message) => message.type === "STATE")?.cursor as Record<string, unknown>)?.complete, false);
+	const cursor = messages.find((message) => message.type === "STATE")?.cursor as Record<string, unknown>;
+	assert.equal(cursor?.complete, true);
+	assert.equal(cursor?.phase, "head_reconciliation");
 	const coverage = diagnostics.find((line) => line.startsWith("[youtube-diagnostic] coverage "));
 	assert.ok(coverage);
 	assert.equal(

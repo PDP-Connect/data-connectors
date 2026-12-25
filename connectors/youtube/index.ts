@@ -2425,6 +2425,13 @@ export async function collectYoutubeBrowser(
 			// A refused row is told by itself and holds the position below. It does
 			// not fail the sync: the desktop app would then store no list at all.
 			const deferred = stoppedAtLimit && refusedHistoryCount === 0;
+			if (!result.exhausted && !moved &&
+				(result.stopReason === "time-budget" || result.stopReason === "scroll-budget")) {
+				await ctx.progress(
+					"This sync reached its limit before it came to older YouTube history. The rest is still missing.",
+					{ stream: "watch_history" },
+				);
+			}
 			if (!result.exhausted && !stoppedAtLimit) {
 				await streams.fail("watch_history");
 			}
@@ -2456,7 +2463,9 @@ export async function collectYoutubeBrowser(
 				// complete: false resume cursor: it proved nothing complete.
 				(result.exhausted || result.checkpointAnchor)
 			) {
-				const complete = unresolvedDateCount === 0 && result.exhausted;
+				// The walk is whole when its end is proven. A row without a readable
+				// date is counted above and does not make the next sync look for it.
+				const complete = result.exhausted;
 				const evidence = result.exhausted
 					? result.evidence.kind
 					: result.partialCheckpointAllowed

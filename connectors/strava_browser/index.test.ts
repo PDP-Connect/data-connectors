@@ -1548,6 +1548,42 @@ test("an old unavailable detail uses only a spare turn after its retry interval"
 	assert.ok(!((second as { unavailable_detail_ids?: string[] }).unavailable_detail_ids ?? []).includes("90000000003"));
 });
 
+test("a rate-limited retry does not restart the old refusal interval", async () => {
+	const initial = harness(BOTH);
+	await withStrava(listFetcher(), () => collectStravaBrowser(initial.ctx, FAST));
+	const id = "90000000003";
+	const old = new Date(Date.now() - 31 * 86_400_000).toISOString();
+	const state = {
+		...(initial.cursor() as Record<string, unknown>),
+		pending_detail_ids: [],
+		unavailable_detail_ids: [id],
+		unavailable_retried_at: [[id, old]],
+	};
+	const h = harness(BOTH, { activities: state });
+	const turns: string[] = [];
+	await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, { ...FAST, maxDetails: 1 }), ORIGIN, GEAR_BIKES,
+		(activityId) => { turns.push(activityId); return 429; });
+	assert.deepEqual(turns, [id]);
+	const sent = h.messages.find((message) => message.type === "STATE");
+	assert.ok(sent?.type === "STATE");
+	assert.deepEqual((sent.cursor as { unavailable_retried_at: unknown }).unavailable_retried_at, [[id, old]]);
+});
+
+test("an upper-date expansion walks the list instead of trusting a scoped total", async () => {
+	const first = harness(BOTH, {}, { until: "2026-09-17" });
+	await withStrava(listFetcher(), () => collectStravaBrowser(first.ctx, { ...FAST, maxDetails: 0 }));
+	const sent = first.messages.find((message) => message.type === "STATE");
+	assert.ok(sent?.type === "STATE");
+	const cursor = sent.cursor as { requested_until: string };
+	assert.equal(cursor.requested_until, "2026-09-17");
+	const pages: string[] = [];
+	const next = harness(BOTH, { activities: sent.cursor });
+	await withStrava(listFetcher(PAGES, pages), () => collectStravaBrowser(next.ctx, { ...FAST, maxDetails: 0 }));
+	assert.equal(pages.length, 2);
+	const restored = new Set([...first.of("activities"), ...next.of("activities")].map(record => record.id));
+	assert.equal(restored.size, 5);
+});
+
 test("a bounded run reports activities with no local day instead of completing", async () => {
 	const page = JSON.parse(PAGES["2"] as string) as {
 		models: Array<Record<string, unknown>>;
