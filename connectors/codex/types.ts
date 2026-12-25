@@ -60,6 +60,9 @@ export interface RolloutFileCursor {
 	 *  up to this line such a row can hold a message of another file. This file's
 	 *  messages up to here were sent again under its own ID. */
 	shared_lines?: number;
+	/** This file once changed in another way than by growing, or its position was
+	 *  lost. A call may then be stored with an output that the file lacks. */
+	rewritten?: true;
 	/** Physical newline count, separate from the historical record-key counter. */
 	source_line_count?: number;
 	/**

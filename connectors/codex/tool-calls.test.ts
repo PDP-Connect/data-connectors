@@ -8,7 +8,13 @@
  */
 
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import {
+	appendFile,
+	mkdir,
+	mkdtemp,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -27,6 +33,10 @@ async function collect(
 	home: string,
 	state?: Record<string, unknown>,
 	env: Record<string, string> = {},
+	streams: { name: string; time_range?: { since: string } }[] = [
+		{ name: "messages" },
+		{ name: "function_calls" },
+	],
 ) {
 	const { code, messages } = await runConnectorProtocolSubprocess({
 		cwd: join(import.meta.dirname, "../.."),
@@ -38,7 +48,7 @@ async function collect(
 		},
 		start: {
 			type: "START",
-			scope: { streams: [{ name: "messages" }, { name: "function_calls" }] },
+			scope: { streams },
 			...(state ? { state: { messages: state } } : {}),
 		},
 	});
@@ -256,6 +266,45 @@ test("a file cut off before an output leaves the stored output alone", async () 
 	assert.deepEqual(
 		rows(await collect(home, cut.state)),
 		new Map([["call_slow", `${WITH_CALL} exec again`]]),
+	);
+});
+
+const MESSAGES = [{ name: "messages" }];
+const LATER_START = ["messages", "function_calls"].map((name) => ({
+	name,
+	time_range: { since: "2026-12-01T00:00:00.000Z" },
+}));
+for (const [name, streams] of Object.entries({
+	"asks only for messages": MESSAGES,
+	"has a later start date": LATER_START,
+})) {
+	test(`the stored output also stays when the sync after the cut ${name}`, async () => {
+		const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+		const items = [call("call_slow"), answer("call_slow")];
+		const path = await session(home, WITH_CALL, {}, items);
+		const first = await collect(home);
+		await session(home, WITH_CALL, {}, items.slice(0, 1));
+		const old = new Date("2026-10-15T18:00:00Z");
+		await utimes(path, old, old);
+		const between = await collect(home, first.state, {}, streams);
+		const whole = await collect(home, between.state);
+		assert.deepEqual([between.calls, whole.calls], [[], []]);
+
+		await appendFile(path, line("response_item", answer("call_slow", "again")));
+		assert.deepEqual(
+			rows(await collect(home, whole.state)),
+			new Map([["call_slow", `${WITH_CALL} exec again`]]),
+		);
+	});
+}
+
+test("a call that never got an output arrives when calls are asked for later", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	await session(home, WITH_CALL, {}, [call("call_never")]);
+	const first = await collect(home, undefined, {}, MESSAGES);
+	assert.deepEqual(
+		rows(await collect(home, first.state)),
+		new Map([["call_never", `${WITH_CALL} exec null`]]),
 	);
 });
 

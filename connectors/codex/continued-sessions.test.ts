@@ -10,7 +10,14 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	rename,
+	rm,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -56,6 +63,7 @@ async function collect(
 	home: string,
 	state?: State,
 	env: Record<string, string> = {},
+	since?: string,
 ) {
 	const { code, messages } = await runConnectorProtocolSubprocess({
 		allowFailedDone: true,
@@ -68,7 +76,12 @@ async function collect(
 		},
 		start: {
 			type: "START",
-			scope: { streams: [{ name: "sessions" }, { name: "messages" }] },
+			scope: {
+				streams: ["sessions", "messages"].map((name) => ({
+					name,
+					...(since ? { time_range: { since } } : {}),
+				})),
+			},
 			...(state ? { state: { messages: state } } : {}),
 		},
 	});
@@ -132,6 +145,39 @@ test("a later file with a damaged first line still belongs to its session", asyn
 	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
 	await put(home, LATER, `{invalid}\n${says("later")}`);
 	assert.deepEqual((await collect(home)).sent, [`${A}:${B}:2 later`]);
+});
+
+test("a copied session with a damaged first line leaves the original alone", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
+	const copy = FIRST.replace(A, B);
+	const call = (type: string) =>
+		line("response_item", { type, call_id: "call_1", output: "done" });
+	const calls = call("function_call") + call("function_call_output");
+	await put(home, FIRST, META + says("one") + says("two") + calls);
+	await put(home, copy, `{invalid}\n${META}${says("one")}${calls}`);
+	const { messages } = await runConnectorProtocolSubprocess({
+		cwd: join(import.meta.dirname, "../.."),
+		entrypoint: "connectors/codex/index.ts",
+		env: { CODEX_HOME: home, PDPP_CODEX_ACTIVE_ROLLOUT_QUIET_MS: "0" },
+		start: {
+			type: "START",
+			scope: { streams: [{ name: "messages" }, { name: "function_calls" }] },
+		},
+	});
+	assert.deepEqual(
+		messages
+			.flatMap((m) =>
+				m.type === "RECORD" ? [`${m.data.id} of ${m.data.session_id}`] : [],
+			)
+			.sort(),
+		[
+			`${A}:2 of ${A}`,
+			`${A}:3 of ${A}`,
+			`${B}:3 of ${B}`,
+			`${B}:call_1 of ${B}`,
+			`call_1 of ${A}`,
+		],
+	);
 });
 
 /** What each line after the first says; null is a line without a message. */
@@ -346,6 +392,38 @@ for (const [
 			state = run.state;
 		}
 		assert.deepEqual(held, uncut);
+	});
+}
+
+const OLD_TIME = new Date("2026-10-16T12:00:00Z");
+for (const [name, forget] of Object.entries({
+	"the first sync after the update has": false,
+	"syncs of the old version already had": true,
+})) {
+	test(`replaced messages also return when ${name} a later start date`, async () => {
+		const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
+		const files: Files = { [FIRST]: ALL, [LATER]: CONTINUED };
+		await Promise.all(
+			Object.entries(files).map(async ([file, lines]) => {
+				await put(home, file, fileText(lines));
+				await utimes(join(home, file), OLD_TIME, OLD_TIME);
+			}),
+		);
+		const state = await positionOfOldVersion(home);
+		// The old version forgot the position in a file that it left out.
+		if (forget) state.file_cursors = {};
+		const held = storedByOldVersion([files]);
+		const bounded = await collect(home, state, {}, "2026-12-01T00:00:00.000Z");
+		assert.deepEqual(bounded.sent, []);
+
+		const whole = await collect(home, bounded.state);
+		receive(held, whole);
+		const all = new Set(held.values());
+		assert.deepEqual(
+			texts(files).filter((text) => !all.has(text)),
+			[],
+		);
+		assert.deepEqual((await collect(home, whole.state)).sent, []);
 	});
 }
 

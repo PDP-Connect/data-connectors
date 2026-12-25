@@ -1627,7 +1627,7 @@ export function shouldReemitThreadSession(
 }
 
 function makeThreadFingerprint(
-	thread: ThreadRow,
+	thread: Pick<ThreadRow, "updated_at">,
 	agg: RolloutAggregate | undefined,
 	priorFingerprint: ThreadFingerprint | undefined,
 	durableCapture: SessionCaptureState | undefined,
@@ -1699,7 +1699,8 @@ function retainedReference(
  *     overwrite a real count with `null` and grow history with a
  *     lossy version.
  *   - Rollout-only sessions (on disk but not in state_5) emit with nulls
- *     for state_5-only fields so the schema stays consistent.
+ *     for state_5-only fields so the schema stays consistent, unless they
+ *     were in state_5 before; see `emitUnlistedSessions`.
  *   - Dedup is on session id: a session present in both maps emits ONCE
  *     (thread-preferred). Tests pin this — a regression would double-emit.
  */
@@ -1712,9 +1713,7 @@ export function emitSessionsFromMaps({
 	durableCapture,
 	forceReemit,
 }: EmitSessionsFromMapsArgs): void {
-	const emittedSessionIds = new Set<string>();
 	for (const [id, t] of threadsMap) {
-		emittedSessionIds.add(id);
 		const agg = rolloutAggregates.get(id);
 		const prior = cursor?.prior(id);
 		const durable = durableCapture?.(id);
@@ -1725,18 +1724,46 @@ export function emitSessionsFromMaps({
 		}
 		cursor?.note(id, makeThreadFingerprint(t, agg, prior, durable));
 	}
+	emitUnlistedSessions({
+		rolloutAggregates: [...rolloutAggregates].filter(
+			([id]) => !threadsMap.has(id),
+		),
+		emitRecord,
+		cursor,
+		durableCapture,
+	});
+}
+
+/**
+ * Sessions that were read from their files this run, but not from the index.
+ *
+ * One that was never in the index has only what its file holds. It has no
+ * fingerprint and is sent whenever its file changes. One that was in the index
+ * keeps its stored record: the title, tokens and more are known only there, and
+ * a record without them would empty the stored ones. Its fingerprint takes the
+ * new counts and forgets `updated_at`, so the record is sent when the index
+ * lists the session again.
+ */
+function emitUnlistedSessions({
+	rolloutAggregates,
+	emitRecord,
+	cursor,
+	durableCapture,
+}: {
+	cursor: CarryForwardCursor<ThreadFingerprint> | undefined;
+	durableCapture: EmitSessionsFromMapsArgs["durableCapture"] | undefined;
+	emitRecord: EmitSessionsFromMapsArgs["emitRecord"];
+	rolloutAggregates: Iterable<[string, RolloutAggregate]>;
+}): void {
 	for (const [id, agg] of rolloutAggregates) {
-		if (emittedSessionIds.has(id)) {
+		const durable = durableCapture?.(id);
+		const prior = cursor?.prior(id);
+		if (prior) {
+			const unlisted = { updated_at: null };
+			cursor?.note(id, makeThreadFingerprint(unlisted, agg, prior, durable));
 			continue;
 		}
-		emitRecord(
-			"sessions",
-			buildRolloutOnlySessionRecord(id, agg, durableCapture?.(id)),
-		);
-		// Rollout-only sessions don't have a state_5 row to fingerprint
-		// against (updated_at lives in threads). They re-emit whenever
-		// their rollout file mtime changes — the rollout-file mtime gate
-		// in scanRollouts is the right deduper for that path.
+		emitRecord("sessions", buildRolloutOnlySessionRecord(id, agg, durable));
 	}
 }
 
@@ -1745,6 +1772,8 @@ interface EmitSessionsFromRowsArgs {
 	cursor: CarryForwardCursor<ThreadFingerprint>;
 	durableCapture: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
+	/** What the saved positions counted in each session's files. */
+	fileCounts: ReadonlyMap<string, ThreadFingerprint>;
 	isSelected: (stream: string, record: RecordData) => boolean;
 	/** Sessions whose body reference changed without any count moving. */
 	forceReemit: ReadonlySet<string>;
@@ -1757,6 +1786,7 @@ function emitSessionsFromRows({
 	threadsRows,
 	rolloutAggregates,
 	emitRecord,
+	fileCounts,
 	isSelected,
 	cursor,
 	durableCapture,
@@ -1766,23 +1796,25 @@ function emitSessionsFromRows({
 		const agg = rolloutAggregates.get(t.id);
 		rolloutAggregates.delete(t.id);
 		const prior = cursor.prior(t.id);
+		// Listed for the first time: its file may have been read by earlier runs.
+		const counts = prior ?? fileCounts.get(t.id);
 		const durable = durableCapture(t.id);
-		const record = buildThreadSessionRecord(t.id, t, agg, prior, durable);
+		const record = buildThreadSessionRecord(t.id, t, agg, counts, durable);
 		if (!isSelected("sessions", record)) continue;
 		if (shouldReemitThreadSession(t, agg, prior, forceReemit.has(t.id))) {
 			emitRecord("sessions", record);
 		} else {
 			coverage.unchanged("sessions", record);
 		}
-		cursor.note(t.id, makeThreadFingerprint(t, agg, prior, durable));
+		cursor.note(t.id, makeThreadFingerprint(t, agg, counts, durable));
 	}
 
-	for (const [id, agg] of rolloutAggregates) {
-		emitRecord(
-			"sessions",
-			buildRolloutOnlySessionRecord(id, agg, durableCapture(id)),
-		);
-	}
+	emitUnlistedSessions({
+		rolloutAggregates,
+		emitRecord,
+		cursor,
+		durableCapture,
+	});
 }
 
 // ─── Rollout-file line processing ───────────────────────────────────────
@@ -1794,9 +1826,9 @@ interface ParseRolloutFileArgs {
 	messagesSentThroughLine: number;
 	/** Except those up to this line, which have to be sent under other keys. */
 	resendThroughLine: number;
-	/** The file changed in another way than by growing, so a call without an
-	 *  output may be stored with one. Such a call waits for its output. */
-	rewritten: boolean;
+	/** A call without an output may be stored with one, so it is not sent until
+	 *  its output is there; see `RolloutFileCursor.rewritten`. */
+	holdOpenCalls: boolean;
 	/** By session, the lines whose shared keys a later file has used; see
 	 *  `RolloutFileCursor.shared_lines`. */
 	sharedLines: ReadonlyMap<string, number>;
@@ -1930,18 +1962,23 @@ async function parseRolloutFile(
 		// A damaged initial session_meta must not starve its remaining messages.
 		// A valid metadata line still wins; only a preceding parse gap permits the
 		// canonical rollout filename UUID to supply otherwise missing identity.
+		// After such a gap, the header of another session is the one this file was
+		// forked from.
+		const isHeader = obj.type === "session_meta";
+		const headerId = isHeader ? obj.payload?.id : undefined;
 		if (
 			state.sessionId === null &&
-			obj.type !== "session_meta" &&
+			(!isHeader || (identity && headerId !== identity.sessionId)) &&
 			jsonlGaps.some((gap) => gap.reason !== "truncated_jsonl_tail")
 		) {
 			state.sessionId = identity?.sessionId ?? null;
+			if (headerId) state.sessionMeta = { forked_from_id: headerId };
 		}
 		state.lineOffset = lineOffset;
 		processRolloutLine({ obj, state, deps, file: args.file });
 		await waitForEmitDrain();
 	}
-	if (args.rewritten) state.pendingCalls.clear();
+	if (args.holdOpenCalls) state.pendingCalls.clear();
 	else flushPendingCalls(state, deps);
 	await waitForEmitDrain();
 	if (state.sessionId) {
@@ -2354,9 +2391,16 @@ async function processRolloutEntry(
 	// stands unchanged.
 	const legacyEntryNeedsCapture =
 		args.captureLedger?.enabled === true && !cursor;
+	const messagesRequested = isWholeStreamRequested(args.requested, "messages");
+	const shared = sharedLinesOf(entry.file, cursor, args.sharedLines);
+	// Nor may a file whose messages another file of its session may have replaced.
+	const messagesUnsettled =
+		messagesRequested &&
+		(shared > 0 || rolloutFilenameIdentity(entry.file)?.continuationId);
 	if (
 		!cursor &&
 		!legacyEntryNeedsCapture &&
+		!messagesUnsettled &&
 		gapPaths.length === 0 &&
 		args.fileMtimes[entry.path] === mtime
 	) {
@@ -2374,8 +2418,6 @@ async function processRolloutEntry(
 		"function_calls",
 	);
 	const callsComplete = !cursor || cursor.calls_complete === true;
-	const messagesRequested = isWholeStreamRequested(args.requested, "messages");
-	const shared = sharedLinesOf(entry.file, cursor, args.sharedLines);
 	const resendThroughLine =
 		cursor && messagesRequested && shared > (cursor.shared_lines ?? 0)
 			? shared
@@ -2467,6 +2509,10 @@ async function processRolloutEntry(
 	}
 
 	const isAppend = action.kind === "append";
+	const rewritten =
+		action.kind === "unsafe_full" ||
+		cursor?.rewritten === true ||
+		(!cursor && args.fileMtimes[entry.path] !== undefined);
 	connectorDiagnostic("codex", "rollout_parse_started", {
 		file_size_mb: (st.size / 1024 / 1024).toFixed(1),
 		item: rolloutOrdinal,
@@ -2481,7 +2527,7 @@ async function processRolloutEntry(
 	const result = await parseRolloutFile({
 		messagesSentThroughLine,
 		resendThroughLine,
-		rewritten: action.kind === "unsafe_full",
+		holdOpenCalls: rewritten && !isAppend,
 		sharedLines: args.sharedLines,
 		priorCursor: isAppend ? cursor : undefined,
 		path: entry.path,
@@ -2528,6 +2574,7 @@ async function processRolloutEntry(
 			? { calls_complete: true as const }
 			: {}),
 		...(sharedLines === undefined ? {} : { shared_lines: sharedLines }),
+		...(rewritten ? { rewritten } : {}),
 		...measured,
 		...(await captureProof(entry.path, builtCursor.size_bytes, marker)),
 	};
@@ -2554,6 +2601,23 @@ function addUpSessionFiles(args: ScanRolloutsArgs): void {
 		extendTimestampRange(total, cursor.first_ts);
 		extendTimestampRange(total, cursor.last_ts);
 	}
+}
+
+function countsBySession(
+	cursors: Record<string, RolloutFileCursor>,
+): Map<string, ThreadFingerprint> {
+	const bySession = new Map<string, ThreadFingerprint>();
+	for (const cursor of Object.values(cursors)) {
+		if (!cursor.session_id) continue;
+		const sum = bySession.get(cursor.session_id);
+		bySession.set(cursor.session_id, {
+			updated_at: null,
+			message_count: (sum?.message_count ?? 0) + cursor.message_count,
+			function_call_count:
+				(sum?.function_call_count ?? 0) + cursor.function_call_count,
+		});
+	}
+	return bySession;
 }
 
 /**
@@ -2685,8 +2749,12 @@ export async function scanRollouts(
 	const locatedKeys = new Set([...priorPaths].map(keyForPath));
 	// Disappearance does not repair a declared line gap. Keep its evidence until
 	// a successful scan of that file replaces it, including when all roots vanish.
+	// A start date or a choice of folders leaves files out that a later scan can
+	// include again, and only their positions tell what is still to be repaired.
+	const bounded = scopeBoundsEnumeration(args.scope);
 	for (const [key, cursor] of Object.entries(args.fileCursors)) {
-		if ((cursor.jsonl_gaps?.length ?? 0) > 0) args.newFileCursors[key] = cursor;
+		if (bounded || (cursor.jsonl_gaps?.length ?? 0) > 0)
+			args.newFileCursors[key] = cursor;
 	}
 	let directoryFailed = false;
 	const retainUnavailable = (unavailablePath: string) => {
@@ -2994,6 +3062,8 @@ interface EmitSessionsArgs {
 	cursor: CarryForwardCursor<ThreadFingerprint>;
 	durableCapture: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
+	/** What the saved positions counted in each session's files. */
+	fileCounts: ReadonlyMap<string, ThreadFingerprint>;
 	isSelected: (stream: string, record: RecordData) => boolean;
 	forceReemit: ReadonlySet<string>;
 	rolloutAggregates: Map<string, RolloutAggregate>;
@@ -3005,6 +3075,7 @@ function emitSessions({
 	stateDbPath,
 	rolloutAggregates,
 	emitRecord,
+	fileCounts,
 	isSelected,
 	cursor,
 	durableCapture,
@@ -3016,12 +3087,12 @@ function emitSessions({
 	const db = openThreadsDb(stateDbPath);
 	if (!db) {
 		coverage.incomplete("sessions");
-		for (const [id, agg] of rolloutAggregates) {
-			emitRecord(
-				"sessions",
-				buildRolloutOnlySessionRecord(id, agg, durableCapture(id)),
-			);
-		}
+		emitUnlistedSessions({
+			rolloutAggregates,
+			emitRecord,
+			cursor,
+			durableCapture,
+		});
 		return;
 	}
 
@@ -3031,6 +3102,7 @@ function emitSessions({
 			threadsRows: queryThreadsRows(db, coverage),
 			rolloutAggregates,
 			emitRecord,
+			fileCounts,
 			isSelected,
 			cursor,
 			durableCapture,
@@ -3216,6 +3288,7 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 		// 0.3.29 and 0.3.30 repaired some sessions already.
 		...(v.old_keys === "moved" ? { shared_lines: 0 } : {}),
 		...(sharedLines !== null ? { shared_lines: sharedLines } : {}),
+		...(v.rewritten === true ? { rewritten: true as const } : {}),
 		...(capturedSha !== null ? { captured_sha256: capturedSha } : {}),
 		...(v.jsonl_gaps !== undefined ? { jsonl_gaps: gaps } : {}),
 		...(compressedBytes !== null ? { compressed_bytes: compressedBytes } : {}),
@@ -3853,6 +3926,7 @@ async function collect({
 			stateDbPath: dirs.stateDbPath,
 			rolloutAggregates,
 			emitRecord,
+			fileCounts: countsBySession(newFileCursors),
 			isSelected,
 			cursor: threadFingerprints,
 			durableCapture: durableCaptureLookup({
