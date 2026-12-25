@@ -1367,6 +1367,30 @@ test("Japanese store: a counted line divides in whole yen and refuses an inexact
 	assert.equal(itemRecord(odd as DetailItem).line_total_cents, 1235);
 });
 
+test("an order of more than 100,000 yen or rupees is stored", () => {
+	for (const [total, cents] of [
+		["￥128,000", 12_800_000],
+		["₹1,50,000.00", 15_000_000],
+	] as const) {
+		const order = buildOrderRecord(
+			makeListOrder({ orderTotal: total }),
+			null,
+			"2024-01-15",
+			"2024-01-20T00:00:00Z",
+		);
+		assert.equal(order.order_total_cents, cents);
+		const checked = validateRecord("orders", { ...order });
+		assert.equal(checked.ok, true, JSON.stringify(checked));
+	}
+	const item = firstItem(
+		regularDetailWithPrice("₹1,50,000.00 ₹1,50,000.00"),
+		storeNamed("amazon.in"),
+	);
+	assert.equal(itemRecord(item).unit_price_cents, 15_000_000);
+	const checked = validateRecord("order_items", { ...itemRecord(item) });
+	assert.equal(checked.ok, true, JSON.stringify(checked));
+});
+
 test("a price in a currency the store does not use leaves the currency and its minor units unknown", () => {
 	const item = firstItem(regularDetailWithPrice("€5.00 €5.00"));
 	assert.equal(item.unit_price, "€5.00");
