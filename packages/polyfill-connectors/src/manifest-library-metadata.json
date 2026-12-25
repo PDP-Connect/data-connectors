@@ -1093,6 +1093,8 @@
 			"reason_display_messages": {
 				"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally.",
 				"source_unreadable": "The import folder contains a .zip, not an extracted export. Extract it and point the import directory at the extracted contents.",
+				"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
+				"playlist_not_identified": "Some playlist videos were imported without a link to their playlist, because the export doesn't say which playlist they belong to.",
 				"file_not_found_in_export": "This stream's expected file was not found in your Takeout export. Google's Takeout export contents can vary; check the expected path and report a mismatch if you expected data here."
 			}
 		}

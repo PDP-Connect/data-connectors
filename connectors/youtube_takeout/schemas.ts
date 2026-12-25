@@ -6,11 +6,7 @@
  * before-emit per docs/connector-authoring-guide.md §3.
  *
  * Ground truth: the record builders in parsers.ts and the record interfaces
- * in types.ts. See parsers.ts's file header for which streams are VERIFIED
- * (watch_history, via the shared src/youtube-watch-history.ts module) vs
- * UNVERIFIED (profile, subscriptions, playlists, playlist_items, likes,
- * watch_later — parsers exist but no repo evidence confirms the Takeout
- * file layout they read).
+ * in types.ts. Where the file layout comes from: see parsers.ts.
  */
 
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
