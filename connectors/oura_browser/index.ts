@@ -545,7 +545,7 @@ export async function collectOuraBrowser(
         if (!missing && !more) return;
         const onlySignIn = stop?.every((failure) => failure === "sign_in_required");
         const onlyAccess = stop?.every((failure) => failure === "access_denied");
-        const recovery = onlySignIn ? { action: "refresh_credentials" as const, retryable: false }
+        const recoveryHint = () => onlySignIn ? { action: "refresh_credentials" as const, retryable: false }
           : onlyAccess ? { action: "not_retriable" as const, retryable: false }
           : { action: "retry_by_runtime" as const, retryable: true };
         const message = [
@@ -570,8 +570,8 @@ export async function collectOuraBrowser(
         if (progressed) {
           await ctx.emit({
             type: "SKIP_RESULT", stream, message, diagnostics,
-            reason: recovery.retryable ? "oura_browser_days_deferred" : "oura_browser_account_action_needed",
-            recovery_hint: recovery,
+            reason: recoveryHint().retryable ? "oura_browser_days_deferred" : "oura_browser_account_action_needed",
+            recovery_hint: recoveryHint(),
             continuation: {
               boundary: "days", considered: daysRead + 1, covered: daysRead, owner: "runtime", remaining: true,
               slice_start: 0, slice_end: daysRead,
@@ -580,11 +580,11 @@ export async function collectOuraBrowser(
           return;
         }
         await ctx.emit({
-          type: "SKIP_RESULT", stream, reason: "inventory_not_proven_complete", message, diagnostics, recovery_hint: recovery,
+          type: "SKIP_RESULT", stream, reason: "inventory_not_proven_complete", message, diagnostics, recovery_hint: recoveryHint(),
         });
         // Desktop needs its runtime failure latch set before DONE; PageShim
         // derives Partial directly from the inventory skip above.
-        if (ctx.browserSurface) await ctx.reportStreamFailure?.(stream, message, { retryable: recovery.retryable, recoveryHint: recovery });
+        if (ctx.browserSurface) await ctx.reportStreamFailure?.(stream, message, { retryable: recoveryHint().retryable, recoveryHint: recoveryHint() });
       },
     });
   }

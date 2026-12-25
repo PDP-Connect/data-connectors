@@ -3891,7 +3891,9 @@ test("oura_browser: explicit ranges beyond 90 days fetch to the exclusive end", 
   assert.deepEqual(r.result.errors, []);
   assert.equal(r.result["oura.sleep"].records.length, 92);
   assert.ok(fixture.windows.some((window) => window.start === "2020-01-01"));
-  assert.equal(fixture.windows.at(-1).end, "2020-04-02");
+  // The access probe asks for one recent day; the reads themselves stay inside the range.
+  const read = fixture.windows.filter((window) => window.start < "2021-01-01");
+  assert.equal(read.map((window) => window.end).sort().at(-1), "2020-04-02");
   assert.equal(r.states["oura.sleep"].next_day, "2020-04-02");
 });
 
@@ -3912,14 +3914,18 @@ test("oura_browser: a history longer than one run's budget resumes from the chec
   assert.match(first.data.status, /^Partial:/);
   const saved = first.states["oura.sleep"];
   assert.ok(saved, "the budget stop must keep the history checkpoint on the phone host");
-  assert.ok(saved.history_next > "2020-01-01" && saved.history_next < saved.history_end, JSON.stringify(saved));
-  const historyStarts = (fixture) => fixture.windows.filter((window) => window.start < "2026-01-01").map((window) => window.start);
-  assert.equal(historyStarts(firstFixture)[0], "2020-01-01");
+  // The newest days come first; the checkpoint names the oldest day read, and the walk goes on before it.
+  const oldestStart = (fixture) => fixture.windows.map((window) => window.start).sort()[0];
+  assert.ok(saved.first_day > "2020-01-01" && saved.first_day < saved.next_day, JSON.stringify(saved));
+  assert.equal(oldestStart(firstFixture), saved.first_day);
   const { r: second, fixture: secondFixture } = await run(first.states, "two");
   assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
-  assert.equal(historyStarts(secondFixture)[0], saved.history_next, "run 2 must start where run 1 stopped");
-  assert.ok(!historyStarts(secondFixture).includes("2020-01-01"), "run 2 must not read the first chunk again");
-  assert.ok(second.states["oura.sleep"].history_next > saved.history_next);
+  const older = secondFixture.windows.filter((window) => window.start < saved.first_day);
+  assert.equal(older.map((window) => window.end).sort().at(-1), saved.first_day, "run 2 must go on where run 1 stopped");
+  const firstHistory = firstFixture.windows.filter((window) => window.start < "2026-01-01").map((window) => window.start);
+  assert.ok(!secondFixture.windows.some((window) => firstHistory.includes(window.start)), "run 2 must not read run 1's history again");
+  assert.equal(second.states["oura.sleep"].first_day, oldestStart(secondFixture));
+  assert.ok(second.states["oura.sleep"].first_day < saved.first_day);
 });
 
 test("icloud_notes: owner-bound profile, browser decompression and state replay", { timeout: 120_000 }, async () => {
