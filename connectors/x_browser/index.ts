@@ -1397,6 +1397,8 @@ async function takeItem(
 	outcome: ViewOutcome,
 	item: TimelineItem,
 	scope: ItemScope,
+	/** The post that holds this entry's place in the list. */
+	placeId: string,
 ): Promise<ViewEnd | null> {
 	const { pinned, post } = item;
 	if (!isOwnerItem(view, run, item)) {
@@ -1405,10 +1407,11 @@ async function takeItem(
 		return null;
 	}
 	const history = plan.history.get(view.name) ?? NO_HISTORY;
-	// The pinned post sits above the timeline whatever its age, so it is
-	// never the post above another post in walk order.
+	// The pinned post sits above the timeline whatever its age, and so does an
+	// older post above a new reply to it. Neither has a place in walk order.
+	const inPlace = !pinned && post.id === placeId;
 	const previousPostId = pinned ? null : outcome.previousPostId;
-	if (!pinned) {
+	if (inPlace) {
 		outcome.previousPostId = post.id;
 	}
 	// The pinned post sits above the timeline whatever its age, so it says
@@ -1421,10 +1424,10 @@ async function takeItem(
 		// History is incomplete: suppress what was already collected and
 		// keep scrolling toward the resume anchor instead of stopping.
 		creditKnown(run, history, outcome, post.id);
-		if (post.id === history.backupAnchorId) {
+		if (inPlace && post.id === history.backupAnchorId) {
 			outcome.backupAnchorMet = true;
 		}
-		if (post.id === history.resumeAfterId) {
+		if (inPlace && post.id === history.resumeAfterId) {
 			outcome.anchorPassed = true;
 			if (previousPostId !== null) {
 				outcome.backupAnchorId = previousPostId;
@@ -1452,7 +1455,7 @@ async function takeItem(
 		return null;
 	}
 	if (!pinned && !plan.fullWalk && !history.complete) {
-		if (post.id === history.resumeAfterId) {
+		if (inPlace && post.id === history.resumeAfterId) {
 			creditKnown(run, history, outcome, post.id);
 			outcome.anchorPassed = true;
 			if (previousPostId !== null) {
@@ -1460,7 +1463,11 @@ async function takeItem(
 			}
 			return null;
 		}
-		if (post.id === history.backupAnchorId && !outcome.anchorPassed) {
+		if (
+			inPlace &&
+			post.id === history.backupAnchorId &&
+			!outcome.anchorPassed
+		) {
 			// Already collected, and the resume anchor sat immediately
 			// below it when the backup was recorded.
 			creditKnown(run, history, outcome, post.id);
@@ -1476,12 +1483,12 @@ async function takeItem(
 			// post below the backup anchor proves passage instead: a
 			// new like or bookmark lands at the top, never between the
 			// backup anchor and where the resume anchor sat.
-			const passedById =
+			const belowAnchor = (id: string): boolean =>
 				isIdOrdered(view.name) &&
-				byIdDescending(post.id, history.resumeAfterId) > 0;
-			if (outcome.backupAnchorMet || passedById) {
+				byIdDescending(id, history.resumeAfterId ?? id) > 0;
+			if (outcome.backupAnchorMet || belowAnchor(placeId)) {
 				outcome.anchorPassed = true;
-			} else {
+			} else if (!belowAnchor(post.id)) {
 				// Between the stored head and the anchor everything was
 				// collected by an earlier run. Only a post newer than every
 				// stored head id (posts views; ids grow with time) or one met
@@ -1513,11 +1520,11 @@ async function takeItem(
 	}
 	await run.ctx.emitRecord(view.stream, postData(post));
 	outcome.saved += 1;
-	if (!pinned) {
+	if (inPlace) {
 		outcome.lastSaved = { aboveId: previousPostId, id: post.id };
 	}
 	if (
-		!pinned &&
+		inPlace &&
 		(plan.fullWalk || history.resumeAfterId === null || outcome.anchorPassed)
 	) {
 		// The anchor only moves down through posts this walk is collecting
@@ -1638,7 +1645,15 @@ async function takeTimelinePage(
 		}
 		let ended: ViewEnd | null = null;
 		for (const item of group) {
-			ended = await takeItem(run, view, plan, outcome, item, scope);
+			ended = await takeItem(
+				run,
+				view,
+				plan,
+				outcome,
+				item,
+				scope,
+				newestOwner?.post.id ?? item.post.id,
+			);
 			if (ended !== null) {
 				break;
 			}
@@ -2294,7 +2309,12 @@ function planStream(
 	} else {
 		storedByView.set(stream, storedIds(cursor.head_ids));
 	}
-	const known = new Set([...storedByView.values()].flat());
+	const known = new Set([
+		...[...storedByView.values()].flat(),
+		...[...storedByView.keys()].flatMap((view) =>
+			storedIds(cursor.history?.[view]?.below?.head_ids),
+		),
+	]);
 	const storedSince =
 		typeof cursor.requested_since === "string" ? cursor.requested_since : null;
 	const storedUntil =
