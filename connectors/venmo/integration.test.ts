@@ -1938,6 +1938,22 @@ test("semantics: empty stale continuation does not close a head gap", async () =
 	);
 	assert.deepEqual(outcome.headGaps, [gap]);
 	assert.equal(outcome.truncated, true);
+
+	const stuck = makeCtx(result.ctx.state, ["transactions"]);
+	await collectAllStreams(
+		stuck.ctx,
+		makeStatefulVenmoFetch(history).fetchPath,
+		OWNER_ID,
+		accountUser(),
+		NO_DELAY,
+	);
+	assert.deepEqual(
+		stuck.messages.flatMap((m) =>
+			m.type === "SKIP_RESULT" ? [[m.reason, m.continuation]] : [],
+		),
+		[["transactions_deferred", undefined]],
+		"a place that did not move is not called progress",
+	);
 });
 
 for (const status of [401, 403, 429, 500, 502, 503, 504]) {
@@ -2387,12 +2403,17 @@ test("a long history with new payments and a stopped run in between ends complet
 		);
 		const saved = messages.find((m) => m.type === "STATE");
 		assert.ok(saved && saved.type === "STATE");
-		cursor = saved.cursor as Record<string, unknown>;
+		// DataConnect drops the position of a list whose skip does not say that the
+		// next sync goes on from it (checkpoint-commit-decision.ts).
+		const dropped = messages.some(
+			(m) => m.type === "SKIP_RESULT" && !m.continuation,
+		);
+		if (!dropped) cursor = saved.cursor as Record<string, unknown>;
 		history = [
 			story(String(1_000_000 + run), "2026-02-01T00:00:00Z"),
 			...history,
 		];
-		if (!cursor.backfill_before_id) break;
+		if (!dropped && !cursor.backfill_before_id) break;
 	}
 	history = history.slice(1); // Added after the last run.
 	assert.ok(reasons.length >= 3, "the history must need several runs");

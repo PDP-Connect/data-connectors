@@ -427,7 +427,9 @@ export async function fetchAllFriends(
 			// page budget. A different page made only of seen ids is an
 			// overlap, so keep walking. Returning false stops the walk without
 			// the ceiling flag, so carry the incomplete result out as no_progress.
-			const pageKey = JSON.stringify([...new Set(batch.map((friend) => friend.id))].sort());
+			const pageKey = JSON.stringify(
+				[...new Set(batch.map((friend) => friend.id))].sort(),
+			);
 			if (seenPages.has(pageKey)) {
 				noProgress = true;
 				return false;
@@ -1071,6 +1073,22 @@ async function collectFriends(
 	);
 }
 
+/** The unread places of a saved position, as text that can be compared. */
+function transactionsPlace(cursor: unknown): string {
+	const { backfill_before_id, head_gaps } = (cursor ?? {}) as {
+		backfill_before_id?: string | null;
+		head_gaps?: HeadGap[];
+	};
+	return JSON.stringify([
+		backfill_before_id ?? null,
+		(Array.isArray(head_gaps) ? head_gaps : []).map((gap) => [
+			gap?.start_id,
+			gap?.before_id,
+			gap?.end_id,
+		]),
+	]);
+}
+
 /** Exported for integration tests — the full collect() body against an injected page fetch. */
 export async function collectAllStreams(
 	ctx: BrowserCollectContext,
@@ -1091,6 +1109,7 @@ export async function collectAllStreams(
 	}
 
 	if (requested.has("transactions")) {
+		const givenPlace = transactionsPlace(ctx.state.transactions);
 		const {
 			backfillBeforeId,
 			ambiguousCounts,
@@ -1124,8 +1143,14 @@ export async function collectAllStreams(
 						.last_seen_date_created
 				: undefined;
 		if (truncated) {
-			// A failed stream loses its saved position. A host keeps it for a
-			// reason that ends in `_deferred` with a retry-by-runtime hint.
+			// DataConnect drops the position of a list whose skip does not say that
+			// the next sync goes on from it. That is true only when the place moved:
+			// from the same place, the next sync reads the same pages again.
+			const placeMoved =
+				transactionsPlace({
+					backfill_before_id: backfillBeforeId,
+					head_gaps: headGaps,
+				}) !== givenPlace;
 			await emit({
 				type: "SKIP_RESULT",
 				stream: "transactions",
@@ -1133,6 +1158,19 @@ export async function collectAllStreams(
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message:
 					"Some older Venmo transactions are not copied yet, and the rest will come on the next sync.",
+				...(placeMoved
+					? {
+							continuation: {
+								boundary: "transactions",
+								considered: covered,
+								covered,
+								owner: "runtime",
+								remaining: true,
+								slice_start: 0,
+								slice_end: covered,
+							},
+						}
+					: {}),
 				diagnostics: { page_limit: MAX_TRANSACTION_PAGES },
 			});
 		}
