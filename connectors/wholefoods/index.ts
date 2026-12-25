@@ -40,6 +40,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { type NotedMissing, notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { openFingerprintCursor, recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type ListEnd,
@@ -531,7 +532,6 @@ export const ORDER_ITEM_ASIN_MISSING_REASON =
 	"wholefoods_order_item_asin_missing";
 /** Reason code for products whose nutrition pages could not be read. Display
  *  copy lives in manifest.json `reason_display_messages`. */
-export const NUTRITION_UNREAD_REASON = "wholefoods_nutrition_unread";
 
 /**
  * True when the order-detail page agrees with the search-page row count.
@@ -1039,11 +1039,10 @@ interface OrderCollectionOutcome {
 	/** Prior orders kept because this read could not confirm their item count. */
 	preservedCountOrders: number;
 	/** The nutrition position and coverage to save if the order list and every
-	 *  item list are proven. Null when nutrition was not asked for, or a product
-	 *  page could not be read, which is already reported. */
+	 *  item list are proven. Null when nutrition was not asked for. */
 	nutrition: {
-		/** Read, without a panel, or reported as not read. A robot check leaves out the rest. */
-		attempted: string[];
+		/** A robot check ended the lookups. */
+		stopped: boolean;
 		considered: number;
 		cursor: { fingerprints: Record<string, string>; owed_products: NutritionDebt[]; tile_offsets: Record<string, number> };
 		read: string[];
@@ -1107,7 +1106,6 @@ export function openOrderStreamFingerprintCursor(
 async function collectOrderStubs({
 	emit,
 	emitRecord,
-	itemNotRead,
 	detailGaps = [],
 	refreshKnown = false,
 	isRecordSelected = () => true,
@@ -1123,7 +1121,6 @@ async function collectOrderStubs({
 }: {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
-	itemNotRead?: BrowserCollectContext["itemNotRead"];
 	detailGaps?: BrowserCollectContext["detailGaps"] | undefined;
 	refreshKnown?: boolean;
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
@@ -1150,21 +1147,6 @@ async function collectOrderStubs({
 	const readProductIds: string[] = [];
 	const absentProductIds: string[] = [];
 	const unreadCauses = new Map<string, number>();
-	const reportedDebt = new Set<string>();
-	const reportNutritionDebt = async (id: string) => {
-		reportedDebt.add(id);
-		if (itemNotRead) await itemNotRead({
-			stream: "nutrition", recordKey: id, reason: "temporary_unavailable",
-			locator: { kind: "record" },
-			message: "A product's nutrition panel could not be read.",
-			otherwise: { reason: NUTRITION_UNREAD_REASON, recovery_hint: { action: "retry_by_runtime", retryable: true } },
-		});
-		else await emit({
-			type: "SKIP_RESULT", stream: "nutrition", reason: NUTRITION_UNREAD_REASON,
-			message: "The nutrition panel of 1 product(s) could not be read; they have no nutrition row.",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
-	};
 	const owed = nutritionDebts(state.nutrition);
 	const day = Math.floor(nowMs / 86400000);
 	const nutritionCoverage = {
@@ -1366,11 +1348,6 @@ async function collectOrderStubs({
 				nutritionStopped = true;
 				nutritionCoverage.blocked += 1;
 				unreadCauses.set("robot_check", 1);
-				if (!itemNotRead) await emit({
-					type: "SKIP_RESULT", stream: "nutrition", reason: NUTRITION_UNREAD_REASON,
-					message: "Nutrition lookups stopped at a robot check.",
-					recovery_hint: { action: "retry_by_runtime", retryable: true },
-				});
 				break; // Never continue lookups after a challenge, or count it as an attempt.
 			}
 			const record = outcome.status === "matched"
@@ -1396,16 +1373,9 @@ async function collectOrderStubs({
 					owed.set(id, [id, Math.min(Number.MAX_SAFE_INTEGER, (previous?.[1] ?? 0) + 1), day]);
 				const cause = outcome.status === "matched" ? "invalid_record" : outcome.cause;
 				unreadCauses.set(cause, (unreadCauses.get(cause) ?? 0) + 1);
-				await reportNutritionDebt(id);
 			}
 			await progress("Looked up nutrition for a product", { stream: "nutrition" });
 			await politeDelay(POLITE_DELAY_MS);
-		}
-		// A dated or budget-deferred debt remains due; reassert only existing
-		// gaps, not items never attempted after a challenge.
-		for (const id of owed.keys()) {
-			if (nutritionProducts.has(id) && !reportedDebt.has(id))
-				await reportNutritionDebt(id);
 		}
 	}
 
@@ -1444,11 +1414,11 @@ async function collectOrderStubs({
 				total: consideredProductIds.size,
 			},
 		);
-		// Without itemNotRead a product that was not read went out as a plain skip,
-		// and the host keeps the old position: this run then sends none.
-		if (itemNotRead || unread === 0) nutrition = {
-			attempted: [...consideredProductIds].filter((id) =>
-				readProductIds.includes(id) || absentProductIds.includes(id) || reportedDebt.has(id)),
+		// The position names what is still owed, and a product that was not tried
+		// has no fingerprint there. So it moves: one panel that can never be read
+		// does not make each sync look up the other products again.
+		nutrition = {
+			stopped: nutritionStopped,
 			considered: consideredProductIds.size,
 			cursor: { fingerprints: nutritionCursor.toState(), owed_products: [...owed.values()], tile_offsets: tileOffsets },
 			read: readProductIds,
@@ -1469,11 +1439,13 @@ const ORDER_DERIVED_STREAMS = ["orders", "order_items", "nutrition"] as const;
  *  that could not be reconciled is evidence that an item list is incomplete:
  *  it holds back the items and what is read from them, not the orders. */
 async function finishOrderStreams(
-	{ emit, requested }: Pick<BrowserCollectContext, "emit" | "requested">,
+	ctx: Pick<BrowserCollectContext, "emit" | "requested"> &
+		NotedMissing["ctx"],
 	stubs: readonly OrderStub[],
 	outcome: OrderCollectionOutcome,
 	ordersCursor: ReturnType<typeof openFingerprintCursor>,
 ): Promise<void> {
+	const { emit, requested } = ctx;
 	const orderIds = stubs.map((stub) => stub.orderId);
 	if (requested.has("orders")) {
 		await emit({
@@ -1523,19 +1495,33 @@ async function finishOrderStreams(
 		);
 	}
 	if (outcome.nutrition) {
-		const { absent, attempted, considered, cursor, read } = outcome.nutrition;
+		const { absent, considered, cursor, read, stopped } = outcome.nutrition;
 		await emit({ type: "STATE", stream: "nutrition", cursor });
+		const covered = read.length + absent.length;
+		if (covered < considered) {
+			const unread = considered - covered;
+			for (const message of notedMissing({
+				ctx,
+				stream: "nutrition",
+				reason: "wholefoods_nutrition_deferred",
+				message: `${stopped ? "Whole Foods asked for a robot check, so the nutrition" : "The nutrition"} of ${unread === 1 ? "1 product" : `${String(unread)} products`} could not be read. A later sync tries again.`,
+				considered,
+				covered,
+				notedInState: true,
+			})) await emit(message);
+			return;
+		}
 		await emitDetailCoverage(
 			{ emit },
 			{
 				stream: "nutrition",
 				stateStream: "nutrition",
-				requiredKeys: attempted,
+				requiredKeys: [...read, ...absent],
 				// The own pages of an absent product were read and show no nutrition
 				// panel. The server saves the position only when every key is read.
 				hydratedKeys: [...read, ...absent],
 				considered,
-				covered: read.length + absent.length,
+				covered,
 			},
 		);
 	}
@@ -1549,7 +1535,7 @@ async function collectOrders(
 		BrowserCollectContext,
 		"emit" | "emitRecord" | "page" | "progress" | "requested" | "state"
 	> & {
-		itemNotRead?: BrowserCollectContext["itemNotRead"];
+		replacesLists?: boolean | undefined;
 		detailGaps?: BrowserCollectContext["detailGaps"] | undefined;
 		collectionMode?: BrowserCollectContext["collectionMode"] | undefined;
 		isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
@@ -1590,7 +1576,6 @@ async function collectOrders(
 		const outcome = await collectOrderStubs({
 			emit: ctx.emit,
 			emitRecord: ctx.emitRecord,
-			itemNotRead: ctx.itemNotRead,
 			detailGaps: ctx.detailGaps,
 			refreshKnown: ctx.collectionMode === "full_refresh",
 			isRecordSelected: ctx.isRecordSelected,
@@ -1710,7 +1695,7 @@ async function deliverPartialStubs(
 	return collectOrderStubs({
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
-		itemNotRead: ctx.itemNotRead,
+		replacesLists: ctx.replacesLists,
 		detailGaps: ctx.detailGaps,
 		refreshKnown: ctx.collectionMode === "full_refresh",
 		isRecordSelected: ctx.isRecordSelected,

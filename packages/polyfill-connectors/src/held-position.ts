@@ -12,7 +12,8 @@
  * - nothing was lost: `progress`
  * - the connector stopped at its own limit: `moreToCome`
  * - the source stopped the sync part way: `endedEarly`
- * - one item was not read: `itemNotRead`
+ * - one item was not read: `itemNotRead`, or `notedMissing` when the position
+ *   itself names the item
  * - one item cannot be stored: `openPlace` (keep-the-place.ts) notes it and lets
  *   the place move. Without it, check the shape before `emitRecord` and count
  *   the item as not covered
@@ -102,6 +103,21 @@ const FALLBACK_REASON = new RegExp(
 export function fallbackReasons(source: string): Set<string> {
 	return new Set(
 		[...source.matchAll(FALLBACK_REASON)].flatMap(([, reason]) => reason ?? []),
+	);
+}
+
+const NOTED_REASON = new RegExp(
+	String.raw`\bnotedMissing\(\{(?:[^{}]|${BRACES})*?\breason:\s*"([^"]+)"`,
+	"gu",
+);
+
+/**
+ * The reasons that `notedMissing` sends. It sends a notice only to the phone,
+ * which keeps the position beside it, and to an app that would replace the list.
+ */
+export function notedReasons(source: string): Set<string> {
+	return new Set(
+		[...source.matchAll(NOTED_REASON)].flatMap(([, reason]) => reason ?? []),
 	);
 }
 
@@ -226,7 +242,11 @@ export function watchConnectorRun(): (message: EmittedMessage) => void {
 			const list = JSON.parse(
 				readFileSync(new URL("held-positions.json", import.meta.url), "utf8"),
 			) as HeldPositionList;
-			const allowed = fallbackReasons(connectorSource(test.connector));
+			const source = connectorSource(test.connector);
+			const allowed = new Set([
+				...fallbackReasons(source),
+				...notedReasons(source),
+			]);
 			const found = watched
 				.flatMap((run) => run.held())
 				.filter((item) => !allowed.has(item.slice(item.lastIndexOf(" ") + 1)));

@@ -7,7 +7,10 @@ import { buildDetailCoverageMessage } from "./detail-coverage.ts";
 
 export interface NotedMissing {
 	/** The context's own two fields. */
-	readonly ctx: Pick<CollectContext, "collectionMode" | "replacesLists">;
+	readonly ctx: {
+		readonly collectionMode?: CollectContext["collectionMode"] | undefined;
+		readonly replacesLists?: boolean | undefined;
+	};
 	/** The items that this sync looked at or still owes. */
 	readonly considered: number;
 	/** Those of them that the app has now. */
