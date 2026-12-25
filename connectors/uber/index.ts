@@ -1018,22 +1018,19 @@ export async function collectAllStreams(
 
 	// DataConnect drops the position of a stream for every skip that does not say
 	// that the next sync goes on from it.
-	const nextSync = {
-		recovery_hint: { action: "retry_by_runtime", retryable: true },
-		...(moved
-			? {
-					continuation: {
-						boundary: "trip_list",
-						considered: visitedIds.size,
-						covered: visitedIds.size,
-						owner: "runtime" as const,
-						remaining: true as const,
-						slice_start: 0,
-						slice_end: visitedIds.size,
-					},
-				}
-			: {}),
-	};
+	const goesOn = moved
+		? {
+				continuation: {
+					boundary: "trip_list",
+					considered: visitedIds.size,
+					covered: visitedIds.size,
+					owner: "runtime" as const,
+					remaining: true as const,
+					slice_start: 0,
+					slice_end: visitedIds.size,
+				},
+			}
+		: {};
 	// Both streams depend on the Activities list; detail gaps are independent.
 	const emitStoppedShortSkips = async (
 		stream: "trips" | "receipts",
@@ -1049,7 +1046,8 @@ export async function collectAllStreams(
 					identityless > 0
 						? `Uber returned ${identityless} activity rows without trip IDs; trip history is incomplete`
 						: "Uber answered part of the trip history with errors or repeated a page; the next run reads it again",
-				...nextSync,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				...goesOn,
 				...(identityless > 0
 					? { diagnostics: { identityless_rows: identityless } }
 					: {}),
@@ -1062,7 +1060,8 @@ export async function collectAllStreams(
 				reason: "business_trips_unread",
 				message:
 					"Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
-				...nextSync,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				...goesOn,
 			});
 		}
 		if (stream === "trips" ? tripsGap : receiptsGap) {
@@ -1072,7 +1071,8 @@ export async function collectAllStreams(
 				reason: "trips_detail_deferred",
 				message:
 					"Uber did not return all detail records for this stream; the next run tries again",
-				...nextSync,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				...goesOn,
 			});
 		}
 	};
@@ -1109,7 +1109,8 @@ export async function collectAllStreams(
 				reason: "trips_run_budget_deferred",
 				message:
 					"This sync reached its time limit. Sync again to continue reading older Uber trips.",
-				...nextSync,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				...goesOn,
 			});
 		}
 	}
