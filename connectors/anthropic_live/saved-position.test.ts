@@ -6,7 +6,6 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CollectionOutcome } from "../../scripts/pageshim/collection-outcome.ts";
 import { collectAnthropicLive } from "./index.ts";
 import {
 	CAP_ENV,
@@ -20,6 +19,11 @@ import {
 	uuid,
 	withEnv,
 } from "./test-support.ts";
+
+// The phone's own class. By a variable, because the connectors' type check does
+// not cover the phone's sources.
+const phoneModule = "../../scripts/pageshim/collection-outcome.ts";
+const { CollectionOutcome } = await import(phoneModule);
 
 type State = Record<string, unknown>;
 type Run = ReturnType<typeof harness>;

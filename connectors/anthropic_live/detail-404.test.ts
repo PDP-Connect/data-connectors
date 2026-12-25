@@ -25,13 +25,13 @@ const refuse =
 async function sync(
 	convs: Conv[],
 	route?: Route,
-	state?: Record<string, unknown>,
+	prior?: Record<string, unknown>,
 ) {
 	const run = harness(convs, {
 		runtime: true,
 		streams: ["conversations", "messages"],
 		...(route ? { route } : {}),
-		...(state ? { state } : {}),
+		...(prior ? { state: prior } : {}),
 	});
 	await collectAnthropicLive(run.ctx);
 	const state = run.nextState();
