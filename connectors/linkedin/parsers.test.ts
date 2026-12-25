@@ -276,6 +276,7 @@ function profileSources(
 	return {
 		connectionCount: read(0),
 		dash: withCompleteCollections({
+			entityUrn: "urn:li:fsd_profile:alexrivera",
 			industry: null,
 			location: null,
 			profilePositionGroups: { elements: [] },
@@ -329,7 +330,7 @@ test("buildProfileRows: maps core fields and derives current position from the o
 		current_position_title: "Staff Engineer",
 		full_name: "Alex Rivera",
 		headline: "Staff Engineer at Acme",
-		id: "alexrivera",
+		id: "urn:li:fsd_profile:alexrivera",
 		industry: "Software Development",
 		location: "San Francisco, California, United States",
 		profile_picture_url: null,

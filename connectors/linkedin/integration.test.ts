@@ -35,7 +35,7 @@ import { makeEmitRecord } from "../../packages/polyfill-connectors/src/connector
 import { buildSessionEstablishTerminalError } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import { partialDate } from "./field-read.ts";
-import { collectLinkedIn, collectLinkedInPageShim, ensureLinkedInSession, LINKEDIN_RETRYABLE_PATTERN } from "./index.ts";
+import { collectLinkedIn, collectLinkedInPageShim, ensureLinkedInSession, isReplacedRow, LINKEDIN_RETRYABLE_PATTERN } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 test("LinkedIn partial dates retain year-only precision and zero-pad reported months", () => {
@@ -297,6 +297,7 @@ const PROTOCOL_ENTRY_SOURCE = [
 	`import { runConnector } from ${JSON.stringify(new URL("../../packages/polyfill-connectors/src/connector-runtime.ts", import.meta.url).href)};`,
 	"const routes = JSON.parse(process.env.LINKEDIN_SUBPROCESS_ROUTES);",
 	"const reply = (route) => ({",
+	"  headers: new Headers(),",
 	"  ok: route.status < 400,",
 	"  status: route.status,",
 	"  json: () => (route.malformed === undefined",
@@ -687,12 +688,14 @@ const PRIVATE_HOST = "private-host.example";
 /** A transport response, deliberately distinct from successful JSON fixture data. */
 class HttpFailureFixture {
 	readonly status: number;
-	constructor(status: number) {
+	readonly retryAfter: string | undefined;
+	constructor(status: number, retryAfter?: string) {
 		this.status = status;
+		this.retryAfter = retryAfter;
 	}
 }
-function httpFailure(status: number): HttpFailureFixture {
-	return new HttpFailureFixture(status);
+function httpFailure(status: number, retryAfter?: string): HttpFailureFixture {
+	return new HttpFailureFixture(status, retryAfter);
 }
 
 /** A typed capture owner that keeps the raw HTTP bodies it is handed, as the
@@ -744,6 +747,8 @@ function makeFakePage(
 							),
 						)
 					: Promise.resolve(body),
+			headers: new Headers(body instanceof HttpFailureFixture && body.retryAfter
+				? { "retry-after": body.retryAfter } : {}),
 			ok: !(body instanceof HttpFailureFixture),
 			status: body instanceof HttpFailureFixture ? body.status : 200,
 		});
@@ -786,6 +791,7 @@ function evaluateVoyagerMe(liveSession: () => boolean) {
 		g.document = { cookie: 'JSESSIONID="ajax:1234567890"' };
 		g.fetch = async () => ({
 			json: async () => (liveSession() ? ME_RESPONSE : {}),
+			headers: new Headers(),
 			ok: liveSession(),
 			status: liveSession() ? 200 : 401,
 		});
@@ -829,7 +835,11 @@ function buildCtx(
 		credentials: {},
 		detailGaps: [],
 		emit: recording.emit,
-		emitRecord: recording.emitRecord,
+		// The runtime turns such a row into a delete; tests of that drive the
+		// runtime's own emitter.
+		emitRecord: (stream, data, ...options) => isReplacedRow(stream, data)
+			? Promise.resolve()
+			: recording.emitRecord(stream, data, ...options),
 		emittedAt: EMITTED_AT,
 		page: makeFakePage((path) => {
 			const response = route(path);
@@ -1119,7 +1129,7 @@ test("collectLinkedIn: full run emits a validated record for every requested str
 	const profileRecord = recording.emitted.find(
 		(r) => r.stream === "profile",
 	)?.data;
-	assert.equal(profileRecord?.id, "anon-member");
+	assert.equal(profileRecord?.id, "urn:li:fsd_profile:12");
 	assert.equal(profileRecord?.full_name, "Anon Member");
 	assert.equal(profileRecord?.current_company, "Acme");
 	assert.equal(profileRecord?.connection_count, 1);
@@ -1469,7 +1479,7 @@ test("collectLinkedIn: an unreadable section names why on its gap", async () => 
 	assert.equal(diagnosticsOf(gap).section_read, "walk_unverified");
 });
 
-test("collectLinkedIn: incomplete nested position paging withholds the experience row", async () => {
+test("collectLinkedIn: the first page of an employer's jobs is saved without a claim that it is all of them", async () => {
 	const recording = makeRecordingEmit(validateRecord);
 	const profile = DASH_PROFILE_RESPONSE.elements[0];
 	const sourcePositions = profile?.profilePositionGroups.elements[0]
@@ -1502,13 +1512,13 @@ test("collectLinkedIn: incomplete nested position paging withholds the experienc
 	await collectLinkedIn(buildCtx(["experience"], recording, route));
 
 	assert.equal(claimsFullCoverage(recording, "experience"), false);
-	assert.equal(recording.emitted.some((row) => row.stream === "experience"), false);
-	assert.ok(
-		skipResults(recording).some(
-			(skip) => skip.stream === "experience" &&
-				diagnosticsOf(skip).source_reason === "linkedin_fields_unreadable",
-		),
+	assert.deepEqual(
+		recording.emitted.filter((row) => row.stream === "experience").map((row) => row.data.id),
+		["urn:li:position:1"],
 	);
+	assert.deepEqual(skipResults(recording).map((skip) => [skip.stream, skip.reason]), [
+		["experience", "linkedin_enumeration_unproven"],
+	]);
 });
 
 test("collectLinkedIn: failed connection paging falls back to zero observed connections", async () => {
@@ -1781,7 +1791,7 @@ for (const pageError of ["http_401", "http_403"]) {
 	});
 }
 
-test("collectLinkedIn: a failed member batch retries each URN as a singleton", async () => {
+test("collectLinkedIn: a member batch that keeps failing asks for each URN alone", async () => {
 	const recording = makeRecordingEmit(validateRecord);
 	const batchRequests: string[] = [];
 	const route = (path: string): unknown => {
@@ -1818,8 +1828,8 @@ test("collectLinkedIn: a failed member batch retries each URN as a singleton", a
 	await collectLinkedIn(buildCtx(["connections"], recording, route));
 	assert.equal(
 		batchRequests.length,
-		3,
-		"one batch attempt plus one singleton attempt per URN",
+		5,
+		"three batch attempts plus one singleton attempt per URN",
 	);
 	assert.deepEqual(
 		recording.emitted
@@ -2482,6 +2492,7 @@ function firstRequestPage({ me, landedOn = "/feed/", feedError }: FirstRequest) 
 		if (me === "no_answer") return Promise.reject(new TypeError("Failed to fetch"));
 		return Promise.resolve({
 			json: () => Promise.reject(new SyntaxError("Unexpected token '<'")),
+			headers: new Headers(),
 			ok: me === "html",
 			status: me === "html" ? 200 : me,
 		});
@@ -2652,8 +2663,8 @@ test("collectLinkedIn: every stream remains UPSERT-ONLY across enumeration count
 					profile[key] = { ...section, paging: { start: 0, count: 1, total: 2 } };
 				}
 				connections = { ...CONNECTIONS_PAGE_1, paging: { start: 0, count: 40, total: 2 } };
-				// A skills first page is upserted; other truncated sections are withheld.
-				expectedCounts = { connections: 1, skills: 1 };
+				// The first page of every section is upserted.
+				expectedCounts = { ...fullCounts };
 			} else if (fixture.startsWith("nested-")) {
 				const one = fixture === "nested-one";
 				profile.profileSkills = {
@@ -3075,4 +3086,239 @@ test("skills walk: anything unproven keeps the first page and the gap", async (t
 			assert.ok(skipResults(recording).some((skip) => skip.stream === "skills" && skip.reason === "linkedin_enumeration_unproven"));
 		});
 	}
+});
+
+// ─── First page of a longer list ──────────────────────────────────────────
+
+/** `count` employers, newest first; the job at `open` has no end date. */
+function employers(count: number, open: number | null) {
+	return Array.from({ length: count }, (_, index) => {
+		const dateRange = {
+			start: { year: 2020 - index },
+			...(index === open ? {} : { end: { year: 2021 - index } }),
+		};
+		return {
+			entityUrn: `urn:li:positionGroup:${index}`,
+			company: { name: `Employer ${index}` },
+			dateRange,
+			profilePositionInPositionGroup: {
+				elements: [{ entityUrn: `urn:li:position:${index}`, dateRange, title: `Job ${index}` }],
+				paging: { start: 0, count: 10, total: 1 },
+			},
+		};
+	});
+}
+const idsOf = (recording: ReturnType<typeof makeRecordingEmit>, stream: string) =>
+	recording.emitted.filter((row) => row.stream === stream).map((row) => row.data.id);
+const hasState = (recording: ReturnType<typeof makeRecordingEmit>, stream: string) =>
+	recording.protocolMessages.some((message) => message.type === "STATE" && message.stream === stream);
+
+test("first page: with 12 employers the 10 returned ones and the profile are saved, and nothing is called whole", async () => {
+	const profile = proofProfile();
+	profile.profilePositionGroups = { elements: employers(10, 0), paging: { start: 0, count: 10, total: 12 } };
+	const { recording } = await collectProof({ profile });
+	assert.equal(idsOf(recording, "experience").length, 10);
+	const saved = recording.emitted.find((row) => row.stream === "profile")?.data;
+	assert.equal(saved?.current_company, "Employer 0");
+	assert.equal(saved?.current_position_title, "Job 0");
+	assert.equal(claimsFullCoverage(recording, "experience"), false);
+	assert.equal(hasState(recording, "experience"), false);
+	const skip = skipResults(recording).find((message) => message.stream === "experience");
+	assert.equal(skip?.reason, "linkedin_enumeration_unproven");
+	assert.equal(diagnosticsOf(skip ?? {}).evidence_reason, "collection_total_mismatch");
+});
+
+for (const [stream, key] of [["education", "profileEducations"], ["languages", "profileLanguages"]] as const) {
+	test(`first page: a longer ${stream} list keeps the returned rows and is not called whole`, async () => {
+		const profile = proofProfile();
+		profile[key].paging = { start: 0, count: 1, total: 3 };
+		const { recording } = await collectProof({ profile });
+		assert.equal(idsOf(recording, stream).length, 1);
+		assert.equal(claimsFullCoverage(recording, stream), false);
+		assert.equal(hasState(recording, stream), false);
+	});
+
+	test(`first page: a ${stream} page that is not the first one is not taken for it`, async () => {
+		const profile = proofProfile();
+		profile[key].paging = { start: 10, count: 10, total: 11 };
+		const { recording } = await collectProof({ profile });
+		assert.deepEqual(idsOf(recording, stream), []);
+		assert.equal(hasState(recording, stream), false);
+	});
+}
+
+test("first page: a page that holds more rows than its own count is not called whole", async () => {
+	const profile = proofProfile();
+	profile.profilePositionGroups = { elements: employers(2, 0), paging: { start: 0, count: 1, total: 2 } };
+	const { recording } = await collectProof({ profile });
+	assert.equal(idsOf(recording, "experience").length, 2);
+	assert.equal(hasState(recording, "experience"), false);
+});
+
+test("first page: no current job among 10 of 12 employers proves nothing about the current job", async () => {
+	const profile = proofProfile();
+	profile.profilePositionGroups = { elements: employers(10, null), paging: { start: 0, count: 10, total: 12 } };
+	const { recording } = await collectProof({ profile });
+	assert.equal(idsOf(recording, "experience").length, 10);
+	assert.deepEqual(withheldFieldsOf(recording, "profile"), ["current_company", "current_position_title"]);
+});
+
+test("first page: an employer's current title is not guessed from a page without it", async () => {
+	const profile = proofProfile();
+	const [group] = employers(1, 0);
+	assert.ok(group);
+	const [job] = group.profilePositionInPositionGroup.elements;
+	assert.ok(job);
+	job.dateRange = { start: { year: 2010 }, end: { year: 2012 } };
+	group.profilePositionInPositionGroup.paging.total = 2;
+	profile.profilePositionGroups = { elements: [group], paging: { start: 0, count: 10, total: 1 } };
+	const { recording } = await collectProof({ profile });
+	assert.deepEqual(idsOf(recording, "experience"), ["urn:li:position:0"]);
+	assert.equal(hasState(recording, "experience"), false);
+	assert.deepEqual(withheldFieldsOf(recording, "profile"), ["current_position_title"]);
+});
+
+// ─── The profile row after a change of the profile URL ────────────────────
+
+/** Saved profile rows, written as the host writes them: message by message. */
+async function syncProfile(saved: Map<string, unknown>, publicIdentifier: string, options: {
+	collect?: typeof collectLinkedIn;
+	readable?: boolean;
+	resources?: string[];
+} = {}): Promise<EmittedMessage[]> {
+	const profile: ReturnType<typeof proofProfile> = { ...proofProfile(), publicIdentifier };
+	if (options.readable === false) profile.geoLocation = { geo: { defaultLocalizedName: 42 } };
+	const me = { ...PROOF_ME, miniProfile: { ...PROOF_ME.miniProfile, publicIdentifier } };
+	const messages: EmittedMessage[] = [];
+	const recording = makeRecordingEmit(validateRecord);
+	const ctx = buildCtx(["profile"], recording, (path) => path === "/voyager/api/me" ? me
+		: path.includes("memberIdentity=") ? { elements: [profile] } : routeVoyagerPath(path));
+	ctx.requested.set("profile", { name: "profile", ...(options.resources ? { resources: options.resources } : {}) });
+	const gate = makeEmitRecord({ requested: ctx.requested, emittedAt: EMITTED_AT, validateRecord,
+		emit: async (message) => {
+			messages.push(message);
+			if (message.type !== "RECORD") return;
+			// Never a moment without a profile.
+			if (message.op === "delete") saved.delete(String(message.key));
+			else saved.set(String(message.key), message.data);
+			assert.ok(saved.size > 0);
+		},
+		isTombstone: isReplacedRow, timeRangeFieldFor: () => null });
+	await (options.collect ?? collectLinkedIn)({ ...ctx, emitRecord: gate.emit, isRecordSelected: gate.isSelected });
+	return messages;
+}
+
+test("profile id: the row saved under the old id is replaced once, and a new profile URL makes no second one", async () => {
+	const saved = new Map<string, unknown>([["jane-doe", { id: "jane-doe" }]]);
+	const first = await syncProfile(saved, "jane-doe");
+	assert.deepEqual([...saved.keys()], ["urn:li:fsd_profile:12"]);
+	assert.deepEqual(first.map((message) => message.type === "RECORD" ? [message.key, message.op] : null), [
+		["urn:li:fsd_profile:12", undefined], ["jane-doe", "delete"],
+	]);
+	await syncProfile(saved, "janedoe");
+	await syncProfile(saved, "janedoe");
+	assert.deepEqual([...saved.keys()], ["urn:li:fsd_profile:12"]);
+	assert.equal((saved.get("urn:li:fsd_profile:12") as { public_url: string }).public_url,
+		"https://www.linkedin.com/in/janedoe/");
+});
+
+test("profile id: the old row stays while the new one cannot be saved", async () => {
+	const saved = new Map<string, unknown>([["jane-doe", { id: "jane-doe" }]]);
+	await syncProfile(saved, "jane-doe", { readable: false });
+	assert.deepEqual([...saved.keys()], ["jane-doe"]);
+	// The owner chose the old row by its id: the new one is not theirs to get.
+	await syncProfile(saved, "jane-doe", { resources: ["jane-doe"] });
+	assert.deepEqual([...saved.keys()], ["jane-doe"]);
+});
+
+test("profile id: the phone gets the new row and no row that stands for a delete", async () => {
+	const messages = await syncProfile(new Map(), "jane-doe", { collect: collectLinkedInPageShim });
+	assert.deepEqual(messages.map((message) => message.type === "RECORD" ? message.key : null), ["urn:li:fsd_profile:12"]);
+});
+
+// ─── One failed answer in a long read ─────────────────────────────────────
+
+/** 90 connections in three pages, each read answered by `routeVoyagerPath`
+ *  unless `fail` gives a failure for this path and try. */
+async function collectNinety(
+	fail: (path: string, attempt: number) => HttpFailureFixture | "no_answer" | undefined,
+	arrival = false,
+) {
+	const recording = makeRecordingEmit(validateRecord);
+	const tries = new Map<string, number>();
+	const member = (index: number) => ({ connectedMember: `urn:li:fsd_profile:m${index}`, createdAt: 1_700_000_000_000 });
+	const listed = Array.from({ length: 90 }, (_, index) => member(index));
+	let attempt = 0;
+	const ctx = buildCtx(["connections"], recording, (path) => {
+		const failure = fail(path, attempt);
+		if (failure instanceof HttpFailureFixture) return failure;
+		if (path.includes("connectionsSummary")) return { ...PROOF_SUMMARY, numConnections: listed.length };
+		if (path.includes("/dash/connections?")) {
+			const start = Number(new URL(path, "https://www.linkedin.com").searchParams.get("start"));
+			const page = { elements: listed.slice(start, start + 40), paging: { start, count: 40 } };
+			if (arrival && start === 0) listed.unshift(member(1000));
+			return page;
+		}
+		if (path.includes("?ids=")) {
+			const ids = decodeURIComponent(path.split("ids=List(")[1]?.split(")")[0] ?? "").split(",");
+			return { results: Object.fromEntries(ids.map((id) => [id,
+				{ firstName: "M", lastName: "N", headline: "H", publicIdentifier: "m" }])) };
+		}
+		return routeVoyagerPath(path);
+	}, (path) => {
+		attempt = (tries.get(path) ?? 0) + 1;
+		tries.set(path, attempt);
+		return fail(path, attempt) === "no_answer" ? "transport" : undefined;
+	});
+	const error = await collectLinkedIn(ctx).then(() => null, (err: unknown) => err);
+	return { error, recording, tries: (part: string) => [...tries].find(([path]) => path.includes(part))?.[1] };
+}
+
+for (const [name, failure] of [
+	["429", httpFailure(429, "1")], ["502", httpFailure(502)], ["dropped connection", "no_answer"],
+] as const) {
+	for (const [read, part] of [
+		["a later page", "RECENTLY_ADDED&start=40"], ["the first request", "/voyager/api/me"],
+		["the count", "connectionsSummary"], ["the confirming page", "RECENTLY_ADDED&start=90"],
+		["a batch of profiles", "?ids="],
+	] as const) {
+		test(`retry: one ${name} on ${read} does not end the connections read`, async () => {
+			let failed = false;
+			const { error, recording } = await collectNinety((path) => {
+				if (failed || !path.includes(part)) return undefined;
+				// Asked twice per request: once for the transport, once for the body.
+				queueMicrotask(() => { failed = true; });
+				return failure;
+			});
+			assert.equal(error, null);
+			assert.equal(idsOf(recording, "connections").length, 90);
+			assert.equal(hasState(recording, "connections"), true);
+		});
+	}
+}
+
+test("retry: three failures end the read, and the rows before them are kept", async () => {
+	const { recording, tries } = await collectNinety((path) => path.endsWith("start=40") ? httpFailure(503) : undefined);
+	assert.equal(tries("RECENTLY_ADDED&start=40"), 3);
+	assert.equal(idsOf(recording, "connections").length, 40);
+	assert.equal(hasState(recording, "connections"), false);
+});
+
+for (const [name, failure] of [
+	["a rejected sign-in (401)", httpFailure(401)], ["a rejected sign-in (403)", httpFailure(403)],
+	["a missing page (404)", httpFailure(404)], ["LinkedIn's refusal (999)", httpFailure(999)],
+	["a wait of more than a minute", httpFailure(429, "3600")],
+] as const) {
+	test(`retry: ${name} is asked for only once`, async () => {
+		const { tries } = await collectNinety((path) => path.endsWith("start=40") ? failure : undefined);
+		assert.equal(tries("RECENTLY_ADDED&start=40"), 1);
+	});
+}
+
+test("connections: someone who connects during the read does not cut the list short", async () => {
+	const { recording } = await collectNinety(() => undefined, true);
+	// Rows moved down by one: page two starts with a member already read.
+	assert.equal(idsOf(recording, "connections").length, 90);
+	assert.equal(new Set(idsOf(recording, "connections")).size, 90);
+	assert.equal(hasState(recording, "connections"), false);
 });
