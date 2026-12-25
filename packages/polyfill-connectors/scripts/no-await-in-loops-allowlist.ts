@@ -69,6 +69,13 @@ export interface NoAwaitInLoopsAllowlistEntry {
 export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[] =
 	[
 		{
+			path: "connectors/google_contacts/index.test.ts",
+			line: 1052,
+			column: 16,
+			category: "test_assertion_sequencing",
+			note: "each run starts from the STATE the previous run saved",
+		},
+		{
 			path: "connectors/facebook/semantics.test.ts",
 			line: 1168,
 			column: 4,
@@ -3206,14 +3213,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 294,
+			line: 297,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 504,
+			line: 511,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",

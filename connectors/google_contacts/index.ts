@@ -54,7 +54,10 @@ import {
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
-import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
@@ -461,7 +464,11 @@ export async function collectGoogleContacts(
 	const client = options.clientFactory
 		? options.clientFactory(accessToken)
 		: new GooglePeopleClient({ accessToken });
-	const state = (ctx.state as GoogleContactsState) ?? {};
+	// A full refresh reads every contact again, from the first page.
+	const state: GoogleContactsState =
+		ctx.collectionMode === "full_refresh"
+			? {}
+			: ((ctx.state as GoogleContactsState) ?? {});
 
 	let groups: ContactGroup[] | undefined;
 	if (wantsGroups) {
@@ -555,7 +562,12 @@ export async function collectGoogleContacts(
 		// A contact that failed its shape check was not stored, so a run with one
 		// is not simply cut short.
 		await ctx.emit(
-			result.resumePageToken && result.covered === result.considered
+			result.resumePageToken &&
+				result.covered === result.considered &&
+				placeMoved(
+					state.people?.walk_resume?.page_token,
+					result.resumePageToken,
+				)
 				? moreToCome({
 						stream: "people",
 						reason: "older_pages_deferred",

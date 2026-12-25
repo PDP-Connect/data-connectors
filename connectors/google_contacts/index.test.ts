@@ -14,6 +14,7 @@ import type {
 	StartMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import { PeopleApiError, PeopleSyncTokenExpiredError } from "./api.ts";
 import type { GoogleContactsState } from "./index.ts";
@@ -990,6 +991,97 @@ test("the next run resumes from the saved page token and completes the walk", as
 	) as GoogleContactsState["people"];
 	assert.equal(cursor?.sync_token, "sync-2");
 	assert.equal(cursor?.walk_resume, undefined);
+});
+
+/** One people sync of one page that starts from the state DataConnect saved. */
+async function onePageSync(
+	state: Record<string, unknown>,
+	page: (pageToken: string | undefined) => ConnectionsPage,
+	collectionMode?: "full_refresh",
+) {
+	const asked: Array<string | undefined> = [];
+	const run = makeContext({
+		state: state as GoogleContactsState,
+		streams: [{ name: "people" }],
+	});
+	await collectGoogleContacts(
+		{ ...run.ctx, ...(collectionMode ? { collectionMode } : {}) },
+		{
+			clientFactory: () =>
+				new FakePeopleClient({
+					onListConnections: ({ pageToken, syncToken }) => {
+						asked.push(syncToken ?? pageToken);
+						return page(pageToken);
+					},
+				}),
+			env: ENV,
+			maxPages: 1,
+			...FAKE_TOKEN,
+		},
+	);
+	return {
+		asked,
+		ids: run.records.map((record) => String(record.data.id)),
+		more: run.messages.some((m) => m.type === "SKIP_RESULT" && m.continuation),
+		state: savedState("google_contacts", {
+			messages: run.messages,
+			prior: state,
+			requested: ["people"],
+		}),
+	};
+}
+
+/** Contact c1 on the first page, c2 on "page-2", and so on, `last` pages. */
+const contactPage =
+	(last: number) =>
+	(pageToken: string | undefined): ConnectionsPage => {
+		const at = Number(pageToken?.replace("page-", "") ?? 1);
+		return {
+			people: [makePerson({ resourceName: `people/c${at}` })],
+			nextPageToken: at < last ? `page-${at + 1}` : null,
+			nextSyncToken: at < last ? null : "sync-end",
+		};
+	};
+
+test("over several syncs: every contact comes once, and a sync that gets the same page again has no more to come", async () => {
+	const ids: string[] = [];
+	let state: Record<string, unknown> = {};
+	let more = true;
+	for (let run = 0; more; run += 1) {
+		assert.ok(run < 6, "the walk does not end");
+		const sync = await onePageSync(state, contactPage(4));
+		ids.push(...sync.ids);
+		({ more, state } = sync);
+	}
+	assert.deepEqual(
+		ids,
+		[1, 2, 3, 4].map((at) => `people/c${at}`),
+	);
+
+	const first = await onePageSync({}, contactPage(4));
+	const stuck = await onePageSync(first.state, () => ({
+		people: [makePerson({ resourceName: "people/c2" })],
+		nextPageToken: "page-2",
+		nextSyncToken: null,
+	}));
+	assert.equal(stuck.more, false);
+	assert.deepEqual(stuck.state, first.state);
+});
+
+test("a full refresh reads the contacts from the first page and sends them again", async () => {
+	const first = await onePageSync({}, contactPage(4));
+	const refresh = await onePageSync(
+		first.state,
+		contactPage(4),
+		"full_refresh",
+	);
+	assert.deepEqual(refresh.asked, [undefined]);
+	assert.deepEqual(refresh.ids, ["people/c1"]);
+
+	const done = await onePageSync({}, contactPage(1));
+	const again = await onePageSync(done.state, contactPage(1), "full_refresh");
+	assert.deepEqual(again.asked, [undefined], "not only the changes");
+	assert.deepEqual(again.ids, ["people/c1"]);
 });
 
 test("prune waits for the full walk and keeps contacts seen in earlier segments", async () => {
