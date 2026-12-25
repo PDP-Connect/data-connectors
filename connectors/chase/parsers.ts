@@ -29,6 +29,42 @@ import type {
 
 const HASH_SLUG_LEN = 32;
 const CENTS_MULTIPLIER = 100;
+/** The currencies without two decimals in ISO 4217 (list of 2026-09-17). A
+ *  fixed list: `Intl` gives 0 for HUF or PKR, which have 2 in the standard. */
+const CURRENCY_DECIMALS: Record<string, number> = {
+	BHD: 3,
+	BIF: 0,
+	CLF: 4,
+	CLP: 0,
+	DJF: 0,
+	GNF: 0,
+	IQD: 3,
+	ISK: 0,
+	JOD: 3,
+	JPY: 0,
+	KMF: 0,
+	KRW: 0,
+	KWD: 3,
+	LYD: 3,
+	OMR: 3,
+	PYG: 0,
+	RWF: 0,
+	TND: 3,
+	UGX: 0,
+	UYI: 0,
+	UYW: 4,
+	VND: 0,
+	VUV: 0,
+	XAF: 0,
+	XOF: 0,
+	XPF: 0,
+};
+
+/** A QFX amount in the smallest unit of its currency: "-5000" yen is -5000. */
+function qfxMinorUnits(amount: number, currency: string | null): number {
+	return Math.round(amount * 10 ** (CURRENCY_DECIMALS[currency ?? ""] ?? 2));
+}
+
 const QFX_TRANSACTION_AMOUNT_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const QFX_CURRENCY_SYMBOL_RE = /^[A-Z]{3}$/;
 
@@ -1015,11 +1051,11 @@ function extractTransactions(
 	const transactions: QfxTransaction[] = [];
 	for (const t of txnArray) {
 		const amtStr = (ofxString(ofxGet(t, "TRNAMT")) ?? "").trim();
-		const amountCents = Math.round(Number(amtStr) * CENTS_MULTIPLIER);
+		const txnCurrency = transactionCurrency(t, currency);
+		const amountCents = qfxMinorUnits(Number(amtStr), txnCurrency);
 		const fitid = ofxString(ofxGet(t, "FITID")) ?? "";
 		const date = ofxDateToIso(ofxGet(t, "DTPOSTED"));
 		const parsedDate = date ? Date.parse(`${date}T00:00:00.000Z`) : Number.NaN;
-		const txnCurrency = transactionCurrency(t, currency);
 		if (
 			!(
 				txnCurrency &&
@@ -1074,9 +1110,9 @@ function extractBalance(stmt: OfxValue, currency: string): QfxBalance | null {
 	return {
 		as_of: asOf,
 		ledger_cents:
-			ledgerAmt === null ? null : Math.round(ledgerAmt * CENTS_MULTIPLIER),
+			ledgerAmt === null ? null : qfxMinorUnits(ledgerAmt, currency),
 		available_cents:
-			availAmt === null ? null : Math.round(availAmt * CENTS_MULTIPLIER),
+			availAmt === null ? null : qfxMinorUnits(availAmt, currency),
 		currency,
 	};
 }
