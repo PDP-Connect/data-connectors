@@ -99,7 +99,7 @@ import {
 	observationBasisOf,
 	setObservationSink,
 } from "./observation.ts";
-import { recordRefused } from "./refused-record.ts";
+import { recordRefused, recordSkipped } from "./refused-record.ts";
 import { RequestedStreamsOnly } from "./requested-streams-only.ts";
 import { trackRunOwnedPages } from "./run-owned-pages.ts";
 import {
@@ -1949,7 +1949,12 @@ export function makeEmitRecord(deps: {
 		const identity = recordKey(stream, data);
 		if (identity === null) return Promise.resolve();
 		const selection = selectRecord(stream, data, options);
-		if (selection === "skip") return Promise.resolve();
+		if (selection === "skip") {
+			// A cursor that noted this row must not count it as sent, or it never
+			// comes when the person chooses more later.
+			recordSkipped(data);
+			return Promise.resolve();
+		}
 		if (selection === "tombstone") {
 			counters.totalEmitted += 1;
 			const fields = [...(keyFieldsFor(stream) ?? ["id"])];
