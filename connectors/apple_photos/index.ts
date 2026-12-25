@@ -87,6 +87,7 @@ import {
 import {
 	advanceCursor,
 	buildPhotoRecord,
+	formerPhotoId,
 	photoIdForContent,
 	SUPPORTED_EXTENSIONS,
 } from "./parsers.ts";
@@ -492,12 +493,13 @@ runConnector({
 			// A file over 25 MiB was once not read, so its record got an id made
 			// from its path and size. Delete that one, or the file is there twice.
 			if ((hydration.sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES) {
-				const former = buildPhotoRecord(file, filename, {
-					...hydration,
-					blobRef: null,
-					contentSha256: null,
+				await emitRecord("photos", {
+					...record,
+					blob_ref: null,
+					content_sha256: null,
+					deleted: true,
+					id: formerPhotoId(file),
 				});
-				await emitRecord("photos", { ...former, deleted: true });
 			}
 
 			if (fileCount % PROGRESS_INTERVAL_FILES === 0) {

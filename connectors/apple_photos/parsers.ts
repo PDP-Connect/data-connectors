@@ -55,6 +55,14 @@ export function photoIdForContent(contentSha256: string): string {
 	return hashId(`photo|${contentSha256}`);
 }
 
+/**
+ * The id that versions up to 0.1.39 gave the record of a file they did not
+ * read, made from its path and size. Only for deleting such a record.
+ */
+export function formerPhotoId(file: DiscoveredFile): string {
+	return hashId(JSON.stringify(["photo-path", file.path, file.sizeBytes]));
+}
+
 /** Detects MIME type by file extension. Case-insensitive. */
 export function detectMimeType(filename: string): string {
 	const ext = extname(filename).toLowerCase();
