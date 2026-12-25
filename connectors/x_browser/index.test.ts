@@ -2887,6 +2887,33 @@ test("a checkpoint deeper than the run ceiling still collects older posts by rep
 	assert.equal(cursor.history.likes["bottom_cursor"], undefined);
 });
 
+test("a page marker too long to save does not make the list start again", async () => {
+	const ids = DEEP_KNOWN.slice(0, 45);
+	const pages: Pages = JSON.parse(
+		JSON.stringify(deepLikePages(ids)).replaceAll(
+			"deep-bottom-",
+			`${"m".repeat(600)}-`,
+		),
+	);
+	const collected: unknown[] = [];
+	let state: Record<string, unknown> = {};
+	let skips: Record<string, unknown> = {};
+	for (let run = 0; run < 5; run += 1) {
+		const h = harness(new FakeWebApp({ pages }), ["likes"], { state });
+		await collectXBrowser(h.ctx, { ...FAST, viewPostCaps: { likes: 20 } });
+		collected.push(...h.ids("likes"));
+		state = h.states();
+		skips = h.skips();
+	}
+	assert.deepEqual(collected, ids);
+	assert.deepEqual(skips, {});
+	const cursor = state["likes"] as { history: { likes: unknown } };
+	assert.deepEqual(cursor.history.likes, {
+		resume_after_id: ids.at(-1),
+		complete: true,
+	});
+});
+
 test("new top posts are read before the saved-cursor replay of older posts", async () => {
 	const newTop = "1990000000000000999";
 	const app = new FakeWebApp({

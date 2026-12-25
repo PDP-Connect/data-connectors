@@ -606,6 +606,9 @@ export interface XCollectOptions {
 	viewPostCaps?: Partial<Record<ViewName, number>>;
 }
 
+/** A longer page marker is not saved: the next run finds its place by the anchor. */
+const MAX_BOTTOM_CURSOR_LENGTH = 512;
+
 /**
  * What STATE holds for posts, likes and bookmarks: post ids only, and the
  * `since` the stored head was collected under when the run was range-limited.
@@ -626,7 +629,7 @@ const historySchema = z.object({
 	// directly (the observer replays the app's own request template with
 	// this cursor) instead of re-walking the known region from the top. A
 	// cursor X rejects is dropped and the anchor walk below is the fallback.
-	bottom_cursor: z.string().max(512).nullable().optional(),
+	bottom_cursor: z.string().max(MAX_BOTTOM_CURSOR_LENGTH).nullable().optional(),
 	// Furthest already-collected post a run reached without passing the
 	// resume anchor. The next run's known re-read bound starts below it.
 	known_walk_after_id: z.string().nullable().optional(),
@@ -2208,7 +2211,7 @@ function planStream(
 			backupAnchorId: backupAnchor,
 			bottomCursor:
 				typeof storedHistory?.bottom_cursor === "string" &&
-				storedHistory.bottom_cursor.length <= 512
+				storedHistory.bottom_cursor.length <= MAX_BOTTOM_CURSOR_LENGTH
 					? storedHistory.bottom_cursor
 					: null,
 			knownWalkAfterId: knownWalk,
@@ -2378,7 +2381,10 @@ function nextCursor(
 			// checkpoint per view, cleared once the history completes. The
 			// bottom cursor is the deepest page read, replayed next run; a
 			// cursor X rejected is cleared above so it is not retried.
-			...(bottomCursor === null ? {} : { bottom_cursor: bottomCursor }),
+			...(bottomCursor === null ||
+			bottomCursor.length > MAX_BOTTOM_CURSOR_LENGTH
+				? {}
+				: { bottom_cursor: bottomCursor }),
 			...(knownWalkAfterId === null
 				? {}
 				: { known_walk_after_id: knownWalkAfterId }),
