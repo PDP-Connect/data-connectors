@@ -358,6 +358,10 @@ async function handleTagMatch(
 		await handleCloseTag(closeTag, state, onRecord, onWorkout);
 		return;
 	}
+	if (openTag === "ActivitySummary") {
+		gaps.activitySummariesUncaptured += 1;
+		return;
+	}
 	if (openTag === "WorkoutActivity") {
 		// iOS 16 and later nest a WorkoutActivity in a Workout, with children
 		// of its own that are not the workout's: attached, a single-activity
@@ -814,6 +818,7 @@ async function admit(
 	// SKIP_RESULT, not a RECORD.
 	if (!validateRecord(stream, { ...rec }).ok) {
 		ref.failedValidation += 1;
+		gaps.invalidEntriesSkipped += 1;
 		settleNotEmitted(el, gaps);
 		return false;
 	}
@@ -917,7 +922,9 @@ async function reportGapSummary(
 		unconvertible_quantities_of_unnamed_units: gaps.unrecognizedUnitsUnnamed,
 		empty_values: gaps.emptyValues,
 		malformed_elements_skipped: gaps.malformedElementsSkipped,
+		invalid_entries_skipped: gaps.invalidEntriesSkipped,
 		workout_routes_uncaptured: gaps.workoutRoutesUncaptured,
+		activity_summaries_uncaptured: gaps.activitySummariesUncaptured,
 		duplicates_discarded: gaps.duplicatesDiscarded,
 		oversized_elements_skipped: oversizedSkipped
 			.map(([kind, n]) => `${kind}:${n}`)
@@ -961,14 +968,18 @@ async function reportGapSummary(
 			`${noun(gaps.emptyValues, "record", "records")} with a blank value`,
 		);
 	}
-	if (gaps.malformedElementsSkipped > 0) {
-		parts.push(
-			`${noun(gaps.malformedElementsSkipped, "entry", "entries")} could not be read`,
-		);
+	const unreadable = gaps.malformedElementsSkipped + gaps.invalidEntriesSkipped;
+	if (unreadable > 0) {
+		parts.push(`${noun(unreadable, "entry", "entries")} could not be read`);
 	}
 	if (gaps.workoutRoutesUncaptured > 0) {
 		parts.push(
 			`${noun(gaps.workoutRoutesUncaptured, "workout route", "workout routes")} not captured`,
+		);
+	}
+	if (gaps.activitySummariesUncaptured > 0) {
+		parts.push(
+			`Activity rings (daily move, exercise and stand goals) for ${noun(gaps.activitySummariesUncaptured, "day", "days")} not included`,
 		);
 	}
 	if (gaps.duplicatesDiscarded > 0) {
@@ -1008,7 +1019,7 @@ async function reportGapSummary(
 	}
 	await progress(
 		parts.length === 0
-			? "Apple Health export read completely"
+			? "Everything you asked for in your export was read"
 			: parts.join("; "),
 	);
 }
@@ -1197,11 +1208,21 @@ runConnector({
 			reason,
 			status: "empty",
 		});
-		// The protocol names one stream on a SKIP_RESULT. A skip here is the
-		// whole import's, so it names the first data stream the host asked for;
-		// every requested stream's receipt carries the same reason.
-		const skipStream =
-			DATA_STREAMS.find((stream) => requested.has(stream)) ?? DATA_STREAMS[0];
+		// An import that read nothing, or only the part of an export before a cut,
+		// sends a notice for every requested list, not only for the first: an app that replaces a list on a full read keeps the
+		// stored rows of a list with a notice. No position is lost by it, since
+		// this connector saves none. The receipts get no notice of their own.
+		const skipEveryList = async (
+			reason: AppleHealthCoverageReason,
+			message: string,
+		): Promise<void> => {
+			const streams = DATA_STREAMS.filter((stream) => requested.has(stream));
+			for (const stream of streams.length > 0
+				? streams
+				: DATA_STREAMS.slice(0, 1)) {
+				await emit({ type: "SKIP_RESULT", stream, reason, message });
+			}
+		};
 
 		let unreadableDirectories = 0;
 		let passedOver = 0;
@@ -1238,15 +1259,12 @@ runConnector({
 		}
 		if (resolved.kind === "failed") {
 			await emitReceipts(empty("export_extraction_failed"));
-			await emit({
-				type: "SKIP_RESULT",
-				stream: skipStream,
-				reason: "export_extraction_failed",
-				message:
-					passedOver > 0
-						? `${resolved.message} ${notAllCompared}`
-						: resolved.message,
-			});
+			await skipEveryList(
+				"export_extraction_failed",
+				passedOver > 0
+					? `${resolved.message} ${notAllCompared}`
+					: resolved.message,
+			);
 			return;
 		}
 		// A folder among the uploads that could not be listed may hold the
@@ -1254,32 +1272,28 @@ runConnector({
 		const unlisted = unreadableDirectories > 0;
 		if (resolved.kind === "not_export") {
 			await emitReceipts(empty("source_unreadable"));
-			await emit({
-				type: "SKIP_RESULT",
-				stream: skipStream,
-				reason: "source_unreadable",
-				message: [
+			await skipEveryList(
+				"source_unreadable",
+				[
 					"That file isn't an Apple Health export we can read. Upload the export.zip your iPhone produced, or the export.xml from inside it.",
 					...(unlisted
 						? ["Some folders among your uploads could not be read."]
 						: []),
 					...(passedOver > 0 ? [notAllCompared] : []),
 				].join(" "),
-			});
+			);
 			return;
 		}
 		if (resolved.kind === "none") {
 			// The likeliest first-run state, and the one a real person is most
 			// likely to see. It is an ordinary waiting state, not a failure.
 			await emitReceipts(empty("awaiting_upload"));
-			await emit({
-				type: "SKIP_RESULT",
-				stream: skipStream,
-				reason: "awaiting_upload",
-				message: unlisted
+			await skipEveryList(
+				"awaiting_upload",
+				unlisted
 					? "No Apple Health export was found, and some folders among your uploads could not be read. Produce an export from the Health app on your iPhone and upload it here."
 					: "No Apple Health export has been uploaded yet. Produce one from the Health app on your iPhone and upload it here.",
-			});
+			);
 			return;
 		}
 		const { path } = resolved;
@@ -1339,6 +1353,12 @@ runConnector({
 		});
 
 		await reportGapSummary(gaps, truncated, progress);
+		if (truncated) {
+			await skipEveryList(
+				"collection_interrupted",
+				"Your Apple Health export ended earlier than expected, so only the part before the cut was read. Export again from the Health app and upload the new file.",
+			);
+		}
 		const newerTooLarge = resolved.newerTooLarge !== undefined;
 		await emitReceipts(
 			(lane) => outcomeOf(lane, truncated, newerTooLarge, passedOver > 0),
