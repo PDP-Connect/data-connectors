@@ -6,7 +6,11 @@ import type { CollectContext } from "../../packages/polyfill-connectors/src/conn
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import type { DriverResult } from "../_conformance/coverage-conformance-drivers.ts";
 import type { CalendarEvent, CalendarListEntry, EventsPage } from "./api.ts";
-import { type CalendarClientLike, collectGoogleCalendar } from "./index.ts";
+import {
+	type CalendarClientLike,
+	collectGoogleCalendar,
+	isCalendarTombstone,
+} from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 function event(id: string): CalendarEvent {
@@ -84,6 +88,11 @@ export async function runCoverageDriver(
 	]);
 	const context: CollectContext = {
 		...recording,
+		// The runtime sends a tombstone as a delete, without the shape check.
+		emitRecord: async (stream, data, options) => {
+			if (!isCalendarTombstone(stream, data))
+				await recording.emitRecord(stream, data, options);
+		},
 		assist: async () => {
 			throw new Error("unexpected assistance");
 		},

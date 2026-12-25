@@ -154,6 +154,9 @@ function makeContext({
 				return Promise.resolve();
 			},
 			emitRecord: (stream, data) => {
+				// copies-and-deletions.test.ts covers the deletes of old-form ids.
+				if (stream === "events" && !String(data.id).includes("/"))
+					return Promise.resolve();
 				records.push({ data, stream });
 				return Promise.resolve();
 			},

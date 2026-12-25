@@ -18,12 +18,13 @@
  *
  * State shape:
  *   {
- *     calendars: { fingerprints: { [calendarId]: sha1 } },
+ *     calendars: { fingerprints: { [calendarId]: sha1 }, primary?: string },
  *     events: {
  *       [calendarId]: {
  *         sync_token?: string,
  *         next_page_token?: string,
  *         synced_since?: string,
+ *         primary?: true,
  *         fingerprints: { [recordId]: sha1 },
  *         starts: { [recordId]: string },
  *         unconfirmed: string[]
@@ -40,8 +41,12 @@
  * `fingerprints` names every stored event of a calendar. A full listing does
  * not name deleted events, so `unconfirmed` holds the stored ids that the
  * listing under way has not shown yet; what is left at its end is deleted.
- * `starts` is kept for deletes: under a time limit the server accepts a delete
- * only with the start of the event.
+ * `starts` is kept for deletes: under a time limit the runtime sends a delete
+ * only for an event that starts inside it.
+ *
+ * `primary` marks the account the position belongs to: an account's own
+ * calendar can't leave its list. A list with another one comes from another
+ * account and shows nothing about the calendars stored before.
  *
  * A sync token reports only later changes, so events a `since` limit held back
  * would never be listed again. `synced_since` is the limit the saved position
@@ -240,12 +245,16 @@ interface EventsCalendarState {
 	readonly sync_token?: string;
 	readonly synced_since?: string;
 	readonly next_page_token?: string;
+	readonly primary?: true;
 	readonly starts?: Record<string, string>;
 	readonly unconfirmed?: readonly string[];
 }
 
 interface GoogleCalendarState {
-	readonly calendars?: { fingerprints?: Record<string, string> };
+	readonly calendars?: {
+		fingerprints?: Record<string, string>;
+		primary?: string;
+	};
 	readonly events?: Record<string, EventsCalendarState>;
 }
 
@@ -386,9 +395,10 @@ function openStoredEvents(args: {
 	const timeRange = ctx.requested.get("events")?.time_range;
 	const selected = (record: RecordData): boolean =>
 		ctx.isRecordSelected?.("events", record) ?? true;
-	// A sync that holds back later events saves no position, so rows of earlier
-	// versions can exist that no position names.
-	const mayHaveUnnamedRows = !prior && timeRange?.until !== undefined;
+	// DataConnect saves no position for a sync with a refused calendar or with
+	// events after the limit's end, so until a first full listing is done, rows
+	// of earlier versions can exist that no position names.
+	const mayHaveUnnamedRows = !prior?.sync_token;
 
 	/**
 	 * Delete a stored event. One outside today's time limit cannot be deleted
@@ -408,7 +418,13 @@ function openStoredEvents(args: {
 	}
 
 	async function removeAll(ids: Iterable<string>): Promise<void> {
-		for (const id of [...ids]) await remove(id);
+		for (const id of [...ids]) {
+			await remove(id);
+			// A row named by its old id can have its replacement already, from a
+			// sync whose position was not saved.
+			if (!id.startsWith(eventRecordId(calendar.id, "")))
+				await remove(eventRecordId(calendar.id, id));
+		}
 	}
 
 	/** Google names the dates of a series `<series id>_<original start>`. */
@@ -426,7 +442,9 @@ function openStoredEvents(args: {
 			for (const id of fingerprints.keys()) unconfirmed.add(id);
 		},
 		async endFullListing() {
-			await removeAll(unconfirmed);
+			// A calendar that shares only free or busy times can leave out events.
+			if (calendar.accessRole !== "freeBusyReader")
+				await removeAll(unconfirmed);
 			unconfirmed.clear();
 		},
 		removeAll: () => removeAll(fingerprints.keys()),
@@ -450,6 +468,13 @@ function openStoredEvents(args: {
 				// The runtime withholds an event the grant leaves out. Do not
 				// fingerprint it, or a later sync that includes it would skip it as
 				// already sent.
+				await ctx.emitRecord("events", record);
+				return;
+			}
+			if (!validateRecord("events", record).ok) {
+				// The runtime reports this record instead of sending it, so the row
+				// stored before stays, also under its old id.
+				unconfirmed.delete(event.id);
 				await ctx.emitRecord("events", record);
 				return;
 			}
@@ -655,13 +680,27 @@ async function syncWidenedCalendarEvents(
 	});
 }
 
+/** The primary calendar a position belongs to; earlier versions saved none. */
+function savedPrimary(
+	saved: string | undefined,
+	storedIds: Record<string, unknown> | undefined,
+	listed: string | undefined,
+): string | undefined {
+	if (saved !== undefined) return saved;
+	return listed !== undefined && Object.hasOwn(storedIds ?? {}, listed)
+		? listed
+		: undefined;
+}
+
 function calendarPosition(args: {
+	readonly primary: boolean;
 	readonly result: EventsSyncResult;
 	readonly stored: StoredEvents;
 	readonly syncedSince: string | undefined;
 }): EventsCalendarState {
-	const { result, stored, syncedSince } = args;
+	const { primary, result, stored, syncedSince } = args;
 	return {
+		...(primary ? { primary } : {}),
 		...(result.nextSyncToken ? { sync_token: result.nextSyncToken } : {}),
 		...(result.nextPageToken ? { next_page_token: result.nextPageToken } : {}),
 		...(syncedSince ? { synced_since: syncedSince } : {}),
@@ -771,6 +810,7 @@ export async function collectGoogleCalendar(
 	if (calendars === null) return;
 
 	const listed = new Set(calendars.map((entry) => entry.id));
+	const primary = calendars.find((entry) => entry.primary)?.id;
 	const calendarsCursor = openFingerprintCursor(state.calendars);
 	if (wantsCalendars) {
 		for (const entry of calendars) {
@@ -779,8 +819,13 @@ export async function collectGoogleCalendar(
 				await ctx.emitRecord("calendars", record);
 			}
 		}
-		// Every account has a calendar, so an empty list proves nothing.
-		if (calendars.length > 0) {
+		const saved = savedPrimary(
+			state.calendars?.primary,
+			state.calendars?.fingerprints,
+			primary,
+		);
+		// A list without this account's own calendar proves nothing.
+		if (primary !== undefined && saved === primary) {
 			for (const id of Object.keys(state.calendars?.fingerprints ?? {})) {
 				if (!listed.has(id))
 					await ctx.emitRecord("calendars", { id, deleted: true });
@@ -798,7 +843,10 @@ export async function collectGoogleCalendar(
 		await ctx.emit({
 			type: "STATE",
 			stream: "calendars",
-			cursor: { fingerprints: calendarsCursor.toState() },
+			cursor: {
+				fingerprints: calendarsCursor.toState(),
+				...((saved ?? primary) ? { primary: saved ?? primary } : {}),
+			},
 		});
 	}
 
@@ -830,10 +878,16 @@ export async function collectGoogleCalendar(
 				),
 		});
 
+	const eventsPrimary = savedPrimary(
+		Object.entries(state.events ?? {}).find(([, saved]) => saved.primary)?.[0],
+		state.events,
+		primary,
+	);
 	// A calendar the person removed leaves with its events. Without a sync token
 	// it is read in full if it comes back.
-	for (const id of Object.keys(state.events ?? {})) {
-		if (listed.has(id) || calendars.length === 0) continue;
+	const sameAccount = primary !== undefined && eventsPrimary === primary;
+	for (const id of sameAccount ? Object.keys(state.events ?? {}) : []) {
+		if (listed.has(id)) continue;
 		const stored = openStored({
 			accessRole: null,
 			id,
@@ -909,6 +963,7 @@ export async function collectGoogleCalendar(
 		// A transient failure leaves this calendar's prior state intact and uncovered.
 		if (result === null) continue;
 		nextEventsState[entry.id] = calendarPosition({
+			primary: entry.id === (eventsPrimary ?? primary),
 			result,
 			stored,
 			// A widened sync cut off while still reading changes has not started

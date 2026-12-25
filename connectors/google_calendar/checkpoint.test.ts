@@ -21,7 +21,7 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 		"google_calendar",
 		["calendars", "events"],
 		`
-		import { collectGoogleCalendar } from ${JSON.stringify(connector.href)};
+		import { collectGoogleCalendar, isCalendarTombstone } from ${JSON.stringify(connector.href)};
 		import { CalendarApiError } from ${JSON.stringify(api.href)};
 		import { validateRecord } from ${JSON.stringify(schemas.href)};
 		const client = {
@@ -45,7 +45,7 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 			},
 		};
 		runConnector({
-			name: "google_calendar", validateRecord,
+			name: "google_calendar", validateRecord, isTombstone: isCalendarTombstone,
 			collect: (ctx) => collectGoogleCalendar(ctx, {
 				clientFactory: () => client,
 				getAccessToken: async () => ({ accessToken: "fixture-token", expiresAt: Date.now() + 3600000 }),
@@ -68,7 +68,9 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 	);
 	assert.deepEqual(
 		messages.flatMap((m) =>
-			m.type === "RECORD" && m.stream === "events" ? [m.data.id] : [],
+			m.type === "RECORD" && m.stream === "events" && m.op !== "delete"
+				? [m.data.id]
+				: [],
 		),
 		["first/first", "last/last"],
 	);

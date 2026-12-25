@@ -98,7 +98,7 @@ async function run(
 			return Promise.resolve();
 		},
 		emitRecord: (_stream: string, data: RecordData) => {
-			ids.push(String(data.id));
+			if (!data.deleted) ids.push(String(data.id));
 			return Promise.resolve();
 		},
 		progress: () => Promise.resolve(),
