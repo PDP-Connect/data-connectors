@@ -59,7 +59,10 @@ test("the phone gets the one skip beside which it keeps a place", async () => {
 	assert.deepEqual(more, []);
 	assert.ok(skip?.type === "SKIP_RESULT");
 	assert.equal(skip.reason, "notes_deferred");
-	assert.equal(skip.recovery_hint?.retryable, true);
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 	assert.ok(!("continuation" in skip), "no host starts the next sync at once");
 });
 

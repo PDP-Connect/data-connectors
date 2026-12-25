@@ -11,11 +11,18 @@
  * The author picks one:
  * - nothing was lost: `progress`
  * - the connector stopped at its own limit: `moreToCome`
+ * - the source stopped the sync part way: `endedEarly`
  * - one item was not read: `itemNotRead`
+ * - one item cannot be stored: check the shape before `emitRecord`, count it as
+ *   not covered, and note it with `owedItems` if a later sync would not see it
  * - the list was not read: send no STATE for it, or call `reportStreamFailure`
  *
  * Today's cases are in held-positions.json. A case that is not there fails, and
  * so does an entry whose test no longer shows it, so the list only shrinks.
+ * A refused row and a failed list count too, although the runtime writes those
+ * skips: the place is lost all the same. A new entry carries its reason: `why`
+ * says what it costs and when it is repaired.
+ *
  * `unwatched` there names the connectors whose tests use no recorder of the test
  * harness, so nothing watches them. No new connector may join them.
  *
@@ -34,29 +41,9 @@ import { connectorDir, repoRoot } from "./connector-paths.ts";
 export interface HeldPositionList {
 	/** Connector -> "<stream> <reason>" -> the test file that shows it. */
 	readonly cases: Readonly<Record<string, Readonly<Record<string, string>>>>;
+	/** Connector -> why its cases of a refused row or a failed list still stand. */
+	readonly why: Readonly<Record<string, string>>;
 	readonly unwatched: readonly string[];
-}
-
-/**
- * Skips that the runtime sends, not the connector's own choice: a refused row
- * on a host that does not store it, and a list that failed, which ends the run
- * with an error the person sees. A connector can send the first reason itself;
- * only the runtime adds the `issues` of the shape check.
- */
-function sentByRuntime({
-	diagnostics,
-	reason,
-}: {
-	diagnostics?: unknown;
-	reason: string;
-}): boolean {
-	return (
-		reason === "stream_collection_failed" ||
-		(reason === "shape_check_failed" &&
-			typeof diagnostics === "object" &&
-			diagnostics !== null &&
-			"issues" in diagnostics)
-	);
 }
 
 /**
@@ -83,7 +70,7 @@ export function watchHeldPositions(): {
 			if (message.type === "STATE") {
 				positions.add(message.stream);
 			}
-			if (message.type === "SKIP_RESULT" && !sentByRuntime(message)) {
+			if (message.type === "SKIP_RESULT") {
 				const skips =
 					"continuation" in message && message.continuation ? continued : plain;
 				skips.set(

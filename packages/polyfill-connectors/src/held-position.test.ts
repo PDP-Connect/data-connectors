@@ -87,24 +87,34 @@ test("the other calls, another stream and a withheld position are fine", () => {
 		}),
 		[],
 	);
+});
+
+test("the runtime's own skips for a refused row and a failed list count too", () => {
 	assert.deepEqual(
 		held(position("notes"), skip("stream_collection_failed", "notes")),
-		[],
+		["notes stream_collection_failed"],
+	);
+	assert.deepEqual(
+		held(position("notes"), {
+			...skip("shape_check_failed", "notes"),
+			diagnostics: { id: "1", issues: [], record: { id: "1" } },
+		} as EmittedMessage),
+		["notes shape_check_failed"],
 	);
 });
 
-test("only the runtime's own refused row is exempt", () => {
-	const refused = skip("shape_check_failed", "notes");
-	assert.deepEqual(held(position("notes"), refused), [
-		"notes shape_check_failed",
-	]);
-	assert.deepEqual(
-		held(position("notes"), {
-			...refused,
-			diagnostics: { id: "1", issues: [], record: { id: "1" } },
-		} as EmittedMessage),
-		[],
-	);
+test("a case of a refused row or a failed list stands with its reason", () => {
+	const needed = Object.entries(list.cases)
+		.filter(([, cases]) =>
+			Object.keys(cases).some((item) =>
+				/ (?:shape_check_failed|stream_collection_failed)$/u.test(item),
+			),
+		)
+		.map(([connector]) => connector);
+	assert.deepEqual(Object.keys(list.why).sort(), needed.sort());
+	for (const [connector, why] of Object.entries(list.why)) {
+		assert.match(why, /wave 8/u, connector);
+	}
 });
 
 test("a planned stop is reported for the desktop app, and is not a case", () => {

@@ -35,6 +35,7 @@ type Raw = {
 	content: string;
 	timestamp: string;
 	edited_timestamp?: string;
+	attachments?: unknown[];
 	hit: true;
 };
 type Fault = "page" | "row" | "stop";
