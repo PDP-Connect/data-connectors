@@ -49,7 +49,8 @@ const nonNegativeIntSchema = z.number().int().min(0);
  */
 export const tweetsSchema = z.object({
 	id: tweetIdSchema,
-	text: pdppSafeText.max(10_000).nullable(),
+	// A long post can have 25,000 characters.
+	text: pdppSafeText.max(100_000).nullable(),
 	created_at: isoZSchema,
 	favorite_count: nullableIntSchema,
 	retweet_count: nullableIntSchema,
