@@ -790,18 +790,21 @@ export async function collectAllStreams(
 	};
 	// One trip or receipt that cannot be read. The host keeps it and hands it to
 	// a later sync, so it does not hold back the position in the list.
+	const unreadStreams = new Set<"trips" | "receipts">();
 	const emitUnread = (
 		stream: "trips" | "receipts",
 		tripId: string,
 		error: { class: string; message: string },
-	): Promise<void> =>
-		emitDetailGap(ctx, {
+	): Promise<void> => {
+		unreadStreams.add(stream);
+		return emitDetailGap(ctx, {
 			stream,
 			recordKey: tripId,
 			reason: "temporary_unavailable",
 			locator: { kind: "uber.trip", trip_id: tripId },
 			error,
 		});
+	};
 	const datesLimited = Boolean(requested.get("trips")?.time_range);
 
 	/** Copy one trip and its receipt. A refused request pauses its stream. */
@@ -1068,7 +1071,11 @@ export async function collectAllStreams(
 				"Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
 			);
 		}
-		if (stream === "trips" ? tripsGap : receiptsGap) {
+		// A full read replaces the stored rows unless the stream is skipped; the
+		// gap of a single trip does not prevent that.
+		const wouldReplaceUnread =
+			ctx.collectionMode === "full_refresh" && unreadStreams.has(stream);
+		if ((stream === "trips" ? tripsGap : receiptsGap) || wouldReplaceUnread) {
 			await skip(
 				stream,
 				"trips_detail_deferred",

@@ -262,6 +262,41 @@ test("collectAllStreams: a GetTrip failure leaves the trip unhydrated (trips DET
 	assert.deepEqual(coverage.hydrated_keys, ["trip-1"]);
 });
 
+for (const stream of ["trips", "receipts"] as const) {
+	for (const [collectionMode, skips] of [
+		["full_refresh", [[stream, "trips_detail_deferred"]]],
+		// An incremental sync removes nothing, so it has nothing to protect.
+		["incremental", []],
+	] as const) {
+		test(`${stream}: Uber answers for one trip without its data, ${collectionMode}`, async () => {
+			const trip = { body: getTripBody({ status: "COMPLETED" }) };
+			const receipt = { body: getReceiptBody(RECEIPT_HTML("$18.42")) };
+			const { fetchPath } = makeScriptedFetch({
+				activitiesPages: [
+					{ body: activitiesBody([{ uuid: "trip-1" }, { uuid: "trip-2" }]) },
+				],
+				getTrip: { "trip-1": { body: getTripBody(null) }, "trip-2": trip },
+				getReceipt: {
+					"trip-1": { body: getReceiptBody("") },
+					"trip-2": receipt,
+				},
+			});
+			const { ctx, emitted, messages } = makeCtx([stream]);
+			await collectAllStreams({ ...ctx, collectionMode }, fetchPath, NO_DELAY);
+			assert.deepEqual(
+				emitted.map(({ data }) => data.id),
+				["trip-2"],
+			);
+			assert.deepEqual(
+				messages.flatMap((m) =>
+					m.type === "SKIP_RESULT" ? [[m.stream, m.reason]] : [],
+				),
+				skips,
+			);
+		});
+	}
+}
+
 test("collectAllStreams: receipts never constructs a DETAIL_COVERAGE of its own (state_stream-declared, fleet guard)", async () => {
 	const { fetchPath } = makeScriptedFetch({
 		activitiesPages: [{ body: activitiesBody([{ uuid: "trip-1" }]) }],
