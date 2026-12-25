@@ -15,6 +15,7 @@ import {
 	buildPhotoRecord,
 	buildSearchRecord,
 	buildWatchHistoryRecord,
+	hashId,
 	indexSidecars,
 	locationTimestampMs,
 	matchSidecarFilename,
@@ -323,6 +324,38 @@ test("photo metadata keeps EXIF coordinates as a source group and preserves zero
 	assert.equal(record.latitude, 0);
 	assert.equal(record.longitude, null);
 	assert.equal(record.altitude, null);
+});
+
+test("zero degrees for both means that the camera wrote no place", () => {
+	const none = { latitude: 0, longitude: 0, altitude: 0 };
+	const byHand = { latitude: 1.5, longitude: 2.5, altitude: 0 };
+	const place = (geoDataExif: typeof none, geoData: typeof none) => {
+		const { altitude, id, latitude, longitude } = buildPhotoRecord(
+			"synthetic.jpg",
+			"2026-01-02T00:00:00Z",
+			"a".repeat(64),
+			{ geoDataExif, geoData },
+		);
+		assert.equal(id, hashId(`photo|${"a".repeat(64)}`));
+		return { altitude, latitude, longitude };
+	};
+	assert.deepEqual(place(none, byHand), byHand);
+	assert.deepEqual(place(byHand, none), byHand);
+	assert.deepEqual(place(none, none), {
+		altitude: null,
+		latitude: null,
+		longitude: null,
+	});
+});
+
+test("a negative coordinate written as an unsigned number is stored as the right place", () => {
+	const record = buildLocationRecord(
+		{ latitudeE7: 4_233_738_877, longitudeE7: 4_194_967_296 },
+		"2026-01-02T00:00:00.000Z",
+	);
+	assert.equal(record.latitude, -6.122_841_9);
+	assert.equal(record.longitude, -10);
+	assert.ok(locationHistorySchema.safeParse(record).success);
 });
 
 test("search identity is the query, whether it comes from the title or the search link", () => {

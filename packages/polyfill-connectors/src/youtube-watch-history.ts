@@ -21,49 +21,60 @@ import { createHash } from "node:crypto";
 const RECORD_ID_HASH_LENGTH = 24;
 
 export interface WatchHistoryEntry {
-	subtitles?: Array<{ name?: string; url?: string }>;
-	time?: string;
-	title?: string;
-	titleUrl?: string;
+  details?: Array<{ name?: string }>;
+  subtitles?: Array<{ name?: string; url?: string }>;
+  time?: string;
+  title?: string;
+  titleUrl?: string;
 }
 
 export interface WatchHistoryRecord {
-	channel_name: string | null;
-	channel_url: string | null;
-	id: string;
-	video_title: string | null;
-	video_url: string | null;
-	watched_at: string;
+  channel_name: string | null;
+  channel_url: string | null;
+  id: string;
+  video_title: string | null;
+  video_url: string | null;
+  watched_at: string;
 }
 
 export function hashWatchHistoryId(s: string): string {
-	return createHash("sha256")
-		.update(s)
-		.digest("hex")
-		.slice(0, RECORD_ID_HASH_LENGTH);
+  return createHash("sha256").update(s).digest("hex").slice(0, RECORD_ID_HASH_LENGTH);
+}
+
+/**
+ * Whether YouTube showed this video as an ad. Google documents the mark:
+ * https://developers.google.com/data-portability/schema-reference/my_activity
+ */
+export function isAdEntry(e: WatchHistoryEntry): boolean {
+  return Array.isArray(e.details) && e.details.some((detail) => detail?.name === "From Google Ads");
+}
+
+/** Tells the person how many ads an import left out; null when none. */
+export function adsLeftOutMessage(entries: readonly WatchHistoryEntry[]): string | null {
+  const ads = entries.filter(isAdEntry).length;
+  return ads === 0 ? null : `Left out ${ads} ${ads === 1 ? "ad" : "ads"} that the watch history lists as watched`;
 }
 
 /**
  * Build a youtube_watch_history record from a raw WatchHistoryEntry. Returns
+ * null for an ad, which nobody chose to watch, and
  * null if the entry is missing a timestamp — Takeout entries for removed
  * videos sometimes carry only a title, and a record with no `watched_at`
  * has nothing to cursor on.
  */
-export function buildWatchHistoryRecord(
-	e: WatchHistoryEntry,
-): WatchHistoryRecord | null {
-	const ts = e.time || null;
-	if (!ts) {
-		return null;
-	}
-	const videoUrl = e.titleUrl || null;
-	const channelUrl = e.subtitles?.[0]?.url || null;
-	return {
-		id: hashWatchHistoryId(`yt|${ts}|${videoUrl || e.title}`),
-		watched_at: ts,
-		video_url: videoUrl,
-		video_title: e.title || null,
-		channel_name: e.subtitles?.[0]?.name || null,
-		channel_url: channelUrl,
-	};
+export function buildWatchHistoryRecord(e: WatchHistoryEntry): WatchHistoryRecord | null {
+  const ts = e.time || null;
+  if (!ts || isAdEntry(e)) {
+    return null;
+  }
+  const videoUrl = e.titleUrl || null;
+  const channelUrl = e.subtitles?.[0]?.url || null;
+  return {
+    id: hashWatchHistoryId(`yt|${ts}|${videoUrl || e.title}`),
+    watched_at: ts,
+    video_url: videoUrl,
+    video_title: e.title || null,
+    channel_name: e.subtitles?.[0]?.name || null,
+    channel_url: channelUrl,
+  };
 }
