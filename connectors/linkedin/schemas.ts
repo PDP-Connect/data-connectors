@@ -42,8 +42,8 @@ const urlNullable = z.url().max(4096).nullable();
 
 /**
  * profile stream (manifest required: id). One record: the owner's own
- * profile, keyed by public identifier (the only stable cross-run id
- * Voyager's `/me` and dash-profile decorations both expose consistently).
+ * profile, keyed by the public identifier it was first saved under (the id
+ * stays when the member changes their profile URL; see `profileKeyFor`).
  */
 export const profileSchema = z.object({
 	connection_count: z.number().int().min(0).nullable(),

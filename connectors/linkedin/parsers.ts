@@ -308,6 +308,8 @@ export interface ProfileSources {
 	/** The `/voyager/api/me` body. */
 	me: unknown;
 	publicIdentifier: string;
+	/** The id this member's row is saved under, when that is known. */
+	savedId?: string;
 	/** From the connections walk: `read` only on a verified end. */
 	connectionCount: FieldRead<number>;
 }
@@ -472,15 +474,7 @@ export function profileFieldReads(src: ProfileSources): FieldReads {
 			[dashText(["headline"]), textAt(src.me, ["miniProfile", "occupation"])],
 			"unavailable",
 		),
-		// The member's own id. The public identifier is only the end of the
-		// profile URL, which the member can change.
-		id: firstOf(
-			[
-				textAt(src.me, ["miniProfile", "dashEntityUrn"]),
-				dashText(["entityUrn"]),
-			],
-			"unavailable",
-		),
+		id: read(src.savedId ?? src.publicIdentifier),
 		industry: decoration(() =>
 			optionalDecorationText(src.dash, ["industry", "name"], /^industry/u),
 		),
@@ -526,7 +520,8 @@ function optionalDecorationText(dash: unknown, path: Path, family: RegExp): Fiel
 
 const PROFILE_ROW = rowSpec(profileSchema, ["id"]);
 
-/** The profile stream: one row, keyed by the member URN. */
+/** The profile stream: one row, keyed by the public identifier it was first
+ *  saved under. */
 export function buildProfileRows(
 	src: ProfileSources,
 ): StreamRows<ProfileRecord> {

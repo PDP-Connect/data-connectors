@@ -35,7 +35,7 @@ import { makeEmitRecord } from "../../packages/polyfill-connectors/src/connector
 import { buildSessionEstablishTerminalError } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import { partialDate } from "./field-read.ts";
-import { collectLinkedIn, collectLinkedInPageShim, ensureLinkedInSession, isReplacedRow, LINKEDIN_RETRYABLE_PATTERN } from "./index.ts";
+import { collectLinkedIn, collectLinkedInPageShim, ensureLinkedInSession, LINKEDIN_RETRYABLE_PATTERN } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 test("LinkedIn partial dates retain year-only precision and zero-pad reported months", () => {
@@ -835,11 +835,7 @@ function buildCtx(
 		credentials: {},
 		detailGaps: [],
 		emit: recording.emit,
-		// The runtime turns such a row into a delete; tests of that drive the
-		// runtime's own emitter.
-		emitRecord: (stream, data, ...options) => isReplacedRow(stream, data)
-			? Promise.resolve()
-			: recording.emitRecord(stream, data, ...options),
+		emitRecord: recording.emitRecord,
 		emittedAt: EMITTED_AT,
 		page: makeFakePage((path) => {
 			const response = route(path);
@@ -1129,7 +1125,7 @@ test("collectLinkedIn: full run emits a validated record for every requested str
 	const profileRecord = recording.emitted.find(
 		(r) => r.stream === "profile",
 	)?.data;
-	assert.equal(profileRecord?.id, "urn:li:fsd_profile:12");
+	assert.equal(profileRecord?.id, "anon-member");
 	assert.equal(profileRecord?.full_name, "Anon Member");
 	assert.equal(profileRecord?.current_company, "Acme");
 	assert.equal(profileRecord?.connection_count, 1);
@@ -3180,60 +3176,75 @@ test("first page: an employer's current title is not guessed from a page without
 
 // ─── The profile row after a change of the profile URL ────────────────────
 
-/** Saved profile rows, written as the host writes them: message by message. */
-async function syncProfile(saved: Map<string, unknown>, publicIdentifier: string, options: {
+/** What the host keeps between syncs. */
+interface SavedProfile {
+	rows: Map<string, unknown>;
+	state: Record<string, unknown>;
+}
+const savedProfile = (state: Record<string, unknown> = {}): SavedProfile =>
+	({ rows: new Map([["jane-doe", { id: "jane-doe" }]]), state });
+
+/** One sync. As the host does, a plain skip keeps the older position. */
+async function syncProfile(saved: SavedProfile, publicIdentifier: string, options: {
 	collect?: typeof collectLinkedIn;
-	readable?: boolean;
-	resources?: string[];
-} = {}): Promise<EmittedMessage[]> {
-	const profile: ReturnType<typeof proofProfile> = { ...proofProfile(), publicIdentifier };
-	if (options.readable === false) profile.geoLocation = { geo: { defaultLocalizedName: 42 } };
-	const me = { ...PROOF_ME, miniProfile: { ...PROOF_ME.miniProfile, publicIdentifier } };
-	const messages: EmittedMessage[] = [];
+	member?: string | null;
+	proven?: boolean;
+} = {}): Promise<void> {
+	const { collect = collectLinkedIn, member = "urn:li:fsd_profile:12", proven = true } = options;
+	const profile = { ...proofProfile(), entityUrn: proven ? member : "urn:li:fsd_profile:other", publicIdentifier };
+	const me = { ...PROOF_ME, miniProfile: { ...PROOF_ME.miniProfile, dashEntityUrn: member, publicIdentifier } };
 	const recording = makeRecordingEmit(validateRecord);
 	const ctx = buildCtx(["profile"], recording, (path) => path === "/voyager/api/me" ? me
 		: path.includes("memberIdentity=") ? { elements: [profile] } : routeVoyagerPath(path));
-	ctx.requested.set("profile", { name: "profile", ...(options.resources ? { resources: options.resources } : {}) });
-	const gate = makeEmitRecord({ requested: ctx.requested, emittedAt: EMITTED_AT, validateRecord,
-		emit: async (message) => {
-			messages.push(message);
-			if (message.type !== "RECORD") return;
-			// Never a moment without a profile.
-			if (message.op === "delete") saved.delete(String(message.key));
-			else saved.set(String(message.key), message.data);
-			assert.ok(saved.size > 0);
-		},
-		isTombstone: isReplacedRow, timeRangeFieldFor: () => null });
-	await (options.collect ?? collectLinkedIn)({ ...ctx, emitRecord: gate.emit, isRecordSelected: gate.isSelected });
-	return messages;
+	const deleted: unknown[] = [];
+	await collect({ ...ctx, state: saved.state, emitRecord: (stream, data, ...rest) => {
+		if (data.deleted === true) {
+			deleted.push(data.id);
+			return Promise.resolve();
+		}
+		return ctx.emitRecord(stream, data, ...rest);
+	} });
+	assert.deepEqual(deleted, []);
+	assert.equal(recording.skipped.length, 0);
+	for (const row of recording.emitted) saved.rows.set(String(row.data.id), row.data);
+	const states = recording.protocolMessages.filter((message) => message.type === "STATE");
+	assert.equal(states.length, proven && member ? 1 : 0);
+	for (const message of states) saved.state = { ...saved.state, [message.stream]: message.cursor };
+}
+const urlOf = (saved: SavedProfile, id: string) => (saved.rows.get(id) as { public_url: string }).public_url;
+
+for (const [host, collect] of [["computer", collectLinkedIn], ["phone", collectLinkedInPageShim]] as const) {
+	test(`profile id: on a ${host} a new profile URL updates the stored row, and nothing is deleted`, async () => {
+		// The position as 0.3.58 saved it.
+		const saved = savedProfile({ profile: { full_scan_at: EMITTED_AT } });
+		await syncProfile(saved, "jane-doe", { collect });
+		for (const url of ["janedoe", "jane-doe-md", "jane-doe-md"]) {
+			await syncProfile(saved, url, { collect });
+			assert.deepEqual([...saved.rows.keys()], ["jane-doe"]);
+			assert.equal(urlOf(saved, "jane-doe"), `https://www.linkedin.com/in/${url}/`);
+		}
+	});
 }
 
-test("profile id: the row saved under the old id is replaced once, and a new profile URL makes no second one", async () => {
-	const saved = new Map<string, unknown>([["jane-doe", { id: "jane-doe" }]]);
-	const first = await syncProfile(saved, "jane-doe");
-	assert.deepEqual([...saved.keys()], ["urn:li:fsd_profile:12"]);
-	assert.deepEqual(first.map((message) => message.type === "RECORD" ? [message.key, message.op] : null), [
-		["urn:li:fsd_profile:12", undefined], ["jane-doe", "delete"],
-	]);
+test("profile id: a sync that does not prove whose profile it read keeps the row and its id", async () => {
+	const saved = savedProfile();
+	await syncProfile(saved, "jane-doe", { proven: false });
+	assert.deepEqual([[...saved.rows.keys()], saved.state], [["jane-doe"], {}]);
+	await syncProfile(saved, "jane-doe");
+	await syncProfile(saved, "janedoe", { proven: false });
 	await syncProfile(saved, "janedoe");
-	await syncProfile(saved, "janedoe");
-	assert.deepEqual([...saved.keys()], ["urn:li:fsd_profile:12"]);
-	assert.equal((saved.get("urn:li:fsd_profile:12") as { public_url: string }).public_url,
-		"https://www.linkedin.com/in/janedoe/");
+	assert.deepEqual([...saved.rows.keys()], ["jane-doe"]);
 });
 
-test("profile id: the old row stays while the new one cannot be saved", async () => {
-	const saved = new Map<string, unknown>([["jane-doe", { id: "jane-doe" }]]);
-	await syncProfile(saved, "jane-doe", { readable: false });
-	assert.deepEqual([...saved.keys()], ["jane-doe"]);
-	// The owner chose the old row by its id: the new one is not theirs to get.
-	await syncProfile(saved, "jane-doe", { resources: ["jane-doe"] });
-	assert.deepEqual([...saved.keys()], ["jane-doe"]);
-});
-
-test("profile id: the phone gets the new row and no row that stands for a delete", async () => {
-	const messages = await syncProfile(new Map(), "jane-doe", { collect: collectLinkedInPageShim });
-	assert.deepEqual(messages.map((message) => message.type === "RECORD" ? message.key : null), ["urn:li:fsd_profile:12"]);
+test("profile id: another member, or one LinkedIn does not name, never gets the saved id", async () => {
+	for (const member of ["urn:li:fsd_profile:99", null]) {
+		const saved = savedProfile();
+		await syncProfile(saved, "jane-doe");
+		const before = saved.rows.get("jane-doe");
+		await syncProfile(saved, "john-roe", { member });
+		assert.deepEqual([...saved.rows.keys()], ["jane-doe", "john-roe"]);
+		assert.equal(saved.rows.get("jane-doe"), before);
+	}
 });
 
 // ─── One failed answer in a long read ─────────────────────────────────────

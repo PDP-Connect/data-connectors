@@ -879,20 +879,10 @@ export async function ensureLinkedInSession(
 	}
 }
 
-/** Whether a row only says that an earlier saved row is to be removed. */
-export function isReplacedRow(_stream: string, data: Record<string, unknown>): boolean {
-	return data.deleted === true;
-}
-
 /** Keep desktop emission unchanged while using the canonical mobile gap code. */
 export async function collectLinkedInPageShim(ctx: BrowserCollectContext): Promise<void> {
 	await collectLinkedIn({
 		...ctx,
-		// The phone runtime knows no deletes; there a proven profile read replaces
-		// what is stored.
-		emitRecord: (stream, data, ...options) => isReplacedRow(stream, data)
-			? Promise.resolve()
-			: ctx.emitRecord(stream, data, ...options),
 		emit: (message) => ctx.emit(
 			message.type === "SKIP_RESULT" && message.reason === "linkedin_enumeration_unproven"
 				? {
@@ -906,6 +896,25 @@ export async function collectLinkedInPageShim(ctx: BrowserCollectContext): Promi
 				: message,
 		),
 	});
+}
+
+interface ProfileKey {
+	id: string;
+	member: string;
+}
+
+/** The id of the owner's profile row. It is the public identifier at the first
+ *  complete read, and stays that when the member changes their profile URL: a
+ *  row that never moves needs no delete, which a phone cannot do. Null when
+ *  LinkedIn does not name the member; the saved id may be someone else's then. */
+function profileKeyFor(me: unknown, publicIdentifier: string, state: unknown): ProfileKey | null {
+	const member = textAt(me, ["miniProfile", "dashEntityUrn"]);
+	if (member.kind !== "read" || member.value.length === 0) return null;
+	const saved = isRecord(state) && isRecord(state.profile_key) ? state.profile_key : null;
+	const id = saved?.member === member.value && typeof saved.id === "string" && saved.id.length > 0
+		? saved.id
+		: publicIdentifier;
+	return { id, member: member.value };
 }
 
 export async function collectLinkedIn(
@@ -1005,6 +1014,7 @@ export async function collectLinkedIn(
 	};
 
 	if (wantsProfileFields) {
+		const profileKey = profileKeyFor(meResult, publicIdentifier.value, ctx.state?.profile);
 		await emitRows(
 			sink,
 			"profile",
@@ -1014,6 +1024,7 @@ export async function collectLinkedIn(
 				dashSource: dashProfileResult.source,
 				me: meResult,
 				publicIdentifier: publicIdentifier.value,
+				...(profileKey ? { savedId: profileKey.id } : {}),
 			}),
 			{
 				enumerated: !ownerEvidence,
@@ -1023,8 +1034,7 @@ export async function collectLinkedIn(
 						? "dashProfileUnavailable"
 						: "profileFieldsUnavailable",
 				...(dashProfileResult.failure ? { readFailure: "read_failed" as const } : {}),
-				// Until 0.3.59 the row was keyed by the end of the profile URL.
-				replacesId: publicIdentifier.value,
+				...(profileKey ? { position: { profile_key: profileKey } } : {}),
 			},
 		);
 	}
@@ -1221,9 +1231,8 @@ async function emitRows(
 		diagnostics?: Record<string, unknown>;
 		enumerated: boolean;
 		gapReason: RowGapReason;
-		/** An id under which the same row was saved before. That row is removed,
-		 *  but only once the new one is out. */
-		replacesId?: string;
+		/** Saved with the position of a complete read. */
+		position?: Record<string, unknown>;
 		/** The walk stopped because a request failed, not because the end was
 		 *  unproven: a rejected session ends the run, any other failure is a
 		 *  failed read of this stream. */
@@ -1234,10 +1243,6 @@ async function emitRows(
 	await reportRowIssues(stream, rows, sink.progress);
 	for (const record of rows.records) {
 		await sink.emitRecord(stream, record);
-	}
-	if (options.replacesId !== undefined && rows.records.some((record) =>
-		validateRecord(stream, record).ok && (sink.isRecordSelected?.(stream, record) ?? true))) {
-		await sink.emitRecord(stream, { id: options.replacesId, deleted: true });
 	}
 	if (options.readFailure === "session_rejected") {
 		throw createConnectorFailure("linkedin_session_dead",
@@ -1250,7 +1255,7 @@ async function emitRows(
 		// The requested subset is complete, but cannot certify a global cursor.
 		if (selectedCount !== rows.records.length) return;
 		await sink.emit(coverageMessage(stream, rows.considered, rows.covered));
-		await sink.emit({ type: "STATE", stream, cursor: { full_scan_at: new Date().toISOString() } });
+		await sink.emit({ type: "STATE", stream, cursor: { ...options.position, full_scan_at: new Date().toISOString() } });
 		return;
 	}
 	if (rows.covered < rows.considered &&
@@ -1366,7 +1371,6 @@ if (isMainModule(import.meta.url)) {
 			return hasLinkedInSessionCookie(context);
 		},
 		validateRecord,
-		isTombstone: isReplacedRow,
 		retryablePattern: LINKEDIN_RETRYABLE_PATTERN,
 		async collect(ctx: BrowserCollectContext): Promise<void> {
 			await collectLinkedIn(ctx);

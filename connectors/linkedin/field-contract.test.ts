@@ -563,7 +563,7 @@ const FIELD_CASES: readonly FieldCase[] = [
 	// profile
 	{
 		field: "full_name",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		sources: [
 			dash("text", "firstName"),
 			me("text", "miniProfile", "firstName"),
@@ -572,13 +572,13 @@ const FIELD_CASES: readonly FieldCase[] = [
 	},
 	{
 		field: "full_name",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		sources: [dash("text", "lastName"), me("text", "miniProfile", "lastName")],
 		stream: "profile",
 	},
 	{
 		field: "headline",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		sources: [
 			dash("text", "headline"),
 			me("text", "miniProfile", "occupation"),
@@ -587,19 +587,19 @@ const FIELD_CASES: readonly FieldCase[] = [
 	},
 	{
 		field: "summary",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		sources: [dash("text", "summary")],
 		stream: "profile",
 	},
 	{
 		field: "industry",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		sources: [dash("text", "industry", "name")],
 		stream: "profile",
 	},
 	{
 		field: "location",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		sources: [
 			dash("text", "location", "preferredGeoPlace"),
 			dash("text", "location", "basicLocation", "countryCode"),
@@ -609,7 +609,7 @@ const FIELD_CASES: readonly FieldCase[] = [
 	},
 	{
 		field: "profile_picture_url",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		sources: [
 			dash("image", "profilePicture", "displayImageReference", "vectorImage"),
 			me("image", "miniProfile", "picture", "com.linkedin.common.VectorImage"),
@@ -620,7 +620,7 @@ const FIELD_CASES: readonly FieldCase[] = [
 	{
 		dependencies: [...dateSources(GROUP_1, "end")],
 		field: "current_company",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		sources: textSources(GROUP_1, ["company", "name"], ["name"]),
 		stream: "profile",
 	},
@@ -635,7 +635,7 @@ const FIELD_CASES: readonly FieldCase[] = [
 			dash("text", ...POSITION_1, "title"),
 			dash("text", ...GROUP_1, "title"),
 		],
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		stream: "profile",
 	},
 	// experience: a position inside a group, and a group without positions
@@ -842,7 +842,7 @@ test("contract control: readable rows emit and only independently proved streams
 		current_position_title: "Engineer",
 		full_name: "Ada Lovelace",
 		headline: "Engineer",
-		id: "urn:li:fsd_profile:12",
+		id: "ada",
 		industry: "Computing",
 		location: "London, GB",
 		profile_picture_url: "https://media.example/dash.jpg",
@@ -983,7 +983,7 @@ const EMPTY_VALUE_CASES: ReadonlyArray<{
 		field: "summary",
 		path: ["summary"],
 		root: "dash",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		stream: "profile",
 		value: "",
 	},
@@ -992,7 +992,7 @@ const EMPTY_VALUE_CASES: ReadonlyArray<{
 		field: "industry",
 		path: ["industry"],
 		root: "dash",
-		rowId: "urn:li:fsd_profile:12",
+		rowId: "ada",
 		stream: "profile",
 		value: null,
 	},
@@ -1234,10 +1234,7 @@ test("r3: malformed name, headline and picture with no fallback keep the profile
 				summary: null,
 			}),
 			connections: VERIFIED_EMPTY_CONNECTIONS,
-			me: {
-				miniProfile: { dashEntityUrn: "urn:li:fsd_profile:p" },
-				publicIdentifier: "p",
-			},
+			me: { publicIdentifier: "p" },
 		},
 		["profile", "connections"],
 	);
