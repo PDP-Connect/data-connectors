@@ -179,9 +179,9 @@ test("orderRecord: missing orderUuid returns null (no synthetic id fabricated)",
 	assert.equal(orderRecord({ ...SYNTHETIC_NODE, orderUuid: null }), null);
 });
 
-test("orderRecord: item_count is 0 (not null) when orderItems is an empty array", () => {
+test("orderRecord: an order without a single item has an unknown item count", () => {
 	const record = orderRecord({ ...SYNTHETIC_NODE, orderItems: [] });
-	assert.equal(record?.item_count, 0);
+	assert.equal(record?.item_count, null);
 });
 
 test("orderRecord: item_count is null when orderItems is entirely absent", () => {

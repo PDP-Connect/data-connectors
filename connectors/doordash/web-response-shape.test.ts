@@ -69,15 +69,25 @@ const webOrder = (overrides: Record<string, unknown> = {}) => ({
 async function sync(pages: unknown[]) {
 	const harness = makeRecordingEmit(validateRecord);
 	let call = 0;
+	const listeners = new Set<(response: unknown) => void>();
 	const page = {
 		evaluate: async () => undefined,
 		goto: async () => null,
-		on: () => undefined,
+		on: (event: string, listener: (response: unknown) => void) => {
+			if (event === "response") listeners.add(listener);
+		},
 		off: () => undefined,
 		waitForResponse: async () => {
 			const body = pages[call++];
 			if (body === undefined) throw new Error("synthetic timeout");
-			return { ok: () => true, json: async () => body };
+			const response = {
+				url: () =>
+					"https://www.doordash.com/graphql/getConsumerOrdersWithDetails",
+				ok: () => true,
+				json: async () => body,
+			};
+			for (const listener of listeners) listener(response);
+			return response;
 		},
 	} as unknown as Page;
 	const streams = ["orders", "order_items"];
@@ -167,6 +177,7 @@ test("an order keeps its currency, card and outcome", async () => {
 for (const [name, orders] of [
 	["no carts at all", undefined],
 	["a cart without its item list", [{ id: "3" }]],
+	["only empty item lists", [{ id: "3", items: [] }]],
 ] as const) {
 	test(`items are reported as unread for an order with ${name}`, async () => {
 		const run = await sync([envelope([webOrder({ orders })]), envelope([])]);

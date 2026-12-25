@@ -116,8 +116,9 @@ export function orderItems(node: DoorDashOrderNode): {
 		? node.orders.map((cart) => cart?.items)
 		: [node.orderItems];
 	const read = carts.filter((items) => Array.isArray(items));
-	const unread = carts.length === 0 || read.length < carts.length;
-	return { items: unread ? [] : read.flat(), unread };
+	const items = read.flat();
+	const unread = read.length < carts.length || items.length === 0;
+	return { items: unread ? [] : items, unread };
 }
 
 const CURRENCY_RE = /^[A-Z]{3}$/;

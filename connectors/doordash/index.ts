@@ -128,46 +128,66 @@ export const DOORDASH_RETRYABLE_PATTERN =
 
 // ─── Network capture ─────────────────────────────────────────────────────
 
-/**
- * Wait for the next `getConsumerOrdersWithDetails` response after triggering
- * `action` (a navigation or scroll). A request without a usable response
- * is a gap. A scroll that triggers no request can end a readable walk.
- */
+/** A request without a usable response is a gap. A scroll that triggers no
+ *  request can end a readable walk. */
 export type OrdersResponse =
 	| { kind: "none" }
 	| { kind: "unreadable" }
 	| { kind: "body"; body: unknown };
 
-export async function waitForOrdersResponse(
-	page: Page,
-	action: () => Promise<void>,
-): Promise<OrdersResponse> {
-	let requestedOrders = false;
-	const observeRequest = (req: Request): void => {
-		if (ORDERS_GRAPHQL_URL_RE.test(req.url())) requestedOrders = true;
-	};
-	page.on("request", observeRequest);
+async function readOrdersResponse(response: Response): Promise<OrdersResponse> {
+	if (!response.ok()) return { kind: "unreadable" };
 	try {
-		const responsePromise = page
-			.waitForResponse(
-				(res: Response) => ORDERS_GRAPHQL_URL_RE.test(res.url()),
-				{
-					timeout: RESPONSE_WAIT_TIMEOUT_MS,
-				},
-			)
-			.catch((): null => null);
-		await action();
-		const response = await responsePromise;
-		if (!response) return { kind: requestedOrders ? "unreadable" : "none" };
-		if (!response.ok()) return { kind: "unreadable" };
-		try {
-			return { kind: "body", body: await response.json() };
-		} catch {
-			return { kind: "unreadable" };
-		}
-	} finally {
-		page.off("request", observeRequest);
+		return { kind: "body", body: await response.json() };
+	} catch {
+		return { kind: "unreadable" };
 	}
+}
+
+/**
+ * Keep every `getConsumerOrdersWithDetails` response from now until `stop`.
+ * DoorDash also loads orders between two scrolls, so one listener covers the
+ * whole walk. `next` gives the oldest response that was not read yet. Only when
+ * there is none does it run `action` (a navigation or scroll) and wait.
+ */
+export function listenForOrders(page: Page): {
+	next: (action: () => Promise<void>) => Promise<OrdersResponse>;
+	stop: () => void;
+} {
+	const responses: Promise<OrdersResponse>[] = [];
+	let unanswered = false;
+	const isOrders = (message: Request | Response): boolean =>
+		ORDERS_GRAPHQL_URL_RE.test(message.url());
+	const onRequest = (request: Request): void => {
+		if (isOrders(request)) unanswered = true;
+	};
+	const onResponse = (response: Response): void => {
+		if (!isOrders(response)) return;
+		unanswered = false;
+		responses.push(readOrdersResponse(response));
+	};
+	page.on("request", onRequest);
+	page.on("response", onResponse);
+	return {
+		next: async (action) => {
+			if (responses.length === 0) {
+				const arrival = page
+					.waitForResponse(isOrders, { timeout: RESPONSE_WAIT_TIMEOUT_MS })
+					.catch((): null => null);
+				await action();
+				await arrival;
+			}
+			return (
+				(await responses.shift()) ?? {
+					kind: unanswered ? "unreadable" : "none",
+				}
+			);
+		},
+		stop: () => {
+			page.off("request", onRequest);
+			page.off("response", onResponse);
+		},
+	};
 }
 
 // ─── Collect ─────────────────────────────────────────────────────────────
@@ -205,10 +225,23 @@ const MAX_STALLED_SCROLLS = 4;
  * Walk the orders page, capturing every `getConsumerOrdersWithDetails`
  * response as the page loads and then as it's scrolled. Dedupes by
  * `orderUuid` across pages (DoorDash's scroll-triggered refetch can overlap
- * the previous page). Injected `waitForResponseFn` + `scrollFn` so this is
- * testable without a real Playwright page.
+ * the previous page). Injected `nextResponse` + `scrollFn` so this is testable
+ * without a real Playwright page.
  */
-export async function collectOrderNodes(args: {
+export async function collectOrderNodes(
+	args: OrdersWalk,
+): Promise<CollectOrdersResult> {
+	const orders = listenForOrders(args.page);
+	try {
+		return await walkOrders(args, args.nextResponse ?? orders.next);
+	} finally {
+		orders.stop();
+	}
+}
+
+type NextOrdersResponse = ReturnType<typeof listenForOrders>["next"];
+
+interface OrdersWalk {
 	page: Page;
 	/** Pacing delay between scroll pages. Defaults to politeDelay(3000ms).
 	 *  Tests inject a no-op. */
@@ -218,8 +251,13 @@ export async function collectOrderNodes(args: {
 		extra?: Record<string, unknown>,
 	) => Promise<void>;
 	scrollFn?: (page: Page) => Promise<void>;
-	waitForResponseFn?: typeof waitForOrdersResponse;
-}): Promise<CollectOrdersResult> {
+	nextResponse?: NextOrdersResponse;
+}
+
+async function walkOrders(
+	args: OrdersWalk,
+	nextResponse: NextOrdersResponse,
+): Promise<CollectOrdersResult> {
 	const { page, progress } = args;
 	const delay = args.delay ?? politeDelay;
 	const scrollFn =
@@ -227,7 +265,6 @@ export async function collectOrderNodes(args: {
 		(async (p: Page): Promise<void> => {
 			await p.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
 		});
-	const waitForResponseFn = args.waitForResponseFn ?? waitForOrdersResponse;
 
 	const seen = new Set<string>();
 	const nodes: DoorDashOrderNode[] = [];
@@ -255,7 +292,7 @@ export async function collectOrderNodes(args: {
 	};
 
 	// Page 1: the orders page's own initial load fires the query.
-	const initialBody = await waitForResponseFn(page, async () => {
+	const initialBody = await nextResponse(async () => {
 		await page
 			.goto(ORDERS_URL, { waitUntil: "domcontentloaded", timeout: 30_000 })
 			.catch((): undefined => undefined);
@@ -289,7 +326,7 @@ export async function collectOrderNodes(args: {
 	const initialExplicitEmpty =
 		!initialPartial && initialOrders?.explicitEmpty === true;
 	for (let pageNumber = 1; !initialExplicitEmpty; pageNumber += 1) {
-		const body = await waitForResponseFn(page, async () => {
+		const body = await nextResponse(async () => {
 			await scrollFn(page);
 		});
 		if (body.kind === "unreadable") {
