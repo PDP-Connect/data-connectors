@@ -48,8 +48,11 @@ export const UNREADABLE_MIN = 10;
 
 export type PlaceContext = Pick<
 	CollectContext,
-	"collectionMode" | "emit" | "emitRecord" | "isRecordSelected" | "requested"
-> & { readonly state?: Record<string, unknown> };
+	"emit" | "emitRecord" | "isRecordSelected" | "requested"
+> & {
+	readonly collectionMode?: CollectContext["collectionMode"] | undefined;
+	readonly state?: Record<string, unknown> | undefined;
+};
 
 export interface PlaceOptions {
 	/** The reason of a pause. The phone keeps a place only beside such a one. */

@@ -1861,6 +1861,7 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 				until_ms: null,
 			},
 		},
+		place: { limits: { items: null, since: null, until: null } },
 	});
 	assert.deepEqual(second.skips(), []);
 

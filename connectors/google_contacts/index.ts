@@ -132,6 +132,8 @@ function isSyncTokenRefused(error: unknown, isOld: boolean): boolean {
  */
 export interface PeopleState {
 	readonly fingerprints?: Record<string, string>;
+	/** What keep-the-place.ts notes. */
+	readonly place?: unknown;
 	readonly sync_token?: string;
 	readonly synced_at?: string;
 }

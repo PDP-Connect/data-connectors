@@ -31,9 +31,10 @@ import {
 const NOTES = "notes";
 const day = (n: number) => new Date(Date.UTC(2026, 0, n)).toISOString();
 const note = (id: string, on = 1): RecordData => ({ id, on: day(on) });
-const isReadable = (_stream: string, record: RecordData) => ({
-	ok: !String(record.id).startsWith("bad"),
-});
+const isReadable = (_stream: string, record: RecordData) =>
+	String(record.id).startsWith("bad")
+		? { ok: false as const, issues: [{ path: "id", message: "unreadable" }] }
+		: { ok: true as const, data: record };
 
 function optionsFor(emit: PlaceContext["emit"]): PlaceOptions {
 	return {
