@@ -1162,6 +1162,7 @@ async function syncLabels(
 	names: string[],
 	state: Loose,
 	resources: Set<string> | null = null,
+	address = "first@example.com",
 ) {
 	const client = {
 		async list() {
@@ -1175,6 +1176,7 @@ async function syncLabels(
 			makeEmitRecord(filters, NOW, () => {}),
 			makeEmitDelete(filters, NOW, () => {}),
 			state,
+			address,
 		),
 	);
 	const cursor = (protocol as unknown as Loose[]).find(
@@ -1197,6 +1199,55 @@ test("a label deleted in Gmail is deleted from the copy, once", async () => {
 		records(again.protocol, "labels").map((x) => [x.key, x.op]),
 		[["Old", undefined]],
 	);
+});
+
+const labelsOf = (sync: Awaited<ReturnType<typeof syncLabels>>) =>
+	records(sync.protocol, "labels").map((x) => [x.key, x.op]);
+const linesOf = (sync: Awaited<ReturnType<typeof syncLabels>>) =>
+	(sync.protocol as unknown as Loose[])
+		.filter((e) => e.type === "PROGRESS")
+		.map((e) => String(e.message));
+
+test("signing in to another Gmail account deletes no label of the first one", async () => {
+	const other = "second@example.com";
+	const first = await syncLabels(["INBOX", "Old", "Work"], {});
+	const second = await syncLabels(["INBOX", "Work"], first.state, null, other);
+	assert.deepEqual(labelsOf(second), []);
+	assert.match(linesOf(second).join(), /another Gmail account/);
+	assert.doesNotMatch(JSON.stringify(second.state), /example/);
+	// "Work" is one record for both accounts, so it stays when one deletes it.
+	const both = await syncLabels(["INBOX", "New"], second.state, null, other);
+	assert.deepEqual(labelsOf(both), [["New", undefined]]);
+	const own = await syncLabels(["INBOX"], both.state, null, other);
+	assert.deepEqual(labelsOf(own), [["New", "delete"]]);
+	// Back in the first account: nothing that the second one read is deleted.
+	const back = await syncLabels(["INBOX"], own.state);
+	assert.deepEqual(labelsOf(back), []);
+	// An empty list between two accounts proves nothing and changes no mark.
+	const empty = await syncLabels([], first.state, null, other);
+	assert.deepEqual(labelsOf(await syncLabels(["INBOX"], empty.state, null, other)), []);
+});
+
+test("labels saved before the account was noted stay, and the next deletion counts", async () => {
+	const { state } = await syncLabels(["INBOX", "Old", "Work"], {});
+	const { account: _, ...released } = state.labels;
+	const updated = await syncLabels(["INBOX", "Work"], { labels: released });
+	assert.deepEqual(labelsOf(updated), []);
+	assert.match(linesOf(updated).join(), /1 label/);
+	const next = await syncLabels(["inbox", "INBOX"], updated.state);
+	assert.deepEqual(labelsOf(next), [["inbox", undefined], ["Work", "delete"]]);
+});
+
+test("changing the account together with the update deletes no label of the old one", async () => {
+	const other = "second@example.com";
+	const { state } = await syncLabels(["INBOX", "Old"], {});
+	const { account: _, ...released } = state.labels;
+	const first = await syncLabels(["INBOX", "New"], { labels: released }, null, other);
+	assert.deepEqual(labelsOf(first), [["New", undefined]]);
+	const second = await syncLabels(["INBOX", "New"], first.state, null, other);
+	assert.deepEqual(labelsOf(second), []);
+	const third = await syncLabels(["INBOX"], second.state, null, other);
+	assert.deepEqual(labelsOf(third), [["New", "delete"]]);
 });
 
 test("an empty label list deletes nothing", async () => {

@@ -25,6 +25,7 @@
  * Rate budget: keep to one concurrent connection; fetch in windows of 200.
  */
 
+import { createHash } from "node:crypto";
 import {
 	createInterface,
 	type Interface as ReadlineInterface,
@@ -2064,6 +2065,12 @@ export function readPriorLabelFingerprints(
 	return out;
 }
 
+/** A one-way mark of the account. The address itself is not saved. */
+const accountMark = (address: string): string =>
+	createHash("sha256")
+		.update(`gmail:${address.trim().toLowerCase()}`)
+		.digest("hex");
+
 /**
  * Emit the IMAP mailbox list as `labels` records, gated through a
  * per-label fingerprint cursor so an unchanged mailbox set does not
@@ -2085,6 +2092,7 @@ export async function emitLabelsStream(
 	emitRecord: EmitRecordFn,
 	emitDelete: EmitRecordFn,
 	state: Record<string, unknown>,
+	address: string,
 ): Promise<void> {
 	// `labels` is keyed by `name`, not `id`, and the stored record body has
 	// no `id` field. The fingerprint cursor keys on `data.id`, so we pass a
@@ -2123,10 +2131,32 @@ export async function emitLabelsStream(
 	// was deleted, renamed or hidden from IMAP. Gmail always lists INBOX: an
 	// empty list is a failed read, not an empty account.
 	const undeleted: Record<string, string> = {};
+	const saved = (state.labels ?? {}) as Record<string, unknown>;
+	let account = saved.account;
+	// Labels are stored by name, so one that two accounts have is one record. It
+	// stays when only one of them deletes it.
+	const others = new Set<unknown>(
+		Array.isArray(saved.others) ? saved.others : [],
+	);
 	if (mailboxes.length > 0) {
 		const listed = new Set(mailboxes.map((mb) => mb.path));
-		for (const [name, fingerprint] of priorFingerprints) {
-			if (listed.has(name)) continue;
+		const mark = accountMark(address);
+		const isSame = account === mark;
+		if (!isSame && account !== undefined)
+			for (const name of priorFingerprints.keys()) others.add(name);
+		const missing = [...priorFingerprints.keys()].filter(
+			(name) => !listed.has(name),
+		).length;
+		// Another account's list says nothing about these labels.
+		if (!isSame && missing > 0)
+			await emit({
+				type: "PROGRESS",
+				stream: "labels",
+				message: `Kept ${missing} ${missing === 1 ? "label" : "labels"} saved before that this account does not have: ${account === undefined ? "the app had not noted which account they are from" : "they are from another Gmail account"}.`,
+			});
+		account = mark;
+		for (const [name, fingerprint] of isSame ? priorFingerprints : []) {
+			if (listed.has(name) || others.has(name)) continue;
 			const sent = await emitDelete("labels", { name }, "name");
 			// A deletion outside this run's resources stays owed to a later run.
 			if (sent === false) undeleted[name] = fingerprint;
@@ -2134,7 +2164,11 @@ export async function emitLabelsStream(
 		// A label that comes back is sent again.
 		cursor.dropUnseenIds();
 	}
-	const labelsCursor: Record<string, unknown> = { fetched_at: nowIso() };
+	const labelsCursor: Record<string, unknown> = {
+		fetched_at: nowIso(),
+		...(account === undefined ? {} : { account }),
+		...(others.size > 0 ? { others: [...others] } : {}),
+	};
 	const fingerprints = { ...cursor.toState(), ...undeleted };
 	if (Object.keys(fingerprints).length > 0) {
 		labelsCursor.fingerprints = fingerprints;
@@ -6012,7 +6046,13 @@ async function main(): Promise<void> {
 		});
 
 		if (requested.has("labels") && !recoveryOnly) {
-			await emitLabelsStream(client, emitRecord, emitDelete, state);
+			await emitLabelsStream(
+				client,
+				emitRecord,
+				emitDelete,
+				state,
+				address,
+			);
 		}
 
 		const allMail = await findAllMailbox(client);
