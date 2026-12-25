@@ -325,6 +325,13 @@ export class GooglePeopleClient {
 		});
 		const text = await response.text();
 		if (!response.ok) {
+			// The person left out the right to read when they signed in. Google's
+			// code for that: googleapis/google/api/error_reason.proto.
+			if (
+				response.status === 403 &&
+				text.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+			)
+				throw new Error("google_contacts_scope_missing");
 			throw new PeopleApiError(response.status, text.slice(0, 500));
 		}
 		return text ? JSON.parse(text) : {};

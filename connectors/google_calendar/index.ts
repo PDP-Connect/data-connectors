@@ -95,6 +95,13 @@ export const normalizeGoogleCalendarTerminalError: NormalizeTerminalError =
 	plainStops("google_calendar", [
 		{
 			hint: "refresh_credentials",
+			match: /\bgoogle_calendar_scope_missing\b/,
+			retryable: false,
+			sentence:
+				"DataConnect may not read your Google Calendar, so sign in again and allow it.",
+		},
+		{
+			hint: "refresh_credentials",
 			match: /google_calendar_auth_failed|invalid_grant/i,
 			retryable: false,
 			sentence: "Your Google Calendar sign-in has expired, so sign in again.",
