@@ -28,7 +28,7 @@
  *   {
  *     people: {
  *       sync_token?: string, synced_at?: string,
- *       read_under?: "everything" | sha1 of the limits (see PeopleState),
+ *       read_under?: what the token's reads left out (see PeopleState),
  *       refused?: resourceName[],
  *       fingerprints: { [resourceName]: sha1 }
  *     },
@@ -53,7 +53,6 @@ import {
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
-	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type GoogleAccessToken,
@@ -61,6 +60,11 @@ import {
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
+import {
+	type OwedItems,
+	owedItems,
+	readUnder,
+} from "../../packages/polyfill-connectors/src/keep-the-place.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
@@ -130,10 +134,8 @@ export interface PeopleState {
 	readonly sync_token?: string;
 	readonly synced_at?: string;
 	/**
-	 * What the token's reads left out: nothing, or what these limits (start
-	 * date, end date, chosen contacts) leave out. Under the same limits the
-	 * token is as good as one for everything. Absent on a token from an older
-	 * version, which did not note it.
+	 * What the token's reads left out (`readUnder`). Absent on a token from an
+	 * older version, which did not note it.
 	 */
 	readonly read_under?: string;
 	/**
@@ -219,19 +221,6 @@ function syncTokenIsStale(
 	return now() - syncedAtMs >= SYNC_TOKEN_MAX_AGE_MS;
 }
 
-/** Nothing was left out, so the token is good under any limits. */
-const EVERYTHING = "everything";
-
-/** One text for the limits of this sync, the same for the same limits. */
-function limitsOf(ctx: CollectContext): string {
-	const scope = ctx.requested.get("people");
-	return recordFingerprint({
-		since: scope?.time_range?.since ?? null,
-		until: scope?.time_range?.until ?? null,
-		resources: scope?.resources?.map(String).sort() ?? null,
-	});
-}
-
 interface PeopleClientLike {
 	listConnectionsPage: (options: {
 		pageToken?: string;
@@ -258,7 +247,7 @@ async function syncPeoplePages(args: {
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
 	/** Contacts still owed because their shape was refused; kept up to date. */
-	readonly refused: Set<string>;
+	readonly refused: OwedItems;
 	readonly syncToken: string | undefined;
 	/** Hand on only deletions: a full read of the rest follows. */
 	readonly deletionsOnly?: boolean;
@@ -266,7 +255,6 @@ async function syncPeoplePages(args: {
 	const { client, ctx, cursor, maxPages, refused, syncToken } = args;
 	let pageToken: string | undefined;
 	let nextSyncToken: string | null = null;
-	const refusedNow = new Set<string>();
 	let covered = 0;
 	let leftOut = false;
 	const walk = await walkPagesWithCeiling({
@@ -294,7 +282,7 @@ async function syncPeoplePages(args: {
 					// Nothing is owed here: the limits leave this contact out.
 					leftOut = true;
 					covered += 1;
-					refused.delete(person.resourceName);
+					refused.settle(person.resourceName);
 					await ctx.emitRecord("people", record);
 					continue;
 				}
@@ -303,12 +291,11 @@ async function syncPeoplePages(args: {
 				// noted here and never handed on. It stays uncovered in the counts,
 				// or a schema drift would read as a full green run.
 				if (!person.deleted && !validateRecord("people", record).ok) {
-					refused.add(person.resourceName);
-					refusedNow.add(person.resourceName);
+					refused.note(person.resourceName);
 					continue;
 				}
 				covered += 1;
-				refused.delete(person.resourceName);
+				refused.settle(person.resourceName);
 				if (cursor.shouldEmit(record)) {
 					await ctx.emitRecord("people", record);
 				}
@@ -319,10 +306,7 @@ async function syncPeoplePages(args: {
 		},
 	});
 	const fullResync = !(syncToken || walk.truncated);
-	if (fullResync) {
-		// Everything was read, so an owed contact that did not come is gone.
-		for (const id of refused) if (!refusedNow.has(id)) refused.delete(id);
-	}
+	if (fullResync) refused.settleUnseen();
 	return {
 		fullResync,
 		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
@@ -338,7 +322,7 @@ async function syncPeopleWithFallback(args: {
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
 	readonly priorState: PeopleState | undefined;
-	readonly refused: Set<string>;
+	readonly refused: OwedItems;
 	readonly now: () => number;
 }): Promise<SyncPeopleResult> {
 	const { client, ctx, cursor, maxPages, priorState, refused, now } = args;
@@ -362,8 +346,7 @@ async function syncPeopleWithFallback(args: {
 	// Only a full read finds them, and only the token reports deletions.
 	const limitsChanged =
 		syncToken !== undefined &&
-		priorState?.read_under !== EVERYTHING &&
-		priorState?.read_under !== limitsOf(ctx);
+		!readUnder(priorState?.read_under, ctx.requested.get("people")).isGood;
 	try {
 		const changes = await syncPeoplePages({
 			client,
@@ -513,7 +496,7 @@ export async function collectGoogleContacts(
 		isRecordSelected: (record) =>
 			ctx.isRecordSelected?.("people", record) ?? true,
 	});
-	const refused = new Set(state.people?.refused);
+	const refused = owedItems(state.people?.refused);
 	const result = await syncPeopleWithFallback({
 		client,
 		ctx,
@@ -563,11 +546,10 @@ export async function collectGoogleContacts(
 				synced_at: result.fullResync
 					? new Date(now()).toISOString()
 					: prior?.synced_at,
-				read_under:
-					result.leftOut ||
-					!(result.fullResync || prior?.read_under === EVERYTHING)
-						? limitsOf(ctx)
-						: EVERYTHING,
+				read_under: readUnder(
+					prior?.read_under,
+					ctx.requested.get("people"),
+				).next(result.fullResync ? "everything" : "changes", result.leftOut),
 			};
 	const nextPeopleState: PeopleState = {
 		...(token.sync_token
@@ -577,10 +559,21 @@ export async function collectGoogleContacts(
 					...(token.read_under ? { read_under: token.read_under } : {}),
 				}
 			: {}),
-		...(refused.size > 0 ? { refused: [...refused] } : {}),
+		...(refused.size > 0 ? { refused: refused.toState() } : {}),
 		fingerprints: peopleCursor.toState(),
 	};
-	await ctx.emit({ type: "STATE", stream: "people", cursor: nextPeopleState });
+	if (refused.tooMany) {
+		// Not a few bad contacts: Google's format changed. The place must wait.
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "people",
+			reason: "shape_check_failed",
+			message: `${String(refused.size)} Google contacts had data in an unexpected form, so the next sync reads them all again.`,
+			recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+		});
+	} else {
+		await ctx.emit({ type: "STATE", stream: "people", cursor: nextPeopleState });
+	}
 
 	// Counted at the page loop, not from the cursor: the cursor also holds
 	// contacts that a token sync never looked at, so it would always report 100%.

@@ -11,6 +11,7 @@ import {
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
+import { assertPlaceMoves } from "../_conformance/host-model/moves-on.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { collectMessageInventory } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
@@ -282,4 +283,22 @@ test("account-wide stops still stop the message walk immediately", async () => {
 		});
 		assert.equal(calls, 1, `${stop} must not be treated as a local omission`);
 	}
+});
+
+test("a refused message and one before the start date do not cost the place", async () => {
+	const source = initial(false);
+	const rows = source.get(SERVERS[0]!)!;
+	const refused = rows[5]!;
+	refused.attachments = [{ id: idAt(hour(8), 1), filename: "x", content_type: "x".repeat(121), size: 1 }];
+	const leftOut = String(rows[0]!.id);
+	const time_range = { since: hour(9) };
+	for (const host of HOSTS) await assertPlaceMoves({
+		host, manifest: MANIFEST, validateRecord, timeRangeFieldFor: consentTimeFieldResolver("discord_browser"),
+		stream: { name: STREAM, time_range }, refused: String(refused.id), leftOut,
+		wanted: () => [...source.values()].flat().filter((row) => String(row.timestamp) >= hour(9) && row !== refused).map((row) => String(row.id)),
+		collect: (ctx) => collectMessageInventory(ctx, {
+			api: sourceReader(source, {}, false).api, ownerId: OWNER, serverIds: SERVERS, serverNames: NAMES,
+			options: { maxMessages: 1000, maxServers: 25, deferredWork: host.name === "phone" ? "skip_result" : "progress" },
+		}),
+	});
 });

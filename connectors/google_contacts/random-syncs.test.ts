@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import type { DetailGapStartEntry, RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
+import { assertPlaceMoves } from "../_conformance/host-model/moves-on.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { PeopleApiError, PeopleSyncTokenExpiredError, type Person, type ContactGroup, type ConnectionsPage } from "./api.ts";
 import { collectGoogleContacts } from "./index.ts";
@@ -284,6 +285,27 @@ test("a token from an older version reports its deletions, then one full read br
 		assert.deepEqual(ids(kept), ["c0", "c1", "c2", "c3", "c4", "c6"].map((id) => `people/${id}`));
 		await sync(host, s, kept, {});
 		assert.equal(s.fullReads, 2);
+	}
+}));
+test("a refused contact and one before the start date do not cost the place", async (t) => withClock(t, async () => {
+	for (const host of KEEPS_OWED) {
+		const s = source();
+		change(s, "c4", 4, UNREADABLE);
+		const time_range = { since: stamp(1) };
+		await assertPlaceMoves({
+			host, manifest: MANIFEST, validateRecord,
+			stream: { name: "people", time_range }, refused: "people/c4", leftOut: "people/c0",
+			timeRangeFieldFor: (stream) => stream === "people" ? { field: "updated", format: "date-time" } : null,
+			isTombstone: (stream, data) => stream === "people" && data.deleted === true,
+			wanted: () => s.rows.map((r) => r.person.resourceName).filter((id) => id !== "people/c4" && id !== "people/c0"),
+			changes: { 2: () => mutate(s, 10), 3: () => mutate(s, 11) },
+			collect: (ctx) => collectGoogleContacts(ctx, {
+				clientFactory: () => fakeClient(s, {}),
+				getAccessToken: async () => ({ accessToken: "fixture-only", expiresAt: NOW + 3600000 }),
+				env: {}, now: () => NOW,
+			}),
+		});
+		assert.equal(s.fullReads, 1, `${host.name}: the later syncs read only changes`);
 	}
 }));
 test("a refused contact arrives once it is readable, at the latest with the six-day full read", async (t) => withClock(t, async () => {

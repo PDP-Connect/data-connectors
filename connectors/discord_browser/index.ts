@@ -88,8 +88,8 @@ import type {
 	EnsureSessionArgs,
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { endedEarly } from "../../packages/polyfill-connectors/src/keep-the-place.ts";
 import {
-	emitDetailCoverage,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
@@ -1284,25 +1284,14 @@ async function emitDeferred(
 		waiting,
 	}: { message: string; saved: number; waiting: number },
 ): Promise<void> {
-	if (deferredWork !== "skip_result") {
-		await ctx.emit({ type: "PROGRESS", stream: MESSAGES, message });
-		await emitDetailCoverage(ctx, {
-			stream: MESSAGES,
-			stateStream: MESSAGES,
-			requiredKeys: [],
-			hydratedKeys: [],
-			// How many messages are left is unknown: at least one per server.
-			considered: saved + Math.max(waiting, 1),
-			covered: saved,
-		});
-		return;
-	}
-	await ctx.emit({
-		type: "SKIP_RESULT",
+	// How many messages are left is unknown: at least one per server.
+	await endedEarly(ctx, {
 		stream: MESSAGES,
-		reason: "discord_run_limit_deferred",
-		recovery_hint: { action: "retry_by_runtime", retryable: true },
 		message,
+		read: saved,
+		left: waiting,
+		phoneReason:
+			deferredWork === "skip_result" ? "discord_run_limit_deferred" : undefined,
 	});
 }
 
