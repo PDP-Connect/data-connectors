@@ -2891,7 +2891,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/gmail/attachment-callers.test.ts",
-			line: 277,
+			line: 278,
 			column: 13,
 			category: "test_assertion_sequencing",
 			note: "run(): each run feeds the prior run's committed cursor into the next; the walk is the assertion",
