@@ -3887,7 +3887,7 @@ function serveOnlyExport(
 	return opened;
 }
 
-test("collectAnthropic: a saved export whose link expired is replaced by a new export", async () => {
+test("collectAnthropic: a saved export that gave no file in 48 h is replaced by a new export", async () => {
 	const counter = { exportRequests: 0 };
 	const requestedAt = new Date(Date.now() - 49 * 60 * 60 * 1000).toISOString();
 	const { ctx, emitted, page, protocolMessages } = makeContext({
@@ -3914,9 +3914,9 @@ test("collectAnthropic: a saved export whose link expired is replaced by a new e
 	assert.deepEqual(skipsOf(protocolMessages), []);
 });
 
-test("collectAnthropic: a saved export younger than its link's life is not replaced", async () => {
+test("collectAnthropic: a saved export younger than 48 h is not replaced", async () => {
 	const counter = { exportRequests: 0 };
-	const requestedAt = new Date(Date.now() - 23 * 60 * 60 * 1000).toISOString();
+	const requestedAt = new Date(Date.now() - 47 * 60 * 60 * 1000).toISOString();
 	const { ctx, page, protocolMessages } = makeContext({
 		streams: ["conversations"],
 		state: {
@@ -3999,6 +3999,207 @@ test("collectAnthropic: a signed-out run does not wait for a saved export", asyn
 		["session_expired"],
 	);
 });
+
+type SavedState = Record<string, unknown>;
+
+/** DataConnect keeps a stream's STATE unless the stream sent a SKIP_RESULT
+ * without a continuation. */
+function savedByDataConnect(
+	messages: EmittedMessage[],
+	prior: SavedState,
+): SavedState {
+	const dropped = new Set(
+		skipsOf(messages)
+			.filter((skip) => !skip.continuation)
+			.map((skip) => skip.stream),
+	);
+	const kept = statesOf(messages).filter(({ stream }) => !dropped.has(stream));
+	return {
+		...prior,
+		...Object.fromEntries(kept.map(({ stream, cursor }) => [stream, cursor])),
+	};
+}
+
+/** The phone saves the request itself, whatever the skips say. */
+function savedByPhone(
+	messages: EmittedMessage[],
+	prior: SavedState,
+): SavedState {
+	return {
+		...prior,
+		...Object.fromEntries(
+			statesOf(messages).map(({ stream, cursor }) => [stream, cursor]),
+		),
+	};
+}
+
+/** Every saved time moves back, as if `hours` went by. */
+function age(state: SavedState, hours: number): SavedState {
+	return JSON.parse(JSON.stringify(state), (_key, value) =>
+		typeof value === "string" && /^\d{4}-\d\d-\d\dT/.test(value)
+			? new Date(Date.parse(value) - hours * 3_600_000).toISOString()
+			: value,
+	);
+}
+
+/** Runs one after the other. Claude has each export ready `readyAfter` hours
+ * after its request, and its link then works for 24 h. */
+async function syncs(options: {
+	save: typeof savedByDataConnect;
+	runs: number;
+	hoursBetween: number;
+	readyAfter: number;
+	conversations?: unknown;
+	/** Claude's answer to a request, when it is not a new export. */
+	answer?: (request: number) => Response | undefined;
+}) {
+	const zip = await buildZipBytes(undefined, options.conversations);
+	const requestedAt: number[] = [];
+	const imported: number[] = [];
+	const reasons: string[][] = [];
+	let hour = 0;
+	let state: SavedState = {};
+	for (let run = 0; run < options.runs; run++) {
+		const { ctx, emitted, page, protocolMessages } = makeContext({
+			streams: ["conversations", "messages"],
+			state,
+			fetchStub: (url) => {
+				if (!url.includes("/export_data")) {
+					return Promise.resolve(jsonResponse(200, ORG_RESPONSE));
+				}
+				requestedAt.push(hour);
+				return Promise.resolve(
+					options.answer?.(requestedAt.length) ??
+						jsonResponse(200, { nonce: `nonce-${requestedAt.length}` }),
+				);
+			},
+		});
+		const goto = page.goto.bind(page);
+		page.goto = async (url: string): Promise<null> => {
+			const result = await goto(url);
+			const asked = requestedAt[Number(/nonce-(\d+)$/.exec(url)?.[1]) - 1];
+			if (asked === undefined) return result;
+			const readyAt = asked + options.readyAfter;
+			if (hour >= readyAt && hour < readyAt + 24) {
+				const { download } = makeFakeDownload(zip);
+				queueMicrotask(() => page.emit("download", download));
+			}
+			return result;
+		};
+		await collectAnthropic(ctx);
+		if (emitted.length > 0) imported.push(hour);
+		reasons.push([
+			...new Set(skipsOf(protocolMessages).map(({ reason }) => reason)),
+		]);
+		state = age(options.save(protocolMessages, state), options.hoursBetween);
+		hour += options.hoursBetween;
+	}
+	return { imported, reasons, requestedAt, state };
+}
+
+for (const [host, save] of [
+	["DataConnect", savedByDataConnect],
+	["a phone", savedByPhone],
+] as const) {
+	test(`${host}: an export that is ready after the first sync arrives with the next, on one request`, async () => {
+		const { imported, requestedAt } = await syncs({
+			save,
+			runs: 4,
+			hoursBetween: 6,
+			readyAfter: 1,
+		});
+		assert.deepEqual(requestedAt, [0]);
+		assert.deepEqual(imported, [6, 12, 18]);
+	});
+
+	test(`${host}: an export that takes thirty hours arrives with daily syncs`, async () => {
+		const { imported, requestedAt } = await syncs({
+			save,
+			runs: 3,
+			hoursBetween: 24,
+			readyAfter: 30,
+		});
+		assert.deepEqual(requestedAt, [0]);
+		assert.deepEqual(imported, [48]);
+	});
+
+	test(`${host}: an old export is kept until Claude accepts a new request`, async () => {
+		const { requestedAt, state } = await syncs({
+			save,
+			runs: 3,
+			hoursBetween: 50,
+			readyAfter: 1000,
+			answer: (request) => (request === 2 ? jsonResponse(500, {}) : undefined),
+		});
+		assert.deepEqual(requestedAt, [0, 50, 100]);
+		assert.match(JSON.stringify(state.conversations), /"nonce-3"/);
+
+		const refused = await syncs({
+			save,
+			runs: 2,
+			hoursBetween: 50,
+			readyAfter: 1000,
+			answer: (request) => (request === 2 ? jsonResponse(500, {}) : undefined),
+		});
+		assert.match(JSON.stringify(refused.state.conversations), /"nonce-1"/);
+	});
+
+	test(`${host}: a request that Claude may have started is not repeated by the next sync`, async () => {
+		const { reasons, requestedAt } = await syncs({
+			save,
+			runs: 10,
+			hoursBetween: 6,
+			readyAfter: 1000,
+			// Accepted, but the answer names no export.
+			answer: (request) =>
+				request === 2 ? jsonResponse(200, { status: "ok" }) : undefined,
+		});
+		assert.deepEqual(requestedAt, [0, 48]);
+		assert.deepEqual(reasons[9], ["export_recently_requested"]);
+	});
+
+	test(`${host}: after a rate limit the next sync does not ask again`, async () => {
+		const { reasons, requestedAt } = await syncs({
+			save,
+			runs: 3,
+			hoursBetween: 6,
+			readyAfter: 1,
+			answer: () => jsonResponse(429, {}),
+		});
+		assert.deepEqual(requestedAt, [0]);
+		assert.deepEqual(reasons[2], ["export_rate_limited"]);
+	});
+
+	test(`${host}: an entry that cannot be read does not cost a new export on every sync`, async () => {
+		const { imported, reasons, requestedAt } = await syncs({
+			save,
+			runs: 4,
+			hoursBetween: 6,
+			readyAfter: 0,
+			conversations: [...CONVERSATIONS_JSON, { chat_messages: 1 }],
+		});
+		assert.deepEqual(requestedAt, [0]);
+		assert.deepEqual(imported, [0, 6, 12, 18]);
+		assert.ok(reasons.every((run) => run.length > 0));
+	});
+}
+
+for (const [status, reason] of [
+	[401, "session_expired"],
+	[503, "organizations_unavailable"],
+] as const) {
+	test(`collectAnthropic: a plan-only run whose organization list answers ${status} reports ${reason}`, async () => {
+		const { ctx, protocolMessages } = makeContext({
+			streams: ["account_plan"],
+			fetchStub: () => Promise.resolve(jsonResponse(status, {})),
+		});
+		await collectAnthropic(ctx);
+		assert.deepEqual(
+			skipsOf(protocolMessages).map((skip) => [skip.stream, skip.reason]),
+			[["account_plan", reason]],
+		);
+	});
+}
 
 test("collectAnthropic: within 24 h of a consumed export, downloads that export again instead of skipping", async () => {
 	const downloads = await splitExportDownloads();

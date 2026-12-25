@@ -507,9 +507,10 @@ interface AnthropicCursorState {
 	synced_at?: string;
 }
 
-/** Claude's export links expire 24 h after they are created
+/** After this time a request that gave no file is replaced. Claude can take
+ * more than a day to prepare an export, and the link then works for 24 h
  * (https://support.claude.com/en/articles/9450526-export-your-claude-data). */
-const EXPORT_LINK_LIFETIME_MS = 24 * 60 * 60 * 1000;
+const EXPORT_REPLACE_AFTER_MS = 48 * 60 * 60 * 1000;
 
 /** Claude emails the user for every export request, so request at most
  * once per 24 h. A pending export is still resumed at any time. */
@@ -1605,7 +1606,7 @@ export async function collectAnthropic({
 	page,
 	requested,
 	state,
-	emit,
+	emit: hostEmit,
 	emitRecord,
 	isRecordSelected,
 	recoveryOnly,
@@ -1648,6 +1649,32 @@ export async function collectAnthropic({
 	if (requested.size === 0) {
 		return;
 	}
+
+	// For a skip without a continuation DataConnect drops the position of its
+	// stream. The position of a skipped `conversations` holds the export request
+	// only, never `synced_at`, so keeping it passes over no data. Without it
+	// every run would request another export, and each request emails the owner.
+	let exportRequestSaved = false;
+	const emit = (message: EmittedMessage): Promise<void> =>
+		hostEmit(
+			exportRequestSaved &&
+				message.type === "SKIP_RESULT" &&
+				message.stream === CONVERSATIONS_STREAM &&
+				message.recovery_hint?.retryable === true
+				? {
+						...message,
+						continuation: {
+							boundary: "export request",
+							considered: 0,
+							covered: 0,
+							owner: "runtime",
+							remaining: true,
+							slice_end: 0,
+							slice_start: 0,
+						},
+					}
+				: message,
+		);
 
 	const readZipEntryChunk: AnthropicZipEntryChunkReader | undefined =
 		readHostChunk
@@ -1749,7 +1776,11 @@ export async function collectAnthropic({
 	// one: each request emails the account owner.
 	if (![...requested.keys()].some((stream) => stream !== ACCOUNT_PLAN_STREAM)) {
 		const planOrganization = selectChatOrganization(organizations);
-		if (planOrganization) {
+		if (isSessionRefused(organizationsRead)) {
+			await skipSignedOut();
+		} else if (organizationsRead.organizations === null) {
+			await skipWithoutOrganizations();
+		} else if (planOrganization) {
 			await emitAccountPlan(planOrganization.uuid);
 		} else {
 			await emit({
@@ -2215,7 +2246,10 @@ export async function collectAnthropic({
 			export_request_only: true,
 		};
 		// Both hosts reject STATE outside the selected streams.
-		if (wantsConversations) await emit(update);
+		if (wantsConversations) {
+			await emit(update);
+			exportRequestSaved = true;
+		}
 		priorCursor = update.cursor;
 	};
 
@@ -2943,23 +2977,16 @@ export async function collectAnthropic({
 	// NEW manifest format has no equivalent resume path (see module header)
 	// — STATE only ever holds an old-format pending reference.
 	//
-	// A resumed export whose link Claude reports as already used, or whose link
-	// has expired, is dropped, and the run requests a fresh export below. The
-	// 24 h request interval does not apply then: without a fresh export the run
-	// has nothing to import. Claude's own 429 back-off still applies.
+	// When Claude reports the link of a resumed export as already used, or the
+	// export gave no file in 48 h, the run requests a fresh export below. The
+	// 24 h request interval does not apply then, unless a later request may have
+	// started: without a fresh export the run has nothing to import. Claude's
+	// own 429 back-off still applies.
 	const pending = readPendingExport(state);
 	let resumedLinkDead = false;
 
 	if (isSessionRefused(organizationsRead)) {
-		await skipEveryStream((stream) => ({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "session_expired",
-			message:
-				"Claude no longer accepts this sign-in. Sign in to Claude again.",
-			recovery_hint: { action: "refresh_credentials", retryable: false },
-			diagnostics: { http_status: organizationsRead.status },
-		}));
+		await skipSignedOut();
 		return;
 	}
 
@@ -2989,7 +3016,11 @@ export async function collectAnthropic({
 	}
 
 	const lastRequestedAt = priorCursor.last_export_requested_at;
-	if (lastRequestedAt && !resumedLinkDead) {
+	const requestedSincePending =
+		pending !== null &&
+		lastRequestedAt !== undefined &&
+		Date.parse(lastRequestedAt) > Date.parse(pending.requested_at);
+	if (lastRequestedAt && (!resumedLinkDead || requestedSincePending)) {
 		const elapsedMs = Date.now() - Date.parse(lastRequestedAt);
 		const minIntervalMs = exportRequestMinIntervalMs();
 		if (elapsedMs >= 0 && elapsedMs < minIntervalMs) {
@@ -3024,14 +3055,7 @@ export async function collectAnthropic({
 	}
 
 	if (organizationsRead.organizations === null) {
-		await skipEveryStream((stream) => ({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "organizations_unavailable",
-			message: "Claude did not give your account's organizations.",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			diagnostics: { http_status: organizationsRead.status },
-		}));
+		await skipWithoutOrganizations();
 		return;
 	}
 	const org = selectChatOrganization(organizations);
@@ -3133,6 +3157,29 @@ export async function collectAnthropic({
 		true,
 		false,
 	);
+
+	async function skipSignedOut(): Promise<void> {
+		await skipEveryStream((stream) => ({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "session_expired",
+			message:
+				"Claude no longer accepts this sign-in. Sign in to Claude again.",
+			recovery_hint: { action: "refresh_credentials", retryable: false },
+			diagnostics: { http_status: organizationsRead.status },
+		}));
+	}
+
+	async function skipWithoutOrganizations(): Promise<void> {
+		await skipEveryStream((stream) => ({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "organizations_unavailable",
+			message: "Claude did not give your account's organizations.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { http_status: organizationsRead.status },
+		}));
+	}
 
 	/** Every requested stream is skipped: a stream with no record and no skip
 	 * counts as complete and empty. */
@@ -3367,7 +3414,7 @@ export async function collectAnthropic({
 		const linkExpired =
 			!pendingExportWasCreatedThisRun &&
 			waitStart - Date.parse(pendingExport.requested_at) >=
-				EXPORT_LINK_LIFETIME_MS;
+				EXPORT_REPLACE_AFTER_MS;
 		let attempt: ExportAttemptResult = { ready: false };
 		for (;;) {
 			const elapsedSeconds = Math.round((Date.now() - waitStart) / 1000);
@@ -3388,21 +3435,21 @@ export async function collectAnthropic({
 		}
 
 		if (attempt.linkSpent || (linkExpired && !attempt.ready)) {
-			// Retrying this nonce can never succeed, so drop it from STATE.
-			await persistExportRequest({
-				...cursorWithoutExportRefs(priorCursor),
-				...(pendingExportWasCreatedThisRun
-					? { last_export_requested_at: pendingExport.requested_at }
-					: {}),
-			});
 			// A nonce requested in this run has no older export to fall back
-			// from, so the run fails as before.
-			if (pendingExportWasCreatedThisRun) throw attempt.linkSpent;
+			// from. Retrying it can never succeed, so drop it and fail the run.
+			if (pendingExportWasCreatedThisRun) {
+				await persistExportRequest({
+					...cursorWithoutExportRefs(priorCursor),
+					last_export_requested_at: pendingExport.requested_at,
+				});
+				throw attempt.linkSpent;
+			}
+			// A saved one stays in STATE until Claude accepts a new request.
 			await progress(
 				attempt.linkSpent
 					? "Claude already gave out the download link for the saved export. " +
 							"Requesting a new export..."
-					: "The download link for the saved export expired. " +
+					: "The saved export gave no file in 48 hours. " +
 							"Requesting a new export...",
 				{ stream: CONVERSATIONS_STREAM },
 			);
