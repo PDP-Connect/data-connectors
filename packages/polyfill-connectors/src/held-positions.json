@@ -67,27 +67,6 @@
 			"messages discord_run_limit_deferred": "index.test.ts",
 			"messages discord_verification_required": "index.test.ts"
 		},
-		"garmin_browser": {
-			"activities collection_interrupted": "collect.test.ts",
-			"activities sign_in_required": "collect.test.ts",
-			"activities source_limit_reached": "collect.test.ts",
-			"activities source_unreadable": "collect.test.ts",
-			"daily_summaries collection_interrupted": "collect.test.ts",
-			"daily_summaries sign_in_required": "collect.test.ts",
-			"daily_summaries source_limit_reached": "collect.test.ts",
-			"daily_summaries source_unreadable": "collect.test.ts",
-			"heart_rate collection_interrupted": "collect.test.ts",
-			"heart_rate source_limit_reached": "collect.test.ts",
-			"hrv sign_in_required": "collect.test.ts",
-			"hrv source_limit_reached": "collect.test.ts",
-			"hrv source_unreadable": "collect.test.ts",
-			"sleep collection_interrupted": "collect.test.ts",
-			"sleep sign_in_required": "collect.test.ts",
-			"sleep source_limit_reached": "collect.test.ts",
-			"sleep source_unreadable": "collect.test.ts",
-			"training_status sign_in_required": "collect.test.ts",
-			"training_status source_limit_reached": "collect.test.ts"
-		},
 		"github": {
 			"pinned_repositories github_pinned_item_missing_identity": "events-contributions.test.ts",
 			"pinned_repositories github_pinned_languages_incomplete": "list-resume.test.ts",
@@ -127,10 +106,6 @@
 		"steam": {
 			"friends steam_friend_persona_batch_incomplete": "mutation.test.ts"
 		},
-		"strava": {
-			"activities collection_interrupted": "index.test.ts",
-			"activities records_unreadable": "index.test.ts"
-		},
 		"tiktok": {
 			"collection_items tiktok_collection_incomplete": "pdpp-semantics.test.ts"
 		},
@@ -143,24 +118,6 @@
 		"whatsapp": {
 			"attachments blob_upload_unavailable": "attachment-coverage-honesty.test.ts",
 			"attachments media_exceeds_bounded_read_policy": "attachment-coverage-honesty.test.ts"
-		},
-		"whoop_browser": {
-			"cycles collection_interrupted": "collect.test.ts",
-			"cycles sign_in_required": "collect.test.ts",
-			"cycles source_limit_reached": "collect.test.ts",
-			"cycles source_unreadable": "collect.test.ts",
-			"recoveries collection_interrupted": "collect.test.ts",
-			"recoveries sign_in_required": "collect.test.ts",
-			"recoveries source_limit_reached": "collect.test.ts",
-			"recoveries source_unreadable": "collect.test.ts",
-			"sleeps collection_interrupted": "collect.test.ts",
-			"sleeps sign_in_required": "collect.test.ts",
-			"sleeps source_limit_reached": "collect.test.ts",
-			"sleeps source_unreadable": "collect.test.ts",
-			"workouts collection_interrupted": "collect.test.ts",
-			"workouts sign_in_required": "collect.test.ts",
-			"workouts source_limit_reached": "collect.test.ts",
-			"workouts source_unreadable": "collect.test.ts"
 		},
 		"x_browser": {
 			"likes list_end_unconfirmed": "index.test.ts",

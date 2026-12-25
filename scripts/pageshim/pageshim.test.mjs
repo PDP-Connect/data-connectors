@@ -399,6 +399,102 @@ test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout",
 	assert.deepEqual(r.streamDone.exportSummary, c.exportSummary);
 });
 
+test("muse: a capped library stays incomplete on the phone until a fresh walk fits", {
+	timeout: 180_000,
+}, async () => {
+	const fx = await import("./fixtures/muse.mjs");
+	const { pageshimCase: c } = fx;
+	// The first listing exceeds the existing page budget. This streams the
+	// partial records, as a phone does, without reporting full coverage.
+	fx.useLibrarySize(24_010);
+	try {
+		const built = await buildPageshim({
+			connector: "muse",
+			outfile: join(out, "muse-library-resume.js"),
+		});
+		const run = (name, initialState) =>
+			runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				scopes: ["muse.files"],
+				initialState,
+				resultStreaming: true,
+				resultSpoolDirectory: join(out, `muse-library-resume-${name}`),
+			});
+		const files = (r) =>
+			JSON.parse(readFileSync(r.streamScopeFiles["muse.files"], "utf8")).records;
+		const first = await run("first", {});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.equal(files(first).length, 24_000);
+		const saved = first.states["muse.files"];
+		assert.ok(saved, "the deferral keeps a checkpoint on the phone host");
+		assert.equal(saved.resume.cursor, 24_000);
+		assert.ok(
+			first.streamDone.errors.some((error) => error.errorClass === "partial"),
+			"the stream reports incomplete until the list is done",
+		);
+
+		// Only a complete current view can finish, even with an old saved offset.
+		fx.useLibrarySize(100);
+		const second = await run("second", first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		const current = files(second);
+		assert.equal(current.length, 100);
+		assert.equal(new Set(current.map((record) => record.path)).size, 100);
+		assert.equal(second.states["muse.files"].resume, undefined);
+		assert.deepEqual(second.streamDone.errors ?? [], []);
+	} finally {
+		fx.useLibrarySize(0);
+	}
+});
+
+test("muse: a clean history budget stop keeps its cursor on the phone", {
+	timeout: 180_000,
+}, async () => {
+	const fx = await import("./fixtures/muse.mjs");
+	const side = "00000000-0000-4000-8000-000000000002";
+	fx.useHistorySize(2_001);
+	try {
+		const built = await buildPageshim({
+			connector: "muse",
+			outfile: join(out, "muse-history-deferred.js"),
+		});
+		const run = (name, initialState) => runHarness({
+			bundle: built.outfile,
+			fixtures: fx.pageshimCase.fixtures,
+			scopes: ["muse.conversations", "muse.messages"],
+			initialState,
+			resultStreaming: true,
+			resultSpoolDirectory: join(out, `muse-history-deferred-${name}`),
+		});
+		const sideMessages = (r) =>
+			JSON.parse(readFileSync(r.streamScopeFiles["muse.messages"], "utf8")).records
+				.filter((record) => record.session_id === side).map((record) => record.id);
+		const first = await run("first", {});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.ok(first.streamDone.errors.some((error) => error.errorClass === "partial"));
+		const resume = first.states["muse.conversations"]?.history_resume?.[side];
+		assert.equal(resume?.cursor, 2, "the phone stores the last read history sequence");
+		assert.equal(sideMessages(first).length, 2_000);
+
+		fx.useHistorySize(2_002);
+		const second = await run("second", first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		assert.deepEqual(second.streamDone.errors ?? [], []);
+		assert.equal(second.states["muse.conversations"].history_resume, undefined);
+		const tail = sideMessages(second);
+		assert.ok(tail.some((id) => id.endsWith("000000010001")), "reads the oldest source page");
+		assert.ok(tail.some((id) => id.endsWith("000000012002")), "also reads the newly arrived head");
+		assert.equal(new Set([...sideMessages(first), ...tail]).size, 2_002);
+	} finally {
+		fx.useHistorySize(0);
+	}
+});
+
 test("chatgpt: complete bounded walk is not marked partial just because STATE was emitted", {
 	timeout: 180_000,
 }, async () => {

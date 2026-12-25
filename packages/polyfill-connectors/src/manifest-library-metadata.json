@@ -257,6 +257,7 @@
 		"manifest": {
 			"connector_key": "facebook",
 			"reason_display_messages": {
+				"facebook_list_deferred": "Facebook did not finish this list in one sync, so the rest will be read next time.",
 				"stream_collection_failed": "Facebook did not show that this list was read in full, so it will be read again next time.",
 				"shape_check_failed": "Facebook sent an item this connector could not read, so it was not saved.",
 				"scope_not_supported": "Facebook does not date this list, so it cannot be limited to a time range. Choose it without a time range to import it.",
@@ -660,6 +661,7 @@
 		"manifest": {
 			"connector_key": "muse",
 			"reason_display_messages": {
+				"page_budget_deferred": "Part of this Muse list is not copied yet, and the rest will come on the next sync.",
 				"scope_not_supported": "Muse messages can only be imported together with their conversations. Select both to import your messages."
 			}
 		}

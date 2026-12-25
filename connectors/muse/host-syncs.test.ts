@@ -122,17 +122,19 @@ for (const host of HOSTS) {
 		// the first starts with the last activity of the one before: 500 pages of
 		// two bring 501 activities.
 		const report = await runSyncs(plan(host, log(600), 2));
-		// The desktop app stores nothing of a sync with a failed stream.
-		assert.equal(
-			report.syncs.at(-1)?.stored[STREAM],
-			host.name === "desktop" ? 0 : 501,
+		const desktop = host.name === "desktop";
+		assert.equal(report.syncs.at(-1)?.stored[STREAM], desktop ? 501 : 600);
+		assertSyncs(
+			report,
+			desktop
+				? [
+						{
+							check: "stuck",
+							stream: STREAM,
+							why: "the desktop app drops the position of a list with any notice, also one that says the next sync goes on",
+						},
+					]
+				: [],
 		);
-		assertSyncs(report, [
-			{
-				check: "stuck",
-				stream: STREAM,
-				why: "the walk stops at 500 pages as a failure and starts again at the newest activity; #870",
-			},
-		]);
 	});
 }
