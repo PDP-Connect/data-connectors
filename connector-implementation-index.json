@@ -13155,7 +13155,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.40",
+				"version": "0.2.45",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13232,7 +13232,7 @@
 						"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 						"display": {
 							"label": "Your messages",
-							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references."
+							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -13499,7 +13499,8 @@
 						},
 						"primary_key": ["id"],
 						"cursor_field": "last_message_date",
-						"consent_time_field": "first_message_date",
+						"consent_time_field": "last_message_date",
+						"consent_time_content_may_exceed": true,
 						"selection": {
 							"fields": true,
 							"resources": true

@@ -252,6 +252,7 @@ const progressOf = (r: RunResult) =>
 			progress: {
 				streams: Record<string, Lane>;
 				debt: { uid: number; streams: string[]; attempts: number }[];
+				tooLarge?: { uid: number; limit: number }[];
 			};
 		}
 	).progress;
@@ -695,17 +696,15 @@ test("a retried attachment UID never overwrites a hydrated sibling with a failed
 	process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES = "20";
 	try {
 		// Part 1 (16 bytes) hydrates; part 2 (30 bytes) is over the cap, so the
-		// UID stays owed and is retried with both parts.
+		// UID is retried with both parts once the cap is raised.
 		const m = mailbox([attachmentMessage(10, "a", [16, 30])], 101);
 		const first = await run(m, {}, requested(["attachments"]));
 		const a1 = events(first, "RECORD").find((e) => e.key === "a:1") as
 			| { data: { hydration_status: string; blob_ref: unknown } }
 			| undefined;
 		assert.equal(a1?.data.hydration_status, "hydrated");
-		assert.deepEqual(
-			progressOf(first).debt.map((d) => d.uid),
-			[10],
-		);
+		assert.deepEqual(progressOf(first).tooLarge, [{ uid: 10, limit: 20 }]);
+		process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES = "25";
 		// The retry's download of part 1 fails transiently.
 		(m.client as unknown as { download: () => Promise<never> }).download =
 			async () => {
@@ -735,8 +734,7 @@ test("a retried attachment UID never overwrites a hydrated sibling with a failed
 });
 
 test("the attachments inventory claim waits for forward work the ledger could not account", async () => {
-	const row = attachmentMessage(201, "c9");
-	(row.envelope as { date?: unknown }).date = "malformed provider date";
+	const { bodyStructure: _unavailable, ...row } = attachmentMessage(201, "c9");
 	const m = mailbox([row], 202);
 	const state = ledgerState(
 		{
@@ -1045,3 +1043,147 @@ test("hydration: a NIL part MIME header fails the transfer instead of storing un
 		0,
 	);
 });
+
+const MESSAGE_ID = "1891234567890123456";
+
+for (const stream of ["message_bodies", "messages"] as const) {
+	for (const outcome of [
+		"copied",
+		"gone",
+		"imap failure",
+		"search unavailable",
+		"fetch raced",
+		"rejected",
+		"body response from another email",
+		"body response with another email id",
+		"body response without a uid",
+	] as const) {
+		test(`served ${stream} gap: ${outcome}`, async () => {
+			const row = {
+				...attachmentMessage(7, MESSAGE_ID),
+				bodyStructure: { type: "text/plain", encoding: "7bit", size: 2 },
+			};
+			const rows = outcome === "gone" ? [] : [row];
+			const m = mailbox(rows, 8);
+			const fetchOne = m.client.fetchOne.bind(m.client);
+			if (outcome === "imap failure") {
+				m.client.fetchOne = async (uid, query, options) => {
+					if (query.bodyParts) throw new Error("SYNTHETIC_RAW_IMAP_ERROR");
+					return fetchOne(uid, query, options);
+				};
+			} else if (outcome === "search unavailable") {
+				m.client.search = (async () => false) as typeof m.client.search;
+			} else if (outcome === "fetch raced") {
+				m.client.fetchOne = async () => false;
+			} else if (outcome.startsWith("body response")) {
+				// The metadata FETCH matches; the second, body-parts FETCH answers for a different email.
+				m.client.fetchOne = async (uid, query, options) => {
+					const response = await fetchOne(uid, query, options);
+					if (!query.bodyParts || !response) return response;
+					if (outcome === "body response from another email")
+						return { ...response, uid: 999, emailId: "1891234567890999999" };
+					if (outcome === "body response with another email id")
+						return { ...response, emailId: "1891234567890999999" };
+					return { ...response, uid: undefined as unknown as number };
+				};
+			}
+			const gap: DetailGapStartEntry = {
+				gap_id: "gap-1",
+				lease_id: "lease-1",
+				reference_only: true,
+				status: "pending",
+				stream,
+				record_key: MESSAGE_ID,
+				detail_locator: {
+					kind:
+						stream === "message_bodies"
+							? "gmail.message_body_detail"
+							: "gmail.message_delta_snippet_detail",
+					message_id: MESSAGE_ID,
+					// The old UID must be ignored; fixture has the message at UID 7.
+					...(stream === "message_bodies" ? { uid: 999 } : {}),
+				},
+			};
+			const r = await run(
+				m,
+				ledgerState({ messages: { through: 7, coveredFrom: 1, next: 8 } }, 8),
+				requested([stream]),
+				{
+					detailGaps: [gap],
+					recoveryOnly: outcome !== "copied" || stream === "message_bodies",
+					...(outcome === "rejected"
+						? { wrapEmitRecord: () => async () => false }
+						: {}),
+				},
+			);
+			const life = r.protocol.filter(
+				(event) =>
+					event.type.startsWith("DETAIL_GAP") || event.type === "RECORD",
+			);
+			assert.deepEqual(
+				life.map((event) => event.type),
+				outcome === "copied"
+					? ["DETAIL_GAP_ATTEMPTED", "RECORD", "DETAIL_GAP_RECOVERED"]
+					: ["DETAIL_GAP_ATTEMPTED", "DETAIL_GAP"],
+			);
+			assert.deepEqual(events(r, "DETAIL_GAP_ATTEMPTED"), [
+				{
+					type: "DETAIL_GAP_ATTEMPTED",
+					reference_only: true,
+					stream,
+					gap_id: "gap-1",
+					lease_id: "lease-1",
+				},
+			]);
+			assert.deepEqual(
+				m.lookups,
+				outcome === "search unavailable" ? [] : [MESSAGE_ID],
+			);
+			if (outcome === "copied") {
+				assert.deepEqual(recordKeys(r, stream), [MESSAGE_ID]);
+				const data = events(r, "RECORD")[0]?.data as Record<string, unknown>;
+				assert.equal(
+					data[stream === "messages" ? "snippet" : "body_text"],
+					"hi",
+				);
+				assert.deepEqual(events(r, "DETAIL_GAP_RECOVERED"), [
+					{
+						type: "DETAIL_GAP_RECOVERED",
+						reference_only: true,
+						stream,
+						record_key: MESSAGE_ID,
+						gap_id: "gap-1",
+						lease_id: "lease-1",
+					},
+				]);
+			} else {
+				const failure = events(r, "DETAIL_GAP")[0];
+				assert.equal(failure?.record_key, MESSAGE_ID);
+				assert.equal(failure?.gap_id, "gap-1");
+				assert.equal(failure?.lease_id, "lease-1");
+				assert.equal(
+					failure?.parent_stream,
+					stream === "message_bodies" ? "messages" : undefined,
+				);
+				assert.equal(failure?.retryable, true);
+				const errorClass =
+					outcome === "gone"
+						? "message_not_found"
+						: outcome === "imap failure"
+							? "imap_body_fetch_failed"
+							: outcome === "rejected"
+								? `${stream}_record_rejected`
+								: outcome.startsWith("body response")
+									? "body_response_identity_mismatch"
+									: "message_lookup_unavailable";
+				assert.deepEqual(
+					failure?.last_error,
+					outcome === "gone"
+						? { class: errorClass, http_status: 404 }
+						: { class: errorClass },
+				);
+				assert.ok(!JSON.stringify(life).includes("SYNTHETIC_RAW_IMAP_ERROR"));
+			}
+		});
+	}
+}
