@@ -114,7 +114,7 @@ test("an interrupted chat listing stops before any message invocation", async ()
 	assert.deepEqual(calls[0]?.slice(2, 4), ["chats", "list"]);
 });
 
-test("a failed conversation read stops before attempting remaining conversations", async () => {
+test("a failed conversation read does not stop the remaining conversations", async () => {
 	const chats = JSON.stringify(
 		["fixture_a", "fixture_b", "fixture_c"].map((conversation_id) => ({
 			conversation_id,
@@ -129,10 +129,10 @@ test("a failed conversation read stops before attempting remaining conversations
 			throw new Error("Synthetic conversation interruption");
 		return ok("[]");
 	});
-	assert.deepEqual(seen, ["fixture_a", "fixture_b"]);
-	assert.equal(outcome.reason, "gmcli_query_failed");
-	assert.equal(outcome.message, "Synthetic conversation interruption");
-	assert.equal(outcome.parsed, undefined);
+	assert.deepEqual(seen, ["fixture_a", "fixture_b", "fixture_c"]);
+	assert.equal(outcome.reason, undefined);
+	assert.equal(outcome.unreadChats, 1);
+	assert.deepEqual(outcome.parsed, []);
 });
 
 function buildEmptyChatsJsonFixtureAsMessages(): string {

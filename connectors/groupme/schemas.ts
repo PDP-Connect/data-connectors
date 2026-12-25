@@ -39,6 +39,11 @@ const AttachmentSchema = z.object({
 	name: z.string().nullable(),
 	lat: z.number().nullable().optional(),
 	lng: z.number().nullable().optional(),
+	// Ids GroupMe sends: the shared file, and on a reply the message it answers
+	// and the first message of that chain.
+	file_id: z.string().optional(),
+	reply_id: z.string().optional(),
+	base_reply_id: z.string().optional(),
 });
 
 export const GroupSchema = z.object({

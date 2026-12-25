@@ -52,14 +52,26 @@ function skips(
 	);
 }
 
+/** The state the server keeps: a skip without a continuation keeps the old one. */
 function projectState(
 	messages: readonly EmittedMessage[],
+	prior: Record<string, unknown> = {},
 ): Record<string, unknown> {
-	return Object.fromEntries(
-		messages.flatMap((message) =>
-			message.type === "STATE" ? [[message.stream, message.cursor]] : [],
-		),
+	const held = new Set(
+		skips(messages)
+			.filter((m) => !(m as { continuation?: unknown }).continuation)
+			.map((m) => m.stream),
 	);
+	return {
+		...prior,
+		...Object.fromEntries(
+			messages.flatMap((message) =>
+				message.type === "STATE" && !held.has(message.stream)
+					? [[message.stream, message.cursor]]
+					: [],
+			),
+		),
+	};
 }
 
 function idsOf(rows: readonly Record<string, unknown>[]): Set<string> {
@@ -75,10 +87,12 @@ interface RawChat {
 }
 
 interface RawMessage {
-	body: string;
+	body?: string;
 	conversation_id: string;
 	is_from_me: boolean;
+	media_id?: string;
 	message_id: string;
+	mime_type?: string;
 	sender_id: string;
 	source_platform: string;
 	status: number;
@@ -203,8 +217,8 @@ test("an archive larger than either old cap is fully enumerated, including a tim
 	assert.ok(
 		scoped.parsed?.every(
 			(row) =>
-				Date.parse(row.sent_at) >= newest - 750 &&
-				Date.parse(row.sent_at) < newest,
+				Date.parse(row.sent_at ?? "") >= newest - 750 &&
+				Date.parse(row.sent_at ?? "") < newest,
 		),
 	);
 });
@@ -376,12 +390,12 @@ test("archive read failures retain connector-owned display copy", async () => {
 function archiveInvoker(
 	chats: RawChat[],
 	archive: RawMessage[],
-	failConversation?: string,
+	...failConversations: string[]
 ): GmcliInvoker {
 	return (argv) => {
 		const value = (key: string) =>
 			argv.includes(key) ? argv[argv.indexOf(key) + 1] : undefined;
-		if (!argv.includes("chats") && value("--conv") === failConversation) {
+		if (failConversations.includes(value("--conv") ?? "")) {
 			return Promise.reject(new GmcliError("boom", "query_failed"));
 		}
 		const limit = Number(value("--limit") ?? 50);
@@ -413,6 +427,10 @@ async function collectOnce(
 	invoke: GmcliInvoker,
 	state: Record<string, unknown> = {},
 	timeRange?: { since?: string; until?: string },
+	isRecordSelected?: (
+		stream: string,
+		record: Record<string, unknown>,
+	) => boolean,
 ): Promise<EmittedMessage[]> {
 	const emitted: EmittedMessage[] = [];
 	await collect(
@@ -430,12 +448,22 @@ async function collectOnce(
 			emitRecord: async (stream: string, data: Record<string, unknown>) => {
 				emitted.push({ type: "RECORD", stream, data } as EmittedMessage);
 			},
-			progress: async () => {},
+			progress: async (message: string) => {
+				emitted.push({ type: "PROGRESS", message } as EmittedMessage);
+			},
+			...(isRecordSelected ? { isRecordSelected } : {}),
 		} as never,
 		invoke,
 	);
 	return emitted;
 }
+
+const coverageOf = (messages: readonly EmittedMessage[]) => {
+	const coverage = messages.find((m) => m.type === "DETAIL_COVERAGE");
+	return [coverage?.considered, coverage?.covered];
+};
+const lastProgress = (messages: readonly EmittedMessage[]) =>
+	String(messages.findLast((m) => m.type === "PROGRESS")?.message);
 
 const T0 = 1_754_000_000_000;
 const rowsAt = (conversation: string, offsets: number[]) =>
@@ -484,7 +512,7 @@ test("a since grant keeps a message exactly at its start", async () => {
 	);
 });
 
-test("a failed conversation read keeps earlier conversations and their state, reports no coverage; the retry delivers only the rest", async () => {
+test("a failed conversation read keeps the others and their state, and lowers the coverage; the retry delivers only the rest", async () => {
 	const chats = [
 		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
 		chat({ conversation_id: "b", last_message_time_ms: T0 + 1000 }),
@@ -492,9 +520,8 @@ test("a failed conversation read keeps earlier conversations and their state, re
 	const archive = [...rowsAt("a", [1000, 2000]), ...rowsAt("b", [0, 1000])];
 	const failed = await collectOnce(archiveInvoker(chats, archive, "b"));
 	assert.equal(records(failed, "messages").length, 2);
-	assert.equal(failed.filter((m) => m.type === "STATE").length, 1);
-	assert.equal(failed.filter((m) => m.type === "DETAIL_COVERAGE").length, 0);
-	assert.equal(skips(failed).length, 1);
+	assert.equal(skips(failed).length, 0);
+	assert.deepEqual(coverageOf(failed), [3, 2]);
 	const retry = await collectOnce(
 		archiveInvoker(chats, archive),
 		projectState(failed),
@@ -596,4 +623,319 @@ test("the manifest no longer describes a per-conversation bound or the removed c
 	assert.doesNotMatch(text, /bounded per conversation/i);
 	assert.doesNotMatch(text, /GMCLI_MAX_CHATS|GMCLI_MESSAGES_PER_CHAT_LIMIT/);
 	assert.doesNotMatch(text, /per_chat_limit_reached|chat_scan_limit_reached/);
+});
+
+test("a message withheld by a narrow grant arrives once widened, without re-sending the delivered message", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
+	];
+	const archive = rowsAt("a", [1000, 2000]);
+	const onlyFirst = (_stream: string, record: Record<string, unknown>) =>
+		record.id === "a_1000";
+	const fingerprintsOf = (out: EmittedMessage[]) =>
+		(projectState(out).messages as { fingerprints: Record<string, string> })
+			.fingerprints;
+
+	// Narrow: a_2000 is handed to the runtime, which withholds it.
+	const narrow = await collectOnce(
+		archiveInvoker(chats, archive),
+		{},
+		undefined,
+		onlyFirst,
+	);
+	assert.deepEqual(
+		idsOf(records(narrow, "messages").filter((r) => onlyFirst("messages", r))),
+		new Set(["a_1000"]),
+		"only the selected message is delivered",
+	);
+	assert.deepEqual(
+		Object.keys(fingerprintsOf(narrow)),
+		["a_1000"],
+		"the withheld message leaves no fingerprint",
+	);
+	const narrowCoverage = narrow.find(
+		(m): m is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
+			m.type === "DETAIL_COVERAGE" && m.stream === "messages",
+	);
+	assert.equal(narrowCoverage?.considered, 2);
+	assert.equal(narrowCoverage?.covered, 2);
+	assert.ok(
+		narrow.some(
+			(m) =>
+				m.type === "PROGRESS" &&
+				m.message === "Saved 1 new or changed message from Google Messages",
+		),
+		"the withheld message is not counted as saved",
+	);
+
+	// Wide, unchanged archive: the archive is re-read every run, so the
+	// skipped message arrives once and the delivered one is not resent.
+	const wide = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(narrow),
+	);
+	assert.deepEqual(idsOf(records(wide, "messages")), new Set(["a_2000"]));
+	assert.deepEqual(
+		new Set(Object.keys(fingerprintsOf(wide))),
+		new Set(["a_1000", "a_2000"]),
+	);
+
+	// Narrowing again must not prune a_2000's older fingerprint in the
+	// full-scan prune, or widening once more would re-send it.
+	const narrowAgain = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(wide),
+		undefined,
+		onlyFirst,
+	);
+	assert.equal(
+		fingerprintsOf(narrowAgain).a_2000,
+		fingerprintsOf(wide).a_2000,
+		"the withheld message keeps its older fingerprint",
+	);
+	const wideAgain = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(narrowAgain),
+	);
+	assert.deepEqual(records(wideAgain, "messages"), []);
+});
+
+test("messages an older version marked as sent though the runtime withheld them arrive on the next sync", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
+	];
+	const archive = rowsAt("a", [1000, 2000]);
+	const first = await collectOnce(archiveInvoker(chats, archive));
+	const { fingerprints } = projectState(first).messages as {
+		fingerprints: Record<string, string>;
+	};
+	assert.equal(Object.keys(fingerprints).length, 2);
+
+	// State as versions up to 0.1.7 saved it: a bare fingerprint map that also
+	// lists messages the runtime dropped. Nothing in it says which ones.
+	const upgraded = await collectOnce(archiveInvoker(chats, archive), {
+		messages: { fingerprints },
+	});
+	assert.deepEqual(
+		idsOf(records(upgraded, "messages")),
+		new Set(["a_1000", "a_2000"]),
+		"every shared message is sent once more, the lost ones among them",
+	);
+
+	const next = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(upgraded),
+	);
+	assert.deepEqual(records(next, "messages"), [], "the re-send happens once");
+});
+
+test("an older saved state read under a narrow choice still sends the rest once the choice widens", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
+	];
+	const archive = rowsAt("a", [1000, 2000]);
+	const { fingerprints } = projectState(
+		await collectOnce(archiveInvoker(chats, archive)),
+	).messages as { fingerprints: Record<string, string> };
+	const narrow = await collectOnce(
+		archiveInvoker(chats, archive),
+		{ messages: { fingerprints } },
+		undefined,
+		(_stream, record) => record.id === "a_1000",
+	);
+	const wide = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(narrow),
+	);
+	assert.deepEqual(idsOf(records(wide, "messages")), new Set(["a_2000"]));
+});
+
+test("a message without a date is reported, and every other message still arrives", async () => {
+	const chats = [
+		chat({ conversation_id: "new", last_message_time_ms: T0 + 9000 }),
+		chat({ conversation_id: "old", last_message_time_ms: T0 + 100 }),
+	];
+	const undated = msg({
+		conversation_id: "new",
+		message_id: "undated",
+		timestamp_ms: 0,
+	});
+	const archive = [
+		...rowsAt("new", [8000, 9000]),
+		undated,
+		...rowsAt("old", [100]),
+	];
+	const first = await collectOnce(archiveInvoker(chats, archive));
+	assert.deepEqual(
+		idsOf(records(first, "messages")),
+		new Set(["new_8000", "new_9000", "old_100"]),
+	);
+	assert.deepEqual(
+		skips(first),
+		[],
+		"a skip would make every sync send everything again",
+	);
+	assert.match(lastProgress(first), /^1 message could not be copied/);
+	assert.deepEqual(coverageOf(first), [4, 3]);
+
+	const second = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(first),
+	);
+	assert.deepEqual(records(second, "messages"), []);
+
+	const dated = archive.map((row) =>
+		row === undated ? { ...row, timestamp_ms: T0 + 8500 } : row,
+	);
+	const third = await collectOnce(
+		archiveInvoker(chats, dated),
+		projectState(second),
+	);
+	assert.deepEqual(idsOf(records(third, "messages")), new Set(["undated"]));
+	assert.deepEqual(coverageOf(third), [4, 4]);
+});
+
+test("a conversation that never can be read does not hold back the older ones", async () => {
+	const ids = ["a", "b", "c", "d"];
+	const chats = ids.map((id, i) =>
+		chat({ conversation_id: id, last_message_time_ms: T0 + 9000 - i }),
+	);
+	const archive = ids.flatMap((id) => rowsAt(id, [1000]));
+	const first = await collectOnce(archiveInvoker(chats, archive, "b"));
+	assert.deepEqual(
+		idsOf(records(first, "messages")),
+		new Set(["a_1000", "c_1000", "d_1000"]),
+	);
+	assert.match(lastProgress(first), /^1 conversation could not be read/);
+	const second = await collectOnce(
+		archiveInvoker(chats, archive, "b"),
+		projectState(first),
+	);
+	assert.deepEqual(records(second, "messages"), [], "nothing is sent again");
+	const third = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(second, projectState(first)),
+	);
+	assert.deepEqual(idsOf(records(third, "messages")), new Set(["b_1000"]));
+});
+
+for (const [name, broken] of [
+	["without a sender side", { is_from_me: undefined }],
+	["with a date that no calendar has", { timestamp_ms: 9e18 }],
+] as const) {
+	for (const range of [undefined, { since: new Date(T0).toISOString() }]) {
+		test(`a message ${name} costs only that message (${range ? "with" : "without"} a start date)`, async () => {
+			const chats = [
+				chat({ conversation_id: "a", last_message_time_ms: T0 + 9000 }),
+				chat({ conversation_id: "b", last_message_time_ms: T0 + 100 }),
+			];
+			const [bad, ...good] = rowsAt("a", [3000, 2000, 1000]);
+			const archive = [
+				{ ...bad, ...broken } as RawMessage,
+				...good,
+				...rowsAt("b", [100]),
+			];
+			const out = await collectOnce(archiveInvoker(chats, archive), {}, range);
+			assert.deepEqual(
+				idsOf(records(out, "messages")),
+				new Set(["a_2000", "a_1000", "b_100"]),
+			);
+			assert.deepEqual(skips(out), []);
+			assert.deepEqual(coverageOf(out), [4, 3]);
+		});
+	}
+}
+
+test("reading stops after five conversations in a row that fail, and keeps what it has", async () => {
+	const ids = ["a", "b", "c", "d", "e", "f", "g"];
+	const chats = ids.map((id, i) =>
+		chat({ conversation_id: id, last_message_time_ms: T0 + 9000 - i }),
+	);
+	const archive = ids.flatMap((id) => rowsAt(id, [1000]));
+	const asked: string[] = [];
+	const invoke = archiveInvoker(chats, archive, ...ids.slice(1, 6));
+	const out = await collectOnce((argv) => {
+		if (argv.includes("--conv"))
+			asked.push(argv[argv.indexOf("--conv") + 1] ?? "");
+		return invoke(argv);
+	});
+	assert.deepEqual(asked, ["a", "b", "c", "d", "e", "f"]);
+	assert.deepEqual(idsOf(records(out, "messages")), new Set(["a_1000"]));
+	assert.deepEqual(skips(out), []);
+	assert.deepEqual(coverageOf(out), [7, 1]);
+});
+
+test("when not one conversation can be read, the sync says so and keeps the old position", async () => {
+	const chats = [
+		chat({ conversation_id: "a" }),
+		chat({ conversation_id: "b" }),
+	];
+	const out = await collectOnce(archiveInvoker(chats, [], "a", "b"));
+	assert.deepEqual(
+		skips(out).map((s) => s.reason),
+		["gmcli_query_failed"],
+	);
+	assert.equal(
+		out.some((m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE"),
+		false,
+	);
+});
+
+for (const [undatedCount, datedCount] of [
+	[1, 501],
+	[501, 1],
+] as const) {
+	test(`${undatedCount} undated and ${datedCount} dated messages in one conversation are read to the end`, async () => {
+		const chats = [
+			chat({ conversation_id: "long", last_message_time_ms: T0 + 9000 }),
+			chat({ conversation_id: "old", last_message_time_ms: T0 }),
+		];
+		const undated = Array.from({ length: undatedCount }, (_, i) =>
+			msg({
+				conversation_id: "long",
+				message_id: `undated_${i}`,
+				timestamp_ms: 0,
+			}),
+		);
+		const dated = rowsAt(
+			"long",
+			Array.from({ length: datedCount }, (_, i) => i + 1),
+		);
+		const out = await collectOnce(
+			archiveInvoker(chats, [...undated, ...dated, ...rowsAt("old", [0])]),
+		);
+		assert.equal(records(out, "messages").length, datedCount + 1);
+		assert.ok(idsOf(records(out, "messages")).has("old_0"));
+	});
+}
+
+test("a photo without a caption says that it is one, and stored messages are corrected in place", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
+	];
+	const [text, photo] = rowsAt("a", [1000, 2000]) as [RawMessage, RawMessage];
+	delete photo.body;
+	photo.media_id = "synthetic-media";
+	photo.mime_type = "image/jpeg";
+	const archive = archiveInvoker(chats, [text, photo]);
+	const out = await collectOnce(archive, {
+		messages: {
+			fingerprints: { a_1000: "earlier", a_2000: "earlier" },
+			sent_only: true,
+		},
+	});
+	assert.deepEqual(
+		records(out, "messages")
+			.map((r) => [r.id, r.body, r.has_media, r.mime_type])
+			.sort(),
+		[
+			["a_1000", "body for a_1000", false, null],
+			["a_2000", "", true, "image/jpeg"],
+		],
+	);
+	assert.deepEqual(
+		records(await collectOnce(archive, projectState(out)), "messages"),
+		[],
+		"each is sent once",
+	);
 });

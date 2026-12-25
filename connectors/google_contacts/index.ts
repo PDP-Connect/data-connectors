@@ -41,6 +41,7 @@ import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/
 import {
 	type CollectContext,
 	emitDetailCoverage,
+	type NormalizeTerminalError,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -55,6 +56,7 @@ import {
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import {
@@ -66,6 +68,18 @@ import { validateRecord } from "./schemas.ts";
 
 const REFRESH_TOKEN_ENV_VAR = "GOOGLE_CONTACTS_REFRESH_TOKEN";
 const MAX_PAGES = 500;
+
+export const normalizeGoogleContactsTerminalError: NormalizeTerminalError =
+	plainStops("google_contacts", [
+		{
+			hint: "refresh_credentials",
+			match: /\bgoogle_contacts_scope_missing\b/,
+			retryable: false,
+			sentence:
+				"DataConnect may not read your Google Contacts, so sign in again and allow it.",
+		},
+	]);
+
 /** Google documents syncToken validity as 7 days from the full sync that
  *  produced it (reconciliation report §5). Force a resync one day early so a
  *  run landing exactly on day 7 does not race the boundary. */
@@ -498,5 +512,6 @@ if (isMainModule(import.meta.url)) {
 			],
 		},
 		collect: (ctx) => collectGoogleContacts(ctx),
+		normalizeTerminalError: normalizeGoogleContactsTerminalError,
 	});
 }

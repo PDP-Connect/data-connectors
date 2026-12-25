@@ -37,6 +37,7 @@ export const VITEST_TESTS = new Set([
 	"connectors/groupme/blob-security.test.ts",
 	"connectors/groupme/carry-forward-projection.test.ts",
 	"connectors/groupme/skip-result-boundary-claim-contract.test.ts",
+	"connectors/groupme/history-read.test.ts",
 	"connectors/groupme/incremental-frontier.test.ts",
 	"connectors/groupme/setup-contract.test.ts",
 	"connectors/groupme/stream-coverage.test.ts",

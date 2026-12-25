@@ -15,13 +15,16 @@
  * env var (useful for copying chat.db off a machine and running the
  * connector on Linux).
  *
- * Incremental via message.date (Apple epoch: seconds/nanos since 2001-01-01)
- * for `messages`. `participants` and `attachments` are full resnapshots each
- * run (mutable_state) — every run re-emits the full current set, with no
- * incremental cursor gating either query. Whether that resnapshot is
- * actually cheap depends on the size of the local chat.db; this connector
- * makes no performance claim about it, only a correctness one (see
- * manifests/imessage.json's incremental:false on both streams).
+ * Incremental for `messages`: a run reads the rows that were added since the
+ * last run (by ROWID, because iCloud can add old messages late) and reads the
+ * last days again (by message.date, Apple epoch: seconds/nanos since
+ * 2001-01-01), because messages can change. `participants` and
+ * `attachments` are full resnapshots each run (mutable_state) — every run
+ * re-emits the full current set, with no incremental cursor gating either
+ * query. Whether that resnapshot is actually cheap depends on the size of
+ * the local chat.db; this connector makes no performance claim about it,
+ * only a correctness one (see manifests/imessage.json's incremental:false
+ * on both streams).
  *
  * Attachment bytes are only ever read from inside a trusted root directory
  * (default ~/Library/Messages/Attachments, override via
@@ -76,7 +79,6 @@ import { isMainModule } from "@pdpp/connector-protocol";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
-	type EmittedMessage,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -85,9 +87,15 @@ import {
 	type ReferenceBlobRef,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import {
+	planRead,
+	type ReadSince,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
+import { readAttributedBody } from "./attributed-body.ts";
 import { validateRecord } from "./schemas.ts";
 
 export interface MessageRow {
+	attributed_body: Uint8Array | null;
 	cache_has_attachments: number | null;
 	chat_id: number | null;
 	date: string | null;
@@ -103,7 +111,6 @@ export interface MessageRow {
 interface ParticipantRow {
 	chat_id: number;
 	handle: string | null;
-	is_from_me: number;
 }
 
 interface AttachmentRow {
@@ -124,6 +131,10 @@ const NANOS_PER_MS = 1_000_000n;
 const NANOS_PER_SEC = 1_000_000_000n;
 const MS_PER_SEC = 1000n;
 const MAX_SQLITE_INTEGER = 9_223_372_036_854_775_807n;
+// Messages of the last days are read again on every run. Apple allows edits
+// for 15 minutes and "undo send" for 2 minutes after sending; read times come
+// later. The window ends at the newest message, not at the clock.
+const REREAD_WINDOW_NANOS = 7n * 86_400n * NANOS_PER_SEC;
 // Messages are a lightweight row scan (no I/O beyond the SQLite read), so a
 // wide interval keeps PROGRESS noise low on large histories. Attachments
 // each do a stat + read + network blob upload — much more expensive per
@@ -294,7 +305,11 @@ export interface MessageRangeQuery {
  * whole table. Seconds and nanoseconds live in the same column, so each unit
  * gets its own raw range; the caller merges them by normalized time.
  */
-export function messageRangeQueries(since: bigint): {
+export function messageRangeQueries(
+	since: bigint,
+	afterRowid: bigint = MAX_SQLITE_INTEGER,
+): {
+	late: MessageRangeQuery;
 	nanoseconds: MessageRangeQuery;
 	seconds: MessageRangeQuery;
 	unusable: MessageRangeQuery;
@@ -316,6 +331,13 @@ export function messageRangeQueries(since: bigint): {
 			order: "m.ROWID ASC",
 			params: [],
 		},
+		// Rows that were added after the last run, but are dated before `since`.
+		// The unary plus keeps SQLite on the row ids: few rows are new.
+		late: {
+			where: `m.ROWID > ? AND ((+m.date > 0 AND +m.date <= ${APPLE_NANOS_THRESHOLD} AND +m.date < ?) OR (+m.date > ${APPLE_NANOS_THRESHOLD} AND +m.date < ?))`,
+			order: "m.ROWID ASC",
+			params: [afterRowid, secondsSince, nanosFloor],
+		},
 		seconds: {
 			where: `m.date > 0 AND m.date <= ${APPLE_NANOS_THRESHOLD} AND m.date >= ?`,
 			order,
@@ -329,15 +351,30 @@ export function messageRangeQueries(since: bigint): {
 	};
 }
 
+/**
+ * The chat of a message. When a person deletes a message, Messages takes its
+ * pair out of chat_message_join and keeps it in chat_recoverable_message_join
+ * while the message is in "Recently Deleted". The message row itself stays.
+ */
+function chatIdSql(hasChatJoin: boolean, hasRecentlyDeleted: boolean): string {
+	if (!hasChatJoin) return "NULL";
+	return hasRecentlyDeleted
+		? "COALESCE(cmj.chat_id, (SELECT MIN(r.chat_id) FROM chat_recoverable_message_join r WHERE r.message_id = m.ROWID))"
+		: "cmj.chat_id";
+}
+
 export function messageRowsSql(
 	hasChatJoin: boolean,
 	query: MessageRangeQuery,
+	hasAttributedBody = false,
+	hasRecentlyDeleted = false,
 ): string {
 	return `
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
-               m.text, CAST(CASE WHEN m.date > 0 THEN m.date END AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
+               m.text, ${hasAttributedBody ? "CASE WHEN m.text IS NULL OR m.text = '' THEN m.attributedBody END" : "NULL"} AS attributed_body,
+               CAST(CASE WHEN m.date > 0 THEN m.date END AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
                h.id as handle,
-               ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
+               ${chatIdSql(hasChatJoin, hasRecentlyDeleted)} as chat_id
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
@@ -383,7 +420,7 @@ function* mergeByTimeAndId(
 // The `unusable` group is deliberate: SQLite's `NULL > ?` is NULL (falsy), so
 // a plain `WHERE m.date > ?` silently excludes null-date rows from every
 // run — the caller would never even see them to report a diagnostic. Making
-// them visible here lets emitMessageRows() surface a SKIP_RESULT instead of
+// them visible here lets emitMessageRows() report them instead of
 // the row vanishing from the connector's output with no trace. The
 // tradeoff: a null-date row is re-selected (and re-skipped) on every run,
 // since there's no date value to gate it out of a future `since` window —
@@ -392,36 +429,45 @@ export function queryMessageRows(
 	db: DatabaseSync,
 	since: bigint,
 	hasChatJoin: boolean,
+	afterRowid?: bigint,
 ): IterableIterator<MessageRow> {
-	const queries = messageRangeQueries(since);
+	const queries = messageRangeQueries(since, afterRowid);
+	const hasAttributedBody =
+		db
+			.prepare(
+				"SELECT 1 FROM pragma_table_info('message') WHERE name = 'attributedBody'",
+			)
+			.get() !== undefined;
+	const hasRecentlyDeleted = tableExists(db, "chat_recoverable_message_join");
 	const read = (query: MessageRangeQuery) =>
 		db
-			.prepare(messageRowsSql(hasChatJoin, query))
+			.prepare(
+				messageRowsSql(
+					hasChatJoin,
+					query,
+					hasAttributedBody,
+					hasRecentlyDeleted,
+				),
+			)
 			.iterate(...query.params) as IterableIterator<MessageRow>;
 	return (function* () {
 		yield* read(queries.unusable);
+		yield* read(queries.late);
 		yield* mergeByTimeAndId(read(queries.seconds), read(queries.nanoseconds));
 	})();
 }
 
 // One row per (chat, handle) membership pair — NOT one row per message, so
-// group-chat participants don't duplicate the messages stream. `is_from_me`
-// reflects whether the joined handle is ever the message sender in that chat
-// (best-effort local-account marker; the owner's own handle is often absent
-// from chat_handle_join entirely, which callers must treat as "the owner is
-// an implicit participant", not as "this chat has one fewer member").
+// group-chat participants don't duplicate the messages stream.
+// chat_handle_join lists the other people in a chat; the owner is an implicit
+// participant, not a missing one.
 function queryParticipantRows(
 	db: DatabaseSync,
 ): IterableIterator<ParticipantRow> {
 	return db
 		.prepare(
 			`
-        SELECT chj.chat_id as chat_id, h.id as handle,
-               EXISTS(
-                 SELECT 1 FROM message m
-                 JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
-                 WHERE cmj.chat_id = chj.chat_id AND m.handle_id = chj.handle_id AND m.is_from_me = 1
-               ) as is_from_me
+        SELECT chj.chat_id as chat_id, h.id as handle
         FROM chat_handle_join chj
         JOIN handle h ON h.ROWID = chj.handle_id
         ORDER BY chj.chat_id ASC, h.id ASC
@@ -439,9 +485,10 @@ function queryAttachmentRows(
 	db: DatabaseSync,
 	hasChatJoin: boolean,
 ): IterableIterator<AttachmentRow> {
-	const chatIdSelect = hasChatJoin
-		? "cmj.chat_id as chat_id"
-		: "NULL as chat_id";
+	const chatId = chatIdSql(
+		hasChatJoin,
+		tableExists(db, "chat_recoverable_message_join"),
+	);
 	const chatJoin = hasChatJoin
 		? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"
 		: "";
@@ -450,7 +497,7 @@ function queryAttachmentRows(
 			`
         SELECT a.ROWID as rowid, a.filename, a.mime_type, a.total_bytes,
                maj.message_id as message_rowid, m.ROWID as message_id, m.guid as message_guid,
-               ${chatIdSelect}
+               ${chatId} as chat_id
         FROM attachment a
         JOIN message_attachment_join maj ON maj.attachment_id = a.ROWID
         JOIN message m ON m.ROWID = maj.message_id
@@ -462,21 +509,20 @@ function queryAttachmentRows(
 }
 
 async function emitMessageRows({
-	emit,
 	emitRecord,
+	latest,
 	progress,
 	rows,
-	since,
 }: {
-	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
+	latest: bigint;
 	rows: Iterable<MessageRow>;
-	since: bigint;
-}): Promise<bigint | null> {
-	let latestApple = since;
+}): Promise<bigint> {
+	let latestApple = latest;
 	let itemOrdinal = 0;
 	const skippedNullDate = new Set<number>();
+	const unreadableText = new Set<number>();
 	let emitted = 0;
 	let lastProgress = -1;
 	for (const r of rows) {
@@ -494,21 +540,26 @@ async function emitMessageRows({
 			skippedNullDate.add(r.id);
 			continue;
 		}
+		const decoded = r.attributed_body && readAttributedBody(r.attributed_body);
+		if (r.attributed_body && decoded === null) unreadableText.add(r.id);
 		await emitRecord("messages", {
 			id: r.guid || String(r.id),
 			chat_id: r.chat_id ? String(r.chat_id) : null,
 			handle: r.handle ?? null,
 			service: r.service ?? null,
 			is_from_me: Boolean(r.is_from_me),
-			text: r.text ?? null,
+			text: decoded || (r.text ?? null),
 			date: isoDate,
 			date_read: appleDateToIso(r.date_read),
 			has_attachments: Boolean(r.cache_has_attachments),
 		});
 		emitted += 1;
+		// A date in the future (a wrong clock) is no position: until then no edit
+		// of a recent message would be noticed.
 		if (
 			appleDate !== null &&
-			appleDateInNanos(appleDate) > appleDateInNanos(latestApple)
+			appleDateInNanos(appleDate) > appleDateInNanos(latestApple) &&
+			Date.parse(isoDate) <= Date.now()
 		) {
 			latestApple = appleDate;
 		}
@@ -528,16 +579,47 @@ async function emitMessageRows({
 	if (itemOrdinal > 0 && lastProgress !== emitted) {
 		await progress(`Imported ${emitted} messages`, { stream: "messages" });
 	}
-	if (skippedNullDate.size > 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "message_date_unusable",
-			message: `Skipped ${skippedNullDate.size} message(s) with a missing or unusable date; they cannot be placed on the date cursor without fabricating a timestamp.`,
-		});
-		return null;
+	// Only progress. For a SKIP_RESULT the server would drop the position, and
+	// every run would read the whole history again; for a DETAIL_COVERAGE the
+	// local collector stops the run.
+	const undated = skippedNullDate.size;
+	const noText = unreadableText.size;
+	if (noText > 0) {
+		await progress(
+			noText === 1
+				? "Saved 1 message without its text, because the text could not be read"
+				: `Saved ${noText} messages without their text, because the text could not be read`,
+			{ stream: "messages" },
+		);
+	}
+	if (undated > 0) {
+		await progress(
+			`Skipped ${undated} ${undated === 1 ? "message" : "messages"} without a usable date`,
+			{ stream: "messages" },
+		);
 	}
 	return latestApple;
+}
+
+/**
+ * Which messages the rows up to `rowid` are, for the saved position. Another
+ * database can have more rows than the one that the position came from, so the
+ * number alone does not say that its rows were read: the guid must match too.
+ * A changed count means that an undated message got its date (or is gone).
+ */
+function knownRows(
+	db: DatabaseSync,
+	rowid: bigint,
+): { last_guid: string | null; undated: number } {
+	const last = db
+		.prepare("SELECT guid FROM message WHERE ROWID = ?")
+		.get(rowid) as { guid: string | null } | undefined;
+	const { undated } = db
+		.prepare(
+			"SELECT COUNT(*) AS undated FROM message WHERE (date IS NULL OR date <= 0) AND +ROWID <= ?",
+		)
+		.get(rowid) as { undated: number };
+	return { last_guid: last?.guid ?? null, undated };
 }
 
 async function emitParticipantRows({
@@ -557,7 +639,9 @@ async function emitParticipantRows({
 			id: `${r.chat_id}:${r.handle ?? "unknown"}`,
 			chat_id: String(r.chat_id),
 			handle: r.handle ?? null,
-			is_from_me: Boolean(r.is_from_me),
+			// In a message the owner sent, handle_id is the person it went to.
+			// It never says that this person is the owner.
+			is_from_me: false,
 		});
 		emitted += 1;
 	}
@@ -897,7 +981,7 @@ if (isMainModule(import.meta.url)) {
 				join(homedir(), "Library/Messages/chat.db");
 			if (!existsSync(dbPath)) {
 				throw new Error(
-					"imessage_db_not_found: configured message database is missing or unreadable. Set IMESSAGE_DB_PATH when running outside the default macOS location.",
+					"imessage_db_not_found: the Messages database is missing or cannot be read. On this Mac, allow Full Disk Access for this app in System Settings > Privacy & Security. To read a copy of the database, set IMESSAGE_DB_PATH.",
 				);
 			}
 
@@ -907,11 +991,23 @@ if (isMainModule(import.meta.url)) {
 				(hasChatJoin ??= tableExists(db, "chat_message_join"));
 
 			if (requested.has("messages")) {
-				const messagesState = (state.messages ?? {}) as {
-					last_apple_date?: string | number;
-				};
-				// Unsafe legacy numeric cursors cannot identify an exact checkpoint; replay by stable ID.
-				const since = parseAppleInteger(messagesState.last_apple_date) ?? 0n;
+				const saved = state.messages as
+					| (ReadSince & {
+							last_apple_date?: string | number;
+							last_guid?: string | null;
+							last_rowid?: string;
+							undated?: number;
+					  })
+					| undefined;
+				const plan = planRead(
+					saved,
+					requested.get("messages")?.time_range?.since,
+				);
+				if (plan.readAgain) {
+					await progress(plan.readAgain, { stream: "messages" });
+				}
+				const latest = parseAppleInteger(plan.prior?.last_apple_date);
+				const lastRowid = parseAppleInteger(plan.prior?.last_rowid);
 				connectorDiagnostic("imessage", "stage_progress", {
 					phase: "index",
 					pass: "index",
@@ -925,9 +1021,37 @@ if (isMainModule(import.meta.url)) {
 				// Row iteration is lazy: query errors surface while stepping the iterator,
 				// so the emit loop runs inside the failure boundary that maps any query
 				// failure to `imessage_db_query_failed` (and leaves STATE unemitted).
-				let latestApple: bigint | null;
+				let latestApple: bigint;
+				let newestRowid: bigint;
+				let known: ReturnType<typeof knownRows>;
 				try {
-					const rows = queryMessageRows(db, since, canReadConversationLinks());
+					// Read before the rows: a row that is added meanwhile stays new.
+					newestRowid =
+						parseAppleInteger(
+							db
+								.prepare(
+									"SELECT CAST(MAX(ROWID) AS TEXT) AS newest FROM message",
+								)
+								.get()?.newest,
+						) ?? 0n;
+					known = knownRows(db, newestRowid);
+					// Without a full position, in another database, or when an undated
+					// message got its date, read everything again; the ids are stable.
+					const before = lastRowid !== null && knownRows(db, lastRowid);
+					const resume =
+						latest !== null &&
+						lastRowid !== null &&
+						before &&
+						before.last_guid === plan.prior?.last_guid &&
+						before.undated === plan.prior?.undated;
+					const rows = resume
+						? queryMessageRows(
+								db,
+								appleDateInNanos(latest) - REREAD_WINDOW_NANOS,
+								canReadConversationLinks(),
+								lastRowid,
+							)
+						: queryMessageRows(db, 0n, canReadConversationLinks());
 					connectorDiagnostic("imessage", "stage_progress", {
 						phase: "emit",
 						pass: "emit",
@@ -938,11 +1062,10 @@ if (isMainModule(import.meta.url)) {
 						stream: "messages",
 					});
 					latestApple = await emitMessageRows({
-						emit,
 						emitRecord,
 						progress,
 						rows,
-						since,
+						latest: latest ?? 0n,
 					});
 				} catch (err: unknown) {
 					const msg = err instanceof Error ? err.message : String(err);
@@ -951,11 +1074,16 @@ if (isMainModule(import.meta.url)) {
 
 				// Rows read without their conversation link carry a null chat_id. The
 				// cursor stays put so a later run, with the table back, re-reads them.
-				if (latestApple !== null && canReadConversationLinks()) {
+				if (canReadConversationLinks()) {
 					await emit({
 						type: "STATE",
 						stream: "messages",
-						cursor: { last_apple_date: latestApple.toString() },
+						cursor: {
+							last_apple_date: latestApple.toString(),
+							last_rowid: newestRowid.toString(),
+							...known,
+							...plan.finished,
+						},
 					});
 				}
 			}
