@@ -754,7 +754,10 @@ async function emitPhotos(
 		}
 
 		const { record, retryableUpload, ownerActionUpload, sizeRefused } = result;
-		if (result.hasDetails) {
+		// A record that breaks a limit is refused, so its details aren't stored.
+		const detailsAccepted =
+			result.hasDetails && validateRecord(stream, { ...record }).ok;
+		if (detailsAccepted) {
 			idsWithDetails.add(record.id);
 		} else if (idsWithDetails.has(record.id)) {
 			continue;
@@ -768,7 +771,7 @@ async function emitPhotos(
 		if (result.detailsDamaged) damagedDetails += 1;
 		// A record outside the person's selection is not stored.
 		if (
-			result.hasDetails &&
+			detailsAccepted &&
 			ctx.isRecordSelected?.(stream, { ...record }) !== false
 		) {
 			storedWithDetails.add(record.id);
@@ -932,30 +935,27 @@ async function collectPhotos(
 		savedLatest,
 		storedWithDetails,
 	);
+	// Told as progress, not as a skip: importing again can't change either, and a
+	// skip makes the host drop this stream's STATE with `ids_with_details`.
 	if (unsupportedCount > 0) {
 		const types = Object.entries(unsupportedTypes)
 			.sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
 			.map(([type, count]) => `${type} (${count})`)
 			.join(", ");
 		await emit({
-			type: "SKIP_RESULT",
+			type: "PROGRESS",
 			stream,
-			reason: "photo_file_type_unsupported",
 			message:
 				unsupportedCount === 1
 					? `1 file in your Google Photos export was not imported because its type is not supported: ${types}.`
 					: `${unsupportedCount} files in your Google Photos export were not imported because their type is not supported: ${types}.`,
-			diagnostics: { file_types: unsupportedTypes },
 		});
 	}
 	if (damagedDetails > 0) {
 		await emit({
-			type: "SKIP_RESULT",
+			type: "PROGRESS",
 			stream,
-			reason: "photo_details_damaged",
-			message:
-				"Some photos or videos were imported without their date taken, place and description, because the file with these details is damaged. Download the export again.",
-			diagnostics: { damaged_details_count: damagedDetails },
+			message: `${damagedDetails} ${damagedDetails === 1 ? "photo or video was" : "photos or videos were"} imported without date taken, place and description, because the file with these details is damaged. Download the export again.`,
 		});
 	}
 	const pendingPhotoIds = [...new Set(sizeRefusedIds)].sort();

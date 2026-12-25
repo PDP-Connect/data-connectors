@@ -266,16 +266,11 @@ test("iPhone, raw and older video types are imported, and the rest is named with
 		const { messages, photos } = await runPhotosImport(importRoot);
 
 		assert.deepEqual(photos.map(({ filename }) => filename).sort(), imported);
-		const skip = skipResults(messages).find(
-			({ reason }) => reason === "photo_file_type_unsupported",
+		assert.ok(
+			progressMessages(messages, "photos").includes(
+				"5 files in your Google Photos export were not imported because their type is not supported: mp (2), other (2), txt (1).",
+			),
 		);
-		assert.equal(
-			skip?.message,
-			"5 files in your Google Photos export were not imported because their type is not supported: mp (2), other (2), txt (1).",
-		);
-		assert.deepEqual(skip?.diagnostics, {
-			file_types: { mp: 2, other: 2, txt: 1 },
-		});
 		assert.doesNotMatch(JSON.stringify(messages), /private/);
 		assert.ok(
 			messages.some((m) => m.type === "STATE" && m.stream === "photos"),
@@ -458,7 +453,12 @@ test("an unreadable photo sidecar preserves the photo and uses its file timestam
 
 		assert.deepEqual(
 			skipResults(messages).map(({ reason }) => reason),
-			["blob_upload_unavailable", "photo_details_damaged"],
+			["blob_upload_unavailable"],
+		);
+		assert.ok(
+			progressMessages(messages, "photos").includes(
+				"1 photo or video was imported without date taken, place and description, because the file with these details is damaged. Download the export again.",
+			),
 		);
 		assert.equal(photos.length, 1);
 		assert.equal(photos[0]?.filename, "sample.jpg");
@@ -753,6 +753,100 @@ test("a later export with only the album copy keeps the photo's date, place and 
 		// Without a record of its details the copy is all there is.
 		await writePhoto(importRoot, ["Trip"]);
 		assert.equal((await run()).photos.length, 1);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+/** The DataConnect server saves no STATE of a stream that sent a skip without `continuation`. */
+const savedByServer = (
+	messages: readonly EmittedMessage[],
+): Record<string, unknown> | undefined =>
+	skipResults(messages).some(
+		(skip) => skip.stream === "photos" && !("continuation" in skip),
+	)
+		? undefined
+		: photosCursor(messages);
+
+test("a file that can't be imported or a damaged details file doesn't lose the saved details", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-kept-list-"));
+	const run = (state?: Record<string, unknown>) =>
+		withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						mime_type: "image/jpeg",
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const { messages } = await runTakeoutImport(
+					importRoot,
+					["photos"],
+					{ PDPP_BLOB_UPLOAD_TOKEN: "test-token", PDPP_RS_URL: baseUrl },
+					state && { photos: state },
+				);
+				return {
+					photos: records(messages, "photos"),
+					saved: savedByServer(messages),
+				};
+			},
+		);
+	const addOther = async (folder: string, name: string, body: string) => {
+		await writeFile(join(importRoot, "Photos", folder, name), body);
+	};
+	try {
+		await writePhoto(importRoot, ["Photos from 2020"], ["Photos from 2020"]);
+		await addOther("Photos from 2020", "notes.txt", "not a photo");
+		await addOther("Photos from 2020", "IMG_0077.jpg", "another photo");
+		await addOther("Photos from 2020", "IMG_0077.jpg.json", '{"title":');
+		const first = await run();
+		assert.equal(first.photos.length, 2);
+		const id = first.photos.find((p) => p.description === "At the lake")?.id;
+		assert.ok(id);
+		assert.deepEqual(first.saved?.ids_with_details, [id]);
+
+		await writePhoto(importRoot, ["Trip"]);
+		await addOther("Trip", "notes.txt", "not a photo");
+		const albumOnly = await run(first.saved);
+		assert.deepEqual(albumOnly.photos, []);
+		assert.deepEqual(albumOnly.saved?.ids_with_details, [id]);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("a photo whose details are refused isn't remembered as stored with details", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-refused-"));
+	try {
+		await writePhoto(importRoot, ["Photos from 2020", "Trip"]);
+		await writeFile(
+			join(importRoot, "Photos", "Photos from 2020", "IMG_0042.jpg.json"),
+			JSON.stringify({
+				title: "IMG_0042.jpg",
+				description: "a".repeat(4001),
+				photoTakenTime: { timestamp: "1593590400" },
+			}),
+		);
+		const { messages, photos } = await runPhotosImport(importRoot);
+		assert.ok(
+			skipResults(messages).some(
+				({ reason }) => reason === "shape_check_failed",
+			),
+		);
+		// The album copy is all that can be stored.
+		assert.deepEqual(
+			photos.map(({ description }) => description),
+			[null],
+		);
+		assert.equal(photosCursor(messages)?.ids_with_details, undefined);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}
