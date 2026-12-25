@@ -10,7 +10,7 @@
  */
 
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
 	appendFile,
 	chmod,
@@ -22,14 +22,16 @@ import {
 	rename,
 	rm,
 	stat,
+	symlink,
 	truncate,
 	utimes,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { basename, dirname, join } from "node:path";
+import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { canonicalJson } from "@pdpp/collector-runtime";
 import { connectorEntrypoint } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
@@ -114,6 +116,34 @@ async function add(path: string, text: string): Promise<void> {
 	await utimes(path, later, later);
 }
 
+/** Put `to` in the place of `from`, with the same modification time. */
+async function convert(
+	from: string,
+	to: string,
+	change: (bytes: Buffer) => Buffer,
+): Promise<void> {
+	const { atime, mtime } = await stat(from);
+	await writeFile(to, change(await readFile(from)));
+	await utimes(to, atime, mtime);
+	await rm(from);
+}
+
+const compress = (path: string) =>
+	convert(path, `${path}.zst`, (bytes) => zstdCompressSync(bytes));
+const unpack = (path: string) =>
+	convert(`${path}.zst`, path, (bytes) => zstdDecompressSync(bytes));
+
+/** Every transcript, by its plain path, in the form with this suffix. */
+async function transcripts(home: string, suffix = ""): Promise<string[]> {
+	const root = join(home, "projects");
+	return (await readdir(root, { recursive: true }))
+		.filter((name) => name.endsWith(`.jsonl${suffix}`))
+		.map((name) => join(root, name.slice(0, name.length - suffix.length)));
+}
+
+const compressAll = async (home: string) =>
+	Promise.all((await transcripts(home)).map(compress));
+
 const S = (n: number): string =>
 	`${String(n).repeat(8)}-0000-4000-8000-000000000000`;
 
@@ -184,6 +214,7 @@ async function run(
 	history: History,
 	state?: State,
 	limits: { bytes?: number; records?: number } = {},
+	env: Record<string, string> = {},
 ) {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: join(import.meta.dirname, "../.."),
@@ -197,6 +228,7 @@ async function run(
 			...(limits.records
 				? { PDPP_CLAUDE_CODE_RUN_LIMIT_RECORDS: String(limits.records) }
 				: {}),
+			...env,
 		},
 		start: {
 			scope: { streams: STREAMS.map((name) => ({ name })) },
@@ -211,6 +243,8 @@ async function run(
 	const deferred = new Set<string>();
 	const progress: string[] = [];
 	const skips: string[] = [];
+	/** What a person reads about files that could not be read. */
+	const notices = new Set<string>();
 	for (const message of result.messages) {
 		if (message.type === "RECORD") {
 			const key = `${message.stream}:${String(message.key)}`;
@@ -225,6 +259,7 @@ async function run(
 			if ("continuation" in message && message.continuation)
 				deferred.add(message.stream);
 			else skips.push(`${message.stream}:${message.reason}`);
+			if (message.reason === "source_read_error") notices.add(message.message);
 		}
 	}
 	const telemetry = JSON.parse(
@@ -232,6 +267,7 @@ async function run(
 	) as Record<string, number>;
 	return {
 		deferred,
+		notices: [...notices],
 		progress,
 		records,
 		sent,
@@ -258,7 +294,12 @@ function position(history: History, state: State): Record<string, string> {
 			source_gaps: unknown;
 		};
 		for (const [path, cursor] of Object.entries(saved.file_cursors)) {
-			const { observed_ctime_ms, observed_ino, ...known } = cursor;
+			const {
+				observed_compressed_bytes,
+				observed_ctime_ms,
+				observed_ino,
+				...known
+			} = cursor;
 			out[`${stream} ${path.replace(history.home, "")}`] = digest(
 				history,
 				known,
@@ -304,13 +345,23 @@ const CHANGES: Record<string, (files: History["files"]) => Promise<void>> = {
 	"one of two files of a session deleted": (files) => rm(files.mixed),
 };
 
-test("the same records and positions as 0.3.48 after every kind of change", async (t) => {
+for (const compressed of [false, true])
+	test(`the same records and positions as 0.3.48 after every kind of change${compressed ? ", with each file compressed before it is read" : ""}`, (t) =>
+		assertEquivalence(t, compressed));
+
+async function assertEquivalence(
+	t: TestContext,
+	compressed: boolean,
+): Promise<void> {
 	const history = await makeHistory("claude-equivalence-");
 	t.after(() => rm(history.home, { recursive: true, force: true }));
 	const seen: Record<string, unknown> = {};
 	let state: State | undefined;
 	for (const [name, change] of Object.entries(CHANGES)) {
+		for (const path of await transcripts(history.home, ".zst"))
+			await unpack(path);
 		await change(history.files);
+		if (compressed) await compressAll(history.home);
 		// So that the next run may trust the change times this one saves.
 		await delay(SETTLE_MS);
 		const before = state;
@@ -331,11 +382,233 @@ test("the same records and positions as 0.3.48 after every kind of change", asyn
 			assert.deepEqual(again.records, result.records);
 		}
 	}
-	if (process.env.RECORD_SCAN_FIXTURE) {
+	if (process.env.RECORD_SCAN_FIXTURE && !compressed) {
 		await writeFile(FIXTURE, `${JSON.stringify(seen, null, "\t")}\n`);
 		return;
 	}
 	assert.deepEqual(seen, JSON.parse(await readFile(FIXTURE, "utf8")));
+}
+
+test("files compressed after they were read send nothing, and are unpacked once", async (t) => {
+	const history = await makeHistory("claude-compressed-");
+	t.after(() => rm(history.home, { recursive: true, force: true }));
+	await delay(SETTLE_MS);
+	const plain = await run(history);
+	await compressAll(history.home);
+	await delay(SETTLE_MS);
+	const first = await run(history, plain.state);
+	assert.deepEqual(first.sent, []);
+	assert.deepEqual(first.skips, plain.skips);
+	assert.ok(first.telemetry.prefix_bytes_hashed);
+	assert.deepEqual(
+		position(history, first.state),
+		position(history, plain.state),
+	);
+	const second = await run(history, first.state);
+	assert.deepEqual(second.sent, []);
+	assert.equal(second.telemetry.prefix_bytes_hashed, 0);
+	assert.equal(second.telemetry.tail_bytes_parsed, 0);
+
+	// Claude Code unpacks a session to go on with it.
+	await unpack(history.files.shared);
+	await appendFile(history.files.shared, line(S(3), "shared-later", 30));
+	const resumed = await run(history, second.state);
+	const [key] = resumed.sent.filter((sent) => sent.startsWith("messages:"));
+	assert.equal(key, `messages:${uuidOf("shared-later")}`);
+	const full = await run(history);
+	for (const sent of resumed.sent)
+		assert.equal(resumed.records[sent], full.records[sent]);
+	assert.equal(resumed.sent.length, 2, "the message and its session");
+});
+
+test("sessions that an older version dropped when they were compressed come back whole", async (t) => {
+	const history = await makeHistory("claude-dropped-");
+	t.after(() => rm(history.home, { recursive: true, force: true }));
+	const { mixed, quiet } = history.files;
+	await delay(SETTLE_MS);
+	const plain = await run(history);
+
+	// An older version does not list a compressed file: to it, the file is gone.
+	const away = join(history.home, "away");
+	await mkdir(away);
+	for (const path of [mixed, quiet]) {
+		await compress(path);
+		await rename(`${path}.zst`, join(away, basename(path)));
+	}
+	const dropped = await run(history, plain.state);
+	const positions = (state: State, stream: string) =>
+		(state[stream] as unknown as SavedPosition).file_cursors;
+	for (const path of [mixed, quiet]) {
+		assert.equal(positions(dropped.state, "sessions")[path], undefined);
+		assert.equal(positions(dropped.state, "messages")[path], undefined);
+		await rename(join(away, basename(path)), `${path}.zst`);
+	}
+	await delay(SETTLE_MS);
+
+	const back = await run(history, dropped.state);
+	// Session 3 also has lines in a file that stayed plain.
+	for (const session of [S(3), S(4), S(7)])
+		assert.equal(
+			back.records[`sessions:${session}`],
+			plain.records[`sessions:${session}`],
+		);
+	assert.equal(
+		back.sent.filter((key) => key.startsWith("messages:")).length,
+		48,
+		"40 messages of one file and 8 of the other",
+	);
+	for (const key of back.sent)
+		assert.equal(back.records[key], plain.records[key]);
+	assert.deepEqual(
+		position(history, back.state),
+		position(history, plain.state),
+	);
+	const next = await run(history, back.state);
+	assert.deepEqual(next.sent, []);
+	assert.equal(next.telemetry.prefix_bytes_hashed, 0);
+	assert.equal(next.telemetry.tail_bytes_parsed, 0);
+});
+
+test("a compressed history is read in parts, by its plain size", async (t) => {
+	const history = await makeHistory("claude-compressed-parts-");
+	t.after(() => rm(history.home, { recursive: true, force: true }));
+	await compressAll(history.home);
+	await delay(SETTLE_MS);
+	const whole = await run(history);
+	let bytes = 0;
+	for (const path of await transcripts(history.home, ".zst"))
+		bytes += (await stat(`${path}.zst`)).size;
+	const collected: Record<string, string> = {};
+	let state: State | undefined;
+	let runs = 0;
+	for (let more = true; more; runs += 1) {
+		assert.ok(runs < 20, "every run must get further");
+		const part = await run(history, state, { bytes });
+		Object.assign(collected, part.records);
+		state = part.state;
+		more = part.deferred.size > 0;
+	}
+	assert.ok(runs > 1, "the compressed sizes together are within the limit");
+	assert.deepEqual(sorted(collected), sorted(whole.records));
+	assert.deepEqual((await run(history, state)).sent, []);
+});
+
+test("a cut-off compressed file is reported, and changes nothing until it is whole", async (t) => {
+	const history = await makeHistory("claude-cut-");
+	t.after(() => rm(history.home, { recursive: true, force: true }));
+	// More than one block, and hardly compressible: a part of it has whole lines.
+	const { quiet } = history.files;
+	const text = Array.from({ length: 60 }, (_, i) =>
+		line(S(7), `long-${i}`, i, {
+			message: { role: "user", content: randomBytes(4_000).toString("hex") },
+		}),
+	).join("");
+	await put(quiet, text);
+	const never = await makeHistory("claude-cut-never-");
+	t.after(() => rm(never.home, { recursive: true, force: true }));
+	await put(never.files.quiet, text);
+	await delay(SETTLE_MS);
+	const plain = await run(history);
+
+	const readError = ["attachments", "messages", "sessions"].map(
+		(stream) => `${stream}:source_read_error`,
+	);
+	const errorsOf = (skips: string[]) =>
+		skips.filter((skip) => skip.endsWith(":source_read_error"));
+	for (const [{ files, home }, before] of [
+		[history, plain.state],
+		[never, undefined],
+	] as const) {
+		const current = { files, home };
+		await compress(files.quiet);
+		const whole = await readFile(`${files.quiet}.zst`);
+		await writeFile(
+			`${files.quiet}.zst`,
+			whole.subarray(0, Math.floor(whole.length / 2)),
+		);
+		await delay(SETTLE_MS);
+		const cut = await run(current, before);
+		assert.deepEqual(errorsOf(cut.skips), readError);
+		assert.equal(cut.records[`sessions:${S(7)}`], undefined);
+		assert.equal(cut.records[`messages:${uuidOf("long-0")}`], undefined);
+		if (before) {
+			const saved = (state: State) =>
+				(state.messages as unknown as SavedPosition).file_cursors[files.quiet];
+			assert.deepEqual(cut.sent, []);
+			assert.deepEqual(saved(cut.state), saved(before));
+		}
+		const again = await run(current, cut.state);
+		assert.deepEqual(again.sent, []);
+
+		await writeFile(`${files.quiet}.zst`, whole);
+		await utimes(`${files.quiet}.zst`, FIXED_TIME, FIXED_TIME);
+		const healed = await run(current, again.state);
+		assert.deepEqual(errorsOf(healed.skips), []);
+		if (before) assert.deepEqual(healed.sent, []);
+		for (const key of [`sessions:${S(7)}`, `messages:${uuidOf("long-59")}`])
+			assert.equal(
+				before ? undefined : plain.records[key],
+				healed.records[key],
+			);
+	}
+});
+
+test("the plain file wins beside a compressed one, and a link hides neither", async (t) => {
+	const history = await makeHistory("claude-both-");
+	t.after(() => rm(history.home, { recursive: true, force: true }));
+	const { agent, grows, quiet } = history.files;
+	await delay(SETTLE_MS);
+	const plain = await run(history);
+	for (const path of [agent, grows])
+		await writeFile(
+			`${path}.zst`,
+			zstdCompressSync(line(S(1), "left-over", 50)),
+		);
+	assert.deepEqual((await run(history, plain.state)).sent, []);
+
+	for (const path of [
+		join(dirname(quiet), "linked.jsonl"),
+		join(dirname(agent), "linked.jsonl"),
+	]) {
+		await symlink(quiet, path);
+		await writeFile(
+			`${path}.zst`,
+			zstdCompressSync(line(S(9), "beside-a-link", 50)),
+		);
+	}
+	const linked = await run(history, plain.state);
+	assert.deepEqual(linked.sent, []);
+	assert.ok(linked.skips.length > plain.skips.length, "the links are reported");
+});
+
+test("without zstd in Node.js the notice says so, and plain files are read", async (t) => {
+	const history = await makeHistory("claude-old-node-");
+	t.after(() => rm(history.home, { recursive: true, force: true }));
+	await compress(history.files.quiet);
+	// The reader of compressed files gets a `node:zlib` with nothing in it.
+	const withoutZstd = encodeURIComponent(`
+		import { registerHooks } from "node:module";
+		registerHooks({
+			resolve: (name, context, next) =>
+				name === "node:zlib" && context.parentURL?.includes("/zstd-file.ts")
+					? { shortCircuit: true, url: "data:text/javascript,export{}" }
+					: next(name, context),
+		});
+	`);
+	const old = await run(
+		history,
+		undefined,
+		{},
+		{ NODE_OPTIONS: `--import=data:text/javascript,${withoutZstd}` },
+	);
+	assert.ok(old.records[`sessions:${S(1)}`]);
+	assert.equal(old.records[`sessions:${S(7)}`], undefined);
+	assert.deepEqual(old.notices, [
+		"A compressed Claude Code session was not read, because that needs Node.js 22.15 or newer; other sessions continue",
+	]);
+	const later = await run(history, old.state);
+	assert.ok(later.records[`sessions:${S(7)}`]);
+	assert.deepEqual(later.notices, []);
 });
 
 test("unchanged files are not read, and a grown file is proven once", async (t) => {
@@ -479,6 +752,37 @@ test("a damaged file that was moved is counted once", async (t) => {
 		summaries(await run(history, alone.state)),
 		summaries(await run(history)),
 	);
+});
+
+test("a damaged file that was moved and compressed is counted once", async (t) => {
+	const history = await makeHistory("claude-moved-compressed-");
+	t.after(() => rm(history.home, { recursive: true, force: true }));
+	const { broken } = history.files;
+	const summaries = (result: { state: State }) =>
+		(result.state.sessions as { session_aggregates: Record<string, unknown> })
+			.session_aggregates;
+	await delay(SETTLE_MS);
+	const first = await run(history);
+
+	// Its saved gap stays with it, and is reported on every run.
+	await compress(broken);
+	const inPlace = await run(history, first.state);
+	assert.deepEqual(inPlace.sent, []);
+	assert.deepEqual(inPlace.skips, first.skips);
+
+	const beta = dirname(broken);
+	await rename(beta, join(dirname(beta), "-work-gamma"));
+	await compressAll(history.home);
+	for (const { state } of [first, inPlace]) {
+		const moved = await run(history, state);
+		assert.deepEqual(summaries(moved), summaries(await run(history)));
+		assert.deepEqual(
+			(moved.state.sessions as { stale_session_ids: string[] })
+				.stale_session_ids,
+			[],
+		);
+		assert.deepEqual((await run(history, moved.state)).sent, []);
+	}
 });
 
 test("a copy does not repair a damaged file in a folder that cannot be read", {

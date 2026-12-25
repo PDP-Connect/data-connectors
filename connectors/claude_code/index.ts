@@ -7,6 +7,8 @@
  *
  * Parses ~/.claude/projects/<encoded-project-path>/*.jsonl — Claude Code's
  * on-disk session transcripts. No auth required; runs against local files.
+ * A transcript can also be stored compressed, as `.jsonl.zst`; it is the same
+ * transcript, so it keeps the path, position and keys of the plain file.
  *
  * Streams:
  *   sessions        — one record per session (derived from grouping jsonl lines by sessionId)
@@ -28,9 +30,9 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream, type Dirent, type Stats, statSync } from "node:fs";
-import { lstat, open, readdir, readlink, stat } from "node:fs/promises";
+import { lstat, readdir, readlink, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface as createFileReader } from "node:readline";
 import { canonicalJson } from "@pdpp/collector-runtime";
 import { isMainModule } from "@pdpp/connector-protocol";
@@ -70,6 +72,13 @@ import {
 	scanLocalJsonl,
 } from "../../packages/polyfill-connectors/src/local-jsonl-cursor.ts";
 import {
+	openLocalJsonl,
+	plainJsonlBytes,
+	plainJsonlName,
+	selectJsonlFiles,
+	statStoredJsonl,
+} from "../../packages/polyfill-connectors/src/local-jsonl-file.ts";
+import {
 	buildLocalSourceInventory,
 	type KnownLocalStore,
 	listDirectoryInventory,
@@ -78,6 +87,7 @@ import {
 } from "../../packages/polyfill-connectors/src/local-source-inventory.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
+import { ZSTD_UNAVAILABLE } from "../../packages/polyfill-connectors/src/zstd-file.ts";
 import {
 	ATTACHMENT_PREVIEW_CHARS,
 	applyProjectDirScope,
@@ -1522,21 +1532,35 @@ function isWorkflowJournal(path: string): boolean {
 	return basename(path) === "journal.jsonl";
 }
 
+/** A link that stands for a transcript, plain or compressed, or for its folder. */
+function isTranscriptLink(entry: Dirent): boolean {
+	return (
+		entry.isSymbolicLink() &&
+		(plainJsonlName(entry.name) !== undefined ||
+			SESSION_DIR_PREFIX_RE.test(entry.name))
+	);
+}
+
 async function readSubagentFiles(
 	subagentsDir: string,
 	onDirectoryError?: DirectoryReadFailure,
 	onSymlink?: SymlinkSkipped,
 ): Promise<string[]> {
+	const links = new Set<string>();
 	const files = await readFilesRecursively(
 		subagentsDir,
-		(ent) =>
-			ent.isFile() &&
-			ent.name.endsWith(".jsonl") &&
-			!isWorkflowJournal(ent.name),
+		(ent) => ent.isFile() && plainJsonlName(ent.name) !== undefined,
 		onDirectoryError,
-		onSymlink ?? (async () => {}),
+		async (path) => {
+			links.add(relative(subagentsDir, path));
+			await onSymlink?.(path);
+		},
 	);
-	return files.map((file) => file.relPath);
+	// A transcript stored in both forms is one; one beside a link is the link's.
+	const plain = files.map(({ relPath }) => plainJsonlName(relPath) as string);
+	return [...new Set(plain)].filter(
+		(relPath) => !(links.has(relPath) || isWorkflowJournal(relPath)),
+	);
 }
 
 async function processSessionDir(
@@ -1594,10 +1618,7 @@ async function scanProjectDir(
 		return;
 	}
 	for (const entry of entries)
-		if (
-			entry.isSymbolicLink() &&
-			(entry.name.endsWith(".jsonl") || SESSION_DIR_PREFIX_RE.test(entry.name))
-		)
+		if (isTranscriptLink(entry))
 			await args.onSymlink?.(join(projectPath, entry.name));
 	if (
 		args.requested.has("memory_notes") &&
@@ -2258,20 +2279,16 @@ export async function discoverClaudeJsonlSources(
 			continue;
 		}
 		for (const entry of entries)
-			if (
-				entry.isSymbolicLink() &&
-				(entry.name.endsWith(".jsonl") ||
-					SESSION_DIR_PREFIX_RE.test(entry.name))
-			) {
+			if (isTranscriptLink(entry)) {
 				directoryFailed = true;
 				await reportSkippedSymlink?.(join(projectPath, entry.name));
 			}
-		for (const entry of entries
-			.filter((item) => item.isFile() && item.name.endsWith(".jsonl"))
-			.sort((a, b) => a.name.localeCompare(b.name))) {
+		for (const name of selectJsonlFiles(entries).sort((a, b) =>
+			a.localeCompare(b),
+		)) {
 			sources.push({
 				forcedSessionId: null,
-				path: join(projectPath, entry.name),
+				path: join(projectPath, name),
 				projectDir,
 			});
 		}
@@ -2460,9 +2477,12 @@ async function scanSessionSource(input: {
 	};
 }
 
-function hasInode(path: string, inode: number | undefined): boolean {
+async function hasInode(
+	path: string,
+	inode: number | undefined,
+): Promise<boolean> {
 	try {
-		return inode !== undefined && statSync(path).ino === inode;
+		return inode !== undefined && (await statStoredJsonl(path)).ino === inode;
 	} catch {
 		return false;
 	}
@@ -2472,12 +2492,22 @@ async function startsWithLinesOf(
 	path: string,
 	cursor: LocalJsonlPhysicalCursorV1,
 ): Promise<boolean> {
+	const end = cursor.committed_offset_bytes;
 	const hash = createHash("sha256");
+	const buffer = Buffer.allocUnsafe(REPLAY_READ_CHUNK_BYTES);
 	try {
-		const lines = createReadStream(path, {
-			end: cursor.committed_offset_bytes - 1,
-		});
-		for await (const chunk of lines) hash.update(chunk);
+		const file = await openLocalJsonl(path);
+		try {
+			for (let position = 0; position < end; ) {
+				const length = Math.min(buffer.length, end - position);
+				const { bytesRead } = await file.read(buffer, 0, length, position);
+				if (bytesRead === 0) return false;
+				hash.update(buffer.subarray(0, bytesRead));
+				position += bytesRead;
+			}
+		} finally {
+			await file.close();
+		}
 	} catch {
 		return false;
 	}
@@ -2503,7 +2533,7 @@ async function wasMoved(
 		if (
 			(cursor.observed_ino === undefined ||
 				basename(source.path) === name ||
-				hasInode(source.path, cursor.observed_ino)) &&
+				(await hasInode(source.path, cursor.observed_ino))) &&
 			(await startsWithLinesOf(source.path, cursor))
 		)
 			return true;
@@ -2526,14 +2556,15 @@ const RUN_LIMIT_BYTES =
 const RUN_LIMIT_RECORDS =
 	Number(process.env.PDPP_CLAUDE_CODE_RUN_LIMIT_RECORDS) || 500_000;
 
-/** A file that cannot be looked at is left out; its scan reports why. */
-function readFileSizes(
+/** Plain bytes. A file that cannot be looked at is left out; its scan reports why. */
+async function readFileSizes(
 	sources: readonly ClaudeJsonlSource[],
-): Map<string, number> {
+	savedPosition: (path: string) => LocalJsonlPhysicalCursorV1 | undefined,
+): Promise<Map<string, number>> {
 	const sizes = new Map<string, number>();
 	for (const { path } of sources) {
 		try {
-			sizes.set(path, statSync(path).size);
+			sizes.set(path, await plainJsonlBytes(path, savedPosition(path)));
 		} catch {
 			// Reported by the scan of this file.
 		}
@@ -2887,7 +2918,7 @@ async function replayCommittedPrefix(input: {
 	};
 
 	const handle = await readSource(source.path, "open", () =>
-		open(source.path, "r"),
+		openLocalJsonl(source.path),
 	);
 	let failed = false;
 	try {
@@ -2945,7 +2976,7 @@ async function replayCommittedPrefix(input: {
 			handle.stat(),
 		);
 		const afterPath = await readSource(source.path, "stat", () =>
-			stat(source.path),
+			handle.statPath(),
 		);
 		if (
 			replayed !== cursor.committed_prefix_sha256 ||
@@ -3550,7 +3581,9 @@ if (isMainModule(import.meta.url)) {
 								stream,
 								reason: "source_read_error",
 								message:
-									"Claude Code could not read a transcript; its prior cursor is retained for retry",
+									gap.error_code === ZSTD_UNAVAILABLE
+										? "A compressed Claude Code session was not read, because that needs Node.js 22.15 or newer; other sessions continue"
+										: "Claude Code could not read a transcript; its prior cursor is retained for retry",
 								diagnostics: { ...gap },
 							});
 					}
@@ -3946,7 +3979,10 @@ if (isMainModule(import.meta.url)) {
 						  }
 						| undefined;
 
-					const fileSizes = readFileSizes(sources);
+					const fileSizes = await readFileSizes(
+						sources,
+						(path) => priorSessionCursors[path] ?? priorChildCursors[path],
+					);
 					let sessionsDeferred = false;
 					// New files whose session is not summarised in this run: their
 					// records wait too, so that a session comes before its messages.
