@@ -476,8 +476,11 @@ test("muse: a clean history budget stop keeps its cursor on the phone", {
 		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
 		assertCleanRun(first);
 		assert.ok(first.streamDone.errors.some((error) => error.errorClass === "partial"));
-		const resume = first.states["muse.conversations"]?.history_resume?.[side];
-		assert.equal(resume?.cursor, 2, "the phone stores the last read history sequence");
+		assert.deepEqual(
+			first.states["muse.conversations"]?.open_history?.[side],
+			{ newest: 2_001, stretches: [{ before: 2, until: null }] },
+			"the phone stores what is still to be read of the chat",
+		);
 		assert.equal(sideMessages(first).length, 2_000);
 
 		fx.useHistorySize(2_002);
@@ -485,7 +488,7 @@ test("muse: a clean history budget stop keeps its cursor on the phone", {
 		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
 		assertCleanRun(second);
 		assert.deepEqual(second.streamDone.errors ?? [], []);
-		assert.equal(second.states["muse.conversations"].history_resume, undefined);
+		assert.equal(second.states["muse.conversations"].open_history, undefined);
 		const tail = sideMessages(second);
 		assert.ok(tail.some((id) => id.endsWith("000000010001")), "reads the oldest source page");
 		assert.ok(tail.some((id) => id.endsWith("000000012002")), "also reads the newly arrived head");
