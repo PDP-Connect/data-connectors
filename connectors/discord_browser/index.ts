@@ -1629,7 +1629,7 @@ export async function collectMessageInventory(
 		await emitDeferred(ctx, options.deferredWork, {
 			saved,
 			waiting,
-			message: `${stop === "rate_limited" ? "Discord asked this sync to slow down" : "Discord stopped answering"} after ${plural(saved, "message", "messages")}, so it ended early. The next sync goes on with the rest.`,
+			message: `${stop === "rate_limited" ? "Discord asked this sync to slow down" : "Discord stopped answering"} after ${plural(saved, "message", "messages")}, so it ended early. The next sync goes on with the rest.${stop === "rate_limited" ? " Better wait a day before you start a Discord sync yourself again." : ""}`,
 		});
 	} else if (stop) {
 		connectorDiagnostic("discord_browser", "run_stopped", { stop });
