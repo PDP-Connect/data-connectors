@@ -107,6 +107,7 @@ import type { CaptureSession } from "../../packages/polyfill-connectors/src/fixt
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	appendNewChildren,
 	classifyListingStatus,
@@ -585,6 +586,38 @@ async function emitOutput(
 }
 
 /**
+ * Reddit gives no time for a save, vote or hide, so a requested date range is
+ * compared with the date of the post or comment itself, and the runtime leaves
+ * out an old post that was saved today. Say how many items that was.
+ */
+async function reportLeftOutByDate(
+	emit: CollectStreamArgs["emit"],
+	output: RedditOutputConfig,
+	scope: RedditOutputScope,
+	items: readonly RedditChild[],
+): Promise<void> {
+	const { resources, time_range: range } = scope;
+	if (!range) {
+		return;
+	}
+	const asked = items
+		.map((c) => output.toRecord(c))
+		.filter((record) => !resources || resources.includes(String(record.id)));
+	const count = asked.filter((record) =>
+		isOutsideTimeRange(range, record.created_utc, "date-time"),
+	).length;
+	if (count > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: output.name,
+			reason: "outside_requested_dates",
+			message: `${count} of the ${asked.length} items Reddit lists were left out: their post or comment was written outside the requested dates. Reddit does not say when you saved, voted on or hid an item.`,
+			diagnostics: { count },
+		});
+	}
+}
+
+/**
  * A walk stopped by MAX_PAGES never observed the end of the inventory, so a
  * full-inventory stream cannot claim success. Report a stream failure for each
  * requested output; the runtime ends the run as failed. Records already
@@ -666,6 +699,7 @@ export async function collectStream(
 	const {
 		capture,
 		delay,
+		emit,
 		emitRecord,
 		fetchPath,
 		onAuthFailed,
@@ -705,6 +739,9 @@ export async function collectStream(
 	if (contentScope) {
 		const items = children;
 		content = await emitOutput(emitRecord, stream, items);
+		if (order === "action") {
+			await reportLeftOutByDate(emit, stream, contentScope, items);
+		}
 		// Counts are offered to runtime selection and validation, before either runs.
 		await progress("Offered Reddit stream records", {
 			stream: stream.name,
@@ -725,6 +762,9 @@ export async function collectStream(
 	let stats: OutputResult | null = null;
 	if (statsOutput && statsScope) {
 		stats = await emitOutput(emitRecord, statsOutput, children);
+		if (order === "action") {
+			await reportLeftOutByDate(emit, statsOutput, statsScope, children);
+		}
 		await progress("Offered Reddit stats records", {
 			stream: statsOutput.name,
 			phase: "emit",
