@@ -713,7 +713,7 @@
 		"manifest": {
 			"connector_key": "polar-flow",
 			"reason_display_messages": {
-				"polar_flow_heart_rate_deferred": "Polar Flow will collect the remaining heart rate samples on a later sync.",
+				"polar_flow_heart_rate_deferred": "The workouts read so far are saved. Later syncs add the heart rate samples still missing, and older training history.",
 				"collection_interrupted": "Polar Flow stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 				"sign_in_required": "Polar Flow needs you to sign in again before this can continue.",
 				"polar_flow_days_deferred": "Polar Flow did not give some of your data. Each missing part is asked for again on later syncs, on three days at most, and then left out.",
