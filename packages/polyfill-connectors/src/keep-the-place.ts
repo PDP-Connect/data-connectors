@@ -203,6 +203,7 @@ export class PlacePart {
 	 * Known entries are sent again too: in a full refresh, and in a full read for
 	 * other limits. Earlier versions noted as sent what the limits had left out,
 	 * so there the connector's memory is not proof that the app has it.
+	 * Not in a first read: nothing was noted before it.
 	 */
 	private readonly again: boolean;
 	private leftOut: boolean;
@@ -224,7 +225,9 @@ export class PlacePart {
 		}
 		this.needsFullRead = needsFullRead(this.saved, this.asked);
 		this.again =
-			this.refresh || this.needsFullRead || this.before.refresh === true;
+			this.refresh ||
+			(this.saved !== undefined && this.needsFullRead) ||
+			this.before.refresh === true;
 		// Dates that nobody here can check may leave something out unseen.
 		this.leftOut =
 			ctx.requested.get(options.stream)?.time_range !== undefined &&

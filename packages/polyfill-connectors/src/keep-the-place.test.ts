@@ -380,6 +380,36 @@ test("a full refresh sends known entries again, once, also in the sync that goes
 	assert.deepEqual(after.sent, []);
 });
 
+// The server calls its first sync a full refresh, and has to: without the mark a
+// person who always refreshes would never see the end of a long first read.
+test("a first read that takes several syncs sends known entries again only if it is a full refresh", async () => {
+	for (const host of HOSTS) {
+		const w = syncs(host);
+		const known = () => false;
+		await w.sync(async (part) => {
+			assert.equal(part.needsFullRead, true);
+			await part.take(note("a"));
+			part.page(1);
+			return refused({ fresh: true, moved: true });
+		});
+		assert.equal(
+			JSON.stringify(w.place()).includes('"refresh"'),
+			host.firstSyncIsFullRefresh,
+		);
+		const next = await w.sync(async (part) => {
+			await part.take(note("a"), known);
+			await part.take(note("b"));
+			part.page(2);
+			return whole({ at: { token: 2 } });
+		});
+		assert.deepEqual(
+			next.sent,
+			host.firstSyncIsFullRefresh ? ["a", "b"] : ["b"],
+			host.name,
+		);
+	}
+});
+
 test("an entry that an earlier version only noted as sent comes with an earlier start date", async () => {
 	const w = syncs(server);
 	const since = (n: number) => ({ limits: { time_range: { since: day(n) } } });
