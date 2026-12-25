@@ -13834,7 +13834,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -13892,7 +13892,10 @@
 						"legacy_bundle_field_aliases": {
 							"refresh_token": "google_owner_account_refresh_token"
 						},
-						"scopes": ["https://www.googleapis.com/auth/calendar.readonly"]
+						"scopes": [
+							"https://www.googleapis.com/auth/calendar.readonly",
+							"https://www.googleapis.com/auth/userinfo.email"
+						]
 					},
 					"human_interaction": ["manual_action"],
 					"proven": {
@@ -14117,7 +14120,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -14175,7 +14178,10 @@
 						"legacy_bundle_field_aliases": {
 							"refresh_token": "google_owner_account_refresh_token"
 						},
-						"scopes": ["https://www.googleapis.com/auth/contacts.readonly"]
+						"scopes": [
+							"https://www.googleapis.com/auth/contacts.readonly",
+							"https://www.googleapis.com/auth/userinfo.email"
+						]
 					},
 					"human_interaction": ["manual_action"],
 					"proven": {
