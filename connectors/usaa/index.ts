@@ -30,7 +30,10 @@ import type {
 	AssistanceRequest,
 } from "@pdpp/connector-protocol/connector-runtime-protocol";
 import type { BrowserContext, Locator, Page } from "playwright";
-import { ensureUsaaSession } from "../../packages/polyfill-connectors/src/auto-login/usaa.ts";
+import {
+	ensureUsaaSession,
+	isUsaaDashboardShown,
+} from "../../packages/polyfill-connectors/src/auto-login/usaa.ts";
 import {
 	attachBodyResponseQueue,
 	type BodyResponseDiagnostics,
@@ -87,6 +90,7 @@ import {
 	buildCreditCardBillingStatsRecord,
 	buildInboxMessageRecord,
 	creditCardId,
+	hasBillingDetails,
 	hasCsvTransactionHeader,
 	hashId,
 	isoDate,
@@ -272,6 +276,8 @@ export interface EmitDeps {
 	 * A reached account emits recovery for its supplied gap id; this prevents a
 	 * successful later export from leaving the durable gap pending forever. */
 	servedAccountTransactionGaps?: ReadonlyMap<string, string>;
+	/** The period each of those gaps is about, by account. */
+	servedAccountTransactionWindows?: ReadonlyMap<string, PendingExportWindow>;
 	/** Pending USAA credit-card billing/stats gaps served by the runtime this
 	 * run, one map per stream (see `buildServedCreditCardGapLookups`). A
 	 * successfully-navigated-and-scraped card emits recovery for its supplied
@@ -1337,6 +1343,47 @@ export async function extractAccounts(
 		}
 		return out;
 	}, ACCOUNT_URL_PREFIXES);
+}
+
+/** The lists that start from the accounts on the dashboard. */
+const ACCOUNT_LISTS = new Set([
+	"accounts",
+	"account_stats",
+	"transactions",
+	"statements",
+	"credit_card_billing",
+	"credit_card_billing_stats",
+]);
+
+/** The requested lists this run can read. A dashboard without an account is an
+ *  answer only when it was shown: a member can have insurance alone. */
+async function readableLists(
+	deps: EmitDeps,
+	page: Page,
+	requested: RequestedScopes,
+	accounts: readonly DashboardAccount[],
+	streamState: UsaaRunState,
+): Promise<RequestedScopes> {
+	if (
+		accounts.length > 0 ||
+		streamState.sessionDeadMidRun ||
+		(await isUsaaDashboardShown(page))
+	) {
+		return requested;
+	}
+	const readable = new Map(requested);
+	for (const stream of ACCOUNT_LISTS) {
+		if (readable.delete(stream)) {
+			await deps.emit({
+				type: "SKIP_RESULT",
+				stream,
+				reason: "dashboard_not_shown",
+				message:
+					"USAA did not show your accounts page, so this was not read. The next sync will try again.",
+			});
+		}
+	}
+	return readable;
 }
 
 // ─── CSV export driver for transactions ───────────────────────────────────
@@ -2819,15 +2866,20 @@ export type AccountTransactionOutcome =
  *  export failed this run — the ladder produced no download, or the CSV had
  *  data rows but none parsed usable (a recognized headers-only CSV is NOT a gap; see
  *  `classifyCsvTransactionResult`). `record_key` is the account id — the
- *  next run's detail pass retries exactly this account. Mirrors chase's
+ *  next run's detail pass retries exactly this account, for the period in the
+ *  locator: the runtime withholds the position of a stream with a gap, and the
+ *  period with it. Mirrors chase's
  *  `buildAccountDetailGap` (reference_only, retryable, pending) so the
  *  runtime persists one resumable gap per failed key and the per-account
  *  coverage stays honest. */
-export function buildAccountTransactionDetailGap(outcome: {
-	accountId: string;
-	errorClass: string;
-	reason: DetailGapMessage["reason"];
-}): DetailGapMessage {
+export function buildAccountTransactionDetailGap(
+	outcome: {
+		accountId: string;
+		errorClass: string;
+		reason: DetailGapMessage["reason"];
+	},
+	period?: PendingExportWindow,
+): DetailGapMessage {
 	return {
 		type: "DETAIL_GAP",
 		stream: "transactions",
@@ -2838,6 +2890,7 @@ export function buildAccountTransactionDetailGap(outcome: {
 		detail_locator: {
 			kind: "usaa.account",
 			account_id: outcome.accountId,
+			...period,
 		},
 		retryable: true,
 		reference_only: true,
@@ -2908,6 +2961,23 @@ export function buildServedAccountTransactionGapLookup(
 	);
 }
 
+/** The period of each account gap in `served`. An earlier version stored none. */
+export function buildServedAccountTransactionWindowLookup(
+	detailGaps: readonly BrowserCollectContext["detailGaps"][number][],
+	served: ReadonlyMap<string, string>,
+): Map<string, PendingExportWindow> {
+	const lookup = new Map<string, PendingExportWindow>();
+	for (const [accountId, gapId] of served) {
+		const period = pendingExportWindow(
+			detailGaps.find((gap) => gap.gap_id === gapId)?.detail_locator,
+		);
+		if (period) {
+			lookup.set(accountId, period);
+		}
+	}
+	return lookup;
+}
+
 /**
  * Keep only `statements` PDF gaps the runtime actually served this run. Locator
  * shape is `buildStatementDetailGap`'s (`usaa.statement` / `statement_id`).
@@ -2927,7 +2997,7 @@ export function buildServedStatementGapLookup(
  * Keep only USAA credit-card billing/stats gaps the runtime actually served
  * this run, one lookup per stream (a card's `credit_card_billing` gap and its
  * `credit_card_billing_stats` gap are independent DETAIL_GAP rows, served and
- * recovered independently — see `emitCreditCardNavFailureGaps`).
+ * recovered independently — see `emitCreditCardGaps`).
  */
 export function buildServedCreditCardGapLookups(
 	detailGaps: readonly BrowserCollectContext["detailGaps"][number][],
@@ -3040,7 +3110,13 @@ export async function emitTransactionsDetailCoverage(
 export interface PendingExportWindow {
 	since: string;
 	until: string;
-	unknown_original?: true;
+}
+/** Whether an earlier version saved this as a period that may start too late. */
+function isPeriodUnknown(value: unknown): boolean {
+	return (
+		(value as { unknown_original?: unknown } | null | undefined)
+			?.unknown_original === true
+	);
 }
 function pendingExportWindow(value: unknown): PendingExportWindow | undefined {
 	if (!value || typeof value !== "object") return undefined;
@@ -3052,13 +3128,7 @@ function pendingExportWindow(value: unknown): PendingExportWindow | undefined {
 		new Date(day).toISOString().slice(0, 10) === day;
 	if (!isDay(row.since) || !isDay(row.until) || row.since > row.until)
 		return undefined;
-	return {
-		since: row.since,
-		until: row.until,
-		...(row.unknown_original === true
-			? { unknown_original: true as const }
-			: {}),
-	};
+	return { since: row.since, until: row.until };
 }
 export interface AccountTransactionResult extends TransactionsAccountCursor {
 	outcome: AccountTransactionOutcome;
@@ -3156,19 +3226,25 @@ export async function processAccountTransactions(
 				.toISOString()
 				.slice(0, 10)
 		: firstSince;
-	const pending = pendingExportWindow(pendingValue);
-	const desiredSince =
-		pending && pending.since < currentSince ? pending.since : currentSince;
-	const untilDate = dayBegunInEveryState();
-	// Neither today's configuration nor a watermark proves a legacy gap's original interval.
+	const pending =
+		pendingExportWindow(pendingValue) ??
+		deps.servedAccountTransactionWindows?.get(accountId);
+	// Neither today's configuration nor a watermark proves the period of a gap
+	// that was stored without one. It started no earlier than a first sync does.
 	const unknownOriginal =
-		pending?.unknown_original === true ||
-		(pendingValue !== undefined && !pending) ||
-		(!pending && deps.servedAccountTransactionGaps?.has(accountId) === true);
+		isPeriodUnknown(pendingValue) ||
+		(!pending &&
+			(pendingValue !== undefined ||
+				deps.servedAccountTransactionGaps?.has(accountId) === true));
+	const [desiredSince = currentSince] = [
+		currentSince,
+		...(pending ? [pending.since] : []),
+		...(unknownOriginal ? [seventeenMonthsAgo] : []),
+	].sort();
+	const untilDate = dayBegunInEveryState();
 	const continuation: PendingExportWindow = {
 		since: desiredSince,
 		until: untilDate,
-		...(unknownOriginal ? { unknown_original: true } : {}),
 	};
 	// A narrowed explicit request never authorizes fetching the older retained debt.
 	const requestedSince =
@@ -3219,8 +3295,7 @@ export async function processAccountTransactions(
 		},
 	};
 	if (!csvPath) {
-		if (exportEmpty && (incompleteWindow || unknownOriginal))
-			return uncoveredWindow;
+		if (exportEmpty && incompleteWindow) return uncoveredWindow;
 		if (exportEmpty) {
 			return {
 				...(prior?.exported ? { exported: prior.exported } : {}),
@@ -3269,8 +3344,7 @@ export async function processAccountTransactions(
 			: { exported: { ...prior?.exported, ...csvResult.exported } };
 	// Keep useful suffix records, but neither advance the original watermark
 	// nor acknowledge a served account gap until the requested window succeeds.
-	if (incompleteWindow || unknownOriginal)
-		return { ...uncoveredWindow, ...exported };
+	if (incompleteWindow) return { ...uncoveredWindow, ...exported };
 	return result.outcome.kind === "gap"
 		? { ...carried, ...result, ...exported, pending_export: continuation }
 		: {
@@ -3416,7 +3490,9 @@ export async function runTransactionsStream(
 		}
 		outcomes.push(result.outcome);
 		if (result.outcome.kind === "gap") {
-			await deps.emit(buildAccountTransactionDetailGap(result.outcome));
+			await deps.emit(
+				buildAccountTransactionDetailGap(result.outcome, result.pending_export),
+			);
 		}
 		// Records are emitted; acknowledge recovery before STATE can discard its interval.
 		await recoverServedAccountTransactionGaps(deps, [result.outcome]);
@@ -4100,12 +4176,12 @@ export function creditCardAccounts(
 	return accounts.filter((a) => CREDIT_CARD_TYPE_RE.test(a.account_type));
 }
 
-/** Emit a retryable DETAIL_GAP for one card whose page navigation failed,
- *  on whichever of the two credit-card streams are requested this run.
- *  Mirrors the statement PDF gap pattern (statement-coverage.ts's
- *  `temporary_unavailable`) — a navigation failure is always retried on the
- *  next run, so it is recoverable, not terminal. */
-async function emitCreditCardNavFailureGaps(
+/** Emit a retryable DETAIL_GAP for one card whose page did not load or showed
+ *  no billing details, on whichever of the two credit-card streams are
+ *  requested this run. Mirrors the statement PDF gap pattern
+ *  (statement-coverage.ts's `temporary_unavailable`) — the next run always
+ *  tries again, so it is recoverable, not terminal. */
+async function emitCreditCardGaps(
 	deps: EmitDeps,
 	cardId: string,
 	{
@@ -4138,12 +4214,11 @@ async function emitCreditCardNavFailureGaps(
  * before this, a card gapped by a crashed/interrupted run (e.g. the
  * mid-run `runtime_error` that produced this connection's stuck
  * `credit_card_billing`/`credit_card_billing_stats` gaps) stayed `pending`
- * forever on every later successful run, because `emitCreditCardNavFailureGaps`
+ * forever on every later successful run, because `emitCreditCardGaps`
  * had a DETAIL_GAP emit path but no matching recovery path — the connector
  * never told the runtime "this card is fine now." Only called for cards that
- * actually reached `emitCreditCardBillingForCard` (outcome `"ok"`); a
- * navigation failure keeps the gap pending via `emitCreditCardNavFailureGaps`
- * instead.
+ * whose details `emitCreditCardBillingForCard` stored; any other card keeps
+ * the gap pending via `emitCreditCardGaps` instead.
  */
 async function recoverServedCreditCardGaps(
 	deps: EmitDeps,
@@ -4245,10 +4320,10 @@ async function navigateToCardOrGap(
 		if (nav.ok) {
 			return "ok";
 		}
-		await emitCreditCardNavFailureGaps(deps, cardId, options);
+		await emitCreditCardGaps(deps, cardId, options);
 		return "session_dead";
 	}
-	await emitCreditCardNavFailureGaps(deps, cardId, options);
+	await emitCreditCardGaps(deps, cardId, options);
 	return "nav_failed";
 }
 
@@ -4261,16 +4336,20 @@ async function navigateToCardOrGap(
  *  tick no longer versions it. The volatile per-cycle fields go to
  *  `credit_card_billing_stats`, keyed `{card_id}:{observed_on}` so same-day
  *  re-pulls are idempotent and a later day appends a new point in the
- *  series. */
+ *  series. A page without any billing detail stores nothing and returns
+ *  false: empty records would replace the details stored before. */
 async function emitCreditCardBillingForCard(
 	deps: EmitDeps,
 	page: Page,
 	a: DashboardAccount,
 	options: CreditCardBillingEmitOptions,
-): Promise<void> {
+): Promise<boolean> {
 	const { emitEntity, emitStats, fingerprintCursor, observedOn } = options;
 	await politeDelay(CC_SETTLE_DELAY_MS);
 	const billing = await scrapeCreditCardBilling(page);
+	if (!hasBillingDetails(billing)) {
+		return false;
+	}
 	if (emitEntity) {
 		const rec = buildCreditCardBillingRecord(a, billing, nowIso());
 		if (!fingerprintCursor || fingerprintCursor.shouldEmit(rec)) {
@@ -4283,6 +4362,7 @@ async function emitCreditCardBillingForCard(
 			buildCreditCardBillingStatsRecord(a, billing, observedOn),
 		);
 	}
+	return true;
 }
 
 /** Exported (in addition to being called from `collect()`) purely so its
@@ -4306,14 +4386,14 @@ export async function runCreditCardBillingStream(
 			message: "Fetching credit card billing details",
 		});
 		const cards = creditCardAccounts(accounts);
-		// Cards whose per-card page navigation failed (plain nav failure OR the
-		// session died): excluded from `covered` on both streams (see
-		// navigateToCardOrGap / emitCreditCardNavFailureGaps). `considered`
+		// Cards whose page did not load (plain nav failure OR the session died)
+		// or showed no billing details: excluded from `covered` on both streams
+		// (see navigateToCardOrGap / emitCreditCardGaps). `considered`
 		// below is always the full `cards.length`, so cards never reached
 		// because the loop broke early on a session death are still accounted
 		// for — added to this set below, not silently dropped from the
 		// denominator.
-		const navFailedIds = new Set<string>();
+		const gappedIds = new Set<string>();
 		for (const a of cards) {
 			const cardId = creditCardId(a);
 			const outcome = await navigateToCardOrGap(
@@ -4330,16 +4410,18 @@ export async function runCreditCardBillingStream(
 				},
 			);
 			if (outcome === "ok") {
-				await emitCreditCardBillingForCard(deps, page, a, options);
-				await recoverServedCreditCardGaps(
-					deps,
-					cardId,
-					deps.servedCreditCardGaps,
-					{ emitEntity, emitStats },
-				);
-				continue;
+				if (await emitCreditCardBillingForCard(deps, page, a, options)) {
+					await recoverServedCreditCardGaps(
+						deps,
+						cardId,
+						deps.servedCreditCardGaps,
+						{ emitEntity, emitStats },
+					);
+					continue;
+				}
+				await emitCreditCardGaps(deps, cardId, { emitEntity, emitStats });
 			}
-			navFailedIds.add(cardId);
+			gappedIds.add(cardId);
 			if (outcome === "session_dead") {
 				// The run-scoped repair budget (gotoOrRepairSession/streamState) is
 				// now spent and failed: every remaining card would land on the same
@@ -4351,8 +4433,8 @@ export async function runCreditCardBillingStream(
 				// (indeed across the whole run), never one per card.
 				streamState.sessionDeadMidRun = true;
 				for (const remaining of cards.slice(cards.indexOf(a) + 1)) {
-					navFailedIds.add(creditCardId(remaining));
-					await emitCreditCardNavFailureGaps(deps, creditCardId(remaining), {
+					gappedIds.add(creditCardId(remaining));
+					await emitCreditCardGaps(deps, creditCardId(remaining), {
 						emitEntity,
 						emitStats,
 					});
@@ -4369,10 +4451,10 @@ export async function runCreditCardBillingStream(
 			// `credit_card_billing_stats` is `singleton_presence`, re-derived from the
 			// same full credit-card-account boundary (`cards`) every run.
 			// buildCreditCardBillingStatsRecord never drops a row, so every card in
-			// the boundary is accounted for except one whose navigation failed this
-			// run (excluded above, reported as a DETAIL_GAP instead) —
+			// the boundary is accounted for except one not read this run (excluded
+			// above, reported as a DETAIL_GAP instead) —
 			// `considered === cards.length`, `covered === considered -
-			// navFailedIds.size`, including 0/0 when the account genuinely holds no
+			// gappedIds.size`, including 0/0 when the account genuinely holds no
 			// credit cards (verified-empty). See the matching account_stats comment
 			// in emitAccountsStream for why a bare STATE commit is not proof alone.
 			await emitDetailCoverage(deps, {
@@ -4381,7 +4463,7 @@ export async function runCreditCardBillingStream(
 				requiredKeys: [],
 				hydratedKeys: [],
 				considered: cards.length,
-				covered: cards.length - navFailedIds.size,
+				covered: cards.length - gappedIds.size,
 			});
 		}
 		if (!emitEntity) {
@@ -4410,9 +4492,9 @@ export async function runCreditCardBillingStream(
 		// `credit_card_billing` is `checkpoint_window`: a full re-scan of the
 		// credit-card accounts every run. buildCreditCardBillingRecord never
 		// drops a row (unlike inbox_messages' date-parse guard), so every card
-		// enumerated this run is accounted for except one whose navigation
-		// failed (excluded above) — `considered === cards.length`, `covered ===
-		// considered - navFailedIds.size`, including 0/0 when there are no
+		// enumerated this run is accounted for except one not read
+		// (excluded above) — `considered === cards.length`, `covered ===
+		// considered - gappedIds.size`, including 0/0 when there are no
 		// credit cards (verified-empty, not unmeasured).
 		await emitDetailCoverage(deps, {
 			stream: "credit_card_billing",
@@ -4420,7 +4502,7 @@ export async function runCreditCardBillingStream(
 			requiredKeys: [],
 			hydratedKeys: [],
 			considered: cards.length,
-			covered: cards.length - navFailedIds.size,
+			covered: cards.length - gappedIds.size,
 		});
 	} catch (err) {
 		await deps.emit({
@@ -4591,7 +4673,6 @@ if (isMainModule(import.meta.url)) {
 export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 	const {
 		state,
-		requested,
 		context,
 		page,
 		emit,
@@ -4602,14 +4683,19 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 		emittedAt,
 		browserSurface,
 	} = ctx;
+	const servedAccountTransactionGaps = buildServedAccountTransactionGapLookup(
+		ctx.detailGaps,
+	);
 	const deps: EmitDeps = {
 		browserSurface: browserSurfaceManagedState(browserSurface),
 		capture,
 		credentials: ctx.credentials,
 		emit,
 		emitRecord,
-		servedAccountTransactionGaps: buildServedAccountTransactionGapLookup(
+		servedAccountTransactionGaps,
+		servedAccountTransactionWindows: buildServedAccountTransactionWindowLookup(
 			ctx.detailGaps,
+			servedAccountTransactionGaps,
 		),
 		servedCreditCardGaps: buildServedCreditCardGapLookups(ctx.detailGaps),
 		servedStatementGaps: buildServedStatementGapLookup(ctx.detailGaps),
@@ -4641,6 +4727,13 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 		streamState,
 	);
 	await progress(`Found ${accounts.length} account(s)`);
+	const requested = await readableLists(
+		deps,
+		page,
+		ctx.requested,
+		accounts,
+		streamState,
+	);
 
 	await maybeRunAccountsStreams(deps, accounts, state, requested, emittedAt);
 

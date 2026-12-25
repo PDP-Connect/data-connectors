@@ -827,13 +827,13 @@ test("buildCreditCardBillingStatsRecord: date-scoped key carries the volatile fi
 	assert.equal(stat.minimum_payment_met, true);
 });
 
-test("buildCreditCardBillingStatsRecord: minimum_payment_met=false when label absent", () => {
+test("buildCreditCardBillingStatsRecord: minimum_payment_met is unknown when label absent", () => {
 	const stat = buildCreditCardBillingStatsRecord(
 		makeAccount(),
 		{},
 		"2026-04-22",
 	);
-	assert.equal(stat.minimum_payment_met, false);
+	assert.equal(stat.minimum_payment_met, null);
 });
 
 // ─── resolveAccountIdForRef ──────────────────────────────────────────────

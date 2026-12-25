@@ -983,6 +983,24 @@ export function creditCardId(a: DashboardAccount): string {
 	return a.account_id_raw || a.last_four || hashId(a.raw_text);
 }
 
+const BILLING_LABELS = [
+	"Account Nickname",
+	"Nickname",
+	"Credit Limit",
+	"Annual Percent Rate",
+	"Cash Advance APR",
+	"Card Holders",
+	"Current Balance",
+	"Available Credit",
+	"Cash Rewards",
+	"Billing Information",
+];
+
+/** Whether the page a card's details were read from showed any of them. */
+export function hasBillingDetails(billing: BillingKv): boolean {
+	return BILLING_LABELS.some((label) => billing[label]);
+}
+
 export function buildCreditCardBillingRecord(
 	a: DashboardAccount,
 	billing: BillingKv,
@@ -1015,6 +1033,7 @@ export function buildCreditCardBillingStatsRecord(
 	observedOn: string,
 ): CreditCardBillingStatsRecord {
 	const id = creditCardId(a);
+	const status = billing["Billing Information"] || null;
 	return {
 		id: `${id}:${observedOn}`,
 		card_id: id,
@@ -1025,10 +1044,11 @@ export function buildCreditCardBillingStatsRecord(
 			billing["Available Credit"] ?? null,
 		),
 		cash_rewards_cents: currencyToCents(billing["Cash Rewards"] ?? null),
-		billing_status: billing["Billing Information"] ?? null,
+		billing_status: status,
 		minimum_payment_met:
-			!NOT_MET_RE.test(billing["Billing Information"] ?? "") &&
-			MET_RE.test(billing["Billing Information"] ?? ""),
+			status === null
+				? null
+				: !NOT_MET_RE.test(status) && MET_RE.test(status),
 	};
 }
 

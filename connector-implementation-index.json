@@ -29396,7 +29396,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.40",
+				"version": "0.2.41",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -30033,6 +30033,7 @@
 					"csv_no_data_rows": "The transactions file had no rows to import",
 					"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
 					"csv_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
+					"dashboard_not_shown": "USAA didn't show your accounts page, so we couldn't read this",
 					"export_affordance_missing": "We couldn't find the export controls on this page",
 					"export_error": "The export couldn't be downloaded",
 					"export_no_download": "The export didn't produce a downloadable file",

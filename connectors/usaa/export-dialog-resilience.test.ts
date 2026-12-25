@@ -17,8 +17,11 @@ import {
 	assertUserFacingProgress,
 	setConnectorDiagnosticSink,
 } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
+import type { DetailGapStartEntry } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { skipPoliteDelays } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
+	buildServedAccountTransactionGapLookup,
+	buildServedAccountTransactionWindowLookup,
 	driveExport,
 	type EmitDeps,
 	emitPdfStatementTransactions,
@@ -28,6 +31,7 @@ import {
 	runTransactionsStream,
 	tryExportLadder,
 } from "./index.ts";
+import { BACKFILL_17MO, INCREMENTAL_OVERLAP_MS, mmddyyyy } from "./parsers.ts";
 
 // Pacing pauses are anti-bot courtesy that these tests do not assert on, so
 // they fire on the next tick instead of sleeping.
@@ -776,7 +780,6 @@ for (const suffix of ["rows", "header-only", "empty"] as const) {
 		// Keep the calendar deterministic while allowing production deadline loops to expire.
 		const clockTick = setInterval(() => t.mock.timers.tick(25), 25);
 		t.after(() => clearInterval(clockTick));
-		const { BACKFILL_17MO, mmddyyyy } = await import("./parsers.ts");
 		const original = new Date(t0 - BACKFILL_17MO).toISOString().slice(0, 10);
 		const account = {
 			account_id_raw: "fixture-account",
@@ -971,16 +974,8 @@ for (const format of ["rows", "header-only", "empty"] as const) {
 		// Replay must retain the known interval and recover the still-served gap.
 		const replay = await run(false);
 		const saved = (
-			persisted.transactions as Record<
-				string,
-				{ pending_export?: { unknown_original?: true } }
-			>
+			persisted.transactions as Record<string, { pending_export?: unknown }>
 		)["fixture-account"];
-		assert.equal(
-			saved?.pending_export?.unknown_original,
-			undefined,
-			"a known original interval must not become unknown_original on restart",
-		);
 		assert.equal(
 			replay.probe.events().find((event) => event.startsWith("submit:")),
 			"submit:12/02/2024",
@@ -993,20 +988,128 @@ for (const format of ["rows", "header-only", "empty"] as const) {
 		);
 		assert.equal(saved?.pending_export, undefined);
 		const ack = replay.order.indexOf("DETAIL_GAP_RECOVERED");
-		assert.ok(ack < replay.order.indexOf("STATE"), "ACK precedes clearing proof");
+		assert.ok(
+			ack < replay.order.indexOf("STATE"),
+			"ACK precedes clearing proof",
+		);
 		if (format === "rows")
 			assert.ok(replay.order.indexOf("RECORD") < ack, "records precede ACK");
 	});
 }
 
+const daysAgo = (days: number): string =>
+	new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+
+for (const [version, isDated, pendingExport] of [
+	["this version", true, undefined],
+	["an earlier version", false, undefined],
+	[
+		"an earlier version that marked its period unknown",
+		false,
+		{ since: daysAgo(85), unknown_original: true, until: daysAgo(40) },
+	],
+] as const) {
+	test(`one failed export does not leave an account incomplete: gap stored by ${version}`, async () => {
+		const account = {
+			account_id_raw: "fixture-account",
+			account_type: "checking",
+			account_url: "/my/checking/fixture-account",
+			balance_cents: 0,
+			last_four: "0000",
+			name: "Fixture checking",
+			raw_text: "Fixture checking",
+		};
+		const start = (ms: number) =>
+			`submit:${mmddyyyy(new Date(ms).toISOString().slice(0, 10))}`;
+		const lastDate = daysAgo(40);
+		const usualStart = start(Date.parse(lastDate) - INCREMENTAL_OVERLAP_MS);
+		const longestStart = start(Date.now() - BACKFILL_17MO);
+		let saved: Record<string, unknown> = {
+			transactions: {
+				"fixture-account": {
+					exported: {},
+					last_date: lastDate,
+					...(pendingExport ? { pending_export: pendingExport } : {}),
+				},
+			},
+		};
+		let gaps: DetailGapStartEntry[] = [];
+		async function sync(works: boolean) {
+			const messages: Parameters<EmitDeps["emit"]>[0][] = [];
+			const probe = makePage({
+				start: {},
+				end: {},
+				outcomeForStart: () => (works ? "success" : "failure"),
+				csvForStart: (start) =>
+					`Date,Description,Amount\n${start},Fixture,1.00\n`,
+			});
+			const served = buildServedAccountTransactionGapLookup(gaps);
+			await runTransactionsStream(
+				{
+					emit: async (m) => {
+						messages.push(m);
+					},
+					emitRecord: async () => {},
+					servedAccountTransactionGaps: served,
+					servedAccountTransactionWindows:
+						buildServedAccountTransactionWindowLookup(gaps, served),
+				},
+				{} as BrowserContext,
+				probe.page,
+				async () => ({
+					request_id: "fixture",
+					status: "success",
+					type: "INTERACTION_RESPONSE",
+				}),
+				[account],
+				saved,
+				new Map([["transactions", { name: "transactions" }]]),
+				{ sessionDeadMidRun: false, sessionRepairAttempted: false },
+			);
+			// DataConnect keeps the gap, and does not keep the position of a sync
+			// that has one.
+			const gap = messages.find((m) => m.type === "DETAIL_GAP");
+			const position = messages.filter((m) => m.type === "STATE").at(-1);
+			if (gap?.type === "DETAIL_GAP") {
+				const { since, until, ...undated } = gap.detail_locator;
+				assert.ok(since && until, "the gap says which period it is for");
+				gaps = [
+					{
+						detail_locator: isDated ? gap.detail_locator : undated,
+						gap_id: "gap-1",
+						record_key: "fixture-account",
+						reference_only: true,
+						status: "pending",
+						stream: "transactions",
+					},
+				];
+			} else {
+				if (messages.some((m) => m.type === "DETAIL_GAP_RECOVERED")) {
+					gaps = [];
+				}
+				assert.ok(position?.type === "STATE");
+				saved = JSON.parse(JSON.stringify({ transactions: position.cursor }));
+			}
+			return probe.events().filter((e) => e.startsWith("submit:"));
+		}
+
+		await sync(false);
+		assert.equal(gaps.length, 1);
+		assert.deepEqual(await sync(true), [isDated ? usualStart : longestStart]);
+		assert.deepEqual(gaps, [], "a good export of the period closes the gap");
+		assert.deepEqual(await sync(true), [usualStart]);
+		assert.deepEqual(gaps, []);
+	});
+}
+
 for (const [name, prior, since, expectGap] of [
-	["legacy unknown start", null, undefined, true],
-	["legacy with new explicit start", null, "2025-01-02", true],
+	["legacy unknown start", null, undefined, false],
+	["legacy with new explicit start", null, "2025-01-10", true],
 	[
 		"legacy with watermark but no original interval",
 		"2025-02-01",
 		undefined,
-		true,
+		false,
 	],
 ] as const) {
 	test(`served account interval: ${name}`, async () => {
@@ -1054,7 +1157,11 @@ for (const [name, prior, since, expectGap] of [
 		assert.equal(result.outcome.kind, expectGap ? "gap" : "no_activity");
 		if (expectGap) {
 			assert.equal(result.last_date, prior);
-			assert.equal(result.pending_export?.unknown_original, true);
+			assert.equal(
+				result.pending_export?.since,
+				"2025-01-03",
+				"the gap is for as much as a first sync asks for",
+			);
 		}
 		await recoverServedAccountTransactionGaps(deps, [result.outcome]);
 		assert.deepEqual(
@@ -1078,7 +1185,7 @@ for (const format of ["rows", "header-only", "empty"] as const) {
 			raw_text: "Fixture checking",
 		};
 		let persisted: Record<string, unknown> = {};
-		for (const since of ["2025-04-01", "2025-05-01"]) {
+		for (const since of [daysAgo(120), daysAgo(90)]) {
 			const messages: Parameters<EmitDeps["emit"]>[0][] = [];
 			let records = 0;
 			const probe = makePage({
@@ -1121,7 +1228,7 @@ for (const format of ["rows", "header-only", "empty"] as const) {
 					.filter((m) => m.type === "DETAIL_GAP_RECOVERED")
 					.map((m) => m.gap_id),
 				[],
-				"current grant cannot prove the old gap's unknown original interval",
+				"a later start date cannot prove the old gap's unknown original interval",
 			);
 			assert.ok(messages.some((m) => m.type === "DETAIL_GAP"));
 			if (format === "rows")
@@ -1136,16 +1243,15 @@ for (const format of ["rows", "header-only", "empty"] as const) {
 					string,
 					{
 						last_date: string | null;
-						pending_export: { unknown_original?: boolean };
+						pending_export: { since: string };
 					}
 				>
 			)["fixture-account"];
 			assert.ok(saved, "the fixture account must persist its pending window");
 			assert.equal(saved.last_date, null);
-			assert.equal(
-				saved.pending_export.unknown_original,
-				true,
-				"unknown remains sticky after configuration changes",
+			assert.ok(
+				saved.pending_export.since < daysAgo(500),
+				"the longest period stays owed after the start date changes",
 			);
 		}
 	});

@@ -134,7 +134,8 @@ export interface CreditCardBillingStatsRecord extends RecordData {
 	cash_rewards_cents: number | null;
 	current_balance_cents: number | null;
 	id: string;
-	minimum_payment_met: boolean;
+	/** Null when the page does not say. */
+	minimum_payment_met: boolean | null;
 	observed_on: string;
 }
 
