@@ -39,6 +39,7 @@ import type { CollectContext } from "../../packages/polyfill-connectors/src/conn
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	contentTypeForFileName,
+	DEFAULT_MAX_MEDIA_BYTES,
 	type MediaHydrationResult,
 	sanitizeHydrationError,
 } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
@@ -53,12 +54,15 @@ import {
 	buildSearchRecord,
 	buildWatchHistoryRecord,
 	ExportFileError,
+	formerSidecarFilename,
+	indexSidecars,
 	isUsablePhotoTime,
 	locationTimestampMs,
 	matchSidecarFilename,
 	PHOTO_EXTENSIONS_RE,
 	photoEventTimeMs,
 	readJsonIf,
+	type SidecarIndex,
 	searchQuery,
 	sidecarNeedsTitle,
 } from "./parsers.ts";
@@ -85,6 +89,8 @@ const EXTRA_MEDIA_TYPES: Record<string, string> = {
 // Module-scoped regex (Biome useTopLevelRegex).
 const FILE_TYPE_RE = /\.([a-z0-9]{1,5})$/i;
 const SIDECAR_JSON_SUFFIX_RE = /\.json$/i;
+// `Takeout 2`, `Takeout (1)`, `takeout-20240101T000000Z-001`; not `Takeout`.
+const EXTRA_EXPORT_RE = /^takeout[-_ ()\dTZ]+$/i;
 
 const STREAM_LABELS: Record<string, string> = {
 	location_history: "location history entries",
@@ -177,23 +183,55 @@ async function emitImportStep(
 }
 
 /**
- * Find a file or folder of the export. Google's zip unpacks to a `Takeout`
- * folder, so the person's import folder can hold that folder or its contents.
- * With both there, `Takeout` is the later download.
+ * Find a file or folder in every export there is. Google's zip unpacks to a
+ * `Takeout` folder, so the person's import folder can hold that folder, its
+ * contents, or an earlier export's contents beside a later `Takeout`. The
+ * later one comes last, so that its records replace the earlier ones.
  */
-function findInExport(importDir: string, ...path: string[]): string | null {
-	return (
-		[join(importDir, "Takeout", ...path), join(importDir, ...path)].find(
-			(candidate) => existsSync(candidate),
-		) ?? null
+function findInExports(importDir: string, ...path: string[]): string[] {
+	return [join(importDir, ...path), join(importDir, "Takeout", ...path)].filter(
+		(candidate) => existsSync(candidate),
 	);
 }
 
-function resolveLocationFile(importDir: string): string | null {
-	return (
-		findInExport(importDir, "Location History (Timeline)", "Records.json") ??
-		findInExport(importDir, "Location History", "Records.json")
+/**
+ * The entries of every one of these files, or null when there is no file or
+ * one is not a list.
+ */
+async function readEntries<T>(paths: string[]): Promise<T[] | null> {
+	const lists = await Promise.all(paths.map(readJsonIf));
+	return lists.length > 0 && lists.every(Array.isArray)
+		? (lists.flat() as T[])
+		: null;
+}
+
+/**
+ * Name the folders that are not read: a computer unpacks a second zip to
+ * `Takeout 2` or `Takeout (1)` when `Takeout` is already there. A name with
+ * other words in it may be private and is not repeated.
+ */
+async function reportFoldersLeftOut(
+	ctx: CollectContext,
+	importDir: string,
+): Promise<void> {
+	const entries = await readdir(importDir, { withFileTypes: true }).catch(
+		() => [],
 	);
+	const names = entries
+		.filter((entry) => entry.isDirectory() && EXTRA_EXPORT_RE.test(entry.name))
+		.map((entry) => entry.name)
+		.sort();
+	if (names.length === 0) return;
+	await ctx.progress(
+		`Not imported: ${names.join(", ")}. Only the folder named Takeout is read. Move what is in the others into it and import again.`,
+	);
+}
+
+function findLocationFiles(importDir: string): string[] {
+	return [
+		...findInExports(importDir, "Location History", "Records.json"),
+		...findInExports(importDir, "Location History (Timeline)", "Records.json"),
+	];
 }
 
 async function collectLocationHistory(
@@ -203,9 +241,11 @@ async function collectLocationHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "location_history";
-	const file = resolveLocationFile(importDir);
-	const json = (file ? await readJsonIf(file) : null) as LocationFile | null;
-	if (!file && findInExport(importDir, "Timeline")) {
+	const files = findLocationFiles(importDir);
+	const lists = (await Promise.all(files.map(readJsonIf)))
+		.map((json) => (json as LocationFile | null)?.locations)
+		.filter((list) => list !== undefined);
+	if (files.length === 0 && findInExports(importDir, "Timeline").length > 0) {
 		// Google moved Timeline to the owner's phone: Maps keeps the data on
 		// the device, with only an optional encrypted backup on Google's
 		// servers. Takeout's Timeline folder then holds Timeline settings
@@ -225,7 +265,7 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	if (json?.locations === undefined) {
+	if (lists.length === 0) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -240,7 +280,7 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	if (!Array.isArray(json.locations)) {
+	if (!lists.every((list) => Array.isArray(list))) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
@@ -250,11 +290,12 @@ async function collectLocationHistory(
 		});
 		return;
 	}
+	const locations = lists.flat();
 	let latest: string | undefined = streamState?.last_timestamp;
-	diagnoseEmitStart(stream, json.locations.length);
+	diagnoseEmitStart(stream, locations.length);
 	let itemOrdinal = 0;
 	let unreadable = 0;
-	for (const loc of json.locations) {
+	for (const loc of locations) {
 		itemOrdinal += 1;
 		const tsUnixMs =
 			loc !== null && typeof loc === "object" ? locationTimestampMs(loc) : null;
@@ -265,14 +306,14 @@ async function collectLocationHistory(
 		const ts = new Date(tsUnixMs).toISOString();
 		await emitRecord(stream, { ...buildLocationRecord(loc, ts) });
 		if (itemOrdinal % 10_000 === 0) {
-			await emitImportStep(emit, stream, itemOrdinal, json.locations.length);
+			await emitImportStep(emit, stream, itemOrdinal, locations.length);
 		}
 		if (!latest || ts > latest) {
 			latest = ts;
 		}
 	}
 	await emitCoverageProgress(emit, {
-		items: json.locations.length - unreadable,
+		items: locations.length - unreadable,
 		reason: "collected",
 		status: "collected",
 		stream,
@@ -295,16 +336,15 @@ async function collectYoutubeWatchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "youtube_watch_history";
-	const path = findInExport(
-		importDir,
-		"YouTube and YouTube Music",
-		"history",
-		"watch-history.json",
+	const json = await readEntries<WatchHistoryEntry>(
+		findInExports(
+			importDir,
+			"YouTube and YouTube Music",
+			"history",
+			"watch-history.json",
+		),
 	);
-	const json = (path ? await readJsonIf(path) : null) as
-		| WatchHistoryEntry[]
-		| null;
-	if (!Array.isArray(json)) {
+	if (!json) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -352,16 +392,10 @@ async function collectSearchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "search_history";
-	const path = findInExport(
-		importDir,
-		"My Activity",
-		"Search",
-		"MyActivity.json",
+	const json = await readEntries<SearchHistoryEntry>(
+		findInExports(importDir, "My Activity", "Search", "MyActivity.json"),
 	);
-	const json = (path ? await readJsonIf(path) : null) as
-		| SearchHistoryEntry[]
-		| null;
-	if (!Array.isArray(json)) {
+	if (!json) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -422,10 +456,10 @@ interface DiscoveredPhotoFile {
 	name: string;
 }
 
-/** One folder's sidecar files, with the titles that their names don't tell. */
+/** One folder's sidecar files; `index` is made when its first photo is read. */
 interface FolderSidecars {
+	index?: SidecarIndex;
 	names: string[];
-	titles?: Map<string, string | null>;
 }
 
 /** The title inside each sidecar whose name was cut; null for a damaged file. */
@@ -460,12 +494,11 @@ async function resolveSidecarMetadata(
 	if (!folder) {
 		return null;
 	}
-	folder.titles ??= await readCutSidecarTitles(file.dir, folder.names);
-	const sidecarName = matchSidecarFilename(
-		file.name,
+	folder.index ??= indexSidecars(
 		folder.names,
-		folder.titles,
+		await readCutSidecarTitles(file.dir, folder.names),
 	);
+	const sidecarName = matchSidecarFilename(file.name, folder.index);
 	if (!sidecarName) {
 		return null;
 	}
@@ -630,6 +663,31 @@ async function hydratePhotoOriginal(args: {
 	}
 }
 
+/** The parts of a record that a delete needs. */
+type FormerRecord = Pick<PhotoRecord, "event_time" | "id">;
+
+/**
+ * A file over 25 MiB was once not read, so its record got an id made from its
+ * date and name instead of its content. That record has to be deleted, or the
+ * file is there twice. The date is the one that such an import took.
+ */
+async function formerLargeFileRecord(
+	file: DiscoveredPhotoFile,
+	sidecars: readonly string[],
+): Promise<FormerRecord | null> {
+	const sidecarName = formerSidecarFilename(file.name, sidecars);
+	const sidecar = sidecarName
+		? await readJsonIf(join(file.dir, sidecarName)).catch(() => null)
+		: null;
+	const ms = await resolvePhotoEventTimeMs(
+		file,
+		sidecar as PhotoMetadataFile | null,
+	);
+	return typeof ms === "number"
+		? buildPhotoRecord(file.name, new Date(ms).toISOString(), null)
+		: null;
+}
+
 /**
  * Build one photos record for a discovered media file: locate its sidecar
  * (best-effort, tolerant of missing/mismatched-suffix sidecars), resolve
@@ -643,6 +701,7 @@ async function buildPhotoRecordForFile(
 ): Promise<
 	| {
 			detailsDamaged: boolean;
+			formerRecord: FormerRecord | null;
 			hasDetails: boolean;
 			record: PhotoRecord;
 			retryableUpload: boolean;
@@ -684,6 +743,13 @@ async function buildPhotoRecordForFile(
 	);
 	return {
 		detailsDamaged: sidecar === "damaged",
+		formerRecord:
+			(hydration.sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES
+				? await formerLargeFileRecord(
+						file,
+						sidecarsByDir.get(file.dir)?.names ?? [],
+					)
+				: null,
 		hasDetails: metadata !== null,
 		retryableUpload:
 			hydration.retryable === true && hydration.sizeRefused !== true,
@@ -731,6 +797,7 @@ async function emitPhotos(
 	let damagedDetails = 0;
 	// An album holds a second copy of a photo, often without the details file.
 	const idsWithDetails = new Set<string>();
+	const formerRecords: FormerRecord[] = [];
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -754,6 +821,14 @@ async function emitPhotos(
 		}
 
 		const { record, retryableUpload, ownerActionUpload, sizeRefused } = result;
+		// Only a file whose record is stored under its new id loses the old one.
+		if (
+			result.formerRecord &&
+			validateRecord(stream, { ...record }).ok &&
+			ctx.isRecordSelected?.(stream, { ...record }) !== false
+		) {
+			formerRecords.push(result.formerRecord);
+		}
 		// A record that breaks a limit is refused, so its details aren't stored.
 		const detailsAccepted =
 			result.hasDetails && validateRecord(stream, { ...record }).ok;
@@ -786,6 +861,12 @@ async function emitPhotos(
 			latest = record.event_time;
 		}
 	}
+	// After the new records, so that a run cut short leaves one too many, not none.
+	await Promise.all(
+		formerRecords.map(({ event_time, id }) =>
+			emitRecord(stream, { deleted: true, event_time, id }),
+		),
+	);
 
 	if (missingTimeCount > 0) {
 		await emit({
@@ -812,33 +893,32 @@ async function emitPhotos(
 }
 
 /**
- * Enumerate the Photos/ tree once, splitting entries into candidate
+ * Enumerate each export's photos tree once, splitting entries into candidate
  * photo/video files and per-directory JSON filename lists (sidecars).
  * Non-media, non-JSON files (e.g. per-album metadata.json is included in the
  * JSON list; genuinely unsupported extensions are counted by type, never
  * per-file diagnostics that could carry a real filename).
  */
-async function discoverPhotoFiles(photosDir: string): Promise<{
+async function discoverPhotoFiles(photosDirs: readonly string[]): Promise<{
 	mediaEntries: DiscoveredPhotoFile[];
 	sidecarsByDir: Map<string, FolderSidecars>;
 	unsupportedTypes: Record<string, number>;
 }> {
-	const entries = await readdir(photosDir, {
-		recursive: true,
-		withFileTypes: true,
-	});
+	const trees = await Promise.all(
+		photosDirs.map((dir) =>
+			readdir(dir, { recursive: true, withFileTypes: true }),
+		),
+	);
 	const mediaEntries: DiscoveredPhotoFile[] = [];
 	const sidecarsByDir = new Map<string, FolderSidecars>();
 	const unsupportedTypes: Record<string, number> = {};
 
-	for (const entry of entries) {
+	for (const entry of trees.flat()) {
 		if (!entry.isFile()) {
 			continue;
 		}
-		// entry.parentPath from readdir({recursive: true}) is already the full
-		// path to the entry's containing directory (absolute here, since
-		// photosDir is absolute) — joining it onto photosDir again doubles it.
-		const parentPath = entry.parentPath || photosDir;
+		// Already the full path of the entry's folder; it needs no join.
+		const { parentPath } = entry;
 		if (SIDECAR_JSON_SUFFIX_RE.test(entry.name)) {
 			const folder = sidecarsByDir.get(parentPath);
 			if (folder) {
@@ -864,11 +944,11 @@ async function discoverPhotoFiles(photosDir: string): Promise<{
  * "Google Photos/"; older exports used "Photos/". Localized folder names
  * are not handled: this change has no evidence for them.
  */
-function resolvePhotosDir(importDir: string): string | null {
-	return (
-		findInExport(importDir, "Google Photos") ??
-		findInExport(importDir, "Photos")
-	);
+function findPhotosDirs(importDir: string): string[] {
+	return [
+		...findInExports(importDir, "Photos"),
+		...findInExports(importDir, "Google Photos"),
+	];
 }
 
 async function collectPhotos(
@@ -878,9 +958,9 @@ async function collectPhotos(
 ): Promise<void> {
 	const { emit } = ctx;
 	const stream = "photos";
-	const photosDir = resolvePhotosDir(importDir);
+	const photosDirs = findPhotosDirs(importDir);
 
-	if (!photosDir) {
+	if (photosDirs.length === 0) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -900,7 +980,7 @@ async function collectPhotos(
 
 	let discovered: Awaited<ReturnType<typeof discoverPhotoFiles>>;
 	try {
-		discovered = await discoverPhotoFiles(photosDir);
+		discovered = await discoverPhotoFiles(photosDirs);
 	} catch (err) {
 		// Directory errors can contain local paths; never forward them verbatim.
 		await emit({
@@ -935,8 +1015,9 @@ async function collectPhotos(
 		savedLatest,
 		storedWithDetails,
 	);
-	// Told as progress, not as a skip: importing again can't change either, and a
-	// skip makes the host drop this stream's STATE with `ids_with_details`.
+	// Told as progress, not as a skip: a skip makes the host drop this stream's
+	// STATE, and with it `ids_with_details` and `pending_photo_ids`. The host
+	// takes STREAM_EVIDENCE only for a stream with a parent, which this has not.
 	if (unsupportedCount > 0) {
 		const types = Object.entries(unsupportedTypes)
 			.sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
@@ -961,16 +1042,9 @@ async function collectPhotos(
 	const pendingPhotoIds = [...new Set(sizeRefusedIds)].sort();
 	if (pendingPhotoIds.length > 0) {
 		await emit({
-			type: "SKIP_RESULT",
+			type: "PROGRESS",
 			stream,
-			reason: "photo_blob_upload_too_large",
-			message:
-				"Some photos or videos are larger than this service accepts, so their originals were not uploaded yet.",
-			diagnostics: {
-				record_ids: pendingPhotoIds,
-				size_refused_count: pendingPhotoIds.length,
-			},
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			message: `${pendingPhotoIds.length} ${pendingPhotoIds.length === 1 ? "photo or video is" : "photos or videos are"} larger than this service accepts, so the original was not uploaded. The next import tries again.`,
 		});
 	}
 	if (retryableUploads > 0) {
@@ -1026,11 +1100,10 @@ async function collectPhotos(
 		stream,
 		unsupportedFiles: unsupportedCount,
 	});
-	// Other gaps hold the checkpoint so the next run retries. A size
-	// refusal is saved instead: the checkpoint carries the refused record
-	// ids as pending, and because every run re-reads the whole archive
-	// snapshot those originals are retried next run and drop off the list
-	// once they upload.
+	// Other gaps hold the checkpoint so the next run retries. A size refusal
+	// does not: the checkpoint names the refused records as pending, and every
+	// run reads the whole archive again, so those originals are retried on the
+	// next run and drop off the list once they upload.
 	const otherGapHoldsCheckpoint =
 		unreadableFiles > 0 ||
 		retryableUploads > 0 ||
@@ -1080,11 +1153,13 @@ async function collectStream(
 runConnector({
 	name: "google_takeout",
 	validateRecord,
+	isTombstone: (stream, data) => stream === "photos" && data.deleted === true,
 	async collect(ctx) {
 		const importDir =
 			process.env.GOOGLE_TAKEOUT_DIR ||
 			join(homedir(), ".pdpp/imports/google_takeout");
 		const state = ctx.state as GoogleTakeoutState;
+		await reportFoldersLeftOut(ctx, importDir);
 		await collectStream(ctx, "location_history", () =>
 			collectLocationHistory(ctx, importDir, state.location_history),
 		);

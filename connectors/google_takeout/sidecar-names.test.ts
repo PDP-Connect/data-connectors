@@ -11,7 +11,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchSidecarFilename } from "./parsers.ts";
+import { indexSidecars, matchSidecarFilename } from "./parsers.ts";
 
 const LONG = "original_00000000-1111-2222-3333-444444444444_"; // 46 characters
 const TRIP = "Family vacation photos from the summer of 1998";
@@ -228,11 +228,31 @@ const cases: Array<{
 for (const { name, media, json, titles = {}, expected } of cases) {
 	const known = new Map(Object.entries(titles));
 	test(`sidecar: ${name}`, () => {
-		assert.equal(matchSidecarFilename(media, json, known), expected);
 		assert.equal(
-			matchSidecarFilename(media, [...json].reverse(), known),
+			matchSidecarFilename(media, indexSidecars(json, known)),
+			expected,
+		);
+		assert.equal(
+			matchSidecarFilename(media, indexSidecars([...json].reverse(), known)),
 			expected,
 			"the order of the folder listing does not matter",
 		);
 	});
 }
+
+test("sidecar: a folder with 20,000 photos is matched in seconds, not minutes", () => {
+	const photos = Array.from({ length: 20_000 }, (_, n) => `IMG_${n}.jpg`);
+	const started = performance.now();
+	const index = indexSidecars(
+		photos.map((photo) => `${photo}.supplemental-metadata.json`),
+		new Map(),
+	);
+	for (const photo of photos) {
+		assert.equal(
+			matchSidecarFilename(photo, index),
+			`${photo}.supplemental-metadata.json`,
+		);
+	}
+	// Compared with every file of the folder, each photo cost milliseconds.
+	assert.ok(performance.now() - started < 20_000);
+});

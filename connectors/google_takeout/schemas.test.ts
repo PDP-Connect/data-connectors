@@ -15,6 +15,7 @@ import {
 	buildPhotoRecord,
 	buildSearchRecord,
 	buildWatchHistoryRecord,
+	indexSidecars,
 	locationTimestampMs,
 	matchSidecarFilename,
 	photoEventTimeMs,
@@ -188,8 +189,13 @@ test("buildPhotoRecord falls back to filename+event_time identity when content h
 	assert.notEqual(withHash.id, withoutHash.id);
 });
 
+const matchSidecar = (
+	photo: string,
+	...folder: Parameters<typeof indexSidecars>
+): string | null => matchSidecarFilename(photo, indexSidecars(...folder));
+
 test("matchSidecarFilename finds the exact legacy sidecar", () => {
-	const match = matchSidecarFilename(
+	const match = matchSidecar(
 		"IMG_1234.jpg",
 		["IMG_1234.jpg.json", "other.json"],
 		new Map(),
@@ -201,22 +207,18 @@ test("matchSidecarFilename finds a sidecar whose name was cut", () => {
 	const photo = "a_very_long_original_filename_from_a_phone_camera.jpg";
 	const sidecar = `${photo.slice(0, 46)}.json`;
 	assert.equal(
-		matchSidecarFilename(photo, [sidecar], new Map([[sidecar, photo]])),
+		matchSidecar(photo, [sidecar], new Map([[sidecar, photo]])),
 		sidecar,
 	);
 });
 
 test("matchSidecarFilename returns null when no sidecar is present (edited variant, missing sidecar)", () => {
-	const match = matchSidecarFilename("IMG_1234-edited.jpg", [], new Map());
+	const match = matchSidecar("IMG_1234-edited.jpg", [], new Map());
 	assert.equal(match, null);
 });
 
 test("matchSidecarFilename does not pair unrelated short-prefix files", () => {
-	const match = matchSidecarFilename(
-		"a.jpg",
-		["b.json", "metadata.json"],
-		new Map(),
-	);
+	const match = matchSidecar("a.jpg", ["b.json", "metadata.json"], new Map());
 	assert.equal(match, null);
 });
 
@@ -296,7 +298,7 @@ test("photos schema rejects an unrecognized hydration_status", () => {
 test("an exact photo sidecar wins even when a plausible supplemental copy appears first", () => {
 	const filename = "synthetic-image.jpg";
 	assert.equal(
-		matchSidecarFilename(
+		matchSidecar(
 			filename,
 			[
 				"synthetic-image.jpg.supplemental-metadata.json",

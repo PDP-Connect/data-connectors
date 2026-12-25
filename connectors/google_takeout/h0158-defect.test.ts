@@ -17,7 +17,7 @@ test("malformed location collection is reported without success progress or chec
 		stripTypeScriptTypes(source.slice(from, to + 2)) +
 			"\ncollectLocationHistory",
 		{
-			resolveLocationFile: () => "synthetic.json",
+			findLocationFiles: () => ["synthetic.json"],
 			readJsonIf: async () => ({ locations: { invalid: true } }),
 			emitCoverageProgress: async (
 				_emit: unknown,

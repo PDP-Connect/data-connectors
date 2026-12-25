@@ -75,6 +75,7 @@ import type { CollectContext } from "../../packages/polyfill-connectors/src/conn
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	contentTypeForFileName,
+	DEFAULT_MAX_MEDIA_BYTES,
 	type MediaHydrationResult,
 	sanitizeHydrationError,
 } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
@@ -390,6 +391,7 @@ async function hydratePhotoOriginal(args: {
 runConnector({
 	name: "apple_photos",
 	validateRecord,
+	isTombstone: (stream, data) => stream === "photos" && data.deleted === true,
 	async collect({ state, requested, emit, emitRecord, progress }) {
 		const dir = resolveExportDir();
 		if (!dir) {
@@ -476,6 +478,16 @@ runConnector({
 			}
 			latest = advanceCursor(latest, file.mtimeIso);
 			await emitRecord("photos", { ...record });
+			// A file over 25 MiB was once not read, so its record got an id made
+			// from its path and size. Delete that one, or the file is there twice.
+			if ((hydration.sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES) {
+				const former = buildPhotoRecord(file, filename, {
+					...hydration,
+					blobRef: null,
+					contentSha256: null,
+				});
+				await emitRecord("photos", { ...former, deleted: true });
+			}
 
 			if (fileCount % PROGRESS_INTERVAL_FILES === 0) {
 				connectorDiagnostic("apple_photos", "emit_scan", {

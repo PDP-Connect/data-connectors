@@ -303,9 +303,10 @@ function splitCopyNumber(name: string): { copy: string; name: string } {
 
 /**
  * The photo names a sidecar's file name can stand for, and its copy number.
- * `cut` is the name when the photo's name may go on after it.
+ * `cut` is the name when the photo's name may go on after it. `title` is the
+ * title inside: null for a damaged file, absent when the name needs none.
  */
-function parseSidecarName(file: string) {
+function parseSidecar(file: string, title?: string | null) {
 	const { copy, name } = splitCopyNumber(
 		file.normalize("NFC").replace(SIDECAR_JSON_RE, ""),
 	);
@@ -324,14 +325,58 @@ function parseSidecarName(file: string) {
 		file,
 		names,
 		stems: names.flatMap((n) => [n, n.replace(FILE_TYPE_RE, "")]),
+		title,
+		titleStem: comparableName((title ?? "").replace(MEDIA_TYPE_RE, "")),
 	};
 }
 
-type Sidecar = ReturnType<typeof parseSidecarName>;
+type Sidecar = ReturnType<typeof parseSidecar>;
+
+/**
+ * One folder's sidecars by the names they can stand for, so that a photo is
+ * compared with the few that resemble it and not with the whole folder.
+ */
+export interface SidecarIndex {
+	byCut: Map<string, Sidecar[]>;
+	byStem: Map<string, Sidecar[]>;
+	cutLengths: number[];
+}
+
+/**
+ * `titles` holds the title inside each sidecar that sidecarNeedsTitle names,
+ * or null when it can't be read.
+ */
+export function indexSidecars(
+	jsonFilenamesInDir: readonly string[],
+	titles: ReadonlyMap<string, string | null>,
+): SidecarIndex {
+	const byCut = new Map<string, Sidecar[]>();
+	const byStem = new Map<string, Sidecar[]>();
+	const add = (map: typeof byCut, key: string, sidecar: Sidecar) => {
+		const known = map.get(key);
+		if (known) known.push(sidecar);
+		else map.set(key, [sidecar]);
+	};
+	for (const file of jsonFilenamesInDir) {
+		if (!SIDECAR_JSON_RE.test(file)) continue;
+		const sidecar = parseSidecar(file, titles.get(file));
+		if (sidecar.cut !== null) add(byCut, sidecar.cut, sidecar);
+		for (const stem of new Set(sidecar.stems)) add(byStem, stem, sidecar);
+	}
+	const cutLengths = [...new Set([...byCut.keys()].map((cut) => cut.length))];
+	return { byCut, byStem, cutLengths };
+}
+
+/** The sidecars whose cut name this name starts with. */
+function sidecarsCutFrom(name: string, index: SidecarIndex): Sidecar[] {
+	return index.cutLengths.flatMap((length) =>
+		length <= name.length ? (index.byCut.get(name.slice(0, length)) ?? []) : [],
+	);
+}
 
 /** Whether only the `title` inside a sidecar can say which photo it is for. */
 export function sidecarNeedsTitle(file: string): boolean {
-	return parseSidecarName(file).cut !== null;
+	return parseSidecar(file).cut !== null;
 }
 
 /** A file name can't hold every character of a title; Takeout writes `_`. */
@@ -345,27 +390,28 @@ type AllowsType = (sidecarPhotoName: string) => boolean;
 /** Among the sidecars with a cut name, the one whose title is this photo's name. */
 function matchByTitle(
 	photo: { copy: string; stem: string; type: string },
-	sidecars: readonly Sidecar[],
-	titles: ReadonlyMap<string, string | null>,
+	index: SidecarIndex,
 	allowsType: AllowsType,
 ): Sidecar | undefined {
 	const name = photo.stem + photo.type;
-	const group = sidecars.filter(
-		(s) =>
-			s.cut !== null &&
-			(name.startsWith(s.cut) || s.stems.includes(photo.stem)),
-	);
+	const group = [
+		...sidecarsCutFrom(name, index),
+		...(index.byStem.get(photo.stem) ?? []).filter(
+			(s) => s.cut !== null && !name.startsWith(s.cut),
+		),
+	];
 	const wanted = comparableName(photo.stem);
-	const titleStem = (s: Sidecar) =>
-		comparableName((titles.get(s.file) ?? "").replace(MEDIA_TYPE_RE, ""));
-	const ofType = group.filter((s) => allowsType(titles.get(s.file) ?? ""));
-	let matches = ofType.filter((s) => titleStem(s) === wanted);
+	let matches = group.filter(
+		(s) => s.titleStem === wanted && allowsType(s.title ?? ""),
+	);
 	if (
 		matches.length === 0 &&
 		Buffer.byteLength(photo.stem) >= SIDECAR_NAME_LIMIT &&
 		name.length <= MEDIA_NAME_LIMIT
 	) {
-		matches = ofType.filter((s) => titleStem(s).startsWith(wanted));
+		matches = group.filter(
+			(s) => s.titleStem.startsWith(wanted) && allowsType(s.title ?? ""),
+		);
 	}
 	// The numbers count the photos of one name only when no other name shares
 	// the group.
@@ -376,26 +422,20 @@ function matchByTitle(
 }
 
 /**
- * Pick the sidecar JSON that belongs to a media file from the JSON file names
- * in the same folder. Returns null when none does: a missing sidecar is
- * expected, and another photo's date and place are worse than none. `titles`
- * holds the title inside each sidecar that sidecarNeedsTitle names, or null
- * when it can't be read.
+ * Pick the sidecar JSON that belongs to a media file from those in the same
+ * folder. Returns null when none does: a missing sidecar is expected, and
+ * another photo's date and place are worse than none.
  */
 export function matchSidecarFilename(
 	mediaFilename: string,
-	jsonFilenamesInDir: readonly string[],
-	titles: ReadonlyMap<string, string | null>,
+	index: SidecarIndex,
 ): string | null {
-	const sidecars = jsonFilenamesInDir
-		.filter((name) => SIDECAR_JSON_RE.test(name))
-		.map(parseSidecarName);
 	const fullName = mediaFilename.normalize("NFC");
 	const type = FILE_TYPE_RE.exec(fullName)?.[0] ?? "";
 	const fullStem = fullName.replace(FILE_TYPE_RE, "");
 	const { copy, name: stem } = splitCopyNumber(fullStem);
 	const original = splitCopyNumber(fullStem.replace(EDITED_COPY_RE, ""));
-	const whole = sidecars.filter((s) => s.cut === null);
+	const named = (name: string) => index.byStem.get(name) ?? [];
 
 	const anyType: AllowsType = () => true;
 	const sameType: AllowsType = (name) => {
@@ -408,21 +448,22 @@ export function matchSidecarFilename(
 	): Sidecar | undefined =>
 		matchByTitle(
 			{ copy: photo.copy, stem: photo.name, type },
-			sidecars,
-			titles,
+			index,
 			allowsType,
 		) ??
-		whole.find(
+		named(photo.name).find(
 			(s) =>
+				s.cut === null &&
 				s.copy === photo.copy &&
-				s.stems.includes(photo.name) &&
 				allowsType(s.names.at(-1) ?? ""),
 		);
 
 	const match =
-		sidecars.find((s) => !s.copy && s.names[0] === fullName) ??
-		sidecars.find((s) => !s.copy && s.names.includes(fullName)) ??
-		sidecars.find((s) => s.copy === copy && s.names.includes(stem + type)) ??
+		named(fullName).find((s) => !s.copy && s.names[0] === fullName) ??
+		named(fullName).find((s) => !s.copy && s.names.includes(fullName)) ??
+		named(stem + type).find(
+			(s) => s.copy === copy && s.names.includes(stem + type),
+		) ??
 		find({ copy, name: stem }, sameType) ??
 		(VIDEO_TYPE_RE.test(type)
 			? find({ copy, name: stem }, anyType)
@@ -431,11 +472,35 @@ export function matchSidecarFilename(
 			? (find(original, sameType) ?? find(original, anyType))
 			: undefined) ??
 		// Damaged, so nobody can say whose it is; returned to be reported.
-		sidecars.find(
-			(s) =>
-				s.cut !== null &&
-				titles.get(s.file) === null &&
-				fullName.startsWith(s.cut),
-		);
+		sidecarsCutFrom(fullName, index).find((s) => s.title === null);
 	return match?.file ?? null;
+}
+
+/**
+ * The sidecar that imports took before names were matched as above: the exact
+ * name, or else the one that shares the longest beginning. Its date is part of
+ * the id that a file too large to read got then; see formerLargeFileRecord.
+ */
+export function formerSidecarFilename(
+	mediaFilename: string,
+	jsonFilenamesInDir: readonly string[],
+): string | null {
+	const exact = `${mediaFilename}.json`;
+	if (jsonFilenamesInDir.includes(exact)) return exact;
+	let best: string | null = null;
+	let bestLength = Math.min(8, mediaFilename.length) - 1;
+	for (const candidate of jsonFilenamesInDir) {
+		let shared = 0;
+		while (
+			shared < mediaFilename.length &&
+			mediaFilename[shared] === candidate[shared]
+		) {
+			shared += 1;
+		}
+		if (shared > bestLength) {
+			bestLength = shared;
+			best = candidate;
+		}
+	}
+	return best;
 }

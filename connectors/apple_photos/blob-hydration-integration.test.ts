@@ -19,6 +19,7 @@ import {
 	readFile,
 	rm,
 	stat,
+	truncate,
 	writeFile,
 } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
@@ -308,6 +309,33 @@ test("photos stream keeps an original above the old local threshold instead of s
 			createHash("sha256").update(TINY_JPEG_A).digest("hex"),
 		);
 		assert.equal(photos[0]?.size_bytes, TINY_JPEG_A.byteLength);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("a file over the old size limit replaces the record that an earlier import made of it", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-former-"));
+	try {
+		const clip = join(dir, "IMG_1111.mov");
+		const size = 26 * 1024 * 1024;
+		await writeFile(clip, "");
+		await truncate(clip, size);
+		await writeFile(join(dir, "IMG_2222.jpg"), TINY_JPEG_A);
+
+		const { messages } = await runApplePhotos(dir);
+
+		const sent = messages.flatMap((m) => (m.type === "RECORD" ? [m] : []));
+		assert.equal(sent.filter((m) => m.op !== "delete").length, 2);
+		assert.deepEqual(
+			sent.filter((m) => m.op === "delete").map((m) => m.key),
+			[
+				createHash("sha256")
+					.update(JSON.stringify(["photo-path", clip, size]))
+					.digest("hex")
+					.slice(0, 24),
+			],
+		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
