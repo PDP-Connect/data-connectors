@@ -352,14 +352,77 @@ test("a repeated page is a failed read; one order seen twice is not", async () =
 });
 
 test("an order that cannot be read is a failed read; the other orders are kept", async () => {
-	for (const unreadable of [
-		'<a href="/my-account/order-history/">Mar 3, 2026 $10.00, 1 items</a>',
-		order(B, "Date unavailable"),
-	]) {
-		const outcome = await run([listPage(1, 1, order(A), unreadable)]);
-		assertFailedRead(outcome, "order_row_unreadable");
-		assert.deepEqual(outcome.orderIds, [A]);
-	}
+	const unknown = await run([listPage(1, 1, order(A),
+		'<a href="/my-account/order-history/">Mar 3, 2026 $10.00, 1 items</a>')]);
+	assertFailedRead(unknown, "order_row_unreadable");
+	assert.deepEqual(unknown.orderIds, [A]);
+
+	const gaps: unknown[] = [];
+	const known = await run([listPage(1, 1, order(A), order(B, "Date unavailable"))], {
+		itemNotRead: async (item) => { gaps.push(item); },
+	});
+	assert.equal(known.thrown, null);
+	assert.deepEqual(known.failedReads, []);
+	assert.deepEqual(known.orderIds, [A]);
+	assert.deepEqual(known.saved, ["orders"]);
+	assert.deepEqual(known.coverage, [["orders", 2, 1]]);
+	assert.deepEqual(known.cursor?.read_to_end, {});
+	assert.deepEqual(known.cursor?.enumerated_to_end, { orders: null });
+	assert.equal(known.cursor?.checkpoint, "2026-03-03");
+	assert.equal(gaps.length, 1);
+	assert.equal((gaps[0] as { recordKey: string }).recordKey, B);
+	const retried = await run([listPage(1, 1, order(A), order(B))], {
+		state: { orders: known.cursor },
+	});
+	assert.deepEqual(retried.orderIds, [B]);
+	assert.deepEqual(retried.cursor?.read_to_end, { orders: null });
+});
+
+test("an owed older order is recovered with one extra list page, not a full replay", async () => {
+	const pages = (date: string) => [
+		listPage(1, 3, order(A, "Dec 20, 2026")),
+		listPage(2, 3, order(C, "May 9, 2024")),
+		listPage(3, 3, order(B, date)),
+	];
+	const gaps: Parameters<NonNullable<BrowserCollectContext["itemNotRead"]>>[0][] = [];
+	const first = await run(pages("Date unavailable"), { itemNotRead: async (item) => { gaps.push(item); } });
+	assert.equal(first.cursor?.checkpoint, "2026-12-20");
+	assert.deepEqual(first.cursor?.enumerated_to_end, { orders: null });
+	assert.deepEqual(first.pagesRead, [1, 2, 3]);
+	assert.deepEqual(first.cursor?.order_list_debt, [{ id: B, page: 3, phase: "hint" }]);
+	const recovered = await run(pages("May 8, 2024"), {
+		state: { orders: first.cursor },
+		itemNotRead: async () => {},
+		detailGaps: [{ stream: "orders", status: "pending", gap_id: "fictional-gap",
+			record_key: B, reference_only: true, detail_locator: gaps[0]?.locator }],
+	});
+	assert.deepEqual(recovered.pagesRead, [3, 1, 2]);
+	assert.deepEqual(recovered.orderIds, [B]);
+	assert.equal(recovered.cursor?.order_list_debt, undefined);
+	assert.deepEqual(recovered.cursor?.read_to_end, { orders: null });
+
+	// The gap report survives a stop before the first cursor is saved.
+	const interrupted = await run(pages("May 8, 2024"), {
+		state: {},
+		itemNotRead: async () => {},
+		detailGaps: [{ stream: "orders", status: "pending", gap_id: "fictional-gap",
+			record_key: B, reference_only: true, detail_locator: gaps[0]?.locator }],
+	});
+	assert.deepEqual(interrupted.pagesRead, [3, 1, 2, 3]);
+	assert.equal(interrupted.orderIds.filter((id) => id === B).length, 1);
+	assert.equal(interrupted.cursor?.order_list_debt, undefined);
+});
+
+test("a record outside the selected order IDs is neither owed nor covered", async () => {
+	const gaps: unknown[] = [];
+	const result = await run([listPage(1, 1, order(A), order(B, "Date unavailable"))], {
+		itemNotRead: async (item) => { gaps.push(item); },
+		isRecordSelected: (_stream, data) => data.id === A,
+	});
+	assert.deepEqual(gaps, []);
+	assert.deepEqual(result.orderIds, [A]);
+	assert.deepEqual(result.coverage, [["orders", 1, 1]]);
+	assert.equal(result.cursor?.order_list_debt, undefined);
 });
 
 test("H-E-B's own error message is a failed read; the orders shown are kept", async () => {
