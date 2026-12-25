@@ -27,6 +27,7 @@ import type {
 	BrowserCollectContext,
 	EmittedMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
@@ -4119,6 +4120,142 @@ for (const [label, envelope, complete] of [
 }
 
 
+/** The posts timeline as the profile page shows it, two posts to a page. */
+const timelineScript = (ids: readonly string[]): ScriptedPostsPage[] =>
+	Array.from({ length: Math.ceil(ids.length / 2) }, (_, index) => {
+		const shown = ids.slice(index * 2, index * 2 + 2);
+		const before = index === 0 ? null : `after-${ids[index * 2 - 1]}`;
+		return {
+			json: {
+				data: {
+					user: { id: "u1", username: "testuser" },
+					xdt_api__v1__feed__user_timeline_graphql_connection: {
+						edges: shown.map((id) => ({
+							node: { id, taken_at: 1_700_000_000, like_count: 0 },
+						})),
+						page_info:
+							index * 2 + 2 < ids.length
+								? { has_next_page: true, end_cursor: `after-${shown.at(-1)}` }
+								: { has_next_page: false },
+					},
+				},
+			},
+			requestCursor: before,
+			status: 200,
+		};
+	});
+
+test("posts and likes over several runs: more pages than two runs read, with a new post between runs", async () => {
+	let ids = Array.from({ length: 460 }, (_, n) => `p${460 - n}`);
+	let state: Record<string, unknown> = {};
+	const read = new Set<string>();
+	const reports: string[][] = [];
+	for (let turn = 0; turn < 4; turn += 1) {
+		const harness = makeRecordingEmit(validateRecord);
+		const requestedStreams = ["posts", "post_likes"];
+		const { ctx } = makeCtx({
+			fetchScript: {},
+			harness,
+			postsScript: timelineScript(ids),
+			requestedStreams,
+		});
+		ctx.state = state;
+		await collectAllStreams(ctx, NO_DELAY, TEST_POSTS_CLOCK, makeVirtualAdsClock(), TEST_PROFILE_CLOCK);
+		for (const row of harness.emitted)
+			if (row.stream === "posts") read.add(String(row.data.id));
+		reports.push(
+			harness.protocolMessages.flatMap((m) =>
+				m.type === "SKIP_RESULT" && m.stream === "posts" ? [m.reason] : []),
+		);
+		state = savedState("meta", {
+			messages: harness.protocolMessages,
+			prior: state,
+			requested: requestedStreams,
+		});
+		// One new post shifts every page boundary.
+		if (turn === 0) ids = ["p461", ...ids];
+	}
+	assert.deepEqual(ids.filter((id) => !read.has(id)), []);
+	// The list is read whole in the third run, and again in the run after it.
+	assert.deepEqual(reports, [
+		["inventory_resume_deferred"],
+		["inventory_resume_deferred"],
+		[],
+		[],
+	]);
+	assert.deepEqual(state.posts, { pages_read: 231 });
+});
+
+test("posts: a list that ends below Instagram's own total is not complete after a saved place", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const { ctx } = makeCtx({
+		fetchScript: {},
+		harness,
+		postsScript: timelineScript(["p3", "p2", "p1"]),
+		profilePageUser: { id: "u1", username: "testuser", media_count: 5 },
+		requestedStreams: ["posts"],
+	});
+	ctx.state = { posts: { pages_read: 100, resume_cursor: "after-p2" } };
+	await collectAllStreams(ctx, NO_DELAY, TEST_POSTS_CLOCK, makeVirtualAdsClock(), TEST_PROFILE_CLOCK);
+	assert.deepEqual(
+		harness.protocolMessages.map((m) => `${m.type}:${"reason" in m ? m.reason : ""}`),
+		["SKIP_RESULT:inventory_not_proven_complete"],
+	);
+});
+
+test("following over two runs: finished also when Instagram does not name the list's owner", async () => {
+	const followingPage = (ids: number[], next: string | null): ScriptedFetch => ({
+		json: {
+			has_more: next !== null,
+			next_max_id: next,
+			users: ids.map((id) => ({ pk: `f${id}`, username: `followed${id}` })),
+		},
+		status: 200,
+	});
+	const run = async (
+		pages: ScriptedFetch[],
+		prior: Record<string, unknown>,
+		mode: "full_refresh" | "incremental" = "incremental",
+	) => {
+		const harness = makeRecordingEmit(validateRecord);
+		const { calls, ctx } = makeCtx({
+			fetchScript: { "/api/v1/friendships/u1/following/": pages },
+			harness,
+			requestedStreams: ["following"],
+		});
+		Object.assign(ctx, { collectionMode: mode, state: prior });
+		await collectAllStreams(ctx, NO_DELAY, TEST_POSTS_CLOCK, makeVirtualAdsClock(), TEST_PROFILE_CLOCK);
+		const messages = harness.protocolMessages;
+		return {
+			calls: calls.filter((call) => call.includes("/following/")),
+			messages,
+			state: savedState("meta", { messages, prior, requested: ["following"] }),
+		};
+	};
+	const first = await run(
+		Array.from({ length: 200 }, (_, i) => followingPage([i + 1], `m${i + 1}`)),
+		{},
+	);
+	const second = await run(
+		[followingPage([0, 1], "m0"), followingPage([201], null)],
+		first.state,
+	);
+	assert.deepEqual(
+		second.messages.filter((m) => m.type === "SKIP_RESULT"),
+		[],
+	);
+	assert.deepEqual(second.state, { following: {} });
+	// Three of 202 rows were read in this run: that is no count of the list.
+	assert.ok(!second.messages.some((m) => m.type === "DETAIL_COVERAGE"));
+
+	const fresh = await run(
+		[followingPage([0, 1], "m0"), followingPage([201], null)],
+		first.state,
+		"full_refresh",
+	);
+	assert.ok(fresh.calls[1]?.includes("max_id=m0"), String(fresh.calls[1]));
+});
+
 test("collectAllStreams: cap+1 following arrive over two runs with a new follow between them", async () => {
 	const followingPage = (n: number, next: string | null, alsoShown: number[] = []) => ({
 		json: {
@@ -4152,9 +4289,13 @@ test("collectAllStreams: cap+1 following arrive over two runs with a new follow 
 	assert.equal(run1.harness.emitted.filter((e) => e.stream === "following").length, 200);
 	const skip = run1.harness.protocolMessages.find(
 		(m) => m.type === "SKIP_RESULT" && m.stream === "following",
-	) as { reason?: string; recovery_hint?: unknown } | undefined;
+	) as { continuation?: unknown; reason?: string; recovery_hint?: unknown } | undefined;
 	assert.equal(skip?.reason, "inventory_resume_deferred");
 	assert.deepEqual(skip?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	assert.deepEqual(skip?.continuation, {
+		boundary: "following", considered: 200, covered: 200, owner: "runtime",
+		remaining: true, slice_end: 200, slice_start: 0,
+	});
 	const saved = run1.harness.protocolMessages.find(
 		(m) => m.type === "STATE" && m.stream === "following",
 	) as { cursor?: unknown } | undefined;
@@ -4170,6 +4311,15 @@ test("collectAllStreams: cap+1 following arrive over two runs with a new follow 
 		run2.harness.emitted.filter((e) => e.stream === "following").map((f) => f.data.username),
 		["followed0", "followed1", "followed201"],
 	);
+	// Together the runs hold every follow: only the head shown again repeats.
+	const both = [run1, run2].flatMap((r) =>
+		r.harness.emitted.filter((e) => e.stream === "following").map((f) => f.data.username),
+	);
+	assert.deepEqual(
+		[...new Set(both)].sort(),
+		Array.from({ length: 202 }, (_, i) => `followed${i}`).sort(),
+	);
+	assert.equal(both.length, 203);
 	const followingCalls = run2.calls.filter((c) => c.includes("/following/"));
 	assert.equal(followingCalls.length, 2);
 	assert.ok(followingCalls[1]?.includes("max_id=m200"), String(followingCalls[1]));

@@ -170,6 +170,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { CaptureSession } from "../../packages/polyfill-connectors/src/fixture-capture.ts";
+import { moreToCome, placeMoved } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	buildAdRecords,
@@ -224,6 +225,12 @@ export function parseResumeCursor(state: unknown): string | null {
  * resumed run may skip straight to its saved position only when the head
  * page still shows one of them: that proves no more than a page of new rows
  * arrived since, so the pages in between are unchanged. */
+/** Pages of the posts timeline that earlier runs read from the top. */
+export function parsePagesRead(state: unknown): number {
+	const pages = (state as { pages_read?: unknown } | null | undefined)?.pages_read;
+	return typeof pages === "number" && Number.isSafeInteger(pages) && pages > 0 ? pages : 0;
+}
+
 export function parseResumeHeadIds(state: unknown): string[] {
 	if (!state || typeof state !== "object") return [];
 	const ids = (state as { head_ids?: unknown }).head_ids;
@@ -1046,25 +1053,24 @@ export async function fetchAllPosts(
 	delay: (ms: number) => Promise<void> = politeDelay,
 	postsClock: PostsClock = realPostsClock,
 	expectedUserId?: string,
-	resumeCursor: string | null = null,
+	pagesReadBefore = 0,
 ): Promise<{
 	edges: InstagramTimelineEdge[];
 	sourceEdgeCount: number;
 	sourceEnd: boolean;
 	truncated: boolean;
 	ownerBound: boolean;
-	nextCursor: string | null;
-	resumed: boolean;
+	/** Pages read from the top when the walk stopped at its page limit, else null. */
+	stoppedAfterPages: number | null;
+	pagesRead: number;
 }> {
-	// The page budget counts the head page (new posts are read first every
-	// sync) plus pages past the saved frontier. Pages re-scrolled to reach
-	// that frontier are not budgeted but share the walk's overall page limit
-	// (twice the budget on a resumed run), so a history deeper than that
-	// limit stays incomplete rather than claiming progress it cannot make.
-	let budgetedPages = 0;
-	let frontierReached = resumeCursor === null;
-	let budgetStopped = false;
-	let nextCursor: string | null = null;
+	// The profile page can only be scrolled from the top, so every run reads the
+	// pages of the runs before it again and then up to POSTS_MAX_PAGES more. A
+	// page count is a safe place to go on from: a saved cursor stops matching as
+	// soon as one new post shifts the page boundaries.
+	const pageLimit = pagesReadBefore + POSTS_MAX_PAGES;
+	let stoppedAfterPages: number | null = null;
+	let pagesRead = 0;
 	const edges: InstagramTimelineEdge[] = [];
 	const postIndexes = new Map<string, number>();
 	const readableVersions = new Map<string, InstagramTimelineEdge>();
@@ -1435,6 +1441,7 @@ export async function fetchAllPosts(
 				}
 				if (connection.ownerConflict) throw new Error("meta_posts_owner_conflict");
 				sawValidResponse = true;
+				pagesRead = pageNumber;
 				sourceEdgeCount += connection.edges.length;
 				capture?.captureHttp(
 					`posts-page-${String(pageNumber - 1).padStart(3, "0")}`,
@@ -1456,16 +1463,9 @@ export async function fetchAllPosts(
 					);
 				}
 				expectedContinuationCursor = pageInfo?.end_cursor ?? null;
-				if (pageInfo?.has_next_page === true) {
-					if (pageNumber === 1 || frontierReached) budgetedPages += 1;
-					if (!frontierReached && expectedContinuationCursor === resumeCursor) {
-						frontierReached = true;
-					}
-					if (budgetedPages >= POSTS_MAX_PAGES) {
-						budgetStopped = true;
-						nextCursor = expectedContinuationCursor;
-						return false;
-					}
+				if (pageInfo?.has_next_page === true && pageNumber >= pageLimit) {
+					stoppedAfterPages = pageNumber;
+					return false;
 				}
 				if (pageInfo?.has_next_page === false ||
 					(pageInfo?.has_next_page == null && pageInfo?.end_cursor === null)) {
@@ -1479,7 +1479,7 @@ export async function fetchAllPosts(
 				await delay(1500);
 				return true;
 			},
-			maxPages: resumeCursor === null ? POSTS_MAX_PAGES : POSTS_MAX_PAGES * 2,
+			maxPages: pageLimit,
 		});
 	} catch (error) {
 		legacyCaptureController.abort();
@@ -1523,7 +1523,7 @@ export async function fetchAllPosts(
 			edges,
 		);
 	}
-	return { edges, sourceEdgeCount, sourceEnd: sawTerminalPage, truncated: walk.truncated || budgetStopped, ownerBound, nextCursor: budgetStopped ? nextCursor : null, resumed: resumeCursor !== null };
+	return { edges, sourceEdgeCount, sourceEnd: sawTerminalPage, truncated: walk.truncated || stoppedAfterPages !== null, ownerBound, stoppedAfterPages, pagesRead };
 }
 
 // ─── Following (paginated friendships listing) ─────────────────────────────
@@ -2796,7 +2796,7 @@ type EmittedMessage = Parameters<BrowserCollectContext["emit"]>[0];
 
 /** `proven`: checkpoint and counts. `read_to_end`: counts only. `deferred`: the
  * run stopped at its own page limit and saves where the next one continues. */
-type InventoryOutcome = "proven" | "read_to_end" | "deferred" | "unproven";
+type InventoryOutcome = "proven" | "read_to_end" | "resumed_to_end" | "deferred" | "unproven";
 
 type InventoryEvidence = {
 	source_reason: string;
@@ -2812,14 +2812,15 @@ function fullInventoryCoverage(
 	stream: string, read: number, outcome: InventoryOutcome, why: string,
 	evidence?: InventoryEvidence,
 ): EmittedMessage[] {
-	if (outcome === "deferred") return [{
-		type: "SKIP_RESULT",
+	if (outcome === "deferred") return [moreToCome({
 		stream,
 		reason: "inventory_resume_deferred",
 		message: `More ${stream} history will be read on the next sync.`,
-		recovery_hint: { action: "retry_by_runtime", retryable: true },
+		boundary: stream,
+		positionSaved: true,
+		read,
 		diagnostics: { items_read: read, reason: why },
-	}];
+	})];
 	if (outcome === "unproven") return [{
 		type: "SKIP_RESULT",
 		stream,
@@ -2828,6 +2829,8 @@ function fullInventoryCoverage(
 		recovery_hint: { action: "retry_by_runtime", retryable: true },
 		diagnostics: { items_read: read, reason: why, ...evidence },
 	}];
+	// This run went on from a saved place, so its count is not the whole list's.
+	if (outcome === "resumed_to_end") return [];
 	return [buildDetailCoverageMessage({
 		stream, stateStream: stream, requiredKeys: [], hydratedKeys: [],
 		considered: read, covered: read,
@@ -2838,11 +2841,11 @@ async function emitInventoryResult(
 	ctx: BrowserCollectContext, stream: string, read: number, outcome: InventoryOutcome,
 	why = "the source gave no exact total matching the items read and no end signal",
 	evidence?: InventoryEvidence,
-	position: Record<string, unknown> = {},
+	position?: Record<string, unknown>,
 ): Promise<void> {
 	for (const message of fullInventoryCoverage(stream, read, outcome, why, evidence)) await ctx.emit(message);
-	if (outcome === "proven") await ctx.emit({ type: "STATE", stream, cursor: {} });
-	else if (outcome === "deferred") await ctx.emit({ type: "STATE", stream, cursor: position });
+	if (outcome === "proven" || outcome === "resumed_to_end") await ctx.emit({ type: "STATE", stream, cursor: position ?? {} });
+	else if (outcome === "deferred" && position) await ctx.emit({ type: "STATE", stream, cursor: position });
 }
 
 // ─── Collect ────────────────────────────────────────────────────────────
@@ -3047,16 +3050,16 @@ export async function collectAllStreams(
 			let ownerBound = false;
 			let postsFailedRead: string | null = null;
 			let postsUnprovenWalk: string | undefined;
-			let postsNextCursor: string | null = null;
-			let postsResumed = false;
+			let postsStoppedAfterPages: number | null = null;
+			let postsPagesRead = 0;
 			try {
 				if (mobile) throw new Error("PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available");
-				const result = await fetchAllPosts(page, identity.username, capture, progress, delay, postsClock, identity.id, parseResumeCursor(ctx.state?.posts));
+				const result = await fetchAllPosts(page, identity.username, capture, progress, delay, postsClock, identity.id, parsePagesRead(ctx.state?.posts));
 				edges = result.edges;
 				ownerBound = result.ownerBound;
 				sourceEnd = result.sourceEnd;
-				postsNextCursor = result.nextCursor;
-				postsResumed = result.resumed;
+				postsStoppedAfterPages = result.stoppedAfterPages;
+				postsPagesRead = result.pagesRead;
 			} catch (error) {
 				readable = false;
 				if (!mobile) {
@@ -3066,11 +3069,9 @@ export async function collectAllStreams(
 				if (error instanceof PartialWalkFailure) edges = [...error.partial];
 			}
 			const emitted = await emitPostRecords(ctx, edges);
-			// A resumed run that reaches the end has covered the head, the saved
-			// frontier and the tail across syncs, so its own read count need not
-			// equal the source total (earlier syncs read the middle).
-			const postsComplete = readable && ownerBound && (sourceInventoryComplete(edges.length, observedPostCount, sourceEnd) ||
-				(postsResumed && sourceEnd && (observedPostCount === null || edges.length <= observedPostCount)));
+			// Every run reads from the top, so its own count is the whole list's.
+			const postsComplete = readable && ownerBound && sourceInventoryComplete(edges.length, observedPostCount, sourceEnd);
+			const postsDeferred = readable && emitted.postsReadable && postsStoppedAfterPages !== null;
 			const postsWhy = mobile
 				? "PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available"
 				: readable ? undefined : "the posts read failed before the source's end";
@@ -3089,8 +3090,10 @@ export async function collectAllStreams(
 			if (wantsPosts) {
 				await queueInventoryResult(ctx, "posts", emitted.posts,
 					!emitted.postsReadable ? "unproven" : postsComplete ? "proven" : postsReadToEnd ? "read_to_end"
-						: readable && postsNextCursor !== null ? "deferred" : "unproven",
-					postsWhy, postsFailedRead, postsEvidence(emitted.postsReadable), { resume_cursor: postsNextCursor });
+						: postsDeferred ? "deferred" : "unproven",
+					postsWhy, postsFailedRead, postsEvidence(emitted.postsReadable),
+					// Kept after the end too: a list of more than one run's pages is read whole again.
+					postsPagesRead >= POSTS_MAX_PAGES ? { pages_read: postsPagesRead } : {});
 			}
 			if (wantsPostLikes) {
 				// The declared stream is Instagram's own bounded sample per post, so
@@ -3098,8 +3101,11 @@ export async function collectAllStreams(
 				// No sample row at all proves nothing, unless every post has 0 likes.
 				const likesProven = postsComplete && edges.every(postLikesAreComplete);
 				const samplesRead = (postsComplete || postsReadToEnd) && emitted.likes > 0;
+				// Likes are read with their posts and go on from the place saved for
+				// posts. Without posts in this run there is no such place.
+				const likesDeferred = wantsPosts && postsDeferred;
 				await queueInventoryResult(ctx, "post_likes", emitted.likes,
-					!emitted.likesReadable ? "unproven" : likesProven ? "proven" : samplesRead ? "read_to_end" : "unproven",
+					!emitted.likesReadable ? "unproven" : likesProven ? "proven" : samplesRead ? "read_to_end" : likesDeferred ? "deferred" : "unproven",
 					postsWhy, postsFailedRead,
 					emitted.likesReadable && (postsComplete || postsReadToEnd)
 						? { source_reason: "no_liker_sample", enumeration }
@@ -3109,6 +3115,8 @@ export async function collectAllStreams(
 
 		if (wantsFollowing && identity) {
 			await progress("Fetching Instagram following list");
+			// A full refresh reads the list from the top, whatever was saved.
+			const followingPlace = ctx.collectionMode === "full_refresh" ? undefined : ctx.state?.following;
 			let users: InstagramFollowingUser[] = [];
 			let ownerBound = false;
 			let ownerConflict = false;
@@ -3120,7 +3128,7 @@ export async function collectAllStreams(
 			let followingResumed = false;
 			let followingHeadIds: string[] = [];
 			try {
-				const result = await fetchAllFollowing(page, identity.id, capture, progress, delay, identity.username, parseResumeCursor(ctx.state?.following), parseResumeHeadIds(ctx.state?.following));
+				const result = await fetchAllFollowing(page, identity.id, capture, progress, delay, identity.username, parseResumeCursor(followingPlace), parseResumeHeadIds(followingPlace));
 				users = result.users;
 				ownerBound = result.ownerBound;
 				ownerConflict = result.ownerConflict;
@@ -3136,19 +3144,25 @@ export async function collectAllStreams(
 			}
 			await emitFollowingRecords(ctx, users);
 			const followingRead = readable && !ownerConflict;
-			const followingComplete = followingRead && (sourceInventoryComplete(users.length, observedFollowingCount, sourceEnd && ownerBound) ||
-				(followingResumed && sourceEnd && ownerBound && (observedFollowingCount === null || users.length <= observedFollowingCount)));
+			const followingComplete = followingRead && !followingResumed &&
+				sourceInventoryComplete(users.length, observedFollowingCount, sourceEnd && ownerBound);
+			// The pages between the head and the saved place were read by earlier runs.
+			const followingResumedToEnd = followingRead && followingResumed && sourceEnd &&
+				(observedFollowingCount === null || users.length <= observedFollowingCount);
+			const followingPosition = followingNextCursor === null ? undefined
+				: { resume_cursor: followingNextCursor, ...(followingHeadIds.length > 0 ? { head_ids: followingHeadIds } : {}) };
 			await queueInventoryResult(ctx, "following", users.length,
 				followingComplete ? "proven"
-					: followingRead && sourceReadToEnd(users.length, observedFollowingCount, sourceEnd) ? "read_to_end"
-						: followingRead && followingNextCursor !== null ? "deferred" : "unproven",
+					: followingResumedToEnd ? "resumed_to_end"
+						: followingRead && !followingResumed && sourceReadToEnd(users.length, observedFollowingCount, sourceEnd) ? "read_to_end"
+							: followingRead && followingPosition && placeMoved(ctx.state?.following, followingPosition) ? "deferred" : "unproven",
 				readable ? undefined : "the following read failed before the source's end", followingFailedRead, {
 					source_reason: followingUnprovenWalk ?? unprovenInventoryReason(users.length, observedFollowingCount, sourceEnd),
 					enumeration: {
 						...(observedFollowingCount === null ? {} : { source_total: observedFollowingCount }),
 						owner_named: ownerBound, source_end: sourceEnd,
 					},
-				}, { resume_cursor: followingNextCursor, ...(followingHeadIds.length > 0 ? { head_ids: followingHeadIds } : {}) });
+				}, followingPosition);
 		}
 
 		if (wantsAds) {
