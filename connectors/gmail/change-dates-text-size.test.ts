@@ -3,11 +3,13 @@
 
 // What an owner sees after a sync, for mail that used to break it or lose
 // something: an unparseable Date header, text around a picture, a file close to
-// the size limit, a conversation read elsewhere, a deleted label. Each test
-// drives the production passes over an in-memory mailbox and asserts only what
-// leaves the connector.
+// the size limit, a conversation read elsewhere, a deleted label, a start date,
+// a control character, a forwarded file. Each test drives the production passes
+// over an in-memory mailbox and asserts only what leaves the connector, as a
+// server that applies its admission rules would take it (see `sync`).
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type {
 	FetchMessageObject,
@@ -15,6 +17,7 @@ import type {
 	ListResponse,
 	MessageStructureObject,
 } from "imapflow";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	emitLabelsStream,
 	makeAttachmentHydrator,
@@ -22,8 +25,10 @@ import {
 	makeEmitRecord,
 	runAllMailPasses,
 } from "./index.ts";
+import { decodeBodystructureForAttachments } from "./parsers.ts";
 import type {
 	AttachmentRecord,
+	DetailGapStartEntry,
 	EmittedMessage,
 	StreamRequest,
 } from "./types.ts";
@@ -89,7 +94,25 @@ function message(
 	} as Row;
 }
 
-/** An All Mail mailbox that answers UID ranges, CHANGEDSINCE and X-GM-THRID. */
+/** The hour at which the mail server's day starts, in UTC. */
+const SERVER_DAY_STARTS_UTC = 8;
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+/** The day an IMAP "DD-Mon-YYYY" search term names, as days since 1970. */
+const searchDay = (term: string) => {
+	const [d, mon, y] = term.split("-");
+	return Date.UTC(Number(y), MONTHS.indexOf(String(mon)), Number(d)) / 864e5;
+};
+const serverDay = (row: Row) =>
+	Math.floor(
+		(new Date(row.internalDate as Date).getTime() -
+			SERVER_DAY_STARTS_UTC * 36e5) /
+			864e5,
+	);
+
+/**
+ * An All Mail mailbox that answers UID ranges, CHANGEDSINCE, X-GM-THRID, UID
+ * and SINCE/BEFORE by the server's own day.
+ */
 function mailbox(rows: Row[]) {
 	const box = {
 		path: ALL_MAIL.path,
@@ -113,17 +136,52 @@ function mailbox(rows: Row[]) {
 			if (b === undefined) return Number(a) === uid;
 			return uid >= Number(a) && (b === "*" || uid <= Number(b));
 		});
-	const control = { failThreadSearch: false };
+	const control = {
+		/** Throw on a conversation search that names this thread, or on any. */
+		failThreadSearch: false as boolean | string,
+		downloads: [] as string[],
+		threadSearches: [] as number[],
+	};
 	const client = {
 		mailbox: box,
 		usable: true,
 		close() {},
-		async search(query: { threadId?: string; or?: { threadId: string }[] }) {
-			const wanted = query.or?.map((q) => q.threadId) ?? [query.threadId];
-			if (control.failThreadSearch) throw new Error("search refused");
+		async search(query: {
+			threadId?: string;
+			or?: { threadId: string }[];
+			uid?: string;
+			since?: string;
+			before?: string;
+		}) {
+			const { uid, since, before } = query;
+			const wanted =
+				query.or?.map((q) => q.threadId) ??
+				(query.threadId === undefined ? null : [query.threadId]);
+			if (wanted) {
+				control.threadSearches.push(wanted.length);
+				const fails = control.failThreadSearch;
+				if (fails === true || wanted.includes(String(fails))) {
+					throw new Error("search refused");
+				}
+			}
 			return rows
-				.filter((r) => wanted.includes(String(r.threadId)))
+				.filter(
+					(r) =>
+						(!wanted || wanted.includes(String(r.threadId))) &&
+						(!uid || inRange(uid, r.uid)) &&
+						(!since || serverDay(r) >= searchDay(since)) &&
+						(!before || serverDay(r) < searchDay(before)),
+				)
 				.map((r) => r.uid);
+		},
+		async download(_uid: string, part: string) {
+			control.downloads.push(part);
+			return {
+				meta: {},
+				content: (async function* () {
+					yield Buffer.from("bytes");
+				})(),
+			};
 		},
 		async fetchOne(
 			uid: string,
@@ -184,25 +242,60 @@ async function capture(work: () => Promise<void>): Promise<EmittedMessage[]> {
 	return protocol;
 }
 
+const TIME_FIELD = new Map<string, string | undefined>(
+	(
+		JSON.parse(
+			readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+		) as { streams: { name: string; consent_time_field?: string }[] }
+	).streams.map((s) => [s.name, s.consent_time_field]),
+);
+
+/**
+ * One sync as the server takes it. A start date goes to every stream with a
+ * date field, and a record outside it ends the run: nothing is saved. A skip
+ * without a continuation keeps that stream's saved position where it was.
+ */
 async function sync(
 	m: ReturnType<typeof mailbox>,
 	state: Loose,
 	names: string[],
+	since?: string,
+	detailGaps?: DetailGapStartEntry[],
 ): Promise<RunResult> {
 	m.refresh();
 	const requested = new Map<string, StreamRequest>(
-		names.map((name) => [name, { name }]),
+		names.map((name) => [
+			name,
+			{ name, ...(since ? { time_range: { since } } : {}) },
+		]),
 	);
 	const protocol = await capture(() =>
 		runAllMailPasses(m.client, ALL_MAIL, state, {
 			emittedAt: NOW,
 			requested,
+			detailGaps,
 			emitRecord: makeEmitRecord(new Map(), NOW, () => {}),
+			emitDelete: makeEmitDelete(new Map(), NOW, () => {}),
 		}),
 	);
+	const held = new Set<string>();
+	for (const event of protocol as unknown as Loose[]) {
+		const stream = String(event.stream);
+		if (event.type === "SKIP_RESULT" && !event.continuation) held.add(stream);
+		const field = TIME_FIELD.get(stream);
+		if (event.type !== "RECORD" || !since || !field) continue;
+		const value = (event.data as Loose)[field];
+		assert.equal(
+			isOutsideTimeRange({ since }, value as string),
+			false,
+			`the server refuses ${stream} ${event.key}: ${field} ${value}`,
+		);
+	}
 	const next = { ...state };
 	for (const event of protocol) {
-		if (event.type === "STATE") next[event.stream] = event.cursor;
+		if (event.type === "STATE" && !held.has(event.stream)) {
+			next[event.stream] = event.cursor;
+		}
 	}
 	return { protocol, state: next };
 }
@@ -211,8 +304,35 @@ const records = (protocol: EmittedMessage[], stream: string) =>
 	(protocol as unknown as Loose[])
 		.filter((e) => e.type === "RECORD" && e.stream === stream)
 		.map((e) => e as { key: string; op?: string; data: Loose });
-const debtOf = (r: RunResult) =>
-	(r.state.messages as { progress: { debt: Loose[] } }).progress.debt;
+const progressOf = (r: RunResult) =>
+	(
+		r.state.messages as {
+			progress: { debt: Loose[]; tooLarge?: Loose[] };
+		}
+	).progress;
+const debtOf = (r: RunResult) => progressOf(r).debt;
+const tooLargeOf = (r: RunResult) => progressOf(r).tooLarge ?? [];
+
+/** Run `work` with a file store that accepts every upload. */
+async function withBlobStore<T>(work: () => Promise<T>): Promise<T> {
+	const originalFetch = globalThis.fetch;
+	const prior = {
+		PDPP_RS_URL: process.env.PDPP_RS_URL,
+		PDPP_BLOB_UPLOAD_TOKEN: process.env.PDPP_BLOB_UPLOAD_TOKEN,
+	};
+	process.env.PDPP_RS_URL = "http://rs.test";
+	process.env.PDPP_BLOB_UPLOAD_TOKEN = "test-token";
+	globalThis.fetch = BLOB_FETCH;
+	try {
+		return await work();
+	} finally {
+		globalThis.fetch = originalFetch;
+		for (const [name, value] of Object.entries(prior)) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	}
+}
 
 async function bodyOf(row: Row) {
 	const r = await sync(mailbox([row]), {}, ["messages", "message_bodies"]);
@@ -588,6 +708,394 @@ test("a changed conversation that could not be read is updated by a later sync",
 	);
 });
 
+test("one unreadable conversation does not fail the others that changed", async () => {
+	const rows = Array.from({ length: 120 }, (_, i) => message(i + 1));
+	// Two changed messages of one conversation owe one retry, not two.
+	const twin = message(121, { threadId: "a7" });
+	const m = mailbox([...rows, twin]);
+	const first = await sync(m, {}, ["messages", "threads"]);
+	for (const row of [...rows, twin]) {
+		row.flags = new Set(["\\Seen"]);
+		row.modseq = 5n;
+	}
+	m.control.failThreadSearch = "a7";
+	m.control.threadSearches = [];
+	const second = await sync(m, first.state, ["messages", "threads"]);
+	assert.deepEqual(m.control.threadSearches, [50, 50, 20]);
+	assert.equal(records(second.protocol, "threads").length, 70);
+	assert.equal(debtOf(second).length, 50);
+	m.control.failThreadSearch = false;
+	let r = second;
+	const repaired = new Set<string>();
+	for (let i = 0; i < 2; i += 1) {
+		r = await sync(m, r.state, ["messages", "threads"]);
+		for (const t of records(r.protocol, "threads")) repaired.add(t.key);
+	}
+	assert.equal(repaired.size, 50);
+	assert.deepEqual(debtOf(r), []);
+});
+
+// ─── Start date ─────────────────────────────────────────────────────────
+
+const START = "2026-10-01T00:00:00.000Z";
+const at = (iso: string) => new Date(iso);
+const from = (address: string, subject = "Trip") => ({
+	subject,
+	from: [{ address }],
+});
+
+test("with a start date, an old conversation with a new e-mail is stored without its old e-mails", async () => {
+	const m = mailbox([
+		message(1, {
+			threadId: "a1",
+			internalDate: at("2026-01-05T10:00:00Z"),
+			envelope: from("old@example.com", "Old subject"),
+		}),
+		message(2, {
+			threadId: "a2",
+			internalDate: at("2026-02-05T10:00:00Z"),
+		}),
+		message(3, {
+			threadId: "a1",
+			internalDate: at("2026-10-05T10:00:00Z"),
+			envelope: from("new@example.com"),
+		}),
+	]);
+	const names = ["messages", "threads"];
+	const first = await sync(m, {}, names, START);
+	assert.deepEqual(
+		records(first.protocol, "threads").map((t) => t.data),
+		[
+			{
+				id: "a1",
+				subject: "Trip",
+				participant_emails: ["new@example.com"],
+				message_count: 1,
+				first_message_date: "2026-10-05T10:00:00.000Z",
+				last_message_date: "2026-10-05T10:00:00.000Z",
+				labels: ["\\Inbox"],
+				unread_count: 1,
+				flagged_count: 0,
+				has_attachments: false,
+			},
+		],
+	);
+	assert.deepEqual(
+		records(first.protocol, "messages").map((x) => x.key),
+		["e3"],
+	);
+	const second = await sync(m, first.state, names, START);
+	assert.deepEqual(records(second.protocol, "threads"), []);
+	assert.deepEqual(debtOf(second), []);
+});
+
+test("with a start date, a changed old e-mail sends nothing and a reply brings its conversation in", async () => {
+	const old = message(1, { internalDate: at("2026-01-05T10:00:00Z") });
+	const rows = [old, message(2)];
+	const m = mailbox(rows);
+	const names = ["messages", "threads"];
+	const first = await sync(m, {}, names, START);
+	old.flags = new Set(["\\Seen"]);
+	old.modseq = 5n;
+	const changed = await sync(m, first.state, names, START);
+	assert.deepEqual(records(changed.protocol, "threads"), []);
+	assert.deepEqual(debtOf(changed), []);
+	rows.push(message(3, { threadId: "a1" }));
+	const reply = await sync(m, changed.state, names, START);
+	assert.deepEqual(
+		records(reply.protocol, "threads").map((t) => [
+			t.key,
+			t.data.message_count,
+		]),
+		[["a1", 1]],
+	);
+});
+
+test("an earlier start date adds the older e-mails to the conversation", async () => {
+	const m = mailbox([
+		message(1, { threadId: "a1", internalDate: at("2026-01-05T10:00:00Z") }),
+		message(2, { threadId: "a1" }),
+	]);
+	const names = ["messages", "threads"];
+	const first = await sync(m, {}, names, START);
+	const wider = await sync(m, first.state, names, "2026-01-01T00:00:00.000Z");
+	assert.deepEqual(
+		records(wider.protocol, "threads").map((t) => t.data.message_count),
+		[2],
+	);
+	const settled = await sync(m, wider.state, names, "2026-01-01T00:00:00.000Z");
+	assert.deepEqual(records(settled.protocol, "threads"), []);
+});
+
+test("an e-mail from the first hours after the start date is stored", async () => {
+	// 03:00 UTC on 1 October is still 30 September on the mail server.
+	const m = mailbox([
+		message(1, { internalDate: at("2026-09-30T23:59:59Z") }),
+		message(2, { internalDate: at("2026-10-01T03:00:00Z") }),
+	]);
+	const r = await sync(m, {}, ["messages", "threads"], START);
+	assert.deepEqual(
+		records(r.protocol, "messages").map((x) => x.key),
+		["e2"],
+	);
+});
+
+// ─── Characters the record format refuses ───────────────────────────────
+
+test("control characters in a message's fields do not stop the sync", async () => {
+	const address = { name: "An\u0092n", address: "a\u0007@example.com" };
+	const m = mailbox([
+		message(1, {
+			envelope: {
+				subject: "a\u0092b\u0007",
+				from: [address],
+				to: [address],
+				messageId: "<m\u0085@example.com>",
+				inReplyTo: "<r\u0085@example.com>",
+			},
+			headers: Buffer.from("References: <x\u0081@example.com>\r\n"),
+			labels: new Set(["La\u0090bel"]),
+		}),
+	]);
+	const names = ["messages", "message_bodies", "threads"];
+	const r = await sync(m, {}, names);
+	assert.deepEqual(
+		r.protocol.filter((e) => e.type === "SKIP_RESULT"),
+		[],
+	);
+	const [stored] = records(r.protocol, "messages");
+	const clean = { name: "Ann", email: "a@example.com" };
+	assert.deepEqual(
+		{
+			subject: stored?.data.subject,
+			from: [stored?.data.from_name, stored?.data.from_email],
+			to: stored?.data.to,
+			ids: [stored?.data.message_id, stored?.data.in_reply_to],
+			references: stored?.data.references,
+			labels: stored?.data.labels,
+		},
+		{
+			subject: "ab",
+			from: [clean.name, clean.email],
+			to: [clean],
+			ids: ["<m@example.com>", "<r@example.com>"],
+			references: ["<x@example.com>"],
+			labels: ["Label"],
+		},
+	);
+	const [thread] = records(r.protocol, "threads");
+	assert.equal(thread?.data.subject, "ab");
+	assert.deepEqual(thread?.data.participant_emails, ["a@example.com"]);
+	const again = await sync(m, r.state, names);
+	assert.deepEqual(records(again.protocol, "messages"), []);
+	assert.deepEqual(records(again.protocol, "threads"), []);
+});
+
+test("a control character in a file name does not stop the sync", async () => {
+	const [part] = decodeBodystructureForAttachments(
+		multipart("mixed", [
+			plain("1"),
+			{
+				...file("2", "application/pdf", "in\u0092voice.pdf"),
+				id: "<c\u0007@example.com>",
+			},
+		]),
+		"e1",
+		NOW,
+	);
+	assert.ok(part);
+	const protocol = await capture(async () => {
+		await makeEmitRecord(new Map(), NOW, () => {})("attachments", {
+			...part,
+			hydration_status: "hydrated",
+		});
+	});
+	assert.deepEqual(
+		records(protocol, "attachments").map((x) => [
+			x.key,
+			x.data.filename,
+			x.data.content_id,
+		]),
+		[["e1:2", "invoice.pdf", "<c@example.com>"]],
+	);
+});
+
+test("half an emoji leaves the connector as a replacement character", async () => {
+	const m = mailbox([
+		message(1, { envelope: { subject: "Hi \ud83d", from: [] } }),
+	]);
+	const r = await sync(m, {}, ["messages", "threads"]);
+	assert.equal(records(r.protocol, "messages")[0]?.data.subject, "Hi \ufffd");
+	assert.equal(records(r.protocol, "threads")[0]?.data.subject, "Hi \ufffd");
+	assert.equal(debtOf(r).length, 0);
+});
+
+// ─── Files inside a forwarded e-mail ────────────────────────────────────
+
+/** Text, then a forwarded e-mail that holds its own text and a PDF. */
+const withForwardedFile = (uid: number) =>
+	message(uid, {
+		bodyStructure: multipart("mixed", [
+			plain("1"),
+			{
+				type: "message/rfc822",
+				part: "2",
+				childNodes: [
+					multipart(
+						"mixed",
+						[
+							multipart("alternative", [plain("2.1.1"), html("2.1.2")]),
+							file("2.2", "application/pdf", "ticket.pdf"),
+							file("2.3", "application/pdf", "map.pdf"),
+						],
+						{ part: "2" },
+					),
+				],
+			} as unknown as MessageStructureObject,
+		]),
+	});
+
+test("files inside a forwarded e-mail are read from their own parts", async () => {
+	const m = mailbox([withForwardedFile(1)]);
+	const r = await withBlobStore(() => sync(m, {}, ["attachments"]));
+	assert.deepEqual(m.control.downloads, ["2.2", "2.3"]);
+	const rows = records(r.protocol, "attachments");
+	assert.deepEqual(
+		rows.filter((x) => !x.op).map((x) => [x.key, x.data.filename]),
+		[
+			["e1:2.2", "ticket.pdf"],
+			["e1:2.3", "map.pdf"],
+		],
+	);
+	// Rows stored under the wrong part number go when the e-mail is read again.
+	assert.deepEqual(
+		rows.filter((x) => x.op === "delete").map((x) => x.key),
+		["e1:2.1.2", "e1:2.1.3"],
+	);
+});
+
+test("a forwarded e-mail that is a file only has its file at part 1", () => {
+	const forwarded = (part: string, inner: MessageStructureObject) =>
+		({
+			type: "message/rfc822",
+			part,
+			childNodes: [inner],
+		}) as unknown as MessageStructureObject;
+	const parts = (structure: MessageStructureObject) =>
+		decodeBodystructureForAttachments(structure, "e1", NOW).map(
+			(a) => a.part_index,
+		);
+	const pdf = file("2", "application/pdf", "a.pdf");
+	assert.deepEqual(
+		parts(multipart("mixed", [plain("1"), forwarded("2", pdf)])),
+		["2.1"],
+	);
+	assert.deepEqual(parts(forwarded("1", pdf)), ["1.1"]);
+	assert.deepEqual(
+		parts(
+			multipart("mixed", [
+				plain("1"),
+				forwarded("2", forwarded("2", multipart("mixed", [plain("1"), pdf]))),
+			]),
+		),
+		["2.1.2"],
+	);
+});
+
+test("a waiting retry under a wrong part number gets the right file", async () => {
+	const gap = {
+		gap_id: "g1",
+		lease_id: "l1",
+		stream: "attachments",
+		status: "pending",
+		record_key: "e1:2.1.3",
+		detail_locator: {
+			kind: "gmail.attachment_detail",
+			attachment_id: "e1:2.1.3",
+			message_id: "e1",
+			part_index: "2.1.3",
+		},
+	} as unknown as DetailGapStartEntry;
+	const m = mailbox([withForwardedFile(1)]);
+	const read = await withBlobStore(() => sync(m, {}, ["attachments"]));
+	m.control.downloads = [];
+	const r = await withBlobStore(() =>
+		sync(m, read.state, ["attachments"], undefined, [gap]),
+	);
+	assert.deepEqual(m.control.downloads, ["2.3"]);
+	assert.deepEqual(
+		records(r.protocol, "attachments").map((x) => x.key),
+		["e1:2.3"],
+	);
+	assert.deepEqual(
+		(r.protocol as unknown as Loose[])
+			.filter((e) => e.type === "DETAIL_GAP_RECOVERED")
+			.map((e) => [e.gap_id, e.record_key]),
+		[["g1", "e1:2.1.3"]],
+	);
+});
+
+// ─── Many large files ───────────────────────────────────────────────────
+
+test("a page of very large files is read over several syncs", async () => {
+	const rows = Array.from({ length: 120 }, (_, i) => {
+		const pdf = file("2", "application/pdf", `f${i}.pdf`);
+		pdf.size = 24_000_000;
+		return message(i + 1, {
+			bodyStructure: multipart("mixed", [plain("1"), pdf]),
+		});
+	});
+	const m = mailbox(rows);
+	const names = ["messages", "attachments"];
+	const first = await withBlobStore(() => sync(m, {}, names));
+	assert.equal(records(first.protocol, "messages").length, 120);
+	const read = m.control.downloads.length;
+	assert.ok(read > 0 && read * 24_000_000 <= 1_250_000_000, `${read} files`);
+	const second = await withBlobStore(() => sync(m, first.state, names));
+	assert.equal(records(second.protocol, "messages").length, 0);
+	assert.ok(m.control.downloads.length > read, "the next sync goes on");
+});
+
+test("files over the size limit wait in their own list until the limit is raised", async () => {
+	const prior = process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES;
+	process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES = "10";
+	try {
+		const rows = Array.from({ length: 230 }, (_, i) =>
+			message(i + 1, {
+				bodyStructure: multipart("mixed", [
+					plain("1"),
+					{ ...file("2", "application/pdf", `f${i}.pdf`), size: 40 },
+				]),
+			}),
+		);
+		const m = mailbox(rows);
+		const go = (state: Loose) =>
+			withBlobStore(() => sync(m, state, ["attachments"]));
+		let r = await go({});
+		assert.deepEqual(debtOf(r), []);
+		assert.equal(tooLargeOf(r).length, 230);
+		r = await go(r.state);
+		assert.deepEqual(m.control.downloads, [], "nothing is tried again");
+		assert.equal(tooLargeOf(r).length, 230);
+		// A file whose e-mail is deleted no longer counts as missing.
+		rows.shift();
+		r = await go(r.state);
+		assert.equal(tooLargeOf(r).length, 229);
+		process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES = "100";
+		const saved: string[] = [];
+		for (let i = 0; i < 10; i += 1) {
+			r = await go(r.state);
+			for (const x of records(r.protocol, "attachments")) saved.push(x.key);
+		}
+		assert.equal(new Set(saved).size, 229);
+		assert.equal(saved.length, 229);
+		assert.deepEqual([debtOf(r), tooLargeOf(r)], [[], []]);
+	} finally {
+		if (prior === undefined) delete process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES;
+		else process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES = prior;
+	}
+});
+
 // ─── Labels ─────────────────────────────────────────────────────────────
 
 async function syncLabels(
@@ -643,4 +1151,15 @@ test("a label outside the requested ones is not deleted", async () => {
 	const first = await syncLabels(["INBOX", "Old"], {}, new Set(["INBOX"]));
 	const second = await syncLabels(["INBOX"], first.state, new Set(["INBOX"]));
 	assert.deepEqual(records(second.protocol, "labels"), []);
+});
+
+test("a label whose deletion was not asked for is deleted when it is", async () => {
+	const first = await syncLabels(["INBOX", "Old"], {});
+	const scoped = await syncLabels(["INBOX"], first.state, new Set(["INBOX"]));
+	assert.deepEqual(records(scoped.protocol, "labels"), []);
+	const full = await syncLabels(["INBOX"], scoped.state);
+	assert.deepEqual(
+		records(full.protocol, "labels").map((x) => [x.key, x.op]),
+		[["Old", "delete"]],
+	);
 });
