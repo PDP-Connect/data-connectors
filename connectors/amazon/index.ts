@@ -1199,6 +1199,9 @@ async function recoverPendingOrderItemDetailGapPage(
 	let recovered = 0;
 	let reDeferred = 0;
 	let skipped = 0;
+	// Sent after the loop: the server hands out the order that was tried longest
+	// ago first, so a refused order must be noted later than the ones postponed.
+	const refusedOrders: DetailGapMessage[] = [];
 	for (const gap of gaps) {
 		const locator = readRecoverableAmazonOrderDetailGap(gap);
 		if (!locator) {
@@ -1244,9 +1247,8 @@ async function recoverPendingOrderItemDetailGapPage(
 				if (!emitted) itemsAccepted = false;
 			}
 			if (!itemsAccepted) {
-				// Keep the gap, and say so: the server counts the try, and the other
-				// waiting orders get their turn at the next sync.
-				await deps.emit(
+				// Keep the gap, and say so: the server counts the try.
+				refusedOrders.push(
 					buildOrderDetailGap(
 						locator.orderId,
 						"temporary_unavailable",
@@ -1286,6 +1288,7 @@ async function recoverPendingOrderItemDetailGapPage(
 		);
 		reDeferred += 1;
 	}
+	for (const notice of refusedOrders) await deps.emit(notice);
 	return { recovered, reDeferred, skipped };
 }
 
