@@ -34,13 +34,12 @@ async function sync(
 		...(state ? { state } : {}),
 	});
 	await collectAnthropicLive(run.ctx);
-	const coverage = run.emitted.flatMap((m) =>
-		m.type === "DETAIL_COVERAGE" ? [[m.considered, m.covered]] : [],
-	);
+	const state = run.nextState();
+	const unread = (state.messages as { unread?: { id: string }[] }).unread;
 	const counts = Object.fromEntries(
 		run.of("conversations").map((c) => [c.id, c.message_count]),
 	);
-	return { ...run, counts, coverage, state: run.nextState() };
+	return { ...run, counts, state, unread: unread?.length ?? 0 };
 }
 
 for (const [name, answer] of [
@@ -64,8 +63,8 @@ for (const [name, answer] of [
 			[uuid(3)]: 2,
 		});
 		assert.deepEqual(first.failures, []);
-		// The person is told, without a skip that costs the saved position.
-		assert.deepEqual(first.coverage, [[3, 2]]);
+		// Kept for later runs, without a message that costs the saved position.
+		assert.equal(first.unread, 1);
 		assert.deepEqual(first.skips(), []);
 
 		const added = conv(4, 4);
@@ -77,14 +76,14 @@ for (const [name, answer] of [
 			new Set([uuid(4), uuid(2)]),
 		);
 		assert.deepEqual(second.ids("messages"), [uuid(4001), uuid(4002)]);
-		assert.deepEqual(second.coverage, [[2, 1]]);
+		assert.equal(second.unread, 1);
 
 		// Claude serves it again: its old messages arrive, and its count.
 		const third = await sync(convs, undefined, second.state);
 		assert.deepEqual(third.detailReads(), [uuid(2)]);
 		assert.deepEqual(third.ids("messages"), [uuid(2001), uuid(2002)]);
 		assert.deepEqual(third.counts, { [uuid(2)]: 2 });
-		assert.deepEqual(third.coverage, []);
+		assert.equal(third.unread, 0);
 
 		const fourth = await sync(convs, undefined, third.state);
 		assert.deepEqual(fourth.detailReads(), []);
@@ -104,7 +103,7 @@ test("a passed conversation that changes later still gives its older messages", 
 	stampMessage(changed, 1, changed.updated_at);
 	const second = await sync(convs, undefined, first.state);
 	assert.deepEqual(second.ids("messages"), [uuid(2001), uuid(2002)]);
-	assert.deepEqual(second.coverage, []);
+	assert.equal(second.unread, 0);
 });
 
 test("a deleted conversation is forgotten, at once or when a later run finds it gone", async () => {
@@ -118,14 +117,14 @@ test("a deleted conversation is forgotten, at once or when a later run finds it 
 		return { status: 404 };
 	});
 	assert.deepEqual(during.ids("messages").length, 4);
-	assert.deepEqual(during.coverage, []);
+	assert.equal(during.unread, 0);
 
 	const first = await sync(convs, refuse([uuid(2)], { status: 500 }));
-	assert.deepEqual(first.coverage, [[3, 2]]);
+	assert.equal(first.unread, 1);
 	convs.splice(1, 1);
 	const later = await sync(convs, undefined, first.state);
 	assert.deepEqual(later.detailReads(), [uuid(2)]);
-	assert.deepEqual(later.coverage, []);
+	assert.equal(later.unread, 0);
 	const last = await sync(convs, undefined, later.state);
 	assert.deepEqual(last.detailReads(), []);
 });
@@ -169,7 +168,7 @@ test("every passed conversation is tried again in the end", async () => {
 	const broken = convs.filter((_, i) => i % 2 === 1).map((c) => c.uuid);
 	const route = refuse(broken, { status: 500 });
 	const first = await sync(convs, route);
-	assert.deepEqual(first.coverage, [[26, 13]]);
+	assert.equal(first.unread, 13);
 	const second = await sync(convs, route, first.state);
 	const third = await sync(convs, route, second.state);
 	assert.equal(second.detailReads().length, 10);

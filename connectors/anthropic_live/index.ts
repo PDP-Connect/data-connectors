@@ -65,6 +65,9 @@
  *     pass from the head of the list, so a conversation that arrived or
  *     changed during the drain is read on that run, before the older
  *     history continues; a run that is not resuming makes no extra request.
+ *   - A conversation whose messages cannot be read is stored without a message
+ *     count, once. If an earlier run can have stored it with one, its record
+ *     stays as it is until the messages are read, so a changed title waits too.
  *   - The list is paged by offset. A list of more than one page is read
  *     again until two reads agree, at most LIST_PASSES reads; then the run
  *     fails, retryable, with no checkpoint (see listConversations). An owner
@@ -81,7 +84,6 @@ import {
 	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
 	type EnsureSessionArgs,
-	emitDetailCoverage,
 	nowIso,
 	type ProbeSessionArgs,
 	politeDelay,
@@ -603,6 +605,9 @@ async function skip(
 	reason: string,
 	message: string,
 	retryable: boolean,
+	/** Only when this run stopped at its own limit and saved its position: how
+	 *  many conversations it read. Without it DataConnect drops the position. */
+	readBeforeLimit?: number,
 ): Promise<void> {
 	await ctx.emit({
 		type: "SKIP_RESULT",
@@ -612,6 +617,19 @@ async function skip(
 		recovery_hint: retryable
 			? { action: "retry_by_runtime", retryable: true }
 			: { action: "not_retriable", retryable: false },
+		...(readBeforeLimit === undefined
+			? {}
+			: {
+					continuation: {
+						boundary: "conversations",
+						considered: readBeforeLimit,
+						covered: readBeforeLimit,
+						owner: "runtime" as const,
+						remaining: true as const,
+						slice_end: readBeforeLimit,
+						slice_start: 0,
+					},
+				}),
 	});
 }
 
@@ -1246,8 +1264,9 @@ interface UnreadConversation extends ListKey {
 	/** The stream's emitted_through when the conversation was first passed: its
 	 *  messages changed after this instant are not collected. */
 	emitted_through: string | null;
-	/** Claude answered "not found" and still lists the conversation. */
-	listed?: true;
+	/** Its stored record can have a message count, so it stays as it is until
+	 *  the messages are read. */
+	counted?: true;
 }
 
 function isUnreadConversation(value: unknown): value is UnreadConversation {
@@ -1338,7 +1357,7 @@ function parseCursor(value: unknown): ChatCursor | null {
 		unread: unread.map((entry) => ({
 			...copyKey(entry),
 			emitted_through: entry.emitted_through,
-			...(entry.listed === true ? { listed: true } : {}),
+			...(entry.counted === true ? { counted: true } : {}),
 		})),
 	};
 }
@@ -1352,6 +1371,8 @@ interface StreamPlan {
 	emittedThrough: string | null;
 	listResume: ListResume | null;
 	unread: UnreadConversation[];
+	/** What earlier runs read, also when this run reads it again. */
+	before: Pick<ChatCursor, "read_through" | "list_resume">;
 }
 
 /**
@@ -1375,15 +1396,12 @@ function planStream(
 		emittedThrough: null,
 		listResume: null,
 		unread: [],
+		before: { read_through: null },
 	};
 	const prior = parseCursor(ctx.state[stream]);
-	if (
-		prior === null ||
-		prior.organization_id !== organizationId ||
-		!covers(prior.scope, scope)
-	) {
-		return plan;
-	}
+	if (prior === null || prior.organization_id !== organizationId) return plan;
+	plan.before = prior;
+	if (!covers(prior.scope, scope)) return plan;
 	if (ctx.collectionMode === "full_refresh") {
 		// A full refresh ignores the read cursors, but a list drain in
 		// progress still resumes where it stopped; otherwise a list over
@@ -1884,19 +1902,40 @@ export async function runConversationStreams(
 		plan.unread = plan.unread.filter((entry) => entry.id !== id);
 	};
 	// Last in the list, so a run that tries only some starts with the others.
-	const remember = (plan: StreamPlan, item: ListKey) => {
+	const remember = (plan: StreamPlan, item: ListKey, counted = false) => {
 		const prior = unreadEntry(plan, item.id);
 		forget(plan, item.id);
 		plan.unread.push({
-			...(prior ?? { emitted_through: plan.emittedThrough }),
+			...(prior ?? {
+				emitted_through: plan.emittedThrough,
+				...(counted ? { counted: true } : {}),
+			}),
 			update_time: item.update_time,
 			id: item.id,
 		});
 	};
+	let resumedDrain = false;
+	/** Whether an earlier run can have stored this conversation with its message
+	 *  count: it existed at the position that run saved. */
+	const mayBeStored = (item: ListedConversation): boolean => {
+		if (!conversations) return false;
+		const { read_through: read, list_resume: resume } = conversations.before;
+		// A drain has not sent what lies after its resume position.
+		const drained =
+			resume && !(resumedDrain && compareKeys(item, resume.drain_through) <= 0)
+				? resume.drain_through
+				: null;
+		const { created_at: created } = item.raw;
+		return [read, drained].some(
+			(key) =>
+				key !== null &&
+				!(isInstant(created) && compareInstants(created, key.update_time) > 0),
+		);
+	};
 	const notFound = new Set<string>();
 	let unreadableInARow = 0;
 	let anyRead = false;
-	/** Listed conversations without a record yet: their messages failed. */
+	/** Listed conversations that no run stored yet: their messages failed. */
 	const passed: ListedConversation[] = [];
 	/** Try conversations that earlier runs passed. */
 	const retryUnread = async (plan: StreamPlan) => {
@@ -1922,8 +1961,8 @@ export async function runConversationStreams(
 				continue;
 			}
 			unreadableInARow = 0;
-			// Its record was saved without a message count. Replace it only with
-			// one that has every value the list gave.
+			// Its record has no message count, or an old one. Replace it only
+			// with one that has every value the list gave.
 			if (
 				conversations &&
 				["name", "created_at", "updated_at", "is_starred"].every(
@@ -1939,21 +1978,18 @@ export async function runConversationStreams(
 			await saveState();
 		}
 	};
-	/** "Not found" is no proof of a deletion; leaving the list is. */
+	/** "Not found" is no proof of a deletion; leaving the list is. Asked on
+	 *  every run: a conversation that is still listed can be deleted later. */
 	const dropDeleted = async (plan: StreamPlan) => {
-		const missing = plan.unread.filter(
-			(entry) => notFound.has(entry.id) && !entry.listed,
-		);
+		const missing = plan.unread.filter((entry) => notFound.has(entry.id));
 		if (missing.length === 0) return;
 		const oldest = missing.reduce((a, b) => (compareKeys(a, b) < 0 ? a : b));
 		const list = await listSegment(ctx, orgPath, oldest.update_time, 0);
 		if (!list.complete) return;
 		const ids = new Set(list.items.map((item) => item.id));
-		plan.unread = plan.unread
-			.filter((entry) => !missing.includes(entry) || ids.has(entry.id))
-			.map((entry) =>
-				missing.includes(entry) ? { ...entry, listed: true } : entry,
-			);
+		plan.unread = plan.unread.filter(
+			(entry) => !missing.includes(entry) || ids.has(entry.id),
+		);
 	};
 	try {
 		const resumes = plans
@@ -2018,7 +2054,7 @@ export async function runConversationStreams(
 						: null;
 			}
 		}
-		const resumedDrain = shared !== null;
+		resumedDrain = shared !== null;
 		const segmentStart = shared?.offset ?? 0;
 		const segment = await listSegment(
 			ctx,
@@ -2145,9 +2181,10 @@ export async function runConversationStreams(
 				);
 				if ("problem" in read) {
 					unreadableInARow += 1;
+					const known = unreadEntry(messages, item.id);
 					if (
 						unreadableInARow === UNREADABLE_IN_A_ROW ||
-						messages.unread.length >= UNREAD_MAX
+						(!known && messages.unread.length >= UNREAD_MAX)
 					) {
 						throw new ChatCollectionFailure(
 							`Claude could not give conversation ${index + 1} of ${batch.length} (${read.problem}), after too many others; the next run reads them again.`,
@@ -2155,8 +2192,11 @@ export async function runConversationStreams(
 						);
 					}
 					if (read.notFound) notFound.add(item.id);
-					if (needs(messages, item)) remember(messages, item);
-					if (conversations && needs(conversations, item)) passed.push(item);
+					const counted = known ? known.counted === true : mayBeStored(item);
+					if (needs(messages, item)) remember(messages, item, counted);
+					if (conversations && needs(conversations, item) && !counted) {
+						passed.push(item);
+					}
 				} else {
 					unreadableInARow = 0;
 					anyRead = true;
@@ -2235,8 +2275,22 @@ export async function runConversationStreams(
 			);
 		}
 		if (messages && readCount === changed.length) {
-			await retryUnread(messages);
-			await dropDeleted(messages);
+			try {
+				await retryUnread(messages);
+				await dropDeleted(messages);
+			} catch (error) {
+				// Everything new is read and saved. What earlier runs passed can
+				// wait for the next run, also when Claude limits the rate now.
+				if (
+					!(
+						error instanceof ChatCollectionFailure ||
+						(error instanceof Error &&
+							error.message.startsWith("anthropic_live_list_failed"))
+					)
+				) {
+					throw error;
+				}
+			}
 		}
 	} catch (error) {
 		if (!(error instanceof ChatCollectionFailure)) throw error;
@@ -2303,6 +2357,7 @@ export async function runConversationStreams(
 					"anthropic_live_list_deferred",
 					`Read ${readCount} of ${changed.length} changed conversations; the rest remain for the next run.`,
 					true,
+					readCount,
 				);
 			}
 		} else if (!drain.segmentComplete) {
@@ -2320,6 +2375,7 @@ export async function runConversationStreams(
 					"anthropic_live_list_deferred",
 					"More of your Claude conversation list remains to be read on later runs.",
 					true,
+					readCount,
 				);
 			}
 		} else {
@@ -2345,6 +2401,7 @@ export async function runConversationStreams(
 				"anthropic_live_backlog_deferred",
 				`Read ${readCount} of ${changed.length} changed conversations; the rest remain for the next run.`,
 				true,
+				readCount,
 			);
 		}
 	} else if (messages) {
@@ -2354,24 +2411,14 @@ export async function runConversationStreams(
 			messages.readThrough?.update_time ?? messages.emittedThrough;
 	}
 	if (messages && messages.unread.length > 0 && readCount === changed.length) {
-		// Not a SKIP_RESULT: the server would drop the position, and every run
-		// would start again before the conversations it can read.
+		// Only progress. For a SKIP_RESULT the server drops the position, and for
+		// a DETAIL_COVERAGE with less covered than considered a phone does. Every
+		// run would then start again before the conversations it can read.
 		const unread = messages.unread.length;
-		const considered = new Set(
-			[...batch, ...messages.unread].map((item) => item.id),
-		).size;
 		await ctx.progress(
 			`${unread} ${unread === 1 ? "conversation" : "conversations"} could not be read; the next run tries again`,
 			{ stream: MESSAGES_STREAM, count: unread },
 		);
-		await emitDetailCoverage(ctx, {
-			stream: MESSAGES_STREAM,
-			stateStream: MESSAGES_STREAM,
-			requiredKeys: [],
-			hydratedKeys: [],
-			considered,
-			covered: considered - unread,
-		});
 	}
 	await saveState();
 }
