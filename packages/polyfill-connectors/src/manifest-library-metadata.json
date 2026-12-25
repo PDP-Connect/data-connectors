@@ -986,6 +986,7 @@
 			"reason_display_messages": {
 				"date_order_unknown": "We could not tell day from month in that WhatsApp export, so we did not import it. Export that chat again once it has a message from the 13th of a month or later",
 				"empty_export": "That WhatsApp export did not contain any messages to import",
+				"exports_not_fully_read": "We could not read everything in your WhatsApp exports, so we kept what was already stored",
 				"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
 				"media_exceeds_bounded_read_policy": "Some media files in that WhatsApp export were too large to safely import",
 				"no_exports_found": "We couldn't find any exports yet",

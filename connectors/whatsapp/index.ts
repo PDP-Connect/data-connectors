@@ -1115,7 +1115,9 @@ function openWhatsAppCursors(
 //      common re-export case: filename changed, date range changed, but
 //      the chat's actual message content overlaps with what was seen
 //      before. One shared message is not enough: a person can send the same
-//      few lines to two groups in the same minute.
+//      few lines to two groups in the same minute. Two are enough only when
+//      nothing speaks against it (see partsOfOneChat): messages that disappear
+//      after a while can leave no more than that in common.
 //      The participant list changes too, when a new person speaks or a
 //      contact is renamed, so aliases of OTHER keys are looked at as well.
 //   4. No such overlap with ANY existing alias (including zero prior
@@ -1278,6 +1280,53 @@ function decodeAliasesByIdentityKey(
 	return map;
 }
 
+/**
+ * Whether two shared messages prove one chat of the same people. Lines sent to
+ * two groups at once share a minute, and each group has messages of its own
+ * around them. So the two must be from different minutes, and in the time that
+ * both have, neither may have a message that the other lacks.
+ */
+function partsOfOneChat(
+	chat: ChatEvidence,
+	fileSample: readonly SampledMessage[],
+	alias: ChatIdentityAlias,
+	period: { first: string; last: string },
+): boolean {
+	const shared = alias.sample
+		.filter(({ fingerprint }) => chat.recognised.has(fingerprint))
+		.map((m) => m.sent_at ?? chat.recognised.get(m.fingerprint) ?? null);
+	const sharedTimes = new Set(shared.filter((time) => time !== null));
+	const minutes = new Set([...sharedTimes].map((time) => time.slice(0, 16)));
+	if (minutes.size < 2) return false;
+	const savedTimes = new Set([
+		...sharedTimes,
+		...alias.sample.flatMap(({ sent_at }) => sent_at ?? []),
+	]);
+	const saved = [...savedTimes].sort();
+	const savedFirst = saved[0] ?? "";
+	const savedLast = saved.at(-1) ?? "";
+	// The ends do not count: another message of the same minute may be cut off.
+	const missingInFile = alias.sample.some(
+		({ fingerprint, sent_at }) =>
+			sent_at !== null &&
+			!chat.recognised.has(fingerprint) &&
+			period.first < sent_at &&
+			sent_at < period.last,
+	);
+	// A full sample does not hold every message of its chat.
+	const wholeChatSaved = alias.sample.length < MESSAGE_FINGERPRINT_SAMPLE_SIZE;
+	const missingInSaved =
+		wholeChatSaved &&
+		fileSample.some(
+			({ sent_at }) =>
+				sent_at !== null &&
+				!savedTimes.has(sent_at) &&
+				savedFirst < sent_at &&
+				sent_at < savedLast,
+		);
+	return !(missingInFile || missingInSaved);
+}
+
 export interface ChatIdentityResolution {
 	readonly ambiguous: boolean;
 	readonly chatId: string;
@@ -1298,6 +1347,7 @@ export function openChatIdentityCursor(
 		chat: ChatEvidence,
 		alias: ChatIdentityAlias,
 		sameNames: boolean,
+		fileSample: readonly SampledMessage[],
 	): number {
 		// The order its sample was read with, whatever this file shows.
 		const order = alias.dateOrder ?? chat.dateOrder;
@@ -1319,13 +1369,19 @@ export function openChatIdentityCursor(
 		const several = sameNames
 			? Math.min(MIN_SHARED_MESSAGES, alias.sample.length)
 			: MIN_SHARED_MESSAGES;
-		return shared >= several && shared * 2 > expected.length ? shared : 0;
+		const enough =
+			shared >= several ||
+			(sameNames &&
+				shared === 2 &&
+				partsOfOneChat(chat, fileSample, alias, { first, last }));
+		return enough && shared * 2 > expected.length ? shared : 0;
 	}
 
 	/** The saved chat this export overlaps most; its own participant list
 	 *  wins a tie. */
 	function findMatch(
 		chat: ChatEvidence,
+		fileSample: readonly SampledMessage[] = [],
 	): { alias: ChatIdentityAlias; key: string } | null {
 		const sameNames = (key: string) => key === chat.identityKey;
 		const [best] = [...aliasesByKey]
@@ -1333,7 +1389,7 @@ export function openChatIdentityCursor(
 				aliases.map((alias) => ({
 					alias,
 					key,
-					overlap: provenOverlap(chat, alias, sameNames(key)),
+					overlap: provenOverlap(chat, alias, sameNames(key), fileSample),
 				})),
 			)
 			.filter(({ overlap }) => overlap > 0)
@@ -1364,7 +1420,7 @@ export function openChatIdentityCursor(
 				transcriptDigest,
 			} = summary;
 			const existingAliases = aliasesByKey.get(identityKey) ?? [];
-			const match = findMatch(summary);
+			const match = findMatch(summary, messageSample);
 			if (match) {
 				// Strong match: grow the alias's sample with new messages from
 				// this run (bounded, reservoir-sampled -- see the module comment
@@ -1459,17 +1515,22 @@ async function discoverImportFilesOrThrow(
 	}
 }
 
+/** For every requested list: a full read removes what is stored in a list that
+ *  gets no notice, and an empty folder says nothing about any of them. */
 async function emitNoExports(
 	emit: EmitEvent,
-	skipStream: string,
+	requested: RequestedStreams,
 ): Promise<void> {
-	await emit({
-		message:
-			"No WhatsApp .txt or .zip exports are available for this source. Add an export and run again.",
-		reason: "no_exports_found",
-		stream: skipStream,
-		type: "SKIP_RESULT",
-	});
+	for (const stream of STREAM_PRIORITY) {
+		if (!requested.has(stream)) continue;
+		await emit({
+			message:
+				"No WhatsApp .txt or .zip exports are available for this source. Add an export and run again.",
+			reason: "no_exports_found",
+			stream,
+			type: "SKIP_RESULT",
+		});
+	}
 }
 
 async function emitParsedExport(
@@ -1651,7 +1712,7 @@ const NEEDS_ANOTHER_EXPORT: ReadonlySet<string> = new Set([
  * A skip holds back the saved position of the stream it names. In `messages`
  * and `attachments` that position says which chat is which and which files are
  * stored, for every chat, so one bad file must not hold it back. What is missing
- * there shows as not covered.
+ * there shows as not covered, and on a full read see emitUnreadNotices.
  */
 function namedOnChats(
 	event: EmittedMessage,
@@ -1670,12 +1731,37 @@ function namedOnChats(
 	};
 }
 
+/**
+ * On a full read the desktop app removes what is stored in every list that no
+ * skip names. So each list of which something was not read is named then. That
+ * holds back no position worth keeping: a full read starts without one, and the
+ * next ordinary import saves it.
+ */
+async function emitUnreadNotices(
+	unread: Readonly<Record<"attachments" | "messages", boolean>>,
+	requested: RequestedStreams,
+	emit: EmitEvent,
+): Promise<void> {
+	for (const stream of ["messages", "attachments"] as const) {
+		if (!(unread[stream] && requested.has(stream))) continue;
+		await emit({
+			message:
+				"Not everything in the WhatsApp exports could be read, so what was stored before stays.",
+			reason: "exports_not_fully_read",
+			recovery_hint: { action: "manual_action_required", retryable: false },
+			stream,
+			type: "SKIP_RESULT",
+		});
+	}
+}
+
 runConnector({
 	name: "whatsapp",
 	validateRecord,
 	isTombstone: (stream, data) =>
 		stream === "messages" && data.replaced === true,
 	async collect({
+		collectionMode,
 		requested,
 		state,
 		emit,
@@ -1713,7 +1799,7 @@ runConnector({
 			},
 		);
 		if (!files.length) {
-			await emitNoExports(emit, skipStream);
+			await emitNoExports(emit, requested);
 			return;
 		}
 
@@ -1877,6 +1963,20 @@ runConnector({
 					// collected, so it must not inflate `covered` into a false complete.
 					covered: totalAttachmentsCovered,
 				}),
+			);
+		}
+
+		if (collectionMode === "full_refresh" && Object.keys(state).length === 0) {
+			await emitUnreadNotices(
+				{
+					attachments:
+						!everyFileRead ||
+						unreadAttachments > 0 ||
+						totalAttachmentsCovered < totalAttachments,
+					messages: !everyFileRead || unreadMessages > 0,
+				},
+				requested,
+				emit,
 			);
 		}
 

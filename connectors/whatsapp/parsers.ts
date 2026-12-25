@@ -147,8 +147,9 @@ export interface ChatEvidence {
 	/** Best-effort reconciliation lookup key — see deriveChatIdentityKey. */
 	identityKey: string;
 	periods: ChatPeriods;
-	/** Every message of this file that the saved chats have in their samples. */
-	recognised: ReadonlySet<string>;
+	/** Every message of this file that the saved chats have in their samples,
+	 *  and when it was sent. */
+	recognised: ReadonlyMap<string, string | null>;
 }
 
 /** The chats imported before, as far as reading a file needs them. */
@@ -1339,7 +1340,7 @@ export function sampleUniform<T>(items: readonly T[], capacity: number): T[] {
 class ChatIdentityAccumulator {
 	private readonly maxMessageCount = resolveMaxMessageCount();
 	private readonly names = new MessageNames();
-	private readonly recognised = new Set<string>();
+	private readonly recognised = new Map<string, string | null>();
 	private readonly messageSampler = new ReservoirSampler<SampledMessage>(
 		MESSAGE_FINGERPRINT_SAMPLE_SIZE,
 	);
@@ -1362,10 +1363,13 @@ class ChatIdentityAccumulator {
 		this.knownFingerprints = knownFingerprints;
 	}
 
-	private recognise(...fingerprints: string[]): void {
+	private recognise(sentAt: string | null, ...fingerprints: string[]): void {
 		for (const fingerprint of fingerprints) {
-			if (this.knownFingerprints.has(fingerprint)) {
-				this.recognised.add(fingerprint);
+			if (
+				this.knownFingerprints.has(fingerprint) &&
+				!this.recognised.get(fingerprint)
+			) {
+				this.recognised.set(fingerprint, sentAt);
 			}
 		}
 	}
@@ -1374,6 +1378,7 @@ class ChatIdentityAccumulator {
 		for (const { message, replaced } of completed) {
 			if (replaced) {
 				this.recognise(
+					null,
 					this.names.replacedRecord(replaced.hashes),
 					replaced.hashes.textFingerprint(),
 				);
@@ -1409,13 +1414,11 @@ class ChatIdentityAccumulator {
 			.update("\n");
 		const hashes = MessageHashes.of(message.name);
 		const fingerprint = hashes.textFingerprint();
-		this.recognise(this.names.message(hashes), fingerprint);
-		this.messageSampler.push({
-			fingerprint,
-			sent_at:
-				this.dateOrder &&
-				parseWhatsAppDateTime(message.date, message.time, this.dateOrder),
-		});
+		const sentAt =
+			this.dateOrder &&
+			parseWhatsAppDateTime(message.date, message.time, this.dateOrder);
+		this.recognise(sentAt, this.names.message(hashes), fingerprint);
+		this.messageSampler.push({ fingerprint, sent_at: sentAt });
 	}
 
 	toSummary(
