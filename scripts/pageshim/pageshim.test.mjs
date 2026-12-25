@@ -100,6 +100,23 @@ function thirtyDayScopes(scopes, now = Date.now()) {
 	return scopes.map((name) => ({ name, time_range }));
 }
 
+/**
+ * The gate's grant. A case whose fake account holds only a recent week names `recentWindowDays`:
+ * the grant then starts that many days back, so the run reads the account's whole history, as it
+ * would for an account that short. Without it a connector that walks all history from the
+ * start of the service (Polar Flow from 2011) spends its per-run budget on years the fake
+ * account has no data for and reports a partial run, as it should for a real long history.
+ */
+function gateScopes(c, now = Date.now()) {
+	if (c.recentWindowDays === undefined) return c.scopes;
+	// A full date: date-valued streams refuse a since with a time of day. Streams with no
+	// consent time field (named in untimedScopes) take no time range at all.
+	const since = new Date(now - c.recentWindowDays * 86_400_000).toISOString().slice(0, 10);
+	return c.scopes.map((name) =>
+		c.untimedScopes?.includes(name) ? name : { name, time_range: { since } },
+	);
+}
+
 function scopeEntries(scopes, timeRanges) {
 	return scopes.map((name) => ({
 		name,
@@ -222,7 +239,7 @@ for (const name of pageShimConnectors(
 		};
 
 		await t.test("signed in: every scope", async () => {
-			const r = await run({ scopes: c.scopes });
+			const r = await run({ scopes: gateScopes(c) });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, undefined, "must not ask for login");
 			// The phone's stream sync stores only a scope's `records` array: a
@@ -243,10 +260,10 @@ for (const name of pageShimConnectors(
 		});
 
 		await t.test("thin host: every scope streams and matches the one-message result", async () => {
-			const legacy = await run({ scopes: c.scopes });
+			const legacy = await run({ scopes: gateScopes(c) });
 			assertComplete(legacy);
 			const r = await run({
-				scopes: c.scopes,
+				scopes: gateScopes(c),
 				resultStreaming: true,
 				resultSpoolDirectory: join(out, `${name}-thin-host`),
 			});
@@ -299,7 +316,7 @@ for (const name of pageShimConnectors(
 		});
 
 		await t.test("signed out, then sign-in: every scope", async () => {
-			const r = await run({ scopes: c.scopes, loginAfterMs: 5000 });
+			const r = await run({ scopes: gateScopes(c), loginAfterMs: 5000 });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, 1);
 			assert.equal(r.calls.promptUser, 1);
@@ -4584,6 +4601,28 @@ test("meta: rejected streamed completion never commits following STATE", {timeou
  assert.doesNotMatch(r.data.status ?? "", /^(Complete!|Partial:)/);
  assert.notEqual(r.streamResult.completed, true);
 });
+
+test("polar_flow: PageShim keeps the heart-rate budget checkpoint and fills it on the next run", { timeout: 180_000 }, async () => {
+	const { pageshimCase: c } = await import("./fixtures/polar_flow.mjs");
+	const built = await buildPageshim({
+		connector: "polar_flow",
+		outfile: join(out, "polar-heart-rate-budget.js"),
+		entryPoint: fileURLToPath(new URL("./test-fixtures/polar-heart-rate-budget.ts", import.meta.url)),
+	});
+	const scope = "polar_flow.training_sessions";
+	const scopes = gateScopes({ ...c, scopes: [scope] });
+	const run = (initialState) => runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes, initialState, gotoDelayMs: 0 });
+	const first = await run({});
+	assertCleanRun(first);
+	assert.match(first.data.status, /^Partial:/);
+	assert.equal(first.states[scope]?.heart_rate_pending?.length, 1);
+	const second = await run(first.states);
+	assertCleanRun(second);
+	assert.equal(second.states[scope]?.heart_rate_pending, undefined);
+	const rows = second.result[scope].records.filter((record) => Array.isArray(record.heart_rate_samples));
+	assert.equal(rows.length, 1);
+});
+
 
 test("spotify: seven mobile streams read to their end export clean and checkpointed on both hosts", { timeout: 180_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/spotify.mjs");

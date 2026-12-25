@@ -713,9 +713,11 @@
 		"manifest": {
 			"connector_key": "polar-flow",
 			"reason_display_messages": {
+				"polar_flow_heart_rate_deferred": "The workouts read so far are saved. Later syncs add the heart rate samples still missing, and older training history.",
 				"collection_interrupted": "Polar Flow stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 				"sign_in_required": "Polar Flow needs you to sign in again before this can continue.",
-				"source_limit_reached": "This run read as much Polar Flow history as one run allows. The next run continues from where this one stopped.",
+				"polar_flow_days_deferred": "Polar Flow did not give some of your data. Each missing part is asked for again on later syncs, on three days at most, and then left out.",
+				"polar_flow_history_deferred": "This sync read as much Polar Flow history as one sync allows. The next sync continues from where this one stopped.",
 				"source_unreadable": "Polar Flow answered with something this connector doesn't recognise, so nothing more was read. Polar may have changed its site; please report this rather than retrying."
 			}
 		}
