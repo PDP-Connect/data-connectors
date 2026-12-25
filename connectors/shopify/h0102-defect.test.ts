@@ -26,20 +26,23 @@ test("a repeated short terminal page does not certify a complete order history",
 	const replies = [page([A], true), page([A], false), page([A, B], false)];
 	const afters: (string | null)[] = [];
 	const reader = createOrderHistoryApiReader({
-		fetchPage: async ({ after }) => {
+		fetchPage: async ({ after, archived }) => {
+			if (archived) return page([], false);
 			afters.push(after);
 			const reply = replies.shift();
 			assert.ok(reply);
 			return reply;
 		},
 	});
+	const currentPages = (root: object) =>
+		Object.keys(root).filter((key) => !key.includes("archived")).length;
 	const cache = await reader.read();
 	assert.ok(cache?.ROOT_QUERY);
-	assert.equal(Object.keys(cache.ROOT_QUERY).length, 1);
+	assert.equal(currentPages(cache.ROOT_QUERY), 1);
 	assert.deepEqual(afters, [null, "cursor-1"]);
 	const later = await reader.read();
 	assert.ok(later?.ROOT_QUERY);
-	assert.equal(Object.keys(later.ROOT_QUERY).length, 2);
+	assert.equal(currentPages(later.ROOT_QUERY), 2);
 	assert.deepEqual(afters, [null, "cursor-1", "cursor-1"]);
 });
 

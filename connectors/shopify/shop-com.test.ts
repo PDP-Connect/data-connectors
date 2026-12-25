@@ -86,6 +86,8 @@ interface ShopComFixture {
 	html: string;
 	/** Reply for one order-history request, by the `after` cursor the page sent. */
 	api: (params: Record<string, string>) => { status: number; body: unknown };
+	/** Reply for the archived list; left out, that list is empty and its requests are not recorded. */
+	archivedApi?: (params: Record<string, string>) => { status: number; body: unknown };
 	/** When set, every POST gets this bare status, so only the GET form can succeed. */
 	postStatus?: number;
 	postBody?: unknown;
@@ -105,10 +107,13 @@ async function serveShopCom(page: Page, fixture: ShopComFixture): Promise<Array<
 			const params = method === "POST"
 				? JSON.parse(route.request().postData() ?? "{}") as Record<string, string>
 				: Object.fromEntries(url.searchParams);
-			requests.push({ method, ...params });
+			const emptyArchive = params.archived === "true" && fixture.archivedApi === undefined;
+			if (!emptyArchive) requests.push({ method, ...params });
 			const reply = method === "POST" && fixture.postStatus !== undefined
 				? { status: fixture.postStatus, body: fixture.postBody ?? null }
-				: fixture.api(params);
+				: emptyArchive
+					? { status: 200, body: historyBody([], { hasNextPage: false, endCursor: null }) }
+					: (params.archived === "true" && fixture.archivedApi ? fixture.archivedApi : fixture.api)(params);
 			await route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify(reply.body) });
 		} else if (url.origin === "https://shop.com") {
 			await route.fulfill({ status: 200, contentType: "text/html", body: fixture.html });
@@ -238,6 +243,21 @@ test("shop.com orders are read from Shop's order-history replies and complete on
 	});
 });
 
+test("an order archived in Shop is saved with the others", async () => {
+	await withPage(async (page) => {
+		const list = (id: string) => ({ status: 200, body: historyBody([orderNode(id)], { hasNextPage: false, endCursor: null }) });
+		const requests = await serveShopCom(page, {
+			html: SIGNED_IN_PAGE,
+			api: () => list(ORDER_A),
+			archivedApi: () => list(ORDER_B),
+		});
+		const run = await runCollect(page);
+		assert.deepEqual(run.emitted.map((record) => record.data.id), [ORDER_A, ORDER_B]);
+		assert.equal(run.protocolMessages.filter((message) => message.type === "STATE").length, 1);
+		assert.deepEqual(requests.map((request) => request.archived), ["false", "true"]);
+	});
+});
+
 test("when Shop's pager POST is refused, the same page is read with the first-page loader's GET", async () => {
 	await withPage(async (page) => {
 		const requests = await serveShopCom(page, {
@@ -353,7 +373,7 @@ test("the GET fallback cannot move to a different order-history document", async
 			await page.evaluate(() => history.replaceState(null, "", "/account/settings"));
 			await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ error: "POST_NOT_SUPPORTED" }) });
 		});
-		const reply = await page.evaluate(fetchOrderHistoryPageInPage, { after: null, pageSize: 10 });
+		const reply = await page.evaluate(fetchOrderHistoryPageInPage, { after: null, archived: false, pageSize: 10 });
 		assert.deepEqual(reply, { status: 0, body: null });
 		assert.deepEqual(requests, [], "the fallback GET must not run after navigation changes");
 	});

@@ -263,7 +263,14 @@ test("tombstones pass the same consent-time check as upserts", async () => {
 	);
 	assert.equal(messages.length, 1);
 	assert.equal(messages[0]?.type, "RECORD");
-	if (messages[0]?.type === "RECORD") assert.equal(messages[0].op, "delete");
+	if (messages[0]?.type === "RECORD") {
+		assert.equal(messages[0].op, "delete");
+		// The server checks the delete against the limit by this field.
+		assert.deepEqual(messages[0].data, {
+			id: "event-1",
+			occurred_at: "2026-05-02T00:00:00Z",
+		});
+	}
 });
 
 test("sub-millisecond instants keep their full precision", async () => {

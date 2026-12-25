@@ -123,6 +123,9 @@ const APOLLO_POLL_INTERVAL_MS = 200;
 const ORDER_HISTORY_READY_TIMEOUT_MS = 10_000;
 const DEFAULT_BROWSER_OPERATION_TIMEOUT_MS = 3_000;
 const DEFAULT_RUN_BUDGET_MS = 90_000;
+/** The walk stops with this much of the run left: an operation that meets the
+ *  deadline throws, and nothing that was read would be saved. */
+const WALK_RESERVE_MS = 10_000;
 const SESSION_ESTABLISHMENT_BUDGET_MS = 75_000;
 const DIAGNOSTICS_TIMEOUT_MS = 100;
 export const ORDERS_STREAM = "orders";
@@ -805,7 +808,7 @@ export function hasVerifiedEmptyOrderHistoryInPage(): boolean {
 					total === undefined ||
 					total === null ||
 					(typeof total !== "number" && typeof total !== "string") ||
-						(typeof total === "string" && total.trim().length === 0) ||
+					(typeof total === "string" && total.trim().length === 0) ||
 					Number(total) !== 0,
 			)
 		)
@@ -912,6 +915,7 @@ export interface CacheWalkResult {
 		| "page_blocked"
 		| "no_progress"
 		| "page_budget"
+		| "time_budget"
 		| "end_unproven";
 	pageEvidence: ShopOrderPageEvidence | null;
 	domDiscardedRows: number;
@@ -1143,11 +1147,14 @@ export async function walkOrdersCache(
 		};
 	}
 
+	const hasTime = (): boolean => deadlineAt - Date.now() >= WALK_RESERVE_MS;
 	let unchanged = 0;
 	let previousSignature = orderWalkSignature(cache, orders, pageEvidence);
 	for (
 		let round = 0;
-		round < maxBootstrapScrolls && unchanged < MAX_UNCHANGED_BOOTSTRAP_ROUNDS;
+		round < maxBootstrapScrolls &&
+		unchanged < MAX_UNCHANGED_BOOTSTRAP_ROUNDS &&
+		hasTime();
 		round += 1
 	) {
 		await withBrowserOperationBudget(
@@ -1185,7 +1192,8 @@ export async function walkOrdersCache(
 	while (
 		cache &&
 		hasNextOrdersPage(cache) &&
-		continuationScrolls < maxContinuationScrolls
+		continuationScrolls < maxContinuationScrolls &&
+		hasTime()
 	) {
 		const before = orderWalkSignature(cache, orders, pageEvidence, false);
 		await withBrowserOperationBudget(
@@ -1229,6 +1237,19 @@ export async function walkOrdersCache(
 				countMismatch,
 			};
 		}
+	}
+	if (cache && hasNextOrdersPage(cache) && !hasTime()) {
+		return {
+			cache,
+			orders: [...orders.values()],
+			truncated: true,
+			complete: false,
+			reason: "time_budget",
+			pageEvidence: currentPageEvidence(),
+			domDiscardedRows,
+			coverage: coverageSummary(),
+			countMismatch,
+		};
 	}
 	const finalPageEvidence = currentPageEvidence();
 	const finalBoundPageIdentity = currentBoundPageIdentity();
@@ -1775,7 +1796,7 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 		await emitBrowserTimeout(cause);
 		return;
 	}
-	let { cache, truncated } = walked;
+	const { cache, truncated } = walked;
 	const orders = walked.orders;
 	const cacheCoverage = walked.coverage;
 	if (evidence.kind === "deadline_expired") {
@@ -1891,7 +1912,9 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 					: "inventory_not_proven_complete",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 			message:
-				"Shop order history could not be proven complete; retry to collect the remaining rows.",
+				walked.reason === "time_budget"
+					? "This sync ran out of time before it read your whole Shop order history. The orders it read are saved."
+					: "Shop order history could not be proven complete; retry to collect the remaining rows.",
 			diagnostics: skipDiagnostics(),
 		});
 	}

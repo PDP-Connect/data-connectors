@@ -14,6 +14,10 @@ import {
 	TWEET_NO_DATE,
 	TWEET_REPLY,
 } from "./__fixtures__/archive-samples.ts";
+import {
+	type EmittedMessage,
+	itemNotRead,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { streamJsArchive } from "./archive-stream.ts";
 import { runDirectMessagesStream, runTweetsStream } from "./index.ts";
 import {
@@ -366,6 +370,67 @@ test("tweet archive keeps a newly added same-second tweet and reports unreadable
 		assert.equal(
 			messages.some((msg) => msg.type === "STATE"),
 			true,
+		);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("unreadable rows are one stored item, and a complete export takes it back", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-stored-gap-"));
+	const run = async (
+		rows: readonly unknown[],
+		detailGaps: Parameters<typeof runTweetsStream>[0]["detailGaps"],
+	): Promise<EmittedMessage[]> => {
+		const messages: EmittedMessage[] = [];
+		const emit = async (msg: EmittedMessage) => {
+			messages.push(msg);
+		};
+		await writeFile(
+			join(dir, "data", "tweets.js"),
+			`window.YTD.tweets.part0 = ${JSON.stringify(rows)}`,
+		);
+		await runTweetsStream({
+			detailGaps,
+			emit,
+			emitRecord: async () => undefined,
+			importDir: dir,
+			// A host that stores an item that can never be read.
+			itemNotRead: (item) =>
+				emit(itemNotRead(item, new Set(["source_unrepresentable"]))),
+			state: undefined,
+		});
+		return messages;
+	};
+	const tweet = {
+		tweet: {
+			id_str: "1",
+			created_at: "Wed Jan 01 00:00:00 +0000 2025",
+			full_text: "made up",
+		},
+	};
+	try {
+		await mkdir(join(dir, "data"));
+		const damaged = await run([tweet, null], []);
+		assert.ok(!damaged.some((msg) => msg.type === "SKIP_RESULT"));
+		assert.ok(damaged.some((msg) => msg.type === "STATE"));
+		const gap = damaged.find((msg) => msg.type === "DETAIL_GAP");
+		assert.ok(gap?.type === "DETAIL_GAP");
+		const whole = await run(
+			[tweet],
+			[
+				{
+					gap_id: "gap-1",
+					record_key: gap.record_key,
+					stream: "tweets",
+				} as never,
+			],
+		);
+		assert.deepEqual(
+			whole.flatMap((msg) =>
+				msg.type === "DETAIL_GAP_RECOVERED" ? [msg.gap_id] : [],
+			),
+			["gap-1"],
 		);
 	} finally {
 		await rm(dir, { recursive: true, force: true });

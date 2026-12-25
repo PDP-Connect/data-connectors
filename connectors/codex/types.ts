@@ -49,13 +49,35 @@ export interface ThreadFingerprint {
  * the file was truncated/replaced and the offset is no longer trustworthy.
  */
 export interface RolloutFileCursor {
-	/** This file's tool calls were read by 0.3.28 or newer. Earlier versions
-	 *  dropped custom tool calls, and calls with an ID over 29 characters. */
-	all_calls_sent?: true;
-	/** Messages of a file that continues a session, sent by 0.3.28 or older under
-	 *  the keys of the first file: "moved" when none is left there, "kept" when a
-	 *  file was rewritten, so that what is there can no longer be told apart. */
-	old_keys?: "moved" | "kept";
+	/** This file's tool calls were read whole by 0.3.33 or newer. 0.3.32 saved
+	 *  `true` here and dropped searches and shell calls. Earlier versions dropped
+	 *  more, saved a late output apart from its call, and let a forked session take
+	 *  the place of the original's calls. */
+	calls_complete?: 2;
+	/** This file's messages were read whole by 0.3.33 or newer. Earlier versions
+	 *  stored a message with a control character empty. */
+	messages_complete?: true;
+	/** Calls without an output so far: the ID of the call's record and where in
+	 *  the file the call is, by `call_id`. */
+	open_calls?: Record<string, OpenCall>;
+	/** Up to 0.3.28 all files of a session used the keys `<session>:<line>`, so
+	 *  up to this line such a row can hold a message of another file. This file's
+	 *  messages up to here were sent again under its own ID. */
+	shared_lines?: number;
+	/** This file once changed in another way than by growing, or its position was
+	 *  lost. A call may then be stored with an output that the file lacks, so one
+	 *  without an output gets a key of its own. */
+	rewritten?: true;
+	/** Read by 0.3.29 to 0.3.31 only, should one of them run again: it deletes
+	 *  old rows of a session unless a file was rewritten ("kept") or all later
+	 *  files have keys of their own ("moved"). */
+	old_keys?: "kept" | "moved";
+	/** The session this one was copied from, also if only the copied header of
+	 *  the original tells it. */
+	forked_from_id?: string;
+	/** sha256 of the last bytes before `offset_bytes`: a file can be cut and grow
+	 *  past its old size between two syncs. */
+	tail_sha256?: string | undefined;
 	/** Physical newline count, separate from the historical record-key counter. */
 	source_line_count?: number;
 	/**
@@ -85,6 +107,11 @@ export interface RolloutFileCursor {
 	offset_bytes: number;
 	session_id: string | null;
 	size_bytes: number;
+}
+
+export interface OpenCall {
+	id: string;
+	offset: number;
 }
 
 export interface RolloutJsonlGap {
@@ -124,13 +151,17 @@ export interface StartMessage {
 }
 
 export interface RolloutObject {
+	ordinal?: number;
 	payload?: RolloutPayload;
 	timestamp?: string;
 	type?: string;
 }
 
 export interface RolloutPayload {
-	arguments?: string | null;
+	/** What a shell call or a web search was asked to do. */
+	action?: object | null;
+	/** JSON as text; in a tool search the JSON itself. */
+	arguments?: string | object | null;
 	call_id?: string;
 	cli_version?: string;
 	// Each content part carries a `type` discriminator on disk
@@ -140,11 +171,15 @@ export interface RolloutPayload {
 	// parts whose `text` is an empty string — is represented accurately.
 	content?: Array<{ type?: string; text?: string }>;
 	cwd?: string;
+	/** The session this one was forked from. */
+	forked_from_id?: string;
 	git?: {
 		commit_hash?: string;
 		branch?: string;
 		repository_url?: string;
 	};
+	/** Set when the file points to the earlier history instead of copying it. */
+	history_base?: object | null;
 	id?: string;
 	/** What a custom tool call was given, as free text. */
 	input?: string;
@@ -153,7 +188,11 @@ export interface RolloutPayload {
 	originator?: string;
 	output?: string | object;
 	role?: string;
+	/** In a fork, the `ordinal` of the first line that is not a copy. */
+	subagent_history_start_ordinal?: number | null;
 	timestamp?: string;
+	/** What a tool search found. */
+	tools?: object[];
 	type?: string;
 }
 

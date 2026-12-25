@@ -1541,13 +1541,8 @@ for (const connector of ["claude_code", "codex"] as const) {
 					if (entry?.state_stream)
 						assert.equal(receipt(messages, stream), undefined);
 					else {
-						const expected = stream === "usage" ? 1 : 0; // Claude emits its explicit missing-stats record.
-						assert.equal(
-							receipt(messages, stream)?.considered,
-							expected,
-							stream,
-						);
-						assert.equal(receipt(messages, stream)?.covered, expected, stream);
+						assert.equal(receipt(messages, stream)?.considered, 0, stream);
+						assert.equal(receipt(messages, stream)?.covered, 0, stream);
 					}
 					assert.equal(
 						localOutcome(connector, messages, stream).proven,

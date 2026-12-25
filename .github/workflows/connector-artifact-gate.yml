@@ -25,6 +25,11 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # Two merges a few minutes apart can give a connector the same version. The
+  # second push then runs before the first one is published, finds nothing to
+  # compare with and passes. A daily run finds the change that was left behind.
+  schedule:
+    - cron: "23 7 * * *"
 
 permissions:
   contents: read
@@ -79,15 +84,21 @@ jobs:
           CONNECTOR_TEST_SHARD: ${{ matrix.shard }}
         run: node --test scripts/connector-publish-build.test.mjs
 
-      # ADVISORY. Compares each connector's content digest with what GHCR holds
-      # for its version: a published version must keep its content, and a new
-      # version must be higher than every published one. It reports and warns,
-      # and never fails the job; the publish selector still decides. The read
+      # Compares each connector's content digest with what GHCR holds for its
+      # version: a published version must keep its content, and a new version
+      # must be higher than every published one. The build is the publisher's,
+      # with the PageShim bundle, or every phone connector looks different.
+      #
+      # On a pull request it reports and warns only; the publish selector
+      # decides. On main, different content under a published version fails the
+      # job. The publisher skips a version that exists, so that change would
+      # reach nobody, and no later push would say so. Anything that cannot be
+      # decided, such as a registry that does not answer, stays a warning. The read
       # is authenticated, because anonymously GHCR answers a repository that
       # does not exist yet with a 403, not an absence.
-      - name: Advisory content check against GHCR
+      - name: Content check against GHCR
         if: ${{ !cancelled() }}
-        continue-on-error: true
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         # A step timeout, so a slow registry cannot reach the job timeout.
         timeout-minutes: 8
         env:
@@ -99,18 +110,21 @@ jobs:
           out="${RUNNER_TEMP}/content-check"
           mkdir -p "$out"
           args=()
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then args+=(--fail-on-differs); fi
           for manifest in $(jq -r '.[].manifest' <<<"$CONNECTORS"); do
-            if node scripts/build-connector-oci-artifact.mjs --connector "$manifest" --out "$out/$manifest" >/dev/null; then
+            if node scripts/build-connector-oci-artifact.mjs --connector "$manifest" --out "$out/$manifest" >/dev/null &&
+              node scripts/pageshim/attach-to-artifact.mjs --connector "$manifest" --artifact "$out/$manifest" >/dev/null; then
               args+=(--artifact "$out/$manifest")
             else
-              echo "::warning::advisory content check: ${manifest} did not build"
+              echo "::warning::content check: ${manifest} did not build"
             fi
           done
-          node scripts/published-state.mjs --report "$out/report-shard-${SHARD}.json" "${args[@]}" \
-            || echo "::warning::advisory content check did not complete"
+          status=0
+          node scripts/published-state.mjs --report "$out/report-shard-${SHARD}.json" "${args[@]}" || status=$?
           cat "$out/report-shard-${SHARD}.json" || true
+          exit "$status"
 
-      - name: Upload the advisory content report
+      - name: Upload the content report
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -157,6 +171,16 @@ jobs:
           MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
           echo "merge-base: $MERGE_BASE"
           BEFORE_SHA="$MERGE_BASE" AFTER_SHA="$HEAD_SHA" node scripts/check-publish-version-bumps.mjs
+
+      - name: Refuse a new connector on the list of held positions
+        # Here because this job already has the history back to the merge base.
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --test scripts/check-held-positions-shrink.test.mjs
+          BEFORE_SHA="$(git merge-base "$BASE_SHA" "$HEAD_SHA")" AFTER_SHA="$HEAD_SHA" node scripts/check-held-positions-shrink.mjs
 
   artifact-contract:
     # Preserve the existing required check as the aggregate for all new shards.
@@ -212,5 +236,5 @@ jobs:
       - name: Manifest lookup classifier tests
         run: node --test scripts/lookup-manifest.test.mjs
 
-      - name: Advisory content check tests
+      - name: Content check tests
         run: node --test scripts/published-state.test.mjs

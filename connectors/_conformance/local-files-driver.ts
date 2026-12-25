@@ -156,7 +156,14 @@ export async function withLocalFiles<T>(
 				await put(
 					home,
 					"stats-cache.json",
-					JSON.stringify({ version: 1, totalSessions: 1, totalMessages: 2 }),
+					JSON.stringify({
+						version: 1,
+						totalSessions: 1,
+						totalMessages: 2,
+						modelUsage: {},
+						dailyActivity: [],
+						dailyModelTokens: [],
+					}),
 				);
 			}
 		} else {

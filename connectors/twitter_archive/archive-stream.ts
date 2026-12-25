@@ -16,7 +16,8 @@
 // current element, not by source byte size. This mirrors the apple_health
 // streaming-XML reference shape.
 
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync } from "node:fs";
+import { basename, join } from "node:path";
 import { JSONParser } from "@streamparser/json";
 
 // 64 KB read buffer balances memory against syscalls on large archives,
@@ -55,20 +56,24 @@ export function stripAssignmentPrefix(head: string): string | null {
  * `window.YTD... = [ ... ]` archive, preserving the previous parser's
  * "malformed archive → treated as no records" behavior at the call site.
  */
-export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
+export function streamJsArchive(path: string): AsyncGenerator<unknown> {
+	return streamAssignedJson(path, ARRAY_OPEN, "$.*");
+}
+
+/** Stream the values at `jsonPath` of a file that assigns JSON to a global. */
+async function* streamAssignedJson(
+	path: string,
+	open: "[" | "{",
+	jsonPath: string,
+): AsyncGenerator<unknown> {
 	if (!existsSync(path)) {
 		return;
 	}
 
-	const parser = new JSONParser({ paths: ["$.*"], keepStack: false });
+	const parser = new JSONParser({ paths: [jsonPath], keepStack: false });
 	const pending: unknown[] = [];
-	parser.onValue = ({ value, stack }): void => {
-		// stack.length === 1 → a direct child of the root array. The root array
-		// itself is never emitted under the `$.*` path, so this is the only depth
-		// we observe here.
-		if (stack.length === 1) {
-			pending.push(value);
-		}
+	parser.onValue = ({ value }): void => {
+		pending.push(value);
 	};
 
 	const stream = createReadStream(path, {
@@ -86,7 +91,7 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
 		if (started) {
 			toFeed = text;
 		} else {
-			const opener = text.indexOf(ARRAY_OPEN);
+			const opener = text.indexOf(open);
 			const prefix = opener < 0 ? text : text.slice(0, opener);
 			// Discard every prefix chunk as it arrives; retain no prefix text.
 			prefixHasText ||= prefix.trim().length > 0;
@@ -155,7 +160,94 @@ function* drain(pending: unknown[]): Generator<unknown> {
 	pending.length = 0;
 }
 
-/** Whether the archive file exists on disk (present-but-empty vs. absent). */
-export function archiveExists(path: string): boolean {
-	return existsSync(path);
+/** The part number in `<name>.js` (0) or `<name>-part<N>.js`, else null. */
+function partNumber(file: string, name: string): number | null {
+	if (file === `${name}.js`) {
+		return 0;
+	}
+	const part = file.startsWith(`${name}-part`)
+		? /^\d+(?=\.js$)/.exec(file.slice(`${name}-part`.length))
+		: null;
+	return part ? Number(part[0]) : null;
+}
+
+/**
+ * The files that hold one kind of data. A large archive splits it into
+ * `<name>.js`, `<name>-part1.js`, `<name>-part2.js`, …
+ */
+export function archiveFiles(importDir: string, name: string): string[] {
+	const dataDir = join(importDir, "data");
+	if (!existsSync(dataDir)) {
+		return [];
+	}
+	const parts: { file: string; part: number }[] = [];
+	for (const file of readdirSync(dataDir)) {
+		const part = partNumber(file, name);
+		if (part !== null) {
+			parts.push({ file, part });
+		}
+	}
+	return parts
+		.sort((a, b) => a.part - b.part)
+		.map(({ file }) => join(dataDir, file));
+}
+
+/**
+ * The names of the data files that an archive lists in `data/manifest.js` as
+ * having entries. Empty when there is no readable list.
+ */
+async function listedFiles(importDir: string): Promise<string[]> {
+	const names: string[] = [];
+	try {
+		for await (const entry of streamAssignedJson(
+			join(importDir, "data", "manifest.js"),
+			"{",
+			"$.dataTypes.*.files.*",
+		)) {
+			const file = entry as { count?: unknown; fileName?: unknown } | null;
+			if (typeof file?.fileName === "string" && Number(file.count) !== 0) {
+				names.push(basename(file.fileName));
+			}
+		}
+	} catch {
+		return [];
+	}
+	return names;
+}
+
+/**
+ * The files that an archive should have for these kinds of data but that are
+ * not there: those it lists, and the first gap in the part numbers.
+ */
+export async function missingArchiveFiles(
+	importDir: string,
+	names: readonly string[],
+): Promise<string[]> {
+	const listed = await listedFiles(importDir);
+	return names.flatMap((name) => {
+		const present = new Set(
+			archiveFiles(importDir, name).map((path) => basename(path)),
+		);
+		const missing = new Set(
+			listed.filter(
+				(file) => partNumber(file, name) !== null && !present.has(file),
+			),
+		);
+		const gap = [...present].findIndex(
+			(file, index) => partNumber(file, name) !== index,
+		);
+		if (gap >= 0) {
+			missing.add(gap === 0 ? `${name}.js` : `${name}-part${gap}.js`);
+		}
+		return [...missing];
+	});
+}
+
+/** Every entry of several archive files, in file order. */
+export async function* streamArchiveFiles(
+	paths: readonly string[],
+): AsyncGenerator<unknown> {
+	for (const path of paths) {
+		yield* streamJsArchive(path);
+	}
 }

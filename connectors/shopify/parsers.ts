@@ -408,7 +408,7 @@ export function hasNextOrdersPage(cache: ApolloCache): boolean {
 	);
 	if (connections.length === 0) return false;
 	const cursor = connections.filter(([key]) => CURSOR_LIST_KEY_RE.test(key));
-	if (cursor.length === connections.length && hasConnectedCursorChain(cursor))
+	if (cursor.length === connections.length && hasConnectedCursorChains(cursor))
 		return false;
 	return connections.some(
 		([, value]) =>
@@ -444,10 +444,30 @@ function connectionArgs(key: string): Record<string, unknown> | null {
 	}
 }
 
+/** A page of Shop's second list, which holds the archived orders. */
+function isArchivedListKey(key: string): boolean {
+	return CURSOR_LIST_KEY_RE.test(key) && connectionArgs(key)?.archived === true;
+}
+
+/** The current orders end, and so do the archived ones when that list was asked for. */
+function hasConnectedCursorChains(
+	connections: Array<[string, unknown]>,
+): boolean {
+	const archived = connections.filter(([key]) => isArchivedListKey(key));
+	return (
+		hasConnectedCursorChain(
+			connections.filter(([key]) => !isArchivedListKey(key)),
+		) &&
+		(archived.length === 0 || hasConnectedCursorChain(archived))
+	);
+}
+
 function isFullHistoryRequestKey(key: string): boolean {
 	const args = connectionArgs(key);
 	if (!args) return false;
 	const allowed = new Set(["filter", "sortBy", "sortKey", "first", "after"]);
+	// Only the connector's own request for the second list names `archived`.
+	if (isArchivedListKey(key)) allowed.add("archived");
 	if (Object.keys(args).some((name) => !allowed.has(name))) return false;
 	const filter = args.filter;
 	if (
@@ -549,7 +569,7 @@ export function hasVerifiedOrdersEnd(cache: ApolloCache): boolean {
 			)
 		);
 	}
-	return hasConnectedCursorChain(cursor);
+	return hasConnectedCursorChains(cursor);
 }
 
 function isTerminalConnection(value: unknown): boolean {
@@ -574,7 +594,15 @@ export function hasDeclaredOrderTotal(cache: ApolloCache): boolean {
 export function hasOrderCountMismatch(cache: ApolloCache): boolean {
 	const root = cache.ROOT_QUERY;
 	if (!isRecord(root)) return false;
-	const refs = collectAllOrderRefs(cache);
+	// A total counts the orders of its own list, current or archived.
+	const refsIn = (archived: boolean): number =>
+		collectAllOrderRefs({
+			ROOT_QUERY: Object.fromEntries(
+				Object.entries(root).filter(
+					([key]) => isArchivedListKey(key) === archived,
+				),
+			),
+		}).length;
 	return Object.entries(root).some(([key, value]) => {
 		if (!PAGINATED_LIST_KEY_RE.test(key) && !CURSOR_LIST_KEY_RE.test(key))
 			return false;
@@ -593,7 +621,7 @@ export function hasOrderCountMismatch(cache: ApolloCache): boolean {
 				!Number.isFinite(expected) ||
 				!Number.isInteger(expected) ||
 				expected < 0 ||
-				expected !== refs.length
+				expected !== refsIn(isArchivedListKey(key))
 			);
 		});
 	});

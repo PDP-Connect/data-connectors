@@ -334,6 +334,23 @@
 		}
 	},
 	{
+		"file": "goodreads.json",
+		"manifest": {
+			"connector_key": "goodreads",
+			"reason_display_messages": {
+				"bot_challenge": "Goodreads wants to check that a person is there. Open Goodreads in the connector's browser, pass the check, then run collection again.",
+				"collection_interrupted": "Goodreads stopped answering, or your account changed while it was being read. Run collection again.",
+				"goodreads_read_deferred": "There was more to read than one run has time for. The next run continues where this one stopped.",
+				"goodreads_session_missing": "Goodreads is not signed in. Run collection again and sign in, with Keep me signed in ticked.",
+				"highlights_book_unreadable": "The highlights and notes of one book could not be read. Those of the other books were saved. The next run tries this book again.",
+				"listing_incomplete": "Your reading summary was not saved, because your whole library could not be read. Run collection again.",
+				"shelf_list_incomplete": "Your shelves were not saved, because Goodreads gave only part of the list. Run collection again.",
+				"sign_in_required": "Goodreads needs you to sign in again.",
+				"source_unreadable": "Goodreads answered with a page this connector does not know. Goodreads may have changed its site. Running again will not help; please report it."
+			}
+		}
+	},
+	{
 		"file": "google_calendar.json",
 		"manifest": {
 			"connector_key": "google-calendar",
@@ -903,6 +920,7 @@
 		"manifest": {
 			"connector_key": "tiktok",
 			"reason_display_messages": {
+				"tiktok_list_deferred": "TikTok did not finish this list in one sync, so the rest will be read next time.",
 				"tiktok_auth_failed": "TikTok needs you to sign in again before this can continue.",
 				"tiktok_bot_check": "TikTok showed a check or refused a request, so collection stopped without retrying. Open TikTok yourself and make sure your account works normally before running this again.",
 				"tiktok_request_unsigned": "TikTok's page did not sign a request the way it signs its own, so nothing more could be read safely. TikTok may have changed its site; please report this if it keeps happening.",
@@ -924,6 +942,7 @@
 		"manifest": {
 			"connector_key": "twitter-archive",
 			"reason_display_messages": {
+				"archive_incomplete": "Some files of the export archive are missing",
 				"archive_malformed": "The export archive could not be read",
 				"archive_unreadable_rows": "Some export entries could not be read",
 				"archive_not_found": "We couldn't find an export archive to read",
@@ -984,7 +1003,7 @@
 		"manifest": {
 			"connector_key": "venmo",
 			"reason_display_messages": {
-				"friends_deferred_page_budget": "We stopped after reading 200 pages of your Venmo friends. Older friends may remain uncollected because each run reads the same capped window",
+				"friends_deferred": "Some of your Venmo friends are still being collected and will continue on the next sync.",
 				"transactions_deferred": "Some older Venmo transactions are not copied yet, and the rest will come on the next sync.",
 				"transactions_schema_blocked": "A Venmo transaction could not be validated. The unread history after that record will be retried"
 			}

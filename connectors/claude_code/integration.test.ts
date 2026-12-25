@@ -647,6 +647,111 @@ test("session observations take the first title only from an ai-title row", () =
 	assert.equal(obs.title, "original title");
 });
 
+test("a name given with /rename wins over the automatic title, also after a later automatic title", () => {
+	const obs = makeJsonlObservations("synthetic-session");
+	const titles: Array<string | null> = [];
+	for (const line of [
+		{ type: "ai-title", aiTitle: "Automatic title" },
+		{ type: "custom-title", customTitle: "First name" },
+		{ type: "ai-title", aiTitle: "Later automatic title" },
+		{ type: "custom-title", customTitle: "Second name" },
+		{ type: "custom-title", customTitle: "" },
+	]) {
+		observeJsonlFields(line as JsonlObject, obs, "synthetic-session");
+		titles.push(obs.title);
+	}
+	assert.deepEqual(titles, [
+		"Automatic title",
+		"First name",
+		"First name",
+		"Second name",
+		"Second name",
+	]);
+});
+
+// ─── Messages typed while Claude works ──────────────────────────────────
+
+/** The line Claude Code writes for a prompt that waited in the queue. */
+function queuedLine(
+	attachment: JsonlObject["attachment"],
+	overrides: Partial<JsonlObject> = {},
+): JsonlObject {
+	return attachmentLine({
+		userType: "external",
+		attachment: {
+			type: "queued_command",
+			prompt: "stop",
+			commandMode: "prompt",
+			...attachment,
+		},
+		...overrides,
+	});
+}
+
+test("a message typed while Claude works is one user message with its text", async () => {
+	for (const [attachment, text] of [
+		[{}, "stop"],
+		[{ commandMode: null }, "stop"],
+		[{ origin: { kind: "human" } }, "stop"],
+		[
+			{
+				prompt: [
+					{ type: "text", text: "look at this" },
+					{ type: "image", source: { type: "base64", data: "AAAA" } },
+				],
+				imagePasteIds: [1],
+			},
+			"look at this",
+		],
+	] as const) {
+		const { deps, emitted } = makeHarness();
+		const obs = await drive(deps, [queuedLine(attachment)]);
+		const messages = emitted.filter((r) => r.stream === "messages");
+		assert.equal(messages.length, 1);
+		const data = messages[0]?.data as Record<string, unknown>;
+		assert.equal(data.id, "att-uuid-1");
+		assert.equal(data.role, "user");
+		assert.equal(data.type, "user");
+		assert.equal(data.content, text);
+		assert.equal(data.prose, text);
+		assert.equal(data.timestamp, "2026-04-22T00:00:02.000Z");
+		assert.equal(data.has_pasted_content, "imagePasteIds" in attachment);
+		assert.equal(obs.messageCount, 1, "the session counts it");
+		// The attachment record that is stored today keeps its key and shape.
+		const attachments = emitted.filter((r) => r.stream === "attachments");
+		assert.deepEqual(
+			attachments.map((r) => [
+				(r.data as Record<string, unknown>).id,
+				(r.data as Record<string, unknown>).event_type,
+			]),
+			[["att-uuid-1", "attachment"]],
+		);
+	}
+});
+
+test("a queued line that no person typed gives no message", async () => {
+	for (const [attachment, overrides] of [
+		[{ isMeta: true }, {}],
+		[{}, { isMeta: true }],
+		[{ commandMode: "task-notification" }, {}],
+		[{ origin: { kind: "peer" } }, {}],
+		[{ origin: { kind: "coordinator" } }, {}],
+		[{ prompt: "" }, {}],
+		[{ prompt: [] }, {}],
+		[{ prompt: null }, {}],
+		[{ type: "hook_success" }, {}],
+	] as const) {
+		const { deps, emitted } = makeHarness();
+		const obs = await drive(deps, [queuedLine(attachment, overrides)]);
+		assert.deepEqual(
+			emitted.map((r) => r.stream),
+			["attachments"],
+			JSON.stringify([attachment, overrides]),
+		);
+		assert.equal(obs.messageCount, 0);
+	}
+});
+
 test("session observations preserve the full time range when rows arrive out of order", () => {
 	const obs = makeJsonlObservations("synthetic-session");
 	const timestamps = [
