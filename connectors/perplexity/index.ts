@@ -2285,13 +2285,11 @@ export async function collectPerplexity(
 			stream: "messages",
 			stateStream: "conversations",
 			requiredKeys: listed.map((thread) => thread.id),
-			hydratedKeys: hydrated,
-			optionalSkipKeys: [
-				...skippedUnchanged,
-				...outsideRange,
-				...unreadableKeys,
-				...slugless,
-			],
+			// The server counts only these as read, and keeps the position only when
+			// every thread is read or has a gap. Nothing is owed for a thread that
+			// did not change or lies outside the range.
+			hydratedKeys: [...hydrated, ...skippedUnchanged, ...outsideRange],
+			optionalSkipKeys: [...unreadableKeys, ...slugless],
 			gapKeys,
 			considered: listed.length,
 			covered: hydrated.length + skippedUnchanged.length + outsideRange.length,

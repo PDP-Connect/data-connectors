@@ -1531,9 +1531,9 @@ async function finishOrderStreams(
 				stream: "nutrition",
 				stateStream: "nutrition",
 				requiredKeys: attempted,
-				hydratedKeys: read,
-				// The product's own pages were read and show no nutrition panel.
-				optionalSkipKeys: absent,
+				// The own pages of an absent product were read and show no nutrition
+				// panel. The server saves the position only when every key is read.
+				hydratedKeys: [...read, ...absent],
 				considered,
 				covered: read.length + absent.length,
 			},
