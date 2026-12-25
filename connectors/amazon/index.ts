@@ -772,6 +772,8 @@ export interface RunFlags {
 	walkPosition?: YearResume & { year: number };
 	/** List pages this run may open; absent: no limit. */
 	maxListPages?: number | undefined;
+	/** Orders this run read from list pages, whether or not they were sent. */
+	ordersRead?: number;
 	/** Detail pages this run may open; absent: MAX_DETAIL_ATTEMPTS_PER_RUN. */
 	maxDetailAttempts?: number;
 	detailCaptured: boolean;
@@ -2264,6 +2266,14 @@ interface YearCompletionArgs {
 	yearOrderCount: number;
 }
 
+/**
+ * Whether a year is old enough to be left alone once it was read. Last year is
+ * not: an order of December is delivered, returned or refunded in January.
+ */
+function isYearClosed(year: number, emittedAt: string): boolean {
+	return year < calendarYearOf(emittedAt) - 1;
+}
+
 export async function applyYearCompletionState({
 	emittedAt,
 	newYearsState,
@@ -2305,7 +2315,7 @@ export async function applyYearCompletionState({
 			prior !== undefined && prior.order_count === yearOrderCount;
 		newYearsState[String(year)] = {
 			order_count: yearOrderCount,
-			frozen: year < calendarYearOf(emittedAt) && stableCount,
+			frozen: isYearClosed(year, emittedAt) && stableCount,
 			last_scraped: emittedAt,
 		};
 	} else {
@@ -2364,12 +2374,11 @@ function buildAmazonOrdersStateCursor(
  * Decide whether `collect()` must emit a trailing `orders` STATE after the
  * year loop, to persist durable progress the loop itself never reached a
  * STATE emit for. `ordersStateEmitted` (NOT `years.length === 0`) is the
- * right signal: `planIncrementalYears` always plans the current and
- * previous year and the previous year CAN be frozen, so the loop runs with
- * `years.length > 0` while every iteration `continue`s before its STATE
- * emit. Exported for direct unit coverage of this decision, independent of
- * a full `collect()` drive (which needs a browser context this repo's other
- * connector test suites also don't build).
+ * right signal: a run asked for particular years (`PDPP_AMAZON_YEARS`) can
+ * get only frozen ones, so `years.length > 0` while no year is walked.
+ * Exported for direct unit coverage of this decision, independent of a full
+ * `collect()` drive (which needs a browser context this repo's other connector
+ * test suites also don't build).
  */
 export function shouldEmitTrailingOrdersState(
 	ordersStateEmitted: boolean,
@@ -2476,7 +2485,9 @@ export async function runYear(
 				if (flags.detailAttempts > detailAttemptsBefore) {
 					await politeDelay(detailPaceMs());
 				}
-				if (!processed) {
+				if (processed) {
+					flags.ordersRead = (flags.ordersRead ?? 0) + 1;
+				} else {
 					// biome-ignore lint/style/noIncrementDecrement: integration.test.ts asserts this literal `unparseableDateCount++` source text (source-regex oracle); switching to += would fail that pre-existing test for a purely cosmetic change.
 					unparseableDateCount++;
 				}
@@ -2556,27 +2567,15 @@ export async function walkOrderYears(
 	// Tracks whether the loop below has emitted STATE at least once, so
 	// the trailing fallback emit (below the loop) fires exactly when the
 	// loop emitted nothing — including "every planned year is frozen",
-	// which `years.length === 0` does not cover: `planIncrementalYears`
-	// always plans the current and previous year, and the previous year
-	// CAN be frozen, so `years.length > 0` while every iteration
-	// `continue`s before reaching the STATE emit.
+	// which `years.length === 0` does not cover.
 	let ordersStateEmitted = false;
 	let ordersSeen = 0;
-	// Orders handed to the host this run, counted at the emit call. When
-	// Amazon stops the walk part way (sign-in again, a challenge, a page
-	// that will not load), the orders already read are kept and the run
-	// ends with them, rather than failing and losing every one.
-	let ordersEmittedThisRun = 0;
-	const yearDeps: EmitDeps = {
-		...deps,
-		emitRecord: async (stream, record, options) => {
-			if (stream === "orders") ordersEmittedThisRun += 1;
-			return deps.emitRecord(stream, record, options);
-		},
-	};
 
+	// An earlier version also froze last year: such a mark counts for nothing.
+	const isFrozen = (year: number): boolean =>
+		isYearClosed(year, emittedAt) && yearsState[String(year)]?.frozen === true;
 	for (const year of years) {
-		if (yearsState[String(year)]?.frozen) {
+		if (isFrozen(year)) {
 			connectorDiagnostic("amazon", "year_skipped_frozen", { year });
 			await progress(`Skipping year ${year} (already complete)`);
 		}
@@ -2588,7 +2587,7 @@ export async function walkOrderYears(
 	// such a year is planned, re-reading may use only half the page budget;
 	// a re-read cut there loses nothing, because a run read all of it before.
 	// A year with undated orders is a re-read too: its other orders are stored.
-	const walkable = years.filter((year) => !yearsState[String(year)]?.frozen);
+	const walkable = years.filter((year) => !isFrozen(year));
 	const isReRead = (year: number): boolean =>
 		Boolean(
 			yearsState[String(year)]?.last_scraped ||
@@ -2625,7 +2624,7 @@ export async function walkOrderYears(
 		try {
 			yearResult = await runYear(
 				page,
-				yearDeps,
+				deps,
 				flags,
 				year,
 				priorOrdersEvidenceForYear(yearsState, year),
@@ -2649,7 +2648,13 @@ export async function walkOrderYears(
 				continue;
 			}
 			flags.maxListPages = pageBudget;
-			if (ordersEmittedThisRun === 0 || !AMAZON_MID_WALK_STOP_RE.test(code)) {
+			// When Amazon stops the walk part way (sign-in again, a challenge, a
+			// page that will not load), the orders already read are kept and the
+			// run ends with them, rather than failing and losing every one. Count
+			// orders read, not sent: a run with a start date, or with nothing
+			// new, can read many pages and send none.
+			const ordersRead = flags.ordersRead ?? 0;
+			if (ordersRead === 0 || !AMAZON_MID_WALK_STOP_RE.test(code)) {
 				throw error;
 			}
 			yearSweepFinished = false;
@@ -2666,7 +2671,7 @@ export async function walkOrderYears(
 			connectorDiagnostic("amazon", "stopped_early_kept_orders", {
 				code,
 				year,
-				orders_kept: ordersEmittedThisRun,
+				orders_kept: ordersRead,
 				resume_start_index: newResume.get(String(year))?.start_index ?? null,
 			});
 			// Only our own limit, and only when the next run starts further on. A
@@ -2678,7 +2683,7 @@ export async function walkOrderYears(
 				!reRead &&
 				(unreadYearFinished ||
 					(position?.start_index ?? 0) > (resumeFrom?.start_index ?? 0));
-			const diagnostics = { code, year, orders_kept: ordersEmittedThisRun };
+			const diagnostics = { code, year, orders_kept: ordersRead };
 			await emit(
 				stoppedAtOwnLimit && positionSaved
 					? moreToCome({
@@ -2694,12 +2699,12 @@ export async function walkOrderYears(
 							type: "SKIP_RESULT",
 							stream: "orders",
 							reason: "amazon_stopped_early",
-							message: `Amazon stopped the order history at ${year}; kept the ${ordersEmittedThisRun} orders read before it.`,
+							message: `Amazon stopped the order history at ${year}; kept the ${ordersRead} orders read before it.`,
 							diagnostics,
 						},
 			);
 			// The orders read are real: never follow with "no orders on this store".
-			ordersSeen += ordersEmittedThisRun;
+			ordersSeen += ordersRead;
 			// Save fingerprints, hydration and where to continue; the stopped
 			// year is not marked read, so nothing is frozen or advanced.
 			await emit({
