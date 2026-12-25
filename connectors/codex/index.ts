@@ -114,6 +114,7 @@ import {
 	reportLocalInventory,
 } from "../../packages/polyfill-connectors/src/local-source-inventory.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { planRead } from "../../packages/polyfill-connectors/src/start-date.ts";
 import { CodexArtifactLedger } from "./artifact-ledger.ts";
 import {
 	buildPromptRecord,
@@ -2520,6 +2521,20 @@ async function processRolloutEntry(
 		args.requested,
 		"function_calls",
 	);
+	const messagePlan = messagesRequested
+		? planRead(cursor, args.requested.get("messages")?.time_range?.since)
+		: undefined;
+	const callPlan = callsRequested
+		? planRead(
+				cursor
+					? cursor.calls_read_since === undefined
+						? {}
+						: { read_since: cursor.calls_read_since }
+					: undefined,
+				args.requested.get("function_calls")?.time_range?.since,
+			)
+		: undefined;
+	const dateReplay = Boolean(messagePlan?.readAgain || callPlan?.readAgain);
 	if (
 		!cursor &&
 		!legacyEntryNeedsCapture &&
@@ -2549,9 +2564,10 @@ async function processRolloutEntry(
 		cursor &&
 		((callsRequested && !callsComplete) ||
 			resendEmptied ||
-			resendThroughLine > 0)
+			resendThroughLine > 0 ||
+			dateReplay)
 	) {
-		if (action.kind === "skip" || action.kind === "append")
+		if (!dateReplay && (action.kind === "skip" || action.kind === "append"))
 			messagesSentThroughLine = cursor.line_count;
 		if (action.kind !== "unsafe_full") action = { kind: "full" };
 	}
@@ -2701,8 +2717,17 @@ async function processRolloutEntry(
 		isLaterFile && sharedLines !== undefined
 			? "moved"
 			: (cursor?.old_keys ?? (rewritten ? "kept" : undefined));
+	// Also beside a line that could not be read: `jsonl_gaps` asks for that one.
+	const readSince = messagePlan
+		? messagePlan.finished.read_since
+		: cursor?.read_since;
+	const callsReadSince = callPlan
+		? callPlan.finished.read_since
+		: cursor?.calls_read_since;
 	args.newFileCursors[cursorKey] = {
 		...builtCursor,
+		...(readSince === undefined ? {} : { read_since: readSince }),
+		...(callsReadSince === undefined ? {} : { calls_read_since: callsReadSince }),
 		...(callsRequested && (!isAppend || callsComplete)
 			? { calls_complete: 2 as const }
 			: {}),
@@ -3469,6 +3494,14 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 		...(v.calls_complete === 2 ? { calls_complete: 2 as const } : {}),
 		...(v.messages_complete === true
 			? { messages_complete: true as const }
+			: {}),
+		...(v.read_since === null ||
+			(typeof v.read_since === "string" && Number.isFinite(Date.parse(v.read_since)))
+			? { read_since: v.read_since }
+			: {}),
+		...(v.calls_read_since === null ||
+			(typeof v.calls_read_since === "string" && Number.isFinite(Date.parse(v.calls_read_since)))
+			? { calls_read_since: v.calls_read_since }
 			: {}),
 		...(openCalls.length > 0
 			? { open_calls: Object.fromEntries(openCalls) }
