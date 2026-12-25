@@ -18,10 +18,13 @@ import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-p
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import { PeopleApiError, PeopleSyncTokenExpiredError } from "./api.ts";
 import type { GoogleContactsState } from "./index.ts";
-import { collectGoogleContacts } from "./index.ts";
+import { accountMark, collectGoogleContacts } from "./index.ts";
+
+const ACCOUNT = accountMark("people/1");
 
 class FakePeopleClient {
 	readonly calls: Array<{ args?: unknown; method: string }> = [];
+	private readonly account: string | null;
 	private readonly groups: ContactGroup[];
 	private readonly connectionPages: ConnectionsPage[];
 	private readonly onListConnections?: (options: {
@@ -30,6 +33,8 @@ class FakePeopleClient {
 	}) => ConnectionsPage;
 
 	constructor(args: {
+		/** Null: Google does not name the account. */
+		account?: string | null;
 		connectionPages?: ConnectionsPage[];
 		groups?: ContactGroup[];
 		onListConnections?: (options: {
@@ -37,11 +42,18 @@ class FakePeopleClient {
 			syncToken?: string;
 		}) => ConnectionsPage;
 	}) {
+		this.account = args.account === undefined ? "people/1" : args.account;
 		this.groups = args.groups ?? [];
 		this.connectionPages = args.connectionPages ?? [];
 		if (args.onListConnections) {
 			this.onListConnections = args.onListConnections;
 		}
+	}
+
+	readAccountId(): Promise<string> {
+		return this.account === null
+			? Promise.reject(new Error("synthetic: no account"))
+			: Promise.resolve(this.account);
 	}
 
 	listConnectionsPage(options: {
@@ -198,6 +210,109 @@ test("a person omitted by selection comes on a later full read", async () => {
 	assert.equal(whole.records.length, 1);
 });
 
+test("contacts from before the start date come later, also when the released version noted them as sent", async () => {
+	const people = [
+		makePerson({ resourceName: "people/old", updated: "2026-01-01T00:00:00Z" }),
+		makePerson({ resourceName: "people/new", updated: "2026-07-01T00:00:00Z" }),
+	];
+	const run = async (state: GoogleContactsState, since?: string) => {
+		const { ctx, messages, records } = makeContext({
+			state,
+			streams: [{ name: "people", ...(since ? { time_range: { since } } : {}) }],
+		});
+		await collectGoogleContacts(ctx, {
+			clientFactory: () =>
+				new FakePeopleClient({
+					onListConnections: ({ syncToken }) => ({
+						people: syncToken ? [] : people,
+						nextPageToken: null,
+						nextSyncToken: "sync-2",
+					}),
+				}),
+			env: ENV,
+			now: () => FIXED_NOW,
+			...FAKE_TOKEN,
+		});
+		return {
+			sent: records.map(({ data }) => data.id),
+			state: { people: lastStateCursor(messages, "people") } as GoogleContactsState,
+		};
+	};
+	// The released version noted every contact, also those the runtime left out.
+	const all = await run({});
+	const { fingerprints } = all.state.people ?? {};
+	assert.deepEqual(Object.keys(fingerprints ?? {}).sort(), ["people/new", "people/old"]);
+	const released = {
+		people: {
+			sync_token: "sync-1",
+			synced_at: "2026-08-06T00:00:00.000Z",
+			fingerprints,
+		},
+	} as GoogleContactsState;
+	const updated = await run(released, "2026-06-01T00:00:00Z");
+	assert.deepEqual(updated.sent, ["people/new"]);
+	const quiet = await run(updated.state, "2026-06-01T00:00:00Z");
+	assert.deepEqual(quiet.sent, []);
+	const wider = await run(quiet.state);
+	assert.deepEqual(wider.sent, ["people/old", "people/new"]);
+	assert.deepEqual((await run(wider.state)).sent, []);
+});
+
+for (const { name, listed, scope, expected, keeps } of [
+	{ name: "is deleted", listed: ["people/a"], expected: ["people/a", "people/gone deleted"] },
+	{ name: "is not deleted when a page is missing", listed: ["people/a"], expected: ["people/a"], keeps: true },
+	{ name: "is not deleted when Google lists nobody", listed: [], expected: [], keeps: true },
+	{ name: "waits while there is a start date", listed: ["people/a"], scope: { since: "2026-01-01T00:00:00Z" }, expected: ["people/a"] },
+].map((one) => ({ scope: undefined, keeps: false, ...one })))
+	test(`a contact deleted before the sync point expired ${name}`, async () => {
+		const sync = async (state: GoogleContactsState, limits?: typeof scope) => {
+			const { ctx, messages, records } = makeContext({
+				state,
+				streams: [{ name: "people", ...(limits ? { time_range: limits } : {}) }],
+			});
+			await collectGoogleContacts({ ...ctx, collectionMode: "incremental" }, {
+				clientFactory: () =>
+					new FakePeopleClient({
+						onListConnections: ({ syncToken }) => {
+							if (syncToken === "sync-expired")
+								throw new PeopleSyncTokenExpiredError();
+							return {
+								people: listed.map((resourceName) => makePerson({ resourceName })),
+								nextPageToken: name.includes("page") ? "more" : null,
+								nextSyncToken: "sync-fresh",
+							};
+						},
+					}),
+				env: ENV,
+				maxPages: 1,
+				now: () => FIXED_NOW,
+				...FAKE_TOKEN,
+			});
+			return {
+				sent: records.map(({ data }) => `${data.id}${data.deleted ? " deleted" : ""}`),
+				state: { people: lastStateCursor(messages, "people") } as GoogleContactsState,
+			};
+		};
+		const limits = { items: null, since: scope ? Date.parse(scope.since) : null, until: null };
+		const { sent, state } = await sync(
+			{
+				people: {
+					account: ACCOUNT,
+					sync_token: "sync-expired",
+					place: { limits },
+					synced_at: "2026-08-06T00:00:00Z",
+					fingerprints: { "people/gone": "abc" },
+				},
+			},
+			scope,
+		);
+		assert.deepEqual(sent, expected);
+		if (state.people)
+			assert.equal(Boolean(state.people.fingerprints?.["people/gone"]), keeps);
+		if (scope)
+			assert.ok((await sync(state)).sent.includes("people/gone deleted"));
+	});
+
 test("emits people and contact_groups, advancing the syncToken cursor", async () => {
 	const fakeClient = new FakePeopleClient({
 		connectionPages: [
@@ -245,6 +360,7 @@ for (const failure of [
 		});
 		await collectGoogleContacts(ctx, {
 			clientFactory: () => ({
+				readAccountId: () => fakeClient.readAccountId(),
 				listContactGroups: () => Promise.reject(failure),
 				listConnectionsPage: (options) =>
 					fakeClient.listConnectionsPage(options),
@@ -283,6 +399,7 @@ test("unreadable groups-only response does not save a new position", async () =>
 	const client = new FakePeopleClient({});
 	await collectGoogleContacts(ctx, {
 		clientFactory: () => ({
+			readAccountId: () => client.readAccountId(),
 			listContactGroups: () => Promise.reject(new SyntaxError("google_people_invalid_contact_groups")),
 			listConnectionsPage: (options) => client.listConnectionsPage(options),
 		}),
@@ -310,6 +427,7 @@ for (const [status, both] of [
 		await assert.rejects(
 			collectGoogleContacts(ctx, {
 				clientFactory: () => ({
+					readAccountId: () => Promise.resolve("people/1"),
 					listContactGroups: () =>
 						Promise.reject(new PeopleApiError(status, "synthetic failure")),
 					listConnectionsPage: () =>
@@ -379,7 +497,7 @@ test("a page cap with a continuation token discloses truncation instead of claim
 	// The ceiling is hit while the provider still advertises another page. The
 	// run keeps the prefix it enumerated but must disclose the shortfall rather
 	// than let a truncated walk read as a complete one.
-	await collectGoogleContacts(ctx, {
+	await collectGoogleContacts({ ...ctx, collectionMode: "incremental" }, {
 		clientFactory: () => fakeClient,
 		env: ENV,
 		maxPages: 1,
@@ -391,17 +509,18 @@ test("a page cap with a continuation token discloses truncation instead of claim
 		1,
 		"the enumerated prefix may be emitted",
 	);
-	const skip = messages.find(
-		(message): message is Extract<typeof message, { type: "SKIP_RESULT" }> =>
-			message.type === "SKIP_RESULT" && message.stream === "people",
+	// The ceiling named must be the one in force. No plain skip: beside it the
+	// app would forget which contacts it was sent.
+	assert.ok(
+		messages.some(
+			(message) =>
+				message.type === "PROGRESS" &&
+				message.stream === "people" &&
+				/1-page limit/.test(message.message),
+		),
+		"a truncated walk must disclose itself to the owner",
 	);
-	assert.ok(skip, "a truncated walk must disclose itself to the owner");
-	assert.equal(skip.reason, "older_pages_deferred_page_budget");
-	assert.match(
-		skip.message,
-		/1-page limit/,
-		"the disclosed ceiling must be the one actually enforced",
-	);
+	assert.ok(!messages.some((message) => message.type === "SKIP_RESULT"));
 	// Coverage IS emitted on a truncated walk — suppressing it would leave the
 	// stream with no denominator at all. What must never happen is a COMPLETE
 	// claim: the unread page inflates `considered`, so the shortfall is visible.
@@ -429,7 +548,7 @@ test("a page cap with a continuation token discloses truncation instead of claim
 	);
 });
 
-test("a capped incremental run preserves the age of the retained sync point", async () => {
+test("a capped incremental run that read nothing new says so and keeps the saved sync point", async () => {
 	const syncedAt = "2026-08-06T00:00:00Z";
 	const fakeClient = new FakePeopleClient({
 		connectionPages: [
@@ -439,7 +558,13 @@ test("a capped incremental run preserves the age of the retained sync point", as
 	});
 	const { ctx, messages } = makeContext({
 		state: {
-			people: { sync_token: "sync-old", synced_at: syncedAt, fingerprints: {} },
+			people: {
+				account: ACCOUNT,
+				sync_token: "sync-old",
+				synced_at: syncedAt,
+				fingerprints: {},
+				place: { limits: { items: null, since: null, until: null } },
+			},
 		},
 		streams: [{ name: "people" }],
 	});
@@ -452,15 +577,14 @@ test("a capped incremental run preserves the age of the retained sync point", as
 		...FAKE_TOKEN,
 	});
 
-	const state = messages.find(
-		(message) => message.type === "STATE" && message.stream === "people",
+	// Nothing is sent as the new place, so the app keeps the one it has.
+	assert.ok(!messages.some((message) => message.type === "STATE"));
+	assert.deepEqual(
+		messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" ? [message.reason] : [],
+		),
+		["older_pages_deferred_page_budget"],
 	);
-	assert.ok(state?.type === "STATE");
-	assert.deepEqual(state.cursor, {
-		sync_token: "sync-old",
-		synced_at: syncedAt,
-		fingerprints: {},
-	});
 });
 
 test("carries forward the prior syncToken cursor on an incremental run", async () => {
@@ -475,9 +599,10 @@ test("carries forward the prior syncToken cursor on an incremental run", async (
 	});
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-1",
 			synced_at: "2026-08-06T00:00:00Z",
-			read_under: "everything",
+			place: { limits: { items: null, since: null, until: null } },
 			fingerprints: {},
 		},
 	};
@@ -547,7 +672,9 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 	});
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-expired",
+			place: { limits: { items: null, since: null, until: null } },
 			synced_at: "2026-08-06T00:00:00Z",
 			fingerprints: { stale: "abc" },
 		},
@@ -570,7 +697,13 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 		setConnectorDiagnosticSink(undefined);
 	}
 
-	assert.equal(records.filter((r) => r.stream === "people").length, 1);
+	assert.deepEqual(
+		records.map(({ data }) => [data.id, data.deleted]),
+		[
+			["people/c-full", false],
+			["stale", true],
+		],
+	);
 	const cursor = lastStateCursor(messages, "people") as {
 		sync_token?: string;
 		fingerprints?: Record<string, string>;
@@ -590,7 +723,7 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 	]);
 });
 
-test("reads everything again when the syncToken nears its 7-day end, after taking the deletions with it", async () => {
+test("reads everything again when the syncToken nears its 7-day end, and takes the deletions with it", async () => {
 	const fakeClient = new FakePeopleClient({
 		onListConnections: ({ syncToken }) => ({
 			people: [
@@ -608,6 +741,7 @@ test("reads everything again when the syncToken nears its 7-day end, after takin
 	).toISOString();
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-old",
 			synced_at: sixDaysAgo,
 			fingerprints: { "people/gone": "abc" },
@@ -633,11 +767,11 @@ test("reads everything again when the syncToken nears its 7-day end, after takin
 
 	assert.deepEqual(
 		fakeClient.calls.map((c) => (c.args as { syncToken?: string }).syncToken),
-		["sync-old", undefined],
+		[undefined, "sync-old"],
 	);
 	assert.deepEqual(
 		records.map((r) => r.data.id),
-		["people/gone", "people/c1"],
+		["people/c1", "people/gone"],
 	);
 	const cursor = lastStateCursor(messages, "people") as { sync_token?: string };
 	assert.equal(cursor.sync_token, "sync-new");
@@ -667,9 +801,10 @@ test("does not force a full resync when the syncToken is still within its validi
 	const oneDayAgo = new Date(FIXED_NOW - 1 * 24 * 60 * 60 * 1000).toISOString();
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-recent",
 			synced_at: oneDayAgo,
-			read_under: "everything",
+			place: { limits: { items: null, since: null, until: null } },
 			fingerprints: {},
 		},
 	};
@@ -882,7 +1017,7 @@ test("a person the shape check rejects is considered but NOT covered", async () 
 	});
 	const { ctx, messages } = makeContext({ streams: [{ name: "people" }] });
 
-	await collectGoogleContacts(ctx, {
+	await collectGoogleContacts({ ...ctx, collectionMode: "incremental" }, {
 		clientFactory: () => fakeClient,
 		env: ENV,
 		now: () => FIXED_NOW,
@@ -909,9 +1044,10 @@ test("an incremental syncToken run counts only what it enumerated, not the carry
 	// is exactly the fabricated denominator the contract forbids.
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-prior",
 			synced_at: new Date(FIXED_NOW).toISOString(),
-			read_under: "everything",
+			place: { limits: { items: null, since: null, until: null } },
 			fingerprints: {
 				"people/c1": "aaa",
 				"people/c2": "bbb",

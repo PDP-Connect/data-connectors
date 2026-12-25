@@ -9,20 +9,16 @@
 import { resourceSet } from "@pdpp/connector-protocol";
 import {
 	type BrowserCollectContext,
-	buildDetailCoverageMessage,
-	buildFullScanCoverageMessage,
 	createConnectorFailure,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
-	endedEarly,
-	type OwedItems,
-	owedItems,
+	type Done,
+	openPlace,
+	type PlacePart,
+	type Why,
 } from "../../packages/polyfill-connectors/src/keep-the-place.ts";
-import {
-	moreToCome,
-	placeMoved,
-} from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { placeMoved } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import type { FetchOutcome, FetchPage, GoodreadsHttp } from "./fetcher.ts";
 import { validateRecord } from "./schemas.ts";
@@ -168,42 +164,56 @@ const objectOrEmpty = (value: unknown): Record<string, unknown> =>
 		? (value as Record<string, unknown>)
 		: {};
 
-/** Matches no real fingerprint, so a full refresh sends the record again. */
-const SEND_AGAIN = "send-again";
+/** What the person calls the records of each stream. */
+const NAMES: Record<string, { one: string; many: string }> = {
+	[BOOKS]: { one: "Goodreads book", many: "Goodreads books" },
+	[HIGHLIGHTS]: {
+		one: "Goodreads highlight or notes page",
+		many: "Goodreads highlights or notes pages",
+	},
+	[PROFILE]: { one: "Goodreads profile", many: "Goodreads profiles" },
+	[SHELVES]: { one: "Goodreads shelf", many: "Goodreads shelves" },
+	[SUMMARY]: { one: "Goodreads summary", many: "Goodreads summaries" },
+};
+
+/** Nothing to go on from: the next run begins at the start of the list. */
+export const START_OVER = null;
 
 /**
  * One requested stream.
  *
- * State is `{ user_id, fingerprints, resume }`. `fingerprints` holds one hash
- * per saved record: an unchanged record is not sent again, and an id that a
+ * State is `{ user_id, fingerprints, resume, place }`. `fingerprints` holds one
+ * hash per saved record: an unchanged record is not sent again, and an id that a
  * complete read no longer finds is deleted. `resume` is present only while a
- * long read is unfinished, and says where the next run continues.
+ * long read is unfinished, and says where the next run continues. `place` is
+ * what keep-the-place.ts notes: under which limits the read ran, and what could
+ * not be read.
  *
  * `user_id` is the account all of this was read from. Another account's books
  * say nothing about what is gone from this one, so state from another account,
  * or from an unnamed one, is not used: nothing is deleted, every record is
  * sent, and the read starts at the beginning.
  *
- * A run narrowed by a time range or by resources sends what it reads and
- * leaves the fingerprints alone: the runtime drops the records outside the
- * selection, so they must not look saved, and their absence is no deletion.
+ * Every run reads the list from its start, or goes on with an unfinished read,
+ * also under other limits. A run narrowed by a time range or by resources sends
+ * what it reads and leaves the fingerprints alone: what it does not see is no
+ * deletion.
  */
 export class StreamWriter {
 	/** Records sent because they were new or changed. */
 	emitted = 0;
-	/** Where an unfinished read of this same selection stopped, if it did. */
-	readonly resume: unknown;
+	/** Where an unfinished read stopped, if it did. */
+	resume: unknown;
 	readonly stream: string;
 	private readonly ctx: GoodreadsCollectContext;
 	private readonly fields?: readonly string[];
 	private readonly fingerprints: Map<string, string>;
-	private readonly hadResume: boolean;
+	/** The chosen fields, for a read that is only good for the same ones. */
+	private readonly fieldsKey: string;
 	private readonly narrowed: boolean;
-	/** Whether this read, with the runs it continues, sends unchanged records too. */
-	private refresh: boolean;
-	/** Records of this read, with the runs it continues, that cannot be stored. */
-	private owed: OwedItems = owedItems([]);
-	private readonly selection: string;
+	private readonly part: PlacePart;
+	private readonly place: ReturnType<typeof openPlace>;
+	private readonly savedResume: unknown;
 	private readonly tracked: boolean;
 	private readonly userId: unknown;
 
@@ -216,63 +226,84 @@ export class StreamWriter {
 		if (Array.isArray(fields) && fields.length > 0) {
 			this.fields = fields.map(String);
 		}
+		this.fieldsKey = recordFingerprint({ fields: this.fields ?? null });
 		this.narrowed = Boolean(scope?.time_range) || resourceSet(scope) !== null;
-		this.selection = recordFingerprint({ ...scope });
 		this.tracked = ctx.collectionMode !== undefined && !this.narrowed;
 
 		const before = objectOrEmpty(ctx.state?.[stream]);
 		this.userId = userId ?? before.user_id;
-		const saved = this.userId === before.user_id ? before : {};
-		this.refresh = this.tracked && ctx.collectionMode === "full_refresh";
+		const isSame = this.userId === before.user_id;
+		this.place = openPlace(isSame ? ctx : { ...ctx, state: {} }, {
+			deferredReason: "goodreads_read_deferred",
+			names: NAMES[stream] ?? { one: stream, many: stream },
+			stream,
+			...(stream === BOOKS
+				? { timeField: { field: "added_at", format: "date-time" } }
+				: {}),
+			unreadable: (message) => {
+				const reason = "source_unreadable";
+				return emitSkip(ctx, stream, reason, message, recoveryFor(reason));
+			},
+			validate: validateRecord,
+		});
+		this.part = this.place.part();
+		const at = this.part.at ?? {};
 		this.fingerprints = new Map(
-			Object.entries(objectOrEmpty(saved.fingerprints)).map(([id, hash]) => [
+			Object.entries(objectOrEmpty(at.fingerprints)).map(([id, hash]) => [
 				id,
-				this.refresh ? SEND_AGAIN : String(hash),
+				String(hash),
 			]),
 		);
-		const resume = objectOrEmpty(saved.resume);
-		this.hadResume = saved.resume !== undefined;
-		// A full refresh sends every record again, so it continues only a
-		// refresh, never a read that left unchanged records out.
-		if (
-			resume.selection === this.selection &&
-			(!this.refresh || resume.refresh === true)
-		) {
-			this.resume = resume.at;
-			this.refresh ||= resume.refresh === true;
-			this.owed = owedItems(resume.owed);
-		}
+		const resume = objectOrEmpty(at.resume);
+		this.savedResume = resume.at;
+		// What was sent with other fields must be sent again.
+		this.resume =
+			this.part.needsFullRead || resume.fields !== this.fieldsKey
+				? undefined
+				: resume.at;
+	}
+
+	/** The unfinished read is of no use, so this run reads from the start. */
+	startOver(): void {
+		this.resume = undefined;
 	}
 
 	/**
 	 * Send one record unless it is saved already. A record that its schema
 	 * rejects is not sent: the runtime would answer with a plain skip, which
-	 * costs the place of the whole list. It is noted as owed, and the next read
-	 * of the whole list, which starts when this one is finished, tries it again.
+	 * costs the place of the whole list. The next read of the whole list, which
+	 * starts when this one is finished, tries it again.
 	 */
 	async write<T extends { id: string }>(record: T): Promise<void> {
-		const data = this.project(record);
-		if (!validateRecord(this.stream, data).ok) {
-			this.owed.note(record.id);
-			return;
-		}
-		this.owed.settle(record.id);
-		if (this.tracked) {
+		const taken = await this.part.take(this.project(record), (data) => {
+			if (!this.tracked) return true;
 			const fingerprint = recordFingerprint(data);
-			if (this.fingerprints.get(record.id) === fingerprint) return;
+			if (this.fingerprints.get(record.id) === fingerprint) return false;
 			this.fingerprints.set(record.id, fingerprint);
-		}
-		this.emitted += 1;
-		await this.ctx.emitRecord(this.stream, data);
+			return true;
+		});
+		if (taken === "sent") this.emitted += 1;
+	}
+
+	/** A record that an earlier run of this read sent, and that is the same. */
+	known(id: string): void {
+		this.part.pass(id, "known");
+	}
+
+	/** Goodreads listed so many records since the last call. */
+	page(listed: number): void {
+		this.part.page(listed);
 	}
 
 	/** Delete the saved records Goodreads no longer has. */
-	async deleteSaved(isGone: (id: string) => boolean): Promise<void> {
+	deleteSaved(isGone: (id: string) => boolean): void {
 		if (!this.tracked) return;
-		for (const id of [...this.fingerprints.keys()].filter(isGone)) {
+		const gone = [...this.fingerprints.keys()].filter(isGone);
+		for (const id of gone) {
 			this.fingerprints.delete(id);
-			await this.ctx.emitRecord(this.stream, { deleted: true, id });
+			this.part.remove({ deleted: true, id });
 		}
+		this.part.page(gone.length);
 	}
 
 	/**
@@ -280,10 +311,7 @@ export class StreamWriter {
 	 * what to tell the person. Reports those, takes back the report of each
 	 * item that an earlier run could not read and this one did, and finishes.
 	 */
-	async finishWithout(
-		considered: number,
-		notRead: ReadonlyMap<string, string>,
-	): Promise<void> {
+	async finishWithout(notRead: ReadonlyMap<string, string>): Promise<void> {
 		for (const [recordKey, message] of notRead) {
 			if (!this.ctx.itemNotRead) {
 				throw createConnectorFailure(
@@ -303,7 +331,9 @@ export class StreamWriter {
 					recovery_hint: { action: "retry_by_runtime", retryable: true },
 				},
 			});
+			this.part.pass(recordKey, "unreadable");
 		}
+		this.part.page(notRead.size);
 		// A narrowed run may have left records of the item out.
 		for (const gap of this.narrowed ? [] : (this.ctx.detailGaps ?? [])) {
 			const key = String(gap.record_key);
@@ -317,94 +347,96 @@ export class StreamWriter {
 				reference_only: true,
 			});
 		}
-		await this.finish(considered, notRead.size);
+		await this.finish();
 	}
 
 	/**
-	 * The whole stream was read: `considered` records, sent or unchanged, and
-	 * `notRead` items that were reported as not read.
-	 *
-	 * A host may replace all it has with a stream sent whole. PageShim has no
-	 * saved account to compare with, so what it has may be another account's:
-	 * there the counts are reported without that claim.
+	 * The whole stream was read. A host may replace all it has with a stream that
+	 * one run read whole. PageShim has no saved account to compare with, so what
+	 * it has may be another account's: there that is not claimed.
 	 */
-	async finish(considered: number, notRead = 0): Promise<void> {
-		if (await this.refusesPlace()) return;
-		if (!this.narrowed) {
-			await this.ctx.emit(
-				this.owed.size + notRead === 0 && this.ctx.collectionMode !== undefined
-					? buildFullScanCoverageMessage(this.stream, considered)
-					: buildDetailCoverageMessage({
-							considered: considered + notRead,
-							covered: considered - this.owed.size,
-							hydratedKeys: [],
-							requiredKeys: [],
-							stateStream: this.stream,
-							stream: this.stream,
-						}),
-			);
-		}
-		if (this.tracked || this.hadResume) await this.saveState();
+	async finish(): Promise<void> {
+		await this.close(START_OVER, {
+			end: "whole",
+			moved: this.emitted > 0,
+			wholeList: this.tracked && this.isFresh,
+		});
 	}
 
-	/**
-	 * End this run's part of a long read; the next run continues at `at`.
-	 * `pagesRead` is how many pages of the long read this run got through.
-	 */
-	async pause(at: unknown, pagesRead: number): Promise<void> {
-		if (await this.refusesPlace()) return;
-		await this.saveState(at);
-		await this.ctx.emit(
-			moreToCome({
-				stream: this.stream,
-				reason: "goodreads_read_deferred",
-				message:
-					"This run ended before everything was read. The next run continues where it stopped.",
-				boundary: "pages",
-				positionSaved: true,
-				read: pagesRead,
-			}),
-		);
-	}
-
-	/** Say which records cannot be stored. True: too many, so the place stays. */
-	private async refusesPlace(): Promise<boolean> {
-		const { size, tooMany } = this.owed;
-		if (size === 0) return false;
-		const message = `${size} of your Goodreads ${this.stream} had data in an unexpected form and ${size === 1 ? "was" : "were"} not copied. A later sync tries again.`;
-		if (tooMany) {
-			const reason = "source_unreadable";
-			await emitSkip(this.ctx, this.stream, reason, message, recoveryFor(reason));
-		} else {
-			await this.ctx.emit({ type: "PROGRESS", stream: this.stream, message });
-		}
-		return tooMany;
+	/** End this run's part of a long read; the next run continues at `at`. */
+	async pause(at: unknown): Promise<void> {
+		const message =
+			"This run ended before everything was read. The next run continues where it stopped.";
+		await this.close(at, {
+			end: "limit",
+			moved: placeMoved(this.savedResume, at),
+			why: {
+				message,
+				notice: () =>
+					this.ctx.emit({
+						type: "SKIP_RESULT",
+						stream: this.stream,
+						reason: "goodreads_read_deferred",
+						message,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					}),
+			},
+		});
 	}
 
 	/**
 	 * Report that the stream could not be finished. Records already sent stay
-	 * sent. The next run continues at `at`, or starts over without it. `cause`
-	 * is the stop that led to this one, when another read's failure did.
+	 * sent. The next run continues at `at`, or where this one began without it.
+	 * `cause` is the stop that led to this one, when another read's failure did.
 	 *
 	 * When the place moved it is saved, and the person reads why this run ended.
 	 * Else they get the notice, and nothing is saved: DataConnect drops what is
 	 * sent beside it.
 	 */
-	async stop(stop: Stop, at?: unknown, cause: Stop = stop): Promise<void> {
-		if (await this.refusesPlace()) return;
-		if (placeMoved(this.resume, at)) {
-			await this.saveState(at);
-			await endedEarly(this.ctx, {
-				stream: this.stream,
-				message: stop.message,
-				read: this.emitted,
-				phoneReason:
-					this.ctx.collectionMode === undefined
-						? "goodreads_read_deferred"
-						: undefined,
-			});
-			return;
-		}
+	async stop(
+		stop: Stop,
+		at: unknown = this.savedResume,
+		cause: Stop = stop,
+	): Promise<void> {
+		await this.close(at, {
+			end: endsSync(cause) ? "stopped" : "refused",
+			moved: placeMoved(this.savedResume, at),
+			why: { message: stop.message, notice: () => this.fail(stop, cause) },
+		});
+	}
+
+	/** Stop before this run read anything: a saved position stays good. */
+	stopBeforeReading(stop: Stop): Promise<void> {
+		return this.stop(stop);
+	}
+
+	private get isFresh(): boolean {
+		return this.resume === undefined;
+	}
+
+	private async close(
+		at: unknown,
+		end: Pick<Done, "moved" | "wholeList"> &
+			({ end: "whole" } | { end: "limit" | "refused" | "stopped"; why: Why }),
+	): Promise<void> {
+		this.part.done({
+			...end,
+			at: {
+				user_id: this.userId,
+				...(this.tracked || this.fingerprints.size > 0
+					? { fingerprints: Object.fromEntries(this.fingerprints) }
+					: {}),
+				...(at === undefined || at === START_OVER
+					? {}
+					: { resume: { at, fields: this.fieldsKey } }),
+			},
+			fresh: this.isFresh,
+		});
+		await this.place.close();
+	}
+
+	/** The list was not read, and the place did not move. */
+	private async fail(stop: Stop, cause: Stop): Promise<void> {
 		if (!this.ctx.reportStreamFailure) {
 			// Without the hook the run would end as succeeded, minus a stream.
 			throw createConnectorFailure(
@@ -420,11 +452,6 @@ export class StreamWriter {
 		});
 	}
 
-	/** Stop before this run read anything: a saved position stays good. */
-	stopBeforeReading(stop: Stop): Promise<void> {
-		return this.stop(stop, this.resume);
-	}
-
 	/** Only the fields consent selected, so a dropped one leaves no trace. */
 	private project(record: { id: string }): Record<string, unknown> {
 		if (!this.fields) return { ...record };
@@ -435,28 +462,5 @@ export class StreamWriter {
 		return Object.fromEntries(
 			Object.entries(record).filter(([key]) => keep.has(key)),
 		);
-	}
-
-	private async saveState(at?: unknown): Promise<void> {
-		await this.ctx.emit({
-			type: "STATE",
-			stream: this.stream,
-			cursor: {
-				user_id: this.userId,
-				...(this.fingerprints.size > 0 || this.tracked
-					? { fingerprints: Object.fromEntries(this.fingerprints) }
-					: {}),
-				...(at === undefined
-					? {}
-					: {
-							resume: {
-								at,
-								refresh: this.refresh,
-								...(this.owed.size > 0 ? { owed: this.owed.toState() } : {}),
-								selection: this.selection,
-							},
-						}),
-			},
-		});
 	}
 }

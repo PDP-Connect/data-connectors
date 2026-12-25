@@ -295,6 +295,18 @@ export class GooglePeopleClient {
 		};
 	}
 
+	/**
+	 * GET /people/me: Google's id of the account that is signed in. The right to
+	 * read contacts is enough for it.
+	 */
+	async readAccountId(): Promise<string> {
+		const url = new URL(`${this.baseUrl}/people/me`);
+		url.searchParams.set("personFields", "metadata");
+		const id = asString(asObject(await this.request(url)).resourceName);
+		if (!id) throw new Error("google_people_invalid_account");
+		return id;
+	}
+
 	/** GET /contactGroups — the owner's contact groups (labels). Not
 	 *  incremental; small collection, re-enumerated each run. */
 	async listContactGroups(): Promise<ContactGroup[]> {
@@ -318,7 +330,10 @@ export class GooglePeopleClient {
 				}
 				out.push(group);
 			}
-			if (body.nextPageToken != null && typeof body.nextPageToken !== "string") {
+			if (
+				body.nextPageToken != null &&
+				typeof body.nextPageToken !== "string"
+			) {
 				throw new SyntaxError("google_people_invalid_group_page");
 			}
 			pageToken = asString(body.nextPageToken) ?? undefined;

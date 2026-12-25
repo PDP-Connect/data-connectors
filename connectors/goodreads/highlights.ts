@@ -25,6 +25,7 @@ import {
 	HIGHLIGHTS,
 	isRetryable,
 	readAgain,
+	START_OVER,
 	type Stop,
 	StreamWriter,
 	siteChanged,
@@ -50,9 +51,10 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	const writer = new StreamWriter(run.ctx, HIGHLIGHTS, run.userId);
 	const saved = positionSchema.safeParse(writer.resume);
 	const position: Position = saved.success ? saved.data : { done: {} };
+	if (!saved.success) writer.startOver();
 	const previouslyDone = new Set(Object.keys(position.done));
 	if (run.budget.shouldStop()) {
-		await writer.pause(position, 0);
+		await writer.pause(position);
 		return;
 	}
 
@@ -82,12 +84,17 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		// A finished book may be rechecked when another book stays unread
 		// and the host holds the old continuation. It need not send the
 		// same page again, including on hosts without finished fingerprints.
-		if (!previouslyDone.has(bookId) || position.done_hashes?.[bookId] !== hash) {
+		if (
+			!previouslyDone.has(bookId) ||
+			position.done_hashes?.[bookId] !== hash
+		) {
 			for (const record of records) await writer.write(record);
+			writer.page(records.length);
 			const ids = new Set(records.map((record) => record.id));
-			await writer.deleteSaved(
-				(id) => id.startsWith(`${bookId}:`) && !ids.has(id),
-			);
+			writer.deleteSaved((id) => id.startsWith(`${bookId}:`) && !ids.has(id));
+		} else {
+			for (const { id } of records) writer.known(id);
+			writer.page(records.length);
 		}
 		position.done[bookId] = records.length;
 		(position.done_hashes ??= {})[bookId] = hash;
@@ -179,7 +186,9 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		if (textSeen) {
 			for (const [bookId, records] of textless) await save(bookId, records);
 		}
-		const tried = textSeen ? [] : [...new Set([...waiting, ...textless.keys()])];
+		const tried = textSeen
+			? []
+			: [...new Set([...waiting, ...textless.keys()])];
 		await writer.stop(
 			slowedDown,
 			tried.length > 0 ? { ...place(), textless: tried } : placeAfterStop(),
@@ -213,13 +222,14 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 				!unread.has(bookId),
 		);
 		if (outOfTime && untried && !known) {
-			await writer.pause({ ...place(), textless: [...tried] }, pagesRead);
+			await writer.pause({ ...place(), textless: [...tried] });
 			return;
 		}
 		// The next run starts over, which also finds another book with text if
 		// the saved one is gone.
 		await writer.stop(
 			problem ?? siteChanged("Goodreads showed none of your highlights' text."),
+			START_OVER,
 		);
 		return;
 	}
@@ -228,22 +238,22 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 			(id) => position.done[id] === undefined && !unread.has(id),
 		)
 	) {
-		await writer.pause(place(), pagesRead);
+		await writer.pause(place());
 		return;
 	}
 	if (books.size > 0 && unread.size === books.size) {
 		await writer.stop(
 			problem ?? siteChanged("Goodreads showed none of your notes pages."),
+			START_OVER,
 		);
 		return;
 	}
-	await writer.deleteSaved((id) => !books.has(id.slice(0, id.indexOf(":"))));
+	writer.deleteSaved((id) => !books.has(id.slice(0, id.indexOf(":"))));
 	const total = [...books.keys()].reduce(
 		(sum, id) => sum + (position.done[id] ?? 0),
 		0,
 	);
 	await writer.finishWithout(
-		total,
 		new Map(
 			[...unread].map(([id, stop]) => [
 				id,

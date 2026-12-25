@@ -100,15 +100,20 @@ for (const mode of ["incremental", "phone"] as const) {
 	});
 }
 
-test("a phone is sent everything each time, and only an unfinished read saves state", async () => {
+test("a phone is sent everything each time, and saves no list of what it was sent", async () => {
 	const phone = await readGoodreads(ALL_STREAMS, { mode: "phone" });
-	assert.deepEqual(phone.state, {});
-	const again = await readGoodreads(ALL_STREAMS, { mode: "phone" });
+	for (const [stream, state] of Object.entries(phone.state)) {
+		assert.deepEqual(Object.keys(state).sort(), ["place", "user_id"], stream);
+	}
+	const again = await readGoodreads(ALL_STREAMS, {
+		mode: "phone",
+		state: phone.state,
+	});
 	assert.equal(again.records("books").length, 5);
 });
 
 test("on a phone, another account does not replace what the first one saved", async () => {
-	// A phone passes no state of a finished read, so B's run cannot see A.
+	// B's run does not use a place that names another account.
 	const phone = { mode: "phone" } as const;
 	const a = await readGoodreads(ALL_STREAMS, {
 		...signedInAs(USER_ID, invent([101, 102, 103])),

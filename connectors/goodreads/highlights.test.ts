@@ -383,7 +383,7 @@ for (const mode of ["incremental", "phone"] as const) {
 		];
 		assert.equal(read.length, 300);
 		assert.equal(new Set(read).size, 300);
-		assert.deepEqual(second.coverage.highlights, [300, 300]);
+		assert.deepEqual(second.coverage.highlights, [180, 180]);
 		assert.equal(second.state.highlights.resume, undefined);
 	});
 }
@@ -418,7 +418,7 @@ test("a rate limit after some books keeps their place for the next run", async (
 	assert.match(first.endedEarly("highlights") ?? "", /slow down/);
 	const second = await readGoodreads(HIGHLIGHTS, { state: first.state });
 	assert.equal(second.records("highlights").length, 2);
-	assert.deepEqual(second.coverage, { highlights: [5, 5] });
+	assert.deepEqual(second.coverage, { highlights: [2, 2] });
 });
 
 test("a page change between two parts of a read never blanks saved highlights", async () => {
@@ -465,7 +465,7 @@ test("books whose highlights have no text do not hold up a long read", async () 
 	});
 	assert.deepEqual(second.skipped, []);
 	assert.equal(second.records("highlights").length, 2);
-	assert.deepEqual(second.coverage, { highlights: [5, 5] });
+	assert.deepEqual(second.coverage, { highlights: [2, 2] });
 });
 
 test("a refused re-check keeps the position and says why", async () => {

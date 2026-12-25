@@ -88,7 +88,7 @@ import type {
 	EnsureSessionArgs,
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { endedEarly } from "../../packages/polyfill-connectors/src/keep-the-place.ts";
+import { openPlace } from "../../packages/polyfill-connectors/src/keep-the-place.ts";
 import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -184,15 +184,6 @@ export interface DiscordCollectContext {
 type DiscordPage = Pick<Page, "evaluate" | "goto">;
 
 export interface DiscordCollectOptions {
-	/**
-	 * How to report work left for a later run: a limit, a server whose search
-	 * was refused or not ready, or a saved gap. DataConnect does not save the
-	 * STATE of a stream that has any SKIP_RESULT, so by default it is progress
-	 * text plus a coverage below complete. The phone host has no such report,
-	 * but saves STATE for a skip whose reason ends in `_deferred`; it passes
-	 * "skip_result".
-	 */
-	deferredWork?: "progress" | "skip_result";
 	/** Test seams. Production uses the constants above and the real clock. */
 	delay?: (ms: number) => Promise<void>;
 	maxMessages?: number;
@@ -1274,27 +1265,6 @@ async function emitStop(
 	}
 }
 
-/** Report work left for a later run that is not a failure of this one. */
-async function emitDeferred(
-	ctx: Pick<DiscordCollectContext, "emit">,
-	deferredWork: DiscordCollectOptions["deferredWork"],
-	{
-		message,
-		saved,
-		waiting,
-	}: { message: string; saved: number; waiting: number },
-): Promise<void> {
-	// How many messages are left is unknown: at least one per server.
-	await endedEarly(ctx, {
-		stream: MESSAGES,
-		message,
-		read: saved,
-		left: waiting,
-		phoneReason:
-			deferredWork === "skip_result" ? "discord_run_limit_deferred" : undefined,
-	});
-}
-
 async function emitUnreadable(
 	ctx: DiscordCollectContext,
 	stream: Stream,
@@ -1307,6 +1277,23 @@ async function emitUnreadable(
 		recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
 		message: `${count} ${count === 1 ? "entry" : "entries"} in Discord's answer had no usable id and ${count === 1 ? "was" : "were"} skipped.`,
 	});
+}
+
+/** Why the walk through the servers ended early, when it had got somewhere. */
+function stopMessage(stop: RunStop, saved: number): string {
+	const after = `after ${plural(saved, "message", "messages")}, so it ended early.`;
+	switch (stop) {
+		case "rate_limited":
+			return `Discord asked this sync to slow down ${after} The next sync goes on with the rest. Better wait a day before you start a Discord sync yourself again.`;
+		case "sign_in_required":
+			return `Discord asked for a new login ${after} Sign in to Discord again, and the next sync goes on with the rest.`;
+		case "verification_required":
+			return `Discord asked for a captcha or an account check, or refused the request, ${after} Open Discord and see if it asks you for something. The next sync goes on with the other servers.`;
+		case "source_unreadable":
+			return `Discord answered in a form this connector does not recognise ${after} The next sync goes on with the other servers.`;
+		default:
+			return `Discord stopped answering ${after} The next sync goes on with the rest.`;
+	}
 }
 
 const plural = (count: number, one: string, many: string): string =>
@@ -1485,16 +1472,36 @@ export async function collectMessageInventory(
 		captureStatus?: CaptureStatus;
 	},
 ): Promise<void> {
-	const fullRefresh = ctx.collectionMode === "full_refresh";
-	const stored = readMessagesState(
-		fullRefresh ? null : ctx.state[MESSAGES],
-		ownerId,
-	);
+	const place = openPlace(ctx, {
+		deferredReason: "discord_run_limit_deferred",
+		names: { one: "Discord message", many: "Discord messages" },
+		stream: MESSAGES,
+		timeField: { field: "timestamp", format: "date-time" },
+		unreadable: (message) =>
+			ctx.emit({
+				type: "SKIP_RESULT",
+				stream: MESSAGES,
+				reason: "discord_source_unreadable",
+				recovery_hint: {
+					action: "retry_on_connector_upgrade",
+					retryable: false,
+				},
+				message,
+			}),
+		validate: validateRecord,
+	});
+	const part = place.part();
+	// A new full refresh reads every server again; one under way goes on. Whether
+	// other dates need a new walk is decided for each server (`cursorCovers`).
+	const startsOver =
+		ctx.collectionMode === "full_refresh" && part.needsFullRead;
+	const stored = readMessagesState(startsOver ? null : part.at, ownerId);
 	const joined = new Set(serverIds);
 	const cursors: Record<string, ServerCursor> = {};
 	for (const [id, cursor] of Object.entries(stored.servers)) {
 		if (joined.has(id)) cursors[id] = cursor;
 	}
+	const cursorsBefore = JSON.stringify(cursors);
 	// Servers never searched come first, then the stored order.
 	const known = stored.queue.filter((id) => joined.has(id));
 	const knownSet = new Set(known);
@@ -1511,6 +1518,11 @@ export async function collectMessageInventory(
 	const maxServers = options.maxServers ?? MAX_SERVERS_PER_RUN;
 	const searched: string[] = [];
 	let saved = 0;
+	let listed = 0;
+	const take = async (record: RecordData): Promise<boolean> => {
+		listed += 1;
+		return (await part.take(record)) === "sent";
+	};
 	let skippedServers = 0;
 	let indexingServers = 0;
 	const skippedIds = new Set<string>();
@@ -1534,10 +1546,11 @@ export async function collectMessageInventory(
 			api,
 			budget,
 			emitMessage: async (record) => {
-				await ctx.emitRecord(MESSAGES, record);
-				saved += 1;
+				if (await take(record)) saved += 1;
 			},
-			emitStored: (record) => ctx.emitRecord(MESSAGES, record),
+			emitStored: async (record) => {
+				await take(record);
+			},
 			floorMs,
 			ownerId,
 			prior: cursors[serverId] ?? null,
@@ -1604,47 +1617,91 @@ export async function collectMessageInventory(
 	// A skipped server is still waiting even when an older complete cursor
 	// survives: its newest messages were not read this run, so the run must
 	// end deferred rather than complete.
-	const waiting = queue.filter(
+	const waitingIds = queue.filter(
 		(id) =>
 			skippedIds.has(id) ||
 			!searchedSet.has(id) ||
 			cursors[id] === undefined ||
 			(cursors[id]?.resume?.length ?? 0) > 0 ||
 			(cursors[id]?.repair?.length ?? 0) > 0,
+	);
+	const waiting = waitingIds.length;
+	// A server that was read to its end but for some unreadable messages does not
+	// end the sync early: those messages are counted as missing instead.
+	const unfinished = waitingIds.filter(
+		(id) =>
+			skippedIds.has(id) ||
+			!searchedSet.has(id) ||
+			cursors[id] === undefined ||
+			(cursors[id]?.resume?.length ?? 0) > 0,
 	).length;
+	for (const [id, { repair = [] }] of Object.entries(cursors)) {
+		for (const { max_id, unreadable } of repair) {
+			for (let nth = 0; nth < unreadable; nth += 1) {
+				part.pass(`${id}:${max_id}:${nth}`, "unreadable");
+				listed += 1;
+			}
+		}
+	}
+	part.page(listed);
 
-	if (stop && placeStays(stop)) {
+	const result = {
+		at: { owner_id: ownerId, queue: nextQueue, servers: cursors },
+		// Each server's own bounds say what was read, so the end of this walk is
+		// the end of a read under the dates of now, and of no others.
+		fresh: true,
+		leftOut: true,
+		// The servers that were not reached come first next time, so also a sync
+		// in which the first ones all refused gets further. After a lost sign-in
+		// no other server would answer either. A new order alone is a move after a
+		// slow-down: else the next sync would stop at the same request again, and
+		// the server that was cut off would never have its turn.
+		moved:
+			saved > 0 ||
+			JSON.stringify(cursors) !== cursorsBefore ||
+			(unreached.length > 0 && stop !== "sign_in_required") ||
+			(stop !== null &&
+				placeStays(stop) &&
+				nextQueue.join() !== stored.queue.join()),
+	};
+	const endEarly = (message: string, notice: () => Promise<void>): void =>
+		// Not "limit": the app would start the next sync at once, and the limits
+		// are there to ask little of Discord.
+		part.done({ ...result, end: "stopped", why: { message, notice } });
+
+	if (stop) {
 		connectorDiagnostic("discord_browser", "run_stopped", { stop });
-		await emitDeferred(ctx, options.deferredWork, {
-			saved,
-			waiting,
-			message: `${stop === "rate_limited" ? "Discord asked this sync to slow down" : "Discord stopped answering"} after ${plural(saved, "message", "messages")}, so it ended early. The next sync goes on with the rest.${stop === "rate_limited" ? " Better wait a day before you start a Discord sync yourself again." : ""}`,
-		});
-	} else if (stop) {
-		connectorDiagnostic("discord_browser", "run_stopped", { stop });
-		await emitStop(ctx, MESSAGES, stop);
-	} else if (limitReached || waiting > 0) {
+		const reached = stop;
+		endEarly(stopMessage(reached, saved), () =>
+			emitStop(ctx, MESSAGES, reached),
+		);
+	} else if (limitReached || unfinished > 0) {
 		const unattempted = queue.length - searched.length;
 		const indexingNote =
 			indexingServers > 0
 				? ` Discord is still preparing the search of ${plural(indexingServers, "server", "servers")}, so messages from there may be missing until a later run reads it again.`
 				: "";
-		await emitDeferred(ctx, options.deferredWork, {
-			saved,
-			waiting,
-			message:
-				(limitReached || unattempted > 0
-					? waiting > 0
-						? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(waiting, "server is", "servers are")} left for the next run.`
-						: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
-					: skippedServers > 0
-						? waiting > skippedServers
-							? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(waiting, "server is", "servers are")} left for the next run.`
-							: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
-						: `${plural(waiting, "server", "servers")} ${waiting === 1 ? "still has" : "still have"} messages left to search in the next run.`) +
-				indexingNote,
-		});
-	}
+		const message =
+			(limitReached || unattempted > 0
+				? unfinished > 0
+					? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(unfinished, "server is", "servers are")} left for the next run.`
+					: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
+				: skippedServers > 0
+					? unfinished > skippedServers
+						? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(unfinished, "server is", "servers are")} left for the next run.`
+						: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
+					: `${plural(unfinished, "server", "servers")} ${unfinished === 1 ? "still has" : "still have"} messages left to search in the next run.`) +
+			indexingNote;
+		endEarly(message, () =>
+			ctx.emit({
+				type: "SKIP_RESULT",
+				stream: MESSAGES,
+				reason: "discord_run_limit_deferred",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message,
+			}),
+		);
+	} else part.done({ ...result, end: "whole" });
 
 	connectorDiagnostic("discord_browser", "coverage", {
 		s: MESSAGES,
@@ -1671,11 +1728,7 @@ export async function collectMessageInventory(
 				? `Finished this Discord run: ${plural(saved, "message", "messages")} saved, ${plural(waiting, "server", "servers")} still to search`
 				: `Finished reading Discord: ${plural(saved, "message", "messages")} saved`,
 	});
-	await ctx.emit({
-		type: "STATE",
-		stream: MESSAGES,
-		cursor: { owner_id: ownerId, queue: nextQueue, servers: cursors },
-	});
+	await place.close();
 }
 
 if (isMainModule(import.meta.url)) {

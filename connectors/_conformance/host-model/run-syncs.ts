@@ -18,6 +18,7 @@ import {
 	withholdsBoundedProgress,
 } from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { watchReportFaults } from "../../../packages/polyfill-connectors/src/held-position.ts";
+import { unclosedPlaces } from "../../../packages/polyfill-connectors/src/keep-the-place.ts";
 import { RequestedStreamsOnly } from "../../../packages/polyfill-connectors/src/requested-streams-only.ts";
 import { TerminalError } from "../../../packages/polyfill-connectors/src/terminal-error.ts";
 import { timeRangeUnsupportedReason } from "../../../packages/polyfill-connectors/src/time-range.ts";
@@ -102,6 +103,8 @@ export interface SyncReport {
 		end: string;
 		positions: Record<string, unknown>;
 		stored: Record<string, number>;
+		/** The keys of the stored rows. */
+		keys: Record<string, string[]>;
 	}>;
 }
 
@@ -236,8 +239,11 @@ export async function runOnce(
 	};
 	let done: SyncRun["done"] = { status: "succeeded", threw: false };
 	let error: string | undefined;
+	unclosedPlaces.clear();
 	try {
 		await plan.collect(ctx as CollectContext);
+		// Without close() the place and the held deletions are never sent.
+		assert.deepEqual([...unclosedPlaces], [], "place.close() was not called");
 		if (streamFailed)
 			done = {
 				status: "failed",
@@ -426,6 +432,7 @@ export async function runSyncs(plan: SyncPlan): Promise<SyncReport> {
 			end: run.error ?? run.done.code ?? run.done.status,
 			positions: saved(kept.positions),
 			stored: Object.fromEntries([...heldAfter].map(([s, r]) => [s, r.size])),
+			keys: Object.fromEntries([...heldAfter].map(([s, r]) => [s, [...r]])),
 		});
 		if (sync < lastPlanned) continue;
 		idle = contents() === contentsBefore ? idle + 1 : 0;
@@ -482,6 +489,6 @@ export function assertSyncs(
 	assert.equal(
 		lines.length,
 		0,
-		`on the ${report.host} host:\n${lines.join("\n")}\n${JSON.stringify(report.syncs.slice(-3))}`,
+		`on the ${report.host} host:\n${lines.join("\n")}\n${JSON.stringify(report.syncs.slice(-3).map(({ keys: _keys, ...sync }) => sync))}`,
 	);
 }

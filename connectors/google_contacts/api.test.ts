@@ -395,3 +395,20 @@ test("a minimal valid contact keeps its membership", async () => {
 		[["people/fixture", ["contactGroups/fixture"], false]],
 	);
 });
+
+test("readAccountId asks for the signed-in account and refuses an answer without a name", async () => {
+	const urls: string[] = [];
+	const clientFor = (body: unknown) =>
+		new GooglePeopleClient({
+			accessToken: "token",
+			fetch: (input) => {
+				urls.push(String(input));
+				return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+			},
+		});
+	assert.equal(await clientFor({ resourceName: "people/7" }).readAccountId(), "people/7");
+	const url = new URL(urls[0]!);
+	assert.match(url.pathname, /\/people\/me$/);
+	assert.equal(url.searchParams.get("personFields"), "metadata");
+	await assert.rejects(clientFor({}).readAccountId(), /google_people_invalid_account/);
+});

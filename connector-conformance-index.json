@@ -194,10 +194,16 @@
 		},
 		{
 			"dir": "discord_browser",
-			"gaps": [],
+			"gaps": [
+				{
+					"detail": "4 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
 			"id": "discord-browser",
 			"isKnownScaffold": false,
-			"staticPassed": true,
+			"staticPassed": false,
 			"tier": "development"
 		},
 		{
@@ -326,7 +332,7 @@
 			"dir": "google_contacts",
 			"gaps": [
 				{
-					"detail": "people, contact_groups listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"detail": "2 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
 					"name": "coverage",
 					"verdict": "UNKNOWN"
 				}

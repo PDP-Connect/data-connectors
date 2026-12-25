@@ -65,9 +65,7 @@ definePageShimEntry((page) => ({
 			(page as ScopeEntriesPage).requestedScopeEntries?.(),
 			"discord",
 		);
-		await collectDiscordBrowser(ctx as unknown as DiscordCollectContext, {
-			deferredWork: "skip_result",
-		});
+		await collectDiscordBrowser(ctx as unknown as DiscordCollectContext);
 	},
 	toScope: (_stream, records) => ({ records }),
 	streamScopeRecords: {
