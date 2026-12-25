@@ -5068,21 +5068,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/spotify/mobile.ts",
-			line: 189,
+			line: 213,
 			column: 11,
 			category: "bounded_retry_polling",
 			note: "collectSpotifyMobileData(): collects again on the settled page only after the previous attempt lost its document, at most three attempts",
 		},
 		{
 			path: "connectors/spotify/mobile.ts",
-			line: 207,
+			line: 231,
 			column: 18,
 			category: "bounded_retry_polling",
 			note: "spotifyMobileCollect(): pumps the in-page collector job one bounded bridge call at a time until it reports done",
 		},
 		{
 			path: "connectors/spotify/mobile.ts",
-			line: 216,
+			line: 240,
 			column: 19,
 			category: "dependent_file_cursor",
 			note: "spotifyMobileCollect(): reads the finished result in 16 KiB chunks in offset order under the bridge's transfer cap",
@@ -8180,5 +8180,12 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 3,
 			category: "dependent_file_cursor",
 			note: "readZstdPlain(): the content of one frame goes out before the next one is unpacked.",
+		},
+		{
+			path: "connectors/spotify/mobile.ts",
+			line: 201,
+			column: 8,
+			category: "bounded_retry_polling",
+			note: "waitForNewDocument(): asks the page every 250 ms, at most 120 times, whether the document the sign-in probe saw is gone",
 		},
 	];
