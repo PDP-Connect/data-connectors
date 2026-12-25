@@ -9,6 +9,7 @@
 // server that applies its admission rules would take it (see `sync`).
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type {
@@ -28,8 +29,8 @@ import {
 import { decodeBodystructureForAttachments } from "./parsers.ts";
 import type {
 	AttachmentRecord,
-	DetailGapStartEntry,
 	EmittedMessage,
+	StartMessage,
 	StreamRequest,
 } from "./types.ts";
 
@@ -38,6 +39,7 @@ const ALL_MAIL = { path: "[Gmail]/All Mail" } as ListResponse;
 // imapflow hands an unparseable ENVELOPE date over as the raw header text.
 const BROKEN_DATE = "Fri, 12 Sep 2008 14:14:33 Romance Standard Time";
 
+type DetailGapStartEntry = NonNullable<StartMessage["detail_gaps"]>[number];
 type Loose = Record<string, unknown>;
 type Row = FetchMessageObject & { modseq: bigint; parts: Loose };
 
@@ -149,11 +151,12 @@ function mailbox(rows: Row[]) {
 		async search(query: {
 			threadId?: string;
 			or?: { threadId: string }[];
+			emailId?: string;
 			uid?: string;
 			since?: string;
 			before?: string;
 		}) {
-			const { uid, since, before } = query;
+			const { emailId, uid, since, before } = query;
 			const wanted =
 				query.or?.map((q) => q.threadId) ??
 				(query.threadId === undefined ? null : [query.threadId]);
@@ -168,6 +171,7 @@ function mailbox(rows: Row[]) {
 				.filter(
 					(r) =>
 						(!wanted || wanted.includes(String(r.threadId))) &&
+						(!emailId || r.emailId === emailId) &&
 						(!uid || inRange(uid, r.uid)) &&
 						(!since || serverDay(r) >= searchDay(since)) &&
 						(!before || serverDay(r) < searchDay(before)),
@@ -312,6 +316,23 @@ const progressOf = (r: RunResult) =>
 	).progress;
 const debtOf = (r: RunResult) => progressOf(r).debt;
 const tooLargeOf = (r: RunResult) => progressOf(r).tooLarge ?? [];
+
+const BLOB_FETCH = (async (_url: unknown, init?: RequestInit) => {
+	const bytes = Buffer.from(
+		await new Response(init?.body as BodyInit).arrayBuffer(),
+	);
+	const sha256 = createHash("sha256").update(bytes).digest("hex");
+	return new Response(
+		JSON.stringify({
+			object: "blob",
+			blob_id: `blob-${sha256.slice(0, 12)}`,
+			mime_type: "application/pdf",
+			sha256,
+			size_bytes: bytes.byteLength,
+		}),
+		{ status: 201, headers: { "content-type": "application/json" } },
+	);
+}) as typeof fetch;
 
 /** Run `work` with a file store that accepts every upload. */
 async function withBlobStore<T>(work: () => Promise<T>): Promise<T> {
