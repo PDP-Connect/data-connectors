@@ -240,7 +240,12 @@ function placeEvents(sources: readonly CalendarSource[]): {
 			});
 		}
 		const shared = sharedSlots(older);
-		outdated.push(...older.filter(({ slot }) => !shared.has(slot)));
+		// Such an event has no slot of its own, so its old record stays.
+		outdated.push(
+			...older.map((event) =>
+				shared.has(event.slot) ? { ...event, slot: "" } : event,
+			),
+		);
 	}
 	return { events, outdated, unreadable };
 }
@@ -257,9 +262,15 @@ function sharedSlots(events: readonly PlacedEvent[]): ReadonlySet<string> {
 	return shared;
 }
 
-/** The records of earlier versions, each with the records of its own event. An
- *  older copy whose event the newest download lacks, or has more than once,
- *  has no such record and stays. */
+/**
+ * The records of earlier versions, each with the records that replace it.
+ *
+ * The rule: a stored id may be deleted only when EVERY old event that had this
+ * id is replaced. Earlier versions gave one id to several events (a series and
+ * its changed week, or two events with one UID, at the same start), and only
+ * the last of them is stored. So every old event must reach this function,
+ * also one that has no replacement: that one keeps the id.
+ */
 function formerRecords(
 	events: readonly PlacedEvent[],
 	outdated: readonly PlacedEvent[],
@@ -267,8 +278,6 @@ function formerRecords(
 ): NonNullable<NonNullable<IcalState["events"]>["replacing"]> {
 	const newest = new Map(events.map(({ record, slot }) => [slot, record.id]));
 	const former = new Map<string, [start: string, by: string[]]>();
-	// An earlier version gave a series and its changed week one id when both
-	// start at the same time. The record stays when one of them has no new entry.
 	const stays = new Set<string>();
 	const add = (id: string, start: string, by: string): void => {
 		const [, others] = former.get(id) ?? [start, []];

@@ -66,6 +66,7 @@ async function person(t: TestContext, earlier: Record<string, string> = {}) {
 		dir,
 		put: (name: string, text: string) => writeFile(join(dir, name), text),
 		starts: () => [...stored.values()].map(({ start }) => start).sort(),
+		titles: () => new Set([...stored.values()].map(({ summary }) => summary)),
 		ids: () => [...stored.keys()],
 		has: (id: string) => stored.has(id),
 		/** `never`: ids of which at least one must be there after each message. */
@@ -167,6 +168,115 @@ test("a series that shares its old record with its changed week stays when the n
 	assert.ok(me.has(seriesId), "the series lost its only record");
 	await me.sync();
 	assert.ok(me.has(seriesId), "the series lost its only record");
+});
+
+test("a series that shares its old record with its changed week stays when its UID has a second event too", async (t) => {
+	const sameTime = "20270107T150000Z";
+	const week = vevent("series", sameTime, `RECURRENCE-ID:${sameTime}`);
+	const second = vevent("series", "20270210T090000Z");
+	const me = await person(t, { [seriesId]: "2027-01-07T15:00:00Z" });
+	await me.put("home.ics", titled(week, second, series));
+	await utimes(join(me.dir, "home.ics"), 1_800_000_000, 1_800_000_000);
+	await me.put("home (1).ics", titled(week));
+	await utimes(join(me.dir, "home (1).ics"), 1_800_001_000, 1_800_001_000);
+	await me.sync();
+	assert.ok(me.has(seriesId), "the series lost its only record");
+	await me.sync();
+	assert.ok(me.has(seriesId), "the series lost its only record");
+});
+
+/** Repeatable numbers from 0 up to 1. */
+const numbers = (seed: number) => () => {
+	seed = (seed * 48_271) % 2_147_483_647;
+	return seed / 2_147_483_647;
+};
+
+test("random calendars: no old record goes before its own event is stored under its new id", async (t) => {
+	const times = ["0107T15", "0114T15", "0115T15", "0210T09"];
+	const one = async (seed: number) => {
+		const next = numbers(seed);
+		const pick = <T>(from: readonly T[]): T =>
+			from[Math.floor(next() * from.length)] as T;
+		const time = () => `2027${pick(times)}0000Z`;
+		// Every real event has its own title, and keeps it when it moves.
+		let events = [0, 1, 2].flatMap((n) => {
+			const uid = `u${n}`;
+			const lines = next() < 0.3 ? reminder : [];
+			const made = [{ uid, title: `E${n}`, at: time(), lines }];
+			if (next() < 0.5) {
+				const week = [`RECURRENCE-ID:${time()}`, ...lines];
+				made.push({ uid, title: `E${n} week`, at: time(), lines: week });
+			}
+			// A second event with this UID. At the same time it would be the same one.
+			const other = time();
+			if (next() < 0.3 && other !== made[0]?.at)
+				made.push({ uid, title: `E${n} second`, at: other, lines });
+			return made;
+		});
+		const downloads = 2 + Math.floor(next() * 3);
+		const seen = next() < 0.5 ? downloads : downloads - 1;
+		const files: string[] = [];
+		const titles = new Map<string, string>();
+		const starts: Record<string, string> = {};
+		for (let n = 0; n < downloads; n += 1) {
+			if (n > 0) {
+				if (events.length > 1 && next() < 0.7) {
+					const gone = pick(events);
+					events = events.filter((event) => event !== gone);
+				}
+				const moved = pick(events);
+				const at = time();
+				const taken = events.some(
+					(event) => event.uid === moved.uid && event.at === at,
+				);
+				events = events.map((event) =>
+					event === moved && !taken ? { ...event, at } : event,
+				);
+			}
+			const order = events
+				.map((event) => ({ event, rank: next() }))
+				.sort((a, b) => a.rank - b.rank)
+				.map(({ event }) => event);
+			files.push(
+				titled(
+					...order.map(({ uid, title, at, lines }) =>
+						vevent(uid, at, `SUMMARY:${title}`, ...lines),
+					),
+				),
+			);
+			// What the earlier version stored: of several events with one id, the last.
+			if (n >= seen) continue;
+			for (const { uid, title, at, lines } of order) {
+				const start = at.replace(
+					/^(....)(..)(..T..)(..)(..)Z$/,
+					"$1-$2-$3:$4:$5Z",
+				);
+				const last = lines.includes("UID:alarm-1") ? "alarm-1" : uid;
+				const id = formerId(n ? `home (${n})` : "home", last, start);
+				titles.set(id, title);
+				starts[id] = start;
+			}
+		}
+		const me = await person(t, starts);
+		for (const [n, text] of files.entries()) {
+			const name = n ? `home (${n}).ics` : "home.ics";
+			await me.put(name, text);
+			await utimes(join(me.dir, name), 1_800_000_000 + n, 1_800_000_000 + n);
+		}
+		for (let sync = 0; sync < 2; sync += 1) {
+			await me.sync();
+			for (const [id, title] of titles)
+				assert.ok(
+					me.has(id) || me.titles().has(title),
+					`seed ${seed}, sync ${sync + 1}: "${title}" is lost\n${files.join("\n")}`,
+				);
+		}
+	};
+	const seeds = Array.from({ length: Number(process.env.SEEDS ?? 40) }, (_, n) => n + 1);
+	const worker = async (): Promise<void> => {
+		for (let seed = seeds.shift(); seed; seed = seeds.shift()) await one(seed);
+	};
+	await Promise.all(Array.from({ length: 6 }, worker));
 });
 
 test("two events with one UID both stay, also when one leaves the file after a limited sync", async (t) => {
