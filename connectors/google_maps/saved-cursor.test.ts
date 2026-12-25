@@ -72,3 +72,37 @@ test("a malformed saved cursor cannot suppress valid Google Maps rows or survive
 	assert.equal(known.latestPoint, timestamp);
 	assert.equal(known.latestSegment, timestamp);
 });
+
+test("equal-age exports choose per-entry date then stable newer-seen priority", async () => {
+	const date = (day: string) => `2024-01-${day}T00:00:00.000Z`;
+	const old = [
+		{ id: "entry", start_time: date("01"), end_time: date("04") },
+		{ id: "tie", start_time: date("01"), end_time: date("02") },
+		{ id: "latest", start_time: date("10"), end_time: date("10") },
+	];
+	const newer = [
+		{ id: "entry", start_time: date("01"), end_time: date("03") },
+		{ id: "tie", start_time: date("01"), end_time: date("02") },
+		{ id: "latest", start_time: date("10"), end_time: date("10") },
+	];
+	const files = new Map([["a", old], ["z", newer]]);
+	const hash = (rows: unknown) => createHash("sha256").update("2").update(JSON.stringify(rows)).digest("hex");
+	const order = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\norderTimelineFiles", {
+		createHash,
+		createReadStream: (file: string) => [Buffer.from(JSON.stringify(files.get(file)))],
+		streamGoogleMapsExport: async (file: string, cb: (event: unknown) => Promise<void>) => {
+			for (const row of files.get(file) ?? []) await cb({ kind: "record", value: row });
+		},
+		parseGoogleMapsExportElement: (_format: unknown, value: unknown) => ({ points: [], segments: [value] }),
+		validateRecord: () => ({ ok: true }),
+	});
+	// Metadata only: the real decoder and host integration are tested separately.
+	const selected = await order(["a", "z"], new Set([hash(old)]));
+	assert.equal(selected.segments.get("entry"), "a", "newer date inside entry wins");
+	assert.equal(selected.segments.get("tie"), "z", "newly seen artifact wins exact ties");
+	files.set("a", newer);
+	files.set("z", old);
+	const repeated = await order(["z", "a"], new Set([hash(newer), hash(old)]));
+	assert.equal(repeated.segments.get("entry"), "z");
+	assert.equal(repeated.segments.get("tie"), "a");
+});

@@ -118,6 +118,23 @@ const A = "111-1111111-1111111";
 const B = "222-2222222-2222222";
 const C = "333-3333333-3333333";
 
+test("known order values are bound to their saved fingerprint and expire", () => {
+	const now = Date.parse("2026-12-01T12:00:00Z");
+	const values = connector.recentConfirmedOrders({
+		confirmed_order_values: {
+			"fixture-current": { fingerprint: "current", order_date: "2026-11-15", item_count: 4, total_cents: 1234 },
+			"fixture-old": { fingerprint: "old", order_date: "2026-08-01", item_count: 2, total_cents: null },
+			"fixture-invalid": { fingerprint: "invalid", order_date: "2026-11-15", item_count: -1, total_cents: null },
+		},
+	}, now);
+	assert.deepEqual(Object.keys(values), ["fixture-current"]);
+	assert.deepEqual(connector.matchingConfirmedOrder(values, "fixture-current", "current"), {
+		fingerprint: "current", order_date: "2026-11-15", item_count: 4, total_cents: 1234,
+	});
+	assert.equal(connector.matchingConfirmedOrder(values, "fixture-current", "different"), undefined);
+	assert.equal(connector.matchingConfirmedOrder(values, "fixture-current", undefined), undefined);
+});
+
 test("an integer-quantity in-store row is one search row, not three", () => {
 	const { items } = parsers.parseOrderDetailDom(INTEGER_QTY_FIXTURE);
 	assert.equal(items.length, 3);

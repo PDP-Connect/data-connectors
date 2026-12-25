@@ -1841,10 +1841,9 @@ test("a pending recovery deferred on one run is emitted by the next run inside t
 	assert.deepEqual(emittedData(first, "recoveries"), []);
 	const state: Record<string, unknown> = {};
 	keepPositions(state, first);
-	assert.deepEqual(state.recoveries, {
-		through: "2026-07-10T21:00:00.000Z",
-		read_since: null,
-	});
+	assert.equal((state.recoveries as { read_since?: unknown }).read_since, null);
+	assert.ok((state.recoveries as { history_debt?: unknown[] }).history_debt?.length,
+		"explicit pending score remains owed outside overlap");
 
 	const second = makeRecordingEmit(validateRecord);
 	const refresh = scriptedFetch(bootstrap, [source]);

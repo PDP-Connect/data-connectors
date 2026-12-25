@@ -16,6 +16,8 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { registerRandomSyncs } from "./random-syncs.test.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	ACTION_DELAY_MAX_MS,
@@ -1078,9 +1080,12 @@ test("a first run reads the profile, posts, bookmarks and likes the app loads", 
 	]);
 	assert.equal(app.scrolls, 5);
 
-	// STATE holds ids only, split by view for posts: the newest of each list.
+	// STATE holds bounded ids and fingerprints, split by view for posts.
+	const hashes = (stream: string) => Object.fromEntries(h.records.filter((r) => r.stream === stream)
+		.map((r) => [String(r.data.id), recordFingerprint(r.data, ["sort_index"])]));
 	assert.deepEqual(h.states(), {
 		posts: {
+			fingerprints: hashes("posts"),
 			head_ids: [
 				"1990000000000000105",
 				"1990000000000000104",
@@ -1106,6 +1111,7 @@ test("a first run reads the profile, posts, bookmarks and likes the app loads", 
 			},
 		},
 		bookmarks: {
+			fingerprints: hashes("bookmarks"),
 			head_ids: BOOKMARK_IDS,
 			requested_since: null,
 			requested_until: null,
@@ -1118,6 +1124,7 @@ test("a first run reads the profile, posts, bookmarks and likes the app loads", 
 			},
 		},
 		likes: {
+			fingerprints: hashes("likes"),
 			head_ids: LIKE_IDS,
 			requested_since: null,
 			requested_until: null,
@@ -2306,6 +2313,7 @@ test("a view stops at its cap and the stream stays partial with a resume anchor"
 	assert.deepEqual(h.skips(), { likes: "run_budget_deferred" });
 	assert.deepEqual(h.states(), {
 		likes: {
+			fingerprints: Object.fromEntries(h.records.map((r) => [String(r.data.id), recordFingerprint(r.data, ["sort_index"])])),
 			head_ids: LIKE_IDS.slice(0, 3),
 			requested_since: null,
 			requested_until: null,
@@ -3452,6 +3460,68 @@ test("a new reply under a saved post does not hide the unread posts below it", a
 		},
 	);
 	assert.deepEqual(collected, [NEWEST, NEWER]);
+});
+
+/** Register the random host-model tests against the existing strictly
+ * in-memory synthetic app, without duplicating the app or its fixtures. */
+registerRandomSyncs((stream, rows, step) => {
+	const byId = new Map(rows.map((row) => [row.id, row]));
+	const operation = stream === "likes" ? "Likes" : "UserOriginalsTimeline";
+	const pages: Pages = stream === "likes"
+		? likePagesWithFixedMarkers(rows.map((row) => row.id))
+		: fixturePages();
+	if (stream === "posts") {
+		const originals: Record<string, string> = {};
+		let cursor = "";
+		for (let i = 0; i < rows.length; i += 5) {
+			const group = rows.slice(i, i + 5);
+			const bottom = "synthetic-random-" + group.at(-1)!.id;
+			originals[cursor] = ownerRepliesPage(group.map((row) => row.id), { bottom });
+			cursor = bottom;
+		}
+		originals[cursor] = cursorsOnly(false);
+		pages.UserOriginalsTimeline = originals;
+		pages.UserRepliesTimeline = { "": cursorsOnly(false) };
+	}
+	for (const [cursor, body] of Object.entries(pages[operation] ?? {})) {
+		const json = JSON.parse(body);
+		const entries = json.data.user.result.timeline.timeline.instructions[0].entries;
+		for (const entry of entries) {
+			const post = entry.content.itemContent?.tweet_results.result;
+			const legacy = post?.legacy;
+			const row = legacy && byId.get(legacy.id_str);
+			if (!row) continue;
+			delete post.note_tweet;
+			delete legacy.retweeted_status_result;
+			const [weekday, date, month, year, time] = new Date(row.createdAt).toUTCString().replace(",", "").split(" ");
+			legacy.created_at = `${weekday} ${month} ${date} ${time} +0000 ${year}`;
+			legacy.full_text = "fictional value " + row.value;
+			legacy.favorite_count = row.value;
+		}
+		pages[operation]![cursor] = JSON.stringify(json);
+	}
+	let faulted = false;
+	const app = new FakeWebApp({
+		pages,
+		respond: ({ operation: actual, cursor }) => {
+			if (actual !== operation || cursor !== "" || faulted) return undefined;
+			if (step.fault === "page") {
+				faulted = true;
+				return { status: 503, body: '{"errors":[{"message":"synthetic temporary error"}]}' };
+			}
+			if (step.fault === "row") {
+				const json = JSON.parse(pages[operation]?.[""] ?? "{}");
+				const entries = json.data.user.result.timeline.timeline.instructions[0].entries;
+				const row = entries.find((entry: { content: { itemContent?: unknown } }) => entry.content.itemContent);
+				if (!row) return undefined;
+				row.content.itemContent.tweet_results.result.legacy.created_at = "not-a-date";
+				faulted = true;
+				return { status: 200, body: JSON.stringify(json) };
+			}
+			return undefined;
+		},
+	});
+	return { page: app.page, faulted: () => faulted };
 });
 
 test("a new reply to an old own post does not make the replies list start again", async () => {

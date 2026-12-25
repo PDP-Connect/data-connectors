@@ -49,6 +49,8 @@ const WINDOW_DAYS = 200;
 // (https://support.whoop.com/s/article/Why-is-my-WHOOP-Catching-Up); one more
 // day covers the cycle that was under way when the device went out of reach.
 const OVERLAP_DAYS = 14 + 1;
+/** How long a night without a score is read again. */
+const PENDING_SCORE_DAYS = 60;
 const MAX_WINDOWS = 40;
 const DAY_MS = 86_400_000;
 const AGGREGATE_STREAMS = [
@@ -461,7 +463,7 @@ function cyclesPath(userId: number, start: Date, end: Date): string {
 
 type AggregateStream = (typeof AGGREGATE_STREAMS)[number];
 type Window = [start: number, end: number];
-type Counts = { ids: Set<unknown>; malformed: number; unknown: boolean };
+type Counts = { ids: Set<unknown>; malformed: number; unknown: boolean; pendingScore?: boolean };
 
 function objectFields(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -645,6 +647,7 @@ function projectAggregate(
 	if (stream === "recoveries") {
 		const parsed = sourceRecoverySchema.nullish().safeParse(row.recovery);
 		if (!parsed.success || (!cycle && parsed.data)) counts.malformed += 1;
+		if (parsed.success && parsed.data === null && objectFields(row.recovery)?.state === "pending") counts.pendingScore = true;
 		if (!parsed.success || !parsed.data || !cycle) return [];
 		const record = recoveryRecord({ cycle, recovery: parsed.data, sleeps: [] });
 		return record ? [record] : [];
@@ -660,6 +663,7 @@ function projectAggregate(
 		if (stream === "sleeps") {
 			const parsed = sourceSleepSchema.safeParse(entry);
 			if (!parsed.success || (!cycle && parsed.data)) counts.malformed += 1;
+			if (parsed.success && parsed.data === null && objectFields(entry)?.state === "pending") counts.pendingScore = true;
 			if (parsed.success && parsed.data && cycle) {
 				records.push(...sleepRecords({ cycle, sleeps: [parsed.data] }));
 			}
@@ -830,6 +834,13 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 			plan.counts.unknown ||= observation.unknown;
 			if (observation.unknown || observation.malformed > 0)
 				plan.failed.push(window);
+			// WHOOP may still score this row, also after the device overlap. Some are
+			// never scored, so it is asked for again for a limited time only.
+			const scored = Math.max(start, now - PENDING_SCORE_DAYS * DAY_MS);
+			if (observation.pendingScore && scored < end) {
+				plan.counts.pendingScore = true;
+				plan.failed.push([scored, end]);
+			}
 		}
 	}
 
@@ -845,7 +856,7 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 		const resumedDebt = mergeWindows([...debt, ...failed]);
 		const needsMore = pending.length > 0 || resumedDebt.length > 0;
 		const incompleteRecord = counts.unknown || counts.malformed > 0;
-		counts.unknown ||= unreadable || pending.length > 0 || debt.length > 0;
+		counts.unknown ||= unreadable || pending.length > 0 || debt.length > 0 || counts.pendingScore === true;
 		await emitCoverage(args, stream, counts);
 		await args.emit({
 			type: "STATE",

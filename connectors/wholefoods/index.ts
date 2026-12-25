@@ -40,7 +40,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type ListEnd,
 	unprovenListSkip,
@@ -930,8 +930,45 @@ function buildNutritionRecord(
 	};
 }
 
+type ConfirmedOrderValues = {
+	fingerprint: string;
+	order_date: string;
+	item_count: number;
+	total_cents: number | null;
+};
+
+function recentConfirmedOrders(value: unknown, nowMs: number): Record<string, ConfirmedOrderValues> {
+	const raw = value && typeof value === "object"
+		? (value as Record<string, unknown>).confirmed_order_values : undefined;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const kept: Array<[string, ConfirmedOrderValues]> = [];
+	for (const [id, candidate] of Object.entries(raw)) {
+		if (!candidate || typeof candidate !== "object") continue;
+		const v = candidate as Record<string, unknown>;
+		const date = typeof v.order_date === "string" ? Date.parse(v.order_date) : NaN;
+		if (!Number.isFinite(date) || date < nowMs - 60 * 86400000 || date > nowMs + 86400000 ||
+			typeof v.fingerprint !== "string" || typeof v.item_count !== "number" ||
+			!Number.isSafeInteger(v.item_count) || v.item_count < 0 ||
+			!(v.total_cents === null || (typeof v.total_cents === "number" && Number.isSafeInteger(v.total_cents)))) continue;
+		kept.push([id, { fingerprint: v.fingerprint, order_date: v.order_date as string,
+			item_count: v.item_count, total_cents: v.total_cents as number | null }]);
+	}
+	return Object.fromEntries(kept);
+}
+
+function matchingConfirmedOrder(
+	values: Record<string, ConfirmedOrderValues>,
+	id: string,
+	priorFingerprint: string | undefined,
+): ConfirmedOrderValues | undefined {
+	const candidate = values[id];
+	return priorFingerprint !== undefined && candidate?.fingerprint === priorFingerprint
+		? candidate : undefined;
+}
+
 /** What `collectOrderStubs` could not prove. */
 interface OrderCollectionOutcome {
+	confirmedOrderValues: Record<string, ConfirmedOrderValues>;
 	/** Orders whose detail item list matched neither search count, or held an
 	 *  item that cannot be saved. The readable items and new order (with an
 	 *  unknown `item_count`) are emitted; a prior order is kept unchanged. No end was
@@ -1007,6 +1044,7 @@ async function collectOrderStubs({
 	emitRecord,
 	isRecordSelected = () => true,
 	ordersCursor,
+	nowMs = Date.now(),
 	page,
 	progress,
 	stubs,
@@ -1019,6 +1057,7 @@ async function collectOrderStubs({
 	emitRecord: BrowserCollectContext["emitRecord"];
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	ordersCursor: ReturnType<typeof openFingerprintCursor>;
+	nowMs?: number;
 	page: Page;
 	progress: BrowserCollectContext["progress"];
 	state: BrowserCollectContext["state"];
@@ -1027,6 +1066,8 @@ async function collectOrderStubs({
 	wantsNutrition: boolean;
 	wantsOrders: boolean;
 }): Promise<OrderCollectionOutcome> {
+	const confirmedOrderValues = recentConfirmedOrders(state.orders, nowMs);
+	let nutritionStopped = false;
 	let unverifiedCountOrders = 0;
 	let preservedCountOrders = 0;
 	let unreadable = null as OrderCollectionOutcome["unreadable"];
@@ -1155,20 +1196,31 @@ async function collectOrderStubs({
 				detail.items,
 				detail.status ?? null,
 			);
-			if (!orderDetailsVerified) orderRecord.item_count = null;
+			const priorFingerprint = ordersCursor.priorFingerprint(stub.orderId);
+			const priorValues = matchingConfirmedOrder(confirmedOrderValues, stub.orderId, priorFingerprint);
+			if (!orderDetailsVerified) {
+				orderRecord.item_count = priorValues?.item_count ?? null;
+				if (priorValues) orderRecord.total_cents = priorValues.total_cents;
+			}
 			// An order the runtime withholds (another date range) is not marked
 			// as sent, or it would never arrive once the range includes it.
 			if (
 				!orderDetailsVerified &&
-				ordersCursor.priorFingerprint(stub.orderId) !== undefined
+				priorFingerprint !== undefined &&
+				(!priorValues || orderRecord.status === null || orderRecord.order_date === null)
 			) {
 				// Keep the prior order and its count until the detail can be confirmed.
 				preservedCountOrders += 1;
-			} else if (
-				!isRecordSelected("orders", orderRecord) ||
-				ordersCursor.shouldEmit(orderRecord)
-			) {
-				await emitRecord("orders", orderRecord);
+			} else if (isRecordSelected("orders", orderRecord)) {
+				const valid = validateRecord("orders", orderRecord).ok;
+				if (ordersCursor.shouldEmit(orderRecord)) await emitRecord("orders", orderRecord);
+				const fingerprint = recordFingerprint(orderRecord);
+				if (valid && typeof orderRecord.item_count === "number" &&
+					typeof orderRecord.order_date === "string" && Number.isFinite(Date.parse(orderRecord.order_date))) {
+					confirmedOrderValues[stub.orderId] = { fingerprint,
+						order_date: orderRecord.order_date, item_count: orderRecord.item_count,
+						total_cents: orderRecord.total_cents };
+				}
 			}
 		}
 
@@ -1185,6 +1237,11 @@ async function collectOrderStubs({
 				}
 				consideredProductIds.add(item.productId);
 				const productId = item.productId;
+				if (nutritionStopped) {
+					nutritionCoverage.blocked += 1;
+					unreadCauses.set("not_read_after_block", (unreadCauses.get("not_read_after_block") ?? 0) + 1);
+					continue;
+				}
 				const outcome = await lookupNutritionForProduct(
 					page,
 					item.name,
@@ -1221,6 +1278,7 @@ async function collectOrderStubs({
 					nutritionCoverage.notFound += 1;
 				} else {
 					nutritionCoverage[outcome.status] += 1;
+					if (outcome.status === "blocked") nutritionStopped = true;
 					unreadCauses.set(
 						outcome.cause,
 						(unreadCauses.get(outcome.cause) ?? 0) + 1,
@@ -1312,7 +1370,7 @@ async function collectOrderStubs({
 			});
 		}
 	}
-	return { nutrition, unreadable, unverifiedCountOrders, preservedCountOrders };
+	return { nutrition, unreadable, unverifiedCountOrders, preservedCountOrders, confirmedOrderValues: recentConfirmedOrders({ confirmed_order_values: confirmedOrderValues }, nowMs) };
 }
 
 /** Streams whose completeness depends on the order enumeration. */
@@ -1333,7 +1391,10 @@ async function finishOrderStreams(
 		await emit({
 			type: "STATE",
 			stream: "orders",
-			cursor: { fingerprints: ordersCursor.toState() },
+			cursor: { fingerprints: ordersCursor.toState(),
+				...(Object.keys(outcome.confirmedOrderValues).length > 0
+					? { confirmed_order_values: outcome.confirmedOrderValues } : {}),
+			},
 		});
 		await emitDetailCoverage(
 			{ emit },
@@ -1466,6 +1527,7 @@ async function collectOrders(
 		// A navigation or readiness failure while delivering them must still
 		// reach the stream-failure reporting below, so it is held until then.
 		let deliveryError: unknown = null;
+		let confirmedOrderValues = recentConfirmedOrders(ctx.state.orders, Date.now());
 		if (error.partialStubs.length > 0) {
 			try {
 				const partial = await deliverPartialStubs(
@@ -1473,6 +1535,7 @@ async function collectOrders(
 					error.partialStubs,
 					ordersCursor,
 				);
+				confirmedOrderValues = partial.confirmedOrderValues;
 				deliveryError = partial.unreadable?.first ?? null;
 			} catch (caught) {
 				deliveryError = caught;
@@ -1511,6 +1574,8 @@ async function collectOrders(
 				stream: "orders",
 				cursor: {
 					fingerprints: ordersCursor.toState(),
+					...(Object.keys(confirmedOrderValues).length > 0
+						? { confirmed_order_values: confirmedOrderValues } : {}),
 					search_resume: error.searchResume,
 				},
 			});
@@ -1522,6 +1587,8 @@ async function collectOrders(
 				stream: "orders",
 				cursor: {
 					fingerprints: ordersCursor.toState(),
+					...(Object.keys(confirmedOrderValues).length > 0
+						? { confirmed_order_values: confirmedOrderValues } : {}),
 					search_resume: null,
 				},
 			});
@@ -1639,4 +1706,6 @@ export {
 	discoverOrderStubs,
 	lookupNutritionForProduct,
 	orderDetailCountsMatch,
+	matchingConfirmedOrder,
+	recentConfirmedOrders,
 };
