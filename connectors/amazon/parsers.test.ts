@@ -298,6 +298,20 @@ test("order cards: a product row in the card style is not an order, and a nested
 	const nested = page(`<div class="order-card">${NORMAL_CARD_HTML}</div>`);
 	assert.equal(parseOrdersListDom(nested).length, 1);
 	assert.equal(countOrderCardsWithoutOrderId(nested), 0);
+	const second = NORMAL_CARD_HTML.replaceAll(
+		"114-0000000-0000000",
+		"111-0000000-0000002",
+	);
+	const unreadable =
+		'<div class="order-card" data-csa-c-slot-id="amzn1.yourorders.order-card.2"></div>';
+	const group = page(
+		`<div class="js-order-card">${NORMAL_CARD_HTML}<div class="order-card">${second}</div>${unreadable}</div>`,
+	);
+	assert.deepEqual(
+		parseOrdersListDom(group).map((order) => order.orderId),
+		["114-0000000-0000000", "111-0000000-0000002"],
+	);
+	assert.equal(countOrderCardsWithoutOrderId(group), 1);
 	// A card whose content did not load still carries the order marker.
 	const notLoaded =
 		'<div class="order-card" data-csa-c-slot-id="amzn1.yourorders.order-card.1"></div>';

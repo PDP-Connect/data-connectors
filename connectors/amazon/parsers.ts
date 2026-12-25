@@ -1363,11 +1363,21 @@ const ORDER_CARD_SELECTOR = ".order-card, .js-order-card";
 const ORDER_CARD_PARTS_SELECTOR =
 	'[data-csa-c-slot-id*="yourorders.order-card"], [class*="order-header"], .order-info, [class*="yohtmlc-order-"]';
 
-/** The page's order cards; an older layout nests one card inside another. */
-function orderCards(document: Document): HTMLElement[] {
-	return [
-		...document.querySelectorAll<HTMLElement>(ORDER_CARD_SELECTOR),
-	].filter((card) => !card.parentElement?.closest(ORDER_CARD_SELECTOR));
+/** The page's order cards. An older layout nests one card inside another: that
+ *  is one order, unless the cards inside name several. */
+function orderCards(within: Document | HTMLElement): HTMLElement[] {
+	return [...within.querySelectorAll<HTMLElement>(ORDER_CARD_SELECTOR)]
+		.filter((card) => {
+			const outer = card.parentElement?.closest(ORDER_CARD_SELECTOR);
+			return !outer || outer === within;
+		})
+		.flatMap((card) => {
+			const inner = [
+				...card.querySelectorAll<HTMLElement>(ORDER_CARD_SELECTOR),
+			];
+			const orderIds = new Set(inner.map(findOrderId).filter(Boolean));
+			return orderIds.size > 1 ? orderCards(card) : [card];
+		});
 }
 
 export function parseOrdersListDom(
