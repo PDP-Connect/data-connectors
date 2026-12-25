@@ -80,6 +80,7 @@ async function runUntilSettled(
 		runs.push(h);
 		state = h.nextState();
 		if (h.skips().length === 0) return runs;
+		assert.ok(h.skips().every((skip) => skip.continuation));
 	}
 	assert.fail("backlog did not settle");
 }

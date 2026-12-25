@@ -18,7 +18,8 @@ const dir = new URL(
 );
 const fx = (n) => readFileSync(new URL(n, dir), "utf8");
 const user = JSON.parse(fx("user-me.json"));
-const guilds = JSON.parse(fx("guilds.json")).slice(0, 2);
+const baseGuilds = JSON.parse(fx("guilds.json")).slice(0, 2);
+let guilds = baseGuilds;
 const connections = fx("connections.json");
 const searchTemplate = JSON.parse(fx("search-messages.json"));
 const searchEmpty = fx("search-empty.json");
@@ -38,14 +39,14 @@ const snowflakeAt = (ms, sequence) =>
  * The fixture search page with send times moved inside the 90-day window.
  * Times count back from the start of the UTC day, so two runs agree.
  */
-function recentSearchPage() {
+function recentSearchPage(timeShift = 0) {
 	const page = structuredClone(searchTemplate);
 	const now = Math.floor(Date.now() / 86_400_000) * 86_400_000;
 	let sequence = 0;
 	for (const [index, group] of page.messages.entries()) {
 		for (const message of group) {
 			sequence += 1;
-			const ms = now - (index + 1) * 86_400_000 - sequence * 1000;
+			const ms = now - (index + 1) * 86_400_000 - sequence * 1000 + timeShift;
 			message.id = snowflakeAt(ms, sequence);
 			message.timestamp = new Date(ms).toISOString();
 			message.edited_timestamp = null;
@@ -120,14 +121,32 @@ const behaviour = {
 	clientSendsRequests: true,
 	/** Requests answered normally before the session expires (401). */
 	expireAfterRequests: Number.POSITIVE_INFINITY,
+	/** Guilds beyond the two fixture ones; they all answer a search with no messages. */
+	extraGuilds: 0,
+	/** A single additional guild may receive a distinct synthetic page between runs. */
+	newMessageGuild: null,
 };
 /** Every API request the page made: `METHOD path?query`. */
 export const apiRequests = [];
 let answered = 0;
-export const configure = (next) => Object.assign(behaviour, next);
+export const configure = (next) => {
+	Object.assign(behaviour, next);
+	guilds = [
+		...baseGuilds,
+		...Array.from({ length: behaviour.extraGuilds }, (_, index) => ({
+			...baseGuilds[0],
+			id: String(1_500_000_000_000_000_000n + BigInt(index) * 1_000_000n),
+			name: `Synthetic Extra Server ${index + 1}`,
+			owner: false,
+		})),
+	];
+};
 export const reset = () => {
 	behaviour.clientSendsRequests = true;
 	behaviour.expireAfterRequests = Number.POSITIVE_INFINITY;
+	behaviour.extraGuilds = 0;
+	behaviour.newMessageGuild = null;
+	guilds = baseGuilds;
 	apiRequests.length = 0;
 	answered = 0;
 };
@@ -161,6 +180,8 @@ function api(url, request) {
 			url.searchParams.get("offset") !== "0"
 		)
 			return json(searchEmpty);
+		if (search[1] === behaviour.newMessageGuild)
+			return json(recentSearchPage(3_600_000));
 		return json(search[1] === guilds[0].id ? recentSearchPage() : searchEmpty);
 	}
 	return json({ message: "404: Not Found", code: 0 }, 404);

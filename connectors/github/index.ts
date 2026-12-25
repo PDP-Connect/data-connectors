@@ -69,6 +69,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { RetryBudget } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { githubPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
@@ -631,6 +632,298 @@ async function guardGithubPagination(
 	visitedPaths.add(path);
 }
 
+type ListResumeState = {
+	head: string;
+	scope: string;
+	page: string;
+	next: string;
+	last: string;
+	headIds: string[];
+	// Reconciled streams only: distinct ids collected by the sweep so far,
+	// and the full-page size, so the terminal page can verify the count
+	// against the provider's own page geometry.
+	seenIds?: string[];
+	pageSize?: number;
+};
+
+function listItemId(id: unknown): string {
+	return typeof id === "string" && id.length > 0
+		? id
+		: typeof id === "number" && Number.isSafeInteger(id)
+			? String(id)
+			: "";
+}
+
+function sameListEndpoint(
+	head: string,
+	candidate: unknown,
+): candidate is string {
+	if (
+		typeof candidate !== "string" ||
+		!candidate.startsWith("/") ||
+		candidate.startsWith("//") ||
+		candidate.includes("\\") ||
+		candidate.includes("#")
+	)
+		return false;
+	const a = new URL(head, BASE),
+		b = new URL(candidate, BASE);
+	// Repo, sort, direction, filters, date and per-page arguments are bound
+	// to the same request; only GitHub's page coordinate can change.
+	if (a.origin !== b.origin || a.pathname !== b.pathname) return false;
+	const n = b.searchParams.get("page");
+	if (n !== null && !/^[1-9]\d*$/.test(n)) return false;
+	a.searchParams.delete("page");
+	b.searchParams.delete("page");
+	a.searchParams.sort();
+	b.searchParams.sort();
+	return a.search === b.search;
+}
+
+class ResumedGithubList {
+	private phase: "head" | "overlap" | "lookahead" | "scan" | "window";
+	private seen = new Set<string>();
+	private scanPages = 0;
+	private lastPage: ListResumeState | null = null;
+	private readonly prior: ListResumeState | null;
+	private headIds: string[] = [];
+	private readonly reconcile: boolean;
+	private allIds = new Set<string>();
+	private pageSize = 0;
+	private windowLookahead = false;
+	readonly startPath: string;
+	incomplete = false;
+	/** This run stopped at its own page cap, not at a row it could not place. */
+	private capped = false;
+
+	private readonly ctx: StreamCtx;
+	private readonly stream: string;
+	private readonly head: string;
+
+	constructor(
+		ctx: StreamCtx,
+		stream: string,
+		head: string,
+		reconcilePrefix = false,
+	) {
+		this.ctx = ctx;
+		this.stream = stream;
+		this.head = head;
+		const g = ctx.requested.get(stream)?.time_range;
+		this.scope = JSON.stringify([g?.since ?? null, g?.until ?? null]);
+		const state = ctx.state[stream] as
+			| { list_resume?: ListResumeState }
+			| undefined;
+		const candidate = state?.list_resume;
+		this.reconcile = reconcilePrefix;
+		const candidateUsable =
+			candidate?.head === head &&
+			candidate.scope === this.scope &&
+			sameListEndpoint(head, candidate.page) &&
+			sameListEndpoint(head, candidate.next) &&
+			typeof candidate.last === "string" &&
+			candidate.last.length > 0 &&
+			Array.isArray(candidate.headIds) &&
+			candidate.headIds.length > 0 &&
+			candidate.headIds.every(
+				(id) => typeof id === "string" && id.length > 0,
+			) &&
+			// A reconciled sweep can only carry forward a position whose
+			// collected ids are recorded; older saved positions restart.
+			(!reconcilePrefix ||
+				(Array.isArray(candidate.seenIds) &&
+					candidate.seenIds.length > 0 &&
+					candidate.seenIds.every(
+						(id) => typeof id === "string" && id.length > 0,
+					) &&
+					typeof candidate.pageSize === "number" &&
+					candidate.pageSize > 0));
+		this.prior = candidateUsable && candidate ? candidate : null;
+		// A repository can become visible anywhere in pushed-at order; two
+		// matching endpoints cannot prove that the pages between are unchanged,
+		// so a reconciled stream never leaps over its prefix. Instead each
+		// bounded run re-reads the saved overlap page, verifies its anchor,
+		// and advances the window by up to the page cap; the sweep only
+		// completes when the distinct ids collected across every run match
+		// the total implied by the terminal page. A row that became visible
+		// in the already-read prefix shifts the window and breaks that
+		// count, which restarts the sweep from the head instead of
+		// completing over it.
+		this.phase = this.prior ? (reconcilePrefix ? "window" : "head") : "scan";
+		this.startPath =
+			this.phase === "window" && this.prior ? this.prior.page : head;
+		if (this.phase === "window" && this.prior) {
+			this.headIds = this.prior.headIds;
+			this.allIds = new Set(this.prior.seenIds ?? []);
+			this.pageSize = this.prior.pageSize ?? 0;
+		}
+	}
+	private readonly scope: string;
+
+	get resuming(): boolean {
+		return this.prior !== null;
+	}
+
+	async canRead(path: string, pageIndex: number): Promise<boolean> {
+		// The page walk follows whatever next link GitHub returns, as before.
+		// A saved resume position is validated against the head endpoint
+		// when it is loaded and when it is stored, so a link that does not
+		// match is never saved as a resume point (the next run restarts at
+		// the head instead).
+		if (this.phase === "scan" && this.scanPages >= maxGithubListPages) {
+			this.incomplete = true;
+			this.capped = true;
+			return false;
+		}
+		if (this.seen.has(path)) {
+			await failGithubPagination(
+				this.ctx,
+				this.stream,
+				"repeated_next",
+				pageIndex,
+			);
+		}
+		this.seen.add(path);
+		return true;
+	}
+
+	advance(page: string, next: string | null, ids: string[]): string | null {
+		const keys = ids.filter(Boolean);
+		if (page === this.head) this.headIds = keys;
+		if (this.reconcile) {
+			if (next && this.pageSize === 0) this.pageSize = ids.length;
+			for (const key of keys) this.allIds.add(key);
+		}
+		if (this.phase === "window" && this.prior) {
+			this.scanPages += 1;
+			if (!keys.includes(this.prior.last)) {
+				// A shift can push the saved anchor across one page boundary.
+				if (!this.windowLookahead && next) {
+					this.windowLookahead = true;
+					this.lastPage = this.prior;
+					return next;
+				}
+				this.incomplete = true;
+				this.lastPage = null;
+				return null;
+			}
+			this.phase = "scan";
+		} else if (this.phase !== "scan" && this.prior) {
+			if (this.phase === "head") {
+				// If the fresh head does not overlap, a whole page of inserts or
+				// a reordered listing may hide changes in the old prefix.
+				const previousHead = new Set(this.prior.headIds);
+				if (!keys.some((id) => previousHead.has(id))) {
+					this.incomplete = true;
+					return null;
+				}
+				if (this.prior.page !== page) {
+					this.phase = "overlap";
+					return this.prior.page;
+				}
+			}
+			if (!keys.includes(this.prior.last)) {
+				// A prepend can push the old last row across one page boundary.
+				// If the old boundary still cannot be located, do not advance.
+				if (this.phase !== "lookahead" && next) {
+					this.phase = "lookahead";
+					return next;
+				}
+				this.incomplete = true;
+				return null;
+			}
+			this.phase = "scan";
+		} else {
+			this.scanPages += 1;
+		}
+		if (this.reconcile && this.prior && !next) {
+			const pageNumber = Number(
+				new URL(page, BASE).searchParams.get("page") ?? 1,
+			);
+			const total =
+				(pageNumber - 1) * (this.pageSize || ids.length) + ids.length;
+			if (this.allIds.size !== total) {
+				// The prefix changed under the sweep; restart from the head
+				// on a later run rather than completing over the change.
+				this.incomplete = true;
+				this.lastPage = null;
+				return null;
+			}
+		}
+		const last = keys.at(-1);
+		this.lastPage =
+			next &&
+			last &&
+			sameListEndpoint(this.head, next) &&
+			this.headIds.length > 0
+				? {
+						head: this.head,
+						scope: this.scope,
+						page,
+						next,
+						last,
+						headIds: this.headIds,
+						...(this.reconcile
+							? {
+									seenIds: [...this.allIds],
+									pageSize: this.pageSize || ids.length,
+								}
+							: {}),
+					}
+				: null;
+		return next;
+	}
+
+	/**
+	 * `read` counts the items this run evaluated; `allStored` is false when one
+	 * of them could not be kept.
+	 */
+	async checkpoint(
+		state: Record<string, unknown>,
+		read: number,
+		allStored = true,
+	): Promise<boolean> {
+		if (!this.incomplete) return false;
+		// Keep the completed watermark frozen until the last page is proved.
+		// If the boundary vanished, omit it so the next run restarts safely.
+		await this.ctx.emit({
+			type: "STATE",
+			stream: this.stream,
+			cursor: {
+				...state,
+				...(this.lastPage ? { list_resume: this.lastPage } : {}),
+			},
+		});
+		const message = "Some GitHub history remains to be read on a later sync.";
+		// Only the run's own page cap, with a place saved beyond the last run's,
+		// is more to come. A saved row that vanished or a count that changed
+		// makes the next run start over.
+		const stoppedAtOwnCap =
+			this.capped &&
+			this.lastPage !== null &&
+			this.lastPage.next !== this.prior?.next;
+		await this.ctx.emit(
+			stoppedAtOwnCap && allStored
+				? moreToCome({
+						stream: this.stream,
+						reason: "github_history_deferred",
+						message,
+						boundary: "list items",
+						positionSaved: true,
+						read,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream: this.stream,
+						reason: "github_pagination_cap_exceeded",
+						message,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					},
+		);
+		return true;
+	}
+}
+
 /**
  * Declare a list-stream coverage denominator for the Collection Report
  * (OpenSpec task 4.1). GitHub's list streams have no detail-hydration phase, so
@@ -809,17 +1102,24 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 		stream: "repositories",
 		phase: "start",
 	});
-	let path: string | null =
-		"/user/repos?per_page=100&sort=pushed&direction=desc";
+	const headPath = "/user/repos?per_page=100&sort=pushed&direction=desc";
 	const repoState = ctx.state.repositories as
-		| { last_pushed_at?: string }
+		| {
+				last_pushed_at?: string;
+				list_resume?: ListResumeState;
+				list_reconciliation_pending?: boolean;
+		  }
 		| undefined;
 	const priorPushed = repoState?.last_pushed_at;
 	let latestPushed: string | null | undefined = priorPushed;
+	const walk = new ResumedGithubList(ctx, "repositories", headPath, true);
+	let path: string | null = walk.startPath;
+	const reconcilePrefix =
+		repoState?.list_reconciliation_pending === true ||
+		repoState?.list_resume !== undefined;
 	let stop = false;
 	let pageIndex = 0;
 	let totalSeen = 0;
-	const visitedPaths = new Set<string>();
 	// Items the loop actually evaluated against the incremental cursor, summed
 	// across pages. This is the honest `considered` denominator: it excludes any
 	// page tail past an early stop match, which the loop never visits (see
@@ -828,13 +1128,7 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 	// `covered === evaluated` — nothing evaluated is ever silently dropped.
 	let totalEvaluated = 0;
 	while (path && !stop) {
-		await guardGithubPagination(
-			ctx,
-			"repositories",
-			path,
-			pageIndex,
-			visitedPaths,
-		);
+		if (!(await walk.canRead(path, pageIndex))) break;
 		const pageExtra = {
 			stream: "repositories",
 			phase: "fetch",
@@ -860,15 +1154,29 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 		const result = await emitRepositoriesPage(
 			ctx,
 			items,
-			priorPushed,
+			reconcilePrefix ? undefined : priorPushed,
 			latestPushed,
 		);
 		latestPushed = result.latest;
 		({ stop } = result);
 		totalEvaluated += result.evaluated;
-		path = page.nextUrl;
+		path = walk.advance(
+			path,
+			page.nextUrl,
+			items.map((item) => listItemId(item.id)),
+		);
 		pageIndex += 1;
 	}
+	if (
+		await walk.checkpoint(
+			{
+				last_pushed_at: priorPushed ?? null,
+				list_reconciliation_pending: true,
+			},
+			totalEvaluated,
+		)
+	)
+		return;
 	// The run evaluated `totalEvaluated` repositories against the incremental
 	// cursor within its boundary. Declare that as `considered`; every evaluated
 	// item was either emitted (new) or is the stop match confirming the rest of
@@ -944,6 +1252,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 	let latestStarred: string | null | undefined = priorStarred;
 	let path: string | null =
 		"/user/starred?per_page=100&sort=created&direction=desc";
+	const walk = new ResumedGithubList(ctx, "starred", path);
 	let stop = false;
 	let pageIndex = 0;
 	let totalSeen = 0;
@@ -952,9 +1261,8 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 	// across pages — excludes any page tail past an early stop match (see
 	// `emitStarredPage`). The honest `considered` denominator.
 	let totalEvaluated = 0;
-	const visitedPaths = new Set<string>();
 	while (path && !stop) {
-		await guardGithubPagination(ctx, "starred", path, pageIndex, visitedPaths);
+		if (!(await walk.canRead(path, pageIndex))) break;
 		// Use star:timestamp media type to get starred_at
 		const pageExtra = {
 			stream: "starred",
@@ -988,16 +1296,28 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		const result = await emitStarredPage(
 			ctx,
 			entries,
-			priorStarred,
+			walk.resuming ? undefined : priorStarred,
 			latestStarred,
 		);
 		latestStarred = result.latest;
 		({ stop } = result);
 		droppedTotal += result.dropped;
 		totalEvaluated += result.evaluated;
-		path = page.nextUrl;
+		path = walk.advance(
+			path,
+			page.nextUrl,
+			entries.map((item) => listItemId(item.repo?.id)),
+		);
 		pageIndex += 1;
 	}
+	if (
+		await walk.checkpoint(
+			{ last_starred_at: priorStarred ?? null },
+			totalEvaluated,
+			droppedTotal === 0,
+		)
+	)
+		return;
 	// Stream-level skip evidence: a run that silently drops malformed/unavailable
 	// starred entries must not look complete. One bounded summary per run (count
 	// only — there is nothing to identify; `repo` was absent). No per-item flood.
@@ -1105,11 +1425,11 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		qs.push(`since=${encodeURIComponent(querySince)}`);
 	}
 	let path: string | null = `/issues?${qs.join("&")}`;
+	const walk = new ResumedGithubList(ctx, "issues", path);
 	let pageIndex = 0;
 	let totalSeen = 0;
-	const visitedPaths = new Set<string>();
 	while (path) {
-		await guardGithubPagination(ctx, "issues", path, pageIndex, visitedPaths);
+		if (!(await walk.canRead(path, pageIndex))) break;
 		const pageExtra = {
 			stream: "issues",
 			phase: "fetch",
@@ -1130,9 +1450,17 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 			cursor_present: Boolean(page.nextUrl),
 		});
 		latestUpdated = await emitIssuesPage(ctx, items, until, latestUpdated);
-		path = page.nextUrl;
+		path = walk.advance(
+			path,
+			page.nextUrl,
+			items.map((item) => listItemId(item.id)),
+		);
 		pageIndex += 1;
 	}
+	if (
+		await walk.checkpoint({ last_updated_at: priorUpdated ?? null }, totalSeen)
+	)
+		return;
 	// `totalSeen` is every issue the run enumerated AND evaluated in its
 	// `[since, until]` boundary (every fetched page is walked in full by
 	// `emitIssuesPage`, so nothing is left unvisited). `until`-filtered items are
@@ -1897,7 +2225,9 @@ query($login: String!) {
           url
           stargazerCount
           forkCount
-          languages(first: 10) {
+          languages(first: 100) {
+            totalCount
+            pageInfo { hasNextPage }
             nodes {
               name
             }
@@ -1931,11 +2261,22 @@ export async function collectPinnedRepositories(ctx: StreamCtx): Promise<void> {
 	const nodes = flattenPinnedRepositories(response.data?.user?.pinnedItems);
 	let position = 0;
 	let dropped = 0;
+	let languageGaps = 0;
 	for (const node of nodes) {
 		const rec = pinnedRepositoryRecord(node, position);
 		if (!rec) {
 			dropped += 1;
 			continue;
+		}
+		const count = node.languages?.totalCount;
+		const languageCount = Array.isArray(rec.languages)
+			? rec.languages.length
+			: 0;
+		if (
+			node.languages?.pageInfo?.hasNextPage === true ||
+			(typeof count === "number" && count > languageCount)
+		) {
+			languageGaps += 1;
 		}
 		await ctx.emitRecord("pinned_repositories", rec);
 		position += 1;
@@ -1949,11 +2290,21 @@ export async function collectPinnedRepositories(ctx: StreamCtx): Promise<void> {
 			diagnostics: { dropped, total_seen: nodes.length },
 		});
 	}
+	if (languageGaps > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "pinned_repositories",
+			reason: "github_pinned_languages_incomplete",
+			message:
+				"Some languages on your pinned GitHub repositories could not be read.",
+			diagnostics: { affected_repositories: languageGaps },
+		});
+	}
 	await declareListConsidered(
 		ctx,
 		"pinned_repositories",
 		nodes.length,
-		nodes.length - dropped,
+		nodes.length - dropped - languageGaps,
 	);
 	await ctx.emit({
 		type: "STATE",
@@ -1973,17 +2324,11 @@ export async function collectOrganizations(ctx: StreamCtx): Promise<void> {
 		phase: "start",
 	});
 	let path: string | null = "/user/orgs?per_page=100";
+	const walk = new ResumedGithubList(ctx, "organizations", path);
 	let pageIndex = 0;
 	let totalSeen = 0;
-	const visitedPaths = new Set<string>();
 	while (path) {
-		await guardGithubPagination(
-			ctx,
-			"organizations",
-			path,
-			pageIndex,
-			visitedPaths,
-		);
+		if (!(await walk.canRead(path, pageIndex))) break;
 		const pageExtra = {
 			stream: "organizations",
 			phase: "fetch",
@@ -1999,9 +2344,14 @@ export async function collectOrganizations(ctx: StreamCtx): Promise<void> {
 		for (const org of orgs) {
 			await ctx.emitRecord("organizations", organizationRecord(org));
 		}
-		path = page.nextUrl;
+		path = walk.advance(
+			path,
+			page.nextUrl,
+			orgs.map((item) => listItemId(item.id)),
+		);
 		pageIndex += 1;
 	}
+	if (await walk.checkpoint({}, totalSeen)) return;
 	await declareListConsidered(ctx, "organizations", totalSeen, totalSeen);
 	await ctx.emit({
 		type: "STATE",
@@ -2023,11 +2373,11 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
 		qs.push(`since=${encodeURIComponent(sinceParam)}`);
 	}
 	let path: string | null = `/gists?${qs.join("&")}`;
+	const walk = new ResumedGithubList(ctx, "gists", path);
 	let pageIndex = 0;
 	let totalSeen = 0;
-	const visitedPaths = new Set<string>();
 	while (path) {
-		await guardGithubPagination(ctx, "gists", path, pageIndex, visitedPaths);
+		if (!(await walk.canRead(path, pageIndex))) break;
 		const pageExtra = {
 			stream: "gists",
 			phase: "fetch",
@@ -2048,9 +2398,17 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
 			cursor_present: Boolean(page.nextUrl),
 		});
 		latestUpdated = await emitGistsPage(ctx, items, until, latestUpdated);
-		path = page.nextUrl;
+		path = walk.advance(
+			path,
+			page.nextUrl,
+			items.map((item) => listItemId(item.id)),
+		);
 		pageIndex += 1;
 	}
+	if (
+		await walk.checkpoint({ last_updated_at: priorUpdated ?? null }, totalSeen)
+	)
+		return;
 	// Every gist enumerated AND evaluated in the run's boundary (full page walk,
 	// nothing left unvisited); `until`-filtered gists were still accounted for
 	// (see `collectIssues` for the same reasoning), so `covered` equals the same

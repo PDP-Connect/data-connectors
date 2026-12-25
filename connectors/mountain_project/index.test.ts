@@ -20,6 +20,7 @@ import {
 	type MpResponse,
 	probeMountainProjectSession,
 } from "./index.ts";
+import { profileSchema, savedRouteSchema, tickSchema } from "./schemas.ts";
 
 const ORIGIN = "https://www.mountainproject.com";
 const USER_ID = "999000000001";
@@ -627,4 +628,174 @@ test("hasMountainProjectSession lands on the site before probing", async () => {
 	const page = fakePage({ origin: "https://www.onxmaps.com" });
 	assert.equal(await hasMountainProjectSession(page), true);
 	assert.deepEqual(page.gotos, [HOME_URL]);
+});
+
+// Long provider values: the former library-chosen caps (names/locations
+// 500, location list 50, route-type list 20, rating 200, style/type 100,
+// notes 100,000) must not reject a real record. Each test below includes
+// a limit+1 value, so each fails on the capped base.
+const longText = (length: number) => "é".repeat(length);
+const baseTick = {
+	id: "105700001:2026-10-04:1",
+	date: "2026-10-04",
+	route_id: "105700001",
+	route_name: "Sample Corner",
+	route_url: "https://www.mountainproject.com/route/105700001/sample-corner",
+	rating: "5.10a",
+	rating_code: 1000,
+	location: ["Colorado", "Boulder", "Sample Crag"],
+	avg_stars: 3.5,
+	your_stars: 4,
+	route_type: ["Sport"],
+	your_rating: "5.10b",
+	length_ft: 80,
+	pitches: 1,
+	style: "Lead",
+	lead_style: "Redpoint",
+	notes: "Warm-up lap.",
+};
+const baseSavedRoute = {
+	id: "105700101",
+	route_id: "105700101",
+	route_name: "Sample Corner",
+	route_url: "https://www.mountainproject.com/route/105700101/sample-corner",
+	rating: "5.10a",
+	rating_code: 1000,
+	location: ["Colorado", "Boulder"],
+	avg_stars: 3.5,
+	your_stars: null,
+	route_type: ["Sport"],
+	your_rating: null,
+	length_ft: 80,
+	pitches: 1,
+};
+const baseProfile = {
+	id: USER_ID,
+	display_name: "Alex Example",
+	profile_url: `${ORIGIN}${PROFILE_PATH}`,
+	avatar_url: null,
+	location: "Boulder, Colorado",
+	member_since: "2020-01-01",
+	tick_count: 7,
+	todo_count: 2,
+};
+
+test("tick and saved-route text at and beyond the former caps round-trips in full", () => {
+	for (const length of [499, 500, 501]) {
+		const tick = { ...baseTick, route_name: longText(length) };
+		assert.deepEqual(tickSchema.parse(tick), tick);
+		const saved = { ...baseSavedRoute, route_name: longText(length) };
+		assert.deepEqual(savedRouteSchema.parse(saved), saved);
+	}
+	for (const length of [199, 200, 201]) {
+		for (const field of ["rating", "your_rating"] as const) {
+			const tick = { ...baseTick, [field]: longText(length) };
+			assert.deepEqual(tickSchema.parse(tick), tick);
+			const saved = { ...baseSavedRoute, [field]: longText(length) };
+			assert.deepEqual(savedRouteSchema.parse(saved), saved);
+		}
+	}
+	for (const length of [99, 100, 101]) {
+		for (const field of ["style", "lead_style"] as const) {
+			const tick = { ...baseTick, [field]: longText(length) };
+			assert.deepEqual(tickSchema.parse(tick), tick);
+		}
+	}
+	for (const length of [99_999, 100_000, 100_001]) {
+		const tick = { ...baseTick, notes: longText(length) };
+		assert.deepEqual(tickSchema.parse(tick), tick);
+	}
+	// Multibyte beyond the cap in code units as well as bytes.
+	const emoji = { ...baseTick, route_name: "🏔".repeat(501) };
+	assert.deepEqual(tickSchema.parse(emoji), emoji);
+});
+
+test("location and route-type lists at and beyond the former caps round-trip in full", () => {
+	for (const length of [499, 500, 501]) {
+		const tick = { ...baseTick, location: [longText(length)] };
+		assert.deepEqual(tickSchema.parse(tick), tick);
+	}
+	for (const count of [49, 50, 51]) {
+		const location = Array.from({ length: count }, (_, i) => `Area ${i} é`);
+		const tick = { ...baseTick, location };
+		assert.deepEqual(tickSchema.parse(tick), tick);
+		const saved = { ...baseSavedRoute, location };
+		assert.deepEqual(savedRouteSchema.parse(saved), saved);
+	}
+	for (const length of [99, 100, 101]) {
+		const tick = { ...baseTick, route_type: [longText(length)] };
+		assert.deepEqual(tickSchema.parse(tick), tick);
+	}
+	for (const count of [19, 20, 21]) {
+		const routeType = Array.from({ length: count }, (_, i) => `Type ${i} é`);
+		const tick = { ...baseTick, route_type: routeType };
+		assert.deepEqual(tickSchema.parse(tick), tick);
+		const saved = { ...baseSavedRoute, route_type: routeType };
+		assert.deepEqual(savedRouteSchema.parse(saved), saved);
+	}
+});
+
+test("profile name and location at and beyond the former caps round-trip in full", () => {
+	for (const length of [499, 500, 501]) {
+		for (const field of ["display_name", "location"] as const) {
+			const profile = { ...baseProfile, [field]: longText(length) };
+			assert.deepEqual(profileSchema.parse(profile), profile);
+		}
+	}
+	const emoji = { ...baseProfile, display_name: "🏔".repeat(501) };
+	assert.deepEqual(profileSchema.parse(emoji), emoji);
+});
+
+test("a provider-style tick with long values is valid and wrong types are still rejected", () => {
+	const fixture = {
+		...baseTick,
+		route_name: longText(501),
+		location: Array.from({ length: 51 }, (_, i) => `Area ${i}`),
+		route_type: Array.from({ length: 21 }, (_, i) => `Type ${i}`),
+		notes: longText(100_001),
+	};
+	assert.deepEqual(tickSchema.parse(fixture), fixture);
+	assert.equal(tickSchema.safeParse({ ...fixture, notes: 123 }).success, false);
+	assert.equal(
+		tickSchema.safeParse({ ...fixture, location: "Colorado" }).success,
+		false,
+	);
+	assert.equal(
+		profileSchema.safeParse({ ...baseProfile, display_name: 123 }).success,
+		false,
+	);
+});
+
+test("a tick with notes beyond the former cap is saved in full and the cursor advances; an unrepresentable row is a reported gap with no cursor", async () => {
+	const longNotes = longText(100_001);
+	const page = fakePage({
+		route: (path) =>
+			path.includes("/tick-export")
+				? csv(TICK_CSV.replace("Warm-up lap.", longNotes), `${ORIGIN}${path}`)
+				: signedInSite(path),
+	});
+	const h = harness(page, ["ticks"]);
+	await collectMountainProject(h.ctx, { requestDelayMs: 0 });
+	assert.equal(
+		of(h, "ticks").find((r) => r.data.notes === longNotes)?.data.notes,
+		longNotes,
+	);
+	assert.equal(typed(h, "SKIP_RESULT", "ticks").length, 0);
+	assert.equal(typed(h, "STATE", "ticks").length, 1);
+
+	const broken = TICK_CSV.replace(
+		"https://www.mountainproject.com/route/105700002/sample-corner",
+		"not-a-url",
+	);
+	const gapPage = fakePage({
+		route: (path) =>
+			path.includes("/tick-export")
+				? csv(broken, `${ORIGIN}${path}`)
+				: signedInSite(path),
+	});
+	const gap = harness(gapPage, ["ticks"]);
+	await collectMountainProject(gap.ctx, { requestDelayMs: 0 });
+	const skip = typed(gap, "SKIP_RESULT", "ticks");
+	assert.equal((skip[0] as { reason?: string }).reason, "records_unreadable");
+	assert.equal(typed(gap, "STATE", "ticks").length, 0);
 });

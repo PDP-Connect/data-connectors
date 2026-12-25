@@ -12,15 +12,18 @@
  * the page as written. None of them uses `eval` or `new Function`
  * (CONNECTOR-GUIDELINES rule 4).
  *
- * Every script is read-only. The only actions any of them takes on the page
- * are to follow one of the app's own navigation links, to click the account
- * control that opens the narrow layout's drawer, or to scroll.
+ * The scripts follow one of the app's own navigation links, click the
+ * account control that opens the narrow layout's drawer, scroll, or replay
+ * one of the app's own timeline requests with a saved pagination cursor
+ * (see `replayCursorScript`). They never build a request of their own: the
+ * query id, variables and headers all come from a request the app itself
+ * made this run, kept only inside the page.
  */
 
 /** The page global that holds the observer's buffer. */
 export const OBSERVER_GLOBAL = "__pdppXObserver";
 /** Bump when observer semantics change; incompatible wrappers need a fresh page. */
-const OBSERVER_VERSION = 5;
+const OBSERVER_VERSION = 6;
 
 export interface ObserverConfig {
 	/** How much of a non-200 body is kept for an operation that is not wanted. */
@@ -36,8 +39,12 @@ export interface ObserverConfig {
  * `send`, which is how x.com makes its GraphQL requests, and `window.fetch`
  * as a fallback, and buffers the response of every request whose path is
  * `/graphql/<queryId>/<OperationName>`. It matches on the operation name
- * only; query ids rotate and are never read. It changes no request. For every
- * response it also counts the posts the body carries, as a number only, so an
+ * only; query ids rotate and are never read by the connector. It changes no
+ * request the app makes. For a wanted operation it also keeps the app's own
+ * last request (method, URL and headers) as a template inside the page, so
+ * `replayCursorScript` can ask for the next page below a saved bottom
+ * cursor; the template never leaves the page (the poll script does not
+ * return it). For every response it also counts the posts the body carries, as a number only, so an
  * operation the connector does not read still spends its reading budget.
  *
  * The observer lives in the page's JavaScript realm. A full page load drops
@@ -58,7 +65,7 @@ export function installObserverScript(config: ObserverConfig): string {
 		return { installed: false };
 	}
 	let wanted = new Set(config.wanted);
-	const state = { version: VERSION, generation: {}, buffer: [], seen: 0, dropped: 0 };
+	const state = { version: VERSION, generation: {}, buffer: [], seen: 0, dropped: 0, templates: {}, replayNext: false };
 	state.begin = (nextConfig) => {
 		config = nextConfig;
 		wanted = new Set(config.wanted);
@@ -66,6 +73,8 @@ export function installObserverScript(config: ObserverConfig): string {
 		state.buffer = [];
 		state.seen = 0;
 		state.dropped = 0;
+		state.templates = {};
+		state.replayNext = false;
 	};
 	const describe = (rawUrl) => {
 		try {
@@ -75,6 +84,10 @@ export function installObserverScript(config: ObserverConfig): string {
 			return {
 				operation: match[1],
 				variables: (url.searchParams.get("variables") || "").slice(0, 4000),
+				url: url.href,
+				headers: [],
+				method: "GET",
+				replay: false,
 			};
 		} catch (error) {
 			return null;
@@ -144,6 +157,7 @@ export function installObserverScript(config: ObserverConfig): string {
 		}
 		state.buffer.push({
 			operation: request.operation,
+			replay: request.replay === true,
 			variables: request.variables,
 			status: Number(status) || 0,
 			wanted: keep,
@@ -156,19 +170,40 @@ export function installObserverScript(config: ObserverConfig): string {
 	const requests = new WeakMap();
 	const xhrOpen = XMLHttpRequest.prototype.open;
 	const xhrSend = XMLHttpRequest.prototype.send;
+	const xhrSetRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
 	XMLHttpRequest.prototype.open = function (method, url) {
 		try {
 			const request = describe(url);
-			if (request) requests.set(this, request);
-			else requests.delete(this);
+			if (request) {
+				request.method = String(method || "GET");
+				request.replay = state.replayNext === true;
+				state.replayNext = false;
+				requests.set(this, request);
+			} else requests.delete(this);
 		} catch (error) {}
 		return xhrOpen.apply(this, arguments);
 	};
+	if (typeof xhrSetRequestHeader === "function") {
+		XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+			try {
+				const request = requests.get(this);
+				if (request) request.headers.push([String(name), String(value)]);
+			} catch (error) {}
+			return xhrSetRequestHeader.apply(this, arguments);
+		};
+	}
 	XMLHttpRequest.prototype.send = function () {
 		try {
 			const described = requests.get(this);
 			const request = described && { ...described, generation: state.generation };
 			if (request) {
+				if (wanted.has(request.operation)) {
+					state.templates[request.operation] = {
+						method: request.method,
+						url: request.url,
+						headers: request.headers.slice(),
+					};
+				}
 				const xhr = this;
 				xhr.addEventListener("loadend", () => {
 					try {
@@ -195,6 +230,20 @@ export function installObserverScript(config: ObserverConfig): string {
 					typeof input === "string" ? input : (input && input.url) || input,
 				);
 				const request = described && { ...described, generation };
+				if (request && wanted.has(request.operation)) {
+					const init = arguments[1] || {};
+					request.method = String(init.method || (input && input.method) || "GET");
+					const headers = [];
+					const collect = (source) => {
+						if (!source) return;
+						if (typeof source.forEach === "function") source.forEach((value, name) => headers.push([String(name), String(value)]));
+						else if (Array.isArray(source)) for (const pair of source) headers.push([String(pair[0]), String(pair[1])]);
+						else for (const name of Object.keys(source)) headers.push([name, String(source[name])]);
+					};
+					collect(input && input.headers);
+					collect(init.headers);
+					state.templates[request.operation] = { method: request.method, url: request.url, headers };
+				}
 				if (request) {
 					promise.then(
 						(response) => {
@@ -215,6 +264,36 @@ export function installObserverScript(config: ObserverConfig): string {
 			return promise;
 		};
 	}
+	// Ask X for the page below a saved bottom cursor, reusing the app's own
+	// last request for this operation exactly as the app made it (query id,
+	// variables, features and headers, including its per-request signature)
+	// with only the cursor variable replaced. The response is buffered like
+	// any other, tagged as a replay so a rejection can fall back to the
+	// scroll walk instead of stopping the run. Returns "none" when no usable
+	// template was captured this run, so the caller falls back visibly.
+	state.replay = (operation, cursor) => {
+		try {
+			const template = state.templates[operation];
+			if (!template || template.method !== "GET") return { via: "none" };
+			const url = new URL(template.url, location.href);
+			const variables = JSON.parse(url.searchParams.get("variables") || "null");
+			if (!variables || typeof variables !== "object" || Array.isArray(variables)) return { via: "none" };
+			variables.cursor = cursor;
+			url.searchParams.set("variables", JSON.stringify(variables));
+			const xhr = new XMLHttpRequest();
+			state.replayNext = true;
+			xhr.open("GET", url.href);
+			state.replayNext = false;
+			for (const pair of template.headers) {
+				try { xhr.setRequestHeader(pair[0], pair[1]); } catch (error) {}
+			}
+			xhr.send();
+			return { via: "replay" };
+		} catch (error) {
+			state.replayNext = false;
+			return { via: "none" };
+		}
+	};
 	window[KEY] = state;
 	return { installed: true };
 })()`;
@@ -473,6 +552,20 @@ export function scrollScript(viewportShare: number): string {
 	return `(() => {
 	window.scrollBy(0, Math.max(200, Math.round(window.innerHeight * ${Number(viewportShare)})));
 	return { via: "scroll" };
+})()`;
+}
+
+/**
+ * Replay the app's own last request for `operation` with the saved bottom
+ * `cursor`, inside the page. The request template (URL and headers) stays
+ * in the page; only `{ via }` comes back: "replay" when the request was
+ * sent, "none" when no template was captured this run.
+ */
+export function replayCursorScript(operation: string, cursor: string): string {
+	return `(() => {
+	const observer = window[${JSON.stringify(OBSERVER_GLOBAL)}];
+	if (!observer || typeof observer.replay !== "function") return { via: "none" };
+	return observer.replay(${JSON.stringify(operation)}, ${JSON.stringify(cursor)});
 })()`;
 }
 

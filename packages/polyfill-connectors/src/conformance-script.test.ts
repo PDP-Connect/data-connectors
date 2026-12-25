@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import test from "node:test";
 import {
 	checkManifest,
@@ -23,6 +23,7 @@ import {
 import {
 	checkCoverageProof,
 	checkEvidence,
+	checkMoreToCome,
 	checkSemantics,
 	checkSharedHelpers,
 	checkVersion,
@@ -434,8 +435,9 @@ test("no-HTTP reasons support one-line block, multi-line block and line comments
 });
 
 test("JSON no-HTTP note only qualifies UNKNOWN and PASS mock mutation findings", () => {
-	const directory = mkdtempSync(join(connectorsDir, "conformance-no-http-"));
-	const connector = basename(directory);
+	// Outside connectors/: other test files list that folder at the same time.
+	const directory = mkdtempSync(join(tmpdir(), "conformance-no-http-"));
+	const connector = relative(connectorsDir, directory);
 	try {
 		writeFileSync(
 			join(directory, "index.ts"),
@@ -675,6 +677,19 @@ test("version: a new connector above 0.1.0 is flagged; 0.1.0 and existing connec
 	assert.equal(checkVersion({ version: "0.1.0" }, null)?.verdict, "PASS");
 	assert.equal(checkVersion({ version: "2.3.0" }, "2.2.0"), null);
 	assert.equal(checkVersion({ version: "2.3.0" }, undefined), null);
+});
+
+// ─── more to come ─────────────────────────────────────────────────────────
+
+test("more to come: a deferred or budget skip without a continuation is named, and never blocks a review by itself", () => {
+	const step = checkMoreToCome([
+		{ file: "index.ts", line: 12, reason: "page_budget_deferred" },
+	]);
+	assert.equal(step.verdict, "WEAK");
+	assert.equal(step.advisory, true);
+	assert.match(step.detail, /index\.ts:12 page_budget_deferred/);
+	assert.match(step.nextAction ?? "", /moreToCome/);
+	assert.equal(checkMoreToCome([]).verdict, "PASS");
 });
 
 // ─── shared helpers ───────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import type { Page } from "playwright";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import {
 	makeRecordingEmit,
 	skipPoliteDelays,
@@ -1001,14 +1002,15 @@ test("a rejected backfill record keeps its position for a later retry", async ()
 	);
 });
 
-test("friends page-budget message discloses the recurring capped window", () => {
+test("friends page-budget message says the rest continues on the next sync", () => {
 	const manifest = JSON.parse(
 		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
 	) as { reason_display_messages: Record<string, string> };
-	const message = manifest.reason_display_messages.friends_deferred_page_budget;
+	const message = manifest.reason_display_messages.friends_page_budget_deferred;
 	assert.ok(message);
-	assert.match(message, /older friends may remain uncollected/i);
-	assert.doesNotMatch(message, /next run picks up where this one stopped/i);
+	assert.match(message, /still being collected/i);
+	assert.match(message, /continue on the next sync/i);
+	assert.doesNotMatch(message, /same capped window/i);
 });
 
 // Legacy bare `before_id` state must not bypass the head refresh. The
@@ -1390,7 +1392,7 @@ test("fetchAllFriends: a short non-empty page does not terminate the walk", asyn
 	);
 });
 
-test("collectAllStreams: a capped Venmo friends walk is partial and holds its fingerprint checkpoint", async () => {
+test("collectAllStreams: a capped Venmo friends walk is partial and saves its position", async () => {
 	// Each page holds different friends: a repeated page ends the walk early.
 	const page = Array.from({ length: 200 }, (_, i) => ({
 		id: String(30_000 + i),
@@ -1417,21 +1419,194 @@ test("collectAllStreams: a capped Venmo friends walk is partial and holds its fi
 
 	await collectAllStreams(ctx, fetchPath, OWNER_ID, accountUser(), NO_DELAY);
 
+	const read = MAX_FRIENDS_PAGES * page.length;
 	const coverage = messages.find(
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "friends",
 	);
 	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
-	assert.equal(coverage.considered, MAX_FRIENDS_PAGES * page.length + 1);
-	assert.equal(coverage.covered, MAX_FRIENDS_PAGES * page.length);
+	assert.equal(coverage.considered, read);
+	assert.equal(coverage.covered, read);
 	assert.equal(calls.length, MAX_FRIENDS_PAGES);
-	assert.ok(
-		messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "friends"),
+	const skip = messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.stream === "friends",
 	);
+	assert.ok(skip && skip.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "friends_page_budget_deferred");
+	assert.deepEqual(skip.continuation, {
+		boundary: "friends",
+		considered: read,
+		covered: read,
+		owner: "runtime",
+		remaining: true,
+		slice_end: read,
+		slice_start: 0,
+	});
 	const state = messages.find(
 		(m) => m.type === "STATE" && m.stream === "friends",
 	);
 	assert.ok(state && state.type === "STATE");
-	assert.deepEqual(state.cursor, { fingerprints: { prior: "fingerprint" } });
+	// Friends read before the budget ran out stay checkpointed (not re-emitted
+	// next sync), prior fingerprints are carried, and the unread tail is saved
+	// as a position to resume from.
+	const cursor = state.cursor as {
+		fingerprints: Record<string, string>;
+		version: number;
+		friends_intervals: unknown;
+	};
+	assert.equal(cursor.fingerprints.prior, "fingerprint");
+	assert.equal(
+		Object.keys(cursor.fingerprints).length,
+		MAX_FRIENDS_PAGES * page.length + 1,
+	);
+	assert.equal(cursor.version, 2);
+	assert.deepEqual(cursor.friends_intervals, [
+		{
+			start_offset: MAX_FRIENDS_PAGES * page.length,
+			end_offset: null,
+			overlap: page.length,
+		},
+	]);
+});
+
+/** `total` friends by offset, `size` on a page; `offsets` gets every request. */
+function friendsByOffset(total: number, size: number, offsets: number[]) {
+	const fetchPath: VenmoPageFetch = (_path, query) => {
+		const offset = Number(query?.offset ?? 0);
+		offsets.push(offset);
+		return Promise.resolve({
+			status: 200,
+			body: JSON.stringify({
+				data: Array.from(
+					{ length: Math.max(0, Math.min(size, total - offset)) },
+					(_, i) => ({
+						id: String(30_000 + offset + i),
+						username: `friend${offset + i}`,
+						display_name: `Friend ${offset + i}`,
+					}),
+				),
+			}),
+		});
+	};
+	return fetchPath;
+}
+
+/** One friends sync that starts from the state DataConnect saved. */
+async function friendsSync(
+	state: Record<string, unknown>,
+	fetchPath: VenmoPageFetch,
+	pages: number,
+	extra: Partial<BrowserCollectContext> = {},
+	owner = OWNER_ID,
+) {
+	const { ctx, emitted, messages } = makeCtx(state, ["friends"]);
+	await collectAllStreams(
+		{ ...ctx, ...extra },
+		fetchPath,
+		owner,
+		accountUser(),
+		NO_DELAY,
+		pages,
+	);
+	return {
+		ids: emitted.map((entry) => String(entry.data.id)),
+		more: messages.some((m) => m.type === "SKIP_RESULT" && m.continuation),
+		state: savedState("venmo", {
+			messages,
+			prior: state,
+			requested: ["friends"],
+		}),
+	};
+}
+
+test("over several syncs: friends come once, and a list finished from a saved place is not sent again", async () => {
+	const fetchPath = friendsByOffset(9, 1, []);
+	const ids: string[] = [];
+	let state: Record<string, unknown> = {};
+	let more = true;
+	for (let run = 0; more; run += 1) {
+		assert.ok(run < 6, "the walk does not end");
+		const sync = await friendsSync(state, fetchPath, 5);
+		ids.push(...sync.ids);
+		({ more, state } = sync);
+	}
+	assert.equal(ids.length, 9);
+	assert.equal(new Set(ids).size, 9);
+	const next = await friendsSync(state, fetchPath, 20);
+	assert.deepEqual(next.ids, [], "the next full read finds nothing new");
+});
+
+test("a friends sync that ends at the place it was given has no more to come", async () => {
+	// Two pages a sync: one for the top, one for the page read again before the
+	// saved place. The place cannot move.
+	const fetchPath = friendsByOffset(9, 1, []);
+	const first = await friendsSync({}, fetchPath, 2);
+	assert.equal(first.more, true);
+	// The second sync still notes the stretch between the top and the place.
+	const second = await friendsSync(first.state, fetchPath, 2);
+	const third = await friendsSync(second.state, fetchPath, 2);
+	assert.equal(third.more, false);
+	assert.deepEqual(third.state, second.state);
+});
+
+test("a full refresh and another account read the friends list from the top", async () => {
+	const offsets: number[] = [];
+	const fetchPath = friendsByOffset(9, 1, offsets);
+	const first = await friendsSync({}, fetchPath, 5);
+	offsets.length = 0;
+	const refresh = await friendsSync(first.state, fetchPath, 5, {
+		collectionMode: "full_refresh",
+	});
+	assert.deepEqual(offsets, [0, 1, 2, 3, 4]);
+	assert.equal(refresh.ids.length, 5);
+	offsets.length = 0;
+	await friendsSync(first.state, fetchPath, 5, {}, "4444444444444444444");
+	assert.deepEqual(offsets, [0, 1, 2, 3, 4]);
+});
+
+test("collectAllStreams: a friends list longer than one sync is complete after several, with every friend once", async () => {
+	// One page more than a sync reads; Venmo answers by offset.
+	const size = 200;
+	const total = (MAX_FRIENDS_PAGES + 1) * size;
+	const fetchPath: VenmoPageFetch = (_path, query) => {
+		const offset = Number(query?.offset ?? 0);
+		return Promise.resolve({
+			status: 200,
+			body: JSON.stringify({
+				data: Array.from(
+					{ length: Math.max(0, Math.min(size, total - offset)) },
+					(_, i) => ({
+						id: String(30_000 + offset + i),
+						username: `friend${offset + i}`,
+						display_name: `Friend ${offset + i}`,
+					}),
+				),
+			}),
+		});
+	};
+	const ids: unknown[] = [];
+	const readPerRun: number[] = [];
+	let state: Record<string, unknown> = {};
+	for (let more = true; more; ) {
+		assert.ok(readPerRun.length < 6, "the walk does not end");
+		const { ctx, emitted, messages } = makeCtx(state, ["friends"]);
+		await collectAllStreams(ctx, fetchPath, OWNER_ID, accountUser(), NO_DELAY);
+		for (const entry of emitted) ids.push(entry.data.id);
+		const skip = messages.find((m) => m.type === "SKIP_RESULT");
+		more = skip !== undefined;
+		if (skip?.type === "SKIP_RESULT")
+			readPerRun.push(skip.continuation?.considered ?? 0);
+		const saved = messages.find((m) => m.type === "STATE");
+		assert.ok(saved && saved.type === "STATE");
+		state = { friends: saved.cursor };
+	}
+	// The second sync reads the top of the list again and then most of the rest.
+	assert.equal(readPerRun[0], MAX_FRIENDS_PAGES * size);
+	assert.ok(
+		readPerRun.every((read) => read > 0),
+		"every unfinished sync says that more is to come",
+	);
+	assert.equal(ids.length, total, "nothing twice");
+	assert.equal(new Set(ids).size, total, "nothing missing");
 });
 
 test("collectAllStreams: a capped Venmo transactions walk advances the head date and saves backfill", async () => {

@@ -20,6 +20,7 @@ import {
 	makeEmitRecord,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import {
 	ACTIVITY_LIMIT,
 	assertReadOnlyCall,
@@ -3272,4 +3273,394 @@ test("standalone: one retryable failure keeps the run retryable beside a non-ret
 		});
 		return true;
 	});
+});
+
+/** The boundary and item count of each "more to come" a run sent. */
+const moreToCome = (h: ReturnType<typeof harness>, stream: string) =>
+	h.of("SKIP_RESULT", stream).flatMap(({ m }) => {
+		const slice = m.continuation as
+			| { boundary: string; considered: number }
+			| undefined;
+		return slice ? [[slice.boundary, slice.considered]] : [];
+	});
+
+/** One run after another, each from the state DataConnect saved for it. */
+async function runsUntilDone(
+	streams: string[],
+	gateway: MuseGateway | (() => MuseGateway),
+	budgets: Parameters<typeof collectMuseWith>[2],
+	afterRun: (run: number) => void = () => undefined,
+) {
+	const runs: Array<ReturnType<typeof harness>> = [];
+	let state: Json = {};
+	for (let run = 1; run <= 20; run += 1) {
+		const h = harness({ streams, state });
+		await collectMuseWith(
+			h.ctx,
+			typeof gateway === "function" ? gateway() : gateway,
+			budgets,
+		);
+		runs.push(h);
+		state = savedState("muse", {
+			messages: h.emitted,
+			prior: state,
+			requested: streams,
+		});
+		if (h.emitted.every((m) => m.type !== "SKIP_RESULT")) break;
+		afterRun(run);
+	}
+	return { runs, state };
+}
+
+const idsOf = (
+	runs: ReadonlyArray<ReturnType<typeof harness>>,
+	stream: string,
+) => runs.flatMap((h) => h.records(stream).map((r) => String(r.id)));
+
+/** An activity log that serves whatever `log.items` holds, newest first. */
+function activityLog(count: number) {
+	const day = (fixture("activity").days as Json[])[0] ?? {};
+	const template = ((day.activities as Json[]) ?? [])[0] ?? {};
+	/** Minutes after the start of the log; negative is newer. */
+	const item = (minute: number) => ({
+		...template,
+		message_id: `00000000-0000-4000-8000-${String(500_000 + minute).padStart(12, "0")}`,
+		timestamp: new Date(Date.UTC(2026, 0, 31, 12, 0, 0) - minute * 60_000)
+			.toISOString()
+			.replace(".000Z", "Z"),
+	});
+	const log = {
+		items: Array.from({ length: count }, (_, i) => item(i)),
+		newest: 0,
+	};
+	const add = (more: number) => {
+		for (let n = 0; n < more; n += 1) {
+			log.newest -= 1;
+			log.items.unshift(item(log.newest));
+		}
+	};
+	const { gateway } = fakeGateway({
+		"activity.list": (p) => {
+			const before =
+				typeof p.before === "string"
+					? Date.parse(p.before)
+					: Number.POSITIVE_INFINITY;
+			const page = log.items
+				.filter((a) => Date.parse(a.timestamp) < before)
+				.slice(0, Number(p.limit));
+			return { days: [{ ...day, count: page.length, activities: page }] };
+		},
+	});
+	return { add, gateway, log };
+}
+
+test("activity over several runs: more than a page of new activity between runs is never passed over", async () => {
+	const { add, gateway, log } = activityLog(6 * ACTIVITY_LIMIT);
+	const { runs, state } = await runsUntilDone(
+		["activities"],
+		gateway,
+		{ activity: 3 },
+		// Two and a half new pages before each of the next two runs.
+		(run) => run <= 2 && add(75),
+	);
+	assert.equal(new Set(idsOf(runs, "activities")).size, log.items.length);
+	assert.equal(log.items.length, 6 * ACTIVITY_LIMIT + 150);
+	assert.ok(runs.length > 3);
+	for (const h of runs.slice(0, -1)) {
+		assert.deepEqual(h.failures, []);
+		// The watermark waits until nothing newer than it is unread.
+		assert.equal(h.states("activities")[0]?.newest_timestamp, null);
+		assert.deepEqual(moreToCome(h, "activities"), [
+			["activities", h.records("activities").length],
+		]);
+	}
+	assert.deepEqual(state.activities, {
+		version: 2,
+		newest_timestamp: new Date(
+			Date.parse(String(log.items[0]?.timestamp)),
+		).toISOString(),
+	});
+});
+
+test("activity over several runs: a run that did not move the place is not more to come", async () => {
+	const { gateway } = activityLog(6 * ACTIVITY_LIMIT);
+	// One page per run is spent on the newest page, every time.
+	const { runs } = await runsUntilDone(["activities"], gateway, {
+		activity: 1,
+	});
+	assert.equal(moreToCome(runs[0] as never, "activities").length, 1);
+	assert.equal(moreToCome(runs[1] as never, "activities").length, 0);
+	assert.equal(runs[1]?.of("SKIP_RESULT", "activities").length, 1);
+});
+
+test("activity: a full refresh starts over, and a bounded run keeps the unread part", async () => {
+	const { gateway } = activityLog(6 * ACTIVITY_LIMIT);
+	const first = harness({ streams: ["activities"] });
+	await collectMuseWith(first.ctx, gateway, { activity: 3 });
+	const state = { activities: first.states("activities")[0] };
+	const refresh = harness({ streams: ["activities"], state });
+	refresh.ctx.collectionMode = "full_refresh";
+	await collectMuseWith(refresh.ctx, gateway, { activity: 50 });
+	assert.equal(refresh.records("activities").length, 6 * ACTIVITY_LIMIT);
+	assert.equal(refresh.of("SKIP_RESULT", "activities").length, 0);
+
+	const bounded = harness({ streams: ["activities"], state });
+	bounded.ctx.requested.set("activities", {
+		name: "activities",
+		time_range: { since: "2026-01-31T11:00:00Z" },
+	} as StreamScope);
+	await collectMuseWith(bounded.ctx, gateway, { activity: 1 });
+	assert.deepEqual(bounded.states("activities")[0], state.activities);
+	assert.equal(bounded.of("SKIP_RESULT", "activities").length, 1);
+	assert.equal(moreToCome(bounded, "activities").length, 0);
+});
+
+test("goals past the budget: every run starts at the top, so a new goal is never passed over", async () => {
+	const goal = (id: string) => ({
+		...((fixture("goals-tracking").goals as Json[])[0] ?? {}),
+		goal_id: id,
+	});
+	const goals = ["goal_a", "goal_b", "goal_c", "goal_d"];
+	const { gateway } = fakeGateway({
+		"goals.list": (p) => {
+			if (p.source !== "user_goal")
+				return {
+					goals: [goal("goal_t")],
+					warnings: [],
+					pagination: { has_next_page: false },
+				};
+			const at = Number(p.cursor ?? 0);
+			const more = at + 1 < goals.length;
+			return {
+				goals: [goal(goals[at] ?? "")],
+				warnings: [],
+				pagination: {
+					has_next_page: more,
+					...(more ? { next_cursor: String(at + 1) } : {}),
+				},
+			};
+		},
+	});
+	const first = harness({ streams: ["goals"] });
+	await collectMuseWith(first.ctx, gateway, { goals: 2 });
+	assert.deepEqual(idsOf([first], "goals"), ["goal_a", "goal_b"]);
+	assert.deepEqual(first.failures, []);
+	assert.equal(first.of("SKIP_RESULT", "goals").length, 1);
+	assert.deepEqual(moreToCome(first, "goals"), []);
+	assert.equal(first.of("DETAIL_COVERAGE", "goals").length, 0);
+	goals.unshift("goal_new1", "goal_new2");
+	const second = harness({
+		streams: ["goals"],
+		state: savedState("muse", {
+			messages: first.emitted,
+			prior: {},
+			requested: ["goals"],
+		}),
+	});
+	await collectMuseWith(second.ctx, gateway, { goals: 10 });
+	assert.deepEqual(idsOf([second], "goals"), [...goals, "goal_t"]);
+	assert.equal(second.of("DETAIL_COVERAGE", "goals").length, 1);
+});
+
+test("a capped library defers until a complete current walk can be verified", async () => {
+	const lib = fixture("library-recents");
+	const template = (lib.entries as Json[])[0] ?? {};
+	let all = Array.from({ length: LIBRARY_LIMIT + 2 }, (_, i) => ({
+		...template,
+		name: `file-${i}.md`,
+		path: `notes/file-${i}.md`,
+	}));
+	const offsets: unknown[] = [];
+	const { gateway } = fakeGateway({
+		"fs.library": (p) => {
+			offsets.push(p.offset);
+			const start = Number(p.offset);
+			const entries = all.slice(start, start + Number(p.limit));
+			return {
+				entries,
+				total: all.length,
+				has_more: start + entries.length < all.length,
+			};
+		},
+	});
+	const first = harness({ streams: ["files"] });
+	await collectMuseWith(first.ctx, gateway, { library: 1 });
+	assert.equal(first.records("files").length, LIBRARY_LIMIT);
+	// A budget stop is a deferral the runtime retries, not a failure: the phone
+	// host keeps a checkpoint only behind that form.
+	assert.deepEqual(first.failures, []);
+	assert.deepEqual(
+		first
+			.of("SKIP_RESULT", "files")
+			.map(({ m }) => [m.reason, m.recovery_hint]),
+		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
+	);
+	// The next run starts from the top again, so this is not "more to come".
+	assert.deepEqual(moreToCome(first, "files"), []);
+	assert.deepEqual(first.states("files")[0]?.resume, {
+		cursor: LIBRARY_LIMIT,
+		boundary_id: `notes/file-${LIBRARY_LIMIT - 1}.md`,
+	});
+	all = [
+		{ ...template, name: "file-new.md", path: "notes/file-new.md" },
+		...all,
+	];
+	offsets.length = 0;
+	const second = harness({
+		streams: ["files"],
+		state: { files: first.states("files")[0] },
+	});
+	await collectMuseWith(second.ctx, gateway, { library: 10 });
+	assert.deepEqual(second.failures, []);
+	// A multi-page listing needs two complete current walks to agree.
+	assert.deepEqual(offsets, [0, LIBRARY_LIMIT, 0, LIBRARY_LIMIT]);
+	const paths = [...first.records("files"), ...second.records("files")].map(
+		(r) => String(r.path),
+	);
+	assert.equal(new Set(paths).size, LIBRARY_LIMIT + 3);
+	assert.ok(paths.includes("notes/file-new.md"));
+	assert.equal(second.states("files")[0]?.resume, undefined);
+});
+
+test("a saved file offset cannot hide a file shifted into the skipped middle", async () => {
+	const old = fixture("library-recents");
+	const template = (old.entries as Json[])[0] ?? {};
+	const entries = Array.from({ length: 2 * LIBRARY_LIMIT + 2 }, (_, i) => ({
+		...template,
+		name: `file-${i}.md`,
+		path: `notes/file-${i}.md`,
+	})).filter((_, i) => i !== LIBRARY_LIMIT + 1);
+	const initial = {
+		files: {
+			version: 1,
+			resume: {
+				cursor: 2 * LIBRARY_LIMIT,
+				boundary_id: `notes/file-${2 * LIBRARY_LIMIT - 1}.md`,
+			},
+		},
+	};
+	const runWith = async (extra: number) => {
+		const { gateway } = fakeGateway({
+			"fs.library": (p) => {
+				const offset = Number(p.offset);
+				const page = entries.slice(offset, offset + Number(p.limit));
+				return {
+					entries: page,
+					total: entries.length + extra,
+					has_more: offset + page.length < entries.length,
+				};
+			},
+		});
+		const h = harness({ streams: ["files"], state: initial });
+		await collectMuseWith(h.ctx, gateway, { library: 10 });
+		if (extra === 0) {
+			assert.equal(h.records("files").length, entries.length);
+			assert.ok(
+				h
+					.records("files")
+					.some((file) => file.path === `notes/file-${2 * LIBRARY_LIMIT}.md`),
+			);
+			assert.equal(h.states("files")[0]?.resume, undefined);
+		} else {
+			assert.ok(h.failures.length > 0);
+			assert.deepEqual(h.states("files"), []);
+		}
+	};
+	await runWith(0);
+	await runWith(1);
+});
+
+test("chats past the budget: every run starts at the top, so a chat is never passed over", async () => {
+	const [template] = SESSIONS.sessions as Json[];
+	const chat = (n: number) => ({
+		...template,
+		session_id: `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`,
+	});
+	const chats = [1, 2, 3, 4].map(chat);
+	const { gateway } = fakeGateway({
+		"sessions.list": (p) => {
+			if (p.view === "archived") return { sessions: [] };
+			const at = Number(p.cursor ?? 0);
+			const more = at + 1 < chats.length;
+			return {
+				sessions: chats.slice(at, at + 1),
+				...(more ? { next_cursor: String(at + 1) } : {}),
+			};
+		},
+	});
+	const first = harness({ streams: ["conversations"] });
+	await collectMuseWith(first.ctx, gateway, { sessions: 2 });
+	assert.equal(first.records("conversations").length, 2);
+	assert.deepEqual(first.failures, []);
+	assert.equal(first.of("SKIP_RESULT", "conversations").length, 1);
+	assert.deepEqual(moreToCome(first, "conversations"), []);
+	assert.equal(first.of("DETAIL_COVERAGE", "conversations").length, 0);
+	chats.unshift(chat(11), chat(12));
+	const second = harness({
+		streams: ["conversations"],
+		state: savedState("muse", {
+			messages: first.emitted,
+			prior: {},
+			requested: ["conversations"],
+		}),
+	});
+	await collectMuseWith(second.ctx, gateway, { sessions: 10 });
+	assert.deepEqual(
+		idsOf([second], "conversations"),
+		chats.map((c) => c.session_id),
+	);
+	assert.equal(second.of("DETAIL_COVERAGE", "conversations").length, 1);
+});
+
+test("messages over several runs: more than a page of new messages between runs is never passed over", async () => {
+	const streams = ["conversations", "messages"];
+	let length = 320;
+	const { gateway } = fakeGateway({
+		"chat.history": (p) =>
+			p.session_id === SIDE_CHAT
+				? pagedHistory(length)(p)
+				: historyFor(String(p.session_id)),
+	});
+	const { runs, state } = await runsUntilDone(
+		streams,
+		gateway,
+		{ history: 3 },
+		(run) => {
+			if (run <= 2) length += 120;
+		},
+	);
+	const side = runs.flatMap((h) =>
+		h
+			.records("messages")
+			.filter((r) => r.session_id === SIDE_CHAT)
+			.map((r) => String(r.id)),
+	);
+	assert.equal(new Set(side).size, length);
+	assert.equal(length, 560);
+	assert.ok(runs.length > 3);
+	for (const h of runs.slice(0, -1)) {
+		assert.equal(h.of("DETAIL_GAP", "messages").length, 0);
+		const [coverage] = h.of("DETAIL_COVERAGE", "messages").map(({ m }) => m);
+		assert.ok(coverage);
+		assert.ok(!(coverage.required_keys as string[]).includes(SIDE_CHAT));
+		assert.equal(moreToCome(h, "messages").length, 1);
+		assert.equal(moreToCome(h, "conversations").length, 1);
+	}
+	const saved = state.conversations as Json;
+	assert.equal(saved.open_history, undefined);
+	assert.ok((saved.chats as Json)[SIDE_CHAT]);
+});
+
+test("messages over several runs: an unreadable chat does not stop the long chat from going on", async () => {
+	const { gateway } = fakeGateway({
+		"chat.history": (p) => {
+			if (p.session_id === SIDE_CHAT) return pagedHistory(320)(p);
+			throw new MuseRpcError("not_found", "muse_rpc_failed: not_found");
+		},
+	});
+	const { runs } = await runsUntilDone(["conversations", "messages"], gateway, {
+		history: 3,
+	});
+	assert.equal(new Set(idsOf(runs, "messages")).size, 320);
+	assert.ok(runs[0] && runs[0].of("DETAIL_GAP", "messages").length > 0);
 });

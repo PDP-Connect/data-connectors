@@ -314,16 +314,10 @@
 		},
 		{
 			"dir": "google_calendar",
-			"gaps": [
-				{
-					"detail": "calendars, events listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
-					"name": "coverage",
-					"verdict": "UNKNOWN"
-				}
-			],
+			"gaps": [],
 			"id": "google-calendar",
 			"isKnownScaffold": false,
-			"staticPassed": false,
+			"staticPassed": true,
 			"tier": "development"
 		},
 		{
@@ -863,11 +857,6 @@
 					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
 					"name": "evidence",
 					"verdict": "UNKNOWN"
-				},
-				{
-					"detail": "1 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
-					"name": "coverage",
-					"verdict": "UNKNOWN"
 				}
 			],
 			"id": "strava-browser",
@@ -1020,7 +1009,7 @@
 					"verdict": "UNKNOWN"
 				},
 				{
-					"detail": "6 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"detail": "profile, body, cycles, recoveries, sleeps, workouts listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
 					"name": "coverage",
 					"verdict": "UNKNOWN"
 				}

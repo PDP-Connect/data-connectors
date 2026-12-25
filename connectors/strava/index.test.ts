@@ -386,15 +386,9 @@ test("a second run resumes from the cursor rather than re-reading everything", a
 			// An activity at the cursor's own instant is read again by id, since a
 			// later export may add a different activity with the same start time.
 			const second = await run(dir, {
-				activities: { last_start_time: "2024-06-01T06:00:00Z" },
+				activities: state?.cursor as Record<string, unknown>,
 			});
-			const again = recordsOf(second, "activities");
-			assert.equal(
-				again.length,
-				1,
-				"only the boundary-instant activity repeats",
-			);
-			assert.equal(again[0]?.start_time, "2024-06-01T06:00:00Z");
+			assert.equal(recordsOf(second, "activities").length, 0);
 		},
 	);
 });
@@ -412,7 +406,10 @@ test("incremental import keeps offset siblings and newly added same-instant acti
 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${boundary}\n${later}\n` },
 		async (dir) => {
 			const result = await run(dir, {
-				activities: { last_start_time: "2024-06-01T06:00:00+05:00" },
+				activities: {
+					last_start_time: "2024-06-01T06:00:00+05:00",
+					seen_ids: ["11385479490"],
+				},
 			});
 			const rows = recordsOf(result, "activities");
 			assert.equal(rows.length, 2);
@@ -469,12 +466,12 @@ test("a repaired older activity is imported after an unreadable row holds the cu
 				| { cursor?: typeof previous }
 				| undefined;
 			const resume = state?.cursor ?? previous;
-			assert.deepEqual(resume, previous);
+			assert.equal(resume.last_start_time, previous.last_start_time);
 			await withImportDir(
 				{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
 				async (repaired) => {
 					const retried = await run(repaired, { activities: resume });
-					assert.equal(recordsOf(retried, "activities").length, 2);
+					assert.equal(recordsOf(retried, "activities").length, 1);
 					assert.equal(messagesOf(retried, "SKIP_RESULT").length, 0);
 				},
 			);
@@ -504,7 +501,12 @@ test("a full refresh ignores the cursor, so edits at source can propagate", asyn
 	await withImportDir(
 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
 		async (dir) => {
-			const state = { activities: { last_start_time: "2024-06-01T06:00:00Z" } };
+			const state = {
+				activities: {
+					last_start_time: "2024-06-01T06:00:00Z",
+					seen_ids: ["11385479490"],
+				},
+			};
 			// Incremental: only the activity at the cursor's own instant is read again.
 			assert.equal(recordsOf(await run(dir, state), "activities").length, 1);
 			// Full refresh: the owner is asking for the archive re-read whole,
@@ -533,4 +535,27 @@ test("an empty import directory asks for the archive instead of reporting succes
 		const skips = messagesOf(result, "SKIP_RESULT");
 		assert.equal(skips[0]?.reason, "strava_export_not_recognised");
 	});
+});
+
+test("a replacement export imports an older unique activity and replaying it imports nothing new", async () => {
+	await withImportDir(
+		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
+		async (dir) => {
+			const first = await run(dir, {
+				activities: {
+					last_start_time: "2024-06-01T06:00:00Z",
+					seen_ids: ["11385479491"],
+				},
+			});
+			assert.deepEqual(
+				recordsOf(first, "activities").map((r) => String(r.id)),
+				["11385479490"],
+			);
+			const state = messagesOf(first, "STATE").at(-1) as
+				| { cursor?: Record<string, unknown> }
+				| undefined;
+			const replay = await run(dir, { activities: state?.cursor });
+			assert.equal(recordsOf(replay, "activities").length, 0);
+		},
+	);
 });

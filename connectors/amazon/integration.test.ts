@@ -490,27 +490,6 @@ test("processListOrder: parseable order date returns true and emits the order", 
 	);
 });
 
-test("runYear emits bounded per-year unparseable-date SKIP_RESULT evidence with no raw order ids", () => {
-	const src = readFileSync(AMAZON_INDEX_PATH, "utf8");
-	// The count is accumulated from processListOrder's boolean result.
-	assert.match(src, /unparseableDateCount\+\+/);
-	// One bounded per-year SKIP_RESULT summary, gated on count > 0, count + total only.
-	assert.match(
-		src,
-		/type:\s*"SKIP_RESULT"[\s\S]*?stream:\s*"orders"[\s\S]*?reason:\s*"unparseable_order_date"/,
-	);
-	assert.match(src, /dropped \$\{unparseableDateCount\} order row/);
-	assert.match(src, /with unparseable dates \(of \$\{yearOrderCount\} seen\)/);
-	assert.match(
-		src,
-		/diagnostics:\s*\{\s*dropped:\s*unparseableDateCount,\s*total_seen:\s*yearOrderCount,\s*year,?\s*\}/,
-	);
-	// The summary is tagged to the orders stream for dashboard routing.
-	assert.match(src, /stream:\s*"orders"/);
-	// It must NOT interpolate any raw order identifier.
-	assert.doesNotMatch(src, /unparseable[\s\S]*?\$\{[^}]*orderId[^}]*\}/);
-});
-
 test("collect path does not advance a year cursor after unparseable order-date drops", () => {
 	const src = readFileSync(AMAZON_INDEX_PATH, "utf8");
 	assert.match(
@@ -794,8 +773,12 @@ test("the walk stops at its list-page budget, whatever the clock says, and keeps
 });
 
 /** A fake Your Orders history: `pages[year]` list pages of two orders each,
- *  then an empty page. Serves whatever `startIndex` the walk asks for. */
-function makeOrderHistoryPage(pages: Record<number, number>): {
+ *  then an empty page. Serves whatever `startIndex` the walk asks for. The
+ *  order with the id `undatedId` shows a date that cannot be read. */
+function makeOrderHistoryPage(
+	pages: Record<number, number>,
+	undatedId?: string,
+): {
 	page: Page;
 	fetched: string[];
 } {
@@ -803,7 +786,7 @@ function makeOrderHistoryPage(pages: Record<number, number>): {
 	let html = "";
 	const card = (year: number, pageNo: number, i: number): string =>
 		`<div class="order-card js-order-card"><ul>` +
-		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>March ${String(pageNo + 1)}, ${String(year)}</span></li>` +
+		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>${orderIdFor(year, pageNo, i) === undatedId ? "sometime" : `March ${String(pageNo + 1)}, ${String(year)}`}</span></li>` +
 		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Total</span><span>$10.00</span></li>` +
 		`<li><div class="yohtmlc-order-id"><span class="a-text-caps">Order #</span><span>${orderIdFor(year, pageNo, i)}</span></div></li>` +
 		`</ul></div>`;
@@ -846,7 +829,11 @@ async function runOrdersWalk(
 	page: Page,
 	prior: OrdersStateShape,
 	maxListPages: number,
-): Promise<{ orderIds: string[]; state: OrdersStateShape | undefined }> {
+): Promise<{
+	orderIds: string[];
+	skips: Extract<EmittedMessage, { type: "SKIP_RESULT" }>[];
+	state: OrdersStateShape | undefined;
+}> {
 	const { deps, emitted, protocolMessages } = makeRecordingDeps({
 		emittedAt: "2026-06-01T12:00:00.000Z",
 		skipDetail: true,
@@ -874,6 +861,7 @@ async function runOrdersWalk(
 		orderIds: emitted
 			.filter((r) => r.stream === "orders")
 			.map((r) => String(r.data.id)),
+		skips: protocolMessages.filter((m) => m.type === "SKIP_RESULT"),
 		state: last?.cursor,
 	};
 }
@@ -896,6 +884,24 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 	const statesByRun: OrdersStateShape[] = [];
 	for (let run = 0; run < 10; run += 1) {
 		const result = await runOrdersWalk(page, state, 4);
+		const resumeOf = (from: OrdersStateShape) => JSON.stringify(from.resume);
+		for (const skip of result.skips) {
+			// More to come only when the next run starts at another place.
+			assert.equal(
+				skip.continuation !== undefined,
+				resumeOf(result.state ?? {}) !== resumeOf(state),
+				`run ${String(run)}`,
+			);
+			assert.equal(
+				skip.reason,
+				skip.continuation ? "order_history_deferred" : "amazon_stopped_early",
+			);
+		}
+		assert.equal(
+			new Set(result.orderIds).size,
+			result.orderIds.length,
+			"no order twice in one run",
+		);
 		for (const id of result.orderIds) seen.add(id);
 		state = result.state ?? state;
 		statesByRun.push(state);
@@ -927,6 +933,77 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 		assert.deepEqual(replayState, statesByRun[run], `run ${String(run)}`);
 	}
 	assert.deepEqual(again.fetched, fetched);
+});
+
+// Side by side, because each walk waits between list pages.
+test("one order with an unreadable date does not stop the older years", {
+	concurrency: true,
+}, async (t) => {
+	const cases = [
+		{
+			name: "in a year shorter than one run",
+			pages: { 2026: 2, 2025: 6, 2024: 2, 2023: 1 },
+			undated: orderIdFor(2026, 0, 1),
+			year: "2026",
+		},
+		{
+			// Three pages and the empty page after them are the whole budget.
+			name: "in a year that takes a whole run",
+			pages: { 2026: 3, 2025: 3, 2024: 2, 2023: 1 },
+			undated: orderIdFor(2026, 2, 2),
+			year: "2026",
+		},
+		{
+			name: "in an older year longer than one run",
+			pages: { 2026: 1, 2025: 1, 2024: 6, 2023: 2 },
+			undated: orderIdFor(2024, 1, 1),
+			year: "2024",
+		},
+	];
+	await Promise.all(
+		cases.map(({ name, pages, undated, year }) =>
+			t.test(name, async () => {
+				const { page, fetched } = makeOrderHistoryPage(pages, undated);
+				const expected = Object.entries(pages).flatMap(([y, n]) =>
+					Array.from({ length: n }, (_, p) => [
+						orderIdFor(Number(y), p, 1),
+						orderIdFor(Number(y), p, 2),
+					]).flat(),
+				);
+				const stored = new Set<string>();
+				let state: OrdersStateShape = {};
+				const run = async (from: Page, maxListPages: number) => {
+					const result = await runOrdersWalk(from, state, maxListPages);
+					for (const id of result.orderIds) stored.add(id);
+					// DataConnect saves the position only when every skip of the
+					// stream carries a continuation.
+					if (result.skips.every((skip) => skip.continuation !== undefined)) {
+						state = result.state ?? state;
+					}
+				};
+				for (let i = 0; i < 12 && stored.size < expected.length - 1; i += 1) {
+					await run(page, 4);
+				}
+				assert.deepEqual(
+					expected.filter((id) => !stored.has(id)),
+					[undated],
+					`list pages opened: ${fetched.join(" ")}`,
+				);
+				// The year is not complete, so a later parser can read the order.
+				assert.deepEqual(state.years?.[year], {
+					order_count:
+						2 * (Object.entries(pages).find(([y]) => y === year)?.[1] ?? 0),
+					frozen: false,
+					last_scraped: "",
+					undated_rows: 1,
+				});
+				await run(makeOrderHistoryPage(pages).page, 20);
+				assert.ok(stored.has(undated));
+				assert.ok(state.years?.[year]?.last_scraped);
+				assert.equal(state.years?.[year]?.undated_rows, undefined);
+			}),
+		),
+	);
 });
 
 test("year state uses the run's clock: the run's own year is never frozen", async () => {

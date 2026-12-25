@@ -54,10 +54,15 @@ import {
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import {
+	CONNECTIONS_REQUEST_IDENTITY,
 	GooglePeopleClient,
 	PeopleApiError,
 	PeopleSyncTokenExpiredError,
@@ -91,6 +96,21 @@ function isSyncTokenExpired(error: unknown): boolean {
 	);
 }
 
+/** A saved page token Google no longer accepts. An expired page token can
+ * surface as HTTP 400, and any HTTP 410 from the connections endpoint is
+ * converted to PeopleSyncTokenExpiredError in api.ts, so both shapes count
+ * here; the caller restarts the same walk once without the saved token. */
+function isStalePageToken(error: unknown): boolean {
+	if (isSyncTokenExpired(error)) {
+		return true;
+	}
+	const cause =
+		error instanceof Error && "originalCause" in error
+			? (error as { originalCause?: unknown }).originalCause
+			: error;
+	return cause instanceof PeopleApiError && cause.status === 400;
+}
+
 /**
  * The persisted per-stream cursor this connector writes at the end of a run
  * and reads at the start of the next one.
@@ -109,6 +129,20 @@ export interface PeopleState {
 	readonly fingerprints?: Record<string, string>;
 	readonly sync_token?: string;
 	readonly synced_at?: string;
+	readonly walk_resume?: PeopleWalkResume;
+}
+
+/** Where a page-budget-truncated people walk stopped, persisted so the next
+ * run continues the same walk instead of re-reading its first pages.
+ * `sync_token` is the token the walk was started with (absent for a full
+ * walk): the saved page token is only resumed for that same walk, and
+ * `seen_ids` carries every contact the walk has enumerated so far so
+ * pruning, when the walk finally completes, covers the whole walk. */
+export interface PeopleWalkResume {
+	readonly page_token: string;
+	readonly request_identity: string;
+	readonly seen_ids: readonly string[];
+	readonly sync_token?: string;
 }
 
 export interface GoogleContactsState {
@@ -206,20 +240,29 @@ interface SyncPeopleResult {
 	readonly fullResync: boolean;
 	readonly nextSyncToken: string | null;
 	readonly truncated: boolean;
+	/** The page token to resume from when the walk was truncated. */
+	readonly resumePageToken: string | null;
+	/** Whether this walk continued a saved walk from an earlier run. */
+	readonly resumed: boolean;
+	/** Every contact this walk has enumerated, across all its segments. */
+	readonly seenIds: readonly string[];
 }
 
 async function syncPeoplePages(args: {
 	readonly client: PeopleClientLike;
 	readonly ctx: CollectContext;
 	readonly cursor: FingerprintCursor;
+	readonly resume?: PeopleWalkResume | undefined;
 	readonly maxPages: number;
 	readonly syncToken: string | undefined;
 }): Promise<SyncPeopleResult> {
-	const { client, ctx, cursor, maxPages, syncToken } = args;
+	const { client, ctx, cursor, maxPages, resume, syncToken } = args;
 	let pageToken: string | undefined;
 	let nextSyncToken: string | null = null;
 	let considered = 0;
 	let covered = 0;
+	pageToken = resume?.page_token;
+	const seenIds = new Set<string>(resume?.seen_ids ?? []);
 	const walk = await walkPagesWithCeiling({
 		maxPages,
 		fetchPage: async (pageNumber) => {
@@ -239,6 +282,7 @@ async function syncPeoplePages(args: {
 				},
 			);
 			for (const person of page.value.people) {
+				seenIds.add(person.resourceName);
 				const record = personRecord(person);
 				considered += 1;
 				// The runtime drops a record that fails its shape check (it emits a
@@ -261,9 +305,12 @@ async function syncPeoplePages(args: {
 	return {
 		fullResync: !(syncToken || walk.truncated),
 		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
-		considered: considered + (walk.truncated ? 1 : 0),
+		considered,
 		covered,
 		truncated: walk.truncated,
+		resumePageToken: walk.truncated ? (pageToken ?? null) : null,
+		resumed: Boolean(resume),
+		seenIds: [...seenIds],
 	};
 }
 
@@ -292,10 +339,61 @@ async function syncPeopleWithFallback(args: {
 			},
 		);
 	}
+	// Resume only the exact walk the saved page token belongs to: same
+	// request identity and same sync token it was started with. A stale or
+	// expired sync token therefore discards the saved page token too, and
+	// the walk restarts honestly from the beginning.
+	const savedResume = priorState?.walk_resume;
+	const resume =
+		savedResume?.page_token &&
+		savedResume.request_identity === CONNECTIONS_REQUEST_IDENTITY &&
+		(savedResume.sync_token ?? undefined) === syncToken
+			? savedResume
+			: undefined;
+	if (resume) {
+		await ctx.progress(
+			"Continuing your Google Contacts where the last run left off.",
+			{ stream: "people" },
+		);
+	}
 	try {
-		return await syncPeoplePages({ client, ctx, cursor, maxPages, syncToken });
+		return await syncPeoplePages({
+			client,
+			ctx,
+			cursor,
+			maxPages,
+			resume,
+			syncToken,
+		});
 	} catch (error) {
-		if (!isSyncTokenExpired(error)) {
+		if (resume && isStalePageToken(error)) {
+			// Google rejected the saved page token: restart the same walk once
+			// without it. Contacts already emitted are fingerprint-suppressed
+			// on the restart, and its seen set starts fresh, so pruning still
+			// waits for one complete walk.
+			connectorDiagnostic("google_contacts", "page_token_rejected", {
+				action: "restart_walk",
+				stream: "people",
+			});
+			await ctx.progress(
+				"Starting your Google Contacts again from the beginning.",
+				{ stream: "people" },
+			);
+			try {
+				return await syncPeoplePages({
+					client,
+					ctx,
+					cursor,
+					maxPages,
+					syncToken,
+				});
+			} catch (restartError) {
+				if (!(syncToken && isSyncTokenExpired(restartError))) {
+					throw restartError;
+				}
+				// The sync token itself expired: fall through to the full resync.
+			}
+		} else if (!isSyncTokenExpired(error)) {
 			throw error;
 		}
 		connectorDiagnostic("google_contacts", "sync_token_rejected", {
@@ -366,7 +464,11 @@ export async function collectGoogleContacts(
 	const client = options.clientFactory
 		? options.clientFactory(accessToken)
 		: new GooglePeopleClient({ accessToken });
-	const state = (ctx.state as GoogleContactsState) ?? {};
+	// A full refresh reads every contact again, from the first page.
+	const state: GoogleContactsState =
+		ctx.collectionMode === "full_refresh"
+			? {}
+			: ((ctx.state as GoogleContactsState) ?? {});
 
 	let groups: ContactGroup[] | undefined;
 	if (wantsGroups) {
@@ -435,20 +537,55 @@ export async function collectGoogleContacts(
 	// A syncToken response is a PARTIAL delta; only a full resync (no
 	// syncToken, or the fallback path) may prune stale fingerprints — matching
 	// the Calendar connector's identical rule.
-	if (result.fullResync) {
+	// A resumed full walk enumerated its earlier segments in previous runs,
+	// so pruning covers the union of every segment’s seen ids; a partial
+	// (truncated or incremental) walk never prunes.
+	if (result.fullResync && !result.resumed) {
 		peopleCursor.dropUnseenIds();
 	}
+	const walkSeenIds = new Set(result.seenIds);
+	const peopleFingerprints =
+		result.fullResync && result.resumed
+			? Object.fromEntries(
+					Object.entries(peopleCursor.toState()).filter(([id]) =>
+						walkSeenIds.has(id),
+					),
+				)
+			: peopleCursor.toState();
 	if (result.truncated) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "people",
-			reason: "older_pages_deferred_page_budget",
-			// The ceiling reported here is the one actually enforced, not the module
-			// default — otherwise a lowered cap would disclose a limit the walk
-			// never applied.
-			message: `Google Contacts stopped at the ${String(maxPages)}-page limit with more people listed`,
-			diagnostics: { page_limit: maxPages, unread_pages: 1 },
-		});
+		const message =
+			"Some of your Google Contacts are still waiting to be read and will be picked up on the next run.";
+		// The ceiling reported here is the one actually enforced, not the module
+		// default — otherwise a lowered cap would disclose a limit the walk
+		// never applied.
+		const diagnostics = { page_limit: maxPages };
+		// A contact that failed its shape check was not stored, so a run with one
+		// is not simply cut short.
+		await ctx.emit(
+			result.resumePageToken &&
+				result.covered === result.considered &&
+				placeMoved(
+					state.people?.walk_resume?.page_token,
+					result.resumePageToken,
+				)
+				? moreToCome({
+						stream: "people",
+						reason: "older_pages_deferred",
+						message,
+						boundary: "contacts",
+						positionSaved: true,
+						read: result.considered,
+						diagnostics,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream: "people",
+						reason: "older_pages_deferred",
+						message,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+						diagnostics,
+					},
+		);
 	}
 	const nextPeopleState: PeopleState = {
 		...(result.nextSyncToken
@@ -462,7 +599,22 @@ export async function collectGoogleContacts(
 						: { synced_at: new Date(now()).toISOString() }),
 				}
 			: {}),
-		fingerprints: peopleCursor.toState(),
+		fingerprints: peopleFingerprints,
+		// Persist where a truncated walk stopped so the next run resumes it;
+		// the sync token above only advances on the terminal page, and a
+		// completed walk carries no resume state.
+		...(result.truncated && result.resumePageToken
+			? {
+					walk_resume: {
+						page_token: result.resumePageToken,
+						request_identity: CONNECTIONS_REQUEST_IDENTITY,
+						seen_ids: result.seenIds,
+						...(result.nextSyncToken
+							? { sync_token: result.nextSyncToken }
+							: {}),
+					},
+				}
+			: {}),
 	};
 	await ctx.emit({ type: "STATE", stream: "people", cursor: nextPeopleState });
 

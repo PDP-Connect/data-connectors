@@ -79,6 +79,10 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	API_BASE,
@@ -113,6 +117,90 @@ async function reportVenmoStreamFailure(
 export const MAX_FRIENDS_PAGES = 200;
 export const MAX_TRANSACTION_PAGES = 400;
 const HEAD_REFRESH_PAGES_WITH_PENDING_WORK = 100;
+// Friends mirror transactions: with saved positions pending, only this many
+// pages refresh the head so the rest of the per-run budget advances the
+// unread tail instead of re-walking the same first pages every run.
+const FRIENDS_HEAD_REFRESH_PAGES = 50;
+
+/**
+ * An unread stretch of the friends list, in offset terms: read from
+ * `start_offset` until `end_offset` (exclusive), or until the terminal empty
+ * page when `end_offset` is null. `overlap` is the length of the last page
+ * read before this position was saved; resuming one page early absorbs
+ * friends added at the head (which shift every later offset) and the
+ * id/fingerprint dedupe makes the re-read harmless.
+ */
+export interface FriendsSavedInterval {
+	start_offset: number;
+	end_offset: number | null;
+	overlap: number;
+}
+
+export interface FetchFriendsOptions {
+	/** Per-run page budget; a seam so tests can lower the cap. */
+	maxPages?: number | undefined;
+	savedIntervals?: FriendsSavedInterval[] | undefined;
+}
+
+function normalizeFriendsIntervals(
+	intervals: FriendsSavedInterval[],
+): FriendsSavedInterval[] {
+	const sorted = intervals
+		.filter(
+			(interval) =>
+				Number.isInteger(interval.start_offset) &&
+				interval.start_offset >= 0 &&
+				(interval.end_offset === null ||
+					(Number.isInteger(interval.end_offset) &&
+						interval.end_offset > interval.start_offset)),
+		)
+		.map((interval) => ({
+			start_offset: interval.start_offset,
+			end_offset: interval.end_offset,
+			overlap:
+				Number.isInteger(interval.overlap) && interval.overlap > 0
+					? interval.overlap
+					: 0,
+		}))
+		.sort((a, b) => a.start_offset - b.start_offset);
+	const merged: FriendsSavedInterval[] = [];
+	// Touching intervals stay separate: a bounded head gap ending where
+	// the open-ended tail begins must not merge into it, or the merged
+	// interval resumes near the gap start every run and the tail never
+	// advances past the head refresh.
+	for (const interval of sorted) {
+		const last = merged.at(-1);
+		if (
+			last &&
+			(last.end_offset === null || interval.start_offset < last.end_offset)
+		) {
+			if (last.end_offset !== null) {
+				last.end_offset =
+					interval.end_offset === null
+						? null
+						: Math.max(last.end_offset, interval.end_offset);
+			}
+			last.overlap = Math.max(last.overlap, interval.overlap);
+		} else {
+			merged.push({ ...interval });
+		}
+	}
+	return merged;
+}
+
+function parseFriendsIntervals(state: unknown): FriendsSavedInterval[] {
+	if (!state || typeof state !== "object" || Array.isArray(state)) return [];
+	const raw = (state as { friends_intervals?: unknown }).friends_intervals;
+	if (!Array.isArray(raw)) return [];
+	return normalizeFriendsIntervals(
+		raw.filter(
+			(interval): interval is FriendsSavedInterval =>
+				interval !== null &&
+				typeof interval === "object" &&
+				!Array.isArray(interval),
+		),
+	);
+}
 const MAX_HEAD_GAPS = 4;
 // Refresh mutable records independently of the unfinished history position.
 const MUTABLE_REFRESH_PAGES = 2;
@@ -379,24 +467,41 @@ export async function fetchAllFriends(
 	ownerId: string,
 	progress: VenmoProgress,
 	delay: (ms: number) => Promise<void> = politeDelay,
+	options: FetchFriendsOptions = {},
 ): Promise<{
 	friends: VenmoUser[];
 	truncated: boolean;
 	no_progress: boolean;
+	saved_intervals: FriendsSavedInterval[];
 }> {
+	const budget = Math.max(1, Math.floor(options.maxPages ?? MAX_FRIENDS_PAGES));
 	const all: VenmoUser[] = [];
 	const seenIds = new Set<string>();
 	const seenPages = new Set<string>();
 	let noProgress = false;
-	let offset = 0;
-	const walk = await walkPagesWithCeiling({
-		maxPages: MAX_FRIENDS_PAGES,
-		fetchPage: async (pageNumber) => {
-			const pageIndex = pageNumber - 1;
+	let pagesFetched = 0;
+
+	// Read one offset interval within a page limit. `exhausted` means the
+	// interval is fully read: the terminal empty page, or reaching its end.
+	const walkInterval = async (
+		startOffset: number,
+		endOffset: number | null,
+		pageLimit: number,
+		allowFirstPageRepeat = false,
+	): Promise<{
+		nextOffset: number;
+		exhausted: boolean;
+		terminal: boolean;
+		lastPageLength: number;
+	}> => {
+		let offset = startOffset;
+		let lastPageLength = 0;
+		let pages = 0;
+		while (pages < pageLimit) {
 			await progress("Fetching Venmo friends page", {
 				stream: "friends",
 				phase: "fetch",
-				offset_ordinal: pageIndex,
+				offset_ordinal: pagesFetched,
 			});
 			const { status, body } = await fetchPath(`/users/${ownerId}/friends`, {
 				limit: String(FRIENDS_PAGE_SIZE),
@@ -404,6 +509,8 @@ export async function fetchAllFriends(
 			});
 			assertVenmoOk(status, body, "/users/{id}/friends");
 			const batch = parseVenmoInventory<VenmoUser>(body, "/users/{id}/friends");
+			pages += 1;
+			pagesFetched += 1;
 			for (const friend of batch) {
 				if (!seenIds.has(friend.id)) {
 					seenIds.add(friend.id);
@@ -416,29 +523,167 @@ export async function fetchAllFriends(
 				item_count: batch.length,
 				total_seen: all.length,
 			});
-			// EXIT A — an empty page proves the offset walk is exhausted. A short
-			// non-empty page is not terminal: Venmo can return fewer than `limit`
-			// rows while more rows remain.
+			// An empty page proves the offset walk is exhausted. A short
+			// non-empty page is not terminal: Venmo can return fewer than
+			// `limit` rows while more rows remain.
 			if (batch.length === 0) {
-				return false;
+				return {
+					nextOffset: offset,
+					exhausted: true,
+					terminal: true,
+					lastPageLength,
+				};
 			}
-			// A page whose id set (in any order) was already returned means the
-			// provider repeated an earlier page; advancing would only burn the
-			// page budget. A different page made only of seen ids is an
-			// overlap, so keep walking. Returning false stops the walk without
-			// the ceiling flag, so carry the incomplete result out as no_progress.
-			const pageKey = JSON.stringify([...new Set(batch.map((friend) => friend.id))].sort());
-			if (seenPages.has(pageKey)) {
+			// A page whose id set (in any order) was already returned means
+			// the provider repeated an earlier page; advancing would only
+			// burn the page budget. Keep the saved position at this offset
+			// so a later run retries it. A different page made only of seen
+			// ids is an overlap, so keep walking. The first page of a resumed
+			// interval is the deliberate one-page overlap, so it may repeat a
+			// page already read this run (e.g. during the head refresh).
+			const pageKey = JSON.stringify(
+				[...new Set(batch.map((friend) => friend.id))].sort(),
+			);
+			if (seenPages.has(pageKey) && !(allowFirstPageRepeat && pages === 1)) {
 				noProgress = true;
-				return false;
+				return {
+					nextOffset: offset,
+					exhausted: false,
+					terminal: false,
+					lastPageLength,
+				};
 			}
 			seenPages.add(pageKey);
+			lastPageLength = batch.length;
 			offset += batch.length;
-			await delay(PAGE_DELAY_MS);
-			return true;
-		},
-	});
-	return { friends: all, truncated: walk.truncated, no_progress: noProgress };
+			if (endOffset !== null && offset >= endOffset) {
+				return {
+					nextOffset: offset,
+					exhausted: true,
+					terminal: false,
+					lastPageLength,
+				};
+			}
+			if (pages < pageLimit) {
+				await delay(PAGE_DELAY_MS);
+			}
+		}
+		return {
+			nextOffset: offset,
+			exhausted: false,
+			terminal: false,
+			lastPageLength,
+		};
+	};
+
+	const saved = normalizeFriendsIntervals(options.savedIntervals ?? []);
+	let intervals: FriendsSavedInterval[] = [];
+
+	if (saved.length === 0) {
+		const head = await walkInterval(0, null, budget);
+		if (!head.exhausted) {
+			intervals = [
+				{
+					start_offset: head.nextOffset,
+					end_offset: null,
+					overlap: head.lastPageLength,
+				},
+			];
+		}
+	} else {
+		// Refresh the head first so newly added friends still arrive, but
+		// reserve most of the budget for the saved positions.
+		let headLimit = Math.min(
+			FRIENDS_HEAD_REFRESH_PAGES,
+			Math.max(1, Math.ceil(budget / 4)),
+		);
+		if (budget > 1) headLimit = Math.min(headLimit, budget - 1);
+		const firstSaved = saved[0] as FriendsSavedInterval;
+		const head = await walkInterval(0, firstSaved.start_offset, headLimit);
+		if (head.terminal) {
+			// The list now ends before the first saved position, so every
+			// saved interval is past the end and the walk is complete.
+			return {
+				friends: all,
+				truncated: false,
+				no_progress: noProgress,
+				saved_intervals: [],
+			};
+		}
+		intervals = saved.map((interval) => ({ ...interval }));
+		// Only an open-ended tail gets a new head gap. A bounded first
+		// interval is already such a gap; recreating one in front of it
+		// on every run (the head refresh cannot reach its start) would
+		// reset its progress and keep the stream incomplete forever.
+		if (!head.exhausted && !noProgress && firstSaved.end_offset === null) {
+			// New friends outran the head refresh: save the unread stretch
+			// between the head and the first saved position as a gap, the
+			// same way transactions save a head gap.
+			intervals.unshift({
+				start_offset: head.nextOffset,
+				end_offset: firstSaved.start_offset,
+				overlap: head.lastPageLength,
+			});
+			intervals = normalizeFriendsIntervals(intervals);
+		}
+		// Advance saved positions oldest-tail first, so a burst at the head
+		// cannot starve the unread tail forever.
+		// The offset range the previous walk in this loop read in one
+		// unbroken run; a bounded gap that range already covers is done.
+		let readRange: { from: number; to: number } | null = null;
+		for (
+			let index = intervals.length - 1;
+			index >= 0 && pagesFetched < budget && !noProgress;
+			index -= 1
+		) {
+			const interval = intervals[index] as FriendsSavedInterval;
+			if (
+				readRange &&
+				interval.end_offset !== null &&
+				readRange.from <= interval.start_offset &&
+				readRange.to >= interval.end_offset
+			) {
+				intervals.splice(index, 1);
+				continue;
+			}
+			const resumeOffset = Math.max(
+				0,
+				interval.start_offset - interval.overlap,
+			);
+			const walked = await walkInterval(
+				resumeOffset,
+				interval.end_offset,
+				budget - pagesFetched,
+				true,
+			);
+			readRange = { from: resumeOffset, to: walked.nextOffset };
+			if (walked.terminal) {
+				// The terminal empty page closes this interval and anything
+				// saved past it.
+				intervals = intervals.slice(0, index);
+			} else if (walked.exhausted) {
+				intervals.splice(index, 1);
+			} else {
+				interval.start_offset = walked.nextOffset;
+				interval.overlap =
+					walked.lastPageLength > 0 ? walked.lastPageLength : interval.overlap;
+				if (
+					interval.end_offset !== null &&
+					interval.start_offset >= interval.end_offset
+				) {
+					intervals.splice(index, 1);
+				}
+			}
+		}
+		intervals = normalizeFriendsIntervals(intervals);
+	}
+
+	return {
+		friends: all,
+		truncated: intervals.length > 0,
+		no_progress: noProgress,
+		saved_intervals: intervals,
+	};
 }
 
 export async function fetchTransactionsPage(
@@ -970,14 +1215,21 @@ async function collectFriends(
 	ownerId: string,
 	progress: VenmoProgress,
 	delay: (ms: number) => Promise<void>,
+	maxFriendsPages?: number,
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
-	const { friends, truncated, no_progress } = await fetchAllFriends(
-		fetchPath,
-		ownerId,
-		progress,
-		delay,
-	);
+	// Offsets count in one account's friends list only.
+	const priorOwner = (ctx.state.friends as { owner_id?: unknown } | undefined)
+		?.owner_id;
+	const savedIntervals =
+		priorOwner === undefined || priorOwner === ownerId
+			? parseFriendsIntervals(ctx.state.friends)
+			: [];
+	const { friends, truncated, no_progress, saved_intervals } =
+		await fetchAllFriends(fetchPath, ownerId, progress, delay, {
+			maxPages: maxFriendsPages,
+			savedIntervals,
+		});
 	const cursor = openFingerprintCursor(ctx.state.friends, {
 		excludeFromFingerprint: [],
 	});
@@ -1000,51 +1252,74 @@ async function collectFriends(
 		await reportVenmoStreamFailure(
 			ctx,
 			"friends",
-			"Venmo returned incomplete or invalid friend snapshots; retry this inventory",
+			"Some of your Venmo friends could not be read completely and will be retried on the next sync.",
 			{ retryable: true },
 		);
 	}
 	const incomplete = truncated || no_progress;
-	if (!incomplete && !rejected) {
+	// A sync that finished a list from a saved place did not read all of it.
+	if (!incomplete && !rejected && savedIntervals.length === 0) {
 		cursor.dropUnseenIds();
 	}
-	const priorCursor = ctx.state.friends;
-	const priorFingerprints =
-		priorCursor &&
-		typeof priorCursor === "object" &&
-		!Array.isArray(priorCursor)
-			? (priorCursor as { fingerprints?: unknown }).fingerprints
-			: undefined;
-	const fingerprints =
-		(incomplete || rejected) &&
-		priorFingerprints &&
-		typeof priorFingerprints === "object" &&
-		!Array.isArray(priorFingerprints)
-			? (priorFingerprints as Record<string, string>)
-			: cursor.toState();
-	if (truncated) {
-		await reportVenmoStreamFailure(
-			ctx,
-			"friends",
-			`Venmo friends stopped at the ${MAX_FRIENDS_PAGES}-page limit with unread history`,
-			{ retryable: false },
+	// Carry prior fingerprints forward and add this run's, so friends read
+	// before the budget ran out are not re-emitted while the tail resumes.
+	const fingerprints = cursor.toState();
+	const stillCollecting =
+		"Some of your Venmo friends are still being collected and will continue on the next sync.";
+	// Only the page budget is left: every friend read is stored or unchanged.
+	const moreIsSaved =
+		truncated &&
+		!no_progress &&
+		!rejected &&
+		covered === friends.length &&
+		saved_intervals.length > 0 &&
+		placeMoved(savedIntervals, saved_intervals);
+	if (moreIsSaved) {
+		// Saved positions let the next sync resume the unread tail while still
+		// refreshing the head.
+		await emit(
+			moreToCome({
+				stream: "friends",
+				reason: "friends_page_budget_deferred",
+				message: stillCollecting,
+				boundary: "friends",
+				positionSaved: true,
+				read: friends.length,
+			}),
 		);
+	} else if (truncated && !no_progress) {
+		await reportVenmoStreamFailure(ctx, "friends", stillCollecting, {
+			retryable: true,
+		});
 	} else if (no_progress) {
 		await reportVenmoStreamFailure(
 			ctx,
 			"friends",
-			"Venmo friends repeated an earlier page, so the friends list is incomplete; retry this inventory",
+			"Your Venmo friends list could not be read completely and will be retried on the next sync.",
 			{ retryable: true },
 		);
 	}
-	await emit({ type: "STATE", stream: "friends", cursor: { fingerprints } });
+	await emit({
+		type: "STATE",
+		stream: "friends",
+		cursor: {
+			fingerprints,
+			...(saved_intervals.length > 0
+				? {
+						version: 2,
+						owner_id: ownerId,
+						friends_intervals: saved_intervals,
+					}
+				: {}),
+		},
+	});
 	await emit(
 		buildDetailCoverageMessage({
 			stream: "friends",
 			stateStream: "friends",
 			requiredKeys: [],
 			hydratedKeys: [],
-			considered: friends.length + (incomplete ? 1 : 0),
+			considered: friends.length + (incomplete && !moreIsSaved ? 1 : 0),
 			covered,
 		}),
 	);
@@ -1052,12 +1327,19 @@ async function collectFriends(
 
 /** Exported for integration tests — the full collect() body against an injected page fetch. */
 export async function collectAllStreams(
-	ctx: BrowserCollectContext,
+	givenCtx: BrowserCollectContext,
 	fetchPath: VenmoPageFetch,
 	ownerId: string,
 	account: VenmoUser | null,
 	delay: (ms: number) => Promise<void> = politeDelay,
+	// Test seam: lower the friends per-run page budget.
+	maxFriendsPages?: number,
 ): Promise<void> {
+	// A full refresh reads every stream from the top.
+	const ctx =
+		givenCtx.collectionMode === "full_refresh"
+			? { ...givenCtx, state: {} }
+			: givenCtx;
 	const { emit, requested } = ctx;
 	const progress = ctx.progress as VenmoProgress;
 
@@ -1066,7 +1348,14 @@ export async function collectAllStreams(
 	}
 
 	if (requested.has("friends")) {
-		await collectFriends(ctx, fetchPath, ownerId, progress, delay);
+		await collectFriends(
+			ctx,
+			fetchPath,
+			ownerId,
+			progress,
+			delay,
+			maxFriendsPages,
+		);
 	}
 
 	if (requested.has("transactions")) {

@@ -161,6 +161,8 @@ interface SiteOptions {
 	projectEcho?: boolean;
 	/** /shared_conversations answers 500 (is_shared becomes null). */
 	sharesDown?: boolean;
+	/** Shared conversation ids, paged by offset like the real listing. */
+	shared?: string[];
 }
 
 function listRoute(opts: SiteOptions): Route {
@@ -216,20 +218,21 @@ function siteRoutes(opts: SiteOptions = {}): Record<string, Route> {
 				? json(detailFor(id))
 				: json({ detail: "CANARY not found" }, 404);
 		},
-		"/shared_conversations": () =>
-			opts.sharesDown
-				? json({ detail: "down" }, 500)
-				: json({
-						items: [
-							{
-								id: "share-CANARY",
-								conversation_id: CANARY_ID,
-								title: "CANARY share title",
-								share_url: "https://chatgpt.com/share/CANARY",
-							},
-						],
-						total: 1,
-					}),
+		"/shared_conversations": (_init, url) => {
+			if (opts.sharesDown) return json({ detail: "down" }, 500);
+			const offset = Number(url.searchParams.get("offset") ?? 0);
+			const limit = Number(url.searchParams.get("limit") ?? 100);
+			const ids = opts.shared ?? [CANARY_ID];
+			return json({
+				items: ids.slice(offset, offset + limit).map((id) => ({
+					id: "share-CANARY",
+					conversation_id: id,
+					title: "CANARY share title",
+					share_url: "https://chatgpt.com/share/CANARY",
+				})),
+				total: ids.length,
+			});
+		},
 		"/me": () => json(ENDPOINTS.me),
 		"/accounts/check/v4-2023-04-27": () => json(ACCOUNTS_CHECK),
 		"/settings/beta_features": () => json(ENDPOINTS.beta_features),
@@ -1249,13 +1252,127 @@ test("a failed list page withholds the summary and marks it partial", async () =
 			(m as { stream?: string }).stream,
 			(m as { reason?: string }).reason,
 		]),
-		[["usage_summary", "conversation_list_unstable"]],
+		[["usage_summary", "usage_list_deferred"]],
 	);
-	// No STATE is written for a withheld summary.
+	// A retry preserves the last trusted state, not a partial ordinal prefix.
+	assert.equal(usageStateCursor(harness).usage_resume, undefined);
+});
+
+/** The usage_summary STATE cursor a run emitted, for feeding the next run. */
+function usageStateCursor(
+	h: ReturnType<typeof makeRecordingEmit>,
+): Record<string, unknown> {
+	const states = h.protocolMessages.filter(
+		(m) => m.type === "STATE" && m.stream === "usage_summary",
+	);
+	const cursor = (states.at(-1) as { cursor?: unknown } | undefined)?.cursor;
+	assert.ok(typeof cursor === "object" && cursor !== null, "STATE cursor");
+	return cursor as Record<string, unknown>;
+}
+
+test("a capped usage list remains incomplete until a fresh walk covers it", async () => {
+	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
+	const first = runHarness(["usage_summary"], {
+		site: { conversations: many(30_100) },
+	});
+	await first.run();
+	// Reported incomplete, never silently cut or certified complete.
+	assert.equal(records(first.harness, "usage_summary").length, 0);
+	const skips = first.harness.protocolMessages.filter(
+		(m) => m.type === "SKIP_RESULT",
+	);
+	assert.deepEqual(
+		skips.map((m) => (m as { reason?: string }).reason),
+		["usage_list_deferred"],
+	);
 	assert.equal(
-		harness.protocolMessages.filter((m) => m.type === "STATE").length,
+		first.harness.protocolMessages.filter((m) => m.type === "DETAIL_COVERAGE")
+			.length,
 		0,
 	);
+	assert.equal(usageStateCursor(first.harness).usage_resume, undefined);
+
+	// A smaller current list can finish entirely within the existing budget.
+	const second = runHarness(["usage_summary"], {
+		site: {
+			conversations: [
+				rawListItem(0, { id: rawConvId(40_000) }),
+				...many(29_800),
+			],
+		},
+		state: { usage_summary: usageStateCursor(first.harness) },
+	});
+	await second.run();
+	const [summary] = records(second.harness, "usage_summary");
+	assert.ok(summary);
+	assert.equal(sub(summary, "totals").conversations, 29_801);
+	assert.equal(sub(summary, "coverage").listing_complete, true);
+	assert.equal(usageStateCursor(second.harness).usage_resume, undefined);
+	assert.equal(
+		second.harness.protocolMessages.filter((m) => m.type === "DETAIL_COVERAGE")
+			.length,
+		1,
+	);
+});
+
+test("a deleted middle conversation in a legacy resume contributes no stale usage", async () => {
+	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
+	const before = many(401);
+	const removed = 150;
+	const after = before.filter((_, index) => index !== removed);
+	const savedPrefix = before.slice(0, 300).map((row, index) => ({
+		id: row.id,
+		is_temporary_chat: index === removed,
+	}));
+	const next = runHarness(["usage_summary"], {
+		site: { conversations: after },
+		state: {
+			usage_summary: {
+				usage_resume: { main: { next_page: 3, items: savedPrefix } },
+			},
+		},
+	});
+	await next.run();
+	const [summary] = records(next.harness, "usage_summary");
+	assert.ok(summary);
+	assert.equal(sub(summary, "totals").conversations, 400);
+	assert.equal(sub(summary, "totals").temporary_conversations, 0);
+	assert.equal(sub(summary, "coverage").listing_complete, true);
+	assert.equal(usageStateCursor(next.harness).usage_resume, undefined);
+});
+
+test("a capped shared list remains incomplete until it fits a fresh walk", async () => {
+	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
+	const shared = Array.from({ length: 5_100 }, (_, i) => rawConvId(i));
+	const first = runHarness(["usage_summary"], {
+		site: { conversations: many(5_100), shared },
+	});
+	await first.run();
+	// Incomplete and uncertified while shares remain unread: no summary
+	// claiming a full scan with the shared count unknown.
+	assert.equal(records(first.harness, "usage_summary").length, 0);
+	assert.equal(
+		first.harness.protocolMessages.filter((m) => m.type === "DETAIL_COVERAGE")
+			.length,
+		0,
+	);
+	assert.equal(usageStateCursor(first.harness).usage_resume, undefined);
+
+	// The current shared list has shrunk enough to finish within its budget.
+	const second = runHarness(["usage_summary"], {
+		site: {
+			conversations: [rawListItem(0, { id: rawConvId(6_000) }), ...many(5_100)],
+			shared: [rawConvId(6_000), ...shared.slice(0, 4_900)],
+		},
+		state: { usage_summary: usageStateCursor(first.harness) },
+	});
+	await second.run();
+	const [summary] = records(second.harness, "usage_summary");
+	assert.ok(summary);
+	assert.equal(sub(summary, "totals").conversations, 5_101);
+	assert.equal(sub(summary, "totals").shared, 4_901);
+	assert.equal(sub(summary, "coverage").listing_complete, true);
+	assert.equal(usageStateCursor(second.harness).usage_resume, undefined);
 });
 
 test("an unserved batch endpoint falls back to single reads", async () => {
@@ -1379,17 +1496,21 @@ test("one failing profile endpoint leaves its fields null and names it, the rest
 	assert.equal(p.billing_currency, "USD");
 	assert.equal(p.project_count, 2);
 	const profileSkip = harness.protocolMessages.find(
-		(message) => message.type === "SKIP_RESULT" && message.stream === "account_profile",
+		(message) =>
+			message.type === "SKIP_RESULT" && message.stream === "account_profile",
 	);
 	assert.ok(profileSkip?.type === "SKIP_RESULT");
 	const hint = profileSkip.recovery_hint;
 	assert.ok(hint && typeof hint === "object");
 	assert.equal(hint.retryable, true);
-	assert.equal(harness.protocolMessages.some(
-		(message) =>
-			(message.type === "STATE" || message.type === "DETAIL_COVERAGE") &&
-			message.stream === "account_profile",
-	), false);
+	assert.equal(
+		harness.protocolMessages.some(
+			(message) =>
+				(message.type === "STATE" || message.type === "DETAIL_COVERAGE") &&
+				message.stream === "account_profile",
+		),
+		false,
+	);
 	assertNoLeak(harness.protocolMessages, "protocol messages");
 });
 
@@ -2087,7 +2208,11 @@ test("usage sidebar cursor cycle stops and remains partial", async () => {
 type ProgressPagerTarget = "project" | "sidebar" | "tasks";
 function progressPagerHarness(
 	target: ProgressPagerTarget,
-	pageAt: (page: number) => { ids: number[]; has_more: boolean; cursor?: string },
+	pageAt: (page: number) => {
+		ids: number[];
+		has_more: boolean;
+		cursor?: string;
+	},
 	maxPages: number,
 	options: { profileOnly?: boolean; wallClockAfter?: number } = {},
 ) {
@@ -2101,54 +2226,118 @@ function progressPagerHarness(
 			const isSidebar = url.pathname === "/gizmos/snorlax/sidebar";
 			const isProject = url.pathname === "/gizmos/g-p-Progress/conversations";
 			const isTasks = url.pathname === "/tasks";
-			const selected = target === "sidebar" ? isSidebar : target === "project" ? isProject : isTasks;
+			const selected =
+				target === "sidebar"
+					? isSidebar
+					: target === "project"
+						? isProject
+						: isTasks;
 			if (selected) {
 				assert.ok(++pages <= maxPages, "fresh-cursor non-progress must stop");
 				const page = pageAt(pages - 1);
-				const body = target === "project"
-					? { items: page.ids.map((id) => listItem(rawConvId(id))) }
-					: target === "sidebar"
-						? { item_count: page.ids.length, file_count: 0, project_ids: page.ids.map((id) => "g-p-Progress" + id) }
-						: { task_count: page.ids.length, task_keys: page.ids.map((id) => `task${id}`), by_status: {} };
-				return Promise.resolve({ status: 200, json: { ...body, has_more: page.has_more, ...(page.cursor === undefined ? {} : { cursor: page.cursor }) } });
+				const body =
+					target === "project"
+						? { items: page.ids.map((id) => listItem(rawConvId(id))) }
+						: target === "sidebar"
+							? {
+									item_count: page.ids.length,
+									file_count: 0,
+									project_ids: page.ids.map((id) => `g-p-Progress${id}`),
+								}
+							: {
+									task_count: page.ids.length,
+									task_keys: page.ids.map((id) => `task${id}`),
+									by_status: {},
+								};
+				return Promise.resolve({
+					status: 200,
+					json: {
+						...body,
+						has_more: page.has_more,
+						...(page.cursor === undefined ? {} : { cursor: page.cursor }),
+					},
+				});
 			}
-			if (isSidebar) return Promise.resolve({ status: 200, json: {
-				item_count: target === "project" ? 1 : 0, file_count: 0,
-				project_ids: target === "project" ? ["g-p-Progress"] : [], has_more: false,
-			} });
+			if (isSidebar)
+				return Promise.resolve({
+					status: 200,
+					json: {
+						item_count: target === "project" ? 1 : 0,
+						file_count: 0,
+						project_ids: target === "project" ? ["g-p-Progress"] : [],
+						has_more: false,
+					},
+				});
 			return fake.api.fetch(path, opts);
 		},
 	};
 	const deps: StreamDeps = {
-		api, emit: harness.emit, emitRecord: harness.emitRecord,
+		api,
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
 		progress: () => Promise.resolve(),
-		requested: new Map((options.profileOnly ? ["account_profile"] : ["account_profile", "usage_summary"]).map((name) => [name, { name }])),
-		...(options.wallClockAfter === undefined ? {} : { runBudget: {
-			reason: () => pages >= options.wallClockAfter! ? "max_wall_clock" : null,
-		} as NonNullable<StreamDeps["runBudget"]> }),
+		requested: new Map(
+			(options.profileOnly
+				? ["account_profile"]
+				: ["account_profile", "usage_summary"]
+			).map((name) => [name, { name }]),
+		),
+		...(options.wallClockAfter === undefined
+			? {}
+			: {
+					runBudget: {
+						reason: () =>
+							pages >= options.wallClockAfter! ? "max_wall_clock" : null,
+					} as NonNullable<StreamDeps["runBudget"]>,
+				}),
 	};
 	return {
-		harness, pages: () => pages,
-		run: () => runUsageStreams(deps, {}, {
-			classifyError: () => "other", accountsCheckPath: "/accounts/check/v4-2023-04-27",
-			now: () => NOW_MS,
-		}),
+		harness,
+		pages: () => pages,
+		run: () =>
+			runUsageStreams(
+				deps,
+				{},
+				{
+					classifyError: () => "other",
+					accountsCheckPath: "/accounts/check/v4-2023-04-27",
+					now: () => NOW_MS,
+				},
+			),
 	};
 }
 
 for (const partial of [false, true]) {
 	test(`account profile checkpoints only complete sidebar walks (wall clock=${partial})`, async () => {
-		const h = progressPagerHarness("sidebar", () => ({ ids: [1], has_more: partial,
-			...(partial ? { cursor: "next" } : {}),
-		}), 1, { profileOnly: true, ...(partial ? { wallClockAfter: 1 } : {}) });
+		const h = progressPagerHarness(
+			"sidebar",
+			() => ({
+				ids: [1],
+				has_more: partial,
+				...(partial ? { cursor: "next" } : {}),
+			}),
+			1,
+			{ profileOnly: true, ...(partial ? { wallClockAfter: 1 } : {}) },
+		);
 		await h.run();
 		assert.equal(h.pages(), 1);
 		const [profile] = records(h.harness, "account_profile");
 		assert.ok(profile, "retain observable profile record after a partial walk");
-		assert.equal(sub(profile, "source_status").projects, partial ? "partial" : "ok");
+		assert.equal(
+			sub(profile, "source_status").projects,
+			partial ? "partial" : "ok",
+		);
 		for (const kind of ["STATE", "DETAIL_COVERAGE"]) {
-			assert.equal(h.harness.protocolMessages.some((message) =>
-				message.type === kind && "stream" in message && message.stream === "account_profile"), !partial, kind);
+			assert.equal(
+				h.harness.protocolMessages.some(
+					(message) =>
+						message.type === kind &&
+						"stream" in message &&
+						message.stream === "account_profile",
+				),
+				!partial,
+				kind,
+			);
 		}
 	});
 }
@@ -2156,9 +2345,14 @@ for (const partial of [false, true]) {
 // One page with a new item, then fresh cursors that add nothing: the walk
 // stops once more than 16 pages in a row make no progress, and is partial.
 test("usage sidebar stops on fresh cursors that add no project", async () => {
-	const h = progressPagerHarness("sidebar", (page) => ({ ids: [1], has_more: true, cursor: `c${page + 1}` }), 18, {
-		profileOnly: true,
-	});
+	const h = progressPagerHarness(
+		"sidebar",
+		(page) => ({ ids: [1], has_more: true, cursor: `c${page + 1}` }),
+		18,
+		{
+			profileOnly: true,
+		},
+	);
 	await h.run();
 	assert.equal(h.pages(), 18);
 	const [profile] = records(h.harness, "account_profile");
@@ -2166,7 +2360,11 @@ test("usage sidebar stops on fresh cursors that add no project", async () => {
 });
 
 test("usage project listing stops on fresh cursors that add no conversation", async () => {
-	const h = progressPagerHarness("project", (page) => ({ ids: [1], has_more: true, cursor: `c${page + 1}` }), 18);
+	const h = progressPagerHarness(
+		"project",
+		(page) => ({ ids: [1], has_more: true, cursor: `c${page + 1}` }),
+		18,
+	);
 	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
 	await h.run();
 	assert.equal(h.pages(), 18);
@@ -2177,9 +2375,14 @@ test("usage project listing stops on fresh cursors that add no conversation", as
 });
 
 test("usage tasks read past the no-progress guard while each page adds a task", async () => {
-	const h = progressPagerHarness("tasks", (page) => ({ ids: [page], has_more: page < 23, cursor: `t${page + 1}` }), 24, {
-		profileOnly: true,
-	});
+	const h = progressPagerHarness(
+		"tasks",
+		(page) => ({ ids: [page], has_more: page < 23, cursor: `t${page + 1}` }),
+		24,
+		{
+			profileOnly: true,
+		},
+	);
 	await h.run();
 	assert.equal(h.pages(), 24);
 	const [profile] = records(h.harness, "account_profile");
@@ -2188,9 +2391,14 @@ test("usage tasks read past the no-progress guard while each page adds a task", 
 });
 
 test("usage tasks stop on fresh cursors that add no task", async () => {
-	const h = progressPagerHarness("tasks", (page) => ({ ids: [1], has_more: true, cursor: `t${page + 1}` }), 18, {
-		profileOnly: true,
-	});
+	const h = progressPagerHarness(
+		"tasks",
+		(page) => ({ ids: [1], has_more: true, cursor: `t${page + 1}` }),
+		18,
+		{
+			profileOnly: true,
+		},
+	);
 	await h.run();
 	assert.equal(h.pages(), 18);
 	const [profile] = records(h.harness, "account_profile");
@@ -2202,15 +2410,29 @@ test("task keys come from the task id or creation time, never its text", async (
 		"/tasks": () =>
 			json({
 				tasks: [
-					{ id: "task-a", created_at: "2026-10-01T00:00:00Z", title: "CANARY title" },
-					{ created_at: "2026-10-02T00:00:00Z", prompt: "CANARY prompt", status: "paused" },
+					{
+						id: "task-a",
+						created_at: "2026-10-01T00:00:00Z",
+						title: "CANARY title",
+					},
+					{
+						created_at: "2026-10-02T00:00:00Z",
+						prompt: "CANARY prompt",
+						status: "paused",
+					},
 					{ title: "CANARY no id or time" },
 				],
 			}),
 	});
-	const projected = (await inPage("/tasks", "task_stats")).json as { task_count: number; task_keys: string[] };
+	const projected = (await inPage("/tasks", "task_stats")).json as {
+		task_count: number;
+		task_keys: string[];
+	};
 	assert.equal(projected.task_count, 3);
-	assert.deepEqual(projected.task_keys, ["task-a", `created-${Date.parse("2026-10-02T00:00:00Z")}`]);
+	assert.deepEqual(projected.task_keys, [
+		"task-a",
+		`created-${Date.parse("2026-10-02T00:00:00Z")}`,
+	]);
 	assert.equal(JSON.stringify(projected).includes("CANARY"), false);
 });
 

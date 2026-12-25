@@ -866,3 +866,23 @@ test("a zip with two chat exports is rejected, not imported first-wins", async (
 		await rm(importRoot, { force: true, recursive: true });
 	}
 });
+
+test("WhatsApp connector finds an export nested far below the import root", async () => {
+	// On the base, discovery stopped at depth 3 (and 10,000 entries), so
+	// this export six folders down was never found and nothing said so.
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-deep-"));
+	try {
+		const deepDir = join(importRoot, "a", "b", "c", "d", "e", "f");
+		await mkdir(deepDir, { recursive: true });
+		const zip = makeStoredZip([
+			{ name: "WhatsApp Chat - Alice.txt", data: VALID_EXPORT },
+			{ name: "IMG-20240605-WA0001.jpg", data: Buffer.from([1, 2, 3, 4]) },
+		]);
+		await writeFile(join(deepDir, "Alice export.zip"), zip);
+		const { messages } = await runWhatsAppImport(importRoot);
+		assert.equal(records(messages, "chats").length, 1);
+		assert.equal(records(messages, "messages").length, 2);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});

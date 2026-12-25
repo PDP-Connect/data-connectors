@@ -24,8 +24,9 @@
  *
  * Bounds: calls are paced (at most one a second across every lane) and
  * retried on Slack's rate-limit and 5xx answers; a conversation's first read
- * goes back to the lookback floor (SLACK_LOOKBACK_DAYS, default 7; 0 for
- * everything), a later one from its cursor with no default catch-up limit.
+ * copies its full history (no lookback window by default;
+ * SLACK_LOOKBACK_DAYS is an owner opt-in only), a later one from its cursor
+ * with no default catch-up limit.
  * SLACK_MAX_BACKFILL_DAYS (default 0) lets an owner opt into a window;
  * MAX_PAGES_PER_CONVERSATION still bounds pages. See collector.ts for the
  * cursor and thread rules.
@@ -82,6 +83,8 @@ const SIGN_IN_TIMEOUT_S = 30 * 60;
 const SIGN_IN_KEEPALIVE_MS = 60_000;
 /** No default catch-up limit; Slack retention still bounds what its API serves. */
 export const DEFAULT_MAX_BACKFILL_DAYS = 0;
+/** First sync copies full history: no lookback window unless the owner sets one. */
+export const DEFAULT_LOOKBACK_DAYS = 0;
 const CONVERSATION_KINDS: readonly ConversationKind[] = [
 	"public",
 	"private",
@@ -268,7 +271,7 @@ export function readSlackBrowserOptions(): SlackBrowserOptions {
 	const parsed = readOptions(null, {
 		envPrefix: "SLACK_",
 		fields: {
-			LOOKBACK_DAYS: { parse: "int", default: 7 },
+			LOOKBACK_DAYS: { parse: "int", default: DEFAULT_LOOKBACK_DAYS },
 			MAX_BACKFILL_DAYS: { parse: "int", default: DEFAULT_MAX_BACKFILL_DAYS },
 			CHANNEL_ALLOWLIST: { parse: "csv", default: [] },
 			CHANNEL_TYPES: { parse: "csv", default: [...CONVERSATION_KINDS] },
@@ -284,7 +287,7 @@ export function readSlackBrowserOptions(): SlackBrowserOptions {
 		lookbackDays:
 			typeof parsed.LOOKBACK_DAYS === "number" && parsed.LOOKBACK_DAYS >= 0
 				? parsed.LOOKBACK_DAYS
-				: 7,
+				: DEFAULT_LOOKBACK_DAYS,
 		maxBackfillDays:
 			typeof parsed.MAX_BACKFILL_DAYS === "number" &&
 			parsed.MAX_BACKFILL_DAYS >= 0

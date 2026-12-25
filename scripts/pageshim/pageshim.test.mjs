@@ -100,6 +100,23 @@ function thirtyDayScopes(scopes, now = Date.now()) {
 	return scopes.map((name) => ({ name, time_range }));
 }
 
+/**
+ * The gate's grant. A case whose fake account holds only a recent week names `recentWindowDays`:
+ * the grant then starts that many days back, so the run reads the account's whole history, as it
+ * would for an account that short. Without it a connector that walks all history from the
+ * start of the service (Polar Flow from 2011) spends its per-run budget on years the fake
+ * account has no data for and reports a partial run, as it should for a real long history.
+ */
+function gateScopes(c, now = Date.now()) {
+	if (c.recentWindowDays === undefined) return c.scopes;
+	// A full date: date-valued streams refuse a since with a time of day. Streams with no
+	// consent time field (named in untimedScopes) take no time range at all.
+	const since = new Date(now - c.recentWindowDays * 86_400_000).toISOString().slice(0, 10);
+	return c.scopes.map((name) =>
+		c.untimedScopes?.includes(name) ? name : { name, time_range: { since } },
+	);
+}
+
 function scopeEntries(scopes, timeRanges) {
 	return scopes.map((name) => ({
 		name,
@@ -199,8 +216,14 @@ for (const name of pageShimConnectors(
 			console.log("PAGESHIM_CRYPTO_IMPACT " + JSON.stringify({connector:name,before:beforeHash,after:afterHash,changed:beforeHash!==afterHash}));
 			if (name === "chatgpt") await assertFingerprintBundle(buildPageshim, join(out, "fingerprint-crypto.js"));
 		});
+		// A case may grant its scopes a time range, so that a run is not cut short by a history budget.
 		const run = (o) =>
-			runHarness({ bundle: built.outfile, fixtures: c.fixtures, ...o });
+			runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				...o,
+				...(o.scopes === c.scopes && c.grants ? { scopes: c.grants } : {}),
+			});
 
 		await t.test("stubs only Node-only modules", () => {
 			for (const spec of built.stubbed)
@@ -222,7 +245,7 @@ for (const name of pageShimConnectors(
 		};
 
 		await t.test("signed in: every scope", async () => {
-			const r = await run({ scopes: c.scopes });
+			const r = await run({ scopes: gateScopes(c) });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, undefined, "must not ask for login");
 			// The phone's stream sync stores only a scope's `records` array: a
@@ -243,10 +266,10 @@ for (const name of pageShimConnectors(
 		});
 
 		await t.test("thin host: every scope streams and matches the one-message result", async () => {
-			const legacy = await run({ scopes: c.scopes });
+			const legacy = await run({ scopes: gateScopes(c) });
 			assertComplete(legacy);
 			const r = await run({
-				scopes: c.scopes,
+				scopes: gateScopes(c),
 				resultStreaming: true,
 				resultSpoolDirectory: join(out, `${name}-thin-host`),
 			});
@@ -299,7 +322,7 @@ for (const name of pageShimConnectors(
 		});
 
 		await t.test("signed out, then sign-in: every scope", async () => {
-			const r = await run({ scopes: c.scopes, loginAfterMs: 5000 });
+			const r = await run({ scopes: gateScopes(c), loginAfterMs: 5000 });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, 1);
 			assert.equal(r.calls.promptUser, 1);
@@ -363,7 +386,7 @@ test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout",
 	const r = await runHarness({
 		bundle: built.outfile,
 		fixtures: c.fixtures,
-		scopes: c.scopes,
+		scopes: c.grants,
 		loginAfterMs: 45_000,
 		resultStreaming: true,
 		resultSpoolDirectory: join(out, "oura_browser-slow-sign-in"),
@@ -374,6 +397,105 @@ test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout",
 	assert.equal(r.calls.promptUser, 1);
 	assert.equal(r.streamResult.completed, true);
 	assert.deepEqual(r.streamDone.exportSummary, c.exportSummary);
+});
+
+test("muse: a capped library stays incomplete on the phone until a fresh walk fits", {
+	timeout: 180_000,
+}, async () => {
+	const fx = await import("./fixtures/muse.mjs");
+	const { pageshimCase: c } = fx;
+	// The first listing exceeds the existing page budget. This streams the
+	// partial records, as a phone does, without reporting full coverage.
+	fx.useLibrarySize(24_010);
+	try {
+		const built = await buildPageshim({
+			connector: "muse",
+			outfile: join(out, "muse-library-resume.js"),
+		});
+		const run = (name, initialState) =>
+			runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				scopes: ["muse.files"],
+				initialState,
+				resultStreaming: true,
+				resultSpoolDirectory: join(out, `muse-library-resume-${name}`),
+			});
+		const files = (r) =>
+			JSON.parse(readFileSync(r.streamScopeFiles["muse.files"], "utf8")).records;
+		const first = await run("first", {});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.equal(files(first).length, 24_000);
+		const saved = first.states["muse.files"];
+		assert.ok(saved, "the deferral keeps a checkpoint on the phone host");
+		assert.equal(saved.resume.cursor, 24_000);
+		assert.ok(
+			first.streamDone.errors.some((error) => error.errorClass === "partial"),
+			"the stream reports incomplete until the list is done",
+		);
+
+		// Only a complete current view can finish, even with an old saved offset.
+		fx.useLibrarySize(100);
+		const second = await run("second", first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		const current = files(second);
+		assert.equal(current.length, 100);
+		assert.equal(new Set(current.map((record) => record.path)).size, 100);
+		assert.equal(second.states["muse.files"].resume, undefined);
+		assert.deepEqual(second.streamDone.errors ?? [], []);
+	} finally {
+		fx.useLibrarySize(0);
+	}
+});
+
+test("muse: a clean history budget stop keeps its cursor on the phone", {
+	timeout: 180_000,
+}, async () => {
+	const fx = await import("./fixtures/muse.mjs");
+	const side = "00000000-0000-4000-8000-000000000002";
+	fx.useHistorySize(2_001);
+	try {
+		const built = await buildPageshim({
+			connector: "muse",
+			outfile: join(out, "muse-history-deferred.js"),
+		});
+		const run = (name, initialState) => runHarness({
+			bundle: built.outfile,
+			fixtures: fx.pageshimCase.fixtures,
+			scopes: ["muse.conversations", "muse.messages"],
+			initialState,
+			resultStreaming: true,
+			resultSpoolDirectory: join(out, `muse-history-deferred-${name}`),
+		});
+		const sideMessages = (r) =>
+			JSON.parse(readFileSync(r.streamScopeFiles["muse.messages"], "utf8")).records
+				.filter((record) => record.session_id === side).map((record) => record.id);
+		const first = await run("first", {});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.ok(first.streamDone.errors.some((error) => error.errorClass === "partial"));
+		assert.deepEqual(
+			first.states["muse.conversations"]?.open_history?.[side],
+			{ newest: 2_001, stretches: [{ before: 2, until: null }] },
+			"the phone stores what is still to be read of the chat",
+		);
+		assert.equal(sideMessages(first).length, 2_000);
+
+		fx.useHistorySize(2_002);
+		const second = await run("second", first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		assert.deepEqual(second.streamDone.errors ?? [], []);
+		assert.equal(second.states["muse.conversations"].open_history, undefined);
+		const tail = sideMessages(second);
+		assert.ok(tail.some((id) => id.endsWith("000000010001")), "reads the oldest source page");
+		assert.ok(tail.some((id) => id.endsWith("000000012002")), "also reads the newly arrived head");
+		assert.equal(new Set([...sideMessages(first), ...tail]).size, 2_002);
+	} finally {
+		fx.useHistorySize(0);
+	}
 });
 
 test("chatgpt: complete bounded walk is not marked partial just because STATE was emitted", {
@@ -402,6 +524,56 @@ test("chatgpt: complete bounded walk is not marked partial just because STATE wa
 		});
 	} finally {
 		fx.useConversationCount(2);
+	}
+});
+
+test("chatgpt: the phone defers a capped usage listing without retaining its old offsets", {
+	timeout: 180_000,
+}, async () => {
+	const fx = await import("./fixtures/chatgpt.mjs");
+	// The first list exceeds the existing per-run shared-link budget.
+	fx.useSharedCount(5_100);
+	try {
+		const built = await buildPageshim({
+			connector: "chatgpt",
+			outfile: join(out, "chatgpt-usage-resume.js"),
+		});
+		const run = (initialState) =>
+			runHarness({
+				bundle: built.outfile,
+				fixtures: fx.pageshimCase.fixtures,
+				scopes: ["chatgpt.usage_summary"],
+				initialState,
+			});
+		const first = await run({});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.equal(first.result["chatgpt.usage_summary"], undefined, "no summary from a partial list");
+		const saved = first.states["chatgpt.usage_summary"];
+		assert.ok(saved, "the deferral keeps a checkpoint on the phone host");
+		assert.equal(saved.usage_resume, undefined);
+		assert.ok(
+			first.result.errors.some((error) => error.errorClass === "partial"),
+			"the stream reports incomplete until the list is done",
+		);
+
+		// A smaller current list is read in full on the next run.
+		fx.useSharedCount(4_901);
+		fx.requestedPaths.length = 0;
+		const second = await run(first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		// All current pages are checked, not just a head and a saved tail.
+		const sharedReads = fx.requestedPaths.filter(
+			(path) => path === "/backend-api/shared_conversations",
+		).length;
+		assert.equal(sharedReads, 50, "the fresh list is read from its first page");
+		const [summary] = second.result["chatgpt.usage_summary"].records;
+		assert.equal(summary.coverage.listing_complete, true);
+		assert.equal(second.states["chatgpt.usage_summary"].usage_resume, undefined);
+		assert.deepEqual(second.result.errors, []);
+	} finally {
+		fx.useSharedCount(0);
 	}
 });
 
@@ -1619,7 +1791,7 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 	const r = await runHarness({
 		bundle: built.outfile,
 		fixtures: { ...c.fixtures, resolve },
-		scopes: c.scopes,
+		scopes: c.grants,
 	});
 	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 	assert.match(r.data.status, /^Partial:/);
@@ -1634,7 +1806,7 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 		],
 	);
 	for (const e of r.result.errors) {
-		assert.match(e.reason, /did not prove complete coverage/);
+		assert.match(e.reason, /did not finish reading this date range/);
 		assert.equal(r.states?.[e.scope], undefined);
 	}
 });
@@ -3479,6 +3651,13 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 		assert.deepEqual(r.states["x.bookmarks"], {
 			head_ids: ["1990000000000000401", "1950000000000000402"],
 			requested_since: null,
+			requested_until: null,
+			history: {
+				bookmarks: {
+					resume_after_id: "1950000000000000402",
+					complete: true,
+				},
+			},
 		});
 		// Scrolling made the app ask for the later pages of likes.
 		assert.ok(requests.includes("Likes@synthetic-likes-bottom-1"));
@@ -3535,6 +3714,49 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 			);
 	});
 
+	await t.test("a list cut by the per-run budget keeps its checkpoint and the next run resumes below it", async () => {
+		const capped = await buildPageshim({
+			connector: "x_browser",
+			outfile: join(out, "x_browser-budget.js"),
+			extraDefines: {
+				PAGESHIM_X_ACTION_DELAY_MS: "300",
+				PAGESHIM_X_VIEW_POST_CAP: "3",
+			},
+		});
+		const allLikes = [
+			"1990000000000000301",
+			"1980000000000000302",
+			"1990000000000000303",
+			"1970000000000000304",
+			"1960000000000000305",
+		];
+		const { fixtures } = observed();
+		const first = await runHarness({
+			bundle: capped.outfile,
+			fixtures,
+			scopes: ["x.likes"],
+		});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.deepEqual(ids(first.result["x.likes"]), allLikes.slice(0, 3));
+		// The cut is reported as a partial list, and its checkpoint is kept
+		// because the stop is a _deferred retry_by_runtime skip.
+		assert.deepEqual(first.result.errors.map((e) => e.scope), ["x.likes"]);
+		assert.equal(first.result.errors[0].errorClass, "partial");
+		assert.deepEqual(Object.keys(first.states), ["x.likes"]);
+		const second = await runHarness({
+			bundle: capped.outfile,
+			fixtures: observed().fixtures,
+			scopes: ["x.likes"],
+			initialState: first.states,
+		});
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		// Run 2 continues below run 1's last post: no repeats, nothing skipped.
+		assert.deepEqual(ids(second.result["x.likes"]), allLikes.slice(3));
+		assert.deepEqual(second.result.errors, []);
+	});
+
 	await t.test("an old shell without initialState does not receive STATE", async () => {
 		const { fixtures } = observed();
 		const r = await runHarness({
@@ -3581,6 +3803,7 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 
 	await t.test("an error body on the first list stops the run before the others", async () => {
 		const { fixtures, requests } = observed({
+			profileBeforeOriginals: true,
 			graphql: ({ operation }) =>
 				operation === "UserOriginalsTimeline"
 					? {
@@ -3595,6 +3818,7 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 		assertCleanRun(r);
 		assert.match(r.data.status, /^Partial: 0 items/);
 		assert.equal(r.result["x.profile"].records.length, 1);
+		assert.ok(requests.includes("UserOriginalsTimeline"));
 		assert.deepEqual(
 			r.result.errors.map((error) => [error.scope, error.disposition]),
 			[
@@ -3747,6 +3971,90 @@ test("discord_browser: saved STATE stops each server at the collected messages",
 	assert.equal(second.result["discord.profile"].records.length, 1);
 });
 
+test("discord_browser: a run that stops at its server limit resumes from the saved queue on PageShim", {
+	timeout: 180_000,
+}, async () => {
+	const { pageshimCase: c, apiRequests, configure, reset } = await import(
+		"./fixtures/discord_browser.mjs"
+	);
+	reset();
+	// Two fixture servers and 28 more: five more than one run searches (25).
+	configure({ extraGuilds: 28 });
+	try {
+		const built = await buildPageshim({
+			connector: "discord_browser",
+			outfile: join(out, "discord_browser-resume.js"),
+		});
+		let runNumber = 0;
+		const run = (initialState) => {
+			apiRequests.length = 0;
+			return runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				scopes: c.scopes,
+				initialState,
+				timerScale: 0.01,
+				gotoDelayMs: 100,
+				resultStreaming: true,
+				resultSpoolDirectory: join(out, `discord_browser-resume-${++runNumber}`),
+			});
+		};
+		const searched = () =>
+			apiRequests
+				.map((line) => /^GET \/guilds\/(\d+)\/messages\/search/.exec(line)?.[1])
+				.filter(Boolean)
+				.filter((id, index, all) => all.indexOf(id) === index);
+		const first = await run(undefined);
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		const firstSearched = searched();
+		assert.equal(firstSearched.length, 25);
+		const messagesError = first.streamDone.errors.find((e) => e.scope === "discord.messages");
+		assert.equal(messagesError?.code, "discord_run_limit_deferred");
+		assert.deepEqual(messagesError.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		const cursor = first.states["discord.messages"];
+		assert.ok(cursor, "the limit stop must keep the server queue on the phone host");
+		assert.equal(cursor.queue.length, 30);
+		const second = await run(first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		const secondSearched = searched();
+		assert.deepEqual(
+			secondSearched.slice(0, 5),
+			cursor.queue.filter((id) => !firstSearched.includes(id)),
+			"run 2 must start with the servers run 1 never reached",
+		);
+		assert.ok(
+			secondSearched.slice(0, 5).every((id) => !firstSearched.includes(id)),
+			"run 2 must not search run 1's servers first",
+		);
+		const after = second.states["discord.messages"];
+		assert.ok(after, "run 2 saves the queue it advanced");
+		assert.notDeepEqual(after.queue, cursor.queue);
+		assert.equal(Object.keys(after.servers).length, 30, "the two initial runs must establish every server cursor");
+
+		// A later sync is still partial if a *previously* covered server is skipped now.
+		const changedServer = after.queue.at(-1);
+		assert.ok(changedServer);
+		configure({ newMessageGuild: changedServer });
+		const third = await run(second.states);
+		assert.deepEqual(third.ret, { ok: true }, third.log.slice(-20).join("\n"));
+		const thirdSearched = searched();
+		assert.equal(thirdSearched.length, 25);
+		assert.equal(thirdSearched.includes(changedServer), false);
+		const deferred = third.streamDone.errors.find((e) => e.scope === "discord.messages");
+		assert.equal(deferred?.code, "discord_run_limit_deferred");
+		assert.deepEqual(deferred.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		const deferredCursor = third.states["discord.messages"];
+		assert.ok(deferredCursor);
+		assert.deepEqual(deferredCursor.servers[changedServer], after.servers[changedServer]);
+		const fourth = await run(third.states);
+		assert.deepEqual(fourth.ret, { ok: true }, fourth.log.slice(-20).join("\n"));
+		assert.ok(searched().slice(0, 5).includes(changedServer));
+		assert.notDeepEqual(fourth.states["discord.messages"]?.servers[changedServer], after.servers[changedServer]);
+	} finally {
+		reset();
+	}
+});
+
 test("discord_browser: an idle client ends the run with nothing read", {
 	timeout: 180_000,
 }, async () => {
@@ -3830,7 +4138,7 @@ test("discord_browser: a session that expires part way ends the run", {
 test("oura_browser: API v2 replay preserves the legacy fields on PageShim", { timeout: 180_000 }, async () => {
   const { pageshimCase: c, FIXTURE_DAY } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-parity.js") });
-  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes });
+  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.grants });
   assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
   assert.deepEqual(r.result.errors, []);
   assert.deepEqual(r.result.exportSummary, c.exportSummary);
@@ -3844,7 +4152,7 @@ test("oura_browser: API v2 replay preserves the legacy fields on PageShim", { ti
 test("oura_browser: cached API token works after the portal cookie expires", { timeout: 180_000 }, async () => {
   const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-token.js") });
-  const r = await runHarness({ bundle: built.outfile, fixtures: cachedTokenWithoutCookieFixtures, scopes: c.scopes,
+  const r = await runHarness({ bundle: built.outfile, fixtures: cachedTokenWithoutCookieFixtures, scopes: c.grants,
     loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
   assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
   assert.equal(r.calls.showBrowser, undefined, "a valid cached token needs no sign-in");
@@ -3876,7 +4184,7 @@ test("oura_browser: a signed-out cached grant outage does not open mobile login"
 });
 
 test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {
-  const { pageshimCase: c, resolveFixture } = await import("./fixtures/oura_browser.mjs");
+  const { pageshimCase: c, resolveFixture, FIXTURE_RANGE } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-partial.js") });
   const resolve = (raw) => {
     const response = resolveFixture(raw);
@@ -3889,13 +4197,15 @@ test("oura_browser: an unproven API v2 page upserts read rows without STATE on b
   };
   for (const resultStreaming of [false, true]) {
     const r = await runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve },
-      scopes: ["oura.sleep"], resultStreaming,
+      // The walk starts at the oldest day and stops at the first chunk it cannot prove, so the
+      // grant must cover the fixture's day for rows to be read before that stop.
+      scopes: [{ name: "oura.sleep", time_range: FIXTURE_RANGE }], resultStreaming,
       resultSpoolDirectory: join(out, "oura-v2-partial-" + resultStreaming) });
     assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
     const result = resultStreaming ? r.streamDone : r.result;
     assert.ok(result.exportSummary.count > 0);
     assert.equal(result.errors[0].errorClass, "partial");
-    assert.match(result.errors[0].reason, /did not prove complete coverage/);
+    assert.match(result.errors[0].reason, /did not finish reading this date range/);
     assert.deepEqual(r.stateMessages, []);
     assert.deepEqual(r.states, {});
     assert.match(r.data.status, /^Partial:/);
@@ -3914,6 +4224,33 @@ test("oura_browser: explicit ranges beyond 90 days fetch to the exclusive end", 
   assert.ok(fixture.windows.some((window) => window.start === "2020-01-01"));
   assert.equal(fixture.windows.at(-1).end, "2020-04-02");
   assert.equal(r.states["oura.sleep"].next_day, "2020-04-02");
+});
+
+test("oura_browser: a history longer than one run's budget resumes from the checkpoint instead of restarting on PageShim", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, recordingDailyFixture } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-resume.js") });
+  const run = (initialState, label) => {
+    const fixture = recordingDailyFixture();
+    return runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve: fixture.resolve },
+      // Daily rows from 2020 to today need far more than the 48 history requests one run may make.
+      scopes: [{ name: "oura.sleep", time_range: { since: "2020-01-01" } }], initialState,
+      resultStreaming: true, resultSpoolDirectory: join(out, `oura-v2-resume-${label}`) }).then((r) => ({ r, fixture }));
+  };
+  const { r: first, fixture: firstFixture } = await run(undefined, "one");
+  assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+  assert.equal(first.streamDone.errors[0].code, "oura_browser_window_deferred");
+  assert.deepEqual(first.streamDone.errors[0].recovery_hint, { action: "retry_by_runtime", retryable: true });
+  assert.match(first.data.status, /^Partial:/);
+  const saved = first.states["oura.sleep"];
+  assert.ok(saved, "the budget stop must keep the history checkpoint on the phone host");
+  assert.ok(saved.history_next > "2020-01-01" && saved.history_next < saved.history_end, JSON.stringify(saved));
+  const historyStarts = (fixture) => fixture.windows.filter((window) => window.start < "2026-01-01").map((window) => window.start);
+  assert.equal(historyStarts(firstFixture)[0], "2020-01-01");
+  const { r: second, fixture: secondFixture } = await run(first.states, "two");
+  assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+  assert.equal(historyStarts(secondFixture)[0], saved.history_next, "run 2 must start where run 1 stopped");
+  assert.ok(!historyStarts(secondFixture).includes("2020-01-01"), "run 2 must not read the first chunk again");
+  assert.ok(second.states["oura.sleep"].history_next > saved.history_next);
 });
 
 test("icloud_notes: owner-bound profile, browser decompression and state replay", { timeout: 120_000 }, async () => {
@@ -5059,4 +5396,43 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 		fx.pageshimCase.emptyExportSummary,
 		"nothing changed since the saved checkpoint, so nothing is collected again",
 	);
+});
+
+
+test("meta: following past the page budget resumes on the next PageShim run", {timeout: 180_000}, async () => {
+ const {createMetaFixtures, owner} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-following-resume.js")});
+ const page = (n, next) => ({owner, users: [{pk: "f" + n, username: "followed" + n}],
+  has_more: next !== null, next_max_id: next});
+ // 201 one-row pages: run 1 stops at the 200-page budget, deferred, with
+ // the frontier cursor saved as the following checkpoint.
+ const byMaxId = {"": page(1, "m1")};
+ for (let i = 1; i < 200; i++) byMaxId["m" + i] = page(i + 1, "m" + (i + 1));
+ byMaxId.m200 = page(201, null);
+ const fixtures1 = createMetaFixtures({total: 201, followingByMaxId: byMaxId});
+ const r1 = await runHarness({bundle: built.outfile, fixtures: fixtures1,
+  scopes: ["instagram.following"], initialState: {"instagram.following": {}}, timerScale: 0.01, gotoDelayMs: 100});
+ assertCleanRun(r1);
+ assert.equal(r1.data.error, undefined);
+ assert.match(r1.data.status, /^Partial:/);
+ assert.equal(r1.result["instagram.following"].records.length, 200);
+ assert.deepEqual(r1.states["instagram.following"], {resume_cursor: "m200", head_ids: ["f1"]});
+ assert.equal(r1.result.errors.length, 1);
+ assert.equal(r1.result.errors[0].scope, "instagram.following");
+ // A new follow lands at the head between runs. Run 2 re-reads the head,
+ // seeks to the saved cursor, reaches the last follow, and completes.
+ const head2 = {...page(0, "m0"), users: [{pk: "f0", username: "followed0"}, {pk: "f1", username: "followed1"}]};
+ const fixtures2 = createMetaFixtures({total: 202, followingByMaxId: {
+  "": head2, m200: page(201, null)}});
+ const r2 = await runHarness({bundle: built.outfile, fixtures: fixtures2,
+  scopes: ["instagram.following"], initialState: r1.states, timerScale: 0.01, gotoDelayMs: 100});
+ assertCleanRun(r2);
+ assert.equal(r2.data.error, undefined);
+ assert.match(r2.data.status, /^Complete!/);
+ assert.deepEqual(
+  r2.result["instagram.following"].records.map(record => record.username),
+  ["followed0", "followed1", "followed201"]);
+ assert.ok(fixtures2.requests.some(request => request.includes("max_id=m200")),
+  fixtures2.requests.join("\n"));
+ assert.deepEqual(r2.states["instagram.following"], {});
 });

@@ -201,6 +201,8 @@ interface ListPass {
 	items: UsageListItem[];
 	pages: number;
 	outcome: ListOutcome;
+	/** First page not read contiguously; the resume point when incomplete. */
+	nextPage: number;
 }
 
 /**
@@ -213,11 +215,18 @@ export async function walkConversationList(
 	deps: StreamDeps,
 	hooks: UsageStreamHooks,
 	limit: Limiter,
-	opts: { archived: boolean; workers?: number },
+	opts: {
+		archived: boolean;
+		workers?: number | undefined;
+		startPage?: number;
+		maxPages?: number;
+	},
 ): Promise<ListPass> {
+	const startPage = opts.startPage ?? 0;
+	const pageLimit = startPage + (opts.maxPages ?? LIST_MAX_PAGES);
 	const pages = new Map<number, ConversationListPage>();
 	const failures = new Map<number, ListOutcome>();
-	let next = 0;
+	let next = startPage;
 	let endAt = Number.POSITIVE_INFINITY;
 	let wallClockStop = false;
 	const firstFailure = (): number =>
@@ -225,7 +234,7 @@ export async function walkConversationList(
 	const worker = async (): Promise<void> => {
 		for (;;) {
 			const i = next;
-			if (i > endAt || i >= firstFailure() || i >= LIST_MAX_PAGES) return;
+			if (i > endAt || i >= firstFailure() || i >= pageLimit) return;
 			if (deps.runBudget?.reason() === "max_wall_clock") {
 				wallClockStop = true;
 				return;
@@ -239,7 +248,7 @@ export async function walkConversationList(
 			if (!page) {
 				failures.set(
 					i,
-					i === 0 && isUnavailable(r)
+					i === 0 && startPage === 0 && isUnavailable(r)
 						? "not_available"
 						: r.kind === "error" && r.cls === "deferred"
 							? "deferred"
@@ -258,7 +267,11 @@ export async function walkConversationList(
 	);
 	const failedAt = firstFailure();
 	const ordered: ConversationListPage[] = [];
-	for (let i = 0; i <= Math.min(endAt, failedAt - 1, LIST_MAX_PAGES - 1); i++) {
+	for (
+		let i = startPage;
+		i <= Math.min(endAt, failedAt - 1, pageLimit - 1);
+		i++
+	) {
 		const page = pages.get(i);
 		if (!page) break;
 		ordered.push(page);
@@ -273,14 +286,21 @@ export async function walkConversationList(
 	}
 	const items = [...byId.values()];
 	const outcome: ListOutcome =
-		failedAt <= endAt
+		// No failure leaves failedAt at Infinity, which would equal an unset
+		// endAt and read a walk that hit its page limit as a failure.
+		failures.size > 0 && failedAt <= endAt
 			? (failures.get(failedAt) ?? "failed")
 			: endAt !== Number.POSITIVE_INFINITY
 				? "complete"
 				: wallClockStop
 					? "deferred"
 					: "capped";
-	return { items, pages: pages.size, outcome };
+	return {
+		items,
+		pages: pages.size,
+		outcome,
+		nextPage: startPage + ordered.length,
+	};
 }
 
 interface ProjectPass {
@@ -414,13 +434,26 @@ export async function walkProjectConversations(
 	};
 }
 
+type SharedOutcome = "complete" | "not_available" | "capped" | "failed";
+
+interface SharedPass {
+	/** Null only when the listing is not served, so the count is unknown. */
+	ids: Set<string> | null;
+	outcome: SharedOutcome;
+	/** First page not read; the resume point when incomplete. */
+	nextPage: number;
+}
+
 async function readSharedIds(
 	deps: StreamDeps,
 	hooks: UsageStreamHooks,
 	limit: Limiter,
-): Promise<Set<string> | null> {
+	opts: { startPage?: number; maxPages?: number } = {},
+): Promise<SharedPass> {
+	const startPage = opts.startPage ?? 0;
+	const pageLimit = startPage + (opts.maxPages ?? SHARED_MAX_PAGES);
 	const ids = new Set<string>();
-	for (let page = 0; page < SHARED_MAX_PAGES; page += 1) {
+	for (let page = startPage; page < pageLimit; page += 1) {
 		const r = await limit(() =>
 			fetchProjected(
 				deps,
@@ -429,11 +462,12 @@ async function readSharedIds(
 				"shared_conversation_ids",
 			),
 		);
-		if (r.kind === "status" && r.status === 404) return ids;
-		if (r.kind !== "ok") return null;
+		if (page === 0 && startPage === 0 && isUnavailable(r))
+			return { ids: null, outcome: "not_available", nextPage: page };
+		if (r.kind !== "ok") return { ids, outcome: "failed", nextPage: page };
 		const j = r.json as { items?: unknown; total?: unknown } | null;
 		const items = Array.isArray(j?.items) ? j.items : null;
-		if (!items) return null;
+		if (!items) return { ids, outcome: "failed", nextPage: page };
 		for (const item of items) {
 			const id = (item as { conversation_id?: unknown } | null)
 				?.conversation_id;
@@ -444,10 +478,11 @@ async function readSharedIds(
 			items.length < SHARED_PAGE_LIMIT ||
 			(total !== null && (page + 1) * SHARED_PAGE_LIMIT >= total)
 		)
-			return ids;
+			return { ids, outcome: "complete", nextPage: page + 1 };
 	}
-	// More shares than the page cap: the flag would under-report.
-	return null;
+	// Past this run's page limit the rest is not dropped: the caller persists
+	// these ids and the next page, and the next run continues from there.
+	return { ids, outcome: "capped", nextPage: pageLimit };
 }
 
 // ─── Detail ───────────────────────────────────────────────────────────
@@ -793,7 +828,8 @@ async function runAccountProfile(
 			type: "SKIP_RESULT",
 			stream: "account_profile",
 			reason: "http_error",
-			message: "The account profile was read in part, but memory settings could not be read",
+			message:
+				"The account profile was read in part, but memory settings could not be read",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 		return;
@@ -809,23 +845,23 @@ async function runAccountProfile(
 
 // ─── usage_summary ────────────────────────────────────────────────────
 
-function listSkipReason(
-	outcome: ListOutcome,
-):
-	| "pagination_cap_truncated"
-	| "parse_error"
-	| "upstream_pressure"
-	| "conversation_list_unstable" {
-	switch (outcome) {
-		case "capped":
-			return "pagination_cap_truncated";
-		case "parse_error":
-			return "parse_error";
-		case "deferred":
-			return "upstream_pressure";
-		default:
-			return "conversation_list_unstable";
-	}
+/** Discard legacy ordinal resumes without pruning the last trusted fingerprints. */
+async function preserveUsageState(
+	deps: StreamDeps,
+	state: CollectContext["state"],
+): Promise<void> {
+	const previous = state.usage_summary;
+	const cursor = openFingerprintCursor(previous);
+	await deps.emit({
+		type: "STATE",
+		stream: "usage_summary",
+		cursor: {
+			...(isRecord(previous) && typeof previous.fetched_at === "string"
+				? { fetched_at: previous.fetched_at }
+				: {}),
+			fingerprints: cursor.toState(),
+		},
+	});
 }
 
 async function runUsageSummary(
@@ -843,32 +879,51 @@ async function runUsageSummary(
 	});
 
 	// 1. Lists, project lists and shares, sharing one in-flight limit.
+	// An old offset is not a snapshot: a deletion in a skipped prefix can
+	// hide a new row and keep a deleted row. Start every listing at its head.
 	const limit = createLimiter(REQUESTS_IN_FLIGHT);
-	const [main, archived, sharedIds, projectPass] = await Promise.all([
+	const [main, archived, shared, projectPass] = await Promise.all([
 		walkConversationList(deps, hooks, limit, { archived: false }),
 		walkConversationList(deps, hooks, limit, { archived: true, workers: 1 }),
 		readSharedIds(deps, hooks, limit),
 		sidebar.then((s) => walkProjectConversations(deps, hooks, limit, s)),
 	]);
 	const archivedRead = archived.outcome === "complete";
-	// A truncated list proves nothing about the account as a whole, so the
-	// summary is withheld rather than built from part of it.
-	if (
-		main.outcome !== "complete" ||
-		!(archivedRead || archived.outcome === "not_available")
-	) {
+	const mainDone = main.outcome === "complete";
+	const archivedDone = archivedRead || archived.outcome === "not_available";
+	const sharedDone =
+		shared.outcome === "complete" || shared.outcome === "not_available";
+	// Never publish an account summary from an incomplete required listing.
+	if (!mainDone || !archivedDone || !sharedDone) {
+		if (!stateless) await preserveUsageState(deps, state);
+		const stoppedListOutcome: ListOutcome = !mainDone
+			? main.outcome
+			: !archivedDone
+				? archived.outcome
+				: "failed";
+		// The phone host can preserve trusted fingerprints behind a retryable
+		// deferral; the untrusted ordinal prefix is not carried forward.
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "usage_summary",
-			reason: listSkipReason(
-				main.outcome !== "complete" ? main.outcome : archived.outcome,
-			),
+			// One literal per branch, so every emitted reason code is a plain
+			// string the display-message check can resolve.
+			reason: !stateless
+				? "usage_list_deferred"
+				: stoppedListOutcome === "capped"
+					? "pagination_cap_truncated"
+					: stoppedListOutcome === "parse_error"
+						? "parse_error"
+						: stoppedListOutcome === "deferred"
+							? "upstream_pressure"
+							: "conversation_list_unstable",
 			message:
-				"The conversation list was not read completely, so no summary was built this run",
+				"Some conversations could not be read, so the usage summary was not updated.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 		return;
 	}
+	const sharedIds = shared.ids;
 	// Listings overlap; merge copies of one conversation field by field.
 	const byId = new Map<string, UsageListItem>();
 	for (const c of [...main.items, ...archived.items]) {
@@ -908,7 +963,9 @@ async function runUsageSummary(
 		};
 	});
 
-	const listingComplete = projectPass.failed === 0 &&
+	const listingComplete =
+		sharedDone &&
+		projectPass.failed === 0 &&
 		!projectPass.truncated &&
 		(projectPass.sidebar === "ok" || projectPass.sidebar === "not_available");
 	const summary = buildUsageSummaryRecord({
@@ -936,7 +993,9 @@ async function runUsageSummary(
 		),
 	});
 	if (!listingComplete) {
-		// Keep the partial observation, but do not checkpoint or certify a full scan.
+		// Keep the partial observation, but do not checkpoint or certify a full
+		// scan or preserve any legacy offset resume.
+		if (!stateless) await preserveUsageState(deps, state);
 		await deps.emitRecord("usage_summary", summary);
 		return;
 	}

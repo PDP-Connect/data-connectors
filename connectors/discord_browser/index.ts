@@ -44,12 +44,19 @@
  *   GET /guilds/{id}/messages/search      -> messages (author_id = owner)
  *
  * Budget (the constants below): one request at a time with a 3-5 s pause;
- * the newest 90 days of messages; about 1,000 messages and 25 servers per
- * run. A queue in STATE carries the remaining servers to later runs, which
- * then stop each server at the first message already collected. Only a fully
- * readable walk that reached the range's end writes coverage; a walk cut short
- * by an interruption, an unreadable group, the budget or a refusal writes
- * nothing, so that server is read from its newest message again next run.
+ * the owner's full message history (or from a requested since date); about
+ * 1,000 messages and 25 servers per run. A queue in STATE carries the
+ * remaining servers to later runs, which then stop each server at the first
+ * message already collected. A walk cut short by the message or request
+ * budget saves the unread ranges in STATE and the next run resumes them
+ * after reading newer messages; coverage is complete only once no unread
+ * range remains. Search offsets never pass Discord's ceiling: the walk
+ * slices by max_id instead. Cuts resume at the end of the last handled
+ * message's millisecond: that whole tied group is read again and the ids
+ * already handled in it are skipped, so neither an inclusive or exclusive
+ * max_id nor a tied group in any id order loses or repeats a message.
+ * Each search is bounded by min_id/max_id from the since/until window. An unreadable group or a refusal writes no
+ * coverage, so that server is read from its newest message again next run.
  * Every server attempted in a run, finished or not, moves to the back of that
  * queue, so no server is retried before every other has been attempted.
  *
@@ -82,6 +89,10 @@ import type {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
 	apiGetExpression,
 	DISCORD_ORIGIN,
 	nudgeExpression,
@@ -108,12 +119,12 @@ import { validateRecord } from "./schemas.ts";
 export const APP_URL = `${DISCORD_ORIGIN}/channels/@me`;
 export const LOGIN_URL = `${DISCORD_ORIGIN}/login`;
 
-/** Messages older than this many days are not collected. */
-export const MESSAGE_WINDOW_DAYS = 90;
 /** Most messages saved in one run, across all servers. */
 export const MAX_MESSAGES_PER_RUN = 1000;
 /** Most servers searched in one run; the rest wait in the STATE queue. */
 export const MAX_SERVERS_PER_RUN = 25;
+/** A round nobody went on with for this long starts again with every server. */
+const ROUND_MAX_AGE_MS = 60 * 60 * 1000;
 /** Hard stop on requests in one run, whatever the other limits allow. */
 export const MAX_REQUESTS_PER_RUN = 100;
 /** Shortest pause between two requests. */
@@ -134,6 +145,9 @@ const REQUEST_TIMEOUT_MS = 20_000;
 // Advance search by the raw positions explained by each response, not a fixed page size.
 /** Discord refuses a search offset past this. */
 const MAX_SEARCH_OFFSET = 9975;
+// A resume bucket can contain only the results reachable by Discord search.
+const MAX_RESUME_BUCKET_IDS = MAX_SEARCH_OFFSET + 25;
+const MAX_SAVED_RESUME_GAPS = MAX_RESUME_BUCKET_IDS;
 /** How long the app may take to show its signed-in or signed-out view. */
 const APP_VIEW_TIMEOUT_MS = 15_000;
 const POLL_INTERVAL_MS = 500;
@@ -165,11 +179,12 @@ type DiscordPage = Pick<Page, "evaluate" | "goto">;
 
 export interface DiscordCollectOptions {
 	/**
-	 * How to report work a run leaves for the next one without failing: the
-	 * message or server limit, and servers whose search was refused or not
-	 * ready. "skip_result" (default) emits SKIP_RESULT with a retry hint.
-	 * "progress" is for a host that discards a stream's STATE when the stream
-	 * has a SKIP_RESULT: there the queue would never advance.
+	 * Accepted for hosts that pass it. Work left for a later run — a limit, a
+	 * server whose search was refused or not ready, or a saved gap — is always
+	 * one SKIP_RESULT named `discord_run_limit_deferred` with a
+	 * retry-by-runtime hint. That is the form a host that discards a skipped
+	 * stream's STATE keeps STATE for, so a run with unread servers never
+	 * reports complete there either.
 	 */
 	deferredWork?: "progress" | "skip_result";
 	/** Test seams. Production uses the constants above and the real clock. */
@@ -187,13 +202,29 @@ export interface DiscordCollectOptions {
  * run stops. An interrupted, refused or unreadable walk writes no cursor, so
  * the previous trusted one stays in place.
  */
+interface ResumeGap {
+	/** Query max_id for this unread range; null means from the newest. */
+	max_id: string | null;
+	/** Collected id below the range; the walk stops at or below it. */
+	after_id: string | null;
+	/**
+	 * Messages already handled in the one millisecond just below `max_id`.
+	 * Discord sorts by timestamp, so messages sharing a millisecond can come
+	 * back in any id order; `max_id` is the first id of the next millisecond so
+	 * the whole tied group is read again, and these ids are skipped.
+	 */
+	handled_ids?: string[];
+}
+
 interface ServerCursor {
-	/** Lower bound of the completed walk that proved this coverage. */
+	/** Lower bound of the walk that proved (or is proving) this coverage. */
 	floor_ms: number;
 	/** Newest collected message id; a later run stops there. */
 	newest_id: string | null;
-	/** Upper bound of that completed walk; null means no upper bound. */
+	/** Upper bound of that walk; null means no upper bound. */
 	until_ms: number | null;
+	/** Unread ranges left by a budget-limited walk; absent when complete. */
+	resume?: ResumeGap[];
 }
 
 /** The `messages` cursor. Ids, instants and offsets only. */
@@ -201,6 +232,10 @@ interface MessagesState {
 	/** Server ids in the order later runs search them. */
 	queue?: string[];
 	servers?: Record<string, ServerCursor>;
+	/** The account whose messages these places are about. */
+	owner_id?: string;
+	/** Servers read to their end in a round that has servers left. */
+	round?: { at_ms: number; read: string[] };
 }
 
 /** Why a run stops making requests. */
@@ -488,10 +523,15 @@ type ServerOutcome =
 	/** A single readable walk covered the whole requested range. */
 	| { kind: "complete"; cursor: ServerCursor }
 	/** The run's message limit was reached part way through. */
-	| { kind: "limit" }
+	| { kind: "limit"; cursor?: ServerCursor; unreadable: boolean }
 	/** This server could not be fully read now; the run goes on. */
-	| { kind: "skipped"; refused: boolean; offsetLimited?: true }
-	| { kind: "stop"; stop: RunStop };
+	| { kind: "skipped"; refused: boolean }
+	| {
+			kind: "stop";
+			stop: RunStop;
+			cursor?: ServerCursor;
+			unreadable: boolean;
+	  };
 
 interface ServerWalk {
 	api: Api;
@@ -514,7 +554,7 @@ function cursorCovers(
 	floorMs: number,
 	untilMs: number | null,
 ): boolean {
-	if (!prior) return false;
+	if (!prior || (prior.resume?.length ?? 0) > 0) return false;
 	if (floorMs < prior.floor_ms) return false;
 	if (prior.until_ms === null) return true;
 	return untilMs !== null && untilMs <= prior.until_ms;
@@ -524,7 +564,7 @@ function cursorCovers(
  * Whether an instant lies inside the coverage a stored cursor already proved.
  */
 function cursorCollected(prior: ServerCursor | null, ms: number): boolean {
-	if (!prior) return false;
+	if (!prior || (prior.resume?.length ?? 0) > 0) return false;
 	if (ms < prior.floor_ms) return false;
 	return prior.until_ms === null || ms < prior.until_ms;
 }
@@ -613,11 +653,35 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 	const { api, budget, floorMs, ownerId, prior, server, untilMs } = walk;
 	const priorNewest = prior?.newest_id ?? null;
 	const covered = cursorCovers(prior, floorMs, untilMs);
-	let offset = 0;
+	// Resume ranges are only trusted for the bounds that created them; a
+	// different request walks the whole range again.
+	const resume =
+		prior && prior.floor_ms === floorMs && prior.until_ms === untilMs
+			? (prior.resume ?? [])
+			: [];
+	// Read newer messages first, then each unread range left by earlier runs.
+	// Each preceding head segment owns ids above its lower watermark,
+	// including higher ids in the same millisecond as that watermark.
+	// Partition the pending ranges so a head re-read and a gap cannot both
+	// emit a newly visible tied id, even if either segment is cut again.
+	let ceiling: bigint | null = null;
+	const segments = [
+		{
+			max_id: null,
+			after_id: resume.length > 0 || covered ? priorNewest : null,
+		},
+		...resume,
+	].map((gap): ResumeGap => {
+		const clipped = clipResumeGap(gap, ceiling);
+		if (gap.after_id !== null) {
+			const boundary = BigInt(gap.after_id) + 1n;
+			if (ceiling === null || boundary < ceiling) ceiling = boundary;
+		}
+		return clipped;
+	});
 	let newestEmitted: string | null = null;
 	let sawUnreadable = false;
 
-	/** The newest id the cursor may expose; never older than the stored one. */
 	const newestId = (): string | null => {
 		if (newestEmitted === null) return priorNewest;
 		if (priorNewest === null) return newestEmitted;
@@ -626,10 +690,6 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			: priorNewest;
 	};
 
-	/**
-	 * A fully readable walk owns the request's bounds as its coverage. A walk
-	 * that saw an unreadable group is a skip and writes no coverage.
-	 */
 	const finish = (): ServerOutcome =>
 		sawUnreadable
 			? { kind: "skipped", refused: false }
@@ -642,57 +702,243 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 					},
 				};
 
-	for (;;) {
-		// We only advance the offset when the prior page reports an unread tail.
-		// Reaching the ceiling requires a raised request budget.
-		if (offset > MAX_SEARCH_OFFSET) {
-			return { kind: "skipped", refused: false, offsetLimited: true };
+	/** Partial cursor for a budget stop; undefined if nothing is proven yet. */
+	const partial = (gaps: ResumeGap[]): ServerCursor | undefined => {
+		if (sawUnreadable || gaps.length === 0) return undefined;
+		// A head gap with no bound and no newer message read proves nothing
+		// beyond the prior cursor; keep the prior cursor in that case.
+		if (
+			gaps.length === 1 &&
+			gaps[0]?.max_id === null &&
+			newestEmitted === null &&
+			resume.length === 0
+		) {
+			return undefined;
 		}
-		const query = `author_id=${ownerId}&sort_by=timestamp&sort_order=desc&offset=${offset}`;
-		const path = `/guilds/${server.id}/messages/search?${query}`;
-		let outcome = await api.get(path);
-		if (outcome.kind === "response" && outcome.status === 202) {
-			// The search index is being built. Wait once, then leave this server.
-			if (
-				outcome.waitMs === null ||
-				outcome.waitMs > SEARCH_INDEX_MAX_WAIT_MS
-			) {
-				return { kind: "skipped", refused: false };
+		return {
+			newest_id: newestId(),
+			floor_ms: floorMs,
+			until_ms: untilMs,
+			resume: gaps,
+		};
+	};
+
+	for (let seg = 0; seg < segments.length; seg += 1) {
+		const segment = segments[seg] as ResumeGap;
+		const remaining = segments.slice(seg + 1);
+		let offset = 0;
+		// The overlap point: the last message this segment already handled.
+		// Discord does not document whether max_id is inclusive, so the walk
+		// re-reads from the anchor and skips it by id; it loses nothing either way.
+		let anchor: string | null = segment.max_id;
+		// The millisecond group being read and the ids already handled in it.
+		// A cut saves the group's end as the bound and these ids as skips, so a
+		// message tied with the last one is never left above the bound.
+		let skip = new Set(segment.handled_ids ?? []);
+		let groupMs: number | null =
+			skip.size > 0 && anchor !== null ? bucketBelow(anchor) : null;
+		let groupIds = new Set(skip);
+		let progressed = false;
+		const ceiling = segment.max_id === null ? null : BigInt(segment.max_id);
+		const cutGap = (): ResumeGap => {
+			if (groupMs === null || !progressed) return segment;
+			return clipResumeGap(
+				{
+					max_id: String(snowflakeAt(groupMs + 1)),
+					after_id: segment.after_id,
+					...(groupIds.size > 0 ? { handled_ids: [...groupIds] } : {}),
+				},
+				ceiling,
+			);
+		};
+		let oldestSeen: string | null = null;
+		let segmentDone = false;
+		while (!segmentDone) {
+			const query =
+				`author_id=${ownerId}&sort_by=timestamp&sort_order=desc&offset=${offset}` +
+				windowBounds(anchor, floorMs, untilMs);
+			const path = `/guilds/${server.id}/messages/search?${query}`;
+			let outcome = await api.get(path);
+			if (outcome.kind === "response" && outcome.status === 202) {
+				if (
+					outcome.waitMs === null ||
+					outcome.waitMs > SEARCH_INDEX_MAX_WAIT_MS
+				) {
+					return { kind: "skipped", refused: false };
+				}
+				api.waitBeforeNext(outcome.waitMs);
+				outcome = await api.get(path);
 			}
-			api.waitBeforeNext(outcome.waitMs);
-			outcome = await api.get(path);
-		}
-		if (outcome.kind === "stop") return { kind: "stop", stop: outcome.stop };
-		if (outcome.status !== 200) {
-			return { kind: "skipped", refused: outcome.status === 403 };
-		}
-		const page = parseSearchPage(outcome.json, server);
-		if (!page.ok) return { kind: "stop", stop: "source_unreadable" };
-		if (page.unreadable > 0) {
-			// The raw listing positions a malformed group left blank. It does
-			// not stop pagination, but it withholds coverage for this walk.
-			sawUnreadable = true;
-			reportUnreadable(page.unreadable, page.unreadablePositions, offset);
-		}
-		for (const hit of page.hits) {
-			if (hit.timestampMs < floorMs) return finish();
-			if (priorNewest !== null && compareSnowflakes(hit.id, priorNewest) <= 0) {
-				// The stored walk already proved everything below the known head.
-				if (covered) return finish();
-				if (cursorCollected(prior, hit.timestampMs)) continue;
+			if (outcome.kind === "stop") {
+				if (outcome.stop === "request_limit") {
+					const cursor = partial([cutGap(), ...remaining]);
+					return {
+						kind: "stop",
+						stop: outcome.stop,
+						...(cursor ? { cursor } : {}),
+						unreadable: sawUnreadable,
+					};
+				}
+				return {
+					kind: "stop",
+					stop: outcome.stop,
+					unreadable: sawUnreadable,
+				};
 			}
-			if (!isOwnMessage(hit, ownerId)) continue;
-			if (untilMs !== null && hit.timestampMs >= untilMs) continue;
-			if (budget.messagesLeft <= 0) return { kind: "limit" };
-			await walk.emitMessage(hit.record);
-			budget.messagesLeft -= 1;
-			newestEmitted ??= hit.id;
+			if (outcome.status !== 200) {
+				return { kind: "skipped", refused: outcome.status === 403 };
+			}
+			const page = parseSearchPage(outcome.json, server);
+			if (!page.ok)
+				return {
+					kind: "stop",
+					stop: "source_unreadable",
+					unreadable: sawUnreadable,
+				};
+			if (page.unreadable > 0) {
+				sawUnreadable = true;
+				reportUnreadable(page.unreadable, page.unreadablePositions, offset);
+			}
+			for (const hit of page.hits) {
+				// The overlap re-read: already handled, never charged to the budget.
+				if (anchor !== null && compareSnowflakes(hit.id, anchor) >= 0) {
+					continue;
+				}
+				const hitMs = idMs(hit.id);
+				if (hitMs !== groupMs) {
+					groupMs = hitMs;
+					groupIds = new Set();
+					skip = new Set();
+				}
+				if (skip.has(hit.id)) continue;
+				const handledGap = cutGap();
+				progressed = true;
+				oldestSeen = hit.id;
+				if (hit.timestampMs < floorMs) {
+					segmentDone = true;
+					break;
+				}
+				if (segment.after_id !== null) {
+					if (hitMs < idMs(segment.after_id)) {
+						segmentDone = true;
+						break;
+					}
+					if (compareSnowflakes(hit.id, segment.after_id) <= 0) continue;
+				}
+				if (
+					seg === 0 &&
+					resume.length === 0 &&
+					priorNewest !== null &&
+					compareSnowflakes(hit.id, priorNewest) <= 0
+				) {
+					if (covered) {
+						if (hitMs < idMs(priorNewest)) {
+							segmentDone = true;
+							break;
+						}
+						continue;
+					}
+					if (cursorCollected(prior, hit.timestampMs)) continue;
+				}
+				if (!isOwnMessage(hit, ownerId)) continue;
+				if (untilMs !== null && hit.timestampMs >= untilMs) continue;
+				if (budget.messagesLeft <= 0) {
+					const cursor = partial([handledGap, ...remaining]);
+					return {
+						kind: "limit",
+						...(cursor ? { cursor } : {}),
+						unreadable: sawUnreadable,
+					};
+				}
+				await walk.emitMessage(hit.record);
+				budget.messagesLeft -= 1;
+				if (
+					newestEmitted === null ||
+					compareSnowflakes(hit.id, newestEmitted) > 0
+				) {
+					newestEmitted = hit.id;
+				}
+				groupIds.add(hit.id);
+			}
+			if (segmentDone) break;
+			if (offset + page.groups >= page.total) break;
+			if (page.groups === 0) return { kind: "skipped", refused: false };
+			if (offset + page.groups > MAX_SEARCH_OFFSET) {
+				// Slice by id instead of passing Discord's offset ceiling.
+				if (oldestSeen === null || groupMs === null) {
+					return { kind: "skipped", refused: false };
+				}
+				anchor = cutGap().max_id;
+				skip = new Set(groupIds);
+				offset = 0;
+			} else {
+				offset += page.groups;
+			}
 		}
-		if (offset + page.groups >= page.total) return finish();
-		// A short page can still have an unread tail; a zero-length one cannot advance.
-		if (page.groups === 0) return { kind: "skipped", refused: false };
-		offset += page.groups;
 	}
+	return finish();
+}
+
+const DISCORD_EPOCH_MS = 1_420_070_400_000n;
+
+/** The millisecond a snowflake was created. */
+function idMs(id: string): number {
+	return Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
+}
+
+/** The timestamp of the last admissible id below an exclusive anchor. */
+function bucketBelow(anchor: string): number {
+	return idMs(String(BigInt(anchor) - 1n));
+}
+
+function clipResumeGap(gap: ResumeGap, ceiling: bigint | null): ResumeGap {
+	if (
+		ceiling === null ||
+		(gap.max_id !== null && BigInt(gap.max_id) <= ceiling)
+	)
+		return gap;
+	const maxId = String(ceiling);
+	const bucket = bucketBelow(maxId);
+	const handled = gap.handled_ids?.filter(
+		(id) => BigInt(id) < ceiling && idMs(id) === bucket,
+	);
+	return {
+		max_id: maxId,
+		after_id: gap.after_id,
+		...(handled && handled.length > 0 ? { handled_ids: handled } : {}),
+	};
+}
+
+/** The smallest snowflake created at `ms`. */
+function snowflakeAt(ms: number): bigint {
+	return (BigInt(ms) - DISCORD_EPOCH_MS) << 22n;
+}
+
+/**
+ * Search query bounds. Discord's guild search accepts min_id and max_id, so
+ * the request itself is limited to the current since/until window and the
+ * resume anchor. The lower bound sits one id below the window, so an
+ * inclusive or exclusive min_id both keep the edge message; the upper bound
+ * is the first id of the until instant, which no in-window message reaches.
+ * The per-message since/until guards in the walk stay the exact filter and
+ * the fallback if Discord ignores either parameter.
+ */
+function windowBounds(
+	anchor: string | null,
+	floorMs: number,
+	untilMs: number | null,
+): string {
+	let upper: bigint | null = anchor === null ? null : BigInt(anchor);
+	if (untilMs !== null && untilMs > Number(DISCORD_EPOCH_MS)) {
+		const untilId = snowflakeAt(untilMs);
+		if (upper === null || untilId < upper) upper = untilId;
+	}
+	const lower =
+		floorMs > Number(DISCORD_EPOCH_MS) ? snowflakeAt(floorMs) - 1n : null;
+	return (
+		(lower === null ? "" : `&min_id=${lower}`) +
+		(upper === null ? "" : `&max_id=${upper}`)
+	);
 }
 
 /** Only the owner's own messages are kept. */
@@ -707,7 +953,9 @@ function validInstant(value: unknown): number | null {
 		: null;
 }
 
-function readMessagesState(value: unknown): Required<MessagesState> {
+function readMessagesState(
+	value: unknown,
+): Required<Pick<MessagesState, "queue" | "servers">> {
 	const state = (value ?? {}) as MessagesState;
 	const queue = Array.isArray(state.queue)
 		? state.queue.filter((id): id is string => snowflake(id) !== null)
@@ -726,11 +974,58 @@ function readMessagesState(value: unknown): Required<MessagesState> {
 				"until_ms" in cursor &&
 				(cursor.until_ms === null || validInstant(cursor.until_ms) !== null);
 			if (floor === null || !hasUntil || "backfill" in cursor) continue;
+			const resumeRaw = (cursor as ServerCursor).resume;
+			const resume: ResumeGap[] = [];
+			let resumeOk = resumeRaw === undefined;
+			if (
+				Array.isArray(resumeRaw) &&
+				resumeRaw.length <= MAX_SAVED_RESUME_GAPS
+			) {
+				resumeOk = true;
+				for (const gap of resumeRaw) {
+					if (!gap || typeof gap !== "object") {
+						resumeOk = false;
+						break;
+					}
+					const maxOk = gap.max_id === null || snowflake(gap.max_id) !== null;
+					const afterOk =
+						gap.after_id === null || snowflake(gap.after_id) !== null;
+					const handled = (gap as ResumeGap).handled_ids;
+					const handledOk =
+						handled === undefined ||
+						(Array.isArray(handled) &&
+							handled.length <= MAX_RESUME_BUCKET_IDS &&
+							(handled.length === 0 ||
+								(maxOk &&
+									gap.max_id !== null &&
+									handled.every((id) => {
+										const validId = snowflake(id);
+										return (
+											validId !== null &&
+											compareSnowflakes(validId, gap.max_id as string) < 0 &&
+											idMs(validId) === bucketBelow(gap.max_id as string)
+										);
+									}))));
+					if (!maxOk || !afterOk || !handledOk) {
+						resumeOk = false;
+						break;
+					}
+					resume.push({
+						max_id: gap.max_id === null ? null : snowflake(gap.max_id),
+						after_id: gap.after_id === null ? null : snowflake(gap.after_id),
+						...(handled && handled.length > 0
+							? { handled_ids: handled.map((id) => snowflake(id) as string) }
+							: {}),
+					});
+				}
+			}
+			if (!resumeOk) continue;
 			servers[id] = {
 				newest_id: snowflake(cursor.newest_id),
 				floor_ms: floor,
 				until_ms:
 					cursor.until_ms === null ? null : validInstant(cursor.until_ms),
+				...(resume.length > 0 ? { resume } : {}),
 			};
 		}
 	}
@@ -786,10 +1081,10 @@ async function emitStop(
 			await ctx.emit({
 				type: "SKIP_RESULT",
 				stream,
-				reason: "discord_run_limit_reached",
+				reason: "discord_run_limit_deferred",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message:
-					"This run reached its request limit. The next run reads the range again from the newest message.",
+					"This run reached its request limit. The next run continues where this one stopped.",
 			});
 			return;
 		case "source_unreadable":
@@ -821,31 +1116,34 @@ async function emitStop(
 	}
 }
 
-/** Report work left for a later run that is not a failure of this one. */
+/**
+ * Report work left for a later run. `serversRead` is set only when
+ * a place moved, so the next run reads on from there. A server that refused is
+ * tried again then; a run that only met refusals moved nothing, sends null and
+ * ends the chain. An unreadable message in a cut walk also leaves it null.
+ */
 async function emitDeferred(
 	ctx: DiscordCollectContext,
-	options: DiscordCollectOptions,
-	kind: "limit" | "servers_skipped",
 	message: string,
+	serversRead: number | null,
 ): Promise<void> {
-	if (options.deferredWork === "progress") {
-		await ctx.emit({ type: "PROGRESS", stream: MESSAGES, message });
-		return;
-	}
-	if (kind === "limit") {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: MESSAGES,
-			reason: "discord_run_limit_reached",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message,
-		});
+	if (serversRead !== null) {
+		await ctx.emit(
+			moreToCome({
+				stream: MESSAGES,
+				reason: "discord_run_limit_deferred",
+				message,
+				boundary: "servers",
+				positionSaved: true,
+				read: serversRead,
+			}),
+		);
 		return;
 	}
 	await ctx.emit({
 		type: "SKIP_RESULT",
 		stream: MESSAGES,
-		reason: "discord_servers_skipped",
+		reason: "discord_run_limit_deferred",
 		recovery_hint: { action: "retry_by_runtime", retryable: true },
 		message,
 	});
@@ -1019,36 +1317,58 @@ export async function collectDiscordBrowser(
 		return;
 	}
 
-	const fullRefresh = ctx.collectionMode === "full_refresh";
-	const stored = readMessagesState(fullRefresh ? null : ctx.state[MESSAGES]);
+	const given = (ctx.state[MESSAGES] ?? {}) as MessagesState;
+	const startOver =
+		ctx.collectionMode === "full_refresh" ||
+		(given.owner_id !== undefined && given.owner_id !== ownerId);
+	const stored = readMessagesState(startOver ? null : given);
 	const joined = new Set(serverIds);
 	const cursors: Record<string, ServerCursor> = {};
 	for (const [id, cursor] of Object.entries(stored.servers)) {
 		if (joined.has(id)) cursors[id] = cursor;
 	}
+	const givenCursors = { ...cursors };
 	// Servers never searched come first, then the stored order.
 	const known = stored.queue.filter((id) => joined.has(id));
 	const knownSet = new Set(known);
-	const queue = [...serverIds.filter((id) => !knownSet.has(id)), ...known];
+	const everyServer = [
+		...serverIds.filter((id) => !knownSet.has(id)),
+		...known,
+	];
 
 	const timeRange = ctx.requested.get(MESSAGES)?.time_range;
 	const sinceMs = timeRange?.since ? Date.parse(timeRange.since) : Number.NaN;
 	const untilParsed = timeRange?.until
 		? Date.parse(timeRange.until)
 		: Number.NaN;
-	const windowFloorMs = now - MESSAGE_WINDOW_DAYS * 86_400_000;
-	const floorMs = Number.isNaN(sinceMs)
-		? windowFloorMs
-		: Math.max(windowFloorMs, sinceMs);
+	// Full history unless the request asks for a later start.
+	const floorMs = Number.isNaN(sinceMs) ? 0 : sinceMs;
+	const untilMs = Number.isNaN(untilParsed) ? null : untilParsed;
+	// One round searches every server once and can take several runs. A run
+	// that goes on with a round leaves out the servers the round has read, so
+	// the round ends however many servers there are.
+	const round = startOver ? undefined : given.round;
+	const readBefore = new Set(
+		round && now - round.at_ms < ROUND_MAX_AGE_MS
+			? round.read.filter((id) =>
+					cursorCovers(cursors[id] ?? null, floorMs, untilMs),
+				)
+			: [],
+	);
+	if (everyServer.every((id) => readBefore.has(id))) readBefore.clear();
+	const queue = everyServer.filter((id) => !readBefore.has(id));
+	const readNow: string[] = [];
 	const budget = { messagesLeft: options.maxMessages ?? MAX_MESSAGES_PER_RUN };
 	const maxServers = options.maxServers ?? MAX_SERVERS_PER_RUN;
 	const searched: string[] = [];
 	let saved = 0;
 	let skippedServers = 0;
-	const offsetLimitedServers = new Set<string>();
+	const skippedIds = new Set<string>();
 	let refusals = 0;
 	let limitReached = false;
 	let stop: RunStop | null = null;
+	let serversRead = 0;
+	let cutUnreadable = false;
 
 	for (const serverId of queue.slice(0, maxServers)) {
 		if (budget.messagesLeft <= 0) {
@@ -1072,14 +1392,25 @@ export async function collectDiscordBrowser(
 			ownerId,
 			prior: cursors[serverId] ?? null,
 			server: { id: serverId, name: serverNames.get(serverId) ?? null },
-			untilMs: Number.isNaN(untilParsed) ? null : untilParsed,
+			untilMs,
 		});
 		// Every attempted server moves to the back, complete or not, so a walk
 		// that did not finish cannot starve the servers that never ran.
 		searched.push(serverId);
 		// Only a completed walk writes coverage. Any other ending leaves the
 		// previous trusted cursor exactly as it was.
-		if (outcome.kind === "complete") cursors[serverId] = outcome.cursor;
+		if (outcome.kind === "complete") {
+			cursors[serverId] = outcome.cursor;
+			readNow.push(serverId);
+			serversRead += 1;
+		}
+		if (outcome.kind === "limit" || outcome.kind === "stop") {
+			if (outcome.cursor) {
+				cursors[serverId] = outcome.cursor;
+				serversRead += 1;
+			}
+			cutUnreadable = outcome.unreadable;
+		}
 		if (outcome.kind === "stop") {
 			if (outcome.stop === "request_limit") limitReached = true;
 			else stop = outcome.stop;
@@ -1091,7 +1422,7 @@ export async function collectDiscordBrowser(
 		}
 		if (outcome.kind === "skipped") {
 			skippedServers += 1;
-			if (outcome.offsetLimited) offsetLimitedServers.add(serverId);
+			skippedIds.add(serverId);
 			refusals = outcome.refused ? refusals + 1 : 0;
 			if (refusals >= MAX_CONSECUTIVE_SERVER_REFUSALS) {
 				stop = "verification_required";
@@ -1107,36 +1438,42 @@ export async function collectDiscordBrowser(
 	const searchedSet = new Set(searched);
 	const nextQueue = [
 		...queue.filter((id) => !searchedSet.has(id)),
+		...everyServer.filter((id) => readBefore.has(id)),
 		...searched,
 	];
+	// A skipped server is still waiting even when an older complete cursor
+	// survives: its newest messages were not read this run, so the run must
+	// end deferred rather than complete.
 	const waiting = queue.filter(
-		(id) => cursors[id] === undefined && !offsetLimitedServers.has(id),
+		(id) =>
+			skippedIds.has(id) ||
+			!searchedSet.has(id) ||
+			cursors[id] === undefined ||
+			(cursors[id]?.resume?.length ?? 0) > 0,
 	).length;
 
+	const unattempted = queue.length - searched.length;
+	const roundHasMore = limitReached || unattempted > 0;
+	// The next run starts from another place only if a server's own place moved,
+	// or if this run read servers of a round that has others left.
+	const moved =
+		placeMoved(givenCursors, cursors) || (roundHasMore && readNow.length > 0);
 	if (stop) {
 		await stopRun(stop);
-	} else {
-		if (skippedServers > 0) {
-			await emitDeferred(
-				ctx,
-				options,
-				"servers_skipped",
-				`${plural(skippedServers, "server", "servers")} could not be searched this time. A later run tries again.` +
-					(offsetLimitedServers.size > 0
-						? ` Discord’s ${MAX_SEARCH_OFFSET.toLocaleString("en-US")}-offset search limit left results unread in ${plural(offsetLimitedServers.size, "server", "servers")}.`
-						: ""),
-			);
-		}
-		if (limitReached || waiting > 0) {
-			await emitDeferred(
-				ctx,
-				options,
-				"limit",
-				waiting > 0
-					? `This run saved ${plural(saved, "message", "messages")} and reached its limit. ${plural(waiting, "server is", "servers are")} left for the next run.`
-					: `This run saved ${plural(saved, "message", "messages")} and reached its limit. The next run reads the range again from the newest message.`,
-			);
-		}
+	} else if (limitReached || waiting > 0) {
+		await emitDeferred(
+			ctx,
+			roundHasMore
+				? waiting > 0
+					? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(waiting, "server is", "servers are")} left for the next run.`
+					: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
+				: skippedServers > 0
+					? waiting > skippedServers
+						? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(waiting, "server is", "servers are")} left for the next run.`
+						: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
+					: `${plural(waiting, "server", "servers")} ${waiting === 1 ? "still has" : "still have"} messages left to search in the next run.`,
+			moved && !cutUnreadable ? serversRead : null,
+		);
 	}
 
 	connectorDiagnostic("discord_browser", "coverage", {
@@ -1167,7 +1504,14 @@ export async function collectDiscordBrowser(
 	await ctx.emit({
 		type: "STATE",
 		stream: MESSAGES,
-		cursor: { queue: nextQueue, servers: cursors },
+		cursor: {
+			owner_id: ownerId,
+			queue: nextQueue,
+			servers: cursors,
+			...(roundHasMore
+				? { round: { at_ms: now, read: [...readBefore, ...readNow] } }
+				: {}),
+		},
 	});
 }
 

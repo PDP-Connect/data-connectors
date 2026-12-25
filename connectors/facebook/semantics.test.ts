@@ -18,9 +18,11 @@ import {
 } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import {
 	consentTimeFieldResolver,
+	type EmittedMessage,
 	makeEmitRecord,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import { establishSession } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import {
@@ -29,7 +31,7 @@ import {
 	collectFacebook,
 	type FacebookServices,
 	type GraphqlCall,
-	OLDER_ITEMS_TO_STOP,
+	PAGE_DEADLINES,
 	type PageGraphqlResult,
 	type PageSnapshot,
 	PUSHED_BOUND_SLACK_SECONDS,
@@ -389,15 +391,13 @@ const FULL_POST_CALLS = POSTS.length / POST_PAGE - 1;
 // ─── time_range on posts ────────────────────────────────────────────────
 
 describe("posts under time_range", () => {
-	it("stops paging past since, once a run of older posts closes a page", async () => {
+	it("reads the whole timeline under since and delivers only the window", async () => {
 		const run = postsRun({ time_range: { since: dayStart(25) } });
 		await collectFacebook(run.ctx, run.services);
 		assert.deepEqual(run.failures, []);
 		assert.deepEqual(delivered(run, "posts"), ids(25, 30));
-		// Pages: 30-28 (rendered), 27-25, then 24-22, 21-19, 18-16 make nine older posts.
-		assert.equal(run.calls.length, 4);
-		assert.ok(run.calls.length < FULL_POST_CALLS);
-		assert.equal(OLDER_ITEMS_TO_STOP.posts, 9);
+		// Older posts never end a walk early: order is not guaranteed.
+		assert.equal(run.calls.length, FULL_POST_CALLS);
 		assert.deepEqual(stateOf(run, "posts")?.cursor, {});
 	});
 
@@ -573,14 +573,12 @@ const activityIds = (from: number, to: number): string[] =>
 const FULL_ACTIVITY_CALLS = ACTIVITY_ITEMS.length / ACTIVITY_PAGE - 1;
 
 describe("reactions under time_range", () => {
-	it("stops paging past since", async () => {
+	it("reads the whole log under since and delivers only the window", async () => {
 		const run = activityRun({ time_range: { since: dayStart(81) } });
 		await collectFacebook(run.ctx, run.services);
 		assert.deepEqual(run.failures, []);
 		assert.deepEqual(delivered(run, "reactions"), activityIds(81, 90));
-		// 90-81 rendered, then three pages of older entries make thirty.
-		assert.equal(run.calls.length, 3);
-		assert.ok(run.calls.length < FULL_ACTIVITY_CALLS);
+		assert.equal(run.calls.length, FULL_ACTIVITY_CALLS);
 		assert.deepEqual(stateOf(run, "reactions")?.cursor, {});
 	});
 
@@ -592,15 +590,241 @@ describe("reactions under time_range", () => {
 		assert.equal(stateOf(run, "reactions"), undefined);
 	});
 
-	it("reads only the window with since and until, stopping past since", async () => {
+	it("delivers only the window with since and until, and still reads to the end", async () => {
 		const run = activityRun({
 			time_range: { since: dayStart(61), until: dayStart(71) },
 		});
 		await collectFacebook(run.ctx, run.services);
 		assert.deepEqual(run.failures, []);
 		assert.deepEqual(delivered(run, "reactions"), activityIds(61, 70));
-		assert.ok(run.calls.length < FULL_ACTIVITY_CALLS);
+		assert.equal(run.calls.length, FULL_ACTIVITY_CALLS);
 	});
+});
+
+// ─── no page limit ──────────────────────────────────────────────────────
+
+const GROUPS_URL = "https://www.facebook.com/groups/joins/";
+const GROUPS_QUERY = "GroupsCometAllJoinedGroupsSectionPaginationQuery";
+
+/** More pages than any limit this connector once had (700 for friends, the highest). */
+const LONG_LIST = 702;
+
+const itemId = (n: number): string => String(300_000 + n);
+const itemsOf = (count: number): Item[] =>
+	Array.from({ length: count }, (_, index) => ({
+		id: itemId(count - index),
+		time: day(1),
+	}));
+
+function friendsList(items: readonly Item[], pageInfo: JsonRecord): JsonRecord {
+	const page = loadFixture(FRIENDS);
+	const list = asRecord(asRecord(asRecord(page.data)?.node)?.pageItems);
+	assert.ok(list && Array.isArray(list.edges));
+	const template = JSON.stringify(list.edges[0]);
+	list.edges = items.map((item) => {
+		const edge = JSON.parse(template) as JsonRecord;
+		const outer = asRecord(edge.node);
+		const inner = asRecord(outer?.node);
+		assert.ok(outer && inner);
+		inner.id = item.id;
+		outer.id = `friend-${item.id}`;
+		return edge;
+	});
+	list.page_info = pageInfo;
+	return page;
+}
+
+function joinedGroups(
+	items: readonly Item[],
+	pageInfo: JsonRecord,
+): JsonRecord {
+	return {
+		data: {
+			viewer: {
+				all_joined_groups: {
+					tab_groups_list: {
+						edges: items.map((item) => ({
+							node: {
+								__typename: "Group",
+								id: item.id,
+								if_viewer_can_see_membership_questions: false,
+								name: `Group ${item.id}`,
+								profile_picture: { uri: "https://example.com/item/1" },
+								subspace_type: "NONE",
+								url: `https://www.facebook.com/groups/${item.id}/`,
+								viewer_join_state: "MEMBER",
+								viewer_last_visited_time: 1_792_600_000,
+							},
+						})),
+						page_info: pageInfo,
+					},
+				},
+			},
+		},
+	};
+}
+
+type LongStream = "comments" | "friends" | "groups" | "posts" | "reactions";
+
+/** One run of `stream` over `items`, a page of one item at a time. */
+function longRun(
+	stream: LongStream,
+	items: readonly Item[],
+	state: Record<string, unknown>,
+): Run {
+	switch (stream) {
+		case "posts": {
+			const source = listSource(items, 1, timelinePage);
+			return runOf({
+				scopes: { posts: {} },
+				pages: { [ME]: meSnapshot(source({ cursor: null })) },
+				sources: { [TIMELINE_QUERY]: source },
+				state,
+			});
+		}
+		case "friends": {
+			const source = listSource(items, 1, friendsList);
+			return runOf({
+				scopes: { friends: {} },
+				pages: {
+					[ME]: meSnapshot(null),
+					[FRIENDS_URL]: {
+						landedUrl: FRIENDS_URL,
+						scripts: [
+							VIEWER_SCRIPT,
+							preloaded("adp_f", { data: source({ cursor: null }).data }),
+						],
+					},
+				},
+				sources: { [FRIENDS_QUERY]: source },
+				captured: [
+					{
+						friendlyName: FRIENDS_QUERY,
+						docId: "24123456789012345",
+						variables: {
+							count: 8,
+							cursor: "c",
+							scale: 2,
+							search: null,
+							id: "x",
+						},
+						asbdId: null,
+					},
+				],
+				state,
+			});
+		}
+		case "groups": {
+			const source = listSource(items, 1, joinedGroups);
+			const first = source({ cursor: null });
+			return runOf({
+				scopes: { groups: {} },
+				pages: {
+					[ME]: meSnapshot(null),
+					[GROUPS_URL]: {
+						landedUrl: GROUPS_URL,
+						scripts: [
+							preloaded("adp_groups", {
+								data: {
+									...(first.data as JsonRecord),
+									nonAdminGroups: {
+										groups_tab: {
+											tab_groups_list: {
+												edges: [],
+												page_info: { end_cursor: null, has_next_page: false },
+											},
+										},
+									},
+								},
+							}),
+						],
+					},
+				},
+				sources: { [GROUPS_QUERY]: source },
+				captured: [
+					{
+						friendlyName: GROUPS_QUERY,
+						docId: "7777777777",
+						variables: { count: 20, cursor: "g", scale: 2 },
+						asbdId: null,
+					},
+				],
+				state,
+			});
+		}
+		default: {
+			const source = listSource(items, 1, activityPage);
+			const url = activityUrl(
+				TIMELINE_VIEWER,
+				stream === "reactions" ? "reaction" : "comment",
+			);
+			return runOf({
+				scopes: { [stream]: {} },
+				pages: {
+					[ME]: meSnapshot(null),
+					[url]: {
+						landedUrl: url,
+						scripts: [
+							preloaded("adp_al", { data: source({ cursor: null }).data }),
+						],
+					},
+				},
+				sources: { [ACTIVITY_QUERY]: source },
+				state,
+			});
+		}
+	}
+}
+
+describe("a long list is read to its end", () => {
+	const streams: LongStream[] = [
+		"posts",
+		"friends",
+		"groups",
+		"reactions",
+		"comments",
+	];
+	for (const stream of streams) {
+		it(`${stream}: reads past every old page limit, again after a new item, from the cursor the old limit left`, async () => {
+			const items = itemsOf(LONG_LIST);
+			// The cursor earlier versions saved on a completed run.
+			const first = longRun(stream, items, { [stream]: {} });
+			await collectFacebook(
+				first.ctx,
+				first.services,
+				PAGE_DEADLINES,
+				LONG_LIST + 10,
+			);
+			assert.deepEqual(first.failures, []);
+			const oldest = itemId(1);
+			assert.ok(
+				delivered(first, stream).includes(oldest),
+				"the oldest item is copied",
+			);
+			assert.equal(delivered(first, stream).length, LONG_LIST);
+			assert.ok(
+				stateOf(first, stream),
+				"a completed walk saves its checkpoint",
+			);
+
+			// A new item arrives between runs.
+			const newest = { id: itemId(LONG_LIST + 1), time: day(2) };
+			const second = longRun(stream, [newest, ...items], {
+				[stream]: stateOf(first, stream)?.cursor,
+			});
+			await collectFacebook(
+				second.ctx,
+				second.services,
+				PAGE_DEADLINES,
+				LONG_LIST + 10,
+			);
+			assert.deepEqual(second.failures, []);
+			assert.equal(delivered(second, stream).length, LONG_LIST + 1);
+			assert.ok(delivered(second, stream).includes(newest.id));
+			assert.ok(delivered(second, stream).includes(oldest));
+			assert.ok(stateOf(second, stream));
+		});
+	}
 });
 
 // ─── resources ──────────────────────────────────────────────────────────
@@ -780,7 +1004,13 @@ describe("manifest says what the code does", () => {
 			new URL("./collect.ts", import.meta.url),
 			"utf8",
 		);
-		assert.equal(/ctx\.state\b/.test(source), false);
+		// STATE is read only as a page-budget resume checkpoint, never as an
+		// incremental cursor for new records.
+		for (const match of source.matchAll(/ctx\.state\b/g))
+			assert.match(
+				source.slice(Math.max(0, match.index - 16), match.index),
+				/checkpoint: run\.$/,
+			);
 		for (const stream of manifest.streams) {
 			assert.equal(stream.incremental, false, stream.name);
 			assert.equal(stream.cursor_field, undefined, stream.name);
@@ -872,7 +1102,7 @@ describe("review round 1", () => {
 		);
 	});
 
-	it("does not count a re-read first page twice toward the stop past since (P1)", async () => {
+	it("reads on from a restart at the top, under since, and delivers only the window (P1)", async () => {
 		// Five old posts head the timeline (pinned or back-dated), newer ones follow.
 		const old = Array.from({ length: 5 }, (_, index) => ({
 			id: postId(100 + index),
@@ -895,6 +1125,67 @@ describe("review round 1", () => {
 		await collectFacebook(run.ctx, run.services);
 		assert.deepEqual(run.failures, []);
 		assert.deepEqual(delivered(run, "posts"), ids(25, 30));
+	});
+
+	it("over several runs: a pinned post on top does not hide the new posts below it", async () => {
+		const pinned = { id: postId(900), time: day(1) - 86_400 * 900 };
+		const newPost = (n: number) => ({ id: postId(1000 + n), time: day(1) + n });
+		// Newest first, three to a page. A cursor names the last post it covers.
+		const source =
+			(posts: readonly Item[]) =>
+			(variables: JsonRecord): JsonRecord => {
+				const start =
+					variables.cursor === null
+						? 0
+						: posts.findIndex((post) => post.id === variables.cursor) + 1;
+				const items = posts.slice(start, start + 3);
+				return timelinePage(items, {
+					end_cursor: items.at(-1)?.id ?? null,
+					has_next_page: start + 3 < posts.length,
+				});
+			};
+		const deliveredIds = new Set<string>();
+		let posts: Item[] = Array.from({ length: 30 }, (_, n) => newPost(30 - n));
+		let state: Record<string, unknown> = {};
+		for (let turn = 0; turn < 12; turn += 1) {
+			const rendered = source(posts)({ cursor: null });
+			const units = asRecord(
+				asRecord(asRecord(rendered.data)?.node)?.timeline_list_feed_units,
+			);
+			assert.ok(units && Array.isArray(units.edges));
+			const top = asRecord(
+				asRecord(asRecord(timelinePage([pinned], {}).data)?.node)
+					?.timeline_list_feed_units,
+			);
+			assert.ok(top && Array.isArray(top.edges));
+			units.edges.unshift(top.edges[0]);
+			const run = runOf({
+				scopes: { posts: {} },
+				pages: { [ME]: meSnapshot(rendered) },
+				sources: { [TIMELINE_QUERY]: source(posts) },
+				state,
+			});
+			await collectFacebook(run.ctx, run.services, undefined, 5);
+			assert.deepEqual(run.failures, []);
+			for (const id of delivered(run, "posts")) deliveredIds.add(id);
+			state = savedState("facebook", {
+				messages: run.emitted as unknown as EmittedMessage[],
+				prior: state,
+				requested: ["posts"],
+			});
+			// Five new posts, more than the first page shows, after the first run.
+			if (turn === 0)
+				posts = [
+					...Array.from({ length: 5 }, (_, n) => newPost(35 - n)),
+					...posts,
+				];
+			else if (Object.keys(asRecord(state.posts) ?? {}).length === 0) break;
+		}
+		assert.deepEqual(state, { posts: {} });
+		const missing = [pinned, ...posts].filter(
+			(post) => !deliveredIds.has(post.id),
+		);
+		assert.deepEqual(missing, []);
 	});
 
 	it("does not parse, or fail on, an unrequested entry before the requested one (P1)", async () => {

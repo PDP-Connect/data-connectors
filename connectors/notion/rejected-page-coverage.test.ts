@@ -47,6 +47,7 @@ const pageMetadata = {
 	last_edited_time: null,
 	created_by_id: null,
 	last_edited_by_id: null,
+	body_text: null,
 };
 
 test("page metadata accepts explicit null title but requires the title key", () => {

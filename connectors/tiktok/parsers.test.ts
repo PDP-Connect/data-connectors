@@ -1035,8 +1035,7 @@ test("collection_list: single-page, new-id terminal, counted duplicate terminal,
 		(call) => ({
 			...COLLECTIONS,
 			total: undefined,
-			collectionList:
-				call.params.cursor === "0" ? [rows[0]] : [rows[1]],
+			collectionList: call.params.cursor === "0" ? [rows[0]] : [rows[1]],
 			hasMore: call.params.cursor === "0",
 			cursor: "c1",
 		}),
@@ -2969,5 +2968,366 @@ test("an avatar URL carrying credentials is dropped; a plain https one is kept",
 	assert.equal(
 		avatarUrl("https://example.com/a.png"),
 		"https://example.com/a.png",
+	);
+});
+
+test("resume: a likes list stopped by the page cap defers with its position, then the next run reads the new head and the rest", async () => {
+	const [i1, i2, i3] = LIKED.itemList as Json[];
+	const page1 = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [
+			{ ...i1, id: "21" },
+			{ ...i2, id: "20" },
+			{ ...i3, id: "22" },
+		],
+	};
+	const first = fakePage((call) =>
+		call.path === "/api/favorite/item_list/" ? ok(page1) : standardAnswer(call),
+	);
+	const h1 = harness(["likes"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	assert.deepEqual(h1.failures, []);
+	assert.deepEqual(
+		h1.records.map((r) => r.data.id),
+		["21", "20", "22"],
+	);
+	const state1 = h1.messages.find((m) => m.type === "STATE");
+	assert.ok(state1 && "cursor" in state1);
+	const cursor1 = state1.cursor as {
+		count: number;
+		resume: Record<string, unknown>;
+	};
+	assert.equal(cursor1.count, 3);
+	assert.equal(cursor1.resume.v, 1);
+	assert.equal(cursor1.resume.account, "100007");
+	assert.equal(cursor1.resume.list, "likes");
+	assert.equal(cursor1.resume.collection, null);
+	assert.equal(cursor1.resume.cursor, "1781900000000");
+	assert.deepEqual(cursor1.resume.headIds, ["21", "20", "22"]);
+	assert.ok(Array.isArray(cursor1.resume.boundaryIds));
+	const skip1 = h1.messages.at(-1);
+	assert.equal(skip1?.type, "SKIP_RESULT");
+	assert.ok(skip1 && "reason" in skip1);
+	assert.equal(skip1.reason, "tiktok_list_deferred");
+	assert.deepEqual(skip1.continuation, {
+		boundary: "list items",
+		considered: 3,
+		covered: 3,
+		owner: "runtime",
+		remaining: true,
+		slice_end: 3,
+		slice_start: 0,
+	});
+
+	// Second run: a new head item, then the deep page the first run saved.
+	const head = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781950000000",
+		itemList: [
+			{ ...i1, id: "24" },
+			{ ...i2, id: "21" },
+			{ ...i3, id: "20" },
+		],
+	};
+	const deep = {
+		...LIKED,
+		hasMore: false,
+		cursor: "1781800000000",
+		itemList: [{ ...i1, id: "23" }],
+	};
+	const second = fakePage((call) =>
+		call.path === "/api/favorite/item_list/"
+			? ok(call.params.cursor === "1781900000000" ? deep : head)
+			: standardAnswer(call),
+	);
+	const h2 = harness(["likes"], second.page, { likes: cursor1 });
+	await collectTikTok(h2.ctx, noDelay);
+	assert.deepEqual(h2.failures, []);
+	const ids2 = h2.records.map((r) => r.data.id);
+	assert.ok(ids2.includes("24"), ids2.join(","));
+	assert.ok(ids2.includes("23"), ids2.join(","));
+	assert.equal(new Set(ids2).size, ids2.length);
+	assert.deepEqual(
+		[...new Set([...h1.records.map((r) => r.data.id), ...ids2])].sort(),
+		["20", "21", "22", "23", "24"],
+		"the two runs hold the whole list",
+	);
+	assert.ok(
+		second.calls.some(
+			(c) =>
+				c.path === "/api/favorite/item_list/" &&
+				c.params.cursor === "1781900000000",
+		),
+	);
+	const state2 = h2.messages.filter((m) => m.type === "STATE").at(-1);
+	assert.ok(state2 && "cursor" in state2);
+	assert.equal("resume" in (state2.cursor as Record<string, unknown>), false);
+});
+
+test("resume: a run whose page budget ends at the new head keeps the position and does not say more is to come", async () => {
+	const [i1, i2] = LIKED.itemList as Json[];
+	const page = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [
+			{ ...i1, id: "21" },
+			{ ...i2, id: "20" },
+		],
+	};
+	const answer = () =>
+		fakePage((call) =>
+			call.path === "/api/favorite/item_list/"
+				? ok(page)
+				: standardAnswer(call),
+		).page;
+	const positionOf = (h: ReturnType<typeof harness>) => {
+		const state = h.messages.filter((m) => m.type === "STATE").at(-1);
+		assert.ok(state && "cursor" in state);
+		return state.cursor as { resume?: { cursor?: string } };
+	};
+	const h1 = harness(["likes"], answer());
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	const h2 = harness(["likes"], answer(), { likes: positionOf(h1) });
+	await collectTikTok(h2.ctx, { ...noDelay, maxPages: 1 });
+	assert.equal(positionOf(h2).resume?.cursor, "1781900000000");
+	const skip = h2.messages.at(-1);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "tiktok_list_deferred");
+	assert.equal(skip.continuation, undefined);
+});
+
+test("resume: a saved position for another account or list is ignored, not followed", async () => {
+	const [i1, i2] = LIKED.itemList as Json[];
+	const whole = {
+		...LIKED,
+		hasMore: false,
+		cursor: "1781800000000",
+		itemList: [
+			{ ...i1, id: "31" },
+			{ ...i2, id: "30" },
+		],
+	};
+	const resumes = [
+		{
+			v: 1,
+			account: "999999",
+			list: "likes",
+			collection: null,
+			cursor: "1781900000000",
+			headIds: ["21"],
+			boundaryIds: [],
+		},
+		{
+			v: 1,
+			account: "100007",
+			list: "favorites",
+			collection: null,
+			cursor: "1781900000000",
+			headIds: ["21"],
+			boundaryIds: [],
+		},
+	];
+	await Promise.all(
+		resumes.map(async (resume) => {
+			const fake = fakePage((call) =>
+				call.path === "/api/favorite/item_list/"
+					? ok(whole)
+					: standardAnswer(call),
+			);
+			const h = harness(["likes"], fake.page, {
+				likes: { count: 1, resume },
+			});
+			await collectTikTok(h.ctx, noDelay);
+			assert.deepEqual(h.failures, []);
+			const ids = h.records.map((r) => r.data.id);
+			assert.ok(ids.includes("31"), ids.join(","));
+			assert.ok(ids.includes("30"), ids.join(","));
+			assert.equal(
+				fake.calls.some((c) => c.params.cursor === "1781900000000"),
+				false,
+			);
+			const state = h.messages.filter((m) => m.type === "STATE").at(-1);
+			assert.ok(state && "cursor" in state);
+			assert.equal(
+				"resume" in (state.cursor as Record<string, unknown>),
+				false,
+			);
+		}),
+	);
+});
+
+// The phone host keeps a stream's checkpoint only behind a retryable
+// `_deferred` skip. Feed each run's messages through the production
+// CollectionOutcome (as the PageShim runtime does) and run twice.
+// Loaded by a computed path: scripts/pageshim is not part of this package's
+// type-checked sources.
+const OUTCOME_MODULE = "../../scripts/pageshim/collection-outcome.ts";
+interface PhoneOutcome {
+	partial: boolean;
+	streams: { checkpoint?: { cursor: unknown } }[];
+}
+
+async function phoneOutcome(
+	stream: string,
+	messages: readonly EmittedMessage[],
+): Promise<PhoneOutcome> {
+	const { CollectionOutcome } = await import(OUTCOME_MODULE);
+	const outcome = new CollectionOutcome("tiktok.", [stream]);
+	for (const message of messages) {
+		const m = message as unknown as Record<string, unknown>;
+		if (m.type === "STATE") outcome.checkpoint(String(m.stream), m.cursor);
+		if (m.type === "SKIP_RESULT") outcome.skip(m);
+		if (m.type === "RECORD") outcome.record(String(m.stream));
+	}
+	return outcome.finalize(new Set(), new Set());
+}
+
+test("phone host: a likes list stopped by its budget keeps its checkpoint, and run two resumes from it", async () => {
+	const [i1, i2, i3] = LIKED.itemList as Json[];
+	const page1 = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [
+			{ ...i1, id: "21" },
+			{ ...i2, id: "20" },
+			{ ...i3, id: "22" },
+		],
+	};
+	const first = fakePage((call) =>
+		call.path === "/api/favorite/item_list/" ? ok(page1) : standardAnswer(call),
+	);
+	const h1 = harness(["likes"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	const run1 = await phoneOutcome("likes", h1.messages);
+	assert.equal(run1.partial, true, "the list is incomplete until its end");
+	const checkpoint = run1.streams[0]?.checkpoint?.cursor as
+		| { resume?: { cursor?: string } }
+		| undefined;
+	assert.equal(
+		checkpoint?.resume?.cursor,
+		"1781900000000",
+		"the phone keeps the saved position",
+	);
+
+	const deep = {
+		...LIKED,
+		hasMore: false,
+		cursor: "1781800000000",
+		itemList: [{ ...i1, id: "23" }],
+	};
+	const second = fakePage((call) =>
+		call.path === "/api/favorite/item_list/"
+			? ok(call.params.cursor === "1781900000000" ? deep : page1)
+			: standardAnswer(call),
+	);
+	const h2 = harness(["likes"], second.page, { likes: checkpoint });
+	await collectTikTok(h2.ctx, noDelay);
+	assert.ok(
+		second.calls.some((c) => c.params.cursor === "1781900000000"),
+		"run two continues from run one's position",
+	);
+	const run2 = await phoneOutcome("likes", h2.messages);
+	assert.equal(run2.partial, false);
+	assert.equal(
+		"resume" in ((run2.streams[0]?.checkpoint?.cursor ?? {}) as object),
+		false,
+	);
+});
+
+test("phone host: a followers list stopped by its budget keeps its checkpoint, and run two reads the new head and the rest", async () => {
+	assert.ok(Array.isArray(USERS.userList));
+	const template = asRecord(USERS.userList[0]);
+	const user = (id: string) => ({
+		...template,
+		user: { ...asRecord(template.user), id },
+	});
+	const first = fakePage((call) =>
+		call.path === "/api/user/list/"
+			? ok({
+					...USERS,
+					total: 4,
+					hasMore: true,
+					minCursor: 500,
+					userList: [user("101"), user("102")],
+				})
+			: standardAnswer(call),
+	);
+	const h1 = harness(["followers"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	assert.deepEqual(h1.failures, []);
+	const run1 = await phoneOutcome("followers", h1.messages);
+	assert.equal(run1.partial, true);
+	const checkpoint = run1.streams[0]?.checkpoint?.cursor;
+	assert.ok(checkpoint, "the phone keeps the checkpoint behind the deferral");
+
+	const second = fakePage((call) => {
+		if (call.path !== "/api/user/list/") return standardAnswer(call);
+		return call.params.minCursor === "500"
+			? ok({
+					...USERS,
+					total: 4,
+					hasMore: false,
+					minCursor: 0,
+					userList: [user("104")],
+				})
+			: ok({
+					...USERS,
+					total: 4,
+					hasMore: true,
+					minCursor: 600,
+					userList: [user("103"), user("101")],
+				});
+	});
+	const h2 = harness(["followers"], second.page, { followers: checkpoint });
+	await collectTikTok(h2.ctx, noDelay);
+	assert.deepEqual(h2.failures, []);
+	const ids = h2.records.map((r) => r.data.id);
+	assert.ok(ids.includes("103"), ids.join(","));
+	assert.ok(ids.includes("104"), ids.join(","));
+	assert.equal(new Set(ids).size, ids.length);
+	const run2 = await phoneOutcome("followers", h2.messages);
+	assert.equal(run2.partial, false);
+});
+
+test("resume: an unreadable likes entry before the page cap fails instead of deferring past it", async () => {
+	const [i1] = LIKED.itemList as Json[];
+	const page1 = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [
+			{ ...i1, id: "21" },
+			{ id: "not-a-number", createTime: 1 },
+		],
+	};
+	const first = fakePage((call) =>
+		call.path === "/api/favorite/item_list/" ? ok(page1) : standardAnswer(call),
+	);
+	const h1 = harness(["likes"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	assert.deepEqual(
+		h1.failures.map((f) => f.stream),
+		["likes"],
+		"the unreadable entry fails the stream",
+	);
+	assert.equal(
+		h1.messages.some((m) => m.type === "SKIP_RESULT"),
+		false,
+		"no deferred skip past the unreadable entry",
+	);
+	assert.equal(
+		h1.messages.some(
+			(m) =>
+				m.type === "STATE" &&
+				"cursor" in m &&
+				"resume" in (m.cursor as Record<string, unknown>),
+		),
+		false,
+		"no resume position advancing past the unreadable entry",
 	);
 });

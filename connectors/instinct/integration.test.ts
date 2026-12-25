@@ -18,6 +18,7 @@ import {
 } from "./index.ts";
 import {
 	chatReadPlan,
+	deviceRecords,
 	nextCheckpoint,
 	nullableText,
 	toIso,
@@ -987,6 +988,30 @@ test("an unrecognised answer fails the stream as not retryable", async () => {
 	assert.equal(failures[0]?.retryable, false);
 });
 
+test("a battery level without a clear percentage is null and never costs the device", () => {
+	for (const [sent, saved] of [
+		[87, 87],
+		[0, 0],
+		[0.87, 87],
+		[0.01, 1],
+		[1.4, 1],
+		[100, 100],
+		// 1% as a percentage, 100% as a fraction: the answer has no unit.
+		[1, null],
+		// What an iPhone gives when it does not know the level.
+		[-1, null],
+		[101, null],
+		[null, null],
+	] as const) {
+		const [record] = deviceRecords({
+			data: { devices: [{ batteryLevel: sent, id: "device-1" }] },
+		});
+		assert.ok(record);
+		assert.equal(record["battery_level"], saved, `sent ${sent}`);
+		assert.equal(validateRecord("devices", record).ok, true, `sent ${sent}`);
+	}
+});
+
 test("a GraphQL error on devices fails devices with no checkpoint", async () => {
 	const { failures, harness } = await runCollect(new Set(["devices"]), {
 		InstinctDevices: {
@@ -1829,4 +1854,165 @@ test("an unreadable timestamp prevents a bounded checkpoint from moving", () => 
 			newest_ids: ["fresh"],
 		},
 	);
+});
+
+/** One synthetic message event, as a `chatHistory` window carries it. */
+function historyEvent(index: number): Record<string, unknown> {
+	return {
+		createdAt: 1_700_000_000 + index,
+		id: `event-${String(index).padStart(6, "0")}`,
+		message: {
+			attachments: [],
+			content: `Message ${String(index)}`,
+			id: `msg-${String(index)}`,
+			origin: null,
+			readAt: null,
+			role: "user",
+		},
+		type: "message",
+	};
+}
+
+/** A history of `total` events, newest window first, `size` to a window. */
+function longHistory(
+	total: () => number,
+	size: number,
+): (variables: Readonly<Record<string, unknown>>) => unknown {
+	return (variables) => {
+		const end =
+			typeof variables.cursor === "string" ? Number(variables.cursor) : total();
+		const start = Math.max(0, end - size);
+		return {
+			data: {
+				chatHistory: {
+					cursor: start === 0 ? null : String(start),
+					events: Array.from({ length: end - start }, (_, offset) =>
+						historyEvent(start + offset),
+					),
+				},
+			},
+		};
+	};
+}
+
+test("a chat longer than 400 windows is read whole in one run, and the next run reads only what is new", async () => {
+	const pages = await loadChatHistoryPages();
+	let total = 1_203;
+	const long = longHistory(() => total, 3);
+	const overrides = {
+		InstinctChatHistory: (variables: Readonly<Record<string, unknown>>) => {
+			if (variables.chatId !== MAIN_CHAT) return pages.whatsapp;
+			// A message that arrives while the import is running.
+			if (variables.cursor === "600") total = 1_204;
+			return long(variables);
+		},
+	};
+	const first = await runChats({ overrides });
+	const firstIds = chatEventIds(first.harness).filter((id) =>
+		id.startsWith("event-"),
+	);
+	assert.equal(historyCalls(first.source, MAIN_CHAT).length, 401);
+	assert.equal(
+		first.harness.protocolMessages.filter((m) => m.type === "DETAIL_GAP")
+			.length,
+		0,
+	);
+
+	const second = await runChats({
+		overrides,
+		state: chatEventsState(first.harness),
+	});
+	const secondIds = chatEventIds(second.harness);
+	assert.deepEqual(secondIds, ["event-001203"]);
+	assert.equal(historyCalls(second.source, MAIN_CHAT).length, 1);
+	assert.deepEqual(
+		[...firstIds, ...secondIds],
+		Array.from({ length: 1_204 }, (_, index) =>
+			String(historyEvent(index).id),
+		),
+		"nothing missing and nothing twice across the two runs",
+	);
+});
+
+test("a chat history that offers new cursors but nothing new becomes a gap instead of an endless read", async () => {
+	const pages = await loadChatHistoryPages();
+	let calls = 0;
+	const { harness } = await runChats({
+		overrides: {
+			InstinctChatHistory: (variables: Readonly<Record<string, unknown>>) => {
+				if (variables.chatId !== MAIN_CHAT) return pages.whatsapp;
+				calls += 1;
+				return {
+					data: {
+						chatHistory: {
+							cursor: `cursor-${String(calls)}`,
+							events: [historyEvent(1)],
+						},
+					},
+				};
+			},
+		},
+	});
+	assert.equal(calls, 11);
+	const gaps = wire(harness).filter((message) => message.type === "DETAIL_GAP");
+	assert.deepEqual(
+		gaps.map((gap) => gap.record_key),
+		[MAIN_CHAT],
+	);
+});
+
+test("a chat list longer than 20 pages is read to its end", async () => {
+	const total = 23;
+	const { failures, harness } = await runChats({
+		overrides: {
+			InstinctChatHistory: () => ({
+				data: { chatHistory: { cursor: null, events: [] } },
+			}),
+			InstinctChats: (variables: Readonly<Record<string, unknown>>) => {
+				const index =
+					typeof variables.cursor === "string" ? Number(variables.cursor) : 0;
+				return {
+					data: {
+						chats: {
+							chats: [
+								{
+									id: `chat-${String(index)}`,
+									pendingTurnStartedAt: null,
+									source: null,
+									status: null,
+									title: null,
+								},
+							],
+							cursor: index + 1 === total ? null : String(index + 1),
+						},
+					},
+				};
+			},
+		},
+	});
+	assert.deepEqual(failures, []);
+	assert.equal(
+		harness.emitted.filter((record) => record.stream === "chats").length,
+		total,
+	);
+});
+
+test("a trust list longer than 25 pages is read to its end", async () => {
+	const total = 30;
+	const contacts: Record<string, TrustedPage> = {};
+	for (let index = 0; index < total; index += 1) {
+		contacts[index === 0 ? "start" : String(index)] = {
+			cursor: index + 1 === total ? null : String(index + 1),
+			items: [person(`c-${String(index)}`)],
+		};
+	}
+	const { failures, harness } = await runCollect(new Set(["trusted_people"]), {
+		InstinctTrustedNetwork: trustedRouter({
+			contacts,
+			requests: { start: { cursor: null, items: [] } },
+		}),
+	});
+	assert.deepEqual(failures, []);
+	assert.equal(harness.emitted.length, total);
+	assert.deepEqual(stateStreams(harness), ["trusted_people"]);
 });

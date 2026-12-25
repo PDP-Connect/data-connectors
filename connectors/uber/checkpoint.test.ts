@@ -3,10 +3,14 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makeCollectorCheckpointHarness } from "../../packages/polyfill-connectors/src/test-fixtures/collector-checkpoint.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { makeCollectorCheckpointHarness } from "../../packages/polyfill-connectors/src/test-fixtures/collector-checkpoint.ts";
 
-const position = { next_page_token: "page-2", streams: "trips" };
+const position = {
+	next_page_token: "page-2",
+	streams: "trips",
+	fresh_ids: ["newest"],
+};
 
 function tripIds(messages: EmittedMessage[]): unknown[] {
 	return messages.flatMap((m) => (m.type === "RECORD" ? [m.data.id] : []));
@@ -58,13 +62,14 @@ test("Uber commits a partial page's starting position and replays that page on t
 		[
 			[
 				"trips",
-				"trips_run_budget_reached",
+				"trips_run_budget_deferred",
 				{ action: "retry_by_runtime", retryable: true },
 			],
 		],
 	);
 	const coverage = first.messages.find((m) => m.type === "DETAIL_COVERAGE");
-	assert.equal(coverage?.considered, 3);
+	// The trip the budget left out is the next run's, not a miss of this one.
+	assert.equal(coverage?.considered, 2);
 	assert.equal(coverage?.covered, 2);
 	assert.equal(first.result.done?.status, "succeeded");
 	assert.deepEqual(

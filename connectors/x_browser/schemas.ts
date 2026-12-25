@@ -24,15 +24,15 @@ const instantSchema = z
 	.string()
 	.regex(ISO_Z_RE, "must be an ISO-8601 Z timestamp");
 const countSchema = z.number().int().min(0).nullable();
-const webUrlSchema = z.url().max(2048);
+const webUrlSchema = z.url();
 
 export const profileSchema = z.object({
 	id: idSchema,
 	handle: handleSchema,
-	name: pdppSafeText.max(500).nullable(),
+	name: pdppSafeText.nullable(),
 	url: webUrlSchema,
-	bio: pdppSafeText.max(2000).nullable(),
-	location: pdppSafeText.max(500).nullable(),
+	bio: pdppSafeText.nullable(),
+	location: pdppSafeText.nullable(),
 	website_url: webUrlSchema.nullable(),
 	avatar_url: webUrlSchema.nullable(),
 	banner_url: webUrlSchema.nullable(),
@@ -52,11 +52,11 @@ export const postSchema = z.object({
 	url: webUrlSchema.nullable(),
 	kind: z.enum(["post", "reply", "quote", "repost"]),
 	created_at: instantSchema,
-	text: pdppSafeText.max(30_000).nullable(),
-	lang: pdppSafeText.max(40).nullable(),
+	text: pdppSafeText.nullable(),
+	lang: pdppSafeText.nullable(),
 	author_id: idSchema,
 	author_handle: handleSchema.nullable(),
-	author_name: pdppSafeText.max(500).nullable(),
+	author_name: pdppSafeText.nullable(),
 	conversation_id: idSchema.nullable(),
 	in_reply_to_post_id: idSchema.nullable(),
 	in_reply_to_handle: handleSchema.nullable(),
@@ -68,14 +68,12 @@ export const postSchema = z.object({
 	quote_count: countSchema,
 	bookmark_count: countSchema,
 	view_count: countSchema,
-	hashtags: z.array(pdppSafeText.max(280)).max(50),
-	mention_handles: z.array(handleSchema).max(50),
-	urls: z.array(webUrlSchema).max(50),
-	media: z
-		.array(
-			z.object({ type: pdppSafeText.max(40).nullable(), url: webUrlSchema }),
-		)
-		.max(50),
+	hashtags: z.array(pdppSafeText),
+	mention_handles: z.array(handleSchema),
+	urls: z.array(webUrlSchema),
+	media: z.array(
+		z.object({ type: pdppSafeText.nullable(), url: webUrlSchema }),
+	),
 	sort_index: idSchema.nullable(),
 });
 

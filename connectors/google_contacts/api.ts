@@ -26,6 +26,14 @@ const TRAILING_SLASHES = /\/+$/;
 const PERSON_FIELDS =
 	"names,emailAddresses,phoneNumbers,addresses,organizations,biographies,nicknames,birthdays,events,urls,imClients,memberships,photos,metadata";
 
+/** The request identity a People API page token is bound to: a saved page
+ * token is only valid when the next request repeats the same page size,
+ * person fields and sync-token request (no sort order is ever sent). The
+ * connector persists this string beside a saved page token and refuses to
+ * resume if it no longer matches, so a changed request restarts the walk
+ * instead of handing Google a token minted for a different request. */
+export const CONNECTIONS_REQUEST_IDENTITY = `pageSize=${String(CONNECTIONS_PAGE_SIZE)};personFields=${PERSON_FIELDS};requestSyncToken=true`;
+
 export type PeopleFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 export interface PeopleClientOptions {

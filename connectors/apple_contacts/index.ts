@@ -59,6 +59,7 @@ import {
 	addressbookMultiget,
 	addressbookQueryAll,
 	CardDavStructuralError,
+	type ContactGap,
 	listAddressBooks,
 	syncCollectionReport,
 	type VCardResource,
@@ -480,8 +481,9 @@ async function emitContactGroupsIfRequested(args: {
  * Fetch and emit vCard bodies for members a sync-collection response
  * enumerated without inlining `address-data` (RFC 6352 §8.7
  * addressbook-multiget). Returns the count of enumerated members whose body
- * the server never handed over, so the caller can keep them in the coverage
- * denominator instead of dropping them.
+ * the server never handed over, plus each such member named as a gap, so
+ * the caller can keep them in the coverage denominator and report them as
+ * retryable instead of dropping them.
  */
 async function hydrateMissingBodies(args: {
 	authHeader: string;
@@ -494,7 +496,7 @@ async function hydrateMissingBodies(args: {
 		extra?: { count?: number; stream?: string; total?: number },
 	) => Promise<void>;
 	trustedOrigins: string[];
-}): Promise<number> {
+}): Promise<{ unfetched: number; gaps: ContactGap[] }> {
 	const {
 		authHeader,
 		bookUrl,
@@ -505,7 +507,7 @@ async function hydrateMissingBodies(args: {
 		trustedOrigins,
 	} = args;
 	if (hrefs.length === 0) {
-		return 0;
+		return { unfetched: 0, gaps: [] };
 	}
 	connectorDiagnostic("apple_contacts", "contact_multiget_fallback", {
 		pending_hrefs: hrefs.length,
@@ -515,7 +517,7 @@ async function hydrateMissingBodies(args: {
 		count: 0,
 		total: hrefs.length,
 	});
-	const fetched = await addressbookMultiget({
+	const { resources: fetched, gaps } = await addressbookMultiget({
 		bookUrl,
 		authHeader,
 		fetchImpl,
@@ -536,7 +538,7 @@ async function hydrateMissingBodies(args: {
 		}
 		unfetched += 1;
 	}
-	return unfetched;
+	return { unfetched, gaps };
 }
 
 async function loadFullGroupSnapshot(args: {
@@ -549,7 +551,7 @@ async function loadFullGroupSnapshot(args: {
 	complete: boolean;
 }> {
 	const { authHeader, bookUrl, fetchImpl, trustedOrigins } = args;
-	const { resources, unreadable } = await addressbookQueryAll({
+	const { resources, unreadable, gaps } = await addressbookQueryAll({
 		bookUrl,
 		authHeader,
 		fetchImpl,
@@ -558,7 +560,7 @@ async function loadFullGroupSnapshot(args: {
 		throw classifyCardDavRequestFailure(err, { retryableByDefault: true });
 	});
 	const cards: Array<{ card: ParsedVCard; uid: string }> = [];
-	let complete = unreadable === 0;
+	let complete = unreadable === 0 && gaps.length === 0;
 	for (const resource of resources) {
 		const [card] = parseVCards(resource.vcardText);
 		if (!card) {
@@ -639,6 +641,10 @@ export async function collectAddressBook(
 	contactsBoundaryEstablished: boolean;
 	contactsConsidered: number;
 	contactsCovered: number;
+	/** Contacts this run enumerated but could not read, named so the caller
+	 *  can report each as a durable, retryable gap. The checkpoint already
+	 *  stayed behind them (see safeSyncToken / initialSyncCompleted). */
+	contactGaps: ContactGap[];
 	covered: boolean;
 	groupAnchor: GroupAnchor;
 	groupsEmitted: number;
@@ -735,6 +741,7 @@ export async function collectAddressBook(
 	let contactCount = 0;
 	let resourcesEnumerated = 0;
 	let unparseableResources = 0;
+	const contactGaps: ContactGap[] = [];
 
 	const emitContactRecord = async (resource: VCardResource): Promise<void> => {
 		resourcesEnumerated += 1;
@@ -747,6 +754,7 @@ export async function collectAddressBook(
 			// vanishing — see the honest-coverage note on collectAddressBook's
 			// return value below.
 			unparseableResources += 1;
+			contactGaps.push({ href: resource.href, reason: "unparseable_vcard" });
 			return;
 		}
 		const record = contactRecord(book.url, resource, card);
@@ -772,6 +780,12 @@ export async function collectAddressBook(
 	};
 
 	if (supportsSync) {
+		// Members the enumeration itself could not read: delivered siblings
+		// still copy, each gap stays in the denominator and holds the
+		// checkpoint (unparseableResources drives safeSyncToken below).
+		contactGaps.push(...resolvedSyncResult.gaps);
+		resourcesEnumerated += resolvedSyncResult.gaps.length;
+		unparseableResources += resolvedSyncResult.gaps.length;
 		for (const resource of resolvedSyncResult.resources) {
 			await emitContactRecord(resource);
 		}
@@ -781,7 +795,7 @@ export async function collectAddressBook(
 		// bodies explicitly (RFC 6352 §8.7 addressbook-multiget) — treating an
 		// un-inlined member as absent is what made a populated address book
 		// report zero contacts.
-		const unfetched = await hydrateMissingBodies({
+		const { unfetched, gaps: multigetGaps } = await hydrateMissingBodies({
 			authHeader,
 			bookUrl: book.url,
 			emitContactRecord,
@@ -795,6 +809,8 @@ export async function collectAddressBook(
 		// partial, where dropping it would fabricate a complete claim.
 		resourcesEnumerated += unfetched;
 		unparseableResources += unfetched;
+		// Already counted via `unfetched`; named here for the gap report.
+		contactGaps.push(...multigetGaps);
 		for (const deletedHref of resolvedSyncResult.deletedHrefs) {
 			if (requested.has("contacts")) {
 				await emitRecord("contacts", contactTombstone(book.url, deletedHref));
@@ -815,7 +831,7 @@ export async function collectAddressBook(
 		// original string-pattern behavior) or one of davRequest's structural
 		// CardDavStructuralError shapes (never retryable — see
 		// classifyCardDavRequestFailure).
-		const { resources, unreadable } = await addressbookQueryAll({
+		const { resources, unreadable, gaps } = await addressbookQueryAll({
 			bookUrl: book.url,
 			authHeader,
 			fetchImpl,
@@ -828,6 +844,8 @@ export async function collectAddressBook(
 		}
 		resourcesEnumerated += unreadable;
 		unparseableResources += unreadable;
+		// Already counted via `unreadable`; named here for the gap report.
+		contactGaps.push(...gaps);
 		if (unparseableResources === 0) entityCursor.dropUnseenIds();
 		connectorDiagnostic("apple_contacts", "address_book_synced", {
 			path: "bounded_full_snapshot",
@@ -943,6 +961,7 @@ export async function collectAddressBook(
 		contactsBoundaryEstablished,
 		contactsConsidered: resourcesEnumerated - groupAnchor.serverGroupVCards,
 		contactsCovered: contactCount,
+		contactGaps,
 		hadUnparseableResource: unparseableResources > 0,
 		covered: bookCovered,
 		groupsEmitted,
@@ -1097,6 +1116,7 @@ if (isMainModule(import.meta.url)) {
 					contactsConsidered: bookContactsConsidered,
 					contactsCovered: bookContactsCovered,
 					covered: bookCovered,
+					contactGaps,
 					groupAnchor,
 					groupsEmitted,
 					groupsBoundaryEstablished: bookGroupsBoundaryEstablished,
@@ -1117,6 +1137,20 @@ if (isMainModule(import.meta.url)) {
 				});
 				if (bookCovered) {
 					covered += 1;
+				}
+				// Every contact that could not be read is named as a
+				// retryable gap; the book's checkpoint stayed behind it, so
+				// the next sync tries it again instead of marking it done.
+				for (const gap of contactGaps) {
+					await emit({
+						type: "SKIP_RESULT",
+						stream: "contacts",
+						reason: "contact_unreadable",
+						message:
+							"One contact could not be read and will be tried again on the next sync.",
+						diagnostics: { href: gap.href, gap_reason: gap.reason },
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					});
 				}
 				// The completeness anchor for this book's groups. `short` is the
 				// case the connector was previously blind to: the server enumerated

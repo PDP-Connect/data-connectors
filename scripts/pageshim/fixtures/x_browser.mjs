@@ -104,7 +104,7 @@ if (location.pathname !== "/login") history.replaceState(null, "", "/i/flow/logi
  * navigation, only a link named Profile. The request variables are the keys
  * seen on x.com; Bookmarks carries no userId.
  */
-const webApp = ({ sidebar }) => `<!doctype html><html><head><meta charset="utf-8"><style>
+const webApp = ({ sidebar, profileBeforeOriginals }) => `<!doctype html><html><head><meta charset="utf-8"><style>
 body { margin: 0; font-family: sans-serif; }
 .post { height: 480px; border-bottom: 1px solid #ccc; }
 </style></head><body>
@@ -217,8 +217,13 @@ document.cookie = "ct0=synthetic-csrf-token; path=/";
 		const historyTabs = [["/i/history", "Bookmarks"], ["/i/history/likes", "Likes"]];
 		if (path === "/" + HANDLE) {
 			tabLinks(profileTabs);
-			request("UserByScreenName", { screen_name: HANDLE }, () => {});
-			open("UserOriginalsTimeline", { userId: OWNER, includePromotedContent: true, withQuickPromoteEligibilityTweetFields: true, withVoice: true });
+			const profileView = view;
+			const openOriginals = () => open("UserOriginalsTimeline", { userId: OWNER, includePromotedContent: true, withQuickPromoteEligibilityTweetFields: true, withVoice: true });
+			// A fixture may require the profile observation before the first list response.
+			request("UserByScreenName", { screen_name: HANDLE }, () => {
+				if (${profileBeforeOriginals} && view === profileView) openOriginals();
+			});
+			if (!${profileBeforeOriginals}) openOriginals();
 		} else if (path === "/" + HANDLE + "/with_replies") {
 			tabLinks(profileTabs);
 			open("UserRepliesTimeline", { userId: OWNER, includePromotedContent: true, withCommunity: true, withVoice: true });
@@ -257,7 +262,7 @@ document.cookie = "ct0=synthetic-csrf-token; path=/";
  * @param {(request: {operation: string, cursor: string, variables: object}) => ({status: number, contentType: string, body: string} | undefined)} [o.graphql]
  *   answers a GraphQL request before the fixture pages do
  */
-export function makeResolver({ sidebar = true, pages = PAGES, graphql } = {}) {
+export function makeResolver({ sidebar = true, pages = PAGES, graphql, profileBeforeOriginals = false } = {}) {
 	return function resolve(raw) {
 		const url = new URL(raw);
 		const match = /^\/i\/api\/graphql\/[^/]+\/([A-Za-z0-9_]+)$/.exec(
@@ -279,7 +284,7 @@ export function makeResolver({ sidebar = true, pages = PAGES, graphql } = {}) {
 		}
 		if (!loggedIn || url.pathname === "/login" || url.pathname === "/i/flow/login")
 			return html(SIGNED_OUT);
-		return html(webApp({ sidebar }));
+		return html(webApp({ sidebar, profileBeforeOriginals }));
 	};
 }
 

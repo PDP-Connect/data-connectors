@@ -55,6 +55,13 @@ test("an empty activity page before the declared end does not advance the cursor
 	);
 	assert.deepEqual(
 		states.map(({ cursor: next }) => next),
-		[cursor],
+		[
+			{
+				v: 2,
+				floor: "2016-01-01",
+				history_from: "2016-01-01",
+				next_day: "2026-11-09",
+			},
+		],
 	);
 });

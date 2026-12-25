@@ -1321,14 +1321,6 @@ export function nodeOf(edge: unknown): JsonRecord | null {
 	return edgeNode(edge);
 }
 
-export function edgeCreationSeconds(edge: unknown): number | null {
-	const node = edgeNode(edge);
-	const value =
-		node?.creation_time ??
-		getPath(node, ["comet_sections", "timestamp", "story", "creation_time"]);
-	return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 /** A friend's record id from the raw edge, as `parseFriendNode` derives it. */
 export function friendRecordKey(edge: unknown): string | null {
 	const node = edgeNode(edge);

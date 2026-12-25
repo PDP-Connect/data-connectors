@@ -79,7 +79,7 @@ Constants in `index.ts`:
 | --- | --- |
 | Requests in flight | 1 |
 | Pause between requests | 3 to 5 s, random |
-| Message window | newest 90 days |
+| Message window | full history (or the requested start date) |
 | Messages saved per run | 1,000 |
 | Servers searched per run | 25 |
 | Requests per run | 100 |
@@ -100,26 +100,44 @@ Constants in `index.ts`:
   message it is, so it neither emits it nor treats it as someone else's, and it
   withholds that walk's coverage. A well-formed author id that differs from the
   owner's is the only proof that drops a hit, and it is dropped on that proof.
-  Any other ending (interruption, an unreadable group, the message or request
-  cap, or the site's own offset ceiling excepted below) writes no new coverage
-  and leaves the previous trusted cursor exactly as it was, so the next run
-  reads that server from its newest message again. The newest id never moves
-  backward. STATE holds ids, instants and offsets only.
-- A server whose walk cannot finish inside one run's budget is read again from
-  its newest message on every later run and does not progress past that budget.
-  Every server a run attempts moves to the back of the queue, finished or not,
-  so a server that cannot finish is retried only after every other server has
-  been attempted: no server is starved by one that never completes. The
-  accepted cost is that an over-budget server is re-read from its newest
-  message whenever its turn comes and never progresses past the budget. The
-  binding limits are `MAX_MESSAGES_PER_RUN` (1,000) and
+  Any other ending (interruption or an unreadable group) writes no new
+  coverage and leaves the previous trusted cursor exactly as it was. When a
+  run instead stops only because its message or request budget ran out, the
+  cursor records the unfinished ranges as resume gaps (bounded by message
+  ids), so the next run continues where this one stopped: it first reads
+  messages newer than the newest collected id, then walks each saved gap.
+  While any resume gap remains, that server's coverage is incomplete and the
+  messages stream stays incomplete. The newest id never moves backward.
+  STATE holds ids, instants and offsets only. It names the account too: places
+  saved for another account are not used.
+- One round searches every server once. When a run stops before the end of a
+  round, STATE lists the servers already read, and the next run searches only
+  the others. A round that no run went on with for an hour starts again.
+- A run says that more is to come only when a server's place moved, or when it
+  read servers of a round that has others left. A server that refuses is tried
+  again in the next run; a run that moved nothing ends with a plain skip.
+- A server whose walk cannot finish inside one run's budget resumes from its
+  saved gaps on later runs (above), so a channel or server longer than one
+  run's budget completes across runs; there is no date window, and the walk
+  goes back to the start of the history or the requested start date,
+  whichever is later. Every server a run attempts moves to the back of the
+  queue, finished or not, so no server is starved by one that takes many
+  runs. The binding per-run limits are `MAX_MESSAGES_PER_RUN` (1,000) and
   `MAX_REQUESTS_PER_RUN` (100); at Discord's fixed 25 results per search page,
-  1,000 messages is 40 pages. A server with more than 1,000 messages in the
-  90-day window therefore stays at its newest 1,000 records. Re-emitting
-  messages the host already stored is expected; the host de-duplicates by id.
-- A search listing stops at Discord's result offset ceiling (9,975). The
-  product owner accepts that as a server's range end: a walk that reaches it
-  records complete coverage of everything the site will serve.
+  1,000 messages is 40 pages. Re-emitting messages the host already stored is
+  expected; the host de-duplicates by id.
+- Discord caps a search listing's result offset at 9,975. When a walk would
+  page past that ceiling, it restarts the listing below the oldest message
+  seen so far (a `max_id` bound) with the offset reset, so results beyond
+  9,975 are still reached; the ceiling is a paging boundary, not a range end.
+- Discord does not document whether a search `max_id` is inclusive. Every
+  cut (message limit, request limit, offset ceiling) therefore resumes from
+  the last message it fully handled, re-reads that message, and skips it by
+  id without charging it to the budget, so nothing is lost either way.
+- Each search request carries `min_id` and `max_id` derived from the current
+  since and until dates, so Discord is asked only for that window. The walk
+  still checks every message's time itself, in case Discord ignores either
+  parameter.
 - A 401, a captcha or account-check payload, a 403 on a profile endpoint, a
   second 429, a long or account-wide 429, or a server error ends the run with
   no retry. A 403 or a search index that is still not ready skips that server.

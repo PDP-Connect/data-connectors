@@ -3,6 +3,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import {
 	activityUrl,
 	type CollectorContext,
@@ -144,8 +146,10 @@ interface Harness {
 function harness(args: {
 	captured?: CapturedOperation[];
 	moduleDocIds?: Record<string, string>;
+	mode?: "full_refresh" | "incremental";
 	pages: Record<string, PageSnapshot>;
-	replies: PageGraphqlResult[];
+	/** Answers in order; an Error stands for a connection that broke off. */
+	replies: (PageGraphqlResult | Error)[];
 	state?: Record<string, unknown>;
 	streams: string[];
 }): Harness {
@@ -176,6 +180,7 @@ function harness(args: {
 			},
 			requested: new Map(args.streams.map((stream) => [stream, {} as never])),
 			state: args.state ?? {},
+			collectionMode: args.mode ?? "incremental",
 		},
 		services: {
 			open: async (url) => {
@@ -201,6 +206,7 @@ function harness(args: {
 				h.calls.push(call);
 				const reply = args.replies.shift();
 				if (!reply) throw new Error("no more replies");
+				if (reply instanceof Error) throw reply;
 				return reply;
 			},
 			sleep: async () => undefined,
@@ -2062,6 +2068,360 @@ describe("read ownership regressions", () => {
 		assert.equal(h.records[0]?.data.target_text, null);
 		assert.equal(h.records[1]?.data.target_text, "Healthy target");
 		assert.ok(stateFor(h, "reactions"));
+	});
+});
+
+describe("resumable list walks", () => {
+	const cursorOf = (h: Harness): Record<string, unknown> =>
+		(stateFor(h, "friends") as { cursor: Record<string, unknown> }).cursor;
+	const continuationsOf = (h: Harness): unknown[] =>
+		h.emitted.flatMap((entry) =>
+			entry.type === "SKIP_RESULT"
+				? [(entry.message as { continuation?: unknown }).continuation]
+				: [],
+		);
+	const runFriends = async (args: {
+		budget?: number;
+		head?: JsonRecord;
+		mode?: "full_refresh";
+		replies: (PageGraphqlResult | Error)[];
+		state?: Record<string, unknown>;
+	}): Promise<Harness> => {
+		const head =
+			args.head ??
+			friendsPage(0, { end_cursor: "cursor-1", has_next_page: true });
+		const h = harness({
+			streams: ["friends"],
+			...(args.mode ? { mode: args.mode } : {}),
+			state: args.state ?? {},
+			pages: {
+				[ME]: meSnapshot,
+				[FRIENDS_URL]: {
+					landedUrl: FRIENDS_URL,
+					scripts: [VIEWER_SCRIPT, preloaded("adp_f", { data: head.data })],
+				},
+			},
+			captured: [FRIENDS_OP],
+			replies: args.replies,
+		});
+		await collectFacebook(h.ctx, h.services, SHORT, args.budget);
+		return h;
+	};
+	/** What DataConnect hands to the next run. */
+	const saved = (h: Harness, prior: Record<string, unknown> = {}) =>
+		savedState("facebook", {
+			messages: h.emitted.map((entry) => entry.message as EmittedMessage),
+			prior,
+			requested: ["friends"],
+		});
+	const cursors = (h: Harness): unknown[] =>
+		h.calls.map((call) => JSON.parse(call.variables).cursor as unknown);
+	const page = (shift: number, next: string | null): PageGraphqlResult =>
+		response(
+			friendsPage(shift, { end_cursor: next, has_next_page: next !== null }),
+		);
+	const invalidCursor = () =>
+		response({ errors: [{ message: "Invalid cursor" }] });
+
+	it("reads a list of 60 pages in one run, as before the list could resume", async () => {
+		const replies = Array.from({ length: 59 }, (_, index) =>
+			page(1000 * (index + 1), index === 58 ? null : `cursor-${index + 2}`),
+		);
+		const h = await runFriends({ replies });
+		assert.deepEqual(h.failures, []);
+		assert.equal(h.records.length, 180);
+		assert.deepEqual(continuationsOf(h), []);
+		assert.deepEqual(saved(h), { friends: {} });
+	});
+
+	for (const [what, reply] of [
+		["a broken connection", () => new Error("fetch failed")],
+		["a timeout", () => new Error("facebook_page_timeout: no answer")],
+		["a server error", () => response({}, 503)],
+		[
+			"a failure on Facebook's side",
+			() => response({ errors: [{ message: "Something went wrong" }] }),
+		],
+		["an answer without the list", () => response({ data: { node: null } })],
+	] as const)
+		it(`over several runs: ${what} at the saved place does not lose it`, async () => {
+			const first = await runFriends({
+				budget: 2,
+				replies: [page(1000, "cursor-2")],
+			});
+			const place = saved(first);
+			const second = await runFriends({
+				budget: 2,
+				state: place,
+				replies: [reply()],
+			});
+			assert.equal(second.failures.length, 1);
+			assert.deepEqual(cursors(second), ["cursor-2"]);
+			assert.ok(!second.emitted.some(({ type }) => type === "STATE"));
+
+			const third = await runFriends({
+				budget: 2,
+				state: place,
+				replies: [page(2000, null)],
+			});
+			assert.deepEqual(third.failures, []);
+			assert.deepEqual(cursors(third), ["cursor-2"]);
+			assert.deepEqual(saved(third, place), { friends: {} });
+		});
+
+	it("over several runs: a place that Facebook refuses every time is not more to come", async () => {
+		const first = await runFriends({
+			budget: 3,
+			replies: [page(1000, "cursor-2"), page(2000, "cursor-3")],
+		});
+		const refused = (state: Record<string, unknown>, turn: string) =>
+			runFriends({
+				budget: 3,
+				state,
+				replies: [
+					invalidCursor(),
+					page(0, `again-1-${turn}`),
+					page(1000, `again-2-${turn}`),
+				],
+			});
+		// The first time the walk starts again from the top and saves a new place.
+		const second = await refused(saved(first), "b");
+		assert.deepEqual(second.failures, []);
+		assert.equal(continuationsOf(second)[0] !== undefined, true);
+		const place = saved(second, saved(first));
+		assert.notDeepEqual(place, saved(first));
+		// The second time the same pages were read again: no claim of progress.
+		const third = await refused(place, "c");
+		assert.deepEqual(continuationsOf(third), [undefined]);
+		assert.deepEqual(saved(third, place), place);
+		// Once a saved place works again, the list goes on from there.
+		const fourth = await runFriends({
+			budget: 3,
+			state: place,
+			replies: [page(2000, "cursor-3"), page(3000, "cursor-4")],
+		});
+		assert.equal(continuationsOf(fourth)[0] !== undefined, true);
+		assert.equal(cursorOf(fourth).restarted, undefined);
+	});
+
+	it("a full refresh reads from the top and not from the saved place", async () => {
+		const first = await runFriends({
+			budget: 2,
+			replies: [page(1000, "cursor-2")],
+		});
+		const second = await runFriends({
+			budget: 5,
+			mode: "full_refresh",
+			state: saved(first),
+			replies: [page(1000, "cursor-2"), page(2000, null)],
+		});
+		assert.deepEqual(second.failures, []);
+		assert.deepEqual(cursors(second), ["cursor-1", "cursor-2"]);
+		assert.equal(second.records.length, 9);
+	});
+
+	/** The usual first page with one new friend at its head. */
+	const headWithNew = (): JsonRecord => {
+		const page = friendsPage(0, {
+			end_cursor: "cursor-1",
+			has_next_page: true,
+		});
+		const items = ((page.data as JsonRecord).node as JsonRecord)
+			.pageItems as JsonRecord;
+		const edges = items.edges as JsonRecord[];
+		const fresh = JSON.parse(JSON.stringify(edges[0])) as JsonRecord;
+		const node = fresh.node as JsonRecord;
+		const inner = node.node as JsonRecord;
+		inner.id = String(Number(inner.id) + 9000);
+		node.id = `${String(node.id)}-9000`;
+		edges.unshift(fresh);
+		return page;
+	};
+
+	it("drains a long list across budget-limited runs, reading a new head item first", async () => {
+		const first = await runFriends({
+			budget: 2,
+			replies: [
+				response(
+					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
+				),
+			],
+		});
+		assert.deepEqual(first.failures, []);
+		assert.equal(first.calls.length, 1);
+		assert.equal(first.records.length, 6);
+		// The app may run again by itself: six friends are read and saved.
+		assert.deepEqual(continuationsOf(first), [
+			{
+				boundary: "list items",
+				considered: 6,
+				covered: 6,
+				owner: "runtime",
+				remaining: true,
+				slice_end: 6,
+				slice_start: 0,
+			},
+		]);
+		assert.equal(cursorOf(first).incomplete, true);
+		assert.equal(cursorOf(first).next_cursor, "cursor-2");
+		assert.ok(cursorOf(first).newest_id);
+		assert.ok(!first.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
+
+		// A new friend arrives; the head is read first, then the tail resumes.
+		const second = await runFriends({
+			budget: 2,
+			head: headWithNew(),
+			state: { friends: cursorOf(first) },
+			replies: [
+				response(
+					friendsPage(2000, { end_cursor: "cursor-3", has_next_page: true }),
+				),
+			],
+		});
+		assert.deepEqual(second.failures, []);
+		assert.equal(second.calls.length, 1);
+		assert.equal(
+			JSON.parse(second.calls[0]?.variables ?? "{}").cursor,
+			"cursor-2",
+		);
+		assert.equal(cursorOf(second).incomplete, true);
+		assert.equal(cursorOf(second).next_cursor, "cursor-3");
+		assert.notEqual(cursorOf(second).newest_id, cursorOf(first).newest_id);
+
+		const third = await runFriends({
+			budget: 2,
+			head: headWithNew(),
+			state: { friends: cursorOf(second) },
+			replies: [
+				response(friendsPage(3000, { end_cursor: null, has_next_page: false })),
+			],
+		});
+		assert.deepEqual(third.failures, []);
+		assert.equal(
+			JSON.parse(third.calls[0]?.variables ?? "{}").cursor,
+			"cursor-3",
+		);
+		assert.deepEqual(cursorOf(third), {});
+		assert.deepEqual(continuationsOf(third), []);
+		assert.ok(!third.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
+		const ids = new Set(
+			[...first.records, ...second.records, ...third.records].map(
+				(record) => record.data.id,
+			),
+		);
+		// Every page of the list was copied, including the new head friend.
+		assert.equal(ids.size, 13);
+	});
+
+	it("saves the new contiguous prefix if the old anchor is beyond one budget", async () => {
+		const first = await runFriends({
+			budget: 2,
+			replies: [
+				response(
+					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
+				),
+			],
+		});
+		const head = friendsPage(4000, {
+			end_cursor: "new-1",
+			has_next_page: true,
+		});
+		const second = await runFriends({
+			budget: 2,
+			head,
+			state: { friends: cursorOf(first) },
+			replies: [
+				response(
+					friendsPage(3000, { end_cursor: "new-2", has_next_page: true }),
+				),
+			],
+		});
+		assert.equal(cursorOf(second).next_cursor, "new-2");
+		assert.ok(second.emitted.some(({ type }) => type === "SKIP_RESULT"));
+		const third = await runFriends({
+			budget: 2,
+			head,
+			state: { friends: cursorOf(second) },
+			replies: [
+				response(
+					friendsPage(2000, { end_cursor: "new-3", has_next_page: true }),
+				),
+			],
+		});
+		assert.deepEqual(third.failures, []);
+		assert.equal(JSON.parse(third.calls[0]?.variables ?? "{}").cursor, "new-2");
+		assert.equal(cursorOf(third).next_cursor, "new-3");
+		assert.ok(!third.emitted.some(({ type }) => type === "DETAIL_COVERAGE"));
+	});
+
+	it("restarts the tail from the head when Facebook rejects the saved cursor", async () => {
+		const first = await runFriends({
+			budget: 2,
+			replies: [
+				response(
+					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
+				),
+			],
+		});
+		const second = await runFriends({
+			budget: 10,
+			state: { friends: cursorOf(first) },
+			replies: [
+				response({ errors: [{ message: "Invalid cursor" }] }),
+				response(
+					friendsPage(0, { end_cursor: "cursor-1", has_next_page: true }),
+				),
+				response(
+					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
+				),
+				response(friendsPage(2000, { end_cursor: null, has_next_page: false })),
+			],
+		});
+		assert.deepEqual(second.failures, []);
+		assert.deepEqual(
+			second.calls.map(
+				(call) => JSON.parse(call.variables).cursor as string | null,
+			),
+			["cursor-2", null, "cursor-1", "cursor-2"],
+		);
+		assert.deepEqual(cursorOf(second), {});
+		assert.equal(second.records.length, 9);
+	});
+
+	it("still works from an old empty STATE and ignores another account's checkpoint", async () => {
+		const states = [
+			{ friends: {} },
+			{
+				friends: {
+					v: 1,
+					account: "999999",
+					scope: "friends",
+					next_cursor: "bogus",
+					newest_id: "1",
+					incomplete: true,
+				},
+			},
+		];
+		await Promise.all(
+			states.map(async (state) => {
+				const h = await runFriends({
+					budget: 10,
+					state,
+					replies: [
+						response(
+							friendsPage(1000, { end_cursor: null, has_next_page: false }),
+						),
+					],
+				});
+				assert.deepEqual(h.failures, []);
+				assert.equal(
+					JSON.parse(h.calls[0]?.variables ?? "{}").cursor,
+					"cursor-1",
+				);
+				assert.deepEqual(cursorOf(h), {});
+				assert.equal(h.records.length, 6);
+			}),
+		);
 	});
 });
 
