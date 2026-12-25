@@ -29,7 +29,7 @@
 
 import { createHash } from "node:crypto";
 import type { RecordData } from "@pdpp/connector-protocol";
-import { onRefused } from "./refused-record.ts";
+import { onRefused, onSkipped } from "./refused-record.ts";
 
 // ─── Carry-forward lifecycle (shared construction boundary) ──────────────
 //
@@ -237,6 +237,32 @@ export function openFingerprintCursor(
 	// compare against prior) over the shared `T = string` carry-forward
 	// lifecycle (layer 2).
 	const cursor = openCarryForwardCursor<string>(prior);
+	// The changed rows noted this run, newest per id. One id can come twice in a
+	// run, so each note knows the one before it.
+	interface Note {
+		before: Note | undefined;
+		held: string | undefined;
+		leftOut: boolean;
+		value: string;
+	}
+	const newest = new Map<string, Note>();
+	const leaveOut = (id: string, note: Note): void => {
+		note.leftOut = true;
+		// A later row with this id decides; it steps back over this one if it is
+		// left out too. After a refusal there is no note, and the id stays
+		// forgotten.
+		if (newest.get(id) !== note) return;
+		let { before, held } = note;
+		while (before?.leftOut) {
+			({ before, held } = before);
+		}
+		if (before) newest.set(id, before);
+		else newest.delete(id);
+		const value = before ? before.value : held;
+		// The id was seen, so a list that no longer has it can still tell.
+		if (value === undefined) cursor.forget(id);
+		else cursor.note(id, value);
+	};
 
 	return {
 		shouldEmit(data: RecordData): boolean {
@@ -257,9 +283,25 @@ export function openFingerprintCursor(
 				? resolveExcludeKeys(record)
 				: staticExcludeKeys;
 			const fingerprint = recordFingerprint(record, excludeKeys);
+			const changed = cursor.prior(id) !== fingerprint;
+			if (changed) {
+				const note: Note = {
+					before: newest.get(id),
+					held: cursor.prior(id),
+					leftOut: false,
+					value: fingerprint,
+				};
+				newest.set(id, note);
+				// When the person's choice leaves this row out, the next map gets
+				// back what it held before. Save the cursor after the emit.
+				onSkipped(data, () => leaveOut(id, note));
+			}
 			cursor.note(id, fingerprint);
-			onRefused(data, () => cursor.forget(id));
-			return cursor.prior(id) !== fingerprint;
+			onRefused(data, () => {
+				newest.delete(id);
+				cursor.forget(id);
+			});
+			return changed;
 		},
 		priorFingerprint(id: string): string | undefined {
 			return cursor.prior(id);

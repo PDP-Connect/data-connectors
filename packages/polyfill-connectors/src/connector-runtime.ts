@@ -99,7 +99,7 @@ import {
 	observationBasisOf,
 	setObservationSink,
 } from "./observation.ts";
-import { recordRefused } from "./refused-record.ts";
+import { recordRefused, recordSkipped } from "./refused-record.ts";
 import { RequestedStreamsOnly } from "./requested-streams-only.ts";
 import { trackRunOwnedPages } from "./run-owned-pages.ts";
 import {
@@ -625,13 +625,13 @@ export function withholdsBoundedProgress(
 }
 
 /**
- * The message for a row the shape check refused. The plain skip carries the
- * row in its diagnostics; the stored gap never does.
+ * The message for a row the shape check refused. It names the fields and what
+ * is wrong with each, and never the row's own content: a person may send this
+ * report to somebody else. Only the stored gap has the row's key.
  */
 function refusedRow(
 	stream: string,
 	recordKey: string,
-	data: RecordData,
 	issues: ReadonlyArray<{ path: string; message: string }>,
 	storedGaps: ReadonlySet<string>,
 ): EmittedMessage {
@@ -640,10 +640,10 @@ function refusedRow(
 			stream,
 			recordKey,
 			reason: "connector_transform_failed",
-			message: `${String(data.id)}: ${issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
+			message: issues.map((i) => `${i.path}: ${i.message}`).join("; "),
 			otherwise: {
 				reason: "shape_check_failed",
-				diagnostics: { id: data.id, issues, record: data },
+				diagnostics: { issues },
 			},
 		},
 		storedGaps,
@@ -1323,39 +1323,15 @@ export function runConnector(config: RunConnectorConfig): void {
 			req.maxBytes > 0
 				? Math.floor(req.maxBytes)
 				: undefined;
-		emit({
-			type: "DETAIL_GAPS_PAGE_REQUEST",
-			reference_only: true,
-			request_id,
-			...(streams && streams.length > 0 ? { streams } : {}),
-			...(maxBytes ? { max_bytes: maxBytes } : {}),
-		}).catch((): undefined => undefined);
-		return new Promise((resolve, reject) => {
-			const onLine = (line: string): void => {
-				try {
-					const parsed = JSON.parse(line) as DetailGapsPageResponse;
-					if (
-						parsed.type !== "DETAIL_GAPS_PAGE_RESPONSE" ||
-						parsed.request_id !== request_id
-					) {
-						return;
-					}
-					rl.off("line", onLine);
-					if (
-						parsed.reference_only !== true ||
-						!Array.isArray(parsed.detail_gaps)
-					) {
-						reject(new Error("Invalid DETAIL_GAPS_PAGE_RESPONSE envelope"));
-						return;
-					}
-					resolve(parsed.detail_gaps);
-				} catch (err) {
-					rl.off("line", onLine);
-					reject(err instanceof Error ? err : new Error(String(err)));
-				}
-			};
-			rl.on("line", onLine);
-		});
+		return awaitDetailGapPage(rl, process.stdin, request_id, () =>
+			emit({
+				type: "DETAIL_GAPS_PAGE_REQUEST",
+				reference_only: true,
+				request_id,
+				...(streams && streams.length > 0 ? { streams } : {}),
+				...(maxBytes ? { max_bytes: maxBytes } : {}),
+			}),
+		);
 	};
 
 	const progress = (
@@ -1804,6 +1780,85 @@ export async function resolveCredentials(
 	}
 }
 
+/**
+ * Sends one request for a page of detail gaps and waits for its answer. When
+ * the host goes away first, or the request can't be sent, the wait ends with an
+ * error. No listener is left in any ending. Exported for its tests.
+ */
+export function awaitDetailGapPage(
+	rl: Pick<NodeJS.EventEmitter, "off" | "on" | "once">,
+	stdin: Pick<NodeJS.EventEmitter, "off" | "once"> & {
+		readonly destroyed: boolean;
+		readonly readableEnded: boolean;
+	},
+	request_id: string,
+	send: () => Promise<void>,
+): Promise<DetailGapsPageResponse["detail_gaps"]> {
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const cleanup = (): void => {
+			rl.off("line", onLine);
+			rl.off("close", onClose);
+			stdin.off("end", onClose);
+			stdin.off("error", onError);
+		};
+		const settle = (fn: () => void): void => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			cleanup();
+			fn();
+		};
+		const onLine = (line: string): void => {
+			try {
+				const parsed = JSON.parse(line) as DetailGapsPageResponse;
+				if (
+					parsed.type !== "DETAIL_GAPS_PAGE_RESPONSE" ||
+					parsed.request_id !== request_id
+				) {
+					return;
+				}
+				if (
+					parsed.reference_only !== true ||
+					!Array.isArray(parsed.detail_gaps)
+				) {
+					settle(() =>
+						reject(new Error("Invalid DETAIL_GAPS_PAGE_RESPONSE envelope")),
+					);
+					return;
+				}
+				settle(() => resolve(parsed.detail_gaps));
+			} catch (err) {
+				settle(() =>
+					reject(err instanceof Error ? err : new Error(String(err))),
+				);
+			}
+		};
+		const failWith = (why: string): void =>
+			settle(() =>
+				reject(new Error(`Detail gap page request ${request_id} ${why}`)),
+			);
+		const onClose = (): void => failWith("ended before a response");
+		const onError = (err: Error): void =>
+			failWith(`stdin error: ${err.message}`);
+		rl.on("line", onLine);
+		rl.once("close", onClose);
+		stdin.once("end", onClose);
+		stdin.once("error", onError);
+		// "end" does not come a second time when the host left before this call.
+		if (stdin.readableEnded || stdin.destroyed) {
+			onClose();
+			return;
+		}
+		send().catch((err: unknown) =>
+			failWith(
+				`could not be sent: ${err instanceof Error ? err.message : String(err)}`,
+			),
+		);
+	});
+}
+
 /** Factory: returns the emitRecord closure + a live-updating counters object. */
 export function makeEmitRecord(deps: {
 	requested: Map<string, StreamScope>;
@@ -1949,7 +2004,12 @@ export function makeEmitRecord(deps: {
 		const identity = recordKey(stream, data);
 		if (identity === null) return Promise.resolve();
 		const selection = selectRecord(stream, data, options);
-		if (selection === "skip") return Promise.resolve();
+		if (selection === "skip") {
+			// A cursor that noted this row must not count it as sent, or it never
+			// comes when the person chooses more later.
+			recordSkipped(data);
+			return Promise.resolve();
+		}
 		if (selection === "tombstone") {
 			counters.totalEmitted += 1;
 			const fields = [...(keyFieldsFor(stream) ?? ["id"])];
@@ -1975,13 +2035,7 @@ export function makeEmitRecord(deps: {
 			// as delivered, or no later sync sends it.
 			recordRefused(data);
 			return emit(
-				refusedRow(
-					stream,
-					identity.canonical,
-					data,
-					validation.issues,
-					storedGaps,
-				),
+				refusedRow(stream, identity.canonical, validation.issues, storedGaps),
 			);
 		}
 		// Present only when the record was RETAINED despite carrying a value the
