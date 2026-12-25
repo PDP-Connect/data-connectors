@@ -34,6 +34,9 @@ const EVENT_RECORD = {
 	],
 	status: "CONFIRMED",
 	rrule: "FREQ=YEARLY;COUNT=2",
+	recurrence_id: null,
+	excluded_dates: [],
+	added_dates: [],
 	uid: "evt-0001@dental.example",
 };
 
