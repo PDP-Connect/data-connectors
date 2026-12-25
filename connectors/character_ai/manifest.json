@@ -9,7 +9,7 @@
 	},
 	"connector_key": "character-ai",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-	"version": "0.1.25",
+	"version": "0.1.26",
 	"display_name": "Character.AI",
 	"brand": {
 		"icon": "icon.svg",
@@ -247,6 +247,7 @@
 		"character_ai_auth_failed": "Your Character.AI session has ended. Sign in to Character.AI again to continue.",
 		"character_ai_challenge": "Character.AI is asking for a human check. Complete it in the browser, then sync again.",
 		"character_ai_interrupted": "The Character.AI page was closed or reloaded during the sync. Sync again to continue.",
+		"character_ai_chats_deferred": "Part of your Character.AI chats is not copied yet. The next sync goes on with the rest.",
 		"character_ai_api_429": "Character.AI is limiting requests right now. The sync will try again later.",
 		"character_ai_api_408": "Character.AI took too long to answer. The sync will try again later.",
 		"character_ai_api_5xx": "Character.AI is having trouble right now. The sync will try again later.",

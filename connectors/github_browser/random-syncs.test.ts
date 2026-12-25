@@ -12,7 +12,7 @@ import {
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { githubLink } from "./api-link-fixture.ts";
-import { collectGitHubBrowser } from "./collector.ts";
+import { collectGitHubBrowser, INVENTORY_PAGE_LIMIT } from "./collector.ts";
 import { validateRecord } from "./schemas.ts";
 import type { BrowserServices } from "./types.ts";
 
@@ -74,7 +74,7 @@ function fixtureServices(source: Source, step: Step): { services: BrowserService
 			if (step.fault === "page" && step.stream === "repositories" && page === 2)
 				throw new Error("synthetic navigation failure");
 			const repos = step.fault === "limit"
-				? Array.from({ length: 61 }, (_, i) => row(1000 + i, 5))
+				? Array.from({ length: INVENTORY_PAGE_LIMIT + 1 }, (_, i) => row(1000 + i, 5))
 				: source.repositories;
 			return { requestedUrl: url, currentUrl: url, html: repoHtml(byCreated(repos), page, step.fault === "limit", step.parallel === true || (step.fault === "page" && step.stream === "repositories")) };
 		},
@@ -176,7 +176,7 @@ async function journey(host: Host, steps: readonly Step[]): Promise<void> {
 				m.message.includes("http_rate_limited")), "refusal classified as a rate limit");
 		}
 		if (step.fault === "limit") {
-			assert.equal(visits.repositories, 60, "respect the existing page limit");
+			assert.equal(visits.repositories, INVENTORY_PAGE_LIMIT, "respect the existing page limit");
 			assert.equal(run.messages.some(m => m.type === "STATE" && m.stream === "repositories"), false, "capped walk cannot checkpoint a whole inventory");
 			assert.equal(decision.complete.includes("repositories"), false);
 		}
