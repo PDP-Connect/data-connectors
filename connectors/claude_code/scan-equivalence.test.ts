@@ -28,7 +28,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
@@ -419,6 +419,54 @@ test("files compressed after they were read send nothing, and are unpacked once"
 	for (const sent of resumed.sent)
 		assert.equal(resumed.records[sent], full.records[sent]);
 	assert.equal(resumed.sent.length, 2, "the message and its session");
+});
+
+test("sessions that an older version dropped when they were compressed come back whole", async (t) => {
+	const history = await makeHistory("claude-dropped-");
+	t.after(() => rm(history.home, { recursive: true, force: true }));
+	const { mixed, quiet } = history.files;
+	await delay(SETTLE_MS);
+	const plain = await run(history);
+
+	// An older version does not list a compressed file: to it, the file is gone.
+	const away = join(history.home, "away");
+	await mkdir(away);
+	for (const path of [mixed, quiet]) {
+		await compress(path);
+		await rename(`${path}.zst`, join(away, basename(path)));
+	}
+	const dropped = await run(history, plain.state);
+	const positions = (state: State, stream: string) =>
+		(state[stream] as unknown as SavedPosition).file_cursors;
+	for (const path of [mixed, quiet]) {
+		assert.equal(positions(dropped.state, "sessions")[path], undefined);
+		assert.equal(positions(dropped.state, "messages")[path], undefined);
+		await rename(join(away, basename(path)), `${path}.zst`);
+	}
+	await delay(SETTLE_MS);
+
+	const back = await run(history, dropped.state);
+	// Session 3 also has lines in a file that stayed plain.
+	for (const session of [S(3), S(4), S(7)])
+		assert.equal(
+			back.records[`sessions:${session}`],
+			plain.records[`sessions:${session}`],
+		);
+	assert.equal(
+		back.sent.filter((key) => key.startsWith("messages:")).length,
+		48,
+		"40 messages of one file and 8 of the other",
+	);
+	for (const key of back.sent)
+		assert.equal(back.records[key], plain.records[key]);
+	assert.deepEqual(
+		position(history, back.state),
+		position(history, plain.state),
+	);
+	const next = await run(history, back.state);
+	assert.deepEqual(next.sent, []);
+	assert.equal(next.telemetry.prefix_bytes_hashed, 0);
+	assert.equal(next.telemetry.tail_bytes_parsed, 0);
 });
 
 test("a compressed history is read in parts, by its plain size", async (t) => {
