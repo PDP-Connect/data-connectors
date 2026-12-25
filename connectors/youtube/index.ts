@@ -923,6 +923,24 @@ async function emitVerifiedEmptyState(
 		await ctx.emit(buildFullScanCoverageMessage(stream, 0));
 }
 
+const TRIMMED_ROWS_MAX = 20;
+
+/**
+ * The record with null in place of each value that its shape refuses, or null
+ * when it needs none, or when the rest cannot be stored either.
+ */
+function withoutBadValues(
+	stream: string,
+	record: Record<string, unknown>,
+): Record<string, unknown> | null {
+	const checked = validateRecord(stream, record);
+	if (checked.ok) return null;
+	const trimmed = { ...record };
+	for (const issue of checked.issues)
+		trimmed[String(issue.path).split(".")[0] ?? ""] = null;
+	return validateRecord(stream, trimmed).ok ? trimmed : null;
+}
+
 type ExhaustionEvidence = {
 	readonly kind:
 		| "continuation-removed"
@@ -2470,6 +2488,7 @@ export async function collectYoutubeBrowser(
 				: new Date(capturedAt);
 		let unresolvedDateCount = 0;
 		let refusedHistoryCount = 0;
+		let trimmedHistoryCount = 0;
 		const result = await readableVideos(
 			ctx,
 			streams,
@@ -2483,7 +2502,7 @@ export async function collectYoutubeBrowser(
 					video.watched_date_locale,
 				);
 				if (!watchedDate) unresolvedDateCount += 1;
-				const record = {
+				let record: Record<string, unknown> = {
 					id: await youtubeRecordId(
 						`history|${historyIdentity(video, dateReference)}`,
 					),
@@ -2499,6 +2518,13 @@ export async function collectYoutubeBrowser(
 					views_text: video.views_text ?? null,
 					description: video.description,
 				};
+				// One value that cannot be stored must not cost the row, nor hold
+				// the older history back. Many of them mean that YouTube changed.
+				const trimmed = withoutBadValues("watch_history", record);
+				if (trimmed && trimmedHistoryCount < TRIMMED_ROWS_MAX) {
+					trimmedHistoryCount += 1;
+					record = trimmed;
+				}
 				if (!validateRecord("watch_history", record).ok) {
 					refusedHistoryCount += 1;
 					await ctx.emitRecord("watch_history", record);
@@ -2534,6 +2560,12 @@ export async function collectYoutubeBrowser(
 			}
 			if (!result.exhausted && !stoppedAtLimit) {
 				await streams.fail("watch_history");
+			}
+			if (trimmedHistoryCount > 0) {
+				await ctx.progress(
+					`YouTube: ${trimmedHistoryCount} watch history entries had a value that could not be stored. They were saved without that value.`,
+					{ stream: "watch_history" },
+				);
 			}
 			if (unresolvedDateCount > 0) {
 				await ctx.progress(

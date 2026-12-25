@@ -665,25 +665,41 @@ test("a clean history budget yield retains a moved place without a plain failure
 	});
 });
 
-test("one refused history row does not fail the sync, and the position waits for it", async () => {
-	const videos = [0, 1, 2].map((i) => ({
+const historyWithBadAddress = async (count: number, bad: (i: number) => boolean) => {
+	const videos = Array.from({ length: count }, (_, i) => ({
 		...VIDEO,
 		video_id: `synthetic${i}`,
-		video_url: i === 1 ? "not an address" : `https://www.youtube.com/watch?v=synthetic${i}`,
+		video_url: bad(i) ? "not an address" : `https://www.youtube.com/watch?v=synthetic${i}`,
 	}));
 	const messages: Record<string, unknown>[] = [];
 	const failures: string[] = [];
-	const offered: unknown[] = [];
+	const said: string[] = [];
+	const offered: Record<string, unknown>[] = [];
 	await collectYoutubeBrowser({
 		page: historyFixturePage(videos) as never,
 		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
-		emitRecord: async (_stream, record) => { offered.push(record.video_id); },
+		emitRecord: async (_stream, record) => { offered.push(record); },
 		emit: async (message) => { messages.push(message as Record<string, unknown>); },
 		reportStreamFailure: async (_stream, message) => { failures.push(message); },
-		progress: async () => undefined,
+		progress: async (message) => { said.push(message); },
 	});
-	assert.deepEqual(offered, ["synthetic0", "synthetic1", "synthetic2"]);
 	assert.deepEqual(failures, []);
+	assert.equal(offered.length, count);
+	return { messages, offered, said };
+};
+
+test("a history row with one value that cannot be stored is saved without it, and the position moves on", async () => {
+	const { messages, offered, said } = await historyWithBadAddress(3, (i) => i === 1);
+	assert.deepEqual(offered.map((record) => record.video_id), ["synthetic0", "synthetic1", "synthetic2"]);
+	assert.equal(offered[1]?.video_url, null);
+	assert.ok(offered.every((record) => youtubeConnectorConfig.validateRecord("watch_history", record).ok));
+	assert.ok(messages.some((m) => m.type === "STATE"));
+	assert.ok(said.some((message) => message.includes("1 watch history entries had a value")));
+});
+
+test("when many history rows cannot be stored, the position waits", async () => {
+	const { messages, offered } = await historyWithBadAddress(25, () => true);
+	assert.equal(offered.filter((record) => record.video_url === null).length, 20);
 	assert.ok(!messages.some((m) => m.type === "STATE"));
 });
 
