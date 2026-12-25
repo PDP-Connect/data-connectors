@@ -86,6 +86,20 @@ test("extractMessageText: developer input_text part with real text → joined st
 	);
 });
 
+// Terminal output that a person pastes often has colour codes. Their ESC
+// character may not be stored; the rest of the message may.
+test("extractMessageText: a message with an ESC character keeps its text, without that character", () => {
+	const got = extractMessageText({
+		content: [
+			{ type: "input_text", text: "why \u001b[31mred\u001b[0m?" },
+			{ type: "input_text", text: "line\ttwo\n\u0000end" },
+		],
+	});
+	assert.equal(got, "why [31mred[0m?\nline\ttwo\nend");
+	assert.equal(textPreview(got, 5000), got);
+	assert.equal(extractMessageText({ content: [{ text: "\u001b" }] }), null);
+});
+
 // ─── payloadOutputPreview ────────────────────────────────────────────────
 
 test("payloadOutputPreview: string output passes through under cap", () => {

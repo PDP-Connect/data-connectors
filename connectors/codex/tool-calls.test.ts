@@ -74,6 +74,9 @@ async function collect(
 		calls: messages.flatMap((m) =>
 			m.type === "RECORD" && m.stream === "function_calls" ? [m.data] : [],
 		),
+		messages: messages.flatMap((m) =>
+			m.type === "RECORD" && m.stream === "messages" ? [m.data] : [],
+		),
 		skips: messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m] : [])),
 		state: structuredClone(next.cursor) as {
 			file_cursors: Record<string, Record<string, unknown>>;
@@ -546,4 +549,125 @@ test("a fork that only points to its history has no copied calls", async () => {
 		answer("call_own"),
 	]);
 	assert.deepEqual([...rows(await collect(home)).keys()], ["call_own"]);
+});
+
+const QUERY = { type: "search", query: "weather", queries: ["weather"] };
+const SHELL = { type: "exec", command: ["ls", "-a"], timeout_ms: null };
+const TOOLS = [{ type: "function", name: "calendar" }];
+/** Searches and shell calls, as Codex writes them: without a name. */
+const SEARCHES = [
+	{ type: "web_search_call", status: "completed", action: QUERY },
+	{
+		type: "local_shell_call",
+		call_id: "call_shell",
+		status: "completed",
+		action: SHELL,
+	},
+	{ type: "function_call_output", call_id: "call_shell", output: "a.txt" },
+	{
+		type: "tool_search_call",
+		call_id: "call_tools",
+		execution: "client",
+		arguments: { query: "calendar" },
+	},
+	{
+		type: "tool_search_output",
+		call_id: "call_tools",
+		status: "completed",
+		execution: "client",
+		tools: TOOLS,
+	},
+];
+const SEARCH_ROWS = [
+	["call_mine", "call_mine", "exec", "run call_mine", "did call_mine"],
+	[`${WITH_CALL}:4`, null, "web_search", JSON.stringify(QUERY), null],
+	["call_shell", "call_shell", "local_shell", JSON.stringify(SHELL), "a.txt"],
+	[
+		"call_tools",
+		"call_tools",
+		"tool_search",
+		'{"query":"calendar"}',
+		JSON.stringify(TOOLS),
+	],
+];
+const callRows = (run: Run) =>
+	run.calls.map((c) => [
+		c.id,
+		c.call_id,
+		c.name,
+		c.arguments,
+		c.output_preview,
+	]);
+const homeWithSearches = async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	await session(home, WITH_CALL, {}, [
+		call("call_mine"),
+		answer("call_mine"),
+		...SEARCHES,
+	]);
+	return home;
+};
+
+test("searches and shell calls are tool calls too, and no other key changes", async () => {
+	const home = await homeWithSearches();
+	const run = await collect(home);
+	assert.deepEqual(run.skips, []);
+	assert.deepEqual(callRows(run), SEARCH_ROWS);
+	assert.equal(run.state.file_cursors[WITH_CALL]?.function_call_count, 4);
+});
+
+test("a shell call gets its output at a later sync, and a web search is sent once", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const path = await session(home, WITH_CALL, {}, SEARCHES.slice(0, 2));
+	const first = await collect(home);
+	assert.deepEqual(callRows(first), [
+		[`${WITH_CALL}:2`, null, "web_search", JSON.stringify(QUERY), null],
+		["call_shell", "call_shell", "local_shell", JSON.stringify(SHELL), null],
+	]);
+	await appendFile(path, line("response_item", SEARCHES[2]));
+	const second = await collect(home, first.state);
+	assert.deepEqual(callRows(second), [SEARCH_ROWS[2]]);
+});
+
+/** The position that 0.3.32 saves for the same files. */
+function savedBy0332(state: Run["state"]): Run["state"] {
+	for (const cursor of Object.values(state.file_cursors)) {
+		cursor.calls_complete = true;
+		delete cursor.messages_complete;
+	}
+	return state;
+}
+
+test("a file that 0.3.32 has read is read once more for searches and shell calls", async () => {
+	const home = await homeWithSearches();
+	const { state } = await collect(home);
+	const second = await collect(home, savedBy0332(state));
+	assert.deepEqual(callRows(second), SEARCH_ROWS);
+	assert.deepEqual((await collect(home, second.state)).records, []);
+});
+
+test("a message with a colour code that 0.3.32 stored empty arrives, and no other", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const says = (text: string) => ({
+		type: "message",
+		role: "user",
+		content: [{ type: "input_text", text }],
+	});
+	await session(home, WITH_CALL, {}, [
+		says("plain"),
+		says("why \u001b[31mred\u001b[0m?"),
+		says("plain too"),
+	]);
+	const first = await collect(home, undefined, {}, MESSAGES);
+	assert.deepEqual(first.skips, []);
+	assert.equal(first.records.length, 3);
+	const second = await collect(home, savedBy0332(first.state), {}, MESSAGES);
+	assert.deepEqual(
+		second.messages.map((m) => [m.id, m.content]),
+		[[`${WITH_CALL}:3`, "why [31mred[0m?"]],
+	);
+	assert.deepEqual(
+		(await collect(home, second.state, {}, MESSAGES)).records,
+		[],
+	);
 });
