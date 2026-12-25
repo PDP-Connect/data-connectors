@@ -4116,6 +4116,58 @@ test("the signed-in channel is read once a run", async () => {
 	assert.equal(homeVisits(hidden), 1);
 });
 
+const EMPTY_LIST = { itemSectionRenderer: { contents: [{ messageRenderer: { text: { simpleText: "No videos in this playlist yet" } } }] } };
+
+/** One run in which likes and the only playlist are proven empty. */
+const readEmptyLists = async (options: { canDeleteRecords?: boolean; alerts?: unknown[] }) => {
+	const messages: Record<string, unknown>[] = [];
+	const lists = {
+		...tabbedData({ sectionListRenderer: { contents: [EMPTY_LIST] } }),
+		...(options.alerts ? { alerts: options.alerts } : {}),
+	};
+	await collectYoutubeBrowser({
+		page: new DocumentPage((url) =>
+			url.includes("feed/playlists")
+				? `${SIGNED_IN}<a href="/playlist?list=PL1">My list</a>${pageData(tabbedData({ gridRenderer: { items: [{ gridPlaylistRenderer: { playlistId: "PL1" } }] } }))}${END_OF_PLAYLIST_INDEX}`
+				: `${SIGNED_IN}<ytd-message-renderer>No videos</ytd-message-renderer>${pageData(lists)}`,
+		) as never,
+		requested: new Map(["playlist_items", "likes"].map((name) => [name, { name }])) as never,
+		...(options.canDeleteRecords === undefined ? {} : { canDeleteRecords: options.canDeleteRecords }),
+		emitRecord: async () => undefined,
+		emit: async (message) => {
+			messages.push(message as Record<string, unknown>);
+		},
+		reportStreamFailure: failureReporter(messages),
+		progress: async () => undefined,
+	});
+	const of = (type: string) =>
+		messages.filter((message) => message.type === type).map((message) => message.stream);
+	return { whole: of("DETAIL_COVERAGE"), saved: of("STATE") };
+};
+
+test("an empty list replaces nothing while YouTube hides videos in it", async () => {
+	const streams = ["playlist_items", "likes"];
+	assert.deepEqual(await readEmptyLists({}), { whole: streams, saved: streams });
+	const hidden = await readEmptyLists({
+		alerts: [
+			{
+				alertWithButtonRenderer: {
+					type: "INFO",
+					text: { simpleText: "Unavailable videos are hidden" },
+				},
+			},
+		],
+	});
+	assert.deepEqual(hidden, { whole: [], saved: streams });
+});
+
+test("an empty list replaces nothing on a host that cannot delete records", async () => {
+	assert.deepEqual(await readEmptyLists({ canDeleteRecords: false }), {
+		whole: [],
+		saved: ["playlist_items", "likes"],
+	});
+});
+
 test("a host that cannot delete records gets no delete and no list position", async () => {
 	const messages: Record<string, unknown>[] = [];
 	const records: Record<string, unknown>[] = [];

@@ -776,6 +776,10 @@ async function emitVerifiedEmptyState(
 		verified_empty_at: capturedAt,
 		evidence: "youtube_page_data_empty",
 	});
+	// A host may replace all it stored with a stream reported whole. That is
+	// wrong while YouTube hides entries, and on a host that has no deletions:
+	// what it stored can be another channel's.
+	if (mayHideEntries || ctx.canDeleteRecords === false) return;
 	if (stream === "playlist_items" || stream === "likes")
 		await ctx.emit(buildFullScanCoverageMessage(stream, 0));
 }
