@@ -61,8 +61,19 @@ export interface RolloutFileCursor {
 	 *  messages up to here were sent again under its own ID. */
 	shared_lines?: number;
 	/** This file once changed in another way than by growing, or its position was
-	 *  lost. A call may then be stored with an output that the file lacks. */
+	 *  lost. A call may then be stored with an output that the file lacks, so one
+	 *  without an output gets a key of its own. */
 	rewritten?: true;
+	/** Read by 0.3.29 to 0.3.31 only, should one of them run again: it deletes
+	 *  old rows of a session unless a file was rewritten ("kept") or all later
+	 *  files have keys of their own ("moved"). */
+	old_keys?: "kept" | "moved";
+	/** The session this one was copied from, also if only the copied header of
+	 *  the original tells it. */
+	forked_from_id?: string;
+	/** sha256 of the last bytes before `offset_bytes`: a file can be cut and grow
+	 *  past its old size between two syncs. */
+	tail_sha256?: string | undefined;
 	/** Physical newline count, separate from the historical record-key counter. */
 	source_line_count?: number;
 	/**
