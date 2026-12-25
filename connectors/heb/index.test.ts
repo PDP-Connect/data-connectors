@@ -41,6 +41,7 @@ import {
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	buildOrdersStateCursor,
+	openOrdersFingerprintCursor,
 	classifyEmptyListPage,
 	classifyHebDetailFailure,
 	collectNutrition,
@@ -432,6 +433,14 @@ function assertWithheldWithoutState(
 		"the incomplete signal covers exactly the requested streams",
 	);
 }
+
+test("orders cursor does not remember records omitted by selection", () => {
+	const record = { id: "fixture-order", fetched_at: "2026-01-01" };
+	const limited = openOrdersFingerprintCursor({}, () => false);
+	assert.equal(limited.shouldEmit(record), true);
+	const whole = openOrdersFingerprintCursor({ fingerprints: limited.toState() }, () => true);
+	assert.equal(whole.shouldEmit(record), true);
+});
 
 test("collect: identical synthetic provider bodies map to identical RECORD data across collection clocks", async () => {
 	// Each stream set launches its own browser and shares no state, so the sets run concurrently.

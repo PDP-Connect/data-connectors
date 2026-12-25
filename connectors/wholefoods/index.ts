@@ -814,9 +814,20 @@ function readOrderDetail(html: string): OrderDetail {
  *  with the search count is counted as unverified. Either way the order and
  *  its items are withheld, the rest are still read, and the caller reports the
  *  order-derived streams as failed. */
+export function openOrderStreamFingerprintCursor(
+	stream: "orders" | "nutrition",
+	state: unknown,
+	isRecordSelected: BrowserCollectContext["isRecordSelected"],
+) {
+	return openFingerprintCursor(state, {
+		isRecordSelected: (record) => isRecordSelected?.(stream, record) ?? true,
+	});
+}
+
 async function collectOrderStubs({
 	emit,
 	emitRecord,
+	isRecordSelected,
 	ordersCursor,
 	page,
 	progress,
@@ -828,6 +839,7 @@ async function collectOrderStubs({
 }: {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	ordersCursor: ReturnType<typeof openFingerprintCursor>;
 	page: Page;
 	progress: BrowserCollectContext["progress"];
@@ -851,7 +863,7 @@ async function collectOrderStubs({
 	};
 	const unreadCauses = new Map<string, number>();
 	const nutritionCursor = wantsNutrition
-		? openFingerprintCursor(state.nutrition)
+		? openOrderStreamFingerprintCursor("nutrition", state.nutrition, isRecordSelected)
 		: null;
 
 	let processed = 0;
@@ -1080,6 +1092,7 @@ async function collectOrders(
 		BrowserCollectContext,
 		"emit" | "emitRecord" | "page" | "progress" | "requested" | "state"
 	> & {
+		isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 		reportStreamFailure:
 			| BrowserCollectContext["reportStreamFailure"]
 			| undefined;
@@ -1087,7 +1100,9 @@ async function collectOrders(
 ): Promise<void> {
 	const { requested, reportStreamFailure } = ctx;
 	try {
-		const ordersCursor = openFingerprintCursor(ctx.state.orders);
+		const ordersCursor = openOrderStreamFingerprintCursor(
+			"orders", ctx.state.orders, ctx.isRecordSelected,
+		);
 		const { stubs } = await discoverOrderStubs(ctx.page, ctx.progress);
 		await ctx.progress(`Found ${stubs.length} Whole Foods order(s)`, {
 			count: stubs.length,
@@ -1096,6 +1111,7 @@ async function collectOrders(
 		const outcome = await collectOrderStubs({
 			emit: ctx.emit,
 			emitRecord: ctx.emitRecord,
+			isRecordSelected: ctx.isRecordSelected,
 			ordersCursor,
 			page: ctx.page,
 			progress: ctx.progress,
@@ -1187,7 +1203,10 @@ async function deliverPartialStubs(
 	return collectOrderStubs({
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
-		ordersCursor: openFingerprintCursor(ctx.state.orders),
+		isRecordSelected: ctx.isRecordSelected,
+		ordersCursor: openOrderStreamFingerprintCursor(
+			"orders", ctx.state.orders, ctx.isRecordSelected,
+		),
 		page: ctx.page,
 		progress: ctx.progress,
 		state: ctx.state,
@@ -1252,6 +1271,7 @@ if (isMainModule(import.meta.url)) {
 		async collect({
 			emit,
 			emitRecord,
+			isRecordSelected,
 			page,
 			progress,
 			reportStreamFailure,
@@ -1274,6 +1294,7 @@ if (isMainModule(import.meta.url)) {
 			await collectOrders({
 				emit,
 				emitRecord,
+				isRecordSelected,
 				page,
 				progress,
 				reportStreamFailure,

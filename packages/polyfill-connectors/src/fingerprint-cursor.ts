@@ -62,6 +62,8 @@ export interface CarryForwardCursor<T> {
 	dropUnseenIds: () => void;
 	/** Leave this id out of the next-run map, so the next run sends it again. */
 	forget: (id: string) => void;
+	/** Mark an observed id without changing its fingerprint. */
+	markSeen: (id: string) => void;
 	/** Record this id's fingerprint into the next-run map and the seen-set.
 	 *  Carry-forward and prune both depend on every observed id passing
 	 *  through here, even when the connector decides not to emit the record. */
@@ -96,6 +98,9 @@ export function openCarryForwardCursor<T>(
 		prior(id: string): T | undefined {
 			return prior.get(id);
 		},
+		markSeen(id: string): void {
+			seen.add(id);
+		},
 		note(id: string, value: T): void {
 			next.set(id, value);
 			seen.add(id);
@@ -124,6 +129,8 @@ export function openCarryForwardCursor<T>(
 }
 
 export interface FingerprintCursorOptions {
+	/** Do not remember records the runtime will omit from this selection. */
+	isRecordSelected?: (data: RecordData) => boolean;
 	/** Fields that appear in the emitted record but must NOT participate in
 	 *  change detection. Typically run-clock fields like `fetched_at` whose
 	 *  value is "when this run happened" rather than "when the source row
@@ -162,10 +169,11 @@ export interface FingerprintCursor {
 	 *  exposes the prior value. */
 	priorFingerprint: (id: string) => string | undefined;
 	/** Returns `true` iff the record's fingerprint differs from the prior
-	 *  cursor value for this id (or no prior exists). Always records the
+	 *  cursor value for this id (or no prior exists). For selected records, records the
 	 *  computed fingerprint into the next map and the id into the seen
 	 *  set — even when returning `false` — so STATE carry-forward is
-	 *  intact and the prune step has the right inputs.
+	 *  intact and the prune step has the right inputs. An unselected record
+	 *  returns true without remembering a new fingerprint; its id is seen.
 	 *
 	 *  Records whose `data.id` is null/undefined/empty cannot be
 	 *  fingerprinted; this method returns `true` for them and does NOT
@@ -238,6 +246,10 @@ export function openFingerprintCursor(
 			}
 			const id = String(rawId);
 			if (id.length === 0) {
+				return true;
+			}
+			if (options.isRecordSelected?.(data) === false) {
+				cursor.markSeen(id);
 				return true;
 			}
 			const record = data as Record<string, unknown>;

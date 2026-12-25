@@ -243,6 +243,51 @@ const ids = (
 	s: string,
 ) => h.records.filter((r) => r.stream === s).map((r) => String(r.data.id));
 
+test("own videos continue a bounded unscoped inventory without changing record ids", async () => {
+	const pages = Object.fromEntries(
+		Object.entries(POST_PAGES).map(([key, value]) => [key, { ...value, total: 6 }]),
+	);
+	const first = harness(["videos"], fakePage(postPages(pages)).page);
+	await collectTikTok(first.ctx, { ...noDelay, maxPages: 2 });
+	assert.deepEqual(first.failures, []);
+	assert.deepEqual(ids(first, "videos"), ["900", "901", "902", "903", "904"]);
+	const saved = stateOf(first, "videos")?.cursor;
+	const resume = asRecord(asRecord(saved).resume);
+	assert.ok(resume.cursor);
+	assert.deepEqual(resume.headIds, ["901", "902"]);
+	assert.ok(ofType(first, "SKIP_RESULT").some((message) => message.reason === "tiktok_list_deferred"));
+
+	const second = harness(["videos"], fakePage(postPages(pages)).page, {
+		state: { videos: saved },
+	});
+	await collectTikTok(second.ctx, { ...noDelay, maxPages: 2 });
+	assert.deepEqual(second.failures, []);
+	assert.ok(ids(second, "videos").includes("905"));
+	assert.equal(asRecord(stateOf(second, "videos")?.cursor).resume, undefined);
+
+	const scoped = harness(
+		[{ name: "videos", time_range: { since: SINCE } } as StreamScope],
+		fakePage(postPages(pages)).page,
+		{ state: { videos: saved } },
+	);
+	await collectTikTok(scoped.ctx, noDelay);
+	assert.equal(stateOf(scoped, "videos"), undefined);
+});
+
+test("own videos with an unaccepted item retain the prior position", async () => {
+	const pages = Object.fromEntries(
+		Object.entries(POST_PAGES).map(([key, value]) => [key, { ...value, total: 6 }]),
+	);
+	const h = harness(["videos"], fakePage(postPages(pages)).page, {
+		isRecordSelected: (_stream, record) => record.id !== "904",
+	});
+	await collectTikTok(h.ctx, noDelay);
+	assert.ok(ids(h, "videos").includes("905"));
+	assert.equal(ids(h, "videos").includes("904"), false);
+	assert.equal(stateOf(h, "videos"), undefined);
+	assert.ok(h.failures.some((failure) => failure.stream === "videos"));
+});
+
 // ─── time_range push-down (videos) ───────────────────────────────────────
 
 test("time_range: videos stop after the first page TikTok proves is wholly before since", async () => {

@@ -364,6 +364,7 @@ export interface TikTokCollectContext {
 	collectionMode?: BrowserCollectContext["collectionMode"];
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	page: TikTokPage;
 	reportStreamFailure?: BrowserCollectContext["reportStreamFailure"];
 	/** Pending detail gaps from earlier runs; absent on hosts that keep none. */
@@ -999,6 +1000,7 @@ interface WalkResumeOptions {
 	seenIds?: Set<string>;
 	/** Saved head ids: stop after the first page intersecting them. */
 	stopAtIds?: ReadonlySet<string> | undefined;
+	anchorItem?: ((item: Item) => boolean) | undefined;
 }
 
 /**
@@ -1170,11 +1172,15 @@ async function walkItemList(
 			await onItem(item);
 			read += 1;
 		}
-		if (pages === 0) headIds = page.items.map((item) => item.id);
+		const anchorItems = resume?.anchorItem
+			? page.items.filter(resume.anchorItem)
+			: page.items;
+		if (pages === 0 || (resume?.anchorItem && headIds.length === 0))
+			headIds = anchorItems.map((item) => item.id);
 		boundaryIds = page.items.map((item) => item.id);
 		const reachedSavedHead =
 			resume?.stopAtIds !== undefined &&
-			page.items.some((item) => resume.stopAtIds?.has(item.id));
+			anchorItems.some((item) => resume.stopAtIds?.has(item.id));
 		if (!page.hasMore || stopAfterPage?.(page) === true || reachedSavedHead) {
 			return {
 				entries,
@@ -1556,6 +1562,7 @@ export async function collectTikTok(
 
 	/** Records withheld per stream because a present text was not safe text. */
 	const unsafe = new Map<Stream, number>();
+	let ownVideoUnaccepted = 0;
 	/**
 	 * Build a record and emit it, unless one of its present text values was
 	 * not safe text: that record is withheld and counted, and the stream then
@@ -1574,6 +1581,9 @@ export async function collectTikTok(
 		await ctx.emitRecord(stream, record);
 	};
 	const assertSafe = (stream: Stream): void => {
+		if (stream === VIDEOS && ownVideoUnaccepted > 0) {
+			throw new TikTokStop("unreadable", `${ownVideoUnaccepted} own videos were not accepted for storage`);
+		}
 		const count = unsafe.get(stream) ?? 0;
 		if (count > 0) {
 			connectorDiagnostic("tiktok", "unsafe_text", { stream, count });
@@ -2414,6 +2424,11 @@ export async function collectTikTok(
 	const run: Record<Stream, () => Promise<void>> = {
 		[VIDEOS]: async () => {
 			const named = resourceTracker(VIDEOS);
+			const scoped = named !== null || ctx.requested.get(VIDEOS)?.time_range != null;
+			if (!scoped) {
+				await walkSaved(VIDEOS, "/api/post/item_list/");
+				return;
+			}
 			const since = pushableSince(VIDEOS);
 			/** Posting time of the last unpinned video handed on. */
 			let previous: number | null = null;
@@ -2450,11 +2465,14 @@ export async function collectTikTok(
 			// ended early without one, leave it to findOwnItem.
 			ownFirstItemRead =
 				ownFirstItem !== null || (walk.read === 0 && !walk.stopped);
-			await ctx.emit({
-				type: "STATE",
-				stream: VIDEOS,
-				cursor: { count: walk.read },
-			});
+			// A scoped walk must not replace a saved full-list continuation.
+			if (!parseResumePosition(ctx.state ?? {}, VIDEOS, account.id)) {
+				await ctx.emit({
+					type: "STATE",
+					stream: VIDEOS,
+					cursor: { count: walk.read },
+				});
+			}
 		},
 		[PROFILE]: async () => {
 			const settings = parseSettings(await api.get("/api/user/settings/", {}));
@@ -2562,13 +2580,14 @@ export async function collectTikTok(
 	 */
 	const deferBudgetStarved = async (stream: Stream): Promise<boolean> => {
 		if (
+			stream !== VIDEOS &&
 			stream !== LIKES &&
 			stream !== FAVORITES &&
 			stream !== FOLLOWING &&
 			stream !== FOLLOWERS
 		)
 			return false;
-		if (resourceTracker(stream)) return false;
+		if (resourceTracker(stream) || (stream === VIDEOS && ctx.requested.get(stream)?.time_range != null)) return false;
 		const prior = savedResume(stream);
 		if (!prior) return false;
 		try {
@@ -2593,7 +2612,7 @@ export async function collectTikTok(
 		(error.stop === "status_error" || error.stop === "unreadable");
 
 	async function walkSaved(
-		stream: typeof LIKES | typeof FAVORITES,
+		stream: typeof VIDEOS | typeof LIKES | typeof FAVORITES,
 		path: AllowedPath,
 	): Promise<void> {
 		// Every run walks the whole list to hasMore:false (or until every
@@ -2608,7 +2627,23 @@ export async function collectTikTok(
 			named?.see(item.id);
 			if (emitted.has(item.id)) return;
 			emitted.add(item.id);
-			await emitBuilt(stream, () => buildSavedVideoRecord(item, notes));
+			if (stream === VIDEOS) {
+				if (ownFirstItem === null && isOwnerItem(item)) ownFirstItem = item;
+				const before = notes.replaced;
+				const record = buildVideoRecord(item, notes);
+				if (notes.replaced > before) {
+					unsafe.set(stream, (unsafe.get(stream) ?? 0) + 1);
+					return;
+				}
+				if (!validateRecord(stream, record).ok || ctx.isRecordSelected?.(stream, record) === false) {
+					// No accepted record or recoverable item proof: keep the position.
+					ownVideoUnaccepted += 1;
+					return;
+				}
+				await ctx.emitRecord(stream, record);
+			} else {
+				await emitBuilt(stream, () => buildSavedVideoRecord(item, notes));
+			}
 		};
 		const readOnce = async (opts?: {
 			seenIds?: Set<string>;
@@ -2633,6 +2668,7 @@ export async function collectTikTok(
 							seenIds: opts?.seenIds ?? new Set<string>(),
 							stopAtIds: opts?.stopAtIds,
 							startCursor: opts?.startCursor,
+							anchorItem: stream === VIDEOS ? (item) => item.isPinnedItem !== true : undefined,
 						},
 			);
 			// Unreadable entries fail the stream whatever the count says.
@@ -2650,6 +2686,12 @@ export async function collectTikTok(
 		}): Promise<void> => {
 			let { ids, walk } = first;
 			assertSafe(stream);
+			if (stream === VIDEOS) {
+				assertComplete(stream, walk);
+				ownFirstItemRead = ownFirstItem !== null || (walk.read === 0 && !walk.stopped);
+				await ctx.emit({ type: "STATE", stream, cursor: { count: walk.read } });
+				return;
+			}
 			let total = walk.total;
 			let confirmed = false;
 			// TikTok counts more than it listed (a video its author removed
@@ -2795,6 +2837,10 @@ export async function collectTikTok(
 					return;
 				}
 				assertSafe(stream);
+				if (stream === VIDEOS) {
+					assertComplete(stream, deep.walk);
+					ownFirstItemRead = ownFirstItem !== null || (deep.walk.read === 0 && !deep.walk.stopped);
+				}
 				await ctx.emit({
 					type: "STATE",
 					stream,
@@ -2811,6 +2857,7 @@ export async function collectTikTok(
 				total: null,
 				unreadable: head.walk.unreadable + deep.walk.unreadable,
 			});
+			if (stream === VIDEOS) ownFirstItemRead = ownFirstItem !== null;
 			await ctx.emit({
 				type: "STATE",
 				stream,

@@ -352,6 +352,7 @@ interface AddressBookCollectionCtx {
 		cursor: unknown;
 	}) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isRecordSelected?: ((stream: string, data: RecordData) => boolean) | undefined;
 	fetchImpl: DiscoveryFetch;
 	newState: Record<string, unknown>;
 	progress: (
@@ -730,7 +731,10 @@ export async function collectAddressBook(
 				{ fingerprints?: Record<string, string> }
 			>
 		)?.[bookKey] ?? {};
-	const entityCursor = openFingerprintCursor(fingerprintState);
+	const entityCursor = openFingerprintCursor(fingerprintState, {
+		isRecordSelected: (record) =>
+			ctx.isRecordSelected?.("contacts", record) ?? true,
+	});
 	const seenCards: Array<{ card: ParsedVCard; uid: string }> = [];
 	let contactCount = 0;
 	let resourcesEnumerated = 0;
@@ -1020,6 +1024,7 @@ if (isMainModule(import.meta.url)) {
 			credentials,
 			emit,
 			emitRecord,
+			isRecordSelected,
 			progress,
 			collectionMode,
 		}) {
@@ -1077,9 +1082,13 @@ if (isMainModule(import.meta.url)) {
 					string,
 					{ fingerprints?: Record<string, string> }
 				>) ?? {};
-			const bookCursor: FingerprintCursor = openFingerprintCursor({
-				fingerprints: priorBookState.fingerprints,
-			});
+			const bookCursor: FingerprintCursor = openFingerprintCursor(
+				{ fingerprints: priorBookState.fingerprints },
+				{
+					isRecordSelected: (record) =>
+						isRecordSelected?.("address_books", record) ?? true,
+				},
+			);
 
 			let considered = 0;
 			let covered = 0;
@@ -1113,6 +1122,7 @@ if (isMainModule(import.meta.url)) {
 					requested,
 					emit,
 					emitRecord,
+					isRecordSelected,
 					progress,
 				});
 				if (bookCovered) {

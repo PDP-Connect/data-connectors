@@ -171,6 +171,30 @@ function lastStateCursor(
 	return found && found.type === "STATE" ? found.cursor : undefined;
 }
 
+test("a person omitted by selection comes on a later full read", async () => {
+	const run = async (state: GoogleContactsState, selected: boolean) => {
+		const { ctx, records, messages } = makeContext({ state, streams: [{ name: "people" }] });
+		const fakeClient = new FakePeopleClient({ connectionPages: [{
+			people: [makePerson({ resourceName: "people/fixture" })],
+			nextPageToken: null,
+			nextSyncToken: null,
+		}] });
+		await collectGoogleContacts({ ...ctx, isRecordSelected: () => selected,
+			emitRecord: selected ? ctx.emitRecord : () => Promise.resolve() }, {
+			clientFactory: () => fakeClient,
+			env: ENV,
+			now: () => FIXED_NOW,
+			...FAKE_TOKEN,
+		});
+		return { records, cursor: lastStateCursor(messages, "people") };
+	};
+	const limited = await run({}, false);
+	assert.equal(limited.records.length, 0);
+	assert.ok(limited.cursor);
+	const whole = await run({ people: limited.cursor } as GoogleContactsState, true);
+	assert.equal(whole.records.length, 1);
+});
+
 test("emits people and contact_groups, advancing the syncToken cursor", async () => {
 	const fakeClient = new FakePeopleClient({
 		connectionPages: [

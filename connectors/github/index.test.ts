@@ -110,6 +110,19 @@ function installUserFetch(t: TestContext): void {
 	});
 }
 
+test("collectUser: an omitted record is still emitted when selected later", async (t) => {
+	installUserFetch(t);
+	const limited = makeCtx(["user"]);
+	limited.ctx.isRecordSelected = () => false;
+	limited.ctx.emitRecord = () => Promise.resolve();
+	await collectUser(limited.ctx);
+	const state = limited.states.find((entry) => entry.stream === "user")?.cursor;
+	assert.ok(state);
+	const whole = makeCtx(["user"], { user: state });
+	await collectUser(whole.ctx);
+	assert.equal(whole.records.filter((entry) => entry.stream === "user").length, 1);
+});
+
 interface CapturedSkip {
 	diagnostics?: unknown;
 	message: string;

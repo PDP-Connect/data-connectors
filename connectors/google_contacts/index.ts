@@ -423,6 +423,8 @@ export async function collectGoogleContacts(
 
 	const peopleCursor = openFingerprintCursor(state.people, {
 		excludeFromFingerprint: [...PERSON_FINGERPRINT_EXCLUDE],
+		isRecordSelected: (record) =>
+			ctx.isRecordSelected?.("people", record) ?? true,
 	});
 	const result = await syncPeopleWithFallback({
 		client,
