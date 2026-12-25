@@ -14,6 +14,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { ouraPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { collectOura } from "./index.ts";
 
 /** The real governor with pacing switched off — production retry and
@@ -122,14 +123,12 @@ function makeContext({
 	};
 }
 
+/** The position the app keeps after a run, for the next one to start from. */
 function lastStateCursor(
 	messages: readonly EmittedMessage[],
 	stream: string,
 ): unknown {
-	const found = [...messages]
-		.reverse()
-		.find((msg) => msg.type === "STATE" && msg.stream === stream);
-	return found && found.type === "STATE" ? found.cursor : undefined;
+	return savedPosition(messages, stream);
 }
 
 const pages: OuraPageFixture[] = [4, 3, 2, 1].map((day, index) => ({

@@ -21,6 +21,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { ouraPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { collectOura } from "./index.ts";
 
 /** The real governor with pacing switched off — production retry and
@@ -157,14 +158,12 @@ function makeContext({
 	};
 }
 
+/** The position the app keeps after a run, for the next one to start from. */
 function lastStateCursor(
 	messages: readonly EmittedMessage[],
 	stream: string,
 ): unknown {
-	const found = [...messages]
-		.reverse()
-		.find((msg) => msg.type === "STATE" && msg.stream === stream);
-	return found && found.type === "STATE" ? found.cursor : undefined;
+	return savedPosition(messages, stream);
 }
 
 function truncationSkip(
@@ -252,7 +251,7 @@ test("a budget-stopped walk is distinguishable from an exhausted one and saves i
 
 	const skip = truncationSkip(messages, "activity");
 	assert.ok(skip, "a truncated walk must disclose itself to the owner");
-	assert.equal(skip.reason, "older_pages_deferred_page_budget");
+	assert.equal(skip.reason, "oura_history_deferred");
 	assert.equal(
 		skip.message,
 		"Some of your older Oura history is still being collected and will continue on the next sync.",

@@ -32,9 +32,11 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	type CollectContext,
+	type EmittedMessage,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { ouraPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
@@ -691,6 +693,54 @@ async function reportUnreadStream(
 	});
 }
 
+/**
+ * What a run says when it leaves older pages. The STATE sent with it lists them in `resume`; without
+ * the `continuation` in both forms, the app would drop that position and read the same pages again.
+ */
+function olderPagesNotice(
+	stream: string,
+	resume: readonly OuraResumeEntry[],
+	maxPages: number,
+	read: number,
+): EmittedMessage {
+	const message =
+		"Some of your older Oura history is still being collected and will continue on the next sync.";
+	const diagnostics = {
+		page_limit: maxPages,
+		total_seen: read,
+		unread_pages: 1,
+	};
+	if (resume.every((entry) => entry.next_token !== null)) {
+		return moreToCome({
+			stream,
+			reason: "oura_history_deferred",
+			message,
+			boundary: "days",
+			positionSaved: true,
+			read,
+			diagnostics,
+		});
+	}
+	// Oura refused a saved page, so pages read before are read again from their first day.
+	return {
+		type: "SKIP_RESULT",
+		stream,
+		reason: "older_pages_deferred_page_budget",
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+		message,
+		diagnostics,
+		continuation: {
+			boundary: "days",
+			considered: read + 1,
+			covered: read,
+			owner: "runtime",
+			remaining: true,
+			slice_start: 0,
+			slice_end: read,
+		},
+	};
+}
+
 async function runStream<T extends OuraRow>(
 	args: RunStreamArgs<T>,
 ): Promise<void> {
@@ -746,19 +796,7 @@ async function runStream<T extends OuraRow>(
 		// History is still owed: disclose the stream as incomplete and let the
 		// runtime retry it, with the unread tail saved in STATE below so the
 		// next sync resumes instead of re-reading this run's pages.
-		await emit({
-			type: "SKIP_RESULT",
-			stream: streamName,
-			reason: "older_pages_deferred_page_budget",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message:
-				"Some of your older Oura history is still being collected and will continue on the next sync.",
-			diagnostics: {
-				page_limit: maxPages,
-				total_seen: rows.length,
-				unread_pages: 1,
-			},
-		});
+		await emit(olderPagesNotice(streamName, resume, maxPages, rows.length));
 	}
 
 	await emit({
@@ -920,19 +958,9 @@ async function collectSleep(
 	};
 
 	if (resume.length > 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: streamName,
-			reason: "older_pages_deferred_page_budget",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message:
-				"Some of your older Oura history is still being collected and will continue on the next sync.",
-			diagnostics: {
-				page_limit: maxPages,
-				total_seen: sessions.rows.length,
-				unread_pages: 1,
-			},
-		});
+		await emit(
+			olderPagesNotice(streamName, resume, maxPages, sessions.rows.length),
+		);
 	}
 
 	await emit({
