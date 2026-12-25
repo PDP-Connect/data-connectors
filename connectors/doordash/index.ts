@@ -103,6 +103,7 @@ import {
 	type BrowserCollectContext,
 	buildDetailCoverageMessage,
 	type EnsureSessionArgs,
+	emitDetailGap,
 	type ProbeSessionArgs,
 	politeDelay,
 	runConnector,
@@ -394,6 +395,9 @@ async function walkOrders(
 	};
 }
 
+/** The record key of the gap that stands for all unread orders of a stream. */
+const UNREAD_ORDERS_KEY = "unread-orders";
+
 export async function collectAllStreams(
 	ctx: BrowserCollectContext,
 	/** Pacing delay between scroll pages, forwarded to collectOrderNodes.
@@ -451,9 +455,11 @@ export async function collectAllStreams(
 		}
 	}
 
-	// A full read replaces what an app stored for a stream, unless the stream is
-	// skipped. So an order that could not be read must skip the stream it is
-	// missing from; a progress line would let the app drop its stored rows.
+	// Orders that could not be read are kept by the host as one gap per stream,
+	// and a later sync that reads them all closes it. A SKIP_RESULT would make
+	// Vana's app hold back every row of the stream, and progress alone would let
+	// it drop the stored ones. One gap, not one per order: an unread order can
+	// lack an ID, and a changed page would leave a gap for every order.
 	const reportUnread = async (
 		stream: string,
 		cause: string,
@@ -463,35 +469,57 @@ export async function collectAllStreams(
 			stream,
 			reason: cause,
 		});
-		// An incomplete page skips the stream below.
-		if (incompletePage !== null) return;
-		await emit({
-			type: "SKIP_RESULT",
+		await emitDetailGap(ctx, {
 			stream,
-			reason: "doordash_orders_response_unreadable",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message,
+			recordKey: UNREAD_ORDERS_KEY,
+			reason: "temporary_unavailable",
+			locator: { kind: "doordash.orders" },
+			error: { class: "doordash_order_unreadable", message },
 		});
 	};
-	if (wantsOrders && invalidMembers > 0) {
-		await reportUnread(
-			"orders",
-			"order node missing orderUuid",
-			"DoorDash returned an order without an ID, so it could not be saved.",
+	const closeUnread = async (stream: string): Promise<void> => {
+		// Only the whole list proves that no order is unread.
+		if (incompletePage !== null || nodes.length === 0) return;
+		const gap = ctx.detailGaps?.find(
+			(open) => open.stream === stream && open.record_key === UNREAD_ORDERS_KEY,
 		);
+		if (!gap) return;
+		await emit({
+			type: "DETAIL_GAP_RECOVERED",
+			reference_only: true,
+			gap_id: gap.gap_id,
+			...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+			stream,
+			record_key: UNREAD_ORDERS_KEY,
+		});
+	};
+	if (wantsOrders) {
+		if (invalidMembers > 0) {
+			await reportUnread(
+				"orders",
+				"order node missing orderUuid",
+				"DoorDash returned an order without an ID, so it could not be saved.",
+			);
+		} else {
+			await closeUnread("orders");
+		}
 	}
-	if (wantsItems && invalidMembers > 0) {
-		await reportUnread(
-			"order_items",
-			"order node missing orderUuid",
-			"DoorDash returned an order without an ID, so its items could not be read.",
-		);
-	} else if (ordersWithUnreadItems > 0) {
-		await reportUnread(
-			"order_items",
-			"order node without a readable item list",
-			`The items of ${ordersWithUnreadItems} DoorDash order(s) could not be read completely.`,
-		);
+	if (wantsItems) {
+		if (invalidMembers > 0) {
+			await reportUnread(
+				"order_items",
+				"order node missing orderUuid",
+				"DoorDash returned an order without an ID, so its items could not be read.",
+			);
+		} else if (ordersWithUnreadItems > 0) {
+			await reportUnread(
+				"order_items",
+				"order node without a readable item list",
+				`The items of ${ordersWithUnreadItems} DoorDash order(s) could not be read completely.`,
+			);
+		} else {
+			await closeUnread("order_items");
+		}
 	}
 
 	if (incompletePage !== null) {

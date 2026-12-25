@@ -66,7 +66,9 @@ const webOrder = (overrides: Record<string, unknown> = {}) => ({
 	...overrides,
 });
 
-async function sync(pages: unknown[]) {
+type OpenGap = { gap_id: string; record_key: string; stream: string };
+
+async function sync(pages: unknown[], detailGaps: OpenGap[] = []) {
 	const harness = makeRecordingEmit(validateRecord);
 	let call = 0;
 	const listeners = new Set<(response: unknown) => void>();
@@ -93,6 +95,7 @@ async function sync(pages: unknown[]) {
 	const streams = ["orders", "order_items"];
 	await collectAllStreams(
 		{
+			detailGaps,
 			emit: harness.emit,
 			emitRecord: harness.emitRecord,
 			page,
@@ -115,7 +118,13 @@ async function sync(pages: unknown[]) {
 	const skips = harness.protocolMessages.filter(
 		(m) => m.type === "SKIP_RESULT",
 	);
-	return { coverage, records, skips };
+	const gaps = harness.protocolMessages.flatMap((m) =>
+		m.type === "DETAIL_GAP" ? [m.stream] : [],
+	);
+	const recovered = harness.protocolMessages.flatMap((m) =>
+		m.type === "DETAIL_GAP_RECOVERED" ? [m.gap_id] : [],
+	);
+	return { coverage, gaps, records, recovered, skips };
 }
 
 test("items of every cart in an order are saved with price, currency and options", async () => {
@@ -184,11 +193,7 @@ for (const [name, orders] of [
 		assert.equal(run.records("orders")[0]?.item_count, null);
 		assert.deepEqual(run.coverage("orders"), [1, 1]);
 		assert.deepEqual(run.coverage("order_items"), [0, 1]);
-		// Without this skip, a full read drops the items an app has for the order.
-		assert.deepEqual(
-			run.skips.map((m) => [m.stream, m.reason]),
-			[["order_items", "doordash_orders_response_unreadable"]],
-		);
+		assert.deepEqual([run.gaps, run.skips], [["order_items"], []]);
 	});
 }
 
@@ -231,21 +236,57 @@ test("an item without a name counts as unread instead of vanishing", async () =>
 		["order-1-item-1"],
 	);
 	assert.deepEqual(run.coverage("order_items"), [1, 2]);
-	assert.deepEqual(
-		run.skips.map((m) => [m.stream, m.reason]),
-		[["order_items", "doordash_orders_response_unreadable"]],
-	);
+	assert.deepEqual([run.gaps, run.skips], [["order_items"], []]);
 });
 
-test("an unreadable item list and an unreadable page skip each stream once", async () => {
-	const run = await sync([
-		envelope([webOrder({ orders: undefined })]),
-		{ errors: [{ message: "synthetic" }] },
-	]);
+test("an order that stays unreadable holds back no other order, and its gap closes once it is read", async () => {
+	const unread = webOrder({ orderUuid: "unread", orders: undefined });
+	const open: OpenGap = {
+		gap_id: "gap-1",
+		record_key: "unread-orders",
+		stream: "order_items",
+	};
+	const ids = (run: Awaited<ReturnType<typeof sync>>) =>
+		run.records("orders").map((row) => row.id);
+
+	const first = await sync([envelope([unread, webOrder()]), envelope([])]);
+	assert.deepEqual(ids(first), ["unread", "order-1"]);
+	assert.deepEqual([first.gaps, first.skips], [["order_items"], []]);
+
+	const newer = webOrder({ orderUuid: "order-2" });
+	const second = await sync(
+		[envelope([newer, unread, webOrder()]), envelope([])],
+		[open],
+	);
+	assert.deepEqual(ids(second), ["order-2", "unread", "order-1"]);
 	assert.deepEqual(
-		run.skips.map((m) => m.stream),
+		[second.gaps, second.recovered, second.skips],
+		[["order_items"], [], []],
+	);
+
+	// A sync that does not see the whole list proves nothing about the gap.
+	const cut = await sync(
+		[envelope([newer]), { errors: [{ message: "synthetic" }] }],
+		[open],
+	);
+	assert.deepEqual(cut.recovered, []);
+	assert.deepEqual(
+		cut.skips.map((m) => m.stream),
 		["orders", "order_items"],
 	);
+
+	const third = await sync(
+		[
+			envelope([newer, webOrder({ orderUuid: "unread" }), webOrder()]),
+			envelope([]),
+		],
+		[open],
+	);
+	assert.deepEqual(
+		[third.gaps, third.recovered, third.skips],
+		[[], ["gap-1"], []],
+	);
+	assert.equal(third.records("order_items").length, 6);
 });
 
 test("the website's empty page ends the history as complete", async () => {

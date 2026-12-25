@@ -488,10 +488,10 @@ test("collectAllStreams: order_items only, one unreadable order row holds item c
 	);
 	assert.deepEqual(
 		harness.protocolMessages
-			.filter((message) => message.type === "SKIP_RESULT")
-			.map((message) => [message.stream, message.reason]),
-		[["order_items", "doordash_orders_response_unreadable"]],
-		"an app keeps the items it stored",
+			.filter((message) => message.type === "DETAIL_GAP")
+			.map((message) => [message.stream, message.record_key]),
+		[["order_items", "unread-orders"]],
+		"the unread order is kept as a gap",
 	);
 });
 
@@ -628,7 +628,7 @@ test("collectAllStreams: never emits a STATE message (full refresh only, no incr
 	assert.equal(stateMessages.length, 0);
 });
 
-test("collectAllStreams: an order without an ID gives no RECORD and skips the streams it is missing from", async () => {
+test("collectAllStreams: an order without an ID gives no RECORD and leaves a gap in the streams it is missing from", async () => {
 	const diagnostics: string[] = [];
 	setConnectorDiagnosticSink((line) => diagnostics.push(line));
 	let harness: Awaited<ReturnType<typeof runCollectAllStreamsWithNodes>>;
@@ -651,21 +651,16 @@ test("collectAllStreams: an order without an ID gives no RECORD and skips the st
 			.map((record) => record.data.id),
 		["order-2"],
 	);
-	// A full read replaces the stored rows of every stream that is not skipped,
-	// so without these an app would drop the order and items it had.
 	assert.deepEqual(
-		harness.protocolMessages
-			.filter((message) => message.type === "SKIP_RESULT")
-			.map(({ stream, reason, recovery_hint }) => ({
-				stream,
-				reason,
-				recovery_hint,
-			})),
-		["orders", "order_items"].map((stream) => ({
-			stream,
-			reason: "doordash_orders_response_unreadable",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		})),
+		harness.protocolMessages.flatMap((message) =>
+			message.type === "SKIP_RESULT" || message.type === "DETAIL_GAP"
+				? [[message.type, message.stream]]
+				: [],
+		),
+		[
+			["DETAIL_GAP", "orders"],
+			["DETAIL_GAP", "order_items"],
+		],
 	);
 });
 
