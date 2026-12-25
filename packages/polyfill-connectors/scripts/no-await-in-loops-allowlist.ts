@@ -5125,7 +5125,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/uber/index.ts",
-			line: 806,
+			line: 809,
 			column: 11,
 			category: "provider_pacing_backpressure",
 			note: "collectAllStreams(): the business list is read after the personal one, on one page and within one time limit.",
@@ -7310,14 +7310,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/uber/integration.test.ts",
-			line: 1441,
+			line: 1471,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each non-restart status (401, 403, 429) is driven through its own run before asserting the saved token is not retried.",
 		},
 		{
 			path: "connectors/uber/integration.test.ts",
-			line: 1727,
+			line: 1757,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each time-limited sync starts from the position the previous one saved.",
