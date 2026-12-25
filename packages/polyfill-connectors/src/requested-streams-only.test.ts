@@ -63,8 +63,13 @@ test("a line about a list that was not asked for goes out without the name", () 
 	assert.equal(line.stream, "chats", "the connector's message is unchanged");
 });
 
-test("a place or a repaired item of a list that was not asked for stays inside", () => {
-	for (const type of ["STATE", "DETAIL_GAP_RECOVERED", "DETAIL_GAP_ATTEMPTED"])
+test("a row, a place or a repaired item of a list that was not asked for stays inside", () => {
+	for (const type of [
+		"RECORD",
+		"STATE",
+		"DETAIL_GAP_RECOVERED",
+		"DETAIL_GAP_ATTEMPTED",
+	])
 		assert.deepEqual(shown({ type, stream: "chats" } as { type: string }), []);
 });
 

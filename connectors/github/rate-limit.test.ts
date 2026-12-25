@@ -295,9 +295,8 @@ test("GitHub pacing enforces a one-second floor across a burst", async (t) => {
 		return userResponse();
 	});
 	const requested = new Map<string, StreamScope>([["user", { name: "user" }]]);
-	const observe = watchConnectorRun();
 	const ctx: StreamCtx = {
-		emit: async (message) => observe(message),
+		emit: async () => undefined,
 		emitRecord: async () => undefined,
 		httpGovernor: createGithubHttpGovernor({
 			now: () => nowMs,
@@ -313,7 +312,11 @@ test("GitHub pacing enforces a one-second floor across a burst", async (t) => {
 		token: "test-token",
 	};
 
-	await Promise.all([collectUser(ctx), collectUser(ctx), collectUser(ctx)]);
+	const oneSync = () => {
+		const observe = watchConnectorRun();
+		return collectUser({ ...ctx, emit: async (message) => observe(message) });
+	};
+	await Promise.all([oneSync(), oneSync(), oneSync()]);
 
 	assert.equal(calls, 3);
 	assert.ok(

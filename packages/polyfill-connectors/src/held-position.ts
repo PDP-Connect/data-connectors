@@ -193,11 +193,11 @@ function watchServerRules(
 		readFileSync(join(connectorDir(connector), "manifest.json"), "utf8"),
 	) as { streams?: { name: string }[] };
 	// A list that was not asked for is the business of the shared code.
-	const server = new ServerMessages(
-		streams,
-		streams.map(({ name }) => name),
-	);
+	const names = new Set(streams.map(({ name }) => name));
+	const server = new ServerMessages(streams, names);
 	return (message) => {
+		if ("stream" in message && message.stream && !names.has(message.stream))
+			return;
 		try {
 			server.check(message);
 		} catch (error) {

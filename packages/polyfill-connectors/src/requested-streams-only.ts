@@ -21,8 +21,10 @@ const SPEAKS: ReadonlySet<string> = new Set([
 	"INTERACTION",
 	"ASSISTANCE",
 ]);
-/** These are about the place or a stored item of the list they name. */
+/** These are the rows, the place or a stored item of the list they name. */
 const ONLY_ITS_OWN: ReadonlySet<string> = new Set([
+	"RECORD",
+	"BLOB",
 	"STATE",
 	"STREAM_EVIDENCE",
 	"DETAIL_GAP_ATTEMPTED",
