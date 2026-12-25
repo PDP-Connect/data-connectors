@@ -215,6 +215,19 @@ export function collectionAt(node: unknown, key: string): FieldRead<unknown[]> {
 	return read(collection.value.elements);
 }
 
+/** The whole list, or its first page when LinkedIn returned only that. A first
+ *  page is not the whole list: check `collectionAt` before claiming that. */
+export function firstPageAt(node: unknown, key: string): FieldRead<unknown[]> {
+	const whole = collectionAt(node, key);
+	if (whole.kind !== "unavailable" || whole.reason !== "walk_unverified") {
+		return whole;
+	}
+	const start = at(node, [key, "paging", "start"]);
+	if (start.kind === "read" && start.value !== 0) return whole;
+	const page = pageElementsAt(node, key);
+	return page.kind === "read" && page.value.length === 0 ? whole : page;
+}
+
 /** The rows a collection carries, whatever its paging says. For a section
  *  whose first page is readable but does not prove the whole list: those rows
  *  are upserted, and the stream still reports its enumeration as unproven. */
@@ -295,6 +308,8 @@ export interface ProfileSources {
 	/** The `/voyager/api/me` body. */
 	me: unknown;
 	publicIdentifier: string;
+	/** The id this member's row is saved under, when that is known. */
+	savedId?: string;
 	/** From the connections walk: `read` only on a verified end. */
 	connectionCount: FieldRead<number>;
 }
@@ -343,7 +358,8 @@ function locationRead(dash: unknown): FieldRead<string> {
  * date; within it, the first position with no end date, else the first
  * position. Every group read on the way must have only covered experience
  * rows, and its end date must be readable: an unreadable group could hide
- * the current role.
+ * the current role. The first page of a longer list is enough when it holds
+ * the current role, because no later page can hold an earlier one.
  */
 function currentPositionReads(dash: unknown): {
 	company: FieldRead<string>;
@@ -353,7 +369,7 @@ function currentPositionReads(dash: unknown): {
 		company: outcome,
 		title: outcome,
 	});
-	const groups = collectionAt(dash, "profilePositionGroups");
+	const groups = firstPageAt(dash, "profilePositionGroups");
 	if (groups.kind !== "read") return failedBoth(groups as FieldRead<never>);
 	let current: Record<string, unknown> | null = null;
 	for (const [groupIndex, group] of groups.value.entries()) {
@@ -371,7 +387,11 @@ function currentPositionReads(dash: unknown): {
 			break;
 		}
 	}
-	if (!current) return failedBoth(EMPTY);
+	if (!current) {
+		// A current job may be on a page that was not read.
+		const all = collectionAt(dash, "profilePositionGroups");
+		return failedBoth(all.kind === "read" ? EMPTY : (all as FieldRead<never>));
+	}
 
 	const company = optionalText(current, ["company", "name"], ["name"]);
 	const positions = nestedPositions(current);
@@ -379,6 +399,7 @@ function currentPositionReads(dash: unknown): {
 		return { company, title: positions as FieldRead<never> };
 	}
 	let chosen: unknown = positions.value[0];
+	let open = false;
 	for (const position of positions.value) {
 		if (!isRecord(position))
 			return { company, title: unavailable("malformed") };
@@ -386,8 +407,13 @@ function currentPositionReads(dash: unknown): {
 		if (end.kind === "unavailable") return { company, title: end };
 		if (end.kind === "empty") {
 			chosen = position;
+			open = true;
 			break;
 		}
+	}
+	if (!open && Object.hasOwn(current, "profilePositionInPositionGroup")) {
+		const all = collectionAt(current, "profilePositionInPositionGroup");
+		if (all.kind !== "read") return { company, title: all as FieldRead<never> };
 	}
 	const title =
 		chosen === undefined
@@ -448,7 +474,7 @@ export function profileFieldReads(src: ProfileSources): FieldReads {
 			[dashText(["headline"]), textAt(src.me, ["miniProfile", "occupation"])],
 			"unavailable",
 		),
-		id: read(src.publicIdentifier),
+		id: read(src.savedId ?? src.publicIdentifier),
 		industry: decoration(() =>
 			optionalDecorationText(src.dash, ["industry", "name"], /^industry/u),
 		),
@@ -494,7 +520,8 @@ function optionalDecorationText(dash: unknown, path: Path, family: RegExp): Fiel
 
 const PROFILE_ROW = rowSpec(profileSchema, ["id"]);
 
-/** The profile stream: one row, keyed by public identifier. */
+/** The profile stream: one row, keyed by the public identifier it was first
+ *  saved under. */
 export function buildProfileRows(
 	src: ProfileSources,
 ): StreamRows<ProfileRecord> {
@@ -516,11 +543,12 @@ const EXPERIENCE_CONTENT = [
 ] as const;
 const EXPERIENCE_ROW = rowSpec(experienceSchema, ["id"], EXPERIENCE_CONTENT);
 
-/** A group's nested positions. No nested collection is a group without
- *  sub-positions; a present but unreadable one is malformed. */
+/** A group's nested positions, or the first page of them. No nested collection
+ *  is a group without sub-positions; a present but unreadable one is
+ *  malformed. */
 function nestedPositions(group: Record<string, unknown>): FieldRead<unknown[]> {
 	if (!Object.hasOwn(group, "profilePositionInPositionGroup")) return read([]);
-	return collectionAt(group, "profilePositionInPositionGroup");
+	return firstPageAt(group, "profilePositionInPositionGroup");
 }
 
 function positionReads(

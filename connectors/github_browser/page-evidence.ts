@@ -139,6 +139,12 @@ export function sameNavigation(
 	}
 }
 
+/** The login in a profile's nickname line. When a person has set pronouns,
+ * GitHub writes them in the same line, after a middle dot. */
+export function profileLogin(nickname: string | null | undefined): string | undefined {
+	return nickname?.split("·", 1)[0]?.trim();
+}
+
 export function hasExpectedOwner(html: string, username: string, currentUrl?: string): boolean {
 	const { document } = parseHTML(html);
 	const meta = document.querySelector('meta[name="user-login"]');
@@ -154,7 +160,7 @@ export function hasExpectedOwner(html: string, username: string, currentUrl?: st
 			return false;
 		}
 	}
-	return document.querySelector("span.p-nickname")?.textContent?.trim() === username;
+	return profileLogin(document.querySelector("span.p-nickname")?.textContent) === username;
 }
 
 export function inspectProfilePage(

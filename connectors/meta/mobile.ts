@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Page } from "playwright";
+import { readWithRetry } from "./retry.ts";
 import type { AdKind, AdRecord, InstagramProfilePageUser } from "./types.ts";
 
 /** Equality for JSON source snapshots: object key order is irrelevant. */
@@ -41,17 +42,18 @@ export async function buildAdRecordsWebCrypto(input: {
 export async function fetchMobileProfileUser(
  page: Page, username: string,
  observe: (body: unknown, status: number) => void = () => {},
+ delay: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
 ): Promise<InstagramProfilePageUser | null> {
- const response = await page.evaluate(async (name) => {
+ const response = await readWithRetry(() => page.evaluate(async (name) => {
   if (location.origin !== "https://www.instagram.com") return {status: 0, body: null};
   try {
    const res = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(name)}`, {
     credentials: "include", signal: AbortSignal.timeout(20_000),
     headers: {"x-ig-app-id": "936619743392459", "x-requested-with": "XMLHttpRequest"},
    });
-   return {status: res.status, body: await res.json()};
-  } catch { return {status: 0, body: null}; }
- }, username).catch(() => ({status: 0, body: null}));
+   return {status: res.status, retryAfter: res.headers.get("retry-after"), body: await res.json().catch(() => null)};
+  } catch { return {status: 0, retryAfter: null, body: null}; }
+ }, username).catch(() => ({status: 0, retryAfter: null, body: null})), delay);
  observe(response.body, response.status);
  const body = response.body;
  if (response.status < 200 || response.status >= 300 || !body ||

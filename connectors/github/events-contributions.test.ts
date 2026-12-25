@@ -194,74 +194,24 @@ test("collectEvents: emits one record per well-formed event and a STATE cursor",
 		["2", "1"],
 	);
 	const state = states.find((s) => s.stream === "events");
-	assert.deepEqual(state?.cursor, { last_created_at: "2026-06-02T00:00:00Z" });
+	assert.deepEqual(Object.keys(state?.cursor ?? {}), ["fetched_at"]);
 });
 
-test("collectEvents: keeps a late event at the saved second without an upstream since param (emit-side incrementality)", async (t: TestContext) => {
-	installEventsFetch(t, [
-		[
-			eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z"),
-			eventItem("2", "WatchEvent", "2026-06-02T00:00:00Z"),
-			eventItem("1", "PushEvent", "2026-06-01T00:00:00Z"),
-		],
-	]);
-	const { ctx, records } = makeCtx(["events"], {
-		events: { last_created_at: "2026-06-02T00:00:00Z" },
-	});
-	await collectEvents(ctx);
-
-	assert.deepEqual(
-		records.map((r) => r.data.id),
-		["3", "2"],
-	);
-});
-
-test("collectEvents: an earlier upper bound does not rewind the saved event cursor", async (t: TestContext) => {
-	const prior = "2026-06-02T00:00:00Z";
-	installEventsFetch(t, [
-		[eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z")],
-	]);
-	const { ctx, states } = makeCtx(["events"], {
-		events: { last_created_at: prior },
-	});
-	await collectEvents({
-		...ctx,
-		requested: new Map([
-			[
-				"events",
-				{ name: "events", time_range: { until: "2026-06-01T00:00:00Z" } },
-			],
-		]),
-	});
-	assert.deepEqual(states.find((state) => state.stream === "events")?.cursor, {
-		last_created_at: prior,
-	});
-});
-
-test("collectEvents: malformed entries are dropped and surfaced as one bounded SKIP_RESULT", async (t: TestContext) => {
+test("collectEvents: malformed entries are dropped and said once", async (t: TestContext) => {
 	installEventsFetch(t, [
 		[
 			eventItem("1", "PushEvent", "2026-06-01T00:00:00Z"),
 			{ id: "2", type: "PushEvent", created_at: null, repo: { name: "x/y" } },
 		],
 	]);
-	const { ctx, records, skips } = makeCtx(["events"]);
+	const { ctx, progresses, records, skips } = makeCtx(["events"]);
 	await collectEvents(ctx);
 
 	assert.equal(records.length, 1);
-	const skip = skips.find((s) => s.stream === "events");
-	assert.equal(skip?.reason, "github_event_missing_fields");
-});
-
-test("collectEvents: stops paginating once a page returns fewer than a full page", async (t: TestContext) => {
-	installEventsFetch(t, [
-		[eventItem("1", "PushEvent", "2026-06-01T00:00:00Z")],
-	]);
-	const { ctx, progresses } = makeCtx(["events"]);
-	await collectEvents(ctx);
-
+	assert.deepEqual(skips, []);
 	assert.equal(
-		progresses.filter(({ extra }) => extra?.phase === "page").length,
+		progresses.filter(({ message }) => /gave 1 activity event/.test(message))
+			.length,
 		1,
 	);
 });
@@ -337,7 +287,7 @@ test("collectContributions: emits one record per day and a STATE cursor", async 
 		]),
 	);
 	const { ctx, records, states } = makeCtx(["contributions"], {
-		contributions: { last_date: "2025-12-31" },
+		contributions: { last_date: "2025-12-31", read_since: null },
 	});
 	await collectContributions(ctx);
 
@@ -346,24 +296,33 @@ test("collectContributions: emits one record per day and a STATE cursor", async 
 		["42:2026-06-01", "42:2026-06-02"],
 	);
 	const state = states.find((s) => s.stream === "contributions");
-	assert.deepEqual(state?.cursor, { last_date: "2026-06-02" });
+	const cursor = state?.cursor as {
+		last_date: string;
+		fingerprints: Record<string, string>;
+	};
+	assert.equal(cursor.last_date, "2026-06-02");
+	assert.deepEqual(Object.keys(cursor.fingerprints), [
+		"42:2026-06-01",
+		"42:2026-06-02",
+	]);
 });
 
-test("collectContributions: skips days at or before the stored cursor", async (t: TestContext) => {
+test("collectContributions: reads again only the last 365 days before the stored cursor", async (t: TestContext) => {
 	installContributionsFetch(t, () =>
 		graphQlContributionsResponse([
-			{ date: "2026-06-01", count: 3 },
+			{ date: "2025-05-31", count: 1 },
+			{ date: "2025-06-01", count: 3 },
 			{ date: "2026-06-02", count: 5 },
 		]),
 	);
 	const { ctx, records } = makeCtx(["contributions"], {
-		contributions: { last_date: "2026-06-01" },
+		contributions: { last_date: "2026-06-01", read_since: null },
 	});
 	await collectContributions(ctx);
 
 	assert.deepEqual(
 		records.map((r) => r.data.date),
-		["2026-06-02"],
+		["2026-06-02", "2025-06-01"],
 	);
 });
 
@@ -376,7 +335,7 @@ test("collectContributions: a GraphQL errors[] response fails as a malformed res
 		return jsonResponse({ errors: [{ message: "field not found" }] });
 	});
 	const { ctx } = makeCtx(["contributions"], {
-		contributions: { last_date: "2026-01-01" },
+		contributions: { last_date: "2026-01-01", read_since: null },
 	});
 
 	await assert.rejects(
@@ -426,30 +385,36 @@ test("collectContributions: clipped windows do not emit spillover days twice", a
 			? [`${year}-01-01`, `${previous}-12-31`]
 			: from.startsWith(String(previous))
 				? [`${previous}-12-31`, `${year}-01-01`, `${previous}-12-31`]
-				: [`${first}-12-30`, `${first}-12-31`];
+				: [`${first}-09-30`, `${first}-12-30`, `${first}-12-31`];
 		return graphQlContributionsResponse(
 			days.map((date) => ({ date, count: 1 })),
 		);
 	});
 	const { ctx, records, states } = makeCtx(["contributions"], {
-		contributions: { last_date: `${first}-12-30` },
+		contributions: { last_date: `${previous}-12-01`, read_since: null },
 	});
 	await collectContributions(ctx);
 	assert.deepEqual(seen, [String(year), String(previous), String(first)]);
 	assert.deepEqual(
 		records.map((r) => r.data.date),
-		[`${year}-01-01`, `${previous}-12-31`, `${first}-12-31`],
+		[`${year}-01-01`, `${previous}-12-31`, `${first}-12-30`, `${first}-12-31`],
 	);
-	assert.deepEqual(states.find((s) => s.stream === "contributions")?.cursor, {
-		last_date: `${year}-01-01`,
-	});
+	const cursor = states.find((s) => s.stream === "contributions")?.cursor as {
+		last_date: string;
+		fingerprints: Record<string, string>;
+	};
+	assert.equal(cursor.last_date, `${year}-01-01`);
+	assert.deepEqual(Object.keys(cursor.fingerprints), [
+		`42:${year}-01-01`,
+		`42:${previous}-12-31`,
+	]);
 });
 
-test("resolveContributionWindows: full resync partitions by calendar year back to account creation", () => {
+test("resolveContributionWindows: full resync partitions by calendar year from now back to account creation", () => {
 	const now = new Date("2026-06-15T00:00:00Z");
 	const windows = resolveContributionWindows(null, "2024-03-01T00:00:00Z", now);
 	assert.deepEqual(windows, [
-		{ from: "2026-01-01T00:00:00Z", to: "2026-12-31T23:59:59Z" },
+		{ from: "2026-01-01T00:00:00Z", to: now.toISOString() },
 		{ from: "2025-01-01T00:00:00Z", to: "2025-12-31T23:59:59Z" },
 		{ from: "2024-01-01T00:00:00Z", to: "2024-12-31T23:59:59Z" },
 	]);

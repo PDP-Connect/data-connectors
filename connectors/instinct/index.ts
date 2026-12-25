@@ -56,8 +56,8 @@
  * Completeness: a stream is checkpointed only after its whole list was read
  * and Instinct reported no error on it. List streams end with a full-scan
  * DETAIL_COVERAGE and then STATE. A list that cannot be proven (a GraphQL
- * error on its path, an unrecognised answer, a repeated cursor, the page
- * guard) fails that stream through `reportStreamFailure` with no STATE, and
+ * error on its path, an unrecognised answer, a repeated cursor, pages that
+ * bring nothing new) fails that stream through `reportStreamFailure` with no STATE, and
  * the other streams continue. `chat_events` accounts per chat: a chat whose
  * history cannot be read to the checkpoint gets a DETAIL_GAP, keeps its prior
  * checkpoint, and is read again on the next run.
@@ -66,7 +66,9 @@
  * `limit`/`cursor`; `chatHistory` returns the newest window first with a
  * cursor to older windows (each window ascending by `createdAt`, epoch
  * seconds). A first run backfills everything; later runs page only until they
- * reach the per-chat checkpoint in the chats STATE. All loops are bounded.
+ * reach the per-chat checkpoint in the chats STATE. Each loop reads to
+ * Instinct's own end and stops early only on a repeated cursor, on
+ * MAX_STALLED_PAGES pages in a row that bring nothing new, or at MAX_PAGES.
  *
  * Time ranges (Collection Profile 5.1, 5.2): records carry only times
  * Instinct reports. profile, agent_contact, connections and vault_entries
@@ -188,8 +190,24 @@ const INSTINCT_STREAM_INCOMPLETE = "instinct_stream_incomplete";
 const WHOOP_FLAG = "whoop";
 const STRIPE_LINK_FLAG = "link_payments";
 
-/** Trusted-network pages are 20 items; 25 pages is far past any real list. */
-const MAX_TRUSTED_PAGES = 25;
+/** Pages in a row that bring nothing new before a walk is called stuck. */
+const MAX_STALLED_PAGES = 10;
+/**
+ * Pages in one walk before it is called endless, for a list that keeps
+ * bringing something new. Far above a real one: 250,000 events in one chat.
+ */
+const MAX_PAGES = 5_000;
+
+/** Whether a walk may ask for page number `page` (from 0). */
+const mayReadOn = (page: number, stalledPages: number): boolean =>
+	page < MAX_PAGES && stalledPages < MAX_STALLED_PAGES;
+
+/** Why a walk that `mayReadOn` ended was given up. */
+const endlessReason = (stalledPages: number): string =>
+	stalledPages < MAX_STALLED_PAGES
+		? `it did not end within ${String(MAX_PAGES)} pages`
+		: `the last ${String(MAX_STALLED_PAGES)} held nothing new`;
+
 const TRUSTED_PAGE_SIZE = 20;
 
 // ─── GraphQL documents ─────────────────────────────────────────────────────
@@ -283,11 +301,10 @@ const CHAT_HISTORY_QUERY = `query PdppInstinctChatHistory($chatId: ID!, $limit: 
   }
 }`;
 
-/** Page sizes and bounded guards for the chat list and each chat's history. */
 const CHATS_PAGE_SIZE = 50;
-const MAX_CHAT_LIST_PAGES = 20;
 const CHAT_HISTORY_PAGE_SIZE = 50;
-const MAX_CHAT_HISTORY_PAGES = 400;
+/** A long chat says how far it is after this many windows. */
+const PROGRESS_EVERY_WINDOWS = 50;
 
 // ─── Transport ─────────────────────────────────────────────────────────────
 
@@ -1260,7 +1277,9 @@ async function readTrustedPeople(
 	const seenCursors = new Set<string>();
 	const records = new Map<string, RecordData>();
 
-	for (let page = 0; page < MAX_TRUSTED_PAGES; page += 1) {
+	let stalledPages = 0;
+	for (let page = 0; mayReadOn(page, stalledPages); page += 1) {
+		const readBefore = records.size;
 		const parsed = trustedNetworkResponseSchema.safeParse(
 			assertTransport(
 				await args.graphql(TRUSTED_QUERY, {
@@ -1315,6 +1334,7 @@ async function readTrustedPeople(
 		for (const record of trustedPeopleRecords({ data: open })) {
 			records.set(String(record.id), record);
 		}
+		stalledPages = records.size > readBefore ? 0 : stalledPages + 1;
 		for (const list of TRUSTED_LISTS) {
 			if (ended.has(list)) {
 				continue;
@@ -1347,7 +1367,7 @@ async function readTrustedPeople(
 		}
 	}
 	throw new StreamIncomplete(
-		`Instinct's trusted network still had more after ${String(MAX_TRUSTED_PAGES)} pages, so it was not read to its end.`,
+		`Instinct's trusted network kept offering more pages, but ${endlessReason(stalledPages)}, so it was not read to its end.`,
 		true,
 	);
 }
@@ -1427,7 +1447,9 @@ async function readChatList(args: CollectInstinctArgs): Promise<Chat[]> {
 	const chats = new Map<string, Chat>();
 	const seenCursors = new Set<string>();
 	let cursor: string | null = null;
-	for (let page = 0; page < MAX_CHAT_LIST_PAGES; page += 1) {
+	let stalledPages = 0;
+	for (let page = 0; mayReadOn(page, stalledPages); page += 1) {
+		const readBefore = chats.size;
 		const parsed = chatsResponseSchema.safeParse(
 			assertTransport(
 				await args.graphql(CHATS_QUERY, { cursor, limit: CHATS_PAGE_SIZE }),
@@ -1448,6 +1470,7 @@ async function readChatList(args: CollectInstinctArgs): Promise<Chat[]> {
 		for (const chat of pageData.chats) {
 			chats.set(chat.id, chat);
 		}
+		stalledPages = chats.size > readBefore ? 0 : stalledPages + 1;
 		if (pageData.cursor === undefined) {
 			throw new StreamIncomplete(
 				"Instinct's chat-list page carried no cursor, so its end is unknown.",
@@ -1468,7 +1491,7 @@ async function readChatList(args: CollectInstinctArgs): Promise<Chat[]> {
 		cursor = next;
 	}
 	throw new StreamIncomplete(
-		`Instinct's chat list still had more after ${String(MAX_CHAT_LIST_PAGES)} pages, so it was not read to its end.`,
+		`Instinct's chat list kept offering more pages, but ${endlessReason(stalledPages)}, so it was not read to its end.`,
 		true,
 	);
 }
@@ -1585,11 +1608,12 @@ async function readChatHistory(
 	plan: ChatReadPlan,
 	first: HistoryWindow | undefined,
 ): Promise<HistoryOutcome> {
-	const read: ChatEvent[] = [];
+	const read = new Map<string, ChatEvent>();
 	const seenCursors = new Set<string>();
 	let stopBelow = stopBelowSecond(prior, plan);
 	let cursor: string | null = null;
-	for (let page = 0; page < MAX_CHAT_HISTORY_PAGES; page += 1) {
+	let stalledPages = 0;
+	for (let page = 0; mayReadOn(page, stalledPages); page += 1) {
 		const window: HistoryWindow =
 			page === 0 && first !== undefined
 				? first
@@ -1597,7 +1621,20 @@ async function readChatHistory(
 		if (window.kind === "gap") {
 			return window;
 		}
-		read.push(...window.events);
+		const readBefore = read.size;
+		for (const event of window.events) {
+			// Windows come newest first, so the first copy of an event is the newest.
+			if (!read.has(event.id)) {
+				read.set(event.id, event);
+			}
+		}
+		stalledPages = read.size > readBefore ? 0 : stalledPages + 1;
+		if ((page + 1) % PROGRESS_EVERY_WINDOWS === 0) {
+			await args.progress(
+				`Reading a long chat, ${String(read.size)} events so far`,
+				{ stream: "chat_events" },
+			);
+		}
 		if (window.events.some(hasSubSecondTime)) {
 			// Stops are kept in whole seconds (Instinct's precision). A finer
 			// time would be floored, so this chat is read to its start.
@@ -1616,7 +1653,7 @@ async function readChatHistory(
 				return seconds !== null && seconds < stop;
 			});
 		if (next === null || reachedOlder) {
-			return { ended: next === null, events: read, kind: "read" };
+			return { ended: next === null, events: [...read.values()], kind: "read" };
 		}
 		if (seenCursors.has(next)) {
 			return {
@@ -1630,10 +1667,10 @@ async function readChatHistory(
 		cursor = next;
 	}
 	return {
-		errorClass: "instinct_history_page_guard",
+		errorClass: "instinct_history_stalled",
 		kind: "gap",
-		message: `chatHistory still had more after ${String(MAX_CHAT_HISTORY_PAGES)} pages`,
-		reason: "retry_exhausted",
+		message: `chatHistory kept offering more windows, but ${endlessReason(stalledPages)}`,
+		reason: "temporary_unavailable",
 	};
 }
 

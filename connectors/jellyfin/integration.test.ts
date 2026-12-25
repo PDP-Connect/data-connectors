@@ -881,6 +881,63 @@ test("e2e: subpath-hosted server (base URL with a path segment) is reachable", a
 // There is no total-page ceiling; see the "old fixed page ceiling" test in
 // mutation.test.ts and the non-advancing-page tests for the guards that remain.
 
+test("e2e: genres, outside IDs and the picture of an item are collected", async () => {
+	// Like Jellyfin, the server adds Genres and ProviderIds only when Fields
+	// names them. ImageTags comes with every item.
+	const server = createServer((req, res) => {
+		const url = new URL(req.url ?? "/", "http://localhost");
+		const reply = (body: unknown) => {
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(JSON.stringify(body));
+		};
+		if (url.pathname === "/System/Info") {
+			reply({ Id: "server", ServerName: "Synthetic", Version: "10.11.11" });
+		} else if (url.pathname === "/Users") {
+			reply([{ Id: "user-1", Name: "Synthetic User" }]);
+		} else if (url.pathname.endsWith("/Views")) {
+			reply({ Items: [{ Id: "lib1", Name: "Movies" }] });
+		} else {
+			const fields = (url.searchParams.get("Fields") ?? "").split(",");
+			reply({
+				Items: [
+					{
+						Id: "movie-1",
+						Name: "Synthetic Movie",
+						ImageTags: { Primary: "tag-1" },
+						...(fields.includes("Genres") ? { Genres: ["Drama"] } : {}),
+						...(fields.includes("ProviderIds")
+							? { ProviderIds: { Imdb: "tt0000001" } }
+							: {}),
+						...(fields.includes("ParentId") ? { ParentId: "folder-1" } : {}),
+					},
+				],
+				TotalRecordCount: 1,
+			});
+		}
+	});
+	const baseUrl = await new Promise<string>((resolve) => {
+		server.listen(0, "127.0.0.1", () => {
+			resolve(
+				`http://127.0.0.1:${(server.address() as { port: number }).port}`,
+			);
+		});
+	});
+	try {
+		const { ctx, records } = makeContext({
+			credentials: { base_url: baseUrl, secret: "test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		const item = records.find((r) => r.stream === "items")?.data;
+		assert.deepEqual(item?.genres, ["Drama"]);
+		assert.deepEqual(item?.provider_ids, { Imdb: "tt0000001" });
+		assert.equal(item?.image_url, "/Items/movie-1/Images/Primary?tag=tag-1");
+		assert.equal(item?.parent_id, "folder-1");
+	} finally {
+		await new Promise((resolve) => server.close(() => resolve(undefined)));
+	}
+});
+
 test("item projection preserves string provider IDs without coercing other values", () => {
 	const item = {
 		Id: "fixture-item",
@@ -901,8 +958,10 @@ test("item projection emits an image path only when a primary tag exists", () =>
 	const item = { Id: "fixture-item", Name: "Synthetic Movie" };
 	assert.equal(itemRecord(item, "fixture-library").image_url, null);
 	assert.equal(
-		itemRecord({ ...item, PrimaryImageTag: "fixture-tag" }, "fixture-library")
-			.image_url,
+		itemRecord(
+			{ ...item, ImageTags: { Primary: "fixture-tag" } },
+			"fixture-library",
+		).image_url,
 		"/Items/fixture-item/Images/Primary?tag=fixture-tag",
 	);
 });

@@ -18,6 +18,7 @@ import {
 	NO_DETAIL_WAITS,
 	readConversationDetail,
 } from "./__fixtures__/empty-conversation-details.ts";
+import { NOT_FOUND_GUARD_MIN_DETAILS } from "./detail-not-found.ts";
 import {
 	NOT_FOUND_ID_MAX_LENGTH,
 	NOT_FOUND_TRACKED_MAX,
@@ -171,45 +172,25 @@ function messagesCoverage(
 	);
 }
 
+/** The run read `read` of `considered` conversations and requires no other. */
+function assertCovered(
+	result: RunResult,
+	read: string[],
+	considered: number,
+): void {
+	const coverage = messagesCoverage(result);
+	assert.deepEqual([...(coverage?.required_keys ?? [])].sort(), read);
+	assert.deepEqual([...(coverage?.hydrated_keys ?? [])].sort(), read);
+	assert.equal(coverage?.considered, considered);
+	assert.equal(coverage?.covered, read.length);
+}
+
 /** Ids the messages cursor still owes a detail read after a 404. */
 function owedIds(state: CollectContext["state"]): string[] {
 	const cursor = state.messages as { detail_not_found?: unknown } | undefined;
 	const owed = cursor?.detail_not_found;
 	if (Array.isArray(owed)) return owed.map(String).sort();
 	return owed && typeof owed === "object" ? Object.keys(owed).sort() : [];
-}
-
-/** A run with both streams that must fail; the protocol messages it emitted. */
-async function failingRun(
-	setup: RunSetup,
-	state: CollectContext["state"],
-	error: RegExp,
-): Promise<{ detailReads: string[]; protocolMessages: EmittedMessage[] }> {
-	const harness = makeRecordingEmit(validateRecord);
-	const detailReads: string[] = [];
-	const deps: StreamDeps = {
-		api: makeApi(setup, detailReads),
-		sleep: (): Promise<void> => Promise.resolve(),
-		emit: harness.emit,
-		emitRecord: harness.emitRecord,
-		progress: (): Promise<void> => Promise.resolve(),
-		requested: new Map(
-			["conversations", "messages"].map((name) => [name, { name }]),
-		),
-	};
-	await assert.rejects(
-		runConversationsAndMessagesStreams(deps, state, {
-			detailPacing: NO_DETAIL_WAITS,
-		}),
-		error,
-	);
-	return { detailReads, protocolMessages: harness.protocolMessages };
-}
-
-function wroteMessagesState(protocolMessages: EmittedMessage[]): boolean {
-	return protocolMessages.some(
-		(m) => m.type === "STATE" && m.stream === "messages",
-	);
 }
 
 function listOf(count: number): ConversationListItem[] {
@@ -238,10 +219,7 @@ test("detail 404: a conversation that answers 404 and then a healthy detail on t
 	);
 	assert.deepEqual(first.messageConversations, ["conv-A"]);
 	assert.deepEqual(owedIds(first.state), ["conv-B", "conv-C"]);
-	assert.deepEqual(
-		[...(messagesCoverage(first)?.optional_skip_keys ?? [])].sort(),
-		["conv-B", "conv-C"],
-	);
+	assertCovered(first, ["conv-A"], 3);
 
 	// The next run lists nothing new; the source answers every detail again.
 	const second = await run({ search: LIST, status: () => 200 }, first.state);
@@ -270,7 +248,11 @@ test("detail 404: a conversation that answers 404 on any number of runs stays ow
 			`run ${attempt + 1} fetches the owed conversation again`,
 		);
 		assert.deepEqual(owedIds(result.state), ["conv-B"]);
-		assert.deepEqual(messagesCoverage(result)?.optional_skip_keys, ["conv-B"]);
+		assertCovered(
+			result,
+			attempt === 0 ? ["conv-A", "conv-C"] : [],
+			attempt === 0 ? 3 : 1,
+		);
 		state = result.state;
 	}
 
@@ -305,7 +287,7 @@ test("detail 404: a 410 is owed like a 404, not given up", async () => {
 		{},
 	);
 	assert.deepEqual(owedIds(first.state), ["conv-B"]);
-	assert.deepEqual(messagesCoverage(first)?.optional_skip_keys, ["conv-B"]);
+	assertCovered(first, ["conv-A", "conv-C"], 3);
 
 	const second = await run({ search: LIST, status: () => 200 }, first.state);
 	assert.deepEqual(second.messageConversations, ["conv-B"]);
@@ -335,7 +317,6 @@ test("detail 404: an owed conversation a complete listing no longer lists is sti
 	assert.deepEqual(owedIds(second.state), []);
 	const coverage = messagesCoverage(second);
 	assert.deepEqual(coverage?.hydrated_keys, ["conv-B"]);
-	assert.deepEqual(coverage?.optional_skip_keys ?? [], []);
 	assert.equal(coverage?.covered, coverage?.considered);
 });
 
@@ -359,56 +340,39 @@ test("detail 404: 404, 404, a 200 with no mapping, then 404 keeps the conversati
 	assert.deepEqual(owedIds(healthy.state), []);
 });
 
-test("detail 404: a run that would owe more than NOT_FOUND_TRACKED_MAX fails before messages STATE and loses nothing", async () => {
-	assert.equal(NOT_FOUND_TRACKED_MAX, 50);
-	const list = listOf(65);
-	const notFound = new Set(list.slice(0, 60).map((c) => c.id));
-	const failed = await failingRun(
+test("detail 404: above NOT_FOUND_TRACKED_MAX the run drops the first in turn and says how many", async () => {
+	const list = listOf(NOT_FOUND_TRACKED_MAX + 15);
+	const notFound = new Set(
+		list.slice(0, NOT_FOUND_TRACKED_MAX + 10).map((c) => c.id),
+	);
+	const said: string[] = [];
+	const result = await run(
 		{ search: list, status: (id) => (notFound.has(id) ? 404 : 200) },
 		{},
-		/60 listed conversations are owed .* more than the 50/,
-	);
-	assert.equal(failed.detailReads.length, 65);
-	assert.equal(wroteMessagesState(failed.protocolMessages), false);
-
-	// The cursor did not move, so a healthy run reads every conversation.
-	const healthy = await run({ search: list, status: () => 200 }, {});
-	assert.equal(healthy.messageConversations.length, 65);
-	assert.deepEqual(owedIds(healthy.state), []);
-});
-
-test("detail 404: a new 404 on top of a full table fails instead of dropping an obligation", async () => {
-	const list = listOf(NOT_FOUND_TRACKED_MAX + 2);
-	const owed = new Set(list.slice(0, NOT_FOUND_TRACKED_MAX).map((c) => c.id));
-	const extra = list[NOT_FOUND_TRACKED_MAX]?.id;
-	const first = await run(
-		{ search: list, status: (id) => (owed.has(id) ? 404 : 200) },
-		{},
-	);
-	assert.equal(owedIds(first.state).length, NOT_FOUND_TRACKED_MAX);
-
-	const failed = await failingRun(
 		{
-			search: list,
-			status: (id) => (owed.has(id) || id === extra ? 404 : 200),
-		},
-		// Clear the watermark so the forward pass reads the extra conversation.
-		{
-			...first.state,
-			messages: {
-				...(first.state.messages as Record<string, unknown>),
-				last_update_time: null,
+			progress: (message) => {
+				said.push(message);
+				return Promise.resolve();
 			},
 		},
-		/51 listed conversations are owed/,
 	);
-	assert.equal(wroteMessagesState(failed.protocolMessages), false);
+	assert.equal(result.messageConversations.length, 5);
+	assert.equal(owedIds(result.state).length, NOT_FOUND_TRACKED_MAX);
+	assert.ok(
+		said.includes(
+			"10 chats that ChatGPT lists but can't open will not be tried again",
+		),
+		said.join(" | "),
+	);
 });
 
 test("detail 404: a run whose every detail answers 404 fails instead of reporting no messages", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const deps: StreamDeps = {
-		api: makeApi({ search: LIST, status: () => 404 }, []),
+		api: makeApi(
+			{ search: listOf(NOT_FOUND_GUARD_MIN_DETAILS), status: () => 404 },
+			[],
+		),
 		sleep: (): Promise<void> => Promise.resolve(),
 		emit: harness.emit,
 		emitRecord: harness.emitRecord,
@@ -482,16 +446,15 @@ test("detail 404: the cursor keeps only the owed ids, never a title or other lis
 	);
 });
 
-test("detail 404: an owed id longer than NOT_FOUND_ID_MAX_LENGTH fails the run instead of being kept or dropped", async () => {
-	assert.equal(NOT_FOUND_ID_MAX_LENGTH, 64);
+test("detail 404: an id longer than NOT_FOUND_ID_MAX_LENGTH is not kept and does not fail the run", async () => {
 	const longId = `conv-${"x".repeat(NOT_FOUND_ID_MAX_LENGTH)}`;
 	const list = [...LIST, listItem(longId, "2026-04-22T12:00:00Z")];
-	const failed = await failingRun(
+	const result = await run(
 		{ search: list, status: (id) => (id === longId ? 404 : 200) },
 		{},
-		/1 listed conversation\(s\) answered http 404 or 410 with an id the messages cursor cannot keep/,
 	);
-	assert.equal(wroteMessagesState(failed.protocolMessages), false);
+	assert.deepEqual(owedIds(result.state), []);
+	assertCovered(result, ["conv-A", "conv-B", "conv-C"], 4);
 });
 
 /** The state a healthy run over LIST leaves, with `messages` fields added. */
@@ -550,25 +513,10 @@ test("detail 404: a cursor with no detail_not_found field owes nothing", async (
 	assert.deepEqual(owedIds(result.state), []);
 });
 
-test("detail 404: a stored owed id outside the bound fails the run instead of being dropped", async () => {
-	// A cursor written before the id bound (head 8647908) can hold a 65-character id.
-	const longId = "x".repeat(NOT_FOUND_ID_MAX_LENGTH + 1);
-	// Both stored shapes; each case is an independent run.
-	await Promise.all(
-		[[longId], { [longId]: { n: 1 } }].map(async (detail_not_found) => {
-			const written = await stateAfterHealthyRun({ detail_not_found });
-			const failed = await failingRun(
-				{ search: LIST, status: () => 200 },
-				written,
-				/1 listed conversation\(s\) answered http 404 or 410 with an id the messages cursor cannot keep/,
-			);
-			assert.equal(wroteMessagesState(failed.protocolMessages), false);
-		}),
-	);
-});
-
 test("detail 404: a truncated messages listing still reports the owed conversations as skipped", async () => {
-	const written = await stateAfterHealthyRun({ detail_not_found: ["conv-owed"] });
+	const written = await stateAfterHealthyRun({
+		detail_not_found: ["conv-owed"],
+	});
 	const listed = listOf(SEARCH_PAGE_SIZE);
 	const result = await run(
 		{
@@ -583,8 +531,6 @@ test("detail 404: a truncated messages listing still reports the owed conversati
 	assert.ok(result.detailReads.includes("conv-owed"));
 	assert.deepEqual(owedIds(result.state), ["conv-owed"]);
 	const coverage = messagesCoverage(result);
-	assert.deepEqual(coverage?.required_keys, ["conv-owed"]);
-	assert.deepEqual(coverage?.optional_skip_keys, ["conv-owed"]);
-	assert.deepEqual(coverage?.hydrated_keys, []);
-	assert.equal(coverage?.covered, 0);
+	assert.equal(coverage?.considered, 1);
+	assertCovered(result, [], 1);
 });

@@ -38,6 +38,7 @@ export function createMetaFixtures(options = {}) {
    }
    if (url.pathname.includes("/following/")) {
     followingReads++;
+    if (options.followingByMaxId) return json(options.followingByMaxId[url.searchParams.get("max_id") ?? ""] ?? {status: "fail"});
     if (options.followingPages) return json(options.followingPages[followingReads - 1] ?? {status: "fail"});
     return json({status: "ok", owner, users: [{pk: "friend-1", username: "synthetic_friend"}], has_more: false, next_max_id: null});
    }

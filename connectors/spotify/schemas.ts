@@ -60,6 +60,15 @@ const SPOTIFY_URI_RE = /^spotify:[a-z]+:[0-9A-Za-z]{1,40}$/;
 const spotifyUriSchema = z
 	.string()
 	.regex(SPOTIFY_URI_RE, "must be a Spotify URI");
+// A user's own collection is a playing context too: Liked Songs is
+// `spotify:user:<name>:collection`, with `:your-episodes` or `:artist:<id>`
+// below it. The name is not always base-62 (see profileSchema's id).
+const SPOTIFY_COLLECTION_URI_RE =
+	/^spotify:user:[^:\s]{1,256}:collection(?::[0-9A-Za-z-]{1,40}){0,2}$/;
+const contextUriSchema = z.union([
+	spotifyUriSchema,
+	z.string().regex(SPOTIFY_COLLECTION_URI_RE, "must be a collection URI"),
+]);
 // Normalized web-player image data; this source provides the URL without dimensions.
 const spotifyImageSchema = z.object({
 	url: z.string().max(2000),
@@ -182,8 +191,8 @@ export const topTracksSchema = z.object({
 });
 
 export const recentlyPlayedContextsSchema = z.object({
-	id: spotifyUriSchema,
-	uri: spotifyUriSchema,
+	id: contextUriSchema,
+	uri: contextUriSchema,
 	last_played_time: z.number().int().min(0),
 	last_played_track_uri: spotifyUriSchema.nullable(),
 });

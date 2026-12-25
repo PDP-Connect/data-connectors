@@ -71,6 +71,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	conversationRecord,
@@ -101,9 +102,22 @@ export const PAGE_SIZE = 20;
 const ENTRY_PAGE_SIZE = 10;
 /** Politeness pause between thread-detail reads, so the run looks human. */
 const THREAD_DELAY_MS = 250;
-/** Hard stops: a walk that never ends is a source bug, not a big library. */
+/** Per-run page budgets: hitting one saves a resume position for the next
+ * run instead of failing; only a repeating page is a source bug. */
 const MAX_LIST_PAGES = 500;
 const MAX_THREAD_PAGES = 200;
+
+interface ListResume {
+	offset: number;
+	boundary_id: string;
+	unreadable_prefix?: true;
+}
+interface ThreadResume {
+	offset: number;
+	boundary_entry_id: string | null;
+	update_time: string | null;
+	entry_count: number | null;
+}
 /** Extra list walks allowed to see the library hold still. */
 const MAX_LIST_WALKS = 3;
 /**
@@ -188,6 +202,8 @@ const SYNC_STATE_VERSION = 2;
 interface MessagesCursor {
 	v: typeof SYNC_STATE_VERSION;
 	synced: Record<string, ThreadSync>;
+	list_resume?: ListResume;
+	thread_resume?: Record<string, ThreadResume>;
 }
 
 // ─── session ─────────────────────────────────────────────────────────────
@@ -517,25 +533,51 @@ async function fetchThreadEntries(
 	page: BrowserCollectContext["page"],
 	slug: string,
 	expected: number | null,
-): Promise<unknown[]> {
+	budget: number = MAX_THREAD_PAGES,
+	startOffset: number = 0,
+	savedBoundaryEntryId: string | null = null,
+): Promise<{
+	entries: unknown[];
+	nextOffset: number | null;
+	boundaryEntryId: string | null;
+}> {
 	const entries: unknown[] = [];
 	const seen = new Set<string>();
-	let offset = 0;
+	let start = startOffset;
+	let offset = start;
+	let boundaryEntryId: string | null = null;
+	// The saved offset points at the boundary entry (the last one the
+	// earlier segment read). If that entry is not on the first page read
+	// from the offset, the thread shrank or shifted under the saved
+	// position and jumping there would skip entries unseen: restart the
+	// thread from its first entry instead. The mismatched page still
+	// counts toward the budget.
+	let verifying = start > 0 && savedBoundaryEntryId !== null;
 	for (let pageIndex = 0; ; pageIndex += 1) {
-		if (pageIndex >= MAX_THREAD_PAGES) {
-			throw new Error(
-				"perplexity_thread_unreadable: entries kept claiming another page",
-			);
-		}
 		const parsed = parseThreadDetailPage(
 			await fetchThreadPage(page, slug, offset),
 		);
 		if (!parsed.ok) {
 			throw new Error(`perplexity_thread_unreadable: ${parsed.message}`);
 		}
+		if (verifying) {
+			verifying = false;
+			const onPage = parsed.page.entries.some(
+				(entry) => entryUuid(entry) === savedBoundaryEntryId,
+			);
+			if (!onPage) {
+				entries.length = 0;
+				seen.clear();
+				boundaryEntryId = null;
+				start = 0;
+				offset = 0;
+				continue;
+			}
+		}
 		let added = 0;
 		for (const entry of parsed.page.entries) {
 			const uuid = entryUuid(entry);
+			if (uuid !== null) boundaryEntryId = uuid;
 			if (uuid !== null && seen.has(uuid)) {
 				continue;
 			}
@@ -554,13 +596,25 @@ async function fetchThreadEntries(
 			);
 		}
 		offset += parsed.page.entries.length;
+		if (pageIndex + 1 >= budget) {
+			// Point the resume at the boundary entry itself, so the next
+			// segment can verify it is still there before trusting the
+			// jump (see above); that entry is re-read and de-duplicated
+			// by id. A one-entry segment cannot point before itself.
+			return {
+				entries,
+				nextOffset:
+					boundaryEntryId !== null && offset > 1 ? offset - 1 : offset,
+				boundaryEntryId,
+			};
+		}
 	}
-	if (expected !== null && entries.length < expected) {
+	if (expected !== null && start + entries.length < expected) {
 		throw new Error(
-			`perplexity_thread_incomplete: the list reports ${String(expected)} entries, the thread returned ${String(entries.length)}`,
+			`perplexity_thread_incomplete: the list reports ${String(expected)} entries, the thread returned ${String(start + entries.length)}`,
 		);
 	}
-	return entries;
+	return { entries, nextOffset: null, boundaryEntryId };
 }
 
 // ─── collection ──────────────────────────────────────────────────────────
@@ -598,6 +652,7 @@ interface ListWalk {
 	 * of the list: every thread past it is older than the cutoff.
 	 */
 	readonly truncated: boolean;
+	readonly resume?: ListResume;
 }
 
 /**
@@ -644,6 +699,8 @@ async function walkList(
 	ctx: BrowserCollectContext,
 	delay: (ms: number) => Promise<void>,
 	cutoff: number | null,
+	budget: number = MAX_LIST_PAGES,
+	resume?: ListResume,
 ): Promise<ListWalk> {
 	const threads: ListedThread[] = [];
 	const seen = new Set<string>();
@@ -652,12 +709,21 @@ async function walkList(
 	let ordered = cutoff !== null;
 	let previous: string | null = null;
 	let oldPages = 0;
+	let resumePos = resume;
+	let jumped = resumePos === undefined;
+	// The saved offset points at the boundary thread (the last one the
+	// earlier segment read). Before trusting the jump, that thread must
+	// be on the jumped-to page or already seen in the re-read head; if
+	// it is neither, the library shrank or shifted under the saved
+	// position and jumping would skip threads unseen (or land past the
+	// end and claim coverage for the head alone), so the drain restarts
+	// from the head instead. The mismatched page still counts toward
+	// the budget, and the restarted walk saves a fresh resume position
+	// if the budget runs out again. A resume saved before this check
+	// existed points one past its boundary, so it mismatches once and
+	// restarts the drain safely.
+	let verifying = resumePos !== undefined && resumePos.boundary_id !== "";
 	for (let pageIndex = 0; ; pageIndex += 1) {
-		if (pageIndex >= MAX_LIST_PAGES) {
-			throw new Error(
-				"perplexity_source_unreadable: the thread list kept claiming another page",
-			);
-		}
 		await ctx.progress(
 			`Reading your Perplexity library (threads ${String(offset + 1)} onward)`,
 			{ stream: "conversations" },
@@ -666,7 +732,32 @@ async function walkList(
 		if (!parsed.ok) {
 			throw new Error(`perplexity_source_unreadable: ${parsed.message}`);
 		}
+		if (
+			verifying &&
+			resumePos !== undefined &&
+			pageIndex > 0 &&
+			offset === resumePos.offset
+		) {
+			verifying = false;
+			const boundaryId = resumePos.boundary_id;
+			const onPage = parsed.page.items.some(
+				(item) => parseListedThread(item)?.id === boundaryId,
+			);
+			if (!onPage && !seen.has(boundaryId)) {
+				threads.length = 0;
+				seen.clear();
+				unreadable.length = 0;
+				ordered = cutoff !== null;
+				previous = null;
+				oldPages = 0;
+				offset = 0;
+				resumePos = undefined;
+				jumped = true;
+				continue;
+			}
+		}
 		let pageOld = true;
+		let added = 0;
 		for (const item of parsed.page.items) {
 			const thread = parseListedThread(item);
 			if (thread === null) {
@@ -674,6 +765,7 @@ async function walkList(
 			} else if (!seen.has(thread.id)) {
 				seen.add(thread.id);
 				threads.push(thread);
+				added += 1;
 			}
 			if (ordered) {
 				const time = listItemTime(item);
@@ -712,7 +804,61 @@ async function walkList(
 			});
 			return { threads, unreadable, pages: pageIndex + 1, truncated: true };
 		}
-		offset += parsed.page.items.length;
+		if (
+			added === 0 &&
+			parsed.page.items.length > 0 &&
+			pageIndex > 0 &&
+			offset !== resumePos?.offset
+		) {
+			throw new Error(
+				"perplexity_source_unreadable: the thread list kept repeating the same page",
+			);
+		}
+		// Re-read the head first for new threads, then jump to the saved
+		// position; the boundary thread is verified on the jumped-to
+		// page (above) and the seen set drops it if the head re-read
+		// already covered it, so nothing is lost or duplicated in-run.
+		let nextOffset = offset + parsed.page.items.length;
+		let pendingJump = false;
+		if (!jumped && resumePos !== undefined && resumePos.offset > nextOffset) {
+			nextOffset = resumePos.offset;
+			jumped = true;
+			pendingJump = true;
+		} else if (!jumped) {
+			jumped = true;
+		}
+		if (pageIndex + 1 >= budget) {
+			if (pendingJump && resumePos !== undefined) {
+				// The budget ran out on the head re-read, before the jump:
+				// keep the saved position as it was rather than pairing
+				// its offset with the head's boundary thread.
+				return {
+					threads,
+					unreadable,
+					pages: pageIndex + 1,
+					truncated: false,
+					resume: resumePos,
+				};
+			}
+			const boundary =
+				threads[threads.length - 1]?.id ?? resumePos?.boundary_id ?? "";
+			return {
+				threads,
+				unreadable,
+				pages: pageIndex + 1,
+				truncated: false,
+				// Point the resume at the boundary thread itself, so the
+				// next segment can verify it before trusting the jump;
+				// that thread is re-read and de-duplicated by id. A
+				// one-thread segment cannot point before itself.
+				resume: {
+					offset:
+						boundary !== "" && nextOffset > 1 ? nextOffset - 1 : nextOffset,
+					boundary_id: boundary,
+				},
+			};
+		}
+		offset = nextOffset;
 	}
 }
 
@@ -798,13 +944,21 @@ async function stableList(
 	ctx: BrowserCollectContext,
 	delay: (ms: number) => Promise<void>,
 	cutoff: number | null,
+	budget: number = MAX_LIST_PAGES,
+	resume?: ListResume,
 ): Promise<ListWalk & { readonly proven: boolean }> {
-	let walk = await walkList(ctx, delay, cutoff);
+	let walk = await walkList(ctx, delay, cutoff, budget, resume);
+	if (walk.resume !== undefined) {
+		// Incomplete by budget, not unstable: collect saves the resume
+		// position and fails the streams retryably; repeating the walk
+		// would only re-read the same prefix.
+		return { ...walk, proven: true };
+	}
 	if (walk.pages <= 1) {
 		return { ...walk, proven: true };
 	}
 	for (let attempt = 0; attempt < MAX_LIST_WALKS; attempt += 1) {
-		const again = await walkList(ctx, delay, cutoff);
+		const again = await walkList(ctx, delay, cutoff, budget, resume);
 		if (walkSignature(again, cutoff) === walkSignature(walk, cutoff)) {
 			return { ...again, proven: true };
 		}
@@ -945,14 +1099,61 @@ interface StoredState {
 	 * does not blank it.
 	 */
 	readonly createTimes: Map<string, string>;
+	readonly listResume?: ListResume | undefined;
+	readonly threadResume: Record<string, ThreadResume>;
 }
 
+function readListResume(value: unknown): ListResume | undefined {
+	if (!isPlainObject(value)) return undefined;
+	return typeof value.offset === "number" &&
+		Number.isSafeInteger(value.offset) &&
+		value.offset > 0 &&
+		typeof value.boundary_id === "string"
+		? {
+				offset: value.offset,
+				boundary_id: value.boundary_id,
+				...(value.unreadable_prefix === true
+					? { unreadable_prefix: true as const }
+					: {}),
+			}
+		: undefined;
+}
+function readThreadResume(value: unknown): Record<string, ThreadResume> {
+	const out: Record<string, ThreadResume> = {};
+	if (!isPlainObject(value)) return out;
+	for (const [id, v] of Object.entries(value)) {
+		if (
+			isPlainObject(v) &&
+			typeof v.offset === "number" &&
+			Number.isSafeInteger(v.offset) &&
+			v.offset > 0
+		) {
+			out[id] = {
+				offset: v.offset,
+				boundary_entry_id:
+					typeof v.boundary_entry_id === "string" ? v.boundary_entry_id : null,
+				update_time: typeof v.update_time === "string" ? v.update_time : null,
+				entry_count: typeof v.entry_count === "number" ? v.entry_count : null,
+			};
+		}
+	}
+	return out;
+}
 function storedState(ctx: BrowserCollectContext): StoredState {
 	const synced = new Map<string, ThreadSync>();
 	const createTimes = new Map<string, string>();
 	const cursor = ctx.state.messages;
+	const convCursor = ctx.state.conversations;
+	const listResume =
+		readListResume(isPlainObject(cursor) ? cursor.list_resume : undefined) ??
+		readListResume(
+			isPlainObject(convCursor) ? convCursor.list_resume : undefined,
+		);
+	const threadResume = readThreadResume(
+		isPlainObject(cursor) ? cursor.thread_resume : undefined,
+	);
 	if (!isPlainObject(cursor) || !isPlainObject(cursor.synced)) {
-		return { synced, createTimes };
+		return { synced, createTimes, listResume, threadResume };
 	}
 	const current = cursor.v === SYNC_STATE_VERSION;
 	for (const [id, value] of Object.entries(cursor.synced)) {
@@ -967,7 +1168,7 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 			synced.set(id, sync);
 		}
 	}
-	return { synced, createTimes };
+	return { synced, createTimes, listResume, threadResume };
 }
 
 /** The remembered threads a run may skip on: none on a full refresh. */
@@ -1241,6 +1442,8 @@ type ThreadRead =
 			readonly complete: boolean;
 			readonly incomplete: number;
 			readonly unreadable: number;
+			readonly resumeOffset?: number;
+			readonly boundaryEntryId?: string | null;
 	  }
 	| {
 			readonly kind: "failed";
@@ -1253,10 +1456,20 @@ async function readThread(
 	slug: string,
 	conversationId: string,
 	expected: number | null,
+	budget: number = MAX_THREAD_PAGES,
+	startOffset: number = 0,
+	savedBoundaryEntryId: string | null = null,
 ): Promise<ThreadRead> {
-	let entries: unknown[];
+	let fetched: Awaited<ReturnType<typeof fetchThreadEntries>>;
 	try {
-		entries = await fetchThreadEntries(page, slug, expected);
+		fetched = await fetchThreadEntries(
+			page,
+			slug,
+			expected,
+			budget,
+			startOffset,
+			savedBoundaryEntryId,
+		);
 	} catch (error) {
 		const message = errorMessage(error);
 		if (stopsTheRun(message)) {
@@ -1274,7 +1487,7 @@ async function readThread(
 	let createTime: string | null = null;
 	let incomplete = 0;
 	let unreadable = 0;
-	for (const entry of entries) {
+	for (const entry of fetched.entries) {
 		const read = entryMessages(entry, conversationId);
 		if (read.kind === "incomplete") {
 			incomplete += 1;
@@ -1296,9 +1509,16 @@ async function readThread(
 		kind: "read",
 		messages,
 		createTime,
-		complete: incomplete === 0 && unreadable === 0,
+		complete:
+			incomplete === 0 && unreadable === 0 && fetched.nextOffset === null,
 		incomplete,
 		unreadable,
+		...(fetched.nextOffset === null
+			? {}
+			: {
+					resumeOffset: fetched.nextOffset,
+					boundaryEntryId: fetched.boundaryEntryId,
+				}),
 	};
 }
 
@@ -1309,9 +1529,12 @@ async function readThread(
  * was recorded): such a gap could be a short read, so recovery-only leaves
  * it to the forward walk, which reads the thread against the live list.
  */
-function threadLocator(
-	locator: unknown,
-): { slug: string; expected: number | null | undefined } | null {
+function threadLocator(locator: unknown): {
+	slug: string;
+	expected: number | null | undefined;
+	entryOffset: number;
+	boundaryEntryId: string | null;
+} | null {
 	if (
 		typeof locator !== "object" ||
 		locator === null ||
@@ -1334,7 +1557,18 @@ function threadLocator(
 			: typeof count === "number" && Number.isSafeInteger(count) && count >= 0
 				? count
 				: undefined;
-	return { slug: record.slug, expected };
+	const entryOffset =
+		typeof record.entry_offset === "number" &&
+		Number.isSafeInteger(record.entry_offset) &&
+		record.entry_offset > 0
+			? record.entry_offset
+			: 0;
+	const boundaryEntryId =
+		typeof record.boundary_entry_id === "string" &&
+		record.boundary_entry_id.length > 0
+			? record.boundary_entry_id
+			: null;
+	return { slug: record.slug, expected, entryOffset, boundaryEntryId };
 }
 
 type GapEntry = BrowserCollectContext["detailGaps"][number];
@@ -1412,12 +1646,19 @@ async function recoverDetailGapsOnly(
 				locator.slug,
 				conversationId,
 				locator.expected,
+				MAX_THREAD_PAGES,
+				locator.entryOffset,
+				locator.entryOffset > 0 ? locator.boundaryEntryId : null,
 			);
 			await politeDelay(threadDelayMs);
 			// An answer still being written keeps the gap pending. An entry this
 			// parser cannot read does not: only a connector upgrade can read it,
 			// so it is reported as unreadable and the gap is closed.
-			if (read.kind !== "read" || read.incomplete > 0) {
+			if (
+				read.kind !== "read" ||
+				read.incomplete > 0 ||
+				read.resumeOffset !== undefined
+			) {
 				continue;
 			}
 			for (const message of read.messages) {
@@ -1528,6 +1769,9 @@ export async function collectPerplexity(
 	ctx: BrowserCollectContext,
 	options: {
 		threadDelayMs?: number;
+		/** Test seams for the per-run page budgets. */
+		listPageBudget?: number;
+		threadPageBudget?: number;
 		/** Test seam for the session re-reads; production uses the real clock. */
 		delay?: (ms: number) => Promise<void>;
 	} = {},
@@ -1561,13 +1805,23 @@ export async function collectPerplexity(
 	// run whose every stream starts at a `since` may stop the walk once the
 	// list is past it (`listCutoff`).
 	const cutoff = listCutoff(ctx);
-	const walk = await stableList(ctx, delay, cutoff);
+	const storedEarly = storedState(ctx);
+	const walk = await stableList(
+		ctx,
+		delay,
+		cutoff,
+		options.listPageBudget ?? MAX_LIST_PAGES,
+		storedEarly.listResume,
+	);
 	const { threads: listed, proven, truncated } = walk;
 	// A row older than the cutoff selects nothing, readable or not.
 	const unreadableThreads = unreadableInWindow(walk, cutoff);
 	// What the last messages STATE remembered: creation times are reused
 	// from it on any run, while skipping on it is for incremental runs.
-	const { synced: stored, createTimes } = storedState(ctx);
+	const { synced: stored, createTimes } = storedEarly;
+	const threadResume: Record<string, ThreadResume> = {
+		...storedEarly.threadResume,
+	};
 	if (!proven) {
 		// The threads seen are real and are kept, but nothing is checkpointed
 		// and no thread is read in depth: both requested streams fail, and a
@@ -1588,18 +1842,24 @@ export async function collectPerplexity(
 		}
 		return;
 	}
-	// A list row that cannot be keyed is a thread neither stream can account
-	// for: both requested streams fail, and neither claims coverage or saves
-	// a checkpoint, while every readable thread is still collected. Only a
-	// connector that can read the row can account for it.
-	const inventoryWhole = unreadableThreads === 0;
-	if (!inventoryWhole) {
+	// Desktop carries detailGaps even when empty; PageShim omits it and a
+	// terminal stream failure there blocks any deferred checkpoint.
+	const phoneHost = !Array.isArray(ctx.detailGaps);
+	const unreadablePrefix =
+		phoneHost && storedEarly.listResume?.unreadable_prefix === true;
+	const inventoryWhole = unreadableThreads === 0 && !unreadablePrefix;
+	if (
+		!inventoryWhole &&
+		!(phoneHost && (walk.resume !== undefined || unreadablePrefix))
+	) {
 		for (const stream of ["conversations", "messages"] as const) {
 			if (ctx.requested.has(stream)) {
 				await failStream(
 					ctx,
 					stream,
-					`${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"} but will save no checkpoint.`,
+					unreadableThreads === 0
+						? "An unreadable Perplexity thread from an earlier part of your library still makes this sync incomplete."
+						: `${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"}${walk.resume !== undefined ? " and will save where it stopped so the next run continues there" : " but will save no checkpoint"}.`,
 					RETRY_ON_CONNECTOR_UPGRADE,
 				);
 			}
@@ -1666,11 +1926,21 @@ export async function collectPerplexity(
 
 		let read: ThreadRead | null = null;
 		if (thread.slug !== null) {
+			const saved = threadResume[thread.id];
+			const startOffset =
+				saved !== undefined &&
+				saved.update_time === thread.updateTime &&
+				saved.entry_count === thread.entryCount
+					? saved.offset
+					: 0;
 			read = await readThread(
 				ctx.page,
 				thread.slug,
 				thread.id,
 				thread.entryCount,
+				options.threadPageBudget ?? MAX_THREAD_PAGES,
+				startOffset,
+				startOffset > 0 ? (saved?.boundary_entry_id ?? null) : null,
 			);
 			await politeDelay(threadDelayMs);
 		}
@@ -1697,7 +1967,12 @@ export async function collectPerplexity(
 		if (read.kind === "read") {
 			reportTrailingAnswer(thread, read.messages);
 		}
-		if (read.kind === "read" && read.incomplete === 0) {
+		if (
+			read.kind === "read" &&
+			read.incomplete === 0 &&
+			read.resumeOffset === undefined
+		) {
+			delete threadResume[thread.id];
 			// Decided before the records go out, from the same gates the
 			// runtime applies to them.
 			const delivery = deliveryWindow(ctx, selection, read.messages);
@@ -1749,10 +2024,20 @@ export async function collectPerplexity(
 		if (read.kind === "failed" && read.serviceError) {
 			hasThreadServiceError = true;
 		}
+		if (read.kind === "read" && read.resumeOffset !== undefined) {
+			threadResume[thread.id] = {
+				offset: read.resumeOffset,
+				boundary_entry_id: read.boundaryEntryId ?? null,
+				update_time: thread.updateTime,
+				entry_count: thread.entryCount,
+			};
+		}
 		const why =
 			read.kind === "failed"
 				? { class: "thread_detail_failed", message: bounded(read.message) }
-				: { class: "answer_still_generating" };
+				: read.resumeOffset !== undefined
+					? { class: "thread_entries_resume_next_run" }
+					: { class: "answer_still_generating" };
 		// Every key in gap_keys gets a DETAIL_GAP in this run, including one
 		// whose gap is already pending from an earlier run: the commit gate
 		// credits a gap key only against a gap emitted alongside it, and the
@@ -1768,6 +2053,12 @@ export async function collectPerplexity(
 				kind: "perplexity.thread",
 				slug: thread.slug,
 				entry_count: thread.entryCount,
+				...(read.kind === "read" && read.resumeOffset !== undefined
+					? {
+							entry_offset: read.resumeOffset,
+							boundary_entry_id: read.boundaryEntryId ?? null,
+						}
+					: {}),
 			},
 			error: why,
 		});
@@ -1818,8 +2109,76 @@ export async function collectPerplexity(
 
 	// 3. Prove the boundaries, then checkpoint. Reaching here means the list
 	// walk ended on its own proof (its end, or the time range's cutoff) and
-	// stayed stable; a list with a row that could not be keyed was reported
-	// above and is not checkpointed.
+	// stayed stable. A budget stop is handled before the unreadable-row
+	// return, so its resume position is saved (without claiming coverage)
+	// even when a row in the read prefix could not be keyed; a list with
+	// such a row and no budget stop was reported above and is not
+	// checkpointed.
+	if (walk.resume !== undefined || unreadablePrefix) {
+		// Budget reached with more list to read: keep what was remembered
+		// about threads past the resume point, save the position, report
+		// the stop as deferred so the checkpoint is kept on every host,
+		// and claim no coverage.
+		const listedIds = new Set(listed.map((thread) => thread.id));
+		for (const [id, kept] of stored) {
+			if (!listedIds.has(id) && synced[id] === undefined) synced[id] = kept;
+		}
+		await ctx.emit({
+			type: "STATE",
+			stream: wantsMessages ? "messages" : "conversations",
+			cursor: {
+				v: SYNC_STATE_VERSION,
+				synced,
+				...(walk.resume !== undefined
+					? {
+							list_resume: {
+								...walk.resume,
+								...(phoneHost && !inventoryWhole
+									? { unreadable_prefix: true as const }
+									: {}),
+							},
+						}
+					: {}),
+				...(Object.keys(threadResume).length > 0
+					? { thread_resume: threadResume }
+					: {}),
+			} satisfies MessagesCursor,
+		});
+		// Not a stream failure: on the phone host a failure can block or discard
+		// the checkpoint above, which would repeat the same prefix instead of
+		// draining the library over several runs. When every row up to the stop
+		// was read, it is `moreToCome`: for a plain skip the server drops the
+		// position, so the next run would read the same prefix again.
+		const readToTheStop = walk.resume !== undefined && inventoryWhole;
+		for (const stream of ["conversations", "messages"] as const) {
+			if (!ctx.requested.has(stream)) {
+				continue;
+			}
+			await ctx.emit(
+				readToTheStop
+					? moreToCome({
+							stream,
+							reason: "collection_deferred",
+							message:
+								"Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
+							boundary: "conversations",
+							positionSaved: true,
+							read: listed.length,
+						})
+					: {
+							type: "SKIP_RESULT",
+							stream,
+							reason: "collection_deferred",
+							message:
+								walk.resume === undefined
+									? "An unreadable Perplexity thread still needs attention, so the next sync will check your library again."
+									: "Your Perplexity library has an unreadable thread, and the next sync will continue from where this one stopped.",
+							recovery_hint: { ...RETRY_BY_RUNTIME },
+						},
+			);
+		}
+		return;
+	}
 	if (!inventoryWhole) {
 		return;
 	}
@@ -1875,7 +2234,19 @@ export async function collectPerplexity(
 		await ctx.emit({
 			type: "STATE",
 			stream: "messages",
-			cursor: { v: SYNC_STATE_VERSION, synced } satisfies MessagesCursor,
+			cursor: {
+				v: SYNC_STATE_VERSION,
+				synced,
+				...(Object.keys(threadResume).length > 0
+					? { thread_resume: threadResume }
+					: {}),
+			} satisfies MessagesCursor,
+		});
+	} else if (wantsConversations) {
+		await ctx.emit({
+			type: "STATE",
+			stream: "conversations",
+			cursor: { v: SYNC_STATE_VERSION, synced: {} } satisfies MessagesCursor,
 		});
 	}
 }

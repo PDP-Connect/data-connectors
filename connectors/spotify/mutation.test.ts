@@ -57,6 +57,38 @@ test("recent context rows keep covered rows and withhold malformed rows whole", 
 	});
 });
 
+test("Liked Songs and the lists below it are collected as recently played contexts", async () => {
+	const uris = [
+		"spotify:playlist:playlist1",
+		"spotify:user:synthetic.user-1:collection",
+		"spotify:user:synthetic.user-1:collection:your-episodes",
+		"spotify:user:synthetic.user-1:collection:artist:artist1",
+	];
+	const { ctx, emittedRecords } = makeContext(
+		{
+			...webFixture,
+			recent_context_pages: [
+				{
+					playContexts: uris.map((uri, index) => ({
+						uri,
+						lastPlayedTime: 1720000000123 + index,
+						lastPlayedTrackUri: "spotify:track:track1",
+					})),
+				},
+			],
+			sourceCounts: {},
+		},
+		["recently_played_contexts"],
+	);
+	await spotifyCollect(ctx);
+	assert.deepEqual(
+		emittedRecords
+			.filter((r) => r.stream === "recently_played_contexts")
+			.map((r) => r.data.id),
+		uris,
+	);
+});
+
 test("top track rows are withheld whole when a mapped artist field is malformed", () => {
 	const page = (items: unknown[]) => ({
 		data: { me: { profile: { topTracks: { items, totalCount: items.length } } } },
@@ -1421,6 +1453,15 @@ test("a recently-played 403 fails that stream alone, is not retryable, and logs 
 	assert.equal(spotifyRetryablePattern.test("spotify_retryable_status_404"), false);
 	assert.equal(spotifyRetryablePattern.test("spotify_retryable_status_429"), true);
 	assert.equal(spotifyRetryablePattern.test("spotify_retryable_status_503"), true);
+	for (const code of [
+		"spotify_library_total_changed",
+		"spotify_library_identity_repeated",
+		"spotify_playlist_total_changed",
+		"spotify_saved_tracks_total_changed",
+		"spotify_saved_tracks_identity_repeated",
+	]) {
+		assert.equal(spotifyRetryablePattern.test(code), true, code);
+	}
 });
 
 test("a player without the userTopContent hash fails only the ranked lists", async () => {
@@ -1643,6 +1684,59 @@ test("a browser network failure or bridge timeout on recently played is retryabl
 	);
 });
 
+for (const [name, failure] of [
+	["503", () => new Response("", { status: 503 })],
+	["429", () => new Response("", { status: 429, headers: { "retry-after": "1" } })],
+	["dropped connection", () => { throw new TypeError("Failed to fetch"); }],
+] as const) {
+	test(`one ${name} on recently played is asked for again`, async () => {
+		let calls = 0;
+		const result = await withoutTimers(() =>
+			collectWithInPageFetch(["recently_played_contexts"], profileAndTopFixture, undefined, {
+				recentlyPlayed: () => {
+					calls += 1;
+					if (calls === 1) return failure();
+					return new Response(JSON.stringify({ playContexts: [
+						{ uri: "spotify:album:album1", lastPlayedTime: 1_720_000_000_000, lastPlayedTrackUri: null },
+					] }), { status: 200 });
+				},
+			}),
+		);
+		assert.equal(calls, 2);
+		assert.equal(result.emittedRecords.filter((r) => r.stream === "recently_played_contexts").length, 1);
+	});
+}
+
+test("something played between two pages of recently played asks for another try, not a new connector", async () => {
+	const failures: unknown[] = [];
+	const context = (index: number) => ({
+		uri: `spotify:album:album${index}`,
+		lastPlayedTime: 1_720_000_000_000 - index,
+		lastPlayedTrackUri: null,
+	});
+	const before = Array.from({ length: 70 }, (_, index) => context(index));
+	// The new context moves every other row one place down, so the last row of
+	// page 1 comes again as the first row of page 2.
+	const after = [{ ...context(0), uri: "spotify:album:justplayed", lastPlayedTime: 1_720_000_001_000 }, ...before];
+	const result = await collectWithInPageFetch(["recently_played_contexts"], profileAndTopFixture, undefined, {
+		recentlyPlayed: (url) => {
+			const offset = Number(new URL(url).searchParams.get("offset"));
+			const list = offset === 0 ? before : after;
+			return new Response(JSON.stringify({ playContexts: list.slice(offset, offset + 50) }), { status: 200 });
+		},
+		reportStreamFailure: async (_stream, _message, options) => {
+			failures.push(options);
+		},
+	});
+	assert.equal(result.emittedRecords.some((r) => r.stream === "recently_played_contexts"), false);
+	assert.deepEqual(failures, [
+		{
+			recoveryHint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { original_reason: "spotify_recently_played_repeated_identity" },
+		},
+	]);
+});
+
 test("a player missing only userTopContent is loaded once more before the ranked lists are given up", async () => {
 	const gotos: unknown[] = [];
 	const failures: string[] = [];
@@ -1686,15 +1780,18 @@ test("a ranking whose total changes between pages omits only that stream", async
 		top_track_pages: [],
 		sourceCounts: {},
 	};
-	const failures: string[] = [];
+	const failures: unknown[] = [];
 	const { ctx, emittedRecords } = makeContext(data, ["recently_played_contexts", "top_artists"]);
 	await spotifyCollect({
 		...ctx,
-		reportStreamFailure: async (stream) => {
-			failures.push(stream);
+		reportStreamFailure: async (stream, _message, options) => {
+			failures.push([stream, options?.recoveryHint]);
 		},
 	});
-	assert.deepEqual(failures, ["top_artists"]);
+	// The next sync reads a list that no longer moves, so no new connector is needed.
+	assert.deepEqual(failures, [
+		["top_artists", { action: "retry_by_runtime", retryable: true }],
+	]);
 	assert.equal(emittedRecords.filter((r) => r.stream === "recently_played_contexts").length, 1);
 	assert.equal(emittedRecords.some((r) => r.stream === "top_artists"), false);
 });

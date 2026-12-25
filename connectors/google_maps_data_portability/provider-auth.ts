@@ -427,6 +427,7 @@ export const googleDataPortabilityAdapter: ProviderAuthAdapter = {
 			denied_resource_groups: snapshot.deniedResourceGroups.join(","),
 			expires_at: tokens.expiresAt ?? "",
 			one_time_resource_groups: snapshot.oneTimeResourceGroups.join(","),
+			refresh_token: tokens.refreshToken ?? "",
 			time_based_resource_groups: snapshot.timeBasedResourceGroups.join(","),
 			token_kind: tokens.tokenKind,
 		};

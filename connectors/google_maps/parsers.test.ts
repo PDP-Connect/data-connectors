@@ -274,8 +274,237 @@ test("parseGoogleMapsExport: unknown vocabulary IDs are stable across provider k
 	assert.equal(first.id, second.id);
 });
 
+/** The iPhone export: a bare list, `geo:` places, and numbers written as text. */
+const IPHONE_EXPORT = [
+	{
+		startTime: "2024-06-05T09:00:00.000-07:00",
+		endTime: "2024-06-05T10:30:00.000-07:00",
+		visit: {
+			hierarchyLevel: "0",
+			probability: "0.81",
+			topCandidate: {
+				placeID: "synthetic-place",
+				placeLocation: "geo:37.774900,-122.419400",
+				probability: "0.92",
+				semanticType: "Home",
+			},
+		},
+	},
+	{
+		startTime: "2024-06-05T10:30:00.000-07:00",
+		endTime: "2024-06-05T10:50:00.000-07:00",
+		activity: {
+			start: "geo:37.774900,-122.419400",
+			end: "geo:37.780000,-122.410000",
+			distanceMeters: "1003.5",
+			topCandidate: { type: "walking", probability: "0.75" },
+		},
+	},
+	{
+		startTime: "2024-06-05T10:00:00.000-07:00",
+		endTime: "2024-06-05T12:00:00.000-07:00",
+		timelinePath: [
+			{
+				point: "geo:37.775000,-122.419000",
+				durationMinutesOffsetFromStartTime: "31",
+			},
+			{
+				point: "geo:37.779000,-122.411000",
+				durationMinutesOffsetFromStartTime: "48",
+			},
+		],
+	},
+];
+
+test("parseGoogleMapsExport: imports the bare list an iPhone exports", () => {
+	const { points, segments } = parseGoogleMapsExport(IPHONE_EXPORT);
+
+	assert.deepEqual(
+		segments.map((segment) => [
+			segment.segment_kind,
+			segment.start_time,
+			segment.end_time,
+			segment.latitude,
+			segment.longitude,
+			segment.place_id,
+			segment.semantic_type,
+			segment.activity_type,
+			segment.probability,
+			segment.distance_meters,
+			segment.source_format,
+		]),
+		[
+			[
+				"visit",
+				"2024-06-05T16:00:00.000Z",
+				"2024-06-05T17:30:00.000Z",
+				37.7749,
+				-122.4194,
+				"synthetic-place",
+				"Home",
+				null,
+				0.92,
+				null,
+				"semantic_segments",
+			],
+			[
+				"path",
+				"2024-06-05T17:00:00.000Z",
+				"2024-06-05T19:00:00.000Z",
+				null,
+				null,
+				null,
+				null,
+				null,
+				null,
+				null,
+				"semantic_segments",
+			],
+			[
+				"activity",
+				"2024-06-05T17:30:00.000Z",
+				"2024-06-05T17:50:00.000Z",
+				37.7749,
+				-122.4194,
+				null,
+				null,
+				"walking",
+				0.75,
+				1003.5,
+				"semantic_segments",
+			],
+		],
+	);
+	assert.deepEqual(
+		points.map((point) => [
+			point.source_kind,
+			point.timestamp,
+			point.latitude,
+			point.longitude,
+		]),
+		[
+			["visit_location", "2024-06-05T16:00:00.000Z", 37.7749, -122.4194],
+			["activity_start", "2024-06-05T17:30:00.000Z", 37.7749, -122.4194],
+			["timeline_path", "2024-06-05T17:31:00.000Z", 37.775, -122.419],
+			["timeline_path", "2024-06-05T17:48:00.000Z", 37.779, -122.411],
+			["activity_end", "2024-06-05T17:50:00.000Z", 37.78, -122.41],
+		],
+	);
+	for (const point of points) {
+		assert.ok(segments.some((segment) => segment.id === point.segment_id));
+	}
+});
+
+test("parseGoogleMapsExport: keeps an iPhone list entry of a kind we do not know", () => {
+	const { segments } = parseGoogleMapsExport([
+		{
+			startTime: "2024-06-05T09:00:00.000-07:00",
+			endTime: "2024-06-07T09:00:00.000-07:00",
+			timelineMemory: { distanceFromOriginKms: "120" },
+		},
+	]);
+	assert.equal(segments[0]?.segment_kind, "unrecognized");
+	assert.equal(segments[0]?.unrecognized_kind, "timelineMemory");
+});
+
+test("parseGoogleMapsExport: an Android trip keeps its start, end and distance under its old id", () => {
+	const activity = {
+		topCandidate: { type: "WALKING", probability: 0.8 },
+	};
+	const times = {
+		startTime: "2024-06-05T13:00:00Z",
+		endTime: "2024-06-05T13:20:00Z",
+	};
+	const { points, segments } = parseGoogleMapsExport({
+		semanticSegments: [
+			{
+				...times,
+				activity: {
+					...activity,
+					start: { latLng: "37.7749000°, -122.4194000°" },
+					end: { latLng: "37.7800000°, -122.4100000°" },
+					distanceMeters: 1003.5,
+				},
+			},
+		],
+	});
+	const [segment] = segments;
+	assert.equal(segment?.latitude, 37.7749);
+	assert.equal(segment?.longitude, -122.4194);
+	assert.equal(segment?.distance_meters, 1003.5);
+	assert.deepEqual(
+		points.map((point) => [
+			point.source_kind,
+			point.timestamp,
+			point.latitude,
+			point.activity_type,
+			point.segment_id,
+		]),
+		[
+			[
+				"activity_start",
+				"2024-06-05T13:00:00.000Z",
+				37.7749,
+				"WALKING",
+				segment?.id,
+			],
+			[
+				"activity_end",
+				"2024-06-05T13:20:00.000Z",
+				37.78,
+				"WALKING",
+				segment?.id,
+			],
+		],
+	);
+	// A trip stored before its places were read must be corrected, not doubled.
+	assert.equal(
+		segment?.id,
+		hashId(
+			"google_maps_segment|semantic_segments|activity|2024-06-05T13:00:00.000Z|2024-06-05T13:20:00.000Z||WALKING||",
+		),
+	);
+});
+
 test("hashId: deterministic 24-char hex output", () => {
 	const id = hashId("google|maps|timeline");
 	assert.match(id, /^[0-9a-f]{24}$/);
 	assert.equal(id, hashId("google|maps|timeline"));
+});
+
+test("a negative coordinate written as an unsigned number gives the right place, and no visit or trip gets a new id", () => {
+	const { points } = parseGoogleMapsExport({
+		locations: [
+			{
+				timestamp: "2024-06-05T13:00:00.000Z",
+				latitudeE7: 4_233_738_877,
+				longitudeE7: 4_194_967_296,
+			},
+		],
+	});
+	assert.deepEqual(
+		points.map((point) => [point.latitude, point.longitude]),
+		[[-6.122_841_9, -10]],
+	);
+
+	const visitId = (location: object) =>
+		parseGoogleMapsExport({
+			timelineObjects: [
+				{
+					placeVisit: {
+						duration: {
+							startTimestamp: "2024-06-05T13:00:00.000Z",
+							endTimestamp: "2024-06-05T14:00:00.000Z",
+						},
+						location: { placeId: "synthetic-place", ...location },
+					},
+				},
+			],
+		}).segments.map((segment) => segment.id);
+	const stored = visitId({});
+	assert.equal(stored.length, 1);
+	assert.deepEqual(
+		visitId({ latitudeE7: 4_233_738_877, longitudeE7: 4_194_967_296 }),
+		stored,
+	);
 });
