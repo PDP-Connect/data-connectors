@@ -395,7 +395,14 @@ runConnector({
 	name: "apple_photos",
 	validateRecord,
 	isTombstone: (stream, data) => stream === "photos" && data.deleted === true,
-	async collect({ state, requested, emit, emitRecord, progress }) {
+	async collect({
+		state,
+		requested,
+		emit,
+		emitRecord,
+		isRecordSelected,
+		progress,
+	}) {
 		const dir = resolveExportDir();
 		if (!dir) {
 			await emitCoverageProgress(emit, {
@@ -492,7 +499,12 @@ runConnector({
 			await emitRecord("photos", { ...record });
 			// A file over 25 MiB was once not read, so its record got an id made
 			// from its path and size. Delete that one, or the file is there twice.
-			if ((hydration.sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES) {
+			// When this record is refused or not selected, the old one stays.
+			if (
+				(hydration.sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES &&
+				validateRecord("photos", { ...record }).ok &&
+				isRecordSelected?.("photos", { ...record }) !== false
+			) {
 				await emitRecord("photos", {
 					...record,
 					blob_ref: null,

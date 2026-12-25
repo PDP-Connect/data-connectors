@@ -628,6 +628,25 @@ test("a last line without an author waits for the message after it", async () =>
 	]);
 });
 
+test("a long sentence before a colon is text, not a name that no record can hold", async () => {
+	const notice = `Ben changed the description to ${"many words ".repeat(20)}: see you`;
+	const lines = [
+		"14/06/2024, 09:00 - Ana: hi",
+		`14/06/2024, 09:01 - ${notice}`,
+		"14/06/2024, 09:05 - Ana: pity",
+	];
+	const start = await importFresh({ "chat.txt": text(lines.slice(0, 2)) });
+	const { messages, records } = await importOnto(start, {
+		"chat.txt": text(lines),
+	});
+	assert.deepEqual(skipsOf(messages), []);
+	assert.deepEqual(transcript(records), [
+		"2024-06-14T09:00 Ana: hi",
+		`2024-06-14T09:01 (system): ${notice}`,
+		"2024-06-14T09:05 Ana: pity",
+	]);
+});
+
 // ─── An old and a new export of one chat side by side ──────────────────────
 
 const UNTIL_CARL = [

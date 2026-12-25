@@ -209,6 +209,9 @@ const HEAD_RE =
 	/^[\s\u200e\u200f]*(\[)?(\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap](?:m|\.\s?m\.))?)(\])?(\s*[-–]?\s*)(.*)$/is;
 const SPACED_DASH_RE = /^\s+[-–]\s+$/;
 const AUTHORED_RE = /^([^:]+?):\s?(.*)$/s;
+/** The record holds no longer name, and none is: the words before the first
+ *  colon are then a sentence of the text. */
+const MAX_AUTHOR_LENGTH = 200;
 const QUOTE_RE = /["“”„«»]/g;
 const OPENS_QUOTE_AT_END_RE = /(?:^|\s)["“”„«»][^"“”„«»]+$/;
 // How version 0.2.40 read a line. Stored message ids were made from that
@@ -1012,9 +1015,14 @@ function readHead(line: string): LineHead | null {
 	const [, open, date = "", time = "", close, gap = "", text = ""] = match;
 	const start = line.slice(0, line.length - text.length);
 	const authored = AUTHORED_RE.exec(text);
-	if (authored && (open || !quotesItsFirstColon(text))) {
+	const author = (authored?.[1] ?? "").trim();
+	if (
+		authored &&
+		author.length <= MAX_AUTHOR_LENGTH &&
+		(open || !quotesItsFirstColon(text))
+	) {
 		return {
-			author: (authored[1] ?? "").trim(),
+			author,
 			content: authored[2] ?? "",
 			date,
 			start,

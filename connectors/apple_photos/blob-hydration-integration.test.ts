@@ -100,6 +100,7 @@ async function runApplePhotos(
 	exportDir: string,
 	env: Record<string, string> = {},
 	state: Record<string, unknown> = {},
+	stream: { resources?: string[] } = {},
 ): Promise<{ messages: EmittedMessage[]; photos: Record<string, unknown>[] }> {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -112,7 +113,7 @@ async function runApplePhotos(
 			...env,
 		},
 		start: {
-			scope: { streams: [{ name: "photos" }] },
+			scope: { streams: [{ name: "photos", ...stream }] },
 			state,
 			type: "START",
 		},
@@ -340,6 +341,30 @@ test("a file over the old size limit replaces the record that an earlier import 
 					.slice(0, 24),
 			],
 		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("the earlier record stays when the one that takes its place is not stored", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-unselected-"));
+	try {
+		const clip = join(dir, "IMG_1111.mov");
+		const size = 26 * 1024 * 1024;
+		await writeFile(clip, "");
+		await truncate(clip, size);
+		const formerId = createHash("sha256")
+			.update(JSON.stringify(["photo-path", clip, size]))
+			.digest("hex")
+			.slice(0, 24);
+
+		const { photos } = await runApplePhotos(
+			dir,
+			{},
+			{},
+			{ resources: [formerId] },
+		);
+		assert.deepEqual(photos, []);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}

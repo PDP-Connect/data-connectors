@@ -5768,14 +5768,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whatsapp/parsers.ts",
-			line: 1654,
+			line: 1662,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "streamWhatsAppChatMessagesAsync(): one message is emitted before the next is parsed, in file order",
 		},
 		{
 			path: "connectors/whatsapp/parsers.ts",
-			line: 1658,
+			line: 1666,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "streamWhatsAppChatMessagesAsync(): one message is emitted before the next is parsed, in file order",
