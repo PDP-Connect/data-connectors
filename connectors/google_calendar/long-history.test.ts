@@ -24,6 +24,7 @@ function event(id: string): CalendarEvent {
 		htmlLink: null,
 		location: null,
 		organizer: null,
+		originalStartTime: null,
 		recurrence: null,
 		recurringEventId: null,
 		start: { date: null, dateTime: "2026-08-01T09:00:00Z", timeZone: "UTC" },
@@ -105,7 +106,7 @@ async function run(
 			return Promise.resolve();
 		},
 		emitRecord: (stream: string, data: RecordData) => {
-			ids.push(String(data.id));
+			if (!data.deleted) ids.push(String(data.id));
 			messages.push({ type: "RECORD", stream, data } as EmittedMessage);
 			return Promise.resolve();
 		},
@@ -178,7 +179,7 @@ test("a calendar longer than one run is complete after several, with events adde
 	assert.equal(new Set(collected).size, collected.length, "nothing twice");
 	assert.deepEqual(
 		[...collected].sort(),
-		calendar.events.map(({ id }) => id).sort(),
+		calendar.events.map(({ id }) => `primary/${id}`).sort(),
 		"nothing skipped",
 	);
 });
@@ -187,12 +188,13 @@ test("a long calendar passes one refused event as debt and later repairs it", as
 	calendar.events[0] = { ...event("old-0"), summary: "x".repeat(4001) };
 	const first = await run(calendar, undefined, 2, { storedGaps: true });
 	assert.equal(first.error, undefined);
-	assert.deepEqual(first.ids, ["old-1", "old-2", "old-3"]);
+	assert.deepEqual(first.ids, ["primary/old-1", "primary/old-2", "primary/old-3"]);
 	const gap = first.messages.find((message) => message.type === "DETAIL_GAP");
 	assert.ok(gap && gap.type === "DETAIL_GAP");
-	assert.equal(gap.record_key, "old-0");
+	assert.equal(gap.record_key, "primary/old-0");
 	assert.ok(gap.detail_locator);
 	assert.equal(gap.detail_locator.calendar_id, "primary");
+	// Released versions noted the gap under Google's own id.
 	const pending = [{
 		gap_id: "fixture-gap", stream: "events", status: "pending" as const,
 		record_key: "old-0", detail_locator: gap.detail_locator,
@@ -212,7 +214,7 @@ test("a long calendar passes one refused event as debt and later repairs it", as
 	const position = state as Record<string, { sync_token?: string; next_page_token?: string }>;
 	assert.equal(position.primary?.next_page_token, undefined);
 	assert.equal(position.primary?.sync_token, "10");
-	assert.deepEqual(ids, calendar.events.slice(1).map(({ id }) => id));
+	assert.deepEqual(ids, calendar.events.slice(1).map(({ id }) => `primary/${id}`));
 
 	calendar.events.shift();
 	const absent = await run(calendar, state, 2, { storedGaps: true, gaps: pending, recoveryOnly: true });
@@ -222,21 +224,23 @@ test("a long calendar passes one refused event as debt and later repairs it", as
 
 	calendar.events.unshift(event("old-0"));
 	const repaired = await run(calendar, state, 2, { storedGaps: true, gaps: pending, recoveryOnly: true });
-	assert.deepEqual(repaired.ids, ["old-0"]);
+	assert.deepEqual(repaired.ids, ["primary/old-0"]);
 	const re = repaired.messages.findIndex((message) => message.type === "RECORD");
 	const ack = repaired.messages.findIndex((message) => message.type === "DETAIL_GAP_RECOVERED");
 	assert.ok(re >= 0 && ack > re);
 	assert.deepEqual(repaired.state, state);
 });
 
-test("a host without stored gaps gets the plain refusal after the page continuation", async () => {
+test("a host without stored gaps gets a notice and the position names the refused event", async () => {
 	const calendar = new SyntheticCalendar(10);
 	calendar.events[0] = { ...event("old-0"), summary: "x".repeat(4001) };
 	const result = await run(calendar, undefined, 2);
-	assert.deepEqual(result.ids, ["old-1", "old-2", "old-3"]);
+	assert.deepEqual(result.ids, ["primary/old-1", "primary/old-2", "primary/old-3"]);
 	assert.deepEqual(result.skips.map((skip) => [skip.reason, Boolean(skip.continuation)]), [
-		["page_budget_deferred", true], ["shape_check_failed", false],
+		["page_budget_deferred", true], ["event_deferred", false],
 	]);
+	const position = result.state as Record<string, { refused?: string[] }>;
+	assert.deepEqual(position.primary?.refused, ["primary/old-0"]);
 });
 
 test("a run that stops in the middle continues from the last saved page", async () => {
@@ -254,7 +258,7 @@ test("a run that stops in the middle continues from the last saved page", async 
 	assert.equal(new Set(saved).size, saved.length, "nothing twice");
 	assert.deepEqual(
 		saved,
-		calendar.events.map(({ id }) => id),
+		calendar.events.map(({ id }) => `primary/${id}`),
 	);
 });
 
@@ -263,14 +267,23 @@ test("a calendar that may not be read is not reported as more to come", async ()
 	calendar.refused = ["refused"];
 	const result = await run(calendar, undefined, 2);
 	assert.equal(result.error, undefined);
-	// The refusal comes last: a host reads the last skip as the stream's state.
 	assert.deepEqual(
-		result.skips.map((skip) => [skip.reason, skip.continuation !== undefined]),
-		[
-			["page_budget_deferred", true],
-			["calendar_events_access_denied", false],
-		],
+		result.skips.map((skip) => [skip.reason, skip.continuation?.considered]),
+		[["page_budget_deferred", 1]],
 	);
-	assert.deepEqual(result.coverage?.required_keys, ["refused"]);
-	assert.deepEqual(result.coverage?.hydrated_keys, []);
+	// The refused calendar is a gap in the coverage, and no required key.
+	assert.deepEqual(result.coverage?.required_keys, []);
+	assert.equal(result.coverage?.considered, 2);
+	assert.equal(result.coverage?.covered, 1);
+});
+
+test("when Google refuses every calendar, the stream is skipped", async () => {
+	const calendar = new SyntheticCalendar(10);
+	calendar.refused = ["primary", "refused"];
+	const result = await run(calendar, undefined, 2);
+	assert.deepEqual(
+		result.skips.map((skip) => [skip.reason, skip.continuation]),
+		[["calendar_events_access_denied", undefined]],
+	);
+	assert.equal(result.state, undefined);
 });

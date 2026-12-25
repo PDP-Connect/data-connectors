@@ -30,6 +30,7 @@ function event(id: string, dateTime: string | null): CalendarEvent {
 		id,
 		location: null,
 		organizer: null,
+		originalStartTime: null,
 		recurrence: null,
 		recurringEventId: null,
 		start: { date: dateTime ? null : "2026-03-01", dateTime, timeZone: null },
@@ -153,7 +154,8 @@ async function sync(
 	const sent: unknown[] = [];
 	for (const message of messages) {
 		if (message.type === "RECORD") {
-			(message.op === "delete" ? deleted : sent).push(message.data.id);
+			const id = String(message.data.id).replace("cal/", "");
+			(message.op === "delete" ? deleted : sent).push(id);
 		} else if (message.type === "STATE") {
 			saved[message.stream] = message.cursor;
 		}
@@ -170,10 +172,10 @@ async function sync(
 test("a full sync after a time-limited one sends the events the limit held back, then reads only changes", async () => {
 	const google = new FakeGoogle(threeEvents());
 	const narrow = await sync(google, {}, SINCE_2026);
-	assert.deepEqual(narrow.sent, ["recent"]);
+	assert.deepEqual(narrow.sent, ["recent", "all-day"]);
 
 	const full = await sync(google, narrow.state);
-	assert.deepEqual(full.sent, ["old", "all-day"]);
+	assert.deepEqual(full.sent, ["old"]);
 
 	const next = await sync(google, full.state);
 	assert.deepEqual(next.sent, []);
@@ -193,7 +195,7 @@ test("an earlier limit sends the events between the two limits", async () => {
 	);
 	assert.deepEqual(wider.sent, ["2023"]);
 	const full = await sync(google, wider.state);
-	assert.deepEqual(full.sent, ["old", "all-day"]);
+	assert.deepEqual(full.sent, ["old"]);
 });
 
 test("a limit that stays the same or moves forward reads only changes", async () => {
@@ -229,7 +231,7 @@ test("widening the limit still delivers an event deleted since the last sync", a
 	google.delete("recent");
 	const full = await sync(google, narrow.state);
 	assert.deepEqual(full.deleted, ["recent"]);
-	assert.deepEqual(full.sent, ["old", "all-day"]);
+	assert.deepEqual(full.sent, ["old"]);
 });
 
 test("widening the limit with an expired sync token reads the calendar in full once", async () => {
@@ -237,7 +239,7 @@ test("widening the limit with an expired sync token reads the calendar in full o
 	const narrow = await sync(google, {}, SINCE_2026);
 	google.tokensExpired = true;
 	const full = await sync(google, narrow.state);
-	assert.deepEqual(full.sent, ["old", "all-day"]);
+	assert.deepEqual(full.sent, ["old"]);
 	assert.deepEqual(full.reads, ["changes", "full"]);
 });
 
