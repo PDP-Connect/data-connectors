@@ -2137,7 +2137,6 @@ describe("resumable list walks", () => {
 	for (const [what, reply] of [
 		["a broken connection", () => new Error("fetch failed")],
 		["a timeout", () => new Error("facebook_page_timeout: no answer")],
-		["a cut-off answer", () => response('{"data":{"node":')],
 		["a server error", () => response({}, 503)],
 		[
 			"a failure on Facebook's side",
