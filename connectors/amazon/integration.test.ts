@@ -3922,8 +3922,9 @@ test("recovery: an order whose item is always refused does not take the turn of 
 	assert.deepEqual(await runSyncs(2, 2), [healthy.slice(0, 1), healthy.slice(1)]);
 });
 
-test("recoverPendingOrderItemDetailGaps: a recovered gap does NOT mark durable known-hydrated proof (no list-surface data available)", async () => {
-	// The recovery path only has the gap locator's order id/date, not the
+test("recoverPendingOrderItemDetailGaps: without the order's saved list card, a recovered gap does NOT mark durable known-hydrated proof", async () => {
+	// Without a saved card (item-backlog.test.ts covers orders that have one),
+	// the recovery path only has the gap locator's order id/date, not the
 	// full list-page row (delivery status, list total, list item count) that
 	// `listSurfaceFingerprint` needs. Marking known-hydrated here without a
 	// real fingerprint would either always mismatch on the next forward walk
@@ -3964,7 +3965,7 @@ test("recoverPendingOrderItemDetailGaps: a recovered gap does NOT mark durable k
 	assert.equal(
 		(deps as { hydratedOrders?: Map<string, string> }).hydratedOrders,
 		undefined,
-		"AmazonDetailRecoveryDeps carries no hydratedOrders field — the recovery path cannot mark durable proof",
+		"no saved list card: nothing to fingerprint, so no durable proof",
 	);
 });
 

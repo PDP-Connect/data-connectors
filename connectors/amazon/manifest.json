@@ -138,7 +138,8 @@
 						"description": "True when Your Orders lists the order as a subscription charge (\"Subscription charged on\"), such as a monthly Prime Video channel. Its order_date is the charge date and order_total the amount charged."
 					},
 					"item_count": {
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"description": "Number of different products in the order. Null until the order detail page is read, when the Your Orders list does not show every product."
 					},
 					"store": {
 						"type": ["string", "null"],
@@ -154,7 +155,7 @@
 					},
 					"refund_total": {
 						"type": ["string", "null"],
-						"description": "Amount refunded on the order, as the order detail page's \"Refund Total\" row shows it. Null when the connector did not read the detail page (it reads one per run) or the page shows no refund. It can differ from order_total even when every item was returned, for example when shipping was not refunded."
+						"description": "Amount refunded on the order, as the order detail page's \"Refund Total\" row shows it. Null when the connector has not read the detail page yet or the page shows no refund. It can differ from order_total even when every item was returned, for example when shipping was not refunded."
 					},
 					"refund_total_cents": {
 						"type": ["integer", "null"],
