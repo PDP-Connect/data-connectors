@@ -259,6 +259,40 @@ test("a reaction stays when its message is gone or no longer lists reactions at 
 	);
 });
 
+test("a reaction taken back while its message has no usable date goes once the date is there", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages", "reactions"];
+	const stored = message(FIRST, { json: reactedWith("👍") });
+	await person.sync({ messages: [stored] }, { streams });
+	assert.equal(person.stored("reactions").size, 1);
+	const undated = message(FIRST, { receivedAtMs: null, sentAt: null });
+	await person.sync({ messages: [undated] }, { streams });
+	assert.equal(person.stored("reactions").size, 1);
+	const back = message(FIRST, { json: reactedWith() });
+	await person.sync({ messages: [back] }, { streams });
+	assert.equal(person.stored("reactions").size, 0);
+});
+
+test("no reaction is deleted before every message was read", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages", "reactions"];
+	const first = message(FIRST, { json: reactedWith("👍") });
+	await person.sync({ messages: [first] }, { streams });
+	const messages = await person.sync(
+		{
+			messages: [
+				message(FIRST, { json: reactedWith() }),
+				message(SECOND, { json: reactedWith("❤️"), sentAt: T0 + 1000 }),
+			],
+		},
+		{ streams },
+	);
+	const order = messages.flatMap((m) =>
+		m.type === "RECORD" && m.stream === "reactions" ? [m.op ?? "new"] : [],
+	);
+	assert.deepEqual(order, ["new", "delete"]);
+});
+
 test("reactions that cannot be read any more delete nothing, and the run says so", async (t) => {
 	const person = await Person.create(t);
 	const streams = ["reactions"];
