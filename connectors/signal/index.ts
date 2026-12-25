@@ -127,7 +127,7 @@ import {
 } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMainModule } from "@pdpp/connector-protocol";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
@@ -371,7 +371,7 @@ async function withScratchFolder<T>(
 	try {
 		return await fn(dir);
 	} finally {
-		rmSync(dir, { force: true, maxRetries: 3, recursive: true });
+		deleteFolders([dir]);
 	}
 }
 
@@ -417,14 +417,17 @@ async function leftoverFolders(name: RegExp): Promise<string[]> {
 	return out;
 }
 
-/** Deletes folders of decrypted copies; one that cannot be deleted is left for the next sync. */
+/**
+ * Deletes folders of decrypted copies. One that cannot be deleted is left for
+ * a later sync; the system's own error names the chat, so it is not repeated.
+ */
 function deleteFolders(dirs: readonly string[]): void {
 	for (const dir of dirs) {
 		try {
-			rmSync(dir, { force: true, recursive: true });
+			rmSync(dir, { force: true, maxRetries: 3, recursive: true });
 		} catch {
 			console.error(
-				"signal: could not delete a temporary folder of an earlier sync",
+				"signal: could not delete a temporary folder; a later sync tries again",
 			);
 		}
 	}
@@ -920,6 +923,12 @@ interface ExportedFile {
 /** sigtop's own list of what it exported, in a folder used with `-i`. */
 const INCREMENTAL_MARKER = ".incremental";
 
+interface ExportedFiles {
+	files: ExportedFile[];
+	/** Folders and files that could not be read, so `files` is not complete. */
+	unread: number;
+}
+
 /**
  * Recursively lists every regular file under `dir`. sigtop's
  * `export-attachments` lays files out in a nested directory structure (one
@@ -933,13 +942,15 @@ const INCREMENTAL_MARKER = ".incremental";
  */
 async function listExportedAttachmentFiles(
 	dir: string,
-): Promise<ExportedFile[]> {
-	const out: ExportedFile[] = [];
+): Promise<ExportedFiles> {
+	const files: ExportedFile[] = [];
+	let unread = 0;
 	async function walk(current: string): Promise<void> {
 		let entries: Dirent[];
 		try {
 			entries = await readdir(current, { withFileTypes: true });
 		} catch {
+			unread += 1;
 			return;
 		}
 		for (const entry of entries) {
@@ -949,17 +960,63 @@ async function listExportedAttachmentFiles(
 			} else if (entry.isFile() && entry.name !== INCREMENTAL_MARKER) {
 				const info = await stat(full).catch(() => null);
 				if (info) {
-					out.push({
+					files.push({
 						path: full,
 						sentAtMs: Math.round(info.mtimeMs),
 						size: info.size,
 					});
+				} else {
+					unread += 1;
 				}
 			}
 		}
 	}
 	await walk(dir);
-	return out;
+	return { files, unread };
+}
+
+/**
+ * What this sync stored, by chat folder and content together: the same
+ * picture in another chat is another record.
+ */
+class StoredFiles {
+	readonly #exportRoot: string;
+	readonly #sentAtMs = new Map<string, number[]>();
+	readonly #waiting = new Set<string>();
+
+	constructor(exportRoot: string) {
+		this.#exportRoot = exportRoot;
+	}
+
+	static key(root: string, path: string, digest: string): string {
+		return `${relative(root, dirname(path))}/${digest}`;
+	}
+
+	add(
+		file: ExportedFile,
+		digest: string,
+		status: AttachmentHydrationResult["hydrationStatus"],
+	): void {
+		const key = StoredFiles.key(this.#exportRoot, file.path, digest);
+		if (status === "hydrated") {
+			const sent = this.#sentAtMs.get(key);
+			if (sent) sent.push(file.sentAtMs);
+			else this.#sentAtMs.set(key, [file.sentAtMs]);
+		} else if (status !== "too_large") {
+			this.#waiting.add(key);
+		}
+	}
+
+	/** How many were stored with their file, of those sent before `timeMs`. */
+	sentBefore(key: string, timeMs: number): number {
+		const sent = this.#sentAtMs.get(key) ?? [];
+		return sent.filter((at) => at <= timeMs).length;
+	}
+
+	/** Whether a file of this kind could not be uploaded, so a later sync may store it. */
+	waitsFor(key: string): boolean {
+		return this.#waiting.has(key);
+	}
 }
 
 function readExportedAttachment(
@@ -1010,23 +1067,22 @@ async function uploadExportedAttachment(
 	}
 }
 
-/**
- * Sends one record per exported file. Returns how many could not be read, and
- * how often each content was stored.
- */
+/** Sends one record per exported file. Returns how many could not be read. */
 async function emitAttachmentRows({
 	ctx,
 	exportRoot,
 	files,
 	ids,
 	links,
+	stored,
 }: {
 	ctx: CollectContext;
 	exportRoot: string;
 	files: readonly ExportedFile[];
 	ids: AttachmentIds;
 	links: AttachmentLinks;
-}): Promise<{ stored: Map<string, number>; unread: number }> {
+	stored: StoredFiles;
+}): Promise<number> {
 	const { emit, emitRecord, progress } = ctx;
 	const maxBytes = resolveMaxAttachmentBytes(process.env);
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
@@ -1036,15 +1092,12 @@ async function emitAttachmentRows({
 	});
 	let emitted = 0;
 	let unread = 0;
-	const stored = new Map<string, number>();
 	for (const file of files) {
 		const local = readExportedAttachment(file.path, maxBytes, exportRoot);
 		const digest = local.contentSha256 ?? (await fileDigest(file.path));
+		if (digest === null) unread += 1;
 		const id = ids.idFor(file, digest);
-		if (id === null) {
-			unread += 1;
-			continue;
-		}
+		if (id === null) continue;
 		const link = links.find(file);
 		const contentType = link.contentType || "application/octet-stream";
 		const result = await uploadExportedAttachment(
@@ -1067,9 +1120,7 @@ async function emitAttachmentRows({
 			blob_ref: result.blobRef,
 		});
 		emitted += 1;
-		if (digest !== null && result.hydrationStatus !== "failed") {
-			stored.set(digest, (stored.get(digest) ?? 0) + 1);
-		}
+		if (digest !== null) stored.add(file, digest, result.hydrationStatus);
 
 		if (emitted % ATTACHMENT_PROGRESS_INTERVAL === 0) {
 			connectorDiagnostic("signal", "stage_progress", {
@@ -1083,31 +1134,49 @@ async function emitAttachmentRows({
 			});
 		}
 	}
-	return { stored, unread };
+	return unread;
 }
 
 /**
  * Versions up to 0.1.5 stored every attachment again on each sync, under an
  * id made of its path in that sync's own temporary folder. Where the folder
- * is still there, those ids are known exactly: as many copies of a content
- * are deleted as this sync stored. Any other is of an attachment that Signal
- * no longer has, or that failed this time, so it stays.
+ * is still there, those ids are known exactly. Those of one chat and one
+ * content are deleted only when this sync stored at least as many that the
+ * old one can have seen: with fewer, one of them is of an attachment that
+ * Signal no longer has, and nothing tells which, so all of them stay.
+ *
+ * Returns whether a later sync has nothing more to do with the folder.
  */
 async function deleteDoubledCopies(
-	folders: readonly string[],
-	stored: ReadonlyMap<string, number>,
+	folder: string,
+	stored: StoredFiles,
+	exportComplete: boolean,
 	emitRecord: CollectContext["emitRecord"],
-): Promise<void> {
-	for (const folder of folders) {
-		const left = new Map(stored);
-		for (const { path } of await listExportedAttachmentFiles(folder)) {
-			const digest = (await fileDigest(path)) ?? "";
-			const count = left.get(digest) ?? 0;
-			if (count === 0) continue;
-			left.set(digest, count - 1);
+): Promise<boolean> {
+	const { files, unread } = await listExportedAttachmentFiles(folder);
+	if (unread > 0) return false;
+	const copies = new Map<string, ExportedFile[]>();
+	for (const file of files) {
+		const digest = await fileDigest(file.path);
+		if (digest === null) return false;
+		const key = StoredFiles.key(folder, file.path, digest);
+		const same = copies.get(key);
+		if (same) same.push(file);
+		else copies.set(key, [file]);
+	}
+	let settled = true;
+	for (const [key, same] of copies) {
+		// These files do not carry their message's time, but that of the export.
+		const exportedAt = Math.min(...same.map((file) => file.sentAtMs));
+		if (stored.sentBefore(key, exportedAt) < same.length) {
+			if (!exportComplete || stored.waitsFor(key)) settled = false;
+			continue;
+		}
+		for (const { path } of same) {
 			await emitRecord("attachments", { id: sha256(path), removed: true });
 		}
 	}
+	return settled;
 }
 
 /** Folders to delete once the server has stored this sync. */
@@ -1144,17 +1213,26 @@ async function collectAttachmentsInto(
 		...(keptFolder ? ["-i"] : []),
 		exportRoot,
 	]);
-	const files = await listExportedAttachmentFiles(exportRoot);
-	if (result.code !== 0 && files.length === 0) {
-		// A line per attachment that Signal Desktop never downloaded names the
-		// chat, so it is not quoted; alone, such lines are no failure.
-		const lines = result.stderr.trim().split("\n");
-		const errors = lines.filter((line) => !line.includes("(conversation: "));
-		if (errors.length > 0) {
-			throw new Error(
-				`sigtop_export_attachments_failed: exit code ${String(result.code)}: ${errors.join("\n")}`,
-			);
-		}
+	const { files, unread: unlisted } =
+		await listExportedAttachmentFiles(exportRoot);
+	// sigtop writes a line per attachment that Signal Desktop never downloaded;
+	// such lines alone are no failure. No line is repeated anywhere: they can
+	// hold a chat's name or phone number.
+	const exportFailed =
+		result.code !== 0 &&
+		result.stderr
+			.trim()
+			.split("\n")
+			.some((line) => !line.includes("(conversation: "));
+	if (files.length === 0 && exportFailed) {
+		throw new Error(
+			`sigtop_export_attachments_failed: sigtop could not export any attachment (exit code ${String(result.code)}). Run "sigtop export-attachments" in a terminal to see why.`,
+		);
+	}
+	if (files.length === 0 && unlisted > 0) {
+		throw new Error(
+			"signal_attachments_unreadable: the folder with the exported attachments could not be read.",
+		);
 	}
 	const links = await withExportedDatabase((db) =>
 		Promise.resolve(new AttachmentLinks(db, keptFolder)),
@@ -1169,21 +1247,23 @@ async function collectAttachmentsInto(
 	await progress("Importing your Signal attachments", {
 		stream: "attachments",
 	});
-	const { stored, unread } = await emitAttachmentRows({
+	const stored = new StoredFiles(exportRoot);
+	const unread = await emitAttachmentRows({
 		ctx,
 		exportRoot,
 		files,
 		ids: new AttachmentIds(keptFolder),
 		links,
+		stored,
 	});
-	if (result.code !== 0 || unread > 0) {
-		// sigtop's own text names the chats, so it is not repeated here.
+	const incomplete = unlisted + unread > 0;
+	if (result.code !== 0 || incomplete) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "attachments",
 			reason: "attachments_incomplete",
 			message:
-				"Some attachments could not be exported, for example because Signal Desktop has not downloaded them. All others were imported.",
+				"Some attachments could not be exported or read, for example because Signal Desktop has not downloaded them. All others were imported.",
 		});
 	}
 	if (files.length === 0) {
@@ -1198,9 +1278,14 @@ async function collectAttachmentsInto(
 	if (!(scope?.resources || scope?.time_range)) {
 		// A narrower request may leave out the new record or the old one's
 		// deletion, so the folders wait for a full one.
-		const leftovers = await leftoverFolders(KEPT_ATTACHMENTS_FOLDER);
-		await deleteDoubledCopies(leftovers, stored, emitRecord);
-		foldersToDelete.push(...leftovers);
+		const exportComplete = !(exportFailed || incomplete);
+		for (const folder of await leftoverFolders(KEPT_ATTACHMENTS_FOLDER)) {
+			if (
+				await deleteDoubledCopies(folder, stored, exportComplete, emitRecord)
+			) {
+				foldersToDelete.push(folder);
+			}
+		}
 	}
 	await emit({
 		type: "STATE",

@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -18,6 +19,8 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -606,8 +609,20 @@ test("a run fails without naming a chat when no attachment could be exported", a
 			exportAttachmentsStderr: `${never}cannot read the database\n`,
 		},
 	);
-	assert.match(JSON.stringify(failed), /cannot read the database/);
+	assert.match(JSON.stringify(failed), /sigtop_export_attachments_failed/);
 	assert.ok(!JSON.stringify(failed).includes("Alex"), "names a contact");
+	const unnamed = await person.sync(
+		TWO_PICTURES,
+		{ allowFailedDone: true, streams },
+		{
+			attachments: [],
+			exportAttachmentsExitCode: 1,
+			exportAttachmentsStderr:
+				"mkdirat Alex Doe (+15550100): no space left on device\n",
+		},
+	);
+	assert.match(JSON.stringify(unnamed), /sigtop_export_attachments_failed/);
+	assert.doesNotMatch(JSON.stringify(unnamed), /Alex|15550100/);
 	const nothing = await person.sync(
 		TWO_PICTURES,
 		{ streams },
@@ -620,7 +635,111 @@ test("a run fails without naming a chat when no attachment could be exported", a
 	assert.ok(skipReasons(nothing).includes("attachments_incomplete"));
 });
 
+/** Runs `fn` while a folder cannot be read. */
+async function whileUnreadable<T>(
+	folder: string,
+	fn: () => Promise<T>,
+): Promise<T> {
+	chmodSync(folder, 0);
+	try {
+		return await fn();
+	} finally {
+		chmodSync(folder, 0o700);
+	}
+}
+
+/** Root reads every folder, whatever its mode. */
+const AS_ROOT = process.getuid?.() === 0;
+
+test("attachments in a folder that cannot be read are reported, and the others arrive", {
+	skip: AS_ROOT,
+}, async (t) => {
+	const person = await Person.create(t);
+	const exportDir = join(dirname(person.tmp), "kept");
+	const options = {
+		env: { SIGNAL_ATTACHMENTS_EXPORT_DIR: exportDir },
+		streams: ["attachments"],
+	};
+	const sam = join(exportDir, "Sam");
+	mkdirSync(sam, { recursive: true });
+	writeFileSync(join(sam, "image.jpg"), OTHER_PICTURE);
+	const reasons = (messages: readonly EmittedMessage[]) =>
+		skipReasons(messages).filter((r) => r !== "blob_upload_unavailable");
+	const some = await whileUnreadable(sam, () =>
+		person.sync(TWO_PICTURES, options, {
+			attachments: [exported(PICTURE, T0, "image.jpg")],
+		}),
+	);
+	assert.deepEqual(reasons(some), ["attachments_incomplete"]);
+	assert.equal(person.stored("attachments").size, 1);
+
+	await rm(join(exportDir, "Alex"), { recursive: true });
+	const none = await whileUnreadable(sam, () =>
+		person.sync(TWO_PICTURES, { ...options, allowFailedDone: true }),
+	);
+	assert.deepEqual(reasons(none), []);
+	assert.match(JSON.stringify(none), /signal_attachments_unreadable/);
+	assert.doesNotMatch(JSON.stringify(none), /Sam/);
+});
+
 // ─── Decrypted copies on disk ───────────────────────────────────────────
+
+/** A server that stores uploaded files, or refuses them. */
+async function uploadServer(t: TestContext) {
+	const server = { accepts: true, env: {} as Record<string, string> };
+	const store = async (req: IncomingMessage) => {
+		const chunks: Buffer[] = [];
+		for await (const chunk of req) chunks.push(chunk as Buffer);
+		const bytes = Buffer.concat(chunks);
+		return {
+			blob_id: `blob_${sha256(bytes)}`,
+			mime_type: "image/jpeg",
+			object: "blob",
+			sha256: sha256(bytes),
+			size_bytes: bytes.length,
+		};
+	};
+	const http = createServer((req, res) => {
+		store(req).then((blob) => {
+			res.writeHead(server.accepts ? 201 : 403, {
+				"Content-Type": "application/json",
+			});
+			res.end(JSON.stringify(server.accepts ? blob : { error: "refused" }));
+		});
+	});
+	await new Promise<void>((done) => http.listen(0, "127.0.0.1", done));
+	t.after(() => http.close());
+	server.env = {
+		PDPP_BLOB_UPLOAD_TOKEN: "synthetic",
+		PDPP_RS_URL: `http://127.0.0.1:${(http.address() as AddressInfo).port}`,
+	};
+	return server;
+}
+
+const OLD_FOLDER =
+	"pdpp-signal-attachments-88888888-8888-4888-8888-88888888888";
+
+/**
+ * Leaves a temporary folder as an earlier sync would have, and the records it
+ * stored of its files. Returns their ids.
+ */
+function leave(
+	person: Person,
+	folder: string,
+	files: Record<string, Buffer>,
+): string[] {
+	const longAgo = new Date(Date.now() - TWO_DAYS_MS);
+	const ids = Object.entries(files).map(([name, bytes]) => {
+		const file = join(person.tmp, folder, name);
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, bytes);
+		utimesSync(file, longAgo, longAgo);
+		return sha256(file);
+	});
+	utimesSync(join(person.tmp, folder), longAgo, longAgo);
+	for (const id of ids) person.stored("attachments").set(id, { id });
+	return ids;
+}
 
 test("no decrypted copy stays on disk after a sync, or after one that failed", async (t) => {
 	const person = await Person.create(t);
@@ -644,66 +763,155 @@ test("no decrypted copy stays on disk after a sync, or after one that failed", a
 
 test("copies left by earlier syncs are deleted, and the doubled records with them", async (t) => {
 	const person = await Person.create(t);
-	const longAgo = new Date(Date.now() - TWO_DAYS_MS);
-	const leave = (folder: string, files: Record<string, Buffer>) => {
-		const ids = Object.entries(files).map(([name, bytes]) => {
-			const file = join(person.tmp, folder, name);
-			mkdirSync(dirname(file), { recursive: true });
-			writeFileSync(file, bytes);
-			return sha256(file);
-		});
-		utimesSync(join(person.tmp, folder), longAgo, longAgo);
-		return ids;
-	};
-	leave("pdpp-signal-aB3xYz", { "export.sqlite": Buffer.from("messages") });
-	const uuid = "pdpp-signal-attachments-88888888-8888-4888-8888-88888888888";
-	const doubled = leave(`${uuid}1`, { "Alex/image.jpg": PICTURE });
+	const { env } = await uploadServer(t);
+	leave(person, "pdpp-signal-aB3xYz", {
+		"export.sqlite": Buffer.from("messages"),
+	});
+	person.stored("attachments").clear();
+	leave(person, `${OLD_FOLDER}1`, { "Alex/image.jpg": PICTURE });
 	// Signal has deleted the picture that had the name then. It is as large as
 	// the one that has the name now.
-	const [gone, renamed] = leave(`${uuid}2`, {
+	const [gone = ""] = leave(person, `${OLD_FOLDER}2`, {
 		"Alex/image.jpg": Buffer.from("older picture"),
 		"Alex/image-2.jpg": PICTURE,
 	});
-	for (const id of [...doubled, gone, renamed]) {
-		person.stored("attachments").set(String(id), { id });
-	}
 	mkdirSync(join(person.tmp, "pdpp-signal-other-tool"));
 	mkdirSync(join(person.tmp, "pdpp-signal-nowRun"));
 
 	await person.sync(
 		TWO_PICTURES,
-		{ streams: ["attachments"] },
+		{ env, streams: ["attachments"] },
 		{ attachments: [exported(PICTURE, T0, "image.jpg")] },
 	);
 	assert.equal(person.stored("attachments").size, 2);
-	assert.ok(person.stored("attachments").has(String(gone)), "not lost");
+	assert.ok(person.stored("attachments").has(gone), "not lost");
 	assert.deepEqual(person.folders(), [
 		"pdpp-signal-nowRun",
 		"pdpp-signal-other-tool",
 	]);
 });
 
+test("a stored attachment that Signal no longer has stays, also when the same picture is still there elsewhere", async (t) => {
+	const person = await Person.create(t);
+	const { env } = await uploadServer(t);
+	// Alex's message expired; Sam got the same picture.
+	const [alex = "", sam = ""] = leave(person, `${OLD_FOLDER}1`, {
+		"Alex/image.jpg": PICTURE,
+		"Sam/image.jpg": PICTURE,
+	});
+	// One of two messages of Kim with the same picture expired: which one is
+	// not known.
+	const kim = leave(person, `${OLD_FOLDER}2`, {
+		"Kim/image.jpg": PICTURE,
+		"Kim/image-2.jpg": PICTURE,
+	});
+	// Lee's message expired, and Lee sent the picture again since.
+	const lee = leave(person, `${OLD_FOLDER}3`, { "Lee/image.jpg": PICTURE });
+	await person.sync(
+		TWO_PICTURES,
+		{ env, streams: ["attachments"] },
+		{
+			attachments: [
+				exported(PICTURE, T0, "image.jpg", "Sam"),
+				exported(PICTURE, T0 + 1000, "image.jpg", "Kim"),
+				exported(PICTURE, Date.now(), "image.jpg", "Lee"),
+			],
+		},
+	);
+	const stored = person.stored("attachments");
+	for (const id of [alex, ...kim, ...lee]) assert.ok(stored.has(id));
+	assert.ok(!stored.has(sam), "stored again, so the double goes");
+	assert.equal(stored.size, 4 + 3);
+	assert.deepEqual(person.folders(), []);
+});
+
+test("an earlier record and its folder stay until the file is stored again", async (t) => {
+	const person = await Person.create(t);
+	const server = await uploadServer(t);
+	const [old = ""] = leave(person, `${OLD_FOLDER}1`, {
+		"Alex/image.jpg": PICTURE,
+	});
+	const attachments = [exported(PICTURE, T0, "image.jpg")];
+	const sync = (env: Record<string, string>) =>
+		person.sync(
+			TWO_PICTURES,
+			{ env, streams: ["attachments"] },
+			{ attachments },
+		);
+	server.accepts = false;
+	for (const env of [{}, server.env]) {
+		await sync(env);
+		assert.ok(person.stored("attachments").has(old));
+		assert.deepEqual(person.folders(), [`${OLD_FOLDER}1`]);
+	}
+	server.accepts = true;
+	await sync(server.env);
+	assert.deepEqual(
+		[...person.stored("attachments").values()].map((a) => a.hydration_status),
+		["hydrated"],
+	);
+	assert.deepEqual(person.folders(), []);
+});
+
+test("an earlier record stays when its file is now too large to store", async (t) => {
+	const person = await Person.create(t);
+	const { env } = await uploadServer(t);
+	const [old = ""] = leave(person, `${OLD_FOLDER}1`, {
+		"Alex/image.jpg": PICTURE,
+	});
+	await person.sync(
+		TWO_PICTURES,
+		{
+			env: { ...env, PDPP_SIGNAL_MAX_ATTACHMENT_BYTES: "3" },
+			streams: ["attachments"],
+		},
+		{ attachments: [exported(PICTURE, T0, "image.jpg")] },
+	);
+	assert.ok(person.stored("attachments").has(old));
+	// It will be too large in every later sync as well.
+	assert.deepEqual(person.folders(), []);
+});
+
+test("an earlier folder that cannot be compared in full is left for a later sync", async (t) => {
+	const person = await Person.create(t);
+	const { env } = await uploadServer(t);
+	const old = leave(person, `${OLD_FOLDER}1`, {
+		"Alex/image.jpg": PICTURE,
+		"Sam/image.jpg": OTHER_PICTURE,
+	});
+	// Sam's picture is not exported because the disk was full.
+	const options = { env, streams: ["attachments"] };
+	await person.sync(TWO_PICTURES, options, {
+		attachments: [exported(PICTURE, T0, "image.jpg")],
+		exportAttachmentsExitCode: 1,
+		exportAttachmentsStderr: "write: no space left on device\n",
+	});
+	assert.ok(person.stored("attachments").has(String(old[1])));
+	assert.deepEqual(person.folders(), [`${OLD_FOLDER}1`]);
+	await person.sync(TWO_PICTURES, options, {
+		attachments: [
+			exported(PICTURE, T0, "image.jpg"),
+			exported(OTHER_PICTURE, T0 + 5000, "image.jpg", "Sam"),
+		],
+	});
+	assert.equal(person.stored("attachments").size, 2);
+	assert.deepEqual(person.folders(), []);
+});
+
 test("a narrower request leaves the copies of earlier syncs for a full one", async (t) => {
 	const person = await Person.create(t);
-	const longAgo = new Date(Date.now() - TWO_DAYS_MS);
-	const folder = join(
-		person.tmp,
-		"pdpp-signal-attachments-88888888-8888-4888-8888-888888888881",
-	);
-	const file = join(folder, "Alex", "image.jpg");
-	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, PICTURE);
-	utimesSync(folder, longAgo, longAgo);
-	const old = sha256(file);
-	person.stored("attachments").set(old, { id: old });
+	const { env } = await uploadServer(t);
+	const [old = ""] = leave(person, `${OLD_FOLDER}1`, {
+		"Alex/image.jpg": PICTURE,
+	});
 	const attachments = [exported(PICTURE, T0, "image.jpg")];
 	// The new record is outside this request, so the old one is the only copy.
 	const narrow = { name: "attachments", resources: [old] };
-	await person.sync(TWO_PICTURES, { streams: [narrow] }, { attachments });
+	await person.sync(TWO_PICTURES, { env, streams: [narrow] }, { attachments });
 	assert.deepEqual([...person.stored("attachments").keys()], [old]);
 	await person.sync(
 		TWO_PICTURES,
-		{ streams: ["attachments"] },
+		{ env, streams: ["attachments"] },
 		{ attachments },
 	);
 	assert.equal(person.stored("attachments").size, 1);
