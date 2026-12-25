@@ -15,6 +15,7 @@ import type {
 	BrowserCollectContext,
 	EnsureSessionArgs,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { dayCount } from "../../packages/polyfill-connectors/src/owed-days.ts";
 import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { fixtureData, polarApi, type SiteData } from "./fake-polar.ts";
 import {
@@ -364,7 +365,7 @@ test("the page hands over only the heart rate of a session's details: no GPS, no
 	assert.ok(m.kind === "response" && m.body === "<html>moved</html>");
 });
 
-test("details that fail ship the session without samples, once held; a 404 is no samples", async () => {
+test("details that fail ship the session without samples and leave it owed; a 404 is no samples", async () => {
 	const failing = site({
 		override: (url) =>
 			url.endsWith("/details")
@@ -383,15 +384,16 @@ test("details that fail ship the session without samples, once held; a 404 is no
 	assert.equal(rows[0]?.max_heart_rate_bpm, 176);
 	assert.equal(rows[0]?.heart_rate_samples, null);
 	const [skip] = skipsOf(a.out);
-	assert.equal(skip?.reason, "source_unreadable");
+	assert.equal(skip?.reason, "polar_flow_days_deferred");
 	assert.deepEqual(
 		(skip?.diagnostics as { fields: string[] } | undefined)?.fields,
 		["(heart rate samples unanswered)"],
 	);
-	assert.equal(
-		(stateOf(a.out, "training_sessions") as { held_at?: string }).held_at,
-		"2026-11-01",
-	);
+	const position = readCursor(stateOf(a.out, "training_sessions"));
+	assert.equal(position.next_day, "2026-11-06");
+	assert.deepEqual(position.heart_rate_pending, [
+		{ ...RECORDED, tries: 1, tried: "2026-11-05" },
+	]);
 
 	const data = fixtureData();
 	data.details = {};
@@ -409,7 +411,7 @@ test("details that fail ship the session without samples, once held; a 404 is no
 	);
 });
 
-test("details in a shape the connector cannot read ship a new session without samples, are reported, and do not hold", async () => {
+test("details in a shape the connector cannot read ship a new session without samples, are reported, and stay owed", async () => {
 	const s = site({
 		override: (url) =>
 			url.endsWith("/details")
@@ -433,14 +435,14 @@ test("details in a shape the connector cannot read ship a new session without sa
 		skipsOf(out).map((m) => [m.reason, m.diagnostics]),
 		[
 			[
-				"source_unreadable",
+				"polar_flow_days_deferred",
 				{ unreadable: 1, fields: ["(heart rate samples)"] },
 			],
 		],
 	);
-	assert.equal(
-		(stateOf(out, "training_sessions") as { held_at?: string }).held_at,
-		undefined,
+	assert.deepEqual(
+		readCursor(stateOf(out, "training_sessions")).heart_rate_pending,
+		[{ ...RECORDED, tries: 1, tried: "2026-11-05" }],
 	);
 	assert.ok(
 		out.messages.some(
@@ -1022,10 +1024,10 @@ test("off flow.polar.com, the first read goes to the app once", async () => {
 	assert.equal(recordsOf(out, "profile").length, 1);
 });
 
-test("an unreadable session holds the cursor at its window, reports it, and the rest still ships", async () => {
+test("an unreadable session is owed by its day, reported, and the rest still ships", async () => {
 	for (const corrupt of [
 		(row: Record<string, unknown>) => {
-			row.startDate = "2026-11-03 7:12";
+			row.startDate = "2026-11-03 7:12"; // the time does not read, its day does
 		},
 		(row: Record<string, unknown>) => {
 			row.duration = "45 min";
@@ -1048,21 +1050,24 @@ test("an unreadable session holds the cursor at its window, reports it, and the 
 		assert.equal(recordsOf(out, "training_sessions").length, 1);
 		const progress = out.messages.find((m) => m.type === "PROGRESS");
 		assert.equal(progress?.count, 1);
-		// Windows: 10-01..10-31 (clean) then 11-01..11-05 (the bad row): the cursor stops at 11-01.
 		assert.deepEqual(stateOf(out, "training_sessions"), {
-			next_day: "2026-11-01",
+			next_day: "2026-11-06",
 			floor: "2026-10-01",
-			held_at: "2026-11-01",
 			heart_rate_version: 1,
+			owed: [
+				{
+					from: "2026-11-03",
+					to: "2026-11-03",
+					tries: 1,
+					tried: "2026-11-05",
+					read: true,
+				},
+			],
 			sent: [MANUAL],
 		});
 		// Not a clean success: the stream says records were dropped, naming fields, not values.
 		const [skip] = skipsOf(out);
-		assert.equal(skip?.reason, "source_unreadable");
-		assert.equal(
-			(skip?.recovery_hint as { action?: string } | undefined)?.action,
-			"retry_on_connector_upgrade",
-		);
+		assert.equal(skip?.reason, "polar_flow_days_deferred");
 		const diagnostics = skip?.diagnostics as
 			| { unreadable: number; fields: string[] }
 			| undefined;
@@ -1073,78 +1078,39 @@ test("an unreadable session holds the cursor at its window, reports it, and the 
 	}
 });
 
-test("a hold is retried once: the next run at the same day moves the cursor past it", async () => {
+test("an unreadable record is asked for on three days, given up once, and stops nothing", async () => {
 	const data = fixtureData();
 	const bad = data.training[0];
 	assert.ok(bad);
 	bad.duration = "45 min";
-	const held = {
-		training_sessions: {
-			next_day: "2026-11-01",
-			floor: "2026-10-01",
-			held_at: "2026-11-01",
-		},
-	};
-	const { ctx, out } = context(site({ data }), ["training_sessions"], held, {
-		training_sessions: { since: "2026-10-01" },
-	});
-	await collectPolarFlow(ctx, { sleep: instant }, NOW);
-	assert.equal(recordsOf(out, "training_sessions").length, 1);
-	assert.deepEqual(stateOf(out, "training_sessions"), {
-		next_day: "2026-11-06",
-		floor: "2026-10-01",
-		heart_rate_version: 1,
-		sent: [MANUAL],
-	});
-	// Still reported, so the drop is visible, but no longer pinning the stream.
-	assert.equal(skipsOf(out)[0]?.reason, "source_unreadable");
-	// Its day is inside the days every run reads again, so the text may still promise that.
-	assert.match(String(skipsOf(out)[0]?.message), /read again on the next run/u);
-
-	// A hold from an earlier day is a new hold, not a retry.
-	const other = context(
-		site({ data }),
-		["training_sessions"],
-		{ training_sessions: { ...held.training_sessions, held_at: "2026-10-15" } },
-		{ training_sessions: { since: "2026-10-01" } },
-	);
-	await collectPolarFlow(other.ctx, { sleep: instant }, NOW);
-	assert.deepEqual(stateOf(other.out, "training_sessions"), {
-		next_day: "2026-11-01",
-		floor: "2026-10-01",
-		held_at: "2026-11-01",
-		heart_rate_version: 1,
-		sent: [MANUAL],
-	});
-});
-
-test("an unreadable record passed on the second try is not promised a third", async () => {
-	const data = fixtureData();
-	const bad = data.training[0];
-	assert.ok(bad);
-	bad.duration = "45 min";
-	const run = async (state: Record<string, unknown>) => {
-		const { ctx, out } = context(site({ data }), ["training_sessions"], state, {
-			training_sessions: { since: "2026-10-01" },
-		});
+	let state: unknown;
+	const messages: string[] = [];
+	for (const day of ["05", "05", "06", "07", "08", "09"]) {
+		const { ctx, out } = context(
+			site({ data }),
+			["training_sessions"],
+			{ training_sessions: state },
+			{ training_sessions: { since: "2026-10-01" } },
+		);
 		await collectPolarFlow(
 			ctx,
 			{ sleep: instant },
-			new Date("2026-12-20T21:30:00.000Z"),
+			new Date(`2026-11-${day}T12:00:00Z`),
 		);
-		return {
-			message: String(skipsOf(out)[0]?.message),
-			cursor: stateOf(out, "training_sessions"),
-		};
-	};
-	const first = await run({});
-	assert.match(first.message, /read again on the next run/u);
-	const second = await run({ training_sessions: first.cursor });
-	assert.match(second.message, /now skipped\. A full refresh/u);
-	assert.doesNotMatch(second.message, /next run/u);
+		state = stateOf(out, "training_sessions", state);
+		assert.equal(readCursor(state).next_day, addDays(`2026-11-${day}`, 1));
+		assert.equal(recordsOf(out, "training_sessions").length, 1);
+		messages.push(String(skipsOf(out)[0]?.message));
+	}
+	// Two syncs on one day are one try.
+	for (const message of messages.slice(0, 3))
+		assert.match(message, /read again on the next sync/u);
+	assert.match(messages[3] ?? "", /now skipped\. A full refresh/u);
+	assert.doesNotMatch(messages[3] ?? "", /next sync/u);
+	assert.deepEqual(messages.slice(4), ["undefined", "undefined"]);
 });
 
-test("a clean run clears an old hold", async () => {
+test("a hold an earlier version saved is gone after the next run", async () => {
 	const { ctx, out } = context(
 		site(),
 		["training_sessions"],
@@ -1188,14 +1154,18 @@ test("a summary that is not the JSON expected ships the list fields but counts a
 	assert.equal(rows.length, 2);
 	assert.equal(rows[0]?.max_heart_rate_bpm, null);
 	const [skip] = skipsOf(out);
-	assert.equal(skip?.reason, "source_unreadable");
+	assert.equal(skip?.reason, "polar_flow_days_deferred");
 	assert.deepEqual(
 		(skip?.diagnostics as { fields: string[] } | undefined)?.fields,
 		["(analysis summary)", "(heart rate samples unanswered)"],
 	);
-	assert.equal(
-		(stateOf(out, "training_sessions") as { held_at?: string }).held_at,
-		"2026-11-01",
+	assert.deepEqual(
+		readCursor(stateOf(out, "training_sessions")).heart_rate_pending,
+		[RECORDED, MANUAL].map((session) => ({
+			...session,
+			tries: 1,
+			tried: "2026-11-05",
+		})),
 	);
 });
 
@@ -1213,7 +1183,7 @@ test("an unreadable activity day is reported, not a silent success", async () =>
 	);
 	await collectPolarFlow(ctx, { sleep: instant }, NOW);
 	const [skip] = skipsOf(out);
-	assert.equal(skip?.reason, "source_unreadable");
+	assert.equal(skip?.reason, "polar_flow_days_deferred");
 	assert.deepEqual(
 		(skip?.diagnostics as { fields: string[] } | undefined)?.fields,
 		["steps"],
@@ -1554,7 +1524,7 @@ test("a saved session 18 days old whose samples fail on a re-read is not sent ag
 			const r = await training(s, position, "2026-11-21T12:00:00Z");
 			// The manual entry recorded no heart rate, so there is nothing to lose in sending it.
 			assert.deepEqual(sampled(r.rows), [[String(MANUAL.id), false]], what);
-			assert.equal(r.skips[0]?.reason, "source_unreadable", what);
+			assert.equal(r.skips[0]?.reason, "polar_flow_days_deferred", what);
 			assert.equal(r.position?.next_day, "2026-11-22", what);
 			assert.deepEqual(r.position?.sent, [RECORDED, MANUAL], what);
 		}
@@ -1568,7 +1538,7 @@ test("a saved session whose summary is unreadable on a re-read is not sent again
 	});
 	const r = await training(s, readOnce, "2026-11-21T12:00:00Z");
 	assert.deepEqual(r.rows, []);
-	assert.equal(r.skips[0]?.reason, "source_unreadable");
+	assert.equal(r.skips[0]?.reason, "polar_flow_days_deferred");
 });
 
 test("a full refresh does not empty the samples a sync before it saved", async () => {
@@ -1585,7 +1555,7 @@ test("a full refresh does not empty the samples a sync before it saved", async (
 		"2026-10-01",
 	);
 	assert.deepEqual(sampled(r.rows), [[String(MANUAL.id), false]]);
-	assert.equal(r.skips[0]?.reason, "source_unreadable");
+	assert.equal(r.skips[0]?.reason, "polar_flow_days_deferred");
 });
 
 test("a session that reaches Polar after its day was read is saved even when its samples fail", async () => {
@@ -1617,10 +1587,13 @@ test("a session that reaches Polar after its day was read is saved even when its
 		second.position,
 		"2026-11-07T12:00:00Z",
 	);
-	assert.deepEqual(sampled(third.rows)[0], [String(RECORDED.id), true]);
+	assert.deepEqual(sampled(third.rows), [
+		[String(MANUAL.id), false],
+		[String(RECORDED.id), true],
+	]);
 });
 
-test("a session sent whole in a window that was held is not emptied by the retry", async () => {
+test("a session sent whole beside an unreadable one is not emptied by the next read", async () => {
 	const data = fixtureData();
 	const manual = data.training[1];
 	assert.ok(manual);
@@ -1633,7 +1606,7 @@ test("a session sent whole in a window that was held is not emptied by the retry
 		"incremental",
 		"2026-10-01",
 	);
-	assert.equal(first.position?.next_day, "2026-11-01");
+	assert.equal(first.position?.next_day, "2026-11-06");
 	assert.deepEqual(sampled(first.rows), [[String(RECORDED.id), true]]);
 	const s = site({
 		data,
@@ -1657,7 +1630,7 @@ test("a saved session the heart-rate time did not reach keeps its samples when t
 	});
 	const second = await training(s, first.position, "2026-12-20T12:00:00Z");
 	assert.deepEqual(sampled(second.rows), [[String(MANUAL.id), false]]);
-	assert.equal(second.skips[0]?.reason, "source_unreadable");
+	assert.equal(second.skips[0]?.reason, "polar_flow_days_deferred");
 });
 
 test("the heart-rate time goes to new sessions before the ones read again", async () => {
@@ -1717,47 +1690,144 @@ test("old days Polar refuses do not keep the new days out, in any stream", async
 		assert.equal(recordsOf(out, stream).length, 2, stream);
 		const position = readCursor(stateOf(out, stream));
 		assert.equal(position.next_day, "2026-11-06", stream);
-		// The refused days before those the next run reads anyway (from 2026-10-15) stay owed.
-		assert.deepEqual(
-			position.owed,
-			[{ from: "2026-10-12", to: "2026-10-14" }],
-			stream,
+		// The sleep report can be asked for the same days from their start, which this fake serves.
+		if (stream === "sleep") {
+			assert.equal(position.owed, undefined);
+			continue;
+		}
+		const owed = (position.owed ?? []).reduce(
+			(sum, span) => sum + dayCount(span),
+			0,
 		);
+		assert.ok(owed >= 16, `${stream}: ${owed}`);
 		const [skip] = skipsOf(out);
-		assert.equal(skip?.reason, "collection_interrupted", stream);
-		assert.match(String(skip?.message), /newest Polar days are saved/u);
+		assert.equal(skip?.reason, "polar_flow_days_deferred", stream);
+		assert.ok(String(skip?.message).includes(`did not give ${owed} day(s)`));
+	}
+});
+
+/** Refuses every request whose answer would hold `bad`, as Polar answers each stream. */
+const refusesDay =
+	(...bad: string[]) =>
+	(url: string, init: RequestInit): Response | undefined => {
+		const asked = new URL(url, FLOW);
+		const body =
+			asked.pathname === "/api/training/history"
+				? (JSON.parse(String(init.body)) as Record<string, string>)
+				: undefined;
+		const day = asked.searchParams.get("day");
+		const nightly = /nightly-recovery\/([\d-]{10})\/([\d-]{10})/.exec(url);
+		const from =
+			body?.fromDate ??
+			(day ? addDays(day, -2) : undefined) ??
+			nightly?.[1] ??
+			asked.searchParams.get("from");
+		const to =
+			body?.toDate ??
+			(day ? addDays(day, 1) : undefined) ??
+			nightly?.[2] ??
+			asked.searchParams.get("to");
+		return from && to && bad.some((d) => from <= d && d <= to)
+			? answer("no", 500)
+			: undefined;
+	};
+
+/** The fixture's record of a stream, on another day. */
+function addDay(data: SiteData, stream: string, day: string, id = 0): void {
+	if (stream === "training_sessions") {
+		data.training.push({
+			...data.training[0],
+			id,
+			startDate: `${day}T07:12:09`,
+		});
+		for (const part of [data.summaries, data.details])
+			part[id] = { ...(part[RECORDED.id] as object), id };
+	} else if (stream === "daily_activity") {
+		data.activity[day] = data.activity["2026-11-03"];
+	} else if (stream === "sleep") {
+		data.sleep.push({ ...data.sleep[0], date: day });
+	} else data.nightly.push({ ...data.nightly[0], date: day });
+}
+const dayOf = (row: Record<string, unknown>): string =>
+	String(row.start_time_local ?? row.date).slice(0, 10);
+
+test("a day Polar always refuses keeps no other day out, and is given up after three days, in any stream", async () => {
+	for (const stream of ALL.slice(1)) {
+		// One refused day among the days every run reads again, one deep in the history.
+		for (const bad of ["2026-09-20", "2013-06-10"]) {
+			const data = fixtureData();
+			const wanted = [addDays(bad, -1), addDays(bad, 1), "2012-02-02"];
+			for (const [i, day] of wanted.entries())
+				addDay(data, stream, day, 7000000001 + i);
+			const got = new Set<string>();
+			const said: string[] = [];
+			let state: unknown;
+			for (let i = 0; i < 40; i += 1) {
+				const now = addDays("2026-09-22", i);
+				// A night that reaches Polar late, beside the refused day.
+				if (i === 12) {
+					addDay(data, stream, "2026-09-23", 7000000009);
+					wanted.push("2026-09-23");
+				}
+				const { ctx, out } = context(
+					site({ data, override: refusesDay(bad) }),
+					[stream],
+					{ [stream]: state },
+				);
+				await collectPolarFlow(
+					ctx,
+					{ sleep: instant },
+					new Date(`${now}T12:00:00Z`),
+				);
+				for (const row of recordsOf(out, stream)) got.add(dayOf(row));
+				state = stateOf(out, stream, state);
+				// The sleep report covers 30 nights at least: a refused one takes the newest with it
+				// until it is older than that.
+				if (stream !== "sleep" || now > addDays(bad, 31))
+					assert.equal(readCursor(state).next_day, addDays(now, 1), stream);
+				for (const skip of skipsOf(out)) said.push(String(skip.message));
+			}
+			for (const day of wanted)
+				assert.ok(got.has(day), `${stream} ${bad}: ${day} never arrived`);
+			assert.equal(readCursor(state).floor, "2011-01-01", stream);
+			assert.equal(readCursor(state).owed, undefined, stream);
+			assert.equal(
+				said.filter((text) => /refused 1 day\(s\) on three/u.test(text)).length,
+				1,
+				`${stream} ${bad}: ${said.join(" | ")}`,
+			);
+		}
 	}
 });
 
 test("refused days stay owed after they leave the days every run reads, and are read once served", async () => {
-	const ranges = { daily_activity: { since: "2011-01-01" } };
 	const run = async (s: Site, state: unknown, now: string) => {
 		const { ctx, out } = context(
 			s,
 			["daily_activity"],
 			{ daily_activity: state },
-			ranges,
+			{ daily_activity: { since: "2011-01-01" } },
 		);
 		await collectPolarFlow(ctx, { sleep: instant }, new Date(now));
 		return { out, position: readCursor(stateOf(out, "daily_activity", state)) };
 	};
-	const start = { next_day: "2026-11-05", floor: "2011-01-01" };
-	const refused = (url: string) =>
-		/day=2026-11-0[1-4]/.test(url) ? answer("no", 500) : undefined;
+	const refused = () => site({ override: refusesDay("2026-11-03") });
 	const first = await run(
-		site({ override: refused }),
-		start,
+		refused(),
+		{ next_day: "2026-11-05", floor: "2011-01-01" },
 		NOW.toISOString(),
 	);
-	assert.equal(first.position.owed, undefined);
-	// A month on, the days are far behind the 22 days read again.
-	const second = await run(
-		site({ override: refused }),
-		first.position,
-		"2026-12-05T12:00:00Z",
-	);
+	const owed = { from: "2026-11-03", to: "2026-11-03" };
+	assert.deepEqual(first.position.owed, [
+		{ ...owed, tries: 1, tried: "2026-11-05" },
+		// Polar answers four days at once, so today and yesterday came with the refused day.
+		{ from: "2026-11-04", to: "2026-11-04" },
+		{ from: "2026-11-05", to: "2026-11-05" },
+	]);
+	// A month on, the day is far behind the 22 days read again.
+	const second = await run(refused(), first.position, "2026-12-05T12:00:00Z");
 	assert.deepEqual(second.position.owed, [
-		{ from: "2026-10-31", to: "2026-11-03" },
+		{ ...owed, tries: 2, tried: "2026-12-05" },
 	]);
 	const third = await run(site(), second.position, "2026-12-06T12:00:00Z");
 	assert.deepEqual(
@@ -1766,6 +1836,191 @@ test("refused days stay owed after they leave the days every run reads, and are 
 	);
 	assert.equal(third.position.owed, undefined);
 	assert.deepEqual(skipsOf(third.out), []);
+});
+
+test("when Polar refuses everything, the run stops after a few requests and saves no position", async () => {
+	for (const stream of ALL.slice(1)) {
+		const s = site({
+			override: (url) =>
+				url.includes("/current/user") ? undefined : answer("down", 503),
+		});
+		const state = { next_day: "2026-11-03", floor: "2024-01-01" };
+		const { ctx, out } = context(s, [stream], { [stream]: state });
+		await collectPolarFlow(ctx, { sleep: instant }, NOW);
+		assert.deepEqual(stateOf(out, stream, state), state, stream);
+		assert.equal(skipsOf(out)[0]?.reason, "collection_interrupted", stream);
+		assert.ok(s.fetches.length <= 20, `${stream}: ${s.fetches.length}`);
+	}
+});
+
+/** The position the published version saves. */
+const PUBLISHED = { next_day: "2026-11-02", floor: "2024-11-01" };
+
+test("after the update, a session whose samples never answer does not keep the years before it out", async () => {
+	const data = fixtureData();
+	addDay(data, "training_sessions", "2015-06-01", 7000000001);
+	let state: unknown = PUBLISHED;
+	const ids = new Set<unknown>();
+	const messages: string[] = [];
+	for (let day = 5; day <= 12; day += 1) {
+		const r = await training(
+			site({
+				data,
+				override: (url) =>
+					url.includes(`${RECORDED.id}/details`)
+						? answer("upstream", 500)
+						: undefined,
+			}),
+			state,
+			`2026-11-${String(day).padStart(2, "0")}T12:00:00Z`,
+		);
+		for (const row of r.rows) ids.add(row.id);
+		messages.push(r.skips.map((skip) => String(skip.message)).join(" "));
+		state = r.position;
+	}
+	assert.ok(ids.has("7000000001"));
+	assert.equal(readCursor(state).floor, "2011-01-01");
+	// Three days of tries, said once, then quiet.
+	assert.equal(
+		messages.filter((text) => /asked for on three different days/u.test(text))
+			.length,
+		1,
+	);
+	assert.equal(messages.at(-1), "");
+});
+
+test("a full refresh over several syncs never empties a saved session it has not reached yet", async () => {
+	const data = fixtureData();
+	addDay(data, "training_sessions", "2020-06-01", 7000000002);
+	let state: unknown = { ...readOnce, sent: [] };
+	let refused = 0;
+	for (let i = 0; i < 7; i += 1) {
+		const r = await training(
+			site({
+				data,
+				override: (url) => {
+					if (i === 0 || !url.includes("7000000002/details")) return;
+					refused += 1;
+					return answer("upstream", 500);
+				},
+			}),
+			state,
+			`2026-11-${String(5 + i).padStart(2, "0")}T21:30:00Z`,
+			{},
+			i === 0 ? "full_refresh" : "incremental",
+		);
+		state = r.position;
+		assert.ok(!r.rows.some((row) => row.id === "7000000002"), `run ${i + 1}`);
+	}
+	assert.ok(refused > 0);
+	assert.equal(readCursor(state).covered, undefined);
+});
+
+test("a saved session keeps what Polar no longer has for it", async () => {
+	const first = await training(site(), undefined, NOW.toISOString());
+	const gone = (part: string) =>
+		site({
+			override: (url) =>
+				url.includes(`${RECORDED.id}/`) && url.endsWith(part)
+					? answer("", 404)
+					: undefined,
+		});
+	for (const part of ["summary", "details", ""]) {
+		const r = await training(
+			gone(part),
+			first.position,
+			"2026-11-06T12:00:00Z",
+		);
+		assert.ok(
+			!r.rows.some((row) => row.id === String(RECORDED.id)),
+			part || "both",
+		);
+	}
+	// One Polar never had an analysis for still takes a new name from the list.
+	const bare = await training(gone(""), undefined, NOW.toISOString());
+	const again = await training(gone(""), bare.position, "2026-11-06T12:00:00Z");
+	assert.ok(again.rows.some((row) => row.id === String(RECORDED.id)));
+});
+
+test("an owed session Polar has deleted is forgotten, and owed sessions never use up the history's turn", async () => {
+	const deleted = await training(
+		site(),
+		{
+			...readOnce,
+			sent: [],
+			heart_rate_pending: [{ id: 999, day: "2020-01-01" }],
+		},
+		NOW.toISOString(),
+	);
+	assert.equal(deleted.position?.heart_rate_pending, undefined);
+	assert.deepEqual(deleted.skips, []);
+
+	const data = fixtureData();
+	const pending = Array.from({ length: 40 }, (_, i) => ({
+		id: 6000000000 + i,
+		day: addDays("2024-01-01", i),
+	}));
+	for (const { id, day } of pending) addDay(data, "training_sessions", day, id);
+	const { position } = await training(
+		site({
+			data,
+			override: (url) =>
+				/\/60000000\d\d\/details/.test(url) ? answer("no", 500) : undefined,
+		}),
+		{
+			...readOnce,
+			floor: "2024-03-01",
+			history_day: "2011-01-01",
+			history_floor: "2011-01-01",
+			sent: [],
+			heart_rate_pending: pending,
+		},
+		NOW.toISOString(),
+	);
+	assert.ok(String(position?.history_day) > "2013-01-01");
+});
+
+test("owed days that reach over the start of the granted range are asked for inside it", async () => {
+	const s = site();
+	const { ctx, out } = context(
+		s,
+		["nightly_recharge"],
+		{
+			nightly_recharge: {
+				next_day: "2026-11-06",
+				floor: "2011-01-01",
+				owed: [{ from: "2026-03-01", to: "2026-03-28" }],
+			},
+		},
+		{ nightly_recharge: { since: "2026-03-10" } },
+	);
+	await collectPolarFlow(ctx, { sleep: instant }, NOW);
+	assert.ok(s.fetches.some((f) => f.url.endsWith("/2026-03-10/2026-03-28")));
+	assert.deepEqual(readCursor(stateOf(out, "nightly_recharge")).owed, [
+		{ from: "2026-03-01", to: "2026-03-09" },
+	]);
+});
+
+test("a grant that ends before the recent days goes on with the history where it stopped", async () => {
+	let state: unknown = {
+		next_day: "2026-11-06",
+		floor: "2024-11-01",
+		history_day: "2016-01-01",
+		history_floor: "2011-01-01",
+	};
+	const reached: Array<string | undefined> = [];
+	for (let i = 0; i < 2; i += 1) {
+		const { ctx, out } = context(
+			site(),
+			["daily_activity"],
+			{ daily_activity: state },
+			{ daily_activity: { until: "2023-01-01" } },
+		);
+		await collectPolarFlow(ctx, { sleep: instant }, NOW);
+		state = stateOf(out, "daily_activity", state);
+		reached.push(readCursor(state).history_day);
+	}
+	assert.deepEqual(reached, ["2017-02-04", "2018-03-11"]);
 });
 
 test("a history longer than one run allows is read to its first day by the runs after it", async () => {
@@ -1832,37 +2087,15 @@ test("a lost sign-in or a rate limit on old days stops the stream", async () => 
 	}
 });
 
-test("a damaged record is promised a re-read only while its own day is read again", async () => {
-	const data = fixtureData();
-	const bad = data.training[0];
-	assert.ok(bad);
-	bad.duration = "45 min";
-	const messages: string[] = [];
-	let state: unknown;
-	for (const now of ["2026-11-24", "2026-11-25", "2026-11-26"]) {
-		const r = await training(
-			site({ data }),
-			state,
-			`${now}T12:00:00Z`,
-			{},
-			"incremental",
-			"2026-10-01",
-		);
-		messages.push(String(r.skips[0]?.message));
-		state = r.position;
-	}
-	// 3 November leaves the 22 days read again after the second run, which said so.
-	assert.match(messages[0] ?? "", /read again on the next run/u);
-	assert.match(messages[1] ?? "", /now skipped\. A full refresh/u);
-	assert.equal(messages[2], "undefined");
-});
-
 test("readCursor keeps the days still owed and the sessions sent, and drops damaged ones", () => {
 	const kept = {
 		...readOnce,
 		owed: [{ from: "2026-10-01", to: "2026-10-04" }],
-		sent: [RECORDED],
-		heart_rate_pending: [{ ...MANUAL, saved: true }],
+		sent: [{ ...RECORDED, no_samples: true }],
+		heart_rate_pending: [
+			{ ...MANUAL, tries: 2, tried: "2026-11-04", saved: true },
+		],
+		covered: [{ from: "2012-01-01", to: "2013-01-01" }],
 	};
 	assert.deepEqual(readCursor(kept), kept);
 	assert.deepEqual(
