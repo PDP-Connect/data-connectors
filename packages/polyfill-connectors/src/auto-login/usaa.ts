@@ -299,13 +299,27 @@ async function verifyLoggedIn(
 		})
 		.catch((): undefined => undefined);
 	await page.waitForTimeout(3000);
-	const bodyText = (
+	return LOGGED_IN_TEXT.test(await pageStart(page));
+}
+
+async function pageStart(page: Page): Promise<string> {
+	return (
 		await page
 			.locator("body")
 			.innerText()
 			.catch((): string => "")
 	).slice(0, 500);
-	return LOGGED_IN_TEXT.test(bodyText);
+}
+
+/** Whether the page is the dashboard of a signed-in member. The dashboard has
+ *  no account link when the member has no account, so links do not tell. */
+export async function isUsaaDashboardShown(page: Page): Promise<boolean> {
+	const text = await pageStart(page);
+	return (
+		page.url().startsWith(DASHBOARD_URL) &&
+		LOGGED_IN_TEXT.test(text) &&
+		!USAA_SOURCE_UNAVAILABLE_TEXT.test(text)
+	);
 }
 
 async function verifyLoggedInOnCurrentPage(
@@ -318,13 +332,7 @@ async function verifyLoggedInOnCurrentPage(
 	) {
 		return false;
 	}
-	const bodyText = (
-		await page
-			.locator("body")
-			.innerText()
-			.catch((): string => "")
-	).slice(0, 500);
-	return LOGGED_IN_TEXT.test(bodyText);
+	return LOGGED_IN_TEXT.test(await pageStart(page));
 }
 
 async function requestManualLoginRecovery(

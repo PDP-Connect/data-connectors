@@ -91,6 +91,7 @@ import {
 	type StatementHydration,
 	type StatementHydrationCursor,
 } from "../../packages/polyfill-connectors/src/statement-hydration-carry-forward.ts";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	ACTIVITY_LABELS,
 	accountSlug,
@@ -119,6 +120,7 @@ import { validateRecord as validateRecordRaw } from "./schemas.ts";
 import type {
 	ActivityKind,
 	ChaseAccount,
+	CurrentActivityRow,
 	DashboardDiagnostics,
 	DateFillResult,
 	DownloadOptions,
@@ -1509,6 +1511,9 @@ export interface EmitDeps {
 	 *  hash) are globally unique. Optional so legacy callers/tests emit
 	 *  unconditionally. */
 	currentActivityFingerprintCursor?: FingerprintCursor | undefined;
+	/** The saved `current_activity` position. Its `accounts` says when the
+	 *  dashboard last showed each account. */
+	currentActivityState?: unknown;
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
 	emittedAt: string;
@@ -1784,7 +1789,7 @@ export function readPriorTransactionFingerprints(
  *     RECORD key layer, not here; this helper is faithful to the QFX
  *     slice it's given),
  *   - cursor's max_seen_date is the MAX of the input dates (string
- *     compare is safe on ISO yyyy-mm-dd),
+ *     compare is safe on ISO yyyy-mm-dd), but not after the day of the sync,
  *   - emittedAt propagates into every record's fetched_at.
  *
  * Returns how many records failed the stream schema. The runtime drops such
@@ -1849,9 +1854,18 @@ export async function emitTransactionsForAccount(
 		}
 	}
 	if (maxDate) {
+		const today = deps.emittedAt.slice(0, 10);
+		// An export limited by the request's own dates may start after the prior
+		// position, so the days between the two may not have been read.
+		const limited = Boolean(deps.requested.get("transactions")?.time_range);
 		deps.maxSeenByAccount[account.internal_id] = {
 			...(prior ?? {}),
-			max_seen_date: maxDate,
+			// An export can hold a transaction dated in the future. That does not
+			// prove it has the days up to then.
+			max_seen_date: maxDate < today ? maxDate : today,
+			no_gaps:
+				activity === "all" ||
+				(activity === "date_range" && !limited && prior?.no_gaps === true),
 			last_activity: activity,
 			last_fetched_at: deps.emittedAt,
 		};
@@ -1859,6 +1873,84 @@ export async function emitTransactionsForAccount(
 	return rejected;
 }
 
+/** How far back the list of recent activity is taken to go. It is also longer
+ *  than a card authorization stays pending. */
+const RECENT_ACTIVITY_DAYS = 31;
+
+function addDays(day: string, count: number): string {
+	return new Date(Date.parse(day) + count * 86_400_000)
+		.toISOString()
+		.slice(0, 10);
+}
+
+/**
+ * The accounts that the list of recent activity can hold, each with the last
+ * day a sync saw it. A dashboard can show the list before it shows every
+ * account, and an account can close while its rows are still listed. So an
+ * account that is not on the dashboard now still counts for some weeks.
+ */
+function accountsInActivityList(
+	deps: EmitDeps,
+	shown: readonly ChaseAccount[],
+): Record<string, string> {
+	const today = deps.emittedAt.slice(0, 10);
+	const saved = deps.currentActivityState as
+		| { accounts?: Record<string, string> }
+		| null
+		| undefined;
+	const lastSeen: [id: string, day: string][] = [
+		...Object.entries(saved?.accounts ?? {}),
+		...Object.entries(deps.txState.per_account ?? {}).map(
+			([id, cursor]): [string, string] => [
+				id,
+				cursor?.last_fetched_at?.slice(0, 10) ?? "",
+			],
+		),
+		...shown.map((account): [string, string] => [account.internal_id, today]),
+	];
+	return Object.fromEntries(
+		lastSeen
+			.filter(([, day]) => day >= addDays(today, -RECENT_ACTIVITY_DAYS))
+			// The last entry of an id stays.
+			.sort(([, a], [, b]) => a.localeCompare(b)),
+	);
+}
+
+/**
+ * The days on which an earlier version stored a charge that is on the dashboard
+ * now, by record id. That version stored pending charges, and gave a charge
+ * without a Chase id a new id on each day, with that day's date in it.
+ */
+function findStoredPendingCopies(
+	account: ChaseAccount,
+	rows: readonly CurrentActivityRow[],
+	cursor: FingerprintCursor | undefined,
+	today: string,
+): Map<string, string> {
+	const found = new Map<string, string>();
+	for (const row of rows.filter((r) => !r.ui_transaction_id)) {
+		for (let back = 0; back <= RECENT_ACTIVITY_DAYS; back += 1) {
+			const day = addDays(today, -back);
+			const id = currentActivityId(account.internal_id, {
+				...row,
+				activity_date: day,
+				occurrence: 0,
+				posted_date: null,
+				status: "pending",
+			});
+			if (cursor?.priorFingerprint(id)) {
+				found.set(id, day);
+			}
+		}
+	}
+	return found;
+}
+
+/**
+ * Emit each row that has posted and that the request's dates cover. A pending
+ * charge can post with another amount or text, and nothing on the page links
+ * the two, so it is stored when it posts. Returns the number of posted rows.
+ */
 export async function emitCurrentActivityForAccount(
 	deps: EmitDeps,
 	account: ChaseAccount,
@@ -1866,9 +1958,17 @@ export async function emitCurrentActivityForAccount(
 	fingerprintCursor?: FingerprintCursor,
 	parsedRows?: ReturnType<typeof parseCurrentActivityDom>,
 ): Promise<number> {
-	const rows =
-		parsedRows ?? parseCurrentActivityDom(html, deps.emittedAt.slice(0, 10));
+	const range = deps.requested.get("current_activity")?.time_range ?? {};
+	const rows = (
+		parsedRows ??
+		parseCurrentActivityDom(html, deps.emittedAt.slice(0, 10), account.type)
+	).filter((row) => row.status !== "pending");
 	for (const row of rows) {
+		if (isOutsideTimeRange(range, row.activity_date, "date")) {
+			// The runtime would withhold this record. Don't mark it as sent, so a
+			// later sync whose dates cover it sends it.
+			continue;
+		}
 		const record = {
 			id: currentActivityId(account.internal_id, row),
 			account_id: account.internal_id,
@@ -1887,11 +1987,10 @@ export async function emitCurrentActivityForAccount(
 		// `fetched_at`. The dashboard overview re-renders the same recent
 		// rows every run, so without this gate each still-listed activity row
 		// appended a fresh version differing only in `fetched_at`. A row keyed
-		// by a stable `ui_transaction_id` that transitions pending → posted
-		// (status / posted_date / amount move) IS a fingerprint boundary and
-		// re-emits; a fallback-keyed row whose fields change gets a new id and
-		// appends as a distinct row. Only a byte-identical re-render modulo
-		// `fetched_at` is suppressed.
+		// by a stable `ui_transaction_id` whose fields change IS a fingerprint
+		// boundary and re-emits; a fallback-keyed row whose fields change gets a
+		// new id and appends as a distinct row. Only a byte-identical re-render
+		// modulo `fetched_at` is suppressed.
 		//
 		// NOTE: current_activity is a PARTIAL scan (only the dashboard's
 		// recent rows), so this cursor is never `dropUnseenIds()`d — pruning ids
@@ -2778,12 +2877,15 @@ export async function runTransactionsAndBalances(
  * NOT re-render the SPA — so it ended up scraping the download form's DOM
  * and emitting `selectors_pending` against the wrong surface.
  *
- * Attribution policy:
- *   - 1 filtered account: overview rows belong to that account.
- *   - >1 filtered accounts: rows from the overview table mix activity
+ * Attribution policy, by the accounts the list can hold, shared or not (see
+ * `accountsInActivityList`):
+ *   - 1 account: overview rows belong to that account.
+ *   - >1 accounts: rows from the overview table mix activity
  *     across all visible accounts and cannot be safely attributed
  *     without a per-account activity surface. Emit a single SKIP_RESULT
- *     `ambiguous_multi_account_overview` instead of guessing.
+ *     `ambiguous_multi_account_overview` instead of guessing, or
+ *     `multi_account_activity_saved_earlier` when an earlier version may have
+ *     stored such rows under this account.
  *   - 0 parseable rows: emit `selectors_pending` with a message that
  *     references the dashboard overview (the actual surface), not the
  *     account-activity DOM.
@@ -2797,6 +2899,7 @@ export async function runCurrentActivity(
 	deps: EmitDeps,
 	dashboardHtml: string,
 	filteredAccounts: readonly ChaseAccount[],
+	accountsFound: readonly ChaseAccount[] & { readonly unreadable?: number },
 	surfaceDiagnostic?: BrowserSurfaceDiagnostic,
 ): Promise<void> {
 	const fingerprintCursor = deps.currentActivityFingerprintCursor;
@@ -2805,10 +2908,23 @@ export async function runCurrentActivity(
 	// run that emits zero rows (no accounts in scope, ambiguous multi-account
 	// overview, or a parse miss) still surfaces every prior fingerprint and
 	// never re-churns a row the next run re-lists.
+	const onPage = parseDashboardAccountsDom(dashboardHtml);
+	const accounts = accountsInActivityList(deps, [...accountsFound, ...onPage]);
+	const accountCount =
+		Object.keys(accounts).length +
+		Math.max(accountsFound.unreadable ?? 0, onPage.unreadable);
+	const deletedIds: string[] = [];
 	const buildCursor = (): Record<string, unknown> => {
-		const cursor: Record<string, unknown> = { fetched_at: deps.emittedAt };
+		const cursor: Record<string, unknown> = {
+			accounts,
+			fetched_at: deps.emittedAt,
+		};
 		if (fingerprintCursor && fingerprintCursor.size() > 0) {
-			cursor.fingerprints = fingerprintCursor.toState();
+			const fingerprints = fingerprintCursor.toState();
+			for (const id of deletedIds) {
+				delete fingerprints[id];
+			}
+			cursor.fingerprints = fingerprints;
 		}
 		return cursor;
 	};
@@ -2817,10 +2933,10 @@ export async function runCurrentActivity(
 		return;
 	}
 
-	if (filteredAccounts.length > 1) {
+	if (accountCount > 1) {
 		connectorDiagnostic("chase", "current_activity_skipped_ambiguous", {
 			stream: "current_activity",
-			account_count: filteredAccounts.length,
+			account_count: accountCount,
 			reason: "overview_attribution_ambiguous",
 		});
 		await deps.emit({
@@ -2829,13 +2945,20 @@ export async function runCurrentActivity(
 			message:
 				"Skipping recent activity: could not tell which account each row belongs to",
 		});
+		const savedIds = Object.keys(fingerprintCursor?.toState() ?? {});
+		const savedEarlier = filteredAccounts.some((account) =>
+			savedIds.some((id) => id.startsWith(`${account.internal_id}|`)),
+		);
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "current_activity",
-			reason: "ambiguous_multi_account_overview",
-			message:
-				"Chase dashboard overview aggregates recent activity across multiple accounts and provides no per-row account attribution; current_activity collection requires a per-account activity surface (not yet wired)",
-			diagnostics: { account_count: filteredAccounts.length },
+			reason: savedEarlier
+				? "multi_account_activity_saved_earlier"
+				: "ambiguous_multi_account_overview",
+			message: savedEarlier
+				? "Chase shows recent activity of all your accounts together, so we don't save it. Activity saved earlier may include your other accounts."
+				: "Chase dashboard overview aggregates recent activity across multiple accounts and provides no per-row account attribution; current_activity collection requires a per-account activity surface (not yet wired)",
+			diagnostics: { account_count: accountCount },
 		});
 		await deps.emit({
 			type: "STATE",
@@ -2864,9 +2987,11 @@ export async function runCurrentActivity(
 	} as const;
 	await deps.emit(progressMsg);
 
+	const today = deps.emittedAt.slice(0, 10);
 	const { rows, unreadableRows } = parseCurrentActivityDomWithCoverage(
 		dashboardHtml,
-		deps.emittedAt.slice(0, 10),
+		today,
+		account.type,
 	);
 	const emitted = await emitCurrentActivityForAccount(
 		deps,
@@ -2887,7 +3012,32 @@ export async function runCurrentActivity(
 		});
 		return;
 	}
-	if (emitted === 0) {
+	const range = deps.requested.get("current_activity")?.time_range ?? {};
+	const copies = findStoredPendingCopies(
+		account,
+		// A posted row outside the request's dates was not stored, so what an
+		// earlier version stored for it stays until a sync stores it.
+		rows.filter(
+			(row) =>
+				row.status === "pending" ||
+				!isOutsideTimeRange(range, row.activity_date, "date"),
+		),
+		fingerprintCursor,
+		today,
+	);
+	for (const [id, day] of copies) {
+		if (isOutsideTimeRange(range, day, "date")) {
+			// The runtime would withhold this delete. A later sync makes it.
+			continue;
+		}
+		await deps.emitRecord("current_activity", {
+			id,
+			activity_date: day,
+			deleted: true,
+		});
+		deletedIds.push(id);
+	}
+	if (rows.length === 0) {
 		// Zero parsed rows is never distinguishable here from a parse/render
 		// failure (the dashboard overview always shows something when it loads
 		// correctly), so this is a SKIP, not a proven-empty scan — per
@@ -3164,6 +3314,7 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "chase",
 		validateRecord,
+		isTombstone: (_stream, data) => data.deleted === true,
 		// Declaring the pair is what makes an absent credential SAY so: the
 		// runtime resolves these fields for THIS connection and raises a
 		// `credentials` INTERACTION naming the missing one. Without the block it
@@ -3216,9 +3367,8 @@ if (isMainModule(import.meta.url)) {
 				startState) as TransactionsStateShape;
 
 			// Track max_seen_date per account across this run so the STATE cursor
-			// reflects "I've seen transactions up to this date" per account. Used
-			// next run to pick the "since_last_statement" activity for incremental
-			// fetches.
+			// reflects "I've seen transactions up to this date" per account. The
+			// next run's export starts just before it.
 			const maxSeenByAccount: Record<string, TransactionCursor> = {
 				...(txState.per_account ?? {}),
 			} as Record<string, TransactionCursor>;
@@ -3262,6 +3412,7 @@ if (isMainModule(import.meta.url)) {
 			const deps: EmitDeps = {
 				capture,
 				currentActivityFingerprintCursor,
+				currentActivityState: startState.current_activity,
 				emit,
 				emitRecord,
 				emittedAt,
@@ -3396,6 +3547,7 @@ if (isMainModule(import.meta.url)) {
 						deps,
 						dashboardHtmlForCurrentActivity.html,
 						filteredAccounts,
+						accounts,
 						dashboardHtmlForCurrentActivity.diagnostic,
 					);
 				}
@@ -3439,10 +3591,8 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			// Emit STATE for incremental resumption. The per_account cursor drives
-			// the next run's chooseActivity() — when max_seen_date is present and
-			// still FRESH we'll use "since_last_statement" instead of
-			// re-downloading all transactions; a stale cursor falls back to a
-			// bounded date_range export that actually reaches back to it.
+			// the next run's chooseActivity(): with a max_seen_date and no gaps
+			// before it, it exports a date range, not all transactions.
 			await emitTransactionsStateIfAny(deps);
 		},
 	});

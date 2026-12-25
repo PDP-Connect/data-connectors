@@ -241,13 +241,22 @@ test("parseTransactionStory sets is_owner_actor false when the owner is the targ
 	assert.equal(record.is_owner_actor, false);
 });
 
-test("parseTransactionStory marks stories without payments unsupported", () => {
-	const record = parseTransactionStory(
-		{ id: "1", date_created: "2026-01-01T00:00:00Z", type: "transfer" },
-		"1234567890123456789",
-	);
-	assert.deepEqual(record, { kind: "unsupported" });
-});
+for (const type of [
+	"transfer",
+	"refund",
+	"top_up",
+	"authorization",
+	"atm_withdrawal",
+	"disbursement",
+]) {
+	test(`parseTransactionStory marks a ${type} story without a payment unsupported`, () => {
+		const record = parseTransactionStory(
+			{ id: "1", date_created: "2026-01-01T00:00:00Z", type },
+			"1234567890123456789",
+		);
+		assert.deepEqual(record, { kind: "unsupported" });
+	});
+}
 
 test("parseTransactionStory marks unmodeled payment actions unsupported", () => {
 	const record = parseTransactionStory(

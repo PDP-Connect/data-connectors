@@ -140,7 +140,7 @@ test("equal units do not hide a search product the detail page lacks", () => {
 	);
 });
 
-test("a count mismatch withholds order 2 and its items, then continues", async () => {
+test("a count mismatch saves order 2 and its items with an unknown item count", async () => {
 	const harness = await runOrders([stub(A, 3), stub(B, 9), stub(C, 3)], {
 		[A]: FIXTURE,
 		[B]: FIXTURE,
@@ -148,12 +148,16 @@ test("a count mismatch withholds order 2 and its items, then continues", async (
 	});
 	const orders = harness.emitted.filter((r) => r.stream === "orders");
 	assert.deepEqual(
-		orders.map((r) => r.data.id),
-		[A, C],
+		orders.map((r) => [r.data.id, r.data.item_count]),
+		[
+			[A, 3],
+			[B, null],
+			[C, 3],
+		],
 	);
 	assert.equal(
 		harness.emitted.filter((r) => r.stream === "order_items").length,
-		6,
+		9,
 	);
 	assert.equal(
 		harness.protocolMessages.filter((m) => m.type === "SKIP_RESULT").length,
@@ -235,8 +239,11 @@ test("an online row without an ASIN keeps its order, omits the item record, and 
 		(record) => record.stream === "order_items",
 	);
 	assert.deepEqual(
-		orders.map((record) => record.data.id),
-		[B],
+		orders.map((record) => [record.data.id, record.data.item_count]),
+		[
+			[A, null],
+			[B, 3],
+		],
 	);
 	assert.equal(itemRecords.length, 3);
 	assert.ok(itemRecords.every((record) => record.data.order_id === B));
@@ -260,6 +267,41 @@ test("an online row without an ASIN keeps its order, omits the item record, and 
 				line.includes('"count":1'),
 		),
 		diagnostics.join("\n"),
+	);
+});
+
+test("a product on two lines is left out and counted; the other items are saved", async () => {
+	const rows = ["B0TWICE0001", "B0TWICE0001", "B0SINGLE001"]
+		.map(
+			(asin) => `<div data-component="purchasedItemsRightGrid">
+		<div data-component="itemTitle"><a href="/dp/${asin.slice(0, 10)}">Item</a></div>
+		<div data-component="unitPrice">$4.99</div>
+	</div>`,
+		)
+		.join("");
+	const harness = await runOrders(
+		[
+			{
+				...stub(A, 3),
+				orderUrl: `https://www.amazon.com/your-orders/order-details?orderID=${A}`,
+			},
+		],
+		{ [A]: rows },
+	);
+	assert.deepEqual(
+		harness.emitted.map((record) => [record.stream, record.data.id]),
+		[
+			["orders", A],
+			["order_items", `${A}#B0SINGLE00`],
+		],
+	);
+	assert.equal(harness.emitted[0]?.data.item_count, null);
+	assert.ok(
+		harness.protocolMessages.some(
+			(message) =>
+				(message as { message?: string }).message ===
+				"2 order item(s) list the same product as another line and were left out",
+		),
 	);
 });
 
