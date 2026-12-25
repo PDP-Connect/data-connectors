@@ -229,7 +229,8 @@ test("a 5xx and a malformed body are retried, then reported as retryable", async
 			error.reason === "bad_json",
 	);
 	assert.equal(calls, 3);
-	assert.deepEqual(sleeps, [10, 20]);
+	// Each retry waits one pacing turn (350 ms), which is longer than its backoff.
+	assert.deepEqual(sleeps, [350, 350]);
 });
 
 test("Slack's own auth errors end the session; a method error is final; ratelimited is retried", async () => {
@@ -414,4 +415,64 @@ test("withSlackGlobals restores the process globals", async () => {
 		assert.notEqual(globalThis.fetch, before);
 	});
 	assert.equal(globalThis.fetch, before);
+});
+
+test("HTTP 503 waits for Retry-After before the retry, as 429 does", async () => {
+	let calls = 0;
+	const sleeps: number[] = [];
+	const api = client(
+		async () => {
+			calls += 1;
+			return calls === 1
+				? new Response("", { status: 503, headers: { "retry-after": "120" } })
+				: jsonResponse({ ok: true });
+		},
+		{ sleeps },
+	);
+	await api.call("T0123456789", "users.list", {});
+	assert.equal(sleeps[0], 121_000);
+});
+
+test("a retry takes its turn in the paced queue behind another lane's call", async () => {
+	let evaluated = 0;
+	const page = {
+		evaluate: async () => {
+			evaluated += 1;
+			return evaluated === 1
+				? { kind: "http", status: 503, retryAfterSeconds: null, body: "" }
+				: {
+						kind: "http",
+						status: 200,
+						retryAfterSeconds: null,
+						body: JSON.stringify({ ok: true }),
+					};
+		},
+	} as unknown as Parameters<typeof createSlackApiClient>[0];
+	const sleeps: Array<{ ms: number; wake: () => void }> = [];
+	const api = createSlackApiClient(page, {
+		pauseMs: 1000,
+		retryBaseMs: 10,
+		sleep: (ms) =>
+			new Promise<void>((resolve) => {
+				sleeps.push({ ms, wake: resolve });
+			}),
+	});
+	const flush = () => new Promise((resolve) => setImmediate(resolve));
+	const laneA = api.call("T0123456789", "auth.test", {});
+	const laneB = api.call("T0123456789", "auth.test", {});
+	await flush();
+	// Lane A started and was refused; lane B waits its pause.
+	assert.equal(evaluated, 1);
+	await flush();
+	// Lane A's retry may not start before lane B's turn has come.
+	assert.equal(evaluated, 1, "the retry waits behind lane B's pause");
+	sleeps.find((s) => s.ms === 1000)?.wake();
+	await flush();
+	assert.equal(evaluated, 2, "lane B starts first");
+	for (let i = 0; i < 5 && evaluated < 3; i += 1) {
+		for (const s of sleeps.splice(0)) s.wake();
+		await flush();
+	}
+	await Promise.all([laneA, laneB]);
+	assert.equal(evaluated, 3);
 });

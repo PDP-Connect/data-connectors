@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.45",
+				"version": "0.2.44",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -446,8 +446,8 @@
 					"renderer_diagnostics_failed": "We couldn't inspect an empty orders page, so we stopped before advancing",
 					"selector_drift": "The page layout changed and we couldn't find what we needed",
 					"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
+					"unparseable_order_date": "We skipped some orders because their dates couldn't be read",
 					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
-					"order_history_deferred": "Your Amazon order history is too long for one sync, so the next syncs read the rest",
 					"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 				}
 			}
@@ -467,7 +467,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.90",
+				"version": "0.2.89",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -794,7 +794,7 @@
 							"label": "Your Claude messages",
 							"detail": "Role, content, model, creation time, per-conversation ordering."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -1188,7 +1188,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.8",
+				"version": "0.4.6",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -1344,7 +1344,7 @@
 							"label": "Your Claude messages",
 							"detail": "Role, text content, parent message, create/update times and attachments for every message, including edited branches. Thinking and tool-call blocks are not included in the text. The model is the conversation's model at collection time (model_source says so), so it can be wrong for messages written before the model was switched."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -4010,7 +4010,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.39",
+				"version": "0.1.38",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -4049,7 +4049,7 @@
 							"label": "Your exported photos and videos",
 							"detail": "Filename, size, content hash, MIME type, file-modified timestamp, and (within the size cap) hydrated bytes for each file found in the Photos.app export directory. hydration_status/hydration_error explain when bytes are absent (oversized or unreadable) without dropping the record. EXIF/XMP fields (taken date, GPS, camera) are present in the schema but not populated in this cut — a bounded, explicit omission, not silently missing coverage."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -4450,7 +4450,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.38",
+				"version": "0.2.37",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -4609,7 +4609,7 @@
 							"label": "Your Chase transactions",
 							"detail": "Date, signed amount in cents, cleaned payee name, original memo, Chase-assigned transaction type (DEBIT/CREDIT/CHECK/XFER/PAYMENT/FEE/etc.), check number, and FITID (Chase's stable transaction identifier). Pending transactions are not included — QFX delivers posted transactions only."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -4968,13 +4968,12 @@
 					},
 					{
 						"name": "balances",
-						"required": true,
 						"description": "Point-in-time balance snapshots per account. One record per QFX response per account. Useful for reconstructing historical balances between statement dates.",
 						"display": {
 							"label": "Your Chase balance snapshots",
 							"detail": "Ledger and available balance per account, timestamped to the QFX response's balance-as-of date. Each run produces one snapshot per account; snapshots accumulate rather than replace, preserving the history."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -5067,7 +5066,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.40",
+				"version": "0.3.39",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -5207,7 +5206,7 @@
 							"label": "Your messages",
 							"detail": "Each message on the current branch of every conversation: role, content, model, create time, tool calls, citations, attachment IDs. Alt branches are not exported. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor; the filtered count is reported through PROGRESS."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -6693,7 +6692,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.45",
+				"version": "0.3.41",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6860,7 +6859,7 @@
 							"label": "Your Claude Code messages",
 							"detail": "Role (user/assistant), text content, timestamp, parent message (for threading), session reference, subagent id when the message came from a sidechain run."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -6967,7 +6966,7 @@
 							"label": "Claude Code events",
 							"detail": "System events attached to sessions: tool calls, hook outputs, file-history snapshots, permission-mode changes, and persisted tool-result files."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -7793,7 +7792,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.30",
+				"version": "0.3.25",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -7979,7 +7978,7 @@
 							"label": "Your Codex messages",
 							"detail": "Role (user/assistant), text content, timestamp, session reference. Reasoning traces are referenced but content is encrypted and not stored."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -8052,7 +8051,7 @@
 							"label": "Codex tool calls",
 							"detail": "Tool name, arguments, call_id, and output preview. Includes shell commands Codex ran and their results."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -11294,7 +11293,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.14",
+				"version": "0.7.13",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -12127,7 +12126,7 @@
 							"label": "Your recent activity",
 							"detail": "Event type, timestamp, and repository for each public activity event, limited to at most 300 events from the past 30 days."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -12432,7 +12431,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.38",
+				"version": "0.3.36",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -13155,7 +13154,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.40",
+				"version": "0.2.39",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13580,7 +13579,7 @@
 							"label": "The text of your emails",
 							"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your messages' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -13658,13 +13657,12 @@
 					},
 					{
 						"name": "attachments",
-						"required": true,
 						"description": "Attachment metadata and, when hydrated, a blob reference for the attachment file bytes.",
 						"display": {
 							"label": "Your attachments",
 							"detail": "Filename, content-type, size, inline/attached disposition, and hydration status. When `blob_ref` is granted, clients can fetch the actual attachment file bytes through the blob endpoint."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -13834,7 +13832,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.38",
+				"version": "0.1.37",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -14098,7 +14096,7 @@
 					"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
 					"calendar_list_malformed_page": "The list of Google calendars could not be read",
 					"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
-					"page_budget_deferred": "Part of your calendar history is not copied yet, and the rest will come on the next syncs"
+					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 				}
 			}
 		},
@@ -14360,7 +14358,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.32",
+				"version": "0.1.31",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -14449,7 +14447,7 @@
 							"label": "Your Google Maps location points",
 							"detail": "Timestamped latitude/longitude observations from Google Maps Timeline exports, including source format and activity hints when available."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -14539,7 +14537,7 @@
 							"label": "Your Google Maps visits and activities",
 							"detail": "Normalized Timeline visits, activities, and movement segments when the export provides semantic Timeline entries."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -14887,7 +14885,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.7",
+				"version": "0.1.6",
 				"display_name": "Google Messages (via gmcli)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14940,7 +14938,7 @@
 							"label": "Your Google Messages",
 							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -15035,7 +15033,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.38",
+				"version": "0.1.37",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -15072,13 +15070,12 @@
 				"streams": [
 					{
 						"name": "location_history",
-						"required": true,
 						"description": "Location history from Google Maps Timeline.",
 						"display": {
 							"label": "Your Google location history",
 							"detail": "Places you've been with timestamps, lat/lon, accuracy, activity type when available. Parsed from Google Takeout Records.json."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -15133,13 +15130,12 @@
 					},
 					{
 						"name": "youtube_watch_history",
-						"required": true,
 						"description": "YouTube watch history.",
 						"display": {
 							"label": "Your YouTube watch history",
 							"detail": "Videos watched with watch time, video URL, title, channel name."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -15193,13 +15189,12 @@
 					},
 					{
 						"name": "search_history",
-						"required": true,
 						"description": "Google search queries from My Activity. Only entries that are searches are imported; visited result pages, notification digests and other notices in the same Search activity file are left out.",
 						"display": {
 							"label": "Your Google search history",
 							"detail": "Search queries with timestamps and products (Search, Maps, Images, etc.). Pages you visited from results and Search notifications are not included."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -15252,7 +15247,7 @@
 							"label": "Your Google photos and videos",
 							"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from the Google Takeout Google Photos/ directory (Photos/ in older exports)."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -15377,7 +15372,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.35",
+				"version": "0.1.34",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15647,7 +15642,7 @@
 							"label": "Your GroupMe direct messages",
 							"detail": "Message ID, sender, text, creation timestamp, and attachments. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -15726,7 +15721,7 @@
 							"label": "Your GroupMe attachments",
 							"detail": "Filename, content type, size, and a blob reference when the attachment was retained."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -16810,7 +16805,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.36",
+				"version": "0.1.35",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16956,7 +16951,7 @@
 							"label": "Your iMessage attachments",
 							"detail": "Filename, MIME type, size, linked message/chat when detectable, and a blob reference when the local file was hydrated."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -18878,7 +18873,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.56",
+				"version": "0.4.55",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20280,7 +20275,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.41",
+				"version": "0.1.40",
 				"display_name": "Netflix Export",
 				"brand": {
 					"icon": "icon.svg",
@@ -20359,7 +20354,7 @@
 							"label": "Your Netflix viewing history",
 							"detail": "Titles watched, with date (day-only from the immediate export, full timestamp/device/duration from the full data export). watched_at_precision and source_schema say which source each record came from."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -23804,7 +23799,7 @@
 				},
 				"connector_key": "signal",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
-				"version": "0.1.5",
+				"version": "0.1.4",
 				"display_name": "Signal Desktop",
 				"brand": {
 					"icon": "icon.svg",
@@ -24016,7 +24011,7 @@
 							"label": "Your Signal attachments",
 							"detail": "Filename, MIME type, size, linked message when the join succeeds, and a blob reference when the local file was hydrated. Bytes are read only from inside sigtop's own decrypted export directory (a connector-controlled trusted root — canonicalized and verified before any read, rejecting `../` traversal and a symlink that escapes the root) since Signal Desktop encrypts attachment blobs at rest and only sigtop knows how to decrypt them. Optional: on a Signal Desktop schema older than version 1360 (no message_attachments table), attachment bytes still hydrate but message_id/content_type degrade to null/best-effort rather than the stream failing."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -24118,7 +24113,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.8",
+				"version": "0.7.5",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -24707,7 +24702,6 @@
 					},
 					{
 						"name": "messages",
-						"required": true,
 						"description": "All messages across visible channels. Thread structure preserved via thread_ts. Slack marks deletions with subtype='tombstone' so messages stream is effectively mutable despite the append-only semantic class.",
 						"display": {
 							"label": "Your Slack messages",
@@ -24773,12 +24767,6 @@
 								"text": {
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
-								},
-								"display_text": {
-									"type": ["string", "null"],
-									"maxLength": 4000,
-									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
-									"x_pdpp_role": "secondary"
 								},
 								"edited_ts": {
 									"type": ["string", "null"]
@@ -24855,13 +24843,8 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": [
-									"text",
-									"display_text",
-									"subtype",
-									"metadata_event_type"
-								],
-								"semantic_fields": ["text", "display_text"]
+								"lexical_fields": ["text", "subtype", "metadata_event_type"],
+								"semantic_fields": ["text"]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"],
@@ -25656,7 +25639,11 @@
 					}
 				],
 				"reason_display_messages": {
-					"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it"
+					"channel_history_never_requested": "Some channels you're in have never been collected at all, because the archive stopped before reaching them",
+					"channel_history_not_finalized": "Some channels you're in have unproven history, so their messages may be incomplete",
+					"channel_history_out_of_member_scope": "Some public channels weren't collected because you're not a member of them. Set the Slack option MEMBER_ONLY to false to collect every channel your workspace lists, including ones you've left and ones that are archived",
+					"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it",
+					"source_partition_missing": "Some previously seen Slack channels are missing from this export, so message coverage is incomplete"
 				},
 				"options_schema": {
 					"type": "object",
@@ -25724,7 +25711,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.24",
+				"version": "0.1.25",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -25760,7 +25747,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection calls the Slack Web API from the owner's own signed-in app.slack.com session, the way the web client does. A live session refreshes without a prompt; the first run and an expired session need the owner to sign in through the browser handoff. Calls are paced and retried on Slack's rate-limit answers. A conversation's first read covers the lookback window; a later read starts from its own checkpoint without a default catch-up limit (SLACK_MAX_BACKFILL_DAYS=0). An owner may choose a positive max-backfill window; workspace retention limits what Slack can serve."
+						"rationale": "Collection reads Slack through the owner's own signed-in browser session, the way the Slack web client does."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -25844,7 +25831,7 @@
 						"compaction_class_note": "num_members is a point-in-time sample carried on this record; retained history is never compactable.",
 						"display": {
 							"label": "Your Slack channels",
-							"detail": "Channel name, type flags (is_im/is_mpim/is_private/is_shared/is_archived), creator, topic and purpose (with last-set time), created-at. Only conversations you are a member of."
+							"detail": "The channels and direct messages you belong to, with their names, topics and who created them."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -26138,7 +26125,7 @@
 					},
 					{
 						"name": "messages",
-						"description": "Messages in the conversations you belong to, read from the same Web API the Slack web client uses: the lookback window on a conversation's first read, then everything since its checkpoint. Thread replies are read for every thread that got a reply in that time, including replies to older parents. Thread structure preserved via thread_ts.",
+						"description": "Messages in the conversations you belong to, read from the same Web API the Slack web client uses: its full history on a conversation's first read, as far back as Slack serves it, then everything since its checkpoint. Thread replies are read for every thread that got a reply in that time, including replies to older parents. Thread structure preserved via thread_ts.",
 						"display": {
 							"label": "Your Slack messages",
 							"detail": "Channel, author, timestamp, text, thread parent, reply count + reply_user_ids (who replied), edited-at, client_msg_id (dedup), subtype (joins/leaves/bot/tombstone), pinned status, block-kit metadata."
@@ -26203,12 +26190,6 @@
 								"text": {
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
-								},
-								"display_text": {
-									"type": ["string", "null"],
-									"maxLength": 4000,
-									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
-									"x_pdpp_role": "secondary"
 								},
 								"edited_ts": {
 									"type": ["string", "null"]
@@ -26285,13 +26266,8 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": [
-									"text",
-									"display_text",
-									"subtype",
-									"metadata_event_type"
-								],
-								"semantic_fields": ["text", "display_text"]
+								"lexical_fields": ["text", "subtype", "metadata_event_type"],
+								"semantic_fields": ["text"]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"],
@@ -26931,7 +26907,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.75",
+				"version": "0.1.73",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -27410,9 +27386,9 @@
 				},
 				"reason_display_messages": {
 					"spotify_browser_stage1_deferred": "Spotify has deferred this stream in the current browser connector version. Other supported Spotify streams can still sync.",
-					"spotify_library_rows_unsupported": "Some Spotify library entries, such as folders that could not be opened or entry types this connector does not read yet, were skipped. Playlists inside them may be missing.",
+					"spotify_library_rows_unsupported": "Some Spotify library entries, such as folders or entry types this connector does not read yet, were skipped. Playlists inside them may be missing.",
 					"spotify_playlist_rows_unsupported": "Some playlist entries are a type this connector does not read yet, so they were skipped. The rest of each playlist was read.",
-					"spotify_ranked_list_incomplete": "Spotify did not return this whole ranking. The entries it returned were saved.",
+					"spotify_ranked_list_capped": "Spotify ranking output is limited to at most 100 rows per time window and does not represent a full inventory.",
 					"spotify_recent_context_boundary_unverified": "Spotify did not provide a request-bound terminal boundary; no checkpoint was saved.",
 					"spotify_recently_played_unavailable": "Spotify did not return your recently played list this time, so it was not exported. Try again later.",
 					"spotify_source_row_unavailable": "Spotify returned a row with unavailable mapped fields; the whole row was withheld.",
@@ -29017,7 +28993,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.35",
+				"version": "0.1.34",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -29048,13 +29024,12 @@
 				"streams": [
 					{
 						"name": "tweets",
-						"required": true,
 						"description": "Tweets (posts) authored by the user.",
 						"display": {
 							"label": "Your tweets",
 							"detail": "Tweet text, timestamps, reply/retweet/quote relationships, media counts."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -29121,13 +29096,12 @@
 					},
 					{
 						"name": "direct_messages",
-						"required": true,
 						"description": "Direct messages to/from the user.",
 						"display": {
 							"label": "Your DMs",
 							"detail": "Sender, recipient, timestamp, text per DM."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -30507,7 +30481,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.39",
+				"version": "0.2.38",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30717,13 +30691,12 @@
 					},
 					{
 						"name": "attachments",
-						"required": true,
 						"description": "Media files included in WhatsApp chat export zip files.",
 						"display": {
 							"label": "Your WhatsApp media attachments",
 							"detail": "Filename, MIME type, size, linked chat/message when detectable, and a blob reference when the media file was retained."
 						},
-						"semantics": "mutable_state",
+						"semantics": "append_only",
 						"schema": {
 							"type": "object",
 							"properties": {
