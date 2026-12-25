@@ -561,6 +561,63 @@ test("wiring: runCreditCardBillingStream emits DETAIL_GAP_RECOVERED for a card t
 	});
 });
 
+test("wiring: a card page without billing details stores nothing over the details stored before and leaves the card's gap open", async () => {
+	await withFastTimers(async () => {
+		const [shown, bare] = ["CC1", "CC2"].map((id) =>
+			makeCard({
+				account_id_raw: id,
+				account_url: `/my/credit-card?accountId=${id}`,
+			}),
+		) as [DashboardAccount, DashboardAccount];
+		const { page, billingByUrl } = makeCreditCardPage();
+		billingByUrl[`https://www.usaa.com${shown.account_url}`] = {
+			"Credit Limit": "$1,000.00",
+		};
+		billingByUrl[`https://www.usaa.com${bare.account_url}`] = {
+			"Customer Service": "Open all day",
+		};
+		const run = makeHarness();
+		run.deps.servedCreditCardGaps = buildServedCreditCardGapLookups([
+			servedCreditCardGap(
+				"credit_card_billing",
+				"usaa.credit_card_billing",
+				"CC2",
+				"gap_billing_2",
+			),
+		]);
+		await runCreditCardBillingStream(
+			run.deps,
+			FAKE_CONTEXT,
+			page,
+			NEVER_CALLED_SEND_INTERACTION,
+			[shown, bare],
+			freshRunState(),
+			{
+				emitEntity: true,
+				emitStats: true,
+				fingerprintCursor: openFingerprintCursor(undefined, {
+					excludeFromFingerprint: ["fetched_at"],
+				}),
+				observedOn: "2026-06-01",
+			},
+		);
+
+		assert.deepEqual(
+			run.emitted.map((e) => (e.data as { id: string }).id),
+			["CC1", "CC1:2026-06-01"],
+		);
+		for (const stream of ["credit_card_billing", "credit_card_billing_stats"]) {
+			assert.deepEqual(
+				gapsFor(run.messages, stream).map((gap) => gap.record_key),
+				["CC2"],
+			);
+			assert.deepEqual(recoveriesFor(run.messages, stream), []);
+			assert.equal(coverageFor(run.messages, stream)?.considered, 2);
+			assert.equal(coverageFor(run.messages, stream)?.covered, 1);
+		}
+	});
+});
+
 test("wiring: runCreditCardBillingStream does NOT recover a gap for a card the runtime did not serve one for", async () => {
 	await withFastTimers(async () => {
 		const cc1 = makeCard({

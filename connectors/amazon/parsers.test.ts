@@ -286,6 +286,38 @@ test("countOrderCardsWithoutOrderId: counts a card with no .yohtmlc-order-id tha
 	assert.equal(countOrderCardsWithoutOrderId(html), 1);
 });
 
+test("order cards: a product row in the card style is not an order, and a nested card is one order", () => {
+	const page = (cards: string): string =>
+		`<!doctype html><html><body><div id="ordersContainer">${cards}</div></body></html>`;
+	const buyAgain =
+		'<div class="order-card"><h2>Buy it again</h2><a href="/dp/B000000001">Widget</a></div>';
+	assert.equal(
+		countOrderCardsWithoutOrderId(page(NORMAL_CARD_HTML + buyAgain)),
+		0,
+	);
+	const nested = page(`<div class="order-card">${NORMAL_CARD_HTML}</div>`);
+	assert.equal(parseOrdersListDom(nested).length, 1);
+	assert.equal(countOrderCardsWithoutOrderId(nested), 0);
+	const second = NORMAL_CARD_HTML.replaceAll(
+		"114-0000000-0000000",
+		"111-0000000-0000002",
+	);
+	const unreadable =
+		'<div class="order-card" data-csa-c-slot-id="amzn1.yourorders.order-card.2"></div>';
+	const group = page(
+		`<div class="js-order-card">${NORMAL_CARD_HTML}<div class="order-card">${second}</div>${unreadable}</div>`,
+	);
+	assert.deepEqual(
+		parseOrdersListDom(group).map((order) => order.orderId),
+		["114-0000000-0000000", "111-0000000-0000002"],
+	);
+	assert.equal(countOrderCardsWithoutOrderId(group), 1);
+	// A card whose content did not load still carries the order marker.
+	const notLoaded =
+		'<div class="order-card" data-csa-c-slot-id="amzn1.yourorders.order-card.1"></div>';
+	assert.equal(countOrderCardsWithoutOrderId(page(notLoaded)), 1);
+});
+
 test("parseOrdersListDom: local real fixture parses ≥5 orders with ids + dates", {
 	skip: !existsSync(LOCAL_RAW_DIR),
 }, () => {
@@ -600,6 +632,36 @@ test("parseOrderDetailDom: fopo Whole Foods detail fixture parses alternate deta
 	assert.equal(counted.line_total_cents, 600);
 	assert.equal(counted.quantity, 2);
 });
+
+for (const linked of [false, true]) {
+	test(`fopo distinguishes real quantity from Qty in ${linked ? "a linked title" : "an unlinked title"}`, () => {
+		const base = readFixture("order-detail-fopo-minimal.html");
+		const title = "Qty: 12 Bulk Peaches";
+		const label = `<span class="a-size-small">${title}</span>`;
+		const itemTitle = linked ? `<a href="/dp/B02FOPO002">${label}</a>` : label;
+		const html = base
+			.replace(
+				'<span class="a-size-small">Fictional Bulk Peaches</span>',
+				itemTitle,
+			)
+			.replace(
+				/(<div class="a-column a-span2 a-span-last">\s*<div class="a-section a-text-right">\s*<span class="a-size-small">\$6\.00<\/span>)/,
+				'</div><div class="a-row a-spacing-none">$1',
+			)
+			.replace(
+				'<span class="a-size-small">Qty: 2</span>',
+				'<span class="a-size-small">Package says Qty: 12</span></div><div class="a-row a-spacing-none"><span class="a-size-small">Qty: 2</span>',
+			);
+		assert.notEqual(html, base);
+		const item = parseOrderDetailDom(html)?.items.find(
+			(value) => value.name === title,
+		);
+		assert.ok(item);
+		assert.equal(item.quantity, 2);
+		assert.equal(item.unit_price, "$3.00");
+		assert.equal(item.line_total, "$6.00");
+	});
+}
 
 test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate detail shape", () => {
 	const html = readFixture("order-detail-ufpo-minimal.html");
@@ -1303,6 +1365,30 @@ test("Japanese store: a counted line divides in whole yen and refuses an inexact
 	const odd = parseOrderDetailDom(ufpo("￥1,235"), store)?.items[1];
 	assert.equal(odd?.unit_price, null, "1235 yen does not split between two");
 	assert.equal(itemRecord(odd as DetailItem).line_total_cents, 1235);
+});
+
+test("an order of more than 100,000 yen or rupees is stored", () => {
+	for (const [total, cents] of [
+		["￥128,000", 12_800_000],
+		["₹1,50,000.00", 15_000_000],
+	] as const) {
+		const order = buildOrderRecord(
+			makeListOrder({ orderTotal: total }),
+			null,
+			"2024-01-15",
+			"2024-01-20T00:00:00Z",
+		);
+		assert.equal(order.order_total_cents, cents);
+		const checked = validateRecord("orders", { ...order });
+		assert.equal(checked.ok, true, JSON.stringify(checked));
+	}
+	const item = firstItem(
+		regularDetailWithPrice("₹1,50,000.00 ₹1,50,000.00"),
+		storeNamed("amazon.in"),
+	);
+	assert.equal(itemRecord(item).unit_price_cents, 15_000_000);
+	const checked = validateRecord("order_items", { ...itemRecord(item) });
+	assert.equal(checked.ok, true, JSON.stringify(checked));
 });
 
 test("a price in a currency the store does not use leaves the currency and its minor units unknown", () => {

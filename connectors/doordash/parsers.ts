@@ -6,6 +6,7 @@
 // browser lifecycle, and orchestration live in index.ts.
 
 import type {
+	DoorDashItemExtra,
 	DoorDashMonetaryFields,
 	DoorDashOrderItem,
 	DoorDashOrderNode,
@@ -103,6 +104,42 @@ export function orderId(node: DoorDashOrderNode): string | null {
 	return typeof id === "string" && id.trim().length > 0 ? id : null;
 }
 
+/** The items of every cart in the order. `unread` is true when the order, or
+ *  one of its carts, came without an item list. Such an order gives no items:
+ *  item ids count across the carts, so the items of the readable carts would
+ *  take the ids, and overwrite the stored records, of others. */
+export function orderItems(node: DoorDashOrderNode): {
+	items: DoorDashOrderItem[];
+	unread: boolean;
+} {
+	const carts = Array.isArray(node.orders)
+		? node.orders.map((cart) => cart?.items)
+		: [node.orderItems];
+	const read = carts.filter((items) => Array.isArray(items));
+	const items = read.flat();
+	const unread = read.length < carts.length || items.length === 0;
+	return { items: unread ? [] : items, unread };
+}
+
+const CURRENCY_RE = /^[A-Z]{3}$/;
+
+function orderCurrency(node: DoorDashOrderNode): string | null {
+	const currency = node.totalCharged?.currency ?? node.grandTotal?.currency;
+	return currency && CURRENCY_RE.test(currency) ? currency : null;
+}
+
+function orderStatus(node: DoorDashOrderNode): string | null {
+	if (node.deliveryStatus) return node.deliveryStatus;
+	if (node.cancelledAt) return "cancelled";
+	return node.fulfilledAt ? "fulfilled" : null;
+}
+
+function paymentMethod(card: DoorDashOrderNode["paymentCard"]): string | null {
+	return card?.type && card.last4
+		? `${card.type} ending in ${card.last4}`
+		: null;
+}
+
 // ─── Record builders ────────────────────────────────────────────────────
 
 export function orderRecord(node: DoorDashOrderNode): OrderRecord | null {
@@ -110,14 +147,12 @@ export function orderRecord(node: DoorDashOrderNode): OrderRecord | null {
 	if (!id) {
 		return null;
 	}
-	const itemCount = Array.isArray(node.orderItems)
-		? node.orderItems.length
-		: null;
+	const { items, unread } = orderItems(node);
 	return {
 		id,
 		order_date: normalizeOrderDate(node.createdAt),
 		restaurant_name: restaurantName(node.store),
-		status: node.deliveryStatus ?? null,
+		status: orderStatus(node),
 		subtotal_cents: centsFromMonetary(node.subtotal),
 		tax_cents: centsFromMonetary(node.tax),
 		tip_cents: centsFromMonetary(node.tip),
@@ -126,19 +161,28 @@ export function orderRecord(node: DoorDashOrderNode): OrderRecord | null {
 		total_cents:
 			centsFromMonetary(node.totalCharged) ??
 			centsFromMonetary(node.grandTotal),
+		currency: orderCurrency(node),
 		delivery_address: deliveryAddressText(node.deliveryAddress),
-		// DoorDash's consumer order GraphQL does not expose a payment-instrument
-		// summary on the orders-with-details response the legacy scraper
-		// observed (it only ever captured a display total). Never fabricate
-		// one; null is the honest "not present on this response" signal.
-		payment_method_summary: null,
-		item_count: itemCount,
+		payment_method_summary: paymentMethod(node.paymentCard),
+		item_count: unread ? null : items.length,
 	};
 }
 
-function itemName(item: DoorDashOrderItem): string | null {
-	const name = item.name;
+function itemName(item: DoorDashOrderItem | null): string | null {
+	const name = item?.name;
 	return typeof name === "string" && name.trim().length > 0 ? name : null;
+}
+
+/** Names of the options chosen for an item, including options of options. */
+function chosenOptions(
+	extras: DoorDashItemExtra[] | null | undefined,
+): string[] {
+	return (extras ?? []).flatMap((extra) =>
+		(extra?.orderItemExtraOptions ?? []).flatMap((option) => [
+			...(option?.name ? [option.name] : []),
+			...chosenOptions(option?.orderItemExtras),
+		]),
+	);
 }
 
 /**
@@ -153,6 +197,7 @@ function itemName(item: DoorDashOrderItem): string | null {
 export function orderItemRecords(
 	parentOrderId: string,
 	items: readonly DoorDashOrderItem[] | null | undefined,
+	currency: string | null = null,
 ): OrderItemRecord[] {
 	if (!items) {
 		return [];
@@ -173,13 +218,9 @@ export function orderItemRecords(
 			order_id: parentOrderId,
 			name,
 			quantity,
-			unit_price_cents: centsFromMonetary(item.price ?? null),
-			// DoorDash's orderItems response shape observed by the legacy
-			// scraper carries no modifier/customization sub-array — only
-			// name/quantity/price. There is nothing to populate honestly here;
-			// an empty array (not null) matches the manifest's plain `array`
-			// schema type.
-			customizations: [],
+			unit_price_cents: centsFromMonetary(item.originalItemPrice ?? item.price),
+			currency,
+			customizations: chosenOptions(item.orderItemExtras),
 		});
 	});
 	return out;
@@ -226,15 +267,27 @@ function looksLikeOrderList(
 export type ParsedDoorDashOrders = DoorDashOrderNode[] & {
 	readonly rawLength: number;
 	readonly invalidMembers: number;
+	/** A list of orders was identified, even if it contributed no new orders. */
+	readonly recognized: boolean;
+	/** True only when the response carried an explicit empty orders list:
+	 * DoorDash's own end-of-history signal, distinct from a missing or
+	 * unparseable list. */
+	readonly explicitEmpty: boolean;
 };
 
-function withOrderCounts(rows: readonly unknown[]): ParsedDoorDashOrders {
+function withOrderCounts(
+	rows: readonly unknown[],
+	explicitEmpty = false,
+	recognized = true,
+): ParsedDoorDashOrders {
 	const orders = rows.filter(
 		(row): row is DoorDashOrderNode => isRecord(row) && orderId(row) !== null,
 	);
 	return Object.defineProperties(orders, {
 		rawLength: { value: rows.length },
 		invalidMembers: { value: rows.length - orders.length },
+		explicitEmpty: { value: explicitEmpty },
+		recognized: { value: recognized },
 	}) as ParsedDoorDashOrders;
 }
 
@@ -247,8 +300,15 @@ export function findOrderNodesInResponse(
 	const matched = findOrderList(body, depth, recoverLaterSibling, (rows) => {
 		fallback ??= rows;
 	});
-	return matched ?? (fallback ? withOrderCounts(fallback) : null);
+	return (
+		matched ??
+		(fallback ? withOrderCounts(fallback, fallback.length === 0) : null)
+	);
 }
+
+/** Names under which an order list with no order-like entry, such as the
+ *  empty page that ends the history, is still known to be the order list. */
+const ORDER_LIST_KEYS = new Set(["getConsumerOrdersWithDetails", "orders"]);
 
 function findOrderList(
 	body: unknown,
@@ -288,7 +348,7 @@ function findOrderList(
 		}
 		for (const key of Object.keys(body)) {
 			const value = body[key];
-			if (key === "orders" && Array.isArray(value) && value.length > 0) {
+			if (ORDER_LIST_KEYS.has(key) && Array.isArray(value)) {
 				noteFallback(value);
 			}
 			const found = findOrderList(
@@ -306,9 +366,8 @@ function findOrderList(
 }
 
 /** Parse one `getConsumerOrdersWithDetails`-shaped GraphQL response body
- *  into order nodes. Returns `[]` (not null) when nothing matches, so
- *  callers can distinguish "fetched, zero orders" from "response shape
- *  didn't parse" only via the raw body they still hold. */
+ *  into order nodes. An unmatched response is an unrecognized empty array,
+ *  not an explicit empty orders page. */
 export function parseOrdersResponse(
 	body: unknown,
 	recoverLaterSibling = false,
@@ -316,6 +375,6 @@ export function parseOrdersResponse(
 	const data = isRecord(body) && "data" in body ? body.data : body;
 	return (
 		findOrderNodesInResponse(data, 0, recoverLaterSibling) ??
-		withOrderCounts([])
+		withOrderCounts([], false, false)
 	);
 }

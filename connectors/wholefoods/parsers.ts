@@ -366,14 +366,19 @@ export function hasOrderDetailEvidence(html: string): boolean {
 	return renderedFirst(document, ORDER_DETAIL_EVIDENCE_SELECTOR) !== null;
 }
 
-/** True when the order-detail page renders Amazon's own cancellation marker
- *  as a visible element (a marker inside a script string, or one the markup
- *  hides, does not count). A cancelled order never renders an item grid, so it
- *  is the only page where zero item rows is the source's statement and not a
- *  missing render. */
+// The same statement the Amazon connector requires.
+const CANCELLED_RE = /^(?:this|your) order has been cancelled[.!]?$/i;
+
+/** True when the order-detail page shows Amazon's own statement that the whole
+ *  order is cancelled (text inside a script string, or text the markup hides,
+ *  does not count). The element alone proves nothing: ordinary orders carry it
+ *  empty. A cancelled order never renders an item grid, so it is the only page
+ *  where zero item rows is the source's statement and not a missing render. */
 export function isCancelledOrderDetail(html: string): boolean {
 	const { document } = parseHTML(html);
-	return renderedFirst(document, '[data-component="cancelled"]') !== null;
+	return renderedAll(document, '[data-component="cancelled"]').some((el) =>
+		CANCELLED_RE.test(renderedTextOf(el).replace(WHITESPACE_RE, " ").trim()),
+	);
 }
 
 /** Units on an order detail, comparable to the search page's row count: a
@@ -459,6 +464,8 @@ const EMPTY_ORDERS_TEXT_RE =
 const EMPTY_STATE_SCOPE_SELECTOR =
 	".num-orders, .hzsearch-results-summary, .your-orders-content-container, #ordersContainer";
 const EMPTY_STATE_ELEMENT_SELECTOR = '#no-orders, [class*="no-orders" i]';
+const SEARCH_RESULTS_SELECTOR = ".hzsearch-content-container";
+const STATED_ORDER_TOTAL_RE = /^\s*(\d[\d,]*)\s+orders?\s+matching\b/i;
 
 const HIDDEN_STYLE_RE = /display\s*:\s*none|visibility\s*:\s*hidden/i;
 // Amazon's own hiding classes.
@@ -575,11 +582,19 @@ export function mergeProductIds(
  * link with the order id. Callers dedupe across pages by `orderId`.
  */
 export function parseOrderSearchPageDom(html: string): {
+	/** Amazon's order count of one period ("0 orders placed in ..."). */
+	countsOnePeriod: boolean;
 	hasNextPage: boolean;
 	isLastPage: boolean;
+	/** Amazon marks its own results as still loading. */
+	loading: boolean;
 	rowSignature: string;
 	selectedPage: number | null;
+	/** Amazon's "N orders matching ..." line: the orders in the whole search. */
+	statedOrderTotal: number | null;
 	stubs: OrderStub[];
+	/** Result rows whose order number could not be read. */
+	unreadableRows: number;
 } {
 	const { document } = parseHTML(html);
 	const seen = new Set<string>();
@@ -588,6 +603,7 @@ export function parseOrderSearchPageDom(html: string): {
 	// large order's rows continue across several pages, so a page with no new
 	// order id is normal. Repetition is detected on the row signature instead.
 	const rowKeys: string[] = [];
+	let unreadableRows = 0;
 	for (const grid of renderedAll(document, ".a-fixed-left-grid")) {
 		const link = renderedFirst<HTMLAnchorElement>(
 			grid,
@@ -596,6 +612,8 @@ export function parseOrderSearchPageDom(html: string): {
 		const href = link?.getAttribute("href") ?? "";
 		const orderId = ORDER_ID_FROM_HREF_RE.exec(href)?.[1];
 		if (!orderId) {
+			// Amazon also uses this grid outside its search results.
+			if (link || grid.closest(SEARCH_RESULTS_SELECTOR)) unreadableRows += 1;
 			continue;
 		}
 		const rowHrefs = [
@@ -653,12 +671,24 @@ export function parseOrderSearchPageDom(html: string): {
 		renderedFirst(document, "ul.a-pagination li.a-selected"),
 	);
 	const selectedPage = /^\d+$/.test(selectedText) ? Number(selectedText) : null;
+	const statedTotal = STATED_ORDER_TOTAL_RE.exec(
+		textOf(renderedFirst(document, ".hzsearch-results-summary")),
+	)?.[1];
+	const resultParts = `${SEARCH_RESULTS_SELECTOR}, ${EMPTY_STATE_SCOPE_SELECTOR}, ${EMPTY_STATE_ELEMENT_SELECTOR}, .a-fixed-left-grid, ul.a-pagination`;
 	return {
+		countsOnePeriod: renderedFirst(document, ".num-orders") !== null,
 		hasNextPage,
 		isLastPage,
+		loading: renderedAll(document, '[aria-busy="true"]').some(
+			(el) => el.closest(resultParts) ?? el.querySelector(resultParts),
+		),
 		rowSignature: rowKeys.join("\n"),
 		selectedPage,
+		statedOrderTotal: statedTotal
+			? Number(statedTotal.replaceAll(",", ""))
+			: null,
 		stubs,
+		unreadableRows,
 	};
 }
 

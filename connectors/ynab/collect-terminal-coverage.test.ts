@@ -31,6 +31,7 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
 	type CoverageProofStrategy,
@@ -156,6 +157,9 @@ function fakeRequest(budgets: readonly BudgetFixture[]): {
 			options?.knowledge,
 		]);
 
+		if (path === "/user") {
+			return Promise.resolve({ data: { user: { id: "user-1" } } } as T);
+		}
 		if (path === "/budgets") {
 			return Promise.resolve({
 				data: { budgets: budgets.map((b) => budgetSummary(b.id)) },
@@ -1045,13 +1049,12 @@ test("ynabCollect: a run on an established (many-runs-old) connection still prov
 // call is a full walk, an id genuinely missing this run MUST be dropped from
 // `newState.accounts[budgetId].fingerprints`, or a future re-creation of the
 // same id would silently no-op against the stale fingerprint instead of
-// re-emitting. `collectAccounts` calls `entityCursor.dropUnseenIds()` right
-// before serializing `fingerprints` into STATE — this test proves that call
-// is load-bearing by asserting the deleted account's fingerprint is actually
-// gone from the second run's committed cursor, not just that the record
-// wasn't re-emitted.
+// re-emitting. One list can be wrong, so `settleMissing` prunes it only once it
+// was missing for 7 days and in three saved runs — this test asserts the
+// deleted account's fingerprint is then actually gone from the committed
+// cursor, not just that the record wasn't re-emitted.
 
-test("ynabCollect: an account present in run 1 and absent from run 2's full list is pruned from committed accounts STATE", async () => {
+test("ynabCollect: an account missing for 7 days and three runs is pruned from committed accounts STATE", async () => {
 	const runOneFixtures: BudgetFixture[] = [
 		{ id: BUDGET_A, accounts: [account(ACCOUNT_1), account(ACCOUNT_2)] },
 	];
@@ -1108,8 +1111,36 @@ test("ynabCollect: an account present in run 1 and absent from run 2's full list
 		"ACCOUNT_1 is still present this run, so its fingerprint must survive into committed STATE",
 	);
 	assert.ok(
-		!(ACCOUNT_2 in secondFingerprints),
-		"ACCOUNT_2 was absent from run 2's full list — dropUnseenIds must remove its fingerprint from committed STATE, or a future re-creation of ACCOUNT_2 would silently no-op against the stale entry",
+		ACCOUNT_2 in secondFingerprints,
+		"one list without ACCOUNT_2 is not proof of deletion, so run 2 keeps its fingerprint",
+	);
+
+	const { request: requestThree } = fakeRequest(runTwoFixtures);
+	// The position after three runs without ACCOUNT_2, the first one long ago.
+	const third = makeCtx(["accounts"], {
+		accounts: {
+			[BUDGET_A]: {
+				...secondCursor[BUDGET_A],
+				missed: { [ACCOUNT_2]: ["2026-08-01", "2026-08-03", "2026-08-05"] },
+			},
+		},
+	});
+	await ynabCollect(third.ctx, requestThree);
+	const thirdStateMsg = third.messages.find(
+		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+			m.type === "STATE" && m.stream === "accounts",
+	);
+	assert.ok(thirdStateMsg, "the last run commits an accounts STATE cursor");
+	const thirdFingerprints =
+		(
+			thirdStateMsg.cursor as Record<
+				string,
+				{ fingerprints?: Record<string, string> }
+			>
+		)[BUDGET_A]?.fingerprints ?? {};
+	assert.ok(
+		!(ACCOUNT_2 in thirdFingerprints),
+		"the list after that wait removes ACCOUNT_2's fingerprint, or a re-created ACCOUNT_2 would silently no-op against the stale entry",
 	);
 
 	const secondCov = coverageFor(second.messages, "accounts");
@@ -1130,6 +1161,114 @@ test("ynabCollect: an account present in run 1 and absent from run 2's full list
 // only the `request` boundary faked; this file intentionally keeps their
 // count to the minimum the distinct scenarios (fresh/zero/malformed/
 // incremental) require.
+
+test("money rows keep their milliunits and receive only their own budget's ISO currency", async () => {
+	const fixture = (stream: string): Record<string, unknown> =>
+		JSON.parse(
+			readFileSync(
+				new URL(
+					"./fixtures/scrubbed/pilot-real-shape/records/" + stream + ".jsonl",
+					import.meta.url,
+				),
+				"utf8",
+			)
+				.trim()
+				.split("\n")[0]!,
+		);
+	const exportedTransaction = fixture("transactions");
+	const exportedAccount = {
+		...fixture("accounts"),
+		...fixture("account_stats"),
+		id: ACCOUNT_1,
+	};
+	const exportedCategory = fixture("categories");
+	const exportedScheduled = fixture("scheduled_transactions");
+	const streams = [
+		"accounts",
+		"account_stats",
+		"categories",
+		"transactions",
+		"scheduled_transactions",
+	];
+	const { ctx, emitted } = makeCtx(streams);
+	const budgetCurrencies = new Map([
+		[BUDGET_A, "CAD"],
+		[BUDGET_B, "EUR"],
+		[PAYEE_1, undefined],
+	]);
+	const request = <T>(path: string): Promise<T> => {
+		if (path === "/budgets") {
+			return Promise.resolve({
+				data: {
+					budgets: [...budgetCurrencies].map(([id, iso_code]) => ({
+						...budgetSummary(id),
+						...(iso_code ? { currency_format: { iso_code } } : {}),
+					})),
+				},
+			} as T);
+		}
+		const [, budgetId, resource] =
+			path.match(/^\/budgets\/([^/]+)\/(.+)$/) ?? [];
+		assert.ok(budgetId && budgetCurrencies.has(budgetId), path);
+		// The provider's own currency on a split must never survive: the budget decides.
+		const split = [
+			{
+				id: PAYEE_LOC_1,
+				amount: -1_000,
+				memo: "split",
+				currency_iso_code: "GBP",
+			},
+		];
+		const byResource: Record<string, unknown> = {
+			accounts: [exportedAccount],
+			category_groups: [
+				{
+					id: ACCOUNT_2,
+					name: "Everyday",
+					hidden: false,
+					deleted: false,
+					categories: [exportedCategory],
+				},
+			],
+			scheduled_transactions: [
+				{ ...exportedScheduled, id: SCHEDULED_1, subtransactions: split },
+			],
+			transactions: [{ ...exportedTransaction, subtransactions: split }],
+		};
+		const key = resource === "categories" ? "category_groups" : resource;
+		assert.ok(key && Object.hasOwn(byResource, key), path);
+		return Promise.resolve({
+			data: { [key]: byResource[key], server_knowledge: 1 },
+		} as T);
+	};
+	await ynabCollect(ctx, request);
+	for (const stream of streams) {
+		const records = emitted.filter((entry) => entry.stream === stream);
+		assert.equal(records.length, 3, stream);
+		for (const { data } of records) {
+			const code = budgetCurrencies.get(String(data.budget_id));
+			assert.equal(data.currency_iso_code, code, stream);
+			if (code === undefined)
+				assert.equal(Object.hasOwn(data, "currency_iso_code"), false);
+			if (stream !== "transactions" && stream !== "scheduled_transactions")
+				continue;
+			assert.equal(
+				data.amount,
+				stream === "transactions"
+					? exportedTransaction.amount
+					: exportedScheduled.amount,
+			);
+			assert.deepEqual(data.subtransactions, [
+				{
+					id: PAYEE_LOC_1,
+					amount: -1_000,
+					memo: "split",
+					...(code === undefined ? {} : { currency_iso_code: code }),
+				},
+			]);
+		}
+	}
+});
 
 const TXN_PATH = `/budgets/${BUDGET_A}/transactions`;
 const ORDINARY_TXN = "66666666-6666-4666-8666-666666666666";
@@ -1262,7 +1401,10 @@ test("YNAB existing cursor fills old history once, with delta taking precedence"
 		return { data: { transactions: rows, server_knowledge: 50 } };
 	});
 	await ynabCollect(run.ctx, request);
-	assert.deepEqual(calls, [{ sinceDate: "1900-01-01" }, { knowledge: 40 }]);
+	assert.deepEqual(calls, [
+		{ sinceDate: "1900-01-01" },
+		{ knowledge: 40, sinceDate: F },
+	]);
 	assert.deepEqual(
 		run.emitted.map(({ data }) => [data.id, data.amount]),
 		[
@@ -1283,7 +1425,7 @@ test("YNAB existing cursor fills old history once, with delta taking precedence"
 			.ctx,
 		request,
 	);
-	assert.deepEqual(calls, [{ knowledge: 50 }]);
+	assert.deepEqual(calls, [{ knowledge: 50, sinceDate: F }]);
 });
 
 test("YNAB failed history backfill leaves its marker unset without blocking the delta", async () => {
@@ -1355,9 +1497,9 @@ test("YNAB confirms both rows by detail when the candidate queue is small", asyn
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate, knowledge }) => {
-				calls.push(sinceDate ?? knowledge);
-				return sinceDate
+			({ knowledge, sinceDate }) => {
+				calls.push(knowledge ?? sinceDate);
+				return knowledge === undefined
 					? txnWindow([{ ...pair(S, H), amount: -1234 }], 51)
 					: txnWindow([pair(), pair(S, H)]);
 			},
@@ -1400,8 +1542,8 @@ test("YNAB drains 62 hidden current rows across two syncs without holding the cu
 	);
 	const reads: string[] = [];
 	const req = txnRequest(
-		({ sinceDate, knowledge }) =>
-			sinceDate
+		({ knowledge }) =>
+			knowledge === undefined
 				? txnWindow([], 61)
 				: knowledge === 40
 					? txnWindow(ids.map((id) => pair(id)))
@@ -1434,8 +1576,8 @@ test("YNAB keeps failed and malformed detail rows queued and counts them as unco
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate }) =>
-				sinceDate
+			({ knowledge }) =>
+				knowledge === undefined
 					? txnWindow([])
 					: txnWindow([pair(), pair(S, H), txn(ORDINARY_TXN)]),
 			(id) => {
@@ -1452,13 +1594,56 @@ test("YNAB keeps failed and malformed detail rows queued and counts them as unco
 	assert.equal(coverage?.covered, 1);
 });
 
+test("YNAB: a transaction that stays unreadable is asked for in each sync while the position moves on", async () => {
+	let readable = false;
+	const windows: unknown[] = [];
+	const request = txnRequest(
+		(options) => {
+			windows.push(options);
+			return options.knowledge === undefined
+				? txnWindow([{ ...pair(), amount: 1.25 }, txn(ORDINARY_TXN)], 50)
+				: txnWindow([], options.knowledge === 1 ? 60 : options.knowledge + 10);
+		},
+		(id) => ({
+			data: { transaction: txn(id, readable ? {} : { amount: 1.25 }) },
+		}),
+	);
+	let state: Record<string, unknown> = {};
+	const sync = async () => {
+		const run = makeCtx(["transactions"], state);
+		await ynabCollect(run.ctx, request);
+		assert.equal(
+			run.messages.some((message) => message.type === "SKIP_RESULT"),
+			false,
+			"the server drops the position of a list with a skip",
+		);
+		state = { transactions: { [BUDGET_A]: txnCursor(run) } };
+		return {
+			ids: run.emitted.map(({ data }) => data.id),
+			pending: txnCursor(run).pending_hidden_check,
+		};
+	};
+	assert.deepEqual(await sync(), { ids: [ORDINARY_TXN], pending: [H] });
+	assert.deepEqual(await sync(), { ids: [], pending: [H] });
+	readable = true;
+	assert.deepEqual(await sync(), { ids: [H], pending: undefined });
+	assert.deepEqual(windows, [
+		{ sinceDate: F },
+		{ knowledge: 50, sinceDate: F },
+		{ knowledge: 1, sinceDate: F },
+		{ knowledge: 60, sinceDate: F },
+	]);
+});
+
 test("YNAB emits a valid detail row, and an own-id 404 needs no surviving partner", async () => {
 	const run = queueRun();
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate }) =>
-				sinceDate ? txnWindow([]) : txnWindow([pair(), pair(S, H)]),
+			({ knowledge }) =>
+				knowledge === undefined
+					? txnWindow([])
+					: txnWindow([pair(), pair(S, H)]),
 			(id) => {
 				if (id === H) throw missingMatch();
 				return { data: { transaction: txn(id, { deleted: true }) } };
@@ -1475,7 +1660,8 @@ test("YNAB emits a valid detail row, and an own-id 404 needs no surviving partne
 	await ynabCollect(
 		live.ctx,
 		txnRequest(
-			({ sinceDate }) => (sinceDate ? txnWindow([]) : txnWindow([pair()])),
+			({ knowledge }) =>
+				knowledge === undefined ? txnWindow([]) : txnWindow([pair()]),
 			(id) => ({ data: { transaction: txn(id, { amount: -6700 }) } }),
 		),
 	);
@@ -1492,8 +1678,9 @@ test("YNAB failed list and nonconfirming details leave candidates pending withou
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate }) => {
-				if (sinceDate) throw new YnabHttpError(503, "fixture list unavailable");
+			({ knowledge }) => {
+				if (knowledge === undefined)
+					throw new YnabHttpError(503, "fixture list unavailable");
 				return txnWindow([pair(), pair(S, H)]);
 			},
 			() => {
@@ -1512,9 +1699,9 @@ test("YNAB replay feeds the pending list and marks only successful unscoped enum
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate, knowledge }) => {
-				calls.push(sinceDate ?? knowledge);
-				if (sinceDate) return txnWindow([]);
+			({ knowledge, sinceDate }) => {
+				calls.push(knowledge ?? sinceDate);
+				if (knowledge === undefined) return txnWindow([]);
 				return txnWindow(
 					knowledge === 1 ? [pair(), txn(HISTORICAL_TXN)] : [txn(ORDINARY_TXN)],
 				);
@@ -1539,7 +1726,7 @@ test("YNAB with no candidates or pending work does not read a confirmation list"
 		run.ctx,
 		txnRequest(
 			(options) => {
-				assert.deepEqual(options, { knowledge: 40 });
+				assert.deepEqual(options, { knowledge: 40, sinceDate: F });
 				return txnWindow([txn(ORDINARY_TXN)]);
 			},
 			() => assert.fail("ordinary transaction must not use detail"),
@@ -1602,8 +1789,8 @@ test("YNAB moves a failing detail behind untried work and honors explicit deleti
 	assert.ok(failing);
 	const seen: string[] = [];
 	const req = txnRequest(
-		({ sinceDate, knowledge }) =>
-			sinceDate
+		({ knowledge }) =>
+			knowledge === undefined
 				? txnWindow([], 60)
 				: knowledge === 40
 					? txnWindow(ids.map((id) => pair(id)))
@@ -1651,7 +1838,7 @@ test("scope fix: widening a dated sync restores the history floor", async () => 
 	const floors: string[] = [];
 	await ynabCollect(
 		next.ctx,
-		txnRequest(({ sinceDate, knowledge }) => {
+		txnRequest(({ knowledge, sinceDate }) => {
 			if (sinceDate) floors.push(sinceDate);
 			return txnWindow(
 				knowledge === 1 ? [txn(HISTORICAL_TXN, { date: "2008-01-01" })] : [],
@@ -1701,8 +1888,8 @@ test("scope fix: a live detail outside the current time range stays pending unti
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate }) =>
-				sinceDate
+			({ knowledge }) =>
+				knowledge === undefined
 					? txnWindow([txn(H, { date: "2019-01-01" })])
 					: txnWindow([pair()]),
 			(id) => {
@@ -1792,7 +1979,10 @@ test("scope fix: a failed required replay cannot turn a full list into a fresh e
 	assert.equal(coverageFor(run.messages, "transactions"), undefined);
 	assert.deepEqual(
 		queries,
-		[{ knowledge: 40 }, { knowledge: 1 }],
+		[
+			{ knowledge: 40, sinceDate: F },
+			{ knowledge: 1, sinceDate: F },
+		],
 		"a quiet checkpoint needs no redundant full-list fallback",
 	);
 });
@@ -1849,8 +2039,10 @@ test("scope fix: stale backfill rows cannot resurrect an already deleted row", a
 	});
 	await ynabCollect(
 		run.ctx,
-		txnRequest(({ sinceDate }) =>
-			sinceDate ? txnWindow([txn(S)], 90) : txnWindow([txn(ORDINARY_TXN)], 101),
+		txnRequest(({ knowledge }) =>
+			knowledge === undefined
+				? txnWindow([txn(S)], 90)
+				: txnWindow([txn(ORDINARY_TXN)], 101),
 		),
 	);
 	assert.deepEqual(
@@ -1890,8 +2082,8 @@ test("scope fix: a backfill and replay at the prior cursor combine with the fres
 	});
 	await ynabCollect(
 		run.ctx,
-		txnRequest(({ sinceDate, knowledge }) =>
-			sinceDate
+		txnRequest(({ knowledge }) =>
+			knowledge === undefined
 				? txnWindow([txn(S)], 100)
 				: knowledge === 1
 					? txnWindow([], 100)
@@ -1952,10 +2144,10 @@ test("scope fix: a large positive list after replay failure salvages survivors, 
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate, knowledge }) => {
-				calls.push(sinceDate ?? knowledge);
+			({ knowledge, sinceDate }) => {
+				calls.push(knowledge ?? sinceDate);
 				if (knowledge === 1) throw new YnabHttpError(500, "replay unavailable");
-				if (sinceDate)
+				if (knowledge === undefined)
 					return txnWindow([{ id: "bad-row" }, ...ids.map((id) => txn(id))]);
 				return txnWindow([]);
 			},
@@ -2011,7 +2203,7 @@ test("scope fix: the detail cap is shared across budgets without starving the se
 			throw missingMatch();
 		}
 		return (
-			options?.sinceDate
+			options?.knowledge === undefined
 				? txnWindow([])
 				: txnWindow(ids.map((key) => pair(key)))
 		) as T;
@@ -2143,7 +2335,10 @@ test("scope checkpoint: a repeated until-bounded sync keeps reading from the sav
 	await ynabCollect(again.ctx, request);
 	assert.deepEqual(first.ids(), [S]);
 	assert.deepEqual(again.ids(), [S]);
-	assert.deepEqual(queries, [{ knowledge: 40 }, { knowledge: 40 }]);
+	assert.deepEqual(queries, [
+		{ knowledge: 40, sinceDate: F },
+		{ knowledge: 40, sinceDate: F },
+	]);
 });
 
 test("scope checkpoint: an unchanged unscoped run keeps the existing delta requests", async () => {
@@ -2162,7 +2357,10 @@ test("scope checkpoint: an unchanged unscoped run keeps the existing delta reque
 	};
 	const first = await check(txnWire({ server_knowledge: 40 }), 50);
 	await check(txnWire(first), 51);
-	assert.deepEqual(queries, [{ knowledge: 40 }, { knowledge: 50 }]);
+	assert.deepEqual(queries, [
+		{ knowledge: 40, sinceDate: F },
+		{ knowledge: 50, sinceDate: F },
+	]);
 });
 
 test("scope checkpoint: scope change retires an inherited pending row only after selected output", async () => {
@@ -2180,7 +2378,10 @@ test("scope checkpoint: scope change retires an inherited pending row only after
 	assert.equal(txnCursor(first).pending_hidden_check, undefined);
 	const reordered = txnWire(txnCursor(first), { resources: [S, H, S] });
 	await ynabCollect(reordered.ctx, request);
-	assert.deepEqual(q, [{ knowledge: 1, sinceDate: F }, { knowledge: 50 }]);
+	assert.deepEqual(q, [
+		{ knowledge: 1, sinceDate: F },
+		{ knowledge: 50, sinceDate: F },
+	]);
 	assert.deepEqual(reordered.ids(), []);
 	assert.equal(txnCursor(reordered).pending_hidden_check, undefined);
 });
@@ -2270,8 +2471,8 @@ test("round 6: reached pending IDs rotate even when their records cannot be emit
 	const cursor = { ...txnCursor(first), pending_hidden_check: [...older, H] };
 	const checked: string[] = [];
 	const fake = txnRequest(
-		({ sinceDate }) =>
-			txnWindow(sinceDate ? older.map((id) => txn(id)) : [], 50),
+		({ knowledge }) =>
+			txnWindow(knowledge === undefined ? older.map((id) => txn(id)) : [], 50),
 		(id) => {
 			checked.push(id);
 			if (id === H) throw missingMatch();
@@ -2331,7 +2532,7 @@ test("round 6: scoped deltas do not keep backfilling; changing scope preserves e
 			return txnWindow([], 50);
 		}),
 	);
-	assert.deepEqual(queries, [{ knowledge: 40 }]);
+	assert.deepEqual(queries, [{ knowledge: 40, sinceDate: F }]);
 	const prior = txnWire({});
 	await ynabCollect(
 		prior.ctx,
@@ -2651,5 +2852,113 @@ test("ynabCollect: an account-wide failure is not treated as a retryable account
 				);
 			});
 		}),
+	);
+});
+
+test("ynabCollect: rows saved before the currency was known get it in one re-read", async () => {
+	const streams = [
+		"categories",
+		"months",
+		"month_categories",
+		"scheduled_transactions",
+	];
+	const category = {
+		id: ACCOUNT_1,
+		name: "Rent",
+		hidden: false,
+		budgeted: 1000,
+		activity: 0,
+		balance: 1000,
+		deleted: false,
+	};
+	const month = (day: string) => ({
+		month: day,
+		income: 1000,
+		budgeted: 1000,
+		activity: 0,
+		to_be_budgeted: 0,
+		deleted: false,
+	});
+	const allMonths = ["2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01"];
+	const sync = async (state: Record<string, unknown>, currency?: string) => {
+		const request = <T>(
+			path: string,
+			_token: string,
+			options?: { knowledge?: number },
+		): Promise<T> => {
+			// The latest delta holds the newest month only; a replay holds all.
+			const delta = (options?.knowledge ?? 0) > 1;
+			const [, , , resource, day] = path.split("/");
+			const data =
+				path === "/budgets"
+					? {
+							budgets: [
+								{
+									...budgetSummary(BUDGET_A),
+									...(currency
+										? { currency_format: { iso_code: currency } }
+										: {}),
+								},
+							],
+						}
+					: day
+						? { month: { ...month(day), categories: [category] } }
+						: resource === "months"
+							? {
+									months: (delta ? allMonths.slice(-1) : allMonths).map(month),
+								}
+							: resource === "categories"
+								? {
+										category_groups: [
+											{
+												id: ACCOUNT_2,
+												name: "Bills",
+												hidden: false,
+												deleted: false,
+												categories: [category],
+											},
+										],
+									}
+								: { scheduled_transactions: [scheduledTxn(SCHEDULED_1)] };
+			return Promise.resolve({
+				data: { ...data, server_knowledge: 100 },
+			} as T);
+		};
+		const { ctx, emitted, messages } = makeCtx(streams, state);
+		await ynabCollect(ctx, request);
+		const next = { ...state };
+		for (const m of messages)
+			if (m.type === "STATE" && m.stream) next[m.stream] = m.cursor;
+		return { emitted, state: next };
+	};
+
+	const before = await sync({});
+	assert.ok(before.emitted.every((r) => !r.data.currency_iso_code));
+
+	const known = await sync(before.state, "CAD");
+	assert.deepEqual(
+		streams.map((stream) => {
+			const rows = known.emitted.filter((r) => r.stream === stream);
+			return [
+				stream,
+				rows.length,
+				rows.every((r) => r.data.currency_iso_code === "CAD"),
+			];
+		}),
+		[
+			["categories", 1, true],
+			["months", 4, true],
+			["month_categories", 4, true],
+			["scheduled_transactions", 1, true],
+		],
+	);
+
+	const settled = await sync(known.state, "CAD");
+	const oldMonth = settled.emitted.filter(
+		(r) => r.stream === "months" && r.data.month === "2026-03-01",
+	);
+	assert.deepEqual(oldMonth, [], "the re-read does not repeat");
+	assert.ok(
+		settled.emitted.filter((r) => r.stream === "month_categories").length < 4,
 	);
 });

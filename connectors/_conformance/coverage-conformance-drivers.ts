@@ -1255,6 +1255,11 @@ export const CONNECTOR_DRIVERS: Record<string, ConnectorDriver> = {
 		run: async () =>
 			(await import("../readwise/coverage-driver.ts")).runCoverageDriver(),
 	},
+	venmo: {
+		coveredStreams: ["profile", "friends", "transactions"],
+		run: async () =>
+			(await import("../venmo/coverage-driver.ts")).runCoverageDriver(),
+	},
 	amazon: { coveredStreams: ["orders"], run: driveAmazon },
 	apple_contacts: {
 		coveredStreams: ["address_books", "contacts", "contact_groups"],
@@ -1491,9 +1496,6 @@ export const KNOWN_UNEXERCISED_COVERAGE: ReadonlySet<string> = new Set([
 	// Uber (browser + auth-walled; no credential-free fixture yet, same
 	// shape as Chase above).
 	"uber.trips",
-	"venmo.profile",
-	"venmo.friends",
-	"venmo.transactions",
 	// Instinct (REAL_UNLISTED_CONNECTORS, development): browser-session
 	// connector behind an SMS-code + Turnstile login; its integration suite
 	// drives collectInstinct against fixtures, but no credential-free coverage

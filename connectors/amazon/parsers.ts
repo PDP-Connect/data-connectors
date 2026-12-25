@@ -403,7 +403,7 @@ const INT_RE = /^\d+$/;
 const FOPO_BR_RE = /<br\s*\/?>/i;
 const FOPO_CARD_TAIL_PREFIX_RE = /^\*/;
 const HTML_TAG_RE = /<[^>]*>/g;
-const FOPO_QTY_RE = /\bQty:\s*(\d+(?:[.,]\d+)?)(?:\s*(lb|oz|kg|g)\b)?/i;
+const FOPO_QTY_RE = /^Qty:\s*(\d+(?:[.,]\d+)?)(?:\s*(lb|oz|kg|g)\b)?/i;
 const WEIGHT_NUMBER_RE = /\d+(?:[.,]\d+)*/;
 const WEIGHT_UNIT_WORD_RE = /\b(lb|oz|kg|g)\b/i;
 const YEN_NUMBER_RE = /\d+(?:,\d{3})*/;
@@ -898,7 +898,8 @@ function parseFopoDetailItem(
 	);
 	const titleFallback =
 		nameBox?.querySelector<HTMLElement>("span.a-size-small") ?? null;
-	const name = normText(titleLink ?? titleFallback);
+	const titleElement = titleLink ?? titleFallback;
+	const name = normText(titleElement);
 	if (!name) {
 		return null;
 	}
@@ -924,7 +925,14 @@ function parseFopoDetailItem(
 	const plainLines = [
 		...row.querySelectorAll<HTMLElement>(".a-row.a-spacing-none"),
 	]
-		.filter((el) => !el.querySelector(".a-text-right, a[href]"))
+		.filter(
+			(el) =>
+				!el.querySelector(".a-text-right, a[href]") &&
+				!(
+					titleElement &&
+					(el.contains(titleElement) || titleElement.contains(el))
+				),
+		)
 		.map((el) => normText(el))
 		.filter((text) => text !== "");
 	// With no "Qty" label, only a line that shows a per-weight rate (and is not
@@ -1179,9 +1187,79 @@ function parseUffOrderDetailDom(
 	};
 }
 
+/** The key an item's record id is built from: its ASIN, else its name. */
+function itemKey(it: { asin?: string | null; name?: string }): string {
+	return it.asin || (it.name ? normalizeItemName(it.name) : "") || "unknown";
+}
+
+/** The sum of two shown amounts in the shape of the first, else null. */
+function addMoney(
+	a: string | null | undefined,
+	b: string | null | undefined,
+	currency: string | null | undefined,
+): string | null {
+	const aMinor = parseMinorUnits(a, currency);
+	const bMinor = parseMinorUnits(b, currency);
+	return a && currency && aMinor !== null && bMinor !== null
+		? moneyFromMinorUnits(a, aMinor + bMinor, currency)
+		: null;
+}
+
+/** Two lines of one order for the same product, as the one line they are. A
+ *  value the lines do not agree on is null: neither is true of the whole. */
+function addItemLines(a: DetailItem, b: DetailItem): DetailItem {
+	const currency = a.currency === b.currency ? (a.currency ?? null) : null;
+	const weighed = a.weight_unit != null || b.weight_unit != null;
+	const sameWeightUnit = weighed && a.weight_unit === b.weight_unit;
+	return {
+		...a,
+		currency,
+		item_image_url: a.item_image_url ?? b.item_image_url,
+		line_total: addMoney(a.line_total, b.line_total, currency),
+		price_per_weight_unit:
+			sameWeightUnit && a.price_per_weight_unit === b.price_per_weight_unit
+				? (a.price_per_weight_unit ?? null)
+				: null,
+		// A weighed item is one unit whatever its weight.
+		quantity: weighed ? 1 : a.quantity + b.quantity,
+		refund_status: isActualReturn(b.refund_status)
+			? b.refund_status
+			: (a.refund_status ?? b.refund_status),
+		seller: a.seller === b.seller ? a.seller : null,
+		unit_price: a.unit_price === b.unit_price ? a.unit_price : null,
+		weight_quantity:
+			sameWeightUnit && a.weight_quantity != null && b.weight_quantity != null
+				? a.weight_quantity + b.weight_quantity
+				: null,
+		weight_unit: sameWeightUnit ? (a.weight_unit ?? null) : null,
+	};
+}
+
+/** One line for each product: an order can list a product more than once (for
+ *  example in two shipments), and its record id holds the product only. */
+export function combineRepeatedItems(
+	items: readonly DetailItem[],
+): DetailItem[] {
+	const byKey = new Map<string, DetailItem>();
+	for (const item of items) {
+		const key = itemKey(item);
+		const earlier = byKey.get(key);
+		byKey.set(key, earlier ? addItemLines(earlier, item) : item);
+	}
+	return [...byKey.values()];
+}
+
 export function parseOrderDetailDom(
 	html: string,
 	store: AmazonStore = DEFAULT_AMAZON_STORE,
+): OrderDetail | null {
+	const detail = readOrderDetailDom(html, store);
+	return detail && { ...detail, items: combineRepeatedItems(detail.items) };
+}
+
+function readOrderDetailDom(
+	html: string,
+	store: AmazonStore,
 ): OrderDetail | null {
 	const { document } = parseHTML(html);
 	const od = document.querySelector("#orderDetails");
@@ -1278,16 +1356,37 @@ export function parseOrderDetailDom(
 	};
 }
 
+const ORDER_CARD_SELECTOR = ".order-card, .js-order-card";
+/** What only the card of a real order carries: Amazon's own marker on the
+ *  card, or an order header. The "Buy it again" row reuses the card class
+ *  without either. */
+const ORDER_CARD_PARTS_SELECTOR =
+	'[data-csa-c-slot-id*="yourorders.order-card"], [class*="order-header"], .order-info, [class*="yohtmlc-order-"]';
+
+/** The page's order cards. An older layout nests one card inside another: that
+ *  is one order, unless the cards inside name several. */
+function orderCards(within: Document | HTMLElement): HTMLElement[] {
+	return [...within.querySelectorAll<HTMLElement>(ORDER_CARD_SELECTOR)]
+		.filter((card) => {
+			const outer = card.parentElement?.closest(ORDER_CARD_SELECTOR);
+			return !outer || outer === within;
+		})
+		.flatMap((card) => {
+			const inner = [
+				...card.querySelectorAll<HTMLElement>(ORDER_CARD_SELECTOR),
+			];
+			const orderIds = new Set(inner.map(findOrderId).filter(Boolean));
+			return orderIds.size > 1 ? orderCards(card) : [card];
+		});
+}
+
 export function parseOrdersListDom(
 	html: string,
 	store: AmazonStore = DEFAULT_AMAZON_STORE,
 ): ListPageOrder[] {
 	const { document } = parseHTML(html);
-	const cards = document.querySelectorAll<HTMLElement>(
-		".order-card, .js-order-card",
-	);
 	const results: ListPageOrder[] = [];
-	for (const card of cards) {
+	for (const card of orderCards(document)) {
 		const parsed = parseOrderCard(card, store);
 		if (parsed) {
 			results.push(parsed);
@@ -1297,28 +1396,19 @@ export function parseOrdersListDom(
 }
 
 /**
- * Count `.order-card`/`.js-order-card` elements that `parseOrdersListDom`
- * silently drops because `findOrderId` found no `.yohtmlc-order-id` span
- * matching the canonical order-id shape. `parseOrderCard`'s `if (!orderId)
- * return null` (and `parseOrdersListDom`'s discard of that `null`) leaves no
- * other trace: the card never reaches the shape-check, so it never produces
- * a SKIP_RESULT, a coverage-considered id, or a rejection — a page can lose
- * cards here with zero connector-visible evidence. Called alongside
- * `parseOrdersListDom` so a caller can detect and report the gap the parse
- * step itself cannot see (it only ever sees what survived).
+ * Count the order cards `parseOrdersListDom` leaves out because no order
+ * number could be read on them, so the caller can keep the year open for
+ * them. A card with none of the parts of an order (the "Buy it again" row)
+ * is not one.
  */
 export function countOrderCardsWithoutOrderId(html: string): number {
 	const { document } = parseHTML(html);
-	const cards = document.querySelectorAll<HTMLElement>(
-		".order-card, .js-order-card",
-	);
-	let dropped = 0;
-	for (const card of cards) {
-		if (!findOrderId(card)) {
-			dropped += 1;
-		}
-	}
-	return dropped;
+	return orderCards(document).filter(
+		(card) =>
+			!findOrderId(card) &&
+			(card.matches(ORDER_CARD_PARTS_SELECTOR) ||
+				card.querySelector(ORDER_CARD_PARTS_SELECTOR) !== null),
+	).length;
 }
 
 /**
@@ -1554,9 +1644,7 @@ export function itemId(
 	orderId: string,
 	it: { asin?: string | null; name?: string },
 ): string {
-	const key =
-		it.asin || (it.name ? normalizeItemName(it.name) : "") || "unknown";
-	return `${orderId}|${key}`;
+	return `${orderId}|${itemKey(it)}`;
 }
 
 export function mergeDetailByKey(detailItems: DetailItem[]): {

@@ -366,11 +366,17 @@ test("hasOrderSearchEmptyState rejects scaffold, script strings and nonzero coun
 	assert.equal(hasOrderSearchEmptyState("<html></html>"), false);
 });
 
-test("isCancelledOrderDetail needs the cancellation marker as an element", () => {
+test("isCancelledOrderDetail needs the cancellation statement in its element", () => {
+	const marker = (text: string) =>
+		`<div data-component="cancelled">${text}</div>`;
 	assert.equal(
-		isCancelledOrderDetail('<div data-component="cancelled">x</div>'),
+		isCancelledOrderDetail(marker("\n This order has been\n cancelled ")),
 		true,
 	);
+	// Ordinary orders carry the same element, empty.
+	for (const text of ["", " \n ", "One item has been cancelled"]) {
+		assert.equal(isCancelledOrderDetail(marker(text)), false, text);
+	}
 	assert.equal(
 		isCancelledOrderDetail(
 			'<div id="line-items"></div><script>"data-component=\\"cancelled\\""</script>',
