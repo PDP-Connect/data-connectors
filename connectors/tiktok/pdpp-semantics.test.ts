@@ -15,6 +15,8 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
+import { HOSTS } from "../_conformance/host-model/hosts.ts";
+import { assertSyncs, runOnce, runSyncs, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	collectTikTok,
@@ -736,8 +738,9 @@ test("collections: an upstream error in one collection does not stop a healthy s
 	const h = harness(BOTH, page);
 	await collectTikTok(h.ctx, noDelay);
 	assert.ok(ids(h, "collection_items").some((id) => id.startsWith(COLLECTION_B + ":")));
-	assert.equal(stateOf(h, "collection_items"), undefined);
-	assert.equal(h.failures[0]?.stream, "collection_items");
+	assert.ok(stateOf(h, "collection_items"));
+	assert.deepEqual(h.failures, []);
+	assert.ok(ofType(h, "DETAIL_GAP").some((gap) => gap.record_key === COLLECTION_A));
 });
 
 test("collections: a record the runtime would withhold cannot advance the position", async () => {
@@ -778,6 +781,56 @@ const pendingGap = (gapId: string, collectionId: string) => ({
 	parent_stream: "favorite_collections",
 	record_key: collectionId,
 	detail_locator: { kind: "tiktok.collection", collection_id: collectionId },
+});
+
+test("collections: gap-only recovery and a short inventory keep an older unfinished sibling's position", async () => {
+	const list = COLLECTIONS.collectionList as Json[];
+	const sample = (COLLECTION_ITEMS.itemList as Json[])[0]!;
+	const firstPage = fakePage((call) => {
+		if (call.path === "/api/user/collection_list/")
+			return ok({ ...COLLECTIONS, collectionList: [{ ...list[0], total: "3" }, list[1]] });
+		if (call.path === "/api/collection/item_list/" && call.params.collectionId === COLLECTION_A) {
+			const index = Number(call.params.cursor);
+			return ok({ ...COLLECTION_ITEMS, total: 3, hasMore: index < 2, cursor: index + 1,
+				itemList: [{ ...sample, id: String(310001 + index) }] });
+		}
+		return standardAnswer(call);
+	});
+	const first = harness(BOTH, firstPage.page);
+	await collectTikTok(first.ctx, { ...noDelay, maxPages: 2 });
+	const previous = stateOf(first, "collection_items")?.cursor;
+	assert.ok(previous);
+	const old = asRecord(asRecord(asRecord(previous).resume).collections)[COLLECTION_A];
+	assert.ok(old && asRecord(old).complete === false);
+
+	const recovered = fakePage(standardAnswer);
+	const repair = harness(BOTH, recovered.page, {
+		state: { collection_items: previous },
+		recoveryOnly: true,
+		detailGaps: [pendingGap("owed-b", COLLECTION_B)],
+	});
+	await collectTikTok(repair.ctx, noDelay);
+	assert.deepEqual(repair.failures, []);
+	assert.deepEqual(stateOf(repair, "collection_items")?.cursor, previous);
+	assert.ok(ofType(repair, "DETAIL_GAP_RECOVERED").some((m) => m.gap_id === "owed-b"));
+	assert.ok(!recovered.calls.some((c) =>
+		c.path === "/api/collection/item_list/" && c.params.collectionId === COLLECTION_A));
+
+	// A short but otherwise confirmed inventory lists only B; A's
+	// outstanding page cannot be treated as deleted or quietly forgotten.
+	const short = fakePage((call) =>
+		call.path === "/api/user/collection_list/"
+			? ok({ ...COLLECTIONS, total: 2, collectionList: [list[1]] })
+			: standardAnswer(call),
+	);
+	const next = harness(BOTH, short.page, { state: { collection_items: previous } });
+	await collectTikTok(next.ctx, noDelay);
+	assert.deepEqual(next.failures, []);
+	const nextCursor = asRecord(stateOf(next, "collection_items")?.cursor);
+	assert.deepEqual(asRecord(asRecord(nextCursor.resume).collections)[COLLECTION_A], old);
+	const skip = ofType(next, "SKIP_RESULT").find((m) => m.stream === "collection_items");
+	assert.ok(skip);
+	assert.equal(skip.continuation, undefined, "no planned-progress proof for an unvisited collection");
 });
 
 test("collections: a later gap cannot be closed by reusing an earlier complete collection", async () => {
@@ -1002,6 +1055,142 @@ test("review 1: likes that repeat a row are not settled below TikTok's count, ho
 	assert.match(h.failures[0]?.message ?? "", /^tiktok_list_incomplete/);
 	assert.equal(stateOf(h, "likes"), undefined);
 });
+
+/** Stable synthetic page tokens. This deliberately does not claim that a
+ * mutable live offset cursor has this property. */
+const modelManifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8")) as SyncPlan["manifest"];
+function growingList(stream: string) {
+	let rows = Array.from({ length: 330 }, (_, i) => 6000 - i);
+	const followers = stream === "following" || stream === "followers";
+	const path = followers ? "/api/user/list/" :
+		stream === "likes" ? "/api/favorite/item_list/" : "/api/user/collect/item_list/";
+	let count = 0;
+	const calls: string[] = [];
+	const page = fakePage((call) => {
+		if (call.path !== path) return standardAnswer(call);
+		count++;
+		const cursor = followers ? call.params.minCursor : call.params.cursor;
+		calls.push(cursor ?? "0");
+		const start = !cursor || cursor === "0" ? 0 : rows.indexOf(Number(cursor)) + 1;
+		assert.ok(!cursor || cursor === "0" || start > 0, "synthetic cursor must name a previous row");
+		const part = rows.slice(start, start + 30);
+		const more = start + part.length < rows.length;
+		const next = part.at(-1) ?? 0;
+		if (followers) {
+			const sample = asRecord((USERS.userList as Json[])[0]);
+			return ok({ ...USERS, total: rows.length, hasMore: more, minCursor: next,
+				userList: part.map((id) => ({ ...sample, user: { ...asRecord(sample.user), id: String(id) } })) });
+		}
+		const original = stream === "likes" ? LIKED : COLLECT;
+		// The recorded Favorites fixture is intentionally an empty list
+		// without itemList. Both saved-video streams share the row shape.
+		const sample = (LIKED.itemList as Json[])[0]!;
+		return ok({ ...original, total: rows.length, hasMore: more, cursor: String(next),
+			itemList: part.map((id) => ({ ...sample, id: String(id) })) });
+	}).page;
+	return {
+		page, calls, used: () => count,
+		ids: () => rows.map(String),
+		prepend(n = 30) { const newest = rows[0]!; rows = [...Array.from({ length: n }, (_, i) => newest + n - i), ...rows]; },
+	};
+}
+
+for (const stream of ["likes", "favorites", "following", "followers"]) {
+	for (const host of HOSTS) {
+		test(`${stream}: 30 new rows at each of 12 syncs, three pages, ${host.name}`, async () => {
+			const source = growingList(stream);
+			const report = await runSyncs({
+				host, manifest: modelManifest, streams: [stream], validateRecord,
+				rows: () => ({ [stream]: source.ids() }),
+				collect: ctx => collectTikTok({ ...ctx, page: source.page }, { ...noDelay, maxPages: 3 }),
+				changes: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 2, () => source.prepend()])),
+				maxSyncs: 35, work: { used: source.used, perSync: 3 },
+			});
+			// Desktop's actual documented host decision drops every deferred
+			// position. Do not fake a green result or remove its incomplete notice.
+			const known = host.name === "desktop" ? [{ check: "stuck" as const, stream,
+				why: "desktop discards deferred STATE (host-model/README.md)" }] : [];
+			assertSyncs(report, known);
+			if (host.name !== "desktop") assert.equal(report.syncs.at(-1)?.stored[stream], source.ids().length);
+			else assert.equal(report.syncs[0]?.positions[stream], undefined);
+		});
+	}
+}
+
+for (const host of HOSTS) {
+	test(`likes: capped head retains old tail and a named sync keeps the old place, ${host.name}`, async () => {
+		const source = growingList("likes");
+		const plan = { host, manifest: modelManifest, streams: ["likes"], validateRecord,
+			collect: (ctx: Parameters<SyncPlan["collect"]>[0]) =>
+				collectTikTok({ ...ctx, page: source.page }, { ...noDelay, maxPages: 3 }) };
+		const kept: Parameters<typeof runOnce>[1] = { positions: {}, gaps: new Map() };
+		const first = await runOnce(plan, kept);
+		const state = first.messages.find((m) => m.type === "STATE" && m.stream === "likes");
+		assert.ok(state?.type === "STATE");
+		// Even the desktop can receive an already-existing synthetic checkpoint.
+		// Its own decision will not store a new deferred one.
+		kept.positions.likes = state.cursor;
+		const previous = structuredClone(state.cursor);
+		const scoped = await runOnce({ ...plan, streams: [{ name: "likes", resources: [source.ids()[0]!] }] }, kept);
+		assert.ok(!scoped.messages.some((m) => m.type === "STATE" && m.stream === "likes"));
+		assert.ok(!host.decide(scoped).positions.includes("likes"));
+		assert.deepEqual(kept.positions.likes, previous);
+		source.prepend(90); // exceeds the reserved two head pages
+		const tail = String(asRecord(asRecord(previous).resume).cursor);
+		source.calls.length = 0;
+		const next = await runOnce(plan, kept);
+		assert.equal(source.calls.length, 3);
+		assert.equal(source.calls.at(-1), tail, "one page still goes to the old tail");
+		const saved = next.messages.find((m) => m.type === "STATE" && m.stream === "likes");
+		assert.ok(saved?.type === "STATE");
+		const resume = asRecord(asRecord(saved.cursor).resume);
+		assert.notEqual(resume.cursor, tail);
+		assert.deepEqual(resume.headIds, asRecord(asRecord(previous).resume).headIds);
+		assert.ok(resume.headResume);
+		assert.equal(host.decide(next).positions.includes("likes"), host.name !== "desktop");
+	});
+}
+
+for (const host of HOSTS) {
+	test(`collection sibling position beside one transient failure, ${host.name}`, async () => {
+		const list = COLLECTIONS.collectionList as Json[];
+		const sample = (COLLECTION_ITEMS.itemList as Json[])[0]!;
+		const { page } = fakePage((call) => {
+			if (call.path === "/api/user/collection_list/")
+				return ok({ ...COLLECTIONS, collectionList: [{ ...list[0], total: "3" }, list[1]] });
+			if (call.path === "/api/collection/item_list/") {
+				if (call.params.collectionId === COLLECTION_B) return { ...ok({}), status: 503 };
+				const index = Number(call.params.cursor);
+				return ok({ ...COLLECTION_ITEMS, total: 3, hasMore: index < 2, cursor: index + 1,
+					itemList: [{ ...sample, id: String(310001 + index) }] });
+			}
+			return standardAnswer(call);
+		});
+		const kept: Parameters<typeof runOnce>[1] = {
+			positions: { favorite_collections: { count: 2 }, collection_items: { collections: 0, items: 0 } }, gaps: new Map(),
+		};
+		const run = await runOnce({
+			host, manifest: modelManifest, streams: BOTH, validateRecord,
+			collect: ctx => collectTikTok({ ...ctx, page }, { ...noDelay, maxPages: 2 }),
+		}, kept);
+		const gap = run.messages.find(m => m.type === "DETAIL_GAP" && m.record_key === COLLECTION_B);
+		assert.ok(gap, "only the failed collection is owed");
+		const staged = run.messages.find(m => m.type === "STATE" && m.stream === "collection_items");
+		assert.ok(staged?.type === "STATE");
+		assert.ok(asRecord(asRecord(asRecord(staged.cursor).resume).collections)[COLLECTION_A]);
+		const decision = host.decide(run);
+		// Server maps a detail omission to its declared parent state stream.
+		// The separately staged child cursor holds the healthy sibling's
+		// unfinished read; the failed sibling is a durable individual gap.
+		// Phone and desktop still drop the child position on the plain notice.
+		if (host.name === "server") {
+			assert.ok(decision.positions.includes("collection_items"));
+			assert.ok(!decision.positions.includes("favorite_collections"));
+		} else {
+			assert.ok(!decision.positions.includes("collection_items"));
+		}
+	});
+}
 
 // ─── review 2 ────────────────────────────────────────────────────────────
 
