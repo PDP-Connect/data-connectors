@@ -521,7 +521,8 @@ function savedObject(value: unknown): Record<string, unknown> {
  * How many of a stream's items this sync could account for. What it could not
  * is said here and not with a SKIP_RESULT: a skip that names a stream keeps
  * that stream's position from being saved, so one item that stays unreadable
- * would make every sync forget what it sent.
+ * would make every sync forget what it sent. Only a full read says it with both,
+ * see `reportCoverage`.
  */
 function coverageOf(
 	stream: string,
@@ -535,6 +536,33 @@ function coverageOf(
 		hydratedKeys: [],
 		considered,
 		covered,
+	});
+}
+
+/**
+ * Reports what a sync could account for. On a full read the desktop app removes
+ * what is stored in every stream that no skip names, so there a stream of which
+ * something is missing gets one. That holds back no position worth keeping: a
+ * full read starts without one, and the next ordinary sync saves it.
+ */
+async function reportCoverage(
+	{ collectionMode, emit, state }: CollectContext,
+	stream: string,
+	considered: number,
+	covered: number,
+	complete = covered >= considered,
+): Promise<void> {
+	await emit(coverageOf(stream, considered, covered));
+	const fullRead =
+		collectionMode === "full_refresh" && Object.keys(state).length === 0;
+	if (complete || !fullRead) return;
+	await emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "signal_not_fully_read",
+		message:
+			"Not everything in Signal could be read, so what was stored before stays.",
+		recovery_hint: { action: "not_retriable", retryable: false },
 	});
 }
 
@@ -1330,13 +1358,12 @@ async function collectAttachmentsInto(
 		stored,
 		withFile,
 	});
-	await emit(
-		coverageOf(
-			"attachments",
-			// How many a failed export left out is not known; it is at least one.
-			files.length + unlisted + notDownloaded.length + (exportFailed ? 1 : 0),
-			files.length - unread - refused,
-		),
+	await reportCoverage(
+		ctx,
+		"attachments",
+		// How many a failed export left out is not known; it is at least one.
+		files.length + unlisted + notDownloaded.length + (exportFailed ? 1 : 0),
+		files.length - unread - refused,
 	);
 	if (files.length === 0) {
 		await emit({
@@ -1423,12 +1450,13 @@ async function collectMessagesAndReactions(
 	}
 
 	if (reactions) {
-		await emit(
-			coverageOf(
-				"reactions",
-				reactions.considered,
-				reactions.considered - reactions.unreadable,
-			),
+		await reportCoverage(
+			ctx,
+			"reactions",
+			reactions.considered,
+			reactions.considered - reactions.unreadable,
+			// The reactions to a message without a date are left out with it.
+			reactions.unreadable + undated === 0,
 		);
 		await emit({
 			type: "STATE",
@@ -1440,7 +1468,7 @@ async function collectMessagesAndReactions(
 	if (messages) {
 		// Signal Desktop is a linked device: this covers every message it holds,
 		// not those it never received.
-		await emit(coverageOf("messages", considered, considered - undated));
+		await reportCoverage(ctx, "messages", considered, considered - undated);
 		await emit({
 			type: "STATE",
 			stream: "messages",

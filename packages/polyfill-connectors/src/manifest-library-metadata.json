@@ -751,7 +751,8 @@
 		"manifest": {
 			"connector_key": "signal",
 			"reason_display_messages": {
-				"no_attachments_exported": "sigtop found no attachments to export for this account"
+				"no_attachments_exported": "sigtop found no attachments to export for this account",
+				"signal_not_fully_read": "We could not read everything in Signal, so we kept what was already stored"
 			}
 		}
 	},

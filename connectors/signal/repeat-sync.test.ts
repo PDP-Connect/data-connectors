@@ -51,6 +51,8 @@ type Row = Record<string, unknown>;
 interface SyncOptions {
 	allowFailedDone?: boolean;
 	env?: Record<string, string>;
+	/** A full read as the desktop app does it: no saved position comes in. */
+	fromNothing?: boolean;
 	fullRefresh?: boolean;
 	streams: (string | { name: string; resources: string[] })[];
 }
@@ -95,6 +97,7 @@ class Person {
 		sigtop: Omit<MockSigtopOptions, "fixtureDbPath"> = {},
 	): Promise<readonly EmittedMessage[]> {
 		this.#syncs += 1;
+		if (options.fromNothing) this.state = {};
 		const { messages } = await runConnectorProtocolSubprocess({
 			allowFailedDone: options.allowFailedDone ?? false,
 			cwd: PACKAGE_ROOT,
@@ -113,7 +116,10 @@ class Person {
 				...options.env,
 			},
 			start: {
-				collection_mode: options.fullRefresh ? "full_refresh" : "incremental",
+				collection_mode:
+					options.fullRefresh || options.fromNothing
+						? "full_refresh"
+						: "incremental",
 				scope: {
 					streams: options.streams.map((s) =>
 						typeof s === "string" ? { name: s } : s,
@@ -129,6 +135,13 @@ class Person {
 		const succeeded = messages.some(
 			(m) => m.type === "DONE" && m.status === "succeeded",
 		);
+		if (options.fromNothing && succeeded) {
+			// On a full read the desktop app starts every other list again.
+			for (const s of options.streams) {
+				const name = typeof s === "string" ? s : s.name;
+				if (!skipped.has(name)) this.#streams.delete(name);
+			}
+		}
 		for (const m of messages) {
 			if (m.type === "STATE" && succeeded && !skipped.has(m.stream)) {
 				this.state[m.stream] = m.cursor;
@@ -424,6 +437,61 @@ test("a full refresh sends every message and reaction again", async (t) => {
 	const full = await person.sync(database, { fullRefresh: true, streams });
 	assert.equal(sentIds(full, "messages").length, 2);
 	assert.equal(sentIds(full, "reactions").length, 1);
+});
+
+test("a full read from nothing loses nothing that is stored when Signal cannot be read completely", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages", "reactions", "attachments"];
+	const pictures = {
+		attachments: [
+			exported(PICTURE, T0, "image.jpg"),
+			exported(Buffer.from("another picture"), T0 + 1000, "other.jpg"),
+		],
+	};
+	const readable = {
+		...TWO_PICTURES,
+		messages: [message(FIRST), message(SECOND, { json: reactedWith("👍") })],
+	};
+	await person.sync(readable, { streams }, pictures);
+	const before = streams.map((s) => [...person.stored(s).keys()].sort());
+	assert.deepEqual(
+		before.map((ids) => ids.length),
+		[2, 1, 2],
+	);
+	const broken = {
+		...readable,
+		messages: [
+			message(FIRST),
+			message(SECOND, {
+				json: reactedWith("👍"),
+				receivedAtMs: null,
+				sentAt: null,
+			}),
+		],
+	};
+	const onePicture = {
+		attachments: pictures.attachments.slice(0, 1),
+		exportAttachmentsStderr:
+			'skipping pending attachment (conversation: "Alex", sent: 2024-06-05 13:00:05)\n',
+	};
+	const full = await person.sync(
+		broken,
+		{ fromNothing: true, streams },
+		onePicture,
+	);
+	assert.deepEqual(
+		streams.map((s) => [...person.stored(s).keys()].sort()),
+		before,
+	);
+	assert.equal(
+		skipReasons(full).filter((r) => r === "signal_not_fully_read").length,
+		3,
+	);
+	// An ordinary sync says it with the numbers alone, and saves its position.
+	const next = await person.sync(broken, { streams }, onePicture);
+	assert.ok(!skipReasons(next).includes("signal_not_fully_read"));
+	assert.ok(person.state.messages);
+	assert.ok(person.state.reactions);
 });
 
 test("a message outside a run's scope is sent once the scope includes it", async (t) => {
