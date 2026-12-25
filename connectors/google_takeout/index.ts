@@ -733,6 +733,15 @@ async function formerLargeFileRecord(
 		: null;
 }
 
+/** What a photo gets from its details file only. Without one, all are null. */
+const DETAIL_FIELDS = [
+	"title",
+	"description",
+	"latitude",
+	"longitude",
+	"altitude",
+];
+
 /**
  * Build one photos record for a discovered media file: locate its sidecar
  * (best-effort, tolerant of missing/mismatched-suffix sidecars), resolve
@@ -944,10 +953,15 @@ async function emitPhotos(
 			// A refused record is not sent: the runtime's notice would cost this
 			// stream its STATE. The next run reads the whole archive again.
 			if (valid) {
-				// Without its bytes this copy must not replace one that has them.
+				// Without its details or its bytes this copy must not replace one that
+				// has them. An uploaded export has no memory of an earlier one.
+				const missingFields = [
+					...(result.hasDetails ? [] : DETAIL_FIELDS),
+					...(record.blob_ref ? [] : ["blob_ref"]),
+				];
 				await replacements.emitRecord(
 					{ ...record },
-					{ incomplete: retryableUpload },
+					{ incomplete: retryableUpload, missingFields },
 				);
 				if (detailsAccepted) storedWithDetails.add(record.id);
 				if (fits && record.hydration_status === "hydrated" && record.blob_ref)
@@ -988,13 +1002,19 @@ async function emitPhotos(
 	if (unreadableFiles === 0 && missingTimeCount === 0) {
 		for (const [id, [event_time, by]] of Object.entries(replacing)) {
 			// The old record may hold details that this archive does not have.
+			const oldHasNone =
+				formerWithoutDetails.has(id) && !formerWithDetails.has(id);
 			const losesDetails =
-				!(formerWithoutDetails.has(id) && !formerWithDetails.has(id)) &&
-				!by.every((next) => storedWithDetails.has(next));
+				!oldHasNone && !by.every((next) => storedWithDetails.has(next));
 			if (
 				!mismatchedFormerDates.has(id) &&
 				!losesDetails &&
-				(await replacements.replace({ deleted: true, event_time, id }, by))
+				// It has no file either: it was over the size limit of that time.
+				(await replacements.replace(
+					{ deleted: true, event_time, id },
+					by,
+					oldHasNone,
+				))
 			)
 				delete replacing[id];
 		}

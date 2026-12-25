@@ -261,6 +261,18 @@ export interface StreamFailureOptions {
 	retryable?: boolean;
 }
 
+/** Both fields go out together: a host that knows only the first keeps its record. */
+function conditionalFields(
+	data: RecordData,
+	{ incomplete, missingFields = [] }: EmitRecordOptions,
+): { missing_fields?: readonly string[]; only_if_absent?: true } {
+	if (missingFields.length === 0)
+		return incomplete ? { only_if_absent: true } : {};
+	return missingFields.every((field) => (data[field] ?? null) === null)
+		? { missing_fields: missingFields, only_if_absent: true }
+		: { only_if_absent: true };
+}
+
 interface EmitRecordOptions {
 	skipResourceFilter?: boolean;
 	/**
@@ -269,6 +281,14 @@ interface EmitRecordOptions {
 	 * has no record with this key. Every other host replaces what it has, as always.
 	 */
 	incomplete?: boolean;
+	/**
+	 * Every top-level field that this copy lacks and a whole one can have. The copy
+	 * is then incomplete too, but a host that can also stores it over a record that
+	 * lacks all of these fields, because nothing gets lost. Name all of them: a
+	 * field left out here is one that the host takes from a stored record unasked.
+	 * A list with a field that this copy has is wrong, and is not sent.
+	 */
+	missingFields?: readonly string[];
 	/** On a delete: the ids that take its place. A host that can checks that it stored them. */
 	replacedBy?: readonly string[];
 	/** Runs after all record gates and immediately before a retained RECORD. */
@@ -2096,7 +2116,7 @@ export function makeEmitRecord(deps: {
 			key: identity.key,
 			data,
 			emitted_at: emittedAt,
-			...(conditionalRecords && options.incomplete && { only_if_absent: true }),
+			...(conditionalRecords && conditionalFields(data, options)),
 		};
 		// A retained-with-drift record still emits; its diagnostic rides alongside
 		// so the unmodeled value is visible rather than silently tolerated. Reported
