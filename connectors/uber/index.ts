@@ -744,9 +744,6 @@ export async function collectAllStreams(
 					tripsHydrated.push(tripId);
 					tripDone = true;
 					saved = true;
-				} else if (ctx.collectionMode === "full_refresh") {
-					// A full read replaces the stored trips unless the stream is skipped.
-					tripsGap = true;
 				}
 			}
 
