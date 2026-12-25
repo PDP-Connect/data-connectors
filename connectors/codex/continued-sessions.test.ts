@@ -438,3 +438,70 @@ test("a session repaired by 0.3.29 or 0.3.30 is not sent again", async () => {
 	assert.deepEqual([run.sent, run.deleted], [[], []]);
 	assert.deepEqual((await collect(home, run.state)).sent, []);
 });
+
+/** What 0.3.29 to 0.3.31 look at before they delete old rows of a session. */
+const marks = ({ file_cursors }: State) => [
+	file_cursors[A]?.old_keys,
+	file_cursors[B]?.old_keys,
+];
+
+test("going back to 0.3.31 deletes no message of a file that was cut", async () => {
+	const home = await splitSession();
+	const first = await collect(home);
+	assert.deepEqual(marks(first.state), [undefined, "moved"]);
+	await put(home, FIRST, META);
+	const cut = await collect(home, first.state);
+	assert.deepEqual(marks(cut.state), ["kept", "moved"]);
+
+	// 0.3.31 saw the cut itself.
+	const { state } = cut;
+	for (const cursor of Object.values(state.file_cursors)) {
+		delete cursor.shared_lines;
+		delete cursor.old_keys;
+		delete cursor.rewritten;
+	}
+	Object.assign(state.file_cursors[A] ?? {}, { old_keys: "kept" });
+	const updated = await collect(home, state);
+	assert.deepEqual(marks(updated.state), ["kept", "moved"]);
+	const unchanged = await collect(home, updated.state);
+	assert.deepEqual(marks(unchanged.state), ["kept", "moved"]);
+});
+
+test("messages of a deleted later file stay when the first file is empty for a while", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
+	const files: Files = { [FIRST]: ALL, [LATER]: CONTINUED };
+	await put(home, FIRST, fileText(ALL));
+	await put(home, LATER, fileText(CONTINUED));
+	const old = await positionOfOldVersion(home);
+	await rm(join(home, LATER));
+	delete old.file_cursors[join(home, LATER)];
+	const held = storedByOldVersion([files]);
+	const before = new Map(held);
+
+	const updated = await collect(home, old);
+	await put(home, FIRST, "");
+	const emptied = await collect(home, updated.state);
+	await put(home, FIRST, fileText(ALL));
+	const restored = await collect(home, emptied.state);
+	for (const run of [updated, emptied, restored]) receive(held, run);
+	for (const [id, text] of before) assert.equal(held.get(id), text);
+});
+
+test("a file cut and grown past its old size between two syncs is read whole", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
+	const long = (word: string, count: number) =>
+		Array.from({ length: count }, (_, i) =>
+			says(`${word}${i}#${"x".repeat(2000)}`),
+		);
+	const old = long("old", 60);
+	await put(home, FIRST, META + old.join(""));
+	const first = await collect(home);
+	// The first 64 KiB stay the same.
+	const now = [...old.slice(0, 45), ...long("new", 40)];
+	await put(home, FIRST, META + now.join(""));
+	const { sent } = await collect(home, first.state);
+	const missing = Array.from({ length: 40 }, (_, i) => `new${i}#`).filter(
+		(word) => !sent.some((text) => text.includes(` ${word}`)),
+	);
+	assert.deepEqual(missing, []);
+});
