@@ -9,7 +9,7 @@
 	},
 	"connector_key": "mountain-project",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-	"version": "0.1.14",
+	"version": "0.1.15",
 	"display_name": "Mountain Project",
 	"brand": {
 		"icon": "icon.svg",
@@ -82,7 +82,6 @@
 					},
 					"display_name": {
 						"type": "string",
-						"maxLength": 500,
 						"description": "The name shown on the profile.",
 						"x_pdpp_role": "primary-title"
 					},
@@ -96,7 +95,6 @@
 					},
 					"location": {
 						"type": ["string", "null"],
-						"maxLength": 500,
 						"description": "The location the owner put on their profile."
 					},
 					"member_since": {
@@ -172,7 +170,6 @@
 					},
 					"route_name": {
 						"type": "string",
-						"maxLength": 500,
 						"description": "The route's name.",
 						"x_pdpp_role": "primary-title"
 					},
@@ -182,7 +179,6 @@
 					},
 					"rating": {
 						"type": ["string", "null"],
-						"maxLength": 200,
 						"description": "The route's grade as Mountain Project shows it, for example \"5.10a\", \"V4\" or \"5.11 V1+\"."
 					},
 					"rating_code": {
@@ -213,7 +209,6 @@
 					},
 					"your_rating": {
 						"type": ["string", "null"],
-						"maxLength": 200,
 						"description": "The grade the owner suggested for the route; null when they gave none."
 					},
 					"length_ft": {
@@ -226,17 +221,14 @@
 					},
 					"style": {
 						"type": ["string", "null"],
-						"maxLength": 100,
 						"description": "How the route was climbed: Lead, Follow, TR, Solo, Send, Flash or Attempt. Null when the owner left it blank."
 					},
 					"lead_style": {
 						"type": ["string", "null"],
-						"maxLength": 100,
 						"description": "For a lead: Onsight, Flash, Redpoint, Pinkpoint or Fell/Hung. Null otherwise."
 					},
 					"notes": {
 						"type": ["string", "null"],
-						"maxLength": 100000,
 						"description": "The owner's notes on the tick."
 					}
 				},
@@ -313,7 +305,6 @@
 					},
 					"route_name": {
 						"type": "string",
-						"maxLength": 500,
 						"description": "The route's name.",
 						"x_pdpp_role": "primary-title"
 					},
@@ -323,7 +314,6 @@
 					},
 					"rating": {
 						"type": ["string", "null"],
-						"maxLength": 200,
 						"description": "The route's grade as Mountain Project shows it, for example \"5.10a\", \"V4\" or \"5.11 V1+\"."
 					},
 					"rating_code": {
@@ -354,7 +344,6 @@
 					},
 					"your_rating": {
 						"type": ["string", "null"],
-						"maxLength": 200,
 						"description": "The grade the owner suggested for the route; null when they gave none."
 					},
 					"length_ft": {

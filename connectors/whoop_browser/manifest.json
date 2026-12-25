@@ -7,7 +7,7 @@
 	},
 	"connector_key": "whoop-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-	"version": "0.1.15",
+	"version": "0.1.16",
 	"display_name": "WHOOP (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -30,7 +30,7 @@
 			"rate_limit_sensitivity": "medium",
 			"bot_detection_sensitivity": "medium",
 			"background_safe": false,
-			"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last week, which WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
+			"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last fifteen days, which a device may have synced late and WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
 		},
 		"public_listing": { "tier": "development" }
 	},
@@ -389,7 +389,7 @@
 	"reason_display_messages": {
 		"collection_interrupted": "WHOOP stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 		"sign_in_required": "WHOOP needs you to sign in again before this can continue.",
-		"source_limit_reached": "This run read as much WHOOP history as one run allows. The next run continues from where this one stopped.",
-		"source_unreadable": "WHOOP answered with something this connector doesn't recognise, so nothing more was read. WHOOP may have changed its app; please report this rather than retrying."
+		"whoop_browser_history_deferred": "This run read as much WHOOP history as one run allows. The next run continues from where this one stopped.",
+		"source_unreadable": "WHOOP answered with something this connector doesn't recognise, so some of your data was not saved. WHOOP may have changed its app; please report this rather than retrying."
 	}
 }
