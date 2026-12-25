@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.44",
+				"version": "0.2.47",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -434,11 +434,10 @@
 					"amazon_empty_history_after_prior_orders": "Amazon showed no orders for a year that had orders before, so this run stopped and kept your stored orders",
 					"empty_first_page_without_diagnostics": "The first page came back empty and we couldn't tell why",
 					"item_count_shortfall": "An order lists more items than we could save",
-					"list_page_order_id_not_found": "We skipped some order cards on this page because we couldn't find their order IDs",
 					"empty_first_page_without_terminal_signal": "The first page came back empty with no sign it was really the end",
 					"list_page_navigation_failed": "We couldn't load an orders page, so we stopped before advancing",
 					"list_page_readiness_timeout": "The orders page took too long to load, so try again.",
-					"list_page_shape_check_failed": "The page didn't look like we expected",
+					"list_page_read_failed": "We couldn't read an orders page, so the next sync reads it again",
 					"no_orders_text": "This account shows no orders to import",
 					"older_pages_deferred_page_budget": "Some older orders from one year are not collected yet, and a later run will finish them",
 					"pagination_exhausted": "We reached the end of the available pages",
@@ -446,8 +445,8 @@
 					"renderer_diagnostics_failed": "We couldn't inspect an empty orders page, so we stopped before advancing",
 					"selector_drift": "The page layout changed and we couldn't find what we needed",
 					"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
-					"unparseable_order_date": "We skipped some orders because their dates couldn't be read",
 					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+					"order_history_deferred": "Your Amazon order history is too long for one sync, so the next syncs read the rest",
 					"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 				}
 			}
@@ -1188,7 +1187,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.7",
+				"version": "0.4.8",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -4450,7 +4449,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -4746,13 +4745,13 @@
 					{
 						"name": "current_activity",
 						"required": true,
-						"description": "Chase UI-visible account activity at scrape time. This mutable freshness stream can include pending rows and recently posted current-cycle rows from the signed-in Chase activity UI. It is not the settled QFX ledger; pending rows may change, disappear, or later post under a different QFX FITID.",
+						"description": "Recent posted activity that the signed-in Chase activity UI shows at scrape time. A charge appears here once it has posted; pending charges are not collected. It is not the settled QFX ledger, and it holds only what the UI lists on the day of a sync. Pending records can remain from earlier versions of this connector; such a record without a UI id is deleted when a sync sees the same purchase and amount, pending or posted, within 31 days.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
 							"label": "Your current Chase activity",
-							"detail": "Pending and current-cycle activity visible in Chase's account UI. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
+							"detail": "Recent posted activity visible in Chase's account UI. Pending charges appear once they post. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -4760,7 +4759,7 @@
 							"properties": {
 								"id": {
 									"type": "string",
-									"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|activity_date|posted_date|amount|description)}. Fallback keys do not promise pending-to-posted continuity."
+									"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|date Chase shows|posted_date|amount as shown|description)}, with a number added for the second and later identical rows."
 								},
 								"account_id": {
 									"type": "string"
@@ -4771,11 +4770,12 @@
 								},
 								"status": {
 									"type": "string",
-									"description": "pending | posted | unknown"
+									"description": "posted | unknown. pending only on records from earlier versions of this connector."
 								},
 								"activity_date": {
 									"type": "string",
 									"format": "date",
+									"description": "The date Chase shows.",
 									"x_pdpp_role": "event-time"
 								},
 								"posted_date": {
@@ -4787,7 +4787,7 @@
 									"x_pdpp_currency_field": "currency",
 									"type": "integer",
 									"x_pdpp_type": "currency_minor_units",
-									"description": "Signed amount in cents. Negative for visible debits, positive for visible credits."
+									"description": "Signed amount in cents. Negative for money out (a card purchase), positive for money in (a deposit, or a payment or refund to a card)."
 								},
 								"currency": {
 									"type": "string",
@@ -5043,6 +5043,7 @@
 				"reason_display_messages": {
 					"account_no_longer_discovered": "An account we tracked before is no longer listed on your dashboard",
 					"ambiguous_multi_account_overview": "We couldn't tell which account view to use",
+					"multi_account_activity_saved_earlier": "Chase shows recent activity of all your accounts together, so we don't save it. Activity saved earlier may include your other accounts.",
 					"qfx_download_failed": "We couldn't download the transactions file",
 					"qfx_parse_failed": "We couldn't read the transactions file",
 					"qfx_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
@@ -12454,7 +12455,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.37",
+				"version": "0.3.38",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -13856,7 +13857,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -14120,7 +14121,7 @@
 					"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
 					"calendar_list_malformed_page": "The list of Google calendars could not be read",
 					"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+					"page_budget_deferred": "Part of your calendar history is not copied yet, and the rest will come on the next syncs"
 				}
 			}
 		},
@@ -15860,7 +15861,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.43",
+				"version": "0.6.46",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -29206,7 +29207,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.43",
+				"version": "1.0.47",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -29280,6 +29281,9 @@
 								},
 								"fare_total_cents": {
 									"type": ["integer", "null"]
+								},
+								"currency": {
+									"type": ["string", "null"]
 								},
 								"distance_meters": {
 									"type": ["number", "null"]
@@ -29367,6 +29371,9 @@
 											},
 											"amount_cents": {
 												"type": ["integer", "null"]
+											},
+											"currency": {
+												"type": ["string", "null"]
 											}
 										},
 										"required": ["label"]
@@ -29403,10 +29410,11 @@
 					}
 				],
 				"reason_display_messages": {
-					"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
-					"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
+					"business_trips_unread": "Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
+					"trips_run_budget_deferred": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 					"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
-					"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
+					"trips_page_deferred": "Uber did not answer for part of the trip history; the next run goes on from there",
+					"trips_detail_deferred": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 				}
 			}
 		},
@@ -29425,7 +29433,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.38",
+				"version": "0.2.41",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -29605,7 +29613,7 @@
 					{
 						"name": "transactions",
 						"required": true,
-						"description": "USAA transactions. Primary key is a stable synthetic hash of (account_id, date, amount, original_description, ordinal-within-tuple) because USAA's CSV export does not expose transaction IDs. Amounts are in cents (integer, signed). Transactions come from two provenances: the 18-month CSV export (`source: 'csv_export'`) and parsed statement PDFs for older history (`source: 'pdf_statement_<YYYY-MM>'`). Because the id-hash input is identical across both paths, a CSV and a PDF record of the same logical transaction collapse to the same id on ingest.",
+						"description": "USAA transactions. Primary key is a stable synthetic hash of (account_id, date, amount, original_description, ordinal-within-tuple) because USAA's CSV export does not expose transaction IDs. Amounts are in cents (integer, signed): money out is negative. Transactions come from two provenances: the 18-month CSV export (`source: 'csv_export'`) and parsed statement PDFs for older history (`source: 'pdf_statement_<YYYY-MM>'`). A statement row is stored only when the export has no row with the same amount within five days, so a transaction that is in both is stored once. A pending transaction is stored when it posts.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
@@ -30057,10 +30065,12 @@
 					}
 				],
 				"reason_display_messages": {
+					"stream_collection_failed": "USAA listed different statements with the same details, so some statements were not saved.",
 					"credit_card_export_unverified": "We couldn't confirm the credit card export",
 					"csv_no_data_rows": "The transactions file had no rows to import",
 					"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
 					"csv_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
+					"dashboard_not_shown": "USAA didn't show your accounts page, so we couldn't read this",
 					"export_affordance_missing": "We couldn't find the export controls on this page",
 					"export_error": "The export couldn't be downloaded",
 					"export_no_download": "The export didn't produce a downloadable file",
@@ -31316,7 +31326,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.58",
+				"version": "0.3.62",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -31658,8 +31668,8 @@
 				],
 				"reason_display_messages": {
 					"wholefoods_filter_pending": "Whole Foods filter support isn't wired up yet",
-					"wholefoods_order_item_asin_missing": "Some Whole Foods items lacked a source product ID and were omitted from item records",
-					"wholefoods_order_item_count_unverified": "Some Whole Foods orders were imported, but their item counts could not be checked against your order history",
+					"wholefoods_order_item_asin_missing": "Some items had no product ID on the order page and were left out. The orders they belong to were saved.",
+					"wholefoods_order_item_count_unverified": "Some Whole Foods orders were saved without an item count, and some of their items may be missing. An item had no product ID, one product was on two lines, or the order page and your order history show different numbers of items.",
 					"stream_collection_failed": "Observed Whole Foods records were imported, but the source did not prove the inventory complete. Retry to refresh.",
 					"wholefoods_nutrition_unread": "Some Whole Foods products' nutrition panels could not be read, so those products have no nutrition row. Retry to read them."
 				}
