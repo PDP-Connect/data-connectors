@@ -25,7 +25,10 @@ import { join } from "node:path";
 import { isMainModule } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
+	type CollectContext,
 	type EmittedMessage,
+	type ItemNotRead,
+	itemNotRead,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
@@ -92,8 +95,15 @@ async function readFullTexts(
 	return matcher.fullTexts();
 }
 
-interface TweetsContext {
+const UNREADABLE_ROWS = "unreadable_rows";
+
+interface ReportContext {
+	detailGaps?: CollectContext["detailGaps"] | undefined;
 	emit: (msg: EmittedMessage) => Promise<void>;
+	itemNotRead?: CollectContext["itemNotRead"];
+}
+
+interface TweetsContext extends ReportContext {
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>;
 	importDir: string;
 	state: StreamState | undefined;
@@ -210,12 +220,9 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	} finally {
 		await iterator.return?.(undefined);
 	}
-	if (unreadable > 0) {
-		// Report the unreadable rows without stopping the rest. Their ids are
-		// not in seenIds, so a repaired export can still import them, while
-		// the readable rows are checkpointed by id and never repeat.
-		await reportUnreadableRows(emit, "tweets", unreadable);
-	}
+	// Their ids are not in seenIds, so a repaired export can still import them.
+	await reportUnreadableRows(ctx, "tweets", unreadable);
+
 	await emit({
 		type: "STATE",
 		stream: "tweets",
@@ -249,26 +256,46 @@ async function reportMissingFiles(
 	});
 }
 
+/**
+ * Rows of a file that no later sync can read either. They are one item that was
+ * not read, so a host that stores it saves the rows that were read, and does not
+ * send the whole archive again at every sync. A complete export takes it back.
+ */
 async function reportUnreadableRows(
-	emit: TweetsContext["emit"],
+	{ detailGaps = [], emit, itemNotRead: report }: ReportContext,
 	stream: "tweets" | "direct_messages",
 	count: number,
 ): Promise<void> {
+	if (count === 0) {
+		for (const gap of detailGaps) {
+			if (gap.stream !== stream || gap.record_key !== UNREADABLE_ROWS) continue;
+			await emit({
+				type: "DETAIL_GAP_RECOVERED",
+				stream,
+				record_key: UNREADABLE_ROWS,
+				gap_id: gap.gap_id,
+				...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+				reference_only: true,
+			});
+		}
+		return;
+	}
 	const noun = stream === "tweets" ? "tweet" : "direct message";
-	await emit({
-		type: "SKIP_RESULT",
+	const item: ItemNotRead = {
 		stream,
-		reason: "archive_unreadable_rows",
+		recordKey: UNREADABLE_ROWS,
+		reason: "source_unrepresentable",
 		message: `Skipped ${count} Twitter archive ${noun}${count === 1 ? "" : "s"} because ${count === 1 ? "the record" : "the records"} could not be read. Retry with a complete export.`,
-		...(stream === "direct_messages"
-			? { recovery_hint: { action: "manual_action_required", retryable: true } }
-			: {}),
-		diagnostics: { unreadable_rows: count, retryable: true },
-	});
+		otherwise: {
+			reason: "archive_unreadable_rows",
+			recovery_hint: { action: "manual_action_required", retryable: true },
+			diagnostics: { unreadable_rows: count, retryable: true },
+		},
+	};
+	await (report ? report(item) : emit(itemNotRead(item, new Set())));
 }
 
-interface DmsContext {
-	emit: (msg: EmittedMessage) => Promise<void>;
+interface DmsContext extends ReportContext {
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>;
 	importDir: string;
 	state: StreamState | undefined;
@@ -412,9 +439,7 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 	} finally {
 		await iterator.return?.(undefined);
 	}
-	if (cursor.unreadable > 0) {
-		await reportUnreadableRows(emit, "direct_messages", cursor.unreadable);
-	}
+	await reportUnreadableRows(ctx, "direct_messages", cursor.unreadable);
 	await emit({
 		type: "STATE",
 		stream: "direct_messages",
@@ -429,7 +454,7 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "twitter_archive",
 		validateRecord,
-		async collect({ state, requested, emit, emitRecord }) {
+		async collect({ state, requested, emit, emitRecord, ...ctx }) {
 			const importDir =
 				process.env.TWITTER_ARCHIVE_DIR ||
 				join(homedir(), ".pdpp/imports/twitter_archive");
@@ -440,8 +465,10 @@ if (isMainModule(import.meta.url)) {
 					importDir,
 					state: typedState.tweets,
 					timeRange: requested.get("tweets")?.time_range,
+					detailGaps: ctx.detailGaps,
 					emit,
 					emitRecord,
+					...(ctx.itemNotRead ? { itemNotRead: ctx.itemNotRead } : {}),
 				});
 			}
 
@@ -450,8 +477,10 @@ if (isMainModule(import.meta.url)) {
 					importDir,
 					state: typedState.direct_messages,
 					timeRange: requested.get("direct_messages")?.time_range,
+					detailGaps: ctx.detailGaps,
 					emit,
 					emitRecord,
+					...(ctx.itemNotRead ? { itemNotRead: ctx.itemNotRead } : {}),
 				});
 			}
 		},

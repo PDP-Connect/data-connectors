@@ -55,11 +55,9 @@
 			"messages malformed_jsonl_line": "append-cursor.test.ts",
 			"messages non_object_jsonl_record": "append-cursor.test.ts",
 			"messages rollout_source_read_error": "append-cursor.test.ts",
-			"messages run_cap_deferred": "continued-sessions.test.ts",
 			"messages symlink_skipped": "append-cursor.test.ts",
 			"messages truncated_jsonl_tail": "append-cursor.test.ts",
-			"sessions malformed_jsonl_line": "continued-sessions.test.ts",
-			"sessions run_cap_deferred": "continued-sessions.test.ts"
+			"sessions malformed_jsonl_line": "continued-sessions.test.ts"
 		},
 		"garmin_browser": {
 			"activities collection_interrupted": "collect.test.ts",
