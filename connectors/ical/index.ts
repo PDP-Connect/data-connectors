@@ -267,6 +267,9 @@ function formerRecords(
 ): NonNullable<NonNullable<IcalState["events"]>["replacing"]> {
 	const newest = new Map(events.map(({ record, slot }) => [slot, record.id]));
 	const former = new Map<string, [start: string, by: string[]]>();
+	// An earlier version gave a series and its changed week one id when both
+	// start at the same time. The record stays when one of them has no new entry.
+	const stays = new Set<string>();
 	const add = (id: string, start: string, by: string): void => {
 		const [, others] = former.get(id) ?? [start, []];
 		former.set(id, [start, [...new Set([...others, by])]]);
@@ -276,7 +279,9 @@ function formerRecords(
 	for (const { formerId, record, slot } of outdated) {
 		const id = newest.get(slot);
 		if (id && !shared.has(slot)) add(formerId, record.start, id);
+		else stays.add(formerId);
 	}
+	for (const id of stays) former.delete(id);
 	return Object.fromEntries(former);
 }
 

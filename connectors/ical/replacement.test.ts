@@ -155,6 +155,20 @@ for (const [what, limit] of [
 	});
 }
 
+test("a series that shares its old record with its changed week stays when the newest download has only the week", async (t) => {
+	const sameTime = "20270107T150000Z";
+	const week = vevent("series", sameTime, `RECURRENCE-ID:${sameTime}`);
+	const me = await person(t, { [seriesId]: "2027-01-07T15:00:00Z" });
+	await me.put("home.ics", titled(week, series));
+	await utimes(join(me.dir, "home.ics"), 1_800_000_000, 1_800_000_000);
+	await me.put("home (1).ics", titled(week));
+	await utimes(join(me.dir, "home (1).ics"), 1_800_001_000, 1_800_001_000);
+	await me.sync();
+	assert.ok(me.has(seriesId), "the series lost its only record");
+	await me.sync();
+	assert.ok(me.has(seriesId), "the series lost its only record");
+});
+
 test("two events with one UID both stay, also when one leaves the file after a limited sync", async (t) => {
 	const [a, b] = ["01", "20"].map((day) =>
 		vevent("same", `202701${day}T150000Z`),

@@ -24,6 +24,8 @@ export interface Replacements {
 	 * `old` is the delete as the connector's `isTombstone` knows it: the id, the
 	 * mark, and the date field of the stream. False: the old record stays. Save
 	 * `old` and `by` with the position and ask again on the next sync.
+	 * Ask for one `old` with everything that takes its place in one `by`. With two
+	 * calls and a different `by` in each, the first complete one deletes it.
 	 */
 	readonly replace: (
 		old: RecordData,
