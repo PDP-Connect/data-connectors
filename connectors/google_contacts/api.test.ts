@@ -157,6 +157,7 @@ test("listContactGroups pages through contactGroups", async () => {
 			contactGroups: [
 				{
 					resourceName: "contactGroups/myContacts",
+					groupType: "SYSTEM_CONTACT_GROUP",
 					name: "My Contacts",
 					memberCount: 12,
 				},
@@ -180,10 +181,12 @@ test("listContactGroups pages through contactGroups", async () => {
 	const groups = await client.listContactGroups();
 	assert.equal(groups.length, 2);
 	assert.deepEqual(groups[0], {
+		builtIn: true,
 		resourceName: "contactGroups/myContacts",
 		name: "My Contacts",
 		memberCount: 12,
 	});
+	assert.equal(groups[1]?.builtIn, false);
 	assert.ok(transport.calls[1]?.url.includes("pageToken=page2"));
 });
 

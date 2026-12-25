@@ -321,6 +321,21 @@ for (const [name, listing] of [
 	});
 }
 
+test("another account's list that takes two syncs to read deletes nothing", async () => {
+	const store = new Store();
+	store.google.log.push(person("a"), person("b"));
+	await store.sync();
+	store.google.log = [person("x"), person("y")];
+	store.google.pageSize = 1;
+	store.google.expiredAnswer = () => new Response("", { status: 410 });
+	await store.sync(undefined, 1);
+	assert.deepEqual(store.ids(), ["a", "b", "x"]);
+	for (let run = 0; run < 2; run += 1) {
+		await store.sync();
+		assert.deepEqual(store.ids(), ["a", "b", "x", "y"], `run ${run}`);
+	}
+});
+
 test("the labels of another account delete none of the labels stored before", async () => {
 	const store = new Store();
 	store.google.groups = [builtInLabel, label("climbing"), label("family")];

@@ -243,8 +243,14 @@ interface StoredRows {
 	/** Delete a stored row. One outside today's time limit cannot be deleted
 	 *  under it; it stays named here for the next complete listing. */
 	readonly remove: (id: string) => Promise<void>;
-	/** Delete every stored row a complete listing did not show. */
-	readonly removeUnlisted: (listed: ReadonlySet<string>) => Promise<void>;
+	/** Delete every stored row a complete listing did not show. A listing that
+	 *  shows none of the `own` rows an earlier sync stored is another account's
+	 *  or empty: it deletes nothing, now or later. */
+	readonly removeUnlisted: (listing: {
+		readonly complete: boolean;
+		readonly listed: ReadonlySet<string>;
+		readonly own?: readonly string[];
+	}) => Promise<void>;
 	readonly take: (record: RecordData & { id: string }) => Promise<void>;
 	readonly toState: () => Required<
 		Pick<PeopleState, "fingerprints" | "updated">
@@ -274,9 +280,16 @@ function openStoredRows(
 
 	return {
 		remove,
-		async removeUnlisted(listed) {
+		async removeUnlisted({ complete, listed, own = [...listed] }) {
+			const sameAccount = own.some((id) => prior?.fingerprints?.[id]);
 			for (const id of [...fingerprints.keys()]) {
-				if (!listed.has(id)) {
+				if (listed.has(id)) {
+					continue;
+				}
+				if (!sameAccount) {
+					fingerprints.delete(id);
+					updated.delete(id);
+				} else if (complete) {
 					await remove(id);
 				}
 			}
@@ -400,8 +413,11 @@ async function syncPeoplePages(args: {
 	});
 	// Google ends a complete listing with a sync token. An answer without one
 	// does not show that the contacts it leaves out are gone.
-	if (!(syncToken || walk.truncated) && nextSyncToken) {
-		await stored.removeUnlisted(seenIds);
+	if (!syncToken && (nextSyncToken || seenIds.size > 0)) {
+		await stored.removeUnlisted({
+			complete: !walk.truncated && nextSyncToken !== null,
+			listed: seenIds,
+		});
 	}
 	return {
 		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
@@ -603,10 +619,12 @@ export async function collectGoogleContacts(
 		for (const group of groups) {
 			await stored.take(contactGroupRecord(group));
 		}
-		// Every account has Google's own groups, so an empty list is not one.
-		if (groups.length > 0) {
-			await stored.removeUnlisted(new Set(groups.map((g) => g.resourceName)));
-		}
+		await stored.removeUnlisted({
+			complete: true,
+			listed: new Set(groups.map((g) => g.resourceName)),
+			// Google's built-in groups have the same names in every account.
+			own: groups.filter((g) => !g.builtIn).map((g) => g.resourceName),
+		});
 		await ctx.emit({
 			type: "STATE",
 			stream: "contact_groups",

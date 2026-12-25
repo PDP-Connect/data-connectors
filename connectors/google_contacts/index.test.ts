@@ -186,6 +186,7 @@ test("emits people and contact_groups, advancing the syncToken cursor", async ()
 		],
 		groups: [
 			{
+				builtIn: true,
 				resourceName: "contactGroups/myContacts",
 				name: "My Contacts",
 				memberCount: 1,

@@ -138,6 +138,8 @@ export interface ConnectionsPage {
 }
 
 export interface ContactGroup {
+	/** Google's own group, such as "My Contacts"; every account has the same. */
+	readonly builtIn: boolean;
 	readonly memberCount: number;
 	readonly name: string | null;
 	readonly resourceName: string;
@@ -306,6 +308,7 @@ function toContactGroup(value: unknown): ContactGroup {
 		throw new SyntaxError("google_people_invalid_contact_group");
 	}
 	return {
+		builtIn: obj.groupType === "SYSTEM_CONTACT_GROUP",
 		memberCount: asNumber(obj.memberCount),
 		name: asString(obj.name),
 		resourceName,
