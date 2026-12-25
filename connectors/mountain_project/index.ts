@@ -73,6 +73,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import {
 	buildSavedRouteRecords,
 	buildTickRecords,
@@ -429,6 +430,8 @@ export function classifyResponse(
  * can hand-build it.
  */
 export interface MountainProjectCollectContext {
+	collectionMode?: BrowserCollectContext["collectionMode"] | undefined;
+	replacesLists?: BrowserCollectContext["replacesLists"];
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
@@ -584,13 +587,38 @@ async function emitInventory(
 		expected_count: details.expectedCount ?? "unknown",
 	});
 	if (unreadable > 0) {
+		// Every sync reads the whole export, so it asks for these rows again by
+		// itself. Nothing is deleted: a missing row can be one that was not read.
+		const listed = new Set(
+			records.map((record) => (record as { id: string }).id),
+		);
+		const fingerprints = cursor.toState();
+		accounts.set(details.userId, [
+			...new Set([
+				...(accounts.get(details.userId) ?? []),
+				...Object.keys(fingerprints).filter((id) => listed.has(id)),
+			]),
+		]);
 		await ctx.emit({
-			type: "SKIP_RESULT",
+			type: "STATE",
 			stream,
-			reason: "records_unreadable",
-			message: `${unreadable} ${unreadable === 1 ? "row" : "rows"} of the Mountain Project export had no usable route, date or field values and ${unreadable === 1 ? "was" : "were"} not saved.`,
-			diagnostics: { rows: details.rows, unreadable },
+			cursor: {
+				user_id: details.userId,
+				fingerprints,
+				// Written out, so an id of an unknown account stays one.
+				accounts: Object.fromEntries(accounts),
+			},
 		});
+		for (const message of notedMissing({
+			ctx,
+			stream,
+			reason: "mountain_project_rows_deferred",
+			message: `${unreadable} ${unreadable === 1 ? "row" : "rows"} of the Mountain Project export had no usable route, date or field values and ${unreadable === 1 ? "was" : "were"} not saved. Each sync tries again.`,
+			considered: considered + unreadable,
+			covered: considered,
+			notedInState: true,
+		}))
+			await ctx.emit(message);
 		return;
 	}
 	if (missing > 0) {
