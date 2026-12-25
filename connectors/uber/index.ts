@@ -790,21 +790,18 @@ export async function collectAllStreams(
 	};
 	// One trip or receipt that cannot be read. The host keeps it and hands it to
 	// a later sync, so it does not hold back the position in the list.
-	const unreadStreams = new Set<"trips" | "receipts">();
 	const emitUnread = (
 		stream: "trips" | "receipts",
 		tripId: string,
 		error: { class: string; message: string },
-	): Promise<void> => {
-		unreadStreams.add(stream);
-		return emitDetailGap(ctx, {
+	): Promise<void> =>
+		emitDetailGap(ctx, {
 			stream,
 			recordKey: tripId,
 			reason: "temporary_unavailable",
 			locator: { kind: "uber.trip", trip_id: tripId },
 			error,
 		});
-	};
 	const datesLimited = Boolean(requested.get("trips")?.time_range);
 
 	/** Copy one trip and its receipt. A refused request pauses its stream. */
@@ -1021,66 +1018,62 @@ export async function collectAllStreams(
 
 	// DataConnect drops the position of a stream for every skip that does not say
 	// that the next sync goes on from it.
-	const skip = (
-		stream: "trips" | "receipts",
-		reason: string,
-		message: string,
-		diagnostics?: Record<string, unknown>,
-	): Promise<void> => {
-		const read = visitedIds.size;
-		return emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason,
-			message,
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			...(moved
-				? {
-						continuation: {
-							boundary: "trip_list",
-							considered: read,
-							covered: read,
-							owner: "runtime" as const,
-							remaining: true as const,
-							slice_start: 0,
-							slice_end: read,
-						},
-					}
-				: {}),
-			...(diagnostics ? { diagnostics } : {}),
-		});
+	const nextSync = {
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+		...(moved
+			? {
+					continuation: {
+						boundary: "trip_list",
+						considered: visitedIds.size,
+						covered: visitedIds.size,
+						owner: "runtime" as const,
+						remaining: true as const,
+						slice_start: 0,
+						slice_end: visitedIds.size,
+					},
+				}
+			: {}),
 	};
 	// Both streams depend on the Activities list; detail gaps are independent.
 	const emitStoppedShortSkips = async (
 		stream: "trips" | "receipts",
 	): Promise<void> => {
 		if (incomplete) {
-			await skip(
+			await emit({
+				type: "SKIP_RESULT",
 				stream,
-				stoppedPageFailed ? "trips_page_deferred" : "trips_source_incomplete",
-				identityless > 0
-					? `Uber returned ${identityless} activity rows without trip IDs; trip history is incomplete`
-					: "Uber answered part of the trip history with errors or repeated a page; the next run reads it again",
-				identityless > 0 ? { identityless_rows: identityless } : undefined,
-			);
+				reason: stoppedPageFailed
+					? "trips_page_deferred"
+					: "trips_source_incomplete",
+				message:
+					identityless > 0
+						? `Uber returned ${identityless} activity rows without trip IDs; trip history is incomplete`
+						: "Uber answered part of the trip history with errors or repeated a page; the next run reads it again",
+				...nextSync,
+				...(identityless > 0
+					? { diagnostics: { identityless_rows: identityless } }
+					: {}),
+			});
 		}
 		if (businessUnread) {
-			await skip(
+			await emit({
+				type: "SKIP_RESULT",
 				stream,
-				"business_trips_unread",
-				"Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
-			);
+				reason: "business_trips_unread",
+				message:
+					"Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
+				...nextSync,
+			});
 		}
-		// A full read replaces the stored rows unless the stream is skipped; the
-		// gap of a single trip does not prevent that.
-		const wouldReplaceUnread =
-			ctx.collectionMode === "full_refresh" && unreadStreams.has(stream);
-		if ((stream === "trips" ? tripsGap : receiptsGap) || wouldReplaceUnread) {
-			await skip(
+		if (stream === "trips" ? tripsGap : receiptsGap) {
+			await emit({
+				type: "SKIP_RESULT",
 				stream,
-				"trips_detail_deferred",
-				"Uber did not return all detail records for this stream; the next run tries again",
-			);
+				reason: "trips_detail_deferred",
+				message:
+					"Uber did not return all detail records for this stream; the next run tries again",
+				...nextSync,
+			});
 		}
 	};
 
@@ -1110,11 +1103,14 @@ export async function collectAllStreams(
 			...(wantTrips ? (["trips"] as const) : []),
 			...(wantReceipts ? (["receipts"] as const) : []),
 		]) {
-			await skip(
+			await emit({
+				type: "SKIP_RESULT",
 				stream,
-				"trips_run_budget_deferred",
-				"This sync reached its time limit. Sync again to continue reading older Uber trips.",
-			);
+				reason: "trips_run_budget_deferred",
+				message:
+					"This sync reached its time limit. Sync again to continue reading older Uber trips.",
+				...nextSync,
+			});
 		}
 	}
 	// The position is the first page that is not copied in full. fresh_ids
