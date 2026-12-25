@@ -715,7 +715,9 @@ test("a call whose turn tells no time counts as copied, however late it was writ
 		["2026-10-15T12:02:00.000Z", timeless("call_late")],
 		["damaged", callIn(OWN_TURN, "call_no_time")],
 	);
-	const keys = [...rows(await collect(home)).entries()];
+	const keys = [...rows(await collect(home))].map(
+		([key, row]) => [String(key), row] as const,
+	);
 	assert.deepEqual(
 		keys.filter(([, row]) => row.startsWith(ORIGINAL)).map(([key]) => key),
 		["call_late"],
