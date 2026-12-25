@@ -18,6 +18,7 @@ import {
 } from "./index.ts";
 import {
 	chatReadPlan,
+	deviceRecords,
 	nextCheckpoint,
 	nullableText,
 	toIso,
@@ -985,6 +986,30 @@ test("an unrecognised answer fails the stream as not retryable", async () => {
 		["vault_entries"],
 	);
 	assert.equal(failures[0]?.retryable, false);
+});
+
+test("a battery level without a clear percentage is null and never costs the device", () => {
+	for (const [sent, saved] of [
+		[87, 87],
+		[0, 0],
+		[0.87, 87],
+		[0.01, 1],
+		[1.4, 1],
+		[100, 100],
+		// 1% as a percentage, 100% as a fraction: the answer has no unit.
+		[1, null],
+		// What an iPhone gives when it does not know the level.
+		[-1, null],
+		[101, null],
+		[null, null],
+	] as const) {
+		const [record] = deviceRecords({
+			data: { devices: [{ batteryLevel: sent, id: "device-1" }] },
+		});
+		assert.ok(record);
+		assert.equal(record["battery_level"], saved, `sent ${sent}`);
+		assert.equal(validateRecord("devices", record).ok, true, `sent ${sent}`);
+	}
 });
 
 test("a GraphQL error on devices fails devices with no checkpoint", async () => {

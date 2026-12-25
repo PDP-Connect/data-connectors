@@ -5929,7 +5929,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/instinct/integration.test.ts",
-			line: 781,
+			line: 782,
 			column: 23,
 			category: "test_assertion_sequencing",
 			note: "runChats(): each case installs and restores the shared PageShim test context, so unsafe and safe text cases run sequentially",
