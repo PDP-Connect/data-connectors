@@ -49,7 +49,11 @@ function json(data: unknown, status = 200) {
 	});
 }
 
-function installPrWindow(t: TestContext, missingDetail: boolean, incomplete?: () => boolean) {
+function installPrWindow(
+	t: TestContext,
+	missingDetail: boolean,
+	incomplete?: () => boolean,
+) {
 	const year = new Date().getUTCFullYear();
 	const items = ["owner/a", "owner/b"].map((repo, i) => ({
 		id: i + 1,
@@ -71,8 +75,11 @@ function installPrWindow(t: TestContext, missingDetail: boolean, incomplete?: ()
 			});
 		if (url.pathname === "/search/issues") {
 			queried.push(url.searchParams.get("q") ?? "");
-			return json({ total_count: incomplete ? items.length : 1023, items,
-				...(incomplete ? { incomplete_results: incomplete() } : {}) });
+			return json({
+				total_count: incomplete ? items.length : 1023,
+				items,
+				...(incomplete ? { incomplete_results: incomplete() } : {}),
+			});
 		}
 		if (
 			url.pathname === "/repos/owner/a/pulls/1" ||
@@ -104,7 +111,13 @@ for (const missingDetail of [true, false]) {
 				t,
 				missingDetail,
 			);
-			const { ctx, emitted, records } = capture("pull_requests");
+			// A list of changes is not split by date, so its cap still ends the run.
+			const { ctx, emitted, records } = capture("pull_requests", {
+				pull_requests: {
+					last_updated_at: `${year}-05-01T00:00:00Z`,
+					read_since: null,
+				},
+			});
 			await assert.rejects(
 				() => collectPullRequests(ctx),
 				(error: unknown) => {
@@ -136,7 +149,7 @@ for (const missingDetail of [true, false]) {
 				},
 			);
 			assert.equal(queried.length, 1);
-			assert.match(queried[0] ?? "", new RegExp(`created:${year}-`));
+			assert.match(queried[0] ?? "", new RegExp(`updated:>=${year}-05-01`));
 			assert.deepEqual(fetchedDetails.sort(), [
 				"/repos/owner/a/pulls/1",
 				"/repos/owner/b/pulls/2",
@@ -148,27 +161,46 @@ for (const missingDetail of [true, false]) {
 test("PR search incomplete results retain readable records and withhold the position until a complete sync", async (t) => {
 	let incomplete = true;
 	const { queried, year } = installPrWindow(t, false, () => incomplete);
-	const prior = { pull_requests: { last_updated_at: `${year}-05-01T00:00:00Z`, read_since: null } };
+	const prior = {
+		pull_requests: {
+			last_updated_at: `${year}-05-01T00:00:00Z`,
+			read_since: null,
+		},
+	};
 	const first = capture("pull_requests", prior);
 	await collectPullRequests(first.ctx);
 	assert.equal(first.records.length, 2);
 	assert.equal(skips(first.emitted, "pr_search_incomplete_results").length, 1);
-	assert.ok(!first.emitted.some(event => event.type === "STATE" || event.type === "DETAIL_COVERAGE"));
+	assert.ok(
+		!first.emitted.some(
+			(event) => event.type === "STATE" || event.type === "DETAIL_COVERAGE",
+		),
+	);
 	assert.equal(queried.length, 1);
 
 	const again = capture("pull_requests", prior);
 	await collectPullRequests(again.ctx);
-	assert.deepEqual(again.records.map(record => record.id), first.records.map(record => record.id));
+	assert.deepEqual(
+		again.records.map((record) => record.id),
+		first.records.map((record) => record.id),
+	);
 	assert.equal(skips(again.emitted, "pr_search_incomplete_results").length, 1);
-	assert.ok(!again.emitted.some(event => event.type === "STATE" || event.type === "DETAIL_COVERAGE"));
+	assert.ok(
+		!again.emitted.some(
+			(event) => event.type === "STATE" || event.type === "DETAIL_COVERAGE",
+		),
+	);
 
 	incomplete = false;
 	const second = capture("pull_requests", prior);
 	await collectPullRequests(second.ctx);
-	assert.deepEqual(second.records.map(record => record.id), first.records.map(record => record.id));
+	assert.deepEqual(
+		second.records.map((record) => record.id),
+		first.records.map((record) => record.id),
+	);
 	assert.equal(skips(second.emitted, "pr_search_incomplete_results").length, 0);
-	assert.ok(second.emitted.some(event => event.type === "STATE"));
-	assert.ok(second.emitted.some(event => event.type === "DETAIL_COVERAGE"));
+	assert.ok(second.emitted.some((event) => event.type === "STATE"));
+	assert.ok(second.emitted.some((event) => event.type === "DETAIL_COVERAGE"));
 	assert.equal(queried.length, 3);
 });
 
