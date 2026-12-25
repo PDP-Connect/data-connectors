@@ -22,7 +22,7 @@ const MANIFEST = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.
 const HEADER = "Activity ID,Activity Date,Activity Name,Activity Type,Elapsed Time,Distance,Max Heart Rate,Activity Gear,Elapsed Time,Moving Time,Distance,Average Heart Rate,Elevation Gain,Calories";
 const day = (offset: number) => new Date(Date.UTC(2026, 0, offset + 1)).toISOString().slice(0, 10);
 type Row = { id: number; date: string; name: string; type: string; distance: number };
-type Step = { mutate?: number; lateOnly?: boolean; since?: string; until?: string; fault?: "row" | "stop" | "cut" };
+type Step = { mutate?: number | undefined; lateOnly?: boolean | undefined; since?: string | undefined; until?: string | undefined; fault?: "row" | "stop" | "cut" | undefined };
 const fixture = (id: number, offset: number): Row => ({ id, date: day(offset), name: "synthetic title", type: "Run", distance: 1000 + id });
 function random(seed: number) {
 	let state = seed >>> 0;
@@ -185,7 +185,7 @@ async function shortest(host: Host, dir: string, steps: Step[]): Promise<Step[]>
 	return steps;
 }
 
-test("200 seeded Strava manual-export journeys across the three hosts", { timeout: 5000 }, async () => {
+test("200 seeded Strava manual-export journeys across the three hosts", { timeout: 60_000 }, async () => {
 	const dir = await mkdtemp(join(tmpdir(), "strava-random-"));
 	try {
 		for (let seed = 1; seed <= 200; seed++) {

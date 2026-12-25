@@ -1134,6 +1134,7 @@ function reportHistoryTraversal(history: HistoryTraversalDiagnostics): void {
 	});
 }
 
+const DATE_KEYS_VERSION = 2;
 export type HistoryCursor = {
 	version?: 2;
 	phase?: "backfill" | "head_reconciliation";
@@ -1142,7 +1143,8 @@ export type HistoryCursor = {
 	last_seen_video_id?: string;
 	position?: number;
 	complete?: boolean;
-	stable_date_keys?: true;
+	/** Raise it when a heading that had no date gets one: its key changes. */
+	stable_date_keys?: typeof DATE_KEYS_VERSION;
 };
 
 type HistoryPageRequest = {
@@ -1315,7 +1317,7 @@ async function readHistoryVideoList(
 			: (cursor?.backfill_anchor_id ?? cursor?.last_seen_video_id ?? null);
 	// An earlier unresolved key may differ now that dates and labels are stable.
 	// Re-read instead of waiting for an old key that can no longer be found.
-	if (resumeAnchor?.includes("|unresolved:") && cursor?.stable_date_keys !== true)
+	if (resumeAnchor?.includes("|unresolved:") && cursor?.stable_date_keys !== DATE_KEYS_VERSION)
 		resumeAnchor = null;
 	let resumeAnchorFound = resumeAnchor === null;
 	let phase: "backfill" | "head_reconciliation" = resumeAnchor
@@ -2570,8 +2572,8 @@ export async function collectYoutubeBrowser(
 							priorCursor?.backfill_anchor_id ??
 							priorCursor?.last_seen_video_id,
 						...(result.checkpointAnchor?.includes("|unresolved:") ||
-							(!result.checkpointAnchor && priorCursor?.stable_date_keys === true)
-							? { stable_date_keys: true }
+							(!result.checkpointAnchor && priorCursor?.stable_date_keys === DATE_KEYS_VERSION)
+							? { stable_date_keys: DATE_KEYS_VERSION }
 							: {}),
 						position: result.checkpointPosition ?? priorCursor?.position ?? 0,
 						head_anchor_ids:
