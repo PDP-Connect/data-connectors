@@ -43,7 +43,9 @@ import {
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
+	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	type ListEnd,
 	unprovenListSkip,
@@ -1070,19 +1072,24 @@ export async function fetchOrderDetail(
 async function extractAndShapeCheckOrders(
 	html: string,
 	emit: BrowserCollectContext["emit"],
-): Promise<{ orders: ListPageOrder[]; rejected: number }> {
+): Promise<{ orders: ListPageOrder[]; rejected: number; knownRejected: Array<{ id: string; date: string | null }> }> {
 	if (!html) {
-		return { orders: [], rejected: 0 };
+		return { orders: [], rejected: 0, knownRejected: [] };
 	}
 	const domOrders = parseOrdersListDom(html);
 	const structuredOrders = parseOrdersListStructured(html);
 	const rawOrders = mergeOrdersListPage(structuredOrders, domOrders);
 	const orders: ListPageOrder[] = [];
+	const knownRejected: Array<{ id: string; date: string | null }> = [];
 	for (const r of rawOrders) {
 		const parsed = listPageOrderShape.safeParse(r);
 		if (parsed.success) {
 			orders.push({ ...(parsed.data as ListPageOrder), source: r.source });
 		} else {
+			if (listPageOrderShape.shape.orderId.safeParse(r.orderId).success) {
+				knownRejected.push({ id: r.orderId, date: parseOrderDate(r.orderDateRaw) });
+				continue;
+			}
 			const issues = parsed.error.issues.map((issue) => ({
 				code: issue.code,
 				field: issue.path.join("."),
@@ -1102,7 +1109,7 @@ async function extractAndShapeCheckOrders(
 			});
 		}
 	}
-	return { orders, rejected: rawOrders.length - orders.length };
+	return { orders, knownRejected, rejected: rawOrders.length - orders.length - knownRejected.length };
 }
 
 type EmptyListPageAction = "abort" | "terminal";
@@ -1480,10 +1487,18 @@ export interface OrdersCoverage {
 	considered: string[];
 	covered: string[];
 	dateDropped: string[];
+	/** Known identities reported individually, not claimed as covered. */
+	reportedMissing?: string[];
 }
 
 export function newOrdersCoverage(): OrdersCoverage {
 	return { considered: [], covered: [], dateDropped: [] };
+}
+
+export function hasOnlyReportedOrderGaps(coverage: OrdersCoverage | undefined): boolean {
+	if (!coverage || coverage.covered.length >= coverage.considered.length) return false;
+	const accounted = new Set([...coverage.covered, ...(coverage.reportedMissing ?? [])]);
+	return coverage.considered.every((id) => accounted.has(id));
 }
 
 /**
@@ -1581,6 +1596,12 @@ export interface EmitDeps extends HydrationDeps {
 	 *  existing callers and tests that do not exercise the anchor need no
 	 *  change. */
 	itemCountTallies?: OrderItemTally[] | undefined;
+	itemNotRead?: BrowserCollectContext["itemNotRead"];
+	detailGaps?: BrowserCollectContext["detailGaps"];
+	orderListPage?: number;
+	orderListDebt?: Map<string, OrderListDebt>;
+	deliveredOrderFingerprints?: Map<string, string>;
+	orderDateRangeScoped?: boolean;
 	/** Sink for unique products observed while collecting order item evidence,
 	 *  deduped by product_id — the source `collectNutrition` looks products up
 	 *  against. Undefined when nutrition is out of scope this run. */
@@ -2024,6 +2045,35 @@ async function emitValidatedItem(
 	return true;
 }
 
+/** Report a known order without claiming that it was delivered. */
+async function reportUnreadableOrder(
+	deps: EmitDeps,
+	orderId: string,
+	candidate: Pick<ReturnType<typeof buildOrderRecord>, "id" | "order_date">,
+	message: string,
+): Promise<void> {
+	if (!deps.wantsOrders || !deps.itemNotRead ||
+		deps.isRecordSelected?.("orders", candidate) === false) return;
+	await deps.itemNotRead({
+		stream: "orders",
+		recordKey: orderId,
+		reason: deps.orderListDebt?.get(orderId)?.exhausted ? "source_unrepresentable" : "temporary_unavailable",
+		message,
+		locator: { kind: "heb.order_list", order_id: orderId, list_page: deps.orderListPage ?? 1,
+			...(deps.orderListDebt?.get(orderId)?.exhausted ? { exhausted: true } : {}),
+		},
+		otherwise: {
+			reason: "order_row_unreadable",
+			recovery_hint: deps.orderListDebt?.get(orderId)?.exhausted
+				? { action: "retry_on_connector_upgrade", retryable: false }
+				: { action: "retry_by_runtime", retryable: true },
+		},
+	});
+	if (deps.orderListDebt && !deps.orderListDebt.get(orderId)?.exhausted)
+		deps.orderListDebt.set(orderId, { id: orderId, page: deps.orderListPage ?? 1, phase: "hint" });
+	if (deps.ordersCoverage) (deps.ordersCoverage.reportedMissing ??= []).push(orderId);
+}
+
 /** Emit the order record + per-item detail records for a single list-page order. */
 async function emitOrderAndItems(
 	deps: EmitDeps,
@@ -2034,23 +2084,44 @@ async function emitOrderAndItems(
 	if (deps.wantsOrders) {
 		const orderRecord = buildOrderRecord(listOrder, orderDate, deps.emittedAt);
 		const accepted = ordersSchema.safeParse(orderRecord).success;
-		// An order the runtime withholds (another date range) is not marked as
-		// sent, or it would never arrive once the range includes it.
-		if (
-			accepted &&
-			(!deps.ordersFingerprintCursor ||
-				!(deps.isRecordSelected?.("orders", orderRecord) ?? true) ||
-				deps.ordersFingerprintCursor.shouldEmit(orderRecord))
-		) {
-			await deps.emitRecord("orders", orderRecord);
+		const selected = deps.isRecordSelected?.("orders", orderRecord) ?? true;
+		const owed = (deps.detailGaps ?? []).filter((gap) =>
+			gap.stream === "orders" &&
+			gap.status === "pending" &&
+			gap.record_key === listOrder.orderId &&
+			gap.detail_locator?.kind === "heb.order_list" &&
+			gap.detail_locator.order_id === listOrder.orderId,
+		);
+		if (accepted && selected) {
+			const changed = deps.ordersFingerprintCursor?.shouldEmit(orderRecord) ?? true;
+			const fingerprint = recordFingerprint(orderRecord);
+			const delivered = deps.deliveredOrderFingerprints?.get(listOrder.orderId) === fingerprint;
+			if (!delivered && (changed || owed.length > 0 || deps.orderListDebt?.has(listOrder.orderId))) {
+				await deps.emitRecord("orders", orderRecord);
+				for (const gap of owed) await deps.emit({
+					type: "DETAIL_GAP_RECOVERED",
+					stream: "orders",
+					gap_id: gap.gap_id,
+					record_key: listOrder.orderId,
+					...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+					reference_only: true,
+				});
+				deps.orderListDebt?.delete(listOrder.orderId);
+				deps.deliveredOrderFingerprints?.set(listOrder.orderId, fingerprint);
+			}
 		}
-		// A fingerprint-suppressed re-scrape and a fresh emit are both a real
-		// accounting decision for this order's `orders` record, so both count as
-		// covered.
-		if (deps.ordersCoverage) {
-			deps.ordersCoverage.considered.push(listOrder.orderId);
-			if (accepted) deps.ordersCoverage.covered.push(listOrder.orderId);
+		// A selected, valid unchanged record and a fresh emit both count.
+		// A scope-excluded row is not a delivery or a missing item.
+		if (deps.ordersCoverage && selected) {
+			if (!deps.ordersCoverage.considered.includes(listOrder.orderId))
+				deps.ordersCoverage.considered.push(listOrder.orderId);
+			if (accepted && !deps.ordersCoverage.covered.includes(listOrder.orderId))
+				deps.ordersCoverage.covered.push(listOrder.orderId);
 		}
+		if (!accepted && selected) await reportUnreadableOrder(
+			deps, listOrder.orderId, orderRecord,
+			"An H-E-B order could not be stored; it will be read again.",
+		);
 	}
 	if (deps.wantsItems && detail) {
 		for (const [itemIndex, item] of detail.items.entries()) {
@@ -2274,10 +2345,17 @@ export async function processListOrder(
 		// The list scan still enumerated this order, so the `orders` denominator
 		// must not silently drop it: considered, but not covered (no accounting
 		// decision was made for its `orders` record).
-		if (deps.ordersCoverage) {
-			deps.ordersCoverage.considered.push(listOrder.orderId);
+		const candidate = buildOrderRecord(listOrder, "", deps.emittedAt);
+		const selected = deps.isRecordSelected?.("orders", candidate) ?? true;
+		if (deps.ordersCoverage && (selected || deps.orderDateRangeScoped)) {
+			if (!deps.ordersCoverage.considered.includes(listOrder.orderId))
+				deps.ordersCoverage.considered.push(listOrder.orderId);
 			deps.ordersCoverage.dateDropped.push(listOrder.orderId);
 		}
+		if (selected) await reportUnreadableOrder(
+			deps, listOrder.orderId, candidate,
+			"An H-E-B order has an unreadable date; it will be read again.",
+		);
 		return;
 	}
 
@@ -2308,6 +2386,7 @@ export interface ForwardScanResult {
 	oldestOrderDate: string | null;
 	stoppedAtBoundary: boolean;
 	truncated: boolean;
+	maxPage: number;
 }
 
 /**
@@ -2364,6 +2443,22 @@ export async function runForwardScan(
 			// shared page to any order-detail URL (fix for the item-enriched scan
 			// silently truncating after page 1: detail HTML has no pagination nav).
 			const { maxPage, orders } = listPage;
+			const pageDeps = { ...deps, orderListPage: pageNum };
+			for (const rejected of listPage.knownRejected ?? []) {
+				const candidate = { id: rejected.id, order_date: rejected.date ?? "" };
+				if (deps.isRecordSelected?.("orders", candidate) === false) {
+					if (!rejected.date && deps.orderDateRangeScoped) readFailure ??= "order_row_unreadable";
+					continue;
+				}
+				if (!deps.wantsOrders || !deps.itemNotRead) {
+					readFailure ??= "order_row_unreadable";
+					continue;
+				}
+				if (deps.ordersCoverage && !deps.ordersCoverage.considered.includes(rejected.id))
+					deps.ordersCoverage.considered.push(rejected.id);
+				await reportUnreadableOrder(pageDeps, rejected.id, candidate,
+					"An H-E-B order card could not be read; it will be read again.");
+			}
 			highestLastPage = Math.max(highestLastPage, maxPage);
 			sourceReportedEmpty =
 				pageNum === 1 && listPage.sourceReportedEmpty === true;
@@ -2383,7 +2478,7 @@ export async function runForwardScan(
 				{ stream: "orders" },
 			);
 
-			const pageOrderDates: (string | null)[] = [];
+			const pageOrderDates: (string | null)[] = (listPage.knownRejected ?? []).map((row) => row.date);
 			for (const listOrder of orders) {
 				const orderDate = parseOrderDate(listOrder.orderDateRaw);
 				// The boundary/pagination-stop decision considers every order date on
@@ -2400,7 +2495,7 @@ export async function runForwardScan(
 					continue;
 				}
 				seenOrderIds.add(listOrder.orderId);
-				await processListOrder(page, deps, flags, listOrder);
+				await processListOrder(page, pageDeps, flags, listOrder);
 			}
 
 			if (pageNum >= maxPage) {
@@ -2463,6 +2558,7 @@ export async function runForwardScan(
 		oldestOrderDate,
 		stoppedAtBoundary,
 		truncated: false,
+		maxPage: highestLastPage,
 		evidence,
 		pages,
 	};
@@ -2485,6 +2581,8 @@ interface LoadedListPage {
 	readFailure: ListReadFailure | null;
 	maxPage: number;
 	orders: ListPageOrder[];
+	knownRejected?: Array<{ id: string; date: string | null }>;
+	paginationResolved?: true;
 }
 
 /** Navigate to and extract one order-history list page. Returns "terminal"
@@ -2568,17 +2666,11 @@ async function loadListPage(
 			diagnostics: { requested_page: pageNum, served: position.currentPages },
 		});
 	}
-	const { orders, rejected } = await extractAndShapeCheckOrders(html, emit);
-	const evidence = unprovenInventory(
-		"orders",
-		url,
-		page.url(),
-		html,
-		inspectOrderListParsing(html).sourceIds,
-	);
-	evidence.rejectedRows = inspectOrderListParsing(html).rejectedRows;
-	evidence.missingIdentityRows =
-		inspectOrderListParsing(html).missingIdentityRows;
+	const { orders, rejected, knownRejected } = await extractAndShapeCheckOrders(html, emit);
+	const parsing = inspectOrderListParsing(html);
+	const evidence = unprovenInventory("orders", url, page.url(), html, parsing.sourceIds);
+	evidence.rejectedRows = parsing.rejectedRows;
+	evidence.missingIdentityRows = parsing.missingIdentityRows;
 	evidence.acceptedIds = orders.map((order) => order.orderId);
 	evidence.responseSucceeded = navigation.responseSucceeded;
 	const isLastPage =
@@ -2593,7 +2685,7 @@ async function loadListPage(
 	) {
 		readFailure = "order_row_unreadable";
 	}
-	if (orders.length > 0) {
+	if (orders.length > 0 || knownRejected.length > 0) {
 		const maxPageResolution = resolveMaxPage(html);
 		if (maxPageResolution.kind !== "resolved") {
 			const reason =
@@ -2604,11 +2696,13 @@ async function loadListPage(
 				page: pageNum,
 				reason,
 			});
-			return { maxPage: pageNum, orders, evidence, isLastPage, readFailure };
+			return { maxPage: pageNum, orders, knownRejected, evidence, isLastPage, readFailure };
 		}
 		return {
 			maxPage: maxPageResolution.value,
+			paginationResolved: true,
 			orders,
+			knownRejected,
 			evidence,
 			isLastPage,
 			readFailure,
@@ -2673,7 +2767,7 @@ function startDates(
 	return Object.fromEntries(
 		streams.flatMap((stream) => {
 			const scope = requested.get(stream);
-			return scope && !scope.resources
+			return scope && !scope.resources && !scope.time_range?.until
 				? [[stream, scope.time_range?.since ?? null]]
 				: [];
 		}),
@@ -2689,6 +2783,8 @@ function wasReadToEnd(
 	return ORDER_DERIVED_STREAMS.every((stream) => {
 		const scope = requested.get(stream);
 		if (!scope) return true;
+		// An explicit older selection must be read, not hidden by a global head boundary.
+		if (scope.resources || scope.time_range?.until) return false;
 		const readFrom = readToEnd?.[stream];
 		if (readFrom === undefined) return false;
 		const since = scope.time_range?.since;
@@ -2773,6 +2869,130 @@ export async function emitOrdersCoverage(
 
 // ─── Checkpoint / incremental planning ─────────────────────────────────────
 
+interface OrderListDebt {
+	id: string;
+	page: number;
+	phase: "hint" | "sweep";
+	exhausted?: true;
+	unprovenSweep?: true;
+}
+
+function validOrderListDebt(value: unknown): value is OrderListDebt {
+	if (!value || typeof value !== "object") return false;
+	const row = value as Partial<OrderListDebt>;
+	return listPageOrderShape.shape.orderId.safeParse(row.id).success &&
+		Number.isSafeInteger(row.page) && (row.page ?? 0) > 0 &&
+		(row.phase === "hint" || row.phase === "sweep") &&
+		(row.exhausted === undefined || row.exhausted === true) &&
+		(row.unprovenSweep === undefined || row.unprovenSweep === true);
+}
+
+function readOrderListDebt(
+	saved: unknown,
+	gaps: BrowserCollectContext["detailGaps"],
+): Map<string, OrderListDebt> {
+	const debt = new Map<string, OrderListDebt>();
+	if (Array.isArray(saved)) {
+		for (const row of saved) if (validOrderListDebt(row)) debt.set(row.id, row);
+	}
+	// A report may have landed even though the following position did not.
+	for (const gap of gaps) {
+		const locator = gap.detail_locator;
+		if (gap.stream !== "orders" || gap.status !== "pending" ||
+			locator?.kind !== "heb.order_list" || locator.order_id !== gap.record_key ||
+			typeof locator.order_id !== "string" || debt.has(locator.order_id)) continue;
+		const hinted = typeof locator.list_page === "number" && Number.isSafeInteger(locator.list_page) && locator.list_page > 0;
+		const row = { id: locator.order_id, page: hinted ? locator.list_page : 1,
+			phase: hinted ? "hint" : "sweep", ...(locator.exhausted === true ? { exhausted: true } : {}) };
+		if (validOrderListDebt(row)) debt.set(row.id, row);
+	}
+	return debt;
+}
+
+async function finishOrderListSearch(deps: EmitDeps, debt: OrderListDebt): Promise<void> {
+	if (!deps.itemNotRead) return;
+	await deps.itemNotRead({
+		stream: "orders",
+		recordKey: debt.id,
+		reason: "source_unrepresentable",
+		message: "A previously unreadable H-E-B order was not found in the completed list search. No stored record was removed.",
+		locator: { kind: "heb.order_list", order_id: debt.id, list_page: debt.page, exhausted: true },
+		otherwise: { reason: "order_not_found_in_list", recovery_hint: { action: "retry_on_connector_upgrade", retryable: false } },
+	});
+	deps.orderListDebt?.set(debt.id, { ...debt, exhausted: true });
+	await deps.progress("A previously unreadable order was not found in the list search; automatic retries have stopped.");
+}
+
+/** One extra list page per sync. A moved card is searched from the first
+ *  page, one page per later sync. A missed sweep is not a deletion proof. */
+async function recoverOneOrderListPage(
+	page: Page,
+	deps: EmitDeps,
+	flags: RunFlags,
+	prior: PriorOrdersEvidence,
+	observed: ReadonlySet<string> = new Set(),
+	seenPrefix = 0,
+	maxPageHint = 0,
+): Promise<boolean> {
+	const debts = deps.orderListDebt;
+	const first = debts && [...debts.values()].find((row) => !row.exhausted && !observed.has(row.id));
+	if (!first || !deps.itemNotRead || !debts) return false;
+	// Every prefix page was already read in this run; search only unseen pages.
+	const debt = first.page <= seenPrefix
+		? { ...first, page: seenPrefix + 1, phase: "sweep" as const }
+		: first;
+	const restart = () => debts.set(debt.id, { id: debt.id, page: 1, phase: "sweep" });
+	const movePastUnverified = () => {
+		if (debt.phase === "sweep" && debt.page < maxPageHint)
+			debts.set(debt.id, { ...debt, page: debt.page + 1, unprovenSweep: true });
+		else restart();
+	};
+	// Move this order to the end so a permanently damaged card cannot starve others.
+	debts.delete(debt.id);
+	debts.set(debt.id, debt);
+	let result: LoadedListPage | "terminal";
+	try {
+		result = await loadListPage(page, debt.page, async (message) => {
+			if (message.type === "PROGRESS") await deps.emit(message);
+		}, deps.progress, prior, deps.waitForHydration);
+	} catch (error) {
+		if (!(error instanceof HebEnumerationUnprovenError)) throw error;
+		// A moved or invalid hint does not justify reading an unverified page.
+		if (debt.phase === "hint" || error.reason === "list_page_not_the_one_requested" ||
+			(error.reason === "response_identity_or_readiness_unproven" && error.diagnostics?.landed_on_requested_page === false))
+			movePastUnverified();
+		return false;
+	}
+	if (result === "terminal") {
+		// The old page number may no longer exist. Start the sweep at page 1.
+		restart();
+		return true;
+	}
+	if (result.readFailure !== null) {
+		movePastUnverified();
+		return false;
+	}
+	const candidate = result.orders.find((row) => row.orderId === debt.id);
+	if (candidate) {
+		// This path is only for orders; the ordinary scan still owns child streams.
+		await processListOrder(page, { ...deps, orderListPage: debt.page,
+			wantsItems: false }, flags, candidate);
+		return true;
+	}
+	if (result.knownRejected?.some((row) => row.id === debt.id)) return true;
+	if (debt.phase === "hint") {
+		restart();
+	} else if (result.evidence.responseSucceeded === true && (result.sourceReportedEmpty ||
+		(result.paginationResolved && result.isLastPage && result.maxPage === debt.page))) {
+		// A skipped page was never absence evidence. Start a fresh sweep.
+		if (debt.unprovenSweep) restart();
+		else await finishOrderListSearch(deps, debt);
+	} else if (debt.page < result.maxPage) {
+		debts.set(debt.id, { ...debt, page: debt.page + 1 });
+	}
+	return true;
+}
+
 export interface OrdersStateShape {
 	checkpoint?: string;
 	fingerprints?: Record<string, string>;
@@ -2781,6 +3001,9 @@ export interface OrdersStateShape {
 	 *  order on). A later sync may stop at orders it already has only if that
 	 *  read sent all that is asked for now. */
 	read_to_end?: Record<string, string | null>;
+	/** Proven list boundary, with identified missing orders saved separately. */
+	enumerated_to_end?: Record<string, string | null>;
+	order_list_debt?: OrderListDebt[];
 }
 
 /**
@@ -3327,13 +3550,18 @@ export const hebConnector: BrowserConnectorConfig = {
 		const collectNutritionTargets = wantsNutrition;
 
 		const ordersState = (state.orders ?? {}) as OrdersStateShape;
+		const orderListDebt = readOrderListDebt(ordersState.order_list_debt, ctx.detailGaps);
+		const orderScope = requested.get("orders");
+		const canRecoverOrderList = wantsOrders && !orderScope?.resources && !orderScope?.time_range;
 		// An explicit full refresh ignores the resume checkpoint and walks the
 		// whole order history. So does a sync whose saved position does not come
 		// from a proven read of all that is asked for now: it would hide the orders
 		// that read did not reach or did not send.
 		const boundary =
 			collectionMode === "full_refresh" ||
-			!wasReadToEnd(ordersState.read_to_end, requested)
+			!(wasReadToEnd(ordersState.read_to_end, requested) ||
+				(Array.isArray(ordersState.order_list_debt) && ordersState.order_list_debt.every(validOrderListDebt) &&
+					wasReadToEnd(ordersState.enumerated_to_end, requested)))
 				? null
 				: resumeBoundary(ordersState.checkpoint);
 		// This connection's own record that H-E-B has listed orders for this
@@ -3388,6 +3616,11 @@ export const hebConnector: BrowserConnectorConfig = {
 			emitRecord,
 			emittedAt,
 			isRecordSelected: ctx.isRecordSelected,
+			...(ctx.itemNotRead ? { itemNotRead: ctx.itemNotRead } : {}),
+			detailGaps: ctx.detailGaps,
+			orderListDebt,
+			deliveredOrderFingerprints: new Map(),
+			orderDateRangeScoped: Boolean(orderScope?.time_range),
 			itemCountTallies,
 			nutritionTargetSink: collectNutritionTargets
 				? {
@@ -3404,6 +3637,9 @@ export const hebConnector: BrowserConnectorConfig = {
 			emitItems: wantsItems,
 			wantsOrders,
 		};
+
+		const hadOrderListDebt = orderListDebt.size > 0;
+		let orderRecoveryRead = false;
 
 		const gapRecovery = await recoverPendingOrderItemDetailGapsBeforeForwardRun(
 			page,
@@ -3433,8 +3669,23 @@ export const hebConnector: BrowserConnectorConfig = {
 			);
 		}
 		if (gapRecovery.suppressForward) {
+			const savedOrderRecovery = wantsOrders && canRecoverOrderList && hadOrderListDebt && Boolean(ctx.itemNotRead);
+			if (savedOrderRecovery) {
+				orderRecoveryRead = await recoverOneOrderListPage(page, deps, flags, priorOrders);
+				await emit({
+					type: "STATE", stream: "orders",
+					cursor: { ...ordersState,
+						...(ordersFingerprintCursor ? { fingerprints: ordersFingerprintCursor.toState() } : {}),
+						order_list_debt: [...orderListDebt.values()],
+					},
+				});
+				if (orderRecoveryRead && [...orderListDebt.values()].some((debt) => !debt.exhausted))
+					await emit(moreToCome({ stream: "orders", boundary: "order_list_recovery",
+						reason: "heb_order_list_recovery_deferred", message: "More H-E-B order recovery remains.",
+						positionSaved: true, read: 1 }));
+			}
 			for (const stream of [
-				...(wantsOrders ? ["orders"] : []),
+				...(wantsOrders && !savedOrderRecovery ? ["orders"] : []),
 				...(wantsItems ? ["order_items"] : []),
 				...(wantsNutrition ? ["nutrition"] : []),
 			])
@@ -3490,6 +3741,28 @@ export const hebConnector: BrowserConnectorConfig = {
 			}
 			return;
 		}
+		// The forward scan comes first: do not spend a second page on an order it saw.
+		if (canRecoverOrderList && scan.readFailure === null && scan.end.kind === "proven") {
+			const observed = new Set(scan.pages.flatMap(({ sourceIds }) => sourceIds));
+			if (scan.end.proof !== "joined_to_proven_read") {
+				for (const debt of orderListDebt.values()) {
+					if (!debt.exhausted && !observed.has(debt.id))
+						await finishOrderListSearch(deps, debt);
+				}
+			} else if (ctx.itemNotRead && [...orderListDebt.values()].some((debt) => !debt.exhausted && !observed.has(debt.id))) {
+				await politeDelay(LIST_PAGE_POLITE_DELAY_MS);
+				orderRecoveryRead = await recoverOneOrderListPage(
+					page, deps, flags, priorOrders, observed, scan.pages.length, scan.maxPage,
+				);
+			}
+		}
+		const hasRelevantOrderDebt = canRecoverOrderList && orderListDebt.size > 0;
+		if (ordersCoverage && hasRelevantOrderDebt) {
+			for (const id of orderListDebt.keys()) {
+				if (!ordersCoverage.considered.includes(id)) ordersCoverage.considered.push(id);
+				(ordersCoverage.reportedMissing ??= []).push(id);
+			}
+		}
 		// An order that was listed but not recorded is an unreadable row.
 		const readFailure =
 			scan.readFailure ??
@@ -3497,22 +3770,39 @@ export const hebConnector: BrowserConnectorConfig = {
 			ordersCoverage.covered.length < ordersCoverage.considered.length
 				? "order_row_unreadable"
 				: null);
-		const listComplete = scan.end.kind === "proven" && readFailure === null;
+		const reportedGapsOnly = scan.readFailure === null && scan.end.kind === "proven" &&
+			hasOnlyReportedOrderGaps(ordersCoverage);
+		const listComplete = scan.end.kind === "proven" && readFailure === null && !hasRelevantOrderDebt;
 		deps.emptyOrderHistoryProven = scan.sourceReportedEmpty;
 		deps.inventoryEvidence = scan.evidence;
 		const ordersPosition = (streams: readonly string[]) => ({
 			type: "STATE" as const,
 			stream: "orders",
-			cursor: buildOrdersStateCursor(
-				scan.newestOrderDate,
-				ordersState,
-				ordersFingerprintCursor,
-				startDates(requested, streams),
-				scan.truncated,
-			),
+			cursor: {
+				...buildOrdersStateCursor(
+					scan.newestOrderDate, ordersState, ordersFingerprintCursor,
+					listComplete ? startDates(requested, streams) : {}, scan.truncated,
+				),
+				...(orderListDebt.size > 0 ? { order_list_debt: [...orderListDebt.values()] } : {}),
+				...(!listComplete ? { enumerated_to_end: startDates(requested, ["orders"]) } : {}),
+			},
 		});
 		if (wantsOrders) {
-			if (readFailure !== null) {
+			if (scan.end.kind === "proven" && scan.readFailure === null &&
+				(reportedGapsOnly || (readFailure === null && hasRelevantOrderDebt))) {
+				// The list boundary is proven, but some individual orders are owed.
+				await emit(ordersPosition(["orders", "order_items"]));
+				if (ordersCoverage) await emitOrdersCoverage(deps, ordersCoverage);
+				if (orderRecoveryRead && [...orderListDebt.values()].some((debt) => !debt.exhausted))
+					await emit(moreToCome({
+						stream: "orders",
+						boundary: "order_list_recovery",
+						reason: "heb_order_list_recovery_deferred",
+						message: "More H-E-B order recovery remains.",
+						positionSaved: true,
+						read: 1,
+					}));
+			} else if (readFailure !== null) {
 				await reportReadFailure(
 					{ emit, reportStreamFailure },
 					"orders",

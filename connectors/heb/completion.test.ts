@@ -8,9 +8,10 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import type { Page } from "playwright";
-import type {
-	BrowserCollectContext,
-	StreamFailureOptions,
+import {
+	type BrowserCollectContext,
+	itemNotRead,
+	type StreamFailureOptions,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type EmittedRecord,
@@ -950,18 +951,18 @@ test("collect: an empty page is expected once every earlier order is past H-E-B'
 
 test("collect: an order card that fails its check is reported without its content", async () => {
 	const privateText = "123 Example Street, Example City, TX 00000";
+	const bad = "HEB1029384756", good = "HEB1029384757";
 	const ctx = makeContext(
 		["orders"],
 		makeCollectPage({
-			listHtml: `<html><body><main><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+			listHtml: `<html><body><main><nav aria-label="Pagination Navigation"><a aria-current="true" href="?page=1">1</a></nav><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
 				{
 					props: {
 						pageProps: {
+							page: 1, pages: [{ to: "?page=1" }],
 							orders: [
-								{
-									orderId: "HEB1029384756",
-									store: { name: privateText.repeat(8) },
-								},
+								{ orderId: bad, store: { name: privateText.repeat(8) } },
+								{ orderId: good, orderTimeslot: { startDateTime: "2026-03-03T12:00:00Z" } },
 							],
 						},
 					},
@@ -969,17 +970,22 @@ test("collect: an order card that fails its check is reported without its conten
 			)}</script></main></body></html>`,
 		}),
 	);
+	ctx.itemNotRead = async (item) => ctx.emit(itemNotRead(item, new Set(["temporary_unavailable"])));
 	await hebConnector.collect(ctx);
-	const skip = findMessages(ctx.protocolMessages, "SKIP_RESULT").find(
-		(message) => message.reason === "list_page_shape_check_failed",
+	const gap = findMessages(ctx.protocolMessages, "DETAIL_GAP").find(
+		(message) => message.stream === "orders" && message.record_key === bad,
 	);
-	assert.ok(skip, JSON.stringify(ctx.protocolMessages));
-	assert.doesNotMatch(
-		JSON.stringify(ctx.protocolMessages),
-		/Example Street|HEB1029384756/,
-	);
-	assert.match(skip.message, /^list card: /);
-	assert.ok(Array.isArray((skip.diagnostics as { issues: unknown }).issues));
+	assert.ok(gap, JSON.stringify(ctx.protocolMessages));
+	assert.doesNotMatch(JSON.stringify(ctx.protocolMessages), /Example Street|Example City/);
+	assert.deepEqual(ctx.emitted.filter(({ stream }) => stream === "orders").map(({ data }) => data.id), [good]);
+	assert.equal(findMessages(ctx.protocolMessages, "SKIP_RESULT").length, 0);
+	const coverage = findMessages(ctx.protocolMessages, "DETAIL_COVERAGE").find((message) => message.stream === "orders");
+	assert.equal(coverage?.considered, 2);
+	assert.equal(coverage?.covered, 1);
+	const cursor = findMessages(ctx.protocolMessages, "STATE").find((message) => message.stream === "orders")?.cursor as Record<string, unknown>;
+	assert.equal(cursor?.checkpoint, "2026-03-03");
+	assert.deepEqual(cursor?.read_to_end, {});
+	assert.deepEqual(cursor?.order_list_debt, [{ id: bad, page: 1, phase: "hint" }]);
 });
 
 test("recorded source shape: rendered continuation contradicts empty server payload", async () => {
