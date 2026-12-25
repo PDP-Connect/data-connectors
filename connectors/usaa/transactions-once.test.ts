@@ -15,6 +15,7 @@ import type { BrowserContext, Page } from "playwright";
 import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { recordSkipped } from "../../packages/polyfill-connectors/src/refused-record.ts";
 import { skipPoliteDelays } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	buildIndexRows,
@@ -226,6 +227,8 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 			csvFor: (start: string) => string | null,
 			statements: Statement[] = [],
 			range: { since?: string; until?: string } = {},
+			/** Rows outside the records the person chose. */
+			leftOut: (row: Row) => boolean = () => false,
 		) {
 			const messages: EmittedMessage[] = [];
 			let isPositionKept = true;
@@ -234,6 +237,10 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 					messages.push(m);
 				},
 				emitRecord: async (_stream: string, data: Row) => {
+					if (leftOut(data)) {
+						recordSkipped(data);
+						return;
+					}
 					// The runtime withholds these, and saves no position after it
 					// withheld one because of the end date.
 					if (range.since && String(data.date) < range.since) {
@@ -363,6 +370,18 @@ test("a purchase in the export and in a statement is stored once; an older one c
 	assert.deepEqual(one.rows(), once);
 	await one.sync(() => csv(PAY_CSV), [JULY, JANUARY_2025]);
 	assert.deepEqual(one.rows(), once, "the next sync adds nothing");
+});
+
+test("a statement row the person first left out arrives once they include it", async () => {
+	const one = owner();
+	const isOld = (row: Row): boolean => String(row.date) < "2026-01-01";
+	await one.sync(() => csv(PAY_CSV), [JANUARY_2025], {}, isOld);
+	assert.deepEqual(one.rows(), ["2026-07-15 200000 EMPLOYER PAYROLL"]);
+	await one.sync(() => csv(PAY_CSV), [JANUARY_2025]);
+	assert.deepEqual(one.rows(), [
+		"2025-01-09 -3100 OLD GROCER",
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+	]);
 });
 
 test("an account known only by its last four digits is matched to its statement", async () => {

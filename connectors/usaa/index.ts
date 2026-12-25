@@ -3836,9 +3836,12 @@ export async function emitPdfStatementTransactions(
 		// Same per-transaction fingerprint gate as the CSV path (excludes
 		// run-clock `fetched_at`). Re-parsing the same statement PDFs every
 		// run was appending a fresh version per transaction.
-		const isNew = !fingerprintCursor || fingerprintCursor.shouldEmit({ ...t });
+		// One object for both: a row that the person's choice leaves out is then
+		// not remembered as sent.
+		const record = { ...t };
+		const isNew = !fingerprintCursor || fingerprintCursor.shouldEmit(record);
 		if (isNew || resend.has(t.id)) {
-			await deps.emitRecord("transactions", { ...t });
+			await deps.emitRecord("transactions", record);
 		}
 	}
 	// A row that is in the export is deleted even when no position has it, for
