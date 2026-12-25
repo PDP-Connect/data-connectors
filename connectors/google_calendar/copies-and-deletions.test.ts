@@ -125,9 +125,7 @@ class FakeGoogle implements CalendarClientLike {
 		if (eventId) {
 			this.reads.push(`${id}:${eventId}`);
 			const found = this.calendars[id]?.log.findLast((e) => e.id === eventId);
-			return found
-				? Response.json(found)
-				: new Response("", { status: 404 });
+			return found ? Response.json(found) : new Response("", { status: 404 });
 		}
 		const syncToken = url.searchParams.get("syncToken");
 		this.reads.push(`${id}:${syncToken ? "changes" : "full"}`);

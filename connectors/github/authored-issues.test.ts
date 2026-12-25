@@ -58,9 +58,8 @@ async function sync(
 			assert.equal(url.pathname, "/search/issues");
 			if (refusal) return refusal();
 			const q = url.searchParams.get("q") ?? "";
-			const window = /^type:issue author:@me (created|updated):(\S+)\.\.(\S+)$/.exec(
-				q,
-			);
+			const window =
+				/^type:issue author:@me (created|updated):(\S+)\.\.(\S+)$/.exec(q);
 			assert.ok(window, q);
 			const [, field, from = "", to = ""] = window;
 			const page = Number(url.searchParams.get("page") ?? 1);

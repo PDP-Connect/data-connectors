@@ -283,6 +283,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"event_deferred": "Some calendar events could not be saved yet. The next sync asks for them again.",
 		"shape_check_failed": "Google Calendar sent an event this connector could not read, so it was not saved.",
 		"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
 		"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",

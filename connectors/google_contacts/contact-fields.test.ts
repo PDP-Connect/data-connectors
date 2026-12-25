@@ -6,9 +6,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-	type CollectContext,
-	type RecordData,
+import type {
+	CollectContext,
+	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { GooglePeopleClient } from "./api.ts";
 import { collectGoogleContacts } from "./index.ts";
@@ -16,12 +16,16 @@ import { validateRecord } from "./schemas.ts";
 
 const person = (id: string, extra = {}) => ({
 	resourceName: `people/${id}`,
-	metadata: { sources: [{ type: "CONTACT", updateTime: "2026-06-01T09:00:00Z" }] },
+	metadata: {
+		sources: [{ type: "CONTACT", updateTime: "2026-06-01T09:00:00Z" }],
+	},
 	names: [{ displayName: id }],
 	...extra,
 });
 
-async function stored(connections: unknown[]): Promise<Map<string, RecordData>> {
+async function stored(
+	connections: unknown[],
+): Promise<Map<string, RecordData>> {
 	const rows = new Map<string, RecordData>();
 	await collectGoogleContacts(
 		{

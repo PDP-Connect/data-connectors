@@ -144,7 +144,8 @@
 									"description": "True when Your Orders lists the order as a subscription charge (\"Subscription charged on\"), such as a monthly Prime Video channel. Its order_date is the charge date and order_total the amount charged."
 								},
 								"item_count": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"description": "Number of different products in the order. Null until the order detail page is read, when the Your Orders list does not show every product."
 								},
 								"store": {
 									"type": ["string", "null"],
@@ -160,7 +161,7 @@
 								},
 								"refund_total": {
 									"type": ["string", "null"],
-									"description": "Amount refunded on the order, as the order detail page's \"Refund Total\" row shows it. Null when the connector did not read the detail page (it reads one per run) or the page shows no refund. It can differ from order_total even when every item was returned, for example when shipping was not refunded."
+									"description": "Amount refunded on the order, as the order detail page's \"Refund Total\" row shows it. Null when the connector has not read the detail page yet or the page shows no refund. It can differ from order_total even when every item was returned, for example when shipping was not refunded."
 								},
 								"refund_total_cents": {
 									"type": ["integer", "null"],
@@ -1943,7 +1944,6 @@
 			}
 		},
 		{
-			"brandIcon": "./connectors/apple_contacts/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/apple-contacts",
 			"entry": "./connectors/apple_contacts/index.ts",
 			"manifest": {
@@ -1959,10 +1959,6 @@
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
 				"version": "0.1.39",
 				"display_name": "Apple Contacts",
-				"brand": {
-					"icon": "icon.svg",
-					"background_color": "#8E8E93"
-				},
 				"runtime_requirements": {
 					"bindings": {
 						"network": {
@@ -2350,7 +2346,6 @@
 			}
 		},
 		{
-			"brandIcon": "./connectors/apple_health/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/apple-health",
 			"entry": "./connectors/apple_health/index.ts",
 			"manifest": {
@@ -2366,10 +2361,6 @@
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
 				"version": "0.2.22",
 				"display_name": "Apple Health",
-				"brand": {
-					"icon": "icon.svg",
-					"background_color": "#FF2D55"
-				},
 				"runtime_requirements": {
 					"bindings": {
 						"filesystem": {
@@ -3995,7 +3986,6 @@
 			}
 		},
 		{
-			"brandIcon": "./connectors/apple_photos/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/apple-photos",
 			"entry": "./connectors/apple_photos/index.ts",
 			"manifest": {
@@ -4011,10 +4001,6 @@
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
 				"version": "0.1.44",
 				"display_name": "Apple Photos",
-				"brand": {
-					"icon": "icon.svg",
-					"background_color": "#FA633E"
-				},
 				"runtime_requirements": {
 					"bindings": {
 						"filesystem": {
@@ -4993,6 +4979,7 @@
 									"description": "QFX DTASOF — when Chase measured the balance."
 								},
 								"ledger_balance_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"],
@@ -6056,7 +6043,14 @@
 						"required": false,
 						"description": "Aggregate ChatGPT usage with no text. Exact, from every conversation's list entry: totals and flags (archived, pinned, shared, temporary, automation), custom GPT and project share, conversations per month, active days, longest streak, first and last activity, hour-of-day and day-of-week of conversation starts. Sample-based and labelled as such: message counts, model mix and feature use over the most recently updated conversations.",
 						"compaction_fingerprint": {
-							"exclude_keys": []
+							"exclude_keys": [
+								"list_pages",
+								"pages",
+								"detail_fetched",
+								"detail_unavailable",
+								"detail_failed",
+								"detail_not_read"
+							]
 						},
 						"display": {
 							"label": "Your ChatGPT usage summary",
@@ -6069,6 +6063,12 @@
 								"id": {
 									"type": "string",
 									"const": "usage_summary"
+								},
+								"title": {
+									"type": "string",
+									"maxLength": 200,
+									"description": "The fixed name of the one usage summary record.",
+									"x_pdpp_role": "primary-title"
 								},
 								"timezone": {
 									"type": "string",
@@ -6184,7 +6184,8 @@
 								},
 								"last_activity_at": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"history_span_days": {
 									"type": ["integer", "null"],
@@ -6562,12 +6563,17 @@
 						},
 						"incremental": true,
 						"query": {
+							"search": {
+								"lexical_fields": ["title"],
+								"semantic_fields": ["title"]
+							},
 							"range_filters": {
 								"first_activity_at": ["gte", "gt", "lte", "lt"],
 								"last_activity_at": ["gte", "gt", "lte", "lt"]
 							},
 							"aggregations": {
-								"count": true
+								"count": true,
+								"group_by_time": ["last_activity_at"]
 							}
 						},
 						"coverage_strategy": "singleton_presence",
@@ -7793,13 +7799,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/codex",
 					"display": {
-						"name": "OpenAI Codex CLI"
+						"name": "Codex"
 					}
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
 				"version": "0.3.40",
-				"display_name": "OpenAI Codex CLI",
+				"display_name": "Codex",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#10A37F"
@@ -8670,13 +8676,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/coros_browser",
 					"display": {
-						"name": "COROS (Browser Sign-In)"
+						"name": "COROS"
 					}
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
 				"version": "0.1.21",
-				"display_name": "COROS (Browser Sign-In)",
+				"display_name": "COROS",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#F8273B"
@@ -9198,7 +9204,7 @@
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
 				"version": "0.1.40",
-				"display_name": "Discord (Browser Sign-In)",
+				"display_name": "Discord",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#5865F2"
@@ -9771,7 +9777,8 @@
 								"total_cents": {
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency_field": "currency",
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_role": "amount"
 								},
 								"currency": {
 									"type": ["string", "null"],
@@ -10702,7 +10709,7 @@
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
 				"version": "0.1.24",
-				"display_name": "Garmin (Browser Sign-In)",
+				"display_name": "Garmin",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -11764,7 +11771,7 @@
 					},
 					{
 						"name": "issues",
-						"description": "Issues and pull requests across all repos the user has access to, authored by or assigned to them. GitHub's /issues endpoint returns both issues and PRs; the is_pull_request flag lets downstream consumers split them.",
+						"description": "Issues and pull requests across all repos the user has access to, authored by or assigned to them, and the issues they opened in other people's projects. GitHub's /issues endpoint returns both issues and PRs; the is_pull_request flag lets downstream consumers split them.",
 						"display": {
 							"label": "Your issues and PRs",
 							"detail": "Issue/PR number, title, body, labels, assignees, milestone, reactions, comment count, repository, state, timestamps, and a flag indicating which are pull requests."
@@ -12469,7 +12476,7 @@
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
 				"version": "0.3.43",
-				"display_name": "GitHub (browser session)",
+				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#181717"
@@ -13267,8 +13274,8 @@
 						"name": "messages",
 						"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 						"display": {
-							"label": "Your messages",
-							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
+							"label": "Your email details (sender, subject, date)",
+							"detail": "Email details without the email text: sender, recipients, subject, date, labels, flags, whether there is an attachment, and a short snippet. The full text of each email is in the separate stream called The text of your emails, and attachment files are kept apart from it. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -13425,6 +13432,12 @@
 							}
 						],
 						"relationships": [
+							{
+								"name": "thread",
+								"stream": "threads",
+								"foreign_key": "thread_id",
+								"cardinality": "has_one"
+							},
 							{
 								"name": "message_bodies",
 								"stream": "message_bodies",
@@ -13615,7 +13628,7 @@
 						"description": "Full text and/or HTML body of each message, keyed 1:1 with messages. Kept in a separate stream so body content (sensitive, large) is independently grantable from headers/metadata.",
 						"display": {
 							"label": "The text of your emails",
-							"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your messages' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
+							"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your email details' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -14970,7 +14983,8 @@
 					},
 					"public_listing": {
 						"tier": "development"
-					}
+					},
+					"handles_moved_start_date": true
 				},
 				"external_docs": [
 					{
@@ -15040,17 +15054,22 @@
 					},
 					{
 						"name": "events",
-						"description": "Calendar events from the official Google Calendar API: recurrence, attendees, and syncToken-based incremental sync with in-band deletion tombstones (status: cancelled).",
+						"description": "Calendar events from the official Google Calendar API: recurrence, attendees, and syncToken-based incremental sync. An event on several calendars is one record for each. A deleted event is deleted here; a cancelled date of a repeating event stays, with status cancelled and the start it had in the series.",
 						"display": {
 							"label": "Your Google Calendar events",
-							"detail": "Event title, description, location, start/end time, all-day flag, organizer, attendees with RSVP status, recurrence rule, and update timestamp. Deleted events are recorded as deletions."
+							"detail": "Event title, description, location, start/end time, all-day flag, organizer, attendees with RSVP status, recurrence rule, and update timestamp. An event on several calendars is kept once for each. Deleted events are recorded as deletions; a cancelled date of a repeating event is kept and marked cancelled."
 						},
 						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
 								"id": {
-									"type": "string"
+									"type": "string",
+									"description": "<calendar_id>/<event_id>. Google's event ids are unique within one calendar only."
+								},
+								"event_id": {
+									"type": "string",
+									"description": "Google's own id of the event."
 								},
 								"calendar_id": {
 									"type": "string"
@@ -15075,7 +15094,8 @@
 								"start": {
 									"type": ["string", "null"],
 									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"x_pdpp_role": "event-time",
+									"description": "An all-day event starts at midnight in the calendar's time zone; start_date has its date. A cancelled date of a repeating event has the start it had in the series."
 								},
 								"start_date": {
 									"type": ["string", "null"]
@@ -15103,7 +15123,13 @@
 									"type": ["array", "null"]
 								},
 								"recurring_event_id": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"description": "The event_id of the repeating event on the same calendar."
+								},
+								"original_start": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "For a changed or cancelled date of a repeating event: when it was due in the series."
 								},
 								"html_link": {
 									"type": ["string", "null"]
@@ -15136,6 +15162,7 @@
 							"range_filters": {
 								"start": ["gte", "gt", "lte", "lt"],
 								"end": ["gte", "gt", "lte", "lt"],
+								"original_start": ["gte", "gt", "lte", "lt"],
 								"updated": ["gte", "gt", "lte", "lt"]
 							},
 							"aggregations": {
@@ -15149,6 +15176,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"event_deferred": "Some calendar events could not be saved yet. The next sync asks for them again.",
 					"shape_check_failed": "Google Calendar sent an event this connector could not read, so it was not saved.",
 					"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
 					"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",
@@ -15275,7 +15303,7 @@
 						"description": "Contacts from the official Google People API: names, emails, phones, addresses, organizations, and syncToken-based incremental sync with in-band deletion tombstones (PersonMetadata.deleted).",
 						"display": {
 							"label": "Your Google contacts",
-							"detail": "Contact name(s), email addresses, phone numbers, physical addresses, organizations, biography, nickname, photo URL, and contact group membership. Deleted contacts are recorded as deletions."
+							"detail": "Contact name(s), email addresses, phone numbers, physical addresses, organizations, birthday, other dated events, web addresses, chat names, biography, nickname, photo URL, and contact group membership. Deleted contacts are recorded as deletions."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -15308,6 +15336,22 @@
 								},
 								"organizations": {
 									"type": "array"
+								},
+								"birthday": {
+									"type": ["string", "null"],
+									"description": "The birthday as Google has it: 1990-05-07, --05-07 without a year, or free text when Google has no date."
+								},
+								"events": {
+									"type": "array",
+									"description": "Other dates saved with the contact, such as an anniversary: the kind of event and its date, --03-01 when it has no year."
+								},
+								"urls": {
+									"type": "array",
+									"description": "Web addresses saved with the contact, each with its kind."
+								},
+								"im_clients": {
+									"type": "array",
+									"description": "Chat names saved with the contact: the service, the kind and the user name."
 								},
 								"biography": {
 									"type": ["string", "null"]
@@ -15425,7 +15469,7 @@
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
 				"version": "0.1.39",
-				"display_name": "Google Maps Timeline Import",
+				"display_name": "Google Maps",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#4285F4"
@@ -15702,13 +15746,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/google_maps_data_portability",
 					"display": {
-						"name": "Google Maps Data Portability"
+						"name": "Google Maps"
 					}
 				},
 				"connector_key": "google-maps-data-portability",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps-data-portability",
 				"version": "0.1.29",
-				"display_name": "Google Maps Data Portability",
+				"display_name": "Google Maps",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#4285F4"
@@ -15951,7 +15995,7 @@
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
 				"version": "0.1.10",
-				"display_name": "Google Messages (via gmcli)",
+				"display_name": "Google Messages",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#1A73E8"
@@ -16677,8 +16721,8 @@
 						"name": "direct_messages",
 						"description": "Direct messages between the authenticated user and other GroupMe users.",
 						"display": {
-							"label": "Your GroupMe direct messages",
-							"detail": "Conversation ID, last message, recipient name/ID, avatar, and most recent message timestamp."
+							"label": "Your GroupMe direct chats",
+							"detail": "The list of your direct chats: who each chat is with (name, ID, avatar), the last message in it, and when that message was sent. The full message history is in direct chat messages."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -17183,6 +17227,7 @@
 									"type": ["string", "null"]
 								},
 								"line_total_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
@@ -17518,7 +17563,6 @@
 			}
 		},
 		{
-			"brandIcon": "./connectors/ical/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/ical",
 			"entry": "./connectors/ical/index.ts",
 			"manifest": {
@@ -17527,17 +17571,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/ical",
 					"display": {
-						"name": "Calendar (iCal)"
+						"name": "Calendar"
 					}
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
 				"version": "0.1.37",
-				"display_name": "Calendar (iCal)",
-				"brand": {
-					"icon": "icon.svg",
-					"background_color": "#FF3B30"
-				},
+				"display_name": "Calendar",
 				"runtime_requirements": {
 					"bindings": {
 						"filesystem": {
@@ -17697,7 +17737,7 @@
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
-					"background_color": "#FFD426"
+					"background_color": "#3693F3"
 				},
 				"runtime_requirements": {
 					"bindings": {
@@ -17918,10 +17958,10 @@
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
 				"version": "0.1.41",
-				"display_name": "iMessage (macOS)",
+				"display_name": "iMessage",
 				"brand": {
 					"icon": "icon.svg",
-					"background_color": "#30D158"
+					"background_color": "#34DA50"
 				},
 				"runtime_requirements": {
 					"bindings": {
@@ -19986,10 +20026,10 @@
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
 				"version": "0.4.61",
-				"display_name": "Instagram (Meta)",
+				"display_name": "Instagram",
 				"brand": {
 					"icon": "icon.svg",
-					"background_color": "#E1306C"
+					"background_color": "#FF0069"
 				},
 				"runtime_requirements": {
 					"bindings": {
@@ -20761,7 +20801,7 @@
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
 				"version": "0.1.30",
-				"display_name": "Muse (Meta)",
+				"display_name": "Muse",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#0467DF"
@@ -20817,12 +20857,12 @@
 								},
 								"created_at": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"updated_at": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"is_primary": {
 									"type": ["boolean", "null"]
@@ -21379,7 +21419,7 @@
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
 				"version": "0.1.43",
-				"display_name": "Netflix Export",
+				"display_name": "Netflix",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#E50914"
@@ -22458,7 +22498,7 @@
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
 				"version": "0.1.28",
-				"display_name": "Perplexity (Browser Sign-In)",
+				"display_name": "Perplexity",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#1FB8CD"
@@ -22533,12 +22573,12 @@
 									"description": "The display model that answered, as the library shows it."
 								},
 								"create_time": {
-									"x_pdpp_role": "event-time",
 									"type": ["string", "null"],
 									"format": "date-time",
 									"description": "When the thread was created, taken from its first entry's creation time while the thread's entries are being read. Null on a conversations-only run or when the thread has no readable entry, because the list endpoint carries no creation time."
 								},
 								"update_time": {
+									"x_pdpp_role": "event-time",
 									"type": ["string", "null"],
 									"format": "date-time",
 									"description": "The thread's last activity (its last query time)."
@@ -24785,7 +24825,7 @@
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
 				"version": "0.2.56",
-				"display_name": "Shopify Shop",
+				"display_name": "Shop",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#95BF47"
@@ -24923,7 +24963,7 @@
 				"connector_key": "signal",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
 				"version": "0.1.7",
-				"display_name": "Signal Desktop",
+				"display_name": "Signal",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#3A76F0"
@@ -26839,7 +26879,7 @@
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
 				"version": "0.1.28",
-				"display_name": "Slack (Browser Sign-In)",
+				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#4A154B"
@@ -29385,7 +29425,7 @@
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
 				"version": "0.3.32",
-				"display_name": "TikTok (Browser Sign-In)",
+				"display_name": "TikTok",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -30128,13 +30168,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/twitter_archive",
 					"display": {
-						"name": "Twitter/X Archive"
+						"name": "X"
 					}
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
 				"version": "0.1.41",
-				"display_name": "Twitter/X Archive",
+				"display_name": "X",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -30158,7 +30198,8 @@
 						"rationale": "Twitter/X archive must be requested from the platform; refresh cannot run in the background."
 					},
 					"public_listing": {
-						"tier": "development"
+						"tier": "development",
+						"rationale": "Imports your posts and direct messages from the archive file you download from X."
 					}
 				},
 				"streams": [
@@ -30367,6 +30408,11 @@
 								"id": {
 									"type": "string"
 								},
+								"title": {
+									"type": ["string", "null"],
+									"description": "A one-line name for the trip: the pickup place to the dropoff place, or the one that is known, or the vehicle type when no place is known. Absent when the trip carries none of them.",
+									"x_pdpp_role": "primary-title"
+								},
 								"status": {
 									"type": ["string", "null"]
 								},
@@ -30429,7 +30475,8 @@
 						"incremental": true,
 						"query": {
 							"search": {
-								"lexical_fields": ["driver_name"]
+								"lexical_fields": ["title", "driver_name"],
+								"semantic_fields": ["title"]
 							},
 							"range_filters": {
 								"requested_at": ["gte", "gt", "lte", "lt"],
@@ -30461,6 +30508,11 @@
 								},
 								"trip_id": {
 									"type": "string"
+								},
+								"title": {
+									"type": ["string", "null"],
+									"description": "A one-line name built from the receipt's own total, such as \"Receipt for $47.43\". Absent when the receipt has no total line.",
+									"x_pdpp_role": "primary-title"
 								},
 								"currency": {
 									"type": ["string", "null"]
@@ -30510,6 +30562,10 @@
 							}
 						],
 						"query": {
+							"search": {
+								"lexical_fields": ["title"],
+								"semantic_fields": ["title"]
+							},
 							"range_filters": {
 								"fare_total_cents": ["gte", "gt", "lte", "lt"]
 							},
@@ -30680,6 +30736,7 @@
 									"format": "date"
 								},
 								"balance_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
@@ -31097,6 +31154,7 @@
 									"format": "date"
 								},
 								"current_balance_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
@@ -31634,7 +31692,7 @@
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
 				"version": "0.2.45",
-				"display_name": "WhatsApp (chat export)",
+				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#25D366"
@@ -31957,14 +32015,14 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/whatsapp_web",
 					"display": {
-						"name": "WhatsApp (web)",
+						"name": "WhatsApp",
 						"description": "WhatsApp chats, messages, contacts and groups, read from the signed-in WhatsApp Web page's own local stores."
 					}
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
 				"version": "0.1.29",
-				"display_name": "WhatsApp (web)",
+				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#25D366"
@@ -32626,6 +32684,7 @@
 									"type": ["string", "null"]
 								},
 								"line_total_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
@@ -33302,13 +33361,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/whoop_browser",
 					"display": {
-						"name": "WHOOP (Browser Sign-In)"
+						"name": "WHOOP"
 					}
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
 				"version": "0.1.19",
-				"display_name": "WHOOP (Browser Sign-In)",
+				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -33337,7 +33396,8 @@
 						"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last fifteen days, which a device may have synced late and WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
 					},
 					"public_listing": {
-						"tier": "development"
+						"tier": "development",
+						"rationale": "Reads your cycles, recovery, sleep and workouts from the WHOOP website, but not your profile or body measurements."
 					}
 				},
 				"streams": [
@@ -33728,7 +33788,7 @@
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
 				"version": "0.1.40",
-				"display_name": "X (Browser Sign-In)",
+				"display_name": "X",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -33760,7 +33820,7 @@
 					},
 					"public_listing": {
 						"tier": "development",
-						"rationale": "Completed a real run on a real iPhone 12 in a mobile app on 2026-10-08/09, through the real connect flow with a signed-in owner, collecting the owner's profile, posts, likes and bookmarks. Desktop, incremental second runs and Android are not verified. X's terms do not permit automated access; see the connector README for the owner's legal basis and the limits this connector keeps to."
+						"rationale": "Reads your profile, posts, likes and bookmarks from your signed-in X account."
 					}
 				},
 				"streams": [
@@ -36504,7 +36564,7 @@
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
 				"version": "0.1.8",
-				"display_name": "YouTube Takeout",
+				"display_name": "YouTube",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#FF0000"

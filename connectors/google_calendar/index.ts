@@ -838,9 +838,7 @@ export async function retryRefusedEvents(
 	): Promise<boolean> {
 		used.set(calendar.id, (used.get(calendar.id) ?? 0) + 1);
 		try {
-			const event = await requestCalendar(() =>
-				askAgain(calendar.id, eventId),
-			);
+			const event = await requestCalendar(() => askAgain(calendar.id, eventId));
 			return (
 				event.id === eventId &&
 				ctx.isRecordSelected?.("events", eventRecord(calendar, event)) !==
@@ -932,8 +930,7 @@ async function noteRefusedEvent(
 			calendar_id: calendarId,
 			event_id: eventId,
 		},
-		message:
-			"A Google Calendar event could not be read in the expected shape.",
+		message: "A Google Calendar event could not be read in the expected shape.",
 		otherwise: {
 			reason: "shape_check_failed",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
