@@ -810,6 +810,13 @@ function ordersSite(searchPages: string[], detailHtml: string): Page {
 async function runCollectOrders(
 	page: Page,
 	requested: string[],
+	{
+		isRecordSelected,
+		state = {},
+	}: {
+		isRecordSelected?: (stream: string) => boolean;
+		state?: Record<string, unknown>;
+	} = {},
 ): Promise<{
 	failures: Array<{
 		kind: "read_failed" | "unproven";
@@ -844,7 +851,13 @@ async function runCollectOrders(
 				});
 			}
 		},
-		emitRecord: harness.emitRecord,
+		// Like the runtime, a record outside the requested range is withheld.
+		emitRecord: async (stream, record) => {
+			if (isRecordSelected?.(stream) ?? true) {
+				await harness.emitRecord(stream, record);
+			}
+		},
+		isRecordSelected,
 		page,
 		progress: noProgress,
 		reportStreamFailure: (stream, message, options) => {
@@ -859,7 +872,7 @@ async function runCollectOrders(
 			return Promise.resolve();
 		},
 		requested: new Map(requested.map((stream) => [stream, {}])) as never,
-		state: {},
+		state,
 	});
 	return { failures, harness };
 }
@@ -868,6 +881,28 @@ const stateStreams = (harness: ReturnType<typeof makeRecordingEmit>) =>
 	harness.protocolMessages
 		.filter((m) => m.type === "STATE")
 		.map((m) => (m as unknown as { stream: string }).stream);
+
+test("an order withheld by the date range arrives once the range includes it", async () => {
+	const site = () =>
+		ordersSite([searchPage(1, rowsOf(ORDER_A, 0, 1), false)], DETAIL_HTML);
+	const state = { orders: { search_resume: { next_page: 2 } } };
+	const before = await runCollectOrders(site(), ["orders"], {
+		isRecordSelected: () => false,
+		state,
+	});
+	assert.deepEqual(before.harness.emitted, []);
+	const saved = before.harness.protocolMessages.find((m) => m.type === "STATE");
+	assert.ok(saved?.type === "STATE");
+
+	const after = await runCollectOrders(site(), ["orders"], {
+		isRecordSelected: () => true,
+		state: { orders: saved.cursor },
+	});
+	assert.deepEqual(
+		after.harness.emitted.map(({ data }) => data.id),
+		[ORDER_A],
+	);
+});
 
 test("collectOrders retains partial orders on the source's own empty-state page", async () => {
 	const emptyShell =

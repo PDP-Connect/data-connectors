@@ -913,6 +913,7 @@ function readOrderDetail(html: string): OrderDetail {
 async function collectOrderStubs({
 	emit,
 	emitRecord,
+	isRecordSelected = () => true,
 	ordersCursor,
 	page,
 	progress,
@@ -924,6 +925,7 @@ async function collectOrderStubs({
 }: {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	ordersCursor: ReturnType<typeof openFingerprintCursor>;
 	page: Page;
 	progress: BrowserCollectContext["progress"];
@@ -1056,7 +1058,12 @@ async function collectOrderStubs({
 				detail.status ?? null,
 			);
 			if (!orderDetailsVerified) orderRecord.item_count = null;
-			if (ordersCursor.shouldEmit(orderRecord)) {
+			// An order the runtime withholds (another date range) is not marked
+			// as sent, or it would never arrive once the range includes it.
+			if (
+				!isRecordSelected("orders", orderRecord) ||
+				ordersCursor.shouldEmit(orderRecord)
+			) {
 				await emitRecord("orders", orderRecord);
 			}
 		}
@@ -1099,7 +1106,10 @@ async function collectOrderStubs({
 						item.name,
 						outcome.facts,
 					);
-					if (nutritionCursor.shouldEmit(record)) {
+					if (
+						!isRecordSelected("nutrition", record) ||
+						nutritionCursor.shouldEmit(record)
+					) {
 						await emitRecord("nutrition", record);
 					}
 				} else if (outcome.status === "not_found") {
@@ -1208,6 +1218,7 @@ async function collectOrders(
 		BrowserCollectContext,
 		"emit" | "emitRecord" | "page" | "progress" | "requested" | "state"
 	> & {
+		isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 		reportStreamFailure:
 			| BrowserCollectContext["reportStreamFailure"]
 			| undefined;
@@ -1229,6 +1240,7 @@ async function collectOrders(
 		const outcome = await collectOrderStubs({
 			emit: ctx.emit,
 			emitRecord: ctx.emitRecord,
+			isRecordSelected: ctx.isRecordSelected,
 			ordersCursor,
 			page: ctx.page,
 			progress: ctx.progress,
@@ -1348,6 +1360,7 @@ async function deliverPartialStubs(
 	return collectOrderStubs({
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
+		isRecordSelected: ctx.isRecordSelected,
 		ordersCursor,
 		page: ctx.page,
 		progress: ctx.progress,

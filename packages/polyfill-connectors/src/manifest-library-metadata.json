@@ -1008,7 +1008,7 @@
 			"reason_display_messages": {
 				"wholefoods_filter_pending": "Whole Foods filter support isn't wired up yet",
 				"wholefoods_order_item_asin_missing": "Some items had no product ID on the order page and were left out. The orders they belong to were saved.",
-				"wholefoods_order_item_count_unverified": "Some Whole Foods orders were imported, but some of their items may be missing: the order page and your order history show different numbers of items",
+				"wholefoods_order_item_count_unverified": "Some Whole Foods orders were saved without an item count, and some of their items may be missing. An item had no product ID, one product was on two lines, or the order page and your order history show different numbers of items.",
 				"stream_collection_failed": "Observed Whole Foods records were imported, but the source did not prove the inventory complete. Retry to refresh.",
 				"wholefoods_nutrition_unread": "Some Whole Foods products' nutrition panels could not be read, so those products have no nutrition row. Retry to read them."
 			}
