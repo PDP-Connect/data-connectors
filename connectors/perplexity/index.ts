@@ -71,6 +71,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	conversationRecord,
@@ -2143,25 +2144,38 @@ export async function collectPerplexity(
 					: {}),
 			} satisfies MessagesCursor,
 		});
-		// A deferred skip (reason ending in _deferred, retryable by the
-		// runtime), not a stream failure: on the phone host a failure can
-		// block or discard the checkpoint above, which would repeat the
-		// same prefix instead of draining the library over several runs.
+		// Not a stream failure: on the phone host a failure can block or discard
+		// the checkpoint above, which would repeat the same prefix instead of
+		// draining the library over several runs. When every row up to the stop
+		// was read, it is `moreToCome`: for a plain skip the server drops the
+		// position, so the next run would read the same prefix again.
+		const readToTheStop = walk.resume !== undefined && inventoryWhole;
 		for (const stream of ["conversations", "messages"] as const) {
-			if (ctx.requested.has(stream)) {
-				await ctx.emit({
-					type: "SKIP_RESULT",
-					stream,
-					reason: "collection_deferred",
-					message:
-						walk.resume === undefined
-							? "An unreadable Perplexity thread still needs attention, so the next sync will check your library again."
-							: phoneHost && !inventoryWhole
-								? "Your Perplexity library has an unreadable thread, and the next sync will continue from where this one stopped."
-								: "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
-					recovery_hint: { ...RETRY_BY_RUNTIME },
-				});
+			if (!ctx.requested.has(stream)) {
+				continue;
 			}
+			await ctx.emit(
+				readToTheStop
+					? moreToCome({
+							stream,
+							reason: "collection_deferred",
+							message:
+								"Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
+							boundary: "conversations",
+							positionSaved: true,
+							read: listed.length,
+						})
+					: {
+							type: "SKIP_RESULT",
+							stream,
+							reason: "collection_deferred",
+							message:
+								walk.resume === undefined
+									? "An unreadable Perplexity thread still needs attention, so the next sync will check your library again."
+									: "Your Perplexity library has an unreadable thread, and the next sync will continue from where this one stopped.",
+							recovery_hint: { ...RETRY_BY_RUNTIME },
+						},
+			);
 		}
 		return;
 	}

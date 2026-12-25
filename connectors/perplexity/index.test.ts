@@ -3485,3 +3485,46 @@ test("resume: an unreadable list row over budget still saves the resume position
 		assert.ok(second.failures.length > 0, "unreadable row still fails");
 	});
 });
+
+/**
+ * The position DataConnect's server keeps after a sync: a skip without a
+ * continuation drops the new position of the list it names. For `messages`,
+ * that is the position of its parent list.
+ */
+function keptPosition(
+	messages: readonly EmittedMessage[],
+	before: Record<string, unknown>,
+): Record<string, unknown> {
+	const held = new Set(
+		messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" && message.continuation === undefined
+				? [message.stream === "messages" ? "conversations" : message.stream]
+				: [],
+		),
+	);
+	const kept = { ...before };
+	for (const message of messages) {
+		if (message.type === "STATE" && !held.has(message.stream))
+			kept[message.stream] = message.cursor;
+	}
+	return kept;
+}
+
+for (const streams of [["conversations"], ["messages"], ALL_STREAMS]) {
+	test(`resume: a library over the limit is read to its end in three syncs (${streams.join(" and ")})`, async () => {
+		const library = newestFirstLibrary(75);
+		await withBrowser(library.serve, async () => {
+			let state: Record<string, unknown> = {};
+			const seen = new Set<unknown>();
+			for (const expected of [40, 59, 75]) {
+				const h = harness(streams, page(), state);
+				await collectPerplexity(h.ctx, { threadDelayMs: 0, listPageBudget: 2 });
+				for (const { stream, data } of h.records)
+					seen.add(stream === "messages" ? data.conversation_id : data.id);
+				assert.ok(seen.size >= expected, `${seen.size} of ${expected} threads`);
+				state = keptPosition(h.messages, state);
+			}
+			assert.equal(seen.size, 75);
+		});
+	});
+}
