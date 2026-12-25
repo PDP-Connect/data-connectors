@@ -112,6 +112,8 @@
  *     show" is an empty section.
  *   v0.4.59 — ads: a click the page was not ready for is made again, and the
  *     failed step says whether the tab, the link or the dialog was missing.
+ *     advertisers: always the "Manage info" list when that tab exists, never
+ *     the list of advertisers whose ads the owner saw.
  *   v0.4.53 — post_likes liker_ordinal is a decimal string, as the
  *     primary-key string rule requires; the value is unchanged.
  *   v0.4.32 — scrape legacy targeting categories before advertiser pagination
@@ -2106,6 +2108,10 @@ const ADS_CLICK_POLL_MS = 100;
 const ADS_OPEN_TIMEOUT_MS = 8_000;
 const ADS_LEGACY_ADVERTISERS_SELECTOR =
 	'[role="button"][aria-label*="advertiser" i], button[aria-label*="advertiser" i]';
+// The list of advertisers whose ads the owner saw is another list, so its button
+// ("See all advertisers you saw ads from") is never this section's control.
+const ADS_LEGACY_ADVERTISERS_LABEL = "^(?:(?:see|view) all )?(?:your )?advertisers?\\b(?!.*\\b(?:saw|seen|shown)\\b)";
+const ADS_LEGACY_GRACE_MS = 3_000;
 const ADS_PANEL_LINK_SELECTOR =
 	'[role="tabpanel"] a, [role="tabpanel"] [role="link"], [role="tabpanel"] button, [role="tabpanel"] [role="button"]';
 let adsClickSequence = 0;
@@ -2144,9 +2150,9 @@ async function openManageInfoTab(page: Page, linkText: string): Promise<AdsSurfa
 /** Click the control that opens a section and wait for the list in its dialog.
  * Returns null, or the step that failed. */
 async function openAdsListDialog(
-	page: Page, selector: string, text: string, notFound: AdsSurfaceStep,
+	page: Page, selector: string, text: string, notFound: AdsSurfaceStep, labelPattern = "",
 ): Promise<AdsSurfaceStep | null> {
-	const args = { reclickMs: ADS_RECLICK_LINK_MS, selector, text, token: `dialog-${++adsClickSequence}` };
+	const args = { labelPattern, reclickMs: ADS_RECLICK_LINK_MS, selector, text, token: `dialog-${++adsClickSequence}` };
 	type Opening = { at: number; before: Element[]; token: string; url: string };
 	const ready = await page.waitForFunction((args) => {
 		const doc = document as Document & { __pdppAdsDialog?: Opening };
@@ -2155,7 +2161,8 @@ async function openAdsListDialog(
 		const opening = doc.__pdppAdsDialog?.token === args.token ? doc.__pdppAdsDialog : null;
 		if (opening && hasList()) return true;
 		const control = Array.from(document.querySelectorAll(args.selector))
-			.find((candidate) => (candidate.textContent ?? "").includes(args.text)) as HTMLElement | undefined;
+			.find((candidate) => (candidate.textContent ?? "").includes(args.text) &&
+				new RegExp(args.labelPattern, "i").test(candidate.getAttribute("aria-label") ?? "")) as HTMLElement | undefined;
 		if (!control) return false;
 		if (opening) {
 			if (Date.now() - opening.at < args.reclickMs || document.URL !== opening.url) return false;
@@ -2164,8 +2171,6 @@ async function openAdsListDialog(
 				const rect = dialog.getBoundingClientRect();
 				return !opening.before.includes(dialog) || (rect.width > 0 && rect.height > 0);
 			})) return false;
-			// A label that only mentions advertisers may be another control.
-			if (!args.text && !/^advertisers\b/i.test(control.getAttribute("aria-label") ?? "")) return false;
 		}
 		doc.__pdppAdsDialog = {
 			at: Date.now(), before: opening?.before ?? dialogs, token: args.token, url: document.URL,
@@ -2179,7 +2184,8 @@ async function openAdsListDialog(
 	// worlds, so this reads the page itself and not the marker set above.
 	const outcome = await page.evaluate((args) => {
 		if (!Array.from(document.querySelectorAll(args.selector))
-			.some((control) => (control.textContent ?? "").includes(args.text))) return "no_control";
+			.some((control) => (control.textContent ?? "").includes(args.text) &&
+				new RegExp(args.labelPattern, "i").test(control.getAttribute("aria-label") ?? ""))) return "no_control";
 		return Array.from(document.querySelectorAll('[role="dialog"]')).some((dialog) => {
 			const rect = dialog.getBoundingClientRect();
 			return rect.width > 0 && rect.height > 0;
@@ -2228,22 +2234,23 @@ export async function scrapeAdvertisers(
 			surface: "advertisers",
 		};
 	}
-	// Accounts Center moved the advertisers list: the bare advertisers button
-	// is gone and the list opens from the "Manage info" tab (confirmed live
-	// 2026-10-16). Either entry point proves the page rendered.
+	// The list opens from the "Manage info" tab. An older layout had no such tab
+	// but a bare advertisers button. That button is used only when it has been
+	// there for a while and still no tab has come.
 	const entryReady = await page
 		.waitForFunction(
-			([tabLabel]: readonly [string]) =>
-				Boolean(
-					document.querySelector(
-						'[role="button"][aria-label*="advertiser" i], button[aria-label*="advertiser" i]',
-					),
-				) ||
-				Array.from(document.querySelectorAll('[role="tab"]')).some((tab) =>
-					(tab.textContent ?? "").includes(tabLabel),
-				),
-			["Manage info"] as const,
-			{ timeout: 8_000 },
+			([tabLabel, selector, pattern, graceMs]: readonly [string, string, string, number]) => {
+				const doc = document as Document & { __pdppAdsLegacyAt?: number };
+				if (Array.from(document.querySelectorAll('[role="tab"]')).some((tab) =>
+					(tab.textContent ?? "").includes(tabLabel))) return true;
+				// Legacy advertisers button.
+				if (!Array.from(document.querySelectorAll(selector)).some((button) =>
+					new RegExp(pattern, "i").test(button.getAttribute("aria-label") ?? ""))) return false;
+				doc.__pdppAdsLegacyAt ??= Date.now();
+				return Date.now() - doc.__pdppAdsLegacyAt >= graceMs;
+			},
+			["Manage info", ADS_LEGACY_ADVERTISERS_SELECTOR, ADS_LEGACY_ADVERTISERS_LABEL, ADS_LEGACY_GRACE_MS] as const,
+			{ polling: ADS_CLICK_POLL_MS, timeout: ADS_OPEN_TIMEOUT_MS },
 		)
 		.then(() => true)
 		.catch(() => false);
@@ -2255,18 +2262,15 @@ export async function scrapeAdvertisers(
 			surface: "advertisers",
 		};
 	}
-	const hasLegacyButton = await page.evaluate(() =>
-		Boolean(
-			document.querySelector(
-				'[role="button"][aria-label*="advertiser" i], button[aria-label*="advertiser" i]',
-			),
-		),
+	const hasTab = await page.evaluate(() =>
+		Array.from(document.querySelectorAll('[role="tab"]')).some((tab) =>
+			(tab.textContent ?? "").includes("Manage info")),
 	);
-	if (!hasLegacyButton) {
-		return scrapeAdvertisersFromManageInfo(page, clock);
-	}
+	if (hasTab) return scrapeAdvertisersFromManageInfo(page, clock);
 
-	const failedStep = await openAdsListDialog(page, ADS_LEGACY_ADVERTISERS_SELECTOR, "", "control_not_found");
+	const failedStep = await openAdsListDialog(
+		page, ADS_LEGACY_ADVERTISERS_SELECTOR, "", "control_not_found", ADS_LEGACY_ADVERTISERS_LABEL,
+	);
 	if (failedStep) {
 		await closeDialog(page);
 		return {
