@@ -158,6 +158,16 @@ jobs:
           echo "merge-base: $MERGE_BASE"
           BEFORE_SHA="$MERGE_BASE" AFTER_SHA="$HEAD_SHA" node scripts/check-publish-version-bumps.mjs
 
+      - name: Refuse a new connector on the list of held positions
+        # Here because this job already has the history back to the merge base.
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --test scripts/check-held-positions-shrink.test.mjs
+          BEFORE_SHA="$(git merge-base "$BASE_SHA" "$HEAD_SHA")" AFTER_SHA="$HEAD_SHA" node scripts/check-held-positions-shrink.mjs
+
   artifact-contract:
     # Preserve the existing required check as the aggregate for all new shards.
     needs: [prepare, artifact-builds, publish-version-bump-check]

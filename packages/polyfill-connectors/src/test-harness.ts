@@ -31,6 +31,7 @@ import type {
 	RecordData,
 	ValidateRecord,
 } from "./connector-runtime.ts";
+import { watchConnectorRun } from "./held-position.ts";
 
 const VM_RSS_STATUS_RE = /VmRSS:\s*(\d+)\s*kB/;
 
@@ -235,7 +236,9 @@ export function makeRecordingEmit(
 	const protocolMessages: EmittedMessage[] = [];
 	const events: RecordedEvent[] = [];
 
+	const watch = watchConnectorRun();
 	const emit = (msg: EmittedMessage): Promise<void> => {
+		watch(msg);
 		protocolMessages.push(msg);
 		events.push({ kind: "message", message: msg });
 		return Promise.resolve();
@@ -322,6 +325,7 @@ export function runConnectorProtocolSubprocess(
 			rssPoller = setInterval(sampleRss, options.peakRssPollIntervalMs);
 		}
 
+		const watch = watchConnectorRun();
 		const messages: EmittedMessage[] = [];
 		let rawStdout = "";
 		let stderr = "";
@@ -361,7 +365,9 @@ export function runConnectorProtocolSubprocess(
 				return;
 			}
 			try {
-				messages.push(JSON.parse(line) as EmittedMessage);
+				const message = JSON.parse(line) as EmittedMessage;
+				messages.push(message);
+				watch(message);
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);
 				rejectAndKill(
