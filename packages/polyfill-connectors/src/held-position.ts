@@ -3,9 +3,9 @@
 
 /**
  * Fails a connector's test when one run sends a position (STATE) and a plain
- * SKIP_RESULT for the same stream. The desktop app then keeps the old position
- * of that stream, so if the same item is skipped on every sync, the stream
- * never moves on. The connector has said two things that cannot both be true:
+ * SKIP_RESULT for the same stream. The app then keeps the old position of that
+ * stream, so if the same item is skipped on every sync, the stream never moves
+ * on. The connector has said two things that cannot both be true:
  * "everything up to here is done" and "this stream is not done".
  *
  * The author picks one:
@@ -16,58 +16,84 @@
  *
  * Today's cases are in held-positions.json. A case that is not there fails, and
  * so does an entry whose test no longer shows it, so the list only shrinks.
+ * `unwatched` there names the connectors whose tests use no recorder of the test
+ * harness, so nothing watches them. No new connector may join them.
+ *
+ * A pass speaks for the server. The desktop app does not read `continuation`
+ * yet, so it also holds the position after `moreToCome`. Such a case is printed
+ * as "held on the desktop app" and does not fail: the author made the right
+ * call. The phone reads it only for a reason that ends in `_deferred` and has a
+ * retry hint. The local collector never holds a position.
  */
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
-import { connectorsDir, repoRoot } from "./connector-paths.ts";
+import { connectorDir, repoRoot } from "./connector-paths.ts";
 
-/** Connector -> "<stream> <reason>" -> the test file that shows it. */
-export type HeldPositionList = Readonly<
-	Record<string, Readonly<Record<string, string>>>
->;
+export interface HeldPositionList {
+	/** Connector -> "<stream> <reason>" -> the test file that shows it. */
+	readonly cases: Readonly<Record<string, Readonly<Record<string, string>>>>;
+	readonly unwatched: readonly string[];
+}
 
 /**
  * Skips that the runtime sends, not the connector's own choice: a refused row
  * on a host that does not store it, and a list that failed, which ends the run
- * with an error the person sees.
+ * with an error the person sees. A connector can send the first reason itself;
+ * only the runtime adds the `issues` of the shape check.
  */
-const SENT_BY_RUNTIME = new Set([
-	"shape_check_failed",
-	"stream_collection_failed",
-]);
+function sentByRuntime({
+	diagnostics,
+	reason,
+}: {
+	diagnostics?: unknown;
+	reason: string;
+}): boolean {
+	return (
+		reason === "stream_collection_failed" ||
+		(reason === "shape_check_failed" &&
+			typeof diagnostics === "object" &&
+			diagnostics !== null &&
+			"issues" in diagnostics)
+	);
+}
 
-/** Watches one run. `held` returns "<stream> <reason>" for each case. */
+/**
+ * Watches one run. `held` returns "<stream> <reason>" for each case, and
+ * `heldByDesktop` the same for skips that only the desktop app takes as plain.
+ */
 export function watchHeldPositions(): {
 	held: () => string[];
+	heldByDesktop: () => string[];
 	observe: (message: EmittedMessage) => void;
 } {
 	const positions = new Set<string>();
-	const skips = new Map<string, string | undefined>();
+	const plain = new Map<string, string | undefined>();
+	const continued = new Map<string, string | undefined>();
+	const holding = (skips: ReadonlyMap<string, string | undefined>) =>
+		[...skips]
+			.filter(([, stream]) =>
+				// A skip that names no stream holds the position of all of them.
+				stream === undefined ? positions.size > 0 : positions.has(stream),
+			)
+			.map(([found]) => found);
 	return {
 		observe(message) {
 			if (message.type === "STATE") {
 				positions.add(message.stream);
 			}
-			if (
-				message.type === "SKIP_RESULT" &&
-				!("continuation" in message && message.continuation) &&
-				!SENT_BY_RUNTIME.has(message.reason)
-			) {
+			if (message.type === "SKIP_RESULT" && !sentByRuntime(message)) {
+				const skips =
+					"continuation" in message && message.continuation ? continued : plain;
 				skips.set(
 					`${message.stream ?? "(every stream)"} ${message.reason}`,
 					message.stream,
 				);
 			}
 		},
-		held: () =>
-			[...skips]
-				.filter(([, stream]) =>
-					// A skip that names no stream holds the position of all of them.
-					stream === undefined ? positions.size > 0 : positions.has(stream),
-				)
-				.map(([found]) => found),
+		held: () => holding(plain),
+		heldByDesktop: () => holding(continued),
 	};
 }
 
@@ -90,7 +116,7 @@ export function fallbackReasons(source: string): Set<string> {
 }
 
 function connectorSource(connector: string): string {
-	const dir = join(connectorsDir, connector);
+	const dir = connectorDir(connector);
 	return readdirSync(dir)
 		.filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
 		.map((name) => readFileSync(join(dir, name), "utf8"))
@@ -126,7 +152,7 @@ function connectorTest(): { connector: string; testFile: string } | null {
 	return root === "connectors" && connector && !connector.startsWith("_")
 		? {
 				connector,
-				testFile: relative(join(connectorsDir, connector), file),
+				testFile: relative(connectorDir(connector), file),
 			}
 		: null;
 }
@@ -155,9 +181,16 @@ export function watchConnectorRun(): (message: EmittedMessage) => void {
 				.filter((item) => !allowed.has(item.slice(item.lastIndexOf(" ") + 1)));
 			const problems = heldPositionProblems(
 				new Set(found),
-				list[test.connector] ?? {},
+				list.cases[test.connector] ?? {},
 				test.testFile,
 			).filter((problem) => !(partial && problem.startsWith("gone")));
+			for (const item of new Set(
+				watched.flatMap((run) => run.heldByDesktop()),
+			)) {
+				process.stderr.write(
+					`[held-position] ${test.connector} held on the desktop app, not a failure: "${item}"\n`,
+				);
+			}
 			if (problems.length === 0) {
 				return;
 			}

@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
-import { connectorsDir } from "./connector-paths.ts";
+import { connectorDir, repoRoot } from "./connector-paths.ts";
 import {
 	fallbackReasons,
 	type HeldPositionList,
 	heldPositionProblems,
 	watchHeldPositions,
 } from "./held-position.ts";
+
+const list = JSON.parse(
+	readFileSync(new URL("held-positions.json", import.meta.url), "utf8"),
+) as HeldPositionList;
 
 function held(...messages: EmittedMessage[]): string[] {
 	const run = watchHeldPositions();
@@ -35,6 +39,16 @@ const skip = (reason: string, stream?: string) =>
 		reason,
 		message: "Not read.",
 	}) as EmittedMessage;
+
+const CONTINUES = {
+	boundary: "notes",
+	considered: 5,
+	covered: 5,
+	owner: "runtime",
+	remaining: true,
+	slice_end: 5,
+	slice_start: 0,
+} as const;
 
 test("a position and a plain skip for one stream are found, in either order", () => {
 	assert.deepEqual(held(position("notes"), skip("bad_row", "notes")), [
@@ -69,15 +83,7 @@ test("the other calls, another stream and a withheld position are fine", () => {
 			stream: "notes",
 			reason: "notes_deferred",
 			message: "More comes with the next sync.",
-			continuation: {
-				boundary: "notes",
-				considered: 5,
-				covered: 5,
-				owner: "runtime",
-				remaining: true,
-				slice_end: 5,
-				slice_start: 0,
-			},
+			continuation: CONTINUES,
 		}),
 		[],
 	);
@@ -85,6 +91,31 @@ test("the other calls, another stream and a withheld position are fine", () => {
 		held(position("notes"), skip("stream_collection_failed", "notes")),
 		[],
 	);
+});
+
+test("only the runtime's own refused row is exempt", () => {
+	const refused = skip("shape_check_failed", "notes");
+	assert.deepEqual(held(position("notes"), refused), [
+		"notes shape_check_failed",
+	]);
+	assert.deepEqual(
+		held(position("notes"), {
+			...refused,
+			diagnostics: { id: "1", issues: [], record: { id: "1" } },
+		} as EmittedMessage),
+		[],
+	);
+});
+
+test("a planned stop is reported for the desktop app, and is not a case", () => {
+	const run = watchHeldPositions();
+	run.observe(position("notes"));
+	run.observe({
+		...skip("notes_deferred", "notes"),
+		continuation: CONTINUES,
+	} as EmittedMessage);
+	assert.deepEqual(run.held(), []);
+	assert.deepEqual(run.heldByDesktop(), ["notes notes_deferred"]);
 });
 
 test("the plain skip that itemNotRead falls back to is not a new case", () => {
@@ -126,13 +157,34 @@ test("the list only shrinks: a new case and a gone case both fail", () => {
 });
 
 test("every listed case names a test file that still runs the connector", () => {
-	const list = JSON.parse(
-		readFileSync(new URL("held-positions.json", import.meta.url), "utf8"),
-	) as HeldPositionList;
-	for (const [connector, cases] of Object.entries(list)) {
+	for (const [connector, cases] of Object.entries(list.cases)) {
 		for (const testFile of new Set(Object.values(cases))) {
-			const path = join(connectorsDir, connector, testFile);
+			const path = join(connectorDir(connector), testFile);
 			assert.ok(existsSync(path), `${path} is gone; remove its cases`);
 		}
 	}
+});
+
+test("a new connector has a test that is watched", () => {
+	const recorder = /\b(?:makeRecordingEmit|runConnectorProtocolSubprocess)\(/u;
+	// The index, not the directory: other tests put short-lived connectors there.
+	const index = JSON.parse(
+		readFileSync(join(repoRoot, "connector-implementation-index.json"), "utf8"),
+	) as { connectors: { entry: string }[] };
+	const unwatched = index.connectors
+		.map(({ entry }) => basename(dirname(entry)))
+		.sort()
+		.filter((connector) => {
+			const dir = connectorDir(connector);
+			return !readdirSync(dir, { encoding: "utf8", recursive: true })
+				.filter((name) => name.endsWith(".test.ts"))
+				.map((name) => readFileSync(join(dir, name), "utf8"))
+				// Vitest does not start the test file itself, so the check sees no name.
+				.some((test) => recorder.test(test) && !test.includes('from "vitest"'));
+		});
+	assert.deepEqual(
+		unwatched,
+		[...list.unwatched],
+		"run the connector with makeRecordingEmit or runConnectorProtocolSubprocess in one of its tests; a watched connector leaves `unwatched` in held-positions.json",
+	);
 });
