@@ -970,6 +970,54 @@ for (const surface of ["advertisers", "categories"] as const) {
  }
 }
 
+// After "View all" the live dialog can show the first screen and the full list
+// together for about a tenth of a second, so the first rows are seen twice.
+for (const scenario of [
+ {name: "passes", first: ["Row A", "Row B"], end: "hide", reached: true},
+ {name: "never ends", first: ["Row A", "Row B"], end: "stay", reached: false},
+ {name: "drops a row the full list never had", first: ["Row A", "Row Z"], end: "hide", reached: false},
+ {name: "loses a row when it ends", first: ["Row A", "Row B"], end: "lose", reached: false},
+ {name: "changes a row when it ends", first: ["Row A", "Row B"], end: "change", reached: false},
+ {name: "repeats a row inside the full list", first: ["Row A", "Row B"], end: "repeat", reached: false},
+] as const) {
+ test(`two screens at once: an overlap that ${scenario.name} is ${scenario.reached ? "" : "not "}complete`, async () => {
+  const row = (name: string) => `<div role="listitem"><span>${name}</span><button>Remove</button></div>`;
+  let clicks = 0;
+  const {document, page} = makeDomPage(`
+   <div role="tab">Manage info</div><div role="tabpanel"><a>Categories used to reach you</a></div>
+   <section role="dialog"><div role="list" id="first">${scenario.first.map(row).join("")}</div><button id="expand">View all</button></section>`, {
+   onViewAllClick: () => {
+    clicks += 1;
+    document.querySelector("#expand")?.remove();
+    document.querySelector('[role="dialog"]')!.insertAdjacentHTML("beforeend",
+     `<div role="list" id="full">${["Row A", "Row B", "Row C", ...(scenario.end === "repeat" ? ["Row A"] : [])].map(row).join("")}</div>`);
+   },
+  });
+  let overlapFrom: number | null = null;
+  const clock = makeClock(now => {
+   if (clicks === 0 || scenario.end === "stay") return;
+   overlapFrom ??= now;
+   if (now - overlapFrom < 250) return;
+   const first = document.querySelector("#first");
+   if (!first || first.hasAttribute("data-done")) return;
+   first.setAttribute("data-done", "");
+   first.setAttribute("style", "display:none");
+   const row = document.querySelector('#full [role="listitem"]')!;
+   if (scenario.end === "lose") row.remove();
+   if (scenario.end === "change") row.querySelector("span")!.textContent = "Row Q";
+   if (scenario.end === "repeat") document.querySelector('#full [role="listitem"]:last-child')!.remove();
+  });
+  const result = await scrapeTargetingCategories(page, clock);
+  const names = result.items.map(item => item.name);
+  assert.equal(clicks, 1);
+  assert.equal(result.reached, scenario.reached);
+  assert.equal(new Set(names).size, names.length);
+  for (const name of [...scenario.first, "Row B", "Row C"]) assert.ok(names.includes(name), `keeps ${name}`);
+  if (scenario.reached) assert.deepEqual(names, ["Row A", "Row B", "Row C"]);
+  else assert.equal(result.step, "destination_list_not_found");
+ });
+}
+
 test("mobile and desktop Ads keep the same typed keys after trimming and dropping blank rows", async () => {
  const input = {
   advertisers: ["  Café  ", ""],
