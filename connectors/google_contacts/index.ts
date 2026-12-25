@@ -26,7 +26,7 @@
  *
  * State shape:
  *   {
- *     people: { sync_token?: string, synced_at?: string, fingerprints: { [resourceName]: sha1 }, updated: { [resourceName]: time } },
+ *     people: { sync_token?: string, synced_at?: string, read_since: string | null, fingerprints: { [resourceName]: sha1 }, updated: { [resourceName]: time } },
  *     contact_groups: { fingerprints: { [resourceName]: sha1 } }
  *   }
  *
@@ -58,6 +58,10 @@ import {
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+import {
+	planRead,
+	type ReadSince,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import {
 	CONNECTIONS_REQUEST_IDENTITY,
@@ -136,7 +140,7 @@ function isStalePageToken(error: unknown): boolean {
  * `sync_token`+`synced_at`; keep fixtures typed as `GoogleContactsState` so
  * any future gate lands as a compile error in the tests, not as silence.
  */
-export interface PeopleState {
+export interface PeopleState extends ReadSince {
 	readonly fingerprints?: Record<string, string>;
 	/** The time each stored contact was sent with. A delete under a time limit
 	 *  must carry it. A position without it was read by a version that left out
@@ -636,13 +640,23 @@ export async function collectGoogleContacts(
 		return;
 	}
 
+	// A sync token brings only what changed since, never a contact that an
+	// older start date left out. The stored rows stay known, so a contact sent
+	// before is not sent again and a deleted one is still found.
+	const plan = planRead(
+		state.people,
+		ctx.requested.get("people")?.time_range?.since,
+	);
+	if (plan.readAgain) {
+		await ctx.progress(plan.readAgain, { stream: "people" });
+	}
 	const storedPeople = openStoredRows(ctx, "people", state.people);
 	const result = await syncPeopleWithFallback({
 		client,
 		ctx,
 		stored: storedPeople,
 		maxPages,
-		priorState: state.people,
+		priorState: plan.prior,
 		now,
 	});
 	if (result.truncated) {
@@ -670,6 +684,7 @@ export async function collectGoogleContacts(
 						: { synced_at: new Date(now()).toISOString() }),
 				}
 			: {}),
+		...plan.finished,
 		...storedPeople.toState(),
 		// Persist where a truncated walk stopped so the next run resumes it;
 		// the sync token above only advances on the terminal page, and a

@@ -121,6 +121,7 @@ class Store {
 	readonly rows = new Map<string, RecordData>();
 	deletes: string[] = [];
 	sent = 0;
+	said: string[] = [];
 	state: Record<string, unknown> = {};
 
 	/** One sync through the runtime's own record gate. */
@@ -128,6 +129,7 @@ class Store {
 		this.google.reads = [];
 		this.deletes = [];
 		this.sent = 0;
+		this.said = [];
 		const requested = new Map<string, StreamScope>([
 			["contact_groups", { name: "contact_groups" }],
 			["people", { name: "people", ...(time_range ? { time_range } : {}) }],
@@ -164,7 +166,10 @@ class Store {
 				emit,
 				emitRecord: gate.emit,
 				isRecordSelected: gate.isSelected,
-				progress: () => Promise.resolve(),
+				progress: (text: string) => {
+					this.said.push(text);
+					return Promise.resolve();
+				},
 				requested,
 				state: this.state,
 			} as unknown as CollectContext,
@@ -267,6 +272,53 @@ test("a contact the time limit left out is sent once the limit admits it", async
 	store.google.expiredAnswer = () => new Response("", { status: 410 });
 	await store.sync();
 	assert.deepEqual(store.ids(), ["new", "old"]);
+});
+
+const READ_AGAIN =
+	"Reading everything again once, because the start date is now earlier";
+
+for (const [name, timeRange] of [
+	["moved back", { since: "2020-01-01T00:00:00Z" }],
+	["removed", undefined],
+] as const) {
+	test(`contacts an older start date left out come once it is ${name}`, async () => {
+		const store = new Store();
+		store.google.log.push(person("new"), person("old", IN_2020));
+		await store.sync(SINCE_2026);
+		assert.deepEqual(store.ids(), ["new"]);
+
+		await store.sync(timeRange);
+		assert.deepEqual(store.ids(), ["new", "old"]);
+		assert.equal(store.sent, 1, "the contact sent before is not sent again");
+		assert.ok(store.said.includes(READ_AGAIN));
+
+		await store.sync(timeRange);
+		assert.deepEqual(store.google.reads, ["changes"]);
+		assert.equal(store.sent, 0);
+	});
+}
+
+test("contacts an older start date left out come also when the list takes two syncs", async () => {
+	const store = new Store();
+	store.google.log.push(person("new"), person("old", IN_2020));
+	await store.sync(SINCE_2026);
+	store.google.pageSize = 1;
+	await store.sync(undefined, 1);
+	assert.deepEqual(store.ids(), ["new"], "the second page is not read");
+
+	await store.sync(undefined, 1);
+	assert.deepEqual(store.ids(), ["new", "old"]);
+	assert.ok(!store.said.includes(READ_AGAIN), "it goes on, not over again");
+});
+
+test("the read after a removed start date deletes no contact of another account", async () => {
+	const store = new Store();
+	store.google.log.push(person("a"), person("b"));
+	await store.sync(SINCE_2026);
+	store.google.log = [person("x"), person("y")];
+	await store.sync();
+	assert.deepEqual(store.google.reads, ["full"]);
+	assert.deepEqual(store.ids(), ["a", "b", "x", "y"]);
 });
 
 test("a contact deleted while a long list was paused is deleted when the list ends", async () => {

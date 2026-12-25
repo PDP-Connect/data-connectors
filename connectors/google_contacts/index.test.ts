@@ -402,6 +402,7 @@ test("a capped incremental run preserves the age of the retained sync point", as
 				synced_at: syncedAt,
 				fingerprints: {},
 				updated: {},
+				read_since: null,
 			},
 		},
 		streams: [{ name: "people" }],
@@ -431,6 +432,7 @@ test("a capped incremental run preserves the age of the retained sync point", as
 		synced_at: syncedAt,
 		fingerprints: {},
 		updated: {},
+		read_since: null,
 	});
 });
 
@@ -450,6 +452,7 @@ test("carries forward the prior syncToken cursor on an incremental run", async (
 			synced_at: "2026-08-06T00:00:00Z",
 			fingerprints: {},
 			updated: {},
+			read_since: null,
 		},
 	};
 	const { ctx } = makeContext({
@@ -522,6 +525,7 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 			synced_at: "2026-08-06T00:00:00Z",
 			fingerprints: { stale: "abc" },
 			updated: {},
+			read_since: null,
 		},
 	};
 	const { ctx, messages, progressMessages, records } = makeContext({
@@ -588,6 +592,7 @@ test("proactively forces a full resync when the syncToken is past its 7-day wind
 			synced_at: eightDaysAgo,
 			fingerprints: {},
 			updated: {},
+			read_since: null,
 		},
 	};
 	const { ctx, progressMessages } = makeContext({
@@ -642,6 +647,7 @@ test("does not force a full resync when the syncToken is still within its validi
 			synced_at: oneDayAgo,
 			fingerprints: {},
 			updated: {},
+			read_since: null,
 		},
 	};
 	const { ctx } = makeContext({
@@ -888,6 +894,7 @@ test("an incremental syncToken run counts only what it enumerated, not the carry
 				"people/c3": "ccc",
 			},
 			updated: {},
+			read_since: null,
 		},
 	};
 	const fakeClient = new FakePeopleClient({
