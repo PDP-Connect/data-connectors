@@ -5,12 +5,12 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
-import { repoRoot } from "./connector-paths.ts";
+import { connectorsDir } from "./connector-paths.ts";
 import { buildDetailCoverageMessage } from "./detail-coverage.ts";
 import { onReportFault } from "./report-faults.ts";
 
 test("no connector writes a coverage report by hand", () => {
-	const root = join(repoRoot, "connectors");
+	const root = connectorsDir;
 	const found = readdirSync(root, { recursive: true, withFileTypes: true })
 		.filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
 		.map((entry) => join(entry.parentPath, entry.name))
