@@ -42,7 +42,10 @@ const httpGovernor = createConnectorHttpGovernor({
 });
 
 const API = "https://api.notion.com/v1";
-const NOTION_VERSION = "2022-06-28";
+// From this version on, a search lists the data sources of a database. Before
+// it, a database with a second data source is in no search result at all.
+// https://developers.notion.com/guides/get-started/upgrade-guide-2025-09-03
+const NOTION_VERSION = "2025-09-03";
 const PAGE_SIZE = 100;
 const POLITE_DELAY_MS = 400;
 
@@ -61,6 +64,7 @@ interface NotionTitlePart {
 }
 
 interface NotionParent {
+	block_id?: string;
 	database_id?: string;
 	page_id?: string;
 	type?: string;
@@ -77,6 +81,8 @@ interface NotionObject {
 	archived?: boolean;
 	created_by?: { id?: string } | null;
 	created_time?: string | null;
+	/** On a data source: where its database is. */
+	database_parent?: NotionParent | null;
 	id: string;
 	in_trash?: boolean;
 	last_edited_by?: { id?: string } | null;
@@ -190,12 +196,23 @@ function extractTitle(obj: NotionObject): string | null {
 	return null;
 }
 
+/**
+ * The kind of parent. A page in a database names its data source and its
+ * database. The record names the database, which is the row in `databases`.
+ */
+function parentType(parent: NotionParent | null | undefined): string | null {
+	return parent?.database_id ? "database_id" : (parent?.type ?? null);
+}
+
 function parentId(parent: NotionParent | null | undefined): string | null {
 	if (!parent) {
 		return null;
 	}
 	if (parent.page_id) {
 		return parent.page_id;
+	}
+	if (parent.block_id) {
+		return parent.block_id;
 	}
 	if (parent.database_id) {
 		return parent.database_id;
@@ -442,7 +459,7 @@ function toPageRecord(p: NotionObject): Record<string, unknown> {
 	return {
 		id: p.id,
 		object: p.object,
-		parent_type: p.parent?.type ?? null,
+		parent_type: parentType(p.parent),
 		parent_id: parentId(p.parent),
 		title: extractTitle(p),
 		url: p.url ?? null,
@@ -463,7 +480,7 @@ function toDatabaseRecord(d: NotionObject): Record<string, unknown> {
 	return {
 		id: d.id,
 		title: extractTitle(d),
-		parent_type: d.parent?.type ?? null,
+		parent_type: parentType(d.parent),
 		parent_id: parentId(d.parent),
 		url: d.url ?? null,
 		archived: d.in_trash ?? d.archived ?? null,
@@ -471,6 +488,62 @@ function toDatabaseRecord(d: NotionObject): Record<string, unknown> {
 		last_edited_time: d.last_edited_time ?? null,
 		property_names: d.properties ? Object.keys(d.properties) : [],
 	};
+}
+
+/**
+ * The databases behind the data sources a search lists: one item for each,
+ * under the database's own id, with the columns of all its data sources. A
+ * data source in the trash counts only when the whole database is there.
+ */
+function groupByDatabase(sources: NotionObject[]): NotionObject[] {
+	const byDatabase = new Map<string, NotionObject[]>();
+	for (const source of sources) {
+		const id = source.parent?.database_id;
+		if (!id) {
+			throw new Error("notion_data_source_without_database");
+		}
+		byDatabase.set(id, [...(byDatabase.get(id) ?? []), source]);
+	}
+	return [...byDatabase].flatMap(([id, all]) => {
+		const live = all.filter((source) => !(source.in_trash ?? source.archived));
+		// The oldest first, so that an edit does not change the column order.
+		const used = (live.length > 0 ? live : all).toSorted(
+			(a, b) =>
+				(a.created_time ?? "").localeCompare(b.created_time ?? "") ||
+				a.id.localeCompare(b.id),
+		);
+		const [first] = used;
+		return first
+			? [
+					{
+						...first,
+						id,
+						parent: first.database_parent ?? null,
+						properties: Object.assign(
+							{},
+							...used.map((source) => source.properties),
+						),
+					},
+				]
+			: [];
+	});
+}
+
+/**
+ * How one item that could not be read is reported. A refused sign-in and a
+ * rate limit end the run: every item after it would fail the same way.
+ */
+function gapErrorOf(error: unknown): { class: string; httpStatus?: number } {
+	const message = error instanceof Error ? error.message : String(error);
+	if (message === "notion_auth_failed" || message === "notion_rate_limited") {
+		throw error;
+	}
+	const http = /^notion_http_(\d+):/.exec(message);
+	return http
+		? { class: `notion_http_${http[1]}`, httpStatus: Number(http[1]) }
+		: message === "notion_pagination_cycle"
+			? { class: "block_pagination_cycle" }
+			: { class: "block_read_failed" };
 }
 
 interface RunStreamArgs {
@@ -513,10 +586,11 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 		streamName,
 	);
 	const trashedIds = new Set(trashed.map((item) => item.id));
-	const items = [
+	const found = [
 		...live.filter((item) => !trashedIds.has(item.id)),
 		...trashed,
 	];
+	const items = streamName === "databases" ? groupByDatabase(found) : found;
 	const streamState = state[streamName] as
 		| { last_edited_time?: string; delivered_edits?: Record<string, string> }
 		| undefined;
@@ -539,7 +613,26 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	// runtime's emitRecord applies.
 	let covered = 0;
 	const gapKeys: string[] = [];
-	for (const item of items) {
+	for (const listed of items) {
+		let item = listed;
+		let gapError: { class: string; httpStatus?: number } | undefined;
+		if (streamName === "databases" && !(listed.in_trash ?? listed.archived)) {
+			// A data source has a name, a link and dates of its own. Those of the
+			// database, which the record holds, are only in the database.
+			try {
+				const database = (await ntn(
+					`/databases/${encodeURIComponent(listed.id)}`,
+					token,
+					{ method: "GET" },
+					progress,
+					{ stream: streamName, phase: "database" },
+				)) as NotionObject;
+				item = { ...database, properties: listed.properties ?? {} };
+			} catch (error) {
+				gapError = gapErrorOf(error);
+				gapKeys.push(listed.id);
+			}
+		}
 		const record = toRecord(item);
 		const selected = isRecordSelected?.(streamName, record) ?? true;
 		// The stamp hashes the pre-hydration record (body_text: null), so it
@@ -552,7 +645,6 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 		const unchanged = Boolean(
 			selected && stamp && delivered.get(item.id) === stamp,
 		);
-		let gapError: { class: string; httpStatus?: number } | undefined;
 		if (
 			streamName === "pages" &&
 			selected &&
@@ -563,25 +655,11 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 			try {
 				record.body_text = await readPageText(token, item.id, progress);
 			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				// Auth and rate-limit failures are run-level, not per-page:
-				// surface them instead of gapping every remaining page.
-				if (
-					message === "notion_auth_failed" ||
-					message === "notion_rate_limited"
-				) {
-					throw error;
-				}
 				// One unreadable page: no row is emitted, because a row with no
 				// text would replace whatever text a store already holds for the
 				// page. The page is not covered and its stamp is not stored (so
 				// the next run retries it), and the run continues.
-				const http = /^notion_http_(\d+):/.exec(message);
-				gapError = http
-					? { class: `notion_http_${http[1]}`, httpStatus: Number(http[1]) }
-					: message === "notion_pagination_cycle"
-						? { class: "block_pagination_cycle" }
-						: { class: "block_read_failed" };
+				gapError = gapErrorOf(error);
 				gapKeys.push(item.id);
 			}
 		}
@@ -598,7 +676,10 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 					stream: streamName,
 					recordKey: item.id,
 					reason: "temporary_unavailable",
-					locator: { kind: "notion.page_blocks", page_id: item.id },
+					locator:
+						streamName === "databases"
+							? { kind: "notion.database", database_id: item.id }
+							: { kind: "notion.page_blocks", page_id: item.id },
 					error: gapError,
 				}),
 			);
@@ -718,7 +799,7 @@ runConnector({
 		if (requested.has("databases")) {
 			await runStream({
 				streamName: "databases",
-				filter: { property: "object", value: "database" },
+				filter: { property: "object", value: "data_source" },
 				isRecordSelected,
 				toRecord: toDatabaseRecord,
 				state,
