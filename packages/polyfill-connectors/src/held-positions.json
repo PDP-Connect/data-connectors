@@ -31,13 +31,14 @@
 		"chatgpt": {
 			"conversations conversation_list_unstable": "collector-union.test.ts",
 			"conversations http_error": "collector-union.test.ts",
-			"conversations pagination_cap_truncated": "integration.test.ts",
 			"conversations parse_error": "collector-union.test.ts",
 			"conversations upstream_pressure": "collector-union.test.ts",
 			"messages conversation_list_unstable": "collector-union.test.ts",
 			"messages http_error": "collector-union.test.ts",
 			"messages parse_error": "collector-union.test.ts",
-			"messages upstream_pressure": "collector-union.test.ts"
+			"messages upstream_pressure": "collector-union.test.ts",
+			"usage_summary conversation_list_unstable": "usage.test.ts",
+			"usage_summary pagination_cap_truncated": "usage.test.ts"
 		},
 		"claude_code": {
 			"messages malformed_jsonl_line": "local-jsonl-incremental.test.ts",

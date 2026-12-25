@@ -62,6 +62,7 @@ const picturesOf = (record: RecordData | undefined) =>
 
 /** GroupMe with these groups. `fails` picks the message pages that answer 500. */
 const server = {
+	status: (_group: string, _query: URLSearchParams): number => 200,
 	chat: null as null | { count: number; messages: Message[] },
 	fails: (_group: string, _query: URLSearchParams): boolean => false,
 	groups: {} as Record<string, Message[]>,
@@ -103,6 +104,8 @@ function answer(url: URL): { body: unknown; status: number } {
 	const group = url.pathname.split("/")[3] ?? "";
 	const query = url.searchParams;
 	server.pages.push(group);
+	const status = server.status(group, query);
+	if (status !== 200) return { body: { error: "fixture" }, status };
 	if (server.fails(group, query)) {
 		return { body: { error: "x" }, status: 500 };
 	}
@@ -132,6 +135,7 @@ afterAll(() => {
 	__resetHttpGovernorForTests();
 });
 beforeEach(() => {
+	server.status = () => 200;
 	server.chat = null;
 	server.fails = () => false;
 	server.groups = {};
@@ -558,6 +562,12 @@ test("a file whose message is gone is never taken from another message", async (
 	const second = await sync(first);
 	assert.deepEqual(second.ids, []);
 	assert.deepEqual(second.gaps, first.gaps);
+	assert.deepEqual(second.sent("attachments"), []);
+	assert.equal(
+		second.messages.some((m) => m.type === "DETAIL_GAP_RECOVERED"),
+		false,
+	);
+	assert.deepEqual((await sync(second)).gaps, first.gaps);
 });
 
 test("a note that is not about a group file asks GroupMe for nothing", async () => {
@@ -610,6 +620,42 @@ test("saved pictures stay known while older messages are still to be read", asyn
 	const kept = second.state.group_messages as Record<string, unknown>;
 	assert.deepEqual(kept.history_left, { g1: { before_id: "g1-1100" } });
 	assert.deepEqual(kept.saved_attachments, position.saved_attachments);
+});
+
+test("an invalid position restarts the walk without losing or inventing send_again", async () => {
+	server.groups = { g1: messagesOf("g1", 250) };
+	const first = await sync({ state: {} });
+	const position = first.state.group_messages as Record<string, unknown>;
+	for (const again of [true, false]) {
+		server.status = (_group, query) => (query.has("after_id") ? 400 : 200);
+		server.fails = (_group, query) => query.has("before_id");
+		const next = await sync({
+			state: {
+				...first.state,
+				group_messages: {
+					...position,
+					history_left: {
+						g1: {
+							before_id: "g1-1050",
+							...(again ? { send_again: true } : {}),
+						},
+					},
+				},
+			},
+		});
+		assert.deepEqual(
+			(next.state.group_messages as Record<string, unknown>).history_left,
+			{ g1: { before_id: "g1-1150", ...(again ? { send_again: true } : {}) } },
+		);
+		assert.equal(next.ids.length, again ? 100 : 0);
+	}
+});
+
+test("a sign-in refusal while reading older messages ends the run before the next group", async () => {
+	server.groups = { g1: messagesOf("g1", 250), g2: messagesOf("g2", 3) };
+	server.status = (_group, query) => (query.has("before_id") ? 401 : 200);
+	await assert.rejects(sync({ state: {} }), /groupme_auth_failed/);
+	assert.deepEqual(server.pages, ["g1", "g1"]);
 });
 
 test("a picture that could not be saved is tried again by itself", async () => {

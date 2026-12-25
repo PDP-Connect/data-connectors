@@ -1220,7 +1220,13 @@ async function recoverPendingOrderItemDetailGapPage(
 		if (result.status === "hydrated") {
 			let itemsAccepted = true;
 			for (const item of result.detail.items) {
-				const record = buildOrderItemRecord(locator.orderId, locator.orderDate, item);
+				const record = buildOrderItemRecord(
+					locator.orderId,
+					locator.orderDate,
+					item,
+				);
+				// First: an item that was not chosen is settled, whatever its shape.
+				if (deps.isRecordSelected?.("order_items", record) === false) continue;
 				if (
 					typeof record.id !== "string" ||
 					!record.id ||
@@ -1229,7 +1235,6 @@ async function recoverPendingOrderItemDetailGapPage(
 					itemsAccepted = false;
 					continue;
 				}
-				if (deps.isRecordSelected?.("order_items", record) === false) continue;
 				let emitted = false;
 				await deps.emitRecord("order_items", record, {
 					beforeEmit: async () => {
