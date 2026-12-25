@@ -610,6 +610,8 @@ function parseGithubListResponse<T>(data: unknown, stream: string): T[] {
 export interface StreamCtx {
 	/** Companies whose data GitHub left out of the stream that is being read. */
 	companiesLeftOut?: number;
+	/** A place in the pull requests was saved because GitHub asked for a pause. */
+	pausedAtPlace?: boolean;
 	emit: (
 		msg:
 			| { type: "STATE"; stream: string; cursor: unknown }
@@ -1497,6 +1499,11 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 // PRs updated since the last cursor is almost never >1000, and a window that
 // somehow still exceeds the cap emits a terminal-gap SKIP_RESULT so the run is
 // honestly incomplete rather than silently truncated.
+//
+// A `created:` window above the cap is halved until each part is under it, down
+// to one day. Of a day above the cap the reachable part is kept and the rest is
+// counted as missing: asking again can't bring it. When GitHub's rate limit
+// ends such a read, `search_resume` in the position says what is left.
 const PR_ERROR_BUBBLE_PATTERN =
 	/rate(?:_| )limit(?:ed)?|auth_failed|ECONN|fetch failed|retryable status [45]\d\d\b/i;
 
@@ -1623,6 +1630,99 @@ export function prCreatedWindows(
 	return windows;
 }
 
+interface PrWindow {
+	from: string;
+	to: string;
+}
+
+const DAY_MS = 86_400_000;
+
+/** The two halves of a window of several days, the newer one first. */
+export function halvePrWindow({ from, to }: PrWindow): [PrWindow, PrWindow] {
+	const middle = Math.floor((Date.parse(from) + Date.parse(to)) / 2 / DAY_MS);
+	const date = (day: number): string =>
+		new Date(day * DAY_MS).toISOString().slice(0, 10);
+	return [
+		{ from: date(middle + 1), to },
+		{ from, to: date(middle) },
+	];
+}
+
+/** What is left of a full read of the pull requests that a rate limit ended. */
+interface PrSearchResume {
+	/** The newest update that was read so far. */
+	latest: string | null;
+	/** Pull requests of single days above the search cap, not reachable. */
+	missing: number;
+	/** Sent already from the first window: id and update time. */
+	read: [string, string][];
+	/** The account and the end date that the windows were made for. */
+	scope: string;
+	/** When the read began. What changed later is read after it. */
+	started: string;
+	windows: PrWindow[];
+}
+
+function readPrSearchResume(
+	position: unknown,
+	scope: string,
+): PrSearchResume | null {
+	const saved = (
+		position as { search_resume?: Partial<PrSearchResume> } | undefined
+	)?.search_resume;
+	const usable =
+		saved?.scope === scope &&
+		typeof saved.started === "string" &&
+		typeof saved.missing === "number" &&
+		Array.isArray(saved.read) &&
+		saved.read.every((entry) => Array.isArray(entry)) &&
+		Array.isArray(saved.windows) &&
+		saved.windows.length > 0 &&
+		saved.windows.every(
+			(window) =>
+				Number.isFinite(Date.parse(window?.from)) &&
+				Number.isFinite(Date.parse(window?.to)),
+		);
+	return usable ? (saved as PrSearchResume) : null;
+}
+
+function isRateLimitExhausted(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		/^github_http_\d+: GitHub rate limit exhausted/.test(error.message)
+	);
+}
+
+/** Saves what is left. Everything before it was read and sent. */
+async function savePrSearchPlace(
+	ctx: StreamCtx,
+	unfinished: object,
+	resume: PrSearchResume,
+	read: number,
+): Promise<void> {
+	const { search_resume: _older, ...position } = unfinished as Record<
+		string,
+		unknown
+	>;
+	await ctx.emit({
+		type: "STATE",
+		stream: "pull_requests",
+		cursor: { ...position, search_resume: resume },
+	});
+	ctx.pausedAtPlace = true;
+	await ctx.emit(
+		moreToCome({
+			stream: "pull_requests",
+			reason: "github_history_deferred",
+			message:
+				"GitHub asked for a pause, so a later sync reads the rest of your pull requests.",
+			boundary: "pull_requests",
+			positionSaved: true,
+			read,
+		}),
+	);
+}
+
 /** Year of an ISO timestamp, or null when absent/unparseable. */
 export function isoYear(iso: string | null | undefined): number | null {
 	if (!iso) {
@@ -1725,6 +1825,7 @@ async function emitPullRequestPage(
 	sinceParam: string | null,
 	until: string | null,
 	latestIn: string | null | undefined,
+	read: Map<string, string>,
 ): Promise<PrPageResult> {
 	let latest = latestIn;
 	let detailFailed = 0;
@@ -1739,8 +1840,16 @@ async function emitPullRequestPage(
 		if (isAtOrAfterUntil(it.created_at, until)) {
 			continue;
 		}
+		// Sent already from this window, by this sync or the one before it.
+		const id = listItemId(it.id);
+		const version = it.updated_at ?? "";
+		if (id && read.get(id) === version) {
+			latest = cursorBeforeUntil(laterIso(latest, version), until, latest);
+			continue;
+		}
 		const item = await emitPullRequestItem(ctx, it, latest);
 		latest = cursorBeforeUntil(item.latest, until, latest);
+		if (id && item.missing !== "failed") read.set(id, version);
 		if (item.emitted) emitted += 1;
 		if (item.missing === "failed") detailFailed += 1;
 		if (item.missing === "refused") refused += 1;
@@ -1763,6 +1872,7 @@ async function drainPrSearchWindow(
 	createdRange: { from: string; to: string } | undefined,
 	latestIn: string | null | undefined,
 	pageIndexStart: number,
+	read: Map<string, string>,
 ): Promise<PrWindowResult & { pageIndexEnd: number }> {
 	let path: string | null = buildPrSearchPath(login, {
 		sinceParam,
@@ -1813,12 +1923,34 @@ async function drainPrSearchWindow(
 		const { items, total_count: totalCount } = search;
 		incompleteResults ||= search.incomplete_results;
 		reportedTotal = Math.max(reportedTotal, totalCount);
+		// Above the cap only a part of the window can be read. Send nothing of it:
+		// the caller asks for its halves instead. One day can't be halved.
+		if (
+			createdRange &&
+			createdRange.from < createdRange.to &&
+			pageIndex === pageIndexStart &&
+			totalCount > PR_SEARCH_RESULT_CAP
+		) {
+			return {
+				capTruncated: true,
+				incompleteResults,
+				detailFailed,
+				refused,
+				emitted,
+				evaluated,
+				fetched: fetchedCount,
+				reportedTotal,
+				latest,
+				pageIndexEnd: pageIndex + 1,
+			};
+		}
 		const result = await emitPullRequestPage(
 			ctx,
 			items,
 			sinceParam,
 			until,
 			latest,
+			read,
 		);
 		({ latest } = result);
 		({ stop } = result);
@@ -1873,27 +2005,85 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	// Full resync (no incremental `since`) is the cap-prone path: partition by
 	// immutable `created:` year so each window stays under the search cap.
 	// Incremental runs use one `updated:>=` query (rarely >1000 results).
-	const windows = resolvePrSearchWindows(sinceParam, me.created_at);
+	// A full read that a rate limit ended goes on from its saved windows.
+	const scope = JSON.stringify([me.login, until]);
+	const resume = sinceParam
+		? null
+		: readPrSearchResume(ctx.state.pull_requests, scope);
+	const started = resume?.started ?? nowIso();
+	const read = new Map<string, string>(resume?.read);
+	if (resume) latestUpdated = resume.latest;
 
 	let detailFailedTotal = 0;
 	let refusedTotal = 0;
 	let emittedCount = 0;
 	let fetchedTotal = 0;
 	let evaluatedTotal = 0;
+	let missingTotal = resume?.missing ?? 0;
 	let capTruncatedWindows = 0;
 	let incompleteWindows = 0;
 	let maxReportedTotal = 0;
 	let pageIndex = 0;
-	for (const createdRange of windows) {
-		const result = await drainPrSearchWindow(
-			ctx,
-			me.login,
-			sinceParam,
-			until,
-			createdRange,
-			latestUpdated,
-			pageIndex,
-		);
+	// How many of the first window an earlier sync sent.
+	let readBefore = read.size;
+	let moved = false;
+	// Windows with something that could not be read, for a later sync.
+	const owed: PrWindow[] = [];
+	const windows: (PrWindow | undefined)[] = resume
+		? [...resume.windows]
+		: resolvePrSearchWindows(sinceParam, me.created_at);
+	while (windows.length > 0) {
+		const createdRange = windows[0];
+		const divisible =
+			createdRange !== undefined && createdRange.from < createdRange.to;
+		let result: Awaited<ReturnType<typeof drainPrSearchWindow>>;
+		try {
+			result = await drainPrSearchWindow(
+				ctx,
+				me.login,
+				sinceParam,
+				until,
+				createdRange,
+				latestUpdated,
+				pageIndex,
+				read,
+			);
+		} catch (error) {
+			const left = [...windows, ...owed].filter((window) => window !== undefined);
+			const readNow = read.size - readBefore;
+			// Without anything new, or for a list of changes, the run fails as before.
+			if (
+				!isRateLimitExhausted(error) ||
+				left.length === 0 ||
+				!(moved || readNow > 0)
+			) {
+				throw error;
+			}
+			await savePrSearchPlace(
+				ctx,
+				plan.unfinished,
+				{
+					latest: latestUpdated ?? null,
+					missing: missingTotal,
+					read: [...read],
+					scope,
+					started,
+					windows: left,
+				},
+				evaluatedTotal + readNow,
+			);
+			return;
+		}
+		pageIndex = result.pageIndexEnd;
+		moved = true;
+		if (divisible && result.capTruncated) {
+			// What was sent of it stays in `read`, so neither half sends it again.
+			windows.splice(0, 1, ...halvePrWindow(createdRange));
+			continue;
+		}
+		windows.shift();
+		read.clear();
+		readBefore = 0;
 		latestUpdated = result.latest;
 		detailFailedTotal += result.detailFailed;
 		refusedTotal += result.refused;
@@ -1902,10 +2092,24 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		evaluatedTotal += result.evaluated;
 		maxReportedTotal = Math.max(maxReportedTotal, result.reportedTotal);
 		if (result.capTruncated) {
-			capTruncatedWindows += 1;
+			if (createdRange) {
+				missingTotal += Math.max(0, result.reportedTotal - result.fetched);
+			} else {
+				capTruncatedWindows += 1;
+			}
 		}
 		if (result.incompleteResults) incompleteWindows += 1;
-		pageIndex = result.pageIndexEnd;
+		if (createdRange && (result.detailFailed > 0 || result.incompleteResults)) {
+			owed.push(createdRange);
+		}
+	}
+	if (missingTotal > 0) {
+		// Not a SKIP_RESULT: the answer will not change, and a skip would stop the
+		// server from saving this stream's position, so all would be read again.
+		await ctx.progress(
+			`GitHub's search shows at most ${String(PR_SEARCH_RESULT_CAP)} pull requests of one day, so ${String(missingTotal)} of yours could not be read`,
+			{ stream: "pull_requests" },
+		);
 	}
 
 	// Hold the saved position for a temporary detail failure. No bare record
@@ -1981,13 +2185,19 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	// stop match that the loop never visited (see `emitPullRequestPage`); every
 	// evaluated PR counts toward the read boundary, not necessarily detail
 	// coverage. `covered` leaves out failed and refused detail reads.
+	// `missingTotal` is what GitHub counts on a day above the cap and never shows.
 	if (capTruncatedWindows === 0) {
 		await declareListConsidered(
 			ctx,
 			"pull_requests",
-			evaluatedTotal,
+			evaluatedTotal + missingTotal,
 			evaluatedTotal - refusedTotal - detailFailedTotal,
 		);
+	}
+	// What changed since a read over several syncs began may be in a window that
+	// was read before the change, so the next sync asks from that time on.
+	if (resume && latestUpdated && laterIso(latestUpdated, started) !== started) {
+		latestUpdated = started;
 	}
 	await ctx.emit({
 		type: "STATE",
@@ -2568,7 +2778,13 @@ export async function collectGithub(
 				}, Promise.resolve());
 				return;
 			}
-			if (!(error instanceof Error && unreadGithubResponses.has(error)))
+			// A failed sync loses every place saved in it. So a later list that
+			// meets the same pause ends alone, and the pull requests go on next time.
+			const samePause = ctx.pausedAtPlace && isRateLimitExhausted(error);
+			if (
+				!samePause &&
+				!(error instanceof Error && unreadGithubResponses.has(error))
+			)
 				throw error;
 			await affected.reduce(async (reported, stream) => {
 				await reported;
