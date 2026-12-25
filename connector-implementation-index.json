@@ -9133,8 +9133,9 @@
 				],
 				"reason_display_messages": {
 					"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
+					"coros_browser_history_deferred": "This run read as much COROS history as one run allows. The next sync continues from there.",
 					"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
-					"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
+					"source_limit_reached": "This run had no requests left for this part of COROS. The next sync reads it.",
 					"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
 				}
 			}
