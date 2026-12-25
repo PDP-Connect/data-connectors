@@ -1294,7 +1294,7 @@ export async function extractAccounts(
 			timeout: DASHBOARD_SELECTOR_TIMEOUT_MS,
 		})
 		.catch((): undefined => undefined);
-	await politeDelay(DASHBOARD_SETTLE_DELAY_MS);
+	await politeDelay(DASHBOARD_SETTLE_DELAY_MS, "usaa_dashboard_settle");
 	return page.evaluate((linkSelector: string): DashboardAccount[] => {
 		// biome-ignore-start lint/performance/useTopLevelRegex: runs in browser context (page.evaluate); module-scoped regexes in Node cannot cross the bridge.
 		const WHITESPACE_RE = /\s+/g;
@@ -1630,7 +1630,7 @@ async function settleOnAccountPage(
 	} catch {
 		return false;
 	}
-	await politeDelay(settleDelayMs);
+	await politeDelay(settleDelayMs, "usaa_offer_escape_settle");
 	await assertSessionAlive();
 	return true;
 }
@@ -1656,7 +1656,7 @@ async function locateExportPage(
 		} catch {
 			continue;
 		}
-		await politeDelay(settleDelayMs);
+		await politeDelay(settleDelayMs, "usaa_account_settle");
 		if (!(await settleOnAccountPage(page, url, settleDelayMs))) {
 			continue;
 		}
@@ -1779,7 +1779,9 @@ async function openExportDialog(
 			await page.keyboard.press("Escape").catch((): undefined => undefined);
 			return false;
 		}
-		await politeDelay(EXPORT_STATE_DELAY_MS);
+		// Left fixed: the date fields are usually in the dialog before the
+		// selection, so their presence does not show the selection took effect.
+		await politeDelay(EXPORT_STATE_DELAY_MS, "usaa_export_select_settle");
 	}
 
 	const startInput = dialog
@@ -1839,8 +1841,8 @@ async function fillExportDateRange(
 	await endIn.pressSequentially(mmddyyyy(untilDate), {
 		delay: KEY_TYPE_DELAY_MS,
 	});
-	await politeDelay(EXPORT_STATE_DELAY_MS);
-	await politeDelay(EXPORT_STATE_DELAY_MS);
+	await politeDelay(EXPORT_STATE_DELAY_MS, "usaa_export_fill_settle");
+	await politeDelay(EXPORT_STATE_DELAY_MS, "usaa_export_fill_settle");
 }
 
 async function tryFillExportDateRange(
@@ -3921,7 +3923,7 @@ export async function runStatementsStream(
 			});
 			return false;
 		}
-		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS);
+		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS, "usaa_documents_settle");
 
 		const docs = await scrapeStatementsIndex(deps.page);
 		const indexRows = buildIndexRows(docs, accounts);
@@ -4038,7 +4040,7 @@ export async function runInboxStream(
 			});
 			return false;
 		}
-		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS);
+		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS, "usaa_inbox_settle");
 		// Diagnostic-only DOM/ARIA/screenshot snapshot of the inbox table before
 		// the fixed-position [c0,c1,c2] scrape below. Every buildInboxMessageRecord
 		// failure (empty date_short) traces back to this scrape's column mapping,
@@ -4381,7 +4383,7 @@ async function emitCreditCardBillingForCard(
 	options: CreditCardBillingEmitOptions,
 ): Promise<boolean> {
 	const { emitEntity, emitStats, fingerprintCursor, observedOn } = options;
-	await politeDelay(CC_SETTLE_DELAY_MS);
+	await politeDelay(CC_SETTLE_DELAY_MS, "usaa_credit_card_settle");
 	const billing = await scrapeCreditCardBilling(page);
 	if (!hasBillingDetails(billing)) {
 		return false;

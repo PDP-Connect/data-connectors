@@ -15,7 +15,6 @@
  */
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
-	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { notionPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
@@ -113,5 +112,5 @@ runConnector({
 	retryablePattern: NOTION_NO_RESPONSE,
 	auth: { kind: "env", required: ["NOTION_API_TOKEN"] },
 	isTombstone: (_stream, d) => d.archived === true,
-	collect: (ctx) => collectNotion(ctx, { read: ntn, delay: politeDelay }),
+	collect: (ctx) => collectNotion(ctx, { read: ntn }),
 });

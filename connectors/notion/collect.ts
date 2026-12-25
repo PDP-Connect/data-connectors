@@ -10,11 +10,9 @@ import { validateRecord } from "./schemas.ts";
 // Production supplies its fixed, governed reader; tests supply only in-memory data.
 export interface NotionIO {
 	read: (path: string, token: string, init: NotionRequestInit, progress?: (message: string, extra?: ProgressExtra) => Promise<void>, extra?: ProgressExtra) => Promise<unknown>;
-	delay: (ms: number) => Promise<void>;
 }
 
 const PAGE_SIZE = 100;
-const POLITE_DELAY_MS = 400;
 
 export interface ProgressExtra {
 	cursor_present?: boolean;
@@ -208,7 +206,6 @@ async function searchAll(
 		usedCursors.add(nextCursor);
 		cursor = nextCursor;
 		pageIndex += 1;
-		await io.delay(POLITE_DELAY_MS);
 	}
 	return [...results.values()];
 }
@@ -358,7 +355,6 @@ async function readBlockText(
 		}
 		usedCursors.add(nextCursor);
 		cursor = nextCursor;
-		await io.delay(POLITE_DELAY_MS);
 	}
 }
 

@@ -51,7 +51,6 @@ function fakeIO(source: Model[], stream: Stream, step: Step): NotionIO {
 	const object = stream === "pages" ? "page" : "data_source";
 	const rows = [...source].sort((a, b) => b.edit - a.edit || b.id - a.id);
 	return {
-		delay: async () => undefined,
 		read: async (path, _token, init) => {
 			if (path === "/search") {
 				if (init.body?.filter?.in_trash) return { results: [], has_more: false, next_cursor: null };
