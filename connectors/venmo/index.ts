@@ -79,7 +79,10 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
-import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	API_BASE,
@@ -1215,10 +1218,17 @@ async function collectFriends(
 	maxFriendsPages?: number,
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
+	// Offsets count in one account's friends list only.
+	const priorOwner = (ctx.state.friends as { owner_id?: unknown } | undefined)
+		?.owner_id;
+	const savedIntervals =
+		priorOwner === undefined || priorOwner === ownerId
+			? parseFriendsIntervals(ctx.state.friends)
+			: [];
 	const { friends, truncated, no_progress, saved_intervals } =
 		await fetchAllFriends(fetchPath, ownerId, progress, delay, {
 			maxPages: maxFriendsPages,
-			savedIntervals: parseFriendsIntervals(ctx.state.friends),
+			savedIntervals,
 		});
 	const cursor = openFingerprintCursor(ctx.state.friends, {
 		excludeFromFingerprint: [],
@@ -1247,7 +1257,8 @@ async function collectFriends(
 		);
 	}
 	const incomplete = truncated || no_progress;
-	if (!incomplete && !rejected) {
+	// A sync that finished a list from a saved place did not read all of it.
+	if (!incomplete && !rejected && savedIntervals.length === 0) {
 		cursor.dropUnseenIds();
 	}
 	// Carry prior fingerprints forward and add this run's, so friends read
@@ -1261,7 +1272,8 @@ async function collectFriends(
 		!no_progress &&
 		!rejected &&
 		covered === friends.length &&
-		saved_intervals.length > 0;
+		saved_intervals.length > 0 &&
+		placeMoved(savedIntervals, saved_intervals);
 	if (moreIsSaved) {
 		// Saved positions let the next sync resume the unread tail while still
 		// refreshing the head.
@@ -1293,7 +1305,11 @@ async function collectFriends(
 		cursor: {
 			fingerprints,
 			...(saved_intervals.length > 0
-				? { version: 2, friends_intervals: saved_intervals }
+				? {
+						version: 2,
+						owner_id: ownerId,
+						friends_intervals: saved_intervals,
+					}
 				: {}),
 		},
 	});
@@ -1311,7 +1327,7 @@ async function collectFriends(
 
 /** Exported for integration tests — the full collect() body against an injected page fetch. */
 export async function collectAllStreams(
-	ctx: BrowserCollectContext,
+	givenCtx: BrowserCollectContext,
 	fetchPath: VenmoPageFetch,
 	ownerId: string,
 	account: VenmoUser | null,
@@ -1319,6 +1335,11 @@ export async function collectAllStreams(
 	// Test seam: lower the friends per-run page budget.
 	maxFriendsPages?: number,
 ): Promise<void> {
+	// A full refresh reads every stream from the top.
+	const ctx =
+		givenCtx.collectionMode === "full_refresh"
+			? { ...givenCtx, state: {} }
+			: givenCtx;
 	const { emit, requested } = ctx;
 	const progress = ctx.progress as VenmoProgress;
 

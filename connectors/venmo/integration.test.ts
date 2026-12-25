@@ -21,6 +21,7 @@ import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import type { Page } from "playwright";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import {
 	makeRecordingEmit,
 	skipPoliteDelays,
@@ -1465,6 +1466,99 @@ test("collectAllStreams: a capped Venmo friends walk is partial and saves its po
 			overlap: page.length,
 		},
 	]);
+});
+
+/** `total` friends by offset, `size` on a page; `offsets` gets every request. */
+function friendsByOffset(total: number, size: number, offsets: number[]) {
+	const fetchPath: VenmoPageFetch = (_path, query) => {
+		const offset = Number(query?.offset ?? 0);
+		offsets.push(offset);
+		return Promise.resolve({
+			status: 200,
+			body: JSON.stringify({
+				data: Array.from(
+					{ length: Math.max(0, Math.min(size, total - offset)) },
+					(_, i) => ({
+						id: String(30_000 + offset + i),
+						username: `friend${offset + i}`,
+						display_name: `Friend ${offset + i}`,
+					}),
+				),
+			}),
+		});
+	};
+	return fetchPath;
+}
+
+/** One friends sync that starts from the state DataConnect saved. */
+async function friendsSync(
+	state: Record<string, unknown>,
+	fetchPath: VenmoPageFetch,
+	pages: number,
+	extra: Partial<BrowserCollectContext> = {},
+	owner = OWNER_ID,
+) {
+	const { ctx, emitted, messages } = makeCtx(state, ["friends"]);
+	await collectAllStreams(
+		{ ...ctx, ...extra },
+		fetchPath,
+		owner,
+		accountUser(),
+		NO_DELAY,
+		pages,
+	);
+	return {
+		ids: emitted.map((entry) => String(entry.data.id)),
+		more: messages.some((m) => m.type === "SKIP_RESULT" && m.continuation),
+		state: savedState("venmo", {
+			messages,
+			prior: state,
+			requested: ["friends"],
+		}),
+	};
+}
+
+test("over several syncs: friends come once, and a list finished from a saved place is not sent again", async () => {
+	const fetchPath = friendsByOffset(9, 1, []);
+	const ids: string[] = [];
+	let state: Record<string, unknown> = {};
+	let more = true;
+	for (let run = 0; more; run += 1) {
+		assert.ok(run < 6, "the walk does not end");
+		const sync = await friendsSync(state, fetchPath, 5);
+		ids.push(...sync.ids);
+		({ more, state } = sync);
+	}
+	assert.equal(ids.length, 9);
+	assert.equal(new Set(ids).size, 9);
+	const next = await friendsSync(state, fetchPath, 20);
+	assert.deepEqual(next.ids, [], "the next full read finds nothing new");
+});
+
+test("a friends sync that ends at the place it was given has no more to come", async () => {
+	// Two pages a sync: one for the top, one for the page read again before the
+	// saved place. The place cannot move.
+	const fetchPath = friendsByOffset(9, 1, []);
+	const first = await friendsSync({}, fetchPath, 2);
+	assert.equal(first.more, true);
+	const second = await friendsSync(first.state, fetchPath, 2);
+	assert.equal(second.more, false);
+	assert.deepEqual(second.state, first.state);
+});
+
+test("a full refresh and another account read the friends list from the top", async () => {
+	const offsets: number[] = [];
+	const fetchPath = friendsByOffset(9, 1, offsets);
+	const first = await friendsSync({}, fetchPath, 5);
+	offsets.length = 0;
+	const refresh = await friendsSync(first.state, fetchPath, 5, {
+		collectionMode: "full_refresh",
+	});
+	assert.deepEqual(offsets, [0, 1, 2, 3, 4]);
+	assert.equal(refresh.ids.length, 5);
+	offsets.length = 0;
+	await friendsSync(first.state, fetchPath, 5, {}, "4444444444444444444");
+	assert.deepEqual(offsets, [0, 1, 2, 3, 4]);
 });
 
 test("collectAllStreams: a friends list longer than one sync is complete after several, with every friend once", async () => {
