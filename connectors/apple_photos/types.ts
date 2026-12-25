@@ -12,6 +12,8 @@ import type {
 
 export interface ApplePhotosState {
 	last_modified?: string;
+	/** Content ids whose full picture was sent in a saved import. */
+	hydrated_ids?: string[];
 	/** Record ids whose originals the service refused for size; retried next run. */
 	pending_photo_ids?: string[];
 	/** Former id -> old record date and all replacement ids still owed. */

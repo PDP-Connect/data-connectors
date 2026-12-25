@@ -3,7 +3,10 @@
 
 import type { ValidateRecord } from "@pdpp/connector-protocol/connector-runtime-protocol";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { trackReplacements } from "../../packages/polyfill-connectors/src/replace-records.ts";
+import {
+	MAX_REPLACEMENT_BYTES,
+	trackReplacements,
+} from "../../packages/polyfill-connectors/src/replace-records.ts";
 import type { PhotoRecordOut } from "./types.ts";
 
 export type PhotoReplacementState = Record<string, [string, string[]]>;
@@ -44,11 +47,15 @@ export function trackPhotoReplacements(
 	},
 	validateRecord: ValidateRecord,
 	saved: unknown,
+	savedHydrated: unknown = undefined,
 ) {
 	const pending = readPairs(saved);
 	const awaited = new Set([...pending.values()].flatMap(([, by]) => by));
 	const current = new Set<string>();
 	const incomplete = new Set<string>();
+	const hydrated = new Set<string>(
+		Array.isArray(savedHydrated) ? savedHydrated.filter(isId) : [],
+	);
 	const replacements = trackReplacements(run, validateRecord, "photos");
 
 	return {
@@ -75,10 +82,21 @@ export function trackPhotoReplacements(
 				// are not a replacement. A later failed duplicate must not let
 				// an earlier successful emit authorize deletion.
 				incomplete.add(record.id);
-				await run.emitRecord("photos", data);
+				// A failed copy must not replace a picture already sent under this id.
+				if (!hydrated.has(record.id)) await run.emitRecord("photos", data);
 				return;
 			}
+			const accepted =
+				isId(record.id) &&
+				validateRecord("photos", data).ok &&
+				(run.isRecordSelected?.("photos", data) ?? true) &&
+				Buffer.byteLength(JSON.stringify(data)) + 4096 <= MAX_REPLACEMENT_BYTES;
 			await replacements.emitRecord(data);
+			if (accepted) hydrated.add(record.id);
+		},
+
+		hydratedIds(): string[] {
+			return [...hydrated].sort();
 		},
 
 		async finish(): Promise<PhotoReplacementState> {

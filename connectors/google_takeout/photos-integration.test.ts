@@ -85,6 +85,7 @@ async function runTakeoutImport(
 		resources?: string[];
 		time_range?: { since?: string; until?: string };
 	},
+	storedGaps = false,
 ): Promise<{ messages: EmittedMessage[]; stderr: string }> {
 	return await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -97,6 +98,7 @@ async function runTakeoutImport(
 			...env,
 		},
 		start: {
+			...(storedGaps ? { detail_gaps: [] } : {}),
 			...(state === undefined ? {} : { state }),
 			scope: {
 				streams: streams.map((name) => ({
@@ -918,6 +920,69 @@ test("a file that can't be imported or a damaged details file doesn't lose the s
 	}
 });
 
+test("a temporary upload gap preserves the memory of a separate detailed photo", async () => {
+	const root = await mkdtemp(join(tmpdir(), "takeout-owed-upload-"));
+	try {
+		await writePhoto(root, ["Photos from 2020"], ["Photos from 2020"]);
+		await writeFile(
+			join(root, "Photos", "Photos from 2020", "other.jpg"),
+			TINY_JPEG_B,
+		);
+		const preload = join(root, "synthetic-fetch.mjs");
+		const failedHash = createHash("sha256").update(TINY_JPEG_B).digest("hex");
+		await writeFile(
+			preload,
+			`import { createHash } from "node:crypto";
+			globalThis.fetch = async (_url, options) => {
+				const chunks = []; for await (const chunk of options.body) chunks.push(Buffer.from(chunk));
+				const body = Buffer.concat(chunks), sha256 = createHash("sha256").update(body).digest("hex");
+				if (sha256 === ${JSON.stringify(failedHash)}) return new Response("fixture unavailable", {status: 500});
+				return Response.json({blob_id: "blob_sha256_" + sha256, mime_type: "image/jpeg", object: "blob", sha256, size_bytes: body.length});
+			};`,
+		);
+		const env = {
+			NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+			PDPP_BLOB_UPLOAD_TOKEN: "fixture",
+			PDPP_RS_URL: "http://fixture.invalid",
+		};
+		const first = await runTakeoutImport(
+			root,
+			["photos"],
+			env,
+			undefined,
+			undefined,
+			true,
+		);
+		const good = records(first.messages, "photos").find(
+			(row) => row.description === "At the lake",
+		);
+		assert.ok(good);
+		const kept = savedByServer(first.messages);
+		assert.deepEqual(
+			kept?.ids_with_details,
+			[good.id],
+			"separate temporary gap must not discard memory of detailed photo",
+		);
+		assert.ok(
+			first.messages.some(
+				(m) => m.type === "DETAIL_GAP" && m.stream === "photos",
+			),
+		);
+		await writePhoto(root, ["Trip"]);
+		const later = await runTakeoutImport(
+			root,
+			["photos"],
+			env,
+			{ photos: kept },
+			undefined,
+			true,
+		);
+		assert.deepEqual(records(later.messages, "photos"), []);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
 test("a photo whose details are refused isn't remembered as stored with details", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-refused-"));
 	try {
@@ -1637,9 +1702,9 @@ for (const status of [500, 415, 403]) {
 					? { retryable_upload_count: 1 }
 					: { owner_action_upload_count: 1 },
 			);
-			assert.ok(
-				!messages.some((m) => m.type === "STATE" && m.stream === "photos"),
-			);
+			// The old host receives a plain skip and keeps its previous state.
+			assert.equal(savedByServer(messages), undefined);
+			if (!transient) assert.equal(photosCursor(messages), undefined);
 			assert.match(
 				stderr,
 				new RegExp(`"reason":"${reason}","status":"partial"`),

@@ -51,7 +51,10 @@ import {
 	ReferenceBlobUploadFailure,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
-import { trackReplacements } from "../../packages/polyfill-connectors/src/replace-records.ts";
+import {
+	MAX_REPLACEMENT_BYTES,
+	trackReplacements,
+} from "../../packages/polyfill-connectors/src/replace-records.ts";
 import {
 	adsLeftOutMessage,
 	isAdEntry,
@@ -811,6 +814,8 @@ async function buildPhotoRecordForFile(
 	};
 }
 
+const REPORTED_UPLOADS_MAX = 20;
+
 async function emitPhotos(
 	ctx: CollectContext,
 	mediaEntries: DiscoveredPhotoFile[],
@@ -824,6 +829,8 @@ async function emitPhotos(
 	missingTimeCount: number;
 	refusedPhotos: number;
 	retryableUploads: number;
+	reportedRetryableUploads: number;
+	owedUploadIds: string[];
 	ownerActionUploads: number;
 	sizeRefusedIds: string[];
 	unreadableFiles: number;
@@ -836,6 +843,9 @@ async function emitPhotos(
 	let processedItems = 0;
 	let missingTimeCount = 0;
 	let retryableUploads = 0;
+	let reportedRetryableUploads = 0;
+	const owedUploadIds = new Set<string>();
+	const recoveredUploadIds = new Set<string>();
 	let ownerActionUploads = 0;
 	const sizeRefusedIds: string[] = [];
 	let unreadableFiles = 0;
@@ -879,7 +889,9 @@ async function emitPhotos(
 		}
 		// A record that breaks a limit is refused, so its details aren't stored.
 		const valid = validateRecord(stream, { ...record }).ok;
-		const detailsAccepted = result.hasDetails && valid;
+		const fits =
+			Buffer.byteLength(JSON.stringify(record)) + 4096 <= MAX_REPLACEMENT_BYTES;
+		const detailsAccepted = result.hasDetails && valid && fits;
 		if (detailsAccepted) {
 			idsWithDetails.add(record.id);
 		} else if (idsWithDetails.has(record.id)) {
@@ -895,12 +907,40 @@ async function emitPhotos(
 		// Do not send a record outside the person's selection. The archive is
 		// reread next time; a withheld record must not hold the waiting pairs back.
 		const selected = ctx.isRecordSelected?.(stream, { ...record }) !== false;
-		if (detailsAccepted && selected) storedWithDetails.add(record.id);
 		if (selected) {
+			if (
+				retryableUpload &&
+				valid &&
+				fits &&
+				record.content_sha256 &&
+				ctx.itemNotRead &&
+				// Many at once is an outage: one notice for all, and the place waits.
+				reportedRetryableUploads < REPORTED_UPLOADS_MAX
+			) {
+				await ctx.itemNotRead({
+					stream,
+					recordKey: record.id,
+					reason: "temporary_unavailable",
+					locator: { kind: "google_takeout.photo_original" },
+					message:
+						"A photo original could not be uploaded. Retry to upload its bytes.",
+					otherwise: {
+						reason: "photo_blob_upload_incomplete",
+						diagnostics: { retryable_upload_count: 1 },
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					},
+				});
+				reportedRetryableUploads += 1;
+				owedUploadIds.add(record.id);
+			}
 			// A refused record is not sent: the runtime's notice would cost this
 			// stream its STATE. The next run reads the whole archive again.
-			if (valid) await replacements.emitRecord({ ...record });
-			else refusedPhotos += 1;
+			if (valid) {
+				await replacements.emitRecord({ ...record });
+				if (detailsAccepted) storedWithDetails.add(record.id);
+				if (fits && record.hydration_status === "hydrated" && record.blob_ref)
+					recoveredUploadIds.add(record.id);
+			} else refusedPhotos += 1;
 		}
 
 		if (processedItems % 10_000 === 0) {
@@ -910,6 +950,23 @@ async function emitPhotos(
 		if (!latest || record.event_time > latest) {
 			latest = record.event_time;
 		}
+	}
+	// Recover only this connector's selected original gap.
+	for (const gap of ctx.detailGaps ?? []) {
+		if (
+			gap.stream !== stream ||
+			gap.detail_locator?.kind !== "google_takeout.photo_original" ||
+			!recoveredUploadIds.has(String(gap.record_key)) ||
+			owedUploadIds.has(String(gap.record_key))
+		)
+			continue;
+		await emit({
+			type: "DETAIL_GAP_RECOVERED",
+			stream,
+			gap_id: gap.gap_id,
+			reference_only: true,
+			...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+		});
 	}
 	// Some current id is itself a former id: never delete it, even if its
 	// current record was filtered or the poorer copy was not sent today.
@@ -940,6 +997,8 @@ async function emitPhotos(
 		missingTimeCount,
 		refusedPhotos,
 		retryableUploads,
+		reportedRetryableUploads,
+		owedUploadIds: [...owedUploadIds],
 		ownerActionUploads,
 		sizeRefusedIds,
 		unreadableFiles,
@@ -1061,6 +1120,8 @@ async function collectPhotos(
 		missingTimeCount,
 		refusedPhotos,
 		retryableUploads,
+		reportedRetryableUploads,
+		owedUploadIds,
 		ownerActionUploads,
 		sizeRefusedIds,
 		unreadableFiles,
@@ -1120,14 +1181,16 @@ async function collectPhotos(
 			message: `${pendingPhotoIds.length} ${pendingPhotoIds.length === 1 ? "photo or video is" : "photos or videos are"} larger than this service accepts, so the original was not uploaded. The next import tries again.`,
 		});
 	}
-	if (retryableUploads > 0) {
+	if (retryableUploads > reportedRetryableUploads) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
 			reason: "photo_blob_upload_incomplete",
 			message:
 				"Some Google Takeout photos or videos could not be uploaded. Retry to upload their bytes.",
-			diagnostics: { retryable_upload_count: retryableUploads },
+			diagnostics: {
+				retryable_upload_count: retryableUploads - reportedRetryableUploads,
+			},
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
@@ -1177,21 +1240,29 @@ async function collectPhotos(
 		unsupportedFiles: unsupportedCount,
 	});
 	const leftBehind = missingTimeCount + refusedPhotos;
-	if (leftBehind > 0) {
+	if (leftBehind > 0 || owedUploadIds.length > 0) {
 		await emitDetailCoverage(ctx, {
 			stream,
 			stateStream: stream,
-			requiredKeys: [],
+			requiredKeys: owedUploadIds,
 			hydratedKeys: [],
 			considered: mediaEntries.length,
-			covered: mediaEntries.length - leftBehind - unreadableFiles,
+			covered: Math.max(
+				0,
+				mediaEntries.length -
+					leftBehind -
+					unreadableFiles -
+					reportedRetryableUploads,
+			),
 		});
 	}
-	// A file or an upload that may work next time holds the checkpoint. A photo
-	// without a date, a refused record and a size refusal do not: they come back
-	// on every run, and every run reads the whole archive again and tries them.
+	// Unknown files and unreported or owner-action failures still hold the place.
+	// A durable item gap can coexist with metadata memory; a host without gap
+	// support receives the existing plain skip and retains its old place.
 	const holdsCheckpoint =
-		unreadableFiles > 0 || retryableUploads > 0 || ownerActionUploads > 0;
+		unreadableFiles > 0 ||
+		retryableUploads > reportedRetryableUploads ||
+		ownerActionUploads > 0;
 	if (!holdsCheckpoint) {
 		await emit({
 			type: "STATE",

@@ -14,6 +14,9 @@ assert.ok(start >= 0 && end > start);
 const emitPhotos = runInNewContext(
 	stripTypeScriptTypes(source.slice(start, end)) + "\nemitPhotos",
 	{
+		Buffer,
+		MAX_REPLACEMENT_BYTES: 1_000_000,
+		REPORTED_UPLOADS_MAX: 20,
 		makeBlobUploadGapReporter: () => async () => {},
 		trackReplacements: (run: {
 			emitRecord: (stream: string, record: unknown) => Promise<void>;

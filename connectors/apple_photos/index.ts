@@ -451,6 +451,7 @@ runConnector({
 			{ emitRecord, isRecordSelected },
 			validateRecord,
 			photosState.replacing,
+			photosState.hydrated_ids,
 		);
 		let latest = photosState.last_modified;
 		let fileCount = 0;
@@ -638,6 +639,9 @@ runConnector({
 			stream: "photos",
 			cursor: {
 				last_modified: latest,
+				...(replacements.hydratedIds().length > 0
+					? { hydrated_ids: replacements.hydratedIds() }
+					: {}),
 				...(Object.keys(replacing).length > 0 ? { replacing } : {}),
 				...(pendingPhotoIds.length > 0
 					? { pending_photo_ids: pendingPhotoIds }

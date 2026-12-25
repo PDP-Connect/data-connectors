@@ -69,6 +69,7 @@ const deletes = (messages: readonly EmittedMessage[]) =>
 function sync(
 	saved: unknown = {},
 	scope: { resources?: readonly string[]; since?: string; until?: string } = {},
+	hydrated: unknown = undefined,
 ) {
 	const messages: EmittedMessage[] = [];
 	const selected = (_stream: string, row: RecordData) =>
@@ -91,6 +92,7 @@ function sync(
 		{ emitRecord, isRecordSelected: selected },
 		validate,
 		saved,
+		hydrated,
 	);
 	return { tracker, messages };
 }
@@ -210,6 +212,33 @@ test("a later failed duplicate cannot overwrite a successful replacement and aut
 	assert.deepEqual(await tracker.finish(), { [OLD]: [DATE, [NEW]] });
 	assert.deepEqual(deletes(messages), []);
 	assert.ok(hostStore(messages, initial()).has(OLD));
+	assert.equal(
+		hostStore(messages, initial()).get(NEW)?.hydration_status,
+		"hydrated",
+		"late duplicate must not replace good picture",
+	);
+});
+
+test("a failed duplicate before the complete copy leaves the complete copy", async () => {
+	const { tracker, messages } = sync();
+	await tracker.emitRecord(
+		photo(NEW, { hydration_status: "failed", blob_ref: null }),
+	);
+	await tracker.emitRecord(photo(), OLD);
+	await tracker.finish();
+	assert.equal(
+		hostStore(messages, initial()).get(NEW)?.hydration_status,
+		"hydrated",
+	);
+});
+
+test("a known hydrated id does not emit a failed copy on a later import", async () => {
+	const { tracker, messages } = sync({}, {}, [NEW]);
+	await tracker.emitRecord(
+		photo(NEW, { hydration_status: "failed", blob_ref: null }),
+	);
+	await tracker.finish();
+	assert.deepEqual(messages, []);
 });
 
 test("host length refusal does not authorize deletion", async () => {
