@@ -29,6 +29,7 @@
 
 import { createHash } from "node:crypto";
 import type { RecordData } from "@pdpp/connector-protocol";
+import { onRefused } from "./refused-record.ts";
 
 // ─── Carry-forward lifecycle (shared construction boundary) ──────────────
 //
@@ -59,6 +60,8 @@ export interface CarryForwardCursor<T> {
 	 *  run, every prior id is dropped — the correct outcome for a requested
 	 *  full-scan stream that returned zero records. */
 	dropUnseenIds: () => void;
+	/** Leave this id out of the next-run map, so the next run sends it again. */
+	forget: (id: string) => void;
 	/** Record this id's fingerprint into the next-run map and the seen-set.
 	 *  Carry-forward and prune both depend on every observed id passing
 	 *  through here, even when the connector decides not to emit the record. */
@@ -96,6 +99,9 @@ export function openCarryForwardCursor<T>(
 		note(id: string, value: T): void {
 			next.set(id, value);
 			seen.add(id);
+		},
+		forget(id: string): void {
+			next.delete(id);
 		},
 		dropUnseenIds(): void {
 			for (const id of next.keys()) {
@@ -240,6 +246,7 @@ export function openFingerprintCursor(
 				: staticExcludeKeys;
 			const fingerprint = recordFingerprint(record, excludeKeys);
 			cursor.note(id, fingerprint);
+			onRefused(data, () => cursor.forget(id));
 			return cursor.prior(id) !== fingerprint;
 		},
 		priorFingerprint(id: string): string | undefined {

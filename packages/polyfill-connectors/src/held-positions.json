@@ -1,0 +1,172 @@
+{
+	"cases": {
+		"amazon": {
+			"orders amazon_stopped_early": "integration.test.ts"
+		},
+		"anthropic": {
+			"conversations export_conversations_incomplete": "integration.test.ts",
+			"conversations export_conversations_missing": "integration.test.ts",
+			"conversations export_items_unparseable": "integration.test.ts",
+			"conversations export_layout_unrecognized": "integration.test.ts",
+			"conversations export_manifest_incomplete": "integration.test.ts",
+			"conversations export_oversized_conversation_incomplete": "integration.test.ts",
+			"conversations export_part_download_failed": "integration.test.ts",
+			"conversations export_pending": "integration.test.ts",
+			"conversations export_rate_limited": "integration.test.ts",
+			"conversations export_request_failed": "integration.test.ts",
+			"conversations export_response_unrecognized": "integration.test.ts",
+			"conversations export_verification_required": "integration.test.ts"
+		},
+		"apple_photos": {
+			"photos blob_upload_unavailable": "blob-hydration-integration.test.ts",
+			"photos source_incomplete": "integration.test.ts"
+		},
+		"chase": {
+			"current_activity ambiguous_multi_account_overview": "current-activity-fingerprint.test.ts",
+			"current_activity selectors_pending": "integration.test.ts",
+			"transactions qfx_partial_parse": "detail-coverage.test.ts"
+		},
+		"chatgpt": {
+			"conversations conversation_list_unstable": "collector-union.test.ts",
+			"conversations http_error": "collector-union.test.ts",
+			"conversations pagination_cap_truncated": "integration.test.ts",
+			"conversations parse_error": "collector-union.test.ts",
+			"conversations upstream_pressure": "collector-union.test.ts",
+			"messages conversation_list_unstable": "collector-union.test.ts",
+			"messages http_error": "collector-union.test.ts",
+			"messages parse_error": "collector-union.test.ts",
+			"messages upstream_pressure": "collector-union.test.ts"
+		},
+		"claude_code": {
+			"messages malformed_jsonl_line": "local-jsonl-incremental.test.ts",
+			"messages non_object_jsonl_record": "local-jsonl-incremental.test.ts",
+			"messages source_directory_read_error": "local-jsonl-incremental.test.ts",
+			"messages source_read_error": "local-jsonl-incremental.test.ts",
+			"messages symlink_skipped": "local-jsonl-incremental.test.ts",
+			"messages truncated_jsonl_tail": "local-jsonl-incremental.test.ts",
+			"sessions malformed_jsonl_line": "local-jsonl-incremental.test.ts",
+			"sessions non_object_jsonl_record": "local-jsonl-incremental.test.ts",
+			"sessions source_directory_read_error": "local-jsonl-incremental.test.ts",
+			"sessions source_read_error": "local-jsonl-incremental.test.ts",
+			"sessions symlink_skipped": "local-jsonl-incremental.test.ts",
+			"sessions truncated_jsonl_tail": "local-jsonl-incremental.test.ts"
+		},
+		"codex": {
+			"messages malformed_jsonl_line": "append-cursor.test.ts",
+			"messages non_object_jsonl_record": "append-cursor.test.ts",
+			"messages rollout_source_read_error": "append-cursor.test.ts",
+			"messages run_cap_deferred": "continued-sessions.test.ts",
+			"messages symlink_skipped": "append-cursor.test.ts",
+			"messages truncated_jsonl_tail": "append-cursor.test.ts",
+			"sessions malformed_jsonl_line": "continued-sessions.test.ts",
+			"sessions run_cap_deferred": "continued-sessions.test.ts"
+		},
+		"garmin_browser": {
+			"activities collection_interrupted": "collect.test.ts",
+			"activities sign_in_required": "collect.test.ts",
+			"activities source_limit_reached": "collect.test.ts",
+			"activities source_unreadable": "collect.test.ts",
+			"daily_summaries collection_interrupted": "collect.test.ts",
+			"daily_summaries sign_in_required": "collect.test.ts",
+			"daily_summaries source_limit_reached": "collect.test.ts",
+			"daily_summaries source_unreadable": "collect.test.ts",
+			"heart_rate collection_interrupted": "collect.test.ts",
+			"heart_rate source_limit_reached": "collect.test.ts",
+			"hrv sign_in_required": "collect.test.ts",
+			"hrv source_limit_reached": "collect.test.ts",
+			"hrv source_unreadable": "collect.test.ts",
+			"sleep collection_interrupted": "collect.test.ts",
+			"sleep sign_in_required": "collect.test.ts",
+			"sleep source_limit_reached": "collect.test.ts",
+			"sleep source_unreadable": "collect.test.ts",
+			"training_status sign_in_required": "collect.test.ts",
+			"training_status source_limit_reached": "collect.test.ts"
+		},
+		"google_maps": {
+			"timeline_points element_unaccounted": "artifact-reconciliation.test.ts",
+			"timeline_points timeline_points_not_found": "coverage.test.ts",
+			"timeline_segments element_unaccounted": "artifact-reconciliation.test.ts"
+		},
+		"google_takeout": {
+			"location_history location_records_malformed": "history-reimport.test.ts",
+			"photos blob_upload_unavailable": "photos-integration.test.ts"
+		},
+		"imessage": {
+			"attachments attachment_tables_missing": "integration.test.ts",
+			"attachments blob_upload_unavailable": "integration.test.ts",
+			"participants chat_handle_join_table_missing": "integration.test.ts"
+		},
+		"netflix_export": {
+			"viewing_activity csv_parse_error": "integration.test.ts"
+		},
+		"signal": {
+			"attachments blob_upload_unavailable": "integration.test.ts",
+			"attachments no_attachments_exported": "integration.test.ts",
+			"messages backfill_check_unproven_legacy_cursor": "integration.test.ts",
+			"messages message_date_unusable": "integration.test.ts"
+		},
+		"slack": {
+			"messages source_partition_missing": "archive-reclaim.test.ts"
+		},
+		"steam": {
+			"friends steam_friend_persona_batch_incomplete": "mutation.test.ts"
+		},
+		"strava": {
+			"activities collection_interrupted": "index.test.ts",
+			"activities records_unreadable": "index.test.ts"
+		},
+		"uber": {
+			"receipts trips_run_budget_reached": "integration.test.ts",
+			"trips trips_run_budget_reached": "integration.test.ts"
+		},
+		"usaa": {
+			"inbox_messages inbox_rows_unresolved": "singleton-checkpoint-coverage-wiring.test.ts"
+		},
+		"whatsapp": {
+			"attachments blob_upload_unavailable": "attachment-coverage-honesty.test.ts",
+			"attachments media_exceeds_bounded_read_policy": "attachment-coverage-honesty.test.ts"
+		},
+		"whoop_browser": {
+			"cycles collection_interrupted": "collect.test.ts",
+			"cycles sign_in_required": "collect.test.ts",
+			"cycles source_limit_reached": "collect.test.ts",
+			"cycles source_unreadable": "collect.test.ts",
+			"recoveries collection_interrupted": "collect.test.ts",
+			"recoveries sign_in_required": "collect.test.ts",
+			"recoveries source_limit_reached": "collect.test.ts",
+			"recoveries source_unreadable": "collect.test.ts",
+			"sleeps collection_interrupted": "collect.test.ts",
+			"sleeps sign_in_required": "collect.test.ts",
+			"sleeps source_limit_reached": "collect.test.ts",
+			"sleeps source_unreadable": "collect.test.ts",
+			"workouts collection_interrupted": "collect.test.ts",
+			"workouts sign_in_required": "collect.test.ts",
+			"workouts source_limit_reached": "collect.test.ts",
+			"workouts source_unreadable": "collect.test.ts"
+		}
+	},
+	"unwatched": [
+		"anthropic_live",
+		"character_ai",
+		"discord_browser",
+		"facebook",
+		"github",
+		"google_calendar",
+		"google_contacts",
+		"google_maps_data_portability",
+		"groupme",
+		"loom",
+		"mountain_project",
+		"muse",
+		"oura",
+		"oura_browser",
+		"perplexity",
+		"pocket",
+		"polar_flow",
+		"slack_browser",
+		"spotify",
+		"strava_browser",
+		"tiktok",
+		"x_browser"
+	]
+}
