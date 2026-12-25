@@ -60,6 +60,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	isOutsideTimeRange,
 	parseIsoInstant,
@@ -650,22 +651,42 @@ async function failStreams(
  * continues. This is a deferral the runtime retries, not a failure: the
  * phone host keeps a checkpoint only behind a skip whose reason ends in
  * `_deferred` with a retry-by-runtime hint, so a failure report here would
- * drop the resume point there. The stream still reads as incomplete.
+ * drop the resume point there. The app keeps it only when the skip also says
+ * that the next sync goes on from it, which is true only when the place moved.
+ * The stream still reads as incomplete.
  */
 async function deferStreams(
 	ctx: MuseCtx,
 	streams: readonly string[],
 	message: string,
+	/** Leave it out where the next sync starts from the beginning again. */
+	{ from, read, to }: { from: unknown; read: number; to: unknown } = {
+		from: null,
+		read: 0,
+		to: null,
+	},
 ): Promise<void> {
+	const moved = JSON.stringify(from) !== JSON.stringify(to);
 	for (const stream of streams) {
 		connectorDiagnostic("muse", "stream_deferred", { stream });
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "page_budget_deferred",
-			message,
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
+		await ctx.emit(
+			moved
+				? moreToCome({
+						stream,
+						reason: "page_budget_deferred",
+						message,
+						boundary: streams[0] ?? stream,
+						positionSaved: true,
+						read,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream,
+						reason: "page_budget_deferred",
+						message,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					},
+		);
 	}
 }
 
@@ -1522,6 +1543,7 @@ export async function runChatStreams(
 			: (parseConversationsCursor(ctx.state[CONVERSATIONS])?.history_resume ??
 				{})),
 	};
+	const historyResumeBefore = JSON.stringify(historyResume);
 
 	// Parent records come before their children. messages is collected only
 	// together with conversations:
@@ -1557,7 +1579,6 @@ export async function runChatStreams(
 		if (pending.size === 0) return;
 		const counts = { unsafe: 0 };
 		try {
-			const historyResumeBefore = JSON.stringify(historyResume);
 			await hydrateChats(
 				ctx,
 				gateway,
@@ -1588,6 +1609,11 @@ export async function runChatStreams(
 					ctx,
 					[CONVERSATIONS, MESSAGES],
 					"Some chat messages still need to be copied.",
+					{
+						from: historyResumeBefore,
+						read: pending.size,
+						to: JSON.stringify(historyResume),
+					},
 				);
 			}
 		} catch (error) {
@@ -1747,6 +1773,11 @@ export async function runChatStreams(
 				ctx,
 				[CONVERSATIONS, MESSAGES].filter((s) => ctx.requested.has(s)),
 				"Some chats have not been copied yet and will continue on the next sync.",
+				{
+					from: [stored?.resume, historyResumeBefore],
+					read: listed.length,
+					to: [inventory.resume, JSON.stringify(historyResume)],
+				},
 			);
 			return;
 		}
@@ -1824,6 +1855,11 @@ export async function runChatStreams(
 			ctx,
 			[CONVERSATIONS, MESSAGES],
 			"Some chat messages still need to be copied.",
+			{
+				from: historyResumeBefore,
+				read: listed.length,
+				to: JSON.stringify(historyResume),
+			},
 		);
 	}
 }
@@ -2118,6 +2154,7 @@ export async function runActivities(
 			ctx,
 			[ACTIVITIES],
 			"Some older activity has not been copied yet and will continue on the next sync.",
+			{ from: priorActivityResume(ctx), read: seen.size, to: pendingResume },
 		);
 		return;
 	}
@@ -2283,6 +2320,7 @@ export async function runGoals(
 				ctx,
 				[GOALS],
 				"Some goals have not been copied yet and will continue on the next sync.",
+				{ from: resume, read: seen.size, to: pendingResume },
 			);
 			return;
 		}

@@ -3307,6 +3307,10 @@ test("resume: activity budget stop checkpoints, next run re-reads head and drain
 			.map(({ m }) => [m.reason, m.recovery_hint]),
 		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
 	);
+	assert.equal(
+		(first.of("SKIP_RESULT", "activities")[0]?.m.continuation as Json)?.remaining,
+		true,
+	);
 	const resume = first.states("activities")[0]?.resume as Json;
 	// The boundary is the activity's own id (message id, time and type).
 	assert.ok(
@@ -3382,6 +3386,10 @@ test("resume: goals budget stop checkpoints, next run re-reads head and drains",
 			.of("SKIP_RESULT", "goals")
 			.map(({ m }) => [m.reason, m.recovery_hint]),
 		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
+	);
+	assert.equal(
+		(first.of("SKIP_RESULT", "goals")[0]?.m.continuation as Json)?.remaining,
+		true,
 	);
 	assert.deepEqual(first.states("goals")[0]?.resume, {
 		variant: 0,
@@ -3539,6 +3547,10 @@ test("resume: sessions budget stop checkpoints, next run re-reads head and drain
 			.of("SKIP_RESULT", "conversations")
 			.map(({ m }) => [m.reason, m.recovery_hint]),
 		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
+	);
+	assert.equal(
+		(first.of("SKIP_RESULT", "conversations")[0]?.m.continuation as Json)?.remaining,
+		true,
 	);
 	assert.deepEqual((first.states("conversations")[0]?.resume as Json)?.active, {
 		cursor: "c1",

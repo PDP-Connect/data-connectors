@@ -79,6 +79,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	API_BASE,
@@ -1252,9 +1253,27 @@ async function collectFriends(
 	// Carry prior fingerprints forward and add this run's, so friends read
 	// before the budget ran out are not re-emitted while the tail resumes.
 	const fingerprints = cursor.toState();
-	if (truncated && !no_progress) {
-		// Incomplete, not failed: saved positions let the next sync resume
-		// the unread tail while still refreshing the head.
+	// The next sync goes on from the saved positions, which is true only when
+	// they moved and every friend read was stored.
+	const paused =
+		truncated &&
+		!no_progress &&
+		!rejected &&
+		JSON.stringify(saved_intervals) !==
+			JSON.stringify(parseFriendsIntervals(ctx.state.friends));
+	if (paused) {
+		await emit(
+			moreToCome({
+				stream: "friends",
+				reason: "friends_deferred",
+				message:
+					"Some of your Venmo friends are still being collected and will continue on the next sync.",
+				boundary: "friends",
+				positionSaved: true,
+				read: friends.length,
+			}),
+		);
+	} else if (truncated && !no_progress) {
 		await reportVenmoStreamFailure(
 			ctx,
 			"friends",
@@ -1285,7 +1304,7 @@ async function collectFriends(
 			stateStream: "friends",
 			requiredKeys: [],
 			hydratedKeys: [],
-			considered: friends.length + (incomplete ? 1 : 0),
+			considered: friends.length + (incomplete && !paused ? 1 : 0),
 			covered,
 		}),
 	);

@@ -3011,6 +3011,8 @@ test("resume: a likes list stopped by the page cap defers with its position, the
 	assert.equal(skip1?.type, "SKIP_RESULT");
 	assert.ok(skip1 && "reason" in skip1);
 	assert.equal(skip1.reason, "tiktok_list_deferred");
+	// Without a continuation the app would drop the position saved above.
+	assert.equal(skip1.continuation?.slice_end, 3);
 
 	// Second run: a new head item, then the deep page the first run saved.
 	const head = {

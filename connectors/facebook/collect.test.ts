@@ -2197,7 +2197,9 @@ describe("resumable list walks", () => {
 			],
 		});
 		assert.equal(cursorOf(second).next_cursor, "new-2");
-		assert.ok(second.emitted.some(({ type }) => type === "SKIP_RESULT"));
+		const skip = second.emitted.find(({ type }) => type === "SKIP_RESULT");
+		// Without a continuation the app would drop the position saved above.
+		assert.ok(asRecord(skip?.message)?.continuation);
 		const third = await runFriends({
 			budget: 2,
 			head,

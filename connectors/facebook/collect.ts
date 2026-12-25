@@ -46,6 +46,7 @@ import {
 	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	ACTIVITY_CATEGORIES,
 	ACTIVITY_OPERATION,
@@ -534,6 +535,8 @@ export interface WalkResult {
 	complete: boolean;
 	/** This invocation did not skip a prefix read in an earlier run. */
 	fullScan: boolean;
+	/** An unfinished walk's checkpoint is not the one it was given. */
+	moved?: boolean;
 }
 
 /**
@@ -592,7 +595,13 @@ export async function walkList(
 			stream: plan.stream,
 			pages: pagesUsed,
 		});
-		return { edges: state.edges, complete: false, fullScan: false, cursor };
+		return {
+			edges: state.edges,
+			complete: false,
+			fullScan: false,
+			cursor,
+			moved: nextCursor !== saved?.nextCursor,
+		};
 	};
 	const complete = (): WalkResult => ({
 		edges: state.edges,
@@ -883,17 +892,32 @@ function rejectedError(stream: string, rejected: number): Error {
 async function emitListState(
 	ctx: CollectorContext,
 	stream: string,
-	cursor: Record<string, unknown>,
+	{ cursor, edges, moved }: Pick<WalkResult, "cursor" | "edges" | "moved">,
 ): Promise<void> {
 	if (cursor.incomplete === true) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "facebook_list_deferred",
-			message:
-				"I saved part of this Facebook list and will pick up where I left off.",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
+		const reason = "facebook_list_deferred";
+		const message =
+			"I saved part of this Facebook list and will pick up where I left off.";
+		// The app drops the position of a list whose skip does not say that the
+		// next sync goes on from it. That is true only when the place moved.
+		await ctx.emit(
+			moved
+				? moreToCome({
+						stream,
+						reason,
+						message,
+						boundary: stream,
+						positionSaved: true,
+						read: edges,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream,
+						reason,
+						message,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					},
+		);
 	}
 	await ctx.emit({ type: "STATE", stream, cursor });
 }
@@ -955,6 +979,7 @@ async function collectPosts(run: StreamRun): Promise<void> {
 	): Promise<{
 		cursor: Record<string, unknown>;
 		edges: number;
+		moved?: boolean;
 		unreadable: number;
 	}> => {
 		const stop = new GrantStop(grant, numericKey(postIdKey));
@@ -992,12 +1017,13 @@ async function collectPosts(run: StreamRun): Promise<void> {
 				}
 			},
 		});
-		return { cursor: walked.cursor, edges: walked.edges, unreadable };
+		return { ...walked, unreadable };
 	};
 	const dates = timelineDateVariables(grant);
 	let trusted: {
 		cursor: Record<string, unknown>;
 		edges: number;
+		moved?: boolean;
 		unreadable: number;
 	} | null = null;
 	if (dates) {
@@ -1022,7 +1048,7 @@ async function collectPosts(run: StreamRun): Promise<void> {
 			`posts: ${unreadable} timeline item(s) could not be read`,
 		);
 	if (rejected > 0) throw rejectedError("posts", rejected);
-	await emitListState(run.ctx, "posts", trusted.cursor);
+	await emitListState(run.ctx, "posts", trusted);
 }
 
 async function collectInventory(
@@ -1076,7 +1102,7 @@ async function collectInventory(
 	// seen the whole list, so neither is a full inventory scan.
 	if (grant.resources === null && walked.complete && walked.fullScan)
 		await run.ctx.emit(buildFullScanCoverageMessage(stream, seen.size));
-	await emitListState(run.ctx, stream, walked.cursor);
+	await emitListState(run.ctx, stream, walked);
 }
 
 /**
@@ -1131,7 +1157,7 @@ async function collectActivity(
 			`${stream}: ${unreadable} entry(ies) could not be read`,
 		);
 	if (rejected > 0) throw rejectedError(stream, rejected);
-	await emitListState(run.ctx, stream, walked.cursor);
+	await emitListState(run.ctx, stream, walked);
 }
 
 // ─── Run ────────────────────────────────────────────────────────────────

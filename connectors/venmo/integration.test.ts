@@ -1005,7 +1005,7 @@ test("friends page-budget message says the rest continues on the next sync", () 
 	const manifest = JSON.parse(
 		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
 	) as { reason_display_messages: Record<string, string> };
-	const message = manifest.reason_display_messages.friends_deferred_page_budget;
+	const message = manifest.reason_display_messages.friends_deferred;
 	assert.ok(message);
 	assert.match(message, /still being collected/i);
 	assert.match(message, /continue on the next sync/i);
@@ -1422,12 +1422,15 @@ test("collectAllStreams: a capped Venmo friends walk is partial and saves its po
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "friends",
 	);
 	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
-	assert.equal(coverage.considered, MAX_FRIENDS_PAGES * page.length + 1);
+	assert.equal(coverage.considered, MAX_FRIENDS_PAGES * page.length);
 	assert.equal(coverage.covered, MAX_FRIENDS_PAGES * page.length);
 	assert.equal(calls.length, MAX_FRIENDS_PAGES);
-	assert.ok(
-		messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "friends"),
+	const skip = messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.stream === "friends",
 	);
+	assert.ok(skip && skip.type === "SKIP_RESULT");
+	// Without a continuation the app would drop the position saved below.
+	assert.equal(skip.continuation?.slice_end, MAX_FRIENDS_PAGES * page.length);
 	const state = messages.find(
 		(m) => m.type === "STATE" && m.stream === "friends",
 	);

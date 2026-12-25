@@ -147,6 +147,7 @@ import {
 	emitDetailGap,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	isOutsideTimeRange,
 	parseIsoInstant,
@@ -2527,13 +2528,26 @@ export async function collectTikTok(
 		resume: TikTokResumePosition,
 	): Promise<void> => {
 		await ctx.emit({ type: "STATE", stream, cursor: { count, resume } });
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "tiktok_list_deferred",
-			message: TIKTOK_LIST_DEFERRED.message,
-			recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint,
-		});
+		// The app drops the position of a list whose skip does not say that the
+		// next sync goes on from it. That is true only when the place moved.
+		await ctx.emit(
+			savedResume(stream)?.cursor === resume.cursor
+				? {
+						type: "SKIP_RESULT",
+						stream,
+						reason: "tiktok_list_deferred",
+						message: TIKTOK_LIST_DEFERRED.message,
+						recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint,
+					}
+				: moreToCome({
+						stream,
+						reason: "tiktok_list_deferred",
+						message: TIKTOK_LIST_DEFERRED.message,
+						boundary: stream,
+						positionSaved: true,
+						read: count,
+					}),
+		);
 		finished.add(stream);
 	};
 	/**
