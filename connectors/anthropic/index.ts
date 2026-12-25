@@ -1455,6 +1455,23 @@ async function downloadManifestPart(
 
 // ─── Retryable SKIP_RESULT helpers ───────────────────────────────────────
 
+/**
+ * Tells the host that a later run collects the conversations, so that it keeps
+ * the position this run sent. That position holds only which export was ordered
+ * and when the next one may be ordered. A plain skip drops it, and the next run
+ * then orders the same export again, with another email. The counts are zero
+ * because the run read no conversations it can vouch for.
+ */
+const EXPORT_CONTINUES = {
+	boundary: "claude_export",
+	considered: 0,
+	covered: 0,
+	owner: "runtime",
+	remaining: true,
+	slice_end: 0,
+	slice_start: 0,
+} as const;
+
 async function emitPendingSkip(
 	emit: (msg: EmittedMessage) => Promise<void>,
 	requested: Map<string, unknown>,
@@ -1605,7 +1622,7 @@ export async function collectAnthropic({
 	page,
 	requested,
 	state,
-	emit,
+	emit: emitToHost,
 	emitRecord,
 	isRecordSelected,
 	recoveryOnly,
@@ -1648,6 +1665,18 @@ export async function collectAnthropic({
 	if (requested.size === 0) {
 		return;
 	}
+
+	let exportRequestSaved = false;
+	// A run that skips conversations never sends their collection watermark, so
+	// the only position a skip can hold back is the saved export request.
+	const emit = (message: EmittedMessage) =>
+		emitToHost(
+			exportRequestSaved &&
+				message.type === "SKIP_RESULT" &&
+				message.stream === CONVERSATIONS_STREAM
+				? { ...message, continuation: EXPORT_CONTINUES }
+				: message,
+		);
 
 	const readZipEntryChunk: AnthropicZipEntryChunkReader | undefined =
 		readHostChunk
@@ -2215,7 +2244,10 @@ export async function collectAnthropic({
 			export_request_only: true,
 		};
 		// Both hosts reject STATE outside the selected streams.
-		if (wantsConversations) await emit(update);
+		if (wantsConversations) {
+			await emit(update);
+			exportRequestSaved = true;
+		}
 		priorCursor = update.cursor;
 	};
 

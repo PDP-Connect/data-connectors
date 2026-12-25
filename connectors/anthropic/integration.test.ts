@@ -2569,6 +2569,69 @@ for (const scenario of [
 	});
 }
 
+/** What the next run starts with: a plain skip of conversations makes the
+ * server and the desktop app drop the position this run sent for it. */
+function savedPosition(
+	messages: EmittedMessage[],
+): Record<string, unknown> | undefined {
+	const plainSkip = skipsOf(messages).some(
+		(skip) =>
+			skip.stream === "conversations" &&
+			!("continuation" in skip && skip.continuation),
+	);
+	return plainSkip
+		? undefined
+		: (statesOf(messages).findLast((m) => m.stream === "conversations")
+				?.cursor as Record<string, unknown> | undefined);
+}
+
+for (const { label, response } of [
+	{
+		label: "an export that is not ready",
+		response: () => jsonResponse(200, { nonce: "ordered-once" }),
+	},
+	{
+		label: "a rate limit",
+		response: () => new Response("", { status: 429 }),
+	},
+	{
+		label: "an answer that may have started an export",
+		response: () => jsonResponse(200, { a: 1 }),
+	},
+]) {
+	test(`collectAnthropic: after ${label}, the next sync does not order another export`, async () => {
+		let orders = 0;
+		const sync = async (state?: Record<string, unknown>) => {
+			const run = makeContext({
+				streams: CONTENT_STREAMS,
+				fetchStub: async (url) => {
+					if (url.includes("/export_data")) {
+						orders += 1;
+						return response();
+					}
+					return jsonResponse(200, ORG_RESPONSE);
+				},
+				...(state ? { state } : {}),
+			});
+			await collectAnthropic(run.ctx);
+			return run.protocolMessages;
+		};
+		const first = await sync({ conversations: { synced_at: "2026-01-01" } });
+		const position = savedPosition(first);
+		// Nothing was read, so the saved position must not say so.
+		assert.equal(position?.synced_at, "2026-01-01");
+		// Only the list that holds the position continues.
+		assert.deepEqual(
+			skipsOf(first)
+				.filter((skip) => "continuation" in skip)
+				.map(({ stream }) => stream),
+			["conversations"],
+		);
+		await sync({ conversations: position });
+		assert.equal(orders, 1);
+	});
+}
+
 test("collectAnthropic: a stored export_retry_not_before in the future blocks POST export_data", async () => {
 	const notBefore = new Date(Date.now() + 60_000).toISOString();
 	const { skip, exportPosts } = await runExportRefusal(
