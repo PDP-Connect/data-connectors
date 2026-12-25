@@ -14,6 +14,10 @@ type Row = Record<string, unknown> & { id: string };
 interface Case {
 	/** Ids of the new records that this run is given. Default: all. */
 	by?: readonly string[];
+	/** Ids that this run could read only in part. */
+	incomplete?: readonly string[];
+	/** The host applies `only_if_absent` and `replaced_by`. */
+	conditionalRecords?: boolean;
 	next: readonly Row[];
 	old: readonly Row[];
 	resources?: string[];
@@ -29,7 +33,15 @@ const row = (id: string, more: Record<string, unknown> = {}): Row => ({
 });
 
 /** One run with the real runtime: the new records, then the replacement. */
-async function run({ by, next, old, resources, since }: Case) {
+async function run({
+	by,
+	conditionalRecords = false,
+	incomplete = [],
+	next,
+	old,
+	resources,
+	since,
+}: Case) {
 	const messages: EmittedMessage[] = [];
 	const scope = {
 		name: "things",
@@ -51,6 +63,7 @@ async function run({ by, next, old, resources, since }: Case) {
 		},
 		emittedAt: "2026-12-25T00:00:00Z",
 		validateRecord,
+		conditionalRecords,
 		isTombstone: (_stream, data) => data.replaced === true,
 		timeRangeFieldFor: () => ({ field: "at", format: "date-time" }),
 	});
@@ -59,7 +72,10 @@ async function run({ by, next, old, resources, since }: Case) {
 		validateRecord,
 		"things",
 	);
-	for (const record of next) await things.emitRecord(record);
+	for (const record of next)
+		await things.emitRecord(record, {
+			incomplete: incomplete.includes(record.id),
+		});
 	const ids = by ?? next.map(({ id }) => String(id));
 	const replaced: boolean[] = [];
 	for (const { id, at } of old)
@@ -138,6 +154,11 @@ for (const [what, given, expected] of [
 		false,
 	],
 	[
+		"the new one is only a part",
+		{ old: [row("old")], next: [row("new")], incomplete: ["new"] },
+		false,
+	],
+	[
 		"the new one was never sent",
 		{ old: [row("old")], next: [], by: ["new"] },
 		false,
@@ -188,3 +209,41 @@ test("an id that this run stores again is never deleted", async () => {
 	assert.equal(replaced, true);
 	assert.deepEqual([...hostStore(messages).keys()], ["same", "new"]);
 });
+
+test("an id that this run stores again in part is never deleted", async () => {
+	const { messages } = await run({
+		old: [row("same")],
+		next: [row("same"), row("new")],
+		incomplete: ["same"],
+	});
+	assert.deepEqual([...hostStore(messages).keys()], ["same", "new"]);
+});
+
+for (const conditionalRecords of [true, false]) {
+	test(`the host is ${conditionalRecords ? "" : "not "}told which copy is a part and what replaces a record`, async () => {
+		const { messages } = await run({
+			conditionalRecords,
+			old: [row("old")],
+			next: [row("new"), row("part")],
+			by: ["new"],
+			incomplete: ["part"],
+		});
+		const told = messages.map((message) => {
+			const { key, only_if_absent, replaced_by } = message as unknown as Record<
+				string,
+				unknown
+			>;
+			return [key, only_if_absent, replaced_by];
+		});
+		assert.deepEqual(told, [
+			["new", undefined, undefined],
+			["part", conditionalRecords ? true : undefined, undefined],
+			["old", undefined, conditionalRecords ? ["new"] : undefined],
+		]);
+		const whole = new Map([["part", row("part", { text: "whole" })]]);
+		assert.equal(
+			hostStore(messages, whole).get("part")?.text,
+			conditionalRecords ? "whole" : undefined,
+		);
+	});
+}
