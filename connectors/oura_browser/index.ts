@@ -237,6 +237,32 @@ interface OuraCursor {
   next_day?: string;
   /** Days of that stretch still to be asked for (packages/polyfill-connectors/src/owed-days.ts). */
   owed?: OwedSpan[];
+  /** Sleep only: the nights sent with a score, of the days that may be read again. */
+  scored?: ScoredNight[];
+  /** Sleep only: days read before `scored` was kept. A night there may be saved with a score. */
+  unsure?: DaySpan[];
+}
+interface ScoredNight { id: string; day: string }
+
+const readSpans = (value: unknown): DaySpan[] => readOwed(value).map(({ from, to }) => ({ from, to }));
+const readScored = (value: unknown): ScoredNight[] => Array.isArray(value)
+  ? value.flatMap((night: Partial<ScoredNight> | null) =>
+    typeof night?.id === "string" && isUtcDay(night.day) ? [{ id: night.id, day: night.day }] : [])
+  : [];
+const holdsDay = (spans: readonly DaySpan[], day: string): boolean =>
+  spans.some((span) => span.from <= day && day <= span.to);
+
+/**
+ * Which nights an earlier sync may have saved with a score: `scored` by name, and any night of the
+ * `unsure` days. Those are all days read so far when the position does not keep `scored`, or is not
+ * used because every day is read again.
+ */
+function readScoreMemory(value: unknown, account: string | undefined, today: string, used: boolean) {
+  if (typeof value !== "object" || value === null) return { scored: [], unsure: [] };
+  const { account: owner, next_day, scored, unsure } = value as OuraCursor;
+  if (owner !== undefined && owner !== account) return { scored: [], unsure: [] };
+  if (used && scored !== undefined) return { scored: readScored(scored), unsure: readSpans(unsure) };
+  return { scored: [], unsure: [{ from: HISTORY_START, to: isUtcDay(next_day) ? addDays(next_day, -1) : today }] };
 }
 
 function isUtcDay(value: unknown): value is string {
@@ -273,9 +299,10 @@ function windowsOf({ from, to }: DaySpan): DaySpan[] {
 /** Reads one window of a stream. Rows of an answer that failed halfway are kept. */
 async function fetchWindow(
   ctx: BrowserCollectContext, token: string, stream: string, { from, to }: DaySpan, budget?: RequestBudget
-): Promise<{ data: OuraDailyData; failures: CoverageFailure[] }> {
+): Promise<{ data: OuraDailyData; failures: CoverageFailure[]; scoresRead: boolean }> {
   const data: OuraDailyData = {};
   const failures = new Set<CoverageFailure>();
+  let scoresRead = true;
   await ctx.progress(`Fetching ${stream}: ${from} to ${to}`, { stream });
   async function read<T extends { id: string; day: string }>(endpoint: string): Promise<CollectionResult<T>> {
     let result: CollectionResult<T>;
@@ -291,16 +318,14 @@ async function fetchWindow(
   if (stream === "sleep") {
     const scores = await read<DailySleep>("daily_sleep");
     data.daily_sleeps = scores.rows;
-    const sessions = await read<SleepSession>("sleep");
-    // A session carries its day's score. Sent without a score that was not read, it would
-    // empty the one an earlier sync saved; so it waits for a run that reads both.
-    if (scores.complete) data.sleeps = sessions.rows;
+    scoresRead = scores.complete;
+    data.sleeps = (await read<SleepSession>("sleep")).rows;
   } else if (stream === "readiness") {
     data.daily_readinesses = (await read<DailyReadiness>("daily_readiness")).rows;
   } else {
     data.daily_activities = (await read<DailyActivity>("daily_activity")).rows;
   }
-  return { data, failures: [...failures] };
+  return { data, failures: [...failures], scoresRead };
 }
 
 // One record per id: a refused window is read again in halves; keep the copy with more filled fields, ties keep the first.
@@ -478,12 +503,25 @@ export async function collectOuraBrowser(
     let daysRead = 0;
     const failures = new Set<CoverageFailure>();
     const records: RecordData[] = [];
+    const memory = readScoreMemory(ctx.state[stream], access.account, today, saved !== null);
+    const scored = new Map(memory.scored.map((night) => [night.id, night]));
+    let { unsure } = memory;
+    /**
+     * A session carries its day's score. While the scores are not read, a night is sent without
+     * one, and again once they are. One that may be saved with a score stays as it is.
+     */
+    function sleepRecords({ sleeps = [], daily_sleeps = [] }: OuraDailyData, scoresRead: boolean): RecordData[] {
+      const scores = dailyScoreByDay(scoresRead ? daily_sleeps : []);
+      const nights = scoresRead ? sleeps
+        : sleeps.filter((night) => !scored.has(night.id) && !holdsDay(unsure, night.day));
+      for (const { id, day } of nights) if (scores.get(day)) scored.set(id, { id, day });
+      return [...nights.map((night) => sleepRecord(night, scores.get(night.day) ?? undefined)), ...daily_sleeps.map(dailyScoreRecord)];
+    }
     const ended = () => stop !== null || refusedInARow >= REFUSALS_IN_A_ROW;
     async function readWindow(days: DaySpan, budget?: RequestBudget): Promise<OwedRead> {
-      const { data, failures: found } = await fetchWindow(ctx, accessToken, stream, days, budget);
-      const scores = stream === "sleep" ? dailyScoreByDay(data.daily_sleeps ?? []) : null;
-      records.push(...scores
-        ? [...(data.sleeps ?? []).map(row => sleepRecord(row, scores.get(row.day) ?? undefined)), ...(data.daily_sleeps ?? []).map(dailyScoreRecord)]
+      const { data, failures: found, scoresRead } = await fetchWindow(ctx, accessToken, stream, days, budget);
+      records.push(...stream === "sleep"
+        ? sleepRecords(data, scoresRead)
         : stream === "readiness" ? (data.daily_readinesses ?? []).map(readinessRecord) : (data.daily_activities ?? []).map(activityRecord));
       for (const failure of found) failures.add(failure);
       if (found.some(stopsStream)) {
@@ -496,6 +534,7 @@ export async function collectOuraBrowser(
       }
       refusedInARow = 0;
       daysRead += dayCount(days);
+      unsure = unsure.flatMap((span) => withoutDays(span, [days]));
       return { outcome: "read" };
     }
     plans.push({
@@ -532,6 +571,10 @@ export async function collectOuraBrowser(
           const cursor: OuraCursor = {
             account: access.account, api_v2: true, first_day: position.firstDay, next_day: position.nextDay,
             ...(owed.length > 0 ? { owed } : {}),
+            ...(stream === "sleep" ? {
+              scored: [...scored.values()].filter(({ day }) => day >= readAgainFrom(position) || holdsDay(owed, day)),
+              ...(unsure.length > 0 ? { unsure } : {}),
+            } : {}),
           };
           await ctx.emit({ type: "STATE", stream, cursor });
         }

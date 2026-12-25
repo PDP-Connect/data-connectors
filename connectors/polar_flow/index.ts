@@ -663,11 +663,13 @@ async function fetchJson(
 type SessionDay = { id: number; day: string };
 /** A session sent whole. Polar had no analysis, or no samples, for it when the flag says so. */
 type SentSession = SessionDay & { no_summary?: true; no_samples?: true };
+/** The parts of a session that a run has sent, when it could not send the session whole. */
+type SentParts = { with_summary?: true; with_samples?: true };
 /**
- * A session whose samples or summary are still owed. `saved`: an earlier run sent it whole, so it
- * is not sent again with less.
+ * A session whose samples or summary are still owed. `saved`: an earlier run sent it whole. That
+ * one, and one sent in part, is not sent again with less.
  */
-type SessionDebt = SessionDay & Tries & { saved?: true };
+type SessionDebt = SessionDay & Tries & SentParts & { saved?: true };
 
 export interface DayCursor {
 	next_day?: string;
@@ -739,6 +741,8 @@ export function readCursor(value: unknown): DayCursor {
 			(item) => ({
 				...readTries(item),
 				...(item.saved === true ? { saved: true } : {}),
+				...(item.with_summary === true ? { with_summary: true } : {}),
+				...(item.with_samples === true ? { with_samples: true } : {}),
 			}),
 		);
 	if (Array.isArray(sent))
@@ -1052,6 +1056,22 @@ function missSession(
 	run.sessionDebt.set(session.id, now);
 }
 
+/** Notes on a session still owed what a run has sent of it. */
+function noteParts(
+	run: Run,
+	id: number,
+	summary: TrainingSummaryResponse | null,
+	samples: HeartRateSeries[] | null,
+): void {
+	const debt = run.sessionDebt.get(id);
+	if (!debt) return;
+	run.sessionDebt.set(id, {
+		...debt,
+		...(summary ? { with_summary: true } : {}),
+		...(samples ? { with_samples: true } : {}),
+	});
+}
+
 /** Issue keys: a part in a shape the connector cannot read, and a part Polar did not serve. */
 const SUMMARY_SHAPE = "(analysis summary)";
 const SUMMARY_UNANSWERED = "(analysis summary unanswered)";
@@ -1208,9 +1228,10 @@ async function readTraining(
 		const saved = sentBefore(run, row.id, day);
 		const earlier = run.sent.get(row.id);
 		if (saved && !earlier) run.sent.set(row.id, session);
+		const parts: SentParts = saved ? {} : (run.sessionDebt.get(row.id) ?? {});
 		// Sent with the list fields only, it would empty what an earlier sync saved.
-		if (missing && saved) {
-			missSession(run, session, true, missing);
+		if (missing && (saved || parts.with_summary)) {
+			missSession(run, session, saved, missing);
 			run.visited.add(row.id);
 			continue;
 		}
@@ -1228,7 +1249,12 @@ async function readTraining(
 					...(debt ?? session),
 					...(saved ? { saved: true } : {}),
 				});
-			if (saved) continue;
+			if (
+				saved ||
+				parts.with_samples ||
+				(parts.with_summary && summary === null)
+			)
+				continue;
 			run.visited.add(row.id);
 			const undelivered = await deliver(
 				ctx,
@@ -1237,13 +1263,14 @@ async function readTraining(
 				run.issues.training_sessions,
 			);
 			if (undelivered) missSession(run, session, false);
+			else noteParts(run, row.id, summary, null);
 			continue;
 		}
 		if (hr.failure) return failed(hr.failure);
 		run.visited.add(row.id);
 		if (hr.missing) {
 			missSession(run, session, saved, hr.missing);
-			if (saved) continue;
+			if (saved || parts.with_samples) continue;
 		}
 		if (missing) missSession(run, session, saved, missing);
 		const whole = !missing && !hr.missing;
@@ -1262,6 +1289,17 @@ async function readTraining(
 			run.sessionDebt.delete(row.id);
 			continue;
 		}
+		if (
+			(parts.with_summary && summary === null) ||
+			(parts.with_samples && hr.samples === null)
+		) {
+			// Still owed when the other part failed too; else the saved session has all there is.
+			if (whole) {
+				run.sessionDebt.delete(row.id);
+				run.sent.set(row.id, session);
+			}
+			continue;
+		}
 		const undelivered = await deliver(
 			ctx,
 			"training_sessions",
@@ -1272,7 +1310,7 @@ async function readTraining(
 		else if (whole) {
 			run.sessionDebt.delete(row.id);
 			run.sent.set(row.id, { ...session, ...without });
-		}
+		} else noteParts(run, row.id, summary, hr.samples);
 	}
 	return { failure: null, unreadable, listed };
 }

@@ -392,7 +392,7 @@ test("details that fail ship the session without samples and leave it owed; a 40
 	const position = readCursor(stateOf(a.out, "training_sessions"));
 	assert.equal(position.next_day, "2026-11-06");
 	assert.deepEqual(position.heart_rate_pending, [
-		{ ...RECORDED, tries: 1, tried: "2026-11-05" },
+		{ ...RECORDED, tries: 1, tried: "2026-11-05", with_summary: true },
 	]);
 
 	const data = fixtureData();
@@ -442,7 +442,7 @@ test("details in a shape the connector cannot read ship a new session without sa
 	);
 	assert.deepEqual(
 		readCursor(stateOf(out, "training_sessions")).heart_rate_pending,
-		[{ ...RECORDED, tries: 1, tried: "2026-11-05" }],
+		[{ ...RECORDED, tries: 1, tried: "2026-11-05", with_summary: true }],
 	);
 	assert.ok(
 		out.messages.some(
@@ -613,7 +613,7 @@ test("a combined training calendar and sample stop saves progress for the next s
 	const saved = readCursor(stateOf(first.out, "training_sessions"));
 	assert.ok(saved.history_day && saved.history_day > "2011-01-01");
 	assert.deepEqual(saved.heart_rate_pending, [
-		{ id: 8349588454, day: "2026-11-03" },
+		{ id: 8349588454, day: "2026-11-03", with_summary: true },
 	]);
 	assert.deepEqual(
 		skipsOf(first.out).map((m) => [m.reason, m.recovery_hint]),
@@ -1612,6 +1612,54 @@ test("a full refresh does not empty the samples a sync before it saved", async (
 	assert.deepEqual(sampled(r.rows), [[String(MANUAL.id), false]]);
 	assert.equal(r.skips[0]?.reason, "polar_flow_days_deferred");
 });
+
+for (const [first, second, failing, pacing] of [
+	["summary", "samples", "/details", {}],
+	["summary", "samples not reached", "/details", { heartRateBudgetMs: 0 }],
+	["samples", "summary", "/summary", {}],
+] as const) {
+	test(`a session saved with its ${first} (${second} still owed) does not lose them when they fail later`, async () => {
+		const failingPart = (part: string) =>
+			site({
+				override: (url) =>
+					url.endsWith(part) ? answer("upstream", 502) : undefined,
+			});
+		const own = (rows: Array<Record<string, unknown>>) =>
+			rows
+				.filter((row) => row.id === String(RECORDED.id))
+				.map((row) => [
+					row.max_heart_rate_bpm,
+					Array.isArray(row.heart_rate_samples),
+				]);
+		const one = await training(
+			failingPart(failing),
+			undefined,
+			NOW.toISOString(),
+			pacing,
+		);
+		const saved = own(one.rows);
+		assert.deepEqual(saved, [
+			failing === "/details" ? [176, false] : [null, true],
+		]);
+		const other = failing === "/details" ? "/summary" : "/details";
+		const two = await training(
+			failingPart(other),
+			one.position,
+			"2026-11-06T12:00:00Z",
+		);
+		assert.deepEqual(own(two.rows), [], "not sent again with less");
+		const three = await training(
+			failingPart(other),
+			two.position,
+			"2026-11-07T12:00:00Z",
+			{ heartRateBudgetMs: 0 },
+		);
+		assert.deepEqual(own(three.rows), [], "nor when the time is used up");
+		const four = await training(site(), three.position, "2026-11-08T12:00:00Z");
+		assert.deepEqual(own(four.rows), [[176, true]]);
+		assert.equal(four.position?.heart_rate_pending, undefined);
+	});
+}
 
 test("a session that reaches Polar after its day was read is saved even when its samples fail", async () => {
 	const data = fixtureData();

@@ -644,14 +644,60 @@ for (const status of [503, 403]) {
   });
 }
 
-test("a session for the day after a chunk is not sent without that day's score", async () => {
+test("a session for the day after a chunk is judged with that day, whose score does not load", async () => {
   // Only the sleep answer holds the day after the first chunk, and that day's own score does not load.
   const h = harness({ streams: ["sleep"], ...WINDOW, answers: (endpoint, token, window) =>
     endpoint === "sleep" ? inclusiveWindow([{ ...replay.sleep[0], id: id(701), day: BOUNDARY }])(endpoint, token, window)
       : window.start === BOUNDARY ? { status: 503 } : { data: [], next_token: null } });
   await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
-  assert.deepEqual(sessionsOf(h), []);
+  assert.deepEqual(sessionsOf(h), [[id(701), null, null]]);
   assert.ok(h.messages.some(message => message.type === "SKIP_RESULT"));
+});
+
+const SCORELESS = "2016-03-05";
+/** The nights given, each with a score; the scores of SCORELESS do not load when `failing`. */
+const nightsOn = (days: string[], failing = false): Answers => (endpoint, token, window) =>
+  failing && endpoint === "daily_sleep" && String(window.start) <= SCORELESS && String(window.end) > SCORELESS ? { status: 500 }
+    : inclusiveWindow(endpoint === "sleep"
+      ? days.map((day, n) => ({ ...replay.sleep[0], id: id(730 + n), day }))
+      : [...new Set(days)].map((day, n) => ({ ...replay.daily_sleep[0], id: id(740 + n), day, score: 80 })))(endpoint, token, window);
+
+test("a new night whose score never loads is saved without it, and with it once a full read gives it", async t => {
+  const sync = syncs(t.mock, "sleep");
+  const first = await sync("2016-03-10", nightsOn([SCORELESS], true));
+  assert.deepEqual(sessionsOf(first), [[id(730), null, null]]);
+  assert.deepEqual(first.cursor.owed, [{ from: SCORELESS, to: SCORELESS, tries: 1, tried: "2016-03-10" }]);
+  assert.deepEqual(first.cursor.scored, []);
+  const second = await sync("2016-03-11", nightsOn([SCORELESS]));
+  assert.deepEqual(sessionsOf(second), [[id(730), 80, id(740)]]);
+  assert.deepEqual(second.cursor.scored, [{ id: id(730), day: SCORELESS }]);
+  noSkip(second);
+});
+
+test("a night that arrives late on a day without readable scores is saved, and its saved neighbour keeps its score", async t => {
+  const sync = syncs(t.mock, "sleep");
+  await sync("2016-03-10", nightsOn([SCORELESS]));
+  const late = await sync("2016-03-11", nightsOn([SCORELESS, SCORELESS], true));
+  assert.deepEqual(sessionsOf(late), [[id(731), null, null]]);
+  // Still known weeks later, when only the owed day is asked for.
+  const later = await sync("2016-05-20", nightsOn([SCORELESS, SCORELESS], true));
+  assert.deepEqual(sessionsOf(later), [[id(731), null, null]]);
+});
+
+test("a night an earlier version may have saved with a score is not sent without one", async t => {
+  t.mock.method(Date, "now", () => Date.parse("2016-03-11T12:00:00Z"));
+  const read = async (state: Record<string, unknown>, failing: boolean) => {
+    const h = harness({ streams: ["sleep"], openRange: true, state, answers: nightsOn([SCORELESS, "2016-03-11"], failing) });
+    await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
+    return { ...h, cursor: savedPosition(h.messages, "sleep", state.sleep) as Record<string, unknown> };
+  };
+  const published = { account: ACCESS.account, api_v2: true, next_day: "2016-03-11" };
+  const first = await read({ sleep: published }, true);
+  assert.deepEqual(sessionsOf(first), [[id(731), 80, id(741)]]);
+  assert.deepEqual(first.cursor.unsure, [{ from: SCORELESS, to: SCORELESS }]);
+  const second = await read({ sleep: first.cursor }, false);
+  assert.ok(sessionsOf(second).some(([night, score]) => night === id(730) && score === 80));
+  assert.equal(second.cursor.unsure, undefined);
 });
 
 const BAD_DAY = "2016-02-01";
