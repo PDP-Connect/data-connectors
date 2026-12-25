@@ -128,6 +128,7 @@ import type {
 	PageDiagnostics,
 	ParseMeta,
 	StatementKind,
+	StatementOwner,
 	StatementRecord,
 	StatementTxnRecord,
 	TransactionsAccountCursor,
@@ -2656,6 +2657,8 @@ export async function emitCsvTransactions(
 	accountOrdinal: number,
 	accountTotal: number,
 	fingerprintCursor?: TransactionFingerprintCursor,
+	/** The export rows in the saved position. */
+	priorExported: TransactionsAccountCursor["exported"] = {},
 ): Promise<CsvTransactionEmitResult> {
 	const text = await readFile(csvPath, "utf8");
 	const { rows, malformed: malformedQuotes } = parseCsvWithIntegrity(text);
@@ -2743,7 +2746,12 @@ export async function emitCsvTransactions(
 		// windows + statement-PDF subsets), so this cursor is never
 		// `dropUnseenIds()`d — pruning ids the run did not look at would drop
 		// their fingerprints and re-churn them on the next overlapping window.
-		if (!fingerprintCursor || fingerprintCursor.shouldEmit(t)) {
+		//
+		// A row that no saved position has as an export row is sent even when
+		// its fingerprint is known: an earlier version can have stored it while
+		// it was pending, and a sync that failed can have deleted it since.
+		const isNew = !fingerprintCursor || fingerprintCursor.shouldEmit(t);
+		if (isNew || !priorExported[t.id]) {
 			await deps.emitRecord("transactions", t);
 		}
 		if (!latest || t.date > latest) {
@@ -3110,6 +3118,16 @@ export function classifyCsvTransactionResult(
 	};
 }
 
+/**
+ * The day it is in Hawaii, the last US state to begin one. UTC is a day ahead
+ * of the US every evening, and an export can't end on a day that has not begun.
+ */
+function dayBegunInEveryState(): string {
+	return new Intl.DateTimeFormat("en-CA", {
+		timeZone: "Pacific/Honolulu",
+	}).format(new Date());
+}
+
 export async function processAccountTransactions(
 	deps: EmitDeps,
 	context: BrowserContext,
@@ -3139,11 +3157,9 @@ export async function processAccountTransactions(
 				.slice(0, 10)
 		: firstSince;
 	const pending = pendingExportWindow(pendingValue);
-	const todayIso = new Date().toISOString().slice(0, 10);
 	const desiredSince =
 		pending && pending.since < currentSince ? pending.since : currentSince;
-	const untilDate =
-		pending && pending.until > todayIso ? pending.until : todayIso;
+	const untilDate = dayBegunInEveryState();
 	// Neither today's configuration nor a watermark proves a legacy gap's original interval.
 	const unknownOriginal =
 		pending?.unknown_original === true ||
@@ -3237,6 +3253,7 @@ export async function processAccountTransactions(
 		accountOrdinal,
 		accountTotal,
 		fingerprintCursor,
+		prior?.exported,
 	);
 	const result = classifyCsvTransactionResult(
 		accountId,
@@ -3265,12 +3282,35 @@ export async function processAccountTransactions(
 			};
 }
 
-/** The dashboard account a statement belongs to, and whether its last four
- *  digits prove it: a closed account can have the name of an open one. */
+/** The accounts on the dashboard, and those a saved position has under a number
+ *  that no account on the dashboard has now. */
+function rememberAccounts(
+	saved: unknown,
+	accounts: readonly DashboardAccount[],
+): StatementOwner[] {
+	const listed = accounts.map(
+		({ account_id_raw, account_type, last_four, name }) => ({
+			account_id_raw,
+			account_type,
+			last_four,
+			name,
+		}),
+	);
+	const earlier = Array.isArray(saved) ? (saved as StatementOwner[]) : [];
+	return [
+		...listed,
+		...earlier.filter(
+			(e) => e.last_four && !listed.some((a) => a.last_four === e.last_four),
+		),
+	];
+}
+
+/** The account a statement belongs to, and whether its last four digits prove
+ *  it: a closed account can have the name of an open one. */
 function statementAccount(
 	row: IndexRow,
-	accounts: readonly DashboardAccount[],
-): { account: DashboardAccount | null; isProven: boolean } {
+	accounts: readonly StatementOwner[],
+): { account: StatementOwner | null; isProven: boolean } {
 	const [account, ...others] = accounts.filter(
 		(a) => a.last_four && row.account_reference?.includes(`*${a.last_four}`),
 	);
@@ -3285,7 +3325,7 @@ function statementAccount(
 			};
 }
 
-function statementKind(account: DashboardAccount | null): StatementKind | null {
+function statementKind(account: StatementOwner | null): StatementKind | null {
 	if (!(account && TRANSACTION_ACCOUNT_TYPE_RE.test(account.account_type))) {
 		return null;
 	}
@@ -3317,7 +3357,10 @@ export async function runTransactionsStream(
 
 	const priorStateForTxns =
 		(state.transactions as TransactionsPriorState | undefined) ?? {};
-	const transactionsCursor: Record<string, unknown> = { ...priorStateForTxns };
+	const transactionsCursor: Record<string, unknown> = {
+		...priorStateForTxns,
+		accounts: rememberAccounts(priorStateForTxns.accounts, accounts),
+	};
 
 	const transactionAccounts = accounts.filter((a) =>
 		TRANSACTION_ACCOUNT_TYPE_RE.test(a.account_type),
@@ -3542,8 +3585,9 @@ async function readPdfStatement(
 	deps: EmitDeps,
 	row: IndexRow,
 	ok: HydrationResultSuccess,
-	acct: DashboardAccount | null,
+	acct: StatementOwner | null,
 	counters: PdfParseCounters,
+	formerAccountId: string | null,
 ): Promise<{ superseded: StatementTxnRecord[]; txns: StatementTxnRecord[] }> {
 	const nothing = { superseded: [], txns: [] };
 	if (!shouldParseStatementTitle(row.title || "")) {
@@ -3558,6 +3602,7 @@ async function readPdfStatement(
 			accountName,
 			kind: statementKind(acct),
 			period,
+			formerAccountId,
 		});
 		const { superseded, txns, parseMeta, reconciliation } = parsed;
 		// The completeness anchor: USAA's own printed period totals say what
@@ -3625,13 +3670,23 @@ export async function emitPdfStatementTransactions(
 	const superseded: StatementTxnRecord[] = [];
 	const byAccount = new Map<string, Map<string, StatementTxnRecord>>();
 	const cards = new Set<string>();
-	for (const row of indexRows) {
-		const ok = hydrationSuccess(hydrationResults.get(row.rowIndex));
+	const owners = rememberAccounts(position.accounts, accounts);
+	for (const listed of indexRows) {
+		const ok = hydrationSuccess(hydrationResults.get(listed.rowIndex));
 		if (!ok) {
 			continue;
 		}
-		const { account, isProven } = statementAccount(row, accounts);
-		const read = await readPdfStatement(deps, row, ok, account, counters);
+		const { account, isProven } = statementAccount(listed, owners);
+		const ownId = isProven ? account?.account_id_raw : null;
+		const read = await readPdfStatement(
+			deps,
+			ownId ? { ...listed, account_id: ownId } : listed,
+			ok,
+			account,
+			counters,
+			// Where a sync that did not know the account stored its rows.
+			ownId ? listed.account_reference : null,
+		);
 		superseded.push(...read.superseded);
 		const key = isProven && (account?.account_id_raw || account?.last_four);
 		if (key && statementKind(account) === "credit_card") {

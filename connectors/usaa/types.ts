@@ -39,6 +39,14 @@ export interface DashboardAccount {
 	raw_text: string;
 }
 
+/** What a statement is matched to an account by. The transactions cursor keeps
+ *  these under `accounts`, so that a statement still finds its account after
+ *  the account has left the dashboard or has a new number. */
+export type StatementOwner = Pick<
+	DashboardAccount,
+	"account_id_raw" | "account_type" | "last_four" | "name"
+>;
+
 // ─── Emitted records ─────────────────────────────────────────────────────
 
 export interface AccountRecord extends RecordData {
@@ -246,7 +254,8 @@ export interface TransactionsAccountCursor {
 }
 
 /** The transactions STATE cursor is a flat map of `accountKey ->
- *  TransactionsAccountCursor`, plus a reserved `fingerprints` key carrying the
+ *  TransactionsAccountCursor`, plus a reserved `accounts` key (see
+ *  `StatementOwner`) and a reserved `fingerprints` key carrying the
  *  per-transaction fingerprint map (keyed by the record `id`
  *  `hashId(accountId|date|amount|original|#ord)`). `fingerprints` is read
  *  and written through casts at the boundary so the per-account index

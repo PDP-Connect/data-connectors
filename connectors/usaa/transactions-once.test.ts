@@ -67,9 +67,11 @@ function account(over: Partial<DashboardAccount> = {}): DashboardAccount {
 /** The account page with its export dialog. `csvFor` gives the file for a
  *  start date, or null when USAA refuses that range. */
 function exportPage(csvFor: (start: string) => string | null): {
+	ends: string[];
 	page: Page;
 	starts: string[];
 } {
+	const ends: string[] = [];
 	const starts: string[] = [];
 	const listeners = new Map<string, Set<(arg: unknown) => void>>();
 	const values = { end: "", start: "" };
@@ -77,6 +79,7 @@ function exportPage(csvFor: (start: string) => string | null): {
 	let url = "";
 	const submit = (): void => {
 		starts.push(values.start);
+		ends.push(values.end);
 		const csv = csvFor(values.start);
 		if (csv === null) {
 			return;
@@ -162,7 +165,7 @@ function exportPage(csvFor: (start: string) => string | null): {
 			listeners.set(event, (listeners.get(event) ?? new Set()).add(fn)),
 		url: () => url,
 	};
-	return { page: page as unknown as Page, starts };
+	return { ends, page: page as unknown as Page, starts };
 }
 
 /** A one-page PDF with one text line per entry. */
@@ -247,7 +250,7 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 					}
 				},
 			} as unknown as EmitDeps;
-			const { page, starts } = exportPage(csvFor);
+			const { ends, page, starts } = exportPage(csvFor);
 			const cursor = openTransactionFingerprintCursor(saved, range);
 			const position = await runTransactionsStream(
 				deps,
@@ -292,7 +295,7 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 					JSON.stringify({ ...position, fingerprints: cursor.toState() }),
 				);
 			}
-			return { messages, starts };
+			return { ends, messages, starts };
 		},
 	};
 }
@@ -434,6 +437,97 @@ test("the statement of a closed account with the same name keeps its transaction
 	const closed = { ...JULY, reference: "Fixture Checking *5555" };
 	await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [closed]);
 	assert.equal(one.rows().length, 4);
+});
+
+test("a sync without one of two cards does not store its purchases again", async () => {
+	const dashboard = [card, account()];
+	const one = owner(dashboard);
+	const purchase = "2024-04-03,Coffee,COFFEE SHOP 0042,Dining,-4.50,Posted";
+	const statement = cardStatement(
+		"PURCHASES",
+		"04/03 04/04 COFFEE SHOP 4.50",
+		"TOTAL PURCHASES 4.50",
+	);
+	// The fixture gives both accounts the same export.
+	const ofCard = () =>
+		[...one.store.values()].filter((r) => r.account_id !== "acct-1").length;
+	await one.sync(() => csv(purchase), [statement]);
+	assert.equal(ofCard(), 1);
+	dashboard.splice(0, 1);
+	await one.sync(() => csv(PAY_CSV), [statement]);
+	assert.equal(ofCard(), 1, "while the card is not on the dashboard");
+	dashboard.unshift(card);
+	await one.sync(() => csv(purchase), [statement]);
+	assert.equal(ofCard(), 1);
+});
+
+test("an account that closes keeps one copy of its transactions", async () => {
+	const savings = account({
+		account_id_raw: "acct-2",
+		account_type: "savings",
+		last_four: "2222",
+		name: "Fixture Savings",
+	});
+	// The other account can also have the name of the closed one.
+	for (const name of ["Fixture Savings", "Fixture Checking"]) {
+		const dashboard = [account(), { ...savings, name }];
+		const one = owner(dashboard);
+		const named = { ...JULY, reference: "Fixture Checking *1234" };
+		// Statement rows of the savings account only, so nothing pairs with them.
+		await one.sync(
+			(start) => (start === FULL_START ? csv(COFFEE_CSV, PAY_CSV) : null),
+			[named, JANUARY_2025],
+		);
+		const stored = [...one.store.keys()].sort();
+		dashboard.splice(0, 1);
+		await one.sync(() => null, [named, JANUARY_2025]);
+		assert.deepEqual([...one.store.keys()].sort(), stored, name);
+	}
+});
+
+test("the statements of a card's old number still belong to the card", async () => {
+	const dashboard = [card];
+	const one = owner(dashboard);
+	const purchase = "2024-04-03,Coffee,COFFEE SHOP 0042,Dining,-4.50,Posted";
+	await one.sync(() => csv(purchase), [CARD_BOTH]);
+	const stored = [...one.store.keys()].sort();
+	assert.equal(stored.length, 2);
+	dashboard[0] = { ...card, last_four: "1111" };
+	for (let i = 0; i < 2; i += 1) {
+		await one.sync(() => csv(purchase), [CARD_BOTH]);
+		assert.deepEqual([...one.store.keys()].sort(), stored);
+	}
+});
+
+test("rows stored while the card was not on the dashboard go away when it is", async () => {
+	const one = owner([card]);
+	one.had(
+		pdfRow("2024-04-03", 450, "COFFEE SHOP", "2024-04", "Card *9876"),
+		pdfRow("2024-04-05", 50_000, "AUTOPAY THANK YOU", "2024-04", "Card *9876"),
+	);
+	await one.sync(() => null, [CARD_BOTH]);
+	assert.deepEqual(
+		[...one.store.values()].map((r) => [r.account_id, r.amount]),
+		[
+			["card-1", 50_000],
+			["card-1", -450],
+		],
+	);
+});
+
+test("an evening sync does not ask for an export that ends tomorrow", async () => {
+	mock.timers.setTime(Date.parse("2026-08-21T03:00Z")); // still August 20 in the US
+	try {
+		const one = owner();
+		one.saved.transactions["acct-1"] = {
+			last_date: "2026-08-18",
+			pending_export: { since: "2026-07-01", until: "2026-08-21" },
+		};
+		const { ends } = await one.sync(() => csv(PAY_CSV));
+		assert.deepEqual([...new Set(ends)], ["08/20/2026"]);
+	} finally {
+		mock.timers.setTime(Date.parse("2026-08-20T12:00Z"));
+	}
 });
 
 // ─── Pairing ─────────────────────────────────────────────────────────────
@@ -1030,6 +1124,31 @@ test("card rows an earlier version stored with the wrong sign or text are replac
 	assert.deepEqual(other.rows(), ["2024-04-03 -450 COFFEE SHOP"]);
 });
 
+test("a statement total that an earlier version stored as money in goes away", async () => {
+	const statement = cardStatement(
+		"TRANSACTIONS",
+		"04/03 04/04 COFFEE SHOP 4.50",
+		"04/09 04/10 GROCER 12.00",
+		"TOTAL 16.50",
+	);
+	const one = owner([card]);
+	one.had(
+		pdfRow(
+			"2024-04-09",
+			1650,
+			"04/10 GROCER 12.00 TOTAL",
+			"2024-04",
+			"card-1",
+			"Fixture Card",
+		),
+	);
+	await one.sync(() => null, [statement]);
+	assert.deepEqual(one.rows(), [
+		"2024-04-03 -450 COFFEE SHOP",
+		"2024-04-09 -1200 GROCER",
+	]);
+});
+
 test("a sync narrowed to later days leaves the old rows for the next full one", async () => {
 	const one = owner([card]);
 	one.had(
@@ -1115,6 +1234,27 @@ test("a pending charge an earlier version stored goes away while it is still pen
 	assert.deepEqual(one.rows(), ["2026-07-15 200000 EMPLOYER PAYROLL"]);
 	await one.sync(() => csv(PAY_CSV, HOLD.replace("Pending", "Posted")));
 	assert.equal(one.rows().length, 2, "and is stored when it posts unchanged");
+});
+
+test("a pending charge deleted by a sync that stopped is stored when it posts unchanged", async () => {
+	const one = owner();
+	const posted = HOLD.replace("Pending", "Posted");
+	await one.sync(() => csv(posted));
+	// An earlier version stored the same record while the charge was pending. Its
+	// position has the fingerprint, and no list of the export's rows.
+	const position = {
+		"acct-1": { last_date: "2026-08-01" },
+		fingerprints: one.saved.transactions.fingerprints,
+	};
+	one.saved.transactions = structuredClone(position);
+	await one.sync(() => csv(PAY_CSV, HOLD));
+	assert.deepEqual(one.rows(), ["2026-07-15 200000 EMPLOYER PAYROLL"]);
+	one.saved.transactions = position; // it stopped before it saved its position
+	await one.sync(() => csv(PAY_CSV, posted));
+	assert.deepEqual(one.rows(), [
+		"2026-07-15 200000 EMPLOYER PAYROLL",
+		"2026-08-01 -100 FUEL STOP HOLD",
+	]);
 });
 
 test("an export with only pending rows is not reported as unreadable or empty", async () => {

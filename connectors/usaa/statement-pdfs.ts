@@ -883,7 +883,7 @@ function runEraParsers(
 
 /** What an earlier version, which let the parser with the most rows win, can
  *  have stored for the rows of `best`: a card row with the opposite sign, or
- *  the same row as the other parser reads it. */
+ *  what the other parser reads, which on a card can be the total line. */
 function supersededRows(
 	text: string,
 	closing: StatementClosing,
@@ -898,8 +898,9 @@ function supersededRows(
 			amount: -t.amount,
 			tupleKey: `${t.iso}|${-t.amount}|${t.description}`,
 		})),
-		...parseModernCheckingEra(text, { closing }),
-	].filter((t) => read.has(`${t.iso}|${Math.abs(t.amount)}`));
+	]
+		.filter((t) => read.has(`${t.iso}|${Math.abs(t.amount)}`))
+		.concat(parseModernCheckingEra(text, { closing }));
 }
 
 /** Shape parsed transactions into emitted records. */
@@ -943,6 +944,7 @@ export async function parsePdfStatement({
 	accountName,
 	period,
 	kind = null,
+	formerAccountId = null,
 }: {
 	buffer: Buffer;
 	accountId: string;
@@ -950,6 +952,8 @@ export async function parsePdfStatement({
 	period: string | null;
 	/** The kind of account, or null when the dashboard does not show it. */
 	kind?: StatementKind | null;
+	/** Another account id these rows can be stored under. */
+	formerAccountId?: string | null;
 }): Promise<{
 	txns: StatementTxnRecord[];
 	parseMeta: ParseMeta;
@@ -984,11 +988,17 @@ export async function parsePdfStatement({
 
 	const owner = { accountId, accountName, period };
 	const records = buildStatementRecords(best, owner);
+	const otherRows = supersededRows(text, closing, best);
 	return {
-		superseded: buildStatementRecords(
-			supersededRows(text, closing, best),
-			owner,
-		),
+		superseded: [
+			...buildStatementRecords(otherRows, owner),
+			...(formerAccountId
+				? buildStatementRecords([...best, ...otherRows], {
+						...owner,
+						accountId: formerAccountId,
+					})
+				: []),
+		],
 		txns: records,
 		parseMeta: {
 			era: chosen ?? "unknown",
