@@ -308,6 +308,62 @@ describe("GroupMe attachments stream (production seam)", () => {
 			strictEqual(emitted.length, 0);
 		});
 
+		it("keeps the id of a file sent without a link and records it as not collected", async () => {
+			const emitted: Record<string, unknown>[] = [];
+			const normalized = await normalizeOneAttachment(
+				{ type: "file", file_id: "abc-123" },
+				0,
+				"msg.1",
+				"group_messages",
+				() => Promise.reject(new Error("nothing to download")),
+				(data) => {
+					emitted.push(data);
+					return Promise.resolve();
+				},
+			);
+			deepStrictEqual(normalized, {
+				type: "file",
+				url: null,
+				name: null,
+				file_id: "abc-123",
+			});
+			deepStrictEqual(emitted, [
+				{
+					id: attachmentRecordId("msg.1", 0, null),
+					message_id: "msg.1",
+					message_stream: "group_messages",
+					type: "file",
+					content_type: "application/octet-stream",
+					size_bytes: null,
+					content_sha256: null,
+					hydration_status: "unavailable",
+					hydration_error: "attachment_link_missing",
+					blob_ref: null,
+				},
+			]);
+		});
+
+		it("keeps which message a reply answers", async () => {
+			const [reply, emoji] = await normalizeAttachments(
+				[
+					{ type: "reply", reply_id: "msg.0", base_reply_id: "msg.00" },
+					{ type: "emoji" },
+				],
+				"msg.1",
+				"group_messages",
+				undefined,
+				() => Promise.reject(new Error("a reply is not a file")),
+			);
+			deepStrictEqual(reply, {
+				type: "reply",
+				url: null,
+				name: null,
+				reply_id: "msg.0",
+				base_reply_id: "msg.00",
+			});
+			deepStrictEqual(emoji, { type: "emoji", url: null, name: null });
+		});
+
 		it("uses the emitted attachment id as the upload record key", async () => {
 			const url = "https://i.groupme.com/a.jpg";
 			const emitted: Record<string, unknown>[] = [];

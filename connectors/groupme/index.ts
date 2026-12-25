@@ -43,11 +43,11 @@
  * cursor from what that full walk observed, so the next ordinary run
  * resumes forward-incrementally again. See `GroupMessageCursors`'s doc
  * comment for why this replaced two earlier, rejected designs (a
- * timestamp-plus-overlap window, then a backward-anchor-search). Old-message
- * mutable-field repair (e.g. a like added to a message from months ago) is
- * NOT automatic under ordinary incremental resume — see the design note at
- * the bottom of this file for the honest accounting of that gap and what a
- * generic fix would require. direct_chat_messages has NO documented
+ * timestamp-plus-overlap window, then a backward-anchor-search). After the
+ * forward walk, `rereadRecentGroupMessages` reads the 100 messages before the
+ * new ones again, so likes and edits on recent messages arrive. A like on an
+ * older message needs a full refresh — see the design note at the bottom of
+ * this file. direct_chat_messages has NO documented
  * ordering guarantee (the current GroupMe docs omit the direct-message index
  * contract), so it deliberately walks every chat to its natural
  * end every run — an honest full scan, not a pretend incremental walk — but
@@ -184,7 +184,10 @@ interface GroupMeAttachment {
 	lng?: string | null;
 	name?: string | null;
 	picture_url?: string | null;
-	type: "image" | "file" | "location" | "emoji";
+	/** On a `reply`: the message it answers, and the first one of that chain. */
+	base_reply_id?: string | null;
+	reply_id?: string | null;
+	type: "image" | "file" | "location" | "emoji" | "reply";
 	url?: string | null;
 }
 
@@ -324,7 +327,7 @@ async function readAttachmentBody(
 	res: Response,
 	recordKey: string,
 	maxBytes = BLOB_MAX_BYTES,
-): Promise<{ buffer: Buffer; size: number } | null> {
+): Promise<{ buffer: Buffer; size: number } | "too_large" | null> {
 	const chunks: Buffer[] = [];
 	let totalBytes = 0;
 
@@ -348,7 +351,7 @@ async function readAttachmentBody(
 			console.warn(
 				`groupme: attachment streaming exceeded limit (${recordKey}): ${totalBytes} > ${maxBytes}`,
 			);
-			return null;
+			return "too_large";
 		}
 
 		chunks.push(Buffer.from(value));
@@ -381,7 +384,14 @@ export type AttachmentFetchOutcome =
 			blob: { buffer: Buffer; contentType: string | null; size: number };
 	  }
 	| { kind: "failed"; reason: string }
-	| { kind: "unavailable"; reason: "provider_object_unavailable" };
+	| { kind: "unavailable"; reason: AttachmentUnavailableReason };
+
+/** Causes that another try cannot change. */
+type AttachmentUnavailableReason =
+	| "attachment_link_missing"
+	| "attachment_too_large"
+	| "attachment_url_invalid"
+	| "provider_object_unavailable";
 
 const GROUPME_PROVIDER_ERROR_MAX_BYTES = 16 * 1024;
 const DECIMAL_HEADER_RE = /^\d+$/;
@@ -511,7 +521,11 @@ async function readTerminalProviderErrorCode(
 		"provider-error",
 		GROUPME_PROVIDER_ERROR_MAX_BYTES,
 	);
-	if (!body || (declaredLength !== null && body.size !== declaredLength)) {
+	if (
+		!body ||
+		body === "too_large" ||
+		(declaredLength !== null && body.size !== declaredLength)
+	) {
 		return null;
 	}
 	return parseTerminalProviderErrorCode(body.buffer.toString("utf8").trim());
@@ -559,9 +573,11 @@ function canonicalAttachmentFetchUrl(urlString: string): string {
 }
 
 /**
- * Preserve the distinction between a provider object that no longer exists
- * and a fetch that may succeed later. GroupMe's public CDN returns 403/404 for
- * unavailable objects; every other failure remains retryable/unproven.
+ * Preserve the distinction between a picture that can never be saved and a
+ * fetch that may succeed later. Final: GroupMe's public CDN answers 403/404
+ * with its terminal error code, the file is over the size limit, or the link
+ * does not point to GroupMe's picture host. Every other failure stays
+ * retryable/unproven.
  */
 export async function fetchAttachmentBlobOutcome(
 	urlString: string,
@@ -574,7 +590,7 @@ export async function fetchAttachmentBlobOutcome(
 		console.warn(
 			`groupme: attachment validation failed (${recordKey}): ${validation.reason}`,
 		);
-		return { kind: "failed", reason: "attachment_url_invalid" };
+		return { kind: "unavailable", reason: "attachment_url_invalid" };
 	}
 
 	const controller = new AbortController();
@@ -590,23 +606,18 @@ export async function fetchAttachmentBlobOutcome(
 			return classifyAttachmentHttpFailure(res, recordKey);
 		}
 
-		// Validate Content-Length header exists and is within bounds
+		// The header is optional: readAttachmentBody enforces the size limit on
+		// the bytes themselves. A header that is there must be right.
 		const contentLengthHeader = res.headers.get("content-length");
-		if (!contentLengthHeader) {
-			// eslint-disable-next-line no-console
-			console.warn(`groupme: attachment missing content-length (${recordKey})`);
-			return { kind: "failed", reason: "attachment_content_length_missing" };
-		}
-
-		if (!DECIMAL_HEADER_RE.test(contentLengthHeader)) {
-			// eslint-disable-next-line no-console
-			console.warn(
-				`groupme: attachment invalid content-length (${recordKey}): ${contentLengthHeader}`,
-			);
-			return { kind: "failed", reason: "attachment_content_length_invalid" };
-		}
-		const contentLength = Number(contentLengthHeader);
-		if (!Number.isSafeInteger(contentLength)) {
+		const contentLength =
+			contentLengthHeader === null ? null : Number(contentLengthHeader);
+		if (
+			contentLengthHeader !== null &&
+			!(
+				DECIMAL_HEADER_RE.test(contentLengthHeader) &&
+				Number.isSafeInteger(contentLength)
+			)
+		) {
 			// eslint-disable-next-line no-console
 			console.warn(
 				`groupme: attachment invalid content-length (${recordKey}): ${contentLengthHeader}`,
@@ -614,19 +625,22 @@ export async function fetchAttachmentBlobOutcome(
 			return { kind: "failed", reason: "attachment_content_length_invalid" };
 		}
 
-		if (contentLength > BLOB_MAX_BYTES) {
+		if (contentLength !== null && contentLength > BLOB_MAX_BYTES) {
 			// eslint-disable-next-line no-console
 			console.warn(
 				`groupme: attachment exceeds size limit (${recordKey}): ${contentLength} > ${BLOB_MAX_BYTES}`,
 			);
-			return { kind: "failed", reason: "attachment_too_large" };
+			return { kind: "unavailable", reason: "attachment_too_large" };
 		}
 
 		const body = await readAttachmentBody(res, recordKey);
 		if (!body) {
 			return { kind: "failed", reason: "attachment_body_unreadable" };
 		}
-		if (body.size !== contentLength) {
+		if (body === "too_large") {
+			return { kind: "unavailable", reason: "attachment_too_large" };
+		}
+		if (contentLength !== null && body.size !== contentLength) {
 			// eslint-disable-next-line no-console
 			console.warn(
 				`groupme: attachment content-length mismatch (${recordKey}): ${body.size} != ${contentLength}`,
@@ -678,12 +692,20 @@ export function convertOptionalTimestamp(
 }
 
 interface NormalizedAttachment {
+	base_reply_id?: string;
 	blob_id?: string | null;
+	file_id?: string;
 	lat?: number | null;
 	lng?: number | null;
 	name: string | null;
-	type: "image" | "file" | "location" | "emoji";
+	reply_id?: string;
+	type: GroupMeAttachment["type"];
 	url: string | null;
+}
+
+/** Whether an attachment is a picture or file whose bytes belong in storage. */
+function isSavable(att: Pick<GroupMeAttachment, "type">): boolean {
+	return att.type === "image" || att.type === "file";
 }
 
 type AttachmentRecordEmitter = (data: RecordData) => Promise<void>;
@@ -728,10 +750,12 @@ export async function normalizeOneAttachment(
 		...(att.lat && att.lng
 			? { lat: Number.parseFloat(att.lat), lng: Number.parseFloat(att.lng) }
 			: {}),
+		...(att.file_id ? { file_id: att.file_id } : {}),
+		...(att.reply_id ? { reply_id: att.reply_id } : {}),
+		...(att.base_reply_id ? { base_reply_id: att.base_reply_id } : {}),
 	};
 
-	// Attempt blob hydration for images/files with URLs
-	if (!(url && (att.type === "image" || att.type === "file"))) {
+	if (!isSavable(att)) {
 		return normalized;
 	}
 
@@ -741,7 +765,14 @@ export async function normalizeOneAttachment(
 	let hydrationStatus: HydrationStatus = "deferred";
 	let hydrationError: string | null = null;
 
-	if (uploader) {
+	if (!url) {
+		// GroupMe named a file but gave no link to it. Say so instead of
+		// dropping it: there is nothing to download now or on another try.
+		({ hydrationError, hydrationStatus } = applyBlobUploadResult({
+			kind: "unavailable",
+			reason: "attachment_link_missing",
+		}));
+	} else if (uploader) {
 		try {
 			const uploadResult = await uploader(url, contentType, recordId);
 			// Keep the exported normalization seam compatible with callers that
@@ -1101,7 +1132,7 @@ async function toDirectChatMessageRecord(
 type BlobHydrationOutcome =
 	| { kind: "failed"; reason: string }
 	| { kind: "hydrated"; blobRef: ReferenceBlobRef }
-	| { kind: "unavailable"; reason: "provider_object_unavailable" };
+	| { kind: "unavailable"; reason: AttachmentUnavailableReason };
 type BlobUploader = (
 	url: string,
 	mimeType: string,
@@ -1278,6 +1309,8 @@ interface PerConversationWalkResult {
 	 *  don't track a cursor (direct chat messages, which have no documented
 	 *  ordering to license one). */
 	newestMessageId: string | undefined;
+	/** The first new message of a forward walk: the re-read starts before it. */
+	firstNewMessageId?: string | undefined;
 	totalSeen: number;
 	/**
 	 * True when this walk RAN OUT OF SERVABLE HISTORY before reaching the
@@ -1467,6 +1500,42 @@ export function decodeGroupMessageCursors(
 	return out;
 }
 
+/**
+ * Which picture or file each attachment was saved as: attachment record id to
+ * blob id, or `null` when nothing was saved. A re-read message is rebuilt from
+ * this, so its pictures are neither downloaded again nor lost. `next` holds
+ * only what this run read, which keeps the state as small as the re-read.
+ */
+export interface SavedAttachments {
+	next: Record<string, string | null>;
+	prior: Record<string, string | null>;
+}
+
+/** Decode `state.group_messages.saved_attachments`; any other shape is empty. */
+export function openSavedAttachments(priorState?: unknown): SavedAttachments {
+	const raw = (priorState as { saved_attachments?: unknown } | null | undefined)
+		?.saved_attachments;
+	const entries =
+		raw && typeof raw === "object" && !Array.isArray(raw)
+			? Object.entries(raw).filter(
+					([, blobId]) => blobId === null || typeof blobId === "string",
+				)
+			: [];
+	return { next: {}, prior: Object.fromEntries(entries) };
+}
+
+/** The savable attachments of one message record, with their record ids. */
+function savableAttachments(
+	record: RecordData,
+): { attachment: NormalizedAttachment; id: string }[] {
+	return (record.attachments as NormalizedAttachment[])
+		.map((attachment, index) => ({
+			attachment,
+			id: attachmentRecordId(String(record.id), index, attachment.url),
+		}))
+		.filter(({ attachment }) => isSavable(attachment));
+}
+
 /** Emit every in-scope group message through the fingerprint cursor. Shared
  *  by both the forward (`after_id`) and backward (`before_id`) walks. */
 async function emitInScopeGroupMessages(
@@ -1476,6 +1545,7 @@ async function emitInScopeGroupMessages(
 	uploader: BlobUploader | undefined,
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+	saved: SavedAttachments,
 ): Promise<void> {
 	for (const msg of inScope) {
 		const record = await toGroupMessageRecord(
@@ -1484,10 +1554,83 @@ async function emitInScopeGroupMessages(
 			uploader,
 			emitAttachmentRecord,
 		);
+		for (const { attachment, id } of savableAttachments(record)) {
+			saved.next[id] = attachment.blob_id ?? null;
+		}
 		if (cursor.shouldEmit(record)) {
 			await emitRecord("group_messages", record);
 		}
 	}
+}
+
+/**
+ * Read the 100 messages before the new ones once more and emit those that
+ * changed. The forward walk never sees a stored message again, but people
+ * like a message after it was posted. One page per group and run; a like on an
+ * older message needs a full refresh. Returns the number of messages read.
+ *
+ * The new messages are already read by then, so a page that fails is only
+ * reported: the run goes on, and the next one reads this window again.
+ */
+async function rereadRecentGroupMessages(
+	token: string,
+	groupId: string,
+	firstNewMessageId: string | undefined,
+	cursor: ReturnType<typeof openFingerprintCursor>,
+	progressWithSignals: ProgressFn,
+	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+	sinceEpochSeconds: number | null,
+	saved: SavedAttachments,
+): Promise<number> {
+	let resp: GroupMessagesResponse;
+	try {
+		resp = await fetchMessagesPage(token, groupId, {
+			limit: PAGE_SIZE,
+			...(firstNewMessageId ? { before_id: firstNewMessageId } : {}),
+		});
+	} catch (error) {
+		connectorDiagnostic("groupme", "reread_failed", {
+			group_id: groupId,
+			message: error instanceof Error ? error.message : String(error),
+		});
+		await progressWithSignals(
+			"Could not check one group's recent messages for new likes. The next sync checks them again",
+			{ stream: "group_messages", phase: "reread_failed" },
+		);
+		// Which of these belong to this group is not known, so keep them all.
+		saved.next = { ...saved.prior, ...saved.next };
+		return 0;
+	}
+	const { inScope } = applySinceBoundToPage(
+		resp.messages || [],
+		sinceEpochSeconds,
+	);
+	for (const msg of inScope) {
+		const record = await toGroupMessageRecord(
+			msg,
+			groupId,
+			undefined,
+			undefined,
+		);
+		const attachments = savableAttachments(record);
+		if (attachments.some(({ id }) => saved.prior[id] === undefined)) {
+			// Stored before saved pictures were remembered. Sending the message
+			// without its blob id would erase the stored one, so leave it.
+			continue;
+		}
+		for (const { attachment, id } of attachments) {
+			const blobId = saved.prior[id] ?? null;
+			saved.next[id] = blobId;
+			if (blobId !== null) {
+				attachment.blob_id = blobId;
+			}
+		}
+		// Without its list of likes, the record would blank the stored count.
+		if (Array.isArray(msg.favorited_by) && cursor.shouldEmit(record)) {
+			await emitRecord("group_messages", record);
+		}
+	}
+	return inScope.length;
 }
 
 /**
@@ -1531,10 +1674,12 @@ async function collectGroupMessagesForwardFromCursor(
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
 	progressWithSignals: ProgressFn,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+	saved: SavedAttachments,
 ): Promise<PerConversationWalkResult> {
 	let afterId = startAfterId;
 	let totalSeen = 0;
 	let newestMessageId: string | undefined;
+	let firstNewMessageId: string | undefined;
 	let isFirstFetch = true;
 	const usedCursors = new Set<string>([startAfterId]);
 
@@ -1591,7 +1736,12 @@ async function collectGroupMessagesForwardFromCursor(
 			// coherent shape of an up-to-date incremental walk — applying the
 			// backward walk's predicate here would flag every healthy incremental
 			// run as unproven.
-			return { totalSeen, newestMessageId, unprovenBoundary: false };
+			return {
+				totalSeen,
+				newestMessageId,
+				firstNewMessageId,
+				unprovenBoundary: false,
+			};
 		}
 		if (!isAscendingByCreatedAt(messages)) {
 			// The provider violated its own documented ordering contract for this
@@ -1616,11 +1766,18 @@ async function collectGroupMessagesForwardFromCursor(
 			uploader,
 			emitAttachmentRecord,
 			emitRecord,
+			saved,
 		);
+		firstNewMessageId ??= messages[0]?.id;
 		newestMessageId = messages.at(-1)?.id ?? newestMessageId;
 
 		if (messages.length < PAGE_SIZE) {
-			return { totalSeen, newestMessageId, unprovenBoundary: false };
+			return {
+				totalSeen,
+				newestMessageId,
+				firstNewMessageId,
+				unprovenBoundary: false,
+			};
 		}
 
 		const nextAfterId = messages.at(-1)?.id;
@@ -1676,6 +1833,7 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 	progressWithSignals: ProgressFn,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null,
+	saved: SavedAttachments,
 ): Promise<PerConversationWalkResult> {
 	let beforeId: string | undefined;
 	let totalSeen = 0;
@@ -1748,6 +1906,7 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 			uploader,
 			emitAttachmentRecord,
 			emitRecord,
+			saved,
 		);
 
 		if (
@@ -1802,12 +1961,12 @@ export interface CollectionOutcome {
  * `hydrationStatus` then places it in exactly one outcome bucket:
  *   - `hydrated` -> `hydratedKeys` (the numerator: blob bytes actually
  *     committed to storage).
- *   - `unavailable` -> `unavailableKeys`: the public provider CDN returned a
- *     bounded, recognized terminal-object error. Metadata stays retained and
- *     the key is reported as an explicit optional skip.
+ *   - `unavailable` -> `unavailableKeys`: another try cannot save it (see
+ *     `AttachmentUnavailableReason`). Metadata stays retained and the key is
+ *     reported as an explicit optional skip.
  *   - `deferred` or `failed` -> neither bucket. Missing runtime support,
- *     validation failures, transient HTTP failures, and upload failures stay
- *     uncovered because another run may still acquire the bytes.
+ *     transient HTTP failures, and upload failures stay uncovered because
+ *     another run may still acquire the bytes.
  *
  * A `failed` hydration remains uncovered. Its parent-bound DETAIL_COVERAGE
  * report then withholds that parent's cursor, so the next run re-enumerates the
@@ -2420,10 +2579,11 @@ async function collectOneGroupMessages(
 	progressWithSignals: ProgressFn,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null,
+	saved: SavedAttachments,
 ): Promise<PerConversationWalkResult> {
 	if (priorCursor !== undefined && !bypassCursor) {
 		try {
-			return await collectGroupMessagesForwardFromCursor(
+			const walk = await collectGroupMessagesForwardFromCursor(
 				token,
 				group,
 				priorCursor,
@@ -2432,7 +2592,19 @@ async function collectOneGroupMessages(
 				emitAttachmentRecord,
 				progressWithSignals,
 				emitRecord,
+				saved,
 			);
+			const reread = await rereadRecentGroupMessages(
+				token,
+				group.id,
+				walk.firstNewMessageId,
+				cursor,
+				progressWithSignals,
+				emitRecord,
+				sinceEpochSeconds,
+				saved,
+			);
+			return { ...walk, totalSeen: walk.totalSeen + reread };
 		} catch (error) {
 			if (!(error instanceof InvalidResumeCursorError)) {
 				throw error;
@@ -2464,6 +2636,7 @@ async function collectOneGroupMessages(
 		progressWithSignals,
 		emitRecord,
 		sinceEpochSeconds,
+		saved,
 	);
 }
 
@@ -2608,6 +2781,7 @@ export async function collectGroupMessages(
 	priorCursors: GroupMessageCursors = {},
 	collectionMode: "full_refresh" | "incremental" = "incremental",
 	reportStreamFailure?: CollectContext["reportStreamFailure"],
+	saved: SavedAttachments = openSavedAttachments(),
 ): Promise<GroupMessagesCollectionOutcome> {
 	await progressWithSignals("Fetching GroupMe group messages", {
 		stream: "group_messages",
@@ -2654,6 +2828,7 @@ export async function collectGroupMessages(
 					progressWithSignals,
 					emitRecord,
 					sinceEpochSeconds,
+					saved,
 				);
 				considered += groupResult.totalSeen;
 				// The provider count describes the group's WHOLE history, so it can
@@ -2792,6 +2967,7 @@ export async function collect(
 		);
 	}
 	let groupMessagesOutcome: GroupMessagesCollectionOutcome | undefined;
+	const savedAttachments = openSavedAttachments(state.group_messages);
 	if (requested.has("group_messages")) {
 		groupMessagesOutcome = await collectGroupMessages(
 			token,
@@ -2804,6 +2980,7 @@ export async function collect(
 			decodeGroupMessageCursors(state.group_messages),
 			effectiveCollectionMode,
 			reportStreamFailure,
+			savedAttachments,
 		);
 		await emitGroupMessageAnchorEvidence(emit, groupMessagesOutcome);
 	}
@@ -2862,6 +3039,7 @@ export async function collect(
 			cursor: {
 				fingerprints: groupMessageCursor.toState(),
 				cursors: groupMessagesOutcome.nextCursors,
+				saved_attachments: savedAttachments.next,
 			},
 		});
 		await emit(
@@ -3000,9 +3178,9 @@ if (isMainModule(import.meta.url)) {
 /**
  * DESIGN NOTE (scope closed vs. not): this fix closes exact FORWARD
  * incrementality for group_messages (no more repeated full-history
- * rescans). It does NOT close automatic repair of an old message's mutable
- * field (favorited_by/like_count) once that message has fallen behind the
- * resume cursor — hence `mutable_state` in the manifest, not
+ * rescans), and every run re-reads the 100 messages before the new ones. It
+ * does NOT close automatic repair of an older message's mutable field
+ * (favorited_by/like_count) — hence `mutable_state` in the manifest, not
  * `immutable_log`. That repair currently requires an explicit
  * `collection_mode: "full_refresh"`; no periodic/automatic trigger for it
  * exists anywhere in this system today (verified against RI's START-build
