@@ -40,8 +40,10 @@ async function runImport(
 	importRoot: string,
 	streams: readonly string[] = ["timeline_points"],
 	state: Record<string, unknown> = {},
+	since?: string,
 ): Promise<EmittedMessage[]> {
-	return (await runImportWithStderr(importRoot, streams, state)).messages;
+	return (await runImportWithStderr(importRoot, streams, state, since))
+		.messages;
 }
 
 const progressTexts = (messages: readonly EmittedMessage[]): string[] =>
@@ -78,6 +80,7 @@ async function runImportWithStderr(
 	importRoot: string,
 	streams: readonly string[] = ["timeline_points"],
 	state: Record<string, unknown> = {},
+	since?: string,
 ): Promise<{ messages: EmittedMessage[]; stderr: string }> {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -89,7 +92,12 @@ async function runImportWithStderr(
 			RS_URL: "",
 		},
 		start: {
-			scope: { streams: streams.map((name) => ({ name })) },
+			scope: {
+				streams: streams.map((name) => ({
+					name,
+					...(since ? { time_range: { since } } : {}),
+				})),
+			},
 			state,
 			type: "START",
 		},
@@ -259,6 +267,54 @@ test("one entry without a time or place doesn't make the next import send everyt
 		assert.equal(recordCount(second, "timeline_points"), 0);
 		assert.equal(recordCount(second, "timeline_segments"), 0);
 		assert.equal(coverageFor(second, "timeline_points").considered, 3);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("removing the start date brings in the older records of a file that is already imported", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-gm-start-date-"));
+	const both = ["timeline_points", "timeline_segments"];
+	const years = ["2018", "2020", "2024"];
+	try {
+		await writeFile(
+			join(importRoot, "Records.json"),
+			JSON.stringify({
+				locations: years.map((year) => ({
+					timestamp: `${year}-06-05T13:00:00.000Z`,
+					latitudeE7: 377_749_000,
+					longitudeE7: -1_224_194_000,
+				})),
+			}),
+		);
+		await writeFile(
+			join(importRoot, "Timeline.json"),
+			JSON.stringify({
+				semanticSegments: years.map((year) => ({
+					activity: { activityType: "WALKING" },
+					duration: { startTimestamp: `${year}-06-05T13:00:00.000Z` },
+				})),
+			}),
+		);
+		const since = "2023-01-01T00:00:00.000Z";
+		const limited = await runImport(importRoot, both, {}, since);
+		const limitedAgain = await runImport(
+			importRoot,
+			both,
+			savedByServer(limited),
+			since,
+		);
+		const all = await runImport(importRoot, both, savedByServer(limitedAgain));
+		const allAgain = await runImport(importRoot, both, savedByServer(all));
+		for (const stream of both) {
+			assert.deepEqual(
+				[limited, limitedAgain, all, allAgain].map((run) =>
+					recordCount(run, stream),
+				),
+				[1, 0, 3, 0],
+				stream,
+			);
+		}
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}

@@ -684,6 +684,29 @@ async function loadExports(
 	return summary;
 }
 
+function startDate(ctx: CollectContext, stream: string): string | undefined {
+	return ctx.requested.get(stream)?.time_range?.since;
+}
+
+/**
+ * The saved positions that still hold. A position is the last time seen in the
+ * files, also when the run left out records before the chosen start date. With
+ * another start date, or none, it would hide those records for good, so the
+ * files are read in full once; stable record ids absorb what is sent again.
+ */
+function savedPositions(ctx: CollectContext): GoogleMapsState {
+	const saved = ctx.state as GoogleMapsState;
+	const { timeline_points: points, timeline_segments: segments } = saved;
+	return {
+		...(points && points.start_date === startDate(ctx, "timeline_points")
+			? { timeline_points: points }
+			: {}),
+		...(segments && segments.start_date === startDate(ctx, "timeline_segments")
+			? { timeline_segments: segments }
+			: {}),
+	};
+}
+
 /**
  * The saved position and the counts of one stream, for the files in the folder.
  *
@@ -703,7 +726,11 @@ async function finishStream(
 	covered: number,
 	unaccounted: number,
 ): Promise<void> {
-	await ctx.emit({ type: "STATE", stream, cursor });
+	await ctx.emit({
+		type: "STATE",
+		stream,
+		cursor: { ...cursor, start_date: startDate(ctx, stream) },
+	});
 	const considered = covered + unaccounted;
 	if (unaccounted > 0) {
 		await ctx.progress(
@@ -783,10 +810,9 @@ runConnector({
 		const importDir =
 			process.env.GOOGLE_MAPS_TIMELINE_DIR ||
 			join(homedir(), ".pdpp/imports/google_maps");
-		const typedState = ctx.state as GoogleMapsState;
 		const requestedPoints = ctx.requested.has("timeline_points");
 		const requestedSegments = ctx.requested.has("timeline_segments");
-		const summary = await loadExports(ctx, importDir, typedState);
+		const summary = await loadExports(ctx, importDir, savedPositions(ctx));
 
 		if (requestedPoints && summary.complete && summary.pointCount === 0) {
 			await ctx.emit({
