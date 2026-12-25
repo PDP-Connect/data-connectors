@@ -14847,7 +14847,7 @@
 				"reason_display_messages": {
 					"bot_challenge": "Goodreads wants to check that a person is there. Open Goodreads in the connector's browser, pass the check, then run collection again.",
 					"collection_interrupted": "Goodreads stopped answering, or your account changed while it was being read. Run collection again.",
-					"goodreads_read_deferred": "There was more to read than one run has time for. The next run continues where this one stopped.",
+					"goodreads_read_deferred": "Goodreads ended this run early, or there was more to read than one run has time for. The next run continues where this one stopped.",
 					"goodreads_session_missing": "Goodreads is not signed in. Run collection again and sign in, with Keep me signed in ticked.",
 					"highlights_book_unreadable": "The highlights and notes of one book could not be read. Those of the other books were saved. The next run tries this book again.",
 					"listing_incomplete": "Your reading summary was not saved, because your whole library could not be read. Run collection again.",
@@ -16424,7 +16424,6 @@
 					"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
 					"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
 					"photo_file_read_incomplete": "Some photos or videos could not be read. Retry to import them.",
-					"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 					"photos_not_found": "We couldn't find your Google Photos export",
 					"records_not_found": "We didn't find any records to import",
 					"timeline_kept_on_device": "Your Google Timeline is kept on your phone, so this Takeout export has no location history"
