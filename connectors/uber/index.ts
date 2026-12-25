@@ -553,7 +553,12 @@ export async function fetchAllActivities(
 			if (token == null) return false;
 			headNextToken = token;
 			seenContinuations.add(token);
-			nextPageToken = startToken;
+			// Without a trip the last sync read, new trips fill the whole page and
+			// may go on below it. Walk down from here, so none is jumped over.
+			nextPageToken =
+				skipHeadIds && pageIds.some((id) => skipHeadIds.has(id))
+					? startToken
+					: token;
 			await delay(PAGE_DELAY_MS);
 			return true;
 		}

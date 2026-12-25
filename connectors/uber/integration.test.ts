@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	collectAllStreams,
@@ -1369,7 +1370,11 @@ test("an Uber receipts-only budget stop saves an in-scope continuation", async (
 });
 
 test("seven Uber trips over a budget of three are complete after several syncs, with their receipts", async () => {
-	const pages = [["t1", "t2", "t3"], ["t4", "t5"], ["t6", "t7"]];
+	const pages = [
+		["t1", "t2", "t3"],
+		["t4", "t5"],
+		["t6", "t7"],
+	];
 	let elapsed = 0;
 	const fetchPath: UberPageFetch = async (name, _query, vars) => {
 		if (name === "Activities") {
@@ -1427,6 +1432,54 @@ test("seven Uber trips over a budget of three are complete after several syncs, 
 	assert.equal(new Set(got.receipts).size, pages.flat().length);
 });
 
+test("over several syncs: more new Uber trips than one page holds are all copied before the walk ends", async () => {
+	// Five trips a page, as Uber sends them; a page token is the last trip of the page.
+	let trips = Array.from({ length: 12 }, (_, i) => `old-${i}`);
+	let elapsed = 0;
+	const fetchPath: UberPageFetch = async (name, _query, vars) => {
+		if (name === "Activities") {
+			const from = vars.nextPageToken
+				? trips.indexOf(String(vars.nextPageToken)) + 1
+				: 0;
+			const page = trips.slice(from, from + 5);
+			return {
+				status: 200,
+				body: activitiesBody(
+					page.map((uuid) => ({ uuid })),
+					from + 5 < trips.length ? page.at(-1) : undefined,
+				),
+			};
+		}
+		elapsed += 10;
+		return { status: 200, body: getTripBody({ status: "COMPLETED" }) };
+	};
+	const got = new Set<string>();
+	let state: Record<string, unknown> = {};
+	let runs = 0;
+	for (let more = true; more; runs += 1) {
+		assert.ok(runs < 12, "the walk does not end");
+		elapsed = 0;
+		const run = makeCtx(["trips"]);
+		await collectAllStreams(
+			{ ...run.ctx, state },
+			fetchPath,
+			NO_DELAY,
+			new RunBudget({ maxWallClockMs: 60, now: () => elapsed }),
+		);
+		for (const { data } of run.emitted) got.add(String(data.id));
+		more = run.messages.some((m) => m.type === "SKIP_RESULT");
+		state = savedState("uber", {
+			messages: run.messages,
+			prior: state,
+			requested: ["trips"],
+		});
+		if (runs === 0)
+			trips = [...Array.from({ length: 8 }, (_, i) => `new-${i}`), ...trips];
+	}
+	assert.ok(runs > 2);
+	assert.deepEqual([...got].sort(), [...trips].sort());
+});
+
 test("an Uber budget stop beside a failed trip is a plain skip and saves no position", async () => {
 	let elapsed = 0;
 	const fetchPath: UberPageFetch = async (name, _query, vars) => {
@@ -1469,7 +1522,9 @@ test("an Uber sync reads the head first, and a rejected saved token continues fr
 			return {
 				status: 200,
 				body: activitiesBody(
-					[{ uuid: rejectSaved ? "newest" : "newer" }],
+					rejectSaved
+						? [{ uuid: "newest" }, { uuid: "newer" }]
+						: [{ uuid: "newer" }],
 					rejectSaved ? "token-fresh" : "token-a",
 				),
 			};
