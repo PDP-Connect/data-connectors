@@ -44,19 +44,26 @@ import {
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import {
+	attachmentNamesIn,
+	type ChatEvidence,
+	DATE_ORDER_UNKNOWN,
+	type DateOrder,
 	extractWhatsAppChatArtifactFromFile,
+	isDateOrder,
 	looksLikeWhatsAppChatExport,
 	mintChatId,
 	nowIso,
 	type ParsedWhatsAppAttachment,
 	type ParsedWhatsAppMessage,
+	type SampledMessage,
+	type SavedChats,
 	sampleUniform,
 	scanWhatsAppChatIdentity,
 	scanWhatsAppChatIdentityStream,
-	splitWhatsAppChatLines,
 	streamWhatsAppChatMessagesAsync,
 	type WhatsAppChatSummary,
 	WhatsAppMessageLimitExceededError,
+	WhatsAppSeveralChatsError,
 	WhatsAppZipPolicyRejection,
 	ZIP_EXT_RE,
 } from "./parsers.ts";
@@ -80,8 +87,6 @@ interface WhatsAppCursors {
 	messages: FingerprintCursor;
 }
 const SUPPORTED_EXPORT_EXTENSIONS = [".txt", ".zip"] as const;
-const MAX_DISCOVERY_DEPTH = 3;
-const MAX_DISCOVERY_ENTRIES = 10_000;
 const MESSAGE_PROGRESS_INTERVAL = 500;
 const ATTACHMENT_PROGRESS_INTERVAL = 25;
 const STREAM_PRIORITY = ["chats", "messages", "attachments"] as const;
@@ -125,6 +130,9 @@ function contentTypeForFileName(fileName: string): string {
 	if (lower.endsWith(".pdf")) {
 		return "application/pdf";
 	}
+	if (lower.endsWith(".txt")) {
+		return "text/plain";
+	}
 	return "application/octet-stream";
 }
 
@@ -158,33 +166,133 @@ function uploadBlob(args: {
 	});
 }
 
+// Iterative walk with no depth or entry-count cut: an export deep in a
+// large folder tree is found, never silently skipped. Sequential readdir
+// awaits (sequential file reads only); symlinked directories are not
+// followed (Dirent.isDirectory() is false for them), so cycles cannot
+// loop the walk. An unreadable directory throws, as before -- loud, not
+// a silent gap -- so no bound remains that would need a reported skip.
 async function discoverExportFiles(importDir: string): Promise<string[]> {
 	const found: string[] = [];
-	let visited = 0;
-	async function walk(dir: string, depth: number): Promise<void> {
-		if (depth > MAX_DISCOVERY_DEPTH || visited >= MAX_DISCOVERY_ENTRIES) {
-			return;
-		}
+	const stack: string[] = [importDir];
+	while (stack.length > 0) {
+		const dir = stack.pop() as string;
 		const entries = await readdir(dir, { withFileTypes: true });
 		for (const entry of entries) {
-			visited += 1;
-			if (visited > MAX_DISCOVERY_ENTRIES) {
-				return;
-			}
 			const path = join(dir, entry.name);
 			if (entry.isDirectory()) {
-				await walk(path, depth + 1);
+				stack.push(path);
 			} else if (entry.isFile() && isSupportedExportFile(entry.name)) {
 				found.push(path);
 			}
 		}
 	}
-	await walk(importDir, 0);
 	return [...new Set(found)].sort();
 }
 
+/** One chat, as all its exports of this run together show it. */
+type ChatOverview = Pick<
+	WhatsAppChatSummary,
+	| "chatId"
+	| "firstSentAt"
+	| "lastSentAt"
+	| "messageCount"
+	| "participants"
+	| "title"
+>;
+
+/** An old and a new export may lie side by side. The fuller one speaks for the
+ *  chat, but no export hides what another one shows. */
+function overviewOfBoth(a: ChatOverview, b: ChatOverview): ChatOverview {
+	const [fuller, other] = b.messageCount > a.messageCount ? [b, a] : [a, b];
+	const times = [a, b]
+		.flatMap(({ firstSentAt, lastSentAt }) => [firstSentAt, lastSentAt])
+		.filter((time) => time !== null)
+		.sort();
+	return {
+		...fuller,
+		firstSentAt: times[0] ?? null,
+		lastSentAt: times.at(-1) ?? null,
+		participants: [...new Set([...fuller.participants, ...other.participants])],
+	};
+}
+
+/**
+ * Stored records that messages of this run replace. An old and a new export of
+ * one chat can disagree about such a record, so this is settled only once every
+ * file was read.
+ */
+class ReplacedRecords {
+	private readonly kept = new Set<string>();
+	private readonly replaced = new Map<string, string>();
+	private readonly partsOfLastMessages = new Map<string, string>();
+	private readonly replacedByThisFile = new Map<string, string>();
+	/** The records that the messages since the last `startsStored` replace. They
+	 *  go only when each of those messages has a record: a stored message may
+	 *  hold the text of all of them. */
+	private readonly replacedByThese = new Map<string, string>();
+	private readonly partsOfThisLastMessage = new Map<string, string>();
+	private allOfTheseStored = true;
+
+	/** `stored`: the record is usable and this sync may send it. */
+	message(id: string, startsStored: boolean, stored: boolean): void {
+		if (startsStored) this.settleThese();
+		this.allOfTheseStored &&= stored;
+		// A file can have a message again that it replaced further up.
+		this.kept.add(id);
+		this.replacedByThisFile.delete(id);
+		this.replacedByThese.delete(id);
+	}
+
+	replace(id: string, sentAt: string, inLastMessage: boolean): void {
+		const ids = inLastMessage
+			? this.partsOfThisLastMessage
+			: this.replacedByThese;
+		ids.set(id, sentAt);
+	}
+
+	private settleThese(): void {
+		if (this.allOfTheseStored) {
+			for (const [id, sentAt] of this.replacedByThese) {
+				this.replacedByThisFile.set(id, sentAt);
+			}
+		}
+		this.replacedByThese.clear();
+		this.allOfTheseStored = true;
+	}
+
+	endFile(): void {
+		// The last message of the file is one of these.
+		const lastStored = this.allOfTheseStored;
+		this.settleThese();
+		if (lastStored) {
+			for (const [id, sentAt] of this.partsOfThisLastMessage) {
+				this.partsOfLastMessages.set(id, sentAt);
+			}
+		}
+		this.partsOfThisLastMessage.clear();
+		for (const [id, sentAt] of this.replacedByThisFile) {
+			this.replaced.set(id, sentAt);
+		}
+		this.replacedByThisFile.clear();
+	}
+
+	/** Ids and times. What stands in the last message of a file can be a message
+	 *  of its own in another file: an export that goes on shows it, or the same
+	 *  words were sent twice. So it goes only when every file was read and none
+	 *  has it. */
+	settle(everyFileRead: boolean): ReadonlyMap<string, string> {
+		if (everyFileRead) {
+			for (const [id, sentAt] of this.partsOfLastMessages) {
+				if (!this.kept.has(id)) this.replaced.set(id, sentAt);
+			}
+		}
+		return this.replaced;
+	}
+}
+
 async function emitChatRecord(
-	summary: WhatsAppChatSummary,
+	summary: ChatOverview,
 	chatsCursor: FingerprintCursor,
 	emitRecord: EmitRecord,
 ): Promise<void> {
@@ -202,43 +310,37 @@ async function emitChatRecord(
 }
 
 /**
- * Attachment records need to link back to the message that referenced them
- * (see findAttachmentMessageId's prior array-scan design) -- but a message
- * corpus is no longer materialized. Instead this index is built INLINE
- * during the same pass-2 message stream that emits message records: for
- * every message flagged has_attachment (a small subset of a real chat, not
- * every message), check it against the small list of attachment filenames
- * this export actually has and record the match. Bounded by
- * attachment-mentioning-message-count x attachment-count, not by total
- * message count.
+ * Links attachment records back to the message that referenced them. Built
+ * INLINE during the same pass-2 message stream that emits message records, so
+ * no message corpus is materialized: a message names at most one file in each
+ * of the two shapes WhatsApp writes, and only a name this export really has
+ * counts.
  */
 class AttachmentMessageLinkIndex {
-	private readonly byFilenameLower = new Map<string, string>();
-	private readonly attachmentFilenamesLower: string[];
+	private readonly messageIds = new Map<string, string | null>();
 
 	constructor(attachments: readonly ParsedWhatsAppAttachment[]) {
-		this.attachmentFilenamesLower = attachments.map((a) =>
-			a.filename.toLowerCase(),
-		);
+		for (const { filename } of attachments) {
+			this.messageIds.set(filename.toLowerCase(), null);
+		}
 	}
 
-	observe(message: ParsedWhatsAppMessage): void {
-		if (!message.has_attachment || this.attachmentFilenamesLower.length === 0) {
-			return;
+	/** Whether the message carries one of this export's files. */
+	observe(message: ParsedWhatsAppMessage): boolean {
+		if (this.messageIds.size === 0) {
+			return false;
 		}
-		const contentLower = message.content.toLowerCase();
-		for (const filenameLower of this.attachmentFilenamesLower) {
-			if (
-				!this.byFilenameLower.has(filenameLower) &&
-				contentLower.includes(filenameLower)
-			) {
-				this.byFilenameLower.set(filenameLower, message.id);
-			}
+		const names = attachmentNamesIn(message.content)
+			.map((name) => name.toLowerCase())
+			.filter((name) => this.messageIds.has(name));
+		for (const name of names) {
+			this.messageIds.set(name, this.messageIds.get(name) ?? message.id);
 		}
+		return names.length > 0;
 	}
 
 	messageIdFor(filename: string): string | null {
-		return this.byFilenameLower.get(filename.toLowerCase()) ?? null;
+		return this.messageIds.get(filename.toLowerCase()) ?? null;
 	}
 }
 
@@ -256,10 +358,13 @@ interface MessageStreamSummary {
  */
 async function emitMessageRecords(
 	chatId: string,
+	dateOrder: DateOrder,
 	lines: AsyncIterable<string> | Iterable<string>,
 	attachments: readonly ParsedWhatsAppAttachment[],
 	requestMessages: boolean,
 	messagesCursor: FingerprintCursor,
+	replacedRecords: ReplacedRecords,
+	isRecordSelected: CollectContext["isRecordSelected"],
 	emitRecord: EmitRecord,
 	progress: EmitProgress,
 	exportOrdinal: number,
@@ -269,34 +374,54 @@ async function emitMessageRecords(
 	let processed = 0;
 	const attachmentLinkIndex = new AttachmentMessageLinkIndex(attachments);
 
-	await streamWhatsAppChatMessagesAsync(lines, chatId, async (m) => {
-		attachmentLinkIndex.observe(m);
-		processed += 1;
-		if (requestMessages) {
-			const record = {
-				id: m.id,
-				chat_id: chatId,
-				author: m.author,
-				content: m.content,
-				has_attachment: !!m.has_attachment,
-				sent_at: m.sent_at,
-			};
-			if (messagesCursor.shouldEmit(record)) {
-				await emitRecord("messages", record);
-				emitted += 1;
+	await streamWhatsAppChatMessagesAsync(
+		lines,
+		chatId,
+		dateOrder,
+		async (step) => {
+			if (step.kind === "replaced") {
+				if (requestMessages) {
+					const { id, sent_at } = step.message;
+					replacedRecords.replace(id, sent_at, step.inLastMessage);
+				}
+				return;
 			}
-		}
-		if (processed % MESSAGE_PROGRESS_INTERVAL === 0) {
-			await progress(
-				`Processed ${processed} WhatsApp messages from export ${exportOrdinal} of ${exportTotal}.`,
-				{
-					count: processed,
-					stream: "messages",
-					total: processed,
-				},
-			);
-		}
-	});
+			const m = step.message;
+			const carriesFile = attachmentLinkIndex.observe(m);
+			processed += 1;
+			if (requestMessages) {
+				const record = {
+					id: m.id,
+					chat_id: chatId,
+					author: m.author,
+					content: m.content,
+					has_attachment: carriesFile || !!m.has_attachment,
+					sent_at: m.sent_at,
+				};
+				replacedRecords.message(
+					m.id,
+					step.startsStored,
+					validateRecord("messages", record).ok &&
+						(isRecordSelected?.("messages", record) ?? true),
+				);
+				if (messagesCursor.shouldEmit(record)) {
+					await emitRecord("messages", record);
+					emitted += 1;
+				}
+			}
+			if (processed % MESSAGE_PROGRESS_INTERVAL === 0) {
+				await progress(
+					`Processed ${processed} WhatsApp messages from export ${exportOrdinal} of ${exportTotal}.`,
+					{
+						count: processed,
+						stream: "messages",
+						total: processed,
+					},
+				);
+			}
+		},
+	);
+	replacedRecords.endFile();
 
 	// Streaming means the TOTAL message count is only known once the stream
 	// ends (unlike the old array-based design, which knew it upfront) -- a
@@ -322,8 +447,8 @@ async function emitMessageRecords(
  * `linesForPass` returns a FRESH line source each call -- pass 1
  * (identity scan) and pass 2 (message emission) each call it once, so
  * neither pass depends on the other having buffered anything. For the zip
- * path this just re-splits the already-in-memory (MAX_CHAT_TEXT_BYTES-
- * bounded) chat text; for the .txt path it opens a fresh
+ * path this decodes the chat entry line by line in chunks (no size gate);
+ * for the .txt path it opens a fresh
  * createReadStream/readline pair over the file.
  */
 interface ParsedExportSource {
@@ -331,8 +456,7 @@ interface ParsedExportSource {
 	/** Caller MUST call this once done consuming `attachments` (each
 	 *  attachment's `data()` reads lazily from the underlying fd — closing it
 	 *  before every attachment has been read would make those data() calls
-	 *  fail). Safe to call even if no attachments were ever read; a no-op for
-	 *  the .txt path, which never keeps an fd open across the return. */
+	 *  fail). Safe to call even if no attachments were ever read. */
 	closeSource: () => void;
 	fileTitle: string;
 	linesForPass: () => AsyncIterable<string> | Iterable<string>;
@@ -342,8 +466,9 @@ interface ParsedExportSource {
  * Zip path: the archive is read via a file descriptor and
  * extractWhatsAppChatArtifactFromFile (bounded-zip-archive.ts's file-backed
  * reader) -- the archive's bytes are never buffered whole. The chat .txt
- * entry found inside is bounded to MAX_CHAT_TEXT_BYTES (parsers.ts) before
- * being materialized as one string; media attachments are returned lazily
+ * entry found inside is decoded line by line in chunks (parsers.ts), so
+ * a very large chat imports instead of being skipped; media attachments
+ * are returned lazily
  * (data() per entry, read one at a time during emission -- see
  * emitAttachmentRecords) and never held all at once.
  *
@@ -367,8 +492,18 @@ async function parseZipExportFile(
 	const closeSource = () => closeSync(fd);
 	let artifact: ReturnType<typeof extractWhatsAppChatArtifactFromFile>;
 	try {
-		artifact = extractWhatsAppChatArtifactFromFile(fd, fileSize);
+		artifact = extractWhatsAppChatArtifactFromFile(fileName, fd, fileSize);
 	} catch (err) {
+		if (err instanceof WhatsAppSeveralChatsError) {
+			closeSource();
+			await emit({
+				message: `Skipped WhatsApp export ${exportOrdinal} of ${exportTotal}: ${err.message}`,
+				reason: "several_chats_in_export",
+				stream: skipStream,
+				type: "SKIP_RESULT",
+			});
+			return { closeSource: () => undefined, source: null };
+		}
 		if (err instanceof WhatsAppZipPolicyRejection) {
 			closeSource();
 			await emit({
@@ -398,7 +533,7 @@ async function parseZipExportFile(
 			attachments: artifact.mediaFiles,
 			closeSource,
 			fileTitle: artifact.chatFileName,
-			linesForPass: () => splitWhatsAppChatLines(artifact.text),
+			linesForPass: () => artifact.chatLines(),
 		},
 	};
 }
@@ -448,9 +583,9 @@ function txtFileIdentitySnapshot(fd: number): TxtFileIdentity {
 }
 
 class TxtArtifactChangedError extends Error {
-	constructor(fileName: string) {
+	constructor() {
 		super(
-			`WhatsApp export "${basename(fileName)}" changed on disk between the identity scan and message emission passes; refusing to emit against inconsistent content.`,
+			`A WhatsApp export changed on disk between the identity scan and message emission passes; refusing to emit against inconsistent content.`,
 		);
 		this.name = "TxtArtifactChangedError";
 	}
@@ -511,7 +646,10 @@ function testOnlyTxtToctouBarrier(): void {
  * residual the fd pin alone does not close, since fstat on an already-open
  * fd still reflects a concurrent write to that same file.
  */
-async function parseTxtExportFile(fileName: string): Promise<TxtParseOutcome> {
+async function parseTxtExportFile(
+	fileName: string,
+	savedChats: SavedChats,
+): Promise<TxtParseOutcome> {
 	if (statSync(fileName).size === 0) {
 		return { kind: "empty" };
 	}
@@ -531,7 +669,8 @@ async function parseTxtExportFile(fileName: string): Promise<TxtParseOutcome> {
 	try {
 		const summary = await scanWhatsAppChatIdentityStream(
 			basename(fileName),
-			sniffedLines(pinnedFdLines(fd)),
+			() => sniffedLines(pinnedFdLines(fd)),
+			savedChats,
 		);
 		if (!sawExportShapedLine || summary.messageCount === 0) {
 			closeSource();
@@ -551,7 +690,7 @@ async function parseTxtExportFile(fileName: string): Promise<TxtParseOutcome> {
 						current.size !== identitySnapshot.size ||
 						current.mtimeMs !== identitySnapshot.mtimeMs
 					) {
-						throw new TxtArtifactChangedError(fileName);
+						throw new TxtArtifactChangedError();
 					}
 					return pinnedFdLines(fd);
 				},
@@ -567,9 +706,48 @@ async function parseTxtExportFile(fileName: string): Promise<TxtParseOutcome> {
 	}
 }
 
+/** A chat summary whose dates can be read. */
+type DatedChatSummary = WhatsAppChatSummary & { dateOrder: DateOrder };
+
+function hasDateOrder(
+	summary: WhatsAppChatSummary,
+): summary is DatedChatSummary {
+	return summary.dateOrder !== null;
+}
+
 interface ParseExportOutcome {
 	closeSource: () => void;
-	result: { source: ParsedExportSource; summary: WhatsAppChatSummary } | null;
+	result: { source: ParsedExportSource; summary: DatedChatSummary } | null;
+	/** Set when the file was read but its dates have two readings: what it
+	 *  holds is known and counted, and only the person can settle it. */
+	undated?: { attachments: number; messages: number };
+}
+
+async function finishParseExport(
+	source: ParsedExportSource,
+	summary: WhatsAppChatSummary,
+	emit: EmitEvent,
+	exportOrdinal: number,
+	exportTotal: number,
+	skipStream: string,
+): Promise<ParseExportOutcome> {
+	if (hasDateOrder(summary)) {
+		return { closeSource: source.closeSource, result: { source, summary } };
+	}
+	source.closeSource();
+	const skipped = await skipParseExport(
+		emit,
+		`Skipped WhatsApp export ${exportOrdinal} of ${exportTotal}: ${DATE_ORDER_UNKNOWN}`,
+		"date_order_unknown",
+		skipStream,
+	);
+	return {
+		...skipped,
+		undated: {
+			attachments: source.attachments.length,
+			messages: summary.messageCount + summary.unreadLineCount,
+		},
+	};
 }
 
 async function skipParseExport(
@@ -589,6 +767,7 @@ async function parseZipExportOutcome(
 	exportOrdinal: number,
 	exportTotal: number,
 	skipStream: string,
+	savedChats: SavedChats,
 ): Promise<ParseExportOutcome> {
 	const zipResult = await parseZipExportFile(
 		fileName,
@@ -600,6 +779,7 @@ async function parseZipExportOutcome(
 	if (!zipResult.source) {
 		return { closeSource: zipResult.closeSource, result: null };
 	}
+	const { fileTitle, linesForPass } = zipResult.source;
 	// The zip path's identity scan runs over the already-bounded,
 	// already-in-memory chat text (see parseZipExportFile) -- cheap to
 	// re-split for pass 1 here, since it never re-reads the archive.
@@ -609,8 +789,9 @@ async function parseZipExportOutcome(
 	let summary: WhatsAppChatSummary;
 	try {
 		summary = scanWhatsAppChatIdentity(
-			zipResult.source.fileTitle,
-			zipResult.source.linesForPass() as Iterable<string>,
+			fileTitle,
+			linesForPass as () => Iterable<string>,
+			savedChats,
 		);
 	} catch (err) {
 		zipResult.closeSource();
@@ -633,10 +814,14 @@ async function parseZipExportOutcome(
 			skipStream,
 		);
 	}
-	return {
-		closeSource: zipResult.closeSource,
-		result: { source: zipResult.source, summary },
-	};
+	return finishParseExport(
+		zipResult.source,
+		summary,
+		emit,
+		exportOrdinal,
+		exportTotal,
+		skipStream,
+	);
 }
 
 async function parseTxtExportOutcome(
@@ -645,8 +830,9 @@ async function parseTxtExportOutcome(
 	exportOrdinal: number,
 	exportTotal: number,
 	skipStream: string,
+	savedChats: SavedChats,
 ): Promise<ParseExportOutcome> {
-	const txtOutcome = await parseTxtExportFile(fileName);
+	const txtOutcome = await parseTxtExportFile(fileName, savedChats);
 	const noopClose = () => undefined;
 	if (txtOutcome.kind === "empty") {
 		return skipParseExport(
@@ -675,18 +861,20 @@ async function parseTxtExportOutcome(
 			noopClose,
 		);
 	}
-	return {
-		closeSource: noopClose,
-		result: { source: txtOutcome.source, summary: txtOutcome.summary },
-	};
+	return finishParseExport(
+		txtOutcome.source,
+		txtOutcome.summary,
+		emit,
+		exportOrdinal,
+		exportTotal,
+		skipStream,
+	);
 }
 
 /**
  * `closeSource` MUST be called by the caller once done consuming the
- * returned source's attachments (see ParsedExportSource) — for the .txt
- * path it is always a no-op, but callers must call it unconditionally
- * rather than special-casing by file type, so the lazy-fd lifetime
- * contract is uniform.
+ * returned source's attachments (see ParsedExportSource), whatever the file
+ * type.
  */
 async function parseExportFile(
 	fileName: string,
@@ -695,6 +883,7 @@ async function parseExportFile(
 	exportOrdinal: number,
 	exportTotal: number,
 	skipStream: string,
+	savedChats: SavedChats,
 ): Promise<ParseExportOutcome> {
 	await progress(
 		`Reading WhatsApp export ${exportOrdinal} of ${exportTotal}.`,
@@ -712,6 +901,7 @@ async function parseExportFile(
 					exportOrdinal,
 					exportTotal,
 					skipStream,
+					savedChats,
 				)
 			: await parseTxtExportOutcome(
 					fileName,
@@ -719,9 +909,11 @@ async function parseExportFile(
 					exportOrdinal,
 					exportTotal,
 					skipStream,
+					savedChats,
 				);
 	} catch (err) {
-		if ((err as { code?: string })?.code === "ENOENT") {
+		// The system refused to read this one file; the others may be fine.
+		if ((err as NodeJS.ErrnoException)?.syscall) {
 			return skipParseExport(
 				emit,
 				`Skipped WhatsApp export ${exportOrdinal} of ${exportTotal}: the file is empty or unreadable.`,
@@ -827,6 +1019,7 @@ async function emitAttachmentRecords(
 	reportBlobUploadGap: () => Promise<void>,
 ): Promise<{ covered: number; emitted: number; processed: number }> {
 	let emitted = 0;
+	let refused = 0;
 	let skipped = 0;
 	for (let index = 0; index < attachments.length; index += 1) {
 		const attachment = attachments[index];
@@ -842,6 +1035,9 @@ async function emitAttachmentRecords(
 		if (!record) {
 			skipped += 1;
 			continue;
+		}
+		if (record.hydration_status === "failed") {
+			refused += 1;
 		}
 		if (attachmentsCursor.shouldEmit(record)) {
 			await emitRecord("attachments", record);
@@ -873,11 +1069,36 @@ async function emitAttachmentRecords(
 	// `covered` excludes media the read policy dropped. The runtime's coverage
 	// contract is explicit that a weighed-but-dropped item belongs to neither the
 	// collected nor the covered count, so counting the raw discovered length here
-	// would report a chat with skipped media as fully covered.
+	// would report a chat with skipped media as fully covered. The same goes for a
+	// file whose upload was refused.
 	return {
-		covered: attachments.length - skipped,
+		covered: attachments.length - skipped - refused,
 		emitted,
 		processed: attachments.length,
+	};
+}
+
+/**
+ * An attachment record without its file never replaces a stored record: that one
+ * may have the file, and an upload that is not possible today says nothing about
+ * it. A saved fingerprint proves that a record is stored.
+ */
+function neverEmptying(cursor: FingerprintCursor): FingerprintCursor {
+	const left = new Map<string, string>();
+	const sentWithFile = new Set<string>();
+	return {
+		...cursor,
+		shouldEmit(record) {
+			const id = String(record.id);
+			if (record.blob_ref) {
+				sentWithFile.add(id);
+				return cursor.shouldEmit(record);
+			}
+			const stored = cursor.priorFingerprint(id);
+			if (stored) left.set(id, stored);
+			return !stored && !sentWithFile.has(id) && cursor.shouldEmit(record);
+		},
+		toState: () => ({ ...cursor.toState(), ...Object.fromEntries(left) }),
 	};
 }
 
@@ -898,7 +1119,7 @@ function openWhatsAppCursors(
 		};
 	};
 	return {
-		attachments: openCursor("attachments"),
+		attachments: neverEmptying(openCursor("attachments")),
 		chats: openCursor("chats"),
 		messages: openCursor("messages"),
 	};
@@ -919,17 +1140,22 @@ function openWhatsAppCursors(
 //
 // This cursor instead keeps a list of ALIASES per identityKey. Each alias
 // remembers the chatId it was minted for AND a bounded sample of message
-// CONTENT fingerprints (see parsers.ts's messageContentFingerprint) already
+// fingerprints (time and text, see parsers.ts's SampledMessage) already
 // seen under that chatId. Resolving a new export:
-//   1. Compute this export's own message content fingerprints.
-//   2. For each existing alias under this identityKey, check for ANY
-//      fingerprint overlap with the alias's stored sample.
-//   3. Overlap found -> STRONG match (some message content is provably the
-//      same as a prior run) -> reuse that alias's chatId. This is the
+//   1. Compute this export's own message fingerprints.
+//   2. For each existing alias, count how much of its stored sample this
+//      export has.
+//   3. Several messages, and most of the sample that falls in this export's
+//      period -> STRONG match -> reuse that alias's chatId. This is the
 //      common re-export case: filename changed, date range changed, but
 //      the chat's actual message content overlaps with what was seen
-//      before.
-//   4. No overlap against ANY existing alias (including zero prior
+//      before. One shared message is not enough: a person can send the same
+//      few lines to two groups in the same minute. Two are enough only when
+//      nothing speaks against it (see partsOfOneChat): messages that disappear
+//      after a while can leave no more than that in common.
+//      The participant list changes too, when a new person speaks or a
+//      contact is renamed, so aliases of OTHER keys are looked at as well.
+//   4. No such overlap with ANY existing alias (including zero prior
 //      aliases, i.e. first sight) -> mint a NEW, DISTINCT alias/chatId. If
 //      this identityKey already had at least one other alias, this is the
 //      ambiguous same-participants-different-chat case -- surfaced via
@@ -967,10 +1193,33 @@ function openWhatsAppCursors(
 // cap check.
 const MESSAGE_FINGERPRINT_SAMPLE_SIZE = 40;
 const MAX_ALIASES_PER_IDENTITY_KEY = 20;
+const MIN_SHARED_MESSAGES = 3;
 
 interface ChatIdentityAlias {
 	readonly chatId: string;
-	readonly fingerprintSample: readonly string[];
+	/** Absent in what version 0.2.40 saved. */
+	readonly dateOrder: DateOrder | null;
+	readonly sample: readonly SampledMessage[];
+}
+
+function decodeSample(raw: readonly unknown[]): SampledMessage[] {
+	return raw.flatMap((entry): SampledMessage[] => {
+		// Version 0.2.40 saved the fingerprint alone.
+		if (typeof entry === "string")
+			return [{ fingerprint: entry, sent_at: null }];
+		const { fingerprint, sent_at } = (entry ?? {}) as Partial<SampledMessage>;
+		return typeof fingerprint === "string" && typeof sent_at === "string"
+			? [{ fingerprint, sent_at }]
+			: [];
+	});
+}
+
+/** One entry per message; the first one given stays. */
+function uniqueMessages(sample: readonly SampledMessage[]): SampledMessage[] {
+	const seen = new Set<string>();
+	return sample.filter(
+		({ fingerprint }) => !seen.has(fingerprint) && seen.add(fingerprint),
+	);
 }
 
 function decodeAliasList(raw: unknown): ChatIdentityAlias[] {
@@ -987,11 +1236,13 @@ function decodeAliasList(raw: unknown): ChatIdentityAlias[] {
 				(entry as { fingerprint_sample?: unknown }).fingerprint_sample,
 			)
 		) {
+			const { date_order } = entry as { date_order?: unknown };
 			aliases.push({
 				chatId: (entry as { chat_id: string }).chat_id,
-				fingerprintSample: (
-					entry as { fingerprint_sample: unknown[] }
-				).fingerprint_sample.filter((f): f is string => typeof f === "string"),
+				dateOrder: isDateOrder(date_order) ? date_order : null,
+				sample: decodeSample(
+					(entry as { fingerprint_sample: unknown[] }).fingerprint_sample,
+				),
 			});
 		}
 	}
@@ -1039,9 +1290,8 @@ function mergeAliasMapFrom(
 			}
 			existing[priorIndex] = {
 				chatId: prior.chatId,
-				fingerprintSample: [
-					...new Set([...prior.fingerprintSample, ...alias.fingerprintSample]),
-				],
+				dateOrder: prior.dateOrder ?? alias.dateOrder,
+				sample: uniqueMessages([...prior.sample, ...alias.sample]),
 			};
 		}
 		map.set(identityKey, existing);
@@ -1065,54 +1315,172 @@ function decodeAliasesByIdentityKey(
 	return map;
 }
 
+/**
+ * Whether two shared messages prove one chat of the same people. Lines sent to
+ * two groups at once share a minute, and each group has messages of its own
+ * around them. So the two must be from different minutes, and in the time that
+ * both have, neither may have a message that the other lacks.
+ */
+function partsOfOneChat(
+	chat: ChatEvidence,
+	fileSample: readonly SampledMessage[],
+	alias: ChatIdentityAlias,
+	period: { first: string; last: string },
+): boolean {
+	const shared = alias.sample
+		.filter(({ fingerprint }) => chat.recognised.has(fingerprint))
+		.map((m) => m.sent_at ?? chat.recognised.get(m.fingerprint) ?? null);
+	const sharedTimes = new Set(shared.filter((time) => time !== null));
+	const minutes = new Set([...sharedTimes].map((time) => time.slice(0, 16)));
+	if (minutes.size < 2) return false;
+	const savedTimes = new Set([
+		...sharedTimes,
+		...alias.sample.flatMap(({ sent_at }) => sent_at ?? []),
+	]);
+	const saved = [...savedTimes].sort();
+	const savedFirst = saved[0] ?? "";
+	const savedLast = saved.at(-1) ?? "";
+	// The ends do not count: another message of the same minute may be cut off.
+	const missingInFile = alias.sample.some(
+		({ fingerprint, sent_at }) =>
+			sent_at !== null &&
+			!chat.recognised.has(fingerprint) &&
+			period.first < sent_at &&
+			sent_at < period.last,
+	);
+	// A full sample does not hold every message of its chat.
+	const wholeChatSaved = alias.sample.length < MESSAGE_FINGERPRINT_SAMPLE_SIZE;
+	const missingInSaved =
+		wholeChatSaved &&
+		fileSample.some(
+			({ sent_at }) =>
+				sent_at !== null &&
+				!savedTimes.has(sent_at) &&
+				savedFirst < sent_at &&
+				sent_at < savedLast,
+		);
+	return !(missingInFile || missingInSaved);
+}
+
 export interface ChatIdentityResolution {
 	readonly ambiguous: boolean;
 	readonly chatId: string;
 }
 
-export interface ChatIdentityCursor {
-	resolve: (
-		identityKey: string,
-		provisionalChatId: string,
-		messageFingerprints: readonly string[],
-		transcriptDigest?: string,
-	) => ChatIdentityResolution;
+export interface ChatIdentityCursor extends SavedChats {
+	resolve: (summary: DatedChatSummary) => ChatIdentityResolution;
 	toState: () => { aliases: Record<string, unknown>; synced_at: string };
 }
 export function openChatIdentityCursor(
 	state: Record<string, unknown>,
 ): ChatIdentityCursor {
 	const aliasesByKey = decodeAliasesByIdentityKey(state);
-	return {
-		resolve(
-			identityKey,
-			provisionalChatId,
-			messageFingerprints,
-			transcriptDigest,
-		) {
-			const existingAliases = aliasesByKey.get(identityKey) ?? [];
-			const incomingSet = new Set(messageFingerprints);
-			const matched = existingAliases.find((alias) =>
-				alias.fingerprintSample.some((f) => incomingSet.has(f)),
+
+	/** How many messages a file shares with a saved chat, or 0 when that does not
+	 *  prove they are one chat. */
+	function provenOverlap(
+		chat: ChatEvidence,
+		alias: ChatIdentityAlias,
+		sameNames: boolean,
+		fileSample: readonly SampledMessage[],
+	): number {
+		// The order its sample was read with, whatever this file shows.
+		const order = alias.dateOrder ?? chat.dateOrder;
+		const period = order && chat.periods[order];
+		if (!(period?.first && period.last)) return 0;
+		const { first, last } = period;
+		// A file with a part of the chat can only have that part of the sample.
+		// Version 0.2.40 saved no times: there, with the same names, a message
+		// that is not in this file may be from another part.
+		const expected = alias.sample.filter(({ fingerprint, sent_at }) =>
+			sent_at
+				? first <= sent_at && sent_at <= last
+				: !sameNames || chat.recognised.has(fingerprint),
+		);
+		const shared = expected.filter(({ fingerprint }) =>
+			chat.recognised.has(fingerprint),
+		).length;
+		// A chat with the same names can be shorter than three messages.
+		const several = sameNames
+			? Math.min(MIN_SHARED_MESSAGES, alias.sample.length)
+			: MIN_SHARED_MESSAGES;
+		const enough =
+			shared >= several ||
+			(sameNames &&
+				shared === 2 &&
+				partsOfOneChat(chat, fileSample, alias, { first, last }));
+		return enough && shared * 2 > expected.length ? shared : 0;
+	}
+
+	/** The saved chat this export overlaps most; its own participant list
+	 *  wins a tie. */
+	function findMatch(
+		chat: ChatEvidence,
+		fileSample: readonly SampledMessage[] = [],
+	): { alias: ChatIdentityAlias; key: string } | null {
+		const sameNames = (key: string) => key === chat.identityKey;
+		const [best] = [...aliasesByKey]
+			.flatMap(([key, aliases]) =>
+				aliases.map((alias) => ({
+					alias,
+					key,
+					overlap: provenOverlap(chat, alias, sameNames(key), fileSample),
+				})),
+			)
+			.filter(({ overlap }) => overlap > 0)
+			.sort(
+				(a, b) =>
+					b.overlap - a.overlap ||
+					Number(sameNames(b.key)) - Number(sameNames(a.key)),
 			);
-			if (matched) {
-				// Strong match: grow the alias's sample with new fingerprints from
+		return best ?? null;
+	}
+
+	return {
+		// The dates of the shared messages are written alike in both exports, or
+		// their fingerprints would differ, so both have the same order.
+		dateOrderOf: (chat) => findMatch(chat)?.alias.dateOrder ?? null,
+		knownFingerprints: () =>
+			new Set(
+				[...aliasesByKey.values()].flatMap((aliases) =>
+					aliases.flatMap((alias) => alias.sample.map((m) => m.fingerprint)),
+				),
+			),
+		resolve(summary) {
+			const {
+				chatId: provisionalChatId,
+				dateOrder,
+				identityKey,
+				messageSample,
+				transcriptDigest,
+			} = summary;
+			const existingAliases = aliasesByKey.get(identityKey) ?? [];
+			const match = findMatch(summary, messageSample);
+			if (match) {
+				// Strong match: grow the alias's sample with new messages from
 				// this run (bounded, reservoir-sampled -- see the module comment
 				// above), so future overlap checks stay accurate as the known
-				// content for this chat grows across runs.
+				// content for this chat grows across runs. Entries read with another
+				// date order, or saved without a time, go.
+				const { alias: matched, key } = match;
 				const grownSample = sampleUniform(
-					[...matched.fingerprintSample, ...messageFingerprints],
+					uniqueMessages([
+						...(matched.dateOrder === dateOrder ? matched.sample : []),
+						...messageSample,
+					]),
 					MESSAGE_FINGERPRINT_SAMPLE_SIZE,
 				);
-				const grownAliases = existingAliases.map((alias) =>
-					alias.chatId === matched.chatId
-						? { chatId: alias.chatId, fingerprintSample: grownSample }
-						: alias,
+				aliasesByKey.set(
+					key,
+					(aliasesByKey.get(key) ?? []).map((alias) =>
+						alias === matched
+							? { chatId: alias.chatId, dateOrder, sample: grownSample }
+							: alias,
+					),
 				);
-				aliasesByKey.set(identityKey, grownAliases);
 				return { ambiguous: false, chatId: matched.chatId };
 			}
-			// No overlap against any existing alias for this identityKey. Once
+			// Not enough overlap with any existing alias for this identityKey. Once
 			// MAX_ALIASES_PER_IDENTITY_KEY is reached, stop minting NEW aliases
 			// (STATE would grow without bound otherwise -- see the module
 			// comment above) -- fall back to a deterministic, non-persisted
@@ -1125,10 +1493,7 @@ export function openChatIdentityCursor(
 			if (existingAliases.length >= MAX_ALIASES_PER_IDENTITY_KEY) {
 				return {
 					ambiguous: true,
-					chatId: mintChatId(
-						identityKey,
-						transcriptDigest ? `overflow:${transcriptDigest}` : "overflow",
-					),
+					chatId: mintChatId(identityKey, `overflow:${transcriptDigest}`),
 				};
 			}
 			// provisionalChatId (mintChatId(identityKey, "")) alone would collide
@@ -1144,10 +1509,8 @@ export function openChatIdentityCursor(
 				...existingAliases,
 				{
 					chatId: newChatId,
-					fingerprintSample: sampleUniform(
-						messageFingerprints,
-						MESSAGE_FINGERPRINT_SAMPLE_SIZE,
-					),
+					dateOrder,
+					sample: uniqueMessages(messageSample),
 				},
 			]);
 			// ambiguous=true only when this identityKey ALREADY had at least one
@@ -1160,7 +1523,11 @@ export function openChatIdentityCursor(
 			for (const [identityKey, aliasList] of aliasesByKey) {
 				aliases[identityKey] = aliasList.map((alias) => ({
 					chat_id: alias.chatId,
-					fingerprint_sample: alias.fingerprintSample,
+					...(alias.dateOrder && { date_order: alias.dateOrder }),
+					// Without a time, exactly as version 0.2.40 saved it.
+					fingerprint_sample: alias.sample.map((message) =>
+						message.sent_at === null ? message.fingerprint : message,
+					),
 				}));
 			}
 			return { aliases, synced_at: nowIso() };
@@ -1175,7 +1542,7 @@ async function discoverImportFilesOrThrow(
 		return await discoverExportFiles(importDir);
 	} catch (err) {
 		throw new Error(
-			`import_dir_not_found: ${importDir} (set WHATSAPP_EXPORT_DIR or create the directory)`,
+			"import_dir_not_found: set WHATSAPP_EXPORT_DIR or create the directory",
 			{
 				cause: err,
 			},
@@ -1198,10 +1565,12 @@ async function emitNoExports(
 
 async function emitParsedExport(
 	chatId: string,
-	summary: WhatsAppChatSummary,
+	summary: DatedChatSummary,
 	source: ParsedExportSource,
 	requested: RequestedStreams,
 	cursors: WhatsAppCursors,
+	replacedRecords: ReplacedRecords,
+	isRecordSelected: CollectContext["isRecordSelected"],
 	emit: EmitEvent,
 	emitRecord: EmitRecord,
 	progress: EmitProgress,
@@ -1216,19 +1585,6 @@ async function emitParsedExport(
 }> {
 	let records = 0;
 	let attachmentsCovered = 0;
-	if (requested.has("chats")) {
-		await emitChatRecord(summary, cursors.chats, emitRecord);
-		records += 1;
-		await progress(
-			`Imported chat metadata for WhatsApp export ${exportOrdinal} of ${exportTotal}.`,
-			{
-				count: exportOrdinal,
-				stream: "chats",
-				total: exportTotal,
-			},
-		);
-	}
-
 	// Pass 2 (message re-stream) is only needed if messages OR attachments
 	// are requested -- attachments need it too, for the message-link index
 	// (see AttachmentMessageLinkIndex), not just for message records
@@ -1236,10 +1592,13 @@ async function emitParsedExport(
 	if (requested.has("messages") || requested.has("attachments")) {
 		const messageSummary = await emitMessageRecords(
 			chatId,
+			summary.dateOrder,
 			source.linesForPass(),
 			source.attachments,
 			requested.has("messages"),
 			cursors.messages,
+			replacedRecords,
+			isRecordSelected,
 			emitRecord,
 			progress,
 			exportOrdinal,
@@ -1294,14 +1653,19 @@ async function emitStateForCursor(
 	stream: string,
 	cursor: FingerprintCursor,
 	emit: EmitEvent,
-	extra?: Record<string, unknown>,
+	extra: Record<string, unknown> = {},
+	deleted: ReadonlyMap<string, string> = new Map(),
 ): Promise<void> {
 	const cursorState: Record<string, unknown> = {
 		synced_at: nowIso(),
 		...extra,
 	};
-	if (cursor.size() > 0) {
-		cursorState.fingerprints = cursor.toState();
+	// An export that has a deleted record can come back alone: then send it again.
+	const fingerprints = Object.entries(cursor.toState()).filter(
+		([id]) => !deleted.has(id),
+	);
+	if (fingerprints.length > 0) {
+		cursorState.fingerprints = Object.fromEntries(fingerprints);
 	}
 	await emit({ cursor: cursorState, stream, type: "STATE" });
 }
@@ -1316,57 +1680,75 @@ async function emitStateForCursor(
  * emitted record ids actually depend on the resolved chatId, and identity
  * resolution must work even when a caller requests `messages` without
  * `chats` (chat-scoped id derivation is not the only reason messages need a
- * stable chatId). If `messages` is not requested this run, the map is
- * carried forward via the FALLBACK write below so it survives regardless of
- * which streams a given run happened to request.
+ * stable chatId). If `messages` is not requested this run, the map rides under
+ * the first stream that is, so a messages-only run later still finds it.
+ *
+ * `chats` sends no position in a run that names a problem on it.
  */
 async function emitRequestedState(
 	requested: RequestedStreams,
+	chatsNamed: boolean,
 	cursors: WhatsAppCursors,
 	identityCursor: ChatIdentityCursor,
+	deletedMessages: ReadonlyMap<string, string>,
 	emit: EmitEvent,
 ): Promise<void> {
-	let identityStateWritten = false;
+	const identityStream = requested.has("messages")
+		? "messages"
+		: firstRequestedStream(requested);
 	for (const [stream, cursor] of Object.entries(cursors)) {
-		if (!requested.has(stream)) {
+		if (!requested.has(stream) || (stream === "chats" && chatsNamed)) {
 			continue;
 		}
-		if (stream === "messages") {
-			await emitStateForCursor(stream, cursor, emit, {
-				chat_identity: identityCursor.toState(),
-			});
-			identityStateWritten = true;
-		} else {
-			await emitStateForCursor(stream, cursor, emit);
-		}
-	}
-	if (!identityStateWritten) {
-		// messages wasn't requested this run -- still persist the identity map
-		// (unchanged reconciliation entries carried forward, any newly-minted
-		// ones from this run included) under whatever stream IS requested, so a
-		// messages-only run later still finds it. chats is the next-most-likely
-		// to be requested; if truly nothing was requested there is nothing to
-		// attach state to at all, which mirrors how the fingerprint cursors
-		// behave in that same situation.
-		const fallbackStream = STREAM_PRIORITY.find((stream) =>
-			requested.has(stream),
+		await emitStateForCursor(
+			stream,
+			cursor,
+			emit,
+			stream === identityStream
+				? { chat_identity: identityCursor.toState() }
+				: {},
+			stream === "messages" ? deletedMessages : undefined,
 		);
-		if (fallbackStream) {
-			await emit({
-				cursor: {
-					chat_identity: identityCursor.toState(),
-					synced_at: nowIso(),
-				},
-				stream: fallbackStream,
-				type: "STATE",
-			});
-		}
 	}
+}
+
+/** Trying again does not help: only another export does. */
+const NEEDS_ANOTHER_EXPORT: ReadonlySet<string> = new Set([
+	"date_order_unknown",
+	"media_exceeds_bounded_read_policy",
+	"several_chats_in_export",
+]);
+
+/**
+ * A skip holds back the saved position of the stream it names. In `messages`
+ * and `attachments` that position says which chat is which and which files are
+ * stored, for every chat, so one bad file must not hold it back. What is missing
+ * there shows as not covered. The position of `chats` only saves sending a few
+ * records again, unless `messages` is not requested: then it says which chat is
+ * which, and the problem is told without a skip.
+ */
+function namedOnChats(
+	event: EmittedMessage,
+	requested: RequestedStreams,
+): EmittedMessage {
+	if (event.type !== "SKIP_RESULT") return event;
+	if (!(requested.has("chats") && requested.has("messages"))) {
+		return { message: event.message, type: "PROGRESS" };
+	}
+	return {
+		...event,
+		recovery_hint: NEEDS_ANOTHER_EXPORT.has(event.reason)
+			? { action: "manual_action_required", retryable: false }
+			: { action: "retry_by_runtime", retryable: true },
+		stream: "chats",
+	};
 }
 
 runConnector({
 	name: "whatsapp",
 	validateRecord,
+	isTombstone: (stream, data) =>
+		stream === "messages" && data.replaced === true,
 	async collect({
 		requested,
 		state,
@@ -1413,7 +1795,17 @@ runConnector({
 		// considered even when parsing later rejects it; only successfully parsed
 		// exports are covered.
 		const consideredExports = files.length;
+		const chats = new Map<string, ChatOverview>();
+		const replacedRecords = new ReplacedRecords();
+		let chatsNamed = false;
+		const emitForExport: EmitEvent = (event) => {
+			const named = namedOnChats(event, requested);
+			if (named.type === "SKIP_RESULT") chatsNamed = true;
+			return emit(named);
+		};
 		let importedExports = 0;
+		let unreadAttachments = 0;
+		let unreadMessages = 0;
 		let totalAttachments = 0;
 		let totalAttachmentsCovered = 0;
 		let totalMessages = 0;
@@ -1424,35 +1816,24 @@ runConnector({
 				continue;
 			}
 			const exportOrdinal = index + 1;
-			const exportSkips: Extract<EmittedMessage, { type: "SKIP_RESULT" }>[] =
-				[];
-			const { closeSource, result } = await parseExportFile(
+			const { closeSource, result, undated } = await parseExportFile(
 				f,
-				async (event) => {
-					if (event.type === "SKIP_RESULT") exportSkips.push(event);
-					else await emit(event);
-				},
+				emitForExport,
 				progress,
 				exportOrdinal,
 				files.length,
 				skipStream,
+				identityCursor,
 			);
 			if (!result) {
+				// Of a file that could not be read at all, only this much is known:
+				// something in it is missing.
+				unreadMessages += undated?.messages ?? 1;
+				unreadAttachments +=
+					undated?.attachments ?? (ZIP_EXT_RE.test(f) ? 1 : 0);
 				closeSource();
-				for (const skip of exportSkips) {
-					for (const stream of STREAM_PRIORITY) {
-						if (requested.has(stream)) {
-							await emit({
-								...skip,
-								stream,
-								recovery_hint: { action: "retry_by_runtime", retryable: true },
-							});
-						}
-					}
-				}
 				continue;
 			}
-			for (const skip of exportSkips) await emit(skip);
 			const { source, summary: chatSummary } = result;
 			try {
 				// Resolve this export's provisional (identityKey-derived) chatId
@@ -1466,31 +1847,33 @@ runConnector({
 				// of it being silently absorbed. The overlap uses a bounded sample;
 				// new overflow ids use a separate digest of the full parsed transcript.
 				// Neither requires holding all messages in memory.
-				const resolution = identityCursor.resolve(
-					chatSummary.identityKey,
-					chatSummary.chatId,
-					chatSummary.messageFingerprintSample,
-					chatSummary.transcriptDigest,
-				);
-				const { ambiguous, chatId } = resolution;
+				const { ambiguous, chatId } = identityCursor.resolve(chatSummary);
 				if (ambiguous) {
 					// Not a skip -- this chat IS imported, under its own distinct
 					// chatId. PROGRESS (not SKIP_RESULT) is the honest signal: no
 					// data was dropped, but the owner should know this export was
 					// NOT merged into a same-participants chat seen before, because
-					// the two share no overlapping message content.
+					// the two do not share enough message content.
 					await emit({
-						message: `WhatsApp export ${exportOrdinal} of ${files.length} shares its participant list with a different, already-imported chat but has no overlapping message content — imported as a separate chat rather than merged. If this should be the same chat, re-export with more overlapping history.`,
+						message: `WhatsApp export ${exportOrdinal} of ${files.length} shares its participant list with a different, already-imported chat but has too few messages in common with it — imported as a separate chat rather than merged. If this should be the same chat, re-export with more overlapping history.`,
 						type: "PROGRESS",
 					});
 				}
+				const summary = { ...chatSummary, chatId };
+				const sameChat = chats.get(chatId);
+				chats.set(
+					chatId,
+					sameChat ? overviewOfBoth(sameChat, summary) : summary,
+				);
 				const emitSummary = await emitParsedExport(
 					chatId,
-					{ ...chatSummary, chatId },
+					summary,
 					source,
 					requested,
 					cursors,
-					emit,
+					replacedRecords,
+					isRecordSelected,
+					emitForExport,
 					emitRecord,
 					progress,
 					exportOrdinal,
@@ -1501,6 +1884,7 @@ runConnector({
 				totalAttachments += emitSummary.attachments;
 				totalAttachmentsCovered += emitSummary.attachmentsCovered;
 				totalMessages += emitSummary.messages;
+				unreadMessages += chatSummary.unreadLineCount;
 				totalRecords += emitSummary.records;
 			} finally {
 				// Every attachment's data() has now been read (or skipped) by
@@ -1511,14 +1895,26 @@ runConnector({
 			}
 		}
 
-		const inventoryComplete = importedExports === consideredExports;
-		// One chat record per successfully parsed export file: `importedExports`
-		// counts the files that yielded a chat, measured at the discovery walk
-		// above rather than from the emit count, so a steady-state run whose chats
-		// were all fingerprint-suppressed still reads covered. Files rejected by
-		// `parseExportFile` emit their own SKIP_RESULT: they remain in the
-		// enumeration denominator but stay out of `covered`, so a rejected export
-		// correctly reads partial.
+		const everyFileRead = importedExports === consideredExports;
+		const deletedMessages = replacedRecords.settle(everyFileRead);
+		for (const [id, sent_at] of deletedMessages) {
+			// Sent whether or not this source stored it: a sync that saved no STATE
+			// leaves no trace of it, and removing an absent record does nothing.
+			await emitRecord("messages", { id, replaced: true, sent_at });
+		}
+		if (requested.has("chats")) {
+			for (const chat of chats.values()) {
+				await emitChatRecord(chat, cursors.chats, emitRecord);
+				totalRecords += 1;
+			}
+		}
+
+		// `importedExports` counts the files that yielded a chat, measured at the
+		// discovery walk above rather than from the emit count, so a steady-state
+		// run whose chats were all fingerprint-suppressed still reads covered.
+		// Files rejected by `parseExportFile` emit their own SKIP_RESULT: they
+		// remain in the enumeration denominator but stay out of `covered`, so a
+		// rejected export correctly reads partial.
 		if (requested.has("chats")) {
 			await emit(
 				buildDetailCoverageMessage({
@@ -1535,27 +1931,27 @@ runConnector({
 		// `totalMessages` is the parsed message count summed across exports
 		// (`parsed.messages.length`), not the emitted count — every parsed message
 		// is either emitted or suppressed as unchanged by the fingerprint cursor.
-		if (inventoryComplete && requested.has("messages")) {
+		if (requested.has("messages")) {
 			await emit(
 				buildDetailCoverageMessage({
 					stream: "messages",
 					stateStream: "messages",
 					requiredKeys: [],
 					hydratedKeys: [],
-					considered: totalMessages,
+					considered: totalMessages + unreadMessages,
 					covered: totalMessages,
 				}),
 			);
 		}
 
-		if (inventoryComplete && requested.has("attachments")) {
+		if (requested.has("attachments")) {
 			await emit(
 				buildDetailCoverageMessage({
 					stream: "attachments",
 					stateStream: "attachments",
 					requiredKeys: [],
 					hydratedKeys: [],
-					considered: totalAttachments,
+					considered: totalAttachments + unreadAttachments,
 					// Media dropped by the bounded-read policy is discovered but not
 					// collected, so it must not inflate `covered` into a false complete.
 					covered: totalAttachmentsCovered,
@@ -1563,12 +1959,20 @@ runConnector({
 			);
 		}
 
-		// A rejected export may contain records in the prior fingerprint map.
-		// Leave the last complete STATE intact until every export was read.
-		if (inventoryComplete) {
+		// A rejected export may contain records in the prior fingerprint map: keep
+		// those. The rest is saved all the same, or the other chats of this run
+		// would lose their place for as long as that file is there.
+		if (everyFileRead) {
 			pruneRequestedCursors(requested, cursors);
-			await emitRequestedState(requested, cursors, identityCursor, emit);
 		}
+		await emitRequestedState(
+			requested,
+			chatsNamed,
+			cursors,
+			identityCursor,
+			deletedMessages,
+			emit,
+		);
 		await progress(
 			`Finished WhatsApp import: ${importedExports} export(s), ${totalMessages} messages, ${totalAttachments} media file(s).`,
 			{

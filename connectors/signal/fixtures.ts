@@ -14,7 +14,7 @@
  *     integration.test.ts): `check-database` succeeds, `export-database
  *     <file>` copies a pre-built fixture SQLite file to `<file>` (mirroring
  *     sigtop's own real O_EXCL-target-must-not-exist behavior), and
- *     `export-attachments -i <dir>` copies pre-seeded fake attachment
+ *     `export-attachments [-M] [-i] <dir>` copies pre-seeded fake attachment
  *     files into `<dir>`. This lets integration.test.ts exercise the real
  *     subprocess-spawn seam (the actual entrypoint, via
  *     `runConnectorProtocolSubprocess`) without requiring a real `sigtop`
@@ -48,6 +48,8 @@ export interface FixtureConversation {
 }
 
 export interface FixtureMessageAttachment {
+	/** Signal Desktop's own kind: a quote's or a link preview's picture is not an "attachment". */
+	attachmentType?: string;
 	contentType: string | null;
 	fileName: string | null;
 	messageId: string;
@@ -101,6 +103,9 @@ export function buildSignalExportFixture(
 			db.exec(`
         CREATE TABLE message_attachments (
           messageId TEXT,
+          editHistoryIndex INTEGER,
+          attachmentType TEXT,
+          orderInMessage INTEGER,
           contentType TEXT,
           path TEXT,
           fileName TEXT,
@@ -142,14 +147,16 @@ export function buildSignalExportFixture(
 
 		if (opts.includeMessageAttachmentsTable !== false) {
 			const insertAttachment = db.prepare(
-				"INSERT INTO message_attachments (messageId, contentType, path, fileName, localKey, size) VALUES (@messageId, @contentType, @path, @fileName, @localKey, @size)",
+				"INSERT INTO message_attachments (messageId, editHistoryIndex, attachmentType, orderInMessage, contentType, path, fileName, localKey, size) VALUES (@messageId, -1, @attachmentType, @orderInMessage, @contentType, @path, @fileName, @localKey, @size)",
 			);
-			for (const a of opts.messageAttachments ?? []) {
+			for (const [order, a] of (opts.messageAttachments ?? []).entries()) {
 				insertAttachment.run({
+					attachmentType: a.attachmentType ?? "attachment",
 					contentType: a.contentType,
 					fileName: a.fileName,
 					localKey: "fixture-key",
 					messageId: a.messageId,
+					orderInMessage: order,
 					path: a.fileName,
 					size: a.size,
 				});
@@ -165,13 +172,21 @@ export interface MockSigtopAttachmentFile {
 	/** Conversation subdirectory name sigtop's own export would create. */
 	conversationDir: string;
 	filename: string;
+	/** The message's send time, which `-M` gives the file. */
+	sentAt?: number;
 }
 
 export interface MockSigtopOptions {
 	attachments?: MockSigtopAttachmentFile[];
 	checkDatabaseExitCode?: number;
 	checkDatabaseStdout?: string;
+	/** 1 when sigtop could not export every attachment; the others are written. */
+	exportAttachmentsExitCode?: number;
+	exportAttachmentsStderr?: string;
 	exportDatabaseExitCode?: number;
+	exportDatabaseStderr?: string;
+	/** `export-database` succeeds but writes no file. */
+	exportDatabaseWritesNothing?: boolean;
 	fixtureDbPath: string;
 }
 
@@ -184,9 +199,11 @@ export interface MockSigtopOptions {
  *   export-database <file>                -> copies fixtureDbPath to <file>
  *                                            (fails if <file> already exists,
  *                                            matching real sigtop's O_EXCL)
- *   export-attachments -i <dir>           -> writes each configured
+ *   export-attachments [-M] [-i] <dir>    -> writes each configured
  *                                            attachment file under
- *                                            <dir>/<conversationDir>/<filename>
+ *                                            <dir>/<conversationDir>/<filename>;
+ *                                            -M gives it the send time, -i
+ *                                            writes <dir>/.incremental
  *
  * Any other invocation exits non-zero with a message on stderr, so a test
  * asserting on an unexpected sigtop call fails loudly instead of silently
@@ -201,10 +218,15 @@ export function writeMockSigtopScript(
 			bytesBase64: a.bytes.toString("base64"),
 			conversationDir: a.conversationDir,
 			filename: a.filename,
+			sentAt: a.sentAt ?? null,
 		})),
 		checkDatabaseExitCode: opts.checkDatabaseExitCode ?? 0,
 		checkDatabaseStdout: opts.checkDatabaseStdout ?? "",
+		exportAttachmentsExitCode: opts.exportAttachmentsExitCode ?? 0,
+		exportAttachmentsStderr: opts.exportAttachmentsStderr ?? "",
 		exportDatabaseExitCode: opts.exportDatabaseExitCode ?? 0,
+		exportDatabaseStderr: opts.exportDatabaseStderr ?? "",
+		exportDatabaseWritesNothing: opts.exportDatabaseWritesNothing ?? false,
 		fixtureDbPath: opts.fixtureDbPath,
 	};
 	// The payload is inlined directly into the generated script's source
@@ -236,8 +258,12 @@ if (cmd === "check-database") {
     process.stderr.write("mock sigtop: target already exists (O_EXCL)\\n");
     process.exit(1);
   }
+  process.stderr.write(data.exportDatabaseStderr);
   if (data.exportDatabaseExitCode !== 0) {
     process.exit(data.exportDatabaseExitCode);
+  }
+  if (data.exportDatabaseWritesNothing) {
+    process.exit(0);
   }
   fs.copyFileSync(data.fixtureDbPath, target);
   process.exit(0);
@@ -248,9 +274,17 @@ if (cmd === "check-database") {
   for (const att of data.attachments) {
     const convDir = path.join(dir, att.conversationDir);
     fs.mkdirSync(convDir, { recursive: true });
-    fs.writeFileSync(path.join(convDir, att.filename), Buffer.from(att.bytesBase64, "base64"));
+    const file = path.join(convDir, att.filename);
+    fs.writeFileSync(file, Buffer.from(att.bytesBase64, "base64"));
+    if (args.includes("-M") && att.sentAt !== null) {
+      fs.utimesSync(file, new Date(), new Date(att.sentAt));
+    }
   }
-  process.exit(0);
+  if (args.includes("-i")) {
+    fs.writeFileSync(path.join(dir, ".incremental"), "exported-id\\n");
+  }
+  process.stderr.write(data.exportAttachmentsStderr);
+  process.exit(data.exportAttachmentsExitCode);
 } else {
   process.stderr.write("mock sigtop: unrecognized invocation: " + args.join(" ") + "\\n");
   process.exit(1);

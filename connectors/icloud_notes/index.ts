@@ -18,9 +18,10 @@
  *   notes     — CloudKit `com.apple.notes` private-zone Note records,
  *               queried via the `recents` search index, paginated by
  *               `continuationMarker`.
- *   folders   — CloudKit Folder records, queried via the `parentless`
- *               search index (CloudKit's synthetic "top of the folder
- *               tree" index; matches the legacy script's query).
+ *   folders   — CloudKit Folder records, read from the zone change feed
+ *               (`changes/zone`) without a start token, which lists every
+ *               folder. The `parentless` search index lists only folders that
+ *               are not inside another folder.
  *
  * Auth: SESSION-FIRST, NEVER CREDENTIAL-DRIVEN, NO `auth` BLOCK.
  * `src/auto-login/icloud.ts`'s `probeICloudSession` is wired as
@@ -51,8 +52,11 @@
  * (docs/connector-authoring-guide.md §6, "re-derive-everything-each-run"
  * pattern): every run re-queries the full set, and the fingerprint gate
  * suppresses re-emitting rows whose content hasn't changed since the last
- * run. `dropUnseenIds()` runs after each full scan so deleted notes/folders
- * don't stay gated forever.
+ * run.
+ *
+ * Deletions: a row that CloudKit marks deleted is deleted at once. A stored
+ * row that a complete scan no longer lists is first looked up by name
+ * (`records/lookup`), and is deleted only when CloudKit says it is gone.
  *
  * Failure recovery: each stream failure carries the recovery hint of its own
  * cause. A transient page, transport or pagination failure asks for a runtime
@@ -64,8 +68,9 @@
  *
  * Folder projection: `folder_id` remains the CloudKit recordName foreign
  * key. `folder_name` carries the legacy display name, resolved from the
- * folders stream fetched as a notes projection dependency. A note row is
- * uncovered when a referenced folder does not resolve to a readable name.
+ * folders stream fetched as a notes projection dependency. It is null when a
+ * complete folder scan does not list the folder. A note row is uncovered when
+ * the folder scan failed or the folder's name could not be read.
  *
  * Note body text (`text_content`) is decoded from the recognized Apple Notes
  * protobuf structure by `parsers.ts#decodeNoteBody`. Text inside each field is
@@ -108,11 +113,15 @@ import {
 	createConnectorFailure,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor, recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import type { FingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	openFingerprintCursor,
+	recordFingerprint,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { FieldOmission as ParsedFieldOmission } from "./parsers.ts";
 import {
 	readCloudKitRecordType,
-	readDeletedNote,
+	readDeleted,
 	readFolderRecord,
 	readNoteRecord,
 	resolveCloudKitRecordId,
@@ -429,8 +438,11 @@ async function resolveCloudKitConfig(page: Page): Promise<ConfigResolution> {
 	return { kind: "live", config };
 }
 
-function queryUrl(config: CloudKitConfigLive): string {
-	return `${config.ckBaseUrl}/database/1/com.apple.notes/production/private/records/query?dsid=${config.dsid}`;
+function privateDatabaseUrl(
+	config: CloudKitConfigLive,
+	operation: "changes/zone" | "records/lookup" | "records/query",
+): string {
+	return `${config.ckBaseUrl}/database/1/com.apple.notes/production/private/${operation}?dsid=${config.dsid}`;
 }
 
 async function readPageUrl(page: Page): Promise<string> {
@@ -506,21 +518,19 @@ async function cloudKitQuery(
 	}
 }
 
-function folderQueryBody(marker?: string): Record<string, unknown> {
+/** The feed starts at the beginning of the zone when no token is sent.
+ *  https://developer.apple.com/library/archive/documentation/DataManagement/Conceptual/CloudKitWebServicesReference/FetchingRecordZoneChanges(changeszone).html */
+function folderFeedBody(syncToken?: string): Record<string, unknown> {
 	return {
-		query: {
-			recordType: "SearchIndexes",
-			filterBy: [
-				{
-					comparator: "EQUALS",
-					fieldName: "indexName",
-					fieldValue: { value: "parentless", type: "STRING" },
-				},
-			],
-		},
-		zoneID: { zoneName: "Notes" },
+		zones: [
+			{
+				zoneID: { zoneName: "Notes" },
+				desiredRecordTypes: ["Folder"],
+				desiredKeys: ["TitleEncrypted", "Deleted"],
+				...(syncToken === undefined ? {} : { syncToken }),
+			},
+		],
 		resultsLimit: RESULTS_LIMIT,
-		...(marker === undefined ? {} : { continuationMarker: marker }),
 	};
 }
 
@@ -549,9 +559,13 @@ function validCloudKitRecord(value: unknown): value is CloudKitRecord {
 	return value.fields === undefined || isRecord(value.fields);
 }
 
-function queryResponse(
-	value: unknown,
-): { records: unknown[]; nextMarker: string | null } | null {
+/** One page of a listing, or the HTTP status that CloudKit gives the error
+ *  code it answered with. */
+type ListingPage =
+	| { records: unknown[]; nextMarker: string | null }
+	| { errorStatus: number };
+
+function queryResponse(value: unknown): ListingPage | null {
 	if (!isRecord(value) || Object.hasOwn(value, "error")) return null;
 	if (!Array.isArray(value.records)) return null;
 	if (!Object.hasOwn(value, "continuationMarker")) {
@@ -565,6 +579,60 @@ function queryResponse(
 	}
 	return { records: value.records, nextMarker: value.continuationMarker };
 }
+
+/** Statuses from CloudKit's error code table. A failed zone answers HTTP 200
+ *  and puts the code in place of the zone's records.
+ *  https://developer.apple.com/library/archive/documentation/DataManagement/Conceptual/CloudKitWebServicesReference/ErrorCodes.html */
+const ZONE_ERROR_STATUS: Readonly<Record<string, number>> = {
+	ACCESS_DENIED: 403,
+	AUTHENTICATION_FAILED: 401,
+	AUTHENTICATION_REQUIRED: 401,
+	INTERNAL_ERROR: 500,
+	THROTTLED: 429,
+	TRY_AGAIN_LATER: 503,
+	ZONE_BUSY: 503,
+};
+
+function folderFeedResponse(value: unknown): ListingPage | null {
+	if (!isRecord(value) || !Array.isArray(value.zones)) return null;
+	const zone: unknown = value.zones[0];
+	if (value.zones.length !== 1 || !isRecord(zone)) return null;
+	if (typeof zone.serverErrorCode === "string") {
+		return { errorStatus: ZONE_ERROR_STATUS[zone.serverErrorCode] ?? 404 };
+	}
+	if (!Array.isArray(zone.records)) return null;
+	if (zone.moreComing !== true) {
+		return { records: zone.records, nextMarker: null };
+	}
+	if (typeof zone.syncToken !== "string" || zone.syncToken.length === 0) {
+		return null;
+	}
+	return { records: zone.records, nextMarker: zone.syncToken };
+}
+
+/** How one stream is listed. */
+interface Listing {
+	operation: "changes/zone" | "records/query";
+	makeBody: (marker?: string) => Record<string, unknown>;
+	readPage: (value: unknown) => ListingPage | null;
+	/** The change feed filters by record type after it cuts a page, so a page
+	 *  without rows is normal there. In a query it means no progress. */
+	hasEmptyPages: boolean;
+}
+
+const FOLDER_LISTING: Listing = {
+	operation: "changes/zone",
+	makeBody: folderFeedBody,
+	readPage: folderFeedResponse,
+	hasEmptyPages: true,
+};
+
+const NOTE_LISTING: Listing = {
+	operation: "records/query",
+	makeBody: noteQueryBody,
+	readPage: queryResponse,
+	hasEmptyPages: false,
+};
 
 /** The one place a failure cause becomes a recovery hint. A transient page or
  *  transport failure can succeed on retry. An unrepresentable source revision
@@ -630,11 +698,11 @@ async function walkQueryPages(
 	page: Page,
 	pageUrl: string,
 	config: CloudKitConfigLive,
-	url: string,
 	stream: StreamName,
-	makeBody: (marker?: string) => Record<string, unknown>,
+	listing: Listing,
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>,
 ): Promise<QueryWalk> {
+	const url = privateDatabaseUrl(config, listing.operation);
 	const records: CloudKitRecord[] = [];
 	const seenMarkers = new Set<string>();
 	const seenRows = new Map<string, string>();
@@ -654,7 +722,7 @@ async function walkQueryPages(
 				pageCount,
 			};
 		}
-		const requestBody = makeBody(marker);
+		const requestBody = listing.makeBody(marker);
 		const requestIdentity = JSON.stringify({
 			pageUrl,
 			ckBaseUrl: config.ckBaseUrl,
@@ -687,12 +755,12 @@ async function walkQueryPages(
 				pageCount,
 			};
 		}
-		const parsed = queryResponse(response.json);
-		if (parsed === null) {
+		const parsed = listing.readPage(response.json);
+		if (parsed === null || "errorStatus" in parsed) {
 			return {
 				records,
 				complete: false,
-				failure: queryFailure(200, stream, pageCount),
+				failure: queryFailure(parsed?.errorStatus ?? 200, stream, pageCount),
 				pageCount,
 			};
 		}
@@ -785,7 +853,7 @@ async function walkQueryPages(
 				pageCount,
 			};
 		}
-		if (pageProgress === 0) {
+		if (pageProgress === 0 && !listing.hasEmptyPages) {
 			return {
 				records,
 				complete: false,
@@ -1200,8 +1268,112 @@ function withFieldOmissions(
 	};
 }
 
+// ─── Deletions ──────────────────────────────────────────────────────────
+
+const deletionOf = (id: string) => ({ id, deleted: true });
+
+/** Tells the runtime to send this row as a delete of its id. */
+export function isICloudNotesTombstone(
+	_stream: string,
+	data: Record<string, unknown>,
+): boolean {
+	return data.deleted === true;
+}
+
+/** The ids that CloudKit says are gone. An id without a clear answer is not
+ *  returned: a row can be missing from a listing and still exist. */
+async function confirmDeleted(
+	page: Page,
+	config: CloudKitConfigLive,
+	ids: readonly string[],
+): Promise<Set<string>> {
+	const gone = new Set<string>();
+	for (let start = 0; start < ids.length; start += RESULTS_LIMIT) {
+		const response = await cloudKitQuery(
+			page,
+			privateDatabaseUrl(config, "records/lookup"),
+			{
+				records: ids
+					.slice(start, start + RESULTS_LIMIT)
+					.map((recordName) => ({ recordName })),
+				zoneID: { zoneName: "Notes" },
+				desiredKeys: ["Deleted"],
+			},
+		);
+		if (
+			response.status !== 200 ||
+			!isRecord(response.json) ||
+			!Array.isArray(response.json.records)
+		)
+			break;
+		for (const row of response.json.records) {
+			if (!validCloudKitRecord(row)) continue;
+			const id = resolveCloudKitRecordId(row);
+			const deletion = readDeleted(row);
+			if (
+				id !== null &&
+				((row as { serverErrorCode?: unknown }).serverErrorCode ===
+					"NOT_FOUND" ||
+					(deletion.kind !== "UNAVAILABLE" && deletion.value))
+			)
+				gone.add(id);
+		}
+	}
+	return gone;
+}
+
+/** The position to save after a complete listing. Rows that the listing marks
+ *  as deleted are deleted, and so are stored rows that it lacks and that
+ *  CloudKit confirms gone. The others stay in the position, so the next run
+ *  asks again.
+ *
+ *  Deletions are sent only here. Before a position that is not saved, a delete
+ *  would leave its row marked as sent, and a restored row would not return.
+ *
+ *  Both the listing and the confirmation speak only for the signed-in account:
+ *  asked about another account's rows, CloudKit answers NOT_FOUND. So nothing
+ *  is compared unless this account saved the position, and the new position
+ *  then keeps only the rows that this account listed. */
+async function settleUnlisted(
+	ctx: Pick<BrowserCollectContext, "emitRecord" | "page">,
+	stream: "folders" | "notes",
+	config: CloudKitConfigLive,
+	cursor: FingerprintCursor,
+	saved: unknown,
+	listed: ReadonlySet<string>,
+	markedDeleted: ReadonlySet<string>,
+	sendsDeletes: boolean,
+): Promise<{ dsid: string; fingerprints: Record<string, string> }> {
+	const { dsid } = config;
+	if (sendsDeletes) {
+		for (const id of markedDeleted) {
+			if (cursor.shouldEmit(deletionOf(id)))
+				await ctx.emitRecord(stream, deletionOf(id));
+		}
+	}
+	const sameAccount = (saved as { dsid?: unknown } | undefined)?.dsid === dsid;
+	if (!sameAccount) cursor.dropUnseenIds();
+	const fingerprints = cursor.toState();
+	if (!(sameAccount && sendsDeletes)) return { dsid, fingerprints };
+	const unlisted: string[] = [];
+	for (const [id, fingerprint] of Object.entries(fingerprints)) {
+		if (listed.has(id) || markedDeleted.has(id)) continue;
+		if (fingerprint === recordFingerprint(deletionOf(id))) {
+			delete fingerprints[id];
+		} else {
+			unlisted.push(id);
+		}
+	}
+	for (const id of await confirmDeleted(ctx.page, config, unlisted)) {
+		await ctx.emitRecord(stream, deletionOf(id));
+		delete fingerprints[id];
+	}
+	return { dsid, fingerprints };
+}
+
 export async function collectAllStreams(
 	ctx: BrowserCollectContext,
+	{ sendsDeletes = true }: { sendsDeletes?: boolean } = {},
 ): Promise<void> {
 	const { emit, emitRecord, page, requested, state } = ctx;
 	if (
@@ -1252,7 +1424,6 @@ export async function collectAllStreams(
 			});
 		}
 	}
-	const url = queryUrl(config);
 	const needsFolders = requested.has("folders") || requested.has("notes");
 	let folderWalk: QueryWalk | null = null;
 	let folderScanComplete = false;
@@ -1266,9 +1437,8 @@ export async function collectAllStreams(
 			page,
 			pageUrl,
 			config,
-			url,
 			"folders",
-			folderQueryBody,
+			FOLDER_LISTING,
 			progress,
 		);
 		let omitted = 0;
@@ -1276,7 +1446,26 @@ export async function collectAllStreams(
 		let intentionalExclusions = 0;
 		const fieldOmissions: FieldOmission[] = [];
 		const omittedRowDiagnostics: OmittedRowDiagnostic[] = [];
+		const liveFolders: CloudKitRecord[] = [];
+		const deletedFolderIds = new Set<string>();
+		const savedFolderIds = Object.keys(
+			(state.folders as { fingerprints?: object } | undefined)?.fingerprints ??
+				{},
+		);
 		for (const record of folderWalk.records) {
+			const deletion = readDeleted(record);
+			const id = resolveCloudKitRecordId(record);
+			if (id !== null && deletion.kind !== "UNAVAILABLE" && deletion.value) {
+				// A marker can come without a type. It is a folder's only when a
+				// folder of that id was stored.
+				const type = readCloudKitRecordType(record);
+				if (type.kind !== "UNAVAILABLE" || savedFolderIds.includes(id))
+					deletedFolderIds.add(id);
+			} else {
+				liveFolders.push(record);
+			}
+		}
+		for (const record of liveFolders) {
 			const recordType = readCloudKitRecordType(record);
 			if (recordType.kind === "UNAVAILABLE") {
 				const rowIndex = folderRowIndex;
@@ -1348,7 +1537,8 @@ export async function collectAllStreams(
 				excludeFromFingerprint: [],
 			});
 			let covered = 0;
-			for (const record of folderWalk.records) {
+			const listed = new Set<string>();
+			for (const record of liveFolders) {
 				const recordType = readCloudKitRecordType(record);
 				if (recordType.kind === "UNAVAILABLE" || recordType.value !== "Folder")
 					continue;
@@ -1360,6 +1550,7 @@ export async function collectAllStreams(
 					!validateRecord("folders", built).ok
 				)
 					continue;
+				listed.add(built.id);
 				if (cursor.shouldEmit(built)) {
 					await emitRecord("folders", built);
 				}
@@ -1388,11 +1579,19 @@ export async function collectAllStreams(
 				hasBoundEndProof(folderWalk, pageUrl, config, "folders") &&
 				remainsInICloudNotes(await readPageUrl(page), pageUrl)
 			) {
-				cursor.dropUnseenIds();
 				await emit({
 					type: "STATE",
 					stream: "folders",
-					cursor: { fingerprints: cursor.toState() },
+					cursor: await settleUnlisted(
+						ctx,
+						"folders",
+						config,
+						cursor,
+						state.folders,
+						listed,
+						deletedFolderIds,
+						sendsDeletes,
+					),
 				});
 			}
 			await progress("Emitted iCloud Notes folders", {
@@ -1410,9 +1609,8 @@ export async function collectAllStreams(
 			page,
 			pageUrl,
 			config,
-			url,
 			"notes",
-			noteQueryBody,
+			NOTE_LISTING,
 			progress,
 		);
 		const cursor = openFingerprintCursor(state.notes, {
@@ -1429,7 +1627,17 @@ export async function collectAllStreams(
 		let intentionalExclusions = 0;
 		const fieldOmissions: FieldOmission[] = [];
 		const omittedRowDiagnostics: OmittedRowDiagnostic[] = [];
+		const listed = new Set<string>();
+		const deletedNoteIds = new Set<string>();
 		for (const record of walk.records) {
+			const deletion = readDeleted(record);
+			const id = resolveCloudKitRecordId(record);
+			if (id !== null && deletion.kind !== "UNAVAILABLE" && deletion.value) {
+				noteRowsSeen += 1;
+				deletedNoteRows += 1;
+				deletedNoteIds.add(id);
+				continue;
+			}
 			const recordType = readCloudKitRecordType(record);
 			if (recordType.kind === "UNAVAILABLE") {
 				const rowIndex = noteRowIndex;
@@ -1451,11 +1659,6 @@ export async function collectAllStreams(
 				continue;
 			}
 			noteRowsSeen += 1;
-			const deletion = readDeletedNote(record);
-			if (deletion.kind !== "UNAVAILABLE" && deletion.value) {
-				deletedNoteRows += 1;
-				continue;
-			}
 			const rowIndex = noteRowIndex;
 			noteRowIndex += 1;
 			if (deletion.kind === "UNAVAILABLE") {
@@ -1508,6 +1711,7 @@ export async function collectAllStreams(
 				);
 				continue;
 			}
+			listed.add(built.id);
 			if (cursor.shouldEmit(built)) {
 				await emitRecord("notes", built);
 			}
@@ -1575,11 +1779,19 @@ export async function collectAllStreams(
 		if (failure) {
 			await emitStreamFailure(ctx, "notes", failure);
 		} else if (hasBoundEndProof(walk, pageUrl, config, "notes")) {
-			cursor.dropUnseenIds();
 			await emit({
 				type: "STATE",
 				stream: "notes",
-				cursor: { fingerprints: cursor.toState() },
+				cursor: await settleUnlisted(
+					ctx,
+					"notes",
+					config,
+					cursor,
+					state.notes,
+					listed,
+					deletedNoteIds,
+					sendsDeletes,
+				),
 			});
 		}
 		await progress("Emitted iCloud Notes", {
@@ -1595,6 +1807,7 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "icloud_notes",
 		validateRecord,
+		isTombstone: isICloudNotesTombstone,
 		retryablePattern: ICLOUD_NOTES_RETRYABLE_PATTERN,
 		browser: { profileName: "icloud_notes" },
 		probeSession: ({ page }) => probeICloudSession(page),

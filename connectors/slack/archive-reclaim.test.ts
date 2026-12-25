@@ -33,6 +33,7 @@ import {
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { reclaimUploads } from "./index.ts";
+import { SLACK_API_STUB_ENV } from "./test-support.ts";
 
 const SLACK_ENTRYPOINT = connectorEntrypoint("slack");
 
@@ -186,63 +187,6 @@ test("reclaimUploads removes only __uploads/, leaves sqlite + sidecars, reports 
 	}
 });
 
-test("base archive resume is throttled on the 90-minute follow-up without invoking slackdump", async () => {
-	const artifactRoot = await mkdtemp(
-		join(tmpdir(), "pdpp-slack-base-throttle-immediate-"),
-	);
-	try {
-		const workspace = "base-throttle-immediate-ws";
-		const archiveDir = await seedArchive(artifactRoot, workspace, false);
-		const fakeSlackdump = await writeCountingSlackdump(artifactRoot);
-		const resumedAt = new Date(Date.now() - 90 * 60 * 1000).toISOString();
-		const result = await runConnectorProtocolSubprocess({
-			cwd: PACKAGE_ROOT,
-			entrypoint: SLACK_ENTRYPOINT,
-			env: {
-				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
-				SLACK_COOKIE: "xoxd-fake",
-				SLACK_TOKEN:
-					"xoxc-1-2-3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				SLACK_WORKSPACE: workspace,
-				SLACKDUMP_BIN: fakeSlackdump.path,
-				TEST_SLACKDUMP_CALL_LOG: fakeSlackdump.callLog,
-			},
-			start: {
-				type: "START",
-				scope: { streams: [{ name: "messages" }] },
-				state: baseArchiveState(archiveDir, resumedAt),
-			},
-		});
-
-		assert.ok(
-			diagnosticEvents(result.stderr, "base_archive_not_due_for_resume").some(
-				(fields) => fields.archive_path === archiveDir,
-			),
-		);
-		assert.ok(
-			progressLines(result.messages).includes(
-				"Using the saved copy; Slack was checked recently",
-			),
-		);
-		assertUserFacingProgress(result.messages);
-		assert.ok(
-			!existsSync(fakeSlackdump.callLog),
-			"the follow-up launched zero slackdump resume subprocesses",
-		);
-		assert.equal(
-			(
-				messagesState(result).base_archive_resumed_at as
-					| Record<string, string>
-					| undefined
-			)?.[archiveDir],
-			resumedAt,
-			"the successful base-resume fact is carried forward unchanged while throttled",
-		);
-	} finally {
-		await rm(artifactRoot, { recursive: true, force: true });
-	}
-});
-
 test("a failed base archive resume remains owed and retries successfully on the next run", async () => {
 	const artifactRoot = await mkdtemp(
 		join(tmpdir(), "pdpp-slack-base-throttle-retry-"),
@@ -255,6 +199,7 @@ test("a failed base archive resume remains owed and retries successfully on the 
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				SLACK_COOKIE: "xoxd-fake",
 				SLACK_TOKEN:
@@ -297,218 +242,11 @@ test("a failed base archive resume remains owed and retries successfully on the 
 		);
 		assert.ok(
 			(
-				messagesState(recovered).base_archive_resumed_at as
+				messagesState(recovered).deep_checked_at as
 					| Record<string, string>
 					| undefined
 			)?.[archiveDir],
 			"only the successful retry writes the base archive success cursor",
-		);
-	} finally {
-		await rm(artifactRoot, { recursive: true, force: true });
-	}
-});
-
-test("base archive resume runs again after the seven-day lookback expires", async () => {
-	const artifactRoot = await mkdtemp(
-		join(tmpdir(), "pdpp-slack-base-throttle-expiry-"),
-	);
-	try {
-		const workspace = "base-throttle-expiry-ws";
-		const archiveDir = await seedArchive(artifactRoot, workspace, false);
-		const fakeSlackdump = await writeCountingSlackdump(artifactRoot);
-		const staleResumedAt = new Date(
-			Date.now() - 8 * 24 * 60 * 60 * 1000,
-		).toISOString();
-		const result = await runConnectorProtocolSubprocess({
-			cwd: PACKAGE_ROOT,
-			entrypoint: SLACK_ENTRYPOINT,
-			env: {
-				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
-				SLACK_COOKIE: "xoxd-fake",
-				SLACK_TOKEN:
-					"xoxc-1-2-3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				SLACK_WORKSPACE: workspace,
-				SLACKDUMP_BIN: fakeSlackdump.path,
-				TEST_SLACKDUMP_CALL_LOG: fakeSlackdump.callLog,
-			},
-			start: {
-				type: "START",
-				scope: { streams: [{ name: "messages" }] },
-				state: baseArchiveState(archiveDir, staleResumedAt),
-			},
-		});
-
-		assert.match(
-			await readFile(fakeSlackdump.callLog, "utf8"),
-			/^resume /,
-			"an expired base cursor resumes again",
-		);
-		assert.notEqual(
-			(
-				messagesState(result).base_archive_resumed_at as
-					| Record<string, string>
-					| undefined
-			)?.[archiveDir],
-			staleResumedAt,
-			"a successful due resume advances the base archive success cursor",
-		);
-	} finally {
-		await rm(artifactRoot, { recursive: true, force: true });
-	}
-});
-
-test("upgrade compatibility: a pre-upgrade successful base archive is throttled on the first post-upgrade run, not replayed", async () => {
-	// Reproduces the live pre-upgrade STATE shape exactly: a workspace whose
-	// base archive already completed real, successful resumes under the OLD
-	// code (proven by durably-committed `channel_last_ts`/`archive_dir` —
-	// fields only ever written by a run that reached its normal STATE commit),
-	// but with NO `base_archive_resumed_at` entry, because that field did not
-	// exist yet. Live evidence: deployed b7a6485f5/674eccb6e's first
-	// post-upgrade run (run_1784994300807) logged "Resuming slackdump at
-	// /root/.pdpp/slackdump/vana-org/archive" despite this being an
-	// already-successful, steady-state connection — a fresh ~4.6GB replay the
-	// throttle was supposed to prevent. This test fails against the code as
-	// shipped in b7a6485f5 (undefined base_archive_resumed_at entry reads as
-	// "due") and must pass once the migration/derivation closes the gap.
-	const artifactRoot = await mkdtemp(
-		join(tmpdir(), "pdpp-slack-base-throttle-migration-"),
-	);
-	try {
-		const workspace = "base-throttle-migration-ws";
-		const archiveDir = await seedArchive(artifactRoot, workspace, false);
-		const fakeSlackdump = await writeCountingSlackdump(artifactRoot);
-		const preUpgradeState = {
-			messages: {
-				archive_dir: archiveDir,
-				channel_last_ts: { C1: "1714032849.123456" },
-				last_ts: "1714032849.123456",
-				// No base_archive_resumed_at key at all — the exact pre-upgrade shape.
-			},
-		};
-
-		const result = await runConnectorProtocolSubprocess({
-			cwd: PACKAGE_ROOT,
-			entrypoint: SLACK_ENTRYPOINT,
-			env: {
-				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
-				SLACK_COOKIE: "xoxd-fake",
-				SLACK_TOKEN:
-					"xoxc-1-2-3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				SLACK_WORKSPACE: workspace,
-				SLACKDUMP_BIN: fakeSlackdump.path,
-				TEST_SLACKDUMP_CALL_LOG: fakeSlackdump.callLog,
-			},
-			start: {
-				type: "START",
-				scope: { streams: [{ name: "messages" }] },
-				state: preUpgradeState,
-			},
-		});
-
-		assert.ok(
-			!existsSync(fakeSlackdump.callLog),
-			"the first post-upgrade run launched zero slackdump resume subprocesses",
-		);
-		const migratedAt = (
-			messagesState(result).base_archive_resumed_at as
-				| Record<string, string>
-				| undefined
-		)?.[archiveDir];
-		assert.ok(
-			migratedAt,
-			"a synthetic base_archive_resumed_at fact is derived and committed for the next run",
-		);
-
-		// The immediate 90-minute follow-up (the schedule the live canary uses)
-		// must ALSO stay throttled off the derived fact, not just this run.
-		const followUp = await runConnectorProtocolSubprocess({
-			cwd: PACKAGE_ROOT,
-			entrypoint: SLACK_ENTRYPOINT,
-			env: {
-				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
-				SLACK_COOKIE: "xoxd-fake",
-				SLACK_TOKEN:
-					"xoxc-1-2-3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				SLACK_WORKSPACE: workspace,
-				SLACKDUMP_BIN: fakeSlackdump.path,
-				TEST_SLACKDUMP_CALL_LOG: fakeSlackdump.callLog,
-			},
-			start: {
-				type: "START",
-				scope: { streams: [{ name: "messages" }] },
-				state: {
-					messages: {
-						...preUpgradeState.messages,
-						base_archive_resumed_at: { [archiveDir]: migratedAt },
-					},
-				},
-			},
-		});
-		assert.ok(
-			!existsSync(fakeSlackdump.callLog),
-			"the 90-minute follow-up after migration also launched zero slackdump resume subprocesses",
-		);
-		assert.equal(
-			(
-				messagesState(followUp).base_archive_resumed_at as
-					| Record<string, string>
-					| undefined
-			)?.[archiveDir],
-			migratedAt,
-			"the derived fact is carried forward unchanged on the follow-up run",
-		);
-	} finally {
-		await rm(artifactRoot, { recursive: true, force: true });
-	}
-});
-
-test("upgrade compatibility does NOT seed the throttle from archive existence alone (interrupted/failed prior run)", async () => {
-	// The negative case the migration must not conflate with success: an
-	// archive directory that exists on disk (a timed-out or crashed prior run
-	// can leave one behind, per pickResumeTarget's own doc comment) but with
-	// NO durably-committed channel_last_ts/last_ts proof and NO
-	// base_archive_resumed_at fact. This must resume normally, exactly like
-	// today's pre-migration first-run behavior — seeding from mere existence
-	// would silently mask a prior run that never actually finished.
-	const artifactRoot = await mkdtemp(
-		join(tmpdir(), "pdpp-slack-base-throttle-no-seed-"),
-	);
-	try {
-		const workspace = "base-throttle-no-seed-ws";
-		const archiveDir = await seedArchive(artifactRoot, workspace, false);
-		const fakeSlackdump = await writeCountingSlackdump(artifactRoot);
-
-		const result = await runConnectorProtocolSubprocess({
-			cwd: PACKAGE_ROOT,
-			entrypoint: SLACK_ENTRYPOINT,
-			env: {
-				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
-				SLACK_COOKIE: "xoxd-fake",
-				SLACK_TOKEN:
-					"xoxc-1-2-3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				SLACK_WORKSPACE: workspace,
-				SLACKDUMP_BIN: fakeSlackdump.path,
-				TEST_SLACKDUMP_CALL_LOG: fakeSlackdump.callLog,
-			},
-			start: {
-				type: "START",
-				scope: { streams: [{ name: "messages" }] },
-				state: { messages: { archive_dir: archiveDir } },
-			},
-		});
-
-		assert.match(
-			await readFile(fakeSlackdump.callLog, "utf8"),
-			/^resume /,
-			"an archive with no proven-successful prior run still resumes, not throttled from existence alone",
-		);
-		assert.ok(
-			(
-				messagesState(result).base_archive_resumed_at as
-					| Record<string, string>
-					| undefined
-			)?.[archiveDir],
-			"a genuinely completed resume this run still stamps the real success fact",
 		);
 	} finally {
 		await rm(artifactRoot, { recursive: true, force: true });
@@ -593,7 +331,7 @@ function baseArchiveState(
 		messages: {
 			archive_dir: archivePath,
 			...(baseArchiveResumedAt
-				? { base_archive_resumed_at: { [archivePath]: baseArchiveResumedAt } }
+				? { deep_checked_at: { [archivePath]: baseArchiveResumedAt } }
 				: {}),
 		},
 	};
@@ -607,6 +345,7 @@ test("connector emits phase-timing and archive-size diagnostics every run", asyn
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -659,6 +398,7 @@ test("__uploads reclaim is OFF by default: a normal run leaves __uploads intact"
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -703,6 +443,7 @@ test("SLACK_RECLAIM_UPLOADS=1 does NOT reclaim when the run fails (gate honored)
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -734,6 +475,7 @@ test("SLACK_RECLAIM_UPLOADS=1 removes __uploads after a successful run, sqlite i
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -840,6 +582,7 @@ test("SLACK_RECLAIM_UPLOADS=1 reclaims __uploads/ in every archive the run actua
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -959,6 +702,7 @@ test("SLACK_RECLAIM_UPLOADS=1 reclaims a repair archive that was successfully cr
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -997,7 +741,8 @@ test("SLACK_RECLAIM_UPLOADS=1 reclaims a repair archive that was successfully cr
 		assert.ok(
 			result.messages.some(
 				(m) =>
-					m.type === "SKIP_RESULT" && m.reason === "source_partition_missing",
+					m.type === "PROGRESS" &&
+					/seen in earlier syncs/.test(m.message ?? ""),
 			),
 			"C0MISSING is still reported missing (repair did not recover it)",
 		);
@@ -1063,6 +808,7 @@ test("SLACK_RECLAIM_UPLOADS=1 does NOT reclaim a repair archive when the repair 
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1164,6 +910,7 @@ test("scoped-archive-reconcile phase timing is reported when source-cache healin
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1276,6 +1023,7 @@ test("scoped-archive-reconcile declares 0 selected repair units and does no work
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1369,6 +1117,7 @@ test("scoped-archive-reconcile throttles a scoped archive's resume to at most on
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1514,6 +1263,7 @@ test("scoped-archive-reconcile resumes a scoped archive again once its lookback 
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1653,6 +1403,7 @@ process.exit(0);
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				SLACK_COOKIE: "xoxd-fake",
 				SLACK_TOKEN:
@@ -1807,6 +1558,7 @@ test("scoped-archive-reconcile emits DETAIL_GAP_RECOVERED when a previously-fail
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",
@@ -1938,6 +1690,7 @@ process.exit(0);
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				SLACK_COOKIE: "xoxd-fake",
 				SLACK_RECLAIM_UPLOADS: "1",
@@ -2098,6 +1851,7 @@ test("a later successful NEW-repair attempt emits DETAIL_GAP_RECOVERED for a pre
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",

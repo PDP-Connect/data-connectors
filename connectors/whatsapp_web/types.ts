@@ -53,7 +53,9 @@ export interface RawMessage {
 	lat: number | null;
 	lng: number | null;
 	loc: string | null;
+	event_name: string | null;
 	vcard_name: string | null;
+	vcards: (string | null)[] | null;
 	title: string | null;
 	description: string | null;
 	url: null;

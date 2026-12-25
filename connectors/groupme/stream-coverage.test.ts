@@ -553,6 +553,9 @@ test("collectGroupMessages: cold start (no prior cursor) walks backward, clean p
 		assert.deepEqual(outcome, {
 			considered: 3,
 			failed: false,
+			historyLeft: {},
+			stopHistoryAt: outcome.stopHistoryAt,
+			unfinishedGroupCount: 0,
 			nextCursors: { "group-1": "m1", "group-2": "m3" },
 			// The `group()` fixture declares `messages_count: 10` but the stubbed
 			// pages supply only 2 and 1 messages, so the provider-count anchor
@@ -715,7 +718,10 @@ test("collectGroupMessages: genuine zero groups reports failed: false, considere
 			{
 				considered: 0,
 				failed: false,
+				historyLeft: {},
 				nextCursors: {},
+				stopHistoryAt: outcome.stopHistoryAt,
+				unfinishedGroupCount: 0,
 				shortfalls: [],
 				unanchoredGroupIds: [],
 			},
@@ -1163,7 +1169,19 @@ test("collectDirectChatMessages: an empty page with count above zero is reported
 	}
 });
 
-test("collect(): an unproven direct-message history emits a skip and no full-scan coverage", async () => {
+/** The server saves no position for a stream that a plain skip names. */
+function directCounts(messages: readonly EmittedMessage[]) {
+	const coverage = messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "direct_chat_messages",
+	);
+	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+	return {
+		skips: messages.filter((m) => m.type === "SKIP_RESULT").length,
+		counts: [coverage.considered, coverage.covered],
+	};
+}
+
+test("collect(): an unproven direct-message history counts what is missing, without a skip", async () => {
 	const restore = stubFetchSequence([
 		{ body: { response: [directChat()] } },
 		{ body: { response: { count: 3, direct_messages: [] } } },
@@ -1199,21 +1217,7 @@ test("collect(): an unproven direct-message history emits a skip and no full-sca
 			},
 			sendInteraction: async () => ({}) as never,
 		} satisfies CollectContext);
-		assert.ok(
-			messages.some(
-				(m) =>
-					m.type === "SKIP_RESULT" &&
-					m.stream === "direct_chat_messages" &&
-					m.reason === "history_ended_before_provider_count" &&
-					/3 message/.test(m.message ?? ""),
-			),
-		);
-		assert.ok(
-			!messages.some(
-				(m) =>
-					m.type === "DETAIL_COVERAGE" && m.stream === "direct_chat_messages",
-			),
-		);
+		assert.deepEqual(directCounts(messages), { skips: 0, counts: [3, 0] });
 	} finally {
 		restore();
 	}
@@ -1221,52 +1225,57 @@ test("collect(): an unproven direct-message history emits a skip and no full-sca
 
 test("a short non-empty direct-message page below the reported count stays unproven", async () => {
 	for (const count of [3, 1]) {
-	const emitted: string[] = [];
-	const restore = stubFetchSequence([
-		{ body: { response: [directChat()] } },
-		{ body: { response: { count, direct_messages: [directMessage({ id: "short-one" })] } } },
-	]);
-	try {
-		const messages: EmittedMessage[] = [];
-		await collect({
-			state: {},
-			requested: new Map<string, StreamScope>([
-				["direct_chat_messages", { name: "direct_chat_messages" }],
-			]),
-			credentials: { GROUPME_ACCESS_TOKEN: TOKEN },
-			emit: (message: EmittedMessage) => {
-				messages.push(message);
-				return Promise.resolve();
+		const emitted: string[] = [];
+		const restore = stubFetchSequence([
+			{ body: { response: [directChat()] } },
+			{
+				body: {
+					response: {
+						count,
+						direct_messages: [directMessage({ id: "short-one" })],
+					},
+				},
 			},
-			emitRecord: async (stream) => {
-				emitted.push(stream);
-			},
-			progress: async () => {
-				await Promise.resolve();
-			},
-			assist: async () => "",
-			capture: null,
-			completeAssistance: async () => {
-				await Promise.resolve();
-			},
-			detailGaps: [],
-			emittedAt: new Date().toISOString(),
-			requestDetailGapPage: async () => [],
-			scope: {
-				streams: [{ name: "direct_chat_messages" }],
-			},
-			sendInteraction: async () => ({}) as never,
-		} satisfies CollectContext);
-		assert.deepEqual(emitted, ["direct_chat_messages"]);
-		const isCovered = messages.some((m) => m.type === "DETAIL_COVERAGE" && m.stream === "direct_chat_messages");
-		assert.equal(isCovered, count === 1);
-		const skipped = messages.some((m) =>
-			m.type === "SKIP_RESULT" && m.stream === "direct_chat_messages" &&
-			m.reason === "history_ended_before_provider_count" && /2 message/.test(m.message ?? ""));
-		assert.equal(skipped, count === 3);
-	} finally {
-		restore();
-	}
+		]);
+		try {
+			const messages: EmittedMessage[] = [];
+			await collect({
+				state: {},
+				requested: new Map<string, StreamScope>([
+					["direct_chat_messages", { name: "direct_chat_messages" }],
+				]),
+				credentials: { GROUPME_ACCESS_TOKEN: TOKEN },
+				emit: (message: EmittedMessage) => {
+					messages.push(message);
+					return Promise.resolve();
+				},
+				emitRecord: async (stream) => {
+					emitted.push(stream);
+				},
+				progress: async () => {
+					await Promise.resolve();
+				},
+				assist: async () => "",
+				capture: null,
+				completeAssistance: async () => {
+					await Promise.resolve();
+				},
+				detailGaps: [],
+				emittedAt: new Date().toISOString(),
+				requestDetailGapPage: async () => [],
+				scope: {
+					streams: [{ name: "direct_chat_messages" }],
+				},
+				sendInteraction: async () => ({}) as never,
+			} satisfies CollectContext);
+			assert.deepEqual(emitted, ["direct_chat_messages"]);
+			assert.deepEqual(directCounts(messages), {
+				skips: 0,
+				counts: [count, 1],
+			});
+		} finally {
+			restore();
+		}
 	}
 });
 
@@ -1871,7 +1880,7 @@ test("collect()-level gating: clean outcome allows STATE + DETAIL_COVERAGE with 
 
 test("collect(): successful message walks durably emit complete proof, including verified-empty", async () => {
 	const restore = stubFetchSequence([
-		{ body: { response: [group()] } },
+		{ body: { response: [group({ messages_count: 0 })] } },
 		{ body: { response: { count: 0, messages: [] } } },
 		{ body: { response: [directChat()] } },
 		{ body: { response: { count: 0, direct_messages: [] } } },
@@ -2188,7 +2197,7 @@ test("collectGroupMessages: GroupMe's documented 304 end-of-history is a PROVEN 
 	}
 });
 
-test("collect(): an ambiguous empty page is reported as unexplained AND retryable, never as proven-unrecoverable", async () => {
+test("collect(): an ambiguous empty page counts as missing, without a skip", async () => {
 	const restore = stubFetchSequence([
 		{ body: { response: [group()] } }, // /groups
 		// The short-of-total page: provider total is 10, serves none.
@@ -2225,38 +2234,17 @@ test("collect(): an ambiguous empty page is reported as unexplained AND retryabl
 			sendInteraction: async () => ({}) as never,
 		} satisfies CollectContext);
 
-		const skips = messages.filter(
-			(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
-				m.type === "SKIP_RESULT" && m.stream === "group_messages",
+		assert.deepEqual(
+			messages.filter((m) => m.type === "SKIP_RESULT"),
+			[],
+			"a skip would stop the server from saving the position, at every sync",
 		);
-		const ambiguous = skips.find(
-			(s) => s.reason === "history_ended_before_provider_count",
+		// Never subtracted: the counted-but-unserved messages stay missing.
+		const coverage = messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "group_messages",
 		);
-
-		assert.ok(
-			ambiguous,
-			"the ambiguous gap must be reported under its own reason",
-		);
-		// The load-bearing assertion. Claiming `not_retriable` here would assert a
-		// certainty the response cannot support: being throttled produces this
-		// exact same body, so the honest hint leaves the door open.
-		const hint = ambiguous.recovery_hint;
-		assert.ok(
-			typeof hint === "object" && hint !== null,
-			"recovery_hint must be the structured form",
-		);
-		assert.equal(hint.action, "retry_by_runtime");
-		assert.equal(hint.retryable, true);
-		assert.equal(
-			skips.some((s) => s.reason === "provider_serves_no_messages_for_group"),
-			false,
-			"the retired proven-unrecoverable verdict must not come back",
-		);
-		// Never subtracted: the counted-but-unserved messages stay reported missing.
-		const diagnostics = ambiguous.diagnostics as
-			| { unexplained_message_total?: number }
-			| undefined;
-		assert.equal(diagnostics?.unexplained_message_total, 10);
+		assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+		assert.deepEqual([coverage.considered, coverage.covered], [10, 0]);
 	} finally {
 		restore();
 	}

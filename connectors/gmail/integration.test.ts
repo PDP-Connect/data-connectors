@@ -876,10 +876,7 @@ test("processMessage: refuses hydration when source-reported size exceeds the bo
 		emitted.some((record) => record.stream === "attachments"),
 		false,
 	);
-	assert.deepEqual(outcome.attachments, {
-		kind: "failed",
-		failure: "attachment_unhydrated",
-	});
+	assert.deepEqual(outcome.attachments, { kind: "too_large" });
 	assert.equal(
 		fetchAttachment.mock.callCount(),
 		0,
@@ -942,10 +939,7 @@ test("processMessage: refuses hydration when streamed bytes overshoot the cap (u
 		emitted.some((record) => record.stream === "attachments"),
 		false,
 	);
-	assert.deepEqual(outcome.attachments, {
-		kind: "failed",
-		failure: "attachment_unhydrated",
-	});
+	assert.deepEqual(outcome.attachments, { kind: "too_large" });
 	assert.equal(
 		uploadBlob.mock.callCount(),
 		1,

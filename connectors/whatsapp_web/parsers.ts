@@ -154,6 +154,20 @@ export function needsHistoryRequest(historyState: string | null): boolean {
 }
 
 /**
+ * True when the phone can be asked for the chat's older messages: it has not
+ * been asked yet (needsHistoryRequest), or it answered an earlier request
+ * and said it still holds more (4
+ * COMPLETE_ON_DEMAND_SYNC_BUT_MORE_MSG_REMAIN_ON_PRIMARY). Each answer
+ * brings only a part, so a chat stays in state 4 until the last part came.
+ */
+export function canRequestHistory(historyState: string | null): boolean {
+	return (
+		needsHistoryRequest(historyState) ||
+		historyState === "COMPLETE_ON_DEMAND_SYNC_BUT_MORE_MSG_REMAIN_ON_PRIMARY"
+	);
+}
+
+/**
  * True when the chat's older history is out of this client's reach and the
  * run must gap it visibly — never walk it and call its coverage complete:
  *
@@ -164,7 +178,8 @@ export function needsHistoryRequest(historyState: string | null): boolean {
  *   sync answered, but the state still says more messages remain on the
  *   phone — messages beyond what the client's local store holds. Walking the
  *   local store to its short page would report those messages as covered
- *   when they are not, so the chat gaps visibly and is retried next run.
+ *   when they are not, so the chat gaps visibly and the next run asks the
+ *   phone again.
  * - 5 COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS: the
  *   device has no access to what remains on the phone at all.
  */
@@ -222,7 +237,8 @@ export function buildChat(
 		pinned: typeof chat.pin === "number" ? chat.pin > 0 : chat.pin === true,
 		muted: mute.muted,
 		muted_until: mute.muted_until,
-		unread_count: typeof chat.unread_count === "number" ? chat.unread_count : 0,
+		// A chat the person marked as unread has -1 here: no unread messages.
+		unread_count: wholeCount(chat.unread_count) ?? 0,
 		read_only: chat.read_only === true,
 		history_state: chat.history_state ?? null,
 	};
@@ -291,7 +307,9 @@ const rawMessageSchema = z.object({
 	lat: z.number().nullable().optional(),
 	lng: z.number().nullable().optional(),
 	loc: z.string().max(10_000).nullable().optional(),
+	event_name: z.string().max(10_000).nullable().optional(),
 	vcard_name: z.string().max(10_000).nullable().optional(),
+	vcards: z.array(z.string().nullable()).nullable().optional(),
 	title: z.string().max(10_000).nullable().optional(),
 	description: z.string().max(10_000).nullable().optional(),
 	url: z.string().max(10_000).nullable().optional(),
@@ -402,6 +420,33 @@ function wholeCount(value: unknown): number | null {
 	return n !== null && Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
+/** The source's text, or null when it is empty or absent. */
+function nonEmpty(value: string | null | undefined): string | null {
+	return value ? value : null;
+}
+
+/** The name on a contact card: its FN line, which every vCard must have. */
+function vcardName(vcard: string | null): string | null {
+	const name = /^(?:[\w-]+\.)?FN[^:\r\n]*:(.+)$/imu.exec(vcard ?? "")?.[1];
+	return nonEmpty(name?.replace(/\\([,;\\])/gu, "$1").trim());
+}
+
+/**
+ * What a message without a body or caption shows in its place: the names of
+ * the contacts it shares, its event's name, its place, or its title. A
+ * document's title is its filename, which has its own field.
+ */
+function messageLabel(row: WaMessage): string | null {
+	const contacts = (row.vcards ?? []).map(vcardName).filter((n) => n !== null);
+	return (
+		nonEmpty(contacts.join(", ")) ??
+		nonEmpty(row.vcard_name) ??
+		nonEmpty(row.event_name) ??
+		nonEmpty(row.loc) ??
+		(nonEmpty(row.filename) === null ? nonEmpty(row.title) : null)
+	);
+}
+
 /** What a message's author depends on beyond the row itself. */
 export interface MessageContext {
 	/** The parent chat's kind. */
@@ -421,7 +466,7 @@ function messageAuthor(
 	chatId: string,
 	context: MessageContext,
 ): string | null {
-	const me = context.meId ?? null;
+	const me = nonEmpty(context.meId);
 	const fromMe = row.from_me === true;
 	if (context.kind === "user") return fromMe ? me : chatId;
 	const named = row.author ?? null;
@@ -443,8 +488,8 @@ export function buildMessage(
 	context: MessageContext = {},
 ): { record: RecordData; replaced: number } {
 	const scope = new TextScope();
-	const isChatText = row.type === "chat";
-	const text = isChatText ? scope.text(row.body) : scope.text(row.caption);
+	const written = row.type === "chat" ? row.body : row.caption;
+	const text = scope.text(nonEmpty(written) ?? messageLabel(row) ?? written);
 	const parentId =
 		typeof chatId === "string" && chatId !== "" ? chatId : row.remote;
 	const mediaDuration = SECONDS_DURATION_TYPES.has(row.type ?? "")
@@ -461,14 +506,14 @@ export function buildMessage(
 		subtype: row.subtype ?? null,
 		text,
 		sent_at: secondsToIso(row.t),
-		quoted_id: row.quoted_id ?? null,
+		quoted_id: nonEmpty(row.quoted_id),
 		is_forwarded: row.is_forwarded === true,
 		starred: row.star === true,
-		media_mimetype: typeof row.mimetype === "string" ? row.mimetype : null,
-		media_size: typeof row.size === "number" ? row.size : null,
-		media_filename: typeof row.filename === "string" ? row.filename : null,
+		media_mimetype: nonEmpty(row.mimetype),
+		media_size: wholeCount(row.size),
+		media_filename: nonEmpty(row.filename),
 		media_duration: mediaDuration,
-		call_log: typeof row.call_outcome === "string" ? row.call_outcome : null,
+		call_log: nonEmpty(row.call_outcome),
 		call_duration: callDuration,
 		poll_name: scope.text(row.poll_name),
 		location_lat: typeof row.lat === "number" ? row.lat : null,
@@ -560,7 +605,7 @@ export function buildGroup(
 		id: group.id,
 		subject: scope.text(group.subject),
 		created_at: secondsToIso(group.creation),
-		owner: group.owner ?? null,
+		owner: nonEmpty(group.owner),
 		participants,
 	};
 	tally.add("groups", scope.replaced);
@@ -641,11 +686,18 @@ export function parseStoresReadiness(raw: unknown): StoresReadiness | null {
 }
 
 /** The on-demand history request's own answer: whether it was sent. */
-export function parseHistoryAck(
-	raw: unknown,
-): { sent: boolean; reason?: string | undefined } | null {
+export function parseHistoryAck(raw: unknown): {
+	sent: boolean;
+	/** False when the phone did not answer while the page waited. */
+	acknowledged?: boolean | undefined;
+	reason?: string | undefined;
+} | null {
 	const parsed = z
-		.object({ sent: z.boolean(), reason: z.string().max(300).optional() })
+		.object({
+			sent: z.boolean(),
+			acknowledged: z.boolean().optional(),
+			reason: z.string().max(300).optional(),
+		})
 		.safeParse(raw);
 	return parsed.success ? parsed.data : null;
 }

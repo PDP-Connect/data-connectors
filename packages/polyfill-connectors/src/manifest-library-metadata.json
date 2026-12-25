@@ -33,6 +33,8 @@
 				"account_profile_unverified": "The exported user could not be matched to the signed-in Claude account. A later run can retry the profile.",
 				"export_pending": "Claude is still preparing your data export. This will finish automatically on a later run.",
 				"export_pending_deferred": "Claude is still preparing your data export. This will finish automatically on a later run.",
+				"session_expired": "Claude signed you out. Sign in to Claude again, and the next sync continues.",
+				"organizations_unavailable": "Claude did not answer with your account's details. This will retry automatically.",
 				"no_chat_organization": "No Claude organization with chat access could be found for this account.",
 				"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 				"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
@@ -70,15 +72,6 @@
 		}
 	},
 	{
-		"file": "apple_contacts.json",
-		"manifest": {
-			"connector_key": "apple-contacts",
-			"reason_display_messages": {
-				"group_inventory_short": "Your address book has contact groups we couldn't save"
-			}
-		}
-	},
-	{
 		"file": "apple_health.json",
 		"manifest": {
 			"connector_key": "apple-health",
@@ -101,6 +94,7 @@
 		"manifest": {
 			"connector_key": "apple-photos",
 			"reason_display_messages": {
+				"photo_blob_upload_too_large": "Some photos or videos are larger than this service accepts, so their originals were not uploaded yet.",
 				"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
 				"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
 				"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
@@ -237,11 +231,11 @@
 				"discord_verification_required": "Discord asked for a captcha or an account check, or refused a request, so collection stopped without retrying. Open Discord yourself and make sure your account is in good standing before running this again.",
 				"discord_rate_limited": "Discord asked us to slow down, so collection stopped early to protect your account. What was collected is saved. Wait at least a day before running this again.",
 				"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
-				"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
+				"discord_run_limit_deferred": "Some of your servers aren't finished yet. Either this run reached its safety limit of about 1,000 messages and 25 servers, or Discord wasn't ready to search a server. Everything collected is saved; the next run continues and still reads new messages.",
 				"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
 				"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
 				"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
-				"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
+				"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run continues where this one stopped."
 			}
 		}
 	},
@@ -432,7 +426,9 @@
 			"connector_key": "google-takeout",
 			"reason_display_messages": {
 				"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
-				"history_not_found": "We couldn't find any history to import",
+				"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
+				"export_file_unreadable": "A file in your Google Takeout export could not be read, so nothing from it was imported",
+				"history_not_found": "We couldn't find any history to import. In Google Takeout, choose JSON as the file format for your history and activity",
 				"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
 				"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
 				"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
@@ -441,17 +437,6 @@
 				"photos_not_found": "We couldn't find your Google Photos export",
 				"records_not_found": "We didn't find any records to import",
 				"timeline_kept_on_device": "Your Google Timeline is kept on your phone, so this Takeout export has no location history"
-			}
-		}
-	},
-	{
-		"file": "groupme.json",
-		"manifest": {
-			"connector_key": "groupme",
-			"reason_display_messages": {
-				"group_message_count_unanchored": "GroupMe didn't report a message count for some groups, so we can't confirm their history is complete",
-				"provider_reports_more_messages_than_walked": "GroupMe reports more messages than we collected, so some group history may be missing",
-				"history_ended_before_provider_count": "Some older group conversations stop partway because GroupMe will not hand back its oldest messages, and everything collected is saved"
 			}
 		}
 	},
@@ -521,8 +506,7 @@
 			"reason_display_messages": {
 				"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 				"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
-				"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
-				"message_date_unusable": "We skipped a message with a date we couldn't read"
+				"chat_message_join_table_missing": "Your Messages database is missing conversation links we need"
 			}
 		}
 	},
@@ -783,11 +767,7 @@
 		"manifest": {
 			"connector_key": "signal",
 			"reason_display_messages": {
-				"backfill_check_unproven_legacy_cursor": "We couldn't check for older messages this run; the next run will check properly",
-				"invalid_record": "We skipped reactions without a readable emoji or sender",
-				"message_date_unusable": "We skipped a message with a date we couldn't read",
-				"no_attachments_exported": "sigtop found no attachments to export for this account",
-				"source_rows_below_watermark_unreachable": "Signal has older messages we haven't saved — run a full refresh to collect them"
+				"no_attachments_exported": "sigtop found no attachments to export for this account"
 			}
 		}
 	},
@@ -841,11 +821,7 @@
 				}
 			},
 			"reason_display_messages": {
-				"channel_history_never_requested": "Some channels you're in have never been collected at all, because the archive stopped before reaching them",
-				"channel_history_not_finalized": "Some channels you're in have unproven history, so their messages may be incomplete",
-				"channel_history_out_of_member_scope": "Some public channels weren't collected because you're not a member of them. Set the Slack option MEMBER_ONLY to false to collect every channel your workspace lists, including ones you've left and ones that are archived",
-				"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it",
-				"source_partition_missing": "Some previously seen Slack channels are missing from this export, so message coverage is incomplete"
+				"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it"
 			}
 		}
 	},
@@ -1018,10 +994,12 @@
 		"manifest": {
 			"connector_key": "whatsapp",
 			"reason_display_messages": {
+				"date_order_unknown": "We could not tell day from month in that WhatsApp export, so we did not import it. Export that chat again once it has a message from the 13th of a month or later",
 				"empty_export": "That WhatsApp export did not contain any messages to import",
 				"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
 				"media_exceeds_bounded_read_policy": "Some media files in that WhatsApp export were too large to safely import",
 				"no_exports_found": "We couldn't find any exports yet",
+				"several_chats_in_export": "That WhatsApp ZIP holds more than one chat, so we did not import it. Import one chat per ZIP",
 				"unsupported_export": "We could not read that WhatsApp export format yet"
 			}
 		}

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "groupme",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-	"version": "0.1.36",
+	"version": "0.1.38",
 	"display_name": "GroupMe",
 	"brand": {
 		"icon": "icon.svg",
@@ -138,7 +138,7 @@
 			"description": "Messages in GroupMe groups.",
 			"display": {
 				"label": "Messages from your GroupMe groups",
-				"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
+				"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Every sync updates likes on the 100 messages before the new ones in each group; a full refresh updates older ones. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -176,7 +176,7 @@
 							"properties": {
 								"type": {
 									"type": "string",
-									"enum": ["image", "file", "location", "emoji"]
+									"enum": ["image", "file", "location", "emoji", "reply"]
 								},
 								"url": {
 									"type": ["string", "null"]
@@ -187,6 +187,15 @@
 								},
 								"name": {
 									"type": ["string", "null"]
+								},
+								"file_id": {
+									"type": "string"
+								},
+								"reply_id": {
+									"type": "string"
+								},
+								"base_reply_id": {
+									"type": "string"
 								},
 								"lat": {
 									"type": ["number", "null"]
@@ -315,7 +324,7 @@
 							"properties": {
 								"type": {
 									"type": "string",
-									"enum": ["image", "file", "location", "emoji"]
+									"enum": ["image", "file", "location", "emoji", "reply"]
 								},
 								"url": {
 									"type": ["string", "null"]
@@ -326,6 +335,15 @@
 								},
 								"name": {
 									"type": ["string", "null"]
+								},
+								"file_id": {
+									"type": "string"
+								},
+								"reply_id": {
+									"type": "string"
+								},
+								"base_reply_id": {
+									"type": "string"
 								}
 							}
 						}
@@ -447,10 +465,5 @@
 			"coverage_strategy": "parent_detail_accounting",
 			"freshness_strategy": "scheduled_window"
 		}
-	],
-	"reason_display_messages": {
-		"group_message_count_unanchored": "GroupMe didn't report a message count for some groups, so we can't confirm their history is complete",
-		"provider_reports_more_messages_than_walked": "GroupMe reports more messages than we collected, so some group history may be missing",
-		"history_ended_before_provider_count": "Some older group conversations stop partway because GroupMe will not hand back its oldest messages, and everything collected is saved"
-	}
+	]
 }

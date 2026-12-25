@@ -17,7 +17,9 @@
  * accounted when it was covered, is outside the requested scope, is provably
  * unrepresentable (terminal), or failed and was written to the durable retry
  * debt below. A failure is never a terminal skip: it stays retryable debt
- * until a later run covers it or the UID no longer exists.
+ * until a later run covers it or the UID no longer exists. A message whose
+ * only fault is a file over the size limit is listed on its own (`tooLarge`)
+ * and read again when the limit is higher.
  *
  * A stream's `scope` is the time range its covered UIDs were collected under.
  * When a run widens that range (a later `until`, an earlier `since`), the
@@ -48,12 +50,11 @@ export const DEBT_RETRIES_PER_RUN = 25;
 /** Queued catch-up passes per stream before they collapse into one. */
 export const MAX_CATCHUP_PASSES = 4;
 
-/** Streams whose collection is filtered by the run's time range. */
-const SCOPED_STREAMS: readonly LedgerStream[] = [
-	"messages",
-	"message_bodies",
-	"attachments",
-];
+/**
+ * Upper bound on the persisted list of messages with a file over the size
+ * limit. What does not fit becomes retry debt.
+ */
+export const MAX_TOO_LARGE = 1000;
 
 /** A half-open time band `[since, until)`, as `time_range` is applied. */
 export interface TimeBand {
@@ -71,7 +72,7 @@ export interface StreamProgress {
 	through: number;
 	coveredFrom: number;
 	next: number;
-	/** The time range covered UIDs were collected under (scoped streams). */
+	/** The time range covered UIDs were collected under. */
 	scope?: TimeBand;
 	/** Bands owed for already covered UIDs, oldest first. */
 	catchup?: CatchupPass[];
@@ -90,11 +91,23 @@ export interface RetryDebt {
 	failure: string;
 }
 
+/** A message whose attachment is over `limit`, the size limit in bytes. */
+export interface TooLarge {
+	uid: number;
+	limit: number;
+}
+
 export interface GmailProgressState {
 	version: 1;
 	uidvalidity: number;
 	streams: Partial<Record<LedgerStream, StreamProgress>>;
 	debt: RetryDebt[];
+	/**
+	 * Messages the size limit alone keeps from being covered. A retry under the
+	 * same limit cannot succeed, so they are not debt: they become debt when a
+	 * run has a higher limit. The attachment inventory is incomplete until then.
+	 */
+	tooLarge?: TooLarge[];
 }
 
 export type UidOutcome =
@@ -102,6 +115,8 @@ export type UidOutcome =
 	| { kind: "out_of_scope" }
 	| { kind: "terminal"; reason: string }
 	| { kind: "failed"; failure: string }
+	/** An attachment is over the run's size limit; everything else is covered. */
+	| { kind: "too_large" }
 	/** A retried debt UID that the mailbox no longer contains. */
 	| { kind: "absent" };
 
@@ -164,6 +179,8 @@ export interface LedgerOpenInput {
 	windowUids: number;
 	/** Each requested stream's own time range (`StreamRequest.time_range`). */
 	timeRanges?: Partial<Record<LedgerStream, TimeBand | undefined>>;
+	/** The largest attachment this run stores, in bytes. */
+	attachmentLimit?: number;
 }
 
 const integer = (v: unknown, min = 0): v is number =>
@@ -252,6 +269,12 @@ function validDebt(v: unknown, uidnext: number): v is RetryDebt {
 	);
 }
 
+function validTooLarge(v: unknown, uidnext: number): v is TooLarge {
+	if (typeof v !== "object" || v === null) return false;
+	const t = v as Record<string, unknown>;
+	return integer(t.uid, 1) && t.uid < uidnext && integer(t.limit, 1);
+}
+
 /** Why a persisted ledger was not used; `null` when it was valid. */
 export function persistedProgressProblem(
 	persisted: unknown,
@@ -274,6 +297,16 @@ export function persistedProgressProblem(
 		!p.debt.every((d) => validDebt(d, uidnext))
 	) {
 		return "debt";
+	}
+	if (
+		p.tooLarge !== undefined &&
+		!(
+			Array.isArray(p.tooLarge) &&
+			p.tooLarge.length <= MAX_TOO_LARGE &&
+			p.tooLarge.every((t) => validTooLarge(t, uidnext))
+		)
+	) {
+		return "too_large";
 	}
 	return null;
 }
@@ -452,6 +485,8 @@ export class GmailProgressLedger {
 	private readonly requested: ReadonlySet<LedgerStream>;
 	private readonly streams: Partial<Record<LedgerStream, StreamProgress>>;
 	private readonly debt: RetryDebt[];
+	private tooLarge: TooLarge[];
+	private readonly attachmentLimit: number;
 	/** Each unfinished stream's own history page this run. */
 	private readonly pages = new Map<LedgerStream, UidRange>();
 	private readonly forwardRange: UidRange | null;
@@ -485,6 +520,7 @@ export class GmailProgressLedger {
 
 		let streams: Partial<Record<LedgerStream, StreamProgress>> = {};
 		let debt: RetryDebt[] = [];
+		let tooLarge: TooLarge[] = [];
 		let resetReason: string | null = null;
 		let useLegacy = false;
 		if (input.fullResync) {
@@ -501,6 +537,7 @@ export class GmailProgressLedger {
 				const p = structuredClone(input.persisted) as GmailProgressState;
 				streams = p.streams;
 				debt = canonicalDebt(p.debt);
+				tooLarge = p.tooLarge ?? [];
 			} else {
 				useLegacy = true;
 			}
@@ -525,7 +562,7 @@ export class GmailProgressLedger {
 		// A widened time range owes its new band for every covered UID. A
 		// stream with no recorded scope (new, reset or migrated) was walked
 		// under this run's range.
-		for (const stream of SCOPED_STREAMS) {
+		for (const stream of LEDGER_STREAMS) {
 			const s = streams[stream];
 			if (!(s && this.requested.has(stream))) continue;
 			if (s.scope) {
@@ -536,7 +573,27 @@ export class GmailProgressLedger {
 			s.scope = { ...this.rangeOf(stream) };
 		}
 		this.streams = streams;
-		this.debt = debt;
+		this.attachmentLimit = input.attachmentLimit ?? 0;
+		// A higher limit makes a refused message worth another try. A few at a
+		// time move to the retry list, so it keeps room for real failures.
+		const retry = this.requested.has("attachments")
+			? tooLarge
+					.filter((t) => t.limit < this.attachmentLimit)
+					.slice(
+						0,
+						Math.min(DEBT_RETRIES_PER_RUN, MAX_RETRY_DEBT - debt.length),
+					)
+			: [];
+		this.tooLarge = tooLarge.filter((t) => !retry.includes(t));
+		this.debt = canonicalDebt([
+			...debt,
+			...retry.map(({ uid }) => ({
+				uid,
+				streams: ["attachments" as const],
+				attempts: 1,
+				failure: "attachment_too_large",
+			})),
+		]);
 		this.resetReason = resetReason;
 
 		// Every unfinished stream walks one bounded page from its own resume
@@ -584,9 +641,9 @@ export class GmailProgressLedger {
 		};
 	}
 
-	/** `stream`'s own requested time range; threads apply none. */
+	/** `stream`'s own requested time range. */
 	private rangeOf(stream: LedgerStream): TimeBand {
-		return stream === "threads" ? {} : (this.timeRanges[stream] ?? {});
+		return this.timeRanges[stream] ?? {};
 	}
 
 	private progressOf(stream: LedgerStream): StreamProgress {
@@ -643,6 +700,16 @@ export class GmailProgressLedger {
 	/** Debt UIDs to re-fetch this run, ascending. */
 	get debtUids(): number[] {
 		return this.retried.map((d) => d.uid).sort((a, b) => a - b);
+	}
+
+	/** Messages a file over the size limit keeps out of the inventory. */
+	get tooLargeUids(): number[] {
+		return this.tooLarge.map((t) => t.uid);
+	}
+
+	/** Forget the too-large messages that All Mail no longer holds. */
+	keepTooLarge(existing: ReadonlySet<number>): void {
+		this.tooLarge = this.tooLarge.filter((t) => existing.has(t.uid));
 	}
 
 	/**
@@ -807,6 +874,17 @@ export class GmailProgressLedger {
 		const outcome = (uid: number, s: LedgerStream) =>
 			this.expected.get(uid)?.outcomes.get(s);
 
+		// A message read again this run is listed again only if it is refused.
+		const tooLarge = this.tooLarge.filter(
+			(t) => outcome(t.uid, "attachments") === undefined,
+		);
+		const listTooLarge = (uid: number) => {
+			if (tooLarge.some((t) => t.uid === uid)) return true;
+			if (tooLarge.length >= MAX_TOO_LARGE) return false;
+			tooLarge.push({ uid, limit: this.attachmentLimit });
+			return true;
+		};
+
 		// One debt entry per UID; its streams are that UID's owed streams. The
 		// queue keeps its order: untouched entries, then new failures, then
 		// retried entries that did not settle (they rejoin at the tail).
@@ -823,6 +901,10 @@ export class GmailProgressLedger {
 				const o = outcome(d.uid, s);
 				if (!this.requested.has(s) || o === undefined) return true;
 				attempted = true;
+				if (o.kind === "too_large") {
+					failure = "attachment_too_large";
+					return !listTooLarge(d.uid);
+				}
 				if (o.kind !== "failed") return false;
 				failure = o.failure;
 				return true;
@@ -848,6 +930,20 @@ export class GmailProgressLedger {
 			if (queue.size + tail.size + fresh.size >= MAX_RETRY_DEBT) return false;
 			fresh.set(uid, { uid, streams: [stream], attempts: 1, failure });
 			return true;
+		};
+		/** True when the cursor may pass `uid`: settled, listed or owed. */
+		const account = (
+			uid: number,
+			stream: LedgerStream,
+			o: UidOutcome | undefined,
+		): o is UidOutcome => {
+			if (o === undefined) return false;
+			if (o.kind === "too_large") {
+				return (
+					listTooLarge(uid) || addDebt(uid, stream, "attachment_too_large")
+				);
+			}
+			return o.kind !== "failed" || addDebt(uid, stream, o.failure);
 		};
 
 		const fetched = [...this.expected.keys()].sort((a, b) => a - b);
@@ -875,10 +971,7 @@ export class GmailProgressLedger {
 				if (lane === null || lane === "catchup") continue;
 				if (uid > (lane === "history" ? historyEnd : forwardEnd)) continue;
 				const o = outcome(uid, stream);
-				const accounted =
-					o !== undefined &&
-					(o.kind !== "failed" || addDebt(uid, stream, o.failure));
-				if (!accounted) {
+				if (!account(uid, stream, o)) {
 					unaccounted.add(uid);
 					if (lane === "history") historyEnd = uid - 1;
 					else forwardEnd = uid - 1;
@@ -901,7 +994,7 @@ export class GmailProgressLedger {
 				}
 			}
 			if (forwardEnd >= s.next) s.next = forwardEnd + 1;
-			this.commitCatchup(stream, s, outcome, addDebt, unaccounted, settle);
+			this.commitCatchup(stream, s, outcome, account, unaccounted, settle);
 			const normalized = normalize(s);
 			streams[stream] = normalized;
 			const done =
@@ -933,6 +1026,7 @@ export class GmailProgressLedger {
 			uidvalidity: this.uidvalidity,
 			streams,
 			debt,
+			...(tooLarge.length > 0 ? { tooLarge } : {}),
 		};
 		const compatName = this.compatStreamName();
 		const compatStream = compatName ? streams[compatName] : undefined;
@@ -965,6 +1059,7 @@ export class GmailProgressLedger {
 				(streams.attachments?.next ?? 0) >= this.uidnext &&
 				// A UID whose parts could not be enumerated is never revisited.
 				!(streams.attachments?.shortfall ?? 0) &&
+				tooLarge.length === 0 &&
 				!debt.some((d) => d.streams.includes("attachments")),
 			unaccounted: [...unaccounted].sort((a, b) => a - b),
 			changesOwed,
@@ -976,7 +1071,11 @@ export class GmailProgressLedger {
 		stream: LedgerStream,
 		s: StreamProgress,
 		outcome: (uid: number, s: LedgerStream) => UidOutcome | undefined,
-		addDebt: (uid: number, stream: LedgerStream, failure: string) => boolean,
+		account: (
+			uid: number,
+			stream: LedgerStream,
+			o: UidOutcome | undefined,
+		) => o is UidOutcome,
 		unaccounted: Set<number>,
 		settle: (uid: number, o: UidOutcome) => void,
 	): void {
@@ -996,10 +1095,7 @@ export class GmailProgressLedger {
 			const o = outcome(uid, stream);
 			// A planned UID that FETCH did not return was expunged.
 			if (this.expected.has(uid)) {
-				const accounted =
-					o !== undefined &&
-					(o.kind !== "failed" || addDebt(uid, stream, o.failure));
-				if (!accounted) {
+				if (!account(uid, stream, o)) {
 					unaccounted.add(uid);
 					held = true;
 					break;

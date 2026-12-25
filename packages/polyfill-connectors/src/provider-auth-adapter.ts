@@ -53,6 +53,9 @@ export type DeploymentConfigResolver = (args: {
 export interface ProviderAuthTokens {
 	readonly accessToken: string;
 	readonly expiresAt?: string | null;
+	/** What the provider says it granted. Absent when its answer has no list,
+	 *  which means everything that was asked (RFC 6749, section 5.1). */
+	readonly grantedScopes?: readonly string[];
 	readonly refreshToken?: string | null;
 	readonly tokenKind: string;
 }

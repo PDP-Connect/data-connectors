@@ -31,6 +31,24 @@ test("parseVCards: parses core identity fields", () => {
 	assert.equal(card?.title, "Mathematician");
 });
 
+test("parseVCards: a birthday without a year does not get Apple's stand-in year", () => {
+	const birthday = (line: string) =>
+		parseVCards(
+			["BEGIN:VCARD", "VERSION:3.0", "UID:b-1", line, "END:VCARD"].join("\r\n"),
+		)[0]?.birthday;
+	assert.equal(
+		birthday("BDAY;X-APPLE-OMIT-YEAR=1604;VALUE=date:1604-03-15"),
+		"--03-15",
+	);
+	assert.equal(birthday("BDAY;X-APPLE-OMIT-YEAR=1604:16040315"), "--03-15");
+	// A real year stays, with or without the marker.
+	assert.equal(
+		birthday("BDAY;X-APPLE-OMIT-YEAR=1604:1980-03-15"),
+		"1980-03-15",
+	);
+	assert.equal(birthday("BDAY;VALUE=date:1604-03-15"), "1604-03-15");
+});
+
 test("parseVCards: unfolds long lines per RFC 6350 line folding", () => {
 	// The continuation line's single leading space is the fold marker itself
 	// and is stripped on unfolding; a second leading space (here, the space

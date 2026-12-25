@@ -76,6 +76,8 @@ export function parseMessageJson(
 export interface SignalMessageRow {
 	body: string | null;
 	conversationId: string;
+	/** 1 when Signal's own attachments table lists attachments of this message. */
+	hasAttachmentRows?: number;
 	id: string;
 	json: string | null;
 	receivedAtMs: number | null;
@@ -115,12 +117,6 @@ export function signalEpochMsToIso(
 	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-export interface BuiltMessage {
-	record: RecordData;
-	/** Epoch-ms cursor value this row would advance the `sent_at` cursor to, or null if unusable. */
-	sentAtMs: number | null;
-}
-
 /**
  * Signal message `id` is the row's own UUID; `conversation_id` is Signal's
  * conversation UUID. `sender` is the row's `sourceServiceId` column as
@@ -138,24 +134,24 @@ export interface BuiltMessage {
  * (see `parseMessageJson`) since Signal Desktop does not expose either as
  * a flat SQL column.
  */
-export function buildMessageRecord(row: SignalMessageRow): BuiltMessage {
+export function buildMessageRecord(row: SignalMessageRow): {
+	record: RecordData;
+} {
 	const json = parseMessageJson(row.json);
-	const sentAt = signalEpochMsToIso(row.sentAt);
-	const sentAtIso = sentAt ?? signalEpochMsToIso(row.receivedAtMs);
-	const sentAtMs = sentAt === null ? row.receivedAtMs : row.sentAt;
 	return {
 		record: {
 			id: row.id,
 			conversation_id: row.conversationId,
 			sender: row.sourceServiceId ?? null,
-			sent_at: sentAtIso,
+			sent_at:
+				signalEpochMsToIso(row.sentAt) ?? signalEpochMsToIso(row.receivedAtMs),
 			body: row.body ?? null,
 			type: row.type ?? null,
 			has_attachments:
-				Array.isArray(json.attachments) && json.attachments.length > 0,
+				row.hasAttachmentRows === 1 ||
+				(Array.isArray(json.attachments) && json.attachments.length > 0),
 			is_edited: Array.isArray(json.editHistory) && json.editHistory.length > 0,
 		},
-		sentAtMs: sentAtIso === null ? null : sentAtMs,
 	};
 }
 
