@@ -1927,9 +1927,7 @@ test("a chat longer than 400 windows is read whole in one run, and the next run 
 	assert.equal(historyCalls(second.source, MAIN_CHAT).length, 1);
 	assert.deepEqual(
 		[...firstIds, ...secondIds],
-		Array.from({ length: 1_204 }, (_, index) =>
-			String(historyEvent(index).id),
-		),
+		Array.from({ length: 1_204 }, (_, index) => String(historyEvent(index).id)),
 		"nothing missing and nothing twice across the two runs",
 	);
 });
@@ -2015,4 +2013,126 @@ test("a trust list longer than 25 pages is read to its end", async () => {
 	assert.deepEqual(failures, []);
 	assert.equal(harness.emitted.length, total);
 	assert.deepEqual(stateStreams(harness), ["trusted_people"]);
+});
+
+const ENDLESS_STOP = 6_000;
+/** One page of a list that brings a new item on every page and never ends. */
+function endlessPage<T>(cursor: unknown, page: (index: number) => T): T {
+	const index = typeof cursor === "string" ? Number(cursor) : 0;
+	// Without a limit of its own the walk would not end; this ends the test. The
+	// connector may take it for a failed list, so each test counts the pages.
+	assert.ok(index < ENDLESS_STOP, "the walk went on without a limit");
+	return page(index);
+}
+
+const pagesAsked = (run: ChatRun, operation: string): number =>
+	run.source.calls.filter((call) => call === operation).length;
+
+test("a chat history that brings one new event for ever becomes a gap", async () => {
+	const pages = await loadChatHistoryPages();
+	const { harness, source } = await runChats({
+		overrides: {
+			InstinctChatHistory: (variables: Readonly<Record<string, unknown>>) =>
+				variables.chatId === MAIN_CHAT
+					? endlessPage(variables.cursor, (index) => ({
+							data: {
+								chatHistory: {
+									cursor: String(index + 1),
+									events: [historyEvent(ENDLESS_STOP - index)],
+								},
+							},
+						}))
+					: pages.whatsapp,
+		},
+	});
+	const gaps = wire(harness).filter((message) => message.type === "DETAIL_GAP");
+	assert.deepEqual(
+		gaps.map((gap) => gap.record_key),
+		[MAIN_CHAT],
+	);
+	assert.equal(historyCalls(source, MAIN_CHAT).length, 5_000);
+});
+
+test("a chat list that brings one new chat for ever fails with no checkpoint", async () => {
+	const run = await runChats({
+		overrides: {
+			InstinctChats: (variables: Readonly<Record<string, unknown>>) =>
+				endlessPage(variables.cursor, (index) => ({
+					data: {
+						chats: {
+							chats: [
+								{
+									id: `chat-${String(index)}`,
+									pendingTurnStartedAt: null,
+									source: null,
+									status: null,
+									title: null,
+								},
+							],
+							cursor: String(index + 1),
+						},
+					},
+				})),
+		},
+	});
+	assert.deepEqual(run.failures.map((failure) => failure.stream).sort(), [
+		"chat_events",
+		"chats",
+	]);
+	assert.deepEqual(stateStreams(run.harness), []);
+	assert.equal(pagesAsked(run, "InstinctChats"), 5_000);
+});
+
+test("a trust list that brings one new person for ever fails with no checkpoint", async () => {
+	const run = await runCollect(new Set(["trusted_people"]), {
+		InstinctTrustedNetwork: (variables: Readonly<Record<string, unknown>>) =>
+			endlessPage(variables.contactsCursor, (index) =>
+				trustedRouter({
+					contacts: {
+						start: {
+							cursor: String(index + 1),
+							items: [person(`c-${String(index)}`)],
+						},
+					},
+					requests: { start: { cursor: null, items: [] } },
+				})({ ...variables, contactsCursor: null }),
+			),
+	});
+	assert.deepEqual(
+		run.failures.map((failure) => failure.stream),
+		["trusted_people"],
+	);
+	assert.deepEqual(stateStreams(run.harness), []);
+	assert.equal(pagesAsked(run, "InstinctTrustedNetwork"), 5_000);
+});
+
+test("an event that two history pages hold keeps its newest text", async () => {
+	const pages = await loadChatHistoryPages();
+	const copy = (content: string) => {
+		const event = historyEvent(1);
+		return { ...event, message: { ...(event.message as object), content } };
+	};
+	const { harness } = await runChats({
+		overrides: {
+			InstinctChatHistory: (variables: Readonly<Record<string, unknown>>) => {
+				if (variables.chatId !== MAIN_CHAT) return pages.whatsapp;
+				const newest = variables.cursor === null;
+				return {
+					data: {
+						chatHistory: {
+							cursor: newest ? "older" : null,
+							events: [copy(newest ? "After the edit" : "Before the edit")],
+						},
+					},
+				};
+			},
+		},
+	});
+	const saved = harness.emitted.filter(
+		(record) =>
+			record.stream === "chat_events" && record.data.id === "event-000001",
+	);
+	assert.equal(saved.length, 1);
+	assert.match(JSON.stringify(saved[0]?.data), /After the edit/);
+	assert.doesNotMatch(JSON.stringify(saved[0]?.data), /Before the edit/);
 });
