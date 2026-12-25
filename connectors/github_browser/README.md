@@ -88,11 +88,16 @@ A stream whose source was read in full sends one `DETAIL_COVERAGE` with
 `whole_stream: true`. Hosts count a stream as covered only with that mark. Each
 stream is one snapshot record, so the counts are 1 of 1.
 
-Two snapshots are saved without the mark, because the source may have cut them
-off. History does so when either type has more than 1,000 results. Events does so
-when the walk reaches the third page, the last one GitHub serves: the list ends
-there with or without older events, and a page can hold fewer than 100. These
-streams stay incomplete on the host.
+A host may use that mark to remove saved records the read did not return. So
+three snapshots are saved with plain counts and without the mark, because they
+are only a window of the source. Events is always one: GitHub serves at most 300
+events from the past 90 days. Contributions is always one: only the current and
+three earlier years are read. History is one when either type has more than 1,000
+results. These streams stay incomplete on hosts that need the mark.
+
+The mark does not decide what is inside a snapshot. Each stream is one record, so
+a new events or contributions snapshot replaces the older one, and events or
+years that left the window are not kept.
 
 ## Incomplete runs
 

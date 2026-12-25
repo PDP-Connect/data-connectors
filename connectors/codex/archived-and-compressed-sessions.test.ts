@@ -225,10 +225,19 @@ test("an unfinished last line of a compressed session is reported on every run a
 
 test("a chosen start date also applies to archived sessions", async () => {
 	const home = await newHome();
-	await put(archivedPath(home, A, "2026-03-01"), session(A, "old"));
+	const old = archivedPath(home, A, "2026-03-01");
+	await put(old, session(A, "old"));
+	await utimes(old, new Date("2026-03-02"), new Date("2026-03-02"));
 	await put(archivedPath(home, B), session(B, "new"));
 	const run = await collect(home, undefined, "2026-04-10T00:00:00.000Z");
 	assert.deepEqual(run.texts, ["new"]);
+});
+
+test("an archived session resumed after the start date is read", async () => {
+	const home = await newHome();
+	await put(archivedPath(home, A, "2026-03-01"), session(A, "resumed"));
+	const run = await collect(home, undefined, "2026-04-10T00:00:00.000Z");
+	assert.deepEqual(run.texts, ["resumed"]);
 });
 
 test("the plain file wins while both forms of one session are present", () => {
