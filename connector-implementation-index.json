@@ -4175,7 +4175,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.23",
+				"version": "0.1.24",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4413,6 +4413,7 @@
 					"character_ai_auth_failed": "Your Character.AI session has ended. Sign in to Character.AI again to continue.",
 					"character_ai_challenge": "Character.AI is asking for a human check. Complete it in the browser, then sync again.",
 					"character_ai_interrupted": "The Character.AI page was closed or reloaded during the sync. Sync again to continue.",
+					"character_ai_chats_deferred": "Part of your Character.AI chats is not copied yet. The next sync goes on with the rest.",
 					"character_ai_api_429": "Character.AI is limiting requests right now. The sync will try again later.",
 					"character_ai_api_408": "Character.AI took too long to answer. The sync will try again later.",
 					"character_ai_api_5xx": "Character.AI is having trouble right now. The sync will try again later.",
@@ -12466,7 +12467,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.41",
+				"version": "0.3.42",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -18160,7 +18161,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -18969,6 +18970,7 @@
 					"instinct_request_rejected": "Instinct refused one of the requests, so collection stopped.",
 					"instinct_source_unreadable": "Instinct answered in a form this connector does not recognise. Instinct may have changed its app; please report this.",
 					"instinct_stream_incomplete": "Instinct did not show the end of this list, so it was not saved as complete.",
+					"instinct_history_deferred": "Your Instinct chats are longer than one sync can read. The next sync goes on with the older part.",
 					"text_withheld_unsafe": "Some chat text was hidden because it contained unsafe content.",
 					"scope_not_supported": "This part of your Instinct data cannot be collected with the selection you made: account details have no date to limit by, and chat events are collected only together with your chats.",
 					"stream_collection_failed": "Instinct did not show all of this part of your account, so it was not saved as complete. Try again later."
@@ -24777,7 +24779,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.54",
+				"version": "0.2.55",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
