@@ -335,7 +335,13 @@ async function confirm(
 	witness: string,
 	missed: Map<string, readonly string[]>,
 ): Promise<readonly string[]> {
-	const answer = await confirmGone([...missing, witness]);
+	let answer: ReadonlySet<string>;
+	try {
+		answer = await confirmGone([...missing, witness]);
+	} catch {
+		// No answer is not "gone". The records stay, and a later sync asks again.
+		return [];
+	}
 	if (answer.has(witness)) return [];
 	for (const id of missing) missed.delete(id);
 	return missing.filter((id) => answer.has(id));
@@ -373,6 +379,24 @@ function doubtAbout(read: ListRead): HeldReason | null {
 	return read.unreadable === 0 ? null : "rows_unreadable";
 }
 
+/**
+ * Whether these can be the dates of runs, one after another. A damaged list
+ * would delete at once, or never, so the wait starts again without it.
+ */
+function areRunDates(dates: unknown): dates is string[] {
+	if (!Array.isArray(dates)) return false;
+	let before = Number.NEGATIVE_INFINITY;
+	return dates.every((date) => {
+		if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(date)) {
+			return false;
+		}
+		const time = Date.parse(date);
+		const isLater = time > before;
+		before = time;
+		return isLater;
+	});
+}
+
 /** Reads a saved position. One from before this module has no usable list. */
 function readLists(position: unknown): SavedLists {
 	const lists: SavedLists = Object.create(null);
@@ -381,9 +405,7 @@ function readLists(position: unknown): SavedLists {
 		const { ids, missed } = (value ?? {}) as Record<string, unknown>;
 		if (!Array.isArray(ids)) continue;
 		const dates = Object.entries(missed ?? {}).filter(
-			(entry): entry is [string, string[]] =>
-				Array.isArray(entry[1]) &&
-				entry[1].every((date) => typeof date === "string"),
+			(entry): entry is [string, string[]] => areRunDates(entry[1]),
 		);
 		lists[owner] = {
 			ids: ids.filter((id): id is string => typeof id === "string"),
