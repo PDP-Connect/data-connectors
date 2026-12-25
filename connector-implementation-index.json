@@ -16917,7 +16917,7 @@
 						"description": "Group-chat and one-to-one chat membership from chat_handle_join (undocumented, reverse-engineered chat.db schema). Optional: older macOS chat.db schema versions may not expose chat_handle_join, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
 						"display": {
 							"label": "Your iMessage chat participants",
-							"detail": "Chat and counterparty handle. is_from_me reports whether that handle has ever sent a message in the chat (a participant-level 'has this contact spoken here' marker) — not the per-message sender flag used in the messages stream, and best-effort only: the device owner's own handle is frequently absent from chat_handle_join entirely."
+							"detail": "Chat and counterparty handle. is_from_me is always false: the list holds the other people in the chat, and the device owner is not in it. Who sent a message is in the messages stream."
 						},
 						"semantics": "mutable_state",
 						"schema": {

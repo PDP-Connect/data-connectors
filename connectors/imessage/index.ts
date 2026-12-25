@@ -107,7 +107,6 @@ export interface MessageRow {
 interface ParticipantRow {
 	chat_id: number;
 	handle: string | null;
-	is_from_me: number;
 }
 
 interface AttachmentRow {
@@ -348,17 +347,30 @@ export function messageRangeQueries(
 	};
 }
 
+/**
+ * The chat of a message. When a person deletes a message, Messages takes its
+ * pair out of chat_message_join and keeps it in chat_recoverable_message_join
+ * while the message is in "Recently Deleted". The message row itself stays.
+ */
+function chatIdSql(hasChatJoin: boolean, hasRecentlyDeleted: boolean): string {
+	if (!hasChatJoin) return "NULL";
+	return hasRecentlyDeleted
+		? "COALESCE(cmj.chat_id, (SELECT MIN(r.chat_id) FROM chat_recoverable_message_join r WHERE r.message_id = m.ROWID))"
+		: "cmj.chat_id";
+}
+
 export function messageRowsSql(
 	hasChatJoin: boolean,
 	query: MessageRangeQuery,
 	hasAttributedBody = false,
+	hasRecentlyDeleted = false,
 ): string {
 	return `
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
                m.text, ${hasAttributedBody ? "CASE WHEN m.text IS NULL OR m.text = '' THEN m.attributedBody END" : "NULL"} AS attributed_body,
                CAST(CASE WHEN m.date > 0 THEN m.date END AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
                h.id as handle,
-               ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
+               ${chatIdSql(hasChatJoin, hasRecentlyDeleted)} as chat_id
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
@@ -422,9 +434,17 @@ export function queryMessageRows(
 				"SELECT 1 FROM pragma_table_info('message') WHERE name = 'attributedBody'",
 			)
 			.get() !== undefined;
+	const hasRecentlyDeleted = tableExists(db, "chat_recoverable_message_join");
 	const read = (query: MessageRangeQuery) =>
 		db
-			.prepare(messageRowsSql(hasChatJoin, query, hasAttributedBody))
+			.prepare(
+				messageRowsSql(
+					hasChatJoin,
+					query,
+					hasAttributedBody,
+					hasRecentlyDeleted,
+				),
+			)
 			.iterate(...query.params) as IterableIterator<MessageRow>;
 	return (function* () {
 		yield* read(queries.unusable);
@@ -434,23 +454,16 @@ export function queryMessageRows(
 }
 
 // One row per (chat, handle) membership pair — NOT one row per message, so
-// group-chat participants don't duplicate the messages stream. `is_from_me`
-// reflects whether the joined handle is ever the message sender in that chat
-// (best-effort local-account marker; the owner's own handle is often absent
-// from chat_handle_join entirely, which callers must treat as "the owner is
-// an implicit participant", not as "this chat has one fewer member").
+// group-chat participants don't duplicate the messages stream.
+// chat_handle_join lists the other people in a chat; the owner is an implicit
+// participant, not a missing one.
 function queryParticipantRows(
 	db: DatabaseSync,
 ): IterableIterator<ParticipantRow> {
 	return db
 		.prepare(
 			`
-        SELECT chj.chat_id as chat_id, h.id as handle,
-               EXISTS(
-                 SELECT 1 FROM message m
-                 JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
-                 WHERE cmj.chat_id = chj.chat_id AND m.handle_id = chj.handle_id AND m.is_from_me = 1
-               ) as is_from_me
+        SELECT chj.chat_id as chat_id, h.id as handle
         FROM chat_handle_join chj
         JOIN handle h ON h.ROWID = chj.handle_id
         ORDER BY chj.chat_id ASC, h.id ASC
@@ -468,9 +481,10 @@ function queryAttachmentRows(
 	db: DatabaseSync,
 	hasChatJoin: boolean,
 ): IterableIterator<AttachmentRow> {
-	const chatIdSelect = hasChatJoin
-		? "cmj.chat_id as chat_id"
-		: "NULL as chat_id";
+	const chatId = chatIdSql(
+		hasChatJoin,
+		tableExists(db, "chat_recoverable_message_join"),
+	);
 	const chatJoin = hasChatJoin
 		? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"
 		: "";
@@ -479,7 +493,7 @@ function queryAttachmentRows(
 			`
         SELECT a.ROWID as rowid, a.filename, a.mime_type, a.total_bytes,
                maj.message_id as message_rowid, m.ROWID as message_id, m.guid as message_guid,
-               ${chatIdSelect}
+               ${chatId} as chat_id
         FROM attachment a
         JOIN message_attachment_join maj ON maj.attachment_id = a.ROWID
         JOIN message m ON m.ROWID = maj.message_id
@@ -621,7 +635,9 @@ async function emitParticipantRows({
 			id: `${r.chat_id}:${r.handle ?? "unknown"}`,
 			chat_id: String(r.chat_id),
 			handle: r.handle ?? null,
-			is_from_me: Boolean(r.is_from_me),
+			// In a message the owner sent, handle_id is the person it went to.
+			// It never says that this person is the owner.
+			is_from_me: false,
 		});
 		emitted += 1;
 	}

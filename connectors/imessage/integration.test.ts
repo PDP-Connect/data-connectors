@@ -565,11 +565,6 @@ test("iMessage models group-chat participants without duplicating messages per p
 		]);
 		for (const p of participants) {
 			assert.equal(p.chat_id, "7");
-		}
-
-		// Every participant here is false: none of chat 7's messages carries
-		// is_from_me=1 (see the discriminating test below for the true case).
-		for (const p of participants) {
 			assert.equal(p.is_from_me, false);
 		}
 	} finally {
@@ -577,19 +572,11 @@ test("iMessage models group-chat participants without duplicating messages per p
 	}
 });
 
-test("iMessage participant is_from_me discriminates per handle (message-level is_from_me=1 join)", async () => {
+test("iMessage participants are never the owner, also when the owner wrote to them", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
 	const dbPath = join(dir, "chat.db");
 	const t0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
 	try {
-		// Exercises queryParticipantRows's EXISTS(...) join directly, as
-		// implemented: a participant's is_from_me is true only when at least
-		// one message row in that chat has BOTH handle_id = this participant's
-		// handle AND is_from_me = 1. This is a literal reflection of chat.db's
-		// own message.is_from_me/handle_id columns, not a reinterpretation —
-		// real chat.db data may rarely satisfy this for non-owner handles
-		// (outgoing messages typically carry a null/owner handle_id), which is
-		// exactly why the manifest documents this as best-effort.
 		buildChatDbFixture(dbPath, {
 			chatIds: [7],
 			handles: [
@@ -601,8 +588,7 @@ test("iMessage participant is_from_me discriminates per handle (message-level is
 				{ chatId: 7, handleRowid: 22 },
 			],
 			messages: [
-				// A row whose handle_id + is_from_me=1 combination directly
-				// satisfies the EXISTS(...) predicate for alice.
+				// The owner sent this. handle_id names the person it went to.
 				{
 					chatId: 7,
 					dateAppleSec: t0,
@@ -616,10 +602,73 @@ test("iMessage participant is_from_me discriminates per handle (message-level is
 		});
 
 		const result = await runImessage(dbPath, ["participants"]);
-		const participants = records(result.messages, "participants");
-		const byHandle = new Map(participants.map((p) => [p.handle, p.is_from_me]));
-		assert.equal(byHandle.get("alice@example.com"), true);
-		assert.equal(byHandle.get("carol@example.com"), false);
+		assert.deepEqual(
+			records(result.messages, "participants").map((p) => [
+				p.handle,
+				p.is_from_me,
+			]),
+			[
+				["alice@example.com", false],
+				["carol@example.com", false],
+			],
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage keeps the chat of a message and its attachment after the message goes to Recently Deleted", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	const t0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
+	try {
+		buildChatDbFixture(dbPath, {
+			attachments: [
+				{
+					filename: "~/Library/Messages/Attachments/note.txt",
+					messageRowid: 1,
+					mimeType: "text/plain",
+					rowid: 100,
+				},
+			],
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: [
+				{
+					chatId: 1,
+					dateAppleSec: t0,
+					guid: "MSG-1",
+					handleRowid: 10,
+					hasAttachments: true,
+					isFromMe: false,
+					rowid: 1,
+					text: "see the note",
+				},
+			],
+		});
+		const chats = async () => {
+			const { messages } = await runImessage(dbPath, [
+				"messages",
+				"attachments",
+			]);
+			return ["messages", "attachments"].map((stream) =>
+				records(messages, stream).map((record) => record.chat_id),
+			);
+		};
+		// Older macOS versions have no table for deleted messages.
+		assert.deepEqual(await chats(), [["1"], ["1"]]);
+
+		const db = new DatabaseSync(dbPath);
+		db.exec(`
+			CREATE TABLE chat_recoverable_message_join (
+				chat_id INTEGER, message_id INTEGER, delete_date INTEGER
+			);
+			INSERT INTO chat_recoverable_message_join
+				SELECT chat_id, message_id, 1 FROM chat_message_join;
+			DELETE FROM chat_message_join;
+		`);
+		db.close();
+		assert.deepEqual(await chats(), [["1"], ["1"]]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
