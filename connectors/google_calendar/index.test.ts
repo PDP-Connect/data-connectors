@@ -318,16 +318,14 @@ test("a page cap with a continuation token discloses truncation instead of claim
 			message.type === "SKIP_RESULT" && message.stream === "events",
 	);
 	assert.ok(skip, "a truncated walk must disclose itself to the owner");
-	assert.equal(skip.reason, "older_pages_deferred_page_budget");
-	assert.match(
-		skip.message,
-		/1-page limit/,
-		"the disclosed ceiling must be the one actually enforced",
-	);
-	// Coverage IS emitted on a truncated walk — suppressing it would leave the
-	// stream with no denominator at all. What must never happen is a COMPLETE
-	// claim: a truncated calendar is withheld from the covered set, so the
-	// shortfall is visible.
+	assert.equal(skip.reason, "page_budget_deferred");
+	assert.ok(skip.continuation, "the host must know that the position is saved");
+	assert.deepEqual(skip.diagnostics, {
+		calendar_ids: ["primary"],
+		page_limit: 1,
+	});
+	// The calendar is counted, but it is not claimed as read to the end, and it
+	// is not a required key: an unread one makes DataConnect drop the position.
 	const coverage = messages.find(
 		(
 			message,
@@ -335,20 +333,14 @@ test("a page cap with a continuation token discloses truncation instead of claim
 			message.type === "DETAIL_COVERAGE" && message.stream === "events",
 	);
 	assert.ok(coverage, "a truncated walk still needs a denominator");
-	const { considered, covered } = coverage;
-	assert.equal(
-		typeof considered,
-		"number",
-		"a coverage claim without a denominator is not a claim",
-	);
-	assert.equal(
-		typeof covered,
-		"number",
-		"a coverage claim without a numerator is not a claim",
-	);
-	assert.ok(
-		(considered as number) > (covered as number),
-		`truncation must read as a shortfall, got ${String(covered)}/${String(considered)}`,
+	assert.deepEqual(
+		[
+			coverage.required_keys,
+			coverage.hydrated_keys,
+			coverage.considered,
+			coverage.covered,
+		],
+		[[], [], 1, 1],
 	);
 	const truncated = messages.find(
 		(message): message is Extract<typeof message, { type: "STATE" }> =>

@@ -721,6 +721,36 @@ test("capability: Venmo's transaction limit defers unfinished coverage", async (
 	);
 });
 
+test("capability: calendar paging proves complete events, but a deferred page is not complete", async () => {
+	const happy = await runAndEvaluate(
+		CONNECTOR_DRIVERS.google_calendar,
+		"events",
+		"google_calendar",
+	);
+	assert.equal(happy.verdict.proven, true);
+	assert.equal(happy.envelope.considered, 2);
+	assert.equal(happy.envelope.covered, 2);
+	const { runCoverageDriver } = await import(
+		"../google_calendar/coverage-driver.ts"
+	);
+	const deferred = await runAndEvaluate(
+		{
+			coveredStreams: ["calendars", "events"],
+			run: () => runCoverageDriver(1),
+		},
+		"events",
+		"google_calendar",
+	);
+	assert.equal(deferred.verdict.proven, false);
+	assert.deepEqual(deferred.envelope.skipped, {
+		reason: "page_budget_deferred",
+	});
+	// The paused calendar was read up to the limit, so the counts agree; the
+	// "more to come" skip is what keeps the run from being complete.
+	assert.equal(deferred.envelope.considered, 2);
+	assert.equal(deferred.envelope.covered, 2);
+});
+
 test("capability: Amazon's real emitOrdersCoverage path proves under the shared oracle for a nonzero 'orders' run", async () => {
 	const { envelope, verdict } = await runAndEvaluate(
 		CONNECTOR_DRIVERS.amazon,
