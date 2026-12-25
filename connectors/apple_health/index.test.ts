@@ -1087,9 +1087,7 @@ test("an export that ends early is never reported as read completely", async () 
 			lines.join("\n"),
 		);
 		assert.ok(
-			!lines.includes(
-				"Everything you asked for in your export was read",
-			),
+			!lines.includes("Everything you asked for in your export was read"),
 		);
 		assert.equal(gapSummaryOf(result).truncated, true);
 	});
@@ -1112,19 +1110,20 @@ test("no export uploaded yet is a waiting state with a receipt, not a silent not
 			assert.equal(r.status, "empty");
 		}
 		const skips = messagesOf(result, "SKIP_RESULT");
-		assert.equal(
-			skips.length,
-			1,
-			"one skip for the import, not one per stream",
+		// An app can replace every list without a notice on a full read.
+		assert.deepEqual(
+			skips.map((skip) => [skip.stream, skip.reason]),
+			DATA_STREAMS.map((stream) => [stream, "awaiting_upload"]),
 		);
-		assert.equal(skips[0]?.reason, "awaiting_upload");
-		assert.equal(skips[0]?.stream, "activity", "the first requested stream");
 
-		// The skip names a stream the host asked for.
+		// The skip names a stream the host asked for, and no other.
 		const sleepOnly = await run(dir, {
 			streams: ["sleep", "coverage_diagnostics"],
 		});
-		assert.equal(messagesOf(sleepOnly, "SKIP_RESULT")[0]?.stream, "sleep");
+		assert.deepEqual(
+			messagesOf(sleepOnly, "SKIP_RESULT").map((skip) => skip.stream),
+			["sleep"],
+		);
 		assert.deepEqual(
 			recordsOf(sleepOnly, "coverage_diagnostics").map((r) => r.stream),
 			["sleep"],
@@ -3926,5 +3925,31 @@ test("clinical records from healthcare providers reach no stream", async () => {
 		for (const r of recordsOf(result, "coverage_diagnostics")) {
 			assert.equal(r.records_skipped_unreadable, 0, String(r.stream));
 		}
+	});
+});
+
+test("an import that read nothing sends a notice for every list, so a full read removes nothing", async () => {
+	const cases: [string, Record<string, string>, string][] = [
+		["not an export", { "export.xml": "<html></html>" }, "source_unreadable"],
+		[
+			"an archive that cannot be unpacked",
+			{ "export.zip": "PK\u0003\u0004 broken" },
+			"export_extraction_failed",
+		],
+	];
+	for (const [name, files, reason] of cases) {
+		await withImportDir(files, async (dir) => {
+			assert.deepEqual(
+				messagesOf(await run(dir), "SKIP_RESULT").map((skip) => [
+					skip.stream,
+					skip.reason,
+				]),
+				DATA_STREAMS.map((stream) => [stream, reason]),
+				name,
+			);
+		});
+	}
+	await withImportDir({ "export.xml": EXPORT_XML }, async (dir) => {
+		assert.deepEqual(messagesOf(await run(dir), "SKIP_RESULT"), []);
 	});
 });

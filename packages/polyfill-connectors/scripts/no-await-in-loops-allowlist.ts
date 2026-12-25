@@ -854,10 +854,17 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_health/index.test.ts",
-			line: 3580,
+			line: 3579,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "small-XML-entry archive cases: each imported in turn by its own subprocess, whose peak RSS is measured alone",
+		},
+		{
+			path: "connectors/apple_health/index.test.ts",
+			line: 3941,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "one import folder at a time, so a failed assertion names its case.",
 		},
 		{
 			path: "connectors/apple_health/index.ts",
@@ -872,6 +879,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "emitReceipts(): one coverage_diagnostics receipt per requested data stream, each with that stream's own outcome, emitted in order after the records they account for, on every exit path",
+		},
+		{
+			path: "connectors/apple_health/index.ts",
+			line: 1223,
+			column: 5,
+			category: "ordered_protocol_emission",
+			note: "skipEveryList(): one notice for each requested list, in manifest order.",
 		},
 		{
 			path: "connectors/apple_health/uploads.ts",
