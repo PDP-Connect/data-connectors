@@ -51,11 +51,9 @@ async function importOnto(
 	files: Record<string, Buffer | string>,
 	{
 		env = {},
-		fullRead = false,
 		streams = ["chats", "messages", "attachments"],
 	}: {
 		env?: Record<string, string>;
-		fullRead?: boolean;
 		streams?: string[];
 	} = {},
 ) {
@@ -79,9 +77,8 @@ async function importOnto(
 			},
 			start: {
 				type: "START",
-				collection_mode: fullRead ? "full_refresh" : "incremental",
 				scope: { streams: streams.map((name) => ({ name })) },
-				state: fullRead ? {} : stored.state,
+				state: stored.state,
 			},
 		});
 		const records = structuredClone(stored.records);
@@ -89,9 +86,14 @@ async function importOnto(
 		// The host does not save the position of a stream that a skip names,
 		// whatever the skip says about trying again.
 		const heldBack = new Set(skipsOf(messages).map((skip) => skip.stream));
-		// On a full read the desktop app starts every other list again from nothing.
-		for (const stream of fullRead ? streams : []) {
-			if (!heldBack.has(stream)) delete records[stream];
+		// So a connector sends one or the other. No upload access is the runtime's
+		// own notice.
+		for (const { reason, stream } of skipsOf(messages)) {
+			assert.ok(
+				reason === "blob_upload_unavailable" ||
+					!messages.some((m) => m.type === "STATE" && m.stream === stream),
+				`${stream}: ${reason} and a position`,
+			);
 		}
 		for (const message of messages) {
 			if (message.type === "STATE" && !heldBack.has(message.stream)) {
@@ -371,6 +373,52 @@ for (const [what, notImported] of Object.entries(NOT_IMPORTED)) {
 		assert.ok(Number(considered) > Number(covered));
 	});
 
+	test(`${what} does not make a sync start over, however often it is there`, async () => {
+		const files = { "A.txt": text(FIRST_GROUP), ...notImported };
+		let stored = await importFresh(files);
+		for (const sync of ["second", "third"]) {
+			assert.ok(stored.state.messages, `the ${sync} sync has a position`);
+			stored = await importOnto(stored, files);
+			assert.equal(
+				stored.messages.some(
+					(m) => m.type === "RECORD" && m.stream === "messages",
+				),
+				false,
+				sync,
+			);
+			assert.deepEqual(
+				[...new Set(skipsOf(stored.messages).map((s) => s.stream))],
+				["chats"],
+			);
+			const [considered, covered] = coverageOf(stored.messages).messages ?? [];
+			assert.ok(Number(considered) > Number(covered), sync);
+		}
+	});
+
+	test(`${what} is told, and the chats are recognised, when only chats are asked for`, async () => {
+		const streams = ["chats"];
+		const first = await importOnto(
+			{ records: {}, state: {} },
+			{ "A.txt": text(FIRST_GROUP), ...notImported },
+			{ streams },
+		);
+		assert.ok(
+			first.messages.some(
+				(m) => m.type === "PROGRESS" && /^Skipped WhatsApp/.test(m.message),
+			),
+		);
+		// Someone new speaks: only the saved position shows that it is that chat.
+		const { records } = await importOnto(
+			first,
+			{
+				"A.txt": text([...FIRST_GROUP, day(16, 5, "Carl: five")]),
+				...notImported,
+			},
+			{ streams },
+		);
+		assert.equal(rowsOf(records, "chats").length, 1);
+	});
+
 	test(`${what} does not make two groups of the same people one`, async () => {
 		const first = await importFresh({
 			"M.txt": text(SECOND_GROUP),
@@ -386,74 +434,6 @@ for (const [what, notImported] of Object.entries(NOT_IMPORTED)) {
 		assert.equal(rowsOf(records, "messages").length, 7);
 	});
 }
-
-// ─── A full read keeps what it could not read ───────────────────────────────
-
-const pictureChat = (name: string) =>
-	makeStoredZip([
-		{
-			name: `WhatsApp Chat with ${name}.txt`,
-			data: text([
-				`14/01/2024, 10:00 - ${name}: hi`,
-				`14/01/2024, 10:01 - ${name}: ${name}.jpg (file attached)`,
-			]),
-		},
-		{ name: `${name}.jpg`, data: `picture of ${name}` },
-	]);
-
-for (const [what, broken] of Object.entries({
-	"an unreadable export": "damaged",
-	"an empty export": "",
-})) {
-	test(`${what} loses nothing that is stored, on a full read`, async () => {
-		const first = await importFresh({
-			"Ann.zip": pictureChat("Ann"),
-			"Bob.zip": pictureChat("Bob"),
-		});
-		const files = { "Ann.zip": pictureChat("Ann"), "Bob.zip": broken };
-		const full = await importOnto(first, files, { fullRead: true });
-		assert.deepEqual(full.records, first.records);
-		assert.deepEqual(
-			[...new Set(skipsOf(full.messages).map((s) => s.stream))].sort(),
-			["attachments", "chats", "messages"],
-		);
-		// An ordinary import saves the position again, also from none at all.
-		const next = await importOnto({ ...full, state: {} }, files);
-		assert.ok(next.state.messages);
-	});
-}
-
-test("a full read without the chats list still names what it could not read", async () => {
-	const streams = ["messages"];
-	const files = { "A.txt": text(FIRST_GROUP), "B.txt": text(SECOND_GROUP) };
-	const first = await importOnto({ records: {}, state: {} }, files, {
-		streams,
-	});
-	const { records } = await importOnto(
-		first,
-		{ ...files, "B.txt": "" },
-		{ fullRead: true, streams },
-	);
-	assert.deepEqual(records, first.records);
-});
-
-test("a full read that reads everything names nothing", async () => {
-	const files = { "Ann.zip": pictureChat("Ann") };
-	const { messages } = await importOnto(await importFresh(files), files, {
-		env: {},
-		fullRead: true,
-	});
-	assert.deepEqual(
-		skipsOf(messages).filter((s) => s.reason === "exports_not_fully_read"),
-		[],
-	);
-});
-
-test("an empty import folder loses nothing that is stored, on a full read", async () => {
-	const first = await importFresh({ "Ann.zip": pictureChat("Ann") });
-	const { records } = await importOnto(first, {}, { fullRead: true });
-	assert.deepEqual(records, first.records);
-});
 
 test("lines above the first message that could be read are counted as not read", async () => {
 	const { messages, records } = await importFresh({

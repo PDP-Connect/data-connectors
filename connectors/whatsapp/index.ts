@@ -1515,22 +1515,17 @@ async function discoverImportFilesOrThrow(
 	}
 }
 
-/** For every requested list: a full read removes what is stored in a list that
- *  gets no notice, and an empty folder says nothing about any of them. */
 async function emitNoExports(
 	emit: EmitEvent,
-	requested: RequestedStreams,
+	skipStream: string,
 ): Promise<void> {
-	for (const stream of STREAM_PRIORITY) {
-		if (!requested.has(stream)) continue;
-		await emit({
-			message:
-				"No WhatsApp .txt or .zip exports are available for this source. Add an export and run again.",
-			reason: "no_exports_found",
-			stream,
-			type: "SKIP_RESULT",
-		});
-	}
+	await emit({
+		message:
+			"No WhatsApp .txt or .zip exports are available for this source. Add an export and run again.",
+		reason: "no_exports_found",
+		stream: skipStream,
+		type: "SKIP_RESULT",
+	});
 }
 
 async function emitParsedExport(
@@ -1648,56 +1643,35 @@ async function emitStateForCursor(
  * emitted record ids actually depend on the resolved chatId, and identity
  * resolution must work even when a caller requests `messages` without
  * `chats` (chat-scoped id derivation is not the only reason messages need a
- * stable chatId). If `messages` is not requested this run, the map is
- * carried forward via the FALLBACK write below so it survives regardless of
- * which streams a given run happened to request.
+ * stable chatId). If `messages` is not requested this run, the map rides under
+ * the first stream that is, so a messages-only run later still finds it.
+ *
+ * `chats` sends no position in a run that names a problem on it.
  */
 async function emitRequestedState(
 	requested: RequestedStreams,
+	chatsNamed: boolean,
 	cursors: WhatsAppCursors,
 	identityCursor: ChatIdentityCursor,
 	deletedMessages: ReadonlyMap<string, string>,
 	emit: EmitEvent,
 ): Promise<void> {
-	let identityStateWritten = false;
+	const identityStream = requested.has("messages")
+		? "messages"
+		: firstRequestedStream(requested);
 	for (const [stream, cursor] of Object.entries(cursors)) {
-		if (!requested.has(stream)) {
+		if (!requested.has(stream) || (stream === "chats" && chatsNamed)) {
 			continue;
 		}
-		if (stream === "messages") {
-			await emitStateForCursor(
-				stream,
-				cursor,
-				emit,
-				{ chat_identity: identityCursor.toState() },
-				deletedMessages,
-			);
-			identityStateWritten = true;
-		} else {
-			await emitStateForCursor(stream, cursor, emit);
-		}
-	}
-	if (!identityStateWritten) {
-		// messages wasn't requested this run -- still persist the identity map
-		// (unchanged reconciliation entries carried forward, any newly-minted
-		// ones from this run included) under whatever stream IS requested, so a
-		// messages-only run later still finds it. chats is the next-most-likely
-		// to be requested; if truly nothing was requested there is nothing to
-		// attach state to at all, which mirrors how the fingerprint cursors
-		// behave in that same situation.
-		const fallbackStream = STREAM_PRIORITY.find((stream) =>
-			requested.has(stream),
+		await emitStateForCursor(
+			stream,
+			cursor,
+			emit,
+			stream === identityStream
+				? { chat_identity: identityCursor.toState() }
+				: {},
+			stream === "messages" ? deletedMessages : undefined,
 		);
-		if (fallbackStream) {
-			await emit({
-				cursor: {
-					chat_identity: identityCursor.toState(),
-					synced_at: nowIso(),
-				},
-				stream: fallbackStream,
-				type: "STATE",
-			});
-		}
 	}
 }
 
@@ -1712,14 +1686,16 @@ const NEEDS_ANOTHER_EXPORT: ReadonlySet<string> = new Set([
  * A skip holds back the saved position of the stream it names. In `messages`
  * and `attachments` that position says which chat is which and which files are
  * stored, for every chat, so one bad file must not hold it back. What is missing
- * there shows as not covered, and on a full read see emitUnreadNotices.
+ * there shows as not covered. The position of `chats` only saves sending a few
+ * records again, unless `messages` is not requested: then it says which chat is
+ * which, and the problem is told without a skip.
  */
 function namedOnChats(
 	event: EmittedMessage,
 	requested: RequestedStreams,
 ): EmittedMessage {
 	if (event.type !== "SKIP_RESULT") return event;
-	if (!requested.has("chats")) {
+	if (!(requested.has("chats") && requested.has("messages"))) {
 		return { message: event.message, type: "PROGRESS" };
 	}
 	return {
@@ -1731,37 +1707,12 @@ function namedOnChats(
 	};
 }
 
-/**
- * On a full read the desktop app removes what is stored in every list that no
- * skip names. So each list of which something was not read is named then. That
- * holds back no position worth keeping: a full read starts without one, and the
- * next ordinary import saves it.
- */
-async function emitUnreadNotices(
-	unread: Readonly<Record<"attachments" | "messages", boolean>>,
-	requested: RequestedStreams,
-	emit: EmitEvent,
-): Promise<void> {
-	for (const stream of ["messages", "attachments"] as const) {
-		if (!(unread[stream] && requested.has(stream))) continue;
-		await emit({
-			message:
-				"Not everything in the WhatsApp exports could be read, so what was stored before stays.",
-			reason: "exports_not_fully_read",
-			recovery_hint: { action: "manual_action_required", retryable: false },
-			stream,
-			type: "SKIP_RESULT",
-		});
-	}
-}
-
 runConnector({
 	name: "whatsapp",
 	validateRecord,
 	isTombstone: (stream, data) =>
 		stream === "messages" && data.replaced === true,
 	async collect({
-		collectionMode,
 		requested,
 		state,
 		emit,
@@ -1799,7 +1750,7 @@ runConnector({
 			},
 		);
 		if (!files.length) {
-			await emitNoExports(emit, requested);
+			await emitNoExports(emit, skipStream);
 			return;
 		}
 
@@ -1809,8 +1760,12 @@ runConnector({
 		const consideredExports = files.length;
 		const chats = new Map<string, ChatOverview>();
 		const replacedRecords = new ReplacedRecords();
-		const emitForExport: EmitEvent = (event) =>
-			emit(namedOnChats(event, requested));
+		let chatsNamed = false;
+		const emitForExport: EmitEvent = (event) => {
+			const named = namedOnChats(event, requested);
+			if (named.type === "SKIP_RESULT") chatsNamed = true;
+			return emit(named);
+		};
 		let importedExports = 0;
 		let unreadAttachments = 0;
 		let unreadMessages = 0;
@@ -1966,20 +1921,6 @@ runConnector({
 			);
 		}
 
-		if (collectionMode === "full_refresh" && Object.keys(state).length === 0) {
-			await emitUnreadNotices(
-				{
-					attachments:
-						!everyFileRead ||
-						unreadAttachments > 0 ||
-						totalAttachmentsCovered < totalAttachments,
-					messages: !everyFileRead || unreadMessages > 0,
-				},
-				requested,
-				emit,
-			);
-		}
-
 		// A rejected export may contain records in the prior fingerprint map: keep
 		// those. The rest is saved all the same, or the other chats of this run
 		// would lose their place for as long as that file is there.
@@ -1988,6 +1929,7 @@ runConnector({
 		}
 		await emitRequestedState(
 			requested,
+			chatsNamed,
 			cursors,
 			identityCursor,
 			deletedMessages,

@@ -283,8 +283,12 @@ test("WhatsApp rejected exports stay in the chat denominator but out of coverage
 			"the rejected export must not count as covered",
 		);
 		assert.ok(
-			result.messages.some((message) => message.type === "SKIP_RESULT"),
-			"the rejected export must remain visible as a gap",
+			result.messages.some(
+				(message) =>
+					message.type === "PROGRESS" &&
+					/^Skipped WhatsApp export/.test(message.message),
+			),
+			"the rejected export must remain visible",
 		);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
