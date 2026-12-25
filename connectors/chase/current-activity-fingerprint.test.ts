@@ -158,7 +158,7 @@ test("current_activity: re-rendering the same rows (only fetched_at differs) is 
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
-	await runCurrentActivity(run1.deps, minimalHtml(), [ACCOUNT]);
+	await runCurrentActivity(run1.deps, postedHtml(), [ACCOUNT], [ACCOUNT]);
 	assert.equal(
 		run1.emitted.filter((r) => r.stream === "current_activity").length,
 		2,
@@ -168,7 +168,7 @@ test("current_activity: re-rendering the same rows (only fetched_at differs) is 
 	const priorState = nextStateFrom(run1.messages);
 	const cursor2 = openCursorFrom(priorState);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2, cursor2);
-	await runCurrentActivity(run2.deps, minimalHtml(), [ACCOUNT]);
+	await runCurrentActivity(run2.deps, postedHtml(), [ACCOUNT], [ACCOUNT]);
 	assert.equal(
 		run2.emitted.filter((r) => r.stream === "current_activity").length,
 		0,
@@ -176,26 +176,25 @@ test("current_activity: re-rendering the same rows (only fetched_at differs) is 
 	);
 });
 
-test("current_activity: a pending → posted transition on a stable ui_transaction_id re-emits", async () => {
+test("current_activity: a charge with Chase's own id emits once, when it posts", async () => {
 	const cursor1 = openFingerprintCursor(undefined, {
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
-	await runCurrentActivity(run1.deps, minimalHtml(), [ACCOUNT]);
-
-	const priorState = nextStateFrom(run1.messages);
-	const cursor2 = openCursorFrom(priorState);
-	const run2 = makeDeps(FROZEN_EMITTED_AT_2, cursor2);
-	// The Whole Foods row (ui_transaction_id txn_20260514_A1) has POSTED; the
-	// payroll row is byte-identical. Only the transitioned row re-emits.
-	await runCurrentActivity(run2.deps, postedHtml(), [ACCOUNT]);
-	const reemitted = run2.emitted.filter((r) => r.stream === "current_activity");
+	await runCurrentActivity(run1.deps, minimalHtml(), [ACCOUNT], [ACCOUNT]);
 	assert.equal(
-		reemitted.length,
+		run1.emitted.filter((r) => r.stream === "current_activity").length,
 		1,
-		"only the pending→posted row re-emits; the unchanged payroll row stays silent",
+		"the pending Whole Foods row is not stored",
 	);
-	const [row] = reemitted;
+
+	const cursor2 = openCursorFrom(nextStateFrom(run1.messages));
+	const run2 = makeDeps(FROZEN_EMITTED_AT_2, cursor2);
+	// The Whole Foods row has POSTED; the payroll row is byte-identical.
+	await runCurrentActivity(run2.deps, postedHtml(), [ACCOUNT], [ACCOUNT]);
+	const emitted = run2.emitted.filter((r) => r.stream === "current_activity");
+	assert.equal(emitted.length, 1, "the unchanged payroll row stays silent");
+	const [row] = emitted;
 	assert.ok(row, "row was captured");
 	assert.equal(
 		(row.data as { id: string }).id,
@@ -211,7 +210,7 @@ test("current_activity: NO prune — a row dropped from a narrower overview keep
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
-	await runCurrentActivity(run1.deps, minimalHtml(), [ACCOUNT]);
+	await runCurrentActivity(run1.deps, postedHtml(), [ACCOUNT], [ACCOUNT]);
 
 	// Run 2: overview scrolled — only the payroll row is still listed. The
 	// Whole Foods row must NOT be pruned: its fingerprint must survive.
@@ -231,7 +230,7 @@ test("current_activity: NO prune — a row dropped from a narrower overview keep
 	const state2 = nextStateFrom(run1.messages);
 	const cursor2 = openCursorFrom(state2);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2, cursor2);
-	await runCurrentActivity(run2.deps, onlyPayrollHtml, [ACCOUNT]);
+	await runCurrentActivity(run2.deps, onlyPayrollHtml, [ACCOUNT], [ACCOUNT]);
 	assert.equal(
 		run2.emitted.filter((r) => r.stream === "current_activity").length,
 		0,
@@ -244,7 +243,7 @@ test("current_activity: NO prune — a row dropped from a narrower overview keep
 	const state3 = nextStateFrom(run2.messages);
 	const cursor3 = openCursorFrom(state3);
 	const run3 = makeDeps(FROZEN_EMITTED_AT_2, cursor3);
-	await runCurrentActivity(run3.deps, minimalHtml(), [ACCOUNT]);
+	await runCurrentActivity(run3.deps, postedHtml(), [ACCOUNT], [ACCOUNT]);
 	assert.equal(
 		run3.emitted.filter((r) => r.stream === "current_activity").length,
 		0,
@@ -257,13 +256,13 @@ test("current_activity: STATE carries a fetched_at-excluding fingerprints map", 
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run = makeDeps(FROZEN_EMITTED_AT_1, cursor);
-	await runCurrentActivity(run.deps, minimalHtml(), [ACCOUNT]);
+	await runCurrentActivity(run.deps, postedHtml(), [ACCOUNT], [ACCOUNT]);
 
 	const fps = readPriorCurrentActivityFingerprints(nextStateFrom(run.messages));
 	assert.equal(fps.size, 2, "both row fingerprints persisted");
 	assert.ok(
 		fps.get(`${ACCOUNT.internal_id}|txn_20260514_A1`),
-		"keyed by account_id|ui_transaction_id for the pending row",
+		"keyed by account_id|ui_transaction_id",
 	);
 });
 
@@ -272,7 +271,7 @@ test("current_activity: a zero-row run carries prior fingerprints forward unchan
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
-	await runCurrentActivity(run1.deps, minimalHtml(), [ACCOUNT]);
+	await runCurrentActivity(run1.deps, postedHtml(), [ACCOUNT], [ACCOUNT]);
 	const before = readPriorCurrentActivityFingerprints(
 		nextStateFrom(run1.messages),
 	);
@@ -284,10 +283,12 @@ test("current_activity: a zero-row run carries prior fingerprints forward unchan
 	const state2 = nextStateFrom(run1.messages);
 	const cursor2 = openCursorFrom(state2);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2, cursor2);
-	await runCurrentActivity(run2.deps, minimalHtml(), [
-		ACCOUNT,
-		{ ...ACCOUNT, internal_id: "INTACC456" },
-	]);
+	await runCurrentActivity(
+		run2.deps,
+		postedHtml(),
+		[ACCOUNT, { ...ACCOUNT, internal_id: "INTACC456" }],
+		[ACCOUNT, { ...ACCOUNT, internal_id: "INTACC456" }],
+	);
 	assert.equal(
 		run2.emitted.filter((r) => r.stream === "current_activity").length,
 		0,
@@ -331,7 +332,7 @@ test("readPriorCurrentActivityFingerprints: tolerates missing / legacy / malform
 
 test("current_activity: legacy callers without a cursor still emit unconditionally", async () => {
 	const run = makeDeps(FROZEN_EMITTED_AT_1);
-	await emitCurrentActivityForAccount(run.deps, ACCOUNT, minimalHtml());
+	await emitCurrentActivityForAccount(run.deps, ACCOUNT, postedHtml());
 	assert.equal(
 		run.emitted.filter((r) => r.stream === "current_activity").length,
 		2,
