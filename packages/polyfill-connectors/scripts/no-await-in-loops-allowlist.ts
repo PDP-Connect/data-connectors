@@ -8484,7 +8484,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/groupme/history-read.test.ts",
-			line: 372,
+			line: 381,
 			column: 9,
 			category: "test_assertion_sequencing",
 			note: "each sync starts from the state the sync before it saved",
@@ -8498,7 +8498,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/groupme/history-read.test.ts",
-			line: 451,
+			line: 620,
 			column: 17,
 			category: "test_assertion_sequencing",
 			note: "each sync starts from the state the sync before it saved",
