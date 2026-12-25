@@ -678,28 +678,54 @@ test("a stated start decides alone what is copied", async () => {
 	);
 });
 
-test("a call whose turn tells no time is copied if it was written with the copy", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
-	const at = (timestamp: string, payload: unknown) =>
-		`${JSON.stringify({ type: "response_item", timestamp, payload })}\n`;
+/** A copy without a stated start, and when each of its calls was written. */
+async function copyWritten(home: string, ...calls: [string, unknown][]) {
 	const copy = await session(home, COPY, FORKED, []);
-	await appendFile(
-		copy,
-		// The first is a copied line that kept its old time.
-		at("2026-10-15T10:30:00.000Z", callIn(TIMELESS_TURN, "call_kept_time")) +
-			at("2026-10-15T12:00:20.000Z", callIn(TIMELESS_TURN, "call_slow_disk")) +
-			at("2026-10-15T12:00:20.000Z", call("call_no_turn")) +
-			at("2026-10-15T12:02:00.000Z", callIn(TIMELESS_TURN, "call_later")),
+	const lines = calls.map(([timestamp, payload]) =>
+		JSON.stringify({ type: "response_item", timestamp, payload }),
 	);
+	await appendFile(copy, `${lines.join("\n")}\n`);
+}
+
+test("a copied call stays apart when the clock was set back before the copy", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	// By its ID the copied turn began after the copy was made.
+	const copied = callIn(idAt("2026-10-15T13:00:00Z", 14), "call_early");
+	await session(home, ORIGINAL, {}, [copied]);
+	await copyWritten(home, ["2026-10-15T12:00:01.000Z", copied]);
 	assert.deepEqual(
-		[...rows(await collect(home)).keys()],
-		[
-			`${COPY}:call_kept_time`,
-			`${COPY}:call_slow_disk`,
-			`${COPY}:call_no_turn`,
-			"call_later",
-		],
+		rows(await collect(home)),
+		new Map([
+			["call_early", `${ORIGINAL} exec null`],
+			[`${COPY}:call_early`, `${COPY} exec null`],
+		]),
 	);
+});
+
+// Such a call can be the copy's own, which then is stored twice after an update
+// from an old version. But nothing proves it, and a late copied line looks alike.
+test("a call whose turn tells no time counts as copied, however late it was written", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const timeless = (id: string) => callIn(TIMELESS_TURN, id);
+	await session(home, ORIGINAL, {}, [timeless("call_late")]);
+	await copyWritten(
+		home,
+		["2026-10-15T10:30:00.000Z", timeless("call_kept_time")],
+		["2026-10-15T12:00:20.000Z", call("call_no_turn")],
+		["2026-10-15T12:02:00.000Z", timeless("call_late")],
+		["damaged", callIn(OWN_TURN, "call_no_time")],
+	);
+	const keys = [...rows(await collect(home)).entries()];
+	assert.deepEqual(
+		keys.filter(([, row]) => row.startsWith(ORIGINAL)).map(([key]) => key),
+		["call_late"],
+	);
+	assert.ok(
+		keys.every(
+			([key, row]) => row.startsWith(ORIGINAL) || key.startsWith(`${COPY}:`),
+		),
+	);
+	assert.ok(keys.some(([key]) => key === `${COPY}:call_late`));
 });
 
 const QUERY = { type: "search", query: "weather", queries: ["weather"] };

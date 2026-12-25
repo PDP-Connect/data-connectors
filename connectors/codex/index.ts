@@ -1217,13 +1217,14 @@ function idTime(id: string | null | undefined): number | null {
 	return hex ? Number.parseInt(`${hex[1]}${hex[2]}`, 16) : null;
 }
 
-/** Copied lines are all written when the fork is made; this allows a slow disk. */
-const COPY_WRITTEN_WITHIN_MS = 60_000;
+/** Copied lines are written when the fork is made, well within this time. */
+const COPY_WRITTEN_WITHIN_MS = 5000;
 
 /** Whether this call of a forked session is a copy from the original. If the
- *  fork does not say where its own part starts, the call's turn does: a copied
- *  one began before the fork. In doubt the call is a copy, because one taken for
- *  the fork's own would take the place of the original call. */
+ *  fork does not say where its own part starts, a call is its own only if its
+ *  turn began no earlier than the fork and its line was written after the copied
+ *  ones. Without that proof it is a copy: one taken for the fork's own would take
+ *  the place of the original call, the other mistake only stores a call twice. */
 function isCopiedCall(
 	state: RolloutParseState,
 	payload: RolloutPayload,
@@ -1234,11 +1235,10 @@ function isCopiedCall(
 	if (!meta?.forked_from_id || meta.history_base) return false;
 	const firstOwn = meta.subagent_history_start_ordinal ?? null;
 	if (firstOwn !== null) return ordinal === undefined || ordinal < firstOwn;
-	const forkedAt = idTime(state.sessionId);
-	if (forkedAt === null) return true;
 	const turn = payload.internal_chat_message_metadata_passthrough?.turn_id;
+	const forkedAt = idTime(state.sessionId);
 	const turnAt = idTime(turn);
-	if (turnAt !== null) return turnAt < forkedAt;
+	if (forkedAt === null || turnAt === null || turnAt < forkedAt) return true;
 	return !(Date.parse(ts ?? "") > forkedAt + COPY_WRITTEN_WITHIN_MS);
 }
 
