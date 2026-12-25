@@ -241,10 +241,16 @@ test("signal skips a message with no usable sent_at/received_at_ms deterministic
 		assert.equal(msgs.length, 1);
 		assert.equal(msgs[0]?.id, "55555555-5555-5555-5555-555555555555");
 
-		// Counted, not skipped: a skip would keep the position from being saved.
+		// Said in words: a skip would keep the position from being saved, and the
+		// local collector ends the run on a coverage report with a shortfall.
 		assert.deepEqual(skips(result.messages), []);
-		const coverage = result.messages.find((m) => m.type === "DETAIL_COVERAGE");
-		assert.deepEqual([coverage?.covered, coverage?.considered], [1, 2]);
+		assert.ok(!result.messages.some((m) => m.type === "DETAIL_COVERAGE"));
+		assert.ok(
+			result.messages.some(
+				(m) =>
+					m.type === "PROGRESS" && /^Only 1 of 2 messages /.test(m.message),
+			),
+		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}

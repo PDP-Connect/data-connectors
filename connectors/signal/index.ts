@@ -136,7 +136,6 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import {
 	buildDetailCoverageMessage,
 	type CollectContext,
-	type EmittedMessage,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -518,52 +517,35 @@ function savedObject(value: unknown): Record<string, unknown> {
 }
 
 /**
- * How many of a stream's items this sync could account for. What it could not
- * is said here and not with a SKIP_RESULT: a skip that names a stream keeps
- * that stream's position from being saved, so one item that stays unreadable
- * would make every sync forget what it sent. Only a full read says it with both,
- * see `reportCoverage`.
- */
-function coverageOf(
-	stream: string,
-	considered: number,
-	covered: number,
-): EmittedMessage {
-	return buildDetailCoverageMessage({
-		stream,
-		stateStream: stream,
-		requiredKeys: [],
-		hydratedKeys: [],
-		considered,
-		covered,
-	});
-}
-
-/**
- * Reports what a sync could account for. On a full read the desktop app removes
- * what is stored in every stream that no skip names, so there a stream of which
- * something is missing gets one. That holds back no position worth keeping: a
- * full read starts without one, and the next ordinary sync saves it.
+ * Says how many of a stream's items this sync could account for. When some are
+ * missing it is said in words only: the local collector ends the run on a
+ * coverage report with a shortfall, and a SKIP_RESULT that names a stream keeps
+ * its position from being saved. One item that stays unreadable would then make
+ * every sync fail, or forget what it sent.
  */
 async function reportCoverage(
-	{ collectionMode, emit, state }: CollectContext,
+	{ emit, progress }: CollectContext,
 	stream: string,
 	considered: number,
 	covered: number,
-	complete = covered >= considered,
 ): Promise<void> {
-	await emit(coverageOf(stream, considered, covered));
-	const fullRead =
-		collectionMode === "full_refresh" && Object.keys(state).length === 0;
-	if (complete || !fullRead) return;
-	await emit({
-		type: "SKIP_RESULT",
-		stream,
-		reason: "signal_not_fully_read",
-		message:
-			"Not everything in Signal could be read, so what was stored before stays.",
-		recovery_hint: { action: "not_retriable", retryable: false },
-	});
+	if (covered < considered) {
+		await progress(
+			`Only ${covered} of ${considered} ${stream} could be copied from Signal. The others are tried again at the next sync.`,
+			{ stream },
+		);
+		return;
+	}
+	await emit(
+		buildDetailCoverageMessage({
+			stream,
+			stateStream: stream,
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered,
+			covered,
+		}),
+	);
 }
 
 /**
@@ -1386,6 +1368,8 @@ async function collectAttachmentsInto(
 			}
 		}
 	}
+	// The position from before stays: this export showed nothing.
+	if (files.length === 0) return;
 	await emit({
 		type: "STATE",
 		stream: "attachments",
@@ -1455,8 +1439,6 @@ async function collectMessagesAndReactions(
 			"reactions",
 			reactions.considered,
 			reactions.considered - reactions.unreadable,
-			// The reactions to a message without a date are left out with it.
-			reactions.unreadable + undated === 0,
 		);
 		await emit({
 			type: "STATE",
