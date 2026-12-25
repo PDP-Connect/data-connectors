@@ -170,7 +170,7 @@ interface HistoryResumeCursor extends ResumeCursor {
 	/** First message of the contiguous prefix already copied. */
 	head_id?: string;
 	head_seq?: number;
-	/** A copied prefix is reusable only at its observed transcript revision. */
+	/** The chat's revision when the copying of this prefix began. */
 	transcript_revision?: number;
 }
 
@@ -1105,14 +1105,18 @@ async function hydrateChat(
 	let cursor: number | null = null;
 	// Old checkpoints have no head anchor. Replay them instead of jumping
 	// across a range we cannot prove was copied.
-	let jumpToResume = resume?.head_id !== undefined && resume.head_seq !== undefined &&
-		resume.transcript_revision !== undefined;
+	let jumpToResume = resume?.head_id !== undefined && resume.head_seq !== undefined;
 	let headId: string | undefined;
 	let headSeq: number | undefined;
 	// Set when an event was left out; the chat is then a gap, never hydrated.
 	let notFinal = 0;
 	let unsafe = 0;
 	let revision: number | null = null;
+	// The oldest revision that any part of this copy was read at. It becomes the
+	// chat's mark, so a chat that changed between the syncs of one copy is read
+	// once more after its end is reached. A new message must not send the walk
+	// back to the top: an active long chat would then never reach its end.
+	let copiedAt: number | null = null;
 	let revisionMoved = false;
 	let revisionUnseen = false;
 	const finish = (): HistoryOutcome =>
@@ -1134,7 +1138,7 @@ async function hydrateChat(
 							errorClass: "muse_history_changed",
 							message: "the chat changed while it was read",
 						}
-					: { kind: "hydrated", revision };
+					: { kind: "hydrated", revision: copiedAt };
 	for (let pageIndex = 0; pageIndex < budget; pageIndex++) {
 		const params: Record<string, unknown> = {
 			limit: HISTORY_LIMIT,
@@ -1170,10 +1174,7 @@ async function hydrateChat(
 		// nothing about a change (a final probe below checks the chat then).
 		if (pageIndex === 0) {
 			revision = page.transcriptRevision;
-			// A matching head alone cannot establish that older copied messages
-			// have not changed. Never jump over a prefix of unknown revision.
-			if (revision === null || revision !== resume?.transcript_revision)
-				jumpToResume = false;
+			copiedAt = revision;
 		} else if (page.transcriptRevision === null) revisionUnseen = true;
 		else if (revision !== null && page.transcriptRevision !== revision)
 			revisionMoved = true;
@@ -1274,6 +1275,7 @@ async function hydrateChat(
 			resume !== null &&
 			page.events.some((event) =>
 				event.message_id === resume.head_id && event.seq === resume.head_seq);
+		if (joined) copiedAt = resume?.transcript_revision ?? null;
 		const next = joined && smallest !== null && resume !== null
 			? Math.min(smallest, resume.cursor as number)
 			: smallest;
@@ -1299,7 +1301,7 @@ async function hydrateChat(
 					...(headId !== undefined && headSeq !== undefined
 						? { head_id: headId, head_seq: headSeq }
 						: {}),
-					...(revision !== null && !revisionUnseen ? { transcript_revision: revision } : {}),
+					...(copiedAt !== null && !revisionUnseen ? { transcript_revision: copiedAt } : {}),
 				},
 			};
 		}

@@ -491,7 +491,7 @@ test("a full run reads every stream through read methods only and follows the pr
 });
 
 /** A chat of `count` events (seq 1..count) served newest first, paged by before_seq like the app. */
-function pagedHistory(count: number) {
+function pagedHistory(count: number, revision = 31) {
 	const template = (fixture("history").chat_events as Json[])[0] ?? {};
 	const all = Array.from({ length: count }, (_, i) => ({
 		...template,
@@ -507,7 +507,7 @@ function pagedHistory(count: number) {
 			channel: "all",
 			chat_events: page,
 			has_more: older.length > page.length,
-			transcript_revision: 31,
+			transcript_revision: revision,
 		};
 	};
 }
@@ -3704,6 +3704,38 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 	assert.equal(union.size, 245);
 	assert.ok([...union].some((id) => id.endsWith("m-245")));
 	assert.equal(third.states("conversations")[0]?.history_resume, undefined);
+});
+
+test("resume: a long chat that changes before every sync still reaches its first message", async () => {
+	let side = pagedHistory(240, 1);
+	const { gateway } = fakeGateway({
+		"chat.history": (p) =>
+			p.session_id === SIDE_CHAT ? side(p) : historyFor(String(p.session_id)),
+	});
+	const copied = new Set<string>();
+	let state: Json = {};
+	const sync = async (history: number) => {
+		const h = harness({ streams: ["conversations", "messages"], state });
+		await collectMuseWith(h.ctx, gateway, { history });
+		const sent = h.records("messages").filter((r) => r.session_id === SIDE_CHAT);
+		for (const r of sent) copied.add(String(r.id));
+		state = { conversations: h.states("conversations")[0] };
+		return sent.length;
+	};
+	const cursor = () => state.conversations as Json;
+	const mark = () => (cursor().chats as Json)[SIDE_CHAT] as Json | undefined;
+	for (let i = 0; i < 4; i++) {
+		side = pagedHistory(240 + 5 * i, 1 + i);
+		await sync(2);
+	}
+	assert.equal(copied.size, 255);
+	assert.equal(cursor().history_resume, undefined);
+	// A message copied in the first sync may have changed since. The mark is the
+	// revision of that first sync, so the whole chat is read once more.
+	assert.equal(mark()?.transcript_revision, 1);
+	assert.equal(await sync(10), 255);
+	assert.equal(mark()?.transcript_revision, 4);
+	assert.equal(await sync(10), 0);
 });
 
 test("resume: an old history cursor without a head anchor replays rather than skipping a middle page", async () => {
