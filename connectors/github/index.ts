@@ -73,6 +73,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { RetryBudget } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { githubPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
@@ -801,6 +802,7 @@ class ResumedGithubList {
 		}
 	}
 	private readonly scope: string;
+	private read = 0;
 
 	get resuming(): boolean {
 		return this.prior !== null;
@@ -830,6 +832,7 @@ class ResumedGithubList {
 
 	advance(page: string, next: string | null, ids: string[]): string | null {
 		const keys = ids.filter(Boolean);
+		this.read += ids.length;
 		if (page === this.head) this.headIds = keys;
 		if (this.reconcile) {
 			if (next && this.pageSize === 0) this.pageSize = ids.length;
@@ -931,13 +934,25 @@ class ResumedGithubList {
 				...(this.lastPage ? { list_resume: this.lastPage } : {}),
 			},
 		});
-		await this.ctx.emit({
-			type: "SKIP_RESULT",
-			stream: this.stream,
-			reason: "github_pagination_cap_exceeded",
-			message: "Some GitHub history remains to be read on a later sync.",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
+		// A plain SKIP_RESULT would stop the server from saving this position,
+		// and every sync would start from the older one again.
+		if (this.lastPage) {
+			await this.ctx.emit(
+				moreToCome({
+					stream: this.stream,
+					reason: "github_history_deferred",
+					message: "Some GitHub history remains to be read on a later sync.",
+					boundary: this.stream,
+					positionSaved: true,
+					read: this.read,
+				}),
+			);
+		} else {
+			await this.ctx.progress(
+				"This GitHub list changed while it was being read; the next sync reads it from the start",
+				{ stream: this.stream },
+			);
+		}
 		return true;
 	}
 }
@@ -1282,19 +1297,16 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		);
 		pageIndex += 1;
 	}
-	if (await walk.checkpoint(plan.unfinished)) return;
-	// Stream-level skip evidence: a run that silently drops malformed/unavailable
-	// starred entries must not look complete. One bounded summary per run (count
-	// only — there is nothing to identify; `repo` was absent). No per-item flood.
+	// Said once per run, with a count only: `repo` was absent, so there is
+	// nothing to name. Not a SKIP_RESULT: the repository will not come back, and
+	// a skip would stop the server from saving this stream's position for ever.
 	if (droppedTotal > 0) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "starred",
-			reason: "starred_entry_missing_repo",
-			message: `dropped ${String(droppedTotal)} starred entr${droppedTotal === 1 ? "y" : "ies"} with no repo object (repo deleted or made private since starring)`,
-			diagnostics: { dropped: droppedTotal, total_seen: totalSeen },
-		});
+		await ctx.progress(
+			`${String(droppedTotal)} starred ${droppedTotal === 1 ? "repository is" : "repositories are"} no longer on GitHub for you`,
+			{ stream: "starred" },
+		);
 	}
+	if (await walk.checkpoint(plan.unfinished)) return;
 	// `totalEvaluated` is every starred entry actually evaluated in this run's
 	// boundary, including the ones dropped for a missing `repo`. Declaring it as
 	// `considered` makes a run that silently dropped entries read `partial`
@@ -2028,13 +2040,12 @@ export async function collectEvents(ctx: StreamCtx): Promise<void> {
 		}
 	}
 	if (droppedTotal > 0) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "events",
-			reason: "github_event_missing_fields",
-			message: `dropped ${String(droppedTotal)} event(s) missing required fields (id, type, created_at, or repo name)`,
-			diagnostics: { dropped: droppedTotal, total_seen: totalSeen },
-		});
+		// Not a SKIP_RESULT: the event stays as it is, and a skip would stop the
+		// server from saving this stream's position while GitHub lists it.
+		await ctx.progress(
+			`GitHub gave ${String(droppedTotal)} activity ${droppedTotal === 1 ? "event" : "events"} without the details we need to save ${droppedTotal === 1 ? "it" : "them"}`,
+			{ stream: "events" },
+		);
 	}
 	// The provider's own window is the honest boundary here (there is no
 	// larger inventory to compare against — everything older than 30 days is

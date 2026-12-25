@@ -28,7 +28,11 @@ const CONSENT_FIELD: Record<string, string> = {
 	contributions: "date",
 };
 
-/** One sync of one stream, as the runtime drives it: `since` drops records. */
+/**
+ * One sync of one stream, as the runtime drives it: `since` drops records, and
+ * the server does not save the position of a stream that reported a SKIP_RESULT
+ * without a continuation.
+ */
 async function sync(
 	t: TestContext,
 	stream: string,
@@ -74,10 +78,14 @@ async function sync(
 	const skips: string[] = [];
 	const progress: string[] = [];
 	const next = { ...state };
+	let withheld = false;
 	await collect({
 		emit: (msg) => {
 			if (msg.type === "STATE") next[msg.stream] = msg.cursor;
-			if (msg.type === "SKIP_RESULT") skips.push(msg.reason);
+			if (msg.type === "SKIP_RESULT") {
+				skips.push(msg.reason);
+				withheld ||= !msg.continuation;
+			}
 			return Promise.resolve();
 		},
 		emitRecord: (name, data) => {
@@ -99,7 +107,7 @@ async function sync(
 		token: "fixture-only",
 	});
 	mocked.mock.restore();
-	return { progress, records, skips, state: next };
+	return { progress, records, skips, state: withheld ? state : next };
 }
 
 const ids = (records: Record<string, unknown>[]): unknown[] =>
@@ -239,6 +247,80 @@ test("starred: an earlier start date keeps asking until its list is read to the 
 	};
 	await everyRun(bounded.state);
 	await everyRun({ starred: { last_starred_at: NEW } });
+});
+
+const lasting: [string, Collect, string, Reply][] = [
+	[
+		"starred",
+		collectStarred,
+		"last_starred_at",
+		() => [
+			{ starred_at: NEW, repo: repo(2, NEW) },
+			{ starred_at: "2026-08-01T00:00:00Z" },
+			{ starred_at: OLD, repo: repo(1, OLD) },
+		],
+	],
+	[
+		"events",
+		collectEvents,
+		"last_created_at",
+		(url) =>
+			url.pathname === "/user"
+				? { id: 42, login: "octocat" }
+				: [
+						{
+							id: "2",
+							type: "PushEvent",
+							created_at: NEW,
+							repo: { name: "fixture/repo" },
+						},
+						{ id: "x", type: "PushEvent", created_at: null, repo: null },
+						{
+							id: "1",
+							type: "PushEvent",
+							created_at: OLD,
+							repo: { name: "fixture/repo" },
+						},
+					],
+	],
+];
+
+for (const [stream, collect, field, reply] of lasting) {
+	test(`${stream}: an entry that can never be read does not make every sync read everything again`, async (t) => {
+		const older = { [stream]: { [field]: NEW } };
+		const first = await sync(t, stream, collect, reply, older);
+		assert.deepEqual(ids(first.records), ["1", "2"]);
+		assert.ok(
+			first.progress.some((line) => /(^| )1 (starred|activity) /.test(line)),
+		);
+		const second = await sync(t, stream, collect, reply, first.state);
+		assert.equal(readsAgain(second.progress), 0);
+		assert.ok(!ids(second.records).includes("1"));
+	});
+}
+
+test("starred: when the saved page can no longer be found, the next sync starts the list again", async (t) => {
+	const head = "/user/starred?per_page=100&sort=created&direction=desc";
+	const reply = lists[0]?.[2] as Reply;
+	const lost = {
+		starred: {
+			list_resume: {
+				head,
+				scope: "[null,null]",
+				page: `${head}&page=2`,
+				next: `${head}&page=3`,
+				last: "7",
+				headIds: ["9", "8"],
+			},
+		},
+	};
+	const moved = await sync(t, "starred", collectStarred, reply, lost);
+	const next = await sync(t, "starred", collectStarred, reply, moved.state);
+	assert.deepEqual(ids(next.records), ["1", "2"]);
+	assert.deepEqual(next.state.starred, {
+		last_starred_at: NEW,
+		read_since: null,
+	});
 });
 
 // ─── Contributions ───────────────────────────────────────────────────────

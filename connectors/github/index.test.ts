@@ -322,7 +322,7 @@ test("collectStarred: entries with no repo are counted and surfaced as one bound
 			]),
 		),
 	);
-	const { ctx, records, skips, states } = makeCtx(["starred"]);
+	const { ctx, progresses, records, skips, states } = makeCtx(["starred"]);
 	await collectStarred(ctx);
 
 	// Only the one with a repo became a record.
@@ -330,12 +330,14 @@ test("collectStarred: entries with no repo are counted and surfaced as one bound
 		records.map((r) => r.stream),
 		["starred"],
 	);
-	// Exactly one stream-level skip summary (count, not per-item flood).
-	assert.equal(skips.length, 1);
-	assert.equal(skips[0]?.stream, "starred");
-	assert.equal(skips[0]?.reason, "starred_entry_missing_repo");
-	assert.match(skips[0]?.message ?? "", /dropped 2 starred entries/);
-	assert.deepEqual(skips[0]?.diagnostics, { dropped: 2, total_seen: 3 });
+	// Said once with a count, and without a skip: the server drops a stream's
+	// position when a skip names it.
+	assert.deepEqual(skips, []);
+	assert.equal(
+		progresses.filter(({ message }) => /^2 starred repositories/.test(message))
+			.length,
+		1,
+	);
 	// STATE still emitted so the cursor advances.
 	assert.deepEqual(
 		states.map((s) => s.stream),

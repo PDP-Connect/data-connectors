@@ -242,19 +242,23 @@ test("collectEvents: an earlier upper bound does not rewind the saved event curs
 	});
 });
 
-test("collectEvents: malformed entries are dropped and surfaced as one bounded SKIP_RESULT", async (t: TestContext) => {
+test("collectEvents: malformed entries are dropped and said once", async (t: TestContext) => {
 	installEventsFetch(t, [
 		[
 			eventItem("1", "PushEvent", "2026-06-01T00:00:00Z"),
 			{ id: "2", type: "PushEvent", created_at: null, repo: { name: "x/y" } },
 		],
 	]);
-	const { ctx, records, skips } = makeCtx(["events"]);
+	const { ctx, progresses, records, skips } = makeCtx(["events"]);
 	await collectEvents(ctx);
 
 	assert.equal(records.length, 1);
-	const skip = skips.find((s) => s.stream === "events");
-	assert.equal(skip?.reason, "github_event_missing_fields");
+	assert.deepEqual(skips, []);
+	assert.equal(
+		progresses.filter(({ message }) => /gave 1 activity event/.test(message))
+			.length,
+		1,
+	);
 });
 
 test("collectEvents: stops paginating once a page returns fewer than a full page", async (t: TestContext) => {

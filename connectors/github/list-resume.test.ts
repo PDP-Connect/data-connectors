@@ -64,11 +64,13 @@ function makeCtx(
 	ctx: StreamCtx;
 	coverages: CapturedCoverage[];
 	records: Array<{ stream: string; data: Record<string, unknown> }>;
+	said: string[];
 	skips: CapturedSkip[];
 	states: Array<{ stream: string; cursor: unknown }>;
 } {
 	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
 	const states: Array<{ stream: string; cursor: unknown }> = [];
+	const said: string[] = [];
 	const skips: CapturedSkip[] = [];
 	const coverages: CapturedCoverage[] = [];
 	const requested = new Map<string, StreamScope>(
@@ -91,13 +93,17 @@ function makeCtx(
 				return Promise.resolve();
 			},
 			httpGovernor: createGithubHttpGovernor({}),
-			progress: () => Promise.resolve(),
+			progress: (message) => {
+				said.push(message);
+				return Promise.resolve();
+			},
 			requested,
 			state,
 			token: "fake-token",
 		},
 		coverages,
 		records,
+		said,
 		skips,
 		states,
 	};
@@ -185,7 +191,7 @@ test("a capped repo scan rechecks the prefix before it completes", async (t: Tes
 		first.records.map((item) => item.data.id),
 		["3", "2"],
 	);
-	assert.equal(first.skips[0]?.reason, "github_pagination_cap_exceeded");
+	assert.equal(first.skips[0]?.reason, "github_history_deferred");
 	const cursor = first.states[0]?.cursor as {
 		list_resume?: { next: string };
 	};
@@ -321,7 +327,9 @@ test("a capped repository sweep advances its window, catches a newly visible mid
 			// A repository becomes visible in the already-read prefix.
 			rows = [10, 99, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 		}
-		completed = h.skips.length === 0;
+		completed =
+			h.skips.length === 0 &&
+			!h.said.some((message) => message.includes("reads it from the start"));
 	}
 	assert.equal(completed, true);
 	assert.ok(emitted.has("99"));
