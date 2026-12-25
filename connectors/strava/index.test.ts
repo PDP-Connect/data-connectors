@@ -18,7 +18,10 @@ import {
 	connectorEntrypoint,
 	packageRoot as PACKAGE_ROOT,
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
-import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import {
+	runConnectorProtocolSubprocess,
+	savedPosition,
+} from "../../packages/polyfill-connectors/src/test-harness.ts";
 
 const ENTRYPOINT = connectorEntrypoint("strava");
 
@@ -483,10 +486,11 @@ test("a repaired older activity is imported after an unreadable row holds the cu
 				action: "manual_action_required",
 				retryable: false,
 			});
-			const state = messagesOf(first, "STATE").at(-1) as
-				| { cursor?: typeof previous }
-				| undefined;
-			const resume = state?.cursor ?? previous;
+			const resume = savedPosition(
+				first.messages,
+				"activities",
+				previous,
+			) as typeof previous;
 			assert.equal(resume.last_start_time, previous.last_start_time);
 			await withImportDir(
 				{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
@@ -579,12 +583,15 @@ const keptOf = (result: Awaited<ReturnType<typeof run>>) => {
 		.map((m) => String(m.message))
 		.filter((text) => text.startsWith("Kept "));
 };
-const stateOf = (result: Awaited<ReturnType<typeof run>>) =>
-	(
-		messagesOf(result, "STATE").at(-1) as {
-			cursor: Record<string, unknown>;
-		}
-	).cursor;
+/** The position the app keeps after an import, for the next one. */
+const stateOf = (
+	result: Awaited<ReturnType<typeof run>>,
+	before?: Record<string, unknown>,
+) =>
+	savedPosition(result.messages, "activities", before) as Record<
+		string,
+		unknown
+	>;
 
 /** Import each file after the other into the same connection, each from its own folder. */
 async function imports(
@@ -612,7 +619,7 @@ async function imports(
 				cursor ? { activities: cursor } : undefined,
 			);
 			results.push(result);
-			cursor = stateOf(result);
+			cursor = stateOf(result, cursor);
 		});
 	}
 	return results as [
@@ -661,6 +668,28 @@ test("an older export adds the activities it alone has and overwrites none", asy
 	assert.equal(keptOf(older).length, 1);
 	assert.deepEqual(typesOf(again), []);
 	assert.deepEqual(keptOf(again), []);
+});
+
+test("an older export overwrites nothing after a newer one with a row that cannot be read", async () => {
+	const noId = ROW_RUN.replace("11385479490", "");
+	const [newer, older, corrected] = await imports([
+		csvOf(HIKE, noId, ROW_RIDE, ROW_SWIM),
+		csvOf(ROW_RUN, ROW_RIDE),
+		csvOf(
+			HIKE,
+			ROW_RUN.replace("11385479490", "11385479480"),
+			ROW_RIDE,
+			ROW_SWIM,
+		),
+	]);
+	assert.equal(
+		messagesOf(newer, "SKIP_RESULT")[0]?.reason,
+		"records_unreadable",
+	);
+	assert.deepEqual(typesOf(older), []);
+	assert.equal(keptOf(older).length, 1);
+	// A corrected export brings the activity that could not be read.
+	assert.deepEqual(typesOf(corrected), [["11385479480", "Run"]]);
 });
 
 test("a full refresh from an older export overwrites nothing either", async () => {

@@ -615,6 +615,17 @@ async function collectActivities(
 				? `${ACTIVITIES_CSV} ended mid-row, so an unknown number of activities were not read.`
 				: `${String(unreadable)} row(s) in ${ACTIVITIES_CSV} had no usable activity id or date. Import a corrected export to recover them.`,
 			diagnostics: { unreadable_rows: unreadable, truncated },
+			// The position sent below still leaves these rows to a later export. Without
+			// this, the app would drop it, and an older export could then overwrite this one.
+			continuation: {
+				boundary: "activities",
+				considered: emitted + Math.max(1, unreadable),
+				covered: emitted,
+				owner: "runtime",
+				remaining: true,
+				slice_start: 0,
+				slice_end: emitted,
+			},
 		});
 	}
 
