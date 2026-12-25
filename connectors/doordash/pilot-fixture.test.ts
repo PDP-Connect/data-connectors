@@ -13,9 +13,9 @@
  * address, order id, timestamp) from that capture is reproduced here; only
  * the null/non-null field pattern it proved is.
  *
- * `order_items.jsonl` has no live calibration: the real account's 3 orders
- * carried no `orderItems` array at all, so the connector never emitted an
- * `order_items` record in either live run. That stream's fixture is
+ * `order_items.jsonl` has no live calibration: the connector then read items
+ * under a name DoorDash does not use, so it never emitted an `order_items`
+ * record in either live run. That stream's fixture is
  * fully invented shape (not calibrated by a real observation) — see the
  * cut-doordash-live lane report's Live evidence section.
  */

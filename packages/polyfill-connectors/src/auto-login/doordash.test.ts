@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BrowserContext, Locator, Page } from "playwright";
 import type { InteractionRequest } from "../connector-runtime.ts";
-import { ensureDoorDashSession, isLoginChallengeUrl } from "./doordash.ts";
+import { ensureDoorDashSession, isOrdersPageUrl } from "./doordash.ts";
 
 const ORDERS_URL = "https://www.doordash.com/orders";
 const LOGIN_URL = "https://www.doordash.com/consumer/login/";
@@ -63,30 +63,31 @@ function makeLoginState(): SessionState {
 const CAPTURED_IDENTITY_CHALLENGE_URL =
 	"https://identity.doordash.com/auth?client_id=REDACTED&intl=en-US&layout=consumer_web&prompt=none&redirect_uri=https%3A%2F%2Fwww.doordash.com%2Fpost-login%2F&response_type=code&scope=%2A&state=%2Forders%2F%7C%7CREDACTED";
 
-test("isLoginChallengeUrl: detects the real identity.doordash.com challenge host (regression for the 2026-09-22 false-negative)", () => {
-	assert.equal(isLoginChallengeUrl(CAPTURED_IDENTITY_CHALLENGE_URL), true);
+test("isOrdersPageUrl: the sign-in host and path are not the orders page", () => {
+	assert.equal(isOrdersPageUrl(CAPTURED_IDENTITY_CHALLENGE_URL), false);
+	assert.equal(isOrdersPageUrl(LOGIN_URL), false);
 });
 
-test("isLoginChallengeUrl: detects the /consumer/login path challenge", () => {
-	assert.equal(
-		isLoginChallengeUrl("https://www.doordash.com/consumer/login/"),
-		true,
-	);
+test("isOrdersPageUrl: accepts the orders page, with a language or a query", () => {
+	for (const url of [
+		ORDERS_URL,
+		`${ORDERS_URL}/`,
+		`${ORDERS_URL}?source=nav`,
+		"https://www.doordash.com/en-CA/orders",
+	]) {
+		assert.equal(isOrdersPageUrl(url), true, url);
+	}
 });
 
-test("isLoginChallengeUrl: an authenticated orders page is not a challenge", () => {
-	assert.equal(isLoginChallengeUrl("https://www.doordash.com/orders"), false);
-});
-
-test("isLoginChallengeUrl: a www.doordash.com/identity/ path (not the identity subdomain) is not a challenge on its own — only the real host or the /consumer/login path count", () => {
-	assert.equal(
-		isLoginChallengeUrl("https://www.doordash.com/identity/some-page"),
-		false,
-	);
-});
-
-test("isLoginChallengeUrl: malformed URL never throws, returns false", () => {
-	assert.equal(isLoginChallengeUrl("not a url"), false);
+test("isOrdersPageUrl: a failed load or another page does not prove a session", () => {
+	for (const url of [
+		"chrome-error://chromewebdata/",
+		"about:blank",
+		"https://www.doordash.com/",
+		"https://www.doordash.com/ordersomething",
+	]) {
+		assert.equal(isOrdersPageUrl(url), false, url);
+	}
 });
 
 test("ensureDoorDashSession resumes initial owner login after the visible Continue control and a live orders probe", async () => {

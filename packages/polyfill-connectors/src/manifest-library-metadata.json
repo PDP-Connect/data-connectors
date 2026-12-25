@@ -7,11 +7,10 @@
 				"amazon_empty_history_after_prior_orders": "Amazon showed no orders for a year that had orders before, so this run stopped and kept your stored orders",
 				"empty_first_page_without_diagnostics": "The first page came back empty and we couldn't tell why",
 				"item_count_shortfall": "An order lists more items than we could save",
-				"list_page_order_id_not_found": "We skipped some order cards on this page because we couldn't find their order IDs",
 				"empty_first_page_without_terminal_signal": "The first page came back empty with no sign it was really the end",
 				"list_page_navigation_failed": "We couldn't load an orders page, so we stopped before advancing",
 				"list_page_readiness_timeout": "The orders page took too long to load, so try again.",
-				"list_page_shape_check_failed": "The page didn't look like we expected",
+				"list_page_read_failed": "We couldn't read an orders page, so the next sync reads it again",
 				"no_orders_text": "This account shows no orders to import",
 				"older_pages_deferred_page_budget": "Some older orders from one year are not collected yet, and a later run will finish them",
 				"pagination_exhausted": "We reached the end of the available pages",
@@ -129,6 +128,7 @@
 			"reason_display_messages": {
 				"account_no_longer_discovered": "An account we tracked before is no longer listed on your dashboard",
 				"ambiguous_multi_account_overview": "We couldn't tell which account view to use",
+				"multi_account_activity_saved_earlier": "Chase shows recent activity of all your accounts together, so we don't save it. Activity saved earlier may include your other accounts.",
 				"qfx_download_failed": "We couldn't download the transactions file",
 				"qfx_parse_failed": "We couldn't read the transactions file",
 				"qfx_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
@@ -945,10 +945,11 @@
 		"manifest": {
 			"connector_key": "uber",
 			"reason_display_messages": {
-				"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
-				"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
+				"business_trips_unread": "Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
+				"trips_run_budget_deferred": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 				"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
-				"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
+				"trips_page_deferred": "Uber did not answer for part of the trip history; the next run goes on from there",
+				"trips_detail_deferred": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 			}
 		}
 	},
@@ -957,10 +958,12 @@
 		"manifest": {
 			"connector_key": "usaa",
 			"reason_display_messages": {
+				"stream_collection_failed": "USAA listed different statements with the same details, so some statements were not saved.",
 				"credit_card_export_unverified": "We couldn't confirm the credit card export",
 				"csv_no_data_rows": "The transactions file had no rows to import",
 				"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
 				"csv_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
+				"dashboard_not_shown": "USAA didn't show your accounts page, so we couldn't read this",
 				"export_affordance_missing": "We couldn't find the export controls on this page",
 				"export_error": "The export couldn't be downloaded",
 				"export_no_download": "The export didn't produce a downloadable file",
@@ -991,7 +994,7 @@
 			"connector_key": "venmo",
 			"reason_display_messages": {
 				"friends_deferred": "Some of your Venmo friends are still being collected and will continue on the next sync.",
-				"transactions_deferred_page_budget": "Some Venmo transaction history is still pending. Saved positions let later runs resume it while refreshing recent activity. A large volume of new activity may delay completion",
+				"transactions_deferred": "Some older Venmo transactions are not copied yet, and the rest will come on the next sync.",
 				"transactions_schema_blocked": "A Venmo transaction could not be validated. The unread history after that record will be retried"
 			}
 		}
@@ -1026,8 +1029,8 @@
 			"connector_key": "wholefoods",
 			"reason_display_messages": {
 				"wholefoods_filter_pending": "Whole Foods filter support isn't wired up yet",
-				"wholefoods_order_item_asin_missing": "Some Whole Foods items lacked a source product ID and were omitted from item records",
-				"wholefoods_order_item_count_unverified": "Some Whole Foods orders were imported, but their item counts could not be checked against your order history",
+				"wholefoods_order_item_asin_missing": "Some items had no product ID on the order page and were left out. The orders they belong to were saved.",
+				"wholefoods_order_item_count_unverified": "Some Whole Foods orders were saved without an item count, and some of their items may be missing. An item had no product ID, one product was on two lines, or the order page and your order history show different numbers of items.",
 				"stream_collection_failed": "Observed Whole Foods records were imported, but the source did not prove the inventory complete. Retry to refresh.",
 				"wholefoods_nutrition_unread": "Some Whole Foods products' nutrition panels could not be read, so those products have no nutrition row. Retry to read them."
 			}

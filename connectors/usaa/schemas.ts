@@ -39,9 +39,10 @@ const nonNegativeCents = z.number().int().min(0).max(10_000_000_000);
 // are typically 10-16 chars; we allow up to 64 for safety).
 const accountIdSchema = z.string().min(1).max(64);
 
-// Generic cruft guard: string must not look like a UI label or innerText leak.
+// Generic cruft guard: string must not be a UI placeholder or an innerText leak.
+// A placeholder is the whole text: messages and shops have these words too.
 const CRUFT_PATTERNS =
-	/Loading|Please wait|undefined|\[object Object\]|<[a-z]+>|\n\n/i;
+	/^\s*(?:loading|please wait|undefined)[\s.\u2026]*$|\[object Object\]|<[a-z]+>|\n\n/i;
 const cleanString = (maxLen: number) =>
 	z
 		.string()

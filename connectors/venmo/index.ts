@@ -727,8 +727,10 @@ async function emitTransactionsPage(
 	firstRejectedIndex: number | null;
 	rejectionReason: string | null;
 	latestSeenAt: string | null;
+	notCopied: number;
 }> {
 	let accepted = 0;
+	let notCopied = 0;
 	let firstSafeId: string | null = null;
 	let firstRejectedIndex: number | null = null;
 	let rejectionReason: string | null = null;
@@ -737,6 +739,7 @@ async function emitTransactionsPage(
 	for (const [index, story] of stories.entries()) {
 		const parsed = parseTransactionStory(story, ownerId);
 		if (parsed.kind === "unsupported") {
+			notCopied += 1;
 			firstSafeId ??= typeof story.id === "string" ? story.id : null;
 			continue;
 		}
@@ -782,6 +785,7 @@ async function emitTransactionsPage(
 		firstRejectedIndex,
 		rejectionReason,
 		latestSeenAt,
+		notCopied,
 	};
 }
 
@@ -800,6 +804,7 @@ export async function collectTransactions(
 	headGaps: HeadGap[];
 	refreshFingerprints: Record<string, string>;
 	latestSeenAt: string | null;
+	notCopied: number;
 	rejectionReason: string | null;
 	truncated: boolean;
 }> {
@@ -847,6 +852,7 @@ export async function collectTransactions(
 	let totalSeen = 0;
 	const ambiguousCounts: Partial<Record<VenmoStoryAmbiguity, number>> = {};
 	let totalAccepted = 0;
+	let notCopied = 0;
 	let pagesFetched = 0;
 	let latestSeenAt: string | null = null;
 	let firstHeadSafeId: string | null = null;
@@ -877,22 +883,33 @@ export async function collectTransactions(
 		if (fetched.length === 0) {
 			return null;
 		}
+		// Venmo pages by entry id, and an entry of a kind that is not copied can
+		// come without one. So the next page starts after the last entry that has
+		// an id, and the entries behind it come again there.
+		const lastIdIndex = fetched.findLastIndex((story) => Boolean(story?.id));
+		const lastStoryId = fetched[lastIdIndex]?.id ?? "";
+		// An entry that should be copied and has no id stops the walk here.
+		const missingSupportedId = fetched
+			.slice(lastIdIndex + 1)
+			.some(
+				(story) => parseTransactionStory(story, ownerId).kind === "ambiguous",
+			);
+		const readable =
+			lastStoryId && !missingSupportedId
+				? fetched.slice(0, lastIdIndex + 1)
+				: fetched;
 		const stopIndex = stopAtId
-			? fetched.findIndex((story) => story.id === stopAtId)
+			? readable.findIndex((story) => story?.id === stopAtId)
 			: -1;
 		const reachedStop = stopIndex >= 0;
 		const stories =
-			reachedStop && !refreshPastStop ? fetched.slice(0, stopIndex) : fetched;
-		const lastStoryId = fetched.at(-1)?.id ?? "";
-		const finalStory = fetched.at(-1);
-		const finalOutcome = finalStory
-			? parseTransactionStory(finalStory, ownerId)
-			: null;
-		const missingSupportedId =
-			!lastStoryId && finalOutcome?.kind === "ambiguous";
+			reachedStop && !refreshPastStop ? readable.slice(0, stopIndex) : readable;
 		if (
 			!reachedStop &&
-			((!lastStoryId && !missingSupportedId) || seenBeforeIds.has(lastStoryId))
+			((!lastStoryId &&
+				!missingSupportedId &&
+				fetched.length >= TRANSACTIONS_PAGE_SIZE) ||
+				seenBeforeIds.has(lastStoryId))
 		) {
 			throw new Error(
 				"venmo_pagination_stalled [endpoint /stories/target-or-actor/{id}]",
@@ -917,6 +934,7 @@ export async function collectTransactions(
 		if (lastStoryId) seenBeforeIds.add(lastStoryId);
 		totalSeen += stories.length;
 		totalAccepted += page.accepted;
+		notCopied += page.notCopied;
 		for (const [reason, count] of Object.entries(page.ambiguousCounts)) {
 			const code = reason as VenmoStoryAmbiguity;
 			ambiguousCounts[code] = (ambiguousCounts[code] ?? 0) + (count ?? 0);
@@ -935,6 +953,8 @@ export async function collectTransactions(
 			cursor_present: !reachedStop && fetched.length === TRANSACTIONS_PAGE_SIZE,
 		});
 		await delay(PAGE_DELAY_MS);
+		// A last page of entries without an id: there is nothing to page on from.
+		if (!lastStoryId && page.firstRejectedIndex === null) return null;
 		return { ...page, stories, lastStoryId, reachedStop };
 	};
 
@@ -1145,6 +1165,7 @@ export async function collectTransactions(
 		headGaps,
 		refreshFingerprints,
 		latestSeenAt,
+		notCopied,
 		rejectionReason,
 		truncated,
 	};
@@ -1310,6 +1331,22 @@ async function collectFriends(
 	);
 }
 
+/** The unread places of a saved position, as text that can be compared. */
+function transactionsPlace(cursor: unknown): string {
+	const { backfill_before_id, head_gaps } = (cursor ?? {}) as {
+		backfill_before_id?: string | null;
+		head_gaps?: HeadGap[];
+	};
+	return JSON.stringify([
+		backfill_before_id ?? null,
+		(Array.isArray(head_gaps) ? head_gaps : []).map((gap) => [
+			gap?.start_id,
+			gap?.before_id,
+			gap?.end_id,
+		]),
+	]);
+}
+
 /** Exported for integration tests — the full collect() body against an injected page fetch. */
 export async function collectAllStreams(
 	ctx: BrowserCollectContext,
@@ -1339,6 +1376,7 @@ export async function collectAllStreams(
 	}
 
 	if (requested.has("transactions")) {
+		const givenPlace = transactionsPlace(ctx.state.transactions);
 		const {
 			backfillBeforeId,
 			ambiguousCounts,
@@ -1349,9 +1387,20 @@ export async function collectAllStreams(
 			headGaps,
 			refreshFingerprints,
 			latestSeenAt,
+			notCopied,
 			rejectionReason,
 			truncated,
 		} = await collectTransactions(ctx, fetchPath, ownerId, delay);
+		if (notCopied > 0) {
+			await emit({
+				type: "PROGRESS",
+				stream: "transactions",
+				message:
+					notCopied === 1
+						? "1 card or transfer entry is not copied"
+						: `${notCopied} card or transfer entries are not copied`,
+			});
+		}
 		const priorCursor = ctx.state.transactions;
 		const priorLatestSeenAt =
 			priorCursor &&
@@ -1361,12 +1410,36 @@ export async function collectAllStreams(
 						.last_seen_date_created
 				: undefined;
 		if (truncated) {
-			await reportVenmoStreamFailure(
-				ctx,
-				"transactions",
-				`Venmo transaction enumeration is incomplete; saved positions retain unread history (limit ${MAX_TRANSACTION_PAGES} pages per run)`,
-				{ retryable: false },
-			);
+			// DataConnect drops the position of a list whose skip does not say that
+			// the next sync goes on from it. That is true only when the place moved:
+			// from the same place, the next sync reads the same pages again.
+			const placeMoved =
+				transactionsPlace({
+					backfill_before_id: backfillBeforeId,
+					head_gaps: headGaps,
+				}) !== givenPlace;
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "transactions",
+				reason: "transactions_deferred",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message:
+					"Some older Venmo transactions are not copied yet, and the rest will come on the next sync.",
+				...(placeMoved
+					? {
+							continuation: {
+								boundary: "transactions",
+								considered: covered,
+								covered,
+								owner: "runtime",
+								remaining: true,
+								slice_start: 0,
+								slice_end: covered,
+							},
+						}
+					: {}),
+				diagnostics: { page_limit: MAX_TRANSACTION_PAGES },
+			});
 		}
 		if (blockedByRejected) {
 			const reason =

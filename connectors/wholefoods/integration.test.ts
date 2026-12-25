@@ -46,7 +46,10 @@ after(() => {
 });
 
 import type { Page } from "playwright";
-import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import type {
+	BrowserCollectContext,
+	EmittedMessage,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	buildNutritionRecord,
@@ -55,6 +58,7 @@ import {
 	collectOrders,
 	openOrderStreamFingerprintCursor,
 	collectProfile,
+	collectRequested,
 	discoverOrderStubs,
 	lookupNutritionForProduct,
 	NUTRITION_UNREAD_REASON,
@@ -141,11 +145,17 @@ test("collectProfile emits a legacy-compatible profile from the authenticated gr
 test("a failed optional profile read is reported without throwing", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const page = fakePage("");
-	page.content = async () => { throw new Error("synthetic detached page"); };
+	page.content = async () => {
+		throw new Error("synthetic detached page");
+	};
 	const failures: string[] = [];
-	await collectProfile(page, harness.emitRecord, async (stream, _message, options) => {
-		if (options?.retryable) failures.push(stream);
-	});
+	await collectProfile(
+		page,
+		harness.emitRecord,
+		async (stream, _message, options) => {
+			if (options?.retryable) failures.push(stream);
+		},
+	);
 	assert.deepEqual(failures, ["profile"]);
 	assert.equal(harness.emitted.length, 0);
 });
@@ -465,7 +475,11 @@ test("order search accepts the signed-in current empty-orders shell without card
 			}),
 		}),
 	} as unknown as Page;
-	assert.deepEqual(await discoverOrderStubs(shape, noProgress), { stubs: [] });
+	assert.deepEqual(await discoverOrderStubs(shape, noProgress), {
+		listEnd: { kind: "proven", proof: "empty_state" },
+		searchResume: null,
+		stubs: [],
+	});
 });
 
 test("HTTP 503 product navigation is an error", async () => {
@@ -812,6 +826,13 @@ function ordersSite(searchPages: string[], detailHtml: string): Page {
 async function runCollectOrders(
 	page: Page,
 	requested: string[],
+	{
+		isRecordSelected,
+		state = {},
+	}: {
+		isRecordSelected?: (stream: string) => boolean;
+		state?: Record<string, unknown>;
+	} = {},
 ): Promise<{
 	failures: Array<{
 		kind: "read_failed" | "unproven";
@@ -828,8 +849,8 @@ async function runCollectOrders(
 		message: string;
 		retryable: unknown;
 	}> = [];
-	await collectOrders({
-		emit: async (message) => {
+	await collectRequested({
+		emit: async (message: EmittedMessage) => {
 			await harness.emit(message);
 			if (
 				message.type === "SKIP_RESULT" &&
@@ -846,10 +867,20 @@ async function runCollectOrders(
 				});
 			}
 		},
-		emitRecord: harness.emitRecord,
+		// Like the runtime, a record outside the requested range is withheld.
+		emitRecord: async (stream: string, record: Record<string, unknown>) => {
+			if (isRecordSelected?.(stream) ?? true) {
+				await harness.emitRecord(stream, record);
+			}
+		},
+		isRecordSelected,
 		page,
 		progress: noProgress,
-		reportStreamFailure: (stream, message, options) => {
+		reportStreamFailure: (
+			stream: string,
+			message: string,
+			options?: { retryable?: unknown },
+		) => {
 			// Genuine runtime failure reporting is distinct from inventory incompleteness.
 			assert.equal(options?.retryable, true);
 			failures.push({
@@ -861,8 +892,8 @@ async function runCollectOrders(
 			return Promise.resolve();
 		},
 		requested: new Map(requested.map((stream) => [stream, {}])) as never,
-		state: {},
-	});
+		state,
+	} as unknown as BrowserCollectContext);
 	return { failures, harness };
 }
 
@@ -871,31 +902,47 @@ const stateStreams = (harness: ReturnType<typeof makeRecordingEmit>) =>
 		.filter((m) => m.type === "STATE")
 		.map((m) => (m as unknown as { stream: string }).stream);
 
-test("collectOrders retains partial orders on the source's own empty-state page", async () => {
+test("an order withheld by the date range arrives once the range includes it", async () => {
+	const site = () =>
+		ordersSite([searchPage(1, rowsOf(ORDER_A, 0, 1), false)], DETAIL_HTML);
+	const state = { orders: { search_resume: { next_page: 2 } } };
+	const before = await runCollectOrders(site(), ["orders"], {
+		isRecordSelected: () => false,
+		state,
+	});
+	assert.deepEqual(before.harness.emitted, []);
+	const saved = before.harness.protocolMessages.find((m) => m.type === "STATE");
+	assert.ok(saved?.type === "STATE");
+
+	const after = await runCollectOrders(site(), ["orders"], {
+		isRecordSelected: () => true,
+		state: { orders: saved.cursor },
+	});
+	assert.deepEqual(
+		after.harness.emitted.map(({ data }) => data.id),
+		[ORDER_A],
+	);
+});
+
+test("collectOrders completes on the source's own empty-state page", async () => {
 	const emptyShell =
 		'<div class="your-orders-content-container"><input id="searchOrdersInput"><p>No orders</p></div>';
 	const { failures, harness } = await runCollectOrders(
 		ordersSite([emptyShell], ""),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 	assert.equal(harness.emitted.length, 0);
 });
 
-test("collectOrders retains partial orders when the last page shows a disabled Next", async () => {
+test("collectOrders completes when the last page shows a disabled Next", async () => {
 	const { failures, harness } = await runCollectOrders(
 		ordersSite([searchPage(1, [[ORDER_A, "B012345678"]], false)], DETAIL_HTML),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 	assert.deepEqual(
 		harness.emitted.map((r) => r.stream),
 		["orders", "order_items"],
@@ -1012,7 +1059,7 @@ test("collectOrders emits no nutrition row for a product whose lookup read nothi
 	);
 });
 
-test("collectOrders completes on the real-shape zero-order count element", async () => {
+test("Amazon's zero count for one period does not prove that the account has no orders", async () => {
 	// Shape of Amazon's year filter on an empty account, captured live
 	// 2026-04-23 (scrubbed): `<span class="num-orders">0 orders</span>`.
 	const empty =
@@ -1065,25 +1112,53 @@ test("collectOrders fails every requested stream when a proven order's detail co
 	);
 });
 
-test("collectOrders remain partials a cancelled order whose detail renders no items", async () => {
+test("collectOrders completes with a cancelled order whose detail renders no items", async () => {
 	const { failures, harness } = await runCollectOrders(
 		ordersSite(
 			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
-			'<html><body><div data-component="cancelled">Cancelled</div></body></html>',
+			'<html><body><div data-component="cancelled">This order has been cancelled</div></body></html>',
 		),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 	assert.deepEqual(
 		harness.emitted.map((r) => r.stream),
 		["orders"],
 	);
 	assert.equal(harness.emitted[0]?.data.status, "Cancelled");
 	assert.equal(harness.emitted[0]?.data.item_count, 0);
+});
+
+test("collectOrders keeps an ordinary order's items when its cancellation element is empty", async () => {
+	const { harness } = await runCollectOrders(
+		ordersSite(
+			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
+			`<html><body><div data-component="cancelled"> </div>${ONE_ITEM_DETAIL}</body></html>`,
+		),
+		["orders", "order_items"],
+	);
+	assert.deepEqual(
+		harness.emitted.map((r) => r.stream),
+		["orders", "order_items"],
+	);
+	assert.equal(harness.emitted[0]?.data.status, null);
+	assert.equal(harness.emitted[0]?.data.item_count, 1);
+});
+
+test("collectOrders reports an order whose items did not load and whose cancellation element is empty", async () => {
+	const { failures, harness } = await runCollectOrders(
+		ordersSite(
+			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
+			'<html><body><div data-component="cancelled"></div></body></html>',
+		),
+		["orders", "order_items"],
+	);
+	assert.deepEqual(harness.emitted, []);
+	assert.match(
+		failures[0]?.message ?? "",
+		/no items and no cancellation evidence \(1 of 1 orders\)/,
+	);
 });
 
 test("collectOrders fails every requested stream when the detail grid container is empty", async () => {
@@ -1136,17 +1211,16 @@ test("collectOrders fails order_items when the detail lists fewer rows than the 
 		ordersSite([TWO_ROW_SEARCH], ONE_ITEM_DETAIL),
 		["orders", "order_items"],
 	);
-	assert.deepEqual(failedStreams(failures), [
-		["orders", true],
-		["order_items", true],
-	]);
+	assert.deepEqual(failedStreams(failures), [["order_items", true]]);
 	assert.doesNotMatch(failures[0]?.message ?? "", /111-1111111-1111111/);
-	// The count mismatch makes this order refresh incomplete, so withhold both rows.
-	assert.deepEqual(stateStreams(harness), []);
+	// The order list itself is complete; how many items the order has is not
+	// known.
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 	assert.deepEqual(
 		harness.emitted.map((r) => r.stream),
-		[],
+		["orders", "order_items"],
 	);
+	assert.equal(harness.emitted[0]?.data.item_count, null);
 });
 
 test("collectOrders fails nutrition without its finishing STATE on an unreconciled item count", async () => {
@@ -1159,14 +1233,13 @@ test("collectOrders fails nutrition without its finishing STATE on an unreconcil
 		ALL_ORDER_STREAMS,
 	);
 	assert.deepEqual(failedStreams(failures), [
-		["orders", true],
 		["order_items", true],
 		["nutrition", true],
 	]);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
-test("collectOrders keeps all streams partial when parsed detail counts match search counts", async () => {
+test("an item without a product ID holds back the item lists, not the orders", async () => {
 	const { failures, harness } = await runCollectOrders(
 		ordersSite(
 			[
@@ -1180,11 +1253,11 @@ test("collectOrders keeps all streams partial when parsed detail counts match se
 		),
 		ALL_ORDER_STREAMS,
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failedStreams(failures), [
+		["order_items", true],
+		["nutrition", true],
+	]);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 /** A site whose navigation fails for URLs matched by `fails`. */
@@ -1229,7 +1302,10 @@ test("collectOrders reports every requested stream failed when the search naviga
 	assert.match(failures[0]?.message ?? "", /navigation_failed: TimeoutError/);
 	assert.doesNotMatch(failures[0]?.message ?? "", /111-1111111-1111111/);
 	// A failed navigation is a failed read, never an unproven enumeration.
-	assert.deepEqual(new Set(failures.map((failure) => failure.kind)), new Set(["read_failed"]));
+	assert.deepEqual(
+		new Set(failures.map((failure) => failure.kind)),
+		new Set(["read_failed"]),
+	);
 	assert.deepEqual(stateStreams(harness), []);
 });
 
@@ -1249,7 +1325,10 @@ test("collectOrders reports a detail navigation timeout as a stream failure with
 		["orders", true],
 		["nutrition", true],
 	]);
-	assert.deepEqual(new Set(failures.map((failure) => failure.kind)), new Set(["read_failed"]));
+	assert.deepEqual(
+		new Set(failures.map((failure) => failure.kind)),
+		new Set(["read_failed"]),
+	);
 	assert.deepEqual(stateStreams(harness), []);
 });
 
@@ -1259,7 +1338,10 @@ test("collectOrders reports a search HTTP 503 as a stream failure", async () => 
 		["orders"],
 	);
 	assert.deepEqual(failedStreams(failures), [["orders", true]]);
-	assert.deepEqual(failures.map((failure) => failure.kind), ["read_failed"]);
+	assert.deepEqual(
+		failures.map((failure) => failure.kind),
+		["read_failed"],
+	);
 });
 
 test("collectOrders keeps an HTTP 403 search response a plain error, not a stream failure", async () => {
@@ -1282,11 +1364,8 @@ test("collectOrders fails order_items when a higher quantity offsets a missing p
 		ordersSite([TWO_ROW_SEARCH], ONE_ITEM_DETAIL.replace("Qty: 1", "Qty: 2")),
 		["orders", "order_items"],
 	);
-	assert.deepEqual(failedStreams(failures), [
-		["orders", true],
-		["order_items", true],
-	]);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failedStreams(failures), [["order_items", true]]);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 test("collectOrders still accepts a repeated product whose units fold into one detail row", async () => {
@@ -1305,11 +1384,8 @@ test("collectOrders still accepts a repeated product whose units fold into one d
 		),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 const HIDDEN_EMPTY_STATES = [
@@ -1347,11 +1423,8 @@ test("a visible empty-state element is still the source's own empty state", asyn
 		),
 		["orders"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 const ORDER_C = "333-3333333-3333333";
@@ -1382,16 +1455,19 @@ test("collectOrders fails every requested stream when a terminal page skips ahea
 	);
 });
 
-test("collectOrders keeps the orders it read when the page cap is reached", async () => {
-	const pages = Array.from({ length: 250 }, (_, i) =>
+test("collectOrders reads past the former 250-page cap to the source end", async () => {
+	// One page beyond the old per-run cap, with the source's disabled-Next
+	// end signal on page 251: the tail order must be copied, not stranded
+	// behind a diagnostic marker no later run could safely use.
+	const pages = Array.from({ length: 251 }, (_, i) =>
 		searchPage(
 			i + 1,
 			[[`${String(i + 1).padStart(3, "0")}-0000000-0000000`, "B012345678"]],
-			true,
+			i < 250,
 		),
 	);
 	const realSetTimeout = globalThis.setTimeout;
-	// The pacing delays are real time; this test walks 250 pages and 250 details.
+	// The pacing delays are real time; this test walks 251 pages and details.
 	globalThis.setTimeout = ((fn: () => void) => {
 		fn();
 		return 0;
@@ -1405,19 +1481,16 @@ test("collectOrders keeps the orders it read when the page cap is reached", asyn
 	} finally {
 		globalThis.setTimeout = realSetTimeout;
 	}
-	assert.deepEqual(failedStreams(run.failures), [
-		["orders", true],
-		["order_items", true],
-	]);
-	assert.match(run.failures[0]?.message ?? "", /page limit/);
-	assert.deepEqual(stateStreams(run.harness), []);
-	assert.equal(
-		run.harness.emitted.filter((r) => r.stream === "orders").length,
-		250,
-	);
+	assert.deepEqual(run.failures, []);
+	assert.deepEqual(stateStreams(run.harness), ["orders"]);
+	const orderIds = run.harness.emitted
+		.filter((r) => r.stream === "orders")
+		.map((r) => r.data.id);
+	assert.equal(orderIds.length, 251);
+	assert.equal(orderIds.at(-1), "251-0000000-0000000");
 	assert.equal(
 		run.harness.emitted.filter((r) => r.stream === "order_items").length,
-		250,
+		251,
 	);
 });
 
@@ -1447,7 +1520,7 @@ const HIDDEN_WRAPPERS: Array<[label: string, wrap: (inner: string) => string]> =
 
 for (const [label, wrap] of HIDDEN_WRAPPERS) {
 	test(`collectOrders fails every requested stream on a hidden cancellation marker (${label})`, async () => {
-		const detail = `<html><body><div id="line-items"></div>${wrap('<div data-component="cancelled">Cancelled</div>')}</body></html>`;
+		const detail = `<html><body><div id="line-items"></div>${wrap('<div data-component="cancelled">This order has been cancelled</div>')}</body></html>`;
 		const { failures, harness } = await runFast(
 			ordersSite([searchPage(1, [[ORDER_A, "B012345678"]], false)], detail),
 			ALL_ORDER_STREAMS,
@@ -1502,11 +1575,8 @@ test("collectOrders fails order_items when a hidden detail row cannot offset the
 		ordersSite([TWO_ROW_SEARCH], detail),
 		["orders", "order_items"],
 	);
-	assert.deepEqual(failedStreams(failures), [
-		["orders", true],
-		["order_items", true],
-	]);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failedStreams(failures), [["order_items", true]]);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 test("collectOrders ignores a hidden search row when it counts the order's items", async () => {
@@ -1520,26 +1590,20 @@ test("collectOrders ignores a hidden search row when it counts the order's items
 		ordersSite([search], ONE_ITEM_DETAIL),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
-test("a visible cancellation marker and visible pagination remain partial", async () => {
+test("a visible cancellation marker and visible pagination complete the run", async () => {
 	const { failures, harness } = await runFast(
 		ordersSite(
 			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
-			'<html><body><div id="line-items"></div><div data-component="cancelled">Cancelled</div><div hidden data-component="cancelled">stale</div></body></html>',
+			'<html><body><div id="line-items"></div><div data-component="cancelled">This order has been cancelled</div><div hidden data-component="cancelled">stale</div></body></html>',
 		),
 		ALL_ORDER_STREAMS,
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders", "nutrition"]);
 });
 
 function ordersSiteByOrder(
@@ -1661,7 +1725,7 @@ const INERT_WRAPPERS: Array<[label: string, wrap: (inner: string) => string]> =
 
 for (const [label, wrap] of INERT_WRAPPERS) {
 	test(`collectOrders fails every requested stream on an inert cancellation marker (${label})`, async () => {
-		const detail = `<html><body><div id="line-items"></div>${wrap('<div data-component="cancelled">Cancelled</div>')}</body></html>`;
+		const detail = `<html><body><div id="line-items"></div>${wrap('<div data-component="cancelled">This order has been cancelled</div>')}</body></html>`;
 		const { failures, harness } = await runFast(
 			ordersSite([searchPage(1, [[ORDER_A, "B012345678"]], false)], detail),
 			ALL_ORDER_STREAMS,
@@ -1952,7 +2016,7 @@ test("a cancellation page for a different order does not cancel the requested or
 		redirectingOrdersSite([ONE_ROW_SEARCH], () => ({
 			html: ordersWithIdentity(
 				ORDER_OTHER,
-				'<div data-component="cancelled">This order was cancelled</div>',
+				'<div data-component="cancelled">This order has been cancelled</div>',
 			),
 			finalOrderId: ORDER_OTHER,
 		})),
@@ -2789,7 +2853,7 @@ test("final URL A with a header for order B is withheld even when the page menti
 test("final URL A with a header for order B is withheld even when the page mentions A elsewhere (cancellation)", async () => {
 	const { harness } = await runCollectOrders(
 		redirectingOrdersSite([ONE_ROW_SEARCH], () => ({
-			html: `<html><body>${HEADER_B}${INCIDENTAL_A}<div data-component="cancelled">cancelled</div></body></html>`,
+			html: `<html><body>${HEADER_B}${INCIDENTAL_A}<div data-component="cancelled">This order has been cancelled</div></body></html>`,
 			finalOrderId: ORDER_A,
 		})),
 		["orders", "order_items"],
@@ -3416,20 +3480,27 @@ const tenItemDetail = (orderId: string) =>
 
 test("an unreadable second search page retains the first page's order stubs", async () => {
 	const first = searchPage(1, [[ORDER_A, asinN(0)]], true);
-	const page = redirectingOrdersSite([first, first], (orderId) => ({html: tenItemDetail(orderId), finalOrderId: orderId}));
+	const page = redirectingOrdersSite([first, first], (orderId) => ({
+		html: tenItemDetail(orderId),
+		finalOrderId: orderId,
+	}));
 	const content = page.content.bind(page);
 	let reads = 0;
 	page.content = async () => {
 		if (++reads === 2) throw new Error("synthetic disconnected page");
 		return content();
 	};
-	await assert.rejects(discoverOrderStubs(page, async () => {}), (error) => {
-		assert.ok(error instanceof Error);
-		assert.match(error.message, /could not read/i);
-		const partial = (error as Error & { partialStubs?: OrderStub[] }).partialStubs;
-		assert.equal(partial?.[0]?.orderId, ORDER_A);
-		return true;
-	});
+	await assert.rejects(
+		discoverOrderStubs(page, async () => {}),
+		(error) => {
+			assert.ok(error instanceof Error);
+			assert.match(error.message, /could not read/i);
+			const partial = (error as Error & { partialStubs?: OrderStub[] })
+				.partialStubs;
+			assert.equal(partial?.[0]?.orderId, ORDER_A);
+			return true;
+		},
+	);
 });
 
 test("N6: a repeated search page changes no partial order count", async () => {
@@ -3502,4 +3573,122 @@ test("N7: a malformed detail is that order's failure; the next readable order is
 			[ORDER_B],
 		);
 	}
+});
+
+test("order search revalidates the head and middle after a capped walk", async () => {
+	const a = "111-1111111-1111111";
+	const b = "222-2222222-2222222";
+	const c = "333-3333333-3333333";
+	const d = "444-4444444-4444444";
+	const fresh = "555-5555555-5555555";
+	const firstRunPages = [
+		searchPage(1, [[a, "B012345678"]], true),
+		searchPage(2, [[b, "B012345678"]], true),
+		searchPage(3, [[c, "B012345678"]], true),
+		searchPage(4, [[d, "B012345678"]], false),
+	];
+	let stopped: unknown = null;
+	try {
+		await discoverOrderStubs(pagedSearch(firstRunPages), noProgress, {
+			maxPages: 2,
+		});
+	} catch (error) {
+		stopped = error;
+	}
+	assert.ok(stopped instanceof OrderEnumerationUnprovenError);
+	const stoppedError = stopped as OrderEnumerationUnprovenError;
+	assert.deepEqual(stoppedError.searchResume, {
+		boundary_order_id: b,
+		next_page: 3,
+	});
+	assert.deepEqual(
+		stoppedError.partialStubs.map((s) => s.orderId),
+		[a, b],
+	);
+	// A new order arrives. Read every current page, including the old prefix;
+	// the collection's existing fingerprints handle already-emitted orders.
+	const secondRunPages = [
+		searchPage(1, [[fresh, "B012345678"]], true),
+		searchPage(2, [[a, "B012345678"]], true),
+		searchPage(3, [[c, "B012345678"]], true),
+		searchPage(4, [[d, "B012345678"]], false),
+	];
+	const { searchResume, stubs } = await discoverOrderStubs(
+		pagedSearch(secondRunPages),
+		noProgress,
+		{ maxPages: 10, resume: stoppedError.searchResume },
+	);
+	assert.equal(searchResume, null);
+	assert.deepEqual(
+		stubs.map((s) => s.orderId),
+		[fresh, a, c, d],
+	);
+	const copied = [
+		...stoppedError.partialStubs.map((s) => s.orderId),
+		...stubs.map((s) => s.orderId),
+	];
+	assert.deepEqual([...new Set(copied)].sort(), [a, b, c, d, fresh].sort());
+});
+
+test("a saved page does not omit middle orders after search results shift", async () => {
+	const first = "111-0000000-0000000";
+	const middle = "222-0000000-0000000";
+	const tail = "333-0000000-0000000";
+	const newFirst = "444-0000000-0000000";
+	const newSecond = "555-0000000-0000000";
+	const legacyResume = { boundary_order_id: first, next_page: 3 };
+	const readsEveryPageInOrder = async (orders: string[]) => {
+		const pages = orders.map((id, index) =>
+			searchPage(index + 1, [[id, "B012345678"]], index + 1 < orders.length),
+		);
+		const result = await discoverOrderStubs(pagedSearch(pages), noProgress, {
+			maxPages: pages.length,
+			resume: legacyResume,
+		});
+		assert.deepEqual(
+			result.stubs.map((stub) => stub.orderId),
+			orders,
+		);
+		assert.equal(result.searchResume, null);
+	};
+	// A deletion pulled the first unread order onto page two.
+	await readsEveryPageInOrder([first, middle, tail]);
+	// New orders now span more than the first page.
+	await readsEveryPageInOrder([newFirst, newSecond, first, middle, tail]);
+});
+
+test("a nutrition panel at tile 9 resolves on the resumed run", async () => {
+	const tiles: Record<string, string> = {};
+	for (let i = 0; i < 8; i += 1) {
+		tiles[`/product/other-${i}`] =
+			`<html><body>${ldNode8({ "@type": "Product", name: `Other Thing ${i}` })}<h1>Other Thing ${i}</h1></body></html>`;
+	}
+	tiles["/product/banana-peppers"] =
+		`<html><body>${ldNode8({ "@type": "Product", name: "Banana Peppers" })}<h1>Banana Peppers</h1>${PEPPERS_PANEL}</body></html>`;
+	let nextOffset: number | null = null;
+	const first = await lookupNutritionForProduct(
+		site8(AMAZON_PRODUCT_NO_PANEL, tiles),
+		"Banana Peppers",
+		"B012345678",
+		{
+			onTileResume: (offset) => {
+				nextOffset = offset;
+			},
+		},
+	);
+	assert.equal(first.status, "error");
+	assert.equal(nextOffset, 8);
+	const second = await lookupNutritionForProduct(
+		site8(AMAZON_PRODUCT_NO_PANEL, tiles),
+		"Banana Peppers",
+		"B012345678",
+		{
+			tileOffset: nextOffset ?? 0,
+			onTileResume: (offset) => {
+				nextOffset = offset;
+			},
+		},
+	);
+	assert.equal(second.status, "matched");
+	assert.equal(nextOffset, null);
 });

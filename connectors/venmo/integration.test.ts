@@ -778,7 +778,7 @@ test("a second burst preserves the first head gap's continuation", async () => {
 				result.messages.some(
 					(message) =>
 						message.type === "SKIP_RESULT" &&
-						message.reason === "stream_collection_failed",
+						message.reason === "transactions_deferred",
 				),
 			);
 		}
@@ -1880,7 +1880,7 @@ test("semantics: mutable anchor and older collected payment refresh while malfor
 	);
 });
 
-test("semantics: capped enumeration reports portable failure then resumes to observed exhaustion", async () => {
+test("semantics: capped enumeration is deferred, not failed, then resumes to observed exhaustion", async () => {
 	const history = Array.from(
 		{ length: MAX_TRANSACTION_PAGES * 50 + 1 },
 		(_, i) => story(String(800000 - i), "2026-01-01T00:00:00Z"),
@@ -1894,8 +1894,15 @@ test("semantics: capped enumeration reports portable failure then resumes to obs
 		NO_DELAY,
 	);
 	assert.deepEqual(
-		first.messages.filter((m) => m.type === "SKIP_RESULT").map((m) => m.reason),
-		["stream_collection_failed"],
+		first.messages
+			.filter((m) => m.type === "SKIP_RESULT")
+			.map((m) => [m.reason, m.recovery_hint]),
+		[
+			[
+				"transactions_deferred",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		],
 	);
 	const state = first.messages.find(
 		(m) => m.type === "STATE" && m.stream === "transactions",
@@ -1955,6 +1962,22 @@ test("semantics: empty stale continuation does not close a head gap", async () =
 	);
 	assert.deepEqual(outcome.headGaps, [gap]);
 	assert.equal(outcome.truncated, true);
+
+	const stuck = makeCtx(result.ctx.state, ["transactions"]);
+	await collectAllStreams(
+		stuck.ctx,
+		makeStatefulVenmoFetch(history).fetchPath,
+		OWNER_ID,
+		accountUser(),
+		NO_DELAY,
+	);
+	assert.deepEqual(
+		stuck.messages.flatMap((m) =>
+			m.type === "SKIP_RESULT" ? [[m.reason, m.continuation]] : [],
+		),
+		[["transactions_deferred", undefined]],
+		"a place that did not move is not called progress",
+	);
 });
 
 for (const status of [401, 403, 429, 500, 502, 503, 504]) {
@@ -2158,6 +2181,106 @@ test("unselected incomplete user snapshots do not fail requested coverage", asyn
 	}
 });
 
+for (const [name, state] of [
+	["a first sync", {}],
+	[
+		"a sync that an earlier version left stuck before it",
+		{
+			transactions: {
+				last_seen_date_created: "2026-07-02T00:00:00.000Z",
+				version: 2,
+				refresh_fingerprints: {},
+				backfill_before_id: "8802",
+				head_anchor_id: "8802",
+			},
+		},
+	],
+] as const) {
+	test(`a Venmo card purchase does not hide older payments from ${name}`, async () => {
+		const pages: Record<string, unknown[]> = {
+			newest: [story("8802", "2026-07-02T00:00:00Z")],
+			"8802": [
+				{
+					id: "8801",
+					date_created: "2026-07-01T00:00:00Z",
+					type: "authorization",
+					payment: null,
+				},
+			],
+			"8801": [story("8800", "2026-06-01T00:00:00Z")],
+			"8800": [],
+		};
+		const run = makeCtx(state, ["transactions"]);
+		const failures: string[] = [];
+		run.ctx.reportStreamFailure = async (_stream, message) => {
+			failures.push(message);
+		};
+		await collectAllStreams(
+			run.ctx,
+			async (_path, query) => ({
+				status: 200,
+				body: JSON.stringify({ data: pages[query?.before_id ?? "newest"] }),
+			}),
+			OWNER_ID,
+			accountUser(),
+			NO_DELAY,
+		);
+		assert.deepEqual(failures, []);
+		assert.ok(run.emitted.some((row) => row.data.id === "8800"));
+		const saved = run.messages.find((message) => message.type === "STATE");
+		assert.ok(saved?.type === "STATE");
+		assert.equal(
+			(saved.cursor as Record<string, unknown>).backfill_before_id,
+			undefined,
+		);
+	});
+}
+
+for (const [types, said] of [
+	[
+		["authorization", "atm_withdrawal", "refund", "top_up"],
+		["4 card or transfer entries are not copied"],
+	],
+	[["authorization"], ["1 card or transfer entry is not copied"]],
+	[[], []],
+] as const) {
+	test(`Venmo entries that are not copied are named and counted: ${types.length}`, async () => {
+		const skipped = types.map((type, index) => ({
+			id: `880${index}`,
+			date_created: "2026-07-01T00:00:00Z",
+			type,
+			payment: null,
+		}));
+		const run = makeCtx({}, ["transactions"]);
+		await collectAllStreams(
+			run.ctx,
+			makeScriptedFetch({
+				[`/stories/target-or-actor/${OWNER_ID}`]: [
+					{
+						body: { data: [...skipped, story("8799", "2026-06-01T00:00:00Z")] },
+					},
+					{ body: { data: [] } },
+				],
+			}).fetchPath,
+			OWNER_ID,
+			accountUser(),
+			NO_DELAY,
+		);
+		assert.deepEqual(
+			run.emitted.map((row) => row.data.id),
+			["8799"],
+		);
+		assert.deepEqual(
+			run.messages.flatMap((message) =>
+				message.type === "PROGRESS" && message.message.includes("not copied")
+					? [message.message]
+					: [],
+			),
+			said,
+		);
+	});
+}
+
 for (const reason of ["missing_payment", "unknown_action"]) {
 	test(
 		"ambiguous " + reason + " stories report counts and remain retryable",
@@ -2259,5 +2382,132 @@ test("genuinely empty feed completes but error plus empty data does not", async 
 			NO_DELAY,
 		),
 		/venmo_invalid_response/,
+	);
+});
+
+test("a long history with new payments and a stopped run in between ends complete", async () => {
+	const pageSize = 50;
+	const older = Array.from(
+		{ length: MAX_TRANSACTION_PAGES * pageSize * 2 + 75 },
+		(_, i) => story(String(900_000 - i), "2026-01-01T00:00:00Z"),
+	);
+	let history = older;
+	let cursor: Record<string, unknown> = {};
+	const collected: string[] = [];
+	const reasons: string[][] = [];
+	for (let run = 0; run < 5; run += 1) {
+		const { ctx, emitted, messages } = makeCtx({ transactions: cursor }, [
+			"transactions",
+		]);
+		const { fetchPath } = makeStatefulVenmoFetch(history);
+		let requests = 0;
+		// The second run dies part way, before it can save a position.
+		const stops = run === 1;
+		const collect = collectAllStreams(
+			ctx,
+			(path, query) => {
+				requests += 1;
+				if (stops && requests === 150)
+					return Promise.reject(new Error("synthetic stop"));
+				return fetchPath(path, query);
+			},
+			OWNER_ID,
+			accountUser(),
+			NO_DELAY,
+		);
+		if (stops) {
+			await assert.rejects(collect);
+			assert.ok(!messages.some((m) => m.type === "STATE"));
+			continue;
+		}
+		await collect;
+		collected.push(...emitted.map((entry) => String(entry.data.id)));
+		reasons.push(
+			messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.reason] : [])),
+		);
+		const saved = messages.find((m) => m.type === "STATE");
+		assert.ok(saved && saved.type === "STATE");
+		// DataConnect drops the position of a list whose skip does not say that the
+		// next sync goes on from it (checkpoint-commit-decision.ts).
+		const dropped = messages.some(
+			(m) => m.type === "SKIP_RESULT" && !m.continuation,
+		);
+		if (!dropped) cursor = saved.cursor as Record<string, unknown>;
+		history = [
+			story(String(1_000_000 + run), "2026-02-01T00:00:00Z"),
+			...history,
+		];
+		if (!dropped && !cursor.backfill_before_id) break;
+	}
+	history = history.slice(1); // Added after the last run.
+	assert.ok(reasons.length >= 3, "the history must need several runs");
+	assert.deepEqual(reasons.at(-1), []);
+	assert.ok(
+		reasons.slice(0, -1).every((r) => r.join() === "transactions_deferred"),
+	);
+	assert.equal(new Set(collected).size, collected.length, "nothing twice");
+	assert.deepEqual(
+		[...collected].sort(),
+		history.map(({ id }) => id).sort(),
+		"nothing skipped",
+	);
+});
+
+/** An entry of a kind that is not copied. Venmo sent it without an id. */
+const ENTRY_WITHOUT_ID = { type: "transfer" } as unknown as ReturnType<
+	typeof story
+>;
+const payments = (newest: number, count: number) =>
+	Array.from({ length: count }, (_, index) =>
+		story(String(newest - index), "2026-07-01T00:00:00Z"),
+	);
+
+async function copyHistory(history: ReturnType<typeof story>[]) {
+	const { fetchPath, calls } = makeStatefulVenmoFetch(history);
+	const run = makeCtx({}, ["transactions"]);
+	const result = await collectTransactions(
+		run.ctx,
+		fetchPath,
+		OWNER_ID,
+		NO_DELAY,
+	);
+	return { calls, ids: run.emitted.map((row) => row.data.id), result };
+}
+
+test("a page that ends with an entry without an id is read on from the last id", async () => {
+	const newer = payments(9000, 49);
+	const older = payments(8000, 4);
+	const { ids, result } = await copyHistory([
+		...newer,
+		ENTRY_WITHOUT_ID,
+		...older,
+	]);
+	assert.deepEqual(
+		ids,
+		[...newer, ...older].map((entry) => entry.id),
+	);
+	assert.equal(result.notCopied, 1, "it comes twice and counts once");
+	assert.equal(result.covered + result.notCopied, result.considered);
+	assert.equal(result.truncated, false);
+});
+
+test("a history whose oldest entries have no id is read to its end", async () => {
+	const { ids, result } = await copyHistory([
+		...payments(9000, 3),
+		ENTRY_WITHOUT_ID,
+	]);
+	assert.equal(ids.length, 3);
+	assert.equal(result.notCopied, 1);
+	assert.equal(result.truncated, false);
+});
+
+test("a full page of entries without an id still stops the walk", async () => {
+	await assert.rejects(
+		copyHistory([
+			...payments(9000, 50),
+			...Array(50).fill(ENTRY_WITHOUT_ID),
+			...payments(8000, 1),
+		]),
+		/venmo_pagination_stalled/,
 	);
 });

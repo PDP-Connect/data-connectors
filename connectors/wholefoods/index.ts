@@ -36,10 +36,15 @@ import { ensureAmazonSession } from "../../packages/polyfill-connectors/src/auto
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type BrowserCollectContext,
+	emitDetailCoverage,
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	type ListEnd,
+	unprovenListSkip,
+} from "../../packages/polyfill-connectors/src/list-end.ts";
 import {
 	type BindingCause,
 	type BoundProduct,
@@ -92,12 +97,14 @@ import type {
 const NAV_TIMEOUT_MS = 30_000;
 const NAV_SETTLE_MS = 2500;
 const POLITE_DELAY_MS = 800;
-// Search pages hold about 10 item rows. A live account (2026-09-28) had 70
-// pages, so 50 failed it. 250 pages (~2,500 item rows) gives 3.5x headroom.
-// That live walk took ~5.3 s per page (load+settle+delay), so 250 pages take
-// ~22 minutes. Desktop kills a run after 15 minutes without a message, so the
-// walk sends one progress message per page.
-const MAX_SEARCH_PAGES = 250;
+// Search pages hold about 10 item rows and a live walk took ~5.3 s per page
+// (load+settle+delay). Desktop kills a run after 15 minutes without a
+// message, so the walk sends one progress message per page. There is no
+// page cap: the search URL supports only a page number, so a saved page
+// position cannot prove a skipped prefix was covered (orders can be added
+// or removed), and any finite cap would leave a longer history permanently
+// unread past the cap. The walk therefore continues until the source's own
+// end signal; an explicit maxPages remains only as a test seam.
 
 const AMAZON_ORDER_HISTORY_URL = "https://www.amazon.com/gp/css/homepage.html";
 const AMAZON_SEARCH_BASE =
@@ -117,6 +124,52 @@ function wholeFoodsSearchUrl(page: number): string {
 	return `${AMAZON_SEARCH_BASE}&page=${page}`;
 }
 
+/** A saved order-search position: the next unread search page and the last
+ *  order read before it, so a later run can tell where it stopped. */
+export interface SearchResume {
+	boundary_order_id: string | null;
+	next_page: number;
+}
+
+/** Read a saved search position from a prior orders cursor, tolerantly: a
+ *  missing or malformed position simply starts the search at the head. */
+function parseSearchResume(state: unknown): SearchResume | null {
+	if (typeof state !== "object" || state === null) return null;
+	const resume = (state as { search_resume?: unknown }).search_resume;
+	if (typeof resume !== "object" || resume === null) return null;
+	const { boundary_order_id, next_page } = resume as {
+		boundary_order_id?: unknown;
+		next_page?: unknown;
+	};
+	if (
+		typeof next_page !== "number" ||
+		!Number.isInteger(next_page) ||
+		next_page <= 1
+	) {
+		return null;
+	}
+	return {
+		boundary_order_id:
+			typeof boundary_order_id === "string" ? boundary_order_id : null,
+		next_page,
+	};
+}
+
+/** Read saved per-product nutrition tile offsets from a prior nutrition
+ *  cursor, tolerantly: malformed entries are dropped, never fatal. */
+function parseTileOffsets(state: unknown): Record<string, number> {
+	const offsets: Record<string, number> = {};
+	if (typeof state !== "object" || state === null) return offsets;
+	const saved = (state as { tile_offsets?: unknown }).tile_offsets;
+	if (typeof saved !== "object" || saved === null) return offsets;
+	for (const [productId, offset] of Object.entries(saved)) {
+		if (typeof offset === "number" && Number.isInteger(offset) && offset > 0) {
+			offsets[productId] = offset;
+		}
+	}
+	return offsets;
+}
+
 /**
  * The order list or an order detail page did not give the source's own
  * evidence of what it contains (or where the list ends). Per Collection
@@ -125,23 +178,27 @@ function wholeFoodsSearchUrl(page: number): string {
  * not a statement about the list.
  */
 export class OrderEnumerationUnprovenError extends Error {
+	/** How the list ended after a clean read. Null when a page could not be
+	 *  read as the page asked for: that read failed, and has no end. */
+	listEnd: ListEnd | null = null;
 	/** Orders discovered before the enumeration became unproven. They are real
 	 *  source rows, so the caller still delivers them (without a finishing
 	 *  STATE) before it reports the failure. */
 	partialStubs: readonly OrderStub[] = [];
+	/** Where the next run continues the order search, when this run stopped
+	 *  at its page budget with more pages behind it. Null otherwise. */
+	searchResume: SearchResume | null = null;
 	constructor(message: string, options?: ErrorOptions) {
 		super(message, options);
 		this.name = "OrderEnumerationUnprovenError";
 	}
 }
 
-/** Order rows are proven but one or more item lists are not. Only the
- *  item-derived streams fail; `orders` has its own end evidence. */
-class OrderItemsUnprovenError extends OrderEnumerationUnprovenError {
-	constructor(message: string) {
-		super(message);
-		this.name = "OrderItemsUnprovenError";
-	}
+/** A clean read of the order search that gave no proof of the list's end. */
+function noOrderListEnd(message: string): OrderEnumerationUnprovenError {
+	const error = new OrderEnumerationUnprovenError(message);
+	error.listEnd = { kind: "no_end_signal" };
+	return error;
 }
 
 /** A navigation answered with a non-success HTTP status. */
@@ -268,29 +325,82 @@ async function collectProfile(
 async function discoverOrderStubs(
 	page: Page,
 	progress: BrowserCollectContext["progress"],
-): Promise<{ stubs: OrderStub[] }> {
+	options: { maxPages?: number; resume?: SearchResume | null } = {},
+): Promise<{
+	listEnd: ProvenListEnd;
+	searchResume: SearchResume | null;
+	stubs: OrderStub[];
+}> {
 	const stubs: OrderStub[] = [];
+	let listEnd: ProvenListEnd;
 	try {
-		await walkSearchPages(page, progress, stubs);
+		listEnd = await walkSearchPages(page, progress, stubs, options);
 	} catch (error) {
 		if (error instanceof OrderEnumerationUnprovenError) {
 			error.partialStubs = stubs;
 		}
 		throw error;
 	}
-	return { stubs };
+	// The walk saw the source's own end signal, so no position is saved.
+	return { listEnd, searchResume: null, stubs };
+}
+
+type ProvenListEnd = Extract<ListEnd, { kind: "proven" }>;
+
+/** Amazon's own proof that the search ends at a page without a next link, or
+ *  an unproven-enumeration error. Never the missing link alone. A disabled
+ *  "Next" counts only on the page that was asked for. A search that fits on
+ *  one page renders no page controls, but Amazon states its total. */
+function proveSearchEnd(
+	last: ReturnType<typeof parseOrderSearchPageDom>,
+	pageNum: number,
+	ordersRead: number,
+): ProvenListEnd {
+	if (last.statedOrderTotal !== null && last.statedOrderTotal !== ordersRead) {
+		throw noOrderListEnd(
+			`Whole Foods order search states ${last.statedOrderTotal} orders but showed ${ordersRead}`,
+		);
+	}
+	// The caller accepts a page without rows only with Amazon's empty message.
+	if (ordersRead === 0) {
+		if (last.countsOnePeriod) {
+			throw noOrderListEnd(
+				"Whole Foods order search showed no orders for one period only",
+			);
+		}
+		return { kind: "proven", proof: "empty_state" };
+	}
+	if (last.isLastPage && last.selectedPage === pageNum) {
+		return { kind: "proven", proof: "end_signal" };
+	}
+	if (last.statedOrderTotal !== null) return { kind: "proven", proof: "total" };
+	throw noOrderListEnd(
+		"Whole Foods order search ended without a last-page signal",
+	);
 }
 
 /** Walk the search pages, appending each new order to `stubs`. Throws an
- *  unproven-enumeration error unless the source's own end signal is seen. */
+ *  unproven-enumeration error unless the source proves the list's end. */
 async function walkSearchPages(
 	page: Page,
 	progress: BrowserCollectContext["progress"],
 	stubs: OrderStub[],
-): Promise<void> {
+	options: { maxPages?: number; resume?: SearchResume | null } = {},
+): Promise<ProvenListEnd> {
+	const maxPages = options.maxPages ?? Number.POSITIVE_INFINITY;
 	const seen = new Set<string>();
-	let previousRowSignature: string | null = null;
-	for (let pageNum = 1; pageNum <= MAX_SEARCH_PAGES; pageNum += 1) {
+	const readPages = new Set<string>();
+	let firstTotal: number | null = null;
+	let totalChanged = false;
+	// A saved page number is only the position in the previous view. Orders
+	// can be removed as well as added, so neither a head read nor the final
+	// page proves that a skipped middle was covered. Start at the head and
+	// read each page in order. Stored fingerprints still deduplicate output.
+	let pageNum = 1;
+	let pagesRead = 0;
+	let unreadableRows = 0;
+	while (true) {
+		pagesRead += 1;
 		await navigateOrderPage(
 			page,
 			wholeFoodsSearchUrl(pageNum),
@@ -308,14 +418,23 @@ async function walkSearchPages(
 		if (isBlockedPage(html) || /<form[^>]*name=["']signIn["']/i.test(html)) {
 			throw new Error("Whole Foods order search was blocked or signed out");
 		}
+		const searchPage = parseOrderSearchPageDom(html);
 		const {
 			hasNextPage,
-			isLastPage,
 			rowSignature,
 			selectedPage,
 			stubs: pageStubs,
-		} = parseOrderSearchPageDom(html);
-		if (pageStubs.length === 0 && !hasOrderSearchEmptyState(html)) {
+		} = searchPage;
+		unreadableRows += searchPage.unreadableRows;
+		firstTotal ??= searchPage.statedOrderTotal;
+		totalChanged ||=
+			searchPage.statedOrderTotal !== null &&
+			searchPage.statedOrderTotal !== firstTotal;
+		if (
+			pageStubs.length === 0 &&
+			searchPage.unreadableRows === 0 &&
+			!hasOrderSearchEmptyState(html)
+		) {
 			throw new OrderEnumerationUnprovenError(
 				"Whole Foods order search returned no recognizable results or empty-state evidence",
 			);
@@ -331,7 +450,7 @@ async function walkSearchPages(
 			);
 		if (selectedPage !== null && selectedPage < pageNum)
 			throw servedOtherPage();
-		if (rowSignature && rowSignature === previousRowSignature) {
+		if (rowSignature && readPages.has(rowSignature)) {
 			throw new OrderEnumerationUnprovenError(
 				"Whole Foods order pagination repeated a page",
 			);
@@ -357,23 +476,46 @@ async function walkSearchPages(
 		});
 		if (selectedPage !== null && selectedPage > pageNum)
 			throw servedOtherPage();
-		if (hasNextPage && pageNum === MAX_SEARCH_PAGES) {
+		if (searchPage.loading) {
 			throw new OrderEnumerationUnprovenError(
-				"Whole Foods order search exceeded the page limit before reaching the end",
+				"Whole Foods order search page did not finish loading",
 			);
 		}
+		if (hasNextPage && pagesRead >= maxPages) {
+			// This run could not cover all pages. Keep the observed boundary for
+			// diagnostics, not as authority to skip unread pages on the next run.
+			const stopped = noOrderListEnd(
+				"Whole Foods order search exceeded the page limit before reaching the end",
+			);
+			stopped.searchResume = {
+				boundary_order_id: stubs.at(-1)?.orderId ?? null,
+				next_page: pageNum + 1,
+			};
+			throw stopped;
+		}
 		if (!hasNextPage) {
-			// The end needs the source's own signal: Amazon's disabled "Next"
-			// control, or an empty-state page with no rows. A page of rows with
-			// no next link and no disabled control is not evidence of the end.
-			if (pageStubs.length > 0 && !isLastPage) {
+			if (unreadableRows > 0) {
 				throw new OrderEnumerationUnprovenError(
-					"Whole Foods order search ended without a last-page signal",
+					`Whole Foods order search showed ${unreadableRows} row(s) without a readable order number`,
 				);
 			}
-			break;
+			// An order that left or joined the list during the read moves others
+			// between the pages, and one of them can be on no page that was read.
+			if (totalChanged) {
+				throw noOrderListEnd(
+					"Whole Foods order search changed its stated number of orders during the read",
+				);
+			}
+			return proveSearchEnd(searchPage, pageNum, stubs.length);
 		}
-		previousRowSignature = rowSignature;
+		// Nothing shows that the next request would reach another page.
+		if (pageStubs.length === 0 && selectedPage === null) {
+			throw new OrderEnumerationUnprovenError(
+				"Whole Foods order search showed a page without a readable order or a page number",
+			);
+		}
+		if (rowSignature) readPages.add(rowSignature);
+		pageNum += 1;
 		await politeDelay(POLITE_DELAY_MS);
 	}
 }
@@ -401,7 +543,7 @@ export const NUTRITION_UNREAD_REASON = "wholefoods_nutrition_unread";
  * units match; an in-store row with `Qty: 3 @ $x each` may be ONE search row,
  * so rows match. Either agreement is a like-with-like match. A count that
  * matches neither means a detail row is missing or extra, and the caller must
- * report the order as unverified.
+ * report the order's item count as unverified.
  */
 function orderDetailCountsMatch(
 	stub: OrderStub,
@@ -537,7 +679,15 @@ async function lookupNutritionForProduct(
 	page: Page,
 	name: string,
 	productId = "B012345678",
+	options: {
+		/** Tiles already read for this product on earlier runs. */
+		tileOffset?: number;
+		/** Reports the offset a later run should continue from, or null
+		 *  when the product is resolved or its results have ended. */
+		onTileResume?: (nextOffset: number | null) => void;
+	} = {},
 ): Promise<NutritionLookup> {
+	const tileOffset = options.tileOffset ?? 0;
 	const query = normalizeName(name).base;
 	const requested = {
 		asin: productId,
@@ -668,7 +818,10 @@ async function lookupNutritionForProduct(
 					product,
 					product.gtin !== null || read.hasProductTitle,
 				);
-				if (direct) return matched(direct);
+				if (direct) {
+					options.onTileResume?.(null);
+					return matched(direct);
+				}
 			}
 		}
 	} catch {
@@ -693,15 +846,29 @@ async function lookupNutritionForProduct(
 				unable({ status: "error", cause: "http_error" });
 			} else {
 				const search = readWholeFoodsSearchPage(searchHtml);
-				const visited = search.urls.slice(0, MAX_WHOLE_FOODS_TILES);
+				// Continue past the tiles earlier runs already read, so a
+				// product whose panel sits beyond one run's tile budget is
+				// reached on a later run instead of never.
+				const visited = search.urls.slice(
+					tileOffset,
+					tileOffset + MAX_WHOLE_FOODS_TILES,
+				);
 				for (const productUrl of visited) {
 					const accepted = await readTile(productUrl);
-					if (accepted) return matched(accepted);
+					if (accepted) {
+						options.onTileResume?.(null);
+						return matched(accepted);
+					}
 				}
-				if (search.urls.length > visited.length) {
+				if (search.urls.length > tileOffset + visited.length) {
 					// The walk stopped at its budget: the results it did not read
-					// may hold this product's panel.
+					// may hold this product's panel. Save where to continue;
+					// the lookup is still reported incomplete.
+					options.onTileResume?.(tileOffset + visited.length);
 					unable({ status: "error", cause: "search_incomplete" });
+				} else if (search.urls.length > 0) {
+					// Every result has now been read: nothing to resume.
+					options.onTileResume?.(null);
 				} else if (search.urls.length === 0) {
 					if (
 						search.showsEmptyState &&
@@ -765,10 +932,19 @@ function buildNutritionRecord(
 
 /** What `collectOrderStubs` could not prove. */
 interface OrderCollectionOutcome {
-	/** Orders whose detail item list matched neither search count. Neither the
-	 *  order nor its items were emitted, because no end of the item list was
-	 *  observed, so `orders`, `order_items` and `nutrition` are not complete. */
+	/** Orders whose detail item list matched neither search count, or held an
+	 *  item that cannot be saved. The order (with an unknown `item_count`) and
+	 *  its readable items were emitted, but no end of the item list was
+	 *  observed, so `order_items` and `nutrition` are not complete. */
 	unverifiedCountOrders: number;
+	/** The nutrition position and coverage to save if the order list and every
+	 *  item list are proven. Null when nutrition was not asked for, or a product
+	 *  page could not be read, which is already reported. */
+	nutrition: {
+		considered: string[];
+		cursor: { fingerprints: Record<string, string> };
+		read: string[];
+	} | null;
 	/** The first detail page that gave no readable evidence or was not the
 	 *  requested order's (a redirect to another order), with how many orders
 	 *  were skipped for either reason. Their records are missing, so no stream
@@ -808,12 +984,6 @@ function readOrderDetail(html: string): OrderDetail {
 		: detail;
 }
 
-/** Fetch, verify and emit every discovered order. Auth failures still end the
- *  run. A detail that is unreadable or not the requested order's is skipped
- *  and counted as unreadable. A detail whose item count cannot be reconciled
- *  with the search count is counted as unverified. Either way the order and
- *  its items are withheld, the rest are still read, and the caller reports the
- *  order-derived streams as failed. */
 export function openOrderStreamFingerprintCursor(
 	stream: "orders" | "nutrition",
 	state: unknown,
@@ -824,10 +994,16 @@ export function openOrderStreamFingerprintCursor(
 	});
 }
 
+/** Fetch, verify and emit every discovered order. Auth failures still end the
+ *  run. A detail that is unreadable or not the requested order's is skipped
+ *  and counted as unreadable. A detail whose item count cannot be reconciled
+ *  with the search count is counted as unverified: what it shows is emitted,
+ *  without an item count. Either way the rest are still read, and the caller
+ *  reports the order-derived streams as failed. */
 async function collectOrderStubs({
 	emit,
 	emitRecord,
-	isRecordSelected,
+	isRecordSelected = () => true,
 	ordersCursor,
 	page,
 	progress,
@@ -839,7 +1015,7 @@ async function collectOrderStubs({
 }: {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
-	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	ordersCursor: ReturnType<typeof openFingerprintCursor>;
 	page: Page;
 	progress: BrowserCollectContext["progress"];
@@ -855,6 +1031,7 @@ async function collectOrderStubs({
 	// panel was read gets a nutrition row; the others are counted here, with
 	// the cause, for the run log.
 	const consideredProductIds = new Set<string>();
+	const readProductIds: string[] = [];
 	const nutritionCoverage = {
 		blocked: 0,
 		found: 0,
@@ -865,6 +1042,7 @@ async function collectOrderStubs({
 	const nutritionCursor = wantsNutrition
 		? openOrderStreamFingerprintCursor("nutrition", state.nutrition, isRecordSelected)
 		: null;
+	const tileOffsets = parseTileOffsets(state.nutrition);
 
 	let processed = 0;
 	for (const stub of stubs) {
@@ -932,12 +1110,20 @@ async function collectOrderStubs({
 				message: `${itemsWithoutAsin} order item(s) had no product ID and were left out`,
 			});
 		}
+		const itemRecords = buildOrderItemRecords(stub.orderId, detail.items);
+		const repeatedItems =
+			detail.items.length - itemsWithoutAsin - itemRecords.length;
+		if (repeatedItems > 0) {
+			await emit({
+				type: "PROGRESS",
+				stream: "orders",
+				message: `${repeatedItems} order item(s) list the same product as another line and were left out`,
+			});
+		}
 		// A cancelled order with no items is the source's own statement that
 		// it has none; everything else needs a count that agrees with search.
 		const orderDetailsVerified = !(
-			itemsWithoutAsin > 0 ||
-			buildOrderItemRecords(stub.orderId, detail.items).length !==
-				detail.items.length ||
+			itemRecords.length !== detail.items.length ||
 			(detail.items.length > 0 && !orderDetailCountsMatch(stub, detail.items))
 		);
 		if (!orderDetailsVerified) {
@@ -955,49 +1141,67 @@ async function collectOrderStubs({
 			});
 		}
 
-		if (wantsOrders && orderDetailsVerified) {
+		if (wantsOrders) {
 			const orderRecord = buildOrderRecord(
 				stub,
 				detail.orderDateRaw,
 				detail.items,
 				detail.status ?? null,
 			);
-			if (ordersCursor.shouldEmit(orderRecord)) {
+			if (!orderDetailsVerified) orderRecord.item_count = null;
+			// An order the runtime withholds (another date range) is not marked
+			// as sent, or it would never arrive once the range includes it.
+			if (
+				!isRecordSelected("orders", orderRecord) ||
+				ordersCursor.shouldEmit(orderRecord)
+			) {
 				await emitRecord("orders", orderRecord);
 			}
 		}
 
-		if (wantsItems && orderDetailsVerified) {
-			for (const itemRecord of buildOrderItemRecords(
-				stub.orderId,
-				detail.items,
-			)) {
+		if (wantsItems) {
+			for (const itemRecord of itemRecords) {
 				await emitRecord("order_items", itemRecord);
 			}
 		}
 
-		if (wantsNutrition && nutritionCursor && orderDetailsVerified) {
+		if (wantsNutrition && nutritionCursor) {
 			for (const item of detail.items) {
 				if (!item.productId || consideredProductIds.has(item.productId)) {
 					continue;
 				}
 				consideredProductIds.add(item.productId);
+				const productId = item.productId;
 				const outcome = await lookupNutritionForProduct(
 					page,
 					item.name,
-					item.productId,
+					productId,
+					{
+						tileOffset: tileOffsets[productId] ?? 0,
+						onTileResume: (nextOffset) => {
+							if (nextOffset === null) {
+								delete tileOffsets[productId];
+							} else {
+								tileOffsets[productId] = nextOffset;
+							}
+						},
+					},
 				);
 				// Only what a source showed is emitted. A product whose panel
 				// could not be read, or that has none, gets no row: a row with no
 				// facts would replace the stored facts under the same key.
 				if (outcome.status === "matched") {
 					nutritionCoverage.found += 1;
+					readProductIds.push(item.productId);
 					const record = buildNutritionRecord(
 						item.productId,
 						item.name,
 						outcome.facts,
 					);
-					if (nutritionCursor.shouldEmit(record)) {
+					if (
+						!isRecordSelected("nutrition", record) ||
+						nutritionCursor.shouldEmit(record)
+					) {
 						await emitRecord("nutrition", record);
 					}
 				} else if (outcome.status === "not_found") {
@@ -1043,10 +1247,7 @@ async function collectOrderStubs({
 			},
 		);
 	}
-	// A skipped order leaves its order row and items unread, so nothing that
-	// depends on the enumeration may finish.
-	// No inspected source surface supplies owner/response-bound inventory proof.
-	// Layout and matching parsed counts never authorize a checkpoint.
+	let nutrition: OrderCollectionOutcome["nutrition"] = null;
 	if (wantsNutrition && nutritionCursor) {
 		const unread = nutritionCoverage.error + nutritionCoverage.blocked;
 		connectorDiagnostic("wholefoods", "nutrition_lookup_coverage", {
@@ -1076,34 +1277,147 @@ async function collectOrderStubs({
 				message: `The nutrition panel of ${unread} product(s) could not be read; they have no nutrition row.`,
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 			});
+		} else if (Object.keys(tileOffsets).length === 0) {
+			nutrition = {
+				considered: [...consideredProductIds],
+				cursor: { fingerprints: nutritionCursor.toState() },
+				read: readProductIds,
+			};
+		}
+		if (Object.keys(tileOffsets).length > 0) {
+			// Save where each unfinished product's tile walk continues, so
+			// the next run reads further tiles instead of the same first
+			// ones. A position only, saved after the incomplete report
+			// above; it never marks the stream complete.
+			await emit({
+				type: "STATE",
+				stream: "nutrition",
+				cursor: {
+					fingerprints: nutritionCursor.toState(),
+					tile_offsets: tileOffsets,
+				},
+			});
 		}
 	}
-	return { unreadable, unverifiedCountOrders };
+	return { nutrition, unreadable, unverifiedCountOrders };
 }
 
 /** Streams whose completeness depends on the order enumeration. */
 const ORDER_DERIVED_STREAMS = ["orders", "order_items", "nutrition"] as const;
 
-/** Discover and collect orders. When the enumeration cannot be proven
- *  complete, report each requested order-derived stream as failed instead of
- *  letting any of them finish. */
+/** Save the position and coverage of each requested stream after the source
+ *  proved the end of the order list and every order was read. An item count
+ *  that could not be reconciled is evidence that an item list is incomplete:
+ *  it holds back the items and what is read from them, not the orders. */
+async function finishOrderStreams(
+	{ emit, requested }: Pick<BrowserCollectContext, "emit" | "requested">,
+	stubs: readonly OrderStub[],
+	outcome: OrderCollectionOutcome,
+	ordersCursor: ReturnType<typeof openFingerprintCursor>,
+): Promise<void> {
+	const orderIds = stubs.map((stub) => stub.orderId);
+	if (requested.has("orders")) {
+		await emit({
+			type: "STATE",
+			stream: "orders",
+			cursor: { fingerprints: ordersCursor.toState() },
+		});
+		await emitDetailCoverage(
+			{ emit },
+			{
+				stream: "orders",
+				stateStream: "orders",
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered: orderIds.length,
+				covered: orderIds.length,
+			},
+		);
+	}
+	if (outcome.unverifiedCountOrders > 0) {
+		for (const stream of ["order_items", "nutrition"]) {
+			if (!requested.has(stream)) continue;
+			await emit({
+				type: "SKIP_RESULT",
+				stream,
+				reason: "inventory_not_proven_complete",
+				message: `Whole Foods order detail item counts could not be reconciled with the search counts for ${outcome.unverifiedCountOrders} of ${stubs.length} orders; the item lists have no end evidence`,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
+		return;
+	}
+	if (requested.has("order_items")) {
+		await emitDetailCoverage(
+			{ emit },
+			{
+				stream: "order_items",
+				stateStream: "orders",
+				requiredKeys: orderIds,
+				hydratedKeys: orderIds,
+				considered: orderIds.length,
+				covered: orderIds.length,
+			},
+		);
+	}
+	if (outcome.nutrition) {
+		const { considered, cursor, read } = outcome.nutrition;
+		await emit({ type: "STATE", stream: "nutrition", cursor });
+		await emitDetailCoverage(
+			{ emit },
+			{
+				stream: "nutrition",
+				stateStream: "nutrition",
+				requiredKeys: considered,
+				hydratedKeys: read,
+				// The product's own pages were read and show no nutrition panel.
+				optionalSkipKeys: considered.filter((id) => !read.includes(id)),
+				considered: considered.length,
+				covered: considered.length,
+			},
+		);
+	}
+}
+
+/** Discover and collect orders. When the source does not prove the end of the
+ *  list, or a page could not be read, report each requested order-derived
+ *  stream instead of letting any of them finish. */
 async function collectOrders(
 	ctx: Pick<
 		BrowserCollectContext,
 		"emit" | "emitRecord" | "page" | "progress" | "requested" | "state"
 	> & {
-		isRecordSelected?: BrowserCollectContext["isRecordSelected"];
+		isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 		reportStreamFailure:
 			| BrowserCollectContext["reportStreamFailure"]
 			| undefined;
 	},
 ): Promise<void> {
 	const { requested, reportStreamFailure } = ctx;
+	const ordersCursor = openOrderStreamFingerprintCursor(
+		"orders",
+		ctx.state.orders,
+		ctx.isRecordSelected,
+	);
+	const priorResume = parseSearchResume(ctx.state.orders);
+	// Orders seen before make an empty list a contradiction, not a proof.
+	const sawOrdersBefore =
+		ordersCursor.size() > 0 || Boolean(priorResume?.boundary_order_id);
+	let searchReachedEnd = false;
 	try {
-		const ordersCursor = openOrderStreamFingerprintCursor(
-			"orders", ctx.state.orders, ctx.isRecordSelected,
+		const { listEnd, stubs } = await discoverOrderStubs(
+			ctx.page,
+			ctx.progress,
+			{
+				resume: priorResume,
+			},
 		);
-		const { stubs } = await discoverOrderStubs(ctx.page, ctx.progress);
+		if (listEnd.proof === "empty_state" && sawOrdersBefore) {
+			throw noOrderListEnd(
+				"Whole Foods showed no orders, but earlier runs saw orders in this account",
+			);
+		}
+		searchReachedEnd = true;
 		await ctx.progress(`Found ${stubs.length} Whole Foods order(s)`, {
 			count: stubs.length,
 			stream: "orders",
@@ -1126,19 +1440,12 @@ async function collectOrders(
 				`${outcome.unreadable.first.message} (${outcome.unreadable.count} of ${stubs.length} orders)`,
 			);
 		}
-		if (outcome.unverifiedCountOrders > 0) {
-			// A count mismatch is evidence the item lists are incomplete.
-			// (A wrong-order page is counted as unreadable above, not here.)
-			// Search markup never proves the parent inventory complete.
-			throw new OrderItemsUnprovenError(
-				`Whole Foods order detail item counts could not be reconciled with the search counts for ${outcome.unverifiedCountOrders} of ${stubs.length} orders; the item lists have no end evidence`,
-			);
-		}
-		throw new OrderEnumerationUnprovenError(
-			"Whole Foods has no owner-bound source inventory total or end evidence",
-		);
+		await finishOrderStreams(ctx, stubs, outcome, ordersCursor);
 	} catch (error) {
-		if (!(error instanceof OrderEnumerationUnprovenError)) {
+		if (
+			!(error instanceof OrderEnumerationUnprovenError) ||
+			!reportStreamFailure
+		) {
 			throw error;
 		}
 		// Orders read before the list became unproven are real: deliver them
@@ -1148,7 +1455,11 @@ async function collectOrders(
 		let deliveryError: unknown = null;
 		if (error.partialStubs.length > 0) {
 			try {
-				const partial = await deliverPartialStubs(ctx, error.partialStubs);
+				const partial = await deliverPartialStubs(
+					ctx,
+					error.partialStubs,
+					ordersCursor,
+				);
 				deliveryError = partial.unreadable?.first ?? null;
 			} catch (caught) {
 				deliveryError = caught;
@@ -1158,28 +1469,49 @@ async function collectOrders(
 			deliveryError instanceof OrderEnumerationUnprovenError
 				? `${error.message}; ${deliveryError.message}`
 				: error.message;
-		// A navigation or readiness failure, or a delivery that failed outright,
-		// is a failed read, not an unproven enumeration (Collection Profile 5.5):
-		// it is reported only as a stream failure.
-		const readFailed =
-			/navigation_failed|readiness_timeout/.test(message) ||
-			(deliveryError !== null &&
-				!(deliveryError instanceof OrderEnumerationUnprovenError));
-		const failedStreams = ORDER_DERIVED_STREAMS;
-		for (const stream of failedStreams) {
-			if (requested.has(stream)) {
-				if (readFailed && reportStreamFailure) {
-					await reportStreamFailure(stream, message, { retryable: true });
-					continue;
-				}
-				await ctx.emit({
-					type: "SKIP_RESULT",
-					stream,
-					reason: "inventory_not_proven_complete",
-					message,
-					recovery_hint: { action: "retry_by_runtime", retryable: true },
-				});
+		const orderDates = error.partialStubs
+			.map((stub) => parseOrderDateIso(stub.orderDateRaw))
+			.filter((date) => date !== null)
+			.sort();
+		for (const stream of ORDER_DERIVED_STREAMS) {
+			if (!requested.has(stream)) continue;
+			// A page that could not be read is a failed read (Collection Profile
+			// 5.5). Only a clean read has a list end to report.
+			if (error.listEnd === null || deliveryError !== null) {
+				await reportStreamFailure(stream, message, { retryable: true });
+				continue;
 			}
+			const skip = unprovenListSkip(error.listEnd, {
+				message,
+				oldestRecordAt:
+					// Nutrition facts carry no date.
+					stream === "nutrition" ? null : (orderDates[0] ?? null),
+				stream,
+			});
+			if (skip) await ctx.emit(skip);
+		}
+		if (error.searchResume) {
+			// Preserve the last observed boundary for compatibility. It is not
+			// permission to skip pages, and the streams are still incomplete.
+			await ctx.emit({
+				type: "STATE",
+				stream: "orders",
+				cursor: {
+					fingerprints: ordersCursor.toState(),
+					search_resume: error.searchResume,
+				},
+			});
+		} else if (priorResume && searchReachedEnd) {
+			// The current walk reached the source's own end after reading from
+			// the head. The old positional marker is no longer needed.
+			await ctx.emit({
+				type: "STATE",
+				stream: "orders",
+				cursor: {
+					fingerprints: ordersCursor.toState(),
+					search_resume: null,
+				},
+			});
 		}
 		// A signed-out or blocked page is not an enumeration verdict: after the
 		// streams are reported, it still ends the run as the error it is.
@@ -1199,14 +1531,13 @@ async function collectOrders(
 async function deliverPartialStubs(
 	ctx: Parameters<typeof collectOrders>[0],
 	stubs: readonly OrderStub[],
+	ordersCursor: ReturnType<typeof openFingerprintCursor>,
 ): Promise<OrderCollectionOutcome> {
 	return collectOrderStubs({
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
 		isRecordSelected: ctx.isRecordSelected,
-		ordersCursor: openOrderStreamFingerprintCursor(
-			"orders", ctx.state.orders, ctx.isRecordSelected,
-		),
+		ordersCursor,
 		page: ctx.page,
 		progress: ctx.progress,
 		state: ctx.state,
@@ -1218,6 +1549,16 @@ async function deliverPartialStubs(
 }
 
 // ─── Main ────────────────────────────────────────────────────────────────
+
+async function collectRequested(ctx: BrowserCollectContext): Promise<void> {
+	const { emitRecord, page, reportStreamFailure, requested } = ctx;
+	if (requested.has("profile")) {
+		await collectProfile(page, emitRecord, reportStreamFailure);
+	}
+	if (ORDER_DERIVED_STREAMS.some((stream) => requested.has(stream))) {
+		await collectOrders({ ...ctx, reportStreamFailure });
+	}
+}
 
 // Guarded so `import "./index.ts"` in tests doesn't spin up the runtime and
 // block the Node event loop on stdin. Only fires when this module IS the
@@ -1268,40 +1609,7 @@ if (isMainModule(import.meta.url)) {
 			});
 		},
 		validateRecord,
-		async collect({
-			emit,
-			emitRecord,
-			isRecordSelected,
-			page,
-			progress,
-			reportStreamFailure,
-			requested,
-			state,
-		}: BrowserCollectContext): Promise<void> {
-			const wantsProfile = requested.has("profile");
-			const wantsOrders = requested.has("orders");
-			const wantsItems = requested.has("order_items");
-			const wantsNutrition = requested.has("nutrition");
-
-			if (wantsProfile) {
-				await collectProfile(page, emitRecord, reportStreamFailure);
-			}
-
-			if (!(wantsOrders || wantsItems || wantsNutrition)) {
-				return;
-			}
-
-			await collectOrders({
-				emit,
-				emitRecord,
-				isRecordSelected,
-				page,
-				progress,
-				reportStreamFailure,
-				requested,
-				state,
-			});
-		},
+		collect: collectRequested,
 	});
 }
 
@@ -1314,6 +1622,7 @@ export {
 	collectOrderStubs,
 	collectOrders,
 	collectProfile,
+	collectRequested,
 	discoverOrderStubs,
 	lookupNutritionForProduct,
 	orderDetailCountsMatch,

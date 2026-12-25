@@ -50,6 +50,13 @@ async function withFastTimers<T>(fn: () => Promise<T>): Promise<T> {
 	}
 }
 
+/** The page without an account link that the dashboard address gives. */
+interface DashboardShape {
+	/** Where USAA sends the browser instead, by the address asked for. */
+	bounces?: Record<string, string>;
+	text?: string;
+}
+
 /** A page that tracks every `.goto()` target and reports the last one from
  *  `.url()` — except `DOCUMENTS_URL`, which always bounces to the logon
  *  page (models the session dying right as the statements stream starts,
@@ -57,15 +64,19 @@ async function withFastTimers<T>(fn: () => Promise<T>): Promise<T> {
  *  resolve to harmless empty results regardless of the caller's script, so
  *  every stream's scrape step is a no-op — only navigation targets and call
  *  counts are under test here. */
-function makeCrossStreamPage(): { gotoCalls: string[]; page: Page } {
+function makeCrossStreamPage({
+	bounces = { [DOCUMENTS_URL]: LOGON_URL },
+	text = "Good Morning",
+}: DashboardShape = {}): { gotoCalls: string[]; page: Page } {
 	const gotoCalls: string[] = [];
 	let current = DASHBOARD_URL;
 	const page = Object.assign({} as Page, {
 		goto: (url: string) => {
 			gotoCalls.push(url);
-			current = url === DOCUMENTS_URL ? LOGON_URL : url;
+			current = bounces[url] ?? url;
 			return Promise.resolve(null);
 		},
+		locator: () => ({ innerText: () => Promise.resolve(text) }),
 		url: () => current,
 		evaluate: () => Promise.resolve([]),
 		waitForSelector: () => Promise.resolve(null),
@@ -80,14 +91,14 @@ function makeCrossStreamPage(): { gotoCalls: string[]; page: Page } {
  * throws immediately. That is exactly what this test needs: the repair must
  * FAIL so the cross-stream latch actually fires and is observable.
  */
-function makeCollectHarness(): {
+function makeCollectHarness(dashboard?: DashboardShape): {
 	ctx: BrowserCollectContext;
 	gotoCalls: string[];
 	messages: EmittedMessage[];
 	page: Page;
 } {
 	const harness = makeRecordingEmit(validateRecord);
-	const { gotoCalls, page } = makeCrossStreamPage();
+	const { gotoCalls, page } = makeCrossStreamPage(dashboard);
 	const requested = new Map(
 		[
 			"accounts",
@@ -178,6 +189,7 @@ test("collectUsaa: a clean run with no session death reaches every requested str
 				current = url; // no logon bounce anywhere this run
 				return Promise.resolve(null);
 			},
+			locator: () => ({ innerText: () => Promise.resolve("Good Morning") }),
 			url: () => current,
 			evaluate: () => Promise.resolve([]),
 			waitForSelector: () => Promise.resolve(null),
@@ -230,6 +242,81 @@ test("collectUsaa: a clean run with no session death reaches every requested str
 			skips.length,
 			0,
 			"a clean run never reports a session-dead SKIP_RESULT anywhere",
+		);
+	});
+});
+
+const ACCOUNT_LISTS = [
+	"accounts",
+	"account_stats",
+	"transactions",
+	"statements",
+	"credit_card_billing",
+	"credit_card_billing_stats",
+];
+
+for (const [name, dashboard] of [
+	["an empty page", { bounces: {}, text: "" }],
+	[
+		"a page that says USAA is unavailable",
+		{
+			bounces: {},
+			text: "Log Off. We are unable to complete your request.",
+		},
+	],
+	[
+		"an offer at another address",
+		{
+			bounces: { [DASHBOARD_URL]: "https://www.usaa.com/offers" },
+			text: "Log Off. A card for you",
+		},
+	],
+] as const) {
+	test(`collectUsaa: ${name} in place of the dashboard is not read as "no accounts"`, async () => {
+		await withFastTimers(async () => {
+			const { ctx, gotoCalls, messages } = makeCollectHarness(dashboard);
+			ctx.requested.set("account_stats", { name: "account_stats" });
+			ctx.requested.set("transactions", { name: "transactions" });
+
+			await collectUsaa(ctx);
+
+			assert.deepEqual(
+				messages
+					.filter((m) => m.type === "SKIP_RESULT")
+					.map((m) => [m.stream, m.reason]),
+				ACCOUNT_LISTS.map((stream) => [stream, "dashboard_not_shown"]),
+			);
+			assert.deepEqual(
+				messages
+					.filter((m) => m.type === "DETAIL_COVERAGE" || m.type === "STATE")
+					.filter((m) => m.stream !== "inbox_messages"),
+				[],
+				"no list is reported as read and no saved position moves",
+			);
+			assert.equal(gotoCalls.includes(DOCUMENTS_URL), false);
+			assert.ok(gotoCalls.includes(INBOX_URL), "the inbox is still read");
+		});
+	});
+}
+
+test("collectUsaa: the dashboard of a member without an account is read as no accounts", async () => {
+	await withFastTimers(async () => {
+		const { ctx, messages } = makeCollectHarness({
+			bounces: {},
+			text: "Good Evening. Auto policy",
+		});
+
+		await collectUsaa(ctx);
+
+		const coverage = messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "accounts",
+		);
+		assert.ok(coverage?.type === "DETAIL_COVERAGE");
+		assert.equal(coverage.considered, 0);
+		assert.equal(coverage.covered, 0);
+		assert.equal(
+			messages.some((m) => m.type === "SKIP_RESULT"),
+			false,
 		);
 	});
 });

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "uber",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-	"version": "1.0.44",
+	"version": "1.0.47",
 	"display_name": "Uber",
 	"brand": {
 		"icon": "icon.svg",
@@ -83,6 +83,9 @@
 					},
 					"fare_total_cents": {
 						"type": ["integer", "null"]
+					},
+					"currency": {
+						"type": ["string", "null"]
 					},
 					"distance_meters": {
 						"type": ["number", "null"]
@@ -170,6 +173,9 @@
 								},
 								"amount_cents": {
 									"type": ["integer", "null"]
+								},
+								"currency": {
+									"type": ["string", "null"]
 								}
 							},
 							"required": ["label"]
@@ -206,9 +212,10 @@
 		}
 	],
 	"reason_display_messages": {
-		"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
-		"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
+		"business_trips_unread": "Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
+		"trips_run_budget_deferred": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 		"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
-		"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
+		"trips_page_deferred": "Uber did not answer for part of the trip history; the next run goes on from there",
+		"trips_detail_deferred": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 	}
 }

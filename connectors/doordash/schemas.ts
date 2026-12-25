@@ -10,11 +10,10 @@
  * orders page (see parsers.ts). Live-verified 2026-09-22 (`cut-doordash-live`
  * lane, two real runs against a real account — see connectors/doordash/
  * index.ts's own header for the full evidence): the real response did not
- * carry `deliveryStatus` or `orderItems` on any observed order, and no
- * `payment_method_summary` source field was ever observed either, which is
- * why the parser emits null for those fields — confirmed against a real
- * capture, not assumed. `fixtures/doordash/scrubbed/pilot-real-shape/` is
- * now populated from that capture. The `__fixtures__/synthetic/` fixture
+ * carry `deliveryStatus` or `orderItems` on any observed order; types.ts
+ * lists the fields the website asks for instead.
+ * `fixtures/doordash/scrubbed/pilot-real-shape/` is now populated from that
+ * capture. The `__fixtures__/synthetic/` fixture
  * used by synthetic-shape.test.ts remains hand-authored synthetic-but-
  * shape-real data for cases the live capture didn't happen to exercise.
  */
@@ -25,6 +24,10 @@ import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schem
 
 // Module-scoped regexes (Biome useTopLevelRegex).
 const ISO_DT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+const currencySchema = z
+	.string()
+	.regex(/^[A-Z]{3}$/)
+	.nullable();
 
 /**
  * orders stream (manifest required: id). One record per DoorDash delivery
@@ -46,6 +49,7 @@ export const ordersSchema = z.object({
 	delivery_fee_cents: z.number().int().min(0).nullable(),
 	service_fee_cents: z.number().int().min(0).nullable(),
 	total_cents: z.number().int().min(0).nullable(),
+	currency: currencySchema,
 	delivery_address: pdppSafeText.max(1000).nullable(),
 	payment_method_summary: z.string().min(1).max(200).nullable(),
 	item_count: z.number().int().min(0).nullable(),
@@ -65,6 +69,7 @@ export const orderItemsSchema = z.object({
 	name: pdppSafeText.max(1000),
 	quantity: z.number().int().min(0),
 	unit_price_cents: z.number().int().min(0).nullable(),
+	currency: currencySchema,
 	customizations: z.array(pdppSafeText.max(1000)),
 });
 
