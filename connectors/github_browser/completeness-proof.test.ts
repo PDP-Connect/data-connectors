@@ -137,7 +137,7 @@ for (const section of ["organizations", "achievements"] as const) {
 			assert.equal(parsed.row?.[section], undefined);
 			const result = await collect("profile", () => html);
 			assert.equal(result.records.length, 1);
-			assert.deepEqual(result.messages.map(message => message.type), ["STATE"]);
+			assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
 		});
 	}
 }
@@ -183,7 +183,7 @@ for (const section of ["organizations", "achievements", "pinnedRepositories"] as
 		assert.equal(parseProfilePage(html, "https://github.com/sample-user").collectionsComplete, true);
 		const result = await collect("profile", () => html);
 		assert.equal(result.records.length, 1);
-		assert.deepEqual(result.messages.map(message => message.type), ["STATE"]);
+		assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
 	});
 }
 
@@ -544,7 +544,7 @@ async function replayAll(mutate?: (routes: Awaited<ReturnType<typeof replayFixtu
 	assert.deepEqual([...requested].sort(), ["contributions", "events", "history", "profile", "repositories", "starred"]);
 	const state: Record<string, unknown> = Object.fromEntries(requested.map(stream => [stream, structuredClone(prior)]));
 	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
-	const messages: Array<{ type: string; stream?: string; diagnostics?: unknown }> = [];
+	const messages: Array<{ type: string; stream?: string; diagnostics?: unknown; whole_stream?: boolean }> = [];
 	const failures: Array<{ stream: string; message: string; options: unknown }> = [];
 	const timeline: Array<{ kind: string; stream?: string; url?: string; milliseconds?: number }> = [];
 	const progress: string[] = [];
@@ -579,7 +579,8 @@ function assertReplayPublished(result: Awaited<ReturnType<typeof replayAll>>, st
 	assert.ok(result.timeline.findIndex(item => item.kind === "record" && item.stream === stream) <
 		result.timeline.findIndex(item => item.kind === "STATE" && item.stream === stream), stream);
 	assert.equal((result.state[stream] as { fetched_at: string }).fetched_at, replayNow);
-	assert.equal(result.messages.filter(message => message.type === "DETAIL_COVERAGE" && message.stream === stream).length, stream === "profile" ? 0 : 1);
+	assert.deepEqual(result.messages.filter(message => message.type === "DETAIL_COVERAGE" && message.stream === stream).map(message => message.whole_stream),
+		[stream === "events" || stream === "contributions" ? undefined : true], stream);
 }
 
 test("full GitHub replay publishes every manifest stream in one offline collector call", async () => {
@@ -656,6 +657,7 @@ test("an empty GitHub inventory is measured only when enumeration proves it comp
 		hydrated_keys: [],
 		considered: 0,
 		covered: 0,
+		whole_stream: true,
 	});
 	const unproven = { ...empty, complete: false };
 	assert.deepEqual(fullInventoryCoverage("starred", unproven), {

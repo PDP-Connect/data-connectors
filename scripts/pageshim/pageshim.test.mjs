@@ -1503,6 +1503,35 @@ test("chatgpt: HTTP 200 without a session token still prompts for login", {
 	}
 });
 
+test("github_browser: a full read exports every stream and claims only the whole ones on both streaming hosts", { timeout: 180_000 }, async () => {
+	const { pageshimCase: c } = await import("./fixtures/github_browser.mjs");
+	const built = await buildPageshim({ connector: "github_browser", outfile: join(out, "github_browser-covered.js") });
+	// GitHub drops old events and only four years of contributions are read, so
+	// neither may give a host the proof it removes saved records by.
+	const whole = c.scopes.filter((scope) => !["github.events", "github.contributions"].includes(scope)).sort();
+	for (const keepsUncoveredStreams of [false, true]) {
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures: c.fixtures,
+			scopes: c.scopes,
+			resultStreaming: true,
+			keepsUncoveredStreams,
+			resultSpoolDirectory: join(out, `github_browser-covered-${keepsUncoveredStreams}`),
+		});
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.deepEqual(r.streamDone.errors, []);
+		assert.equal(r.streamResult.scopeCount, 6);
+		// profile is singleton_presence, so no host gets replacement evidence for it.
+		assert.deepEqual(
+			Object.keys(r.streamDone.wholeStreamEvidence).sort(),
+			whole.filter((scope) => scope !== "github.profile"),
+		);
+		if (keepsUncoveredStreams) assert.deepEqual([...r.streamDone.covered].sort(), whole.map((scope) => scope.replace("github.", "")));
+		else assert.equal(Object.hasOwn(r.streamDone, "covered"), false);
+	}
+});
+
 test("github_browser: an incomplete stream is an omitted error", {
 	timeout: 180_000,
 }, async () => {
@@ -3799,16 +3828,15 @@ test("discord_browser: a session that expires part way ends the run", {
 });
 
 test("oura_browser: API v2 replay preserves the legacy fields on PageShim", { timeout: 180_000 }, async () => {
-  const { pageshimCase: c } = await import("./fixtures/oura_browser.mjs");
+  const { pageshimCase: c, FIXTURE_DAY } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-parity.js") });
-  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes,
-    clockNowMs: Date.parse("2026-10-16T12:00:00Z") });
+  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes });
   assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
   assert.deepEqual(r.result.errors, []);
   assert.deepEqual(r.result.exportSummary, c.exportSummary);
   assert.equal(r.result["oura.sleep"].records.find((row) => row.record_type === "sleep_session").awake_time, 1200);
-  assert.equal(r.result["oura.sleep"].records.find((row) => row.record_type === "daily_score").daily_sleep_timestamp, "2026-09-23T08:15:00+00:00");
-  assert.equal(r.result["oura.readiness"].records[0].timestamp, "2026-09-23T08:15:00+00:00");
+  assert.equal(r.result["oura.sleep"].records.find((row) => row.record_type === "daily_score").daily_sleep_timestamp, `${FIXTURE_DAY}T08:15:00+00:00`);
+  assert.equal(r.result["oura.readiness"].records[0].timestamp, `${FIXTURE_DAY}T08:15:00+00:00`);
   assert.equal(r.result["oura.activity"].records[0].inactivity_alerts, 2);
   assert.deepEqual(Object.keys(r.states).sort(), c.scopes.slice().sort());
 });

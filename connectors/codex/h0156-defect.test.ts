@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
+import { isCompressedRolloutFile } from "./parsers.ts";
 
 test("uncommitted rollout bytes cannot settle the artifact marker", async () => {
 	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
@@ -21,6 +22,7 @@ test("uncommitted rollout bytes cannot settle the artifact marker", async () => 
 			"\ncaptureRolloutBody",
 		{
 			ROLLOUT_MIME_TYPE: "application/x-ndjson",
+			isCompressedRolloutFile,
 			statSync: () => ({ size: onDiskSize, mtimeMs: 10 }),
 			captureFileArtifact: async () => {
 				calls++;
