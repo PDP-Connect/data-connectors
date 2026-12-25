@@ -313,6 +313,14 @@
 			"tier": "preview"
 		},
 		{
+			"dir": "goodreads",
+			"gaps": [],
+			"id": "goodreads",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
 			"dir": "google_calendar",
 			"gaps": [],
 			"id": "google-calendar",
