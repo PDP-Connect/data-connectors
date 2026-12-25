@@ -1211,12 +1211,35 @@ function lineKey(state: RolloutParseState): string {
 	return `${sessionId}${own ? `:${own}` : ""}:${lineCount}`;
 }
 
-/** Whether this line of a forked session is a copy of the original's history. */
-function isCopiedLine(state: RolloutParseState, ordinal?: number): boolean {
+/** When a session or a turn began: Codex gives them IDs that start with it. */
+function idTime(id: string | null | undefined): number | null {
+	const hex = /^([0-9a-f]{8})-([0-9a-f]{4})-7/.exec(id ?? "");
+	return hex ? Number.parseInt(`${hex[1]}${hex[2]}`, 16) : null;
+}
+
+/** Copied lines are all written when the fork is made; this allows a slow disk. */
+const COPY_WRITTEN_WITHIN_MS = 60_000;
+
+/** Whether this call of a forked session is a copy from the original. If the
+ *  fork does not say where its own part starts, the call's turn does: a copied
+ *  one began before the fork. In doubt the call is a copy, because one taken for
+ *  the fork's own would take the place of the original call. */
+function isCopiedCall(
+	state: RolloutParseState,
+	payload: RolloutPayload,
+	ts: string | null,
+	ordinal: number | undefined,
+): boolean {
 	const meta = state.sessionMeta;
 	if (!meta?.forked_from_id || meta.history_base) return false;
 	const firstOwn = meta.subagent_history_start_ordinal ?? null;
-	return firstOwn === null || ordinal === undefined || ordinal < firstOwn;
+	if (firstOwn !== null) return ordinal === undefined || ordinal < firstOwn;
+	const forkedAt = idTime(state.sessionId);
+	if (forkedAt === null) return true;
+	const turn = payload.internal_chat_message_metadata_passthrough?.turn_id;
+	const turnAt = idTime(turn);
+	if (turnAt !== null) return turnAt < forkedAt;
+	return !(Date.parse(ts ?? "") > forkedAt + COPY_WRITTEN_WITHIN_MS);
 }
 
 function emitMessageRecord(
@@ -1298,7 +1321,9 @@ function registerFunctionCall(
 	// A fork's copy must not take the place of the original call.
 	const id =
 		sentId ??
-		(isCopiedLine(state, ordinal) ? `${sessionId}:${callId}` : callId);
+		(isCopiedCall(state, payload, ts, ordinal)
+			? `${sessionId}:${callId}`
+			: callId);
 	if (payload.call_id) {
 		state.openCalls.set(callId, { id, offset: state.lineOffset });
 		if (sentId === undefined) state.sentOpenCalls.delete(callId);
