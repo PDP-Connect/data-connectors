@@ -99,6 +99,9 @@
 			"timeline_points timeline_points_not_found": "coverage.test.ts",
 			"timeline_segments element_unaccounted": "artifact-reconciliation.test.ts"
 		},
+		"google_maps_data_portability": {
+			"archive_jobs archive_export_incomplete": "index.test.ts"
+		},
 		"google_takeout": {
 			"location_history location_records_malformed": "history-reimport.test.ts",
 			"photos blob_upload_unavailable": "photos-integration.test.ts"
@@ -116,9 +119,6 @@
 			"attachments no_attachments_exported": "integration.test.ts",
 			"messages backfill_check_unproven_legacy_cursor": "integration.test.ts",
 			"messages message_date_unusable": "integration.test.ts"
-		},
-		"slack": {
-			"messages source_partition_missing": "archive-reclaim.test.ts"
 		},
 		"spotify": {
 			"playlist_items spotify_playlist_rows_unsupported": "mutation.test.ts"

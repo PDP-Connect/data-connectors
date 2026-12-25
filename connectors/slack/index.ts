@@ -544,6 +544,7 @@ function reportUncollectedChannels(deps: {
 	missingChannelIds: readonly string[];
 	progress: CollectContext["progress"];
 	scopedArchives: readonly SelectedScopedArchive[];
+	unreadableArchives: Set<string>;
 }): string[] {
 	const { db, memberOnly, missingChannelIds, progress } = deps;
 	const listed = new Set(deps.listed);
@@ -563,13 +564,14 @@ function reportUncollectedChannels(deps: {
 		),
 	];
 	for (const { channelIds, paths } of deps.scopedArchives) {
-		const scopedDb = new DatabaseSync(paths.sqlitePath, { readOnly: true });
+		let scopedDb: DatabaseSync | undefined;
 		try {
-			found.push(
-				findUncollectedChannels(scopedDb, new Set(channelIds), memberOnly),
-			);
+			scopedDb = new DatabaseSync(paths.sqlitePath, { readOnly: true });
+			found.push(findUncollectedChannels(scopedDb, new Set(channelIds), memberOnly));
+		} catch {
+			deps.unreadableArchives.add(paths.archivePath);
 		} finally {
-			scopedDb.close();
+			scopedDb?.close();
 		}
 	}
 	// Without a list (not asked for, or Slack sent an empty one) every channel
@@ -625,19 +627,22 @@ function reportUncollectedChannels(deps: {
 function collectedChannelIds(
 	db: DatabaseSync,
 	scopedArchives: readonly SelectedScopedArchive[],
+	unreadableArchives: Set<string>,
 ): Set<string> {
 	const collected = archiveFinalizedChannelIds(db);
 	for (const { channelIds, paths } of scopedArchives) {
-		const scopedDb = new DatabaseSync(paths.sqlitePath, { readOnly: true });
+		if (unreadableArchives.has(paths.archivePath)) continue;
+		let scopedDb: DatabaseSync | undefined;
 		try {
+			scopedDb = new DatabaseSync(paths.sqlitePath, { readOnly: true });
 			const finalized = archiveFinalizedChannelIds(scopedDb);
 			for (const id of channelIds) {
-				if (finalized.has(id)) {
-					collected.add(id);
-				}
+				if (finalized.has(id)) collected.add(id);
 			}
+		} catch {
+			unreadableArchives.add(paths.archivePath);
 		} finally {
-			scopedDb.close();
+			scopedDb?.close();
 		}
 	}
 	return collected;
@@ -2130,6 +2135,7 @@ async function mergeScopedMessageArchivePasses(deps: {
 	scopedArchives: readonly SelectedScopedArchive[];
 	state: CollectContext["state"];
 	streamDeps: StreamDeps;
+	unreadableArchives: Set<string>;
 }): Promise<MessagesPassResult> {
 	let merged = deps.messageResult;
 	// Message-family only: this pass merges scoped-archive resume results for
@@ -2140,17 +2146,28 @@ async function mergeScopedMessageArchivePasses(deps: {
 	const requested = messageFamilyRequestedOnly(deps.streamDeps.requested);
 	const sinceTs = parseSinceTs(deps.requested, "messages");
 	for (const archive of deps.scopedArchives) {
-		if (!existsSync(archive.paths.sqlitePath)) {
+		const { archivePath } = archive.paths;
+		if (deps.unreadableArchives.has(archivePath)) continue;
+		let scopedDb: DatabaseSync;
+		let newestChunkId: number;
+		try {
+			scopedDb = new DatabaseSync(archive.paths.sqlitePath, { readOnly: true });
+		} catch {
+			deps.unreadableArchives.add(archivePath);
 			continue;
 		}
-		const scopedDb = new DatabaseSync(archive.paths.sqlitePath, {
-			readOnly: true,
-		});
 		try {
-			const { archivePath } = archive.paths;
-			const newestChunkId = newestMessageChunk(scopedDb);
+			try {
+				newestChunkId = newestMessageChunk(scopedDb);
+			} catch {
+				deps.unreadableArchives.add(archivePath);
+				continue;
+			}
+			// Do not settle earlier reaction debts if this archive read fails.
+			const owedReactions = deps.streamDeps.owedReactions
+				? new Set(deps.streamDeps.owedReactions) : undefined;
 			const result = await runRequestedStreams(
-				{ ...deps.streamDeps, db: scopedDb, requested },
+				{ ...deps.streamDeps, db: scopedDb, requested, ...(owedReactions ? { owedReactions } : {}) },
 				deps.state,
 				deps.credentials,
 				deps.emit,
@@ -2170,7 +2187,14 @@ async function mergeScopedMessageArchivePasses(deps: {
 			if (result.allRowsSettled) {
 				deps.readChunkIds[archivePath] = newestChunkId;
 			}
+			if (owedReactions && deps.streamDeps.owedReactions) {
+				deps.streamDeps.owedReactions.clear();
+				for (const key of owedReactions) deps.streamDeps.owedReactions.add(key);
+			}
 			merged = mergeMessagesPassResults(merged, result);
+		} catch (error) {
+			if (!(error instanceof SlackMessageArchiveReadError)) throw error;
+			deps.unreadableArchives.add(archivePath);
 		} finally {
 			scopedDb.close();
 		}
@@ -2991,6 +3015,7 @@ async function declareMergedMessageCoverage(
 	deps: StreamDeps,
 	result: MessagesPassResult,
 	uncollectedChannels: number,
+	archiveReadIncomplete = false,
 ): Promise<void> {
 	if (
 		!(
@@ -3012,6 +3037,9 @@ async function declareMergedMessageCoverage(
 			covered: result.covered,
 		}),
 	);
+	// The number of children in an unread archive is unknown, not zero.
+	// Do not present a complete child denominator for a partial parent read.
+	if (archiveReadIncomplete) return;
 	if (deps.requested.has("reactions")) {
 		await deps.emit(
 			buildDetailCoverageMessage({
@@ -3497,6 +3525,8 @@ export function buildMessageRowsQuery(thresholds: MessageCursorThresholds): {
 	};
 }
 
+class SlackMessageArchiveReadError extends Error {}
+
 function* iterateMessageRows(
 	db: DatabaseSync,
 	thresholds: MessageCursorThresholds,
@@ -3506,22 +3536,21 @@ function* iterateMessageRows(
 	// CHUNK_IDs (e.g. from channel enumeration + subsequent thread fetch).
 	// Pick the latest chunk's row per (CHANNEL_ID, TS) to avoid duplicate
 	// RECORDs on the wire.
-	const stmt = db.prepare(sql);
-	// node:sqlite stmt.iterate(...) yields Record<string, SQLOutputValue> one
-	// row at a time. Our typed shape is a subset (we SELECT named columns);
-	// rebuild each row explicitly to narrow SQLOutputValue into our column
-	// shape. Cheap: 7 fields per row, and the runtime has already produced
-	// the row.
-	for (const raw of stmt.iterate(...params)) {
-		yield {
-			CHANNEL_ID: raw.CHANNEL_ID as string,
-			TS: raw.TS as string,
-			THREAD_TS: (raw.THREAD_TS as string | null) ?? null,
-			IS_PARENT: (raw.IS_PARENT as number | null) ?? null,
-			TXT: (raw.TXT as string | null) ?? null,
-			NUM_FILES: (raw.NUM_FILES as number | null) ?? null,
-			DATA: raw.DATA as Uint8Array | string | null,
-		};
+	try {
+		const stmt = db.prepare(sql);
+		for (const raw of stmt.iterate(...params)) {
+			yield {
+				CHANNEL_ID: raw.CHANNEL_ID as string,
+				TS: raw.TS as string,
+				THREAD_TS: (raw.THREAD_TS as string | null) ?? null,
+				IS_PARENT: (raw.IS_PARENT as number | null) ?? null,
+				TXT: (raw.TXT as string | null) ?? null,
+				NUM_FILES: (raw.NUM_FILES as number | null) ?? null,
+				DATA: raw.DATA as Uint8Array | string | null,
+			};
+		}
+	} catch {
+		throw new SlackMessageArchiveReadError("Could not read the message archive");
 	}
 }
 
@@ -4505,7 +4534,8 @@ if (isMainModule(import.meta.url)) {
 			// Compares the archives with Slack's list and with slackdump's own
 			// end-of-pagination marker, so it also finds a channel no sync has ever
 			// observed.
-			const uncollected = messageFamilyRequested
+			const unreadableArchives = new Set<string>();
+			let uncollected = messageFamilyRequested
 				? reportUncollectedChannels({
 						db,
 						listed,
@@ -4513,6 +4543,7 @@ if (isMainModule(import.meta.url)) {
 						missingChannelIds: reconciledSourceCache.missingChannelIds,
 						progress,
 						scopedArchives: reconciledSourceCache.scopedArchives,
+						unreadableArchives,
 					})
 				: [];
 
@@ -4597,22 +4628,32 @@ if (isMainModule(import.meta.url)) {
 					scopedArchives: reconciledSourceCache.scopedArchives,
 					state: readState,
 					streamDeps: deps,
+					unreadableArchives,
 				});
 			}
 
+			const collected = messageFamilyRequested
+				? collectedChannelIds(db, reconciledSourceCache.scopedArchives, unreadableArchives)
+				: new Set<string>();
+			const unreadableChannels = unionStrings(...reconciledSourceCache.scopedArchives
+				.filter((archive) => unreadableArchives.has(archive.paths.archivePath))
+				.map((archive) => archive.channelIds));
+			if (unreadableChannels.length > 0) {
+				progress(`Could not read archived messages for ${channelCount(unreadableChannels)}. Messages already saved stay; a later sync tries again.`, { stream: "messages" });
+				uncollected = unionStrings(uncollected, unreadableChannels);
+				for (const id of unreadableChannels) collected.delete(id);
+			}
+			if (reclaimPlan) reclaimPlan = reclaimPlan.filter((path) => !unreadableArchives.has(path));
 			await declareMergedMessageCoverage(
 				deps,
 				messageResult,
-				// An empty list is a failed listing: at least one channel unknown.
 				uncollected.length + (listed?.length === 0 ? 1 : 0),
+				unreadableChannels.length > 0,
 			);
-			// After the messages: closing a gap says they are here.
+			// After the messages: an unread archive must not resolve its gap.
 			if (messageFamilyRequested) {
 				await settleChannelGaps({
-					collected: collectedChannelIds(
-						db,
-						reconciledSourceCache.scopedArchives,
-					),
+					collected,
 					detailGaps: ctx.detailGaps,
 					emit,
 					requested,

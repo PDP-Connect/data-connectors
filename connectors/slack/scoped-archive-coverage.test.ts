@@ -191,7 +191,7 @@ test("scoped-archive fold across 2+ archives: each (state_stream, stream) DETAIL
 			scopedDbB.close();
 		}
 
-		const result = await runConnectorProtocolSubprocess({
+		const run = () => runConnectorProtocolSubprocess({
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
@@ -225,6 +225,7 @@ test("scoped-archive fold across 2+ archives: each (state_stream, stream) DETAIL
 				},
 			},
 		});
+		const result = await run();
 
 		const done = result.messages.findLast(
 			(m): m is Extract<EmittedMessage, { type: "DONE" }> => m.type === "DONE",
@@ -305,6 +306,32 @@ test("scoped-archive fold across 2+ archives: each (state_stream, stream) DETAIL
 				`${streamName} must not use static state_stream inheritance`,
 			);
 		}
+
+		// An already selected archive can still fail when its message rows are read.
+		const unreadable = new DatabaseSync(join(scopedArchiveDirA, "slackdump.sqlite"));
+		try {
+			unreadable.exec("ALTER TABLE MESSAGE DROP COLUMN TXT");
+		} finally {
+			unreadable.close();
+		}
+		const partial = await run();
+		const progress = partial.messages.find((m) => m.type === "PROGRESS" &&
+			m.message?.includes("Could not read archived messages for 1 channel"));
+		assert.ok(progress, "the unreadable channel is reported by count");
+		assert.ok(progress.type === "PROGRESS" && !progress.message?.includes("C0MISSING_A"));
+		const partialCoverage = detailCoverageMessages(partial);
+		const parent = partialCoverage.find((m) => m.stream === "messages");
+		assert.equal(parent?.considered, 8);
+		assert.equal(parent?.covered, 7);
+		assert.ok(partialCoverage.every((m) => m.stream !== "reactions" && m.stream !== "message_attachments"),
+			"unknown child count must not be reported as complete");
+		const checkpoint = partial.messages.find((m) => m.type === "STATE" && m.stream === "messages") as
+			{ cursor?: { channel_last_ts?: Record<string, string> } } | undefined;
+		// A place without a start date is read again from the beginning; the
+		// channel that was not read has no new place that could pass its messages.
+		assert.equal(checkpoint?.cursor?.channel_last_ts?.C0MISSING_A, undefined);
+		assert.equal(checkpoint?.cursor?.channel_last_ts?.C0MISSING_B, "1714032820.000004");
+		assert.ok(partial.messages.some((m) => m.type === "DONE" && m.status === "succeeded"));
 	} finally {
 		await rm(artifactRoot, { recursive: true, force: true });
 	}

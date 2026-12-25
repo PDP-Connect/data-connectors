@@ -81,7 +81,11 @@ async function sync(
 	t: TestContext,
 	stream: "databases" | "pages",
 	sources: Source[],
-	{ cursor, unreadable }: { cursor?: unknown; unreadable?: string } = {},
+	{ cursor, unreadable, databaseTrash = {} }: {
+		cursor?: unknown;
+		unreadable?: string;
+		databaseTrash?: Record<string, boolean | null>;
+	} = {},
 ) {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-notion-databases-"));
 	t.after(() => rm(dir, { force: true, recursive: true }));
@@ -90,6 +94,7 @@ async function sync(
 		wrapper,
 		`
 const sources = ${JSON.stringify(sources)};
+const databaseTrash = ${JSON.stringify(databaseTrash)};
 const pages = ${JSON.stringify(PAGES)};
 const home = { type: "page_id", page_id: ${JSON.stringify(HOME_PAGE)} };
 const edited = "2026-08-13T00:00:00.000Z";
@@ -114,8 +119,10 @@ globalThis.fetch = async (input, init) => {
   if (path.includes("/databases/")) {
     const own = sources.filter((s) => path.endsWith(s.database));
     if (own[0].database === ${JSON.stringify(unreadable ?? null)}) return reply({}, 500);
+    const trash = Object.hasOwn(databaseTrash, own[0].database) ? databaseTrash[own[0].database] : false;
     return reply({
-      ...common({ id: own[0].database, in_trash: own.every((s) => s.in_trash) }),
+      ...common({ id: own[0].database, in_trash: trash === true }),
+      ...(trash === null ? { in_trash: undefined, archived: undefined } : {}),
       object: "database", parent: home, title: titleOf(own[0]),
       data_sources: own.map((s) => ({ id: s.id, name: s.name })),
     });
@@ -188,7 +195,7 @@ test("a database keeps its row when it gets a second data source", async (t) => 
 	assert.deepEqual(again.sent, []);
 });
 
-test("a database is deleted only when all its data sources are in the trash", async (t) => {
+test("a database remains live when all its data sources are in the trash", async (t) => {
 	const first = await sync(t, "databases", [tasks, ideas]);
 	const oneGone = await sync(
 		t,
@@ -207,7 +214,34 @@ test("a database is deleted only when all its data sources are in the trash", as
 		],
 		{ cursor: oneGone.cursor },
 	);
-	assert.deepEqual(allGone.sent, [[DATABASE, "delete"]]);
+	assert.deepEqual(allGone.sent, [[DATABASE, "upsert"]]);
+	assert.equal(allGone.rows[0]?.archived, false);
+	assert.deepEqual(allGone.rows[0]?.property_names, []);
+});
+
+test("only the database's own trash status establishes deletion", async (t) => {
+	const first = await sync(t, "databases", [tasks, ideas]);
+	const result = await sync(t, "databases", [tasks, ideas], {
+		cursor: first.cursor,
+		databaseTrash: { [DATABASE]: true },
+	});
+	assert.deepEqual(result.sent, [[DATABASE, "delete"]]);
+});
+
+test("an unreadable database trash status is left pending while other rows continue", async (t) => {
+	const result = await sync(t, "databases", [
+		{ ...tasks, in_trash: true },
+		{ ...ideas, in_trash: true },
+		notes,
+	], {
+		databaseTrash: { [DATABASE]: null },
+	});
+	assert.deepEqual(result.sent, [[OTHER_DATABASE, "upsert"]]);
+	assert.deepEqual(result.gaps, [DATABASE]);
+	const next = await sync(t, "databases", [tasks, ideas, notes], {
+		cursor: result.cursor,
+	});
+	assert.deepEqual(next.sent, [[DATABASE, "upsert"]]);
 });
 
 test("a database that cannot be read is reported and read again", async (t) => {

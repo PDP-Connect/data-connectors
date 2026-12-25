@@ -8,7 +8,6 @@ import {
 	type CollectContext,
 	createConnectorFailure,
 	emitDetailCoverage,
-	emitDetailGap,
 	type NormalizeTerminalError,
 	nowIso,
 	type RecordData,
@@ -221,51 +220,6 @@ function cursorForResource(
 	return cursor && typeof cursor.archive_job_id === "string" ? cursor : null;
 }
 
-type ArchiveGap = CollectContext["detailGaps"][number];
-
-function archiveGaps(ctx: CollectContext, group: string): ArchiveGap[] {
-	return ctx.detailGaps.filter((gap) =>
-		gap.stream === "archive_jobs" && gap.record_key === group);
-}
-
-function gapJobId(gap: ArchiveGap, group: string): string | null {
-	const locator = gap.detail_locator;
-	if (!locator || typeof locator !== "object") return null;
-	const value = locator as Record<string, unknown>;
-	return value.kind === "google_maps_data_portability.archive_job" &&
-		value.resource_group === group
-		? cleanString(value.archive_job_id)
-		: null;
-}
-
-function emitArchiveGap(
-	ctx: CollectContext,
-	resourceGroup: string,
-	jobId: string,
-	state: string | null,
-): Promise<void> {
-	const terminal = state === "FAILED" || state === "CANCELLED";
-	return emitDetailGap(ctx, {
-		stream: "archive_jobs",
-		recordKey: resourceGroup,
-		reason: terminal ? "retry_exhausted" : "temporary_unavailable",
-		locator: {
-			kind: "google_maps_data_portability.archive_job",
-			resource_group: resourceGroup,
-			archive_job_id: jobId,
-		},
-		error: {
-			class: terminal ? "archive_export_incomplete" :
-				state === "COMPLETE" ? "archive_record_unaccepted" : "archive_export_pending",
-			message: terminal
-				? "Google did not finish this export; this resource still needs an export."
-				: state === "COMPLETE"
-					? "The completed export record was not accepted by this run."
-					: "This export needs to be polled again.",
-		},
-	});
-}
-
 function shouldPollExisting(cursor: ArchiveJobCursor | null): boolean {
 	return Boolean(
 		cursor?.archive_job_id && !TERMINAL_STATES.has(cursor.state ?? ""),
@@ -343,23 +297,24 @@ async function collectResourceGroup({
 	};
 }): Promise<ArchiveJobRecord> {
 	const prior = cursorForResource(state, resourceGroup);
-	const pollExisting =
-		shouldPollExisting(prior) ||
-		ctx.recoveryOnly === true ||
-		archiveGaps(ctx, resourceGroup).length > 0;
+	const pollExisting = shouldPollExisting(prior);
 	if (prior && pollExisting) {
-		// A refused status read does not establish that the order stopped.
-		// The caller reports the debt rather than placing another order.
-		const polled = await client.getArchiveState(prior.archive_job_id);
-		return archiveRecord({
-			access_type: accessTypeForResource(resourceGroup, accessType),
-			archive_job_id: prior.archive_job_id,
-			download_url_count: polled.urls.length,
-			export_time: polled.exportTime ?? prior.export_time ?? null,
-			resource_group: resourceGroup,
-			start_time: polled.startTime ?? prior.start_time ?? null,
-			state: polled.state,
-		});
+		try {
+			const polled = await client.getArchiveState(prior.archive_job_id);
+			return archiveRecord({
+				access_type: accessTypeForResource(resourceGroup, accessType),
+				archive_job_id: prior.archive_job_id,
+				download_url_count: polled.urls.length,
+				export_time: polled.exportTime ?? prior.export_time ?? null,
+				resource_group: resourceGroup,
+				start_time: polled.startTime ?? prior.start_time ?? null,
+				state: polled.state,
+			});
+		} catch (error) {
+			if (!isClosedExport(error)) {
+				throw error;
+			}
+		}
 	}
 	await ctx.progress("Initiating Google Data Portability archive", {
 		stream: "archive_jobs",
@@ -417,9 +372,7 @@ export async function collectGoogleMapsDataPortability(
 		await client.checkAccessType(),
 		env,
 	);
-	const selected = selectedResourceGroups(ctx).filter((group) =>
-		!ctx.recoveryOnly || archiveGaps(ctx, group).length > 0);
-	if (ctx.recoveryOnly && selected.length === 0) return;
+	const selected = selectedResourceGroups(ctx);
 	const resourceGroups = selected.filter((resourceGroup) =>
 		checkedAccessType.authorized.has(resourceGroup),
 	);
@@ -446,48 +399,14 @@ export async function collectGoogleMapsDataPortability(
 	const timeRange = archiveStreamTimeRange(ctx);
 
 	for (const resourceGroup of resourceGroups) {
-		const pending = archiveGaps(ctx, resourceGroup);
-		const ids = new Set(pending.map((gap) => gapJobId(gap, resourceGroup)));
-		const stored = cursorForResource(state, resourceGroup);
-		const owed = ids.size === 1 ? [...ids][0] : null;
-		// Do not order again when the host has a debt we cannot identify.
-		if (pending.length > 0 && (!owed || (stored && stored.archive_job_id !== owed))) {
-			await ctx.progress("An export's saved order is ambiguous; no new order was placed.", { stream: "archive_jobs" });
-			continue;
-		}
-		const prior = stored ?? (owed ? { archive_job_id: owed, state: "IN_PROGRESS" } : null);
-		const inputState = prior
-			? { ...state, archive_jobs: { ...state.archive_jobs, [resourceGroup]: prior } }
-			: state;
-		let record: ArchiveJobRecord;
-		try {
-			record = await collectResourceGroup({
-				accessType: checkedAccessType,
-				client,
-				ctx,
-				resourceGroup,
-				state: inputState,
-				timeRange,
-			});
-		} catch (error) {
-			if (!prior || !isClosedExport(error) ||
-				!(shouldPollExisting(prior) || ctx.recoveryOnly || pending.length > 0)) {
-				throw error;
-			}
-			await emitArchiveGap(ctx, resourceGroup, prior.archive_job_id, prior.state ?? null);
-			gapKeys.push(resourceGroup);
-			continue;
-		}
-		const selectedRecord =
-			validateRecord("archive_jobs", record).ok &&
-			(!ctx.isRecordSelected || ctx.isRecordSelected("archive_jobs", record));
-		if (record.state !== "COMPLETE" || !selectedRecord) {
-			// Save the exact order before its cursor or record, including a
-			// terminal unsuccessful export. Each other group can proceed.
-			await emitArchiveGap(ctx, resourceGroup, record.archive_job_id, record.state);
-			gapKeys.push(resourceGroup);
-		}
-		if (!selectedRecord) continue;
+		const record = await collectResourceGroup({
+			accessType: checkedAccessType,
+			client,
+			ctx,
+			resourceGroup,
+			state,
+			timeRange,
+		});
 		nextJobs[resourceGroup] = archiveCursorFromRecord(record);
 		const checkpoint = () =>
 			ctx.emit({
@@ -506,28 +425,28 @@ export async function collectGoogleMapsDataPortability(
 		// emission could make a retry initiate a different archive.
 		const initiatedJob =
 			record.archive_job_id !==
-			prior?.archive_job_id;
+			cursorForResource(state, resourceGroup)?.archive_job_id;
 		await (initiatedJob
 			? checkpoint().then(emitRecord)
 			: emitRecord().then(checkpoint));
 		if (record.state === "COMPLETE") {
 			hydrated.push(resourceGroup);
-			for (const gap of pending) {
-				if (gapJobId(gap, resourceGroup) !== record.archive_job_id) continue;
-				await ctx.emit({
-					type: "DETAIL_GAP_RECOVERED",
-					stream: "archive_jobs",
-					record_key: resourceGroup,
-					gap_id: gap.gap_id,
-					...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
-					reference_only: true,
-				});
-			}
 		} else {
-			await ctx.progress(
-				`Google Maps export for ${resourceGroup} has state ${record.state ?? "unknown"}; not covered yet`,
-				{ stream: "archive_jobs" },
-			);
+			gapKeys.push(resourceGroup);
+			if (record.state === "FAILED" || record.state === "CANCELLED") {
+				await ctx.emit({
+					type: "SKIP_RESULT",
+					stream: "archive_jobs",
+					reason: "archive_export_incomplete",
+					message: `Google Maps export for ${resourceGroup} ended ${record.state}; no Maps data arrived for this group`,
+					diagnostics: { resource_group: resourceGroup, state: record.state },
+				});
+			} else {
+				await ctx.progress(
+					`Google Maps export for ${resourceGroup} is still pending (${record.state ?? "unknown"}); not covered yet`,
+					{ stream: "archive_jobs" },
+				);
+			}
 		}
 	}
 
