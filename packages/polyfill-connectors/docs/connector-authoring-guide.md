@@ -46,7 +46,7 @@ The runtime passes these values to `collect()`:
 | `progress` | `(message, extra?) => Promise<void>`; emits PROGRESS |
 | `sendInteraction` | `({ kind, message, schema?, timeout_seconds? }) => Promise<response>`; the runtime fills `type` and `request_id`. `kind` is one of `credentials`, `otp` and `manual_action`, and the manifest declares each one in `capabilities.human_interaction` |
 | `reportStreamFailure` | `(stream, message, options?) => Promise<void>`; reports one stream's failure while independent streams finish. The terminal DONE becomes `failed` |
-| `capture` | `null` unless `PDPP_CAPTURE_FIXTURES=1` or `PDPP_CAPTURE_ON_FAILURE=1`; otherwise exposes `captureDom(page, label)`, `captureHttp(label, body, meta)` and `captureLocatorProbe(page, label, probes)` |
+| `capture` | `null` unless `PDPP_CAPTURE_FIXTURES=1` or `PDPP_CAPTURE_ON_FAILURE=1`, and also when the capture folder cannot be made; otherwise exposes `captureDom(page, label)`, `captureHttp(label, body, meta)` and `captureLocatorProbe(page, label, probes)` |
 | `emittedAt` | one ISO timestamp for the run; put it on every record that needs a collection time |
 | `page`, `context` | present when `browser` is set |
 
@@ -443,7 +443,7 @@ Rules:
 3. Put every field that advances on each run by design (`fetched_at` from `emittedAt`, a derived view-state timestamp) in `excludeFromFingerprint`. Otherwise the fingerprint never matches across runs.
 4. Call `cursor.dropUnseenIds()` after the loop and before STATE when the stream re-fetches the complete source set. Without it a deleted record keeps its fingerprint, and a later re-add is skipped. A stream whose run is a partial paginated tail does not call it, so earlier fingerprints carry forward.
 5. Use the gate only for sources that rebuild every record on each run. A source with a strong cursor (a `since` parameter, incremental ids, IMAP `UIDNEXT` past the high-water mark) needs no fingerprinting.
-6. The storage layer's byte-equivalence check catches duplicate writes the connector missed. Keep the emit-side gate anyway, because it saves the scrape and parse work.
+6. The storage layer's byte-equivalence check catches duplicate writes the connector missed. Keep the emit-side gate anyway, because it saves the messages for unchanged records.
 7. A connector with a derived-field carry-forward policy reads the prior value through `cursor.priorFingerprint(id)`. The primitive encodes no policy.
 
 ### Parent-first emit order
