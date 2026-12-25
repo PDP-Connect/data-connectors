@@ -830,6 +830,39 @@ test("time-range filtering selects output without changing opaque old state", as
 	assert.deepEqual(ids(r2, "submitted").sort(), ["t3_s1", "t3_s2", "t3_s3"]);
 });
 
+for (const list of ["saved", "upvoted", "downvoted", "hidden"]) {
+	test(`${list}: items left out because their post is older than the start date are counted`, async () => {
+		const fake = new FakeReddit().set(list, [
+			post("t3_old1", T0 - 1000),
+			post("t3_new1", T0 + 1000),
+			post("t3_old2", T0 - 2000),
+		]);
+		const since = new Date(T0 * 1000).toISOString();
+		const outputs = list === "saved" ? [list] : [list, `${list}_stats`];
+		const dated = await run(fake, {
+			requested: outputs.map((name) => ({ name, time_range: { since } })),
+		});
+		const reports = dated.messages.flatMap((m) =>
+			m.type === "SKIP_RESULT" ? [m] : [],
+		);
+		assert.deepEqual(
+			reports.map((m) => [m.stream, m.reason, m.diagnostics]),
+			outputs.map((name) => [name, "outside_requested_dates", { count: 2 }]),
+		);
+		assert.match(reports[0]?.message ?? "", /^2 of the 3 items /);
+		for (const name of outputs) {
+			assert.deepEqual(ids(dated, name), ["t3_new1"]);
+		}
+
+		// Nothing is left out, so nothing is reported.
+		const all = await run(fake, { requested: outputs });
+		assert.equal(
+			all.messages.some((m) => m.type === "SKIP_RESULT"),
+			false,
+		);
+	});
+}
+
 test("a malformed listed item remains a runtime skip on later full-inventory runs", async () => {
 	const fake = new FakeReddit().set("submitted", [
 		post("t3_s2", T0 + 200),
