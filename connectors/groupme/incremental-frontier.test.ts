@@ -1699,6 +1699,84 @@ test("a stored picture message whose saved picture is not known is left as it is
 	}
 });
 
+test("a stored message served without its list of likes keeps its stored count", async () => {
+	const messages = [
+		groupMessage({ id: "m-0", favorited_by: ["u1", "u2"] }),
+		groupMessage({ id: "m-1" }),
+	];
+	const server = stubLiveGroup(messages);
+	try {
+		const first = await syncOnce({});
+		assert.equal(first.messages.length, 2);
+
+		for (const missing of [undefined, null]) {
+			messages[0] = groupMessage({ id: "m-0", favorited_by: missing });
+			const run = await syncOnce(first.state);
+			assert.deepEqual(run.messages, [], "a blank count is not sent");
+		}
+
+		messages[0] = groupMessage({ id: "m-0", favorited_by: ["u1", "u2", "u3"] });
+		const later = await syncOnce(first.state);
+		assert.deepEqual(
+			later.messages.map((m) => [m.id, m.like_count]),
+			[["m-0", 3]],
+		);
+	} finally {
+		server.restore();
+	}
+});
+
+test("a failed re-read keeps the new messages, the position and the saved pictures", async () => {
+	const messages = [
+		groupMessage({
+			id: "m-0",
+			attachments: [{ type: "image", url: "https://i.groupme.com/a.jpg" }],
+		}),
+	];
+	const uploader = (url: string) =>
+		Promise.resolve({
+			blob_id: `blob-of-${url}`,
+			mime_type: "image/jpeg",
+			sha256: "a".repeat(64),
+			size_bytes: 4,
+		});
+	const server = stubLiveGroup(messages);
+	const answer = globalThis.fetch;
+	try {
+		const first = await syncOnce({}, { uploader });
+
+		messages.push(groupMessage({ id: "m-1", created_at: 1_700_000_200 }));
+		globalThis.fetch = ((input: RequestInfo | URL) =>
+			String(input).includes("before_id=")
+				? Promise.resolve(new Response("{}", { status: 400 }))
+				: answer(input)) as typeof globalThis.fetch;
+		const second = await syncOnce(first.state, { uploader });
+		assert.deepEqual(
+			second.messages.map((m) => m.id),
+			["m-1"],
+		);
+		assert.deepEqual(
+			(second.state.group_messages as { cursors?: unknown }).cursors,
+			{ "group-1": "m-1" },
+			"the position moves past the new message",
+		);
+
+		globalThis.fetch = answer;
+		messages[0] = { ...messages[0], favorited_by: ["u1"] };
+		const third = await syncOnce(second.state, { uploader });
+		assert.deepEqual(
+			third.messages.map((m) => [
+				m.id,
+				m.like_count,
+				(m.attachments as { blob_id?: string }[])[0]?.blob_id,
+			]),
+			[["m-0", 1, "blob-of-https://i.groupme.com/a.jpg"]],
+		);
+	} finally {
+		server.restore();
+	}
+});
+
 test("the re-read stays inside a requested start date", async () => {
 	const messages = [
 		groupMessage({ id: "m-0", created_at: 1_700_000_000 }),

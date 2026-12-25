@@ -1568,20 +1568,39 @@ async function emitInScopeGroupMessages(
  * changed. The forward walk never sees a stored message again, but people
  * like a message after it was posted. One page per group and run; a like on an
  * older message needs a full refresh. Returns the number of messages read.
+ *
+ * The new messages are already read by then, so a page that fails is only
+ * reported: the run goes on, and the next one reads this window again.
  */
 async function rereadRecentGroupMessages(
 	token: string,
 	groupId: string,
 	firstNewMessageId: string | undefined,
 	cursor: ReturnType<typeof openFingerprintCursor>,
+	progressWithSignals: ProgressFn,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null,
 	saved: SavedAttachments,
 ): Promise<number> {
-	const resp = await fetchMessagesPage(token, groupId, {
-		limit: PAGE_SIZE,
-		...(firstNewMessageId ? { before_id: firstNewMessageId } : {}),
-	});
+	let resp: GroupMessagesResponse;
+	try {
+		resp = await fetchMessagesPage(token, groupId, {
+			limit: PAGE_SIZE,
+			...(firstNewMessageId ? { before_id: firstNewMessageId } : {}),
+		});
+	} catch (error) {
+		connectorDiagnostic("groupme", "reread_failed", {
+			group_id: groupId,
+			message: error instanceof Error ? error.message : String(error),
+		});
+		await progressWithSignals(
+			"Could not check one group's recent messages for new likes. The next sync checks them again",
+			{ stream: "group_messages", phase: "reread_failed" },
+		);
+		// Which of these belong to this group is not known, so keep them all.
+		saved.next = { ...saved.prior, ...saved.next };
+		return 0;
+	}
 	const { inScope } = applySinceBoundToPage(
 		resp.messages || [],
 		sinceEpochSeconds,
@@ -1606,7 +1625,8 @@ async function rereadRecentGroupMessages(
 				attachment.blob_id = blobId;
 			}
 		}
-		if (cursor.shouldEmit(record)) {
+		// Without its list of likes, the record would blank the stored count.
+		if (Array.isArray(msg.favorited_by) && cursor.shouldEmit(record)) {
 			await emitRecord("group_messages", record);
 		}
 	}
@@ -2579,6 +2599,7 @@ async function collectOneGroupMessages(
 				group.id,
 				walk.firstNewMessageId,
 				cursor,
+				progressWithSignals,
 				emitRecord,
 				sinceEpochSeconds,
 				saved,
