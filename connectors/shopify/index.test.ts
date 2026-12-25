@@ -1509,7 +1509,7 @@ test("stalled post-readiness cache, page evidence, and scroll reads terminate wi
 			scroll: async () => undefined,
 			cacheWaitTimeoutMs: 30,
 			browserOperationTimeoutMs: 15,
-			runBudgetMs: 100,
+			runBudgetMs: 20_000,
 		};
 		if (name === "cache") {
 			let reads = 0;

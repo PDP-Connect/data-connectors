@@ -10,7 +10,9 @@
  */
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { collectShopify } from "./index.ts";
 import {
 	createOrderHistoryApiReader as createBothListsReader,
 	type FetchOrderHistoryPage,
@@ -894,4 +896,95 @@ test("a stated total is compared with the orders of its own list", async () => {
 		assert.ok(cache);
 		assert.equal(hasOrderCountMismatch(cache), mismatch);
 	}
+});
+
+/**
+ * One sync of the current and archived orders on a clock that only pages and
+ * waits move: Shop takes 0.6 seconds for a page, and the sync has 90 seconds.
+ */
+async function timedSync(current: string[], archivedOrders: string[]) {
+	mock.timers.enable({ apis: ["Date"], now: 0 });
+	try {
+		const messages: EmittedMessage[] = [];
+		const ids: string[] = [];
+		const pass = (ms: number): Promise<void> => {
+			mock.timers.tick(ms);
+			return Promise.resolve();
+		};
+		const reader = createBothListsReader({
+			fetchPage: async ({ after, archived, pageSize }) => {
+				await pass(600);
+				const list = archived ? archivedOrders : current;
+				const start = Number(after ?? 0);
+				const end = start + pageSize;
+				return reply(
+					list.slice(start, end).map((id) => orderNode(id)),
+					end < list.length
+						? { hasNextPage: true, endCursor: String(end) }
+						: { hasNextPage: false },
+				);
+			},
+		});
+		await collectShopify({
+			emit: (message) => {
+				messages.push(message);
+				return Promise.resolve();
+			},
+			emitRecord: (_stream, record) => {
+				ids.push(String(record.id));
+				return Promise.resolve();
+			},
+			evidenceWait: pass,
+			progress: () => Promise.resolve(),
+			readCache: () => reader.read(),
+			requested: new Map([["orders", { name: "orders" }]]),
+			scroll: () => Promise.resolve(),
+			state: {},
+			wait: pass,
+		});
+		return { elapsed: Date.now(), ids: new Set(ids), messages };
+	} finally {
+		mock.timers.reset();
+	}
+}
+
+const orderIds = (prefix: string, count: number): string[] =>
+	Array.from({ length: count }, (_, index) => `${prefix}-${String(index)}`);
+
+test("a history too long for one sync keeps every order that was read", async () => {
+	const current = orderIds("current", 600);
+	const archivedOrders = orderIds("archived", 600);
+	for (const list of [current, ["new", ...current]]) {
+		const { elapsed, ids, messages } = await timedSync(list, archivedOrders);
+		assert.deepEqual(
+			list.filter((id) => !ids.has(id)),
+			[],
+			"all current orders arrive, also one placed since the last sync",
+		);
+		const archivedRead = archivedOrders.filter((id) => ids.has(id)).length;
+		assert.ok(archivedRead > 0 && archivedRead < archivedOrders.length);
+		assert.ok(elapsed < 90_000);
+		assert.deepEqual(
+			messages.flatMap((message) =>
+				message.type === "SKIP_RESULT" ? [message.reason] : [],
+			),
+			["inventory_not_proven_complete"],
+		);
+		assert.equal(
+			messages.some((message) => message.type === "STATE"),
+			false,
+		);
+	}
+});
+
+test("current and archived orders that fit in one sync end complete", async () => {
+	const { ids, messages } = await timedSync(
+		orderIds("current", 100),
+		orderIds("archived", 100),
+	);
+	assert.equal(ids.size, 200);
+	assert.equal(
+		messages.some((message) => message.type === "SKIP_RESULT"),
+		false,
+	);
 });
