@@ -739,10 +739,12 @@ test("an export still in progress is not reported covered", async () => {
 			assert.deepEqual(coverage.gap_keys, ["maps.starred_places"]);
 			assert.equal(coverage.covered, 0);
 		}
-		if (state === "FAILED") {
-			const skip = messages.find((msg) => msg.type === "SKIP_RESULT");
-			assert.ok(skip);
-			assert.equal(skip.reason, "archive_export_incomplete");
+		if (state !== "COMPLETE") {
+			const gap = messages.find((msg) => msg.type === "DETAIL_GAP");
+			assert.ok(gap);
+			assert.equal(gap.record_key, "maps.starred_places");
+			assert.equal(gap.detail_locator.archive_job_id, "job-existing");
+			assert.ok(!messages.some((msg) => msg.type === "SKIP_RESULT"));
 		}
 	}
 });
@@ -821,7 +823,7 @@ test("a refused first export is still an error", async () => {
 	assert.deepEqual(records, []);
 });
 
-test("an export Google no longer gives access to is ordered again", async () => {
+test("an inaccessible pending order is reported without ordering again", async () => {
 	for (const status of [403, 404]) {
 		const h = pendingArchiveContext();
 		const client = new FakeGoogleDataPortabilityClient();
@@ -831,8 +833,11 @@ test("an export Google no longer gives access to is ordered again", async () => 
 			clientFactory: () => client,
 			env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-only" },
 		});
-		assert.equal(h.records[0]?.data.archive_job_id, "job-starred");
-		assert.equal(h.records[0]?.data.state, "IN_PROGRESS");
+		assert.deepEqual(h.records, []);
+		assert.ok(!client.calls.some((call) => call.method === "initiateArchive"));
+		const gap = h.messages.find((msg) => msg.type === "DETAIL_GAP");
+		assert.ok(gap);
+		assert.equal(gap.detail_locator.archive_job_id, "fictional-pending");
 	}
 });
 
@@ -893,4 +898,43 @@ test("ended access asks the person to sign in again and is not retried", async (
 		retryable: true,
 	};
 	assert.deepEqual(normalizeTerminalError(busy), busy);
+});
+
+
+test("a carried export gap resumes the exact order even when STATE was lost", async () => {
+	const streams = [{ name: "archive_jobs", resources: ["maps.starred_places", "myactivity.maps"] }];
+	const env = Object.fromEntries([["GOOGLE_DATAPORTABILITY_ACCESS_TOKEN", "fixture-only"]]);
+	const first = makeContext({ streams });
+	const firstClient = new FakeGoogleDataPortabilityClient();
+	await collectGoogleMapsDataPortability(first.ctx, { clientFactory: () => firstClient, env });
+	const gaps = first.messages.flatMap((msg, i) => msg.type === "DETAIL_GAP"
+		? [{
+			gap_id: `fixture-gap-${i}`,
+			status: "pending",
+			stream: msg.stream,
+			record_key: msg.record_key,
+			detail_locator: msg.detail_locator,
+		}]
+		: []);
+	assert.equal(gaps.length, 2);
+	const second = makeContext({ streams });
+	Object.assign(second.ctx, { detailGaps: gaps });
+	const secondClient = new FakeGoogleDataPortabilityClient();
+	const poll = secondClient.getArchiveState.bind(secondClient);
+	secondClient.getArchiveState = async (id) => {
+		const result = await poll(id);
+		return id === "job-starred" ? { ...result, state: "FAILED", urls: [] } : result;
+	};
+	await collectGoogleMapsDataPortability(second.ctx, { clientFactory: () => secondClient, env });
+	assert.deepEqual(secondClient.calls.filter((c) => c.method === "getArchiveState").map((c) => c.input),
+		["job-starred", "job-activity"]);
+	assert.ok(!secondClient.calls.some((c) => c.method === "initiateArchive"));
+	assert.ok(!second.messages.some((msg) => msg.type === "SKIP_RESULT"));
+	const coverage = second.messages.find((msg) => msg.type === "DETAIL_COVERAGE");
+	assert.ok(coverage);
+	assert.deepEqual(coverage.hydrated_keys, ["myactivity.maps"]);
+	assert.deepEqual(coverage.gap_keys, ["maps.starred_places"]);
+	assert.equal(coverage.covered, 1);
+	assert.ok(second.messages.some((msg) => msg.type === "DETAIL_GAP_RECOVERED" && msg.record_key === "myactivity.maps"));
+	assert.ok(!second.messages.some((msg) => msg.type === "DETAIL_GAP_RECOVERED" && msg.record_key === "maps.starred_places"));
 });

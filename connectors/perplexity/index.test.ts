@@ -3097,6 +3097,11 @@ test("since: unkeyed list rows older than the cutoff neither fail the streams no
 	});
 });
 
+const WHOLE_LIST_SCOPE = {
+	conversations: JSON.stringify(["incremental", null, null, null]),
+	messages: JSON.stringify(["incremental", null, null, null]),
+};
+
 test("resume: a list longer than the budget drains over two runs with a new thread between them", async () => {
 	let ids = Array.from({ length: 45 }, (_, i) => i + 1);
 	const serve: typeof fetch = async (input, init) => {
@@ -3157,6 +3162,7 @@ test("resume: a list longer than the budget drains over two runs with a new thre
 		assert.deepEqual(cursor.list_resume, {
 			offset: 39,
 			boundary_id: threadId(40),
+			scope: WHOLE_LIST_SCOPE,
 		});
 		ids = [999, ...ids];
 		const second = harness(ALL_STREAMS, page(), { messages: cursor });
@@ -3309,6 +3315,7 @@ test("resume: a library that shrank under the saved position restarts the drain 
 		assert.deepEqual(cursor.list_resume, {
 			offset: 39,
 			boundary_id: threadId(40),
+			scope: WHOLE_LIST_SCOPE,
 		});
 		// The fifteen oldest-read threads are deleted between runs: the
 		// saved offset now lands past the end of the shorter library, so
@@ -3329,6 +3336,7 @@ test("resume: a library that shrank under the saved position restarts the drain 
 		assert.deepEqual(secondCursor.list_resume, {
 			offset: 19,
 			boundary_id: threadId(35),
+			scope: WHOLE_LIST_SCOPE,
 		});
 		// The restarted drain then finishes: every remaining thread is
 		// covered across the second and third runs and the resume clears.
@@ -3463,15 +3471,19 @@ test("resume: an unreadable list row over budget still saves the resume position
 	await withBrowser(serve, async () => {
 		const first = harness(ALL_STREAMS, page());
 		await collectPerplexity(first.ctx, { threadDelayMs: 0, listPageBudget: 2 });
-		// The streams still fail for the unreadable row, but the budget
-		// checkpoint is kept so the tail is reached on the next run.
-		assert.equal(first.failures.length, 2);
+		// The unreadable prefix is retained as unresolved, not a failure
+		// that discards the position before the readable tail is reached.
+		assert.deepEqual(first.failures, []);
 		const cursor = stateCursor(first.messages, "messages");
 		assert.deepEqual(cursor.list_resume, {
 			offset: 39,
 			boundary_id: threadId(40),
+			scope: WHOLE_LIST_SCOPE,
+			unreadable_prefix: true,
 		});
-		const second = harness(ALL_STREAMS, page(), { messages: cursor });
+		const kept = keptPosition(first.messages, {});
+		assert.deepEqual(kept.messages, cursor);
+		const second = harness(ALL_STREAMS, page(), kept);
 		await collectPerplexity(second.ctx, {
 			threadDelayMs: 0,
 			listPageBudget: 2,
@@ -3482,7 +3494,11 @@ test("resume: an unreadable list row over budget still saves the resume position
 		for (const n of [41, 42, 43, 44, 45]) {
 			assert.ok(secondIds.includes(threadId(n)), `tail thread ${n} reached`);
 		}
-		assert.ok(second.failures.length > 0, "unreadable row still fails");
+		assert.deepEqual(second.failures, []);
+		assert.ok(second.messages.some((m) => m.type === "SKIP_RESULT" && m.continuation !== undefined));
+		const next = keptPosition(second.messages, kept);
+		assert.equal((next.messages as Record<string, unknown>).list_resume, undefined);
+		assert.equal((next.conversations as Record<string, unknown>).list_resume, undefined);
 	});
 });
 
@@ -3528,3 +3544,47 @@ for (const streams of [["conversations"], ["messages"], ALL_STREAMS]) {
 		});
 	});
 }
+
+test("resume: adding messages reads the skipped conversation-only prefix and clears both stops", async () => {
+	const library = newestFirstLibrary(75);
+	await withBrowser(library.serve, async () => {
+		const first = harness(["conversations"], page());
+		await collectPerplexity(first.ctx, { threadDelayMs: 0, listPageBudget: 2 });
+		let state = keptPosition(first.messages, {});
+		const seen = new Set<unknown>();
+		for (let i = 0; i < 3; i += 1) {
+			const h = harness(ALL_STREAMS, page(), state);
+			// biome-ignore lint/performance/noAwaitInLoops: model successive syncs with committed checkpoints.
+			await collectPerplexity(h.ctx, { threadDelayMs: 0, listPageBudget: 2 });
+			assert.deepEqual(h.failures, []);
+			for (const record of h.records)
+				if (record.stream === "messages") seen.add(record.data.conversation_id);
+			state = keptPosition(h.messages, state);
+		}
+		assert.equal(seen.size, 75);
+		assert.equal((state.messages as Record<string, unknown>).list_resume, undefined);
+		assert.equal((state.conversations as Record<string, unknown>).list_resume, undefined);
+	});
+});
+
+test("resume: an unaccepted message does not hydrate or advance its thread", async () => {
+	const library = newestFirstLibrary(3);
+	await withBrowser(library.serve, async () => {
+		const h = harness(ALL_STREAMS, page());
+		const selected = h.ctx.isRecordSelected;
+		const emit = h.ctx.emitRecord;
+		const refused = (stream: string, data: RecordData) =>
+			stream === "messages" && data.conversation_id === threadId(1);
+		h.ctx.isRecordSelected = (stream, data) =>
+			!refused(stream, data) && (selected?.(stream, data) ?? true);
+		h.ctx.emitRecord = async (stream, data, options) => {
+			if (!refused(stream, data)) await emit(stream, data, options);
+		};
+		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
+		assert.ok(h.records.some((r) => r.stream === "messages" && r.data.conversation_id !== threadId(1)));
+		assert.equal(syncedOf(h.messages)[threadId(1)], undefined);
+		assert.ok(h.messages.some((m) =>
+			m.type === "DETAIL_GAP" && m.stream === "messages" && m.record_key === threadId(1)
+		));
+	});
+});

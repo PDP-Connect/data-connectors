@@ -107,10 +107,14 @@ const THREAD_DELAY_MS = 250;
 const MAX_LIST_PAGES = 500;
 const MAX_THREAD_PAGES = 200;
 
+type ListStream = "conversations" | "messages";
+type ListScope = Partial<Record<ListStream, string>>;
+
 interface ListResume {
 	offset: number;
 	boundary_id: string;
 	unreadable_prefix?: true;
+	scope?: ListScope;
 }
 interface ThreadResume {
 	offset: number;
@@ -1103,8 +1107,31 @@ interface StoredState {
 	readonly threadResume: Record<string, ThreadResume>;
 }
 
+function requestedListScope(ctx: BrowserCollectContext): ListScope {
+	const scope: ListScope = {};
+	for (const stream of ["conversations", "messages"] as const) {
+		const selected = ctx.requested.get(stream);
+		if (selected === undefined) continue;
+		const resources = resourceSet(selected);
+		scope[stream] = JSON.stringify([
+			ctx.collectionMode ?? "incremental",
+			selected.time_range?.since ?? null,
+			selected.time_range?.until ?? null,
+			resources === null ? null : resourcesDigest(resources),
+		]);
+	}
+	return scope;
+}
+
 function readListResume(value: unknown): ListResume | undefined {
 	if (!isPlainObject(value)) return undefined;
+	const scope: ListScope = {};
+	if (isPlainObject(value.scope)) {
+		for (const stream of ["conversations", "messages"] as const) {
+			const key = value.scope[stream];
+			if (typeof key === "string") scope[stream] = key;
+		}
+	}
 	return typeof value.offset === "number" &&
 		Number.isSafeInteger(value.offset) &&
 		value.offset > 0 &&
@@ -1112,6 +1139,7 @@ function readListResume(value: unknown): ListResume | undefined {
 		? {
 				offset: value.offset,
 				boundary_id: value.boundary_id,
+				scope,
 				...(value.unreadable_prefix === true
 					? { unreadable_prefix: true as const }
 					: {}),
@@ -1144,11 +1172,18 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 	const createTimes = new Map<string, string>();
 	const cursor = ctx.state.messages;
 	const convCursor = ctx.state.conversations;
+	// The selected stream owns its checkpoint. A completed messages cursor
+	// must not resurrect a stale conversations-only stop.
+	const ownerCursor = ctx.requested.has("messages") ? cursor : convCursor;
+	const candidate = readListResume(isPlainObject(ownerCursor) ? ownerCursor.list_resume : undefined);
+	const requestedScope = requestedListScope(ctx);
 	const listResume =
-		readListResume(isPlainObject(cursor) ? cursor.list_resume : undefined) ??
-		readListResume(
-			isPlainObject(convCursor) ? convCursor.list_resume : undefined,
-		);
+		candidate !== undefined &&
+		Object.entries(requestedScope).every(
+			([stream, scope]) => candidate.scope?.[stream as ListStream] === scope,
+		)
+			? candidate
+			: undefined;
 	const threadResume = readThreadResume(
 		isPlainObject(cursor) ? cursor.thread_resume : undefined,
 	);
@@ -1842,16 +1877,11 @@ export async function collectPerplexity(
 		}
 		return;
 	}
-	// Desktop carries detailGaps even when empty; PageShim omits it and a
-	// terminal stream failure there blocks any deferred checkpoint.
-	const phoneHost = !Array.isArray(ctx.detailGaps);
-	const unreadablePrefix =
-		phoneHost && storedEarly.listResume?.unreadable_prefix === true;
+	// Keep an unreadable prefix incomplete on every host. Finish the
+	// readable tail first, then restart the list to check that prefix again.
+	const unreadablePrefix = storedEarly.listResume?.unreadable_prefix === true;
 	const inventoryWhole = unreadableThreads === 0 && !unreadablePrefix;
-	if (
-		!inventoryWhole &&
-		!(phoneHost && (walk.resume !== undefined || unreadablePrefix))
-	) {
+	if (!inventoryWhole && walk.resume === undefined && !unreadablePrefix) {
 		for (const stream of ["conversations", "messages"] as const) {
 			if (ctx.requested.has(stream)) {
 				await failStream(
@@ -1859,7 +1889,7 @@ export async function collectPerplexity(
 					stream,
 					unreadableThreads === 0
 						? "An unreadable Perplexity thread from an earlier part of your library still makes this sync incomplete."
-						: `${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"}${walk.resume !== undefined ? " and will save where it stopped so the next run continues there" : " but will save no checkpoint"}.`,
+						: `${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"} but will save no checkpoint.`,
 					RETRY_ON_CONNECTOR_UPGRADE,
 				);
 			}
@@ -1967,15 +1997,18 @@ export async function collectPerplexity(
 		if (read.kind === "read") {
 			reportTrailingAnswer(thread, read.messages);
 		}
+		// A rejected record must not count as a hydrated thread or advance
+		// its detail stop. Send the readable siblings and keep a repair gap.
+		const delivery = read.kind === "read"
+			? deliveryWindow(ctx, selection, read.messages)
+			: undefined;
 		if (
 			read.kind === "read" &&
 			read.incomplete === 0 &&
-			read.resumeOffset === undefined
+			read.resumeOffset === undefined &&
+			delivery?.remember === true
 		) {
 			delete threadResume[thread.id];
-			// Decided before the records go out, from the same gates the
-			// runtime applies to them.
-			const delivery = deliveryWindow(ctx, selection, read.messages);
 			for (const message of read.messages) {
 				await ctx.emitRecord("messages", { ...message });
 			}
@@ -2024,7 +2057,7 @@ export async function collectPerplexity(
 		if (read.kind === "failed" && read.serviceError) {
 			hasThreadServiceError = true;
 		}
-		if (read.kind === "read" && read.resumeOffset !== undefined) {
+		if (read.kind === "read" && read.resumeOffset !== undefined && delivery?.remember === true) {
 			threadResume[thread.id] = {
 				offset: read.resumeOffset,
 				boundary_entry_id: read.boundaryEntryId ?? null,
@@ -2035,9 +2068,11 @@ export async function collectPerplexity(
 		const why =
 			read.kind === "failed"
 				? { class: "thread_detail_failed", message: bounded(read.message) }
-				: read.resumeOffset !== undefined
-					? { class: "thread_entries_resume_next_run" }
-					: { class: "answer_still_generating" };
+				: delivery?.remember === false
+					? { class: "thread_message_not_accepted" }
+					: read.resumeOffset !== undefined
+						? { class: "thread_entries_resume_next_run" }
+						: { class: "answer_still_generating" };
 		// Every key in gap_keys gets a DETAIL_GAP in this run, including one
 		// whose gap is already pending from an earlier run: the commit gate
 		// credits a gap key only against a gap emitted alongside it, and the
@@ -2053,7 +2088,7 @@ export async function collectPerplexity(
 				kind: "perplexity.thread",
 				slug: thread.slug,
 				entry_count: thread.entryCount,
-				...(read.kind === "read" && read.resumeOffset !== undefined
+				...(read.kind === "read" && read.resumeOffset !== undefined && delivery?.remember === true
 					? {
 							entry_offset: read.resumeOffset,
 							boundary_entry_id: read.boundaryEntryId ?? null,
@@ -2123,58 +2158,52 @@ export async function collectPerplexity(
 		for (const [id, kept] of stored) {
 			if (!listedIds.has(id) && synced[id] === undefined) synced[id] = kept;
 		}
-		await ctx.emit({
-			type: "STATE",
-			stream: wantsMessages ? "messages" : "conversations",
-			cursor: {
-				v: SYNC_STATE_VERSION,
-				synced,
-				...(walk.resume !== undefined
-					? {
-							list_resume: {
-								...walk.resume,
-								...(phoneHost && !inventoryWhole
-									? { unreadable_prefix: true as const }
-									: {}),
-							},
-						}
-					: {}),
-				...(Object.keys(threadResume).length > 0
-					? { thread_resume: threadResume }
-					: {}),
-			} satisfies MessagesCursor,
-		});
-		// Not a stream failure: on the phone host a failure can block or discard
-		// the checkpoint above, which would repeat the same prefix instead of
-		// draining the library over several runs. When every row up to the stop
-		// was read, it is `moreToCome`: for a plain skip the server drops the
-		// position, so the next run would read the same prefix again.
-		const readToTheStop = walk.resume !== undefined && inventoryWhole;
+		const listResume = walk.resume === undefined ? undefined : {
+			...walk.resume,
+			scope: requestedListScope(ctx),
+			...(!inventoryWhole ? { unreadable_prefix: true as const } : {}),
+		};
+		const cursor: MessagesCursor = {
+			v: SYNC_STATE_VERSION,
+			synced,
+			...(listResume ? { list_resume: listResume } : {}),
+			...(Object.keys(threadResume).length > 0 ? { thread_resume: threadResume } : {}),
+		};
+		if (wantsMessages) {
+			await ctx.emit({ type: "STATE", stream: "messages", cursor });
+		}
+		if (wantsConversations) {
+			await ctx.emit({
+				type: "STATE",
+				stream: "conversations",
+				cursor: {
+					v: SYNC_STATE_VERSION,
+					synced: {},
+					...(listResume ? { list_resume: listResume } : {}),
+				} satisfies MessagesCursor,
+			});
+		}
+		// The unreadable-prefix marker makes this a deferred walk, not a
+		// complete inventory. When the tail ends the saved stop is cleared
+		// so that the next sync rechecks the prefix instead of jumping again.
+		// A continuation is conditional on the host accepting the state.
 		for (const stream of ["conversations", "messages"] as const) {
 			if (!ctx.requested.has(stream)) {
 				continue;
 			}
 			await ctx.emit(
-				readToTheStop
-					? moreToCome({
-							stream,
-							reason: "collection_deferred",
-							message:
-								"Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
-							boundary: "conversations",
-							positionSaved: true,
-							read: listed.length,
-						})
-					: {
-							type: "SKIP_RESULT",
-							stream,
-							reason: "collection_deferred",
-							message:
-								walk.resume === undefined
-									? "An unreadable Perplexity thread still needs attention, so the next sync will check your library again."
-									: "Your Perplexity library has an unreadable thread, and the next sync will continue from where this one stopped.",
-							recovery_hint: { ...RETRY_BY_RUNTIME },
-						},
+				moreToCome({
+					stream,
+					reason: "collection_deferred",
+					message: walk.resume === undefined
+						? "The readable tail was reached. An unreadable thread still needs attention; the next sync must check the library again."
+						: inventoryWhole
+							? "Your Perplexity library is very long. This sync read part of it; more remains for the next sync."
+							: "Your Perplexity library has an unreadable thread. More remains to read, and the unreadable portion must be checked again.",
+					boundary: "conversations",
+					positionSaved: true,
+					read: listed.length,
+				}),
 			);
 		}
 		return;
@@ -2242,7 +2271,12 @@ export async function collectPerplexity(
 					: {}),
 			} satisfies MessagesCursor,
 		});
-	} else if (wantsConversations) {
+	}
+	// Beside messages this list keeps no position, but an old stop must go.
+	const oldStop =
+		isPlainObject(ctx.state.conversations) &&
+		ctx.state.conversations.list_resume !== undefined;
+	if (wantsConversations && (!wantsMessages || oldStop)) {
 		await ctx.emit({
 			type: "STATE",
 			stream: "conversations",

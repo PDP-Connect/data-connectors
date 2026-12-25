@@ -8400,11 +8400,32 @@ async function walkConversationsAndMessages(
 		}
 		await deps.emitRecord("conversations", buildConversationRecord(c, detail));
 	};
+	// A row from the list alone has fewer fields than one with its details, and
+	// would replace it. So it is sent only for a conversation that no earlier
+	// sync can have stored: there was none, or it began after the last one.
+	const storedUpTo = [
+		conversationsCursor?.last_update_time,
+		messagesCursor?.last_update_time,
+	]
+		.filter((time): time is string => typeof time === "string")
+		.sort()
+		.at(-1);
+	const neverStored = (c: ConversationListItem): boolean => {
+		if (!(state.conversations || state.messages)) return true;
+		const began = c.create_time ? tsToIso(c.create_time) : null;
+		return storedUpTo !== undefined && began !== null && began > storedUpTo;
+	};
+	const emitDetailedConversation = async (
+		c: ConversationListItem,
+		detail: ConversationDetail | null,
+	): Promise<void> => {
+		if (detail !== null || neverStored(c)) await emitConversation(c, detail);
+	};
 
 	await recoverPendingMessageDetailGapsBeforeForwardRun(
 		runDeps,
 		wantsMessages,
-		emitConversation,
+		emitDetailedConversation,
 		options.detailPacing,
 	);
 	if (shouldSuppressForwardWalkAfterRecovery(deps)) {
@@ -8492,14 +8513,14 @@ async function walkConversationsAndMessages(
 		const coverage = await runMessagesAndConversationsWithDetail(
 			runDeps,
 			messageDetailConversations,
-			emitConversation,
+			emitDetailedConversation,
 			options.detailPacing,
 		);
 		const notFound = detailNotFound
 			? await readOwedNotFoundConversations(runDeps, detailNotFound, {
 					coverage,
 					forward: messageDetailConversations,
-					emitConversation,
+					emitConversation: emitDetailedConversation,
 					pacing: options.detailPacing,
 				})
 			: null;
