@@ -4911,6 +4911,21 @@ test("linkedin: owner-bound inventories, same-origin CSRF and accepted STATE", {
   // The only navigation is collect's feed visit; the probe is observational.
   assert.deepEqual(r.pageNavigations, ["https://www.linkedin.com/feed/"]);
  });
+ await t.test("a new profile URL keeps the id the profile was first saved under", async () => {
+  const urlName = (name) => createLinkedInFixtures((url, body) => {
+   if (url.pathname === "/voyager/api/me") body.miniProfile.publicIdentifier = name;
+   if (url.searchParams.has("memberIdentity")) body.elements[0].publicIdentifier = name;
+   return body;
+  });
+  const scopes = ["linkedin.profile"];
+  const first = await run(urlName("jane-doe"), { scopes });
+  assertCleanRun(first);
+  const second = await run(urlName("janedoe"), { scopes, initialState: first.states });
+  assertCleanRun(second);
+  const rows = [first, second].map((r) => r.result["linkedin.profile"].records);
+  assert.deepEqual(rows.map((records) => records.map((row) => row.id)), [["jane-doe"], ["jane-doe"]]);
+  assert.match(rows[1][0].public_url, /\/in\/janedoe\/$/);
+ });
  await t.test("old shells do not persist STATE", async () => {
   const initialState = { "linkedin.profile": { prior: true } };
   const r = await run(createLinkedInFixtures(), { supportsStateArgument: false, initialState });
@@ -4964,8 +4979,8 @@ test("linkedin: owner-bound inventories, same-origin CSRF and accepted STATE", {
    return body;
   }, 1],
   ["source-404 connection enrichment", "connections", (url, body) => url.searchParams.has("ids") ? { fixtureStatus: 404 } : body, 0],
-  // A skills first page short of its total keeps its rows (0.3.43); the rest
-  // of the list cannot be walked here, so nothing proves it complete.
+  // A first page short of its total keeps its rows; nothing proves the list
+  // complete.
   ["section total mismatch", "skills", (url, body) => {
    if (url.searchParams.has("memberIdentity")) body.elements[0].profileSkills.paging.total = 2;
    return body;
@@ -4973,7 +4988,7 @@ test("linkedin: owner-bound inventories, same-origin CSRF and accepted STATE", {
   ["section total mismatch", "languages", (url, body) => {
    if (url.searchParams.has("memberIdentity")) body.elements[0].profileLanguages.paging.total = 2;
    return body;
-  }, 0],
+  }, 1],
   ["profile owner mismatch", "skills", (url, body) => {
    if (url.searchParams.has("memberIdentity")) body.elements[0].entityUrn = "urn:li:fsd_profile:99";
    return body;
