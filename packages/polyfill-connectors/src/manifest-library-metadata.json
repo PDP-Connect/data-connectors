@@ -33,6 +33,8 @@
 				"account_profile_unverified": "The exported user could not be matched to the signed-in Claude account. A later run can retry the profile.",
 				"export_pending": "Claude is still preparing your data export. This will finish automatically on a later run.",
 				"export_pending_deferred": "Claude is still preparing your data export. This will finish automatically on a later run.",
+				"session_expired": "Claude signed you out. Sign in to Claude again, and the next sync continues.",
+				"organizations_unavailable": "Claude did not answer with your account's details. This will retry automatically.",
 				"no_chat_organization": "No Claude organization with chat access could be found for this account.",
 				"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 				"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
