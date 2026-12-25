@@ -18,7 +18,10 @@ import type {
 	AssistanceRequest,
 } from "@pdpp/connector-protocol/connector-runtime-protocol";
 import type { BrowserContext, Locator, Page } from "playwright";
-import { manualBrowserLogin } from "../browser-handoff.ts";
+import {
+	BrowserHandoffReadinessTimedOutError,
+	manualBrowserLogin,
+} from "../browser-handoff.ts";
 import { connectorDiagnostic } from "../connector-diagnostic.ts";
 import type {
 	InteractionRequest,
@@ -515,11 +518,43 @@ async function dispatchTextCodeAndComplete(
 	return await completeOtpChallenge({ context, page, sendInteraction });
 }
 
+async function waitForMemberIdField(page: Page): Promise<void> {
+	await page.waitForSelector(MEMBER_ID_INPUT, { timeout: 20_000 });
+}
+
+/**
+ * The first sign-in field never showed. Nothing has been typed yet, and nothing
+ * is typed here: the page is captured and the owner is asked to sign in by hand.
+ * Without a session the original error is thrown, because DataConnect knows this
+ * stop by that text ("the saved sign-in was not tried").
+ */
+async function recoverFromMissingMemberIdField(
+	args: EnsureUsaaSessionArgs,
+	missing: Error,
+): Promise<true> {
+	await args.capture
+		?.captureDom(args.page, "usaa-member-id-missing")
+		.catch((): undefined => undefined);
+	connectorDiagnostic("usaa", "sign_in_handoff", {
+		classification: "member_id_field_missing",
+	});
+	try {
+		if (await requestManualLoginRecovery(args)) {
+			return true;
+		}
+	} catch (err) {
+		if (!(err instanceof BrowserHandoffReadinessTimedOutError)) {
+			throw err;
+		}
+	}
+	throw missing;
+}
+
 async function submitMemberId(page: Page, username: string): Promise<boolean> {
 	// Give React a beat to initialize the form. USAA's SPA renders the
 	// memberId input immediately but hasn't bound React event handlers yet —
 	// filling in that <1s window produces a value that React discards.
-	await page.waitForSelector(MEMBER_ID_INPUT, { timeout: 20_000 });
+	await waitForMemberIdField(page);
 	await page.waitForTimeout(1500);
 	await page.fill(MEMBER_ID_INPUT, username);
 	// Wait until Next is enabled; USAA gates it on client-side validation.
@@ -719,6 +754,24 @@ async function signInToUsaa({
 			);
 		}
 		throw err;
+	}
+	try {
+		await waitForMemberIdField(page);
+	} catch (err) {
+		// Only a timeout says the field is missing; a closed page keeps its error.
+		if (!(err instanceof Error && err.name === "TimeoutError")) {
+			throw err;
+		}
+		return await recoverFromMissingMemberIdField(
+			{
+				...assistHooks,
+				capture: capture ?? null,
+				context,
+				page,
+				sendInteraction,
+			},
+			err,
+		);
 	}
 	if (
 		!(await submitMemberId(page, username)) &&
