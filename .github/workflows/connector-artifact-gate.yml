@@ -172,11 +172,19 @@ jobs:
         run: |
           git fetch --quiet origin main
           MAIN_SHA="$(git rev-parse FETCH_HEAD)"
-          if ! TREE="$(git merge-tree --write-tree "$MAIN_SHA" "$HEAD_SHA")"; then
+          # git merge-tree exits 1 for a conflict; any other failure is an error.
+          STATUS=0
+          TREE="$(git merge-tree --write-tree "$MAIN_SHA" "$HEAD_SHA")" || STATUS=$?
+          if [ "$STATUS" -eq 1 ]; then
             echo "::notice::conflicts with main $MAIN_SHA, so there is no merge result to check yet"
             exit 0
+          elif [ "$STATUS" -ne 0 ]; then
+            echo "::error::git merge-tree failed with status $STATUS"
+            exit 1
           fi
           MERGED_SHA="$(git commit-tree "$TREE" -p "$MAIN_SHA" -p "$HEAD_SHA" -m "version check")"
+          # Apply the rule and the connector list that main would have after the merge.
+          git checkout --quiet --detach "$MERGED_SHA"
           BEFORE_SHA="$MAIN_SHA" AFTER_SHA="$MERGED_SHA" node scripts/check-publish-version-bumps.mjs
 
   artifact-contract:
