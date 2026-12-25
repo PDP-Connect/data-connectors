@@ -163,7 +163,8 @@ export class RequestedStreamsOnly {
 		const isShort = covered < considered || sizeOf(message.gap_keys) > 0;
 		// Each gap was sent as a message of its own, and comes again by itself.
 		const isLost = considered - covered > sizeOf(message.gap_keys);
-		const line = `${considered - covered} of ${considered} could not be read. A later sync tries again.`;
+		const missing = Math.max(considered - covered, sizeOf(message.gap_keys));
+		const line = `${missing} of ${considered} could not be read. A later sync tries again.`;
 		if (!this.requested.has(stream)) {
 			noteReportFault(`DETAIL_COVERAGE about ${stream}, not asked for`);
 			// Nobody asked for these items, but what hangs on them is missing too.

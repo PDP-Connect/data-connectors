@@ -307,3 +307,12 @@ test("counts speak without keys", () => {
 	);
 	assert.equal((more as { covered: number }).covered, 3);
 });
+
+test("the line counts the named gaps when the counts look complete", () => {
+	const [line] = shown({
+		...report("messages", "chats"),
+		considered: 2,
+		covered: 2,
+	});
+	assert.match(String((line as { message: string }).message), /^1 of 2 could/);
+});
