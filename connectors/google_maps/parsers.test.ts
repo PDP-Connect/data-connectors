@@ -279,3 +279,40 @@ test("hashId: deterministic 24-char hex output", () => {
 	assert.match(id, /^[0-9a-f]{24}$/);
 	assert.equal(id, hashId("google|maps|timeline"));
 });
+
+test("a negative coordinate written as an unsigned number gives the right place, and no visit or trip gets a new id", () => {
+	const { points } = parseGoogleMapsExport({
+		locations: [
+			{
+				timestamp: "2024-06-05T13:00:00.000Z",
+				latitudeE7: 4_233_738_877,
+				longitudeE7: 4_194_967_296,
+			},
+		],
+	});
+	assert.deepEqual(
+		points.map((point) => [point.latitude, point.longitude]),
+		[[-6.122_841_9, -10]],
+	);
+
+	const visitId = (location: object) =>
+		parseGoogleMapsExport({
+			timelineObjects: [
+				{
+					placeVisit: {
+						duration: {
+							startTimestamp: "2024-06-05T13:00:00.000Z",
+							endTimestamp: "2024-06-05T14:00:00.000Z",
+						},
+						location: { placeId: "synthetic-place", ...location },
+					},
+				},
+			],
+		}).segments.map((segment) => segment.id);
+	const stored = visitId({});
+	assert.equal(stored.length, 1);
+	assert.deepEqual(
+		visitId({ latitudeE7: 4_233_738_877, longitudeE7: 4_194_967_296 }),
+		stored,
+	);
+});
