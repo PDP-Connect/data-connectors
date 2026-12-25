@@ -611,18 +611,24 @@ interface RawStatsCache {
 }
 
 /** Build the `usage` record from a parsed `stats-cache.json`. All totals are one
- *  record, so a file without one of the main parts would empty the stored one. */
+ *  record, so a file without one of the main parts, or with days of which none
+ *  can be read, would empty the stored one. */
 export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 	const stats = (raw ?? {}) as RawStatsCache;
 	const totalSessions = readNonNegInt(stats.totalSessions);
 	const totalMessages = readNonNegInt(stats.totalMessages);
+	const days = buildDailyActivityRecords(stats.dailyActivity);
+	const dayTokens = buildDailyModelTokensRecords(stats.dailyModelTokens);
 	if (
 		totalSessions === null ||
 		totalMessages === null ||
 		!Array.isArray(stats.dailyActivity) ||
 		!Array.isArray(stats.dailyModelTokens) ||
+		(stats.dailyActivity.length > 0 && days.length === 0) ||
+		(stats.dailyModelTokens.length > 0 && dayTokens.length === 0) ||
 		!stats.modelUsage ||
-		typeof stats.modelUsage !== "object"
+		typeof stats.modelUsage !== "object" ||
+		Array.isArray(stats.modelUsage)
 	)
 		throw new TypeError("The Claude Code usage file is not complete");
 	const models = buildModelUsageRecords(stats.modelUsage);
@@ -642,8 +648,8 @@ export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 		total_cost_usd_cents: totalCostUsdCents,
 		currency: "USD",
 		models,
-		daily_activity: buildDailyActivityRecords(stats.dailyActivity),
-		daily_model_tokens: buildDailyModelTokensRecords(stats.dailyModelTokens),
+		daily_activity: days,
+		daily_model_tokens: dayTokens,
 		hour_counts: buildHourCounts(stats.hourCounts),
 		longest_session: buildLongestSession(stats.longestSession),
 		source: "stats-cache",
