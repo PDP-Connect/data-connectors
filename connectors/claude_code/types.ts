@@ -182,6 +182,7 @@ export interface ClaudeSessionsCursorV1 {
 export interface ClaudeCodeState {
 	file_mtimes?: Record<string, number>;
 	memory_notes?: { file_mtimes?: Record<string, number> };
+	attachments?: Partial<ClaudeMessagesCursorV1>;
 	messages?: Partial<ClaudeMessagesCursorV1>;
 	sessions?: Partial<ClaudeSessionsCursorV1>;
 	skills?: { file_mtimes?: Record<string, number> };

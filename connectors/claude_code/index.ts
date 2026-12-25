@@ -307,12 +307,13 @@ function updateSessionAccumulatorFromCurrentLine(
 	}
 	updateSessionAccumulator(sessionAccumulators, projectDir, {
 		...obs,
+		// `obs` goes on to the other sessions of the file. A title is about one.
+		title: (obj.type === "ai-title" && obj.aiTitle) || null,
 		firstTimestamp: obj.timestamp ?? null,
 		lastTimestamp: obj.timestamp ?? null,
 		messageCount: messageCountDelta,
 	});
-	// A name the person gave with `/rename` replaces any title; the last wins. It
-	// is not kept in `obs`, which goes on to the other sessions of the file.
+	// A name the person gave with `/rename` replaces any title; the last wins.
 	const session = sessionAccumulators.get(
 		obs.subagentSessionId ?? obs.sessionId,
 	);
@@ -1972,6 +1973,20 @@ function readChildFileCursors(
 		}
 	}
 	return out;
+}
+
+/**
+ * Messages and attachments come from the same files and share one place. It is
+ * saved under `messages`, or under `attachments` when only those were asked for.
+ * Each says what it still owes to the other, so the later one counts.
+ */
+function childPosition(
+	state: ClaudeCodeState,
+): Partial<ClaudeMessagesCursorV1> | undefined {
+	const { attachments, messages } = state;
+	return (attachments?.fetched_at ?? "") > (messages?.fetched_at ?? "")
+		? attachments
+		: messages;
 }
 
 function readSessionFileCursors(value: unknown): {
@@ -3683,6 +3698,7 @@ if (isMainModule(import.meta.url)) {
 					});
 				}
 				const typedState = state as ClaudeCodeState;
+				const savedChildren = childPosition(typedState);
 				try {
 					await assertRequestedClaudeSources({
 						baseDir,
@@ -3697,7 +3713,7 @@ if (isMainModule(import.meta.url)) {
 					);
 					await reportSourceGaps(
 						["messages", "attachments"],
-						readSourceGaps(typedState.messages?.source_gaps),
+						readSourceGaps(savedChildren?.source_gaps),
 					);
 					if (requested.has("sessions")) {
 						for (const cursor of Object.values(
@@ -3708,7 +3724,7 @@ if (isMainModule(import.meta.url)) {
 					if (requested.has("messages") || requested.has("attachments")) {
 						for (const cursor of Object.values(
 							readChildFileCursors(
-								typedState.messages?.file_cursors,
+								savedChildren?.file_cursors,
 								MESSAGES_CURSOR_VERSION,
 								{},
 							),
@@ -3733,7 +3749,7 @@ if (isMainModule(import.meta.url)) {
 					);
 				};
 				const priorSessionsSince = typedState.sessions?.read_since;
-				const priorChildSince = typedState.messages?.read_since;
+				const priorChildSince = savedChildren?.read_since;
 				const sessionsWidened = startsEarlierThan(
 					priorSessionsSince,
 					"sessions",
@@ -3755,7 +3771,7 @@ if (isMainModule(import.meta.url)) {
 				// for pre-stream-keyed message state.
 				const messageFileMtimes: Record<string, number> = childrenWidened
 					? {}
-					: (streamFileMtimes(typedState, "messages") ??
+					: (savedChildren?.file_mtimes ??
 						typedState.file_mtimes ??
 						{});
 				const sessionFileMtimes = sessionsWidened
@@ -3816,7 +3832,7 @@ if (isMainModule(import.meta.url)) {
 						requested.has("memory_notes");
 					if (!needsProjects) return;
 
-					const messageRaw = typedState.messages;
+					const messageRaw = savedChildren;
 					const sessionsRaw = typedState.sessions;
 					const sessionSourceGaps = readSourceGaps(sessionsRaw?.source_gaps);
 					const childSourceGaps = readSourceGaps(messageRaw?.source_gaps);
@@ -4296,7 +4312,12 @@ if (isMainModule(import.meta.url)) {
 							JSON.stringify(cursor),
 							"utf8",
 						);
-						await emit({ type: "STATE", stream: "messages", cursor });
+						// A host stores the place of a list only when it was asked for.
+						await emit({
+							type: "STATE",
+							stream: requested.has("messages") ? "messages" : "attachments",
+							cursor,
+						});
 					}
 					const partMessage =
 						"Part of your Claude Code history is not copied yet, and the rest will come on the next syncs.";

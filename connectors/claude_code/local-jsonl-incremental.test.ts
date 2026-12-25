@@ -2349,14 +2349,14 @@ test("an attachments-only run keeps a stored v1 messages cursor so a later messa
 		streams: ["attachments"],
 	});
 	assert.equal(
-		(attachmentsOnly.states.messages as { local_jsonl_cursor_version: number })
+		(attachmentsOnly.states.attachments as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
 		1,
 		"messages were not re-emitted, so the cursor stays v1",
 	);
 	const later = await run({
 		...source,
-		state: { ...oldState, messages: attachmentsOnly.states.messages },
+		state: { ...oldState, attachments: attachmentsOnly.states.attachments },
 	});
 	const replayed = later.records.filter((r) => r.stream === "messages");
 	assert.equal(replayed.length, 2);
@@ -2382,18 +2382,18 @@ test("attachments-only runs from a v1 messages cursor stay incremental", async (
 	);
 	const v1 = {
 		messages: {
-			...(first.states.messages as Record<string, unknown>),
+			...(first.states.attachments as Record<string, unknown>),
 			local_jsonl_cursor_version: 1,
 		},
 	};
 	const second = await run({ ...source, state: v1, streams: ["attachments"] });
 	const third = await run({
 		...source,
-		state: { messages: second.states.messages },
+		state: { attachments: second.states.attachments },
 		streams: ["attachments"],
 	});
 	assert.equal(
-		(third.states.messages as { local_jsonl_cursor_version: number })
+		(third.states.attachments as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
 		1,
 	);
@@ -2572,7 +2572,7 @@ async function materializeLegacy(direction: "attachments" | "messages") {
 function childCursors(states: Record<string, unknown>) {
 	return Object.values(
 		(
-			states.messages as {
+			(states.messages ?? states.attachments) as {
 				file_cursors: Record<string, { unemitted_streams?: string[] }>;
 			}
 		).file_cursors,
@@ -2580,7 +2580,7 @@ function childCursors(states: Record<string, unknown>) {
 }
 
 function stateVersion(states: Record<string, unknown>): number {
-	return (states.messages as { local_jsonl_cursor_version: number })
+	return ((states.messages ?? states.attachments) as { local_jsonl_cursor_version: number })
 		.local_jsonl_cursor_version;
 }
 
@@ -2964,7 +2964,7 @@ test("files that 0.3.46 has read are read once more for queued messages and name
 	});
 	const later = await run({
 		...source,
-		state: { ...oldState, messages: attachmentsOnly.states.messages },
+		state: { ...oldState, attachments: attachmentsOnly.states.attachments },
 	});
 	assert.deepEqual(recordIds(later.records, "messages"), [IDS["top-2"]]);
 });
@@ -3132,7 +3132,7 @@ test("a replay that stops halfway goes on later and sends each typed message onc
 	});
 	const finished = await run({
 		...source,
-		state: { ...again.states, messages: attachmentsOnly.states.messages },
+		state: { ...again.states, attachments: attachmentsOnly.states.attachments },
 	});
 	assert.deepEqual(typedOf(finished), [[IDS["top-2"], SESSION_ID]]);
 	const steady = await run({ ...source, state: finished.states });
@@ -3158,7 +3158,7 @@ test("a file that 0.3.47 could not read owes only its typed message", async () =
 test("messages that an attachments-only sync of 0.3.47 never sent are all sent", async () => {
 	const source = await makeCopiedSource();
 	const only = await run({ ...source, streams: ["attachments"] });
-	const messages = structuredClone(only.states.messages) as SavedMessages;
+	const messages = structuredClone(only.states.attachments) as SavedMessages;
 	messages.local_jsonl_cursor_version = 4;
 	const after = await run({ ...source, state: { messages } });
 	assert.deepEqual(
@@ -3206,4 +3206,38 @@ test("a history that 0.3.46 stored and 0.3.47 read again keeps its messages and 
 	);
 	const steady = await run({ ...source, state: after.states });
 	assert.equal(steady.records.length, 0);
+});
+
+test("an attachments-only sync saves its place under its own name, and a later sync of both goes on from it", async () => {
+	const source = await makeAttachmentSource();
+	const only = { ...source, streams: ["attachments"] };
+	const first = await run(only);
+	assert.ok(first.records.some(({ stream }) => stream === "attachments"));
+	// A host keeps the place of a list only when it was asked for.
+	assert.deepEqual(Object.keys(first.states), ["attachments"]);
+	const second = await run({ ...only, state: first.states });
+	assert.deepEqual(second.records, []);
+
+	const both = { ...source, streams: ["messages", "attachments"] };
+	const third = await run({ ...both, state: second.states });
+	assert.ok(third.records.some(({ stream }) => stream === "messages"));
+	assert.deepEqual(Object.keys(third.states), ["messages"]);
+	const last = await run({ ...both, state: { ...second.states, ...third.states } });
+	assert.deepEqual(last.records, []);
+});
+
+test("an automatic title stays with its own session of a file", async () => {
+	const source = await makeSource();
+	const other = "44444444-4444-4444-8444-444444444444";
+	await writeFile(
+		source.top,
+		`${[
+			transcriptLine("top-1", "2026-07-21T00:00:00Z"),
+			JSON.stringify({ type: "ai-title", aiTitle: "First title", sessionId: SESSION_ID }),
+			transcriptLine("other-1", "2026-07-21T00:01:00Z", { sessionId: other }),
+		].join("\n")}\n`,
+	);
+	const { records } = await run(source);
+	assert.equal(sessionRow(records, SESSION_ID)?.title, "First title");
+	assert.equal(sessionRow(records, other)?.title, null);
 });
