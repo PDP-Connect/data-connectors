@@ -172,6 +172,8 @@ interface PlacedEvent {
 	record: IcsEventOut;
 	/** Identifies the event, or the changed occurrence, in its calendar. */
 	slot: string;
+	/** Identifies the event with all its occurrences in its calendar. */
+	whole: string;
 }
 
 /**
@@ -203,10 +205,13 @@ function placeEvents(sources: readonly CalendarSource[]): {
 	/** Older copies of an event that a newer download also has. */
 	outdated: PlacedEvent[];
 	unreadable: number;
+	/** The events (`whole`) of which a part has no usable record. */
+	withoutRecord: Set<string>;
 } {
 	const events: PlacedEvent[] = [];
 	const outdated: PlacedEvent[] = [];
 	let unreadable = 0;
+	const withoutRecord = new Set<string>();
 	const newest = new Map<string, CalendarSource>();
 	for (const source of sources) {
 		// Subscriptions share a calendar name by host, not by calendar.
@@ -223,25 +228,27 @@ function placeEvents(sources: readonly CalendarSource[]): {
 		const older: PlacedEvent[] = [];
 		for (const event of parsed.events) {
 			const record = buildEventRecord(event, calendar, parsed.zones);
+			const whole = JSON.stringify([calendar, event.uid]);
 			if (!record) {
 				unreadable += 1;
+				withoutRecord.add(whole);
 				continue;
 			}
 			const isOutdated =
-				source.modified !== null &&
-				newest.get(JSON.stringify([calendar, event.uid])) !== source;
+				source.modified !== null && newest.get(whole) !== source;
 			(isOutdated ? older : events).push({
 				record,
 				formerId: hashId(`${name}|${event.last_uid}|${event.start}`),
 				slot: hashId(
 					JSON.stringify([calendar, record.uid, record.recurrence_id]),
 				),
+				whole,
 			});
 		}
 		const shared = sharedSlots(older);
 		outdated.push(...older.filter(({ slot }) => !shared.has(slot)));
 	}
-	return { events, outdated, unreadable };
+	return { events, outdated, unreadable, withoutRecord };
 }
 
 /** The slots that a calendar gives to several events. Such a UID does not
@@ -307,7 +314,8 @@ runConnector({
 				parsed: parseIcsWithStatus(source.text, source.name),
 			})),
 		];
-		const { events, outdated, unreadable } = placeEvents(sources);
+		const { events, outdated, unreadable, withoutRecord } =
+			placeEvents(sources);
 
 		// The id contains the start, but an event that moves keeps the id under
 		// which it is stored. Its record then changes in place, also in a run that
@@ -331,17 +339,20 @@ runConnector({
 
 		// Re-read the entire input so a later-added older event is not skipped.
 		let latest = position?.latest_start;
-		for (const { record } of events) {
+		for (const { record, whole } of events) {
+			if (!validateRecord("events", { ...record }).ok) withoutRecord.add(whole);
 			latest = advanceCursor(latest, record.start);
 			await emitRecord("events", { ...record });
 		}
 
 		// Earlier versions stored an event of every download, some under a wrong
-		// id. Those records go once their event has its one place.
+		// id. Those records go once their event has its one place. When a record
+		// of the event was refused, the earlier one is all there is, so it stays.
 		if (!position?.placed) {
 			const current = new Set(events.map(({ record }) => record.id));
-			for (const { formerId, record } of [...events, ...outdated])
-				if (!current.has(formerId)) replaced.set(formerId, record.start);
+			for (const { formerId, record, whole } of [...events, ...outdated])
+				if (!(current.has(formerId) || withoutRecord.has(whole)))
+					replaced.set(formerId, record.start);
 		}
 		for (const [id, start] of replaced)
 			await emitRecord("events", { id, start, replaced: true });

@@ -3682,14 +3682,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/ical/index.ts",
-			line: 336,
+			line: 345,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collect(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/ical/index.ts",
-			line: 347,
+			line: 358,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collect(): a deletion follows the record that replaces it.",

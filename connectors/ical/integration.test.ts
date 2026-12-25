@@ -455,6 +455,33 @@ test("a second download of a calendar does not store it twice; its newer events 
 	);
 });
 
+test("an earlier record stays when the record that takes its place is refused", async (t) => {
+	const { dir, put } = await importFolder(t);
+	const reminded = (uid: string, alarm: string, description: string) =>
+		event(uid, "20270106T150000Z").replace(
+			"END:VEVENT",
+			`DESCRIPTION:${description}\r\nBEGIN:VALARM\r\nUID:${alarm}\r\nEND:VALARM\r\nEND:VEVENT`,
+		);
+	await put(
+		"basic.ics",
+		titled(
+			"Home",
+			reminded("control", "alarm-1", "a\u0001b"),
+			reminded("long", "alarm-2", "x".repeat(100_001)),
+			reminded("fine", "alarm-3", "ordinary"),
+		),
+	);
+	const { messages } = await sync(dir, {
+		events: { latest_start: "2027-01-06T15:00:00Z" },
+	});
+	assert.deepEqual(
+		messages.flatMap((msg) =>
+			msg.type === "RECORD" && msg.op === "delete" ? [msg.key] : [],
+		),
+		[formerId("basic", "alarm-3", "2027-01-06T15:00:00Z")],
+	);
+});
+
 test("records of an earlier version are repaired in place or replaced, not doubled", async (t) => {
 	const { dir, put } = await importFolder(t);
 	const reminder = "BEGIN:VALARM\r\nUID:alarm-1\r\nEND:VALARM\r\nEND:VEVENT";
