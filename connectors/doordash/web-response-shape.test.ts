@@ -115,7 +115,7 @@ async function sync(pages: unknown[]) {
 	const skips = harness.protocolMessages.filter(
 		(m) => m.type === "SKIP_RESULT",
 	);
-	return { coverage, records, skips, messages: harness.protocolMessages };
+	return { coverage, records, skips };
 }
 
 test("items of every cart in an order are saved with price, currency and options", async () => {
@@ -184,10 +184,10 @@ for (const [name, orders] of [
 		assert.equal(run.records("orders")[0]?.item_count, null);
 		assert.deepEqual(run.coverage("orders"), [1, 1]);
 		assert.deepEqual(run.coverage("order_items"), [0, 1]);
-		assert.ok(
-			run.messages.some(
-				(m) => m.type === "PROGRESS" && m.stream === "order_items",
-			),
+		// Without this skip, a full read drops the items an app has for the order.
+		assert.deepEqual(
+			run.skips.map((m) => [m.stream, m.reason]),
+			[["order_items", "doordash_orders_response_unreadable"]],
 		);
 	});
 }
@@ -231,6 +231,21 @@ test("an item without a name counts as unread instead of vanishing", async () =>
 		["order-1-item-1"],
 	);
 	assert.deepEqual(run.coverage("order_items"), [1, 2]);
+	assert.deepEqual(
+		run.skips.map((m) => [m.stream, m.reason]),
+		[["order_items", "doordash_orders_response_unreadable"]],
+	);
+});
+
+test("an unreadable item list and an unreadable page skip each stream once", async () => {
+	const run = await sync([
+		envelope([webOrder({ orders: undefined })]),
+		{ errors: [{ message: "synthetic" }] },
+	]);
+	assert.deepEqual(
+		run.skips.map((m) => m.stream),
+		["orders", "order_items"],
+	);
 });
 
 test("the website's empty page ends the history as complete", async () => {

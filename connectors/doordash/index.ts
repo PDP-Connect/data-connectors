@@ -420,56 +420,11 @@ export async function collectAllStreams(
 	let itemsCovered = 0;
 	let itemsConsidered = 0;
 	let ordersWithUnreadItems = 0;
-	if (wantsOrders && invalidMembers > 0) {
-		connectorDiagnostic("doordash", "shape_check_failed", {
-			stream: "orders",
-			reason: "order node missing orderUuid",
-		});
-		await emit({
-			type: "PROGRESS",
-			stream: "orders",
-			message: "Skipped an order DoorDash returned without an ID",
-		});
-	}
-
-	if (wantsItems && invalidMembers > 0) {
-		// An order row with no ID cannot be split into items, so its items are
-		// unknown. Say so for the child stream too, instead of letting item
-		// coverage read as a complete (or empty) history.
-		connectorDiagnostic("doordash", "shape_check_failed", {
-			stream: "order_items",
-			reason: "order node missing orderUuid",
-		});
-		await emit({
-			type: "PROGRESS",
-			stream: "order_items",
-			message:
-				"Skipped an order DoorDash returned without an ID; its items could not be read",
-		});
-	}
 
 	for (const node of nodes) {
 		const order = orderRecord(node);
-		if (!order) {
-			// No orderUuid — the platform's own primary key is absent; skip
-			// silently is wrong here, report it as a record-level shape anomaly
-			// (PROGRESS, not a stream SKIP_RESULT: one bad node must not drop every
-			// order) so drift is visible rather than swallowed. The node still
-			// counts as considered and not covered.
-			ordersConsidered += 1;
-			if (wantsOrders) {
-				connectorDiagnostic("doordash", "shape_check_failed", {
-					stream: "orders",
-					reason: "order node missing orderUuid",
-				});
-				await emit({
-					type: "PROGRESS",
-					stream: "orders",
-					message: "Skipped an order DoorDash returned without an ID",
-				});
-			}
-			continue;
-		}
+		// Orders without an ID are not in `nodes`; invalidMembers counts them.
+		if (!order) continue;
 		ordersConsidered += 1;
 		if (wantsOrders) {
 			const validation = validateRecord("orders", order);
@@ -482,9 +437,11 @@ export async function collectAllStreams(
 		if (wantsItems) {
 			const { items, unread } = orderItems(node);
 			// An order with an unread item list counts as one unread item.
+			const records = orderItemRecords(order.id, items, order.currency);
 			itemsConsidered += items.length + (unread ? 1 : 0);
-			if (unread) ordersWithUnreadItems += 1;
-			for (const item of orderItemRecords(order.id, items, order.currency)) {
+			// orderItemRecords leaves out an item without a name.
+			if (unread || records.length < items.length) ordersWithUnreadItems += 1;
+			for (const item of records) {
 				const validation = validateRecord("order_items", item);
 				if (validation.ok) {
 					itemsCovered += 1;
@@ -494,16 +451,47 @@ export async function collectAllStreams(
 		}
 	}
 
-	if (ordersWithUnreadItems > 0) {
+	// A full read replaces what an app stored for a stream, unless the stream is
+	// skipped. So an order that could not be read must skip the stream it is
+	// missing from; a progress line would let the app drop its stored rows.
+	const reportUnread = async (
+		stream: string,
+		cause: string,
+		message: string,
+	): Promise<void> => {
 		connectorDiagnostic("doordash", "shape_check_failed", {
-			stream: "order_items",
-			reason: "order node without an item list",
+			stream,
+			reason: cause,
 		});
+		// An incomplete page skips the stream below.
+		if (incompletePage !== null) return;
 		await emit({
-			type: "PROGRESS",
-			stream: "order_items",
-			message: `Could not read the items of ${ordersWithUnreadItems} DoorDash order(s)`,
+			type: "SKIP_RESULT",
+			stream,
+			reason: "doordash_orders_response_unreadable",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			message,
 		});
+	};
+	if (wantsOrders && invalidMembers > 0) {
+		await reportUnread(
+			"orders",
+			"order node missing orderUuid",
+			"DoorDash returned an order without an ID, so it could not be saved.",
+		);
+	}
+	if (wantsItems && invalidMembers > 0) {
+		await reportUnread(
+			"order_items",
+			"order node missing orderUuid",
+			"DoorDash returned an order without an ID, so its items could not be read.",
+		);
+	} else if (ordersWithUnreadItems > 0) {
+		await reportUnread(
+			"order_items",
+			"order node without a readable item list",
+			`The items of ${ordersWithUnreadItems} DoorDash order(s) could not be read completely.`,
+		);
 	}
 
 	if (incompletePage !== null) {

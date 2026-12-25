@@ -24,10 +24,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import type { Page } from "playwright";
-import {
-	assertUserFacingProgress,
-	setConnectorDiagnosticSink,
-} from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
+import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
@@ -489,12 +486,12 @@ test("collectAllStreams: order_items only, one unreadable order row holds item c
 		(coverage.considered ?? 0) > (coverage.covered ?? 0),
 		"an unreadable order must leave item coverage partial, never 0 of 0",
 	);
-	assert.ok(
-		harness.protocolMessages.some(
-			(message) =>
-				message.type === "PROGRESS" && message.stream === "order_items",
-		),
-		"order_items reports the skipped order",
+	assert.deepEqual(
+		harness.protocolMessages
+			.filter((message) => message.type === "SKIP_RESULT")
+			.map((message) => [message.stream, message.reason]),
+		[["order_items", "doordash_orders_response_unreadable"]],
+		"an app keeps the items it stored",
 	);
 });
 
@@ -631,45 +628,44 @@ test("collectAllStreams: never emits a STATE message (full refresh only, no incr
 	assert.equal(stateMessages.length, 0);
 });
 
-test("collectAllStreams: order missing orderUuid is a record-level diagnostic, not a RECORD and not a stream SKIP_RESULT", async () => {
+test("collectAllStreams: an order without an ID gives no RECORD and skips the streams it is missing from", async () => {
 	const diagnostics: string[] = [];
 	setConnectorDiagnosticSink((line) => diagnostics.push(line));
 	let harness: Awaited<ReturnType<typeof runCollectAllStreamsWithNodes>>;
 	try {
 		harness = await runCollectAllStreamsWithNodes(
-			[makeOrderNode("order-1", { orderUuid: null })],
-			["orders"],
+			[makeOrderNode("order-1", { orderUuid: null }), makeOrderNode("order-2")],
+			["orders", "order_items"],
 		);
 	} finally {
 		setConnectorDiagnosticSink(undefined);
 	}
-	// The mock page serves the bad node once, then an empty terminal page.
-	assert.ok(diagnostics.length >= 1);
-	for (const line of diagnostics) {
-		assert.equal(
-			line,
-			'[doordash-diagnostic] shape_check_failed {"stream":"orders","reason":"order node missing orderUuid"}',
-		);
-	}
-	assert.equal(harness.emitted.length, 0);
-	// One bad node must not skip the whole orders stream: Desktop drops every
-	// order of the run for a stream-level skip.
-	assert.equal(
-		harness.protocolMessages.filter(
-			(m) => m.type === "SKIP_RESULT" && m.reason === "shape_check_failed",
-		).length,
-		0,
+	assert.deepEqual(diagnostics, [
+		'[doordash-diagnostic] shape_check_failed {"stream":"orders","reason":"order node missing orderUuid"}',
+		'[doordash-diagnostic] shape_check_failed {"stream":"order_items","reason":"order node missing orderUuid"}',
+	]);
+	// The readable order is still saved.
+	assert.deepEqual(
+		harness.emitted
+			.filter((record) => record.stream === "orders")
+			.map((record) => record.data.id),
+		["order-2"],
 	);
-	assert.ok(
-		harness.protocolMessages.some(
-			(m) =>
-				m.type === "PROGRESS" &&
-				m.stream === "orders" &&
-				m.message === "Skipped an order DoorDash returned without an ID",
-		),
-	);
-	assertUserFacingProgress(
-		harness.protocolMessages.filter((m) => m.type === "PROGRESS"),
+	// A full read replaces the stored rows of every stream that is not skipped,
+	// so without these an app would drop the order and items it had.
+	assert.deepEqual(
+		harness.protocolMessages
+			.filter((message) => message.type === "SKIP_RESULT")
+			.map(({ stream, reason, recovery_hint }) => ({
+				stream,
+				reason,
+				recovery_hint,
+			})),
+		["orders", "order_items"].map((stream) => ({
+			stream,
+			reason: "doordash_orders_response_unreadable",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		})),
 	);
 });
 
