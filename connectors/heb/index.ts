@@ -44,6 +44,10 @@ import {
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
+	type ListEnd,
+	unprovenListSkip,
+} from "../../packages/polyfill-connectors/src/list-end.ts";
+import {
 	parseAccountProfile,
 	sourceReportsEmptyHistory,
 } from "./account-source.ts";
@@ -70,6 +74,7 @@ import {
 	parseOrderDetailDom,
 	parseOrdersListDom,
 	parseOrdersListStructured,
+	readOrderListPosition,
 	resolveMaxPage,
 } from "./parsers.ts";
 import {
@@ -1064,23 +1069,23 @@ export async function fetchOrderDetail(
 async function extractAndShapeCheckOrders(
 	html: string,
 	emit: BrowserCollectContext["emit"],
-): Promise<ListPageOrder[]> {
+): Promise<{ orders: ListPageOrder[]; rejected: number }> {
 	if (!html) {
-		return [];
+		return { orders: [], rejected: 0 };
 	}
 	const domOrders = parseOrdersListDom(html);
 	const structuredOrders = parseOrdersListStructured(html);
 	const rawOrders = mergeOrdersListPage(structuredOrders, domOrders);
-	const parsing = inspectOrderListParsing(html);
-	if (parsing.rejectedRows > 0 || parsing.missingIdentityRows > 0) {
-		await emitInventoryIncomplete({ emit }, "orders");
-	}
 	const orders: ListPageOrder[] = [];
 	for (const r of rawOrders) {
 		const parsed = listPageOrderShape.safeParse(r);
 		if (parsed.success) {
 			orders.push({ ...(parsed.data as ListPageOrder), source: r.source });
 		} else {
+			const issues = parsed.error.issues.map((issue) => ({
+				code: issue.code,
+				field: issue.path.join("."),
+			}));
 			await emit({
 				type: "SKIP_RESULT",
 				stream: "orders",
@@ -1089,12 +1094,14 @@ async function extractAndShapeCheckOrders(
 					action: "retry_on_connector_upgrade",
 					retryable: false,
 				},
-				message: `list card ${r.orderId}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
-				diagnostics: { card: r, issues: parsed.error.issues, source: r.source },
+				// Field names and issue codes only: the card holds the owner's
+				// address, store and total, and an issue can quote its value.
+				message: `list card: ${issues.map((i) => `${i.field}: ${i.code}`).join("; ")}`,
+				diagnostics: { issues, source: r.source },
 			});
 		}
 	}
-	return orders;
+	return { orders, rejected: rawOrders.length - orders.length };
 }
 
 type EmptyListPageAction = "abort" | "terminal";
@@ -1132,7 +1139,11 @@ export class HebEnumerationUnprovenError extends Error {
 /** List-page outcomes where the page itself did not load as the order list:
  *  the read failed, so nothing about the list's end was observed. */
 const HEB_LIST_READ_FAILURES: ReadonlySet<string> = new Set([
+	"list_page_not_the_one_requested",
+	"list_page_repeated",
+	"list_page_reported_error",
 	"navigation_failed",
+	"order_row_unreadable",
 	"response_identity_or_readiness_unproven",
 	"selector_drift",
 ]);
@@ -1185,6 +1196,7 @@ function emptyListPageRecoveryHint(reason: string): {
 		return { action: "refresh_credentials", retryable: false };
 	}
 	if (
+		reason === "order_row_unreadable" ||
 		reason === "selector_drift" ||
 		reason === "pagination_metadata_absent" ||
 		reason === "pagination_metadata_contradictory"
@@ -1205,16 +1217,16 @@ interface EmptyListPageClassification {
  * What this connection already knows about its own order history, threaded
  * explicitly into the otherwise-pure empty-page classifier.
  *
- * `hasPriorOrders` is true when a prior run committed an `orders` checkpoint —
- * the in-connector proof that H-E-B once listed orders for this account. It is
- * durable evidence about the CONNECTION, which no single page render can
- * retract.
+ * `hasPriorOrders` is true when a prior run committed an `orders` checkpoint or
+ * left an order's items pending — the in-connector proof that H-E-B once listed
+ * orders for this account. It is durable evidence about the CONNECTION, which no
+ * single page render can retract.
  */
 export interface PriorOrdersEvidence {
 	hasPriorOrders: boolean;
 	/**
-	 * The `orders` checkpoint date (`YYYY-MM-DD`) behind `hasPriorOrders`, when
-	 * there is one — the newest order date this connection ever recorded.
+	 * The newest order date (`YYYY-MM-DD`) behind `hasPriorOrders`, when every
+	 * piece of that evidence carries one.
 	 *
 	 * Carried so the classifier can ask HOW OLD the prior evidence is, not merely
 	 * whether it exists. Absent/unparseable is treated as "age unknown", which
@@ -1230,8 +1242,8 @@ export interface PriorOrdersEvidence {
  *
  * Pure, and deliberately strict in the safe direction — it answers "yes" only on
  * positive proof of age:
- *   - no checkpoint date, or one that does not parse -> NO (age unknown)
- *   - a checkpoint newer than the floor              -> NO (still in-window)
+ *   - no newest date, or one that does not parse -> NO (age unknown)
+ *   - a date newer than the floor                -> NO (still in-window)
  * Both fall through to the escalating branch. The only way to reach `true` is a
  * parseable date strictly older than the floor.
  */
@@ -1299,10 +1311,10 @@ export function classifyEmptyListPage(
 		return { action: "abort", reason: "source_auth_or_challenge" };
 	}
 	// A connection that has already collected orders can never prove itself
-	// empty. `hasPriorOrders` is this connection's own prior `orders` checkpoint
-	// — durable evidence that H-E-B previously listed orders for this account —
-	// threaded in explicitly by `collect()` rather than read from ambient state,
-	// so this branch stays pure and unit-testable.
+	// empty. `hasPriorOrders` is this connection's own durable evidence that
+	// H-E-B previously listed orders for this account, threaded in explicitly by
+	// `collect()` rather than read from ambient state, so this branch stays pure
+	// and unit-testable.
 	//
 	// Without this check, a connection holding 41 orders could complete a run as
 	// "succeeded, considered:0, covered:0, checkpoint committed", replacing a
@@ -1562,6 +1574,7 @@ export interface EmitDeps extends HydrationDeps {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
 	emittedAt: string;
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	/** Per-order declared-vs-collected item counts, accumulated across the run
 	 *  and rolled up into the `order_items` completeness anchor. Optional so
 	 *  existing callers and tests that do not exercise the anchor need no
@@ -2020,10 +2033,12 @@ async function emitOrderAndItems(
 	if (deps.wantsOrders) {
 		const orderRecord = buildOrderRecord(listOrder, orderDate, deps.emittedAt);
 		const accepted = ordersSchema.safeParse(orderRecord).success;
-		if (!accepted) await emitInventoryIncomplete(deps, "orders");
+		// An order the runtime withholds (another date range) is not marked as
+		// sent, or it would never arrive once the range includes it.
 		if (
 			accepted &&
 			(!deps.ordersFingerprintCursor ||
+				!(deps.isRecordSelected?.("orders", orderRecord) ?? true) ||
 				deps.ordersFingerprintCursor.shouldEmit(orderRecord))
 		) {
 			await deps.emitRecord("orders", orderRecord);
@@ -2278,13 +2293,18 @@ export async function processListOrder(
 	await emitOrderAndItems(deps, listOrder, detail, orderDate);
 }
 
-/** Traversal bounds and source evidence are separate. A max page link or
- * resume boundary can stop collection but cannot prove inventory completion. */
+/** Why the walk stopped and what the source proved are separate: a missing or
+ *  contradictory page list also stops the walk, with `no_end_signal`. */
 export interface ForwardScanResult {
+	end: ListEnd;
+	/** Why the list as a whole counts as a failed read, although its readable
+	 *  orders were kept. */
+	readFailure: ListReadFailure | null;
 	sourceReportedEmpty: boolean;
 	pages: InventoryEvidence[];
 	evidence: InventoryEvidence;
 	newestOrderDate: string | null;
+	oldestOrderDate: string | null;
 	stoppedAtBoundary: boolean;
 	truncated: boolean;
 }
@@ -2306,13 +2326,18 @@ export async function runForwardScan(
 ): Promise<ForwardScanResult> {
 	const pages: InventoryEvidence[] = [];
 	let sourceReportedEmpty = false;
+	let end: ListEnd = { kind: "no_end_signal" };
+	let readFailure: ListReadFailure | null = null;
 	let newestOrderDate: string | null = null;
+	let oldestOrderDate: string | null = null;
 	// Run-scoped dedup: parseOrdersListDom already dedupes within one page, but
 	// a pagination-boundary repeat (the last order on page N reappearing as the
 	// first order on page N+1) would otherwise be processed twice — double
 	// list/item records and two DETAIL_GAPs for one logical order (S5).
 	const seenOrderIds = new Set<string>();
 	let stoppedAtBoundary = false;
+	const everyPageAnswered = () =>
+		pages.every((read) => read.responseSucceeded === true);
 	// Walk until the list itself ends (advertised max page, terminal page, or
 	// a full page past the resume boundary). No per-run page budget: capping
 	// the walk and restarting at the newest page next run would strand every
@@ -2338,6 +2363,15 @@ export async function runForwardScan(
 			sourceReportedEmpty =
 				pageNum === 1 && listPage.sourceReportedEmpty === true;
 			pages.push(listPage.evidence);
+			readFailure ??= listPage.readFailure;
+			if (
+				orders.length > 0 &&
+				orders.every((order) => seenOrderIds.has(order.orderId))
+			) {
+				throw new HebEnumerationUnprovenError("list_page_repeated", {
+					ownerMessage: `H-E-B list page ${pageNum} repeated orders of the pages before it.`,
+				});
+			}
 
 			await deps.progress(
 				`H-E-B list page ${pageNum}: found ${orders.length} orders`,
@@ -2354,6 +2388,9 @@ export async function runForwardScan(
 				if (orderDate && (!newestOrderDate || orderDate > newestOrderDate)) {
 					newestOrderDate = orderDate;
 				}
+				if (orderDate && (!oldestOrderDate || orderDate < oldestOrderDate)) {
+					oldestOrderDate = orderDate;
+				}
 				if (seenOrderIds.has(listOrder.orderId)) {
 					continue;
 				}
@@ -2369,10 +2406,23 @@ export async function runForwardScan(
 				// older than the boundary, the walk still observed the end of the
 				// list, so it must not be recorded as a boundary stop that leaves
 				// history unscanned.
+				//
+				// A page whose own list is missing or contradictory leaves here too
+				// (`loadListPage` then sets `maxPage` to this page): that is no proof.
+				if (sourceReportedEmpty) {
+					end = { kind: "proven", proof: "empty_state" };
+				} else if (listPage.isLastPage && everyPageAnswered()) {
+					end = { kind: "proven", proof: "end_signal" };
+				}
 				return false;
 			}
 			if (shouldStopPaginating(pageOrderDates, boundary)) {
 				stoppedAtBoundary = true;
+				// `collect` passes a boundary only from a position that a proven
+				// read saved.
+				if (everyPageAnswered()) {
+					end = { kind: "proven", proof: "joined_to_proven_read" };
+				}
 				connectorDiagnostic("heb", "list_page_older_than_checkpoint", {
 					page: pageNum,
 				});
@@ -2397,8 +2447,11 @@ export async function runForwardScan(
 		[...seenOrderIds],
 	);
 	return {
+		end,
+		readFailure,
 		sourceReportedEmpty,
 		newestOrderDate,
+		oldestOrderDate,
 		stoppedAtBoundary,
 		truncated: false,
 		evidence,
@@ -2406,9 +2459,21 @@ export async function runForwardScan(
 	};
 }
 
+type ListReadFailure = "list_page_reported_error" | "order_row_unreadable";
+
+const LIST_READ_FAILURE_MESSAGES: Record<ListReadFailure, string> = {
+	list_page_reported_error:
+		"H-E-B reported an error on its order-history page. Any orders it still showed were kept.",
+	order_row_unreadable:
+		"H-E-B listed at least one order that could not be read. The orders that could be read were kept.",
+};
+
 interface LoadedListPage {
 	sourceReportedEmpty?: boolean;
 	evidence: InventoryEvidence;
+	/** This page says which page it is, and that the list ends here. */
+	isLastPage: boolean;
+	readFailure: ListReadFailure | null;
 	maxPage: number;
 	orders: ListPageOrder[];
 }
@@ -2487,7 +2552,14 @@ async function loadListPage(
 			},
 		);
 	}
-	const orders = await extractAndShapeCheckOrders(html, emit);
+	const position = readOrderListPosition(html);
+	if (position.currentPages.some((current) => current !== pageNum)) {
+		throw new HebEnumerationUnprovenError("list_page_not_the_one_requested", {
+			ownerMessage: `H-E-B served a different order-history page than page ${pageNum}.`,
+			diagnostics: { requested_page: pageNum, served: position.currentPages },
+		});
+	}
+	const { orders, rejected } = await extractAndShapeCheckOrders(html, emit);
 	const evidence = unprovenInventory(
 		"orders",
 		url,
@@ -2500,6 +2572,18 @@ async function loadListPage(
 		inspectOrderListParsing(html).missingIdentityRows;
 	evidence.acceptedIds = orders.map((order) => order.orderId);
 	evidence.responseSucceeded = navigation.responseSucceeded;
+	const isLastPage =
+		position.currentPages.length > 0 && position.lastPage === pageNum;
+	let readFailure: ListReadFailure | null = null;
+	if (position.reportsError) {
+		readFailure = "list_page_reported_error";
+	} else if (
+		rejected > 0 ||
+		evidence.rejectedRows > 0 ||
+		evidence.missingIdentityRows > 0
+	) {
+		readFailure = "order_row_unreadable";
+	}
 	if (orders.length > 0) {
 		const maxPageResolution = resolveMaxPage(html);
 		if (maxPageResolution.kind !== "resolved") {
@@ -2507,20 +2591,19 @@ async function loadListPage(
 				maxPageResolution.kind === "absent"
 					? "pagination_metadata_absent"
 					: "pagination_metadata_contradictory";
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "orders",
-				reason: "inventory_not_proven_complete",
-				recovery_hint: {
-					action: "retry_by_runtime",
-					retryable: true,
-				},
-				message: `H-E-B list page ${pageNum}: valid orders retained but pagination was unproven (${reason}).`,
-				diagnostics: { max_page_resolution: maxPageResolution },
+			connectorDiagnostic("heb", "list_end_unproven", {
+				page: pageNum,
+				reason,
 			});
-			return { maxPage: pageNum, orders, evidence };
+			return { maxPage: pageNum, orders, evidence, isLastPage, readFailure };
 		}
-		return { maxPage: maxPageResolution.value, orders, evidence };
+		return {
+			maxPage: maxPageResolution.value,
+			orders,
+			evidence,
+			isLastPage,
+			readFailure,
+		};
 	}
 	if (
 		pageNum === 1 &&
@@ -2534,7 +2617,19 @@ async function loadListPage(
 		(!priorOrdersEvidence.hasPriorOrders ||
 			priorOrdersAreBeyondRetention(priorOrdersEvidence, new Date()))
 	)
-		return { maxPage: 1, orders, evidence, sourceReportedEmpty: true };
+		return {
+			maxPage: 1,
+			orders,
+			evidence,
+			isLastPage,
+			readFailure,
+			sourceReportedEmpty: true,
+		};
+	if (readFailure !== null) {
+		throw new HebEnumerationUnprovenError(readFailure, {
+			ownerMessage: LIST_READ_FAILURE_MESSAGES[readFailure],
+		});
+	}
 	const classification = await reportEmptyPageDiagnostics(
 		page,
 		pageNum,
@@ -2582,8 +2677,10 @@ export function buildOrdersStateCursor(
 	const nextCheckpoint = truncated
 		? ordersState.checkpoint
 		: (newestOrderDate ?? ordersState.checkpoint);
-	const cursor: OrdersStateShape =
-		nextCheckpoint === undefined ? {} : { checkpoint: nextCheckpoint };
+	const cursor: OrdersStateShape = {
+		...(nextCheckpoint === undefined ? {} : { checkpoint: nextCheckpoint }),
+		read_to_end: true,
+	};
 	if (ordersFingerprintCursor && ordersFingerprintCursor.size() > 0) {
 		cursor.fingerprints = ordersFingerprintCursor.toState();
 	}
@@ -2612,18 +2709,11 @@ export async function emitOrderItemsCoverage(
 	});
 }
 
-/** Self coverage requires the same source-bound evidence as STATE. */
+/** Emitted with the finishing STATE, only after the list's end was proven. */
 export async function emitOrdersCoverage(
 	deps: EmitDeps,
 	coverage: OrdersCoverage,
 ): Promise<void> {
-	if (
-		!inventoryIsComplete(deps.inventoryEvidence) &&
-		!(deps.emptyOrderHistoryProven && coverage.considered.length === 0)
-	) {
-		await emitInventoryIncomplete(deps, "orders");
-		return;
-	}
 	await emitDetailCoverage(deps, {
 		stream: "orders",
 		stateStream: "orders",
@@ -2639,25 +2729,40 @@ export async function emitOrdersCoverage(
 export interface OrdersStateShape {
 	checkpoint?: string;
 	fingerprints?: Record<string, string>;
+	/** Set when H-E-B showed the end of the list this position covers. Only
+	 *  such a position lets a later sync stop at orders it already has. */
+	read_to_end?: boolean;
 }
 
 /**
- * Derive the prior-orders evidence from this connection's stored `orders`
- * state.
+ * What this connection already knows about earlier orders, from the two things
+ * the host hands back at the start of a run.
  *
- * Any committed checkpoint counts, including one recorded by a run that
- * emitted no new records: the checkpoint's existence is the claim that H-E-B
- * once listed orders for this account.
+ * - The committed `orders` checkpoint. Its existence is the claim that H-E-B
+ *   once listed orders for this account, and it is the newest order date
+ *   recorded (`buildOrdersStateCursor`).
+ * - The pending `order_items` gaps, one per listed order whose items were not
+ *   proven complete. The host commits no checkpoint for a list whose end was
+ *   not proven, so for such an account these are the only evidence there is.
+ *
+ * The newest date is what the retention window is tested against. One gap
+ * without a date leaves the age unknown.
  */
-export function priorOrdersEvidenceFromState(ordersState: {
-	checkpoint?: string;
-}): PriorOrdersEvidence {
+export function findPriorOrdersEvidence(
+	ordersState: Pick<OrdersStateShape, "checkpoint">,
+	detailGaps: BrowserCollectContext["detailGaps"],
+): PriorOrdersEvidence {
+	const orderDates = detailGaps
+		.filter((gap) => gap.stream === "order_items" && gap.status === "pending")
+		.map((gap) => readRecoverableHebOrderDetailGap(gap)?.orderDate);
+	if (ordersState.checkpoint) {
+		orderDates.push(ordersState.checkpoint);
+	}
 	return {
-		hasPriorOrders: Boolean(ordersState.checkpoint),
-		// The checkpoint IS the newest order date this connection ever recorded
-		// (`buildOrdersStateCursor` advances it to `newestOrderDate`), so it is the
-		// right age to test the retention window against.
-		newestPriorOrderDate: ordersState.checkpoint,
+		hasPriorOrders: orderDates.length > 0,
+		newestPriorOrderDate: orderDates.includes(undefined)
+			? undefined
+			: orderDates.sort().at(-1),
 	};
 }
 
@@ -2804,6 +2909,20 @@ async function emitInventoryIncomplete(
 		message:
 			"Valid H-E-B records were retained, but source evidence did not prove this inventory complete.",
 	});
+}
+
+async function emitUnprovenOrders(
+	deps: Pick<EmitDeps, "emit">,
+	end: ListEnd,
+	oldestRecordAt: string | null,
+	message: string,
+): Promise<void> {
+	const skip = unprovenListSkip(end, {
+		message,
+		oldestRecordAt,
+		stream: "orders",
+	});
+	if (skip) await deps.emit(skip);
 }
 
 // ─── nutrition ──────────────────────────────────────────────────────────
@@ -3149,17 +3268,17 @@ export const hebConnector: BrowserConnectorConfig = {
 
 		const ordersState = (state.orders ?? {}) as OrdersStateShape;
 		// An explicit full refresh ignores the resume checkpoint and walks the
-		// whole order history.
+		// whole order history. So does a sync whose saved position does not come
+		// from a proven read: it would hide the orders that read never reached.
 		const boundary =
-			collectionMode === "full_refresh"
+			collectionMode === "full_refresh" || ordersState.read_to_end !== true
 				? null
 				: resumeBoundary(ordersState.checkpoint);
-		// A committed `orders` checkpoint is this connection's own record that
-		// H-E-B has listed orders for this account before. It is what makes a
-		// later "no order history" page a contradiction to escalate rather than
-		// a result to trust. Read here, next to the checkpoint it derives from,
-		// and passed down explicitly.
-		const priorOrdersEvidence = priorOrdersEvidenceFromState(ordersState);
+		// This connection's own record that H-E-B has listed orders for this
+		// account before. It is what makes a later "no order history" page a
+		// contradiction to escalate rather than a result to trust. Read here,
+		// before gap recovery can settle a gap, and passed down explicitly.
+		const priorOrders = findPriorOrdersEvidence(ordersState, ctx.detailGaps);
 
 		const ordersFingerprintCursor = wantsOrders
 			? openFingerprintCursor(state.orders, {
@@ -3208,6 +3327,7 @@ export const hebConnector: BrowserConnectorConfig = {
 			reportStreamFailure,
 			emitRecord,
 			emittedAt,
+			isRecordSelected: ctx.isRecordSelected,
 			itemCountTallies,
 			nutritionTargetSink: collectNutritionTargets
 				? {
@@ -3271,7 +3391,7 @@ export const hebConnector: BrowserConnectorConfig = {
 				deps,
 				flags,
 				boundary,
-				priorOrdersEvidence,
+				priorOrders,
 			);
 		} catch (error) {
 			if (!(error instanceof HebEnumerationUnprovenError)) throw error;
@@ -3296,16 +3416,40 @@ export const hebConnector: BrowserConnectorConfig = {
 						emptyListPageRecoveryHint(error.reason),
 						{ source_reason: error.reason, ...error.diagnostics },
 					);
+				else if (
+					stream === "orders" &&
+					error.reason === "heb_empty_history_after_prior_orders"
+				)
+					await emitUnprovenOrders(
+						{ emit },
+						{ kind: "no_end_signal" },
+						null,
+						HEB_EMPTY_AFTER_PRIOR_ORDERS_MESSAGE,
+					);
 				else await emitInventoryIncomplete({ emit }, stream);
 			}
 			return;
 		}
-		const listComplete =
-			inventoryIsComplete(scan.evidence) || scan.sourceReportedEmpty;
+		// An order that was listed but not recorded is an unreadable row.
+		const readFailure =
+			scan.readFailure ??
+			(ordersCoverage &&
+			ordersCoverage.covered.length < ordersCoverage.considered.length
+				? "order_row_unreadable"
+				: null);
+		const listComplete = scan.end.kind === "proven" && readFailure === null;
 		deps.emptyOrderHistoryProven = scan.sourceReportedEmpty;
 		deps.inventoryEvidence = scan.evidence;
 		if (wantsOrders) {
-			if (listComplete && !scan.truncated) {
+			if (readFailure !== null) {
+				await reportReadFailure(
+					{ emit, reportStreamFailure },
+					"orders",
+					LIST_READ_FAILURE_MESSAGES[readFailure],
+					emptyListPageRecoveryHint(readFailure),
+					{ source_reason: readFailure },
+				);
+			} else if (listComplete) {
 				await emit({
 					type: "STATE",
 					stream: "orders",
@@ -3317,7 +3461,14 @@ export const hebConnector: BrowserConnectorConfig = {
 					),
 				});
 				if (ordersCoverage) await emitOrdersCoverage(deps, ordersCoverage);
-			} else await emitInventoryIncomplete({ emit }, "orders");
+			} else {
+				await emitUnprovenOrders(
+					{ emit },
+					scan.end,
+					scan.oldestOrderDate,
+					"Every order H-E-B showed was kept, but H-E-B did not show where its list ends.",
+				);
+			}
 		}
 		const detailsComplete =
 			listComplete &&

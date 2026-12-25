@@ -44,18 +44,19 @@ import {
 	classifyEmptyListPage,
 	classifyHebDetailFailure,
 	collectNutrition,
-	HebEnumerationUnprovenError,
 	collectProfile,
 	type DetailFailureKind,
 	type EmitDeps,
 	emitOrderItemsCoverage,
 	emitOrdersCoverage,
 	fetchOrderDetail,
+	findPriorOrdersEvidence,
 	HEB_HYDRATION_WAIT_MAX_MS,
 	HEB_HYDRATION_WAIT_MIN_MS,
 	HEB_ORDER_RETENTION_FLOOR_DAYS,
 	HEB_REPAIR_RETRY_DELAY_MAX_MS,
 	HEB_REPAIR_RETRY_DELAY_MIN_MS,
+	HebEnumerationUnprovenError,
 	hebAllowsInteractiveAuthRepair,
 	hebConnector,
 	type NutritionTarget,
@@ -66,7 +67,6 @@ import {
 	type OrderItemsCoverage,
 	type OrdersCoverage,
 	priorOrdersAreBeyondRetention,
-	priorOrdersEvidenceFromState,
 	processListOrder,
 	type RepairDeps,
 	type RunFlags,
@@ -1104,31 +1104,10 @@ test("emitOrdersCoverage: reports considered/covered self-referentially on the o
 	};
 	await emitOrdersCoverage(deps, coverage);
 
-	assert.equal(findDetailCoverage(protocolMessages), undefined);
-	assert.ok(
-		protocolMessages.some(
-			(m) =>
-				m.type === "SKIP_RESULT" &&
-				m.reason === "inventory_not_proven_complete",
-		),
-	);
-});
-
-test("emitOrdersCoverage: zero observed orders do not prove an empty inventory", async () => {
-	// H-E-B usage is genuinely light (the residual-evidence audit found live
-	// accounts with as few as 2 orders); a run with nothing new to consider
-	// must still read as measured, not unknown.
-	const { deps, protocolMessages } = makeRecordingDeps();
-	await emitOrdersCoverage(deps, newOrdersCoverage());
-
-	assert.equal(findDetailCoverage(protocolMessages), undefined);
-	assert.ok(
-		protocolMessages.some(
-			(m) =>
-				m.type === "SKIP_RESULT" &&
-				m.reason === "inventory_not_proven_complete",
-		),
-	);
+	const reported = findDetailCoverage(protocolMessages);
+	assert.equal(reported?.stream, "orders");
+	assert.equal(reported?.considered, 2);
+	assert.equal(reported?.covered, 2);
 });
 
 test("collect-path regression guard: orders scoped alone (order_items out of scope) still emits an orders DETAIL_COVERAGE", async () => {
@@ -1158,15 +1137,10 @@ test("collect-path regression guard: orders scoped alone (order_items out of sco
 	);
 	await emitOrdersCoverage(deps, ordersCoverage);
 
-	assert.equal(findDetailCoverage(protocolMessages), undefined);
-	assert.ok(
-		protocolMessages.some(
-			(m) =>
-				m.type === "SKIP_RESULT" &&
-				m.stream === "orders" &&
-				m.reason === "inventory_not_proven_complete",
-		),
-	);
+	const reported = findDetailCoverage(protocolMessages);
+	assert.equal(reported?.stream, "orders");
+	assert.equal(reported?.considered, 2);
+	assert.equal(reported?.covered, 2);
 });
 
 // ─── #4: mid-run logout via password-form response (not just URL) ────────
@@ -2201,12 +2175,9 @@ test("runForwardScan: a falsy goto rejection cannot parse stale page content", a
 		protocolMessages.some((message) => message.type === "STATE"),
 		false,
 	);
-	assert.deepEqual(
-		failure?.diagnostics,
-		{
-			error_class: "unknown",
-		},
-	);
+	assert.deepEqual(failure?.diagnostics, {
+		error_class: "unknown",
+	});
 });
 
 test("runForwardScan: a genuine single-page result (maxPage: 1, affirmatively asserted) completes without requesting page 2", async () => {
@@ -2414,7 +2385,7 @@ test("runForwardScan: H-E-B's real 'No past orders' page completes the scan inst
 		url: "https://www.heb.com/my-account/your-orders?page=1",
 	});
 
-	const { newestOrderDate: newest } = await runForwardScan(
+	const { end, newestOrderDate: newest } = await runForwardScan(
 		page,
 		deps,
 		makeRunFlags(),
@@ -2422,29 +2393,16 @@ test("runForwardScan: H-E-B's real 'No past orders' page completes the scan inst
 	);
 
 	assert.equal(newest, null, "an empty history yields no newest order date");
+	// This saved page has the message but not the page data that goes with it,
+	// so it does not prove an account without orders.
+	assert.deepEqual(end, { kind: "no_end_signal" });
 	// The scan must reach a clean terminal, not throw. Before the fix this call
 	// rejected with heb_empty_list_page_selector_drift.
 	const skips = protocolMessages.filter((m) => m.type === "SKIP_RESULT");
 	assert.deepEqual(
 		skips.map((m) => (m as { reason: string }).reason),
 		[],
-		"a source-reported empty history is proven terminal and must emit no SKIP_RESULT",
-	);
-
-	// Completing the scan is what lets coverage be emitted at all: the throwing
-	// path left the `orders` stream permanently unmeasured. Zero considered /
-	// zero covered is an honest proven-empty claim here, because H-E-B scopes
-	// order history to the ACCOUNT, not the selected store (verified against
-	// stored records: one scrape of a single connection returned orders from
-	// four different H-E-B stores).
-	await emitOrdersCoverage(deps, ordersCoverage);
-	assert.equal(findDetailCoverage(protocolMessages), undefined);
-	assert.ok(
-		protocolMessages.some(
-			(m) =>
-				m.type === "SKIP_RESULT" &&
-				m.reason === "inventory_not_proven_complete",
-		),
+		"H-E-B's empty message ends the scan without a SKIP_RESULT",
 	);
 });
 
@@ -2595,11 +2553,11 @@ test("classifyEmptyListPage: prior orders do not relabel a page that never claim
 	);
 });
 
-test("priorOrdersEvidenceFromState: a committed orders checkpoint is what arms the guard", () => {
+test("findPriorOrdersEvidence: a committed orders checkpoint is what arms the guard", () => {
 	// Pins the checkpoint-to-evidence link that collect() depends on. Without
 	// this test, hardcoding `hasPriorOrders: false` in collect() would disarm
 	// the guard for every connection while every other test still passed.
-	assert.deepEqual(priorOrdersEvidenceFromState({ checkpoint: "2026-08-17" }), {
+	assert.deepEqual(findPriorOrdersEvidence({ checkpoint: "2026-08-17" }, []), {
 		hasPriorOrders: true,
 		// The checkpoint date rides along so the retention exception can ask how
 		// OLD the prior evidence is, not merely whether it exists.
@@ -2608,7 +2566,7 @@ test("priorOrdersEvidenceFromState: a committed orders checkpoint is what arms t
 	// A never-collected connection stores no checkpoint at all. `exactOptional
 	// PropertyTypes` makes an explicitly-undefined checkpoint unrepresentable,
 	// so the absent-property case is the only "no prior orders" shape there is.
-	assert.deepEqual(priorOrdersEvidenceFromState({}), {
+	assert.deepEqual(findPriorOrdersEvidence({}, []), {
 		hasPriorOrders: false,
 		newestPriorOrderDate: undefined,
 	});
@@ -2774,18 +2732,18 @@ test("priorOrdersAreBeyondRetention: the floor is a strict boundary measured in 
 	);
 });
 
-test("priorOrdersEvidenceFromState: the checkpoint date is carried, not just its existence", () => {
+test("findPriorOrdersEvidence: the checkpoint date is carried, not just its existence", () => {
 	// The retention exception is only reachable if the checkpoint DATE survives
 	// the state->evidence hop. A mutation dropping the date here would disarm the
 	// exception for every connection while the pure classifier tests still passed.
 	assert.deepEqual(
-		priorOrdersEvidenceFromState({ checkpoint: AGED_OUT_CHECKPOINT }),
+		findPriorOrdersEvidence({ checkpoint: AGED_OUT_CHECKPOINT }, []),
 		{
 			hasPriorOrders: true,
 			newestPriorOrderDate: AGED_OUT_CHECKPOINT,
 		},
 	);
-	assert.deepEqual(priorOrdersEvidenceFromState({}), {
+	assert.deepEqual(findPriorOrdersEvidence({}, []), {
 		hasPriorOrders: false,
 		newestPriorOrderDate: undefined,
 	});
@@ -4483,7 +4441,11 @@ test("processListOrder retains unreadable quantities without inventing a shortfa
 	const browser = await chromium.launch({ headless: true });
 	try {
 		const page = await browser.newPage();
-		const fixtureHtml = quantityRowsFixture(["Qty: 2", "Qty: unavailable", "Qty: 1"]);
+		const fixtureHtml = quantityRowsFixture([
+			"Qty: 2",
+			"Qty: unavailable",
+			"Qty: 1",
+		]);
 		await page.route(
 			"https://www.heb.com/my-account/order-history/HEB000000000005",
 			async (route) => {
@@ -4808,8 +4770,7 @@ test("collectProfile withholds an aggregate without complete owner-bound section
 	assert.ok(
 		protocolMessages.some(
 			(m) =>
-				m.type === "SKIP_RESULT" &&
-				m.reason === "stream_collection_failed",
+				m.type === "SKIP_RESULT" && m.reason === "stream_collection_failed",
 		),
 	);
 });

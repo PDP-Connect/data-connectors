@@ -195,6 +195,7 @@ interface StructuredOrderRow {
 }
 
 interface StructuredPageProps {
+	errorMessage?: unknown;
 	orders?: unknown;
 	page?: unknown;
 	pages?: unknown;
@@ -498,6 +499,42 @@ export function resolveMaxPage(html: string): MaxPageResolution {
 		return structuredResult;
 	}
 	return resolveDomMaxPage(html);
+}
+
+/** What an order-list page says about its own place in the list. H-E-B says it
+ *  twice, in the page data and in the rendered links. `lastPage` is null when
+ *  neither names a last page, or when the two disagree. */
+export function readOrderListPosition(html: string): {
+	/** Every page number the page gives itself. */
+	currentPages: number[];
+	lastPage: number | null;
+	reportsError: boolean;
+} {
+	const pageProps = readNextDataPageProps(html);
+	const { document } = parseHTML(html);
+	const currentLink = document.querySelector(
+		'nav[aria-label*="Pagination" i] a[aria-current="true"], nav[aria-label*="Pagination" i] a[aria-current="page"]',
+	);
+	const linkedPage = PAGINATION_PAGE_RE.exec(
+		currentLink?.getAttribute("href") ?? "",
+	)?.[1];
+	const currentPages = [
+		asInt(pageProps?.page),
+		linkedPage ? Number(linkedPage) : null,
+	].filter((page) => page !== null);
+	const lastPages = [
+		resolveStructuredMaxPage(pageProps),
+		resolveDomMaxPage(html),
+	].filter((resolution) => resolution.kind !== "absent");
+	const [first] = lastPages;
+	const agreed =
+		first?.kind === "resolved" &&
+		lastPages.every((r) => r.kind === "resolved" && r.value === first.value);
+	return {
+		currentPages,
+		lastPage: agreed ? first.value : null,
+		reportsError: Boolean(pageProps?.errorMessage),
+	};
 }
 
 // ─── Order-detail page ────────────────────────────────────────────────────
