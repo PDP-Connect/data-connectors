@@ -649,13 +649,72 @@ test("review 2 #2: later gap pages are drained, and a pending chat missing from 
 		!recovered.some((g) => g.record_key === GONE),
 		"the absent chat's gap is never acknowledged",
 	);
-	const failure = r.failures.find((f) => f.stream === "messages");
-	assert.ok(
-		failure,
-		"messages are not checkpointed while a pending chat is unreadable",
+	assert.deepEqual(r.failures, []);
+	assert.deepEqual(messagesOf(r, "DETAIL_COVERAGE")[0]?.required_keys, [
+		PEER,
+		OTHER,
+	]);
+});
+
+test("a deleted chat with messages still missing does not fail the sync of the others", async () => {
+	const GONE = "15550000009@c.us";
+	const world: World = { chats: () => [chatRow(PEER), chatRow(OTHER)] };
+	const r = await run(world, { detailGaps: [pendingGap(GONE)] });
+	assert.deepEqual(r.failures, []);
+	assert.equal(recordsOf(r, "messages").length, 2);
+	const coverage = messagesOf(r, "DETAIL_COVERAGE")[0];
+	assert.deepEqual(coverage?.required_keys, [PEER, OTHER]);
+	assert.deepEqual(coverage?.hydrated_keys, [PEER, OTHER]);
+	assert.ok(stateOf(r, "chats"));
+	// The gap stays as it is, and the person is told without the phone number.
+	assert.deepEqual(messagesOf(r, "DETAIL_GAP"), []);
+	assert.deepEqual(messagesOf(r, "DETAIL_GAP_RECOVERED"), []);
+	assert.deepEqual(messagesOf(r, "SKIP_RESULT"), []);
+	const said = messagesOf(r, "PROGRESS").map((m) => String(m.message));
+	assert.equal(
+		said.filter((m) => /chat list no longer has 1 chat/u.test(m)).length,
+		1,
 	);
-	assert.equal(failure.retryable, true);
-	assert.equal(messagesOf(r, "DETAIL_COVERAGE").length, 0);
+	assert.ok(!JSON.stringify(r.harness.protocolMessages).includes(GONE));
+
+	// The same in a run that only fetches what is missing.
+	const recovery = await run(world, {
+		detailGaps: [pendingGap(GONE), pendingGap(PEER)],
+		recoveryOnly: true,
+	});
+	assert.deepEqual(recovery.failures, []);
+	assert.deepEqual(
+		messagesOf(recovery, "DETAIL_GAP_RECOVERED").map((g) => g.record_key),
+		[PEER],
+	);
+});
+
+test("a pending chat that is there but cannot be stored still fails messages", async () => {
+	const r = await run(
+		{
+			chats: () => [chatRow(PEER), chatRow(OTHER, { title: "bad\u0000title" })],
+		},
+		{ detailGaps: [pendingGap(OTHER)], recoveryOnly: true },
+	);
+	assert.deepEqual(
+		r.failures.map((f) => [f.stream, f.retryable]),
+		[["messages", false]],
+	);
+	assert.deepEqual(messagesOf(r, "PROGRESS"), []);
+});
+
+test("a pending chat is not called gone while the chat list was not read to its end", async () => {
+	await assert.rejects(
+		run(
+			{
+				chats: () => [chatRow(PEER)],
+				sync: () => ({ mode: "SYNCING", resume_complete: false }),
+			},
+			{ detailGaps: [pendingGap(OTHER)] },
+		),
+		(error: unknown) =>
+			asObject(error).code === "whatsapp_web_chat_list_never_settled",
+	);
 });
 
 test("review 3 #1: no child gap is emitted for a chat whose parent record this run never emitted", async () => {
@@ -671,7 +730,6 @@ test("review 3 #1: no child gap is emitted for a chat whose parent record this r
 			`gap ${String(gap.record_key)} has its parent chat record in this run`,
 		);
 	}
-	assert.ok(r.failures.some((f) => f.stream === "messages" && f.retryable));
 });
 
 test("review 2 #2: a recovery-only run walks pending chats from every gap page", async () => {

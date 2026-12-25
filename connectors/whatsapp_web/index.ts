@@ -1840,12 +1840,13 @@ export async function collectWith(
 		// run already re-emitted its gap; a chat read only within this run's
 		// bounds (or left out by them) leaves its gaps pending. A
 		// recovery-only run reads the pending chats here, and only those. A
-		// pending chat that is not in this run's inventory (or cannot be
-		// imported) has no parent record this run, so no child gap is
-		// emitted for it: its gap stays pending untouched, and messages fail
-		// for a retry instead of checkpointing. Deletion is never inferred
-		// from absence.
-		const blockedPending = new Set<string>();
+		// pending chat without a parent record this run gets no child gap; its
+		// gap stays pending untouched. If the chat holds a value that cannot
+		// be stored, messages fail. If it is not in the chat list, which was
+		// read to its end, no retry brings it back: the run says so and goes
+		// on. Stored messages stay, deletion is never inferred from absence.
+		const goneChats = new Set<string>();
+		const unstorableChats = new Set<string>();
 		await forEachPendingGapPage(ctx, firstGapPage, async (fresh) => {
 			for (const [chatId, gaps] of fresh) {
 				const item = items.get(chatId);
@@ -1867,9 +1868,17 @@ export async function collectWith(
 				// A pending chat this run's scope would not have read stays
 				// pending without holding the scoped run back.
 				if (!messagesReadChat(chatId)) continue;
-				blockedPending.add(chatId);
+				(unsafeChatIds.has(chatId) ? unstorableChats : goneChats).add(chatId);
 			}
 		});
+		if (goneChats.size > 0) {
+			// PROGRESS: a SKIP_RESULT would keep the position from being saved.
+			await ctx.emit({
+				type: "PROGRESS",
+				stream: MESSAGES,
+				message: `WhatsApp Web's chat list no longer has ${goneChats.size} chat(s) with older messages still missing, so those messages cannot be read. The messages already imported stay.`,
+			});
+		}
 		const unsafeForMessages = ctx.recoveryOnly
 			? 0
 			: [...unsafeChatIds].filter(messagesReadChat).length;
@@ -1880,15 +1889,12 @@ export async function collectWith(
 				`${unsafeForMessages} chats could not be imported (they hold a value that cannot be stored), so their messages were not read and messages are not checkpointed as complete.`,
 				false,
 			);
-		} else if (blockedPending.size > 0) {
-			const unstorable = [...blockedPending].filter((id) =>
-				unsafeChatIds.has(id),
-			).length;
+		} else if (unstorableChats.size > 0) {
 			await failStream(
 				ctx,
 				MESSAGES,
-				`${blockedPending.size} chats with pending message gaps are not readable this run (${blockedPending.size - unstorable} not in the chat inventory, ${unstorable} with a value that cannot be stored); their gaps stay pending and messages are not checkpointed as complete.`,
-				unstorable < blockedPending.size,
+				`${unstorableChats.size} chats with pending message gaps hold a value that cannot be stored; their gaps stay pending and messages are not checkpointed as complete.`,
+				false,
 			);
 		} else if (!ctx.recoveryOnly || requiredKeys.length > 0) {
 			await emitDetailCoverage(ctx, {

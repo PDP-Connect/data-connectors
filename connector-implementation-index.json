@@ -30815,7 +30815,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.24",
+				"version": "0.1.25",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
