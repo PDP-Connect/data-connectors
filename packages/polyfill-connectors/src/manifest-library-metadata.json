@@ -677,7 +677,8 @@
 		"manifest": {
 			"connector_key": "oura",
 			"reason_display_messages": {
-				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+				"oura_history_deferred": "Some of your older Oura history is still being collected and will continue on the next sync.",
+				"older_pages_deferred_page_budget": "Some of your older Oura history is still being collected and will continue on the next sync.",
 				"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 			}
 		}
