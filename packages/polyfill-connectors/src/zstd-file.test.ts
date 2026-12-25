@@ -58,21 +58,25 @@ test("whole files are read, with any kind of frame", async (t) => {
 		[CHECKED, PLAIN, PLAIN.length],
 		[Buffer.concat([FRAME, SKIPPABLE, CHECKED]), twice, twice.length],
 		[await streamed(PLAIN), PLAIN, undefined],
+		[Buffer.concat([await streamed(PLAIN), FRAME]), twice, undefined],
 		[zstdCompressSync(Buffer.alloc(0)), Buffer.alloc(0), 0],
 		// Equal bytes are stored as one byte and a count.
 		[zstdCompressSync(Buffer.alloc(500_000)), Buffer.alloc(500_000), 500_000],
 	] as const) {
 		assert.ok((await plainOf(t, bytes)).equals(plain));
-		assert.deepEqual(
-			await withFile(t, bytes, (handle) =>
-				inspectZstdFile(handle, bytes.length),
-			),
-			{ plainBytes },
+		const inspected = await withFile(t, bytes, (handle) =>
+			inspectZstdFile(handle, bytes.length),
 		);
+		assert.equal(inspected.plainBytes, plainBytes);
 	}
 });
 
 test("a range gives its bytes, both ends included", async (t) => {
+	const frames = Buffer.concat([FRAME, FRAME]);
+	const across = await plainOf(t, frames, PLAIN.length - 5, PLAIN.length + 4);
+	assert.ok(
+		across.equals(Buffer.concat([PLAIN.subarray(-5), PLAIN.subarray(0, 5)])),
+	);
 	for (const [start, end] of [
 		[0, 0],
 		[5, 70_000],

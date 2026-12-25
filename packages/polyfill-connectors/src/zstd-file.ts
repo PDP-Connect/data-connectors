@@ -7,7 +7,8 @@
  * Node up to 24.18 ends the stream of a cut-off file without an error, so a
  * reader would take the missing end for the end of the file. The blocks of a
  * frame name their own sizes, so walking them shows whether the last frame is
- * complete without unpacking anything.
+ * complete without unpacking anything. Some of these versions also stop after
+ * the first of several frames, so each frame is unpacked on its own.
  */
 
 import type { FileHandle } from "node:fs/promises";
@@ -29,6 +30,7 @@ const CHECKSUM_BYTES = 4;
 const RLE_BLOCK = 1;
 const RESERVED_BLOCK = 3;
 const WINDOW_BYTES = 4 * 1024;
+const READ_CHUNK_BYTES = 64 * 1024;
 
 function zstdError(code: string, message: string): Error {
 	return Object.assign(new Error(message), { code });
@@ -84,16 +86,24 @@ function parseFrameHeader(header: Buffer): FrameHeader {
 	return { bytes, checksum: (descriptor & 0x04) !== 0, contentBytes };
 }
 
+interface Frame {
+	end: number;
+	/** Undefined when the frame does not state it. */
+	plainBytes: number | undefined;
+	start: number;
+}
+
 /**
- * Prove that every frame of the file is complete. Gives the size of the plain
- * content when all frames state theirs, and throws ZSTD_INCOMPLETE otherwise.
+ * Prove that every frame of the file is complete; throws ZSTD_INCOMPLETE
+ * otherwise. Gives the frames with content, and the size of the plain content
+ * when all of them state theirs.
  */
 export async function inspectZstdFile(
 	handle: FileHandle,
 	fileBytes: number,
-): Promise<{ plainBytes: number | undefined }> {
+): Promise<{ frames: Frame[]; plainBytes: number | undefined }> {
 	const read = headerReader(handle, fileBytes);
-	let plainBytes: number | undefined = 0;
+	const frames: Frame[] = [];
 	let position = 0;
 	do {
 		const header = await read(position, MAX_FRAME_HEADER_BYTES);
@@ -103,6 +113,7 @@ export async function inspectZstdFile(
 			position += 8 + header.readUInt32LE(4);
 		} else {
 			if (magic !== FRAME_MAGIC) throw incomplete();
+			const start = position;
 			const frame = parseFrameHeader(header);
 			position += frame.bytes;
 			let last = false;
@@ -116,14 +127,35 @@ export async function inspectZstdFile(
 				position += BLOCK_HEADER_BYTES + (type === RLE_BLOCK ? 1 : value >> 3);
 			}
 			if (frame.checksum) position += CHECKSUM_BYTES;
-			plainBytes =
-				plainBytes === undefined || frame.contentBytes === undefined
-					? undefined
-					: plainBytes + frame.contentBytes;
+			frames.push({ end: position, plainBytes: frame.contentBytes, start });
 		}
 		if (position > fileBytes) throw incomplete();
 	} while (position < fileBytes);
-	return { plainBytes };
+	const plainBytes = frames.reduce<number | undefined>(
+		(sum, frame) =>
+			sum === undefined || frame.plainBytes === undefined
+				? undefined
+				: sum + frame.plainBytes,
+		0,
+	);
+	return { frames, plainBytes };
+}
+
+/** The caller closes the handle. */
+async function* readBytes(
+	handle: FileHandle,
+	start: number,
+	end: number,
+): AsyncGenerator<Buffer> {
+	for (let position = start; position < end; ) {
+		const buffer = Buffer.allocUnsafe(
+			Math.min(READ_CHUNK_BYTES, end - position),
+		);
+		const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+		if (bytesRead === 0) throw incomplete();
+		yield buffer.subarray(0, bytesRead);
+		position += bytesRead;
+	}
 }
 
 /**
@@ -142,22 +174,26 @@ export async function* readZstdPlain(
 		);
 	}
 	const { size } = await handle.stat();
-	const { plainBytes } = await inspectZstdFile(handle, size);
-	const plain = pipeline(
-		// Only the bytes that were inspected; the caller closes the handle.
-		handle.createReadStream({ start: 0, end: size - 1, autoClose: false }),
-		zlib.createZstdDecompress(),
-		() => {
-			// The error also reaches the loop below, which reports it.
-		},
-	);
+	const { frames } = await inspectZstdFile(handle, size);
 	let position = 0;
-	for await (const chunk of plain as AsyncIterable<Buffer>) {
-		const from = Math.max(0, start - position);
-		const to = Math.min(chunk.length, end + 1 - position);
-		if (to > from) yield chunk.subarray(from, to);
-		position += chunk.length;
-		if (position > end) return;
+	for (const frame of frames) {
+		const frameAt = position;
+		const plain = pipeline(
+			readBytes(handle, frame.start, frame.end),
+			zlib.createZstdDecompress(),
+			() => {
+				// The error also reaches the loop below, which reports it.
+			},
+		);
+		for await (const chunk of plain as AsyncIterable<Buffer>) {
+			const from = Math.max(0, start - position);
+			const to = Math.min(chunk.length, end + 1 - position);
+			if (to > from) yield chunk.subarray(from, to);
+			position += chunk.length;
+			if (position > end) return;
+		}
+		const given = position - frameAt;
+		if (frame.plainBytes !== undefined && given !== frame.plainBytes)
+			throw incomplete();
 	}
-	if (plainBytes !== undefined && position !== plainBytes) throw incomplete();
 }
