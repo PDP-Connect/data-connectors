@@ -1380,6 +1380,46 @@ test("nights that reach WHOOP after 14 days out of reach are read by the next ru
 	assert.ok(start !== null && start < oldestStored, `read from ${start}`);
 });
 
+test("a full refresh reads the whole WHOOP history although a position is saved", async () => {
+	const source = scriptedFetch(await fixture("bootstrap.json"), []);
+	async function oldestRead(
+		state: Record<string, unknown>,
+		collectionMode: "full_refresh" | "incremental",
+	) {
+		source.calls.length = 0;
+		const harness = makeRecordingEmit(validateRecord);
+		await collectWhoop({
+			collectionMode,
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			fetchPath: source.fetch,
+			now: NOW,
+			requested: new Set(historyStreams),
+			state,
+		});
+		return source.calls
+			.filter((path) => path.includes("cycles/details"))
+			.map((path) =>
+				new URL(path, "https://example.invalid").searchParams.get("startTime"),
+			)
+			.sort()[0];
+	}
+	const day = 86_400_000;
+	const finished = { through: NOW.toISOString() };
+	// Two days still owed, and everything before them read.
+	const unfinished = {
+		history_top: NOW.getTime(),
+		history_pending: [[NOW.getTime() - 4 * day, NOW.getTime() - 2 * day]],
+	};
+	const accountStart = await oldestRead({}, "incremental");
+	for (const position of [finished, unfinished]) {
+		const state = Object.fromEntries(
+			historyStreams.map((stream) => [stream, position]),
+		);
+		assert.equal(await oldestRead(state, "full_refresh"), accountStart);
+	}
+});
+
 test("a 401 is retried only with a second, different token, and only a 401", async () => {
 	const refuse = () => new Response("{}", { status: 401 });
 	const same = await authorizationFor(

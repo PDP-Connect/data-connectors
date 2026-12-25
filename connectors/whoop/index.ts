@@ -55,6 +55,7 @@ const AGGREGATE_STREAMS = [
 export type WhoopFetch = (path: string) => Promise<WhoopFetchResult>;
 
 interface CollectWhoopArgs {
+	collectionMode?: BrowserCollectContext["collectionMode"];
 	emit: (message: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	fetchPath: WhoopFetch;
@@ -667,7 +668,10 @@ function projectAggregate(
 	return records;
 }
 
-export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
+export async function collectWhoop(run: CollectWhoopArgs): Promise<void> {
+	// The saved positions still come with a full refresh, which reads without them.
+	const args =
+		run.collectionMode === "full_refresh" ? { ...run, state: {} } : run;
 	let bootstrap: WhoopBootstrap;
 	try {
 		bootstrap = await fetchBootstrap(args.fetchPath);
@@ -876,6 +880,7 @@ if (isMainModule(import.meta.url)) {
 		},
 		async collect(ctx: BrowserCollectContext): Promise<void> {
 			await collectWhoop({
+				collectionMode: ctx.collectionMode,
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
 				fetchPath: rereadAfterNavigation(makeWhoopPageFetch(ctx.page)),
