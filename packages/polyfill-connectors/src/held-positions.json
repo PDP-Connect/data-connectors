@@ -100,9 +100,6 @@
 		"strava": {
 			"activities stream_collection_failed": "index.test.ts"
 		},
-		"tiktok": {
-			"collection_items tiktok_collection_incomplete": "pdpp-semantics.test.ts"
-		},
 		"usaa": {
 			"inbox_messages inbox_rows_unresolved": "singleton-checkpoint-coverage-wiring.test.ts"
 		},
