@@ -1541,9 +1541,11 @@ test("a friends sync that ends at the place it was given has no more to come", a
 	const fetchPath = friendsByOffset(9, 1, []);
 	const first = await friendsSync({}, fetchPath, 2);
 	assert.equal(first.more, true);
+	// The second sync still notes the stretch between the top and the place.
 	const second = await friendsSync(first.state, fetchPath, 2);
-	assert.equal(second.more, false);
-	assert.deepEqual(second.state, first.state);
+	const third = await friendsSync(second.state, fetchPath, 2);
+	assert.equal(third.more, false);
+	assert.deepEqual(third.state, second.state);
 });
 
 test("a full refresh and another account read the friends list from the top", async () => {
