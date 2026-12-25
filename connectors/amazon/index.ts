@@ -116,7 +116,7 @@ export interface OrdersStateShape {
 	item_price_epoch?: number;
 	/** Where the walk continues a year it has never read to the end, keyed
 	 *  by year (see `walkOrderYears`). Absent for a year read to the end. */
-	resume?: Record<string, YearResume>;
+	resume?: Record<string, SavedYearResume>;
 	years?: YearsCursor;
 }
 
@@ -218,6 +218,10 @@ export interface YearResume {
 	/** Rows on those pages whose order date did not parse. */
 	undated_rows: number;
 }
+
+/** A place as it was saved. Up to version 0.2.45 one has no order numbers. */
+export type SavedYearResume = Omit<YearResume, "last_order_ids"> &
+	Partial<Pick<YearResume, "last_order_ids">>;
 
 /**
  * Parse the prior `orders` STATE cursor's `fingerprints` map. Keyed by the
@@ -2691,7 +2695,11 @@ export async function walkOrderYears(
 	const yearsState = priorState.years ?? {};
 	const newYearsState: YearsCursor = { ...yearsState };
 	const newResume = new Map<string, YearResume>(
-		Object.entries(priorState.resume ?? {}),
+		// Without order numbers the year goes on from `start_index` alone.
+		Object.entries(priorState.resume ?? {}).map(([year, saved]) => [
+			year,
+			{ ...saved, last_order_ids: saved.last_order_ids ?? [] },
+		]),
 	);
 	const buildOrdersStateCursor = (): OrdersStateShape =>
 		buildStateCursor({

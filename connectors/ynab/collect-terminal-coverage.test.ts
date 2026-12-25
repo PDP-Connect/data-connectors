@@ -1629,9 +1629,9 @@ test("YNAB: a transaction that stays unreadable is asked for in each sync while 
 	assert.deepEqual(await sync(), { ids: [H], pending: undefined });
 	assert.deepEqual(windows, [
 		{ sinceDate: F },
-		{ knowledge: 50 },
-		{ knowledge: 1 },
-		{ knowledge: 60 },
+		{ knowledge: 50, sinceDate: F },
+		{ knowledge: 1, sinceDate: F },
+		{ knowledge: 60, sinceDate: F },
 	]);
 });
 

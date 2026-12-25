@@ -51,8 +51,8 @@ const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	"¥": "JPY",
 	"CN¥": "CNY",
 };
-/** A bare "$" before a number written the United States way ("$1,234.50"). */
-const US_DOLLAR_RE =
+/** A bare "$", which names no country, before a number ("$1,234.50"). */
+const BARE_DOLLAR_RE =
 	/(?<![A-Z])\$\s*[-−–]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?(?![\d.,])/;
 /** The currencies with three decimals in ISO 4217 (list of 2026-09-17), but
  *  not the Iraqi dinar: it is written in whole dinars, so "IQD 5,000" is 5000. */
@@ -103,9 +103,8 @@ export function parseCurrencyCents(
 
 /**
  * The ISO 4217 code a shown amount names, by code ("CHF21.31") or by a symbol
- * ("€40.95", "CA$18.42"). Canada, Australia, Mexico and others also show a
- * bare "$". It is read as US dollars, as before, until the trip's country is
- * known, but not when the number is written another way ("$3.500", "18.42 $").
+ * ("€40.95", "CA$18.42"). Null for a bare "$": Canada, Australia, Mexico and
+ * others show it too, and nothing here says in which country the trip was.
  */
 export function parseCurrencyCode(
 	raw: string | null | undefined,
@@ -115,10 +114,7 @@ export function parseCurrencyCode(
 		return code;
 	}
 	const symbol = raw?.match(CURRENCY_SYMBOL_RE)?.[0];
-	if (symbol) {
-		return CURRENCY_SYMBOL_TO_CODE[symbol] ?? null;
-	}
-	return raw && US_DOLLAR_RE.test(raw) ? "USD" : null;
+	return symbol ? (CURRENCY_SYMBOL_TO_CODE[symbol] ?? null) : null;
 }
 
 /**
@@ -286,20 +282,24 @@ export function parseFareBreakdown(
 /**
  * The total of a receipt that shows none: the sum of its lines, which is the
  * fare Uber shows for the trip. Null when the lines name more than one currency
- * or none, or when one has no amount.
+ * or none, or when one has no amount. Lines that all show a bare "$" are in one
+ * currency, although it is not known which.
  */
 function sumOfLines(
-	lines: { amount_cents: number | null; currency: string | null }[],
-): { cents: number; currency: string } | null {
-	const currency = lines[0]?.currency ?? null;
-	let cents = 0;
-	for (const line of lines) {
-		if (!currency || line.currency !== currency || line.amount_cents === null) {
+	lines: readonly UberFareBreakdownLine[],
+): { cents: number; currency: string | null } | null {
+	const unitOf = (raw: string | undefined): string | null =>
+		parseCurrencyCode(raw) ?? (raw && BARE_DOLLAR_RE.test(raw) ? "$" : null);
+	const unit = unitOf(lines[0]?.amountRaw);
+	let total = 0;
+	for (const { amountRaw } of lines) {
+		const cents = parseCurrencyCents(amountRaw);
+		if (!unit || unitOf(amountRaw) !== unit || cents === null) {
 			return null;
 		}
-		cents += line.amount_cents;
+		total += cents;
 	}
-	return currency ? { cents, currency } : null;
+	return unit ? { cents: total, currency: unit === "$" ? null : unit } : null;
 }
 
 /**
@@ -331,7 +331,7 @@ export function receiptRecord(
 				cents: parseCurrencyCents(fareRaw),
 				currency: parseCurrencyCode(fareRaw),
 			}
-		: sumOfLines(lines);
+		: sumOfLines(breakdownLines);
 	if (!total) {
 		return null;
 	}

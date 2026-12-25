@@ -1043,6 +1043,45 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 	assert.deepEqual(again.fetched, fetched);
 });
 
+test("a place saved by an earlier version, without order numbers, is continued", async () => {
+	const inYear = (year: number, n: number): string[] =>
+		Array.from({ length: n }, (_, i) =>
+			orderIdFor(year, Math.floor(i / 10), i % 10),
+		);
+	const lists: Record<number, string[]> = {
+		2026: inYear(2026, 3),
+		2025: inYear(2025, 45),
+		2024: inYear(2024, 3),
+		2023: inYear(2023, 3),
+	};
+	const { page } = makeOrderListPage((year, pageNo) =>
+		(lists[year] ?? []).slice(pageNo * 10, pageNo * 10 + 10),
+	);
+	// As version 0.2.45 saved it.
+	const saved: OrdersStateShape = JSON.parse(
+		'{"years":{},"resume":{"2025":{"orders_seen":4,"start_index":20,"undated_rows":0}}}',
+	);
+	// The first sync stops part way again: 2026 takes two pages, 2025 one.
+	const first = await runOrdersWalk(page, saved, 3);
+	assert.deepEqual(
+		first.orderIds.filter((id) => lists[2025]?.includes(id)),
+		lists[2025]?.slice(20, 30),
+	);
+	assert.deepEqual(first.state?.resume?.["2025"], {
+		last_order_ids: lists[2025]?.slice(20, 30),
+		orders_seen: 14,
+		start_index: 30,
+		undated_rows: 0,
+	});
+	const second = await runOrdersWalk(page, first.state ?? {}, 20);
+	assert.deepEqual(
+		second.orderIds.filter((id) => lists[2025]?.includes(id)),
+		lists[2025]?.slice(30),
+	);
+	assert.ok(second.state?.years?.["2025"]?.last_scraped);
+	assert.deepEqual(second.state?.resume ?? {}, {});
+});
+
 // The list pages go by position. What a person archives (or takes back out of
 // the archive) between two syncs moves every order after it.
 test("orders that move between two syncs of a long year are all read", {

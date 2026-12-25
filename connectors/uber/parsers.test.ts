@@ -56,11 +56,11 @@ test("parseCurrencyCode: resolves a known currency symbol", () => {
 
 // Shown text -> [amount times 100, currency].
 for (const [shown, cents, currency] of [
-	// A bare "$" stays US dollars while the number is written that way.
-	["$18.42", 1842, "USD"],
-	["$1,234.50", 123_450, "USD"],
-	["$12", 1200, "USD"],
-	["-$5", -500, "USD"],
+	// Many countries show a bare "$", so it names no currency.
+	["$18.42", 1842, null],
+	["$1,234.50", 123_450, null],
+	["$12", 1200, null],
+	["-$5", -500, null],
 	["$18.42 (USD)", 1842, "USD"],
 	["$1.234,50", 123_450, null],
 	["18.42 $", 1842, null],
@@ -95,7 +95,7 @@ for (const [shown, cents, currency] of [
 	["6,44 €-", -644, "EUR"],
 	["–6,44 €", -644, "EUR"],
 	["6.44- CHF", -644, "CHF"],
-	["$–6.44", -644, "USD"],
+	["$–6.44", -644, null],
 	["€1.23.4", null, "EUR"],
 ] as const) {
 	test(`the shown amount ${JSON.stringify(shown)} is ${String(cents)} ${String(currency)}`, () => {
@@ -460,14 +460,14 @@ test("receiptRecord: builds a full detail record from fare_breakdown lines", () 
 	// fare_total's own line — the settled/converted total — is the source of truth.
 	assert.equal(record.fare_total, "$47.43");
 	assert.equal(record.fare_total_cents, 4743);
-	assert.equal(record.currency, "USD");
+	assert.equal(record.currency, null);
 	// fare_total's own line is excluded from the itemized breakdown (it IS the total).
 	assert.deepEqual(record.fare_breakdown, [
 		{ label: "Trip fare", amount_cents: 4095, currency: "EUR" },
 		{ label: "Booking Fee", amount_cents: 200, currency: "EUR" },
 		{ label: "Tip", amount_cents: 430, currency: "EUR" },
 		{ label: "Promotion", amount_cents: -644, currency: "EUR" },
-		{ label: "Currency conversion fee", amount_cents: 64, currency: "USD" },
+		{ label: "Currency conversion fee", amount_cents: 64, currency: null },
 	]);
 });
 
@@ -486,8 +486,16 @@ test("a receipt without a total line has the sum of its lines", () => {
 	assert.equal(record.currency, "CHF");
 });
 
+test("a receipt with only bare dollars and no total line keeps its sum", () => {
+	const record = receiptRecord("trip-2", fareLines("$21.31", "$2.00"));
+	assert.ok(record);
+	assert.equal(record.fare_total_cents, 2331);
+	assert.equal(record.currency, null);
+});
+
 for (const [why, amounts] of [
 	["two currencies", ["€40.95", "$0.64"]],
+	["a named and an unnamed dollar", ["CA$40.95", "$0.64"]],
 	["no known currency", ["E£40.95", "E£2.00"]],
 	["a line without an amount", ["€40.95", "€"]],
 ] as const) {
@@ -500,6 +508,7 @@ test("tripRecord: the fare has its currency", () => {
 	for (const [fare, currency] of [
 		["CHF 23.31", "CHF"],
 		["€41.36", "EUR"],
+		["$47.43", null],
 		["E£50.00", null],
 	] as const) {
 		assert.equal(tripRecord("trip-1", { fare }, undefined)?.currency, currency);
