@@ -47,7 +47,7 @@ test("steam profile schema - validates complete record", () => {
 		timecreated: 1_234_567_890,
 		loccountrycode: "US",
 		loccstatecode: "CA",
-		loccityid: "0",
+		loccityid: "928",
 		lastlogoff: 1_234_567_890,
 		commentcount: 5,
 	};
@@ -712,6 +712,7 @@ test("an invalid profile record does not write the profile fresh marker", async 
 		for (const valid of [false, true]) {
 			personaname = valid ? "Synthetic profile" : 123;
 			const records: unknown[] = [];
+			const skipped: unknown[] = [];
 			const messages: Array<{
 				type: string;
 				stream?: string;
@@ -725,11 +726,16 @@ test("an invalid profile record does not write the profile fresh marker", async 
 				emit: async (message) => {
 					messages.push(message);
 				},
-				emitRecord: async (_stream, record) => {
-					records.push(record);
+				emitRecord: async (stream, record) => {
+					(validateRecord(stream, record).ok ? records : skipped).push(record);
 				},
 				progress: async () => {},
 			});
+			assert.equal(
+				skipped.length,
+				valid ? 0 : 1,
+				"an unreadable profile must be reported",
+			);
 			const coverage = messages.find(
 				(m) => m.type === "DETAIL_COVERAGE" && m.stream === "profile",
 			);
@@ -741,6 +747,61 @@ test("an invalid profile record does not write the profile fresh marker", async 
 			);
 			assert.equal(records.length, valid ? 1 : 0);
 		}
+	} finally {
+		if (oldSteamId === undefined) delete process.env.STEAM_USER_ID;
+		else process.env.STEAM_USER_ID = oldSteamId;
+	}
+});
+
+test("a profile with a city and a state is stored with both", async (t) => {
+	const ownerId = "76561198012345678";
+	const oldSteamId = process.env.STEAM_USER_ID;
+	// The names and types GetPlayerSummaries sends: `locstatecode` has one "c",
+	// and `loccityid` is a JSON integer.
+	t.mock.method(
+		globalThis,
+		"fetch",
+		async () =>
+			new Response(
+				JSON.stringify({
+					response: {
+						players: [
+							{
+								steamid: ownerId,
+								personaname: "Synthetic profile",
+								loccountrycode: "US",
+								locstatecode: "FL",
+								loccityid: 928,
+							},
+						],
+					},
+				}),
+			),
+	);
+	try {
+		process.env.STEAM_USER_ID = ownerId;
+		const records: Record<string, unknown>[] = [];
+		const messages: Array<{ type: string; covered?: number }> = [];
+		await steamCollect({
+			state: {},
+			requested: new Map([["profile", { name: "profile" }]]),
+			credentials: { STEAM_API_KEY: "synthetic-api-key" },
+			emit: async (message) => {
+				messages.push(message);
+			},
+			emitRecord: async (stream, record) => {
+				if (validateRecord(stream, record).ok) records.push(record);
+			},
+			progress: async () => {},
+		});
+		assert.equal(records.length, 1);
+		assert.equal(records[0]?.loccountrycode, "US");
+		assert.equal(records[0]?.loccstatecode, "FL");
+		assert.equal(records[0]?.loccityid, "928");
+		assert.equal(
+			messages.find((m) => m.type === "DETAIL_COVERAGE")?.covered,
+			1,
+		);
 	} finally {
 		if (oldSteamId === undefined) delete process.env.STEAM_USER_ID;
 		else process.env.STEAM_USER_ID = oldSteamId;

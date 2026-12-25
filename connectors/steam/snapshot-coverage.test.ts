@@ -48,3 +48,26 @@ test("Steam full snapshots remain fully covered when fingerprints suppress uncha
 
 	assert.deepEqual(second, { considered: 1, covered: 1, emitted: 0 });
 });
+
+test("a game that cannot be read is handed to the runtime, which reports it", async () => {
+	const unreadable = { ...fixture, name: 12_345 };
+	const handed: RecordData[] = [];
+	const cursor = openFingerprintCursor({});
+	const result = await emitSteamSnapshotRecords(
+		"owned_games",
+		[unreadable],
+		cursor,
+		(_stream, record) => {
+			handed.push(record);
+			return Promise.resolve();
+		},
+	);
+
+	assert.deepEqual(result, { considered: 1, covered: 0, emitted: 0 });
+	assert.deepEqual(handed, [unreadable]);
+	assert.deepEqual(
+		cursor.toState(),
+		{},
+		"an unreadable game must be tried again",
+	);
+});
