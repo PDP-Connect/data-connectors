@@ -161,7 +161,6 @@ test("Codex cursor only keeps capture proof for committed bytes", async (t) => {
 		let captures = 0;
 		// Fake storage only; the real scanner parses the fixture and commits its cursor.
 		await scanRollouts({
-			deleteMessage: async () => undefined,
 			activeQuietMs: 0,
 			captureLedger: new CodexArtifactLedger({ enabled: true }),
 			captureFile: async ({ path }) => {
@@ -515,6 +514,33 @@ test("session message_count / function_call_count stay correct (prior + delta) a
 		2,
 		"function_call_count = prior 1 + delta 1",
 	);
+});
+
+test("a session keeps its folder and version after an append", async () => {
+	const codexHome = await mkdtemp(join(tmpdir(), "pdpp-codex-append-meta-"));
+	const filePath = await writeRollout(
+		codexHome,
+		OLD_DATE_DIR,
+		`rollout-2026-04-15T12-26-06-${SESSION_ID}.jsonl`,
+		jsonl([sessionMetaLine(), messageLine("one")]),
+	);
+	const streams = ["sessions", "messages"];
+	const details = (messages: EmittedMessage[]) =>
+		recordsFor(messages, "sessions").map(({ data }) => [
+			data.cwd,
+			data.cli_version,
+			data.started_at,
+		]);
+	const run1 = await runCodex({ codexHome, streams });
+	await appendFile(filePath, jsonl([messageLine("two")]));
+	const run2 = await runCodex({
+		codexHome,
+		streams,
+		state: { messages: rolloutStateCursor(run1.messages) },
+	});
+	assert.equal(details(run1.messages).length, 1);
+	assert.ok(details(run1.messages)[0]?.[0]);
+	assert.deepEqual(details(run2.messages), details(run1.messages));
 });
 
 test("truncated rollout file falls back to a full reparse rather than tailing a stale offset", async () => {
@@ -1251,7 +1277,6 @@ test("rollout scanner propagates emission failures even when they have filesyste
 	});
 	await assert.rejects(
 		scanRollouts({
-			deleteMessage: async () => undefined,
 			activeQuietMs: 0,
 			emitRecord: () => {
 				throw transportError;

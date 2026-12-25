@@ -8,6 +8,7 @@
 import {
 	PDPP_PREVIEW_MAX_CHARS,
 	safeTextPreview,
+	stripForbiddenControlChars,
 } from "@pdpp/connector-protocol/safe-text-preview";
 import type {
 	ParsedFrontmatter,
@@ -39,12 +40,23 @@ export function textPreview(
 
 // ─── Rollout payload text extraction ────────────────────────────────────
 
-export function extractMessageText(payload: RolloutPayload): string | null {
+function rawMessageText(payload: RolloutPayload): string | null {
 	if (!(payload.content && Array.isArray(payload.content))) {
 		return null;
 	}
 	const parts = payload.content.map((p) => p?.text).filter(Boolean);
 	return parts.join("\n") || null;
+}
+
+/** The text of a message without the control characters that may not be stored,
+ *  such as the ESC of a terminal colour code. */
+export function extractMessageText(payload: RolloutPayload): string | null {
+	return stripForbiddenControlChars(rawMessageText(payload) ?? "") || null;
+}
+
+/** Whether a message has such characters: up to 0.3.32 it was stored empty. */
+export function hasControlChars(payload: RolloutPayload): boolean {
+	return extractMessageText(payload) !== rawMessageText(payload);
 }
 
 /** The text of an output that Codex wrote as a list of parts. A part without
@@ -62,6 +74,11 @@ export function payloadOutputPreview(
 	let toPreview: unknown = output;
 	if (typeof output !== "string" && output !== null && output !== undefined) {
 		toPreview = outputText(output) ?? JSON.stringify(output);
+	}
+	// Terminal output has colour codes, whose ESC may not be stored. A U+0000
+	// means the output is not text, so that one stays without a preview.
+	if (typeof toPreview === "string" && !toPreview.includes("\u0000")) {
+		toPreview = stripForbiddenControlChars(toPreview);
 	}
 	const r = safeTextPreview(toPreview, max);
 	return {
