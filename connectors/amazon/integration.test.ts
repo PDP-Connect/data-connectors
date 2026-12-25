@@ -413,7 +413,7 @@ test("runYear reports non-PII granular progress across list pages and order proc
 	const src = readFileSync(AMAZON_INDEX_PATH, "utf8");
 	const progressMessages = [
 		/Amazon year \$\{year\}: scanning page \$\{pageNumber\}/,
-		/Amazon year \$\{year\}: no more orders after \$\{yearOrderCount\} seen/,
+		/Amazon year \$\{year\}: no more orders after \$\{position\.orders_seen\} seen/,
 		/Amazon year \$\{year\}: page \$\{pageNumber\} found \$\{orders\.length\} orders/,
 		/Amazon year \$\{year\}: processing order \$\{index \+ 1\}\/\$\{orders\.length\} on page \$\{pageNumber\}/,
 	];
