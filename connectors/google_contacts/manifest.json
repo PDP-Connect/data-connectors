@@ -108,7 +108,7 @@
 			"description": "Contacts from the official Google People API: names, emails, phones, addresses, organizations, and syncToken-based incremental sync with in-band deletion tombstones (PersonMetadata.deleted).",
 			"display": {
 				"label": "Your Google contacts",
-				"detail": "Contact name(s), email addresses, phone numbers, physical addresses, organizations, biography, nickname, photo URL, and contact group membership. Deleted contacts are recorded as deletions."
+				"detail": "Contact name(s), email addresses, phone numbers, physical addresses, organizations, birthday, other dated events, web addresses, chat names, biography, nickname, photo URL, and contact group membership. Deleted contacts are recorded as deletions."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -141,6 +141,22 @@
 					},
 					"organizations": {
 						"type": "array"
+					},
+					"birthday": {
+						"type": ["string", "null"],
+						"description": "The birthday as Google has it: 1990-05-07, --05-07 without a year, or free text when Google has no date."
+					},
+					"events": {
+						"type": "array",
+						"description": "Other dates saved with the contact, such as an anniversary: the kind of event and its date, --03-01 when it has no year."
+					},
+					"urls": {
+						"type": "array",
+						"description": "Web addresses saved with the contact, each with its kind."
+					},
+					"im_clients": {
+						"type": "array",
+						"description": "Chat names saved with the contact: the service, the kind and the user name."
 					},
 					"biography": {
 						"type": ["string", "null"]

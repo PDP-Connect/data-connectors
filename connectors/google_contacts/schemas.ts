@@ -32,6 +32,22 @@ const organizationSchema = z.object({
 	title: pdppSafeText.max(500).nullable(),
 });
 
+const eventSchema = z.object({
+	type: pdppSafeText.nullable(),
+	date: z.string().nullable(),
+});
+
+const urlSchema = z.object({
+	type: pdppSafeText.nullable(),
+	value: z.string().nullable(),
+});
+
+const imClientSchema = z.object({
+	type: pdppSafeText.nullable(),
+	protocol: pdppSafeText.nullable(),
+	username: pdppSafeText.nullable(),
+});
+
 export const peopleSchema = z.object({
 	id: z.string().min(1),
 	resource_name: z.string().min(1),
@@ -42,6 +58,10 @@ export const peopleSchema = z.object({
 	phone_numbers: z.array(phoneSchema),
 	addresses: z.array(addressSchema),
 	organizations: z.array(organizationSchema),
+	birthday: pdppSafeText.nullable(),
+	events: z.array(eventSchema),
+	urls: z.array(urlSchema),
+	im_clients: z.array(imClientSchema),
 	biography: pdppSafeText.max(10_000).nullable(),
 	nickname: pdppSafeText.max(250).nullable(),
 	photo_url: z.string().max(2048).nullable(),

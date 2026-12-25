@@ -183,6 +183,14 @@ function personRecord(person: Person): RecordData {
 			name: o.name,
 			title: o.title,
 		})),
+		birthday: person.birthday,
+		events: person.events.map((e) => ({ date: e.date, type: e.type })),
+		urls: person.urls.map((u) => ({ type: u.type, value: u.value })),
+		im_clients: person.imClients.map((i) => ({
+			protocol: i.protocol,
+			type: i.type,
+			username: i.username,
+		})),
 		biography: person.biography,
 		nickname: person.nickname,
 		photo_url: person.photoUrl,
@@ -197,8 +205,11 @@ const deletedPersonRecord = (resourceName: string): RecordData =>
 	personRecord({
 		addresses: [],
 		biography: null,
+		birthday: null,
 		deleted: true,
 		emailAddresses: [],
+		events: [],
+		imClients: [],
 		memberships: [],
 		names: [],
 		nickname: null,
@@ -207,6 +218,7 @@ const deletedPersonRecord = (resourceName: string): RecordData =>
 		photoUrl: null,
 		resourceName,
 		updated: null,
+		urls: [],
 	});
 
 function contactGroupRecord(group: ContactGroup): RecordData {

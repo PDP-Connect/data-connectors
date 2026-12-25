@@ -84,6 +84,10 @@ function makePerson(
 	return {
 		addresses: [],
 		biography: null,
+		birthday: null,
+		events: [],
+		imClients: [],
+		urls: [],
 		deleted: false,
 		emailAddresses: [],
 		memberships: [],
