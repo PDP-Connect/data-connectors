@@ -402,6 +402,18 @@ test("buildUsageRecord: a file without one of its main parts makes no record", (
 		assert.throws(() => buildUsageRecord(raw), TypeError);
 });
 
+test("buildUsageRecord: a list of models, or days of which none can be read, make no record", () => {
+	for (const part of [
+		{ modelUsage: [] },
+		{ dailyActivity: [{ day: "2026-01-06" }, null] },
+		{ dailyModelTokens: [{ date: "2026-04-31", tokensByModel: { m: 1 } }] },
+	])
+		assert.throws(
+			() => buildUsageRecord({ ...NO_USE_YET, ...part }),
+			TypeError,
+		);
+});
+
 test("buildUsageRecord: real-shaped stats-cache.json parses and converts units", () => {
 	const rec = buildUsageRecord({
 		totalSessions: 54,
@@ -510,11 +522,16 @@ test("buildUsageRecord: a date that never happened is dropped, a leap day is kep
 			{ date: "2026-02-29" },
 			{ date: "2028-02-29" },
 		],
-		dailyModelTokens: [{ date: "2026-04-31", tokensByModel: { m: 1 } }],
+		dailyModelTokens: [
+			{ date: "2026-04-31", tokensByModel: { m: 1 } },
+			{ date: "2026-04-30", tokensByModel: { m: 2 } },
+		],
 	});
 	assert.deepEqual(
 		(rec.daily_activity as Array<{ date: string }>).map((row) => row.date),
 		["2028-02-29"],
 	);
-	assert.deepEqual(rec.daily_model_tokens, []);
+	assert.deepEqual(rec.daily_model_tokens, [
+		{ date: "2026-04-30", tokens_by_model: { m: 2 } },
+	]);
 });
