@@ -18,6 +18,8 @@ const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const daysAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
 export const FIXTURE_DAY = daysAgo(2);
 const FIXTURE_EVE = daysAgo(3);
+/** A month that holds the data above and ends before today. */
+export const FIXTURE_RANGE = { since: daysAgo(30), until: daysAgo(0) };
 const DATA = {
 	sleep: [{ id: id(101), day: FIXTURE_DAY, type: "long_sleep", bedtime_start: `${FIXTURE_EVE}T22:00:00+00:00`, bedtime_end: `${FIXTURE_DAY}T06:00:00+00:00`, total_sleep_duration: 28000, awake_time: 1200, deep_sleep_duration: 7200, light_sleep_duration: 12300, rem_sleep_duration: 8500, time_in_bed: 29000, efficiency: 96, latency: 500, average_heart_rate: 58, average_hrv: 42, lowest_heart_rate: 51, average_breath: 14, restless_periods: 3 }],
 	daily_sleep: [{ id: id(201), day: FIXTURE_DAY, score: 88, timestamp: `${FIXTURE_DAY}T08:15:00+00:00`, contributors: { efficiency: 91 } }],
@@ -70,6 +72,9 @@ export const pageshimCase = {
 	scopes: ["oura.sleep", "oura.readiness", "oura.activity"],
 	exportSummary: { count: 4, label: "records", details: { sleep: 2, readiness: 1, activity: 1 } },
 	emptyExportSummary: { count: 0, label: "records", details: { sleep: 0, readiness: 0, activity: 0 } },
+	// An open grant starts in 2015, which is more days than one run's history budget reads, so the
+	// fixture's day would never be reached. The gate asks for the month that holds it instead.
+	grants: ["oura.sleep", "oura.readiness", "oura.activity"].map((name) => ({ name, time_range: FIXTURE_RANGE })),
 };
 
 /** Deterministic API v2 replay, with an optional incomplete endpoint window. */
