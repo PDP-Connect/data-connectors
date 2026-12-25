@@ -544,6 +544,7 @@ test("a run reads the four streams with the client's own headers", async () => {
 	assert.equal(h.of("messages")[0]?.server_name, `Synthetic ${SERVER_A}`);
 	assert.deepEqual(h.skips(), []);
 	assert.deepEqual(h.cursor("messages"), {
+		owner_id: OWNER,
 		queue: [SERVER_A, SERVER_B],
 		servers: {
 			[SERVER_A]: {
@@ -1685,6 +1686,8 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 		],
 	);
 	assert.deepEqual(first.cursor("messages"), {
+		owner_id: OWNER,
+		round: { at_ms: NOW, read: [] },
 		queue: [SERVER_B, SERVER_A],
 		servers: {
 			[SERVER_A]: {
@@ -1707,6 +1710,7 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 	assert.equal(second.of("messages").length, 33);
 	const afterSecond = second.cursor("messages");
 	assert.deepEqual(afterSecond, {
+		owner_id: OWNER,
 		queue: [SERVER_B, SERVER_A],
 		servers: {
 			[SERVER_A]: {
