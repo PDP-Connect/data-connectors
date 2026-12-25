@@ -166,7 +166,8 @@ test("every listed case names a test file that still runs the connector", () => 
 });
 
 test("a new connector has a test that is watched", () => {
-	const recorder = /\b(?:makeRecordingEmit|runConnectorProtocolSubprocess|watchConnectorRun)\(/u;
+	const recorder =
+		/\b(?:makeRecordingEmit|runConnectorProtocolSubprocess|watchConnectorRun)\(/u;
 	// The index, not the directory: other tests put short-lived connectors there.
 	const index = JSON.parse(
 		readFileSync(join(repoRoot, "connector-implementation-index.json"), "utf8"),

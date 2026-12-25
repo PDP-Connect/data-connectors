@@ -1178,6 +1178,7 @@ export interface AmazonDetailRecoveryDeps {
 	detailGaps: readonly BrowserCollectContext["detailGaps"][number][];
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	/** Test-only override for `attemptAutomatedSessionRepair`'s reauth call.
 	 *  Production callers omit it (falls back to the real `ensureAmazonSession`). */
 	reauthenticate?: AmazonReauthFn | undefined;
@@ -1217,11 +1218,30 @@ async function recoverPendingOrderItemDetailGapPage(
 			deps.store,
 		);
 		if (result.status === "hydrated") {
+			let itemsAccepted = true;
 			for (const item of result.detail.items) {
-				await deps.emitRecord(
-					"order_items",
-					buildOrderItemRecord(locator.orderId, locator.orderDate, item),
-				);
+				const record = buildOrderItemRecord(locator.orderId, locator.orderDate, item);
+				if (
+					typeof record.id !== "string" ||
+					!record.id ||
+					!validateRecord("order_items", record).ok
+				) {
+					itemsAccepted = false;
+					continue;
+				}
+				if (deps.isRecordSelected?.("order_items", record) === false) continue;
+				let emitted = false;
+				await deps.emitRecord("order_items", record, {
+					beforeEmit: async () => {
+						emitted = true;
+					},
+				});
+				if (!emitted) itemsAccepted = false;
+			}
+			if (!itemsAccepted) {
+				// Keep the existing gap pending when a selected row was refused.
+				reDeferred += 1;
+				continue;
 			}
 			await deps.emit({
 				type: "DETAIL_GAP_RECOVERED",
@@ -3187,6 +3207,7 @@ if (isMainModule(import.meta.url)) {
 						detailGaps: ctx.recoveryOnly === true ? ctx.detailGaps : [],
 						emit,
 						emitRecord,
+						isRecordSelected: ctx.isRecordSelected,
 						requestDetailGapPage:
 							ctx.recoveryOnly === true ? ctx.requestDetailGapPage : undefined,
 						sendInteraction,

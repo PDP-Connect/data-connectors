@@ -49,7 +49,9 @@ test("selection leaves unselected fingerprints untouched and seen", () => {
 	const changed = { id: "known", label: "new" };
 	const unseen = { id: "new", label: "new" };
 	const prior = { fingerprints: { known: recordFingerprint(old) } };
-	const limited = openFingerprintCursor(prior, { isRecordSelected: () => false });
+	const limited = openFingerprintCursor(prior, {
+		isRecordSelected: () => false,
+	});
 	assert.equal(limited.shouldEmit(changed), true);
 	assert.equal(limited.shouldEmit(unseen), true);
 	limited.dropUnseenIds();

@@ -3813,6 +3813,45 @@ test("recoverPendingOrderItemDetailGaps: hydrates future Amazon order-item gaps 
 	);
 });
 
+for (const excluded of [true, false]) {
+	test(`recovery: ${excluded ? "unselected items settle" : "selected unaccepted items remain pending"}`, async () => {
+		const { deps, protocolMessages } = makeRecordingDeps();
+		const orderId = "111-1234567-8901234";
+		let attempted = 0;
+		const result = await recoverPendingOrderItemDetailGaps(
+			makeDetailPageStub(makeDetailHtml()),
+			{
+				capture: null,
+				detailGaps: [{
+					detail_locator: {
+						kind: "amazon.order_detail",
+						order_date: "2026-01-05",
+						order_id: orderId,
+					},
+					gap_id: "gap_selection",
+					record_key: orderId,
+					reference_only: true,
+					status: "pending",
+					stream: "order_items",
+				}],
+				emit: deps.emit,
+				emitRecord: async () => { attempted += 1; },
+				isRecordSelected: () => !excluded,
+			},
+			makeRunFlags(),
+		);
+		assert.equal(attempted > 0, !excluded);
+		assert.deepEqual(result, {
+			recovered: excluded ? 1 : 0,
+			stoppedWithPending: !excluded,
+		});
+		assert.equal(
+			protocolMessages.some((m) => m.type === "DETAIL_GAP_RECOVERED"),
+			excluded,
+		);
+	});
+}
+
 test("recoverPendingOrderItemDetailGaps: a recovered gap does NOT mark durable known-hydrated proof (no list-surface data available)", async () => {
 	// The recovery path only has the gap locator's order id/date, not the
 	// full list-page row (delivery status, list total, list item count) that
