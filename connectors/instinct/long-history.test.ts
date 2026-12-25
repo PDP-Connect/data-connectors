@@ -44,6 +44,8 @@ const events = (prefix: string, from: number, count: number): Event[] =>
 
 type Range = { since?: string; until?: string };
 interface Step {
+	/** The cursor counts from the newest event, not from the oldest one. */
+	readonly fromNewest?: boolean;
 	/** What Instinct makes of a cursor that an earlier run saved. */
 	readonly oldCursors?: "refuses" | "starts over" | "says nothing";
 	readonly range?: Range;
@@ -97,7 +99,9 @@ async function sync(
 		let end = all.length;
 		if (typeof vars.cursor === "string") {
 			asked += 1;
-			end = Number(vars.cursor);
+			end = step.fromNewest
+				? all.length - Number(vars.cursor)
+				: Number(vars.cursor);
 			if (step.oldCursors !== undefined && !given.has(vars.cursor)) {
 				if (step.oldCursors === "refuses") return { json: {}, status: 400 };
 				if (step.oldCursors === "says nothing") {
@@ -107,7 +111,10 @@ async function sync(
 			}
 		}
 		const start = Math.max(0, end - WINDOW);
-		const cursor = start === 0 ? null : String(start);
+		const cursor =
+			start <= 0
+				? null
+				: String(step.fromNewest ? all.length - start : start);
 		if (cursor !== null) given.add(cursor);
 		return answer({
 			chatHistory: {
@@ -224,13 +231,16 @@ for (const host of KEEPING) {
 			user: "one",
 		};
 		const kept = nothing();
+		let syncs = 1;
 		const sent = await untilDone(host, account, kept, { windows: 3 }, (n) => {
+			syncs += 1;
 			account.chats.main.push(...events("m", 60 + n, 1));
 			if (n === 2) account.chats.other.push(...events("o", 33, 9));
 		});
 		assert.deepEqual(stored(kept), idsOf(account));
-		// An event in the oldest second of a small part can come with a newer one.
-		assert.ok(sent.length - new Set(sent).size <= 1, "read once, not again");
+		// A sync meets the oldest second of the one before it again: two events.
+		const again = sent.length - new Set(sent).size;
+		assert.ok(again <= 2 * syncs, `read once, not again: ${String(again)}`);
 		const quiet = await sync(host, account, kept, { windows: 3 });
 		assert.deepEqual([quiet.sent, quiet.asked], [[], 0]);
 	});
@@ -258,6 +268,17 @@ for (const host of KEEPING) {
 			assert.deepEqual(stored(kept), idsOf(account));
 		});
 	}
+
+	test(`${host.name}: events deleted between two syncs move the cursor, and no event is passed over`, async () => {
+		const account = { chats: { main: events("m", 0, 50) }, user: "one" };
+		const kept = nothing();
+		const step = { fromNewest: true, windows: 3 };
+		await sync(host, account, kept, step);
+		// Six read events go: a cursor that is a plain count now stands six lower.
+		account.chats.main.splice(40, 6);
+		await untilDone(host, account, kept, step);
+		for (const id of idsOf(account)) assert.ok(kept.rows.has(id), id);
+	});
 
 	test(`${host.name}: an Instinct that never honours a saved cursor is a gap, not "more to come"`, async () => {
 		const account = { chats: { main: events("m", 0, 50) }, user: "one" };

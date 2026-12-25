@@ -2059,7 +2059,8 @@ test("a chat history that brings one new event for ever ends the run at the limi
 	const state = chatEventsState(harness) as {
 		chats: { chats: Record<string, { resume?: string }> };
 	};
-	assert.equal(state.chats.chats[MAIN_CHAT]?.resume, "5000");
+	// The cursor of the last window read; the next run meets that window again.
+	assert.equal(state.chats.chats[MAIN_CHAT]?.resume, "4999");
 	assert.equal(historyCalls(source, MAIN_CHAT).length, 5_000);
 });
 
