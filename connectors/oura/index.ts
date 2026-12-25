@@ -1081,7 +1081,7 @@ export async function collectOura(
 	);
 	if (later)
 		await progress(
-			"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your whole Oura history.",
+			"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your Oura history again, from your start date if you set one.",
 		);
 
 	if (requested.has("sleep")) {

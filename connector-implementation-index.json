@@ -4450,7 +4450,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.39",
+				"version": "0.2.40",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -8673,7 +8673,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.17",
+				"version": "0.1.19",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9654,7 +9654,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.44",
+				"version": "0.2.46",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -10696,7 +10696,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16917,7 +16917,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.46",
+				"version": "0.6.48",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -20317,7 +20317,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.15",
+				"version": "0.1.17",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -21748,7 +21748,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -22086,7 +22086,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.69",
+				"version": "0.1.70",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -22825,7 +22825,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.18",
+				"version": "0.1.20",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -28939,7 +28939,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.46",
+				"version": "1.0.47",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29146,7 +29146,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.66",
+				"version": "0.1.68",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -30098,7 +30098,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -30285,7 +30285,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.47",
+				"version": "1.0.49",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -30511,7 +30511,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.41",
+				"version": "0.2.43",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -31188,7 +31188,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.45",
+				"version": "0.2.47",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -32407,7 +32407,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.62",
+				"version": "0.3.64",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -32771,7 +32771,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -33271,7 +33271,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.16",
+				"version": "0.1.18",
 				"display_name": "WHOOP (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -34391,7 +34391,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.46",
+				"version": "0.3.48",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",

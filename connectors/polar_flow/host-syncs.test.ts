@@ -102,16 +102,16 @@ for (const host of HOSTS) {
 			session(data, 1, "2025-02-03"),
 			session(data, 2, "2026-06-04"),
 		];
-		assertSyncs(
-			await runSyncs({
-				...plan(data),
-				host,
-				changes: {
-					2: () => data.training.push(session(data, 3, "2026-11-04")),
-				},
-			}),
-			knownOn(host),
-		);
+		const report = await runSyncs({
+			...plan(data),
+			host,
+			changes: {
+				2: () => data.training.push(session(data, 3, "2026-11-04")),
+			},
+		});
+		assertSyncs(report, knownOn(host));
+		// "stuck" would also hide a missing row, so count them.
+		assert.equal(report.syncs.at(-1)?.stored[STREAM], 3);
 	});
 
 	test(`training sessions of the last ten years, ${host.name}`, async () => {

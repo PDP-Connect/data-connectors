@@ -4501,14 +4501,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/oura/index.test.ts",
-			line: 1482,
+			line: 1479,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "each sync run resumes from the previous run's STATE, so the five runs must run in order",
 		},
 		{
 			path: "connectors/oura/index.test.ts",
-			line: 1609,
+			line: 1663,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic run starts from the position the host kept after the prior run.",

@@ -20,7 +20,6 @@ import type {
 	StartMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { ouraPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { collectOura } from "./index.ts";
@@ -124,7 +123,6 @@ function makeContext({
 	readonly records: Array<{ data: RecordData; stream: string }>;
 } {
 	const messages: EmittedMessage[] = [];
-	const watch = watchConnectorRun();
 	const records: Array<{ data: RecordData; stream: string }> = [];
 	const start: StartMessage = { type: "START", scope: { streams }, state };
 	return {
@@ -137,7 +135,6 @@ function makeContext({
 			credentials: { OURA_PERSONAL_ACCESS_TOKEN: "token-test" },
 			detailGaps: [],
 			emit: (msg) => {
-				watch(msg);
 				messages.push(msg);
 				return Promise.resolve();
 			},
@@ -1584,6 +1581,63 @@ test("reading days again never goes before the requested range", async () => {
 	assert.equal(later.start, "2026-07-20");
 });
 
+test("after an earlier or removed start date, the days it left out are read once", async () => {
+	const since = (day: string): readonly StreamScope[] => [
+		{ name: "activity", time_range: { since: day } },
+	];
+	const rows = [{ id: "new", day: "2026-08-03" }];
+	const saved = (run: Awaited<ReturnType<typeof syncActivity>>) => ({
+		activity: lastStateCursor(run.messages, "activity"),
+	});
+	const first = await syncActivity({}, rows, since("2026-08-01"));
+	assert.equal(first.start, "2026-08-01");
+	const earlier = await syncActivity(saved(first), rows, since("2026-02-01"));
+	assert.equal(earlier.start, "2026-02-01");
+	const removed = await syncActivity(saved(earlier), rows);
+	assert.equal(removed.start, "2015-01-01");
+	const next = await syncActivity(saved(removed), rows);
+	assert.equal(next.start, "2026-06-21", "only once");
+});
+
+test("a re-read that reaches its page budget is not started over", async () => {
+	const page = (day: string, next: string | null) => ({
+		data: [{ id: day, day }],
+		next_token: next,
+	});
+	async function sync(
+		state: Record<string, unknown>,
+		pages: OuraPageFixture[],
+	) {
+		const { ctx, messages } = makeContext({ state });
+		const requested = await withOuraPages(pages, async (urls) => {
+			await collectOura(ctx, { httpGovernor: unpacedGovernor(), maxPages: 2 });
+			return urls.map((url) => url.search);
+		});
+		return {
+			requested,
+			state: { activity: lastStateCursor(messages, "activity") },
+		};
+	}
+	// A sync with a start date left the days before it out.
+	const narrow = await syncActivity(
+		{},
+		[{ id: "new", day: "2026-08-03" }],
+		[{ name: "activity", time_range: { since: "2026-08-01" } }],
+	);
+	const stopped = await sync(
+		{ activity: lastStateCursor(narrow.messages, "activity") },
+		[page("2026-08-03", "b"), page("2026-08-02", "c")],
+	);
+	const resumed = await sync(stopped.state, [
+		page("2026-08-03", null),
+		page("2026-08-01", null),
+	]);
+	assert.equal(stopped.requested[0]?.includes("start_date=2015-01-01"), true);
+	assert.equal(resumed.requested[0]?.includes("start_date=2026-06-21"), true);
+	assert.equal(resumed.requested[1]?.includes("next_token=c"), true);
+	assert.deepEqual(resumed.state, { activity: { last_day: "2026-08-03" } });
+});
+
 /** Oura and the app together: rows from the start date on, saved only inside the asked range. */
 async function journey(
 	days: readonly string[],
@@ -1754,7 +1808,7 @@ test("a later sync says once that a full refresh reads older history", async () 
 		readiness: { last_day: "2026-08-03" },
 	};
 	assert.deepEqual(await shown(saved, "incremental"), [
-		"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your whole Oura history.",
+		"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your Oura history again, from your start date if you set one.",
 	]);
 	assert.deepEqual(await shown({}, "incremental"), []);
 	assert.deepEqual(await shown(saved, "full_refresh"), []);
