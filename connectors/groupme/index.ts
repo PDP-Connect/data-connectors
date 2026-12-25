@@ -115,6 +115,7 @@ export function __setZeroDelayHttpGovernorForTests(): void {
 		maxAttempts: 3,
 		profile: groupmePacingProfile(),
 		pacingInitialIntervalMs: 0,
+		sleep: () => Promise.resolve(),
 	});
 }
 
