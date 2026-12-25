@@ -81,7 +81,7 @@ function assertExactStreamWireShapes(messages, { keepsUncoveredStreams }) {
 	}
 }
 
-async function runCoverageOutcome(messages, { resultStreaming = true, streamRecords = true, keepsUncoveredStreams = true, ...hostOptions } = {}) {
+async function runCoverageOutcome(messages, { resultStreaming = true, streamRecords = true, emitRecord = true, keepsUncoveredStreams = true, ...hostOptions } = {}) {
 	await mkdir(root, { recursive: true });
 	const bundle = join(root, "outcome.js");
 	await buildPageshim({
@@ -92,7 +92,7 @@ async function runCoverageOutcome(messages, { resultStreaming = true, streamReco
 			PAGESHIM_FULL_INVENTORY_STREAMS: JSON.stringify(["conversations"]),
 			PAGESHIM_COVERAGE_MESSAGES: JSON.stringify(messages),
 			PAGESHIM_COVERAGE_THROW: "false",
-			PAGESHIM_COVERAGE_RECORD: "true",
+			PAGESHIM_COVERAGE_RECORD: String(emitRecord),
 			PAGESHIM_COVERAGE_STREAM: String(streamRecords),
 		},
 	});
@@ -141,9 +141,7 @@ for (const scopeMode of ["bounded", "resources", "unbounded"]) {
 		for (const id of collectedIds) storedIds.add(id);
 		assert.equal(storedIds.has("previously-saved"), !complete, "the host preserves unseen rows on a scoped run");
 		assert.equal(canReplace, complete);
-		assert.deepEqual(run.streamDone.wholeStreamEvidence, complete
-			? { [scope]: { state_stream: "conversations", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] } }
-			: {});
+		assert.deepEqual(run.streamDone.wholeStreamEvidence, {});
 	});
 }
 
@@ -1307,15 +1305,13 @@ for (const fullRefresh of [true, false]) {
 		assertExactStreamWireShapes(wireMessages, { keepsUncoveredStreams: true });
 		const done = run.streamDone;
 		assert.deepEqual([...done.covered].sort(), ["playlist_items", "watch_later"]);
-		assert.deepEqual(done.wholeStreamEvidence, {
-			"youtube.playlist_items": { state_stream: "playlist_items", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] },
-		});
+		assert.deepEqual(done.wholeStreamEvidence, {});
 		assert.deepEqual(JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_later"], "utf8")), { records: [] });
 		assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
 	});
 }
 
-test("a host that drops streams left out of covered gets no covered list, and keeps the evidence", { timeout: 60_000 }, async () => {
+test("a host that drops streams left out of covered gets neither a covered list nor populated inventory proof", { timeout: 60_000 }, async () => {
 	await mkdir(root, { recursive: true });
 	const bundle = join(root, "done-evidence-shipped-phone.js");
 	await buildPageshim({
@@ -1333,9 +1329,8 @@ test("a host that drops streams left out of covered gets no covered list, and ke
 	assertExactStreamWireShapes(wireMessages, { keepsUncoveredStreams: false });
 	const done = run.streamDone;
 	assert.equal(Object.hasOwn(done, "covered"), false, "covered is sent only to a host that keeps uncovered streams");
-	assert.deepEqual(done.wholeStreamEvidence, {
-		"youtube.playlist_items": { state_stream: "playlist_items", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] },
-	});
+	assert.deepEqual(done.wholeStreamEvidence, {});
+	assert.equal(JSON.parse(await readFile(run.streamScopeFiles["youtube.playlist_items"], "utf8")).records.length, 2);
 	assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
 });
 
@@ -1358,7 +1353,39 @@ for (const [label, messages, expected] of [
 		assertCleanRun(run);
 		assert.deepEqual(run.ret, { ok: true });
 		assert.deepEqual(run.streamDone.covered, expected);
-		assert.deepEqual(Object.keys(run.streamDone.wholeStreamEvidence), expected.map(stream => `chatgpt.${stream}`));
+		assert.deepEqual(run.streamDone.wholeStreamEvidence, {});
+	});
+}
+
+test("PageShim forwards only verified empty full-inventory proofs while both inventories stay covered", { timeout: 60_000 }, async () => {
+	const scope = "chatgpt.conversations";
+	for (const count of [1, 0]) {
+		const run = await runCoverageOutcome([{ ...completeConversations, considered: count, covered: count }], {
+			initialState: {}, emitRecord: count > 0,
+		});
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.deepEqual(run.streamDone.covered, ["conversations"]);
+		assert.deepEqual(run.streamDone.errors, []);
+		assert.equal(JSON.parse(await readFile(run.streamScopeFiles[scope], "utf8")).records.length, count);
+		assert.deepEqual(run.streamDone.wholeStreamEvidence, count === 0
+			? { [scope]: { state_stream: "conversations", considered: 0, covered: 0, required_keys: [], hydrated_keys: [] } }
+			: {});
+	}
+});
+
+for (const [label, messages, options, finishes] of [
+	["with a time range", [], { scopes: [{ name: "chatgpt.conversations", time_range: { since: "2026-01-01T00:00:00Z" } }] }, false],
+	["with a skipped part", [{ type: "SKIP_RESULT", stream: "conversations", reason: "page_unread" }], {}, true],
+]) {
+	test(`PageShim sends no proof for an empty list ${label}`, { timeout: 60_000 }, async () => {
+		const run = await runCoverageOutcome([{ ...completeConversations, considered: 0, covered: 0 }, ...messages], {
+			initialState: {}, emitRecord: false, ...options,
+		});
+		assertCleanRun(run);
+		// A run with nothing in its time range sends the host no result at all.
+		assert.equal(run.streamDone !== null, finishes);
+		assert.deepEqual(run.streamDone?.wholeStreamEvidence ?? {}, {});
 	});
 }
 
@@ -1424,7 +1451,7 @@ test("Claude request bookkeeping survives a collection skip without proving cove
 		assert.deepEqual(run.streamDone.covered, ["account_plan"]);
 		assert.deepEqual(Object.keys(run.streamScopeFiles), ["claude.account_plan"]);
 		assert.equal(run.streamDone.exportSummary.details.conversations, 0);
-		assert.deepEqual(Object.keys(run.streamDone.wholeStreamEvidence), ["claude.account_plan"]);
+		assert.deepEqual(run.streamDone.wholeStreamEvidence, {});
 		assert.equal(run.streamDone.errors[0].code, "export_rate_limited");
 		assert.equal(run.states[scope].synced_at, synced_at);
 		if (supportsStateArgument) {

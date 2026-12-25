@@ -43,7 +43,7 @@ function documentAt(href: string): vm.Context {
 
 // The bridge calls collectSpotifyMobileData makes, told apart by the code
 // they send to the page.
-type BridgeCall = "install" | "pump" | "read" | "dispose" | "probe";
+type BridgeCall = "install" | "pump" | "read" | "dispose" | "probe" | "mark";
 
 function bridgeCallOf(fn: string | ((arg: unknown) => unknown)): BridgeCall {
 	if (typeof fn === "string") return "install";
@@ -52,12 +52,15 @@ function bridgeCallOf(fn: string | ((arg: unknown) => unknown)): BridgeCall {
 	if (source.includes(".read(")) return "read";
 	if (source.includes(".dispose()")) return "dispose";
 	if (source.includes("readyState")) return "probe";
+	if (source.includes("__pdppSpotifyProbed")) return "mark";
 	throw new Error("unexpected bridge call: " + source);
 }
 
 type FakePageOptions = {
 	// The document that replaces the current one after the n-th install, if any.
 	afterInstall?: (installs: number) => vm.Context | null;
+	// The document that replaces the current one after the n-th mark check.
+	afterMark?: (checks: number) => vm.Context | null;
 	// The error the host raises for the n-th call of a kind, if any.
 	fail?: (call: BridgeCall, nth: number) => Error | undefined;
 };
@@ -70,7 +73,7 @@ function fakePage(first: vm.Context, options: FakePageOptions = {}) {
 	const state = {
 		installs: 0,
 		gotos: [] as string[],
-		calls: { install: 0, pump: 0, read: 0, dispose: 0, probe: 0 } as Record<BridgeCall, number>,
+		calls: { install: 0, pump: 0, read: 0, dispose: 0, probe: 0, mark: 0 } as Record<BridgeCall, number>,
 	};
 	const page = {
 		async evaluate(fn: string | ((arg: unknown) => unknown), arg?: unknown) {
@@ -85,6 +88,10 @@ function fakePage(first: vm.Context, options: FakePageOptions = {}) {
 			const value = await vm.runInContext(source, current);
 			if (call === "install") {
 				const next = options.afterInstall?.(state.installs);
+				if (next) current = next;
+			}
+			if (call === "mark") {
+				const next = options.afterMark?.(state.calls.mark);
 				if (next) current = next;
 			}
 			return value;
@@ -108,6 +115,28 @@ test("a job installed in a document that is then replaced is collected again on 
 		rejectsWith("synthetic_network_blocked"),
 	);
 	assert.equal(state.installs, 2);
+	assert.deepEqual(state.gotos, []);
+});
+
+// Right after a sign-in the player can take longer to load than the host's
+// fixed delay. The document the probe saw is then still live, with a network
+// that is already gone.
+test("collection waits until the document the sign-in probe saw is replaced", async () => {
+	const probed = documentAt(PLAYER);
+	vm.runInContext(
+		"__pdppSpotifyProbed = true;" +
+			"fetch = () => Promise.reject(new Error('Load failed'));",
+		probed,
+	);
+	const { page, state } = fakePage(probed, {
+		afterMark: (checks) => checks === 3 ? documentAt(PLAYER) : null,
+	});
+	await assert.rejects(
+		() => collectSpotifyMobileData(page, ["profile"]),
+		rejectsWith("synthetic_network_blocked"),
+	);
+	assert.equal(state.calls.mark, 4);
+	assert.equal(state.installs, 1);
 	assert.deepEqual(state.gotos, []);
 });
 

@@ -1125,6 +1125,12 @@ async function runOnPageShim(
 		isTombstone: undefined,
 		timeRangeFieldFor,
 	});
+	// No phone host can store a single delete. A connector asks isRecordSelected
+	// before it sends one; answering no makes it keep the entry and its id. A
+	// record that the connector's schema accepts is data, even with `deleted`.
+	const isDeleteMarker = (stream: string, data: Rec): boolean =>
+		data.deleted === true &&
+		connector.validateRecord?.(stream, data as never).ok === false;
 	const result = (
 		scopes: Record<string, unknown>,
 		resultErrors: ConnectorError[],
@@ -1168,7 +1174,8 @@ async function runOnPageShim(
 						})
 					: emit(msg),
 			emitRecord: emitRecord.emit,
-			isRecordSelected: emitRecord.isSelected,
+			isRecordSelected: (stream, data) =>
+				!isDeleteMarker(stream, data) && emitRecord.isSelected(stream, data),
 			page,
 			progress: (message: string) =>
 				shim.setProgress({
@@ -1246,7 +1253,10 @@ async function runOnPageShim(
 		const wholeStreamEvidence: Record<string, WholeStreamEvidence> =
 			Object.fromEntries(
 				Object.entries(evidence)
-					.filter(([stream]) => fullInventoryStreams === null || fullInventoryStreams.has(stream))
+					// Withhold populated inventory proof until a run names the account
+					// it read. Verified empty inventories still need their proof saved.
+					.filter(([stream, proof]) => proof.considered === 0 &&
+						(fullInventoryStreams === null || fullInventoryStreams.has(stream)))
 					.map(([stream, proof]) => [`${prefix}${stream}`, proof]),
 			);
 		const sendDone = (

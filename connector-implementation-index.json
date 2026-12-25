@@ -1189,7 +1189,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.11",
+				"version": "0.4.12",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -4175,7 +4175,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.25",
+				"version": "0.1.26",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4451,7 +4451,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.42",
+				"version": "0.2.43",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -6697,7 +6697,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.53",
+				"version": "0.3.54",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7798,7 +7798,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.40",
+				"version": "0.3.41",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -19985,7 +19985,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.61",
+				"version": "0.4.64",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20346,7 +20346,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -22120,7 +22120,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.72",
+				"version": "0.1.73",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -22861,7 +22861,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -28045,7 +28045,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.79",
+				"version": "0.1.82",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
