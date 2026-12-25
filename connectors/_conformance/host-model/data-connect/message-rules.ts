@@ -6,11 +6,11 @@
  * imports, the error class and the list of exports are ours.
  */
 
+import { validateRuntimeContinuationFact } from "@pdpp/connector-protocol/connector-runtime-protocol";
 import {
 	PERMANENT_DETAIL_GAP_REASON,
 	RETRYABLE_DETAIL_GAP_REASONS,
-	validateRuntimeContinuationFact,
-} from "@pdpp/connector-protocol/connector-runtime-protocol";
+} from "./gap-reasons.ts";
 import {
 	validateProgressAttachmentHydrationFailureOutcome,
 	validateProgressAttachmentHydrationFailureOutcomeSum,

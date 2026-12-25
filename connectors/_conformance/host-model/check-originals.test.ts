@@ -56,7 +56,7 @@ test("the copied file is the recorded original", () => {
 		originals: Array<{ copy?: string; parts?: object[]; sha256: string }>;
 	};
 	const copied = originals.filter((o) => o.copy);
-	assert.equal(copied.length, 4);
+	assert.equal(copied.length, 5);
 	for (const o of copied) {
 		const text = readFileSync(path.join(here, o.copy ?? ""), "utf8");
 		const below = text.split(/^\/\/ ---- Copied unchanged.*\n/m)[1];

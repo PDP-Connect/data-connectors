@@ -29,7 +29,7 @@ const report = (stream: string, parent: string, more: object = {}) => ({
 	...more,
 });
 const shown = (
-	message: { type: string },
+	message: { type: string; [field: string]: unknown },
 	asked = ["messages"],
 	parents: Record<string, string[]> = PARENTS,
 ): object[] => new RequestedStreamsOnly(asked, parents).shown(message);

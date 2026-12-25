@@ -21,6 +21,10 @@ import {
 	type ReportedOmission,
 	streamsCheckpointedBy,
 } from "./data-connect/checkpoint-commit-decision.ts";
+import {
+	PERMANENT_DETAIL_GAP_REASON,
+	RETRYABLE_DETAIL_GAP_REASONS,
+} from "./data-connect/gap-reasons.ts";
 import { CollectionOutcome } from "./phone-outcome.mjs";
 import { ServerMessages } from "./server-messages.ts";
 
@@ -100,14 +104,9 @@ const staged = (run: SyncRun): string[] => [
 	...new Set(ofType(run, "STATE").map((m) => m.stream)),
 ];
 
-/** The gap reasons the server accepts: `RETRYABLE_DETAIL_GAP_REASONS` and the permanent one. */
-const PERMANENT_GAP_REASON = "source_unrepresentable";
-const SERVER_GAP_REASONS: ReadonlySet<unknown> & ReadonlySet<string> = new Set([
-	"rate_limited",
-	"retry_exhausted",
-	"temporary_unavailable",
-	"upstream_pressure",
-	PERMANENT_GAP_REASON,
+const SERVER_GAP_REASONS: ReadonlySet<string> = new Set([
+	...RETRYABLE_DETAIL_GAP_REASONS,
+	PERMANENT_DETAIL_GAP_REASON,
 ]);
 
 type Loose = Record<string, unknown>;

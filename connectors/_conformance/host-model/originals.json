@@ -29,9 +29,14 @@
 			"host": "server",
 			"rule": "the reasons of an accepted gap",
 			"file": "packages/connector-protocol/src/connector-runtime-protocol.ts",
-			"first": "export const RETRYABLE_DETAIL_GAP_REASONS = [",
-			"last": "export const PERMANENT_DETAIL_GAP_REASON = \"source_unrepresentable\" as const;",
-			"sha256": "feab5c559ee4d7e221a3f5d6394f07364d372ad824197792fcf3e1b5933e0a02"
+			"parts": [
+				{
+					"first": "export const RETRYABLE_DETAIL_GAP_REASONS = [",
+					"last": "export const PERMANENT_DETAIL_GAP_REASON = \"source_unrepresentable\" as const;"
+				}
+			],
+			"copy": "data-connect/gap-reasons.ts",
+			"sha256": "9dc65699f4f1b4b4f00e7ab9621053f8f347d98cf50127f38e17f705a9c0e39d"
 		},
 		{
 			"host": "server",
