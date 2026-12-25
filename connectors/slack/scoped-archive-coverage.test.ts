@@ -47,6 +47,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { SLACK_API_STUB_ENV } from "./test-support.ts";
 
 const SLACK_ENTRYPOINT = connectorEntrypoint("slack");
 const SLACK_MANIFEST = manifestPath("slack");
@@ -194,6 +195,7 @@ test("scoped-archive fold across 2+ archives: each (state_stream, stream) DETAIL
 			cwd: PACKAGE_ROOT,
 			entrypoint: SLACK_ENTRYPOINT,
 			env: {
+				...SLACK_API_STUB_ENV,
 				PDPP_CONNECTOR_ARTIFACT_ROOT: artifactRoot,
 				PDPP_SLACK_SKIP_SLACKDUMP: "1",
 				SLACK_COOKIE: "xoxd-fake",

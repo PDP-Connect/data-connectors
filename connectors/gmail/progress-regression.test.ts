@@ -388,6 +388,7 @@ const progressOf = (r: RunResult) =>
 					{ through: number; coveredFrom: number; next: number }
 				>;
 				debt: { uid: number; streams: string[] }[];
+				tooLarge?: { uid: number; limit: number }[];
 			};
 		}
 	).progress;
@@ -1112,11 +1113,11 @@ test("attachments: an unresolved too_large part stays owed across runs, so no la
 			[],
 			"a quiet later run must not claim 0/0 over the owed part",
 		);
-		assert.ok(
-			progressOf({ state } as RunResult).debt.some(
-				(d) => d.uid === 10 && d.streams.includes("attachments"),
-			),
-			"the part is durable debt",
+		const waiting = progressOf({ state } as RunResult);
+		assert.deepEqual(
+			[waiting.debt, waiting.tooLarge],
+			[[], [{ uid: 10, limit: 10 }]],
+			"the message waits for a higher limit",
 		);
 		// Raising the cap lets the next retry resolve it.
 		delete process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES;
@@ -1679,19 +1680,20 @@ test("coverage: a UID that is both retry debt and catch-up counts once", async (
 
 for (const since of [undefined, JAN]) {
 	test(`scheduling: attachments held by a full debt list never hold messages history (since ${since ?? "none"})`, async () => {
-		// 201 attachments over the 25 MiB default cap stay owed; the debt list
-		// holds 200, so the attachments cursor stops at UID 200 for good.
-		const oversized = Array.from({ length: 201 }, (_, i) => {
+		// 1,201 attachments are over the 25 MiB default cap. The list of files
+		// over the limit holds 1,000 and the debt list 200, so the attachments
+		// cursor stops at UID 1200 for good.
+		const oversized = Array.from({ length: 1201 }, (_, i) => {
 			const row = attachmentMessage(i + 1);
 			const part = row.bodyStructure?.childNodes?.[1];
 			assert.ok(part);
 			part.size = 26 * 1024 * 1024;
 			return row;
 		});
-		// By run 3 the pages are disjoint: attachments 201..700, messages
-		// 1001..1500.
-		const wanted = message(1400);
-		const m = mailbox([...oversized, wanted], 2001, 202);
+		// By run 5 the pages are disjoint: attachments 1201..1700, messages
+		// 2001..2500.
+		const wanted = message(2400);
+		const m = mailbox([...oversized, wanted], 3001, 1202);
 		const scope = new Map<string, StreamRequest>(
 			(["messages", "attachments"] as const).map((name) => [
 				name,
@@ -1700,7 +1702,7 @@ for (const since of [undefined, JAN]) {
 		);
 		let state: Record<string, unknown> = {};
 		const written: unknown[] = [];
-		for (let i = 0; i < 4; i += 1) {
+		for (let i = 0; i < 6; i += 1) {
 			// With a since bound, the union of the two pages goes through the
 			// SEARCH prefilter as one UID set.
 			const r = await run(m, state, scope);
@@ -1714,12 +1716,12 @@ for (const since of [undefined, JAN]) {
 		).progress.streams;
 		assert.equal(
 			last.attachments?.through,
-			200,
+			1200,
 			"the attachments obligation stays",
 		);
 		assert.ok(
 			written.includes(wanted.emailId),
-			"messages history reaches UID 1400 anyway",
+			"messages history reaches UID 2400 anyway",
 		);
 	});
 }

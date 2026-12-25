@@ -50,6 +50,19 @@ export function hashId(s: string): string {
 		.slice(0, RECORD_ID_HASH_LENGTH);
 }
 
+/** The id of the record of a photo with this content. */
+export function photoIdForContent(contentSha256: string): string {
+	return hashId(`photo|${contentSha256}`);
+}
+
+/**
+ * The id that versions up to 0.1.39 gave the record of a file they did not
+ * read, made from its path and size. Only for deleting such a record.
+ */
+export function formerPhotoId(file: DiscoveredFile): string {
+	return hashId(JSON.stringify(["photo-path", file.path, file.sizeBytes]));
+}
+
 /** Detects MIME type by file extension. Case-insensitive. */
 export function detectMimeType(filename: string): string {
 	const ext = extname(filename).toLowerCase();
@@ -67,12 +80,8 @@ export function detectMimeType(filename: string): string {
  * different Photos.app exports, or a re-export of the same album) collapse
  * to the same record id and the same underlying blob, so re-running this
  * connector against overlapping exports does not create duplicate photo
- * records or duplicate blob uploads. When content bytes could not be read
- * at all (hydration_status is "failed" with no contentSha256), the id falls
- * back to a digest of the discovered path and size. This keeps distinct
- * files separate and ignores mtime; it cannot dedupe unreadable copies at
- * different paths. No raw path is written to the record. If path identity is
- * unavailable, surface the ambiguity with the filename-and-size fallback.
+ * records or duplicate blob uploads. A file whose content could not be read
+ * has no id and gets no record.
  *
  * No EXIF/XMP parsing is performed — taken_at, latitude, longitude,
  * camera_make, and camera_model are always null in this cut. See the header
@@ -87,14 +96,9 @@ export function detectMimeType(filename: string): string {
 export function buildPhotoRecord(
 	file: DiscoveredFile,
 	filename: string,
-	hydration: MediaHydrationResult,
+	hydration: MediaHydrationResult & { contentSha256: string },
 ): PhotoRecordOut {
 	const contentSha256 = hydration.blobRef?.sha256 ?? hydration.contentSha256;
-	const id = contentSha256
-		? hashId(`photo|${contentSha256}`)
-		: file.path
-			? hashId(JSON.stringify(["photo-path", file.path, file.sizeBytes]))
-			: hashId(`photo|${filename}|${file.sizeBytes}`);
 	return {
 		blob_ref: hydration.blobRef,
 		camera_make: null,
@@ -103,12 +107,9 @@ export function buildPhotoRecord(
 		content_type: detectMimeType(filename),
 		file_modified_at: file.mtimeIso,
 		filename,
-		hydration_error:
-			!contentSha256 && !file.path
-				? "unreadable_original_identity_unavailable"
-				: hydration.hydrationError,
+		hydration_error: hydration.hydrationError,
 		hydration_status: hydration.hydrationStatus,
-		id,
+		id: photoIdForContent(contentSha256),
 		latitude: null,
 		longitude: null,
 		size_bytes: hydration.blobRef?.size_bytes ?? hydration.sizeBytes,

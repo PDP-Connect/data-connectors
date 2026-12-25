@@ -112,6 +112,19 @@ test("payloadOutputPreview: object output is JSON-stringified", () => {
 	assert.deepEqual(result, { preview: '{"a":1}', binaryReason: null });
 });
 
+test("payloadOutputPreview: terminal output with colour codes keeps its text", () => {
+	const text = "\u001b[31mfailed\u001b[0m 3 tests";
+	const kept = { preview: "[31mfailed[0m 3 tests", binaryReason: null };
+	assert.deepEqual(payloadOutputPreview(text), kept);
+	assert.deepEqual(payloadOutputPreview([{ type: "input_text", text }]), kept);
+});
+
+test("payloadOutputPreview: a list with U+0000 stays without a preview", () => {
+	const result = payloadOutputPreview([{ type: "input_text", text: "ELF\u0000" }]);
+	assert.equal(result.preview, null);
+	assert(result.binaryReason?.includes("U+0000"));
+});
+
 // ─── epochToIso ──────────────────────────────────────────────────────────
 
 test("epochToIso: positive epoch seconds → ISO string", () => {

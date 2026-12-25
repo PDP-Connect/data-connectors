@@ -36,18 +36,20 @@
  * own cursor fails to advance, repeats one already used this walk, or
  * violates the endpoint's documented ordering, which correctly withholds
  * STATE for the boundary that walk never proved. A cold start (no persisted
- * cursor for a group) or an explicit `START.collection_mode ===
+ * cursor for a group), an earlier start date, or an explicit `START.collection_mode ===
  * "full_refresh"` (surfaced as `CollectContext.collectionMode`) walks
  * BACKWARD via `before_id` to the natural end instead — same no-ceiling,
  * same typed-failure-on-non-progress discipline — and rebuilds the forward
  * cursor from what that full walk observed, so the next ordinary run
- * resumes forward-incrementally again. See `GroupMessageCursors`'s doc
+ * resumes forward-incrementally again. That backward read of old messages
+ * runs after the new messages of every group, and may stop at any page:
+ * `state.group_messages.history_left` holds where each group goes on. See `GroupMessageCursors`'s doc
  * comment for why this replaced two earlier, rejected designs (a
- * timestamp-plus-overlap window, then a backward-anchor-search). Old-message
- * mutable-field repair (e.g. a like added to a message from months ago) is
- * NOT automatic under ordinary incremental resume — see the design note at
- * the bottom of this file for the honest accounting of that gap and what a
- * generic fix would require. direct_chat_messages has NO documented
+ * timestamp-plus-overlap window, then a backward-anchor-search). After the
+ * forward walk, `rereadRecentGroupMessages` reads the 100 messages before the
+ * new ones again, so likes and edits on recent messages arrive. A like on an
+ * older message needs a full refresh — see the design note at the bottom of
+ * this file. direct_chat_messages has NO documented
  * ordering guarantee (the current GroupMe docs omit the direct-message index
  * contract), so it deliberately walks every chat to its natural
  * end every run — an honest full scan, not a pretend incremental walk — but
@@ -66,6 +68,7 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	buildDetailCoverageMessage,
+	buildDetailGap,
 	buildFullScanCoverageMessage,
 	type CollectContext,
 	createConnectorFailure,
@@ -82,6 +85,10 @@ import {
 	type ReferenceBlobRef,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import {
+	planRead,
+	type ReadSince,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
 import { validateRecord } from "./schemas.ts";
 
 let httpGovernor = createConnectorHttpGovernor({
@@ -108,6 +115,7 @@ export function __setZeroDelayHttpGovernorForTests(): void {
 		maxAttempts: 3,
 		profile: groupmePacingProfile(),
 		pacingInitialIntervalMs: 0,
+		sleep: () => Promise.resolve(),
 	});
 }
 
@@ -184,7 +192,10 @@ interface GroupMeAttachment {
 	lng?: string | null;
 	name?: string | null;
 	picture_url?: string | null;
-	type: "image" | "file" | "location" | "emoji";
+	/** On a `reply`: the message it answers, and the first one of that chain. */
+	base_reply_id?: string | null;
+	reply_id?: string | null;
+	type: "image" | "file" | "location" | "emoji" | "reply";
 	url?: string | null;
 }
 
@@ -324,7 +335,7 @@ async function readAttachmentBody(
 	res: Response,
 	recordKey: string,
 	maxBytes = BLOB_MAX_BYTES,
-): Promise<{ buffer: Buffer; size: number } | null> {
+): Promise<{ buffer: Buffer; size: number } | "too_large" | null> {
 	const chunks: Buffer[] = [];
 	let totalBytes = 0;
 
@@ -348,7 +359,7 @@ async function readAttachmentBody(
 			console.warn(
 				`groupme: attachment streaming exceeded limit (${recordKey}): ${totalBytes} > ${maxBytes}`,
 			);
-			return null;
+			return "too_large";
 		}
 
 		chunks.push(Buffer.from(value));
@@ -381,7 +392,14 @@ export type AttachmentFetchOutcome =
 			blob: { buffer: Buffer; contentType: string | null; size: number };
 	  }
 	| { kind: "failed"; reason: string }
-	| { kind: "unavailable"; reason: "provider_object_unavailable" };
+	| { kind: "unavailable"; reason: AttachmentUnavailableReason };
+
+/** Causes that another try cannot change. */
+type AttachmentUnavailableReason =
+	| "attachment_link_missing"
+	| "attachment_too_large"
+	| "attachment_url_invalid"
+	| "provider_object_unavailable";
 
 const GROUPME_PROVIDER_ERROR_MAX_BYTES = 16 * 1024;
 const DECIMAL_HEADER_RE = /^\d+$/;
@@ -511,7 +529,11 @@ async function readTerminalProviderErrorCode(
 		"provider-error",
 		GROUPME_PROVIDER_ERROR_MAX_BYTES,
 	);
-	if (!body || (declaredLength !== null && body.size !== declaredLength)) {
+	if (
+		!body ||
+		body === "too_large" ||
+		(declaredLength !== null && body.size !== declaredLength)
+	) {
 		return null;
 	}
 	return parseTerminalProviderErrorCode(body.buffer.toString("utf8").trim());
@@ -559,9 +581,11 @@ function canonicalAttachmentFetchUrl(urlString: string): string {
 }
 
 /**
- * Preserve the distinction between a provider object that no longer exists
- * and a fetch that may succeed later. GroupMe's public CDN returns 403/404 for
- * unavailable objects; every other failure remains retryable/unproven.
+ * Preserve the distinction between a picture that can never be saved and a
+ * fetch that may succeed later. Final: GroupMe's public CDN answers 403/404
+ * with its terminal error code, the file is over the size limit, or the link
+ * does not point to GroupMe's picture host. Every other failure stays
+ * retryable/unproven.
  */
 export async function fetchAttachmentBlobOutcome(
 	urlString: string,
@@ -574,7 +598,7 @@ export async function fetchAttachmentBlobOutcome(
 		console.warn(
 			`groupme: attachment validation failed (${recordKey}): ${validation.reason}`,
 		);
-		return { kind: "failed", reason: "attachment_url_invalid" };
+		return { kind: "unavailable", reason: "attachment_url_invalid" };
 	}
 
 	const controller = new AbortController();
@@ -590,23 +614,18 @@ export async function fetchAttachmentBlobOutcome(
 			return classifyAttachmentHttpFailure(res, recordKey);
 		}
 
-		// Validate Content-Length header exists and is within bounds
+		// The header is optional: readAttachmentBody enforces the size limit on
+		// the bytes themselves. A header that is there must be right.
 		const contentLengthHeader = res.headers.get("content-length");
-		if (!contentLengthHeader) {
-			// eslint-disable-next-line no-console
-			console.warn(`groupme: attachment missing content-length (${recordKey})`);
-			return { kind: "failed", reason: "attachment_content_length_missing" };
-		}
-
-		if (!DECIMAL_HEADER_RE.test(contentLengthHeader)) {
-			// eslint-disable-next-line no-console
-			console.warn(
-				`groupme: attachment invalid content-length (${recordKey}): ${contentLengthHeader}`,
-			);
-			return { kind: "failed", reason: "attachment_content_length_invalid" };
-		}
-		const contentLength = Number(contentLengthHeader);
-		if (!Number.isSafeInteger(contentLength)) {
+		const contentLength =
+			contentLengthHeader === null ? null : Number(contentLengthHeader);
+		if (
+			contentLengthHeader !== null &&
+			!(
+				DECIMAL_HEADER_RE.test(contentLengthHeader) &&
+				Number.isSafeInteger(contentLength)
+			)
+		) {
 			// eslint-disable-next-line no-console
 			console.warn(
 				`groupme: attachment invalid content-length (${recordKey}): ${contentLengthHeader}`,
@@ -614,19 +633,22 @@ export async function fetchAttachmentBlobOutcome(
 			return { kind: "failed", reason: "attachment_content_length_invalid" };
 		}
 
-		if (contentLength > BLOB_MAX_BYTES) {
+		if (contentLength !== null && contentLength > BLOB_MAX_BYTES) {
 			// eslint-disable-next-line no-console
 			console.warn(
 				`groupme: attachment exceeds size limit (${recordKey}): ${contentLength} > ${BLOB_MAX_BYTES}`,
 			);
-			return { kind: "failed", reason: "attachment_too_large" };
+			return { kind: "unavailable", reason: "attachment_too_large" };
 		}
 
 		const body = await readAttachmentBody(res, recordKey);
 		if (!body) {
 			return { kind: "failed", reason: "attachment_body_unreadable" };
 		}
-		if (body.size !== contentLength) {
+		if (body === "too_large") {
+			return { kind: "unavailable", reason: "attachment_too_large" };
+		}
+		if (contentLength !== null && body.size !== contentLength) {
 			// eslint-disable-next-line no-console
 			console.warn(
 				`groupme: attachment content-length mismatch (${recordKey}): ${body.size} != ${contentLength}`,
@@ -678,15 +700,34 @@ export function convertOptionalTimestamp(
 }
 
 interface NormalizedAttachment {
+	base_reply_id?: string;
 	blob_id?: string | null;
+	file_id?: string;
 	lat?: number | null;
 	lng?: number | null;
 	name: string | null;
-	type: "image" | "file" | "location" | "emoji";
+	reply_id?: string;
+	type: GroupMeAttachment["type"];
 	url: string | null;
 }
 
-type AttachmentRecordEmitter = (data: RecordData) => Promise<void>;
+/** Whether an attachment is a picture or file whose bytes belong in storage. */
+function isSavable(att: Pick<GroupMeAttachment, "type">): boolean {
+	return att.type === "image" || att.type === "file";
+}
+
+/** Where GroupMe serves one group message again: next to its neighbour. */
+interface MessagePlace {
+	after_id?: string;
+	before_id?: string;
+	group_id: string;
+	message_id: string;
+}
+
+type AttachmentRecordEmitter = (
+	data: RecordData,
+	place?: MessagePlace,
+) => Promise<void>;
 
 export function attachmentContentType(att: GroupMeAttachment): string {
 	return att.type === "image" ? "image/jpeg" : "application/octet-stream";
@@ -728,10 +769,12 @@ export async function normalizeOneAttachment(
 		...(att.lat && att.lng
 			? { lat: Number.parseFloat(att.lat), lng: Number.parseFloat(att.lng) }
 			: {}),
+		...(att.file_id ? { file_id: att.file_id } : {}),
+		...(att.reply_id ? { reply_id: att.reply_id } : {}),
+		...(att.base_reply_id ? { base_reply_id: att.base_reply_id } : {}),
 	};
 
-	// Attempt blob hydration for images/files with URLs
-	if (!(url && (att.type === "image" || att.type === "file"))) {
+	if (!isSavable(att)) {
 		return normalized;
 	}
 
@@ -741,7 +784,14 @@ export async function normalizeOneAttachment(
 	let hydrationStatus: HydrationStatus = "deferred";
 	let hydrationError: string | null = null;
 
-	if (uploader) {
+	if (!url) {
+		// GroupMe named a file but gave no link to it. Say so instead of
+		// dropping it: there is nothing to download now or on another try.
+		({ hydrationError, hydrationStatus } = applyBlobUploadResult({
+			kind: "unavailable",
+			reason: "attachment_link_missing",
+		}));
+	} else if (uploader) {
 		try {
 			const uploadResult = await uploader(url, contentType, recordId);
 			// Keep the exported normalization seam compatible with callers that
@@ -1101,7 +1151,7 @@ async function toDirectChatMessageRecord(
 type BlobHydrationOutcome =
 	| { kind: "failed"; reason: string }
 	| { kind: "hydrated"; blobRef: ReferenceBlobRef }
-	| { kind: "unavailable"; reason: "provider_object_unavailable" };
+	| { kind: "unavailable"; reason: AttachmentUnavailableReason };
 type BlobUploader = (
 	url: string,
 	mimeType: string,
@@ -1278,6 +1328,8 @@ interface PerConversationWalkResult {
 	 *  don't track a cursor (direct chat messages, which have no documented
 	 *  ordering to license one). */
 	newestMessageId: string | undefined;
+	/** The first new message of a forward walk: older messages are before it. */
+	firstNewMessageId?: string | undefined;
 	totalSeen: number;
 	/**
 	 * True when this walk RAN OUT OF SERVABLE HISTORY before reaching the
@@ -1467,27 +1519,254 @@ export function decodeGroupMessageCursors(
 	return out;
 }
 
-/** Emit every in-scope group message through the fingerprint cursor. Shared
- *  by both the forward (`after_id`) and backward (`before_id`) walks. */
+/** A group whose older messages are still to be read, wholly or in part. */
+export interface HistoryLeft {
+	/** Go on with the messages before this one; absent: from the newest. */
+	before_id?: string;
+	/**
+	 * Also send the messages that are remembered as sent. An older version
+	 * remembered messages that a later start date had held back, so its list
+	 * cannot be trusted.
+	 */
+	send_again?: true;
+}
+
+/** Decode `state.group_messages.history_left`; any other shape is empty. */
+export function decodeHistoryLeft(
+	priorState: unknown,
+): Record<string, HistoryLeft> {
+	const raw = (priorState as { history_left?: unknown } | null | undefined)
+		?.history_left;
+	const out: Record<string, HistoryLeft> = {};
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		return out;
+	}
+	for (const [groupId, value] of Object.entries(raw)) {
+		const left = value as { before_id?: unknown; send_again?: unknown } | null;
+		out[groupId] = {
+			...(typeof left?.before_id === "string"
+				? { before_id: left.before_id }
+				: {}),
+			...(left?.send_again === true ? { send_again: true } : {}),
+		};
+	}
+	return out;
+}
+
+/** Every group's older messages are due again, from the newest one back. */
+function allHistoryLeft(
+	groupIds: Iterable<string>,
+	prior: Record<string, HistoryLeft>,
+	sendAgain: boolean,
+): Record<string, HistoryLeft> {
+	return Object.fromEntries(
+		[...groupIds].map((groupId) => [
+			groupId,
+			sendAgain || prior[groupId]?.send_again ? { send_again: true } : {},
+		]),
+	);
+}
+
+/**
+ * Which picture or file each attachment was saved as: attachment record id to
+ * blob id, or `null` when nothing was saved. A re-read message is rebuilt from
+ * this, so its pictures are neither downloaded again nor lost. `next` holds
+ * only what this run read, which keeps the state as small as the re-read.
+ */
+export interface SavedAttachments {
+	next: Record<string, string | null>;
+	prior: Record<string, string | null>;
+}
+
+/** Decode `state.group_messages.saved_attachments`; any other shape is empty. */
+export function openSavedAttachments(priorState?: unknown): SavedAttachments {
+	const raw = (priorState as { saved_attachments?: unknown } | null | undefined)
+		?.saved_attachments;
+	const entries =
+		raw && typeof raw === "object" && !Array.isArray(raw)
+			? Object.entries(raw).filter(
+					([, blobId]) => blobId === null || typeof blobId === "string",
+				)
+			: [];
+	return { next: {}, prior: Object.fromEntries(entries) };
+}
+
+/** The savable attachments of one message record, with their record ids. */
+function savableAttachments(
+	record: RecordData,
+): { attachment: NormalizedAttachment; id: string }[] {
+	return (record.attachments as NormalizedAttachment[])
+		.map((attachment, index) => ({
+			attachment,
+			id: attachmentRecordId(String(record.id), index, attachment.url),
+		}))
+		.filter(({ attachment }) => isSavable(attachment));
+}
+
+/**
+ * What a page read does with messages that are remembered as sent:
+ * - `changed`: send them when they differ;
+ * - `missing`: pass over them, so their pictures are not downloaded again;
+ * - `again`: send them once more.
+ */
+type StoredMessages = "again" | "changed" | "missing";
+
+/** Emit the in-scope group messages of one page through the fingerprint
+ *  cursor. Shared by both the forward (`after_id`) and backward (`before_id`)
+ *  walks; `edge` is what the page was asked for. */
 async function emitInScopeGroupMessages(
-	inScope: readonly GroupMeMessage[],
+	messages: readonly GroupMeMessage[],
 	groupId: string,
+	edge: { after_id: string } | { before_id: string | undefined },
+	stored: StoredMessages,
 	cursor: ReturnType<typeof openFingerprintCursor>,
 	uploader: BlobUploader | undefined,
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+	sinceEpochSeconds: number | null,
+	saved: SavedAttachments,
 ): Promise<void> {
-	for (const msg of inScope) {
+	for (const [index, msg] of messages.entries()) {
+		if (sinceEpochSeconds !== null && msg.created_at < sinceEpochSeconds) {
+			continue;
+		}
+		const isStored =
+			stored !== "changed" && cursor.priorFingerprint(msg.id) !== undefined;
+		if (isStored && stored === "missing") {
+			continue;
+		}
+		const files: RecordData[] = [];
 		const record = await toGroupMessageRecord(
 			msg,
 			groupId,
 			uploader,
-			emitAttachmentRecord,
+			(file) => {
+				files.push(file);
+				return Promise.resolve();
+			},
 		);
-		if (cursor.shouldEmit(record)) {
+		if (isStored && files.some((f) => f.hydration_status !== "hydrated")) {
+			// It may be stored with its picture, and GroupMe does not give that
+			// picture now. Sending the message without it would erase it.
+			continue;
+		}
+		const neighbour = messages[index - 1]?.id;
+		const place: MessagePlace = {
+			group_id: groupId,
+			message_id: msg.id,
+			...("after_id" in edge
+				? { after_id: neighbour ?? edge.after_id }
+				: beforeMessage(neighbour ?? edge.before_id)),
+		};
+		for (const file of files) {
+			await emitAttachmentRecord?.(file, place);
+		}
+		for (const { attachment, id } of savableAttachments(record)) {
+			saved.next[id] = attachment.blob_id ?? null;
+		}
+		if (cursor.shouldEmit(record) || isStored) {
 			await emitRecord("group_messages", record);
 		}
 	}
+}
+
+/** The page of messages before this one, or the newest page without one. */
+function beforeMessage(id: string | undefined): { before_id?: string } {
+	return id === undefined ? {} : { before_id: id };
+}
+
+/**
+ * Read the 100 messages before the new ones once more and emit those that
+ * changed. The forward walk never sees a stored message again, but people
+ * like a message after it was posted. One page per group and run; a like on an
+ * older message needs a full refresh. Returns the number of messages read.
+ *
+ * The new messages are already read by then, so a page that fails is only
+ * reported: the run goes on, and the next one reads this window again.
+ */
+async function rereadRecentGroupMessages(
+	token: string,
+	groupId: string,
+	firstNewMessageId: string | undefined,
+	cursor: ReturnType<typeof openFingerprintCursor>,
+	progressWithSignals: ProgressFn,
+	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+	sinceEpochSeconds: number | null,
+	saved: SavedAttachments,
+	includeUnseen: boolean,
+	uploader: BlobUploader | undefined,
+	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
+): Promise<number> {
+	let resp: GroupMessagesResponse;
+	try {
+		resp = await fetchMessagesPage(token, groupId, {
+			limit: PAGE_SIZE,
+			...(firstNewMessageId ? { before_id: firstNewMessageId } : {}),
+		});
+	} catch (error) {
+		connectorDiagnostic("groupme", "reread_failed", {
+			group_id: groupId,
+			message: error instanceof Error ? error.message : String(error),
+		});
+		await progressWithSignals(
+			"Could not check one group's recent messages for new likes. The next sync checks them again",
+			{ stream: "group_messages", phase: "reread_failed" },
+		);
+		// Which of these belong to this group is not known, so keep them all.
+		saved.next = { ...saved.prior, ...saved.next };
+		return 0;
+	}
+	const { inScope } = applySinceBoundToPage(
+		resp.messages || [],
+		sinceEpochSeconds,
+	);
+	// A message can appear behind the forward cursor after the history walk
+	// finished. Recover unseen rows in this observed window using the same
+	// attachment-aware emitter; an active history walk owns those rows instead.
+	if (includeUnseen) {
+		await emitInScopeGroupMessages(
+			resp.messages || [],
+			groupId,
+			{ before_id: firstNewMessageId },
+			"missing",
+			cursor,
+			uploader,
+			emitAttachmentRecord,
+			emitRecord,
+			sinceEpochSeconds,
+			saved,
+		);
+	}
+	for (const msg of inScope) {
+		if (cursor.priorFingerprint(msg.id) === undefined) {
+			// Never sent: the read of older messages sends it, with its pictures.
+			continue;
+		}
+		const record = await toGroupMessageRecord(
+			msg,
+			groupId,
+			undefined,
+			undefined,
+		);
+		const attachments = savableAttachments(record);
+		if (attachments.some(({ id }) => saved.prior[id] === undefined)) {
+			// Stored before saved pictures were remembered. Sending the message
+			// without its blob id would erase the stored one, so leave it.
+			continue;
+		}
+		for (const { attachment, id } of attachments) {
+			const blobId = saved.prior[id] ?? null;
+			saved.next[id] = blobId;
+			if (blobId !== null) {
+				attachment.blob_id = blobId;
+			}
+		}
+		// Without its list of likes, the record would blank the stored count.
+		if (Array.isArray(msg.favorited_by) && cursor.shouldEmit(record)) {
+			await emitRecord("group_messages", record);
+		}
+	}
+	return inScope.length;
 }
 
 /**
@@ -1531,10 +1810,13 @@ async function collectGroupMessagesForwardFromCursor(
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
 	progressWithSignals: ProgressFn,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+	sinceEpochSeconds: number | null,
+	saved: SavedAttachments,
 ): Promise<PerConversationWalkResult> {
 	let afterId = startAfterId;
 	let totalSeen = 0;
 	let newestMessageId: string | undefined;
+	let firstNewMessageId: string | undefined;
 	let isFirstFetch = true;
 	const usedCursors = new Set<string>([startAfterId]);
 
@@ -1591,7 +1873,12 @@ async function collectGroupMessagesForwardFromCursor(
 			// coherent shape of an up-to-date incremental walk — applying the
 			// backward walk's predicate here would flag every healthy incremental
 			// run as unproven.
-			return { totalSeen, newestMessageId, unprovenBoundary: false };
+			return {
+				totalSeen,
+				newestMessageId,
+				firstNewMessageId,
+				unprovenBoundary: false,
+			};
 		}
 		if (!isAscendingByCreatedAt(messages)) {
 			// The provider violated its own documented ordering contract for this
@@ -1612,15 +1899,25 @@ async function collectGroupMessagesForwardFromCursor(
 		await emitInScopeGroupMessages(
 			messages,
 			group.id,
+			{ after_id: afterId },
+			"changed",
 			cursor,
 			uploader,
 			emitAttachmentRecord,
 			emitRecord,
+			sinceEpochSeconds,
+			saved,
 		);
+		firstNewMessageId ??= messages[0]?.id;
 		newestMessageId = messages.at(-1)?.id ?? newestMessageId;
 
 		if (messages.length < PAGE_SIZE) {
-			return { totalSeen, newestMessageId, unprovenBoundary: false };
+			return {
+				totalSeen,
+				newestMessageId,
+				firstNewMessageId,
+				unprovenBoundary: false,
+			};
 		}
 
 		const nextAfterId = messages.at(-1)?.id;
@@ -1658,7 +1955,9 @@ function backwardPageReachedNaturalEnd(
 /**
  * Backward-walks one group's ENTIRE message history via `before_id`, to the
  * natural end — used for a cold start (no persisted cursor) or an explicit
- * `full_refresh` run. No page-count ceiling: the only exits are the natural
+ * `full_refresh` run. It goes on from `walk.left` and notes every finished page
+ * there, so what was read stays read when a later page fails or `stopAt` is
+ * reached. No page-count ceiling: the only exits are the natural
  * short/empty-page boundary or `NonProgressError` on a page that fails the
  * documented-descending check or whose trailing cursor repeats one already
  * used this walk. `applySinceBoundToPage` still layers an independent,
@@ -1670,29 +1969,31 @@ function backwardPageReachedNaturalEnd(
 async function collectGroupMessagesBackwardToNaturalEnd(
 	token: string,
 	group: GroupMeGroup,
+	walk: GroupHistoryWalk,
+	stored: StoredMessages,
+	stopAt: number,
 	cursor: ReturnType<typeof openFingerprintCursor>,
 	uploader: BlobUploader | undefined,
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
 	progressWithSignals: ProgressFn,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null,
-): Promise<PerConversationWalkResult> {
-	let beforeId: string | undefined;
-	let totalSeen = 0;
-	let newestMessageId: string | undefined;
+	saved: SavedAttachments,
+): Promise<void> {
 	const usedCursors = new Set<string>();
 
-	for (;;) {
+	while (Date.now() < stopAt) {
+		const beforeId = walk.left.before_id;
 		await progressWithSignals("Fetching group messages", {
 			stream: "group_messages",
 			phase: "fetch",
-			...(beforeId ? { before_id: beforeId } : {}),
-			total_seen: totalSeen,
+			...beforeMessage(beforeId),
+			total_seen: walk.totalSeen,
 		});
 
 		const resp = await fetchMessagesPage(token, group.id, {
 			limit: PAGE_SIZE,
-			...(beforeId ? { before_id: beforeId } : {}),
+			...beforeMessage(beforeId),
 		});
 
 		const messages = resp.messages || [];
@@ -1703,15 +2004,9 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 			// total proves nothing (see `pageEndedShortOfProviderCount`), so the
 			// boundary is reported as unproven instead of silently passing for
 			// complete.
-			return {
-				totalSeen,
-				newestMessageId,
-				unprovenBoundary: pageEndedShortOfProviderCount(resp),
-			};
-		}
-
-		if (newestMessageId === undefined) {
-			newestMessageId = messages[0]?.id;
+			walk.unprovenBoundary = pageEndedShortOfProviderCount(resp);
+			walk.finished = true;
+			return;
 		}
 
 		// GroupMe's docs guarantee GET /groups/:id/messages with `before_id` is
@@ -1733,22 +2028,29 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 			messages,
 			sinceEpochSeconds,
 		);
-		totalSeen += inScope.length;
+		walk.totalSeen += inScope.length;
 		await progressWithSignals("Fetched group messages page", {
 			stream: "group_messages",
 			phase: "page",
 			item_count: inScope.length,
-			total_seen: totalSeen,
+			total_seen: walk.totalSeen,
 		});
 
 		await emitInScopeGroupMessages(
-			inScope,
+			messages,
 			group.id,
+			{ before_id: beforeId },
+			stored,
 			cursor,
 			uploader,
 			emitAttachmentRecord,
 			emitRecord,
+			sinceEpochSeconds,
+			saved,
 		);
+		if (beforeId === undefined) {
+			walk.newestMessageId = messages[0]?.id;
+		}
 
 		if (
 			backwardPageReachedNaturalEnd(
@@ -1761,7 +2063,8 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 			// A natural end reached on a page that DID serve messages: the
 			// provider gave content right up to the boundary, so the boundary is
 			// proven in the ordinary way.
-			return { totalSeen, newestMessageId, unprovenBoundary: false };
+			walk.finished = true;
+			return;
 		}
 
 		const nextBeforeId = messages.at(-1)?.id;
@@ -1769,8 +2072,18 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 			throw new NonProgressError(group.id, "backward", beforeId ?? "(start)");
 		}
 		usedCursors.add(nextBeforeId);
-		beforeId = nextBeforeId;
+		walk.left.before_id = nextBeforeId;
 	}
+}
+
+/** The read of one group's older messages, kept up to date page by page. */
+interface GroupHistoryWalk {
+	finished: boolean;
+	left: HistoryLeft;
+	/** Set once the newest page was read: the next run's position. */
+	newestMessageId?: string | undefined;
+	totalSeen: number;
+	unprovenBoundary: boolean;
 }
 
 /**
@@ -1802,19 +2115,20 @@ export interface CollectionOutcome {
  * `hydrationStatus` then places it in exactly one outcome bucket:
  *   - `hydrated` -> `hydratedKeys` (the numerator: blob bytes actually
  *     committed to storage).
- *   - `unavailable` -> `unavailableKeys`: the public provider CDN returned a
- *     bounded, recognized terminal-object error. Metadata stays retained and
- *     the key is reported as an explicit optional skip.
- *   - `deferred` or `failed` -> neither bucket. Missing runtime support,
- *     validation failures, transient HTTP failures, and upload failures stay
- *     uncovered because another run may still acquire the bytes.
+ *   - `unavailable` -> `unavailableKeys`: another try cannot save it (see
+ *     `AttachmentUnavailableReason`). Metadata stays retained.
+ *   - `failed` -> `failedKeys`: another run may still acquire the bytes.
+ *   - `deferred` -> no other bucket: this runtime cannot save files.
  *
- * A `failed` hydration remains uncovered. Its parent-bound DETAIL_COVERAGE
- * report then withholds that parent's cursor, so the next run re-enumerates the
- * owning message and retries the provider URL without persisting that URL in
- * durable control-plane metadata. A missing uploader is handled the same way.
+ * The runtime does not save a parent's position while a required key is
+ * neither hydrated nor noted as a gap. So a file that can never be saved is
+ * counted but not required: one deleted picture must not make every sync read
+ * the whole history again. A `failed` file of a group message is noted as a gap
+ * and tried again by itself (`retryFailedFiles`). Direct messages are all read
+ * at every sync, so their `failed` files need no gap.
  */
 export interface AttachmentDetailCoverage {
+	failedKeys: string[];
 	hydratedKeys: string[];
 	requiredKeys: string[];
 	unavailableKeys: string[];
@@ -1824,7 +2138,12 @@ type AttachmentParentStream = "direct_chat_messages" | "group_messages";
 
 /** Fresh, empty accumulator for one run's attachments detail pass. */
 export function makeAttachmentDetailCoverage(): AttachmentDetailCoverage {
-	return { hydratedKeys: [], requiredKeys: [], unavailableKeys: [] };
+	return {
+		failedKeys: [],
+		hydratedKeys: [],
+		requiredKeys: [],
+		unavailableKeys: [],
+	};
 }
 
 interface AttachmentRecordEmitterDeps {
@@ -1833,14 +2152,19 @@ interface AttachmentRecordEmitterDeps {
 	emitRecord: CollectContext["emitRecord"];
 	/** Called when an attachment had no upload attempted (hydration `deferred`). */
 	reportBlobUploadGap: () => Promise<void>;
+	/** Notes a file of a group message that a later run must try again. */
+	reportFailedFile: (recordKey: string, place: MessagePlace) => Promise<void>;
 }
 
 function createAttachmentRecordEmitter(
 	deps: AttachmentRecordEmitterDeps,
 ): AttachmentRecordEmitter {
-	return async (data: RecordData): Promise<void> => {
+	return async (data: RecordData, place?: MessagePlace): Promise<void> => {
 		const parent = data.message_stream as AttachmentParentStream;
 		recordAttachmentCoverage(deps.coverageByParent[parent], data);
+		if (data.hydration_status === "failed" && place) {
+			await deps.reportFailedFile(String(data.id), place);
+		}
 		if (data.hydration_status === "deferred") {
 			await deps.reportBlobUploadGap();
 		}
@@ -1883,6 +2207,8 @@ export function recordAttachmentCoverage(
 		coverage.hydratedKeys.push(key);
 	} else if (data.hydration_status === "unavailable") {
 		coverage.unavailableKeys.push(key);
+	} else if (data.hydration_status === "failed") {
+		coverage.failedKeys.push(key);
 	}
 }
 
@@ -1895,14 +2221,24 @@ export function buildAttachmentDetailCoverageMessage(
 	coverage: AttachmentDetailCoverage,
 	stateStream: AttachmentParentStream,
 ): DetailCoverageMessage {
+	// A message can be read twice in one run, so count each file once.
+	const all = new Set(coverage.requiredKeys);
+	const hydrated = new Set(coverage.hydratedKeys);
+	const notHydrated = (keys: readonly string[]) =>
+		new Set(keys.filter((key) => !hydrated.has(key)));
+	const unavailable = notHydrated(coverage.unavailableKeys);
+	const failed = notHydrated(coverage.failedKeys);
+	const isGroup = stateStream === "group_messages";
+	const isRequired = (key: string) =>
+		!unavailable.has(key) && (isGroup || !failed.has(key));
 	return buildDetailCoverageMessage({
 		stream: "attachments",
 		stateStream,
-		requiredKeys: coverage.requiredKeys,
-		hydratedKeys: coverage.hydratedKeys,
-		optionalSkipKeys: coverage.unavailableKeys,
-		considered: coverage.requiredKeys.length,
-		covered: coverage.hydratedKeys.length + coverage.unavailableKeys.length,
+		requiredKeys: [...all].filter(isRequired),
+		hydratedKeys: [...hydrated],
+		gapKeys: isGroup ? [...failed] : [],
+		considered: all.size,
+		covered: hydrated.size + unavailable.size,
 	});
 }
 
@@ -1967,7 +2303,7 @@ async function runCollectionPass(
 		const { considered } = await body();
 		return { considered, failed: false };
 	} catch (error) {
-		if (error instanceof Error && error.message === "groupme_auth_failed") {
+		if (isAuthFailure(error)) {
 			throw error;
 		}
 		connectorDiagnostic("groupme", "stream_fetch_error", {
@@ -1989,6 +2325,11 @@ async function runCollectionPass(
 		);
 		return { considered: 0, failed: true };
 	}
+}
+
+/** The token or the access is refused: the whole run is dead, not one page. */
+function isAuthFailure(error: unknown): boolean {
+	return error instanceof Error && error.message === "groupme_auth_failed";
 }
 
 export async function collectGroups(
@@ -2281,11 +2622,17 @@ export async function collectDirectChatMessages(
  * the fingerprint cursor's STATE emit (see `CollectionOutcome`'s doc comment).
  */
 export interface GroupMessagesCollectionOutcome extends CollectionOutcome {
+	/** Groups whose older messages a later run must go on with. */
+	historyLeft: Record<string, HistoryLeft>;
 	nextCursors: GroupMessageCursors;
 	/** Per-group provider-count reconciliation for this run. */
 	shortfalls: GroupMessageShortfall[];
+	/** When this run has to stop reading older messages. */
+	stopHistoryAt: number;
 	/** Groups whose walk could not be anchored because the provider reported no count. */
 	unanchoredGroupIds: string[];
+	/** How many of the listed groups are in `historyLeft`. */
+	unfinishedGroupCount: number;
 }
 
 /** One group where the provider reported MORE messages than the walk saw. */
@@ -2402,199 +2749,141 @@ export function groupMessageShortfall(
 	return { kind: "ok" };
 }
 
+interface NewGroupMessages extends PerConversationWalkResult {
+	/** Stored messages looked at once more. */
+	readAgain: number;
+}
+
 /**
- * `body`'s per-group loop: choose forward-resume (a prior cursor exists and
- * this isn't a full_refresh run) or backward-to-natural-end (cold start, or
- * an explicit full_refresh bypass), run it, and fold the result into the
- * accumulators. Extracted as its own function purely to keep
- * `collectGroupMessages`'s cognitive complexity within the lint ceiling.
+ * Read what is new in a group since its saved position, then its last stored
+ * messages once more. Returns null when GroupMe does not know the position any
+ * more: the group is then read like one without a position.
  */
-async function collectOneGroupMessages(
+async function collectNewGroupMessages(
 	token: string,
 	group: GroupMeGroup,
-	priorCursor: string | undefined,
-	bypassCursor: boolean,
+	priorCursor: string,
 	cursor: ReturnType<typeof openFingerprintCursor>,
 	uploader: BlobUploader | undefined,
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
 	progressWithSignals: ProgressFn,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null,
-): Promise<PerConversationWalkResult> {
-	if (priorCursor !== undefined && !bypassCursor) {
-		try {
-			return await collectGroupMessagesForwardFromCursor(
-				token,
-				group,
-				priorCursor,
-				cursor,
-				uploader,
-				emitAttachmentRecord,
-				progressWithSignals,
-				emitRecord,
-			);
-		} catch (error) {
-			if (!(error instanceof InvalidResumeCursorError)) {
-				throw error;
-			}
-			connectorDiagnostic("groupme", "resume_cursor_rejected", {
-				group_id: error.groupId,
-				cursor: error.cursor,
-				message: error.message,
-			});
-			await progressWithSignals(
-				"Re-reading a group's full history from the start",
-				{
-					stream: "group_messages",
-					phase: "cursor_reset",
-				},
-			);
-			// Falls through to the same backward-to-natural-end walk a cold start
-			// uses — bounded to exactly one fallback attempt for this group, no
-			// retry loop. If this ALSO fails, it propagates normally and the
-			// whole pass fails, same as any other walk error.
+	saved: SavedAttachments,
+	includeUnseen: boolean,
+): Promise<NewGroupMessages | null> {
+	try {
+		const walk = await collectGroupMessagesForwardFromCursor(
+			token,
+			group,
+			priorCursor,
+			cursor,
+			uploader,
+			emitAttachmentRecord,
+			progressWithSignals,
+			emitRecord,
+			sinceEpochSeconds,
+			saved,
+		);
+		const readAgain = await rereadRecentGroupMessages(
+			token,
+			group.id,
+			walk.firstNewMessageId,
+			cursor,
+			progressWithSignals,
+			emitRecord,
+			sinceEpochSeconds,
+			saved,
+			includeUnseen,
+			uploader,
+			emitAttachmentRecord,
+		);
+		return { ...walk, readAgain };
+	} catch (error) {
+		if (!(error instanceof InvalidResumeCursorError)) {
+			throw error;
 		}
+		connectorDiagnostic("groupme", "resume_cursor_rejected", {
+			group_id: error.groupId,
+			cursor: error.cursor,
+			message: error.message,
+		});
+		await progressWithSignals(
+			"Re-reading a group's full history from the start",
+			{
+				stream: "group_messages",
+				phase: "cursor_reset",
+			},
+		);
+		return null;
 	}
-	return await collectGroupMessagesBackwardToNaturalEnd(
-		token,
-		group,
-		cursor,
-		uploader,
-		emitAttachmentRecord,
-		progressWithSignals,
-		emitRecord,
-		sinceEpochSeconds,
-	);
 }
 
-/** Cap on ids/entries listed in an anchor diagnostic; counts are always exact. */
-const MAX_ANCHOR_IDS_IN_DIAGNOSTIC = 50;
+type DetailGap = CollectContext["detailGaps"][number];
 
 /**
- * Emit the provider-count reconciliation for `group_messages`.
- *
- * Two distinct findings, deliberately not merged:
- *
- *  - `provider_reports_more_messages_than_walked` — a PARTIAL walk. GroupMe
- *    says a group holds more messages than the full walk enumerated, and the
- *    walk did return some. Retrying can plausibly close this.
- *  - `history_ended_before_provider_count` — the walk ran out of servable
- *    history before reaching the provider's total: an empty page whose own
- *    `count` was still non-zero. `count` is a lifetime total, so this is NOT
- *    the provider contradicting itself; it is the ordinary shape of a total
- *    that exceeds what pagination can reach (most often retention of the
- *    oldest messages). It stays retryable because the response cannot rule
- *    out a transient refusal either.
- *  - `group_message_count_unanchored` — the provider reported no usable
- *    count for these groups, so their walk has NO external anchor at all.
- *    Saying so is the honest alternative to silently treating an unanchored
- *    group as proven.
- *
- * The two shortfall buckets are a CLASSIFICATION split, never a subtraction:
- * an unexplained group's messages stay in its own missing total and are
- * never counted as covered. Splitting them tells the owner which part of the
- * gap has coherent evidence behind it, without quietly shrinking the gap.
- *
- * Nothing is emitted for a group where holdings EXCEED the provider count:
- * that is preservation of messages GroupMe has since deleted, not loss.
+ * How long one sync may read older messages, counted from when it starts with
+ * them: with many groups the new messages alone may take long, and the older
+ * ones must still get on. The runtime ends a run after four hours and then
+ * saves nothing, and direct messages still follow this read.
  */
-async function emitGroupMessageAnchorEvidence(
-	emit: CollectContext["emit"],
+const HISTORY_READ_MS = 60 * 60 * 1000;
+
+/**
+ * Say how GroupMe's own message totals compare with what was read, and return
+ * how many messages are missing.
+ *
+ * Not a SKIP_RESULT: the server would then not save the position, and a total
+ * that is too high stays too high, so every sync would read everything again.
+ * The missing messages go into the stream's coverage counts instead, and the
+ * groups into the run log:
+ *
+ *  - `partial`: the walk ended on a page with messages, below the total;
+ *  - `history_ended`: an empty page ended the walk while the total was not
+ *    reached. Mostly GroupMe no longer stores the oldest messages, but the
+ *    answer cannot rule out a temporary refusal;
+ *  - `unanchored`: GroupMe gave no total, so nothing can be compared.
+ *
+ * Nothing is said for a group where holdings EXCEED the provider count: that
+ * is preservation of messages GroupMe has since deleted, not loss.
+ */
+async function reportGroupMessageShortfalls(
+	progress: ProgressFn,
 	outcome: GroupMessagesCollectionOutcome,
-): Promise<void> {
+): Promise<number> {
 	const { partial, unexplained } = partitionGroupMessageShortfalls(
 		outcome.shortfalls,
 	);
-	if (partial.length > 0) {
-		const missingTotal = partial.reduce(
-			(sum, s) => sum + (s.providerCount - s.walked),
-			0,
+	const missing = outcome.shortfalls.reduce(
+		(sum, s) => sum + (s.providerCount - s.walked),
+		0,
+	);
+	const unanchored = outcome.unanchoredGroupIds;
+	if (missing > 0) {
+		await progress(
+			`GroupMe's totals count ${String(missing)} more ${missing === 1 ? "message" : "messages"} than it gave us, in ${countOf(outcome.shortfalls.length, "group")}`,
+			{ stream: "group_messages" },
 		);
-		const visible = partial.slice(0, MAX_ANCHOR_IDS_IN_DIAGNOSTIC);
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "group_messages",
-			reason: "provider_reports_more_messages_than_walked",
-			message:
-				`GroupMe reports more messages than this run walked in ${String(partial.length)} group(s): ` +
-				`${String(missingTotal)} message(s) unaccounted for. Their history may be incomplete.`,
-			diagnostics: {
-				short_group_count: partial.length,
-				missing_message_total: missingTotal,
-				groups: visible.map((s) => ({
-					group_id: s.groupId,
-					provider_count: s.providerCount,
-					walked: s.walked,
-				})),
-				truncated: visible.length < partial.length,
-			},
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
+	}
+	if (unanchored.length > 0) {
+		await progress(
+			`GroupMe gave no message total for ${countOf(unanchored.length, "group")}, so we cannot tell whether everything was read`,
+			{ stream: "group_messages" },
+		);
+	}
+	if (missing > 0 || unanchored.length > 0) {
+		connectorDiagnostic("groupme", "message_totals_not_reached", {
+			partial_groups: partial.length,
+			history_ended_groups: unexplained.length,
+			unanchored_groups: unanchored.length,
+			missing_message_total: missing,
 		});
 	}
-	if (unexplained.length > 0) {
-		const unexplainedTotal = unexplained.reduce(
-			(sum, s) => sum + (s.providerCount - s.walked),
-			0,
-		);
-		const visible = unexplained.slice(0, MAX_ANCHOR_IDS_IN_DIAGNOSTIC);
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "group_messages",
-			reason: "history_ended_before_provider_count",
-			// GroupMe's own knowledge of GroupMe, mapped onto the generic
-			// protocol field. The walk reached the oldest message GroupMe will
-			// serve while its lifetime total still counted more: that is a
-			// provider history boundary, not a fetch that can be retried into
-			// success. The RI reads this typed claim and never our prose — it is
-			// disclosure that an owner can read alongside the gap, but does not
-			// narrow the completeness authority or exclude any gap from coverage.
-			boundary_claim: "provider_history_boundary",
-			message:
-				`GroupMe's history ran out before reaching its own message total in ${String(unexplained.length)} group(s): ` +
-				`${String(unexplainedTotal)} message(s) are included in GroupMe's totals but were not served to us. ` +
-				"GroupMe's total counts a group's whole lifetime, while the messages it will hand back can stop earlier — " +
-				"most often because the oldest messages are no longer stored on its side. Everything collected is saved; " +
-				"these group(s) are simply not claimed as fully read.",
-			diagnostics: {
-				unexplained_group_count: unexplained.length,
-				unexplained_message_total: unexplainedTotal,
-				groups: visible.map((s) => ({
-					group_id: s.groupId,
-					provider_count: s.providerCount,
-					walked: s.walked,
-				})),
-				truncated: visible.length < unexplained.length,
-			},
-			// Retryable, and deliberately so. The most likely cause is retention
-			// (the oldest messages are gone from the provider), which retrying
-			// will NOT recover — but a transient refusal produces the identical
-			// response, and the connector cannot tell them apart per-group. The
-			// honest hint is the one that leaves the door open; claiming
-			// `not_retriable` would assert a certainty the evidence does not
-			// support.
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
-	}
-	if (outcome.unanchoredGroupIds.length > 0) {
-		const visible = outcome.unanchoredGroupIds.slice(
-			0,
-			MAX_ANCHOR_IDS_IN_DIAGNOSTIC,
-		);
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "group_messages",
-			reason: "group_message_count_unanchored",
-			message:
-				`GroupMe reported no per-group message count for ${String(outcome.unanchoredGroupIds.length)} group(s), so their ` +
-				"walk has no external completeness anchor. Coverage for these groups is unproven, not proven complete.",
-			diagnostics: {
-				unanchored_group_count: outcome.unanchoredGroupIds.length,
-				unanchored_group_ids: visible,
-				truncated: visible.length < outcome.unanchoredGroupIds.length,
-			},
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
-	}
+	return missing;
+}
+
+function countOf(count: number, noun: string): string {
+	return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 export async function collectGroupMessages(
@@ -2608,6 +2897,8 @@ export async function collectGroupMessages(
 	priorCursors: GroupMessageCursors = {},
 	collectionMode: "full_refresh" | "incremental" = "incremental",
 	reportStreamFailure?: CollectContext["reportStreamFailure"],
+	saved: SavedAttachments = openSavedAttachments(),
+	priorHistoryLeft: Record<string, HistoryLeft> = {},
 ): Promise<GroupMessagesCollectionOutcome> {
 	await progressWithSignals("Fetching GroupMe group messages", {
 		stream: "group_messages",
@@ -2620,12 +2911,15 @@ export async function collectGroupMessages(
 	// overall pass is clean (a group truly gone would simply never be walked
 	// again; its stale cursor is inert, not harmful).
 	const nextCursors: GroupMessageCursors = { ...priorCursors };
+	const historyLeft: Record<string, HistoryLeft> = { ...priorHistoryLeft };
+	let unfinishedGroupCount = 0;
 	// full_refresh is an explicit owner/operator bypass (START.collection_mode
 	// — see CollectContext.collectionMode's doc comment): every group walks
 	// BACKWARD to its natural end this run regardless of any persisted
 	// cursor. The cursor MAP is still rebuilt from what this full walk
 	// observes, so the next ordinary run resumes forward-incrementally again.
 	const bypassCursor = collectionMode === "full_refresh";
+	let stopHistoryAt = Number.POSITIVE_INFINITY;
 	const shortfalls: GroupMessageShortfall[] = [];
 	const unanchoredGroupIds: string[] = [];
 	const outcome = await runCollectionPass(
@@ -2640,34 +2934,103 @@ export async function collectGroupMessages(
 				"group_messages",
 				progressWithSignals,
 			);
+			// New messages first, so the long read of old ones never delays them.
+			const newMessages = new Map<string, NewGroupMessages>();
 			for (const group of groups) {
 				const priorCursor = priorCursors[group.id];
-				const walkedWholeGroup = priorCursor === undefined || bypassCursor;
-				const groupResult = await collectOneGroupMessages(
+				if (priorCursor === undefined || bypassCursor) {
+					historyLeft[group.id] = bypassCursor
+						? withoutPlace(historyLeft[group.id])
+						: (historyLeft[group.id] ?? {});
+					continue;
+				}
+				const walk = await collectNewGroupMessages(
 					token,
 					group,
 					priorCursor,
-					bypassCursor,
 					cursor,
 					uploader,
 					emitAttachmentRecord,
 					progressWithSignals,
 					emitRecord,
 					sinceEpochSeconds,
+					saved,
+					historyLeft[group.id] === undefined,
 				);
-				considered += groupResult.totalSeen;
+				if (walk === null) {
+					historyLeft[group.id] = withoutPlace(historyLeft[group.id]);
+					continue;
+				}
+				newMessages.set(group.id, walk);
+				considered += walk.totalSeen + walk.readAgain;
+				if (walk.newestMessageId !== undefined) {
+					nextCursors[group.id] = walk.newestMessageId;
+				}
+			}
+
+			if (!bypassCursor) {
+				stopHistoryAt = Date.now() + HISTORY_READ_MS;
+			}
+			let firstError: unknown;
+			for (const group of groups) {
+				const left = historyLeft[group.id];
+				if (left === undefined) {
+					continue;
+				}
+				const fromNewest = left.before_id === undefined;
+				const sentNow = fromNewest ? newMessages.get(group.id) : undefined;
+				const walk: GroupHistoryWalk = {
+					finished: false,
+					left: {
+						...left,
+						...beforeMessage(left.before_id ?? sentNow?.firstNewMessageId),
+					},
+					totalSeen: 0,
+					unprovenBoundary: false,
+				};
+				try {
+					await collectGroupMessagesBackwardToNaturalEnd(
+						token,
+						group,
+						walk,
+						storedMessagesIn(left, bypassCursor),
+						stopHistoryAt,
+						cursor,
+						uploader,
+						emitAttachmentRecord,
+						progressWithSignals,
+						emitRecord,
+						sinceEpochSeconds,
+						saved,
+					);
+				} catch (error) {
+					if (isAuthFailure(error)) {
+						throw error;
+					}
+					firstError ??= error;
+					connectorDiagnostic("groupme", "group_history_stopped", {
+						group_id: group.id,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+				considered += walk.totalSeen;
+				if (walk.newestMessageId !== undefined) {
+					nextCursors[group.id] = walk.newestMessageId;
+				}
+				if (!walk.finished) {
+					historyLeft[group.id] = walk.left;
+					unfinishedGroupCount += 1;
+					continue;
+				}
+				delete historyLeft[group.id];
 				// The provider count describes the group's WHOLE history, so it can
-				// only be compared against a walk that covered the whole history: a
-				// cold start or an explicit full_refresh. An incremental forward
-				// resume deliberately sees only new messages, and comparing a total
-				// against that window would report a false shortfall on every
-				// healthy incremental run. A `since`-scoped walk is excluded for the
-				// same reason.
-				if (walkedWholeGroup && sinceEpochSeconds === null) {
+				// only be compared against a walk that covered the whole history from
+				// the newest message, without a start date.
+				if (fromNewest && sinceEpochSeconds === null) {
 					const verdict = groupMessageShortfall(
 						group,
-						groupResult.totalSeen,
-						groupResult.unprovenBoundary,
+						walk.totalSeen + (sentNow?.totalSeen ?? 0),
+						walk.unprovenBoundary,
 					);
 					if (verdict.kind === "short") {
 						shortfalls.push(verdict.shortfall);
@@ -2675,9 +3038,11 @@ export async function collectGroupMessages(
 						unanchoredGroupIds.push(group.id);
 					}
 				}
-				if (groupResult.newestMessageId !== undefined) {
-					nextCursors[group.id] = groupResult.newestMessageId;
-				}
+			}
+			// One group that fails must not undo what was read in the others. With
+			// nothing read at all there is nothing to save, so say that it failed.
+			if (firstError && Object.keys(nextCursors).length === 0) {
+				throw firstError;
 			}
 			return { considered };
 		},
@@ -2685,12 +3050,152 @@ export async function collectGroupMessages(
 	);
 	return {
 		...outcome,
+		historyLeft: outcome.failed ? {} : historyLeft,
 		nextCursors: outcome.failed ? {} : nextCursors,
 		// A failed pass proves nothing about completeness — withhold both
 		// findings exactly as the cursor map is withheld.
 		shortfalls: outcome.failed ? [] : shortfalls,
+		stopHistoryAt,
 		unanchoredGroupIds: outcome.failed ? [] : unanchoredGroupIds,
+		unfinishedGroupCount: outcome.failed ? 0 : unfinishedGroupCount,
 	};
+}
+
+function withoutPlace(left: HistoryLeft | undefined): HistoryLeft {
+	return left?.send_again ? { send_again: true } : {};
+}
+
+function storedMessagesIn(
+	left: HistoryLeft,
+	fullRefresh: boolean,
+): StoredMessages {
+	if (left.send_again) {
+		return "again";
+	}
+	return fullRefresh ? "changed" : "missing";
+}
+
+const FILE_GAP_KIND = "groupme.group_message_file";
+
+/** The place a noted file belongs to, or null for any other gap. */
+function placeOfGap(gap: DetailGap): MessagePlace | null {
+	const at = gap.detail_locator;
+	if (
+		gap.stream !== "attachments" ||
+		at?.kind !== FILE_GAP_KIND ||
+		typeof at.group_id !== "string" ||
+		typeof at.message_id !== "string"
+	) {
+		return null;
+	}
+	return {
+		group_id: at.group_id,
+		message_id: at.message_id,
+		...(typeof at.after_id === "string" ? { after_id: at.after_id } : {}),
+		...(typeof at.before_id === "string" ? { before_id: at.before_id } : {}),
+	};
+}
+
+/**
+ * Try the files of group messages again that an earlier run could not save.
+ * Only their message is asked for, and it is sent again with its file.
+ */
+async function retryFailedFiles(
+	token: string,
+	gaps: CollectContext["detailGaps"],
+	emit: CollectContext["emit"],
+	cursor: ReturnType<typeof openFingerprintCursor>,
+	uploader: BlobUploader,
+	emitAttachmentRecord: AttachmentRecordEmitter,
+	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+	saved: SavedAttachments,
+	stopAt: number,
+): Promise<void> {
+	const byMessage = new Map<
+		string,
+		{ gaps: DetailGap[]; place: MessagePlace }
+	>();
+	for (const gap of gaps) {
+		const place = placeOfGap(gap);
+		if (place) {
+			const entry = byMessage.get(place.message_id) ?? { gaps: [], place };
+			entry.gaps.push(gap);
+			byMessage.set(place.message_id, entry);
+		}
+	}
+	for (const { gaps: noted, place } of byMessage.values()) {
+		if (Date.now() >= stopAt) {
+			return;
+		}
+		const { group_id, message_id, ...edge } = place;
+		let page: GroupMessagesResponse;
+		try {
+			page = await fetchMessagesPage(token, group_id, {
+				limit: PAGE_SIZE,
+				...edge,
+			});
+		} catch (error) {
+			if (isAuthFailure(error)) {
+				throw error;
+			}
+			connectorDiagnostic("groupme", "file_retry_stopped", {
+				group_id,
+				error: error instanceof Error ? error.message : String(error),
+			});
+			continue;
+		}
+		const msg = (page.messages || []).find((m) => m.id === message_id);
+		if (!msg) {
+			continue;
+		}
+		const stillFailed = new Set<string>();
+		const record = await toGroupMessageRecord(
+			msg,
+			group_id,
+			uploader,
+			async (file) => {
+				if (file.hydration_status === "failed") {
+					stillFailed.add(String(file.id));
+				}
+				await emitAttachmentRecord(file, place);
+			},
+		);
+		for (const { attachment, id } of savableAttachments(record)) {
+			saved.next[id] = attachment.blob_id ?? null;
+		}
+		if (cursor.shouldEmit(record)) {
+			await emitRecord("group_messages", record);
+		}
+		for (const gap of noted) {
+			const recordKey = String(gap.record_key);
+			if (!stillFailed.has(recordKey)) {
+				await emit({
+					type: "DETAIL_GAP_RECOVERED",
+					reference_only: true,
+					gap_id: gap.gap_id,
+					...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+					record_key: recordKey,
+					stream: "attachments",
+				});
+			}
+		}
+	}
+}
+
+/** What this run read of a message stream, and how much GroupMe did not give. */
+function windowCoverage(
+	stream: string,
+	read: number,
+	missing: number,
+): DetailCoverageMessage {
+	return buildDetailCoverageMessage({
+		stream,
+		stateStream: stream,
+		requiredKeys: [],
+		hydratedKeys: [],
+		considered: read + missing,
+		covered: read,
+	});
 }
 
 /**
@@ -2735,6 +3240,7 @@ export async function collect(
 		progress,
 		reportStreamFailure,
 		collectionMode,
+		detailGaps,
 	}: CollectContext,
 	testDependencies: { uploader?: BlobUploader } = {},
 ): Promise<void> {
@@ -2752,9 +3258,20 @@ export async function collect(
 	const uploader =
 		"uploader" in testDependencies ? testDependencies.uploader : makeUploader();
 
-	const groupCursor = openFingerprintCursor(state.groups);
+	// Without their position, groups and direct chats are sent again, because
+	// they were remembered as sent although the start date held them back. The
+	// older messages of a group are read again after the new ones.
+	const planOf = (stream: string) =>
+		planRead(
+			state[stream] as ReadSince | undefined,
+			requested.get(stream)?.time_range?.since,
+		);
+	const groupsPlan = planOf("groups");
+	const groupMessagesPlan = planOf("group_messages");
+	const directChatsPlan = planOf("direct_messages");
+	const groupCursor = openFingerprintCursor(groupsPlan.prior);
 	const groupMessageCursor = openFingerprintCursor(state.group_messages);
-	const directChatCursor = openFingerprintCursor(state.direct_messages);
+	const directChatCursor = openFingerprintCursor(directChatsPlan.prior);
 	const directChatMessageCursor = openFingerprintCursor(
 		state.direct_chat_messages,
 	);
@@ -2778,11 +3295,24 @@ export async function collect(
 					emit,
 					stream: "attachments",
 				}),
+				reportFailedFile: (recordKey, place) =>
+					emit(
+						buildDetailGap({
+							stream: "attachments",
+							parentStream: "group_messages",
+							recordKey,
+							reason: "temporary_unavailable",
+							locator: { kind: FILE_GAP_KIND, ...place },
+						}),
+					),
 			})
 		: undefined;
 
 	let groupsOutcome: CollectionOutcome | undefined;
 	if (requested.has("groups")) {
+		if (groupsPlan.readAgain) {
+			await progress(groupsPlan.readAgain, { stream: "groups" });
+		}
 		groupsOutcome = await collectGroups(
 			token,
 			groupCursor,
@@ -2792,7 +3322,23 @@ export async function collect(
 		);
 	}
 	let groupMessagesOutcome: GroupMessagesCollectionOutcome | undefined;
+	const savedAttachments = openSavedAttachments(state.group_messages);
+	let missingGroupMessages = 0;
 	if (requested.has("group_messages")) {
+		const cursors = decodeGroupMessageCursors(state.group_messages);
+		let historyLeft = decodeHistoryLeft(state.group_messages);
+		if (groupMessagesPlan.readAgain) {
+			await progress(groupMessagesPlan.readAgain, { stream: "group_messages" });
+			historyLeft = allHistoryLeft(
+				new Set([...Object.keys(cursors), ...Object.keys(historyLeft)]),
+				historyLeft,
+				(state.group_messages as ReadSince).read_since === undefined,
+			);
+		}
+		if (Object.keys(historyLeft).length > 0) {
+			// The walk passes over stored messages, so keep what is known of them.
+			savedAttachments.next = { ...savedAttachments.prior };
+		}
 		groupMessagesOutcome = await collectGroupMessages(
 			token,
 			groupMessageCursor,
@@ -2801,14 +3347,41 @@ export async function collect(
 			progressWithSignals,
 			emitRecord,
 			parseSinceEpochSeconds(requested, "group_messages"),
-			decodeGroupMessageCursors(state.group_messages),
+			cursors,
 			effectiveCollectionMode,
 			reportStreamFailure,
+			savedAttachments,
+			historyLeft,
 		);
-		await emitGroupMessageAnchorEvidence(emit, groupMessagesOutcome);
+		missingGroupMessages = await reportGroupMessageShortfalls(
+			progressWithSignals,
+			groupMessagesOutcome,
+		);
+		if (groupMessagesOutcome.unfinishedGroupCount > 0) {
+			await progress(
+				`Older messages of ${countOf(groupMessagesOutcome.unfinishedGroupCount, "group")} are still to be read; the next sync goes on with them`,
+				{ stream: "group_messages" },
+			);
+		}
+		if (!groupMessagesOutcome.failed && uploader && emitAttachmentRecord) {
+			await retryFailedFiles(
+				token,
+				detailGaps,
+				emit,
+				groupMessageCursor,
+				uploader,
+				emitAttachmentRecord,
+				emitRecord,
+				savedAttachments,
+				groupMessagesOutcome.stopHistoryAt,
+			);
+		}
 	}
 	let directChatsOutcome: CollectionOutcome | undefined;
 	if (requested.has("direct_messages")) {
+		if (directChatsPlan.readAgain) {
+			await progress(directChatsPlan.readAgain, { stream: "direct_messages" });
+		}
 		directChatsOutcome = await collectDirectChats(
 			token,
 			directChatCursor,
@@ -2845,7 +3418,7 @@ export async function collect(
 		await emit({
 			type: "STATE",
 			stream: "groups",
-			cursor: { fingerprints: groupCursor.toState() },
+			cursor: { fingerprints: groupCursor.toState(), ...groupsPlan.finished },
 		});
 		await emit(
 			buildFullScanCoverageMessage("groups", groupsOutcome.considered),
@@ -2862,14 +3435,22 @@ export async function collect(
 			cursor: {
 				fingerprints: groupMessageCursor.toState(),
 				cursors: groupMessagesOutcome.nextCursors,
+				history_left: groupMessagesOutcome.historyLeft,
+				saved_attachments: savedAttachments.next,
+				...groupMessagesPlan.finished,
 			},
 		});
-		await emit(
-			buildFullScanCoverageMessage(
-				"group_messages",
-				groupMessagesOutcome.considered,
-			),
-		);
+		// An ordinary sync reads only what is new, so this is never a claim about
+		// the whole stream. With older messages still to read there is no total.
+		if (groupMessagesOutcome.unfinishedGroupCount === 0) {
+			await emit(
+				windowCoverage(
+					"group_messages",
+					groupMessagesOutcome.considered,
+					missingGroupMessages,
+				),
+			);
+		}
 	}
 	if (
 		requested.has("direct_messages") &&
@@ -2879,7 +3460,10 @@ export async function collect(
 		await emit({
 			type: "STATE",
 			stream: "direct_messages",
-			cursor: { fingerprints: directChatCursor.toState() },
+			cursor: {
+				fingerprints: directChatCursor.toState(),
+				...directChatsPlan.finished,
+			},
 		});
 		await emit(
 			buildFullScanCoverageMessage(
@@ -2899,12 +3483,21 @@ export async function collect(
 			cursor: { fingerprints: directChatMessageCursor.toState() },
 		});
 		if (directChatMessagesOutcome.unprovenBoundary) {
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "direct_chat_messages",
-				reason: "history_ended_before_provider_count",
-				message: `GroupMe stopped serving pages before direct-message history could be verified; ${directChatMessagesOutcome.unaccounted ?? 0} message(s) in GroupMe's total were not served.`,
-			});
+			// Not a SKIP_RESULT, for the reason given at reportGroupMessageShortfalls.
+			const missing = directChatMessagesOutcome.unaccounted ?? 0;
+			if (missing > 0) {
+				await progress(
+					`GroupMe's totals count ${String(missing)} more direct ${missing === 1 ? "message" : "messages"} than it gave us`,
+					{ stream: "direct_chat_messages" },
+				);
+			}
+			await emit(
+				windowCoverage(
+					"direct_chat_messages",
+					directChatMessagesOutcome.considered,
+					missing,
+				),
+			);
 		} else {
 			await emit(
 				buildFullScanCoverageMessage(
@@ -3000,9 +3593,9 @@ if (isMainModule(import.meta.url)) {
 /**
  * DESIGN NOTE (scope closed vs. not): this fix closes exact FORWARD
  * incrementality for group_messages (no more repeated full-history
- * rescans). It does NOT close automatic repair of an old message's mutable
- * field (favorited_by/like_count) once that message has fallen behind the
- * resume cursor — hence `mutable_state` in the manifest, not
+ * rescans), and every run re-reads the 100 messages before the new ones. It
+ * does NOT close automatic repair of an older message's mutable field
+ * (favorited_by/like_count) — hence `mutable_state` in the manifest, not
  * `immutable_log`. That repair currently requires an explicit
  * `collection_mode: "full_refresh"`; no periodic/automatic trigger for it
  * exists anywhere in this system today (verified against RI's START-build

@@ -127,6 +127,19 @@ export function buildUser(user: SlackUserObject): RecordData {
 	});
 }
 
+/** Whether a reaction on this message counts more people than it names. */
+export function hasUnlistedReactions(message: SlackMessageObject): boolean {
+	const { reactions } = message as {
+		reactions?: ({ count?: number; users?: unknown[] } | null)[];
+	};
+	return (
+		Array.isArray(reactions) &&
+		reactions.some(
+			(reaction) => (reaction?.count ?? 0) > (reaction?.users?.length ?? 0),
+		)
+	);
+}
+
 /** Everything one message yields: its own record and the detail rows hung off it. */
 export interface MessageFamily {
 	attachments: RecordData[];

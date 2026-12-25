@@ -8,7 +8,8 @@
 // November 2026; the gate runs on the real clock with the connector's default
 // history (90 days of daily activity), so every day from that week is moved
 // forward to end two days before today, keeping the counts the same on any
-// run date. Signed out, the API answers 401 as Flow does; pages on
+// run date. The gate grants the last 30 days (recentWindowDays): without a grant
+// the connector walks 2011 to today, 40 to 100 empty windows per stream per run. Signed out, the API answers 401 as Flow does; pages on
 // flow.polar.com answer a plain page, since the harness serves no
 // auth.polar.com.
 
@@ -96,6 +97,10 @@ export const polarFlowFixtures = {
 
 export const pageshimCase = {
 	fixtures: polarFlowFixtures,
+	// The fake account holds one week; see gateScopes in pageshim.test.mjs.
+	recentWindowDays: 30,
+	// The profile has no date to bound, so it takes no time range.
+	untimedScopes: ["polar_flow.profile"],
 	scopes: [
 		"polar_flow.profile",
 		"polar_flow.training_sessions",

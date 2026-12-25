@@ -16,7 +16,8 @@ definePageShimEntry(() => ({
 	prepareProbe: async (pw) => { await pw.goto("https://www.icloud.com/notes"); },
 	probe: (pw) => probeICloudNotesSession(pw as never),
 	validateRecord,
-	collect: (ctx) => collectAllStreams(ctx as never),
+	// PageShim hands the host plain records and has no way to say "delete".
+	collect: (ctx) => collectAllStreams(ctx as never, { sendsDeletes: false }),
 	emptyScopeFromCheckpoint: true,
 	toScope: (_stream, records) => ({ records }),
 	summarize: (scopes) => {

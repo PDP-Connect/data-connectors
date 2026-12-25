@@ -81,7 +81,7 @@ test("a subscription charge card is read as an order beside a retail order", () 
 
 test("scrapeListPage keeps a subscription charge and reports no dropped card", async () => {
 	const messages: EmittedMessage[] = [];
-	const orders = await scrapeListPage(
+	const { orders } = await scrapeListPage(
 		listPageStub(listHtml),
 		null,
 		2026,

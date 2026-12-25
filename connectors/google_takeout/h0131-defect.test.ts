@@ -39,7 +39,7 @@ test("reports photos with no date and imports photos at or before the saved curs
 		[{ time: null }, { time: "2026-01-01T00:00:00.000Z" }, { time: newer }],
 		new Map(),
 		since,
-		1024,
+		new Set(),
 	);
 	assert.equal(result.latest, newer);
 	assert.equal(records.length, 2);

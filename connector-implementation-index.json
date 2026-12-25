@@ -434,11 +434,10 @@
 					"amazon_empty_history_after_prior_orders": "Amazon showed no orders for a year that had orders before, so this run stopped and kept your stored orders",
 					"empty_first_page_without_diagnostics": "The first page came back empty and we couldn't tell why",
 					"item_count_shortfall": "An order lists more items than we could save",
-					"list_page_order_id_not_found": "We skipped some order cards on this page because we couldn't find their order IDs",
 					"empty_first_page_without_terminal_signal": "The first page came back empty with no sign it was really the end",
 					"list_page_navigation_failed": "We couldn't load an orders page, so we stopped before advancing",
 					"list_page_readiness_timeout": "The orders page took too long to load, so try again.",
-					"list_page_shape_check_failed": "The page didn't look like we expected",
+					"list_page_read_failed": "We couldn't read an orders page, so the next sync reads it again",
 					"no_orders_text": "This account shows no orders to import",
 					"older_pages_deferred_page_budget": "Some older orders from one year are not collected yet, and a later run will finish them",
 					"pagination_exhausted": "We reached the end of the available pages",
@@ -467,7 +466,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.90",
+				"version": "0.2.91",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1144,6 +1143,8 @@
 					"account_profile_unverified": "The exported user could not be matched to the signed-in Claude account. A later run can retry the profile.",
 					"export_pending": "Claude is still preparing your data export. This will finish automatically on a later run.",
 					"export_pending_deferred": "Claude is still preparing your data export. This will finish automatically on a later run.",
+					"session_expired": "Claude signed you out. Sign in to Claude again, and the next sync continues.",
+					"organizations_unavailable": "Claude did not answer with your account's details. This will retry automatically.",
 					"no_chat_organization": "No Claude organization with chat access could be found for this account.",
 					"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 					"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
@@ -1956,7 +1957,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.33",
+				"version": "0.1.35",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -2345,10 +2346,7 @@
 							}
 						]
 					}
-				],
-				"reason_display_messages": {
-					"group_inventory_short": "Your address book has contact groups we couldn't save"
-				}
+				]
 			}
 		},
 		{
@@ -2366,7 +2364,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.18",
+				"version": "0.2.19",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -2436,10 +2434,10 @@
 					{
 						"name": "activity",
 						"required": false,
-						"description": "Apple Health records of the types HealthKit's documentation groups under Activity, such as steps, distances, energy burned, flights climbed, exercise, move and stand time, stand hours, running, cycling, rowing and paddling metrics, workout effort, VO2 max and low cardio fitness notifications. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
+						"description": "Apple Health records of the types HealthKit's documentation groups under Activity, such as steps, distances, energy burned, flights climbed, exercise, move and stand time, stand hours, running, cycling, rowing and paddling metrics, workout effort, VO2 max and low cardio fitness notifications. The activity rings (ActivitySummary: daily totals and goals for move, exercise and stand) are not included. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
 							"label": "Your activity",
-							"detail": "Readings such as steps; walking, running, cycling, swimming, wheelchair, rowing, paddling, skating and snow-sports distances; flights climbed; active and resting energy; exercise, move and stand minutes and stand hours; running and cycling speed, power, cadence and form; workout effort; VO2 max, and notifications of low cardio fitness. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
+							"detail": "Readings such as steps; walking, running, cycling, swimming, wheelchair, rowing, paddling, skating and snow-sports distances; flights climbed; active and resting energy; exercise, move and stand minutes and stand hours; running and cycling speed, power, cadence and form; workout effort; VO2 max, and notifications of low cardio fitness. Your activity rings, the daily totals and goals for move, exercise and stand, are not included; the readings behind the totals are. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -2832,10 +2830,10 @@
 					{
 						"name": "vital_signs",
 						"required": false,
-						"description": "Apple Health records of the types HealthKit's documentation groups under Vital signs: heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib burden, oxygen saturation, body temperature, blood pressure, respiratory rate, and high, low and irregular heart rhythm and hypertension notifications. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
+						"description": "Apple Health records of the types HealthKit's documentation groups under Vital signs: heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib burden, oxygen saturation, body temperature, blood pressure, respiratory rate, and high, low and irregular heart rhythm and hypertension notifications. ECG recordings, which the export holds as separate files, are not included. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
 							"label": "Your vital signs",
-							"detail": "Heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib history, blood oxygen, body temperature, blood pressure and respiratory rate, and notifications of a high, low or irregular heart rhythm and of possible hypertension. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
+							"detail": "Heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib history, blood oxygen, body temperature, blood pressure and respiratory rate, and notifications of a high, low or irregular heart rhythm and of possible hypertension. ECG recordings are not included. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -3624,10 +3622,10 @@
 					{
 						"name": "other",
 						"required": false,
-						"description": "Apple Health records of every type no other stream carries: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any type this version does not assign to an area, such as one added to HealthKit later. A record is never dropped for having an unfamiliar type; this stream's receipt counts such records under records_type_unrecognized. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
+						"description": "Apple Health records of every type no other stream carries: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any type this version does not assign to an area, such as one added to HealthKit later. A record is never dropped for having an unfamiliar type; this stream's receipt counts such records under records_type_unrecognized. The activity rings (ActivitySummary) and ECG recordings are not records, and are not included in any stream. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
 							"label": "Your other Health data",
-							"detail": "Everything that belongs to none of the other areas: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any kind of Health data this version does not recognise yet, such as one Apple adds in a later iOS release, whatever it measures. Nothing is dropped for having an unfamiliar type, and the import receipt says how many such readings arrived. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
+							"detail": "Every reading that belongs to none of the other areas: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any kind of Health data this version does not recognise yet, such as one Apple adds in a later iOS release, whatever it measures. Nothing is dropped for having an unfamiliar type, and the import receipt says how many such readings arrived. Two parts of an export are not readings: your activity rings and ECG recordings are not included in any area. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -3863,7 +3861,7 @@
 						"description": "One receipt per requested data stream per import, saying what was covered and why it ends where it does. Like any stream, it honours a resource list: a request for specific receipt ids receives only those.",
 						"display": {
 							"label": "What was imported",
-							"detail": "A short receipt for each kind of data in each import: whether everything in your export was read, how many records arrived and the earliest and latest dates among them, how many duplicates were discarded, how many entries could not be read or were of a kind this version does not recognise, the names of any fields left empty, and the date your export was taken. The receipts alone therefore show, for each kind of data, whether you have any, how many, and over what dates: for example, whether your export holds reproductive-health records, how many, and from when to when."
+							"detail": "A short receipt for each kind of data in each import: whether everything of that kind in your export was read, how many records arrived and the earliest and latest dates among them, how many duplicates were discarded, how many entries could not be read or were of a kind this version does not recognise, the names of any fields left empty, and the date your export was taken. The receipts alone therefore show, for each kind of data, whether you have any, how many, and over what dates: for example, whether your export holds reproductive-health records, how many, and from when to when."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -4011,7 +4009,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.39",
+				"version": "0.1.41",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -4153,6 +4151,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"photo_blob_upload_too_large": "Some photos or videos are larger than this service accepts, so their originals were not uploaded yet.",
 					"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
 					"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
 					"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
@@ -4451,7 +4450,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -4747,13 +4746,13 @@
 					{
 						"name": "current_activity",
 						"required": true,
-						"description": "Chase UI-visible account activity at scrape time. This mutable freshness stream can include pending rows and recently posted current-cycle rows from the signed-in Chase activity UI. It is not the settled QFX ledger; pending rows may change, disappear, or later post under a different QFX FITID.",
+						"description": "Recent posted activity that the signed-in Chase activity UI shows at scrape time. A charge appears here once it has posted; pending charges are not collected. It is not the settled QFX ledger, and it holds only what the UI lists on the day of a sync. Pending records can remain from earlier versions of this connector; such a record without a UI id is deleted when a sync sees the same purchase and amount, pending or posted, within 31 days.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
 							"label": "Your current Chase activity",
-							"detail": "Pending and current-cycle activity visible in Chase's account UI. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
+							"detail": "Recent posted activity visible in Chase's account UI. Pending charges appear once they post. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -4761,7 +4760,7 @@
 							"properties": {
 								"id": {
 									"type": "string",
-									"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|activity_date|posted_date|amount|description)}. Fallback keys do not promise pending-to-posted continuity."
+									"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|date Chase shows|posted_date|amount as shown|description)}, with a number added for the second and later identical rows."
 								},
 								"account_id": {
 									"type": "string"
@@ -4772,11 +4771,12 @@
 								},
 								"status": {
 									"type": "string",
-									"description": "pending | posted | unknown"
+									"description": "posted | unknown. pending only on records from earlier versions of this connector."
 								},
 								"activity_date": {
 									"type": "string",
 									"format": "date",
+									"description": "The date Chase shows.",
 									"x_pdpp_role": "event-time"
 								},
 								"posted_date": {
@@ -4788,7 +4788,7 @@
 									"x_pdpp_currency_field": "currency",
 									"type": "integer",
 									"x_pdpp_type": "currency_minor_units",
-									"description": "Signed amount in cents. Negative for visible debits, positive for visible credits."
+									"description": "Signed amount in cents. Negative for money out (a card purchase), positive for money in (a deposit, or a payment or refund to a card)."
 								},
 								"currency": {
 									"type": "string",
@@ -5044,6 +5044,7 @@
 				"reason_display_messages": {
 					"account_no_longer_discovered": "An account we tracked before is no longer listed on your dashboard",
 					"ambiguous_multi_account_overview": "We couldn't tell which account view to use",
+					"multi_account_activity_saved_earlier": "Chase shows recent activity of all your accounts together, so we don't save it. Activity saved earlier may include your other accounts.",
 					"qfx_download_failed": "We couldn't download the transactions file",
 					"qfx_parse_failed": "We couldn't read the transactions file",
 					"qfx_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
@@ -6695,7 +6696,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.47",
+				"version": "0.3.48",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7795,7 +7796,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.34",
+				"version": "0.3.35",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -8672,7 +8673,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.15",
+				"version": "0.1.17",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -8699,7 +8700,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection reads the account, activity list, daily metrics and training calendar that t.coros.com (COROS Training Hub) loads for the owner's own signed-in session, from inside that page, with the access token the app keeps in its own cookie, on the account's regional API host; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on COROS's own sign-in page. The first run reads activities from the start of the grant, or all of them when the grant sets no start; daily metrics from the start of the grant or the last 180 days; and the training calendar from four weeks back to four weeks ahead. Later runs re-read the last two weeks of activities, the last week of daily metrics and the calendar's coming four weeks, then continue from where the last run stopped. One run makes at most 400 requests, one at a time with pauses; past that, the next run continues."
+						"rationale": "Collection reads the account, activity list, daily metrics and training calendar that t.coros.com (COROS Training Hub) loads for the owner's own signed-in session, from inside that page, with the access token the app keeps in its own cookie, on the account's regional API host; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on COROS's own sign-in page. The first run reads activities from the start of the grant, or all of them when the grant sets no start; daily metrics and the training calendar from the start of the grant or all the way back to before COROS sold its first watch, newest days first, continuing across runs until the history is complete, with the calendar also read four weeks ahead. Later runs re-read the last four weeks of activities and daily metrics and the calendar's past week and coming four weeks, then continue the history walk from where the last run stopped. One run makes at most 400 requests, one at a time with pauses; past that, the next run continues."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -9172,8 +9173,9 @@
 				],
 				"reason_display_messages": {
 					"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
+					"coros_browser_history_deferred": "This run read as much COROS history as one run allows. The next sync continues from there.",
 					"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
-					"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
+					"source_limit_reached": "This run had no requests left for this part of COROS. The next sync reads it.",
 					"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
 				}
 			}
@@ -9193,7 +9195,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.33",
+				"version": "0.1.35",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9222,7 +9224,7 @@
 						"rate_limit_sensitivity": "high",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Discord's terms forbid automating a user account outside its OAuth2 and bot APIs, and Discord can terminate an account for it, so a run happens only when the owner starts one, never in the background and at most once a day. Collection runs in the owner's own signed-in discord.com session; every request the connector makes is a GET, one at a time from inside the page, 3 to 5 seconds apart. Prompting an idle client into the in-app Shop link makes the Discord client save its own settings state (a PATCH the client issues, not the connector); that client-side write is an accepted side effect decided by the product owner on 2026-10-09. A run reads the owner's profile, server list and linked accounts, then the owner's own messages from the last 90 days, at most about 1,000 messages and 25 servers per run; a saved queue continues with the remaining servers on later runs, and only a fully readable walk that reached a server's range end records coverage, so a server cut short by an interruption, an unreadable group, the budget or a refusal is read from its newest message again next run. Discord's search listing stops at offset 9,975, which the product owner accepts as a server's range end. Direct messages, group DMs and the friends list are never read. A sign-in prompt, a captcha, an account check or a second rate limit ends the run without a retry."
+						"rationale": "Discord's terms forbid automating a user account outside its OAuth2 and bot APIs, and Discord can terminate an account for it, so a run happens only when the owner starts one, never in the background and at most once a day. Collection runs in the owner's own signed-in discord.com session; every request the connector makes is a GET, one at a time from inside the page, 3 to 5 seconds apart. Prompting an idle client into the in-app Shop link makes the Discord client save its own settings state (a PATCH the client issues, not the connector); that client-side write is an accepted side effect decided by the product owner on 2026-10-09. A run reads the owner's profile, server list and linked accounts, then the owner's own messages from their full history in each server, at most about 1,000 messages and 25 servers per run; a saved queue and saved per-server progress continue on later runs, new messages are still read, and coverage stays incomplete until every server's history is finished. Discord's search listing stops at offset 9,975, so search is sliced by message id to reach older results beyond that offset. Direct messages, group DMs and the friends list are never read. A sign-in prompt, a captcha, an account check or a second rate limit ends the run without a retry."
 					},
 					"public_listing": {
 						"tier": "development",
@@ -9483,7 +9485,7 @@
 					{
 						"name": "messages",
 						"required": false,
-						"description": "Messages the owner themselves wrote in servers, from the most recent 90 days. Other people's messages are never collected, and neither are direct messages or group DMs. A run saves at most about 1,000 messages from at most 25 servers; later runs continue with the remaining servers. Discord's search listing stops at offset 9,975, accepted as a server's range end; a server whose walk is cut short by an interruption, an unreadable group, the budget or a refusal is read from its newest message again on the next run.",
+						"description": "Messages the owner themselves wrote in servers, from their full history. Other people's messages are never collected, and neither are direct messages or group DMs. A run saves at most about 1,000 messages from at most 25 servers; later runs continue where earlier runs stopped and still read new messages, and the stream stays incomplete until every server is finished. Discord's search listing stops at offset 9,975, so search is sliced by message id to reach older results.",
 						"display": {
 							"label": "Your messages in servers",
 							"detail": "The text you wrote, when you sent and edited it, the server and channel, and the names and sizes of files you attached. No direct messages, and nothing written by anyone else."
@@ -9613,16 +9615,16 @@
 					"discord_verification_required": "Discord asked for a captcha or an account check, or refused a request, so collection stopped without retrying. Open Discord yourself and make sure your account is in good standing before running this again.",
 					"discord_rate_limited": "Discord asked us to slow down, so collection stopped early to protect your account. What was collected is saved. Wait at least a day before running this again.",
 					"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
-					"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
+					"discord_run_limit_deferred": "Some of your servers aren't finished yet. Either this run reached its safety limit of about 1,000 messages and 25 servers, or Discord wasn't ready to search a server. Everything collected is saved; the next run continues and still reads new messages.",
 					"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
 					"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
 					"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
-					"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
+					"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run continues where this one stopped."
 				},
 				"mobile": {
 					"pageshim": {
 						"entry": "discord_browser.ts",
-						"exception": "Opens the Discord app before the first sign-in check, passes saved STATE so the server queue resumes, and reports work left for a later run as progress so the host keeps that STATE.",
+						"exception": "Opens the Discord app before the first sign-in check, passes saved STATE so the server queue resumes, and reports the message and server limit as a deferred skip, and servers whose search was refused as progress, so the host keeps that STATE.",
 						"scope_prefix": "discord",
 						"login_url": "https://discord.com/login",
 						"login_message": "Sign in to Discord, then return here.",
@@ -9652,7 +9654,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.41",
+				"version": "0.2.44",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9740,22 +9742,38 @@
 									"type": ["string", "null"]
 								},
 								"subtotal_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"tax_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"tip_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"delivery_fee_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"service_fee_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"total_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
+								},
+								"currency": {
+									"type": ["string", "null"],
+									"description": "ISO 4217 currency of the amounts; null when DoorDash does not say."
 								},
 								"delivery_address": {
 									"type": ["string", "null"]
@@ -9819,7 +9837,13 @@
 									"type": "integer"
 								},
 								"unit_price_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
+								},
+								"currency": {
+									"type": ["string", "null"],
+									"description": "ISO 4217 currency of the amounts; null when DoorDash does not say."
 								},
 								"customizations": {
 									"type": "array"
@@ -10671,7 +10695,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.20",
+				"version": "0.1.21",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -10698,7 +10722,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or, when the grant sets no start, the last 90 days first and then the owner's whole older history: it walks backwards in 28-day chunks, newest chunk first, across as many runs as pacing allows, until it reaches 1 January 2008, the year Garmin Connect launched; empty chunks do not end it, so an owner who took a long break from their watch still gets the records from before it. The 2008 floor is this connector's assumption, not a limit Garmin enforces. A stream is incomplete until that walk reaches 2008, a chunk that fails is read again on a later run, and a cursor saved before the walk existed starts it below its floor on the next run with no grant start. A grant start bounds the history read instead. Sleep, HRV and activities are read in windows of at most 28 days because Garmin's sleep range refuses wider windows (29 days answers 400). Each later run first re-reads recent days and then continues from where the last run stopped; once the history walk has ended, a run reads only recent days and new data. It re-reads the last week of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
+						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or, when the grant sets no start, the last 90 days first and then the owner's whole older history: it walks backwards in 28-day chunks, newest chunk first, across as many runs as pacing allows, until it reaches 1 January 2008, the year Garmin Connect launched; empty chunks do not end it, so an owner who took a long break from their watch still gets the records from before it. The 2008 floor is this connector's assumption, not a limit Garmin enforces. A stream is incomplete until that walk reaches 2008, a chunk that fails is read again on a later run, and a cursor saved before the walk existed starts it below its floor on the next run with no grant start. A grant start bounds the history read instead. Sleep, HRV and activities are read in windows of at most 28 days because Garmin's sleep range refuses wider windows (29 days answers 400). Each later run first re-reads recent days and then continues from where the last run stopped; once the history walk has ended, a run reads only recent days and new data. It re-reads the last fifteen days of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -11276,7 +11300,7 @@
 				"reason_display_messages": {
 					"collection_interrupted": "Garmin Connect stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 					"sign_in_required": "Garmin Connect needs you to sign in again before this can continue.",
-					"source_limit_reached": "This run read as much Garmin history as one run allows. The next run continues from where this one stopped.",
+					"garmin_browser_history_deferred": "This run read as much Garmin history as one run allows. The next run continues from where this one stopped.",
 					"source_unreadable": "Garmin Connect answered with something this connector doesn't recognise, so nothing more was read. Garmin may have changed its site; please report this rather than retrying."
 				}
 			}
@@ -13159,7 +13183,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.40",
+				"version": "0.2.45",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13236,7 +13260,7 @@
 						"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 						"display": {
 							"label": "Your messages",
-							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references."
+							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -13503,7 +13527,8 @@
 						},
 						"primary_key": ["id"],
 						"cursor_field": "last_message_date",
-						"consent_time_field": "first_message_date",
+						"consent_time_field": "last_message_date",
+						"consent_time_content_may_exceed": true,
 						"selection": {
 							"fields": true,
 							"resources": true
@@ -13896,7 +13921,10 @@
 						"legacy_bundle_field_aliases": {
 							"refresh_token": "google_owner_account_refresh_token"
 						},
-						"scopes": ["https://www.googleapis.com/auth/calendar.readonly"]
+						"scopes": [
+							"https://www.googleapis.com/auth/calendar.readonly",
+							"https://www.googleapis.com/auth/userinfo.email"
+						]
 					},
 					"human_interaction": ["manual_action"],
 					"proven": {
@@ -14121,7 +14149,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.31",
+				"version": "0.1.33",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -14179,7 +14207,10 @@
 						"legacy_bundle_field_aliases": {
 							"refresh_token": "google_owner_account_refresh_token"
 						},
-						"scopes": ["https://www.googleapis.com/auth/contacts.readonly"]
+						"scopes": [
+							"https://www.googleapis.com/auth/contacts.readonly",
+							"https://www.googleapis.com/auth/userinfo.email"
+						]
 					},
 					"human_interaction": ["manual_action"],
 					"proven": {
@@ -14893,7 +14924,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.7",
+				"version": "0.1.9",
 				"display_name": "Google Messages (via gmcli)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14941,10 +14972,10 @@
 					{
 						"name": "messages",
 						"required": true,
-						"description": "Copies messages already present in the paired Google Messages helper's local archive. The connector reads the whole requested date range and saves only new or changed messages; it cannot copy messages that have not reached the helper archive.",
+						"description": "Copies messages already present in the paired Google Messages helper's local archive. The connector reads the whole requested date range and saves only new or changed messages; it cannot copy messages that have not reached the helper archive. A photo, video or other file is named by its type; the file itself is not copied.",
 						"display": {
 							"label": "Your Google Messages",
-							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
+							"detail": "Message id, conversation id/name, sender identifier, body text, whether it carries a photo, video or other file and of which type (the file itself is not copied), sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -14966,6 +14997,14 @@
 								"body": {
 									"type": "string",
 									"x_pdpp_role": "primary-title"
+								},
+								"has_media": {
+									"type": "boolean",
+									"description": "True when the message carries a photo, video, sound or other file. Its body is empty when it has no caption."
+								},
+								"mime_type": {
+									"type": ["string", "null"],
+									"description": "The type of that file, such as image/jpeg."
 								},
 								"sent_at": {
 									"type": "string",
@@ -15041,7 +15080,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.38",
+				"version": "0.1.41",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -15356,7 +15395,9 @@
 				],
 				"reason_display_messages": {
 					"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
-					"history_not_found": "We couldn't find any history to import",
+					"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
+					"export_file_unreadable": "A file in your Google Takeout export could not be read, so nothing from it was imported",
+					"history_not_found": "We couldn't find any history to import. In Google Takeout, choose JSON as the file format for your history and activity",
 					"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
 					"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
 					"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
@@ -15383,7 +15424,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.35",
+				"version": "0.1.38",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15512,7 +15553,7 @@
 						"description": "Messages in GroupMe groups.",
 						"display": {
 							"label": "Messages from your GroupMe groups",
-							"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
+							"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Every sync updates likes on the 100 messages before the new ones in each group; a full refresh updates older ones. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -15550,7 +15591,7 @@
 										"properties": {
 											"type": {
 												"type": "string",
-												"enum": ["image", "file", "location", "emoji"]
+												"enum": ["image", "file", "location", "emoji", "reply"]
 											},
 											"url": {
 												"type": ["string", "null"]
@@ -15561,6 +15602,15 @@
 											},
 											"name": {
 												"type": ["string", "null"]
+											},
+											"file_id": {
+												"type": "string"
+											},
+											"reply_id": {
+												"type": "string"
+											},
+											"base_reply_id": {
+												"type": "string"
 											},
 											"lat": {
 												"type": ["number", "null"]
@@ -15689,7 +15739,7 @@
 										"properties": {
 											"type": {
 												"type": "string",
-												"enum": ["image", "file", "location", "emoji"]
+												"enum": ["image", "file", "location", "emoji", "reply"]
 											},
 											"url": {
 												"type": ["string", "null"]
@@ -15700,6 +15750,15 @@
 											},
 											"name": {
 												"type": ["string", "null"]
+											},
+											"file_id": {
+												"type": "string"
+											},
+											"reply_id": {
+												"type": "string"
+											},
+											"base_reply_id": {
+												"type": "string"
 											}
 										}
 									}
@@ -15821,12 +15880,7 @@
 						"coverage_strategy": "parent_detail_accounting",
 						"freshness_strategy": "scheduled_window"
 					}
-				],
-				"reason_display_messages": {
-					"group_message_count_unanchored": "GroupMe didn't report a message count for some groups, so we can't confirm their history is complete",
-					"provider_reports_more_messages_than_walked": "GroupMe reports more messages than we collected, so some group history may be missing",
-					"history_ended_before_provider_count": "Some older group conversations stop partway because GroupMe will not hand back its oldest messages, and everything collected is saved"
-				}
+				]
 			}
 		},
 		{
@@ -15844,7 +15898,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.43",
+				"version": "0.6.46",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -16592,7 +16646,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.57",
+				"version": "0.1.59",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -16667,10 +16721,10 @@
 					},
 					{
 						"name": "notes",
-						"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. The legacy folder-name projection depends on the folders stream; collection fetches that dependency even when only notes are requested.",
+						"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. Notes that other people share with this account are in a different database and are not included. A note deleted in iCloud is deleted here. The folder name depends on the folders stream; collection fetches that dependency even when only notes are requested.",
 						"display": {
 							"label": "Your iCloud notes",
-							"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps."
+							"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps. Notes that other people share with you are not included."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -16691,7 +16745,7 @@
 								},
 								"folder_name": {
 									"type": ["string", "null"],
-									"description": "Folder display name from the same folder snapshot; null when there is no folder reference or the referenced folder could not be resolved. Unresolved names are reported in the stream omission details and do not count as covered."
+									"description": "Folder display name from the same folder snapshot; null when there is no folder reference or iCloud does not list the referenced folder."
 								},
 								"is_pinned": {
 									"type": ["boolean", "null"],
@@ -16752,7 +16806,7 @@
 					},
 					{
 						"name": "folders",
-						"description": "Folders used to organize iCloud Notes, queried from the CloudKit private database's 'parentless' search index.",
+						"description": "Folders used to organize iCloud Notes, including folders inside other folders, read from the change feed of the CloudKit private database's Notes zone. A folder deleted in iCloud is deleted here.",
 						"display": {
 							"label": "Your iCloud notes folders",
 							"detail": "Folder name and CloudKit record identity."
@@ -16816,7 +16870,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.36",
+				"version": "0.1.38",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16923,7 +16977,7 @@
 						"description": "Group-chat and one-to-one chat membership from chat_handle_join (undocumented, reverse-engineered chat.db schema). Optional: older macOS chat.db schema versions may not expose chat_handle_join, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
 						"display": {
 							"label": "Your iMessage chat participants",
-							"detail": "Chat and counterparty handle. is_from_me reports whether that handle has ever sent a message in the chat (a participant-level 'has this contact spoken here' marker) — not the per-message sender flag used in the messages stream, and best-effort only: the device owner's own handle is frequently absent from chat_handle_join entirely."
+							"detail": "Chat and counterparty handle. is_from_me is always false: the list holds the other people in the chat, and the device owner is not in it. Who sent a message is in the messages stream."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -17043,8 +17097,7 @@
 				"reason_display_messages": {
 					"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 					"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
-					"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
-					"message_date_unusable": "We skipped a message with a date we couldn't read"
+					"chat_message_join_table_missing": "Your Messages database is missing conversation links we need"
 				}
 			}
 		},
@@ -19245,7 +19298,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.13",
+				"version": "0.1.15",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -19318,7 +19371,6 @@
 								},
 								"display_name": {
 									"type": "string",
-									"maxLength": 500,
 									"description": "The name shown on the profile.",
 									"x_pdpp_role": "primary-title"
 								},
@@ -19332,7 +19384,6 @@
 								},
 								"location": {
 									"type": ["string", "null"],
-									"maxLength": 500,
 									"description": "The location the owner put on their profile."
 								},
 								"member_since": {
@@ -19408,7 +19459,6 @@
 								},
 								"route_name": {
 									"type": "string",
-									"maxLength": 500,
 									"description": "The route's name.",
 									"x_pdpp_role": "primary-title"
 								},
@@ -19418,7 +19468,6 @@
 								},
 								"rating": {
 									"type": ["string", "null"],
-									"maxLength": 200,
 									"description": "The route's grade as Mountain Project shows it, for example \"5.10a\", \"V4\" or \"5.11 V1+\"."
 								},
 								"rating_code": {
@@ -19449,7 +19498,6 @@
 								},
 								"your_rating": {
 									"type": ["string", "null"],
-									"maxLength": 200,
 									"description": "The grade the owner suggested for the route; null when they gave none."
 								},
 								"length_ft": {
@@ -19462,17 +19510,14 @@
 								},
 								"style": {
 									"type": ["string", "null"],
-									"maxLength": 100,
 									"description": "How the route was climbed: Lead, Follow, TR, Solo, Send, Flash or Attempt. Null when the owner left it blank."
 								},
 								"lead_style": {
 									"type": ["string", "null"],
-									"maxLength": 100,
 									"description": "For a lead: Onsight, Flash, Redpoint, Pinkpoint or Fell/Hung. Null otherwise."
 								},
 								"notes": {
 									"type": ["string", "null"],
-									"maxLength": 100000,
 									"description": "The owner's notes on the tick."
 								}
 							},
@@ -19549,7 +19594,6 @@
 								},
 								"route_name": {
 									"type": "string",
-									"maxLength": 500,
 									"description": "The route's name.",
 									"x_pdpp_role": "primary-title"
 								},
@@ -19559,7 +19603,6 @@
 								},
 								"rating": {
 									"type": ["string", "null"],
-									"maxLength": 200,
 									"description": "The route's grade as Mountain Project shows it, for example \"5.10a\", \"V4\" or \"5.11 V1+\"."
 								},
 								"rating_code": {
@@ -19590,7 +19633,6 @@
 								},
 								"your_rating": {
 									"type": ["string", "null"],
-									"maxLength": 200,
 									"description": "The grade the owner suggested for the route; null when they gave none."
 								},
 								"length_ft": {
@@ -20686,7 +20728,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.37",
+				"version": "0.1.39",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -20704,7 +20746,7 @@
 					"credential_capture": {
 						"kind": "personal_access_token",
 						"label": "Oura personal access token",
-						"description": "Use an Oura Ring personal access token for the account this connection should collect.",
+						"description": "Oura stopped issuing personal access tokens in December 2025. Use this connection only if you still have a token that works. Otherwise add the Oura connection that signs in with your browser.",
 						"submit_label": "Create Oura connection and start first sync",
 						"fields": [
 							{
@@ -20714,8 +20756,7 @@
 								"required": true,
 								"secret": true,
 								"autocomplete": "off",
-								"help_url": "https://cloud.ouraring.com/personal-access-tokens",
-								"help_text": "Create a personal access token in your Oura account developer settings, then paste it here.",
+								"help_text": "Paste a personal access token you already have. New ones can no longer be created.",
 								"env": ["OURA_PERSONAL_ACCESS_TOKEN"]
 							}
 						]
@@ -21004,7 +21045,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+					"oura_history_deferred": "Some of your older Oura history is still being collected and will continue on the next sync.",
+					"older_pages_deferred_page_budget": "Some of your older Oura history is still being collected and will continue on the next sync.",
 					"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 				}
 			}
@@ -21024,7 +21066,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.66",
+				"version": "0.1.69",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -21066,7 +21108,7 @@
 				"streams": [
 					{
 						"name": "sleep",
-						"description": "Daily sleep sessions and one record per daily sleep score, including score-only days and multiple score documents for one date. A session carries its day's score fields only when that day has exactly one score document. Initial collection covers the most recent 90 days; earlier days require a requested time range.",
+						"description": "Daily sleep sessions and one record per daily sleep score, including score-only days and multiple score documents for one date. A session carries its day's score fields only when that day has exactly one score document. Collection covers your full Oura history.",
 						"display": {
 							"label": "Your sleep sessions",
 							"detail": "Per-night: total sleep duration, awake time, stages (REM, deep, light), heart rate range, HRV, temperature deviation, efficiency, latency, timing, and daily score contributors."
@@ -21178,7 +21220,7 @@
 					},
 					{
 						"name": "readiness",
-						"description": "Daily readiness scores. Initial collection covers the most recent 90 days; earlier days require a requested time range.",
+						"description": "Daily readiness scores. Collection covers your full Oura history.",
 						"display": {
 							"label": "Your readiness",
 							"detail": "Daily readiness score with contributing factors (activity balance, recovery index, HRV balance, etc.)."
@@ -21238,7 +21280,7 @@
 					},
 					{
 						"name": "activity",
-						"description": "Daily activity and movement. Initial collection covers the most recent 90 days; earlier days require a requested time range.",
+						"description": "Daily activity and movement. Collection covers your full Oura history.",
 						"display": {
 							"label": "Your activity",
 							"detail": "Daily steps, active calories, total calories, inactive/low/medium/high activity time, target progress."
@@ -21325,7 +21367,9 @@
 					}
 				],
 				"reason_display_messages": {
-					"oura_browser_window_deferred": "This run read at most 90 days of Oura history. Later days will be retried from the saved checkpoint.",
+					"oura_browser_account_action_needed": "Sign in to Oura again, or check what your Oura account may read, to finish this sync. The days read so far are saved.",
+					"oura_browser_days_deferred": "Oura could not give some days this time. The other days are saved. Each missing day is asked for again on later syncs, on three days at most, and then left out.",
+					"oura_browser_window_deferred": "This run read only part of your Oura history. The rest will be read on later runs.",
 					"stream_collection_failed": "Observed Oura records were imported, but the source did not prove the inventory complete. Retry to refresh."
 				},
 				"mobile": {
@@ -21761,7 +21805,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.14",
+				"version": "0.1.18",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -21796,7 +21840,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection reads the profile, training sessions, daily activity, sleep and Nightly Recharge that flow.polar.com loads for the owner's own signed-in session, from inside that page; the sleep report comes from sleep-api.flow.polar.com, which accepts the same session from that page. Every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Polar's own sign-in page. The first run reads from the start of the grant or, without one, the last two years of training sessions, the last 90 days of daily activity and the last year of sleep and Nightly Recharge, oldest first. Each later run re-reads the last days before where the last one stopped (two weeks of sessions, three days of activity, a week of sleep and Nightly Recharge, which devices may sync late) and continues to today. A day whose record did not read cleanly is reported and read once more on the next run. One run reads at most 40 months of sessions, 400 days of activity, 5 years of sleep and 20 four-week windows of Nightly Recharge; the next run continues from there. Requests go one at a time with pauses."
+						"rationale": "Collection reads the profile, training sessions, daily activity, sleep and Nightly Recharge that flow.polar.com loads for the owner's own signed-in session, from inside that page; the sleep report comes from sleep-api.flow.polar.com, which accepts the same session from that page. Every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Polar's own sign-in page. Each run first reads the newest days, then walks older history back to the start of the grant or, without one, to 2011, oldest first, until the whole history has been copied; a run that reaches its limit before then says the stream is not complete yet and the next run continues the walk. Each later run reads the days since the last one first, then the 22 days before them again, because devices may sync late. A day or workout Polar does not serve, or serves with a record that does not read cleanly, is reported and written down as owed; collection goes on past it. Later runs ask for it again, on at most three different days, and then leave it out and say so. One run reads at most 40 months of sessions, 400 days of activity, 5 years of sleep and 20 four-week windows of Nightly Recharge across the newest days and the older history together; the next run continues from there. Requests go one at a time with pauses."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -21969,7 +22013,7 @@
 					{
 						"name": "training_sessions",
 						"required": false,
-						"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
+						"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). More heart rate samples are collected on later syncs when the history takes longer to read. GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
 						"display": {
 							"label": "Your Polar training sessions",
 							"detail": "Sport, start time, duration, distance, calories, training load and second-by-second heart rate for each session. No routes or locations."
@@ -22538,9 +22582,11 @@
 					}
 				],
 				"reason_display_messages": {
+					"polar_flow_heart_rate_deferred": "The workouts read so far are saved. Later syncs add the heart rate samples still missing, and older training history.",
 					"collection_interrupted": "Polar Flow stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 					"sign_in_required": "Polar Flow needs you to sign in again before this can continue.",
-					"source_limit_reached": "This run read as much Polar Flow history as one run allows. The next run continues from where this one stopped.",
+					"polar_flow_days_deferred": "Polar Flow did not give some of your data. Each missing part is asked for again on later syncs, on three days at most, and then left out.",
+					"polar_flow_history_deferred": "This sync read as much Polar Flow history as one sync allows. The next sync continues from where this one stopped.",
 					"source_unreadable": "Polar Flow answered with something this connector doesn't recognise, so nothing more was read. Polar may have changed its site; please report this rather than retrying."
 				}
 			}
@@ -23820,7 +23866,7 @@
 				},
 				"connector_key": "signal",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
-				"version": "0.1.5",
+				"version": "0.1.6",
 				"display_name": "Signal Desktop",
 				"brand": {
 					"icon": "icon.svg",
@@ -23979,9 +24025,9 @@
 						"description": "Emoji reactions to Signal Desktop messages, derived from each message row's own JSON envelope (Signal Desktop has no standalone reactions table).",
 						"display": {
 							"label": "Your Signal message reactions",
-							"detail": "Emoji, reacting participant, and the message reacted to."
+							"detail": "Emoji, reacting participant, and the message reacted to. A reaction that was changed or taken back in Signal is removed at the next sync."
 						},
-						"semantics": "append_only",
+						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -24007,7 +24053,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"query": {
 							"search": {
 								"lexical_fields": ["sender"]
@@ -24030,7 +24076,7 @@
 						"description": "Attachment metadata and bytes exported via `sigtop export-attachments`, joined against Signal Desktop's message_attachments table when available (schema version >= 1360 only).",
 						"display": {
 							"label": "Your Signal attachments",
-							"detail": "Filename, MIME type, size, linked message when the join succeeds, and a blob reference when the local file was hydrated. Bytes are read only from inside sigtop's own decrypted export directory (a connector-controlled trusted root — canonicalized and verified before any read, rejecting `../` traversal and a symlink that escapes the root) since Signal Desktop encrypts attachment blobs at rest and only sigtop knows how to decrypt them. Optional: on a Signal Desktop schema older than version 1360 (no message_attachments table), attachment bytes still hydrate but message_id/content_type degrade to null/best-effort rather than the stream failing."
+							"detail": "Filename, MIME type, size, linked message when the send time and size fit only one, and a blob reference when the local file was hydrated. Bytes are read only from inside sigtop's own decrypted export directory (a connector-controlled trusted root — canonicalized and verified before any read, rejecting `../` traversal and a symlink that escapes the root) since Signal Desktop encrypts attachment blobs at rest and only sigtop knows how to decrypt them. Optional: on a Signal Desktop schema older than version 1360 (no message_attachments table), attachment bytes still hydrate but message_id/content_type degrade to null/best-effort rather than the stream failing."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -24111,11 +24157,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"backfill_check_unproven_legacy_cursor": "We couldn't check for older messages this run; the next run will check properly",
-					"invalid_record": "We skipped reactions without a readable emoji or sender",
-					"message_date_unusable": "We skipped a message with a date we couldn't read",
-					"no_attachments_exported": "sigtop found no attachments to export for this account",
-					"source_rows_below_watermark_unreachable": "Signal has older messages we haven't saved — run a full refresh to collect them"
+					"no_attachments_exported": "sigtop found no attachments to export for this account"
 				}
 			}
 		},
@@ -24134,7 +24176,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.5",
+				"version": "0.7.8",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -24723,6 +24765,7 @@
 					},
 					{
 						"name": "messages",
+						"required": true,
 						"description": "All messages across visible channels. Thread structure preserved via thread_ts. Slack marks deletions with subtype='tombstone' so messages stream is effectively mutable despite the append-only semantic class.",
 						"display": {
 							"label": "Your Slack messages",
@@ -24788,6 +24831,12 @@
 								"text": {
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
+								},
+								"display_text": {
+									"type": ["string", "null"],
+									"maxLength": 4000,
+									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
+									"x_pdpp_role": "secondary"
 								},
 								"edited_ts": {
 									"type": ["string", "null"]
@@ -24864,8 +24913,13 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["text", "subtype", "metadata_event_type"],
-								"semantic_fields": ["text"]
+								"lexical_fields": [
+									"text",
+									"display_text",
+									"subtype",
+									"metadata_event_type"
+								],
+								"semantic_fields": ["text", "display_text"]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"],
@@ -25660,11 +25714,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"channel_history_never_requested": "Some channels you're in have never been collected at all, because the archive stopped before reaching them",
-					"channel_history_not_finalized": "Some channels you're in have unproven history, so their messages may be incomplete",
-					"channel_history_out_of_member_scope": "Some public channels weren't collected because you're not a member of them. Set the Slack option MEMBER_ONLY to false to collect every channel your workspace lists, including ones you've left and ones that are archived",
-					"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it",
-					"source_partition_missing": "Some previously seen Slack channels are missing from this export, so message coverage is incomplete"
+					"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it"
 				},
 				"options_schema": {
 					"type": "object",
@@ -25732,7 +25782,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.21",
+				"version": "0.1.25",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -25768,7 +25818,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection calls the Slack Web API from the owner's own signed-in app.slack.com session, the way the web client does. A live session refreshes without a prompt; the first run and an expired session need the owner to sign in through the browser handoff. Calls are paced and retried on Slack's rate-limit answers. A conversation's first read covers the lookback window; a later read starts from its own checkpoint without a default catch-up limit (SLACK_MAX_BACKFILL_DAYS=0). An owner may choose a positive max-backfill window; workspace retention limits what Slack can serve."
+						"rationale": "Collection reads Slack through the owner's own signed-in browser session, the way the Slack web client does."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -25852,7 +25902,7 @@
 						"compaction_class_note": "num_members is a point-in-time sample carried on this record; retained history is never compactable.",
 						"display": {
 							"label": "Your Slack channels",
-							"detail": "Channel name, type flags (is_im/is_mpim/is_private/is_shared/is_archived), creator, topic and purpose (with last-set time), created-at. Only conversations you are a member of."
+							"detail": "The channels and direct messages you belong to, with their names, topics and who created them."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -26146,7 +26196,7 @@
 					},
 					{
 						"name": "messages",
-						"description": "Messages in the conversations you belong to, read from the same Web API the Slack web client uses: the lookback window on a conversation's first read, then everything since its checkpoint. Thread replies are read for every thread that got a reply in that time, including replies to older parents. Thread structure preserved via thread_ts.",
+						"description": "Messages in the conversations you belong to, read from the same Web API the Slack web client uses: its full history on a conversation's first read, as far back as Slack serves it, then everything since its checkpoint. Thread replies are read for every thread that got a reply in that time, including replies to older parents. Thread structure preserved via thread_ts.",
 						"display": {
 							"label": "Your Slack messages",
 							"detail": "Channel, author, timestamp, text, thread parent, reply count + reply_user_ids (who replied), edited-at, client_msg_id (dedup), subtype (joins/leaves/bot/tombstone), pinned status, block-kit metadata."
@@ -26211,6 +26261,12 @@
 								"text": {
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
+								},
+								"display_text": {
+									"type": ["string", "null"],
+									"maxLength": 4000,
+									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
+									"x_pdpp_role": "secondary"
 								},
 								"edited_ts": {
 									"type": ["string", "null"]
@@ -26287,8 +26343,13 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["text", "subtype", "metadata_event_type"],
-								"semantic_fields": ["text"]
+								"lexical_fields": [
+									"text",
+									"display_text",
+									"subtype",
+									"metadata_event_type"
+								],
+								"semantic_fields": ["text", "display_text"]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"],
@@ -27858,7 +27919,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.43",
+				"version": "1.0.46",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -28065,7 +28126,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.64",
+				"version": "0.1.66",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -28229,6 +28290,8 @@
 					"records_unreadable": "Some activities in your Strava list couldn't be read and were skipped — everything else was collected normally.",
 					"sign_in_required": "Strava needs you to sign in again before this can continue.",
 					"source_limit_reached": "This run reached a source limit. The next run will retry the remaining activity work.",
+					"strava_browser_list_deferred": "Your newest Strava activities are saved. The older part of your list still has to be checked for changes, and the next run continues with it.",
+					"strava_browser_details_deferred": "Strava activity summaries are saved, but some activities' details are still being collected. The next run continues with them.",
 					"source_unreadable": "Strava answered with a page this connector doesn't recognise, so nothing more was read. Strava may have changed its site — please report this rather than retrying."
 				},
 				"mobile": {
@@ -29014,7 +29077,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -29200,7 +29263,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.43",
+				"version": "1.0.47",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -29274,6 +29337,9 @@
 								},
 								"fare_total_cents": {
 									"type": ["integer", "null"]
+								},
+								"currency": {
+									"type": ["string", "null"]
 								},
 								"distance_meters": {
 									"type": ["number", "null"]
@@ -29361,6 +29427,9 @@
 											},
 											"amount_cents": {
 												"type": ["integer", "null"]
+											},
+											"currency": {
+												"type": ["string", "null"]
 											}
 										},
 										"required": ["label"]
@@ -29397,10 +29466,11 @@
 					}
 				],
 				"reason_display_messages": {
-					"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
-					"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
+					"business_trips_unread": "Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
+					"trips_run_budget_deferred": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 					"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
-					"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
+					"trips_page_deferred": "Uber did not answer for part of the trip history; the next run goes on from there",
+					"trips_detail_deferred": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 				}
 			}
 		},
@@ -29419,7 +29489,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.38",
+				"version": "0.2.41",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -29599,7 +29669,7 @@
 					{
 						"name": "transactions",
 						"required": true,
-						"description": "USAA transactions. Primary key is a stable synthetic hash of (account_id, date, amount, original_description, ordinal-within-tuple) because USAA's CSV export does not expose transaction IDs. Amounts are in cents (integer, signed). Transactions come from two provenances: the 18-month CSV export (`source: 'csv_export'`) and parsed statement PDFs for older history (`source: 'pdf_statement_<YYYY-MM>'`). Because the id-hash input is identical across both paths, a CSV and a PDF record of the same logical transaction collapse to the same id on ingest.",
+						"description": "USAA transactions. Primary key is a stable synthetic hash of (account_id, date, amount, original_description, ordinal-within-tuple) because USAA's CSV export does not expose transaction IDs. Amounts are in cents (integer, signed): money out is negative. Transactions come from two provenances: the 18-month CSV export (`source: 'csv_export'`) and parsed statement PDFs for older history (`source: 'pdf_statement_<YYYY-MM>'`). A statement row is stored only when the export has no row with the same amount within five days, so a transaction that is in both is stored once. A pending transaction is stored when it posts.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
@@ -30051,10 +30121,12 @@
 					}
 				],
 				"reason_display_messages": {
+					"stream_collection_failed": "USAA listed different statements with the same details, so some statements were not saved.",
 					"credit_card_export_unverified": "We couldn't confirm the credit card export",
 					"csv_no_data_rows": "The transactions file had no rows to import",
 					"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
 					"csv_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
+					"dashboard_not_shown": "USAA didn't show your accounts page, so we couldn't read this",
 					"export_affordance_missing": "We couldn't find the export controls on this page",
 					"export_error": "The export couldn't be downloaded",
 					"export_no_download": "The export didn't produce a downloadable file",
@@ -30094,7 +30166,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.42",
+				"version": "0.2.45",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -30484,7 +30556,7 @@
 				],
 				"reason_display_messages": {
 					"friends_deferred_page_budget": "We stopped after reading 200 pages of your Venmo friends. Older friends may remain uncollected because each run reads the same capped window",
-					"transactions_deferred_page_budget": "Some Venmo transaction history is still pending. Saved positions let later runs resume it while refreshing recent activity. A large volume of new activity may delay completion",
+					"transactions_deferred": "Some older Venmo transactions are not copied yet, and the rest will come on the next sync.",
 					"transactions_schema_blocked": "A Venmo transaction could not be validated. The unread history after that record will be retried"
 				}
 			}
@@ -30504,7 +30576,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.39",
+				"version": "0.2.41",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30646,12 +30718,13 @@
 					},
 					{
 						"name": "messages",
+						"required": true,
 						"description": "Messages from WhatsApp chat exports.",
 						"display": {
 							"label": "Your WhatsApp messages",
 							"detail": "Author, timestamp, text content per message. Media attachments are represented in the attachments stream when the export includes them."
 						},
-						"semantics": "append_only",
+						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -30807,10 +30880,12 @@
 					}
 				],
 				"reason_display_messages": {
+					"date_order_unknown": "We could not tell day from month in that WhatsApp export, so we did not import it. Export that chat again once it has a message from the 13th of a month or later",
 					"empty_export": "That WhatsApp export did not contain any messages to import",
 					"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
 					"media_exceeds_bounded_read_policy": "Some media files in that WhatsApp export were too large to safely import",
 					"no_exports_found": "We couldn't find any exports yet",
+					"several_chats_in_export": "That WhatsApp ZIP holds more than one chat, so we did not import it. Import one chat per ZIP",
 					"unsupported_export": "We could not read that WhatsApp export format yet"
 				}
 			}
@@ -30831,7 +30906,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.23",
+				"version": "0.1.25",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31011,7 +31086,7 @@
 								},
 								"text": {
 									"type": ["string", "null"],
-									"description": "The message's body for a chat message, or its caption for media."
+									"description": "The message's body for a chat message, or its caption for media. A message with neither has the names of the contacts it shares, its event's name, its place or its title."
 								},
 								"sent_at": {
 									"type": ["string", "null"],
@@ -31310,7 +31385,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.58",
+				"version": "0.3.62",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -31652,8 +31727,8 @@
 				],
 				"reason_display_messages": {
 					"wholefoods_filter_pending": "Whole Foods filter support isn't wired up yet",
-					"wholefoods_order_item_asin_missing": "Some Whole Foods items lacked a source product ID and were omitted from item records",
-					"wholefoods_order_item_count_unverified": "Some Whole Foods orders were imported, but their item counts could not be checked against your order history",
+					"wholefoods_order_item_asin_missing": "Some items had no product ID on the order page and were left out. The orders they belong to were saved.",
+					"wholefoods_order_item_count_unverified": "Some Whole Foods orders were saved without an item count, and some of their items may be missing. An item had no product ID, one product was on two lines, or the order page and your order history show different numbers of items.",
 					"stream_collection_failed": "Observed Whole Foods records were imported, but the source did not prove the inventory complete. Retry to refresh.",
 					"wholefoods_nutrition_unread": "Some Whole Foods products' nutrition panels could not be read, so those products have no nutrition row. Retry to read them."
 				}
@@ -31674,7 +31749,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.39",
+				"version": "0.1.42",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31710,7 +31785,9 @@
 					}
 				},
 				"reason_display_messages": {
-					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
+					"whoop_account_unreadable": "WHOOP did not share your account details this time, so they were not updated.",
+					"whoop_history_deferred": "More WHOOP history remains and will be copied on the next sync.",
+					"whoop_record_unreadable": "Some WHOOP records could not be read, so they were not saved.",
 					"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 				},
 				"streams": [
@@ -32172,7 +32249,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.14",
+				"version": "0.1.16",
 				"display_name": "WHOOP (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32199,7 +32276,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last week, which WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
+						"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last fifteen days, which a device may have synced late and WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -32572,8 +32649,8 @@
 				"reason_display_messages": {
 					"collection_interrupted": "WHOOP stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 					"sign_in_required": "WHOOP needs you to sign in again before this can continue.",
-					"source_limit_reached": "This run read as much WHOOP history as one run allows. The next run continues from where this one stopped.",
-					"source_unreadable": "WHOOP answered with something this connector doesn't recognise, so nothing more was read. WHOOP may have changed its app; please report this rather than retrying."
+					"whoop_browser_history_deferred": "This run read as much WHOOP history as one run allows. The next run continues from where this one stopped.",
+					"source_unreadable": "WHOOP answered with something this connector doesn't recognise, so some of your data was not saved. WHOOP may have changed its app; please report this rather than retrying."
 				}
 			}
 		},
@@ -33292,7 +33369,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.43",
+				"version": "0.3.46",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -33529,6 +33606,11 @@
 								},
 								"deleted": {
 									"type": "boolean"
+								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
 								}
 							},
 							"required": ["id", "budget_id", "name", "type"]
@@ -33632,13 +33714,25 @@
 									"x_pdpp_role": "event-time"
 								},
 								"balance": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code",
+									"x_pdpp_role": "amount"
 								},
 								"cleared_balance": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"uncleared_balance": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
+								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
 								}
 							},
 							"required": ["id", "account_id", "budget_id", "observed_on"]
@@ -33763,13 +33857,20 @@
 									"type": "boolean"
 								},
 								"budgeted": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"activity": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"balance": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code",
+									"x_pdpp_role": "amount"
 								},
 								"note": {
 									"type": ["string", "null"],
@@ -33794,7 +33895,9 @@
 									"type": ["string", "null"]
 								},
 								"goal_target": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"goal_target_date": {
 									"type": ["string", "null"],
@@ -33807,17 +33910,28 @@
 									"type": ["integer", "null"]
 								},
 								"goal_under_funded": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"goal_overall_funded": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"goal_overall_left": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"goal_snoozed_at": {
 									"type": ["string", "null"],
 									"format": "date-time"
+								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
 								},
 								"deleted": {
 									"type": "boolean"
@@ -34002,7 +34116,8 @@
 								"amount": {
 									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_milliunits",
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"payee_id": {
 									"type": ["string", "null"]
@@ -34057,10 +34172,31 @@
 									"type": "boolean"
 								},
 								"subtransactions": {
-									"type": "array"
+									"type": "array",
+									"items": {
+										"type": "object",
+										"properties": {
+											"amount": {
+												"type": "integer",
+												"x_pdpp_type": "currency_milliunits",
+												"x_pdpp_currency_field": "currency_iso_code",
+												"x_pdpp_role": "amount"
+											},
+											"currency_iso_code": {
+												"type": "string",
+												"pattern": "^[A-Z]{3}$",
+												"description": "ISO currency code reported by the owning budget."
+											}
+										}
+									}
 								},
 								"deleted": {
 									"type": "boolean"
+								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
 								}
 							},
 							"required": ["id", "budget_id", "account_id", "date", "amount"]
@@ -34242,7 +34378,10 @@
 									"type": "string"
 								},
 								"amount": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code",
+									"x_pdpp_role": "amount"
 								},
 								"account_id": {
 									"type": "string"
@@ -34277,10 +34416,31 @@
 									"type": ["string", "null"]
 								},
 								"subtransactions": {
-									"type": "array"
+									"type": "array",
+									"items": {
+										"type": "object",
+										"properties": {
+											"amount": {
+												"type": "integer",
+												"x_pdpp_type": "currency_milliunits",
+												"x_pdpp_currency_field": "currency_iso_code",
+												"x_pdpp_role": "amount"
+											},
+											"currency_iso_code": {
+												"type": "string",
+												"pattern": "^[A-Z]{3}$",
+												"description": "ISO currency code reported by the owning budget."
+											}
+										}
+									}
 								},
 								"deleted": {
 									"type": "boolean"
+								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
 								}
 							},
 							"required": [
@@ -34357,17 +34517,30 @@
 									"type": "string",
 									"format": "date"
 								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
+								},
 								"income": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"budgeted": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"activity": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"to_be_budgeted": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"age_of_money": {
 									"type": ["integer", "null"]
@@ -34449,20 +34622,29 @@
 									"type": ["string", "null"]
 								},
 								"budgeted": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"activity": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"balance": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code",
+									"x_pdpp_role": "amount"
 								},
 								"goal_type": {
 									"type": ["string", "null"],
 									"enum": ["TB", "TBD", "MF", "NEED", "DEBT", null]
 								},
 								"goal_target": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"goal_percentage_complete": {
 									"type": ["integer", "null"]
@@ -34474,13 +34656,19 @@
 									"type": ["string", "null"]
 								},
 								"goal_under_funded": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"goal_overall_funded": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"goal_overall_left": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"hidden": {
 									"type": "boolean"
@@ -34491,6 +34679,11 @@
 								},
 								"deleted": {
 									"type": "boolean"
+								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
 								}
 							},
 							"required": [

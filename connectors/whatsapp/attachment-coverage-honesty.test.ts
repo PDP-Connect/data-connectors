@@ -27,9 +27,9 @@ import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connecto
 
 const WHATSAPP_ENTRYPOINT = connectorEntrypoint("whatsapp");
 
-const CHAT_EXPORT = `[6/5/24, 9:15:22 AM] Alice: Hello
-[6/5/24, 9:16:00 AM] Bob: <attached: IMG-20240605-WA0001.jpg>
-[6/5/24, 9:17:00 AM] Bob: <attached: IMG-20240605-WA0002.jpg>`;
+const CHAT_EXPORT = `[6/15/24, 9:15:22 AM] Alice: Hello
+[6/15/24, 9:16:00 AM] Bob: <attached: IMG-20240605-WA0001.jpg>
+[6/15/24, 9:17:00 AM] Bob: <attached: IMG-20240605-WA0002.jpg>`;
 
 function zipHeader(signature: number, size: number): Buffer {
 	const header = Buffer.alloc(size);
@@ -175,14 +175,11 @@ test("WhatsApp attachments - media that fails to extract reads as a coverage sho
 		// This run has no blob upload credential, so the connector also reports
 		// its once-per-run `blob_upload_unavailable` gap. Count only the
 		// per-file extraction-failure disclosures here.
-		const attachmentSkips = result.messages.filter(
-			(message) =>
-				message.type === "SKIP_RESULT" && message.stream === "attachments",
+		const skips = result.messages.filter(
+			(message) => message.type === "SKIP_RESULT",
 		);
-		const mediaSkips = attachmentSkips.filter(
-			(message) =>
-				message.type === "SKIP_RESULT" &&
-				message.reason !== "blob_upload_unavailable",
+		const mediaSkips = skips.filter(
+			(message) => message.reason !== "blob_upload_unavailable",
 		);
 		assert.equal(
 			mediaSkips.length,
@@ -190,16 +187,14 @@ test("WhatsApp attachments - media that fails to extract reads as a coverage sho
 			"the skipped media file is still disclosed as a SKIP_RESULT",
 		);
 		assert.equal(
-			attachmentSkips.length - mediaSkips.length,
+			skips.length - mediaSkips.length,
 			1,
 			"the missing upload credential is reported exactly once for the run",
 		);
-		assert.equal(
-			mediaSkips[0]?.type === "SKIP_RESULT"
-				? mediaSkips[0].reason
-				: undefined,
-			"media_exceeds_bounded_read_policy",
-		);
+		assert.equal(mediaSkips[0]?.reason, "media_exceeds_bounded_read_policy");
+		// Named on attachments it would hold back that stream's saved position,
+		// which is how a later run knows that a file is stored.
+		assert.equal(mediaSkips[0]?.stream, "chats");
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}

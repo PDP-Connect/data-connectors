@@ -20,6 +20,7 @@ function messageDb(rows: Array<[number, number | null, string]>): DatabaseSync {
 			cache_has_attachments INTEGER
 		);
 		CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+		CREATE TABLE chat_recoverable_message_join (chat_id INTEGER, message_id INTEGER);
 		CREATE INDEX message_idx_date ON message (date);
 	`);
 	const insert = db.prepare(
@@ -35,10 +36,17 @@ test("every resume range reads the date index, never the whole message table", (
 		const ranges = messageRangeQueries(1_000_000_000_000n);
 		for (const [name, query] of Object.entries(ranges)) {
 			const plan = db
-				.prepare(`EXPLAIN QUERY PLAN ${messageRowsSql(hasChatJoin, query)}`)
+				.prepare(
+					`EXPLAIN QUERY PLAN ${messageRowsSql(hasChatJoin, query, false, true)}`,
+				)
 				.all(...query.params) as Array<{ detail: string }>;
 			const details = plan.map((step) => step.detail).join(" | ");
 			if (name === "unusable") continue;
+			if (name === "late") {
+				assert.match(details, /SEARCH m USING INTEGER PRIMARY KEY/, details);
+				assert.doesNotMatch(details, /SCAN m|TEMP B-TREE/, details);
+				continue;
+			}
 			assert.match(
 				details,
 				/SEARCH m USING (COVERING )?INDEX message_idx_date/,
@@ -93,4 +101,20 @@ test("a seconds cursor and a larger value in nanoseconds select the same rows", 
 	);
 	assert.deepEqual(bySeconds, byNanos);
 	assert.deepEqual(bySeconds, ["edge", "just-after-edge", "later"]);
+});
+
+test("rows added after the last run are read whatever their date, once", () => {
+	const db = messageDb([
+		[1, 900, "known-old"],
+		[2, 2_000, "known-new"],
+		[3, 800, "late-seconds"],
+		[4, 700_000_000_000, "late-nanos"],
+		[5, 3_000, "added-new"],
+	]);
+	assert.deepEqual(
+		[...queryMessageRows(db, 1_000_000_000_000n, false, 2n)].map(
+			(row) => row.guid,
+		),
+		["late-seconds", "late-nanos", "known-new", "added-new"],
+	);
 });

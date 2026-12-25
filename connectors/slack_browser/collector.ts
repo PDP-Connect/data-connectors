@@ -69,6 +69,7 @@ import {
 	buildUser,
 	buildUserGroup,
 	buildWorkspace,
+	hasUnlistedReactions,
 	isThreadParent,
 	slackTsSeconds,
 	threadActiveSince,
@@ -78,6 +79,7 @@ import {
 	conversationsListSchema,
 	historySchema,
 	messagesCursorSchema,
+	reactionsGetSchema,
 	remindersListSchema,
 	searchMessagesSchema,
 	starsListSchema,
@@ -192,6 +194,8 @@ export interface SlackBrowserServices {
 	/** Conversations read at once; defaults to DEFAULT_CONCURRENCY. */
 	concurrency?: number;
 	now: () => Date;
+	/** Page caps per history walk and per thread, for tests; default to the module caps. */
+	pageCaps?: { history?: number; thread?: number };
 }
 
 interface Run {
@@ -199,7 +203,11 @@ interface Run {
 	concurrency: number;
 	ctx: SlackBrowserCollectContext;
 	cursors: Map<FingerprintedStream, FingerprintCursor>;
-	/** Optional streams that ended in a SKIP_RESULT this run. */
+	/**
+	 * Streams this run cannot prove complete (an optional stream that ended
+	 * in a SKIP_RESULT, or a full scan that skipped part of its boundary):
+	 * no coverage and no STATE checkpoint go out for them.
+	 */
 	failed: Set<string>;
 	/**
 	 * Each full-scan stream's enumerated size, summed across the workspaces
@@ -211,10 +219,14 @@ interface Run {
 	/** Pending messages gaps by conversation, read once per run; null until the first workspace asks. */
 	pendingGaps: Map<string, PendingGap[]> | null;
 	fullRefresh: boolean;
+	/** Messages whose reactions name fewer people than Slack counts, after asking for the full list. */
+	reactionsShort: Set<string>;
 	/** Message ids read this run, in read order, deduplicated: the parent boundary the derived detail streams account for. */
 	messagesRead: string[];
 	messagesSeen: Set<string>;
 	messagesEmitted: number;
+	/** The time window the grant allows, set once the plan is made. */
+	grant: GrantWindow;
 	/**
 	 * Messages this run read whose files could not all be keyed (an id-less
 	 * file), with the channel and ts the message lives at: the files stream's
@@ -229,12 +241,72 @@ interface Run {
 	filesIncomplete: boolean;
 	now: () => Date;
 	options: SlackBrowserOptions;
+	/** Pages one history walk and one thread read before stopping with a continuation. */
+	pageCaps: { history: number; thread: number };
+}
+
+/** Where a conversation's history read stopped at the page cap. */
+interface HistoryContinuation {
+	/** Resume below this message (the oldest one reached). */
+	latest: string;
+	/** The floor of the walk being resumed; 0 for the whole history. */
+	oldest: number;
+	/** The newest message read before the cap. */
+	top: string;
+}
+
+/** The grant's own time bounds, in Unix seconds: `until` is exclusive, null for none. */
+interface GrantWindow {
+	sinceSec: number;
+	untilSec: number | null;
+}
+
+/** Whether a message ts lies inside the grant's window. */
+function inGrant(grant: GrantWindow, ts: string): boolean {
+	const seconds = slackTsSeconds(ts);
+	return (
+		seconds >= grant.sinceSec &&
+		(grant.untilSec === null || seconds < grant.untilSec)
+	);
+}
+
+/** A window's upper line, cut to the grant's until. */
+function capLatest(
+	latest: number | string | null,
+	untilSec: number | null,
+): number | string | null {
+	if (untilSec === null) return latest;
+	if (latest === null) return untilSec;
+	return slackTsSeconds(String(latest)) <= untilSec ? latest : untilSec;
+}
+
+interface ThreadContinuation {
+	/** Resume after this reply (the last one read, or a bound just below the first owed). */
+	after: string;
+	/** Exclusive upper bound of this owed interval; absent for no bound. */
+	latest?: string | undefined;
 }
 
 interface MessagesPlan {
+	/** The grant's own bounds: every read and every emitted message stays inside. */
+	grant: GrantWindow;
 	/** The oldest the owner's max backfill lets a read from a cursor start; 0 for no limit. */
 	backfillFloorSec: number;
 	channelLastTs: Record<string, string>;
+	/**
+	 * History left unread, by `<team>/<conversation>`: a read that stopped at the
+	 * page cap, or the part of one that lies above a narrowed grant's until.
+	 * Disjoint intervals, each owed in full.
+	 */
+	historyContinuations: Record<string, HistoryContinuation[]>;
+	/**
+	 * Thread replies still owed, by `<team>/<conversation>` and parent ts:
+	 * disjoint intervals, each owed in full. An interval is the replies after
+	 * `after` and, when `latest` is set, before it. A temporary scope can
+	 * clip a fetch to a covered suffix, leaving the part below its start and
+	 * the part above its end as separate intervals.
+	 */
+	threadContinuations: Record<string, Record<string, ThreadContinuation[]>>;
 	/** Where a conversation's first read starts; 0 for its whole history. */
 	floorSec: number;
 	nextFloorSec: number;
@@ -247,6 +319,8 @@ interface MessagesPlan {
 	resumeClampSec: number;
 	/** This run's start, stored as the next cursor's replies_checked_ts. */
 	runSec: number;
+	/** A stored cursor exists but does not cover this run's floor. */
+	widened: boolean;
 }
 
 /** Where one conversation's read starts this run, and which replies it owes a look for. */
@@ -278,7 +352,7 @@ interface MessagesCoverage {
 interface HistoryWindow {
 	/** Only parents with a reply at or after this are treated as active threads. */
 	activeSince: number;
-	latest: number | null;
+	latest: number | string | null;
 	oldest: number;
 	/** Keep only active thread parents, and do not move the cursor. */
 	threadsOnly: boolean;
@@ -306,6 +380,20 @@ interface MessagesOutcome {
 
 const wants = (run: Run, stream: string): boolean =>
 	run.ctx.requested.has(stream);
+
+/** Slack ts values compared exactly (seconds and microseconds), not as floats. */
+function compareSlackTs(a: string, b: string): number {
+	const [aSec = "0", aMicro = ""] = a.split(".");
+	const [bSec = "0", bMicro = ""] = b.split(".");
+	const left = BigInt(aSec) * 1_000_000n + BigInt(aMicro.padEnd(6, "0") || "0");
+	const right =
+		BigInt(bSec) * 1_000_000n + BigInt(bMicro.padEnd(6, "0") || "0");
+	return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function continuationKey(team: SignedInTeam, conversationId: string): string {
+	return `${team.id}/${conversationId}`;
+}
 
 function parseAnswer<T>(schema: ZodType<T>, method: string, json: unknown): T {
 	const parsed = schema.safeParse(json);
@@ -463,15 +551,20 @@ async function collectWorkspace(run: Run, team: SignedInTeam): Promise<void> {
 			await run.api.call(team.id, "team.info", {}),
 		);
 	} catch (error) {
-		// team.info only adds the domain and icon; auth.test already names the team.
+		// team.info only adds the domain and icon; auth.test already names the
+		// team, so the record still emits — but the workspace scan missed part
+		// of its boundary, so it reports incomplete (no coverage, no STATE).
 		if (!(error instanceof SlackApiError) || isHostFault(error)) {
 			throw error;
 		}
+		run.failed.add("workspace");
 	}
 	const record = buildWorkspace(auth, info);
 	if (record !== null) {
 		await emitFingerprinted(run, "workspace", record);
 		countFullScan(run, "workspace", 1);
+	} else {
+		run.failed.add("workspace");
 	}
 }
 
@@ -517,14 +610,21 @@ async function listConversations(
 	const allowed = new Set(
 		run.options.channelAllowlist.map((entry) => entry.toLowerCase()),
 	);
-	return pages
-		.flatMap((page) => page.channels ?? [])
-		.filter(
-			(conversation) =>
-				allowed.size === 0 ||
-				allowed.has(conversation.id.toLowerCase()) ||
-				allowed.has((conversation.name ?? "").toLowerCase()),
-		);
+	const listed = pages.flatMap((page) => page.channels ?? []);
+	const kept = listed.filter(
+		(conversation) =>
+			allowed.size === 0 ||
+			allowed.has(conversation.id.toLowerCase()) ||
+			allowed.has((conversation.name ?? "").toLowerCase()),
+	);
+	// A skipped channel (allowlist, or conversation kinds not asked for)
+	// means this run did not enumerate the whole channels boundary: the
+	// stream reports incomplete — no full-scan coverage, no STATE — rather
+	// than claiming the kept subset was everything.
+	if (kept.length < listed.length || run.options.channelTypes.length < 4) {
+		run.failed.add("channels");
+	}
+	return kept;
 }
 
 async function collectChannels(
@@ -558,8 +658,14 @@ function planMessages(run: Run): MessagesPlan {
 			: 0;
 	const since = run.ctx.requested.get("messages")?.time_range?.since;
 	const parsedSince =
-		since === undefined ? Number.NaN : Math.floor(Date.parse(since) / 1000);
+		// Exact, not rounded down: a message earlier in the same second as the
+		// grant's start is outside the grant.
+		since === undefined ? Number.NaN : Date.parse(since) / 1000;
 	const sinceSec = Number.isFinite(parsedSince) ? parsedSince : 0;
+	const until = run.ctx.requested.get("messages")?.time_range?.until;
+	const parsedUntil =
+		until === undefined ? Number.NaN : Date.parse(until) / 1000;
+	const untilSec = Number.isFinite(parsedUntil) ? parsedUntil : null;
 	const floorSec = Math.max(lookbackFloor, sinceSec);
 	const backfillFloor =
 		run.options.maxBackfillDays > 0
@@ -568,15 +674,56 @@ function planMessages(run: Run): MessagesPlan {
 	const stored = run.fullRefresh
 		? null
 		: readMessagesCursor(run.ctx.state.messages);
-	const covers = stored !== null && stored.floor_ts <= floorSec;
+	// A cursor whose floor already reaches past the owner's max-backfill
+	// window covers this run even when the floor asks for more: the owner
+	// window, not the stored floor, bounds how far back the catch-up goes.
+	const covers =
+		stored !== null && stored.floor_ts <= Math.max(floorSec, backfillFloor);
+	const widened = stored !== null && !covers;
 	return {
+		grant: { sinceSec, untilSec },
 		backfillFloorSec: backfillFloor,
 		channelLastTs: covers ? { ...stored.channel_last_ts } : {},
 		floorSec,
-		nextFloorSec: covers ? Math.min(stored.floor_ts, floorSec) : floorSec,
+		historyContinuations: covers
+			? Object.fromEntries(
+					Object.entries(stored.history_continuations ?? {}).map(
+						([key, value]) => [
+							key,
+							structuredClone(Array.isArray(value) ? value : [value]),
+						],
+					),
+				)
+			: {},
+		threadContinuations: covers
+			? Object.fromEntries(
+					Object.entries(stored.thread_continuations ?? {}).map(
+						([key, parents]) => [
+							key,
+							Object.fromEntries(
+								Object.entries(parents).map(([parentTs, owed]) => [
+									parentTs,
+									mergeThreadDebts(
+										typeof owed === "string"
+											? [{ after: owed }]
+											: structuredClone(owed),
+									),
+								]),
+							),
+						],
+					),
+				)
+			: {},
+		// A widened walk clamped by the max backfill must not claim the
+		// floor it never reached.
+		nextFloorSec: covers
+			? Math.min(stored.floor_ts, floorSec)
+			: Math.max(floorSec, widened ? backfillFloor : 0),
 		repliesCheckedSec: covers ? (stored.replies_checked_ts ?? null) : null,
 		resumeClampSec: Math.max(sinceSec, backfillFloor),
-		runSec: nowSec,
+		// Replies are only proven looked for up to the grant's until.
+		runSec: untilSec === null ? nowSec : Math.min(nowSec, Math.floor(untilSec)),
+		widened,
 	};
 }
 
@@ -591,15 +738,36 @@ function planMessages(run: Run): MessagesPlan {
  */
 function conversationWindow(
 	plan: MessagesPlan,
+	team: SignedInTeam,
 	conversationId: string,
 	pendingRepliesSince: number | undefined,
 ): ConversationWindow {
-	const last = plan.channelLastTs[conversationId];
+	// A read that stopped at the page cap has read everything above its
+	// resume point: new messages are looked for from its top, as from a cursor.
+	// The head opens from the highest watermark fully read: the checkpoint or
+	// the top of a stopped read, whichever is newer. The stopped read's own
+	// floor stays with its continuation as the durable tail boundary.
+	const checkpoint = plan.channelLastTs[conversationId];
+	const stoppedTop = (
+		plan.historyContinuations[continuationKey(team, conversationId)] ?? []
+	).reduce<string | undefined>(
+		(top, debt) => (top === undefined ? debt.top : newestTs(top, debt.top)),
+		undefined,
+	);
+	const last =
+		checkpoint !== undefined && stoppedTop !== undefined
+			? newestTs(checkpoint, stoppedTop)
+			: (checkpoint ?? stoppedTop);
 	if (last === undefined) {
+		// A widened walk is a catch-up from a stored cursor, so the owner's
+		// max backfill bounds it; a first read is bounded by the floor only.
+		const headOldest = plan.widened
+			? Math.max(plan.floorSec, plan.backfillFloorSec)
+			: plan.floorSec;
 		return {
-			clamped: false,
-			headOldest: plan.floorSec,
-			repliesSince: plan.floorSec,
+			clamped: plan.widened && plan.floorSec < plan.backfillFloorSec,
+			headOldest,
+			repliesSince: headOldest,
 		};
 	}
 	const fromCursor = Math.max(
@@ -670,7 +838,12 @@ async function searchSinceFloor(
 		threadsByChannel: new Map(),
 	};
 	// `after:` is exclusive of the named day; step one day back to cover the floor itself.
-	const query = `after:${searchDay(floorSec - 86_400)}`;
+	const query =
+		`after:${searchDay(floorSec - 86_400)}` +
+		// `before:` is exclusive of the named day; step one day on to keep the until day.
+		(run.grant.untilSec === null
+			? ""
+			: ` before:${searchDay(run.grant.untilSec + 86_400)}`);
 	for (let page = 1; page <= MAX_SEARCH_PAGES; page += 1) {
 		let json: unknown;
 		try {
@@ -728,11 +901,55 @@ async function searchSinceFloor(
 
 // ─── Messages: the walk ─────────────────────────────────────────────────
 
-async function emitMessage(
+/**
+ * The message with every reaction's full list of people. Slack shortens that
+ * list on a popular reaction, but not its count. When Slack refuses the full
+ * list the message comes back as it was; an unanswered call is thrown, so the
+ * conversation is read again.
+ */
+async function withAllReactions(
 	run: Run,
+	team: SignedInTeam,
 	channelId: string,
 	message: SlackMessageObject,
+): Promise<SlackMessageObject> {
+	try {
+		const answer = parseAnswer(
+			reactionsGetSchema,
+			"reactions.get",
+			await run.api.call(team.id, "reactions.get", {
+				channel: channelId,
+				full: "true",
+				timestamp: message.ts,
+			}),
+		);
+		const reactions = answer.message?.reactions;
+		return reactions === undefined ? message : { ...message, reactions };
+	} catch (error) {
+		if (error instanceof SlackApiError && error.refusedBySlack) {
+			return message;
+		}
+		throw error;
+	}
+}
+
+async function emitMessage(
+	run: Run,
+	team: SignedInTeam,
+	channelId: string,
+	served: SlackMessageObject,
 ): Promise<void> {
+	// Whatever Slack served, nothing outside the grant's window is emitted.
+	if (!inGrant(run.grant, served.ts)) {
+		return;
+	}
+	if (run.messagesSeen.has(`${channelId}:${served.ts}`)) {
+		return;
+	}
+	const message =
+		wants(run, "reactions") && hasUnlistedReactions(served)
+			? await withAllReactions(run, team, channelId, served)
+			: served;
 	// The record carries source times only: parseMessageRow's sent_at comes
 	// from the message's own ts, and the connector's clock answers only when
 	// Slack served a ts that cannot be parsed. The emitted_at on the record
@@ -744,11 +961,11 @@ async function emitMessage(
 	);
 	const messageKey = family.message.id;
 	if (typeof messageKey === "string" && messageKey !== "") {
-		if (run.messagesSeen.has(messageKey)) {
-			return;
-		}
 		run.messagesSeen.add(messageKey);
 		run.messagesRead.push(messageKey);
+		if (hasUnlistedReactions(message)) {
+			run.reactionsShort.add(messageKey);
+		}
 		if (family.fileGaps > 0) {
 			run.fileGaps.set(messageKey, { channelId, ts: message.ts });
 		}
@@ -814,16 +1031,34 @@ async function emitThread(
 	channelId: string,
 	parentTs: string,
 	includeParent: boolean,
-): Promise<void> {
+	afterTs?: string,
+	latestTs?: string,
+): Promise<string | null> {
 	let cursor = "";
+	let lastReplyTs = afterTs ?? null;
 	const seenPages = new Set<string>();
 	const seenCursors = new Set<string>();
-	for (let pageNo = 0; pageNo < MAX_PAGES_PER_THREAD; pageNo += 1) {
+	for (let pageNo = 0; pageNo < run.pageCaps.thread; pageNo += 1) {
 		const params: Record<string, string> = {
 			channel: channelId,
 			ts: parentTs,
 			limit: HISTORY_PAGE_LIMIT,
 		};
+		// Replies are asked for only inside the grant's window.
+		if (afterTs !== undefined) {
+			params.oldest = afterTs;
+		} else if (run.grant.sinceSec > 0) {
+			params.oldest = oldestParam(run.grant.sinceSec);
+		}
+		const latest =
+			latestTs === undefined
+				? run.grant.untilSec
+				: run.grant.untilSec === null
+					? Number(latestTs)
+					: Math.min(run.grant.untilSec, Number(latestTs));
+		if (latest !== null) {
+			params.latest = String(latest);
+		}
 		if (cursor !== "") {
 			params.cursor = cursor;
 		}
@@ -850,17 +1085,33 @@ async function emitThread(
 				error.refusedBySlack &&
 				error.reason === THREAD_GONE_REASON
 			) {
-				return;
+				return null;
 			}
 			throw error;
 		}
 		markPageSeen("conversations.replies", answer.messages ?? [], seenPages);
 		for (const reply of answer.messages ?? []) {
+			if (!inGrant(run.grant, reply.ts)) {
+				continue;
+			}
+			if (
+				latestTs !== undefined &&
+				reply.ts !== parentTs &&
+				compareSlackTs(reply.ts, latestTs) >= 0
+			) {
+				continue;
+			}
 			if (reply.ts !== parentTs || (includeParent && pageNo === 0)) {
-				await emitMessage(run, channelId, reply);
+				await emitMessage(run, team, channelId, reply);
+			}
+			if (
+				reply.ts !== parentTs &&
+				(lastReplyTs === null || compareSlackTs(reply.ts, lastReplyTs) > 0)
+			) {
+				lastReplyTs = reply.ts;
 			}
 		}
-		if (!answer.has_more) return;
+		if (!answer.has_more) return null;
 		cursor = continuingCursor(
 			"conversations.replies",
 			answer.response_metadata?.next_cursor ?? "",
@@ -868,22 +1119,44 @@ async function emitThread(
 		);
 	}
 	// The page cap ran out with `has_more` still true: the thread was not read
-	// to its end. Throwing sends the conversation to the gap handling instead
-	// of reporting a thread that was cut short as fully read.
-	throw new SlackApiError("conversations.replies", PAGE_CAP_REASON, true, null);
+	// to its end. The caller records where, so a later run resumes after the
+	// last reply read, and reports the conversation as not fully read.
+	if (lastReplyTs === null) {
+		throw new SlackApiError(
+			"conversations.replies",
+			PAGE_CAP_REASON,
+			true,
+			null,
+		);
+	}
+	return lastReplyTs;
+}
+
+/**
+ * Slack leaves out a message exactly at `oldest`. Asking one microsecond lower
+ * (the smallest ts step) keeps a message exactly at the window's start.
+ */
+function oldestParam(oldest: number): string {
+	return (oldest - 0.000001).toFixed(6);
 }
 
 function historyParams(
 	channelId: string,
 	window: HistoryWindow,
 	cursor: string,
+	grantSinceSec: number,
 ): Record<string, string> {
 	const params: Record<string, string> = {
 		channel: channelId,
 		limit: HISTORY_PAGE_LIMIT,
 	};
 	if (window.oldest > 0) {
-		params.oldest = String(window.oldest);
+		// The grant's start is inclusive, so a window that begins there asks one
+		// step lower; every other start is a read-again overlap or a saved bound.
+		params.oldest =
+			window.oldest === grantSinceSec
+				? oldestParam(window.oldest)
+				: String(window.oldest);
 	}
 	if (window.latest !== null) {
 		params.latest = String(window.latest);
@@ -894,40 +1167,74 @@ function historyParams(
 	return params;
 }
 
-/** One window of a conversation, newest page first. Returns the newest ts read outside a threads-only pass. */
+/** What one history walk read and, when it stopped at the page cap, where. */
+interface HistoryWalk {
+	/** The newest ts read outside a threads-only pass. */
+	newestTs: string | null;
+	/** The oldest ts reached when the page cap ran out with history left; null when the window was read to its end. */
+	stoppedAt: string | null;
+}
+
+/**
+ * One window of a conversation, newest page first. A walk of the conversation
+ * itself that runs out of pages reports where it stopped (`stoppedAt`) so a
+ * later run resumes there; a threads-only scan has no such memory and throws.
+ * `threadCaps` collects threads read only as far as the thread page cap.
+ */
 async function walkHistory(
 	run: Run,
 	team: SignedInTeam,
 	conversation: SlackConversationObject,
 	window: HistoryWindow,
 	fetchedThreads: Set<string>,
-): Promise<string | null> {
+	threadCaps: Map<string, ThreadContinuation[]>,
+): Promise<HistoryWalk> {
 	let cursor = "";
 	let newestTs: string | null = null;
+	let oldestReached: string | null = null;
 	const seenPages = new Set<string>();
 	const seenCursors = new Set<string>();
-	for (let pageNo = 0; pageNo < MAX_PAGES_PER_CONVERSATION; pageNo += 1) {
+	// A window that lies wholly at or above the grant's until asks Slack for nothing.
+	if (
+		window.latest !== null &&
+		slackTsSeconds(String(window.latest)) <= window.oldest
+	) {
+		return { newestTs: null, stoppedAt: null };
+	}
+	for (let pageNo = 0; pageNo < run.pageCaps.history; pageNo += 1) {
 		const answer = parseAnswer(
 			historySchema,
 			"conversations.history",
 			await run.api.call(
 				team.id,
 				"conversations.history",
-				historyParams(conversation.id, window, cursor),
+				historyParams(conversation.id, window, cursor, run.grant.sinceSec),
 			),
 		);
 		markPageSeen("conversations.history", answer.messages ?? [], seenPages);
 		for (const message of answer.messages ?? []) {
+			if (!inGrant(run.grant, message.ts)) {
+				continue;
+			}
 			const active =
 				isThreadParent(message) &&
 				threadActiveSince(message, window.activeSince);
 			if (window.threadsOnly && !active) {
 				continue;
 			}
-			await emitMessage(run, conversation.id, message);
+			await emitMessage(run, team, conversation.id, message);
 			if (active && !fetchedThreads.has(message.ts)) {
 				fetchedThreads.add(message.ts);
-				await emitThread(run, team, conversation.id, message.ts, false);
+				const capped = await emitThread(
+					run,
+					team,
+					conversation.id,
+					message.ts,
+					false,
+				);
+				if (capped !== null) {
+					threadCaps.set(message.ts, [{ after: capped }]);
+				}
 			}
 			if (
 				!window.threadsOnly &&
@@ -935,12 +1242,18 @@ async function walkHistory(
 			) {
 				newestTs = message.ts;
 			}
+			if (
+				oldestReached === null ||
+				compareSlackTs(message.ts, oldestReached) < 0
+			) {
+				oldestReached = message.ts;
+			}
 		}
 		await run.ctx.progress(
 			`${conversationLabel(conversation)}: ${run.messagesEmitted} messages read this run`,
 			{ count: run.messagesEmitted, stream: "messages" },
 		);
-		if (!answer.has_more) return newestTs;
+		if (!answer.has_more) return { newestTs, stoppedAt: null };
 		cursor = continuingCursor(
 			"conversations.history",
 			answer.response_metadata?.next_cursor ?? "",
@@ -948,15 +1261,23 @@ async function walkHistory(
 		);
 	}
 	await run.ctx.progress(
-		`${conversationLabel(conversation)}: stopped after ${MAX_PAGES_PER_CONVERSATION} pages with more history left`,
+		`${conversationLabel(conversation)}: stopped after ${run.pageCaps.history} pages with more history left; the next run continues from there`,
 		{ stream: "messages" },
 	);
 	// The page cap ran out with `has_more` still true: the messages between
-	// the last page read and the window floor were not read. Returning the
-	// newest ts would let the cursor move past them and lose them, so this
-	// goes to the conversation's gap handling: the read is retried next run
-	// and the cursor stays where it was.
-	throw new SlackApiError("conversations.history", PAGE_CAP_REASON, true, null);
+	// the last page read and the window floor were not read. A walk of the
+	// conversation hands back where it stopped, so the cursor stays put and
+	// the next run resumes below that message. A threads-only scan cannot
+	// resume, so it goes to the conversation's gap handling and is retried.
+	if (window.threadsOnly || oldestReached === null) {
+		throw new SlackApiError(
+			"conversations.history",
+			PAGE_CAP_REASON,
+			true,
+			null,
+		);
+	}
+	return { newestTs, stoppedAt: oldestReached };
 }
 
 /**
@@ -969,12 +1290,18 @@ async function hasHistoryBefore(
 	conversationId: string,
 	beforeSec: number,
 ): Promise<boolean> {
+	// Only the grant's own window counts: nothing at or after its until, and
+	// nothing before its start, makes a conversation partial.
+	const { sinceSec, untilSec } = run.grant;
+	const latest = untilSec === null ? beforeSec : Math.min(beforeSec, untilSec);
+	if (latest <= sinceSec) return false;
 	const answer = parseAnswer(
 		historySchema,
 		"conversations.history",
 		await run.api.call(team.id, "conversations.history", {
 			channel: conversationId,
-			latest: String(beforeSec),
+			latest: String(latest),
+			...(sinceSec > 0 ? { oldest: oldestParam(sinceSec) } : {}),
 			limit: "1",
 		}),
 	);
@@ -996,19 +1323,208 @@ async function walkConversation(
 ): Promise<{ boundHit: boolean }> {
 	const last = plan.channelLastTs[conversation.id];
 	const { headOldest, repliesSince } = window;
+	const key = continuationKey(team, conversation.id);
+	// Narrow the fetch plan, never the durable debt below a temporary start.
+	const saved = plan.historyContinuations[key] ?? [];
+	const belowFloor = saved.flatMap((debt) => {
+		if (debt.oldest >= plan.floorSec) return [];
+		if (slackTsSeconds(debt.latest) <= plan.floorSec) return [debt];
+		// Slack's latest is exclusive; the active run reads the since edge.
+		return [{ ...debt, latest: String(plan.floorSec) }];
+	});
+	const debts = saved
+		.flatMap((debt) => narrowToWindow(debt, plan.floorSec) ?? [])
+		.sort((a, b) => compareSlackTs(b.latest, a.latest));
 	const fetchedThreads = new Set<string>();
-	const newest = await walkHistory(
+	const threadCaps = new Map<string, ThreadContinuation[]>();
+	// Threads an earlier run stopped reading at their page cap finish first,
+	// from the last reply read; the head walk then does not start them over.
+	const owedThreads = plan.threadContinuations[key] ?? {};
+	// Replies a temporary scope clips out of an owed interval stay owed as
+	// their own intervals, below its start or above its end, without making
+	// this conversation partial. Completing the covered suffix alone never
+	// settles the parts outside it.
+	const preservedThreadDebts: Record<string, ThreadContinuation[]> = {};
+	const untilSec = plan.grant.untilSec;
+	for (const [parentTs, debts] of Object.entries(owedThreads)) {
+		fetchedThreads.add(parentTs);
+		const remaining: ThreadContinuation[] = [];
+		for (const debt of debts) {
+			const debtLatestSec =
+				debt.latest === undefined ? null : slackTsSeconds(debt.latest);
+			if (debtLatestSec !== null && debtLatestSec <= plan.floorSec) {
+				remaining.push(debt);
+				continue;
+			}
+			if (untilSec !== null && slackTsSeconds(debt.after) >= untilSec) {
+				remaining.push(debt);
+				continue;
+			}
+			// The part below the current start: when the start is the grant's
+			// own, a reply exactly there is read now; otherwise the fetch asks
+			// strictly above the start, so a reply exactly there stays owed.
+			if (slackTsSeconds(debt.after) < plan.floorSec) {
+				const lowerLatest =
+					plan.floorSec === plan.grant.sinceSec
+						? String(plan.floorSec)
+						: (plan.floorSec + 0.000001).toFixed(6);
+				remaining.push({
+					after: debt.after,
+					latest:
+						debt.latest !== undefined &&
+						compareSlackTs(debt.latest, lowerLatest) < 0
+							? debt.latest
+							: lowerLatest,
+				});
+			}
+			const afterTs =
+				plan.floorSec > slackTsSeconds(debt.after)
+					? plan.floorSec === plan.grant.sinceSec
+						? oldestParam(plan.floorSec)
+						: String(plan.floorSec)
+					: debt.after;
+			const fetchLatest =
+				debt.latest !== undefined &&
+				(untilSec === null || slackTsSeconds(debt.latest) <= untilSec)
+					? debt.latest
+					: untilSec === null
+						? undefined
+						: String(untilSec);
+			const capped = await emitThread(
+				run,
+				team,
+				conversation.id,
+				parentTs,
+				false,
+				afterTs,
+				fetchLatest,
+			);
+			if (capped !== null) {
+				threadCaps.set(parentTs, [
+					...(threadCaps.get(parentTs) ?? []),
+					{
+						after: capped,
+						...(debt.latest === undefined ? {} : { latest: debt.latest }),
+					},
+				]);
+			} else if (
+				untilSec !== null &&
+				(debtLatestSec === null || debtLatestSec > untilSec)
+			) {
+				// The part above the grant's end was not read: it stays owed
+				// for a wider grant, starting just below the end so a reply
+				// exactly there is read then.
+				remaining.push({
+					after: (untilSec - 0.000001).toFixed(6),
+					...(debt.latest === undefined ? {} : { latest: debt.latest }),
+				});
+			}
+		}
+		if (remaining.length > 0) {
+			preservedThreadDebts[parentTs] = mergeThreadDebts(remaining);
+		}
+	}
+	const head = await walkHistory(
 		run,
 		team,
 		conversation,
 		{
 			activeSince: headOldest,
-			latest: null,
+			latest: capLatest(null, untilSec),
 			oldest: headOldest,
 			threadsOnly: false,
 		},
 		fetchedThreads,
+		threadCaps,
 	);
+	let newest = head.newestTs;
+	if (head.stoppedAt !== null) {
+		// Even the head of the conversation did not fit in the page cap. What
+		// was read stays read; the next run resumes below it and, because the
+		// old resume point (if any) lies further down, still reaches it.
+		plan.historyContinuations[key] = mergeDebts([
+			{
+				latest: head.stoppedAt,
+				oldest: headOldest,
+				top: newestTs(head.newestTs, undefined),
+			},
+			...saved,
+		]);
+		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
+		throw new SlackApiError(
+			"conversations.history",
+			PAGE_CAP_REASON,
+			true,
+			null,
+		);
+	}
+	// The head is read; the older history earlier runs left is read from where
+	// they stopped, each interval down to the floor it was walking to. Whatever
+	// stays unread is kept as its own interval, never folded into another.
+	const owed: HistoryContinuation[] = [...belowFloor];
+	let tailCapped = false;
+	for (const debt of debts) {
+		if (tailCapped) {
+			owed.push(debt);
+			continue;
+		}
+		const tail = await walkHistory(
+			run,
+			team,
+			conversation,
+			{
+				activeSince: debt.oldest,
+				latest: capLatest(debt.latest, untilSec),
+				oldest: debt.oldest,
+				threadsOnly: false,
+			},
+			fetchedThreads,
+			threadCaps,
+		);
+		// What lies between the grant's until and the top of this interval was
+		// not read: it stays owed for a wider grant, starting exactly at the
+		// until (the grant's end is exclusive, so a message at it is not read
+		// yet), and the cursor does not take on this interval's newest message.
+		const aboveUntil =
+			untilSec !== null && untilSec < slackTsSeconds(debt.latest);
+		if (aboveUntil) {
+			owed.push({
+				...debt,
+				oldest: debt.oldest >= untilSec ? debt.oldest : untilSec - 0.000001,
+			});
+		}
+		if (tail.stoppedAt !== null) {
+			owed.push({ ...debt, latest: tail.stoppedAt });
+			tailCapped = true;
+		} else if (!aboveUntil) {
+			newest = withinGrant(plan.grant, newest, debt.top);
+		}
+	}
+	if (tailCapped) {
+		plan.historyContinuations[key] = mergeDebts(owed);
+		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
+		throw new SlackApiError(
+			"conversations.history",
+			PAGE_CAP_REASON,
+			true,
+			null,
+		);
+	}
+	if (owed.length > 0) {
+		plan.historyContinuations[key] = mergeDebts(owed);
+	} else {
+		delete plan.historyContinuations[key];
+	}
+	// The dropped debts' newest message was read before they were saved.
+	for (const debt of saved) {
+		if (
+			!debts.some(
+				(kept) => kept.top === debt.top && kept.latest === debt.latest,
+			)
+		) {
+			newest = withinGrant(plan.grant, newest, debt.top);
+		}
+	}
 	let boundHit = false;
 	if (threadsByChannel !== null) {
 		// Threads search saw a reply in: their parents may be far below the floor.
@@ -1017,7 +1533,16 @@ async function walkConversation(
 				continue;
 			}
 			fetchedThreads.add(parentTs);
-			await emitThread(run, team, conversation.id, parentTs, true);
+			const capped = await emitThread(
+				run,
+				team,
+				conversation.id,
+				parentTs,
+				true,
+			);
+			if (capped !== null) {
+				threadCaps.set(parentTs, [{ after: capped }]);
+			}
 		}
 	} else if (headOldest > 0) {
 		// Search did not name the threads: scan the month below the starting
@@ -1029,11 +1554,12 @@ async function walkConversation(
 			conversation,
 			{
 				activeSince: repliesSince,
-				latest: headOldest,
+				latest: capLatest(headOldest, untilSec),
 				oldest: scanOldest,
 				threadsOnly: true,
 			},
 			fetchedThreads,
+			threadCaps,
 		);
 		// Older parents than the scan reached may have replies too; whether
 		// any exist is one small read, and a conversation with older history
@@ -1048,7 +1574,131 @@ async function walkConversation(
 	) {
 		plan.channelLastTs[conversation.id] = newest;
 	}
+	saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
+	if (threadCaps.size > 0) {
+		// The messages are read and the cursor moved; the long threads finish
+		// next run from where they stopped. Until then the conversation is partial.
+		throw new SlackApiError(
+			"conversations.replies",
+			PAGE_CAP_REASON,
+			true,
+			null,
+		);
+	}
 	return { boundHit };
+}
+
+/**
+ * A saved history continuation cut to the current window: its floor is never
+ * below the window's start, and null when nothing of it is left inside.
+ */
+function narrowToWindow(
+	saved: HistoryContinuation | undefined,
+	windowStartSec: number,
+): HistoryContinuation | undefined {
+	if (saved === undefined) return undefined;
+	const oldest = Math.max(saved.oldest, windowStartSec);
+	if (oldest >= slackTsSeconds(saved.latest)) return undefined;
+	return { ...saved, oldest };
+}
+
+/**
+ * Owed intervals as a disjoint, ordered list: those that overlap or touch
+ * become one, so a conversation never carries two debts for the same span.
+ */
+function mergeDebts(
+	debts: readonly HistoryContinuation[],
+): HistoryContinuation[] {
+	const ordered = [...debts].sort((a, b) => a.oldest - b.oldest);
+	const merged: HistoryContinuation[] = [];
+	for (const debt of ordered) {
+		const last = merged.at(-1);
+		if (last !== undefined && debt.oldest <= slackTsSeconds(last.latest)) {
+			merged[merged.length - 1] = {
+				latest: newestTs(last.latest, debt.latest),
+				oldest: last.oldest,
+				top: newestTs(last.top, debt.top),
+			};
+		} else {
+			merged.push({ ...debt });
+		}
+	}
+	return merged;
+}
+
+/** `newest`, or the newer of it and `carried` when `carried` lies inside the grant. */
+function withinGrant(
+	grant: GrantWindow,
+	newest: string | null,
+	carried: string,
+): string | null {
+	return inGrant(grant, carried) ? newestTs(newest, carried) : newest;
+}
+
+/** The newer of two ts values; either may be missing. */
+function newestTs(a: string | null, b: string | undefined): string {
+	if (a === null) return b ?? "0";
+	if (b === undefined) return a;
+	return compareSlackTs(a, b) >= 0 ? a : b;
+}
+
+/**
+ * Owed thread intervals as a disjoint, ordered list: overlapping or
+ * touching ones become one.
+ */
+function mergeThreadDebts(
+	debts: readonly ThreadContinuation[],
+): ThreadContinuation[] {
+	const ordered = debts
+		.filter(
+			(debt) =>
+				debt.latest === undefined || compareSlackTs(debt.after, debt.latest) < 0,
+		)
+		.sort((a, b) => compareSlackTs(a.after, b.after));
+	const merged: ThreadContinuation[] = [];
+	for (const debt of ordered) {
+		const last = merged.at(-1);
+		if (
+			last !== undefined &&
+			(last.latest === undefined || compareSlackTs(debt.after, last.latest) <= 0)
+		) {
+			if (last.latest !== undefined) {
+				if (debt.latest === undefined) {
+					delete last.latest;
+				} else if (compareSlackTs(debt.latest, last.latest) > 0) {
+					last.latest = debt.latest;
+				}
+			}
+		} else {
+			merged.push({ ...debt });
+		}
+	}
+	return merged;
+}
+
+/** Remember which threads of a conversation still owe replies, and forget the ones that finished. */
+function saveThreadCaps(
+	plan: MessagesPlan,
+	key: string,
+	threadCaps: Map<string, ThreadContinuation[]>,
+	preserved: Record<string, ThreadContinuation[]> = {},
+): void {
+	const owed: Record<string, ThreadContinuation[]> = {};
+	for (const parentTs of new Set([
+		...Object.keys(preserved),
+		...threadCaps.keys(),
+	])) {
+		const debts = mergeThreadDebts([
+			...(preserved[parentTs] ?? []),
+			...(threadCaps.get(parentTs) ?? []),
+		]);
+		if (debts.length > 0) owed[parentTs] = debts;
+	}
+	if (Object.keys(owed).length === 0) {
+		delete plan.threadContinuations[key];
+		return;
+	}
+	plan.threadContinuations[key] = owed;
 }
 
 /** File a conversation left to retry: a DETAIL_GAP that also carries the replies it still owes a look for. */
@@ -1311,6 +1961,7 @@ async function collectMessages(
 			conversation.id,
 			conversationWindow(
 				plan,
+				team,
 				conversation.id,
 				pendingRepliesSince(run, team, conversation.id),
 			),
@@ -1460,14 +2111,17 @@ async function emitRunCoverage(
 	});
 	// message_attachments and reactions hang off each message read: their
 	// parent boundary is the messages this run read, and their details ride
-	// on the message object, so no message can be read without them.
+	// on the message object, so no message can be read without them. Only
+	// people behind a reaction can be missing: that message is not covered.
 	for (const stream of ["message_attachments", "reactions"] as const) {
 		if (!wants(run, stream)) {
 			continue;
 		}
 		await emitDetailCoverage(run.ctx, {
 			considered: run.messagesRead.length,
-			covered: run.messagesRead.length,
+			covered:
+				run.messagesRead.length -
+				(stream === "reactions" ? run.reactionsShort.size : 0),
 			hydratedKeys: run.messagesRead,
 			requiredKeys: run.messagesRead,
 			stateStream: "messages",
@@ -1707,6 +2361,40 @@ async function finish(
 				floor_ts: plan.nextFloorSec,
 				format: 1,
 				replies_checked_ts: plan.runSec,
+				...(Object.keys(plan.historyContinuations).length > 0
+					? {
+							history_continuations: Object.fromEntries(
+								Object.entries(plan.historyContinuations).map(
+									([key, debts]) => [
+										key,
+										debts.length === 1 ? debts[0] : debts,
+									],
+								),
+							),
+						}
+					: {}),
+				...(Object.keys(plan.threadContinuations).length > 0
+					? {
+							thread_continuations: Object.fromEntries(
+								Object.entries(plan.threadContinuations).map(
+									([key, parents]) => [
+										key,
+										Object.fromEntries(
+											Object.entries(parents).map(([parentTs, debts]) => {
+												const only = debts.length === 1 ? debts[0] : undefined;
+												return [
+													parentTs,
+													only !== undefined && only.latest === undefined
+														? only.after
+														: debts,
+												];
+											}),
+										),
+									],
+								),
+							),
+						}
+					: {}),
 			},
 		});
 		if (wants(run, "files") && !run.filesIncomplete) {
@@ -1729,6 +2417,7 @@ export async function collectSlackBrowser(
 	options: SlackBrowserOptions,
 ): Promise<void> {
 	const run: Run = {
+		grant: { sinceSec: 0, untilSec: null },
 		api: services.api,
 		concurrency: services.concurrency ?? DEFAULT_CONCURRENCY,
 		ctx,
@@ -1743,6 +2432,7 @@ export async function collectSlackBrowser(
 		},
 		pendingGaps: null,
 		fullRefresh: ctx.collectionMode === "full_refresh",
+		reactionsShort: new Set(),
 		messagesRead: [],
 		messagesSeen: new Set<string>(),
 		messagesEmitted: 0,
@@ -1750,6 +2440,10 @@ export async function collectSlackBrowser(
 		filesIncomplete: false,
 		now: services.now,
 		options,
+		pageCaps: {
+			history: services.pageCaps?.history ?? MAX_PAGES_PER_CONVERSATION,
+			thread: services.pageCaps?.thread ?? MAX_PAGES_PER_THREAD,
+		},
 	};
 	for (const stream of FINGERPRINTED) {
 		if (wants(run, stream)) {
@@ -1764,6 +2458,7 @@ export async function collectSlackBrowser(
 	const plan = MESSAGE_FAMILY.some((stream) => wants(run, stream))
 		? planMessages(run)
 		: null;
+	if (plan !== null) run.grant = plan.grant;
 	let abort: Abort | null = null;
 	try {
 		for (const team of teams) {

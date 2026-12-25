@@ -26,9 +26,14 @@
  *
  * Pagination: DoorDash's orders page infinite-scrolls, firing a repeat
  * `getConsumerOrdersWithDetails` request as the owner (or an automated
- * scroll) nears the bottom. Same approach as the legacy scraper: scroll,
- * capture, and repeat until a bottom scroll triggers no orders request or
- * two consecutive responses add no orders.
+ * scroll) nears the bottom. A scroll that triggers no request, or a page
+ * that repeats orders already seen, is NOT the end of history: the next
+ * page may simply be slow to render, so the walk keeps scrolling. Only an
+ * explicit empty orders list from DoorDash ends the walk as complete. If
+ * repeated scrolls still bring nothing new, the run reports the history
+ * incomplete (with the oldest order seen as the boundary) instead of
+ * certifying it; the next sync starts again from the newest orders and
+ * re-walks past that boundary.
  *
  * ## Incremental cursor — NOT implemented; full refresh only
  *
@@ -70,9 +75,8 @@
  * real response did NOT carry `deliveryStatus` or `orderItems` on any of
  * the 3 orders (both fields absent, not empty-array) — `status` and
  * `item_count` correctly resolve to `null` for every record, and no
- * `order_items` records were ever emitted (there is nothing to emit). No
- * `payment_method_summary` source field was observed, confirming the
- * pre-existing null-only decision below. No incremental cursor/`hasMore`/
+ * `order_items` records were ever emitted. The items were in the response
+ * under another name: see types.ts, source 3. No incremental cursor/`hasMore`/
  * `after` param was observed on the real request either, confirming the
  * full-refresh design. `fixtures/doordash/scrubbed/pilot-real-shape/` is
  * now populated, calibrated by this capture's null/non-null field pattern
@@ -99,12 +103,14 @@ import {
 	type BrowserCollectContext,
 	buildDetailCoverageMessage,
 	type EnsureSessionArgs,
+	emitDetailGap,
 	type ProbeSessionArgs,
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	orderItemRecords,
+	orderItems,
 	orderRecord,
 	parseOrdersResponse,
 } from "./parsers.ts";
@@ -123,46 +129,66 @@ export const DOORDASH_RETRYABLE_PATTERN =
 
 // ─── Network capture ─────────────────────────────────────────────────────
 
-/**
- * Wait for the next `getConsumerOrdersWithDetails` response after triggering
- * `action` (a navigation or scroll). A request without a usable response
- * is a gap. A scroll that triggers no request can end a readable walk.
- */
+/** A request without a usable response is a gap. A scroll that triggers no
+ *  request can end a readable walk. */
 export type OrdersResponse =
 	| { kind: "none" }
 	| { kind: "unreadable" }
 	| { kind: "body"; body: unknown };
 
-export async function waitForOrdersResponse(
-	page: Page,
-	action: () => Promise<void>,
-): Promise<OrdersResponse> {
-	let requestedOrders = false;
-	const observeRequest = (req: Request): void => {
-		if (ORDERS_GRAPHQL_URL_RE.test(req.url())) requestedOrders = true;
-	};
-	page.on("request", observeRequest);
+async function readOrdersResponse(response: Response): Promise<OrdersResponse> {
+	if (!response.ok()) return { kind: "unreadable" };
 	try {
-		const responsePromise = page
-			.waitForResponse(
-				(res: Response) => ORDERS_GRAPHQL_URL_RE.test(res.url()),
-				{
-					timeout: RESPONSE_WAIT_TIMEOUT_MS,
-				},
-			)
-			.catch((): null => null);
-		await action();
-		const response = await responsePromise;
-		if (!response) return { kind: requestedOrders ? "unreadable" : "none" };
-		if (!response.ok()) return { kind: "unreadable" };
-		try {
-			return { kind: "body", body: await response.json() };
-		} catch {
-			return { kind: "unreadable" };
-		}
-	} finally {
-		page.off("request", observeRequest);
+		return { kind: "body", body: await response.json() };
+	} catch {
+		return { kind: "unreadable" };
 	}
+}
+
+/**
+ * Keep every `getConsumerOrdersWithDetails` response from now until `stop`.
+ * DoorDash also loads orders between two scrolls, so one listener covers the
+ * whole walk. `next` gives the oldest response that was not read yet. Only when
+ * there is none does it run `action` (a navigation or scroll) and wait.
+ */
+export function listenForOrders(page: Page): {
+	next: (action: () => Promise<void>) => Promise<OrdersResponse>;
+	stop: () => void;
+} {
+	const responses: Promise<OrdersResponse>[] = [];
+	let unanswered = false;
+	const isOrders = (message: Request | Response): boolean =>
+		ORDERS_GRAPHQL_URL_RE.test(message.url());
+	const onRequest = (request: Request): void => {
+		if (isOrders(request)) unanswered = true;
+	};
+	const onResponse = (response: Response): void => {
+		if (!isOrders(response)) return;
+		unanswered = false;
+		responses.push(readOrdersResponse(response));
+	};
+	page.on("request", onRequest);
+	page.on("response", onResponse);
+	return {
+		next: async (action) => {
+			if (responses.length === 0) {
+				const arrival = page
+					.waitForResponse(isOrders, { timeout: RESPONSE_WAIT_TIMEOUT_MS })
+					.catch((): null => null);
+				await action();
+				await arrival;
+			}
+			return (
+				(await responses.shift()) ?? {
+					kind: unanswered ? "unreadable" : "none",
+				}
+			);
+		},
+		stop: () => {
+			page.off("request", onRequest);
+			page.off("response", onResponse);
+		},
+	};
 }
 
 // ─── Collect ─────────────────────────────────────────────────────────────
@@ -184,16 +210,39 @@ export interface CollectOrdersResult {
 	nodes: DoorDashOrderNode[];
 	truncated: boolean;
 	incompletePage: number | null;
+	/** Oldest order identity seen, saved as the resume boundary when the
+	 * walk ends incomplete; null when no identified order was seen. */
+	boundaryOrderId: string | null;
 }
+
+/** Consecutive idle or repeated scrolls tolerated before the walk gives
+ * up for this run and reports incomplete. This is a per-run budget, not a
+ * history cap: the next sync re-reads from the newest orders and resumes
+ * past the saved boundary, and the stream stays incomplete until an
+ * explicit empty page proves the history is done. */
+const MAX_STALLED_SCROLLS = 4;
 
 /**
  * Walk the orders page, capturing every `getConsumerOrdersWithDetails`
  * response as the page loads and then as it's scrolled. Dedupes by
  * `orderUuid` across pages (DoorDash's scroll-triggered refetch can overlap
- * the previous page). Injected `waitForResponseFn` + `scrollFn` so this is
- * testable without a real Playwright page.
+ * the previous page). Injected `nextResponse` + `scrollFn` so this is testable
+ * without a real Playwright page.
  */
-export async function collectOrderNodes(args: {
+export async function collectOrderNodes(
+	args: OrdersWalk,
+): Promise<CollectOrdersResult> {
+	const orders = listenForOrders(args.page);
+	try {
+		return await walkOrders(args, args.nextResponse ?? orders.next);
+	} finally {
+		orders.stop();
+	}
+}
+
+type NextOrdersResponse = ReturnType<typeof listenForOrders>["next"];
+
+interface OrdersWalk {
 	page: Page;
 	/** Pacing delay between scroll pages. Defaults to politeDelay(3000ms).
 	 *  Tests inject a no-op. */
@@ -203,8 +252,13 @@ export async function collectOrderNodes(args: {
 		extra?: Record<string, unknown>,
 	) => Promise<void>;
 	scrollFn?: (page: Page) => Promise<void>;
-	waitForResponseFn?: typeof waitForOrdersResponse;
-}): Promise<CollectOrdersResult> {
+	nextResponse?: NextOrdersResponse;
+}
+
+async function walkOrders(
+	args: OrdersWalk,
+	nextResponse: NextOrdersResponse,
+): Promise<CollectOrdersResult> {
 	const { page, progress } = args;
 	const delay = args.delay ?? politeDelay;
 	const scrollFn =
@@ -212,7 +266,6 @@ export async function collectOrderNodes(args: {
 		(async (p: Page): Promise<void> => {
 			await p.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
 		});
-	const waitForResponseFn = args.waitForResponseFn ?? waitForOrdersResponse;
 
 	const seen = new Set<string>();
 	const nodes: DoorDashOrderNode[] = [];
@@ -240,7 +293,7 @@ export async function collectOrderNodes(args: {
 	};
 
 	// Page 1: the orders page's own initial load fires the query.
-	const initialBody = await waitForResponseFn(page, async () => {
+	const initialBody = await nextResponse(async () => {
 		await page
 			.goto(ORDERS_URL, { waitUntil: "domcontentloaded", timeout: 30_000 })
 			.catch((): undefined => undefined);
@@ -248,12 +301,18 @@ export async function collectOrderNodes(args: {
 	const initialPayload =
 		initialBody.kind === "body" ? initialBody.body : undefined;
 	const initialPartial = reportsGraphqlErrors(initialPayload);
-	const initialUnreadable = initialBody.kind === "unreadable" || initialPartial;
+	const initialOrders =
+		initialBody.kind === "body"
+			? parseOrdersResponse(initialPayload, initialPartial)
+			: undefined;
+	const initialUnreadable =
+		initialBody.kind === "unreadable" ||
+		initialPartial ||
+		initialOrders?.recognized === false;
 	const initialMissing = initialBody.kind === "none";
-	if (initialBody.kind === "body") {
-		const orders = parseOrdersResponse(initialPayload, initialPartial);
-		invalidMembers += orders.invalidMembers;
-		addNodes(orders);
+	if (initialOrders) {
+		invalidMembers += initialOrders.invalidMembers;
+		addNodes(initialOrders);
 	}
 	await progress?.("Fetched DoorDash orders page", {
 		phase: "page",
@@ -261,17 +320,32 @@ export async function collectOrderNodes(args: {
 		item_count: nodes.length,
 	});
 
-	let zeroAddResponses = 0;
+	let stalledScrolls = 0;
 	let incompletePage: number | null = initialUnreadable ? 0 : null;
-	for (let pageNumber = 1; ; pageNumber += 1) {
-		const body = await waitForResponseFn(page, async () => {
+	// An explicit empty first page is DoorDash saying there is no history;
+	// anything else must be walked until an explicit empty page ends it.
+	const initialExplicitEmpty =
+		!initialPartial && initialOrders?.explicitEmpty === true;
+	for (let pageNumber = 1; !initialExplicitEmpty; pageNumber += 1) {
+		const body = await nextResponse(async () => {
 			await scrollFn(page);
 		});
 		if (body.kind === "unreadable") {
 			incompletePage ??= initialMissing ? 0 : pageNumber;
 			break;
 		}
-		if (body.kind === "none") break;
+		if (body.kind === "none") {
+			// A scroll that triggered no request may just be slow to render
+			// the next page. Keep scrolling; only a run of idle scrolls ends
+			// this run, and then as incomplete, never as complete history.
+			stalledScrolls += 1;
+			if (stalledScrolls > MAX_STALLED_SCROLLS) {
+				incompletePage ??= initialMissing ? 0 : pageNumber;
+				break;
+			}
+			await delay(SCROLL_SETTLE_MS);
+			continue;
+		}
 		const payload = body.body;
 		const partial = reportsGraphqlErrors(payload);
 		const orders = parseOrdersResponse(payload, partial);
@@ -288,21 +362,41 @@ export async function collectOrderNodes(args: {
 			incompletePage ??= initialMissing ? 0 : pageNumber;
 			break;
 		}
-		zeroAddResponses = added === 0 ? zeroAddResponses + 1 : 0;
-		// DoorDash can repeat the current page while the next scroll renders.
-		// Two consecutive zero-add responses also end the walk.
-		if (zeroAddResponses >= 2) break;
+		// A successful HTTP response of the wrong shape is an observed gap,
+		// not a repeat. Keep it even if a later page explicitly ends the list.
+		if (!orders.recognized) {
+			incompletePage ??= initialMissing ? 0 : pageNumber;
+		}
+		// The only complete ending: DoorDash itself returned an empty list.
+		if (orders.explicitEmpty) break;
+		if (added === 0) {
+			// A repeated page while the next scroll renders is not the end
+			// of history either; keep scrolling past it.
+			stalledScrolls += 1;
+			if (stalledScrolls > MAX_STALLED_SCROLLS) {
+				incompletePage ??= initialMissing ? 0 : pageNumber;
+				break;
+			}
+		} else {
+			stalledScrolls = 0;
+		}
 		await delay(SCROLL_SETTLE_MS);
 	}
 	// A later response with orders establishes that the first page was missed.
 	if (initialMissing && nodes.length > 0) incompletePage = 0;
+	const boundaryOrderId =
+		[...nodes].reverse().find((node) => node.orderUuid)?.orderUuid ?? null;
 	return {
 		invalidMembers,
 		nodes,
 		truncated: incompletePage !== null,
 		incompletePage,
+		boundaryOrderId,
 	};
 }
+
+/** The record key of the gap that stands for all unread orders of a stream. */
+const UNREAD_ORDERS_KEY = "unread-orders";
 
 export async function collectAllStreams(
 	ctx: BrowserCollectContext,
@@ -318,66 +412,23 @@ export async function collectAllStreams(
 		return;
 	}
 
-	const { invalidMembers, nodes, incompletePage } = await collectOrderNodes({
-		page,
-		progress,
-		...(delay ? { delay } : {}),
-	});
+	const { boundaryOrderId, invalidMembers, nodes, incompletePage } =
+		await collectOrderNodes({
+			page,
+			progress,
+			...(delay ? { delay } : {}),
+		});
 
 	let ordersConsidered = 0;
 	let ordersCovered = 0;
 	let itemsCovered = 0;
 	let itemsConsidered = 0;
-	if (wantsOrders && invalidMembers > 0) {
-		connectorDiagnostic("doordash", "shape_check_failed", {
-			stream: "orders",
-			reason: "order node missing orderUuid",
-		});
-		await emit({
-			type: "PROGRESS",
-			stream: "orders",
-			message: "Skipped an order DoorDash returned without an ID",
-		});
-	}
-
-	if (wantsItems && invalidMembers > 0) {
-		// An order row with no ID cannot be split into items, so its items are
-		// unknown. Say so for the child stream too, instead of letting item
-		// coverage read as a complete (or empty) history.
-		connectorDiagnostic("doordash", "shape_check_failed", {
-			stream: "order_items",
-			reason: "order node missing orderUuid",
-		});
-		await emit({
-			type: "PROGRESS",
-			stream: "order_items",
-			message:
-				"Skipped an order DoorDash returned without an ID; its items could not be read",
-		});
-	}
+	let ordersWithUnreadItems = 0;
 
 	for (const node of nodes) {
 		const order = orderRecord(node);
-		if (!order) {
-			// No orderUuid — the platform's own primary key is absent; skip
-			// silently is wrong here, report it as a record-level shape anomaly
-			// (PROGRESS, not a stream SKIP_RESULT: one bad node must not drop every
-			// order) so drift is visible rather than swallowed. The node still
-			// counts as considered and not covered.
-			ordersConsidered += 1;
-			if (wantsOrders) {
-				connectorDiagnostic("doordash", "shape_check_failed", {
-					stream: "orders",
-					reason: "order node missing orderUuid",
-				});
-				await emit({
-					type: "PROGRESS",
-					stream: "orders",
-					message: "Skipped an order DoorDash returned without an ID",
-				});
-			}
-			continue;
-		}
+		// Orders without an ID are not in `nodes`; invalidMembers counts them.
+		if (!order) continue;
 		ordersConsidered += 1;
 		if (wantsOrders) {
 			const validation = validateRecord("orders", order);
@@ -388,15 +439,86 @@ export async function collectAllStreams(
 		}
 
 		if (wantsItems) {
-			const items = orderItemRecords(order.id, node.orderItems);
-			itemsConsidered += items.length;
-			for (const item of items) {
+			const { items, unread } = orderItems(node);
+			// An order with an unread item list counts as one unread item.
+			const records = orderItemRecords(order.id, items, order.currency);
+			itemsConsidered += items.length + (unread ? 1 : 0);
+			// orderItemRecords leaves out an item without a name.
+			if (unread || records.length < items.length) ordersWithUnreadItems += 1;
+			for (const item of records) {
 				const validation = validateRecord("order_items", item);
 				if (validation.ok) {
 					itemsCovered += 1;
 				}
 				await emitRecord("order_items", item);
 			}
+		}
+	}
+
+	// Orders that could not be read are kept by the host as one gap per stream,
+	// and a later sync that reads them all closes it. A SKIP_RESULT would make
+	// Vana's app hold back every row of the stream, and progress alone would let
+	// it drop the stored ones. One gap, not one per order: an unread order can
+	// lack an ID, and a changed page would leave a gap for every order.
+	const reportUnread = async (
+		stream: string,
+		cause: string,
+		message: string,
+	): Promise<void> => {
+		connectorDiagnostic("doordash", "shape_check_failed", {
+			stream,
+			reason: cause,
+		});
+		await emitDetailGap(ctx, {
+			stream,
+			recordKey: UNREAD_ORDERS_KEY,
+			reason: "temporary_unavailable",
+			locator: { kind: "doordash.orders" },
+			error: { class: "doordash_order_unreadable", message },
+		});
+	};
+	const closeUnread = async (stream: string): Promise<void> => {
+		// Only the whole list proves that no order is unread.
+		if (incompletePage !== null || nodes.length === 0) return;
+		const gap = ctx.detailGaps?.find(
+			(open) => open.stream === stream && open.record_key === UNREAD_ORDERS_KEY,
+		);
+		if (!gap) return;
+		await emit({
+			type: "DETAIL_GAP_RECOVERED",
+			reference_only: true,
+			gap_id: gap.gap_id,
+			...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+			stream,
+			record_key: UNREAD_ORDERS_KEY,
+		});
+	};
+	if (wantsOrders) {
+		if (invalidMembers > 0) {
+			await reportUnread(
+				"orders",
+				"order node missing orderUuid",
+				"DoorDash returned an order without an ID, so it could not be saved.",
+			);
+		} else {
+			await closeUnread("orders");
+		}
+	}
+	if (wantsItems) {
+		if (invalidMembers > 0) {
+			await reportUnread(
+				"order_items",
+				"order node missing orderUuid",
+				"DoorDash returned an order without an ID, so its items could not be read.",
+			);
+		} else if (ordersWithUnreadItems > 0) {
+			await reportUnread(
+				"order_items",
+				"order node without a readable item list",
+				`The items of ${ordersWithUnreadItems} DoorDash order(s) could not be read completely.`,
+			);
+		} else {
+			await closeUnread("order_items");
 		}
 	}
 
@@ -411,7 +533,11 @@ export async function collectAllStreams(
 					incompletePage === 0
 						? "The first DoorDash orders page could not be read completely. Your newest orders may be missing."
 						: "The next DoorDash orders page could not be read completely. Older orders may be missing.",
-				diagnostics: { page_index: incompletePage, total_seen: nodes.length },
+				diagnostics: {
+					page_index: incompletePage,
+					total_seen: nodes.length,
+					boundary_order_id: boundaryOrderId,
+				},
 			});
 		};
 		if (wantsOrders) await reportIncomplete("orders");
@@ -419,10 +545,8 @@ export async function collectAllStreams(
 	}
 
 	if (nodes.length === 0 && invalidMembers === 0 && incompletePage === null) {
-		// Zero orders observed across the whole walk is a drift signal, not
-		// necessarily "no data" — the GraphQL response for the order list never
-		// arrived (or arrived empty). Report it so a selector/endpoint break is
-		// visible instead of looking like a quiet, complete, empty run.
+		// DoorDash answered with an empty order list. That may be true, or a
+		// change on their side; say so instead of a quiet, complete, empty run.
 		const reportEmpty = async (stream: string): Promise<void> => {
 			await emit({
 				type: "SKIP_RESULT",
@@ -435,7 +559,7 @@ export async function collectAllStreams(
 					retryable: false,
 				},
 				message:
-					"No getConsumerOrdersWithDetails response was observed on the orders page; the account may have no orders, or DoorDash's endpoint/shape has changed.",
+					"DoorDash showed no orders for this account. If you do have orders there, DoorDash may have changed its orders page.",
 			});
 		};
 		if (wantsOrders) {

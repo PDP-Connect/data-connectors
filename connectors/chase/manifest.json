@@ -9,7 +9,7 @@
 	},
 	"connector_key": "chase",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-	"version": "0.2.38",
+	"version": "0.2.39",
 	"display_name": "Chase",
 	"brand": {
 		"icon": "icon.svg",
@@ -298,13 +298,13 @@
 		{
 			"name": "current_activity",
 			"required": true,
-			"description": "Chase UI-visible account activity at scrape time. This mutable freshness stream can include pending rows and recently posted current-cycle rows from the signed-in Chase activity UI. It is not the settled QFX ledger; pending rows may change, disappear, or later post under a different QFX FITID.",
+			"description": "Recent posted activity that the signed-in Chase activity UI shows at scrape time. A charge appears here once it has posted; pending charges are not collected. It is not the settled QFX ledger, and it holds only what the UI lists on the day of a sync. Pending records can remain from earlier versions of this connector; such a record without a UI id is deleted when a sync sees the same purchase and amount, pending or posted, within 31 days.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
 				"label": "Your current Chase activity",
-				"detail": "Pending and current-cycle activity visible in Chase's account UI. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
+				"detail": "Recent posted activity visible in Chase's account UI. Pending charges appear once they post. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -312,7 +312,7 @@
 				"properties": {
 					"id": {
 						"type": "string",
-						"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|activity_date|posted_date|amount|description)}. Fallback keys do not promise pending-to-posted continuity."
+						"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|date Chase shows|posted_date|amount as shown|description)}, with a number added for the second and later identical rows."
 					},
 					"account_id": {
 						"type": "string"
@@ -323,11 +323,12 @@
 					},
 					"status": {
 						"type": "string",
-						"description": "pending | posted | unknown"
+						"description": "posted | unknown. pending only on records from earlier versions of this connector."
 					},
 					"activity_date": {
 						"type": "string",
 						"format": "date",
+						"description": "The date Chase shows.",
 						"x_pdpp_role": "event-time"
 					},
 					"posted_date": {
@@ -339,7 +340,7 @@
 						"x_pdpp_currency_field": "currency",
 						"type": "integer",
 						"x_pdpp_type": "currency_minor_units",
-						"description": "Signed amount in cents. Negative for visible debits, positive for visible credits."
+						"description": "Signed amount in cents. Negative for money out (a card purchase), positive for money in (a deposit, or a payment or refund to a card)."
 					},
 					"currency": {
 						"type": "string",
@@ -595,6 +596,7 @@
 	"reason_display_messages": {
 		"account_no_longer_discovered": "An account we tracked before is no longer listed on your dashboard",
 		"ambiguous_multi_account_overview": "We couldn't tell which account view to use",
+		"multi_account_activity_saved_earlier": "Chase shows recent activity of all your accounts together, so we don't save it. Activity saved earlier may include your other accounts.",
 		"qfx_download_failed": "We couldn't download the transactions file",
 		"qfx_parse_failed": "We couldn't read the transactions file",
 		"qfx_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",

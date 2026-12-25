@@ -122,6 +122,11 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	 * and earlier): coverage is unknown, so both streams are owed.
 	 */
 	unemitted_streams?: ClaudeChildStream[];
+	/**
+	 * Every message of the committed lines was sent, except those typed while
+	 * Claude works. The next run that requests messages sends these alone.
+	 */
+	typed_messages_owed?: true;
 }
 
 /** The streams whose records come from the lines one child cursor walks. */
@@ -147,9 +152,10 @@ export interface ClaudeMessagesCursorV1 {
 	/**
 	 * 2 once messages were emitted with `prose` (a stored 1 is the old format);
 	 * 3 once every file cursor states which streams it covers;
-	 * 4 once messages typed while Claude works were sent.
+	 * 4 once messages typed while Claude works were sent;
+	 * 5 once a file can owe those alone (`typed_messages_owed`).
 	 */
-	local_jsonl_cursor_version: 1 | 2 | 3 | 4;
+	local_jsonl_cursor_version: 1 | 2 | 3 | 4 | 5;
 	/** Start date the runtime applied, per stream, to what these positions passed. */
 	read_since?: { attachments?: string; messages?: string };
 }
@@ -160,8 +166,11 @@ export interface ClaudeSessionsCursorV1 {
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeSessionFileCursorV1>;
 	file_mtimes: Record<string, number>;
-	/** 2 once given names, and messages typed while Claude works, were read. */
-	local_jsonl_cursor_version: 1 | 2;
+	/**
+	 * 2 once given names, and messages typed while Claude works, were read;
+	 * 3 once a given name stayed with its own session.
+	 */
+	local_jsonl_cursor_version: 1 | 2 | 3;
 	/** Start date the runtime applied to the sessions sent so far. */
 	read_since?: string;
 	session_aggregates: Record<string, SessionAccumulator>;

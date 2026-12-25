@@ -62,6 +62,7 @@ test("a message with reactions, a link preview and a file yields the whole famil
 		subtype: null,
 		is_tombstone: false,
 		text: "Reminder: the staging database is down for maintenance tonight, see <#C0987654321|eng-alerts>",
+		display_text: "Getting started\nSet up your first project.",
 		edited_ts: null,
 		edited_by: null,
 		has_files: true,
@@ -127,6 +128,38 @@ test("a thread parent carries its reply summary; a bot post carries its bot id a
 	assert.equal(botRecord.subtype, "bot_message");
 	assert.equal(botRecord.metadata_event_type, "deploy_finished");
 	assert.equal(botRecord.text, "");
+});
+
+test("an app post without top-level text keeps the words of its blocks and attachments", () => {
+	const [post] =
+		historySchema.parse({
+			ok: true,
+			messages: [
+				{
+					type: "message",
+					subtype: "bot_message",
+					bot_id: "B0123456789",
+					ts: "1790450000.000300",
+					text: "",
+					blocks: [
+						{
+							type: "section",
+							text: { type: "mrkdwn", text: "*Release ready*" },
+						},
+					],
+					attachments: [{ id: 1, text: "All checks passed" }],
+				},
+			],
+		}).messages ?? [];
+	assert.ok(post);
+	const record = buildMessageFamily("C0123456789", post, EMITTED_AT).message;
+	valid("messages", record);
+	const display = String(record.display_text);
+	assert.match(display, /Release ready/);
+	assert.match(display, /All checks passed/);
+	const checked = validateRecord("messages", record);
+	assert.ok(checked.ok);
+	assert.equal((checked.data as typeof record).display_text, display);
 });
 
 test("a reply is not a thread parent; an edited message keeps who edited it", () => {

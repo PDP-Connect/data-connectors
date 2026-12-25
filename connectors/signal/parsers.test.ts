@@ -82,7 +82,6 @@ test("buildMessageRecord builds a record from a fully-populated row", () => {
 	assert.equal(built.record.type, "incoming");
 	assert.equal(built.record.has_attachments, true);
 	assert.equal(built.record.is_edited, true);
-	assert.equal(built.sentAtMs, 1_717_594_922_000);
 });
 
 test("buildMessageRecord falls back to receivedAtMs when sentAt is unusable", () => {
@@ -97,11 +96,10 @@ test("buildMessageRecord falls back to receivedAtMs when sentAt is unusable", ()
 		type: null,
 	});
 	assert.equal(built.record.sent_at, "2024-06-05T13:42:10.000Z");
-	assert.equal(built.sentAtMs, 1_717_594_930_000);
 	assert.equal(built.record.sender, null);
 });
 
-test("buildMessageRecord keeps the ISO value and cursor aligned at the Date boundary", () => {
+test("buildMessageRecord falls back at the Date boundary", () => {
 	const maxDateMs = 8_640_000_000_000_000;
 	const row = {
 		body: null,
@@ -115,18 +113,15 @@ test("buildMessageRecord keeps the ISO value and cursor aligned at the Date boun
 	};
 	const fallback = buildMessageRecord(row);
 	assert.equal(fallback.record.sent_at, "2024-06-05T13:42:10.000Z");
-	assert.equal(fallback.sentAtMs, row.receivedAtMs);
 
 	const skipped = buildMessageRecord({ ...row, receivedAtMs: maxDateMs + 2 });
 	assert.equal(skipped.record.sent_at, null);
-	assert.equal(skipped.sentAtMs, null);
 
 	const valid = buildMessageRecord({ ...row, sentAt: maxDateMs });
 	assert.equal(valid.record.sent_at, "+275760-09-13T00:00:00.000Z");
-	assert.equal(valid.sentAtMs, maxDateMs);
 });
 
-test("buildMessageRecord reports sentAtMs=null and sent_at=null when neither timestamp is usable (skip signal for index.ts)", () => {
+test("buildMessageRecord reports sent_at=null when neither timestamp is usable (skip signal for index.ts)", () => {
 	const built = buildMessageRecord({
 		body: "no usable date",
 		conversationId: "11111111-1111-1111-1111-111111111111",
@@ -138,7 +133,6 @@ test("buildMessageRecord reports sentAtMs=null and sent_at=null when neither tim
 		type: null,
 	});
 	assert.equal(built.record.sent_at, null);
-	assert.equal(built.sentAtMs, null);
 });
 
 test("buildMessageRecord does not throw for an out-of-range sentAt", () => {
@@ -154,7 +148,6 @@ test("buildMessageRecord does not throw for an out-of-range sentAt", () => {
 			type: "incoming",
 		});
 		assert.equal(built.record.sent_at, null);
-		assert.equal(built.sentAtMs, null);
 	});
 });
 
@@ -298,4 +291,55 @@ test("extractReactionsFromMessageJson reports reactions dropped for missing emoj
 	);
 	assert.equal(clean.droppedCount, 0);
 	assert.deepEqual([...clean], [...mixed]);
+});
+
+test("conversation projection does not guess an unfamiliar conversation kind or member count", () => {
+	assert.deepEqual(
+		buildConversationRecord({
+			id: "fixture-id",
+			type: "future-kind",
+			name: null,
+			e164: null,
+			groupId: null,
+			serviceId: null,
+		}),
+		{ id: "fixture-id", type: null, title: null, member_count: null },
+	);
+});
+
+test("reaction extraction keeps valid entries alongside rows with missing fields", () => {
+	assert.deepEqual(
+		extractReactionsFromMessageJson("fixture-id", {
+			reactions: [
+				{ emoji: "", fromId: "fixture-a" },
+				{ emoji: "👍", fromId: "fixture-b" },
+				{ emoji: "👍", fromId: "" },
+			],
+		}),
+		[{ messageId: "fixture-id", emoji: "👍", fromId: "fixture-b" }],
+	);
+});
+
+test("signal preserves send time and only falls back to receive time when needed", () => {
+	const sentAt = Date.parse("2024-06-05T13:00:00.000Z");
+	const receivedAtMs = sentAt + 60_000;
+	const row = {
+		body: "synthetic",
+		conversationId: "fixture-conversation",
+		id: "fixture-message",
+		json: "{invalid",
+		receivedAtMs,
+		sentAt,
+		sourceServiceId: null,
+		type: "incoming",
+	};
+
+	const sent = buildMessageRecord(row);
+	assert.equal(sent.record.sent_at, "2024-06-05T13:00:00.000Z");
+	assert.equal(sent.record.body, "synthetic");
+	assert.equal(sent.record.has_attachments, false);
+	assert.equal(sent.record.is_edited, false);
+
+	const received = buildMessageRecord({ ...row, sentAt: null });
+	assert.equal(received.record.sent_at, "2024-06-05T13:01:00.000Z");
 });

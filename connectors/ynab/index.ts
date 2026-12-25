@@ -233,6 +233,10 @@ interface YnabBudgetsResponse {
 	data: { budgets: YnabBudget[] };
 }
 
+interface YnabUserResponse {
+	data?: { user?: { id?: string } };
+}
+
 interface YnabAccountList {
 	accounts: YnabAccount[];
 	server_knowledge: number;
@@ -559,6 +563,50 @@ interface ScopedKnowledge {
 	fingerprints?: Record<string, string>;
 	server_knowledge?: number;
 	scope_fingerprint?: string;
+	/** The budget currency every committed row carries; see `currencyAnnotation`. */
+	currency_annotation?: string;
+}
+
+/** Streams read through a scoped `server_knowledge` cursor whose rows hold money. */
+const CURRENCY_CURSOR_STREAMS: ReadonlySet<string> = new Set([
+	"categories",
+	"months",
+	"month_categories",
+	"scheduled_transactions",
+]);
+
+/**
+ * True when committed rows may lack the budget's currency: they were read
+ * before the connector sent it, while YNAB left it out, or under another one.
+ * The stream is then read again once. A budget that reports no currency has
+ * nothing to add, so it never causes a re-read.
+ */
+function rowsLackCurrency(
+	currencyIsoCode: string | undefined,
+	cursor: { currency_annotation?: string } | undefined,
+): boolean {
+	return (
+		currencyIsoCode !== undefined &&
+		cursor?.currency_annotation !== currencyIsoCode
+	);
+}
+
+/**
+ * The currency to record beside a committed cursor. When YNAB left the
+ * currency out of this read, live rows just emitted have none, so the earlier
+ * mark no longer holds; with no such rows it still does.
+ */
+function currencyAnnotation(
+	currencyIsoCode: string | undefined,
+	cursor: { currency_annotation?: string } | undefined,
+	rows: Iterable<RecordData | YnabTransaction>,
+): { currency_annotation?: string } {
+	const mark =
+		currencyIsoCode ??
+		([...rows].some((row) => row.deleted !== true)
+			? undefined
+			: cursor?.currency_annotation);
+	return mark === undefined ? {} : { currency_annotation: mark };
 }
 
 type YnabStreamScope = {
@@ -594,7 +642,10 @@ function scopedKnowledgeWindow(ctx: BudgetCtx, streams: readonly string[]) {
 		if (cursor?.server_knowledge === undefined) {
 			fresh = true;
 		} else if (
-			cursor.scope_fingerprint !== scopeFingerprint(ctx.requested.get(stream))
+			cursor.scope_fingerprint !==
+				scopeFingerprint(ctx.requested.get(stream)) ||
+			(CURRENCY_CURSOR_STREAMS.has(stream) &&
+				rowsLackCurrency(ctx.currencyIsoCode, cursor))
 		) {
 			replay = true;
 		} else {
@@ -604,6 +655,9 @@ function scopedKnowledgeWindow(ctx: BudgetCtx, streams: readonly string[]) {
 			);
 		}
 	}
+	// A stream without a position shares this read with one that has a position.
+	// A plain read shows no deletions, so read the whole list of changes instead.
+	if (fresh && knowledge !== undefined) replay = true;
 	return {
 		knowledge: replay ? 1 : fresh ? undefined : knowledge,
 		fresh: replay || fresh || knowledge === undefined,
@@ -663,6 +717,89 @@ async function emitWhenChanged(
 	}
 }
 
+/** How long, and in how many saved runs, a record must be missing before it is
+ *  deleted. */
+const MISSING_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
+const MISSED_RUNS = 3;
+
+/** What a full-list stream saves about the records it knows. */
+interface ListedCheckpoint {
+	fingerprints: Record<string, string>;
+	/** Saved records YNAB leaves out of its full lists -> the dates of the first
+	 *  runs that saw it. */
+	missed?: Record<string, readonly string[]>;
+}
+
+/**
+ * Settle the records saved earlier that YNAB no longer lists. YNAB leaves a
+ * deleted account, budget or payee location out of its full lists without
+ * saying so, but a wrong answer looks the same. So the first `MISSED_RUNS`
+ * saved runs that miss a record only note the date, and the next one deletes it
+ * if the first date is `MISSING_WAIT_MS` ago. The runs count as well, because
+ * one wrong clock can make 7 days pass at once. An empty list can also be a
+ * failed answer: it deletes nothing and does not count. Call only after every
+ * row of a full list was readable: an unreadable row would look deleted.
+ */
+async function settleMissing(
+	stream: string,
+	cursor: FingerprintCursor,
+	prior: Partial<ListedCheckpoint> | undefined,
+	emit: EmitFn,
+	trackAndEmit: TrackedEmitRecord,
+): Promise<ListedCheckpoint> {
+	const saved = cursor.toState();
+	const known = Object.keys(saved).filter(
+		(id) => cursor.priorFingerprint(id) !== undefined,
+	);
+	cursor.dropUnseenIds();
+	const fingerprints = cursor.toState();
+	const missing = known.filter((id) => !Object.hasOwn(fingerprints, id));
+	const listsNone = Object.keys(fingerprints).length === 0;
+	const now = nowIso();
+	const missed: Record<string, readonly string[]> = {};
+	for (const id of missing) {
+		const dates = prior?.missed?.[id] ?? [];
+		const waited = dates.length >= MISSED_RUNS;
+		if (
+			waited &&
+			!listsNone &&
+			Date.parse(now) - Date.parse(String(dates[0])) >= MISSING_WAIT_MS
+		) {
+			await trackAndEmit(stream, { id, deleted: true });
+			continue;
+		}
+		missed[id] = waited || listsNone ? dates : [...dates, now];
+		fingerprints[id] = saved[id] ?? "";
+	}
+	const held = Object.keys(missed).length;
+	if (held === 0) return { fingerprints };
+	const label = stream.replace("_", " ");
+	await emit({
+		type: "PROGRESS",
+		stream,
+		message: listsNone
+			? `YNAB lists no ${label}, but ${held} are saved. They are kept`
+			: `YNAB no longer lists ${held} of ${known.length} saved ${label}. They are kept for now, and deleted if YNAB leaves them out for 7 days and at least 3 syncs`,
+	});
+	return { fingerprints, missed };
+}
+
+/**
+ * The dates to keep after a list that settles nothing, because a row was
+ * unreadable or its owner is unknown. It cannot show that a record is missing,
+ * but a record that it names exists, so that one starts over.
+ */
+function stillMissed(
+	prior: Partial<ListedCheckpoint> | undefined,
+	listed: readonly { id: string }[],
+): Pick<ListedCheckpoint, "missed"> {
+	const named = new Set(listed.map(({ id }) => id));
+	const missed = Object.entries(prior?.missed ?? {}).filter(
+		([id]) => !named.has(id),
+	);
+	return missed.length > 0 ? { missed: Object.fromEntries(missed) } : {};
+}
+
 async function checkpointScopedRows(
 	ctx: BudgetCtx,
 	stream: string,
@@ -680,6 +817,15 @@ async function checkpointScopedRows(
 	cursors[ctx.budgetId] = {
 		server_knowledge: serverKnowledge,
 		scope_fingerprint: scopeFingerprint(ctx.requested.get(stream)),
+		...(CURRENCY_CURSOR_STREAMS.has(stream)
+			? currencyAnnotation(
+					ctx.currencyIsoCode,
+					(ctx.state[stream] as Record<string, ScopedKnowledge> | undefined)?.[
+						ctx.budgetId
+					],
+					records,
+				)
+			: {}),
 		...(fingerprints === undefined ? {} : { fingerprints }),
 	};
 	ctx.newState[stream] = cursors;
@@ -731,6 +877,39 @@ export const BUDGET_FINGERPRINT_EXCLUDE = [
 	"last_modified_on",
 ] as const;
 
+function budgetCurrencyCode(budget: YnabBudget): string | undefined {
+	const value = budget.currency_format?.iso_code;
+	if (typeof value !== "string") return undefined;
+	const code = value.trim().toUpperCase();
+	return /^[A-Z]{3}$/.test(code) ? code : undefined;
+}
+
+function currencyFields(currencyIsoCode: string | undefined): {
+	currency_iso_code?: string;
+} {
+	return currencyIsoCode === undefined
+		? {}
+		: { currency_iso_code: currencyIsoCode };
+}
+
+/**
+ * The parts a split has now. A list of changes also names the parts that were
+ * removed; every later sync reads such a list, so they are dropped here.
+ */
+function subtransactionRecords(
+	items: YnabSubtransaction[] | undefined,
+	currencyIsoCode: string | undefined,
+): YnabSubtransaction[] {
+	const current = (items ?? []).filter((item) => item?.deleted !== true);
+	return current.map((item) => {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+		// The budget's currency is the only source: drop any currency the provider put on the split.
+		const { currency_iso_code: _providerCurrency, ...rest } =
+			item as YnabSubtransaction & { currency_iso_code?: unknown };
+		return { ...rest, ...currencyFields(currencyIsoCode) };
+	});
+}
+
 export function budgetRecord(b: YnabBudget): RecordData {
 	return {
 		id: b.id,
@@ -775,10 +954,15 @@ export function openBudgetCursor(
 // stream so a balance move does not version this entity record. See
 // `accountStatsRecord` and the `split-ynab-account-balance-observation-stream`
 // OpenSpec change.
-export function accountRecord(a: YnabAccount, budgetId: string): RecordData {
+export function accountRecord(
+	a: YnabAccount,
+	budgetId: string,
+	currencyIsoCode?: string,
+): RecordData {
 	return {
 		id: a.id,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		name: a.name,
 		type: a.type,
 		on_budget: a.on_budget,
@@ -804,6 +988,7 @@ export function accountStatsRecord(
 	a: YnabAccount,
 	budgetId: string,
 	observedOn: string,
+	currencyIsoCode?: string,
 ): RecordData {
 	return {
 		id: `${a.id}:${observedOn}`,
@@ -812,6 +997,7 @@ export function accountStatsRecord(
 		// returned none, never inferred from another source.
 		account_name: a.name || null,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		observed_on: observedOn,
 		balance: a.balance,
 		cleared_balance: a.cleared_balance,
@@ -837,10 +1023,12 @@ function categoryRecord(
 	c: YnabCategory,
 	group: YnabCategoryGroup,
 	budgetId: string,
+	currencyIsoCode?: string,
 ): RecordData {
 	return {
 		id: c.id,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		category_group_id: group.id,
 		category_group_name: group.name,
 		name: c.name,
@@ -895,10 +1083,16 @@ function transactionRecord(
 	t: YnabTransaction,
 	budgetId: string,
 	accountTypeById: Map<string, string>,
+	currencyIsoCode?: string,
 ): RecordData {
+	const subtransactions = subtransactionRecords(
+		t.subtransactions,
+		currencyIsoCode,
+	);
 	return {
 		id: t.id,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		account_id: t.account_id,
 		account_name: t.account_name ?? null,
 		account_type: accountTypeById.get(t.account_id) ?? null,
@@ -920,8 +1114,8 @@ function transactionRecord(
 		import_payee_name: t.import_payee_name ?? null,
 		import_payee_name_original: t.import_payee_name_original ?? null,
 		debt_transaction_type: t.debt_transaction_type ?? null,
-		is_split: Array.isArray(t.subtransactions) && t.subtransactions.length > 0,
-		subtransactions: t.subtransactions ?? [],
+		is_split: subtransactions.length > 0,
+		subtransactions,
 		deleted: t.deleted,
 	};
 }
@@ -929,10 +1123,12 @@ function transactionRecord(
 function scheduledTransactionRecord(
 	s: YnabScheduledTransaction,
 	budgetId: string,
+	currencyIsoCode?: string,
 ): RecordData {
 	return {
 		id: s.id,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		date_first: s.date_first,
 		date_next: s.date_next,
 		frequency: s.frequency,
@@ -947,15 +1143,20 @@ function scheduledTransactionRecord(
 		transfer_account_id: s.transfer_account_id ?? null,
 		flag_color: s.flag_color ?? null,
 		flag_name: s.flag_name ?? null,
-		subtransactions: s.subtransactions ?? [],
+		subtransactions: subtransactionRecords(s.subtransactions, currencyIsoCode),
 		deleted: s.deleted,
 	};
 }
 
-function monthRecord(m: YnabMonth, budgetId: string): RecordData {
+export function monthRecord(
+	m: YnabMonth,
+	budgetId: string,
+	currencyIsoCode?: string,
+): RecordData {
 	return {
 		id: `${budgetId}|${m.month}`,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		month: m.month,
 		income: m.income,
 		budgeted: m.budgeted,
@@ -971,10 +1172,12 @@ export function monthCategoryRecord(
 	c: YnabCategory,
 	month: string,
 	budgetId: string,
+	currencyIsoCode?: string,
 ): RecordData {
 	return {
 		id: `${budgetId}:${month}:${c.id}`,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		month,
 		category_id: c.id,
 		category_name: c.name,
@@ -1057,6 +1260,7 @@ type ProgressFn = (
 
 export interface BudgetCtx {
 	budgetId: string;
+	currencyIsoCode?: string | undefined;
 	budgetOrdinal?: number;
 	emit: EmitFn;
 	transactionDetails?: { remaining: number; budgetsLeft: number };
@@ -1176,7 +1380,7 @@ async function emitAccountsAndStats({
 	let accountStatsCovered = 0;
 	for (const a of accounts) {
 		if (wantsEntity) {
-			const entityRec = accountRecord(a, budgetId);
+			const entityRec = accountRecord(a, budgetId, ctx.currencyIsoCode);
 			const admitted = checkpointAdmitsRecord(ctx, "accounts", entityRec);
 			// Let the runtime report invalid rows without fingerprinting them.
 			if (!admitted || entityCursor.shouldEmit(entityRec)) {
@@ -1188,7 +1392,12 @@ async function emitAccountsAndStats({
 		// unconditionally for returned accounts; the date-scoped key + runtime
 		// byte-equivalence make same-day same-balance re-emits idempotent.
 		if (wantsStats) {
-			const statsRec = accountStatsRecord(a, budgetId, observedOn);
+			const statsRec = accountStatsRecord(
+				a,
+				budgetId,
+				observedOn,
+				ctx.currencyIsoCode,
+			);
 			if (validateRecord("account_stats", statsRec).ok) {
 				accountStatsCovered += 1;
 			}
@@ -1286,13 +1495,16 @@ async function collectAccounts(
 
 	// Entity stream: gate on a per-record fingerprint so an unchanged account
 	// is not re-emitted. `/accounts` is now always a full-collection call (see
-	// AccountsBudgetFact doc comment), so an id absent this run was genuinely
-	// deleted at the source — prune so a future re-creation triggers a fresh
-	// emit instead of silently no-opping against a stale fingerprint. A real
-	// deletion also arrives as a returned record with `deleted: true`, which
-	// the fingerprint treats as a normal field change.
+	// AccountsBudgetFact doc comment), so an id that stays absent was deleted at
+	// the source: `settleMissing` prunes it then, so a future re-creation
+	// triggers a fresh emit instead of silently no-opping against a stale
+	// fingerprint. A real deletion also arrives as a returned record with
+	// `deleted: true`, which the fingerprint treats as a normal field change.
 	const priorAccounts = state.accounts as
-		| Record<string, { selected_fingerprints?: true }>
+		| Record<
+				string,
+				Partial<ListedCheckpoint> & { selected_fingerprints?: true }
+		  >
 		| undefined;
 	// Old fingerprints might have been recorded before runtime selection.
 	const entityCursor = openAccountCursor(
@@ -1315,7 +1527,13 @@ async function collectAccounts(
 		});
 
 	if (wantsEntity && accountsComplete) {
-		entityCursor.dropUnseenIds();
+		const listed = await settleMissing(
+			"accounts",
+			entityCursor,
+			priorAccounts?.[budgetId],
+			emit,
+			trackAndEmit,
+		);
 		const accounts =
 			(newState.accounts as
 				| Record<
@@ -1329,7 +1547,7 @@ async function collectAccounts(
 				| undefined) ?? {};
 		accounts[budgetId] = {
 			server_knowledge: data.server_knowledge,
-			fingerprints: entityCursor.toState(),
+			...listed,
 			selected_fingerprints: true,
 		};
 		newState.accounts = accounts;
@@ -1338,21 +1556,32 @@ async function collectAccounts(
 			stream: "accounts",
 			cursor: newState.accounts,
 		});
-	} else if (!wantsEntity) {
+	} else {
 		const accounts =
 			(newState.accounts as
-				| Record<string, { server_knowledge: number }>
+				| Record<
+						string,
+						Partial<ListedCheckpoint> & { server_knowledge?: number }
+				  >
 				| undefined) ?? {};
-		accounts[budgetId] = {
-			...accounts[budgetId],
-			server_knowledge: data.server_knowledge,
-		};
-		newState.accounts = accounts;
-		await emit({
-			type: "STATE",
-			stream: "accounts",
-			cursor: newState.accounts,
-		});
+		const { missed = {}, ...saved } = accounts[budgetId] ?? {};
+		const kept = stillMissed({ missed }, data.accounts);
+		const isNamedAgain =
+			Object.keys(kept.missed ?? {}).length < Object.keys(missed).length;
+		// An unreadable list saves nothing, except that an account is back.
+		if (!wantsEntity || isNamedAgain) {
+			accounts[budgetId] = {
+				...saved,
+				...kept,
+				server_knowledge: data.server_knowledge,
+			};
+			newState.accounts = accounts;
+			await emit({
+				type: "STATE",
+				stream: "accounts",
+				cursor: newState.accounts,
+			});
+		}
 	}
 
 	if (wantsStats) {
@@ -1419,6 +1648,7 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 }> {
 	const {
 		budgetId,
+		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
 		token,
@@ -1462,7 +1692,12 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 				cursor_present: false,
 			},
 		);
+		// Only the list of changes names a deleted group; keep it.
+		const deletedGroups = parsed.categoryGroups.filter(
+			(group) => group.deleted === true,
+		);
 		parsed = parseCategoriesResponse(res);
+		parsed.categoryGroups = [...deletedGroups, ...parsed.categoryGroups];
 		enumeratedFresh = true;
 	}
 	const { categoryCount, categoryGroups } = parsed;
@@ -1488,7 +1723,7 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 		}
 		if (requested.has("categories")) {
 			for (const c of group.categories) {
-				const record = categoryRecord(c, group, budgetId);
+				const record = categoryRecord(c, group, budgetId, currencyIsoCode);
 				categoryRecords.push(record);
 				await emitWhenChanged(ctx, "categories", categoryCursor, record);
 			}
@@ -1691,28 +1926,37 @@ async function collectPayeeLocations(
 	let covered = 0;
 	for (const loc of res.data.payee_locations) {
 		const record = payeeLocationRecord(loc, budgetId);
-		if (!cursor.shouldEmit(record)) {
-			// Suppressed as unchanged: its fingerprint can only exist because an
-			// earlier run's identical content already passed the real emitRecord
-			// shape-check.
-			covered += 1;
-			continue;
+		const readable = validateRecord("payee_locations", record).ok;
+		if (readable) covered += 1;
+		// Let the runtime report an unreadable row without fingerprinting it: a
+		// fingerprint would make it look unchanged, and readable, next time.
+		if (!readable || cursor.shouldEmit(record)) {
+			await trackAndEmit("payee_locations", record);
 		}
-		if (validateRecord("payee_locations", record).ok) {
-			covered += 1;
-		}
-		await trackAndEmit("payee_locations", record);
 	}
-	// YNAB's `/payee_locations` is a full-collection endpoint, so any prior
-	// id absent this run was deleted at the source. Prune so a future
-	// re-creation triggers a fresh emit instead of silently no-opping
-	// against a stale fingerprint.
-	cursor.dropUnseenIds();
+	const prior = (
+		state.payee_locations as
+			| Record<string, Partial<ListedCheckpoint>>
+			| undefined
+	)?.[budgetId];
+	const listed =
+		covered === res.data.payee_locations.length
+			? await settleMissing(
+					"payee_locations",
+					cursor,
+					prior,
+					emit,
+					trackAndEmit,
+				)
+			: {
+					fingerprints: cursor.toState(),
+					...stillMissed(prior, res.data.payee_locations),
+				};
 	const payeeLocsState =
 		(newState.payee_locations as
-			| Record<string, { fingerprints?: Record<string, string> }>
+			| Record<string, Partial<ListedCheckpoint>>
 			| undefined) ?? {};
-	payeeLocsState[budgetId] = { fingerprints: cursor.toState() };
+	payeeLocsState[budgetId] = listed;
 	newState.payee_locations = payeeLocsState;
 	await emit({
 		type: "STATE",
@@ -1745,6 +1989,7 @@ const TRANSACTION_HISTORY_FLOOR = "1900-01-01";
 interface YnabTransactionCursor {
 	server_knowledge?: number;
 	scope_fingerprint?: string;
+	currency_annotation?: string;
 	history_backfilled?: true;
 	hidden_match_reconciled?: true;
 	pending_hidden_check?: string[];
@@ -1779,12 +2024,13 @@ function stopTransactionDetails(error: unknown): boolean {
 	);
 }
 
-async function collectTransactions(
+export async function collectTransactions(
 	ctx: BudgetCtx,
 	accounts: readonly YnabAccount[],
 ): Promise<CoverageFact> {
 	const {
 		budgetId,
+		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
 		token,
@@ -1825,7 +2071,9 @@ async function collectTransactions(
 	const fingerprint = scopeFingerprint(stream, false);
 	const priorKnowledge = prior?.server_knowledge;
 	const scopeChanged =
-		priorKnowledge !== undefined && prior?.scope_fingerprint !== fingerprint;
+		priorKnowledge !== undefined &&
+		(prior?.scope_fingerprint !== fingerprint ||
+			rowsLackCurrency(currencyIsoCode, prior));
 	const knowledge = scopeChanged ? undefined : priorKnowledge;
 	const inScope = (row: YnabTransaction) =>
 		withinTimeRange(row.date, timeRange);
@@ -1870,13 +2118,15 @@ async function collectTransactions(
 			if (stopTransactionDetails(error)) transactionDetails.remaining = 0;
 		}
 	}
+	// YNAB leaves out rows older than a year unless `since_date` is sent, also
+	// from a list of changes, while its position moves on: always send it.
 	// Rewind through changes (including deletes), not a live-only inventory.
 	const window = await readWindow(
 		scopeChanged
 			? { knowledge: 1, sinceDate: TRANSACTION_HISTORY_FLOOR }
 			: knowledge === undefined
 				? { sinceDate }
-				: { knowledge },
+				: { knowledge, sinceDate },
 		priorKnowledge,
 	);
 	const cursor = window.server_knowledge;
@@ -1910,7 +2160,7 @@ async function collectTransactions(
 			const record =
 				row.deleted === true
 					? { id: row.id, deleted: true, ...(date ? { date } : {}) }
-					: transactionRecord(row, budgetId, accountTypeById);
+					: transactionRecord(row, budgetId, accountTypeById, currencyIsoCode);
 			entry = {
 				record,
 				valid:
@@ -1931,7 +2181,10 @@ async function collectTransactions(
 			const replay =
 				knowledge === 1
 					? window
-					: await readWindow({ knowledge: 1 }, knowledge);
+					: await readWindow(
+							{ knowledge: 1, sinceDate: TRANSACTION_HISTORY_FLOOR },
+							knowledge,
+						);
 			for (const row of replay.transactions) {
 				if (!validTransactionId(row?.id) || !matchedImport(row)) continue;
 				const newer = current.get(row.id);
@@ -2074,6 +2327,7 @@ async function collectTransactions(
 	txns[budgetId] = {
 		server_knowledge: cursor,
 		scope_fingerprint: fingerprint,
+		...currencyAnnotation(currencyIsoCode, prior, rows.values()),
 		...(reconciled ? { hidden_match_reconciled: true } : {}),
 		...(pending.size
 			? {
@@ -2122,6 +2376,7 @@ export async function collectScheduledTransactions(
 ): Promise<ScheduledTransactionsBudgetFact> {
 	const {
 		budgetId,
+		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
 		token,
@@ -2185,7 +2440,7 @@ export async function collectScheduledTransactions(
 	let covered = 0;
 	const records: RecordData[] = [];
 	for (const s of res.data.scheduled_transactions) {
-		const record = scheduledTransactionRecord(s, budgetId);
+		const record = scheduledTransactionRecord(s, budgetId, currencyIsoCode);
 		records.push(record);
 		if (checkpointAdmitsRecord(ctx, "scheduled_transactions", record)) {
 			covered += 1;
@@ -2233,6 +2488,10 @@ async function fetchMonthsIfNeeded(
 	ctx: BudgetCtx,
 	shouldFetch: boolean,
 ): Promise<{
+	/** Oldest month YNAB named as changed since the last sync. */
+	changedFrom?: string;
+	/** Every month of the budget, for `month_categories`. */
+	detailMonths: YnabMonth[];
 	enumeratedFresh: boolean;
 	fullScanForDetails: boolean;
 	monthList: YnabMonth[];
@@ -2242,6 +2501,7 @@ async function fetchMonthsIfNeeded(
 		return null;
 	}
 	const {
+		currencyIsoCode,
 		budgetId,
 		budgetOrdinal = 0,
 		request,
@@ -2299,7 +2559,9 @@ async function fetchMonthsIfNeeded(
 		total: monthList.length,
 	});
 	if (requested.has("months")) {
-		const records = monthList.map((month) => monthRecord(month, budgetId));
+		const records = monthList.map((month) =>
+			monthRecord(month, budgetId, currencyIsoCode),
+		);
 		for (const record of records) {
 			await trackAndEmit("months", record);
 		}
@@ -2310,7 +2572,33 @@ async function fetchMonthsIfNeeded(
 			records,
 		);
 	}
+	const changedFrom = enumeratedFresh
+		? undefined
+		: monthList
+				.filter((month) => !month.deleted)
+				.map((month) => month.month)
+				.sort()[0];
+	let detailMonths = monthList;
+	if (changedFrom !== undefined && requested.has("month_categories")) {
+		// A category's balance carries over into every later month, and YNAB need
+		// not name those months. The full list says which ones exist.
+		const all = await request<YnabMonthsResponse>(
+			`/budgets/${budgetId}/months`,
+			token,
+			{},
+			progress,
+			{
+				stream: "month_categories",
+				phase: "fetch",
+				offset_ordinal: budgetOrdinal,
+				cursor_present: false,
+			},
+		);
+		detailMonths = all.data.months;
+	}
 	return {
+		...(changedFrom === undefined ? {} : { changedFrom }),
+		detailMonths,
 		monthList,
 		enumeratedFresh,
 		fullScanForDetails,
@@ -2333,26 +2621,35 @@ async function collectMonthStreams(ctx: BudgetCtx): Promise<MonthStreamFacts> {
 	if (!monthFetch) {
 		return {};
 	}
-	const { enumeratedFresh, fullScanForDetails, monthList, serverKnowledge } =
-		monthFetch;
+	const {
+		changedFrom,
+		detailMonths,
+		enumeratedFresh,
+		fullScanForDetails,
+		monthList,
+		serverKnowledge,
+	} = monthFetch;
 
 	const facts: MonthStreamFacts = {};
 	if (monthsStream) {
 		facts.months = coverageForRecords(
 			"months",
-			monthList.map((month) => monthRecord(month, ctx.budgetId)),
+			monthList.map((month) =>
+				monthRecord(month, ctx.budgetId, ctx.currencyIsoCode),
+			),
 			enumeratedFresh,
 		);
 	}
 	if (monthCategoriesStream) {
 		facts.monthCategories = await collectMonthCategories(
 			ctx,
-			monthList,
+			detailMonths,
 			monthCategoriesStream,
 			fetchMonthDetail,
 			enumeratedFresh,
 			fullScanForDetails,
 			serverKnowledge,
+			changedFrom,
 		);
 	}
 	return facts;
@@ -2393,9 +2690,11 @@ export async function collectMonthCategories(
 	enumeratedFresh = false,
 	fullScanForDetails = enumeratedFresh,
 	serverKnowledge?: number,
+	changedFrom?: string,
 ): Promise<CoverageFact> {
 	const {
 		budgetId,
+		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
 		token,
@@ -2417,6 +2716,16 @@ export async function collectMonthCategories(
 		prior?.scope_fingerprint === fingerprint
 			? prior?.last_fetched_month
 			: undefined;
+	// Read again from the saved month, from the current month when the budget is
+	// planned further ahead, or from an older month YNAB named as changed.
+	const readFrom =
+		lastFetchedMonth === undefined
+			? undefined
+			: [
+					lastFetchedMonth,
+					`${nowIso().slice(0, 7)}-01`,
+					...(changedFrom === undefined ? [] : [changedFrom]),
+				].sort()[0];
 	const scopeSince = monthCategoriesStream.time_range?.since
 		? utcDateForTimestamp(monthCategoriesStream.time_range.since)
 		: undefined;
@@ -2428,11 +2737,7 @@ export async function collectMonthCategories(
 		if (!withinTimeRange(m.month, monthCategoriesStream.time_range)) {
 			return false;
 		}
-		return (
-			fullScanForDetails ||
-			lastFetchedMonth === undefined ||
-			m.month >= lastFetchedMonth
-		);
+		return fullScanForDetails || readFrom === undefined || m.month >= readFrom;
 	});
 	// Oldest → newest so the cursor advances monotonically on partial failure.
 	activeMonths.sort((a, b) => {
@@ -2472,7 +2777,7 @@ export async function collectMonthCategories(
 			"data.month.categories",
 		);
 		for (const c of monthCategories) {
-			const record = monthCategoryRecord(c, m.month, budgetId);
+			const record = monthCategoryRecord(c, m.month, budgetId, currencyIsoCode);
 			records.push(record);
 			await trackAndEmit("month_categories", record);
 		}
@@ -2506,6 +2811,7 @@ export async function collectMonthCategories(
 	const cutoffToStore = highestMonth ? rewindOneMonth(highestMonth) : undefined;
 	mcNew[budgetId] = {
 		scope_fingerprint: fingerprint,
+		...currencyAnnotation(currencyIsoCode, prior, records),
 		...(serverKnowledge === undefined
 			? {}
 			: { server_knowledge: serverKnowledge }),
@@ -2603,6 +2909,8 @@ export interface BudgetsStreamDeps {
 	newState: Record<string, unknown>;
 	state: Record<string, unknown>;
 	trackAndEmit: TrackedEmitRecord;
+	/** The YNAB user the access token belongs to. */
+	userId?: string | undefined;
 }
 
 /**
@@ -2628,8 +2936,11 @@ export interface BudgetsStreamDeps {
 export async function emitBudgetsStream(
 	deps: BudgetsStreamDeps,
 ): Promise<void> {
-	const { budgets, state, newState, emit, trackAndEmit } = deps;
+	const { budgets, state, newState, emit, trackAndEmit, userId } = deps;
 	const cursor = openBudgetCursor(state);
+	const prior = state.budgets as
+		| (Partial<ListedCheckpoint> & { user_id?: string })
+		| undefined;
 	let covered = 0;
 	for (const b of budgets) {
 		const record = budgetRecord(b);
@@ -2657,15 +2968,25 @@ export async function emitBudgetsStream(
 			covered,
 		},
 	);
-	// `/budgets` is a full-collection endpoint, so any id known to the prior
-	// cursor but absent this run was deleted at the source. Prune so a future
-	// re-creation triggers a fresh emit instead of silently no-opping against a
-	// stale fingerprint.
-	cursor.dropUnseenIds();
-	const budgetsCursor = {
-		fetched_at: nowIso(),
-		fingerprints: cursor.toState(),
+	const settle = async (): Promise<object> => {
+		// Whose budgets these are is unknown: this list settles nothing.
+		if (userId === undefined && prior?.user_id !== undefined) {
+			const { missed: _, ...rest } = prior;
+			return { ...rest, ...stillMissed(prior, budgets) };
+		}
+		const sameUser = userId !== undefined && prior?.user_id === userId;
+		// Another user's budgets are not in this list, and that says nothing about
+		// them: forget them without deleting them.
+		if (!sameUser) cursor.dropUnseenIds();
+		const user = userId === undefined ? {} : { user_id: userId };
+		if (!sameUser) return { ...user, fingerprints: cursor.toState() };
+		const listed =
+			covered === budgets.length
+				? await settleMissing("budgets", cursor, prior, emit, trackAndEmit)
+				: { fingerprints: cursor.toState(), ...stillMissed(prior, budgets) };
+		return { ...user, ...listed };
 	};
+	const budgetsCursor = { ...(await settle()), fetched_at: nowIso() };
 	await emit({ type: "STATE", stream: "budgets", cursor: budgetsCursor });
 	newState.budgets = budgetsCursor;
 }
@@ -2923,7 +3244,31 @@ export async function ynabCollect(
 	});
 
 	if (requested.has("budgets")) {
-		await emitBudgetsStream({ budgets, state, newState, emit, trackAndEmit });
+		// The user is only needed to tell a deleted budget from another user's.
+		let userId: string | undefined;
+		try {
+			const user = await request<YnabUserResponse>(
+				"/user",
+				token,
+				{},
+				progress,
+				{ stream: "budgets", phase: "fetch", cursor_present: false },
+			);
+			userId = user.data?.user?.id;
+		} catch {
+			await runProgress(
+				"YNAB did not say whose budgets these are. Budgets that are no longer listed are kept until it does",
+				{ stream: "budgets" },
+			);
+		}
+		await emitBudgetsStream({
+			budgets,
+			state,
+			newState,
+			emit,
+			trackAndEmit,
+			userId,
+		});
 	}
 
 	const coverageFacts: YnabCoverageFacts = {
@@ -2942,13 +3287,15 @@ export async function ynabCollect(
 		budgetOrdinal < budgetIds.length;
 		budgetOrdinal += 1
 	) {
-		const budgetId = budgetIds[budgetOrdinal];
-		if (!budgetId) {
+		const budget = budgets[budgetOrdinal];
+		const budgetId = budget?.id;
+		if (!budget || !budgetId) {
 			continue;
 		}
 		const facts = await collectForBudget(
 			{
 				budgetId,
+				currencyIsoCode: budgetCurrencyCode(budget),
 				budgetOrdinal,
 				request,
 				token,

@@ -100,6 +100,23 @@ function thirtyDayScopes(scopes, now = Date.now()) {
 	return scopes.map((name) => ({ name, time_range }));
 }
 
+/**
+ * The gate's grant. A case whose fake account holds only a recent week names `recentWindowDays`:
+ * the grant then starts that many days back, so the run reads the account's whole history, as it
+ * would for an account that short. Without it a connector that walks all history from the
+ * start of the service (Polar Flow from 2011) spends its per-run budget on years the fake
+ * account has no data for and reports a partial run, as it should for a real long history.
+ */
+function gateScopes(c, now = Date.now()) {
+	if (c.recentWindowDays === undefined) return c.scopes;
+	// A full date: date-valued streams refuse a since with a time of day. Streams with no
+	// consent time field (named in untimedScopes) take no time range at all.
+	const since = new Date(now - c.recentWindowDays * 86_400_000).toISOString().slice(0, 10);
+	return c.scopes.map((name) =>
+		c.untimedScopes?.includes(name) ? name : { name, time_range: { since } },
+	);
+}
+
 function scopeEntries(scopes, timeRanges) {
 	return scopes.map((name) => ({
 		name,
@@ -199,8 +216,14 @@ for (const name of pageShimConnectors(
 			console.log("PAGESHIM_CRYPTO_IMPACT " + JSON.stringify({connector:name,before:beforeHash,after:afterHash,changed:beforeHash!==afterHash}));
 			if (name === "chatgpt") await assertFingerprintBundle(buildPageshim, join(out, "fingerprint-crypto.js"));
 		});
+		// A case may grant its scopes a time range, so that a run is not cut short by a history budget.
 		const run = (o) =>
-			runHarness({ bundle: built.outfile, fixtures: c.fixtures, ...o });
+			runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				...o,
+				...(o.scopes === c.scopes && c.grants ? { scopes: c.grants } : {}),
+			});
 
 		await t.test("stubs only Node-only modules", () => {
 			for (const spec of built.stubbed)
@@ -222,7 +245,7 @@ for (const name of pageShimConnectors(
 		};
 
 		await t.test("signed in: every scope", async () => {
-			const r = await run({ scopes: c.scopes });
+			const r = await run({ scopes: gateScopes(c) });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, undefined, "must not ask for login");
 			// The phone's stream sync stores only a scope's `records` array: a
@@ -243,10 +266,10 @@ for (const name of pageShimConnectors(
 		});
 
 		await t.test("thin host: every scope streams and matches the one-message result", async () => {
-			const legacy = await run({ scopes: c.scopes });
+			const legacy = await run({ scopes: gateScopes(c) });
 			assertComplete(legacy);
 			const r = await run({
-				scopes: c.scopes,
+				scopes: gateScopes(c),
 				resultStreaming: true,
 				resultSpoolDirectory: join(out, `${name}-thin-host`),
 			});
@@ -299,7 +322,7 @@ for (const name of pageShimConnectors(
 		});
 
 		await t.test("signed out, then sign-in: every scope", async () => {
-			const r = await run({ scopes: c.scopes, loginAfterMs: 5000 });
+			const r = await run({ scopes: gateScopes(c), loginAfterMs: 5000 });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, 1);
 			assert.equal(r.calls.promptUser, 1);
@@ -363,7 +386,7 @@ test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout",
 	const r = await runHarness({
 		bundle: built.outfile,
 		fixtures: c.fixtures,
-		scopes: c.scopes,
+		scopes: c.grants,
 		loginAfterMs: 45_000,
 		resultStreaming: true,
 		resultSpoolDirectory: join(out, "oura_browser-slow-sign-in"),
@@ -1667,7 +1690,7 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 	const r = await runHarness({
 		bundle: built.outfile,
 		fixtures: { ...c.fixtures, resolve },
-		scopes: c.scopes,
+		scopes: c.grants,
 	});
 	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 	assert.match(r.data.status, /^Partial:/);
@@ -1682,7 +1705,7 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 		],
 	);
 	for (const e of r.result.errors) {
-		assert.match(e.reason, /did not prove complete coverage/);
+		assert.match(e.reason, /did not finish reading this date range/);
 		assert.equal(r.states?.[e.scope], undefined);
 	}
 });
@@ -3268,7 +3291,7 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 	assert.deepEqual(
 		Object.keys(first.states["strava.activities"]).sort(),
 		["list_complete", "requested_since"],
-		"the PageShim checkpoint must not carry known_ids or pending_detail_ids",
+		"the PageShim checkpoint must not carry known_ids, fingerprints or pending_detail_ids",
 	);
 	assert.ok(
 		JSON.stringify(first.states["strava.activities"]).length < 256,
@@ -3796,7 +3819,7 @@ test("discord_browser: the session token never crosses the bridge", {
 	const guilds = run.result["discord.servers"].records.map((r) => r.id);
 	const owner = run.result["discord.profile"].records[0].id;
 	const search = (id) =>
-		`GET /guilds/${id}/messages/search?author_id=${owner}&sort_by=timestamp&sort_order=desc&offset=0`;
+		`GET /guilds/${id}/messages/search?author_id=${owner}&sort_by=timestamp&sort_order=desc&include_nsfw=true&offset=0`;
 	assert.deepEqual(apiRequests.filter((r) => !clientOwn.test(r)), [
 		"GET /users/@me",
 		"GET /users/@me/guilds",
@@ -3842,8 +3865,97 @@ test("discord_browser: saved STATE stops each server at the collected messages",
 	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
 	assertCleanRun(second);
 	assert.deepEqual(second.result.errors, []);
-	assert.equal(second.result["discord.messages"], undefined);
+	// Recent messages are read again for edits; the position does not move.
+	assert.deepEqual(
+		second.result["discord.messages"].records.map((r) => r.id),
+		first.result["discord.messages"].records.map((r) => r.id),
+	);
+	assert.deepEqual(second.states["discord.messages"].servers, cursor.servers);
 	assert.equal(second.result["discord.profile"].records.length, 1);
+});
+
+test("discord_browser: a run that stops at its server limit resumes from the saved queue on PageShim", {
+	timeout: 180_000,
+}, async () => {
+	const { pageshimCase: c, apiRequests, configure, reset } = await import(
+		"./fixtures/discord_browser.mjs"
+	);
+	reset();
+	// Two fixture servers and 28 more: five more than one run searches (25).
+	configure({ extraGuilds: 28 });
+	try {
+		const built = await buildPageshim({
+			connector: "discord_browser",
+			outfile: join(out, "discord_browser-resume.js"),
+		});
+		let runNumber = 0;
+		const run = (initialState) => {
+			apiRequests.length = 0;
+			return runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				scopes: c.scopes,
+				initialState,
+				timerScale: 0.01,
+				gotoDelayMs: 100,
+				resultStreaming: true,
+				resultSpoolDirectory: join(out, `discord_browser-resume-${++runNumber}`),
+			});
+		};
+		const searched = () =>
+			apiRequests
+				.map((line) => /^GET \/guilds\/(\d+)\/messages\/search/.exec(line)?.[1])
+				.filter(Boolean)
+				.filter((id, index, all) => all.indexOf(id) === index);
+		const first = await run(undefined);
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		const firstSearched = searched();
+		assert.equal(firstSearched.length, 25);
+		const messagesError = first.streamDone.errors.find((e) => e.scope === "discord.messages");
+		assert.equal(messagesError?.code, "discord_run_limit_deferred");
+		assert.deepEqual(messagesError.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		const cursor = first.states["discord.messages"];
+		assert.ok(cursor, "the limit stop must keep the server queue on the phone host");
+		assert.equal(cursor.queue.length, 30);
+		const second = await run(first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		const secondSearched = searched();
+		assert.deepEqual(
+			secondSearched.slice(0, 5),
+			cursor.queue.filter((id) => !firstSearched.includes(id)),
+			"run 2 must start with the servers run 1 never reached",
+		);
+		assert.ok(
+			secondSearched.slice(0, 5).every((id) => !firstSearched.includes(id)),
+			"run 2 must not search run 1's servers first",
+		);
+		const after = second.states["discord.messages"];
+		assert.ok(after, "run 2 saves the queue it advanced");
+		assert.notDeepEqual(after.queue, cursor.queue);
+		assert.equal(Object.keys(after.servers).length, 30, "the two initial runs must establish every server cursor");
+
+		// A later sync is still partial if a *previously* covered server is skipped now.
+		const changedServer = after.queue.at(-1);
+		assert.ok(changedServer);
+		configure({ newMessageGuild: changedServer });
+		const third = await run(second.states);
+		assert.deepEqual(third.ret, { ok: true }, third.log.slice(-20).join("\n"));
+		const thirdSearched = searched();
+		assert.equal(thirdSearched.length, 25);
+		assert.equal(thirdSearched.includes(changedServer), false);
+		const deferred = third.streamDone.errors.find((e) => e.scope === "discord.messages");
+		assert.equal(deferred?.code, "discord_run_limit_deferred");
+		assert.deepEqual(deferred.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		const deferredCursor = third.states["discord.messages"];
+		assert.ok(deferredCursor);
+		assert.deepEqual(deferredCursor.servers[changedServer], after.servers[changedServer]);
+		const fourth = await run(third.states);
+		assert.deepEqual(fourth.ret, { ok: true }, fourth.log.slice(-20).join("\n"));
+		assert.ok(searched().slice(0, 5).includes(changedServer));
+		assert.notDeepEqual(fourth.states["discord.messages"]?.servers[changedServer], after.servers[changedServer]);
+	} finally {
+		reset();
+	}
 });
 
 test("discord_browser: an idle client ends the run with nothing read", {
@@ -3929,7 +4041,7 @@ test("discord_browser: a session that expires part way ends the run", {
 test("oura_browser: API v2 replay preserves the legacy fields on PageShim", { timeout: 180_000 }, async () => {
   const { pageshimCase: c, FIXTURE_DAY } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-parity.js") });
-  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes });
+  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.grants });
   assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
   assert.deepEqual(r.result.errors, []);
   assert.deepEqual(r.result.exportSummary, c.exportSummary);
@@ -3943,7 +4055,7 @@ test("oura_browser: API v2 replay preserves the legacy fields on PageShim", { ti
 test("oura_browser: cached API token works after the portal cookie expires", { timeout: 180_000 }, async () => {
   const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-token.js") });
-  const r = await runHarness({ bundle: built.outfile, fixtures: cachedTokenWithoutCookieFixtures, scopes: c.scopes,
+  const r = await runHarness({ bundle: built.outfile, fixtures: cachedTokenWithoutCookieFixtures, scopes: c.grants,
     loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
   assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
   assert.equal(r.calls.showBrowser, undefined, "a valid cached token needs no sign-in");
@@ -3975,7 +4087,7 @@ test("oura_browser: a signed-out cached grant outage does not open mobile login"
 });
 
 test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {
-  const { pageshimCase: c, resolveFixture } = await import("./fixtures/oura_browser.mjs");
+  const { pageshimCase: c, resolveFixture, FIXTURE_RANGE } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-partial.js") });
   const resolve = (raw) => {
     const response = resolveFixture(raw);
@@ -3988,13 +4100,15 @@ test("oura_browser: an unproven API v2 page upserts read rows without STATE on b
   };
   for (const resultStreaming of [false, true]) {
     const r = await runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve },
-      scopes: ["oura.sleep"], resultStreaming,
+      // The walk starts at the oldest day and stops at the first chunk it cannot prove, so the
+      // grant must cover the fixture's day for rows to be read before that stop.
+      scopes: [{ name: "oura.sleep", time_range: FIXTURE_RANGE }], resultStreaming,
       resultSpoolDirectory: join(out, "oura-v2-partial-" + resultStreaming) });
     assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
     const result = resultStreaming ? r.streamDone : r.result;
     assert.ok(result.exportSummary.count > 0);
     assert.equal(result.errors[0].errorClass, "partial");
-    assert.match(result.errors[0].reason, /did not prove complete coverage/);
+    assert.match(result.errors[0].reason, /did not finish reading this date range/);
     assert.deepEqual(r.stateMessages, []);
     assert.deepEqual(r.states, {});
     assert.match(r.data.status, /^Partial:/);
@@ -4011,8 +4125,41 @@ test("oura_browser: explicit ranges beyond 90 days fetch to the exclusive end", 
   assert.deepEqual(r.result.errors, []);
   assert.equal(r.result["oura.sleep"].records.length, 92);
   assert.ok(fixture.windows.some((window) => window.start === "2020-01-01"));
-  assert.equal(fixture.windows.at(-1).end, "2020-04-02");
+  // The access probe asks for one recent day; the reads themselves stay inside the range.
+  const read = fixture.windows.filter((window) => window.start < "2021-01-01");
+  assert.equal(read.map((window) => window.end).sort().at(-1), "2020-04-02");
   assert.equal(r.states["oura.sleep"].next_day, "2020-04-02");
+});
+
+test("oura_browser: a history longer than one run's budget resumes from the checkpoint instead of restarting on PageShim", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, recordingDailyFixture } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-resume.js") });
+  const run = (initialState, label) => {
+    const fixture = recordingDailyFixture();
+    return runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve: fixture.resolve },
+      // Daily rows from 2020 to today need far more than the 48 history requests one run may make.
+      scopes: [{ name: "oura.sleep", time_range: { since: "2020-01-01" } }], initialState,
+      resultStreaming: true, resultSpoolDirectory: join(out, `oura-v2-resume-${label}`) }).then((r) => ({ r, fixture }));
+  };
+  const { r: first, fixture: firstFixture } = await run(undefined, "one");
+  assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+  assert.equal(first.streamDone.errors[0].code, "oura_browser_window_deferred");
+  assert.deepEqual(first.streamDone.errors[0].recovery_hint, { action: "retry_by_runtime", retryable: true });
+  assert.match(first.data.status, /^Partial:/);
+  const saved = first.states["oura.sleep"];
+  assert.ok(saved, "the budget stop must keep the history checkpoint on the phone host");
+  // The newest days come first; the checkpoint names the oldest day read, and the walk goes on before it.
+  const oldestStart = (fixture) => fixture.windows.map((window) => window.start).sort()[0];
+  assert.ok(saved.first_day > "2020-01-01" && saved.first_day < saved.next_day, JSON.stringify(saved));
+  assert.equal(oldestStart(firstFixture), saved.first_day);
+  const { r: second, fixture: secondFixture } = await run(first.states, "two");
+  assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+  const older = secondFixture.windows.filter((window) => window.start < saved.first_day);
+  assert.equal(older.map((window) => window.end).sort().at(-1), saved.first_day, "run 2 must go on where run 1 stopped");
+  const firstHistory = firstFixture.windows.filter((window) => window.start < "2026-01-01").map((window) => window.start);
+  assert.ok(!secondFixture.windows.some((window) => firstHistory.includes(window.start)), "run 2 must not read run 1's history again");
+  assert.equal(second.states["oura.sleep"].first_day, oldestStart(secondFixture));
+  assert.ok(second.states["oura.sleep"].first_day < saved.first_day);
 });
 
 test("icloud_notes: owner-bound profile, browser decompression and state replay", { timeout: 120_000 }, async () => {
@@ -4135,7 +4282,7 @@ test("icloud_notes: overlap outcomes and recovery survive the built collector ho
 			let noteCalls = 0;
 			const fixtures = { ...c.fixtures, resolve(url, request) {
 				const response = c.fixtures.resolve(url, request);
-				if (!url.includes("/records/query") || JSON.parse(request.postData).query.filterBy[0].fieldValue.value !== "recents") return response;
+				if (!url.includes("/records/query")) return response;
 				const rows = JSON.parse(response.body).records;
 				const overlap = structuredClone(rows[0]);
 				if (mode === "conflicting") overlap.fields.TitleEncrypted.value = Buffer.from("New revision").toString("base64");
@@ -4174,8 +4321,6 @@ test("icloud_notes: failed continuation preserves readable rows and never checkp
 	const fixtures = { ...c.fixtures, resolve(url, request) {
 		const response = c.fixtures.resolve(url, request);
 		if (!url.includes("/records/query")) return response;
-		const body = JSON.parse(request.postData);
-		if (body.query.filterBy[0].fieldValue.value !== "recents") return response;
 		noteCalls++;
 		return noteCalls === 1
 			? { ...response, body: JSON.stringify({ ...JSON.parse(response.body), continuationMarker: "next" }) }
@@ -4202,10 +4347,8 @@ test("icloud_notes: incomplete inventories retain recovery hints without checkpo
 		for (const resultStreaming of [false, true]) {
 			const fixtures = { ...c.fixtures, resolve(url, request) {
 				const response = c.fixtures.resolve(url, request);
-				if (!url.includes("/records/query")) return response;
-				const query = JSON.parse(request.postData);
-				if (query.query.filterBy[0].fieldValue.value !== "parentless") return response;
-				return { ...response, status, body: JSON.stringify(status === 200 ? { records: [{ recordType: "Folder" }] } : { error: "synthetic failure" }) };
+				if (!url.includes("/changes/zone")) return response;
+				return { ...response, status, body: JSON.stringify(status === 200 ? { zones: [{ records: [{ recordType: "Folder" }], moreComing: false }] } : { error: "synthetic failure" }) };
 			} };
 			const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes,
 				gotoDelayMs: 0, loginWaitMs: 1000, resultStreaming,
@@ -4683,6 +4826,28 @@ test("meta: rejected streamed completion never commits following STATE", {timeou
  assert.doesNotMatch(r.data.status ?? "", /^(Complete!|Partial:)/);
  assert.notEqual(r.streamResult.completed, true);
 });
+
+test("polar_flow: PageShim keeps the heart-rate budget checkpoint and fills it on the next run", { timeout: 180_000 }, async () => {
+	const { pageshimCase: c } = await import("./fixtures/polar_flow.mjs");
+	const built = await buildPageshim({
+		connector: "polar_flow",
+		outfile: join(out, "polar-heart-rate-budget.js"),
+		entryPoint: fileURLToPath(new URL("./test-fixtures/polar-heart-rate-budget.ts", import.meta.url)),
+	});
+	const scope = "polar_flow.training_sessions";
+	const scopes = gateScopes({ ...c, scopes: [scope] });
+	const run = (initialState) => runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes, initialState, gotoDelayMs: 0 });
+	const first = await run({});
+	assertCleanRun(first);
+	assert.match(first.data.status, /^Partial:/);
+	assert.equal(first.states[scope]?.heart_rate_pending?.length, 1);
+	const second = await run(first.states);
+	assertCleanRun(second);
+	assert.equal(second.states[scope]?.heart_rate_pending, undefined);
+	const rows = second.result[scope].records.filter((record) => Array.isArray(record.heart_rate_samples));
+	assert.equal(rows.length, 1);
+});
+
 
 test("spotify: seven mobile streams read to their end export clean and checkpointed on both hosts", { timeout: 180_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/spotify.mjs");

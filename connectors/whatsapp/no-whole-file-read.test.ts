@@ -115,7 +115,7 @@ test("a large synthetic WhatsApp .txt export (well past the old 1 GiB cap) parse
 			"This is a longer, more realistic conversational message with enough text to resemble typical chat content rather than a single short line. ".repeat(
 				6,
 			);
-		const oneMessage = `[6/5/24, 9:15:22 AM] Alice: ${longBody}\n`;
+		const oneMessage = `[6/15/24, 9:15:22 AM] Alice: ${longBody}\n`;
 		const chunk = oneMessage.repeat(50);
 		const parts: string[] = [];
 		let written = 0;
@@ -251,9 +251,9 @@ test("outcome proof (H3): a zip export with 250 MiB of media attachments never p
 	);
 	try {
 		const chatText = [
-			"[6/5/24, 9:15:22 AM] Alice: Hello",
-			"[6/5/24, 9:16:00 AM] Bob: <Media omitted>",
-			"[6/5/24, 9:17:00 AM] Alice: See attached photos",
+			"[6/15/24, 9:15:22 AM] Alice: Hello",
+			"[6/15/24, 9:16:00 AM] Bob: <Media omitted>",
+			"[6/15/24, 9:17:00 AM] Alice: See attached photos",
 		].join("\n");
 		const mediaEntrySize = 50 * 1024 * 1024;
 		const entries = [

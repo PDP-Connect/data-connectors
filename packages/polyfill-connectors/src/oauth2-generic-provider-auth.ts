@@ -155,9 +155,11 @@ async function exchangeAuthorizationCode({
 	if (!accessToken) {
 		return null;
 	}
+	const granted = asString(body.scope);
 	return {
 		accessToken,
 		expiresAt: nowPlusSeconds(body.expires_in),
+		...(granted ? { grantedScopes: granted.split(/\s+/) } : {}),
 		refreshToken: asString(body.refresh_token),
 		tokenKind: asString(body.token_type) ?? "Bearer",
 	};
@@ -282,6 +284,20 @@ export const oauth2GenericAdapter: ProviderAuthAdapter = {
 		manifest,
 		tokens,
 	}): Promise<ProviderAuthInventoryResult> {
+		// The person can untick a right on the provider's page. A connection
+		// without it could never sync.
+		const { grantedScopes } = tokens;
+		if (
+			grantedScopes &&
+			!manifestScopes(manifest).every((scope) => grantedScopes.includes(scope))
+		) {
+			throw new Oauth2GenericProviderAuthError(
+				"oauth2_generic_scope_missing",
+				"The sign-in did not include everything this connector needs, so nothing was connected. " +
+					"Start again and allow everything it asks for.",
+				422,
+			);
+		}
 		if (!tokens.refreshToken) {
 			throw new Oauth2GenericProviderAuthError(
 				"oauth2_generic_refresh_token_missing",

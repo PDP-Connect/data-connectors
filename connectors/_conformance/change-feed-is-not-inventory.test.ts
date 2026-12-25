@@ -130,17 +130,18 @@ async function runAppleContacts(args: {
 			/\/+$/,
 			"",
 		);
-		// `initial_sync_completed: true` marks this as a post-boundary-tracking
-		// cursor (see `resolveResumableSyncToken` in the connector): only such a
-		// cursor is trusted for the delta path this test means to exercise. A
-		// token without that marker is treated as a legacy pre-boundary-tracking
-		// cursor and forces re-enumeration instead — a different case, covered by
-		// its own fixture, not this one.
+		// `initial_sync_completed` and `forgets_deleted` mark this as a cursor of
+		// the current version (see `resolveResumableSyncToken` and `sendsAll` in
+		// the connector): only such a cursor is trusted for the delta path this
+		// test means to exercise. A token without either marker is a legacy cursor
+		// and forces re-enumeration instead — a different case, covered by its own
+		// fixture, not this one.
 		const state = args.priorSyncToken
 			? {
 					contacts: {
 						[bookKeySource]: {
 							fingerprints: {},
+							forgets_deleted: true,
 							initial_sync_completed: true,
 							sync_token: args.priorSyncToken,
 						},

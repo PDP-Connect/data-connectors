@@ -15,6 +15,7 @@ const TRIP_RECORD = {
 	driver_name: "Example Driver",
 	fare_total: "$47.43",
 	fare_total_cents: 4743,
+	currency: "USD",
 	distance_meters: 29_490,
 	duration_seconds: 2100,
 	distance_display: "29.49 kilometers",
@@ -74,12 +75,7 @@ test("trips schema rejects a missing id", () => {
 });
 
 test("trips schema has no detail-only field owned by receipts (D3)", () => {
-	for (const field of ["fare_breakdown", "currency"]) {
-		assert.ok(
-			!(field in tripsSchema.shape),
-			`trips schema must not declare receipts-only field ${field}`,
-		);
-	}
+	assert.ok(!("fare_breakdown" in tripsSchema.shape));
 });
 
 test("receipts schema accepts a fully populated record", () => {
@@ -96,6 +92,16 @@ test("receipts schema accepts an all-null/empty unhydrated detail", () => {
 		fare_breakdown: [],
 	});
 	assert.ok(result.success, JSON.stringify(result.error?.issues));
+});
+
+test("the schemas keep the currency of a trip and of each fare line", () => {
+	assert.equal(tripsSchema.parse(TRIP_RECORD).currency, "USD");
+	const line = { label: "Trip fare", amount_cents: 4095, currency: "EUR" };
+	assert.deepEqual(
+		receiptsSchema.parse({ ...RECEIPT_RECORD, fare_breakdown: [line] })
+			.fare_breakdown,
+		[line],
+	);
 });
 
 test("receipts schema rejects a missing trip_id", () => {

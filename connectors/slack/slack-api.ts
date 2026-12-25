@@ -22,8 +22,12 @@ import {
 	createConnectorHttpGovernor,
 } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import { slackApiPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+import type { SlackAccount } from "./archive-upkeep.ts";
 import type {
+	SlackAuthTestResponse,
 	SlackConversationInfoResponse,
+	SlackReaction,
+	SlackReactionsGetResponse,
 	SlackReminder,
 	SlackRemindersListResponse,
 	SlackStarItem,
@@ -60,8 +64,8 @@ export const SLACK_API_RETRYABLE_FAILURE_RE =
  * throw site the way a standalone regex can.
  *
  * `slackApiErrorCode` preserves the specific Slack-reported reason
- * (`invalid_auth` / `not_authed` / `token_revoked`, or `null` for a bare
- * HTTP 401 with no parsed body) as structured data, not string-embedded —
+ * (for example `invalid_auth` or `token_expired`, or `null` for a bare HTTP
+ * 401 with no parsed body) as structured data, not string-embedded —
  * a caller that wants the exact reason reads the field, it doesn't re-parse
  * the message.
  */
@@ -271,13 +275,70 @@ function parseSlackApiResponse<T extends { error?: string; ok: boolean }>(
 		if (
 			parsed.error === "invalid_auth" ||
 			parsed.error === "not_authed" ||
-			parsed.error === "token_revoked"
+			parsed.error === "token_revoked" ||
+			parsed.error === "token_expired" ||
+			parsed.error === "account_inactive"
 		) {
 			throw new SlackApiAuthError(parsed.error);
 		}
 		throw new Error(`slack_api_error_${parsed.error ?? "unknown"}`);
 	}
 	return parsed;
+}
+
+// ─── auth.test ───────────────────────────────────────────────────────────
+
+/** The account the given sign-in belongs to. */
+export async function fetchSlackAccount(
+	token: string,
+	cookie: string,
+): Promise<SlackAccount> {
+	const resp = await slackApiPost<SlackAuthTestResponse>(
+		"auth.test",
+		token,
+		cookie,
+		{},
+	);
+	if (!(resp.team_id && resp.user_id)) {
+		throw new Error("slack_api_auth_test_incomplete");
+	}
+	return { teamId: resp.team_id, userId: resp.user_id };
+}
+
+// ─── reactions.get ───────────────────────────────────────────────────────
+
+const TRANSIENT_SLACK_API_ERROR_RE =
+	/^slack_api_error_(ratelimited|internal_error|fatal_error|service_unavailable|team_added_to_org|request_timeout|unknown)$/;
+
+/**
+ * Every reaction of one message with its full list of people. `null` when
+ * Slack answered that it will not give them (the message or channel is gone);
+ * anything a later sync can still obtain is thrown.
+ */
+export async function fetchMessageReactions(
+	token: string,
+	cookie: string,
+	channelId: string,
+	ts: string,
+): Promise<SlackReaction[] | null> {
+	try {
+		const resp = await slackApiPost<SlackReactionsGetResponse>(
+			"reactions.get",
+			token,
+			cookie,
+			{ channel: channelId, full: "true", timestamp: ts },
+		);
+		return resp.message?.reactions ?? null;
+	} catch (error) {
+		if (
+			error instanceof Error &&
+			error.message.startsWith("slack_api_error_") &&
+			!TRANSIENT_SLACK_API_ERROR_RE.test(error.message)
+		) {
+			return null;
+		}
+		throw error;
+	}
 }
 
 // ─── stars.list ──────────────────────────────────────────────────────────

@@ -177,6 +177,38 @@ test("watch_history: a real-shaped watch-history.json emits RECORD -> STATE for 
 	);
 });
 
+test("watch_history: ads are left out and counted", async () => {
+	const time = "2026-01-15T12:00:00.000Z";
+	await withExportDir(
+		{
+			"YouTube and YouTube Music/history/watch-history.json": JSON.stringify([
+				{ time, title: "Watched an invented video" },
+				{
+					details: [{ name: "From Google Ads" }],
+					time,
+					title: "Watched an invented ad",
+				},
+			]),
+		},
+		async (dir) => {
+			const result = await run(dir, ["watch_history"]);
+			assert.deepEqual(
+				recordsOf(result, "watch_history").map((r) => r.video_title),
+				["Watched an invented video"],
+			);
+			const progress = messagesOf(result, "PROGRESS");
+			assert.ok(
+				progress.some(
+					(m) =>
+						m.message ===
+						"Left out 1 ad that the watch history lists as watched",
+				),
+			);
+			assertUserFacingProgress(progress);
+		},
+	);
+});
+
 test("watch_history: a later archive yields entries at or before the saved cursor", async () => {
 	// A Takeout archive is a full snapshot. The second one holds the first
 	// one's entry, one more at the saved cursor's time, one older entry that
