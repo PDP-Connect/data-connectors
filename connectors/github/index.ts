@@ -1700,7 +1700,10 @@ async function emitPullRequestItem(
 	return { emitted: true, missing, latest };
 }
 
-/** Was a pull request of this date in what an earlier sync read? */
+/**
+ * Was a pull request of this date in what an earlier sync read? A position of
+ * an older version does not say its start date: then it counts as read.
+ */
 function wasSentBefore(
 	ctx: StreamCtx,
 	createdAt: string | null | undefined,
@@ -1711,9 +1714,8 @@ function wasSentBefore(
 	return Boolean(
 		createdAt &&
 			saved?.last_updated_at &&
-			saved.read_since !== undefined &&
 			Date.parse(createdAt) <= Date.parse(saved.last_updated_at) &&
-			!isBeforeSince(createdAt, saved.read_since),
+			!isBeforeSince(createdAt, saved.read_since ?? null),
 	);
 }
 
@@ -1965,9 +1967,9 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		});
 	}
 	if (incompleteWindows > 0) {
-		throw createConnectorFailure("github_pagination_gap", "GitHub pull-request search returned incomplete results", {
-			retryable: true,
-		});
+		// The incomplete-list notice above is the result for this stream.
+		// Keep the saved position and allow unrelated collectors to run.
+		return;
 	}
 
 	// Declare the enumerated inventory as `considered` ONLY when every window

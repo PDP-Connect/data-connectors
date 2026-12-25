@@ -33,10 +33,11 @@
 import { createReadStream } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { resourceSet } from "@pdpp/connector-protocol";
+import { isMainModule, resourceSet } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	runConnector,
+	type CollectContext,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
@@ -121,12 +122,16 @@ type ImportSkipReason = Extract<
 	| "awaiting_upload"
 	| "collection_interrupted"
 	| "export_extraction_failed"
+	| "newer_upload_too_large"
+	| "records_unreadable"
 	| "source_unreadable"
 >;
 const IMPORT_SKIP_REASON: Record<ImportSkipReason, string> = {
 	awaiting_upload: "awaiting_upload",
 	collection_interrupted: "collection_interrupted",
 	export_extraction_failed: "export_extraction_failed",
+	newer_upload_too_large: "newer_upload_too_large",
+	records_unreadable: "records_unreadable",
 	source_unreadable: "source_unreadable",
 };
 
@@ -612,6 +617,11 @@ interface StreamRef {
 	 */
 	unreadable: number;
 	/**
+	 * A Record whose type could not be read may belong here. Its receipt is
+	 * `other`'s, but this stream may lack it too.
+	 */
+	mayLackUntyped: boolean;
+	/**
 	 * This stream met a new identity after its identity budget was spent. That
 	 * identity was not remembered, so a later copy of it is emitted and the
 	 * stream's duplicates count is a floor; its receipt says so.
@@ -634,6 +644,7 @@ function newStreamRef(): StreamRef {
 		earliestSeen: undefined,
 		fieldsUnavailable: new Set(),
 		unreadable: 0,
+		mayLackUntyped: false,
 		duplicateCapReached: false,
 		typeUnrecognized: 0,
 	};
@@ -785,12 +796,17 @@ function chargeUnreadableElement(
 	head: string,
 ): boolean {
 	const { startDate, type } = sniffLeadingAttrs(head);
-	const lane = lanes.get(kind === "Record" ? healthAreaOf(type) : "workouts");
-	if (!lane) {
-		return false;
-	}
 	const startIso = startDate === undefined ? null : isoDate(startDate);
-	if (startIso !== null && !withinRange(startIso, lane.range)) {
+	const asked = (lane: Lane): boolean =>
+		startIso === null || withinRange(startIso, lane.range);
+	// Apple's types have no "&", so one in it is part of the damage.
+	if (kind === "Record" && (type === undefined || type.includes("&"))) {
+		for (const [stream, lane] of lanes) {
+			if (stream !== "workouts" && asked(lane)) lane.ref.mayLackUntyped = true;
+		}
+	}
+	const lane = lanes.get(kind === "Record" ? healthAreaOf(type) : "workouts");
+	if (!lane || !asked(lane)) {
 		return false;
 	}
 	return chargeUnreadable(lane);
@@ -1186,15 +1202,10 @@ function outcomeOf(
 	return { reason: "covered_in_full", status: "complete" };
 }
 
-runConnector({
-	name: "apple_health",
-	validateRecord,
-	// collection_mode is not read: with no cursor, full_refresh and
-	// incremental emit the same records (see the note on cursors in collect()).
-	async collect({ requested, emit, emitRecord, progress }) {
-		const dir =
-			process.env.APPLE_HEALTH_EXPORT_DIR ||
-			join(homedir(), ".pdpp/imports/apple_health");
+export async function collectAppleHealth(
+	dir: string,
+	{ requested, emit, emitRecord, progress }: Pick<CollectContext, "requested" | "emit" | "emitRecord" | "progress">,
+): Promise<void> {
 		const gaps = newGapCounts();
 		const lanes = buildLanes(requested);
 
@@ -1223,18 +1234,16 @@ runConnector({
 			reason,
 			status: "empty",
 		});
-		// An import that read nothing, or only the part of an export before a cut,
-		// sends a notice for every requested list, not only for the first: an app that replaces a list on a full read keeps the
+		// An import that read nothing, only the part of an export before a cut, or
+		// an older export than the newest sends a notice for every requested list: an app that replaces a list on a full read keeps the
 		// stored rows of a list with a notice. No position is lost by it, since
 		// this connector saves none. The receipts get no notice of their own.
-		const skipEveryList = async (
+		const skipLists = async (
 			reason: ImportSkipReason,
 			message: string,
+			streams: readonly DataStream[],
 		): Promise<void> => {
-			const streams = DATA_STREAMS.filter((stream) => requested.has(stream));
-			for (const stream of streams.length > 0
-				? streams
-				: DATA_STREAMS.slice(0, 1)) {
+			for (const stream of streams) {
 				await emit({
 					type: "SKIP_RESULT",
 					stream,
@@ -1242,6 +1251,17 @@ runConnector({
 					message,
 				});
 			}
+		};
+		const skipEveryList = (
+			reason: ImportSkipReason,
+			message: string,
+		): Promise<void> => {
+			const streams = DATA_STREAMS.filter((stream) => requested.has(stream));
+			return skipLists(
+				reason,
+				message,
+				streams.length > 0 ? streams : DATA_STREAMS.slice(0, 1),
+			);
 		};
 
 		let unreadableDirectories = 0;
@@ -1373,16 +1393,42 @@ runConnector({
 		});
 
 		await reportGapSummary(gaps, truncated, progress);
+		const newerTooLarge = resolved.newerTooLarge !== undefined;
 		if (truncated) {
 			await skipEveryList(
 				"collection_interrupted",
 				"Your Apple Health export ended earlier than expected, so only the part before the cut was read. Export again from the Health app and upload the new file.",
 			);
+		} else if (newerTooLarge) {
+			await skipEveryList(
+				"newer_upload_too_large",
+				"A newer .zip among your uploads could not be opened here, so an older export was read instead. Unzip that .zip on a computer and upload the export XML inside it.",
+			);
+		} else {
+			await skipLists(
+				"records_unreadable",
+				"Some entries in your Apple Health export could not be read. The other entries were imported.",
+				[...lanes]
+					.filter(
+						([, { ref }]) =>
+							ref.unreadable + ref.failedValidation > 0 || ref.mayLackUntyped,
+					)
+					.map(([stream]) => stream),
+			);
 		}
-		const newerTooLarge = resolved.newerTooLarge !== undefined;
 		await emitReceipts(
 			(lane) => outcomeOf(lane, truncated, newerTooLarge, passedOver > 0),
 			provenance,
 		);
+}
+
+if (isMainModule(import.meta.url)) runConnector({
+	name: "apple_health",
+	validateRecord,
+	// With no cursor, full_refresh and incremental read the same records.
+	async collect(ctx) {
+		const dir = process.env.APPLE_HEALTH_EXPORT_DIR ||
+			join(homedir(), ".pdpp/imports/apple_health");
+		await collectAppleHealth(dir, ctx);
 	},
 });

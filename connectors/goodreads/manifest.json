@@ -9,7 +9,7 @@
 	},
 	"connector_key": "goodreads",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"display_name": "Goodreads (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -981,7 +981,7 @@
 	"reason_display_messages": {
 		"bot_challenge": "Goodreads wants to check that a person is there. Open Goodreads in the connector's browser, pass the check, then run collection again.",
 		"collection_interrupted": "Goodreads stopped answering, or your account changed while it was being read. Run collection again.",
-		"goodreads_read_deferred": "There was more to read than one run has time for. The next run continues where this one stopped.",
+		"goodreads_read_deferred": "Goodreads ended this run early, or there was more to read than one run has time for. The next run continues where this one stopped.",
 		"goodreads_session_missing": "Goodreads is not signed in. Run collection again and sign in, with Keep me signed in ticked.",
 		"highlights_book_unreadable": "The highlights and notes of one book could not be read. Those of the other books were saved. The next run tries this book again.",
 		"listing_incomplete": "Your reading summary was not saved, because your whole library could not be read. Run collection again.",

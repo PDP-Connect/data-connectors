@@ -414,7 +414,8 @@ test("a rate limit after some books keeps their place for the next run", async (
 					: PAGE.notes(path, call),
 		},
 	});
-	assert.deepEqual(first.skipped, [["highlights", "goodreads_read_deferred"]]);
+	assert.deepEqual(first.skipped, []);
+	assert.match(first.endedEarly("highlights") ?? "", /slow down/);
 	const second = await readGoodreads(HIGHLIGHTS, { state: first.state });
 	assert.equal(second.records("highlights").length, 2);
 	assert.deepEqual(second.coverage, { highlights: [5, 5] });
@@ -430,16 +431,18 @@ test("a page change between two parts of a read never blanks saved highlights", 
 		},
 	});
 	assert.equal(first.records("highlights").length, 3);
-	const second = await readGoodreads(HIGHLIGHTS, {
-		pages: {
-			notes: (path) => ({
-				body: textless(NOTES_PAGES[notesBookOf(path)] as string),
-			}),
-		},
-		state: first.state,
-	});
-	assert.deepEqual(second.skipped, [["highlights", "source_unreadable"]]);
+	const pages: Partial<Pages> = {
+		notes: (path) => ({
+			body: textless(NOTES_PAGES[notesBookOf(path)] as string),
+		}),
+	};
+	const second = await readGoodreads(HIGHLIGHTS, { pages, state: first.state });
+	assert.match(second.endedEarly("highlights") ?? "", /highlights' text/);
 	assert.deepEqual(second.records("highlights"), []);
+	// The place is given up, so the next run starts over and shows the notice.
+	const third = await readGoodreads(HIGHLIGHTS, { pages, state: second.state });
+	assert.deepEqual(third.skipped, [["highlights", "source_unreadable"]]);
+	assert.deepEqual(third.records("highlights"), []);
 });
 
 /** The position after a run that read all books but the last. */

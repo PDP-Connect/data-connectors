@@ -212,6 +212,18 @@ test("history bootstrap reads rows and the next token from page data", async () 
 	assert.equal(value.evidence?.nextContinuation, "t1");
 });
 
+test("history rows carry the language their day headings are in", async () => {
+	const { value } = await inPage(
+		{
+			ytInitialData: initialData([section("Heute", [lockup("aaaaaaaaaaa")])]),
+			ytcfg: ytcfg({ INNERTUBE_CONTEXT: { client: { hl: "de" } } }),
+		},
+		() => readHistoryApiPage({ mode: "bootstrap" }),
+	);
+	assert.equal(value.rows[0]?.watched_date_label, "Heute");
+	assert.equal(value.rows[0]?.watched_date_locale, "de");
+});
+
 test("a history continuation is the page's own signed-in browse request, and its last page has no next token", async () => {
 	const { value, calls } = await inPage(
 		{

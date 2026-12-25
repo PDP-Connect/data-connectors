@@ -611,6 +611,7 @@ export async function fetchAllActivities(
 				pageIds.push(id);
 			}
 		}
+		const wasFirstPage = firstPage;
 		if (firstPage) {
 			firstPage = false;
 			headIds = pageIds;
@@ -620,7 +621,7 @@ export async function fetchAllActivities(
 		// when a full head page would consume the whole run budget. They
 		// stay in seenIds, so a boundary shift cannot duplicate them.
 		const toVisit =
-			headPending && skipHeadIds
+			wasFirstPage && skipHeadIds
 				? all.slice(pageStart).filter((activity) => {
 						const id = activityTripId(activity);
 						return !id || !skipHeadIds.has(id);
@@ -733,8 +734,11 @@ export async function collectAllStreams(
 		typeof state === "object" && state !== null
 			? (state as Record<string, unknown>)
 			: undefined;
+	const tripRange = requested.get("trips")?.time_range;
+	const tripRangeKey = tripRange ? JSON.stringify([tripRange.since ?? null, tripRange.until ?? null]) : undefined;
 	const resumes =
-		ctx.collectionMode !== "full_refresh" && cursor?.streams === streams;
+		ctx.collectionMode !== "full_refresh" && cursor?.streams === streams &&
+		cursor.trip_time_range === tripRangeKey;
 	const startToken =
 		resumes && typeof cursor.next_page_token === "string"
 			? cursor.next_page_token
@@ -744,12 +748,14 @@ export async function collectAllStreams(
 	const startProfile: UberProfile =
 		resumes && cursor.profile === "BUSINESS" ? "BUSINESS" : "PERSONAL";
 	const skipHeadIds = new Set<string>(
-		startToken && Array.isArray(cursor?.fresh_ids)
+		resumes && Array.isArray(cursor?.fresh_ids)
 			? cursor.fresh_ids.filter((id): id is string => typeof id === "string")
 			: [],
 	);
 	// Trip ids fully hydrated for every requested stream this run.
 	const completedIds = new Set<string>();
+	const doneTrips = new Set<string>();
+	const doneReceipts = new Set<string>();
 	const visitedIds = new Set<string>();
 	const tripsListed = new Set<string>();
 	const tripsHydrated = new Set<string>();
@@ -775,7 +781,7 @@ export async function collectAllStreams(
 	): Promise<void> => {
 		await emitRecord(stream, record);
 		saved = true;
-		if (ctx.isRecordSelected?.(stream, record) === false) return;
+		if (!validateRecord(stream, record).ok || ctx.isRecordSelected?.(stream, record) === false) return;
 		for (const gap of pendingGaps) {
 			if (gap.stream !== stream || String(gap.record_key) !== tripId) continue;
 			await emit({
@@ -809,10 +815,10 @@ export async function collectAllStreams(
 		tripId: string,
 		want: { trips: boolean; receipts: boolean; free: boolean },
 	): Promise<void> => {
-		let tripDone = !want.trips;
-		let receiptDone = !want.receipts;
+		const tripDone = !want.trips || doneTrips.has(tripId);
+		const receiptDone = !want.receipts || doneReceipts.has(tripId);
 		if (want.trips) tripsListed.add(tripId);
-		if (want.trips && !tripsPaused) {
+		if (!tripDone && !tripsPaused) {
 			let failure = "uber_trip_missing";
 			let record: RecordData | null = null;
 			try {
@@ -844,7 +850,7 @@ export async function collectAllStreams(
 			if (record) {
 				await emitDetail("trips", tripId, record);
 				tripsHydrated.add(tripId);
-				tripDone = true;
+				if (validateRecord("trips", record).ok) doneTrips.add(tripId);
 			} else if (!tripsPaused) {
 				tripsUnread.add(tripId);
 				await emitUnread("trips", tripId, {
@@ -856,7 +862,7 @@ export async function collectAllStreams(
 				});
 			}
 		}
-		if (want.receipts && !receiptsPaused) {
+		if (!receiptDone && !receiptsPaused) {
 			let receipt: RecordData | null = null;
 			try {
 				receipt = receiptRecord(
@@ -880,7 +886,7 @@ export async function collectAllStreams(
 			}
 			if (receipt) {
 				await emitDetail("receipts", tripId, receipt);
-				receiptDone = true;
+				if (validateRecord("receipts", receipt).ok) doneReceipts.add(tripId);
 			} else if (!(receiptsPaused || want.free)) {
 				await emitUnread("receipts", tripId, {
 					class: "uber_receipt_unreadable",
@@ -888,7 +894,7 @@ export async function collectAllStreams(
 				});
 			}
 		}
-		if (tripDone && receiptDone) completedIds.add(tripId);
+		if ((!wantTrips || doneTrips.has(tripId)) && (!wantReceipts || doneReceipts.has(tripId))) completedIds.add(tripId);
 	};
 
 	for (const id of new Set(pendingGaps.map((gap) => gap.record_key))) {
@@ -960,9 +966,9 @@ export async function collectAllStreams(
 		let walk: Awaited<ReturnType<typeof fetchAllActivities>>;
 		try {
 			walk = await fetchAllActivities(fetchPath, delay, {
-				...(startToken && profile === startProfile
+				...(profile === startProfile && resumes
 					? {
-							startToken,
+							...(startToken ? { startToken } : {}),
 							skipHeadIds,
 							startPageFailed: cursor?.page_failed === true,
 						}
@@ -1011,23 +1017,34 @@ export async function collectAllStreams(
 	// which also asks again for everything that was not readable this time.
 	const position = unfinishedAt ?? stoppedAt;
 	const pageFailed = !unfinishedAt && stoppedPageFailed;
-	const hadPosition = Boolean(cursor?.next_page_token || cursor?.profile);
+	const hadPosition = Boolean(cursor?.next_page_token || cursor?.profile ||
+		(Array.isArray(cursor?.fresh_ids) && cursor.fresh_ids.length));
+	const head = position ? headIds[position.profile] : undefined;
+	const freshHead = head?.length
+		? head.filter(id => completedIds.has(id) || skipHeadIds.has(id))
+		: position?.profile === startProfile ? [...skipHeadIds] : [];
+	// A budget may interrupt the first page before there is any next token.
+	// Persist positively completed head rows so that replay can reach the rest.
+	const advancedHead = freshHead.some(id => !skipHeadIds.has(id));
 	const moved = position
-		? position.token !== undefined || position.profile !== startProfile
+		? position.token !== undefined || position.profile !== startProfile || (truncated && advancedHead)
 		: hadPosition && !(businessUnread && startProfile === "BUSINESS");
 
 	// DataConnect drops the position of a stream for every skip that does not say
 	// that the next sync goes on from it.
+	// Only completed details justify newly saved head progress.
+	const continuedRead = position && !position.token && truncated
+		? completedIds.size : visitedIds.size;
 	const nextSync = moved
 		? {
 				continuation: {
 					boundary: "trip_list",
-					considered: visitedIds.size,
-					covered: visitedIds.size,
+					considered: continuedRead,
+					covered: continuedRead,
 					owner: "runtime" as const,
 					remaining: true as const,
 					slice_start: 0,
-					slice_end: visitedIds.size,
+					slice_end: continuedRead,
 				},
 			}
 		: {};
@@ -1118,26 +1135,19 @@ export async function collectAllStreams(
 	// carries only head trips proven hydrated (this run or an earlier one in the
 	// cycle).
 	if (moved) {
-		const head = position ? headIds[position.profile] : undefined;
+		// freshHead includes only previously or presently completed head IDs.
 		await emit({
 			type: "STATE",
 			stream: checkpointStream,
 			cursor:
-				position && (position.token || position.profile === "BUSINESS")
+				position && (position.token || position.profile === "BUSINESS" || freshHead.length)
 					? {
 							...(position.profile === "BUSINESS"
 								? { profile: position.profile }
 								: {}),
-							...(position.token
-								? {
-										next_page_token: position.token,
-										fresh_ids: head?.length
-											? head.filter(
-													(id) => completedIds.has(id) || skipHeadIds.has(id),
-												)
-											: [...skipHeadIds],
-									}
-								: {}),
+							...(position.token ? { next_page_token: position.token } : {}),
+							...(position.token || freshHead.length ? { fresh_ids: freshHead } : {}),
+							...(tripRangeKey !== undefined ? { trip_time_range: tripRangeKey } : {}),
 							...(pageFailed ? { page_failed: true } : {}),
 							streams,
 						}

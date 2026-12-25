@@ -272,12 +272,12 @@ export function checkEvidence(
 
 /**
  * Source text that reports coverage: a DETAIL_COVERAGE message, built
- * directly or through a shared build*Coverage / emit*Coverage helper, or a
+ * directly or through build*Coverage, emit*Coverage or endedEarly, or a
  * receipt on a `coverage_diagnostics` stream (file imports such as
  * apple_health).
  */
 const COVERAGE_EMISSION =
-	/DETAIL_COVERAGE|coverage_diagnostics|\b(?:build|emit)\w*Coverage\w*\s*\(/;
+	/DETAIL_COVERAGE|coverage_diagnostics|\b(?:build|emit)\w*Coverage\w*\s*\(|\bendedEarly\s*\(/;
 
 export function checkCoverageProof(
 	connector: string,

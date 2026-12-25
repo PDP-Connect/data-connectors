@@ -543,7 +543,12 @@ test("a clean export beside a newer .zip refused for its size is imported, and e
 					[`${c.day}T17:00:00.000Z`],
 					c.path,
 				);
-				assert.deepEqual(messagesOf(result, "SKIP_RESULT"), []);
+				// Without a notice an app that replaces its lists would drop the rows
+				// that only the newer export has.
+				assert.deepEqual(
+					messagesOf(result, "SKIP_RESULT").map((m) => [m.stream, m.reason]),
+					DATA_STREAMS.map((stream) => [stream, "newer_upload_too_large"]),
+				);
 				const receipts = recordsOf(result, "coverage_diagnostics");
 				assert.equal(receipts.length, DATA_STREAMS.length);
 				for (const r of receipts) {

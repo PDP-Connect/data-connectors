@@ -42,14 +42,14 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		connector: "ical",
 		file: "index.ts",
 		pattern: "readFile",
-		lineIncludes: 'import { readdir, readFile } from "node:fs/promises";',
+		lineIncludes: 'import { readdir, readFile, stat } from "node:fs/promises";',
 		reason: "Imports readFile for reviewed per-calendar ICS reads below.",
 	},
 	{
 		connector: "ical",
 		file: "index.ts",
 		pattern: "readFile",
-		lineIncludes: 'await readFile(join(dir, file), "utf8")',
+		lineIncludes: 'await readFile(path, "utf8")',
 		reason:
 			"Reads each ICS calendar file as a per-artifact input. Keep reviewed until a large-calendar fixture proves risk.",
 	},
@@ -100,14 +100,6 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		lineIncludes: "const lists = (await Promise.all(files.map(readJsonIf)))",
 		reason:
 			"Promise.all, not a database .all(): waits for the location files of one export, which must be read together to be put in order.",
-	},
-	{
-		connector: "google_takeout",
-		file: "index.ts",
-		pattern: "all",
-		lineIncludes: "await Promise.all(removals);",
-		reason:
-			"Promise.all, not a database .all(): waits until the removals of one list are sent; it reads nothing.",
 	},
 	{
 		connector: "google_takeout",

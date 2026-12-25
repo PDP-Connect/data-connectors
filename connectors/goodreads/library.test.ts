@@ -664,26 +664,18 @@ test("a saved position is continued only for the same selection", async () => {
 });
 
 test("a read that Goodreads interrupts keeps its place", async () => {
-	const cases: [string, Site, string][] = [
-		// Slowed down after a page: a planned stop, like running out of time.
-		[
-			"a rate limit",
-			() => ({ body: "slow down", status: 429 }),
-			"goodreads_read_deferred",
-		],
-		[
-			"an outage",
-			() => ({ body: "busy", status: 503 }),
-			"collection_interrupted",
-		],
-		["a check that does not clear", () => CHALLENGE, "bot_challenge"],
+	const cases: [string, Site, RegExp][] = [
+		["a rate limit", () => ({ body: "slow down", status: 429 }), /slow down/],
+		["an outage", () => ({ body: "busy", status: 503 }), /error \(503\)/],
+		["a check that does not clear", () => CHALLENGE, /verification check/],
 	];
 	for (const [label, answer, reason] of cases) {
 		const first = await readGoodreads(
 			{ books: {} },
 			{ pages: { library: libraryPage("2", answer) } },
 		);
-		assert.deepEqual(first.skipped, [["books", reason]], label);
+		assert.deepEqual(first.skipped, [], label);
+		assert.match(first.endedEarly("books") ?? "", reason, label);
 		assert.equal(first.records("books").length, 3, label);
 		const second = await readGoodreads({ books: {} }, { state: first.state });
 		assert.equal(second.records("books").length, 2, label);
@@ -745,7 +737,7 @@ test("a book its schema rejects is neither covered nor remembered, and is sent a
 	});
 	const first = await readGoodreads({ books: {} }, { api: rejecting });
 	assert.equal(first.records("books").length, 4);
-	assert.equal(first.skipped.length, 1, "the runtime reports the book");
+	assert.deepEqual(first.skipped, [], "one book does not cost the place");
 	assert.deepEqual(first.coverage.books, [5, 4]);
 
 	const fixed = await readGoodreads({ books: {} }, { state: first.state });

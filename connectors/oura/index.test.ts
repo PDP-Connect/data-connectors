@@ -1842,3 +1842,188 @@ test("a night carries its temperature, time awake and score document", async () 
 	assert.equal(night?.daily_sleep_id, "d1");
 	assert.equal(night?.daily_sleep_timestamp, "2026-08-01T00:00:00+00:00");
 });
+
+/** A deterministic made-up account, with ordinary newest-first pages and stable offsets. */
+function pagedRangeJourney(days: readonly string[]) {
+	const state: Record<string, unknown> = {};
+	const saved = new Map<string, RecordData>();
+	const stop = new Error("synthetic interruption");
+	const streams = ["activity", "sleep"] as const;
+	const sync = async (
+		range: { since?: string | undefined; until?: string | undefined },
+		maxPages: number,
+		interruptAt?: number,
+		holdBoundedState = false,
+	) => {
+		const { ctx, messages } = makeContext({
+			state,
+			streams: streams.map((name) => ({
+				name,
+				time_range: {
+					...(range.since ? { since: range.since } : {}),
+					...(range.until ? { until: range.until } : {}),
+				},
+			})),
+		});
+		const original = globalThis.fetch;
+		let emitted = 0;
+		let withheld = false;
+		globalThis.fetch = (async (input: URL | string) => {
+			const url = new URL(String(input));
+			const endpoint = url.pathname.split("/").at(-1) ?? "";
+			const position = url.searchParams.get("next_token");
+			const offset = position ? Number(position) : 0;
+			const start = url.searchParams.get("start_date") ?? "2015-01-01";
+			const pageSize = endpoint === "sleep" ? 2 : 3;
+			const available = days
+				.filter((day) => day >= start)
+				.slice()
+				.reverse();
+			const data = available.slice(offset, offset + pageSize).map((day) => ({
+				id: endpoint + ":" + day,
+				day,
+				score: 70,
+			}));
+			const next = offset + data.length;
+			return new Response(
+				JSON.stringify({
+					data,
+					next_token: next < available.length ? String(next) : null,
+				}),
+			);
+		}) as typeof globalThis.fetch;
+		try {
+			await collectOura(
+				{
+					...ctx,
+					emit: (msg) =>
+						holdBoundedState && withheld && msg.type === "STATE"
+							? Promise.resolve()
+							: ctx.emit(msg),
+					emitRecord: async (stream, row) => {
+						const day = String(row.day);
+						if (range.until !== undefined && day >= range.until)
+							withheld = true;
+						if (day < (range.since ?? "") || day >= (range.until ?? "9"))
+							return;
+						saved.set(stream + ":" + day, row);
+						if (++emitted === interruptAt) throw stop;
+					},
+				},
+				{ maxPages, httpGovernor: unpacedGovernor() },
+			);
+		} catch (error) {
+			if (error !== stop) throw error;
+		} finally {
+			globalThis.fetch = original;
+		}
+		for (const stream of streams) {
+			state[stream] = savedPosition(messages, stream, state[stream]);
+		}
+	};
+	const missing = () =>
+		streams.flatMap((stream) =>
+			days
+				.filter((day) => {
+					const row = saved.get(stream + ":" + day);
+					return !row || (stream === "sleep" && row.sleep_score !== 70);
+				})
+				.map((day) => stream + ":" + day),
+		);
+	return { sync, state, missing };
+}
+
+const PAGED_DAYS = Array.from({ length: 9 }, (_, i) =>
+	new Date(Date.UTC(2026, 0, 1 + 20 * i)).toISOString().slice(0, 10),
+);
+
+test("a bounded sync of owed pages keeps excluded days owed, including both sleep sides", async () => {
+	// A real old tail and a later high-water mark; the ordinary overlap
+	// cannot recover all of the days in the filtered tail.
+	const account = pagedRangeJourney(PAGED_DAYS);
+	await account.sync({}, 1);
+	await account.sync({ until: PAGED_DAYS[2] }, 3);
+	assert.ok(account.missing().length > 0);
+	for (const stream of ["activity", "sleep"]) {
+		const cursor = account.state[stream] as {
+			unread?: { from: string; until: string };
+		};
+		assert.ok(cursor.unread, stream + " retains the upper excluded day debt");
+		assert.ok(cursor.unread.from <= PAGED_DAYS[2]!);
+	}
+	const join = (
+		account.state.sleep as {
+			sleep_join?: {
+				daily_sleep?: OuraPageFixture["data"];
+				sessions?: OuraPageFixture["data"];
+			};
+		}
+	).sleep_join;
+	assert.ok(
+		[...(join?.daily_sleep ?? []), ...(join?.sessions ?? [])].every(
+			(row) => row.day < PAGED_DAYS[2]!,
+		),
+		"excluded days are owed without retaining their rows in join state",
+	);
+	await account.sync({}, 100);
+	assert.deepEqual(account.missing(), []);
+});
+
+test("an earlier narrow sync's debt survives another upper bound and then drains", async () => {
+	const account = pagedRangeJourney(PAGED_DAYS);
+	await account.sync({ since: PAGED_DAYS[5] }, 100);
+	await account.sync({ until: PAGED_DAYS[2] }, 100);
+	assert.ok(account.missing().length > 0);
+	await account.sync({}, 100);
+	assert.deepEqual(account.missing(), []);
+});
+
+test("first bounded walk with no saved day can revisit its excluded pages", async () => {
+	const account = pagedRangeJourney(PAGED_DAYS);
+	await account.sync({ until: PAGED_DAYS[2] }, 1);
+	await account.sync({}, 100);
+	assert.deepEqual(account.missing(), []);
+});
+
+test("a runtime withholding bounded checkpoints still resumes without losing days", async () => {
+	const account = pagedRangeJourney(PAGED_DAYS);
+	await account.sync({}, 1, undefined, true);
+	await account.sync({ until: PAGED_DAYS[2] }, 3, undefined, true);
+	await account.sync({}, 100, undefined, true);
+	assert.deepEqual(account.missing(), []);
+});
+
+test("an older resumed session does not discard scores for a newer fresh tail", async () => {
+	const account = pagedRangeJourney(PAGED_DAYS);
+	await account.sync({ until: PAGED_DAYS[8] }, 3);
+	await account.sync({ since: PAGED_DAYS[5], until: PAGED_DAYS[6] }, 3);
+	await account.sync({ until: PAGED_DAYS[7] }, 2, 2);
+	await account.sync({}, 100);
+	assert.deepEqual(account.missing(), []);
+});
+
+test("200 seeded paged account journeys with changing ranges and stops keep every day and sleep score", async () => {
+	let seed = 0x15ca0f;
+	const random = (n: number) => {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		return seed % n;
+	};
+	for (let series = 0; series < 200; series++) {
+		const account = pagedRangeJourney(PAGED_DAYS);
+		for (let pass = 0; pass < 3; pass++) {
+			const low = random(PAGED_DAYS.length - 1);
+			const high = low + 1 + random(PAGED_DAYS.length - low - 1);
+			const range = {
+				...(random(3) === 0 ? {} : { since: PAGED_DAYS[low]! }),
+				...(random(3) === 0 ? {} : { until: PAGED_DAYS[high]! }),
+			};
+			await account.sync(
+				range,
+				1 + random(3),
+				random(3) === 0 ? 1 + random(4) : undefined,
+			);
+		}
+		await account.sync({}, 100);
+		assert.deepEqual(account.missing(), [], "series " + String(series));
+	}
+});

@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	buildDetailCoverageMessage,
+	buildFullScanCoverageMessage,
+} from "../../packages/polyfill-connectors/src/detail-coverage.ts";
 
 // TODO #418: replace this local compatibility helper with the shared runtime export.
 /**
@@ -35,20 +39,16 @@ export function fullInventoryCoverage(
 		Number.isSafeInteger(covered) &&
 		covered === considered
 	) {
-		// Same shape as the runtime's buildFullScanCoverageMessage, and without
-		// whole_stream as its buildDetailCoverageMessage. Built here so the
-		// host-portable collector imports no runtime value.
-		return {
-			type: "DETAIL_COVERAGE",
-			reference_only: true,
-			stream,
-			state_stream: stream,
-			required_keys: [],
-			hydrated_keys: [],
-			considered,
-			covered: considered,
-			...(enumeration.sourceCapped === true ? {} : { whole_stream: true }),
-		};
+		return enumeration.sourceCapped === true
+			? buildDetailCoverageMessage({
+					stream,
+					stateStream: stream,
+					requiredKeys: [],
+					hydratedKeys: [],
+					considered,
+					covered: considered,
+				})
+			: buildFullScanCoverageMessage(stream, considered);
 	}
 	return {
 		type: "SKIP_RESULT",

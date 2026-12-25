@@ -14,6 +14,8 @@ export interface ApplePhotosState {
 	last_modified?: string;
 	/** Record ids whose originals the service refused for size; retried next run. */
 	pending_photo_ids?: string[];
+	/** Former id -> old record date and all replacement ids still owed. */
+	replacing?: Record<string, [string, string[]]>;
 }
 
 /** A single file discovered under the export directory. */

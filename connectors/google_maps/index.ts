@@ -15,6 +15,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { opendir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { isMainModule } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
@@ -271,6 +272,9 @@ interface StreamLoadContext {
 	readonly requestedSegments: boolean;
 	readonly seenPointIds: Set<string>;
 	readonly seenSegmentIds: Set<string>;
+	preferredPoints?: ReadonlyMap<string, string> | undefined;
+	preferredSegments?: ReadonlyMap<string, string> | undefined;
+	currentFile?: string;
 	segmentSince: string | undefined;
 	readonly summary: LoadSummary;
 }
@@ -296,7 +300,7 @@ async function processPointRecords(
 			load.summary.pointsUnaccounted += 1;
 			continue;
 		}
-		if (load.seenPointIds.has(pointId)) {
+		if ((load.preferredPoints?.has(pointId) && load.preferredPoints.get(pointId) !== load.currentFile) || load.seenPointIds.has(pointId)) {
 			continue;
 		}
 		const record = { ...point };
@@ -362,7 +366,7 @@ async function processSegmentRecords(
 			load.summary.segmentsUnaccounted += 1;
 			continue;
 		}
-		if (load.seenSegmentIds.has(segmentId)) {
+		if ((load.preferredSegments?.has(segmentId) && load.preferredSegments.get(segmentId) !== load.currentFile) || load.seenSegmentIds.has(segmentId)) {
 			continue;
 		}
 		const record = { ...segment };
@@ -546,10 +550,21 @@ async function hashTimelineFile(file: string): Promise<string> {
 	return hash.digest("hex");
 }
 
-/** Last recorded time from the export, not its file name or file metadata. */
-async function readTimelineAge(file: string): Promise<string | undefined> {
+interface TimelineCandidate {
+	file: string;
+	hash: string | undefined;
+	age: string | undefined;
+	points: Map<string, string>;
+	segments: Map<string, string>;
+}
+
+/** Last recorded time from the export, and only the ID/date metadata needed
+ * to choose between valid overlapping rows. Never retain a full record here. */
+async function inspectTimelineFile(file: string): Promise<TimelineCandidate> {
+	const candidate: TimelineCandidate = { file, hash: undefined, age: undefined, points: new Map(), segments: new Map() };
 	let latest: string | undefined;
 	let unproven = false;
+	candidate.hash = await hashTimelineFile(file);
 	await streamGoogleMapsExport(
 		file,
 		async (event) => {
@@ -559,54 +574,69 @@ async function readTimelineAge(file: string): Promise<string | undefined> {
 				return;
 			}
 			const parsed = parseGoogleMapsExportElement(event.format, event.value);
-			const times = [
-				...parsed.points.map((point) => point.timestamp),
-				...parsed.segments.map(
-					(segment) => segment.end_time ?? segment.start_time,
-				),
-			];
-			// A segment without a visit or trip says nothing about the age.
-			for (const time of times) {
-				const timestamp = normalizePersistedCursor(time);
-				if (!timestamp) unproven = true;
-				else if (!latest || timestamp > latest) latest = timestamp;
+			for (const [stream, rows, dates] of [
+				["timeline_points", parsed.points, candidate.points],
+				["timeline_segments", parsed.segments, candidate.segments],
+			] as const) {
+				for (const row of rows) {
+					const time = "timestamp" in row ? row.timestamp : row.end_time ?? row.start_time;
+					const timestamp = normalizePersistedCursor(time);
+					if (!timestamp) unproven = true;
+					else {
+						if (!latest || timestamp > latest) latest = timestamp;
+						if (typeof row.id === "string" && validateRecord(stream, { ...row }).ok) {
+							const prior = dates.get(row.id);
+							if (!prior || timestamp > prior) dates.set(row.id, timestamp);
+						}
+					}
+				}
 			}
 		},
 		{ oversizedElement: "event" },
 	);
-	return unproven ? undefined : latest;
+	candidate.age = unproven ? undefined : latest;
+	return candidate;
 }
 
-/** The first accepted copy of an ID wins. Read co-present newer exports first. */
+/** New artifacts win tied dates over earlier artifacts; preserve their
+ * priority in the existing ordered hash list so repeats and renames are stable. */
 async function orderTimelineFiles(
 	files: readonly string[],
 	priorHashes: ReadonlySet<string>,
-): Promise<string[]> {
-	if (files.length < 2) return [...files];
-	const ordered: Array<{
-		file: string;
-		age: string | undefined;
-		known: boolean;
-	}> = [];
+): Promise<{ files: string[]; points?: Map<string, string>; segments?: Map<string, string>; hashes?: Map<string, string> }> {
+	if (files.length < 2) return { files: [...files] };
+	const ordered: TimelineCandidate[] = [];
 	for (const file of files) {
-		let known = false;
-		let age: string | undefined;
 		try {
-			known = priorHashes.has(await hashTimelineFile(file));
-			age = await readTimelineAge(file);
+			ordered.push(await inspectTimelineFile(file));
 		} catch {
-			// Normal parsing reports the source failure. No age inferred from it.
+			// A partially inspected file cannot establish a winner. Normal parsing
+			// reports the failure and holds the STATE.
+			ordered.push({ file, hash: undefined, age: undefined, points: new Map(), segments: new Map() });
 		}
-		ordered.push({ file, age, known });
 	}
+	const rank = new Map([...priorHashes].map((hash, index) => [hash, index]));
 	const allAgesKnown = ordered.every((entry) => entry.age !== undefined);
 	ordered.sort((a, b) => {
 		if (allAgesKnown && a.age !== b.age) return a.age! > b.age! ? -1 : 1;
-		// With equal or unproven age, prefer an already imported artifact;
-		// the existing discovery order breaks any remaining tie.
-		return Number(b.known) - Number(a.known);
+		const aRank = a.hash === undefined ? Number.MAX_SAFE_INTEGER : rank.get(a.hash) ?? -1;
+		const bRank = b.hash === undefined ? Number.MAX_SAFE_INTEGER : rank.get(b.hash) ?? -1;
+		return aRank - bRank || (a.hash ?? a.file).localeCompare(b.hash ?? b.file);
 	});
-	return ordered.map((entry) => entry.file);
+	const choose = (field: "points" | "segments"): Map<string, string> => {
+		const winners = new Map<string, { file: string; age: string | undefined; date: string }>();
+		for (const entry of ordered) {
+			for (const [id, date] of entry[field]) {
+				const previous = winners.get(id);
+				// When export age cannot decide, use the date in the individual
+				// record. Exact date ties follow the stable file priority above.
+				if (!previous || ((!allAgesKnown || previous.age === entry.age) && date > previous.date))
+					winners.set(id, { file: entry.file, age: entry.age, date });
+			}
+		}
+		return new Map([...winners].map(([id, winner]) => [id, winner.file]));
+	};
+	return { files: ordered.map(entry => entry.file), points: choose("points"), segments: choose("segments"), hashes: new Map(ordered.flatMap(entry => entry.hash === undefined ? [] : [[entry.file, entry.hash] as const])) };
 }
 
 async function loadExports(
@@ -699,10 +729,11 @@ async function loadExports(
 	}
 
 	let fileOrdinal = 0;
-	for (const file of await orderTimelineFiles(
-		files,
-		new Set([...pointFileHashes, ...segmentFileHashes]),
-	)) {
+	const order = await orderTimelineFiles(files, new Set([...pointFileHashes, ...segmentFileHashes]));
+	load.preferredPoints = order.points;
+	load.preferredSegments = order.segments;
+	for (const file of order.files) {
+		load.currentFile = file;
 		fileOrdinal += 1;
 		connectorDiagnostic("google_maps", "source_file_parse", {
 			phase: "parse",
@@ -716,6 +747,12 @@ async function loadExports(
 		} catch (error) {
 			summary.complete = false;
 			await reportSourceFailure(ctx, error);
+			continue;
+		}
+		const inspectedHash = order.hashes?.get(file);
+		if (inspectedHash !== undefined && inspectedHash !== fileHash) {
+			summary.complete = false;
+			await emitRequestedSkip(ctx, "source_incomplete", "A Timeline export changed while it was being read. The next sync will try it again.");
 			continue;
 		}
 		summary.fileHashes.push(fileHash);
@@ -787,11 +824,15 @@ async function finishStream(
 	covered: number,
 	unaccounted: number,
 ): Promise<void> {
-	await ctx.emit({
-		type: "STATE",
-		stream,
-		cursor: { ...cursor, start_date: startDate(ctx, stream) },
-	});
+	// A sync of chosen records only leaves the others out, and the position
+	// would hide them from the next full sync.
+	if (!ctx.requested.get(stream)?.resources?.length) {
+		await ctx.emit({
+			type: "STATE",
+			stream,
+			cursor: { ...cursor, start_date: startDate(ctx, stream) },
+		});
+	}
 	const considered = covered + unaccounted;
 	if (unaccounted > 0) {
 		await ctx.progress(
@@ -825,7 +866,7 @@ async function finishPoints(
 		"timeline_points",
 		{
 			last_timestamp: summary.latestPoint,
-			file_hashes: [...new Set(summary.fileHashes)].sort(),
+			file_hashes: [...new Set(summary.fileHashes)],
 		},
 		summary.pointCount,
 		summary.pointsUnaccounted,
@@ -857,48 +898,51 @@ async function finishSegments(
 		"timeline_segments",
 		{
 			last_start_time: summary.latestSegment,
-			file_hashes: [...new Set(summary.fileHashes)].sort(),
+			file_hashes: [...new Set(summary.fileHashes)],
 		},
 		summary.segmentCount,
 		summary.segmentsUnaccounted,
 	);
 }
 
-runConnector({
-	name: "google_maps",
-	validateRecord,
-	async collect(ctx) {
-		const importDir =
-			process.env.GOOGLE_MAPS_TIMELINE_DIR ||
-			join(homedir(), ".pdpp/imports/google_maps");
-		const requestedPoints = ctx.requested.has("timeline_points");
-		const requestedSegments = ctx.requested.has("timeline_segments");
-		const summary = await loadExports(ctx, importDir, savedPositions(ctx));
+/** Actual production collector, with explicit import directory for isolated fixtures. */
+export async function collectGoogleMaps(ctx: CollectContext, importDir: string): Promise<void> {
+	const requestedPoints = ctx.requested.has("timeline_points");
+	const requestedSegments = ctx.requested.has("timeline_segments");
+	const summary = await loadExports(ctx, importDir, savedPositions(ctx));
 
-		if (requestedPoints && summary.complete && summary.pointCount === 0) {
-			await ctx.emit({
-				type: "SKIP_RESULT",
-				stream: "timeline_points",
-				reason: "timeline_points_not_found",
-				message:
-					"Google Maps Timeline point records were not found in the configured import directory",
-			});
-		}
-		if (requestedSegments && summary.complete && summary.segmentCount === 0) {
-			await ctx.emit({
-				type: "SKIP_RESULT",
-				stream: "timeline_segments",
-				reason: "timeline_segments_not_found",
-				message:
-					"Google Maps Timeline segment records were not found in the configured import directory",
-			});
-		}
+	if (requestedPoints && summary.complete && summary.pointCount === 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "timeline_points",
+			reason: "timeline_points_not_found",
+			message:
+				"Google Maps Timeline point records were not found in the configured import directory",
+		});
+	}
+	if (requestedSegments && summary.complete && summary.segmentCount === 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "timeline_segments",
+			reason: "timeline_segments_not_found",
+			message:
+				"Google Maps Timeline segment records were not found in the configured import directory",
+		});
+	}
 
-		if (requestedPoints) {
-			await finishPoints(ctx, summary);
-		}
-		if (requestedSegments) {
-			await finishSegments(ctx, summary);
-		}
-	},
-});
+	if (requestedPoints) {
+		await finishPoints(ctx, summary);
+	}
+	if (requestedSegments) {
+		await finishSegments(ctx, summary);
+	}
+}
+
+if (isMainModule(import.meta.url)) {
+	runConnector({
+		name: "google_maps",
+		validateRecord,
+		collect: ctx => collectGoogleMaps(ctx, process.env.GOOGLE_MAPS_TIMELINE_DIR ||
+			join(homedir(), ".pdpp/imports/google_maps")),
+	});
+}

@@ -477,6 +477,7 @@ test("carries forward the prior syncToken cursor on an incremental run", async (
 		people: {
 			sync_token: "sync-1",
 			synced_at: "2026-08-06T00:00:00Z",
+			read_under: "everything",
 			fingerprints: {},
 		},
 	};
@@ -585,32 +586,34 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 		progressMessages.map((message) => ({ type: "PROGRESS", message })),
 	);
 	assert.deepEqual(diagnostics, [
-		'[google_contacts-diagnostic] sync_token_rejected {"action":"full_resync","http_status":410,"stream":"people"}',
+		'[google_contacts-diagnostic] sync_token_rejected {"action":"full_resync","stream":"people"}',
 	]);
 });
 
-test("proactively forces a full resync when the syncToken is past its 7-day window, without waiting for a 410", async () => {
+test("reads everything again when the syncToken nears its 7-day end, after taking the deletions with it", async () => {
 	const fakeClient = new FakePeopleClient({
-		connectionPages: [
-			{
-				people: [makePerson({ resourceName: "people/c1" })],
-				nextPageToken: null,
-				nextSyncToken: "sync-new",
-			},
-		],
+		onListConnections: ({ syncToken }) => ({
+			people: [
+				syncToken === undefined
+					? makePerson({ resourceName: "people/c1" })
+					: makePerson({ resourceName: "people/gone", deleted: true }),
+			],
+			nextPageToken: null,
+			nextSyncToken: syncToken === undefined ? "sync-new" : "sync-newer",
+		}),
 	});
-	// synced_at is 8 days before FIXED_NOW — past the 6-day proactive threshold.
-	const eightDaysAgo = new Date(
-		FIXED_NOW - 8 * 24 * 60 * 60 * 1000,
+	// synced_at is 6 days before FIXED_NOW, at the 6-day threshold.
+	const sixDaysAgo = new Date(
+		FIXED_NOW - 6 * 24 * 60 * 60 * 1000,
 	).toISOString();
 	const priorState = {
 		people: {
 			sync_token: "sync-old",
-			synced_at: eightDaysAgo,
-			fingerprints: {},
+			synced_at: sixDaysAgo,
+			fingerprints: { "people/gone": "abc" },
 		},
 	};
-	const { ctx, progressMessages } = makeContext({
+	const { ctx, messages, progressMessages, records } = makeContext({
 		state: priorState,
 		streams: [{ name: "people" }],
 	});
@@ -628,10 +631,16 @@ test("proactively forces a full resync when the syncToken is past its 7-day wind
 		setConnectorDiagnosticSink(undefined);
 	}
 
-	const call = fakeClient.calls.find((c) => c.method === "listConnectionsPage");
-	assert.ok(call);
-	// No syncToken sent — full resync requested proactively, before any 410.
-	assert.equal((call.args as { syncToken?: string }).syncToken, undefined);
+	assert.deepEqual(
+		fakeClient.calls.map((c) => (c.args as { syncToken?: string }).syncToken),
+		["sync-old", undefined],
+	);
+	assert.deepEqual(
+		records.map((r) => r.data.id),
+		["people/gone", "people/c1"],
+	);
+	const cursor = lastStateCursor(messages, "people") as { sync_token?: string };
+	assert.equal(cursor.sync_token, "sync-new");
 	assert.ok(
 		progressMessages.includes(
 			"Refreshing all Google Contacts (the saved sync point is too old)",
@@ -660,6 +669,7 @@ test("does not force a full resync when the syncToken is still within its validi
 		people: {
 			sync_token: "sync-recent",
 			synced_at: oneDayAgo,
+			read_under: "everything",
 			fingerprints: {},
 		},
 	};
@@ -901,6 +911,7 @@ test("an incremental syncToken run counts only what it enumerated, not the carry
 		people: {
 			sync_token: "sync-prior",
 			synced_at: new Date(FIXED_NOW).toISOString(),
+			read_under: "everything",
 			fingerprints: {
 				"people/c1": "aaa",
 				"people/c2": "bbb",

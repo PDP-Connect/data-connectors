@@ -88,8 +88,8 @@ import type {
 	EnsureSessionArgs,
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { endedEarly } from "../../packages/polyfill-connectors/src/keep-the-place.ts";
 import {
-	emitDetailCoverage,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
@@ -547,7 +547,13 @@ type ServerOutcome =
 	 */
 	| { kind: "indexing"; restart: boolean }
 	/** This server could not be fully read now; the run goes on. */
-	| { kind: "skipped"; refused: boolean }
+	| {
+			kind: "skipped";
+			refused: boolean;
+			cursor?: ServerCursor;
+			/** Discord failed on a request before everything new was read. */
+			cutOff?: true;
+	  }
 	| { kind: "pending"; cursor: ServerCursor }
 	| { kind: "stop"; stop: RunStop; cursor?: ServerCursor };
 
@@ -827,6 +833,17 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 							? done.cursor
 							: undefined
 						: partial(repairing ? [] : [cutGap(), ...remaining]);
+					// The reader distinguished a local service failure from a
+					// session-wide stop: the healthy servers beside it still run.
+					if (outcome.endpointLocal && outcome.stop === "collection_interrupted") {
+						return {
+							kind: "skipped",
+							refused: false,
+							// A server that is only checked for edits has nothing new left.
+							...(done ? {} : { cutOff: true }),
+							...(cursor ? { cursor } : {}),
+						};
+					}
 					return {
 						kind: "stop",
 						stop: outcome.stop,
@@ -1174,7 +1191,7 @@ function placeStays(
 }
 
 async function emitStop(
-	ctx: DiscordCollectContext,
+	ctx: Pick<DiscordCollectContext, "emit">,
 	stream: Stream,
 	stop: RunStop,
 	endpointLocal = false,
@@ -1259,7 +1276,7 @@ async function emitStop(
 
 /** Report work left for a later run that is not a failure of this one. */
 async function emitDeferred(
-	ctx: DiscordCollectContext,
+	ctx: Pick<DiscordCollectContext, "emit">,
 	deferredWork: DiscordCollectOptions["deferredWork"],
 	{
 		message,
@@ -1267,25 +1284,14 @@ async function emitDeferred(
 		waiting,
 	}: { message: string; saved: number; waiting: number },
 ): Promise<void> {
-	if (deferredWork !== "skip_result") {
-		await ctx.emit({ type: "PROGRESS", stream: MESSAGES, message });
-		await emitDetailCoverage(ctx, {
-			stream: MESSAGES,
-			stateStream: MESSAGES,
-			requiredKeys: [],
-			hydratedKeys: [],
-			// How many messages are left is unknown: at least one per server.
-			considered: saved + Math.max(waiting, 1),
-			covered: saved,
-		});
-		return;
-	}
-	await ctx.emit({
-		type: "SKIP_RESULT",
+	// How many messages are left is unknown: at least one per server.
+	await endedEarly(ctx, {
 		stream: MESSAGES,
-		reason: "discord_run_limit_deferred",
-		recovery_hint: { action: "retry_by_runtime", retryable: true },
 		message,
+		read: saved,
+		left: waiting,
+		phoneReason:
+			deferredWork === "skip_result" ? "discord_run_limit_deferred" : undefined,
 	});
 }
 
@@ -1457,6 +1463,28 @@ export async function collectDiscordBrowser(
 		return;
 	}
 
+	await collectMessageInventory(ctx, {
+		api, options, ownerId, serverIds, serverNames,
+		captureStatus: capture.status,
+	});
+}
+
+/** The message inventory/state phase, after the signed-in owner and joined
+ * servers have been resolved. The API interface is an already established
+ * reader; this phase never establishes a session or opens any transport. */
+export async function collectMessageInventory(
+	ctx: Pick<DiscordCollectContext, "collectionMode" | "emit" | "emitRecord" | "requested" | "state">,
+	{
+		api, options, ownerId, serverIds, serverNames, captureStatus,
+	}: {
+		api: Api;
+		options: DiscordCollectOptions;
+		ownerId: string;
+		serverIds: readonly string[];
+		serverNames: ReadonlyMap<string, string | null>;
+		captureStatus?: CaptureStatus;
+	},
+): Promise<void> {
 	const fullRefresh = ctx.collectionMode === "full_refresh";
 	const stored = readMessagesState(
 		fullRefresh ? null : ctx.state[MESSAGES],
@@ -1486,6 +1514,7 @@ export async function collectDiscordBrowser(
 	let skippedServers = 0;
 	let indexingServers = 0;
 	const skippedIds = new Set<string>();
+	const cutOffIds = new Set<string>();
 	let refusals = 0;
 	let limitReached = false;
 	let stop: RunStop | null = null;
@@ -1522,7 +1551,9 @@ export async function collectDiscordBrowser(
 		// leave the prior trusted cursor unless they have a bounded continuation.
 		if (outcome.kind === "complete" || outcome.kind === "pending") cursors[serverId] = outcome.cursor;
 		if (
-			(outcome.kind === "limit" || outcome.kind === "stop") &&
+			(outcome.kind === "limit" ||
+				outcome.kind === "stop" ||
+				outcome.kind === "skipped") &&
 			outcome.cursor
 		) {
 			cursors[serverId] = outcome.cursor;
@@ -1534,7 +1565,10 @@ export async function collectDiscordBrowser(
 		}
 		if (outcome.kind === "stop") {
 			if (outcome.stop === "request_limit") limitReached = true;
-			else stop = outcome.stop;
+			else {
+				stop = outcome.stop;
+				if (placeStays(stop)) cutOffIds.add(serverId);
+			}
 			if (!outcome.cursor) skippedIds.add(serverId);
 			break;
 		}
@@ -1545,6 +1579,7 @@ export async function collectDiscordBrowser(
 		if (outcome.kind === "skipped") {
 			skippedServers += 1;
 			skippedIds.add(serverId);
+			if (outcome.cutOff) cutOffIds.add(serverId);
 			refusals = outcome.refused ? refusals + 1 : 0;
 			if (refusals >= MAX_CONSECUTIVE_SERVER_REFUSALS) {
 				stop = "verification_required";
@@ -1559,13 +1594,13 @@ export async function collectDiscordBrowser(
 	// servers never reached keep their place at the front and run first.
 	const searchedSet = new Set(searched);
 	const unreached = queue.filter((id) => !searchedSet.has(id));
-	const cutOff = stop !== null && placeStays(stop);
-	// When all others were read before the one that was cut off, it goes first
-	// next time. Else a stop at the same request would come before its turn each time.
-	const nextQueue =
-		cutOff && unreached.length === 0
-			? [...searched.slice(-1), ...searched.slice(0, -1)]
-			: [...unreached, ...searched];
+	// Among the attempted servers, those that Discord cut off come first. Else a
+	// failure at the same request would come before their turn in every sync.
+	const nextQueue = [
+		...unreached,
+		...searched.filter((id) => cutOffIds.has(id)),
+		...searched.filter((id) => !cutOffIds.has(id)),
+	];
 	// A skipped server is still waiting even when an older complete cursor
 	// survives: its newest messages were not read this run, so the run must
 	// end deferred rather than complete.
@@ -1586,7 +1621,8 @@ export async function collectDiscordBrowser(
 			message: `${stop === "rate_limited" ? "Discord asked this sync to slow down" : "Discord stopped answering"} after ${plural(saved, "message", "messages")}, so it ended early. The next sync goes on with the rest.${stop === "rate_limited" ? " Better wait a day before you start a Discord sync yourself again." : ""}`,
 		});
 	} else if (stop) {
-		await stopRun(stop);
+		connectorDiagnostic("discord_browser", "run_stopped", { stop });
+		await emitStop(ctx, MESSAGES, stop);
 	} else if (limitReached || waiting > 0) {
 		const unattempted = queue.length - searched.length;
 		const indexingNote =
@@ -1617,8 +1653,8 @@ export async function collectDiscordBrowser(
 			: limitReached || skippedServers > 0 || waiting > 0
 				? "partial"
 				: "complete",
-		v: capture.status.version,
-		ct: capture.status.transport,
+		v: captureStatus?.version,
+		ct: captureStatus?.transport,
 		rq: api.requests(),
 		n: queue.length,
 		sc: searched.length,

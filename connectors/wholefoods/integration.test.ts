@@ -3692,3 +3692,138 @@ test("a nutrition panel at tile 9 resolves on the resumed run", async () => {
 	assert.equal(second.status, "matched");
 	assert.equal(nextOffset, null);
 });
+
+import { HOSTS } from "../_conformance/host-model/hosts.ts";
+import { runOnce } from "../_conformance/host-model/run-syncs.ts";
+import type { DetailGapStartEntry } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { nutritionDebts, nutritionPlan } from "./index.ts";
+
+const fortyProducts = Array.from({ length: 40 }, (_, i) => `B${String(i + 1).padStart(9, "0")}`);
+
+function fortyProductSite(failed: Set<string>, visited: string[], blocked?: string): Page {
+	const rows = fortyProducts.map((id) => [ORDER_A, id] as [string, string]);
+	const detail = `<html><body><span data-orderid="${ORDER_A}"></span>${fortyProducts.map((id) =>
+		`<div data-component="purchasedItemsRightGrid"><a href="/dp/${id}">Organic Bananas</a><span>Qty: 1</span></div>`,
+	).join("")}</body></html>`;
+	return scriptedBrowser((url) => {
+		const u = new URL(url);
+		if (u.hostname === "www.wholefoodsmarket.com") return "<html><body>Unknown page</body></html>";
+		if (u.pathname.startsWith("/dp/")) {
+			const id = u.pathname.slice(4);
+			visited.push(id);
+			if (id === blocked) return '<html><title>Robot Check</title></html>';
+			return failed.has(id) ? AMAZON_UNKNOWN_200 : AMAZON_FULL_PANEL;
+		}
+		if (u.pathname.includes("search")) return searchPage(1, rows, false);
+		return detail;
+	});
+}
+
+for (const host of HOSTS) {
+	test(`one unread product among forty does not strand the others on ${host.name}`, async () => {
+		const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+		const stored = new Set<string>();
+		const bad = fortyProducts[0]!;
+		for (let i = 0; i < 5; i++) {
+			const visits: string[] = [];
+			const run = await runOnce({
+				host, manifest: { streams: [{ name: "nutrition" }] }, streams: ["nutrition"], validateRecord,
+				collect: (ctx) => collectRequested({ ...ctx, page: fortyProductSite(new Set([bad]), visits) } as BrowserCollectContext),
+			}, kept);
+			const decision = host.decide(run);
+			if (decision.rows) for (const message of run.messages) {
+				if (message.type === "RECORD" && message.stream === "nutrition")
+					stored.add(String(message.key));
+			}
+			for (const message of run.messages) {
+				if (message.type === "STATE" && decision.positions.includes(message.stream)) kept.positions[message.stream] = message.cursor;
+				if (message.type === "DETAIL_GAP") {
+					const key = String(message.record_key);
+					kept.gaps.set(key, { ...message, gap_id: key } as DetailGapStartEntry);
+				}
+				if (message.type === "DETAIL_GAP_RECOVERED") kept.gaps.delete(message.gap_id);
+			}
+			assert.equal(stored.size, 39);
+			assert.ok(!stored.has(bad));
+			if (host.name === "server" && i > 0) assert.deepEqual(visits, [bad]);
+		}
+	});
+}
+
+test("owed nutrition is capped, least-tried first and monthly after eight tries", () => {
+	const products = new Map(fortyProducts.map((id) => [id, "Organic Bananas"]));
+	const day = 20000;
+	const owed = nutritionDebts({ owed_products: fortyProducts.slice(0, 30).map((id, i) => [id, i < 10 ? 8 : i < 20 ? 2 : 1, day]) });
+	const plan = nutritionPlan(products, owed, day + 1, (id) => id === fortyProducts[39]);
+	assert.deepEqual(plan.slice(0, 10), fortyProducts.slice(20, 30));
+	assert.deepEqual(plan.slice(10, 20), fortyProducts.slice(10, 20));
+	assert.deepEqual(plan.slice(20), fortyProducts.slice(30, 39));
+	assert.ok(nutritionPlan(products, owed, day + 30, () => true).length <= 20);
+	const many = Array.from({ length: 510 }, (_, i) => [`B${String(i).padStart(9, "0")}`, 1, day]);
+	assert.equal(nutritionDebts({ owed_products: many }).size, 500);
+});
+
+test("a robot check stops the product walk at once", async () => {
+	const visits: string[] = [];
+	await runCollectOrders(fortyProductSite(new Set(), visits, fortyProducts[2]), ["nutrition"]);
+	assert.deepEqual(visits, fortyProducts.slice(0, 3));
+});
+
+for (const host of HOSTS) {
+	test(`thirty owed nutrition products still leave the healthy ten collectible on ${host.name}`, async () => {
+		const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+		const stored = new Set<string>();
+		const failed = new Set(fortyProducts.slice(0, 30));
+		for (let i = 0; i < 3; i++) {
+			const visits: string[] = [];
+			const run = await runOnce({
+				host, manifest: { streams: [{ name: "nutrition" }] }, streams: ["nutrition"], validateRecord,
+				collect: (ctx) => collectRequested({ ...ctx, page: fortyProductSite(failed, visits) } as BrowserCollectContext),
+			}, kept);
+			const decision = host.decide(run);
+			for (const message of run.messages) {
+				if (message.type === "RECORD" && message.stream === "nutrition" && decision.rows) stored.add(String(message.key));
+				if (message.type === "STATE" && decision.positions.includes(message.stream)) kept.positions[message.stream] = message.cursor;
+				if (message.type === "DETAIL_GAP") {
+					const key = String(message.record_key);
+					kept.gaps.set(key, { ...message, gap_id: key } as DetailGapStartEntry);
+				}
+			}
+			assert.deepEqual([...stored].sort(), fortyProducts.slice(30));
+			if (host.name === "server" && i > 0) {
+				assert.equal(visits.length, 20);
+				if (i === 2) assert.deepEqual(visits.slice(0, 10), fortyProducts.slice(20, 30));
+			}
+		}
+	});
+}
+
+// The phone keeps no position after a list that was read in part, so it is left out.
+for (const host of HOSTS.filter(({ name }) => name !== "phone")) {
+	test(`a robot check at every fourth product still brings all products over the syncs on ${host.name}`, async () => {
+		const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+		const stored = new Set<string>();
+		for (let i = 0; i < 16; i++) {
+			const visits: string[] = [];
+			const site = fortyProductSite(new Set(), visits);
+			const content = site.content.bind(site);
+			site.content = async () => {
+				const html = await content();
+				return visits.length === 4 ? "<html><title>Robot Check</title></html>" : html;
+			};
+			const run = await runOnce({
+				host, manifest: { streams: [{ name: "nutrition" }] }, streams: ["nutrition"], validateRecord,
+				collect: (ctx) => collectRequested({ ...ctx, page: site } as BrowserCollectContext),
+			}, kept);
+			const decision = host.decide(run);
+			for (const message of run.messages) {
+				if (message.type === "RECORD" && message.stream === "nutrition" && decision.rows) stored.add(String(message.key));
+				if (message.type === "STATE" && decision.positions.includes(message.stream)) {
+					kept.positions[message.stream] = message.cursor;
+					assert.deepEqual((message.cursor as { owed_products: unknown[] }).owed_products, []);
+				}
+			}
+		}
+		assert.equal(stored.size, 40);
+	});
+}

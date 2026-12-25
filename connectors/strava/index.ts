@@ -48,6 +48,7 @@
  * because a reader holds records rather than the manifest.
  */
 
+import { isMainModule } from "@pdpp/connector-protocol";
 import { createHash } from "node:crypto";
 import {
 	closeSync,
@@ -106,7 +107,7 @@ interface ActivitiesState {
 	fingerprints?: Record<string, string>;
 	/**
 	 * The position from before fingerprints were kept. Any activity up to it may be saved, with
-	 * values nobody noted, so it stays: a later export may leave out or garble one of them.
+	 * values nobody noted. It is retained until a full, usable current export has been read.
 	 */
 	saved_through?: string;
 	/** The newest export imported so far. */
@@ -362,7 +363,7 @@ async function surveyExport(
 	};
 }
 
-async function collectActivities(
+export async function collectActivities(
 	ctx: CollectContext,
 	importDir: string,
 	state: ActivitiesState | undefined,
@@ -440,15 +441,20 @@ async function collectActivities(
 	// is not part of the activity. A full refresh saves the unchanged ones too.
 	const saved = openFingerprintCursor(state, {
 		excludeFromFingerprint: RUN_FIELDS,
+		isRecordSelected: (data) =>
+			ctx.isRecordSelected?.(ACTIVITIES_STREAM, data) ?? true,
 	});
 	const position = savedThrough(state);
-	/** Saved, or perhaps saved: before fingerprints a position was all that was kept. */
-	const maybeSaved = (record: ActivityRecord): boolean =>
-		saved.priorFingerprint(record.id) !== undefined ||
-		(position !== null && !startIsAfter(record.start_time, position));
+	// Only a fingerprint establishes a known prior activity; the legacy date
+	// merely preserves unknown values until a usable current export is read.
+	const possiblyLegacy = (record: ActivityRecord): boolean =>
+		position !== null && !startIsAfter(record.start_time, position);
 	const hadColumns = state?.columns ?? (position ? OPTIONAL_FIELDS : []);
 	let keep: string | null = null;
 	let kept = 0;
+	let uncertainLegacy = 0;
+	let selectedOut = false;
+	let refused = false;
 	let unreadable = 0;
 	// Rows a bounded import cannot place, because Activity Date gives no local day.
 	let unplaced = 0;
@@ -517,18 +523,26 @@ async function collectActivities(
 			if (isOutsideRequestedTimeRange(record.start_date_local, timeRange)) {
 				return;
 			}
-			if (keep !== null && maybeSaved(record)) {
-				const same =
-					saved.priorFingerprint(record.id) ===
-					recordFingerprint({ ...record }, RUN_FIELDS);
-				if (!same) kept += 1;
-				if (!(same && fullRefresh)) return;
-			} else if (!saved.shouldEmit({ ...record }) && !fullRefresh) {
+			const data = { ...record };
+			if (ctx.isRecordSelected?.(ACTIVITIES_STREAM, data) === false) {
+				selectedOut = true;
 				return;
 			}
+			const prior = saved.priorFingerprint(record.id);
+			if (keep !== null && prior !== undefined) {
+				const same = prior === recordFingerprint(data, RUN_FIELDS);
+				if (!same) kept += 1;
+				if (!(same && fullRefresh)) return;
+			} else if (keep !== null && possiblyLegacy(record)) {
+				uncertainLegacy += 1;
+				return;
+			} else if (!saved.shouldEmit(data) && !fullRefresh) {
+				return;
+			}
+			if (!validateRecord(ACTIVITIES_STREAM, data).ok) refused = true;
 			// Apply the requested time range before emitRecord. The runtime repeats
 			// this guard so emitted activities obey the requested period.
-			await emitRecord(ACTIVITIES_STREAM, { ...record });
+			await emitRecord(ACTIVITIES_STREAM, data);
 			emitted += 1;
 			if (!earliest || startIsBefore(record.start_time, earliest)) {
 				earliest = record.start_time;
@@ -684,6 +698,14 @@ async function collectActivities(
 			message: `Kept ${String(kept)} saved Strava ${kept === 1 ? "activity" : "activities"} as before: ${String(keep)}.`,
 		});
 	}
+	if (uncertainLegacy > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream: ACTIVITIES_STREAM,
+			count: uncertainLegacy,
+			message: `Kept ${String(uncertainLegacy)} Strava ${uncertainLegacy === 1 ? "activity" : "activities"} unchanged because it is not known whether they were saved before the update. Import your newest complete export to settle this.`,
+		});
+	}
 	await emit({
 		type: "PROGRESS",
 		stream: ACTIVITIES_STREAM,
@@ -698,6 +720,17 @@ async function collectActivities(
 		survey?.identity && whyKeep(survey.identity, state) === null
 			? survey.identity
 			: state?.export;
+	const completeCurrentExport =
+		survey?.identity &&
+		keep === null &&
+		!truncated &&
+		unreadable === 0 &&
+		unplaced === 0 &&
+		!refused &&
+		!selectedOut &&
+		!timeRange &&
+		!ctx.requested.get(ACTIVITIES_STREAM)?.resources?.length &&
+		fieldsUnavailable.length === 0;
 	// An unread or unplaced activity may predate the newest good row.
 	// Keep the previous cursor so a corrected export can recover it.
 	await emit({
@@ -705,7 +738,9 @@ async function collectActivities(
 		stream: ACTIVITIES_STREAM,
 		cursor: {
 			fingerprints: saved.toState(),
-			...(position ? { saved_through: position } : {}),
+			...(position && !completeCurrentExport
+				? { saved_through: position }
+				: {}),
 			...(newest ? { export: newest } : {}),
 			columns: OPTIONAL_FIELDS.filter(
 				(field) =>
@@ -719,7 +754,7 @@ async function collectActivities(
 	});
 }
 
-runConnector({
+if (isMainModule(import.meta.url)) runConnector({
 	name: "strava",
 	validateRecord,
 	// Without this the runtime falls back to a field named "date", which these

@@ -40,7 +40,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type ListEnd,
 	unprovenListSkip,
@@ -788,7 +788,7 @@ async function lookupNutritionForProduct(
 		);
 		const amazonHtml = await page.content();
 		if (isBlockedPage(amazonHtml)) {
-			unable({ status: "blocked", cause: "robot_check" });
+			return { status: "blocked", cause: "robot_check" };
 		} else if (!onSourceSite("amazon", page.url())) {
 			unable(unusable("untrusted_origin"));
 		} else if (isGone(status)) {
@@ -837,7 +837,7 @@ async function lookupNutritionForProduct(
 			);
 			const searchHtml = await page.content();
 			if (isBlockedPage(searchHtml)) {
-				unable({ status: "blocked", cause: "robot_check" });
+				return { status: "blocked", cause: "robot_check" };
 			} else if (!onSourceSite("wholefoods", page.url())) {
 				// A search that ended anywhere else is not the source's answer:
 				// neither its links nor its "no results" text are evidence.
@@ -855,6 +855,8 @@ async function lookupNutritionForProduct(
 				);
 				for (const productUrl of visited) {
 					const accepted = await readTile(productUrl);
+					if (answers.some((answer) => answer.kind === "unknown" && answer.failure.status === "blocked"))
+						return { status: "blocked", cause: "robot_check" };
 					if (accepted) {
 						options.onTileResume?.(null);
 						return matched(accepted);
@@ -930,8 +932,105 @@ function buildNutritionRecord(
 	};
 }
 
+type NutritionDebt = [productId: string, tries: number, lastDay: number];
+const NUTRITION_DEBT_LIMIT = 500;
+const NUTRITION_RETRY_LIMIT = 20;
+
+function nutritionDebts(state: unknown): Map<string, NutritionDebt> {
+	const value = state && typeof state === "object"
+		? (state as { owed_products?: unknown }).owed_products : undefined;
+	const result = new Map<string, NutritionDebt>();
+	if (!Array.isArray(value)) return result;
+	for (const row of value) {
+		if (result.size >= NUTRITION_DEBT_LIMIT) break;
+		if (Array.isArray(row) && row.length === 3 &&
+			typeof row[0] === "string" && /^[A-Z0-9]{10}$/.test(row[0]) &&
+			Number.isSafeInteger(row[1]) && row[1] >= 1 &&
+			Number.isSafeInteger(row[2]) && row[2] >= 0) {
+			result.set(row[0], [row[0], row[1], row[2]]);
+		}
+	}
+	return result;
+}
+
+function nutritionPlan(
+	products: ReadonlyMap<string, string>,
+	debt: ReadonlyMap<string, NutritionDebt>,
+	day: number,
+	alreadyRead: (id: string) => boolean,
+): string[] {
+	const owed = [...debt.values()]
+		.filter(([id, tries, last]) => products.has(id) && (tries < 8 || day - last >= 30))
+		.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0].localeCompare(b[0]))
+		.slice(0, NUTRITION_RETRY_LIMIT)
+		.map(([id]) => id);
+	return [...owed, ...[...products.keys()].filter((id) => !debt.has(id) && !alreadyRead(id))];
+}
+
+type ConfirmedOrderValues = {
+	fingerprint: string;
+	order_date: string;
+	item_count: number | null;
+	total_cents: number | null;
+	status?: string | null;
+};
+
+function recentConfirmedOrders(value: unknown, nowMs: number): Record<string, ConfirmedOrderValues> {
+	const raw = value && typeof value === "object"
+		? (value as Record<string, unknown>).confirmed_order_values : undefined;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const kept: Array<[string, ConfirmedOrderValues]> = [];
+	for (const [id, candidate] of Object.entries(raw)) {
+		if (!candidate || typeof candidate !== "object") continue;
+		const v = candidate as Record<string, unknown>;
+		const date = typeof v.order_date === "string" ? Date.parse(v.order_date) : NaN;
+		if (!Number.isFinite(date) || date < nowMs - 60 * 86400000 || date > nowMs + 86400000 ||
+			typeof v.fingerprint !== "string" ||
+			!(v.item_count === null || (typeof v.item_count === "number" && Number.isSafeInteger(v.item_count) && v.item_count >= 0)) ||
+			!(v.total_cents === null || (typeof v.total_cents === "number" && Number.isSafeInteger(v.total_cents)))) continue;
+		kept.push([id, { fingerprint: v.fingerprint, order_date: v.order_date as string,
+			item_count: v.item_count as number | null, total_cents: v.total_cents as number | null,
+			...(typeof v.status === "string" || v.status === null ? { status: v.status } : {}) }]);
+	}
+	return Object.fromEntries(kept);
+}
+
+function matchingConfirmedOrder(
+	values: Record<string, ConfirmedOrderValues>,
+	id: string,
+	priorFingerprint: string | undefined,
+): ConfirmedOrderValues | undefined {
+	const candidate = values[id];
+	return priorFingerprint !== undefined && candidate?.fingerprint === priorFingerprint
+		? candidate : undefined;
+}
+
+/** The prior opaque fingerprint proves a legacy status only by an exact
+ * whole-record match. Unknown counts or a changed date cannot be reversed. */
+export function legacyOrderObservation(
+	orderRecord: OrderRecord,
+	priorFingerprint: string | undefined,
+	expectedItemCount: OrderStub["expectedItemCount"],
+): ConfirmedOrderValues | undefined {
+	if (!priorFingerprint || orderRecord.order_date === null) return undefined;
+	const counts = [...new Set([orderRecord.item_count, null, expectedItemCount])];
+	const statuses = [...new Set([orderRecord.status, "On its way", "Delivered"])];
+	for (const status of statuses) {
+		for (const count of counts) {
+			if (!(count === null || (typeof count === "number" && Number.isSafeInteger(count) && count >= 0))) continue;
+			const candidate = { ...orderRecord, status, item_count: count, total_cents: null };
+			if (recordFingerprint(candidate) === priorFingerprint) {
+				return { fingerprint: priorFingerprint, order_date: orderRecord.order_date,
+					item_count: null, total_cents: null, status };
+			}
+		}
+	}
+	return undefined;
+}
+
 /** What `collectOrderStubs` could not prove. */
 interface OrderCollectionOutcome {
+	confirmedOrderValues: Record<string, ConfirmedOrderValues>;
 	/** Orders whose detail item list matched neither search count, or held an
 	 *  item that cannot be saved. The readable items and new order (with an
 	 *  unknown `item_count`) are emitted; a prior order is kept unchanged. No end was
@@ -943,9 +1042,12 @@ interface OrderCollectionOutcome {
 	 *  item list are proven. Null when nutrition was not asked for, or a product
 	 *  page could not be read, which is already reported. */
 	nutrition: {
-		considered: string[];
-		cursor: { fingerprints: Record<string, string> };
+		/** Read, without a panel, or reported as not read. A robot check leaves out the rest. */
+		attempted: string[];
+		considered: number;
+		cursor: { fingerprints: Record<string, string>; owed_products: NutritionDebt[]; tile_offsets: Record<string, number> };
 		read: string[];
+		absent: string[];
 	} | null;
 	/** The first detail page that gave no readable evidence or was not the
 	 *  requested order's (a redirect to another order), with how many orders
@@ -1005,8 +1107,12 @@ export function openOrderStreamFingerprintCursor(
 async function collectOrderStubs({
 	emit,
 	emitRecord,
+	itemNotRead,
+	detailGaps = [],
+	refreshKnown = false,
 	isRecordSelected = () => true,
 	ordersCursor,
+	nowMs = Date.now(),
 	page,
 	progress,
 	stubs,
@@ -1017,8 +1123,12 @@ async function collectOrderStubs({
 }: {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
+	itemNotRead?: BrowserCollectContext["itemNotRead"];
+	detailGaps?: BrowserCollectContext["detailGaps"] | undefined;
+	refreshKnown?: boolean;
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	ordersCursor: ReturnType<typeof openFingerprintCursor>;
+	nowMs?: number;
 	page: Page;
 	progress: BrowserCollectContext["progress"];
 	state: BrowserCollectContext["state"];
@@ -1027,21 +1137,42 @@ async function collectOrderStubs({
 	wantsNutrition: boolean;
 	wantsOrders: boolean;
 }): Promise<OrderCollectionOutcome> {
+	const confirmedOrderValues = recentConfirmedOrders(state.orders, nowMs);
+	let nutritionStopped = false;
 	let unverifiedCountOrders = 0;
 	let preservedCountOrders = 0;
 	let unreadable = null as OrderCollectionOutcome["unreadable"];
 	// Every source-backed item is considered once per run. Only a product whose
 	// panel was read gets a nutrition row; the others are counted here, with
 	// the cause, for the run log.
+	const nutritionProducts = new Map<string, string>();
 	const consideredProductIds = new Set<string>();
 	const readProductIds: string[] = [];
+	const absentProductIds: string[] = [];
+	const unreadCauses = new Map<string, number>();
+	const reportedDebt = new Set<string>();
+	const reportNutritionDebt = async (id: string) => {
+		reportedDebt.add(id);
+		if (itemNotRead) await itemNotRead({
+			stream: "nutrition", recordKey: id, reason: "temporary_unavailable",
+			locator: { kind: "record" },
+			message: "A product's nutrition panel could not be read.",
+			otherwise: { reason: NUTRITION_UNREAD_REASON, recovery_hint: { action: "retry_by_runtime", retryable: true } },
+		});
+		else await emit({
+			type: "SKIP_RESULT", stream: "nutrition", reason: NUTRITION_UNREAD_REASON,
+			message: "The nutrition panel of 1 product(s) could not be read; they have no nutrition row.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	};
+	const owed = nutritionDebts(state.nutrition);
+	const day = Math.floor(nowMs / 86400000);
 	const nutritionCoverage = {
 		blocked: 0,
 		found: 0,
 		error: 0,
 		notFound: 0,
 	};
-	const unreadCauses = new Map<string, number>();
 	const nutritionCursor = wantsNutrition
 		? openOrderStreamFingerprintCursor(
 				"nutrition",
@@ -1155,20 +1286,38 @@ async function collectOrderStubs({
 				detail.items,
 				detail.status ?? null,
 			);
-			if (!orderDetailsVerified) orderRecord.item_count = null;
-			// An order the runtime withholds (another date range) is not marked
-			// as sent, or it would never arrive once the range includes it.
-			if (
-				!orderDetailsVerified &&
-				ordersCursor.priorFingerprint(stub.orderId) !== undefined
-			) {
-				// Keep the prior order and its count until the detail can be confirmed.
+			const priorFingerprint = ordersCursor.priorFingerprint(stub.orderId);
+			const priorValues = matchingConfirmedOrder(confirmedOrderValues, stub.orderId, priorFingerprint);
+			// An opaque legacy hash cannot prove which field changed. Recover
+			// prior status/date only when the complete candidate hash agrees.
+			const previous = priorValues ?? (!orderDetailsVerified
+				? legacyOrderObservation(orderRecord, priorFingerprint, stub.expectedItemCount) : undefined);
+			if (!orderDetailsVerified) {
+				orderRecord.item_count = priorValues?.item_count ?? null;
+				orderRecord.total_cents = priorValues?.total_cents ?? null;
+			}
+			const changed = previous !== undefined && (
+				(previous.status !== undefined && orderRecord.status !== null && previous.status !== orderRecord.status) ||
+				(orderRecord.order_date !== null && previous.order_date !== orderRecord.order_date)
+			);
+			// With no proof of changed status/date, keep an old unknown-count row.
+			if (!orderDetailsVerified && priorFingerprint !== undefined &&
+				(!previous || (!priorValues && !changed) ||
+				(priorValues?.item_count === null && !changed) ||
+				orderRecord.status === null || orderRecord.order_date === null)) {
 				preservedCountOrders += 1;
-			} else if (
-				!isRecordSelected("orders", orderRecord) ||
-				ordersCursor.shouldEmit(orderRecord)
-			) {
-				await emitRecord("orders", orderRecord);
+				if (previous && !priorValues && isRecordSelected("orders", orderRecord))
+					confirmedOrderValues[stub.orderId] = previous;
+			} else if (isRecordSelected("orders", orderRecord)) {
+				const valid = validateRecord("orders", orderRecord).ok;
+				if (valid && ordersCursor.shouldEmit(orderRecord)) await emitRecord("orders", orderRecord);
+				const fingerprint = recordFingerprint(orderRecord);
+				if (valid && typeof orderRecord.order_date === "string" &&
+					Number.isFinite(Date.parse(orderRecord.order_date))) {
+					confirmedOrderValues[stub.orderId] = { fingerprint,
+						order_date: orderRecord.order_date, item_count: orderRecord.item_count,
+						total_cents: orderRecord.total_cents, status: orderRecord.status };
+				}
 			}
 		}
 
@@ -1180,59 +1329,10 @@ async function collectOrderStubs({
 
 		if (wantsNutrition && nutritionCursor) {
 			for (const item of detail.items) {
-				if (!item.productId || consideredProductIds.has(item.productId)) {
-					continue;
+				if (item.productId && !nutritionProducts.has(item.productId) &&
+					isRecordSelected("nutrition", { id: item.productId, product_id: item.productId })) {
+					nutritionProducts.set(item.productId, item.name);
 				}
-				consideredProductIds.add(item.productId);
-				const productId = item.productId;
-				const outcome = await lookupNutritionForProduct(
-					page,
-					item.name,
-					productId,
-					{
-						tileOffset: tileOffsets[productId] ?? 0,
-						onTileResume: (nextOffset) => {
-							if (nextOffset === null) {
-								delete tileOffsets[productId];
-							} else {
-								tileOffsets[productId] = nextOffset;
-							}
-						},
-					},
-				);
-				// Only what a source showed is emitted. A product whose panel
-				// could not be read, or that has none, gets no row: a row with no
-				// facts would replace the stored facts under the same key.
-				if (outcome.status === "matched") {
-					nutritionCoverage.found += 1;
-					readProductIds.push(item.productId);
-					const record = buildNutritionRecord(
-						item.productId,
-						item.name,
-						outcome.facts,
-					);
-					if (
-						!isRecordSelected("nutrition", record) ||
-						nutritionCursor.shouldEmit(record)
-					) {
-						await emitRecord("nutrition", record);
-					}
-				} else if (outcome.status === "not_found") {
-					nutritionCoverage.notFound += 1;
-				} else {
-					nutritionCoverage[outcome.status] += 1;
-					unreadCauses.set(
-						outcome.cause,
-						(unreadCauses.get(outcome.cause) ?? 0) + 1,
-					);
-				}
-				// Per product, not per order: one order can hold many products,
-				// each with several page reads.
-				await progress(
-					`Looked up nutrition for ${consideredProductIds.size} products`,
-					{ count: consideredProductIds.size, stream: "nutrition" },
-				);
-				await politeDelay(POLITE_DELAY_MS);
 			}
 		}
 
@@ -1243,6 +1343,70 @@ async function collectOrderStubs({
 			total: stubs.length,
 		});
 		await politeDelay(POLITE_DELAY_MS);
+	}
+
+	if (wantsNutrition && nutritionCursor) {
+		// Only products from currently bound, selected order items may be read.
+		const knownGap = (id: string) => detailGaps.some((g) => g.stream === "nutrition" && String(g.record_key) === id);
+		const priorRead = (id: string) => !refreshKnown && !knownGap(id) &&
+			nutritionCursor.priorFingerprint(id) !== undefined;
+		for (const id of nutritionProducts.keys()) {
+			consideredProductIds.add(id);
+			if (priorRead(id) && !owed.has(id)) readProductIds.push(id);
+		}
+		for (const id of nutritionPlan(nutritionProducts, owed, day, priorRead)) {
+			const outcome = await lookupNutritionForProduct(page, nutritionProducts.get(id)!, id, {
+				tileOffset: tileOffsets[id] ?? 0,
+				onTileResume: (offset) => {
+					if (offset === null) delete tileOffsets[id];
+					else tileOffsets[id] = offset;
+				},
+			});
+			if (outcome.status === "blocked") {
+				nutritionStopped = true;
+				nutritionCoverage.blocked += 1;
+				unreadCauses.set("robot_check", 1);
+				if (!itemNotRead) await emit({
+					type: "SKIP_RESULT", stream: "nutrition", reason: NUTRITION_UNREAD_REASON,
+					message: "Nutrition lookups stopped at a robot check.",
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+				});
+				break; // Never continue lookups after a challenge, or count it as an attempt.
+			}
+			const record = outcome.status === "matched"
+				? buildNutritionRecord(id, nutritionProducts.get(id)!, outcome.facts) : null;
+			if (record && validateRecord("nutrition", record).ok && isRecordSelected("nutrition", record)) {
+				const changed = nutritionCursor.shouldEmit(record);
+				if (changed || owed.has(id) || detailGaps.some((g) => g.stream === "nutrition" && String(g.record_key) === id))
+					await emitRecord("nutrition", record);
+				nutritionCoverage.found += 1;
+				readProductIds.push(id);
+				owed.delete(id);
+				for (const gap of detailGaps) {
+					if (gap.stream === "nutrition" && String(gap.record_key) === id)
+						await emit({ type: "DETAIL_GAP_RECOVERED", stream: "nutrition", gap_id: gap.gap_id, reference_only: true });
+				}
+			} else if (outcome.status === "not_found" && !owed.has(id)) {
+				nutritionCoverage.notFound += 1;
+				absentProductIds.push(id);
+			} else {
+				nutritionCoverage.error += 1;
+				const previous = owed.get(id);
+				if (previous || owed.size < NUTRITION_DEBT_LIMIT)
+					owed.set(id, [id, Math.min(Number.MAX_SAFE_INTEGER, (previous?.[1] ?? 0) + 1), day]);
+				const cause = outcome.status === "matched" ? "invalid_record" : outcome.cause;
+				unreadCauses.set(cause, (unreadCauses.get(cause) ?? 0) + 1);
+				await reportNutritionDebt(id);
+			}
+			await progress("Looked up nutrition for a product", { stream: "nutrition" });
+			await politeDelay(POLITE_DELAY_MS);
+		}
+		// A dated or budget-deferred debt remains due; reassert only existing
+		// gaps, not items never attempted after a challenge.
+		for (const id of owed.keys()) {
+			if (nutritionProducts.has(id) && !reportedDebt.has(id))
+				await reportNutritionDebt(id);
+		}
 	}
 
 	if (unverifiedCountOrders > 0) {
@@ -1262,57 +1426,39 @@ async function collectOrderStubs({
 	}
 	let nutrition: OrderCollectionOutcome["nutrition"] = null;
 	if (wantsNutrition && nutritionCursor) {
-		const unread = nutritionCoverage.error + nutritionCoverage.blocked;
+		const unread = consideredProductIds.size - readProductIds.length - absentProductIds.length;
 		connectorDiagnostic("wholefoods", "nutrition_lookup_coverage", {
 			products: consideredProductIds.size,
-			read: nutritionCoverage.found,
+			read: readProductIds.length,
 			no_panel: nutritionCoverage.notFound,
 			unread,
-			...Object.fromEntries(
-				[...unreadCauses].map(([cause, count]) => [`unread_${cause}`, count]),
-			),
+			failed: nutritionCoverage.error,
+			blocked: nutritionCoverage.blocked,
+			...Object.fromEntries([...unreadCauses].map(([cause, count]) => [`unread_${cause}`, count])),
 		});
 		await progress(
 			`Looked up nutrition for ${consideredProductIds.size} products (${nutritionCoverage.notFound} not found, ${unread} could not be read)`,
 			{
-				count: nutritionCoverage.found,
+				count: readProductIds.length,
 				stream: "nutrition",
 				total: consideredProductIds.size,
 			},
 		);
-		if (unread > 0) {
-			// A product whose pages could not be read gets no row, so this run
-			// does not cover it. A later run may read it.
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "nutrition",
-				reason: NUTRITION_UNREAD_REASON,
-				message: `The nutrition panel of ${unread} product(s) could not be read; they have no nutrition row.`,
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
-			});
-		} else if (Object.keys(tileOffsets).length === 0) {
-			nutrition = {
-				considered: [...consideredProductIds],
-				cursor: { fingerprints: nutritionCursor.toState() },
-				read: readProductIds,
-			};
-		}
-		if (Object.keys(tileOffsets).length > 0) {
-			// Save where each unfinished product's tile walk continues, so
-			// the next run reads further tiles instead of the same first
-			// ones. A position only, saved after the incomplete report
-			// above; it never marks the stream complete.
-			await emit({
-				type: "STATE",
-				stream: "nutrition",
-				cursor: {
-					fingerprints: nutritionCursor.toState(),
-					tile_offsets: tileOffsets,
-				},
-			});
-		}
+		// Without itemNotRead a product that was not read went out as a plain skip,
+		// and the host keeps the old position: this run then sends none.
+		if (itemNotRead || unread === 0) nutrition = {
+			attempted: [...consideredProductIds].filter((id) =>
+				readProductIds.includes(id) || absentProductIds.includes(id) || reportedDebt.has(id)),
+			considered: consideredProductIds.size,
+			cursor: { fingerprints: nutritionCursor.toState(), owed_products: [...owed.values()], tile_offsets: tileOffsets },
+			read: readProductIds,
+			absent: absentProductIds,
+		};
+		// Unattempted products after a challenge remain unmarked. The coverage
+		// below is partial even if no product failed before the challenge.
+		if (nutritionStopped) await progress("Nutrition lookups stopped at a robot check", { stream: "nutrition" });
 	}
-	return { nutrition, unreadable, unverifiedCountOrders, preservedCountOrders };
+	return { nutrition, unreadable, unverifiedCountOrders, preservedCountOrders, confirmedOrderValues: recentConfirmedOrders({ confirmed_order_values: confirmedOrderValues }, nowMs) };
 }
 
 /** Streams whose completeness depends on the order enumeration. */
@@ -1333,7 +1479,10 @@ async function finishOrderStreams(
 		await emit({
 			type: "STATE",
 			stream: "orders",
-			cursor: { fingerprints: ordersCursor.toState() },
+			cursor: { fingerprints: ordersCursor.toState(),
+				...(Object.keys(outcome.confirmedOrderValues).length > 0
+					? { confirmed_order_values: outcome.confirmedOrderValues } : {}),
+			},
 		});
 		await emitDetailCoverage(
 			{ emit },
@@ -1374,19 +1523,19 @@ async function finishOrderStreams(
 		);
 	}
 	if (outcome.nutrition) {
-		const { considered, cursor, read } = outcome.nutrition;
+		const { absent, attempted, considered, cursor, read } = outcome.nutrition;
 		await emit({ type: "STATE", stream: "nutrition", cursor });
 		await emitDetailCoverage(
 			{ emit },
 			{
 				stream: "nutrition",
 				stateStream: "nutrition",
-				requiredKeys: considered,
-				hydratedKeys: read,
-				// The product's own pages were read and show no nutrition panel.
-				optionalSkipKeys: considered.filter((id) => !read.includes(id)),
-				considered: considered.length,
-				covered: considered.length,
+				requiredKeys: attempted,
+				// The own pages of an absent product were read and show no nutrition
+				// panel. The server saves the position only when every key is read.
+				hydratedKeys: [...read, ...absent],
+				considered,
+				covered: read.length + absent.length,
 			},
 		);
 	}
@@ -1400,6 +1549,9 @@ async function collectOrders(
 		BrowserCollectContext,
 		"emit" | "emitRecord" | "page" | "progress" | "requested" | "state"
 	> & {
+		itemNotRead?: BrowserCollectContext["itemNotRead"];
+		detailGaps?: BrowserCollectContext["detailGaps"] | undefined;
+		collectionMode?: BrowserCollectContext["collectionMode"] | undefined;
 		isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 		reportStreamFailure:
 			| BrowserCollectContext["reportStreamFailure"]
@@ -1438,6 +1590,9 @@ async function collectOrders(
 		const outcome = await collectOrderStubs({
 			emit: ctx.emit,
 			emitRecord: ctx.emitRecord,
+			itemNotRead: ctx.itemNotRead,
+			detailGaps: ctx.detailGaps,
+			refreshKnown: ctx.collectionMode === "full_refresh",
 			isRecordSelected: ctx.isRecordSelected,
 			ordersCursor,
 			page: ctx.page,
@@ -1466,6 +1621,7 @@ async function collectOrders(
 		// A navigation or readiness failure while delivering them must still
 		// reach the stream-failure reporting below, so it is held until then.
 		let deliveryError: unknown = null;
+		let confirmedOrderValues = recentConfirmedOrders(ctx.state.orders, Date.now());
 		if (error.partialStubs.length > 0) {
 			try {
 				const partial = await deliverPartialStubs(
@@ -1473,6 +1629,7 @@ async function collectOrders(
 					error.partialStubs,
 					ordersCursor,
 				);
+				confirmedOrderValues = partial.confirmedOrderValues;
 				deliveryError = partial.unreadable?.first ?? null;
 			} catch (caught) {
 				deliveryError = caught;
@@ -1511,6 +1668,8 @@ async function collectOrders(
 				stream: "orders",
 				cursor: {
 					fingerprints: ordersCursor.toState(),
+					...(Object.keys(confirmedOrderValues).length > 0
+						? { confirmed_order_values: confirmedOrderValues } : {}),
 					search_resume: error.searchResume,
 				},
 			});
@@ -1522,6 +1681,8 @@ async function collectOrders(
 				stream: "orders",
 				cursor: {
 					fingerprints: ordersCursor.toState(),
+					...(Object.keys(confirmedOrderValues).length > 0
+						? { confirmed_order_values: confirmedOrderValues } : {}),
 					search_resume: null,
 				},
 			});
@@ -1549,6 +1710,9 @@ async function deliverPartialStubs(
 	return collectOrderStubs({
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
+		itemNotRead: ctx.itemNotRead,
+		detailGaps: ctx.detailGaps,
+		refreshKnown: ctx.collectionMode === "full_refresh",
 		isRecordSelected: ctx.isRecordSelected,
 		ordersCursor,
 		page: ctx.page,
@@ -1639,4 +1803,8 @@ export {
 	discoverOrderStubs,
 	lookupNutritionForProduct,
 	orderDetailCountsMatch,
+	matchingConfirmedOrder,
+	recentConfirmedOrders,
+	nutritionDebts,
+	nutritionPlan,
 };

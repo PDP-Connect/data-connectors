@@ -64,6 +64,10 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	type AttachmentReplacements,
+	createAttachmentReplacements,
+} from "./attachment-replacements.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import type { ReferenceBlobUploadFn } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import {
@@ -1130,27 +1134,6 @@ async function emitRejectedAttachmentGap(
 	}
 }
 
-/**
- * Delete the row that an earlier version stored for this file under a wrong
- * part number. Call it only once the file's own row is sent: a sync that stops
- * in between, or a file that cannot be read now, then loses nothing.
- */
-async function deleteMisnumberedRow(
-	deps: Pick<PerMessageDeps, "emitDelete">,
-	msg: FetchMessageObject,
-	stored: AttachmentRecord,
-): Promise<void> {
-	for (const [id, rightId] of misnumberedAttachmentIds(
-		msg.bodyStructure,
-		stored.message_id,
-	)) {
-		if (rightId !== stored.id) continue;
-		await deps.emitDelete?.("attachments", {
-			id,
-			message_received_at: stored.message_received_at,
-		});
-	}
-}
 
 /**
  * Emit this message's attachment records. Returns the reason an attachment
@@ -1168,6 +1151,9 @@ async function emitAttachmentRecords(
 	if (!deps.requested.has("attachments") || attachments.length === 0) {
 		return null;
 	}
+	const replacements = deps.attachmentReplacements ?? createAttachmentReplacements(deps);
+	const first = attachments[0]!;
+	replacements.observe(msg, first.message_id, first.message_received_at);
 	let owed: string | null = null;
 	const recoveredAttachmentGapIds =
 		deps.recoveredAttachmentGapIds ?? new Set<string>();
@@ -1179,6 +1165,7 @@ async function emitAttachmentRecords(
 			message_id: a.message_id,
 			part_index: a.part_index,
 		};
+		replacements.noteAttempt(a.id);
 		const hydration = await deps.hydrateAttachment(msg, a);
 		const hydrated = hydration.record;
 		if (!writesAttachmentRecord(hydrated)) {
@@ -1203,7 +1190,7 @@ async function emitAttachmentRecords(
 		let emitFailure: { error: unknown } | undefined;
 		let gapEmitted = false;
 		try {
-			emitted = await deps.emitRecord("attachments", { ...hydrated });
+			emitted = await replacements.emitRecord(hydrated);
 		} catch (error) {
 			emitFailure = { error };
 		} finally {
@@ -1230,7 +1217,6 @@ async function emitAttachmentRecords(
 		if (!emitted || hydrated.hydration_status !== "hydrated") {
 			continue;
 		}
-		await deleteMisnumberedRow(deps, msg, hydrated);
 		const recoveredGaps = findRecoveredAttachmentDetailGaps(
 			deps.detailGaps,
 			hydrated,
@@ -1247,6 +1233,7 @@ async function emitAttachmentRecords(
 			});
 		}
 	}
+	if (!deps.attachmentReplacements) await replacements.flush();
 	return owed;
 }
 
@@ -1275,6 +1262,7 @@ export interface PerMessageDeps {
 	 * settles. Absent for passes that have no attachments denominator.
 	 */
 	attachmentCoverage?: AttachmentDetailCoverage;
+	attachmentReplacements?: AttachmentReplacements;
 	detailGaps?: readonly DetailGapStartEntry[] | undefined;
 	emitProgress: ProgressEmitter;
 	emitProtocol: (msg: EmittedMessage) => Promise<void>;
@@ -3296,6 +3284,7 @@ interface ServedAttachmentRecoveryState {
 	attempted: number;
 	hydrationFailed: number;
 	lookupMiss: number;
+	metadataLookupLimit: number;
 	messageCache: Map<string, FetchMessageObject | null>;
 	metadataLookups: number;
 	recovered: number;
@@ -3322,7 +3311,7 @@ async function loadServedAttachmentRecoveryMessage(
 		return cachedMessage;
 	}
 	if (
-		state.metadataLookups >= SERVED_ATTACHMENT_RECOVERY_METADATA_LOOKUP_LIMIT
+		state.metadataLookups >= state.metadataLookupLimit
 	) {
 		return "metadata_lookup_limit_reached";
 	}
@@ -3335,6 +3324,7 @@ async function loadServedAttachmentRecoveryMessage(
 async function settleServedAttachmentRecoveryAttempt(
 	deps: {
 		attachmentCoverage?: AttachmentDetailCoverage;
+		attachmentReplacements: AttachmentReplacements;
 		detailGaps?: readonly DetailGapStartEntry[] | undefined;
 		emitProtocol: (msg: EmittedMessage) => Promise<void>;
 		emitDelete?: EmitRecordFn | undefined;
@@ -3346,6 +3336,8 @@ async function settleServedAttachmentRecoveryAttempt(
 	hydration: AttachmentHydrationResult,
 ): Promise<void> {
 	const hydrated = hydration.record;
+	deps.attachmentReplacements.observe(message, hydrated.message_id, hydrated.message_received_at);
+	deps.attachmentReplacements.noteAttempt(hydrated.id);
 	if (!writesAttachmentRecord(hydrated)) {
 		// No record over a part that may be stored hydrated: re-defer the served
 		// gap under its lease, which accounts for the key in this run.
@@ -3392,7 +3384,7 @@ async function settleServedAttachmentRecoveryAttempt(
 	let emitFailure: { error: unknown } | undefined;
 	let gapEmitted = false;
 	try {
-		emitted = await deps.emitRecord("attachments", { ...hydrated });
+		emitted = await deps.attachmentReplacements.emitRecord(hydrated);
 	} catch (error) {
 		emitFailure = { error };
 	} finally {
@@ -3425,7 +3417,6 @@ async function settleServedAttachmentRecoveryAttempt(
 	}
 	if (emitFailure && !gapEmitted) throw emitFailure.error;
 	if (emitted && hydrated.hydration_status === "hydrated") {
-		await deleteMisnumberedRow(deps, message, hydrated);
 		// `gap` itself does not match the record when it holds an old part number.
 		const recoveredGaps = new Set([
 			...findRecoveredAttachmentDetailGaps(
@@ -3506,6 +3497,7 @@ async function processServedAttachmentRecoveryGap(
 	gap: DetailGapStartEntry,
 	deps: {
 		attachmentCoverage?: AttachmentDetailCoverage;
+		attachmentReplacements: AttachmentReplacements;
 		detailGaps?: readonly DetailGapStartEntry[] | undefined;
 		emitProtocol: (msg: EmittedMessage) => Promise<void>;
 		emitDelete?: EmitRecordFn | undefined;
@@ -3588,6 +3580,7 @@ async function processServedAttachmentRecoveryGap(
 		messageKey,
 		receivedAt,
 	);
+	deps.attachmentReplacements.observe(loadedMessage, messageKey, receivedAt);
 	const renumbered = misnumberedAttachmentIds(
 		loadedMessage.bodyStructure,
 		messageKey,
@@ -3659,6 +3652,9 @@ export async function recoverServedAttachmentGaps(
 	client: GmailMessageLookupClient,
 	deps: {
 		attachmentCoverage?: AttachmentDetailCoverage;
+		attachmentReplacements?: AttachmentReplacements;
+		byteBudget?: number;
+		metadataLookupLimit?: number;
 		detailGaps?: readonly DetailGapStartEntry[] | undefined;
 		emitProtocol: (msg: EmittedMessage) => Promise<void>;
 		emitDelete?: EmitRecordFn | undefined;
@@ -3684,7 +3680,7 @@ export async function recoverServedAttachmentGaps(
 			served: 0,
 		};
 	}
-	const byteBudget = resolveAttachmentRecoveryPageByteBudget();
+	const byteBudget = deps.byteBudget ?? resolveAttachmentRecoveryPageByteBudget();
 	const recoveryState: ServedAttachmentRecoveryState = {
 		admitted: 0,
 		admittedBytesTotal: 0,
@@ -3694,6 +3690,7 @@ export async function recoverServedAttachmentGaps(
 		hydrationFailed: 0,
 		lookupMiss: 0,
 		metadataLookups: 0,
+		metadataLookupLimit: deps.metadataLookupLimit ?? SERVED_ATTACHMENT_RECOVERY_METADATA_LOOKUP_LIMIT,
 		messageCache: new Map<string, FetchMessageObject | null>(),
 		recovered: 0,
 		recoveredAttachmentGapIds:
@@ -3701,6 +3698,7 @@ export async function recoverServedAttachmentGaps(
 		runCapDeferred: 0,
 	};
 	const recoveryAttemptDeps = {
+		attachmentReplacements: deps.attachmentReplacements ?? createAttachmentReplacements(deps),
 		...(deps.attachmentCoverage
 			? { attachmentCoverage: deps.attachmentCoverage }
 			: {}),
@@ -3727,6 +3725,7 @@ export async function recoverServedAttachmentGaps(
 			break;
 		}
 	}
+	if (!deps.attachmentReplacements) await recoveryAttemptDeps.attachmentReplacements.flush();
 	return {
 		admitted: recoveryState.admitted,
 		admitted_bytes: recoveryState.admittedBytesTotal,
@@ -3746,6 +3745,9 @@ async function recoverServedAttachmentGapsIfRequested(
 	client: GmailMessageLookupClient,
 	deps: {
 		attachmentCoverage: AttachmentDetailCoverage | undefined;
+		attachmentReplacements: AttachmentReplacements;
+		byteBudget?: number;
+		metadataLookupLimit?: number;
 		detailGaps: readonly DetailGapStartEntry[] | undefined;
 		emitProtocol: (msg: EmittedMessage) => Promise<void>;
 		emitDelete?: EmitRecordFn | undefined;
@@ -3754,11 +3756,14 @@ async function recoverServedAttachmentGapsIfRequested(
 		requested?: ReadonlyMap<string, StreamRequest>;
 		recoveredAttachmentGapIds: Set<string>;
 	},
-): Promise<void> {
+): Promise<ServedAttachmentRecoverySummary | undefined> {
 	if (servedAttachmentDetailGaps(deps.detailGaps).length === 0) {
 		return;
 	}
 	const recoverySummary = await recoverServedAttachmentGaps(client, {
+		attachmentReplacements: deps.attachmentReplacements,
+		...(deps.byteBudget === undefined ? {} : { byteBudget: deps.byteBudget }),
+		...(deps.metadataLookupLimit === undefined ? {} : { metadataLookupLimit: deps.metadataLookupLimit }),
 		...(deps.attachmentCoverage
 			? { attachmentCoverage: deps.attachmentCoverage }
 			: {}),
@@ -3791,6 +3796,57 @@ async function recoverServedAttachmentGapsIfRequested(
 			...attachment_hydration_failure_outcome,
 		},
 	});
+	return recoverySummary;
+}
+
+/** Retry saved pairs separately from the UID ledger, inside the ordinary
+ * recovery budget and existing attachment selection. No pair advances the
+ * ledger; unavailable bytes leave the pair owed. */
+async function retryAttachmentReplacementPairs(
+	client: GmailAllMailClient,
+	replacements: AttachmentReplacements,
+	hydrate: HydrateAttachmentFn,
+	requested: ReadonlyMap<string, StreamRequest>,
+	remainingBytes: number,
+	remainingLookups: number,
+): Promise<void> {
+	if (!requested.has("attachments") || remainingBytes <= 0 || remainingLookups <= 0) return;
+	let admitted = 0;
+	for (const [id, wanted] of replacements.retryTargets()) {
+		if (remainingLookups-- <= 0 || remainingBytes <= 0) break;
+		for (const key of wanted) replacements.noteAttempt(key);
+		let msg: FetchMessageObject | null;
+		try {
+			msg = await fetchGmailMessageByMessageId(client, id);
+		} catch (error) {
+			if (client.usable === false) throw error;
+			continue;
+		}
+		if (!msg || String(msg.emailId ?? "") !== id || unavailableFetchItem(msg, "attachments")) continue;
+		const instant = new Date(msg.internalDate as Date | string);
+		if (!Number.isFinite(instant.getTime())) continue;
+		const date = instant.toISOString();
+		if (!isInTimeRange(date, requested.get("attachments")?.time_range)) continue;
+		replacements.observe(msg, id, date);
+		for (const attachment of decodeBodystructureForAttachments(msg.bodyStructure, id, date)) {
+			if (!wanted.has(attachment.id) || attachmentOutsideResourceScope(requested, attachment)) continue;
+			const bytes = attachment.size_bytes ?? ATTACHMENT_BACKFILL_UNKNOWN_SIZE_FALLBACK_BYTES;
+			// Do not increase the shared recovery lane's byte limit.
+			if (bytes > remainingBytes) continue;
+			remainingBytes -= bytes;
+			admitted += 1;
+			let hydrated: AttachmentRecord;
+			try {
+				hydrated = (await hydrate(msg, attachment)).record;
+			} catch (error) {
+				if (error instanceof AttachmentStallTimeoutError || client.usable === false) throw error;
+				continue;
+			}
+			if (writesAttachmentRecord(hydrated)) await replacements.emitRecord(hydrated);
+		}
+	}
+	if (admitted > 0)
+		await emit({ type: "PROGRESS", stream: "attachments", message: `Retried ${admitted} attachment replacements` });
 }
 
 /**
@@ -5379,9 +5435,28 @@ export async function runAllMailPasses(
 		? makeAttachmentDetailCoverage()
 		: undefined;
 	const recoveredAttachmentGapIds = new Set<string>();
+	// Operator-facing tally of attachment records emitted during the walk.
+	const attachmentSummary = createAttachmentBackfillSummary();
+	const emitRecordWithSummary: EmitRecordFn = async (stream, data, keyField): Promise<boolean> => {
+		const emitted = (await deps.emitRecord(stream, data, keyField)) !== false;
+		if (stream === "attachments" && emitted) addAttachmentBackfillRecordToSummary(attachmentSummary, data);
+		return emitted;
+	};
+	const priorPairs = (state.messages as { attachment_replacements?: unknown } | undefined)?.attachment_replacements;
+	const attachmentReplacements = createAttachmentReplacements({
+		emitRecord: emitRecordWithSummary, emitDelete: deps.emitDelete,
+		requested: deps.requested, prior: priorPairs,
+	});
+	const retryPairs = deps.recoveryOnly !== true && attachmentReplacements.retryTargets().size > 0;
+	const recoveryBudget = resolveAttachmentRecoveryPageByteBudget();
 	const recoverServed = () =>
 		recoverServedAttachmentGapsIfRequested(client, {
 			attachmentCoverage,
+			attachmentReplacements,
+			...(retryPairs ? {
+				byteBudget: Math.max(1, Math.floor(recoveryBudget / 2)),
+				metadataLookupLimit: SERVED_ATTACHMENT_RECOVERY_METADATA_LOOKUP_LIMIT - 1,
+			} : {}),
 			detailGaps: deps.detailGaps,
 			emitProtocol: emit,
 			emitRecord: deps.emitRecord,
@@ -5395,6 +5470,7 @@ export async function runAllMailPasses(
 		await recoverServedMessageGaps(client, deps);
 		if (servedAttachmentRecoveryRequested) {
 			await recoverServed();
+			await attachmentReplacements.flush();
 			// Recovery-only mode touches exactly the served gaps it was handed and
 			// returns before the ordinary Gmail walk, so it never establishes a
 			// mailbox boundary — its counts describe a retry list, not an inventory.
@@ -5457,7 +5533,7 @@ export async function runAllMailPasses(
 			(m) => m.uid >= attachmentsPage.start && m.uid <= attachmentsPage.end,
 		);
 		const budget = resolveAttachmentBackfillPageByteBudget();
-		const aloneBudget = servedAttachmentRecoveryRequested
+		const aloneBudget = servedAttachmentRecoveryRequested || retryPairs
 			? Math.max(1, Math.floor(budget / 2))
 			: budget;
 		const plan = planAttachmentBackfillPage(
@@ -5578,6 +5654,7 @@ export async function runAllMailPasses(
 	}
 
 	const perMessageDeps: PerMessageDeps = {
+		attachmentReplacements,
 		...(attachmentCoverage ? { attachmentCoverage } : {}),
 		// The walk recovers a served gap it hydrates, so served recovery below
 		// does not download the same part again.
@@ -5597,19 +5674,6 @@ export async function runAllMailPasses(
 		timeRange: undefined,
 		wantBodies: false,
 		wantMessages: false,
-	};
-	// Operator-facing tally of the attachment records this run emitted.
-	const attachmentSummary = createAttachmentBackfillSummary();
-	const emitRecordWithSummary: EmitRecordFn = async (
-		stream,
-		data,
-		keyField,
-	): Promise<boolean> => {
-		const emitted = (await deps.emitRecord(stream, data, keyField)) !== false;
-		if (stream === "attachments" && emitted) {
-			addAttachmentBackfillRecordToSummary(attachmentSummary, data);
-		}
-		return emitted;
 	};
 	let processed = 0;
 	for (const msg of metas) {
@@ -5713,9 +5777,13 @@ export async function runAllMailPasses(
 		});
 	}
 
-	if (servedAttachmentRecoveryRequested) {
-		await recoverServed();
+	const servedRecovery = servedAttachmentRecoveryRequested ? await recoverServed() : undefined;
+	if (retryPairs) {
+		await retryAttachmentReplacementPairs(client, attachmentReplacements, hydrateAttachment, deps.requested,
+			recoveryBudget - (servedRecovery?.admitted_bytes ?? 0),
+			SERVED_ATTACHMENT_RECOVERY_METADATA_LOOKUP_LIMIT - (servedRecovery?.metadata_lookups ?? 0));
 	}
+	await attachmentReplacements.flush();
 
 	// Pass 2: detect flag/label changes on already-seen messages (incremental only)
 	const changedMembers: ThreadSeed[] = [];
@@ -5819,6 +5887,9 @@ export async function runAllMailPasses(
 			},
 			backfill: commit.compat.backfill,
 			progress: commit.state,
+			...(attachmentReplacements.snapshot().length > 0
+				? { attachment_replacements: attachmentReplacements.snapshot() }
+				: {}),
 		},
 	});
 }

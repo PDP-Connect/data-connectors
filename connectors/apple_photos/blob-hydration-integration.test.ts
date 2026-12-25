@@ -32,6 +32,10 @@ import {
 	packageRoot as PACKAGE_ROOT,
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	hostStore,
+	storesAtEachStop,
+} from "../../packages/polyfill-connectors/src/replace-records-test-helper.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 
 import { buildPhotoRecord } from "./parsers.ts";
@@ -100,7 +104,10 @@ async function runApplePhotos(
 	exportDir: string,
 	env: Record<string, string> = {},
 	state: Record<string, unknown> = {},
-	stream: { resources?: string[] } = {},
+	stream: {
+		resources?: string[];
+		time_range?: { since?: string; until?: string };
+	} = {},
 ): Promise<{ messages: EmittedMessage[]; photos: Record<string, unknown>[] }> {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -319,6 +326,34 @@ test("photos stream keeps an original above the old local threshold instead of s
 	}
 });
 
+/** A synthetic loopback upload, never a real photo service. */
+function runHydratedApplePhotos(
+	dir: string,
+	state: Record<string, unknown> = {},
+	stream: {
+		resources?: string[];
+		time_range?: { since?: string; until?: string };
+	} = {},
+) {
+	return withBlobServer(blobOkHandler, (baseUrl) =>
+		runApplePhotos(
+			dir,
+			{ PDPP_BLOB_UPLOAD_TOKEN: "fixture-upload", PDPP_RS_URL: baseUrl },
+			state,
+			stream,
+		),
+	);
+}
+
+function photosCursor(messages: readonly EmittedMessage[]) {
+	const saved = messages.find(
+		(m) => m.type === "STATE" && m.stream === "photos",
+	);
+	return saved?.type === "STATE"
+		? (saved.cursor as Record<string, unknown>)
+		: undefined;
+}
+
 test("a file over the old size limit replaces the record that an earlier import made of it", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-former-"));
 	try {
@@ -328,7 +363,7 @@ test("a file over the old size limit replaces the record that an earlier import 
 		await truncate(clip, size);
 		await writeFile(join(dir, "IMG_2222.jpg"), TINY_JPEG_A);
 
-		const { messages } = await runApplePhotos(dir);
+		const { messages } = await runHydratedApplePhotos(dir);
 
 		const sent = messages.flatMap((m) => (m.type === "RECORD" ? [m] : []));
 		assert.equal(sent.filter((m) => m.op !== "delete").length, 2);
@@ -341,12 +376,13 @@ test("a file over the old size limit replaces the record that an earlier import 
 					.slice(0, 24),
 			],
 		);
+		assert.equal(photosCursor(messages)?.replacing, undefined);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
 });
 
-test("the earlier record stays when the one that takes its place is not stored", async () => {
+test("the earlier record stays when the hydrated one taking its place is not selected", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-unselected-"));
 	try {
 		const clip = join(dir, "IMG_1111.mov");
@@ -358,13 +394,100 @@ test("the earlier record stays when the one that takes its place is not stored",
 			.digest("hex")
 			.slice(0, 24);
 
-		const { photos } = await runApplePhotos(
+		const { photos, messages } = await runHydratedApplePhotos(
 			dir,
-			{},
 			{},
 			{ resources: [formerId] },
 		);
 		assert.deepEqual(photos, []);
+		const cursor = photosCursor(messages);
+		assert.ok(cursor);
+		assert.ok(Object.hasOwn(cursor.replacing as object, formerId));
+		assert.doesNotMatch(
+			JSON.stringify(cursor),
+			/IMG_1111|pdpp-apple-photos-unselected/,
+		);
+		const next = await runHydratedApplePhotos(dir, { photos: cursor });
+		assert.deepEqual(
+			next.messages.flatMap((m) =>
+				m.type === "RECORD" && m.op === "delete" ? [m.key] : [],
+			),
+			[formerId],
+		);
+		assert.equal(photosCursor(next.messages)?.replacing, undefined);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("a file without uploaded original bytes does not release its old record", async () => {
+	const dir = await mkdtemp(
+		join(tmpdir(), "pdpp-apple-photos-deferred-former-"),
+	);
+	try {
+		const clip = join(dir, "IMG_1111.mov");
+		const size = 26 * 1024 * 1024;
+		await writeFile(clip, "");
+		await truncate(clip, size);
+		const formerId = createHash("sha256")
+			.update(JSON.stringify(["photo-path", clip, size]))
+			.digest("hex")
+			.slice(0, 24);
+		const first = await runApplePhotos(dir);
+		const sent = first.messages.flatMap((m) =>
+			m.type === "RECORD" ? [m] : [],
+		);
+		assert.equal(sent.length, 1);
+		assert.notEqual(sent[0]?.op, "delete");
+		assert.equal(sent[0]?.data.hydration_status, "unavailable");
+		const cursor = photosCursor(first.messages);
+		assert.ok(cursor);
+		assert.ok(Object.hasOwn(cursor.replacing as object, formerId));
+		const before = new Map<string, Record<string, unknown>>([
+			[formerId, { id: formerId }],
+		]);
+		for (const at of storesAtEachStop(first.messages, before))
+			assert.ok(at.has(formerId));
+		const next = await runHydratedApplePhotos(dir, { photos: cursor });
+		assert.deepEqual(
+			[...hostStore(next.messages, hostStore(first.messages, before)).keys()],
+			[String(sent[0]?.data.id)],
+		);
+		assert.equal(photosCursor(next.messages)?.replacing, undefined);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("a date limit does not delete an old photo before its replacement can be emitted", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-dated-former-"));
+	try {
+		const clip = join(dir, "IMG_1111.mov");
+		const size = 26 * 1024 * 1024;
+		await writeFile(clip, "");
+		await truncate(clip, size);
+		const until = (await stat(clip)).mtime.toISOString();
+		const first = await runHydratedApplePhotos(
+			dir,
+			{},
+			{ time_range: { until } },
+		);
+		assert.equal(
+			first.messages.some((m) => m.type === "RECORD" && m.op === "delete"),
+			false,
+		);
+		// The runtime holds bounded progress when it filters a record at until;
+		// whether that cursor is emitted or not, the unrestricted scan retries.
+		const cursor = photosCursor(first.messages);
+		const next = await runHydratedApplePhotos(
+			dir,
+			cursor ? { photos: cursor } : {},
+		);
+		assert.equal(
+			next.messages.filter((m) => m.type === "RECORD" && m.op === "delete")
+				.length,
+			1,
+		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -382,24 +505,21 @@ test("a sync that stops anywhere while it replaces an earlier record keeps the v
 			.digest("hex")
 			.slice(0, 24);
 
-		const { messages } = await runApplePhotos(dir);
+		const { messages } = await runHydratedApplePhotos(dir);
 		const sent = messages.flatMap((m) => (m.type === "RECORD" ? [m] : []));
 		assert.equal(sent.length, 2);
-		const apply = (stored: Set<unknown>, upTo: number) => {
-			for (const m of sent.slice(0, upTo)) {
-				if (m.op === "delete") stored.delete(m.key);
-				else stored.add(m.data.id);
-			}
-		};
-
-		for (let stop = 0; stop <= sent.length; stop += 1) {
-			const stored = new Set<unknown>([formerId]);
-			apply(stored, stop);
-			assert.notEqual(stored.size, 0, `stopped after ${stop}: still there`);
-			// Every sync reads the whole folder, so the next one sends all again.
-			apply(stored, sent.length);
-			assert.equal(stored.size, 1, `stopped after ${stop}: there once`);
-			assert.equal(stored.has(formerId), false);
+		const replacement = sent.find((m) => m.op !== "delete");
+		assert.ok(replacement);
+		const next = await runHydratedApplePhotos(dir);
+		const before = new Map<string, Record<string, unknown>>([
+			[formerId, { id: formerId }],
+		]);
+		for (const at of storesAtEachStop(messages, before)) {
+			assert.ok(at.has(formerId) || at.has(String(replacement.key)));
+			assert.deepEqual(
+				[...hostStore(next.messages, at).keys()],
+				[String(replacement.key)],
+			);
 		}
 	} finally {
 		await rm(dir, { force: true, recursive: true });

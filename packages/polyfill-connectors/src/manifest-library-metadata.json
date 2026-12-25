@@ -246,6 +246,7 @@
 		"manifest": {
 			"connector_key": "doordash",
 			"reason_display_messages": {
+				"doordash_order_unreadable": "One DoorDash order could not be read. The next sync tries it again.",
 				"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 				"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
@@ -258,6 +259,9 @@
 		"manifest": {
 			"connector_key": "facebook",
 			"reason_display_messages": {
+				"facebook_list_deferred": "This Facebook list is too long for one sync. The next sync looks for more.",
+				"facebook_reread_deferred": "Part of this Facebook list could not be read, so the next sync starts again at the top.",
+				"facebook_page_limit_reached": "This Facebook list is longer than one sync reads, so its older part was not read.",
 				"stream_collection_failed": "Facebook did not show that this list was read in full, so it will be read again next time.",
 				"shape_check_failed": "Facebook sent an item this connector could not read, so it was not saved.",
 				"scope_not_supported": "Facebook does not date this list, so it cannot be limited to a time range. Choose it without a time range to import it.",
@@ -340,7 +344,7 @@
 			"reason_display_messages": {
 				"bot_challenge": "Goodreads wants to check that a person is there. Open Goodreads in the connector's browser, pass the check, then run collection again.",
 				"collection_interrupted": "Goodreads stopped answering, or your account changed while it was being read. Run collection again.",
-				"goodreads_read_deferred": "There was more to read than one run has time for. The next run continues where this one stopped.",
+				"goodreads_read_deferred": "Goodreads ended this run early, or there was more to read than one run has time for. The next run continues where this one stopped.",
 				"goodreads_session_missing": "Goodreads is not signed in. Run collection again and sign in, with Keep me signed in ticked.",
 				"highlights_book_unreadable": "The highlights and notes of one book could not be read. Those of the other books were saved. The next run tries this book again.",
 				"listing_incomplete": "Your reading summary was not saved, because your whole library could not be read. Run collection again.",
@@ -372,6 +376,7 @@
 		"manifest": {
 			"connector_key": "google-contacts",
 			"reason_display_messages": {
+				"shape_check_failed": "Many of your Google contacts had data in an unexpected form. The next run reads them all again.",
 				"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 			}
@@ -387,15 +392,6 @@
 				"timeline_points_not_found": "We couldn't find any location points to import",
 				"timeline_segments_not_found": "We couldn't find any timeline segments to import",
 				"unsupported_shape": "Your Google Maps Timeline export has an unsupported structure; re-export it as a supported JSON file"
-			}
-		}
-	},
-	{
-		"file": "google_maps_data_portability.json",
-		"manifest": {
-			"connector_key": "google-maps-data-portability",
-			"reason_display_messages": {
-				"archive_export_incomplete": "Google did not finish this Maps export, so no Maps data arrived for it; a later sync asks again"
 			}
 		}
 	},
@@ -437,7 +433,6 @@
 				"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
 				"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
 				"photo_file_read_incomplete": "Some photos or videos could not be read. Retry to import them.",
-				"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 				"photos_not_found": "We couldn't find your Google Photos export",
 				"records_not_found": "We didn't find any records to import",
 				"timeline_kept_on_device": "Your Google Timeline is kept on your phone, so this Takeout export has no location history"
@@ -449,6 +444,8 @@
 		"manifest": {
 			"connector_key": "heb",
 			"reason_display_messages": {
+				"order_not_found_in_list": "An H-E-B order that could not be read before is no longer in your order list. Nothing you have was removed.",
+				"order_row_unreadable": "One H-E-B order in the list could not be read. The next syncs look for it again.",
 				"heb_order_list_recovery_deferred": "Some H-E-B orders are still being read again. The next sync continues with them.",
 				"empty_page_before_max_page": "We hit an empty page of orders before we expected to, so we stopped to check rather than assume we were done",
 				"heb_empty_history_after_prior_orders": "H-E-B reported no order history, but we previously collected orders for this account. Your stored orders are retained and untouched. We stopped this run instead of recording an empty history, because a page showing no orders can't prove your history is gone",
@@ -482,8 +479,7 @@
 				"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
 				"ics_fetch_failed": "We couldn't download the calendar feed",
 				"no_calendar_sources": "No calendars are configured to import from",
-				"source_incomplete": "Some calendar files could not be read; check access and sync again",
-				"invalid_record": "We skipped calendar events without a usable start time or UID"
+				"source_incomplete": "Some calendar files could not be read; check access and sync again"
 			}
 		}
 	},
@@ -684,6 +680,15 @@
 		}
 	},
 	{
+		"file": "notion.json",
+		"manifest": {
+			"connector_key": "notion",
+			"reason_display_messages": {
+				"notion_database_columns_unproven": "The columns of one Notion database could not be read in full, so the columns saved before stay and the next sync tries again."
+			}
+		}
+	},
+	{
 		"file": "oura.json",
 		"manifest": {
 			"connector_key": "oura",
@@ -711,6 +716,7 @@
 		"manifest": {
 			"connector_key": "perplexity",
 			"reason_display_messages": {
+				"thread_detail_failed": "One Perplexity thread could not be opened. The next sync tries it again.",
 				"collection_deferred": "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
 				"covered_in_full": "All Perplexity threads in the selected time range have already been collected.",
 				"collection_interrupted": "Perplexity stopped answering partway through, so some threads are missing. The next run continues from where this one stopped.",
@@ -1085,6 +1091,8 @@
 		"manifest": {
 			"connector_key": "ynab",
 			"reason_display_messages": {
+				"ynab_budget_transaction_window_unavailable": "The transactions of one YNAB budget could not be read, so the next sync tries them again.",
+				"ynab_transaction_unrepresentable": "YNAB sent a transaction this connector cannot read, also after several tries, so it was not saved.",
 				"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 			}
 		}

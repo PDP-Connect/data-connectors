@@ -45,9 +45,9 @@ export class PeopleApiError extends Error {
 	}
 }
 
-/** Thrown when Google reports the syncToken is no longer valid (HTTP 410
- *  GONE) — the documented behavior once a token ages past its 7-day
- *  validity window. */
+/** Thrown when Google reports the syncToken is no longer valid, seven days
+ *  after the full sync. Google names the reason `EXPIRED_SYNC_TOKEN` and no
+ *  status; reported answers have HTTP 400. Its own sample checks for 410. */
 export class PeopleSyncTokenExpiredError extends Error {
 	constructor() {
 		super("google_people_sync_token_expired");
@@ -255,8 +255,8 @@ export class GooglePeopleClient {
 	 * GET /people/me/connections, one page. `syncToken` requests an
 	 * incremental delta (deleted contacts surface with `PersonMetadata.deleted:
 	 * true`); its absence requests a full listing. Throws
-	 * `PeopleSyncTokenExpiredError` on HTTP 410 — Google's documented signal
-	 * that the (up-to-7-day-old) syncToken is no longer valid.
+	 * `PeopleSyncTokenExpiredError` when Google no longer accepts the
+	 * syncToken: HTTP 410, or the reason `EXPIRED_SYNC_TOKEN` in the answer.
 	 */
 	async listConnectionsPage(
 		options: { pageToken?: string; syncToken?: string } = {},
@@ -346,6 +346,10 @@ export class GooglePeopleClient {
 				text.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
 			)
 				throw new Error("google_contacts_scope_missing");
+			// Read from the whole answer: the reason comes late in it. The status
+			// alone is not enough, a malformed token also gets 400.
+			if (text.includes("EXPIRED_SYNC_TOKEN"))
+				throw new PeopleSyncTokenExpiredError();
 			throw new PeopleApiError(response.status, text.slice(0, 500));
 		}
 		return text ? JSON.parse(text) : {};

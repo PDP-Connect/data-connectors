@@ -137,4 +137,40 @@ for (const host of HOSTS) {
 				: [],
 		);
 	});
+	test(`a page budget ending between goal variants preserves all variants, ${host.name}`, async () => {
+		const goalFixture = read("./__fixtures__/goals-tracking.json") as {
+			goals: Array<Record<string, unknown>>;
+		};
+		const template = goalFixture.goals[0];
+		assert.ok(template);
+		const ids = ["goal_fixture_a", "goal_fixture_b", "goal_fixture_c"];
+		const goals = ids.map((goal_id) => ({ ...template, goal_id }));
+		let calls = 0;
+		const report = await runSyncs({
+			host,
+			manifest: read("./manifest.json") as SyncPlan["manifest"],
+			streams: ["goals"],
+			validateRecord,
+			maxSyncs: 5,
+			work: { used: () => calls, perSync: 1 },
+			rows: () => ({ goals: ids }),
+			collect: (ctx) => collectMuseWith(ctx, {
+				call: async (method, params) => {
+					assert.equal(method, "goals.list");
+					calls += 1;
+					const index = params.source === "user_goal" ? 0
+						: params.source === "assistant_tracking" ? 1 : 2;
+					return { goals: [goals[index]], warnings: [], pagination: { has_next_page: false } };
+				},
+			}, { goals: 1 }),
+		});
+		// The desktop host model currently drops deferred positions, as in the
+		// activity test above. Do not simulate host support it does not have.
+		const desktop = host.name === "desktop";
+		assert.equal(report.syncs.at(-1)?.stored.goals, desktop ? 1 : 3);
+		assertSyncs(report, desktop ? [{
+			check: "stuck", stream: "goals",
+			why: "desktop drops a continuation-bearing position in the current host model",
+		}] : []);
+	});
 }

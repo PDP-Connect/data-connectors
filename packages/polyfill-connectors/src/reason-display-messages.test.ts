@@ -56,6 +56,7 @@ import {
 	connectorsDir as CONNECTORS_DIR,
 	manifestPath as MANIFESTS_DIR,
 } from "./connector-paths.ts";
+import { connectorSource, fallbackReasons } from "./held-position.ts";
 import { connectorReasonDisplayMessages } from "./reason-display-messages.ts";
 import {
 	DETAIL_GAP_MESSAGE_REASON_LITERALS,
@@ -171,6 +172,25 @@ test("no connector manifest declares copy under an unproven-enumeration cause, w
 		[],
 		`declare this copy under ${PORTABLE_ENUMERATION_FAILURE_REASON}: ${dead.join(", ")}`,
 	);
+});
+
+// The scan below does not see these: the runtime sends them, not the connector.
+test("every reason an unread item falls back to has a display message", () => {
+	const byConnector = connectorReasonDisplayMessages();
+	const missing = readdirSync(CONNECTORS_DIR)
+		.filter((name) => existsSync(MANIFESTS_DIR(name)))
+		.flatMap((name) =>
+			[...fallbackReasons(connectorSource(name))]
+				.filter(
+					(reason) =>
+						!(
+							reason in (byConnector[manifestKeyForDirName(name)] ?? {}) ||
+							RUNTIME_GENERIC_REASON_CODES.has(reason)
+						),
+				)
+				.map((reason) => `${name}: ${reason}`),
+		);
+	assert.deepEqual(missing, []);
 });
 
 test("every connector-emitted reason code has a registered display message (that connector's own manifest, OR RI-generic)", () => {

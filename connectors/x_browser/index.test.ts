@@ -16,6 +16,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
+import { registerRandomSyncs } from "./random-syncs.test.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	ACTION_DELAY_MAX_MS,
@@ -2557,21 +2558,29 @@ test("a posts time range stops the walk at the first older post; likes and bookm
 		"2026-10-03T00:00:00.000Z",
 	);
 
-	// A later run with no range reads past the stored head: the pinned post and
-	// the older posts the range left out are collected now, and what the first run already
-	// saved is not read into the output again.
+	// A different range has its own walk. Previously sent stable ids may be
+	// sent again; the old narrower position cannot decide full coverage.
 	const wider = new FakeWebApp();
 	const h2 = harness(wider, ["posts"], { state: h.states() });
 	await collectXBrowser(h2.ctx, FAST);
-	assert.deepEqual(h2.ids("posts"), [
-		"1890000000000000090",
-		"1990000000000000102",
-		"1990000000000000204",
-	]);
+	assert.deepEqual([...h2.ids("posts")].sort(), [...POST_IDS].sort());
 	assert.deepEqual(
 		[...new Set([...h.ids("posts"), ...h2.ids("posts")])].sort(),
 		[...POST_IDS].sort(),
 	);
+});
+
+test("a selected-item request keeps the whole-list saved position", async () => {
+	const full = harness(new FakeWebApp(), ["posts"]);
+	await collectXBrowser(full.ctx, FAST);
+	const original = full.states();
+	const chosen = POST_IDS[0]!;
+	const one = harness(new FakeWebApp(), ["posts"], { state: original });
+	one.ctx.requested = new Map([["posts", { name: "posts", resources: [chosen] } as StreamScope]]);
+	one.ctx.isRecordSelected = (stream, data) => stream === "posts" && data.id === chosen;
+	await collectXBrowser(one.ctx, FAST);
+	assert.deepEqual(one.ids("posts"), [chosen]);
+	assert.deepEqual(one.states()["posts"], original["posts"]);
 });
 
 test("a pinned post newer than the range is collected when the range is removed", async () => {
@@ -3454,6 +3463,68 @@ test("a new reply under a saved post does not hide the unread posts below it", a
 	assert.deepEqual(collected, [NEWEST, NEWER]);
 });
 
+/** Register the random host-model tests against the existing strictly
+ * in-memory synthetic app, without duplicating the app or its fixtures. */
+registerRandomSyncs((stream, rows, step) => {
+	const byId = new Map(rows.map((row) => [row.id, row]));
+	const operation = stream === "likes" ? "Likes" : "UserOriginalsTimeline";
+	const pages: Pages = stream === "likes"
+		? likePagesWithFixedMarkers(rows.map((row) => row.id))
+		: fixturePages();
+	if (stream === "posts") {
+		const originals: Record<string, string> = {};
+		let cursor = "";
+		for (let i = 0; i < rows.length; i += 5) {
+			const group = rows.slice(i, i + 5);
+			const bottom = "synthetic-random-" + group.at(-1)!.id;
+			originals[cursor] = ownerRepliesPage(group.map((row) => row.id), { bottom });
+			cursor = bottom;
+		}
+		originals[cursor] = cursorsOnly(false);
+		pages.UserOriginalsTimeline = originals;
+		pages.UserRepliesTimeline = { "": cursorsOnly(false) };
+	}
+	for (const [cursor, body] of Object.entries(pages[operation] ?? {})) {
+		const json = JSON.parse(body);
+		const entries = json.data.user.result.timeline.timeline.instructions[0].entries;
+		for (const entry of entries) {
+			const post = entry.content.itemContent?.tweet_results.result;
+			const legacy = post?.legacy;
+			const row = legacy && byId.get(legacy.id_str);
+			if (!row) continue;
+			delete post.note_tweet;
+			delete legacy.retweeted_status_result;
+			const [weekday, date, month, year, time] = new Date(row.createdAt).toUTCString().replace(",", "").split(" ");
+			legacy.created_at = `${weekday} ${month} ${date} ${time} +0000 ${year}`;
+			legacy.full_text = "fictional value " + row.value;
+			legacy.favorite_count = row.value;
+		}
+		pages[operation]![cursor] = JSON.stringify(json);
+	}
+	let faulted = false;
+	const app = new FakeWebApp({
+		pages,
+		respond: ({ operation: actual, cursor }) => {
+			if (actual !== operation || cursor !== "" || faulted) return undefined;
+			if (step.fault === "page") {
+				faulted = true;
+				return { status: 503, body: '{"errors":[{"message":"synthetic temporary error"}]}' };
+			}
+			if (step.fault === "row") {
+				const json = JSON.parse(pages[operation]?.[""] ?? "{}");
+				const entries = json.data.user.result.timeline.timeline.instructions[0].entries;
+				const row = entries.find((entry: { content: { itemContent?: unknown } }) => entry.content.itemContent);
+				if (!row) return undefined;
+				row.content.itemContent.tweet_results.result.legacy.created_at = "not-a-date";
+				faulted = true;
+				return { status: 200, body: JSON.stringify(json) };
+			}
+			return undefined;
+		},
+	});
+	return { page: app.page, faulted: () => faulted };
+});
+
 test("a new reply to an old own post does not make the replies list start again", async () => {
 	// X gives no page marker that can be saved, so every sync has to find the
 	// place where the last one stopped. The first sync reads part of the list.
@@ -3515,5 +3586,5 @@ test("posts older than a requested range are read when the range is removed", as
 				run === 0 ? { since: "2026-10-15T00:00:00Z" } : undefined,
 		},
 	);
-	assert.deepEqual(collected, [NEWEST, NEWER]);
+	assert.deepEqual([...new Set(collected)].sort(), [NEWEST, NEWER, OLD_POST].sort());
 });

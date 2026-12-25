@@ -23,6 +23,8 @@ import {
 	parseIcs,
 	parseIcsDate,
 	parseIcsLine,
+	parseIcsWithStatus,
+	subscriptionAddress,
 	unescapeIcsText,
 	unfoldIcal,
 } from "./parsers.ts";
@@ -80,17 +82,13 @@ test("an event with no start date is counted as unreadable", async () => {
 					.length,
 				1,
 			);
-			const skip = messages.findIndex(
-				(m) => m.type === "SKIP_RESULT" && m.stream === "events",
+			assert.ok(messages.every((m) => m.type !== "SKIP_RESULT"));
+			assert.equal(messages.filter((m) => m.type === "STATE").length, 1);
+			assert.equal(
+				messages.filter((m) => /^Left out 1 calendar event/.test(m.message))
+					.length,
+				mixed ? 1 : 0,
 			);
-			if (mixed) {
-				assert.ok(skip >= 0);
-				assert.ok(messages.every((m) => m.type !== "STATE"));
-				assert.equal(messages[skip].reason, "invalid_record");
-				assert.match(messages[skip].message, /1 unreadable calendar event/);
-			} else {
-				assert.equal(skip, -1);
-			}
 		}
 	} finally {
 		await rm(dir, { force: true, recursive: true });
@@ -488,16 +486,17 @@ test("buildEventRecord: invalid optional end and attendee do not discard the eve
 	);
 });
 
-test("buildEventRecord: TZID is carried additively; start, end and id unchanged", () => {
+test("buildEventRecord: TZID gives the instant and stays; the id uses the start as written", () => {
 	const cases = [
 		{
 			lines: [
 				"DTSTART;TZID=America/Chicago:20260105T090000",
 				"DTEND;TZID=America/New_York:20260105T110000",
 			],
-			start: "2026-01-05T09:00:00",
+			start: "2026-01-05T15:00:00Z",
+			written: "2026-01-05T09:00:00",
 			start_tzid: "America/Chicago",
-			end: "2026-01-05T11:00:00",
+			end: "2026-01-05T16:00:00Z",
 			end_tzid: "America/New_York",
 		},
 		{
@@ -536,7 +535,187 @@ test("buildEventRecord: TZID is carried additively; start, end and id unchanged"
 		assert.equal(rec.end, c.end);
 		assert.equal(rec.start_tzid, c.start_tzid);
 		assert.equal(rec.end_tzid, c.end_tzid);
-		assert.equal(rec.id, hashId(`cal|tzid-fixture|${c.start}`));
+		assert.equal(rec.id, hashId(`cal|tzid-fixture|${c.written ?? c.start}`));
 		assert.ok(eventsSchema.safeParse(rec).success);
 	}
+});
+
+// ─── Reminders, zones, series and durations ─────────────────────────────
+
+function recordsOf(...lines: string[]) {
+	const parsed = parseIcsWithStatus(
+		["BEGIN:VCALENDAR", ...lines, "END:VCALENDAR"].join("\r\n"),
+		"cal",
+	);
+	const records = parsed.events.map((event) => {
+		const record = buildEventRecord(event, "cal", parsed.zones);
+		assert.ok(record);
+		assert.ok(eventsSchema.safeParse(record).success);
+		return record;
+	});
+	return { incomplete: parsed.incomplete, records };
+}
+
+function vevent(...lines: string[]): string[] {
+	return ["BEGIN:VEVENT", "UID:event-1", ...lines, "END:VEVENT"];
+}
+
+const OUTLOOK_ZONE = [
+	"BEGIN:VTIMEZONE",
+	"TZID:Central Standard Time",
+	"BEGIN:STANDARD",
+	"DTSTART:16010101T020000",
+	"TZOFFSETFROM:-0500",
+	"TZOFFSETTO:-0600",
+	"RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=11",
+	"END:STANDARD",
+	"BEGIN:DAYLIGHT",
+	"DTSTART:16010101T020000",
+	"TZOFFSETFROM:-0600",
+	"TZOFFSETTO:-0500",
+	"RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=2SU;BYMONTH=3",
+	"END:DAYLIGHT",
+	"END:VTIMEZONE",
+];
+
+test("a reminder inside an event does not change the event", () => {
+	const { incomplete, records } = recordsOf(
+		...vevent(
+			"DTSTART:20270105T150000Z",
+			"SUMMARY:Dentist",
+			"DESCRIPTION:Bring the insurance card",
+			"BEGIN:VALARM",
+			"ACTION:EMAIL",
+			"UID:alarm-1",
+			"SUMMARY:Alarm notification",
+			"DESCRIPTION:This is an event reminder",
+			"DURATION:PT5M",
+			"ATTENDEE:mailto:reminder@example.test",
+			"END:VALARM",
+			"LOCATION:Main Street",
+		),
+	);
+	assert.equal(incomplete, false);
+	assert.equal(records[0]?.uid, "event-1");
+	assert.equal(records[0]?.summary, "Dentist");
+	assert.equal(records[0]?.description, "Bring the insurance card");
+	assert.equal(records[0]?.location, "Main Street");
+	assert.equal(records[0]?.end, null);
+	assert.deepEqual(records[0]?.attendees, []);
+});
+
+test("a zone that only the calendar describes gives the instant, in winter and summer", () => {
+	const startOf = (local: string) =>
+		recordsOf(
+			...vevent(`DTSTART;TZID=Central Standard Time:${local}`),
+			...OUTLOOK_ZONE,
+		).records[0]?.start;
+	assert.equal(startOf("20270105T150000"), "2027-01-05T21:00:00Z");
+	assert.equal(startOf("20270705T150000"), "2027-07-05T20:00:00Z");
+	// Clocks change on 2027-03-14 and 2027-11-07 at 02:00.
+	assert.equal(startOf("20270314T013000"), "2027-03-14T07:30:00Z");
+	assert.equal(startOf("20270314T033000"), "2027-03-14T08:30:00Z");
+	assert.equal(startOf("20271107T013000"), "2027-11-07T06:30:00Z");
+	assert.equal(startOf("20271107T023000"), "2027-11-07T08:30:00Z");
+});
+
+test("a described zone agrees with the platform's zone on every hour of a year", () => {
+	const local = (hour: number) =>
+		new Date(Date.UTC(2027, 0, 1, 0, 30) + hour * 3_600_000)
+			.toISOString()
+			.slice(0, 19)
+			.replace(/[-:]/g, "");
+	const starts = (tzid: string) =>
+		recordsOf(
+			...OUTLOOK_ZONE,
+			...Array.from({ length: 365 * 24 }, (_, hour) =>
+				vevent(`DTSTART;TZID=${tzid}:${local(hour)}`),
+			).flat(),
+		).records.map(({ start }) => start);
+	assert.deepEqual(starts("Central Standard Time"), starts("America/Chicago"));
+});
+
+test("a time without a usable zone stays a local time", () => {
+	for (const line of [
+		"DTSTART:20270105T150000",
+		"DTSTART;TZID=Nowhere Time:20270105T150000",
+	])
+		assert.equal(
+			recordsOf(...vevent(line)).records[0]?.start,
+			"2027-01-05T15:00:00",
+		);
+});
+
+test("a changed occurrence does not take the id of its series", () => {
+	const { records } = recordsOf(
+		...vevent(
+			"DTSTART;TZID=America/Chicago:20270104T090000",
+			"RRULE:FREQ=WEEKLY",
+			"SUMMARY:Standup",
+		),
+		...vevent(
+			"RECURRENCE-ID;TZID=America/Chicago:20270104T090000",
+			"DTSTART;TZID=America/Chicago:20270104T090000",
+			"SUMMARY:Kickoff",
+		),
+	);
+	const [series, occurrence] = records;
+	assert.notEqual(series?.id, occurrence?.id);
+	assert.equal(series?.recurrence_id, null);
+	assert.equal(series?.rrule, "FREQ=WEEKLY");
+	assert.equal(occurrence?.recurrence_id, "2027-01-04T15:00:00Z");
+	assert.equal(occurrence?.uid, series?.uid);
+});
+
+test("removed and added occurrences of a series are kept", () => {
+	const { records } = recordsOf(
+		...vevent(
+			"DTSTART;TZID=America/Chicago:20270104T090000",
+			"RRULE:FREQ=WEEKLY",
+			"EXDATE;TZID=America/Chicago:20270111T090000,20270118T090000",
+			"EXDATE:20270201T150000Z",
+			"RDATE;VALUE=PERIOD:20270203T150000Z/PT1H",
+		),
+	);
+	assert.deepEqual(records[0]?.excluded_dates, [
+		"2027-01-11T15:00:00Z",
+		"2027-01-18T15:00:00Z",
+		"2027-02-01T15:00:00Z",
+	]);
+	assert.deepEqual(records[0]?.added_dates, ["2027-02-03T15:00:00Z"]);
+});
+
+test("a duration gives the end of an event", () => {
+	for (const [start, duration, end] of [
+		["DTSTART:20270105T150000Z", "PT1H", "2027-01-05T16:00:00Z"],
+		["DTSTART:20270105T150000", "PT1H30M", "2027-01-05T16:30:00"],
+		["DTSTART;VALUE=DATE:20270105", "P2D", "2027-01-07T00:00:00Z"],
+		// A day over a clock change ends at the same local time; 24 hours do not.
+		[
+			"DTSTART;TZID=America/Chicago:20270313T090000",
+			"P1D",
+			"2027-03-14T14:00:00Z",
+		],
+		[
+			"DTSTART;TZID=America/Chicago:20270313T090000",
+			"PT24H",
+			"2027-03-14T15:00:00Z",
+		],
+	]) {
+		const { records } = recordsOf(
+			...vevent(`DURATION:${duration}`, start ?? ""),
+		);
+		assert.equal(records[0]?.end, end);
+	}
+});
+
+test("a webcal address is read over https", () => {
+	assert.equal(
+		subscriptionAddress("webcal://calendar.example.test/a.ics"),
+		"https://calendar.example.test/a.ics",
+	);
+	assert.equal(
+		subscriptionAddress("http://calendar.example.test/a.ics"),
+		"http://calendar.example.test/a.ics",
+	);
 });

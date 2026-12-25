@@ -93,6 +93,10 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
 		const id = asObject(endpoint)?.browseId;
 		return typeof id === "string" && id.startsWith("UC") ? BASE + "/channel/" + id : null;
 	};
+	const config = window.ytcfg;
+	const get = (key) => typeof config?.get === "function" ? config.get(key) : asObject(config?.data_)?.[key];
+	// Day headings ("Heute", "25. Dez.") are in the language of the page.
+	const language = asObject(asObject(get("INNERTUBE_CONTEXT"))?.client)?.hl ?? document.documentElement?.lang;
 	const VIDEO_ID = /^[\w-]{11}$/;
 	const video = (id, fields) => ({
 		video_id: id,
@@ -103,6 +107,7 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
 		duration_text: fields.duration ?? null,
 		thumbnail_url: typeof fields.thumbnail === "string" && /^https?:\/\//i.test(fields.thumbnail) ? fields.thumbnail : null,
 		watched_date_label: fields.label ?? null,
+		...(typeof language === "string" && language ? { watched_date_locale: language } : {}),
 		views_text: fields.views ?? null,
 		description: fields.description ?? null,
 	});
@@ -276,8 +281,6 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
 		if (!asObject(data)) return failed("no_page_data");
 		return page(data, null, null);
 	}
-	const config = window.ytcfg;
-	const get = (key) => typeof config?.get === "function" ? config.get(key) : asObject(config?.data_)?.[key];
 	const context = asObject(get("INNERTUBE_CONTEXT"));
 	if (!context) return failed("no_client_config");
 	const cookies = new Map(document.cookie.split(/;\s*/).filter(Boolean).map((pair) => {

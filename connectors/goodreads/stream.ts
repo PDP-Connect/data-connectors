@@ -14,7 +14,15 @@ import {
 	createConnectorFailure,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
-import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	endedEarly,
+	type OwedItems,
+	owedItems,
+} from "../../packages/polyfill-connectors/src/keep-the-place.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import type { FetchOutcome, FetchPage, GoodreadsHttp } from "./fetcher.ts";
 import { validateRecord } from "./schemas.ts";
@@ -52,6 +60,8 @@ export interface GoodreadsCollectContext {
 export interface GoodreadsRun {
 	budget: Pick<RunBudget, "shouldStop">;
 	ctx: GoodreadsCollectContext;
+	/** Goodreads ended this sync: nothing more is asked of it. */
+	ended: SyncEnd | null;
 	get: (path: string, label: string) => Promise<FetchOutcome>;
 	http: GoodreadsHttp;
 	userId: string;
@@ -74,6 +84,16 @@ export interface Stop {
 	message: string;
 	reason: StopReason;
 }
+
+/** A stop with which Goodreads ended the whole sync, and not only one page. */
+export interface SyncEnd extends Stop {
+	reason: "bot_challenge" | "rate_limited" | "sign_in_required";
+}
+
+export const endsSync = <T extends Stop>(stop: T): stop is T & SyncEnd =>
+	stop.reason === "bot_challenge" ||
+	stop.reason === "rate_limited" ||
+	stop.reason === "sign_in_required";
 
 /** A stop because Goodreads answered with something this connector cannot read. */
 export const siteChanged = (message: string): Stop => ({
@@ -181,7 +201,8 @@ export class StreamWriter {
 	private readonly narrowed: boolean;
 	/** Whether this read, with the runs it continues, sends unchanged records too. */
 	private refresh: boolean;
-	private rejected = 0;
+	/** Records of this read, with the runs it continues, that cannot be stored. */
+	private owed: OwedItems = owedItems([]);
 	private readonly selection: string;
 	private readonly tracked: boolean;
 	private readonly userId: unknown;
@@ -219,23 +240,23 @@ export class StreamWriter {
 		) {
 			this.resume = resume.at;
 			this.refresh ||= resume.refresh === true;
-			this.rejected = Number(resume.rejected) || 0;
+			this.owed = owedItems(resume.owed);
 		}
 	}
 
 	/**
-	 * Send one record unless it is saved already. The runtime drops a record
-	 * its schema rejects and carries on, so the schema is checked here first:
-	 * a rejected record is still sent, so the runtime reports it, but it is
-	 * neither covered nor remembered, and the next run sends it again.
+	 * Send one record unless it is saved already. A record that its schema
+	 * rejects is not sent: the runtime would answer with a plain skip, which
+	 * costs the place of the whole list. It is noted as owed, and the next read
+	 * of the whole list, which starts when this one is finished, tries it again.
 	 */
 	async write<T extends { id: string }>(record: T): Promise<void> {
 		const data = this.project(record);
 		if (!validateRecord(this.stream, data).ok) {
-			this.rejected += 1;
-			await this.ctx.emitRecord(this.stream, data);
+			this.owed.note(record.id);
 			return;
 		}
+		this.owed.settle(record.id);
 		if (this.tracked) {
 			const fingerprint = recordFingerprint(data);
 			if (this.fingerprints.get(record.id) === fingerprint) return;
@@ -308,13 +329,14 @@ export class StreamWriter {
 	 * there the counts are reported without that claim.
 	 */
 	async finish(considered: number, notRead = 0): Promise<void> {
+		if (await this.refusesPlace()) return;
 		if (!this.narrowed) {
 			await this.ctx.emit(
-				this.rejected + notRead === 0 && this.ctx.collectionMode !== undefined
+				this.owed.size + notRead === 0 && this.ctx.collectionMode !== undefined
 					? buildFullScanCoverageMessage(this.stream, considered)
 					: buildDetailCoverageMessage({
 							considered: considered + notRead,
-							covered: considered - this.rejected,
+							covered: considered - this.owed.size,
 							hydratedKeys: [],
 							requiredKeys: [],
 							stateStream: this.stream,
@@ -330,6 +352,7 @@ export class StreamWriter {
 	 * `pagesRead` is how many pages of the long read this run got through.
 	 */
 	async pause(at: unknown, pagesRead: number): Promise<void> {
+		if (await this.refusesPlace()) return;
 		await this.saveState(at);
 		await this.ctx.emit(
 			moreToCome({
@@ -344,25 +367,50 @@ export class StreamWriter {
 		);
 	}
 
+	/** Say which records cannot be stored. True: too many, so the place stays. */
+	private async refusesPlace(): Promise<boolean> {
+		const { size, tooMany } = this.owed;
+		if (size === 0) return false;
+		const message = `${size} of your Goodreads ${this.stream} had data in an unexpected form and ${size === 1 ? "was" : "were"} not copied. A later sync tries again.`;
+		if (tooMany) {
+			const reason = "source_unreadable";
+			await emitSkip(this.ctx, this.stream, reason, message, recoveryFor(reason));
+		} else {
+			await this.ctx.emit({ type: "PROGRESS", stream: this.stream, message });
+		}
+		return tooMany;
+	}
+
 	/**
 	 * Report that the stream could not be finished. Records already sent stay
 	 * sent. The next run continues at `at`, or starts over without it. `cause`
 	 * is the stop that led to this one, when another read's failure did.
+	 *
+	 * When the place moved it is saved, and the person reads why this run ended.
+	 * Else they get the notice, and nothing is saved: DataConnect drops what is
+	 * sent beside it.
 	 */
 	async stop(stop: Stop, at?: unknown, cause: Stop = stop): Promise<void> {
+		if (await this.refusesPlace()) return;
+		if (placeMoved(this.resume, at)) {
+			await this.saveState(at);
+			await endedEarly(this.ctx, {
+				stream: this.stream,
+				message: stop.message,
+				read: this.emitted,
+				phoneReason:
+					this.ctx.collectionMode === undefined
+						? "goodreads_read_deferred"
+						: undefined,
+			});
+			return;
+		}
 		if (!this.ctx.reportStreamFailure) {
 			// Without the hook the run would end as succeeded, minus a stream.
 			throw createConnectorFailure(
 				"goodreads_stream_failure_unreported",
 				`${this.stream}: ${stop.message}`,
 			);
-		}
-		if (
-			at !== undefined ||
-			this.hadResume ||
-			(this.tracked && this.emitted > 0)
-		) {
-			await this.saveState(at);
 		}
 		const recovery = recoveryFor(cause.reason);
 		await emitSkip(this.ctx, this.stream, stop.reason, stop.message, recovery);
@@ -404,7 +452,7 @@ export class StreamWriter {
 							resume: {
 								at,
 								refresh: this.refresh,
-								rejected: this.rejected,
+								...(this.owed.size > 0 ? { owed: this.owed.toState() } : {}),
 								selection: this.selection,
 							},
 						}),

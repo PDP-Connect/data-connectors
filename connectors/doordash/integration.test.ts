@@ -25,7 +25,10 @@ import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import type { Page } from "playwright";
 import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
-import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	type BrowserCollectContext,
+	itemNotRead,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	collectAllStreams,
@@ -94,6 +97,8 @@ function makeCtx(
 		detailGaps: [],
 		emit: harness.emit,
 		emitRecord: harness.emitRecord,
+		// Direct fixture tests model the gap-capable server.
+		itemNotRead: (item) => harness.emit(itemNotRead(item, new Set(["temporary_unavailable"]))),
 		emittedAt: EMITTED_AT,
 		page,
 		progress: async () => undefined,

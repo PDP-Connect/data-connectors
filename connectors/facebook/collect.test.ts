@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	activityUrl,
 	type CollectorContext,
@@ -149,6 +150,7 @@ function harness(args: {
 	state?: Record<string, unknown>;
 	streams: string[];
 }): Harness {
+	const watch = watchConnectorRun();
 	const h: Harness = {
 		progress: [],
 		tickers: [],
@@ -160,8 +162,10 @@ function harness(args: {
 		scrolls: 0,
 		ctx: {
 			emit: async (message) => {
+				watch(message);
 				h.emitted.push({ type: message.type, message });
 			},
+			emittedAt: "2026-10-26T00:00:00.000Z",
 			emitRecord: async (stream, data) => {
 				const check = validateRecord(stream, data);
 				assert.equal(check.ok, true, `${stream} record validates`);
@@ -248,6 +252,20 @@ const FRIENDS_OP: CapturedOperation = {
 	},
 	asbdId: null,
 };
+
+/** The one notice of a list that was read to its end with items it could not read. */
+function assertUnread(h: Harness, stream: string, unread: number): void {
+	assert.deepEqual(h.failures, []);
+	assert.equal(stateFor(h, stream), undefined);
+	const notices = h.emitted
+		.filter((entry) => entry.type === "SKIP_RESULT")
+		.map((entry) => asRecord(entry.message));
+	assert.deepEqual(
+		notices.map((notice) => [notice?.stream, notice?.reason]),
+		[[stream, "shape_check_failed"]],
+	);
+	assert.match(String(notices[0]?.message), new RegExp(`^${unread} item`));
+}
 
 function stateFor(h: Harness, stream: string): unknown {
 	return h.emitted.find(
@@ -352,6 +370,30 @@ describe("collectFacebook", () => {
 			/^facebook_list_not_proven_complete: friends: the list repeated its cursor/,
 		);
 		assert.equal(stateFor(h, "friends"), undefined);
+	});
+
+	it("still fails friends that go on past the page limit, and keeps no place for them", async () => {
+		const page = (n: number): JsonRecord =>
+			friendsPage(n * 1000, { end_cursor: `c${n + 1}`, has_next_page: true });
+		const h = harness({
+			streams: ["friends"],
+			pages: {
+				[ME]: meSnapshot,
+				[FRIENDS_URL]: {
+					landedUrl: FRIENDS_URL,
+					scripts: [preloaded("adp_f", { data: page(0).data })],
+				},
+			},
+			captured: [FRIENDS_OP],
+			replies: [response(page(1)), response(page(2))],
+		});
+		await collectFacebook(h.ctx, h.services, undefined, { friends: 2 });
+		assert.match(
+			h.failures[0]?.message ?? "",
+			/^facebook_list_not_proven_complete: friends: stopped after 2 pages/,
+		);
+		assert.equal(h.records.length, 9);
+		assertNoCompletion(h, "friends");
 	});
 
 	it("does not claim completion when a page lacks page_info", async () => {
@@ -792,7 +834,7 @@ describe("main-world evaluation", () => {
 });
 
 describe("review round 1", () => {
-	it("fails the stream instead of nulling text Facebook sent as binary (finding 3)", async () => {
+	it("leaves out an item with text Facebook sent as binary, instead of nulling it (finding 3)", async () => {
 		const page = loadFixture(ACTIVITY);
 		const stories = ((page.data as JsonRecord).node as JsonRecord)
 			.activity_log_stories as JsonRecord;
@@ -813,11 +855,11 @@ describe("review round 1", () => {
 			replies: [response(page)],
 		});
 		await collectFacebook(h.ctx, h.services);
-		assert.match(h.failures[0]?.message ?? "", /^facebook_unsafe_text/);
-		assert.equal(stateFor(h, "comments"), undefined);
+		assertUnread(h, "comments", 1);
+		assert.equal(h.records.length, 2);
 	});
 
-	it("fails the stream when a GraphQL error nulled a field a record is built from (finding 4)", async () => {
+	it("fails the stream when a GraphQL error made its only item unreadable (finding 4)", async () => {
 		const page = loadFixture(TIMELINE);
 		const units = ((page.data as JsonRecord).node as JsonRecord)
 			.timeline_list_feed_units as JsonRecord;
@@ -848,8 +890,9 @@ describe("review round 1", () => {
 		await collectFacebook(h.ctx, h.services);
 		assert.match(
 			h.failures[0]?.message ?? "",
-			/Facebook reported errors on 1 item/,
+			/^facebook_shape_changed: posts: none of 1 item/,
 		);
+		assert.deepEqual(h.records, []);
 		assert.equal(stateFor(h, "posts"), undefined);
 	});
 
@@ -1215,7 +1258,7 @@ describe("review round 2", () => {
 		);
 	});
 
-	it("fails the stream when a listed group is not a membership (finding 1)", async () => {
+	it("does not call the list complete when a listed group is not a membership (finding 1)", async () => {
 		const scripts = [
 			groupsPage([joinedGroup(1), joinedGroup(2, "CAN_REQUEST")], {
 				end_cursor: null,
@@ -1231,11 +1274,12 @@ describe("review round 2", () => {
 			replies: [],
 		});
 		await collectFacebook(h.ctx, h.services);
-		assert.match(
-			h.failures[0]?.message ?? "",
-			/groups: 1 item\(s\) could not be read/,
+		assertUnread(h, "groups", 1);
+		assertNoCompletion(h, "groups");
+		assert.deepEqual(
+			h.records.map((record) => record.data.id),
+			["1"],
 		);
-		assert.equal(stateFor(h, "groups"), undefined);
 	});
 
 	it("completes an account with no joined groups (finding 2)", async () => {
@@ -1611,10 +1655,7 @@ describe("review round 3", () => {
 			replies: [],
 		});
 		await collectFacebook(h.ctx, h.services);
-		assert.match(
-			h.failures[0]?.message ?? "",
-			/Facebook reported errors on 1 item/,
-		);
+		assertUnread(h, "friends", 1);
 	});
 });
 
@@ -2008,13 +2049,11 @@ describe("read ownership regressions", () => {
 				replies: [],
 			});
 			await collectFacebook(h.ctx, h.services);
-			assert.equal(h.failures.length, 1);
-			assert.match(
-				h.failures[0]?.message ?? "",
-				/Facebook reported errors on 1 item/,
+			assertUnread(h, "reactions", 1);
+			assert.deepEqual(
+				h.records.map((record) => record.data.id),
+				["ownership-activity-1", "ownership-activity-2"],
 			);
-			assert.equal(h.records.length, 0);
-			assertNoCompletion(h, "reactions");
 		});
 	}
 

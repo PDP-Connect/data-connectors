@@ -275,6 +275,7 @@ async function emitHistoryRow(
 	const watchedDate = resolveWatchedDate(
 		video.watched_date_label ?? null,
 		date,
+		video.watched_date_locale,
 	);
 	if (!watchedDate) unresolved();
 	await ctx.emitRecord(stream, {

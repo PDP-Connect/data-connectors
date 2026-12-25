@@ -819,8 +819,14 @@ export async function collectAddressBook(
 	const contactGaps: ContactGap[] = [];
 	const listedIds = new Set<string>();
 	const deletedIds = new Set<string>();
+	let selectionIncomplete = false;
 	const deleteContact = async (href: string): Promise<void> => {
-		await emitRecord("contacts", contactTombstone(book.url, href));
+		const tombstone = contactTombstone(book.url, href);
+		if (ctx.isRecordSelected?.("contacts", tombstone) === false) {
+			selectionIncomplete = true;
+			return;
+		}
+		await emitRecord("contacts", tombstone);
 		deletedIds.add(contactId(book.url, href));
 	};
 	const findGone = (hrefs: readonly string[]): Promise<Set<string>> =>
@@ -858,12 +864,14 @@ export async function collectAddressBook(
 		// read it), and it still counts as enumerated — it simply is not a
 		// person, so it must not enter the `contacts` stream.
 		const isGroup = isGroupVCard(card);
-		if (
-			!isGroup &&
-			requested.has("contacts") &&
-			(entityCursor.shouldEmit(record) || sendsAll)
-		) {
-			await emitRecord("contacts", record);
+		if (!isGroup && requested.has("contacts")) {
+			if (ctx.isRecordSelected?.("contacts", record) === false) {
+				// A whole-book token would consume this unselected change.
+				// Keep the prior position so a later wider grant can read it.
+				selectionIncomplete = true;
+			} else if (entityCursor.shouldEmit(record) || sendsAll) {
+				await emitRecord("contacts", record);
+			}
 		}
 		if (!isGroup) {
 			contactCount += 1;
@@ -1023,7 +1031,7 @@ export async function collectAddressBook(
 	// An incremental run keeps the prior marker, so its restored token
 	// still retries the unread change.
 	const initialSyncCompleted = contactsBoundaryEstablished
-		? unparseableResources === 0
+		? unparseableResources === 0 && !selectionIncomplete
 		: priorSync?.initial_sync_completed === true;
 	const contactsState =
 		(newState.contacts as Record<
@@ -1036,7 +1044,7 @@ export async function collectAddressBook(
 			}
 		>) ?? {};
 	const safeSyncToken =
-		unparseableResources > 0
+		unparseableResources > 0 || selectionIncomplete
 			? priorSync?.sync_token
 			: resolvedSyncResult.syncToken;
 	contactsState[bookKey] = {

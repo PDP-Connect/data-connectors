@@ -70,7 +70,7 @@ import type {
 	EnsureSessionArgs,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { moreToCome, placeMoved } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	DRAWER_OPEN_SELECTORS,
 	drawerProfileSelector,
@@ -593,6 +593,7 @@ export interface XCollectContext {
 	collectionMode?: BrowserCollectContext["collectionMode"];
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	page: Pick<Page, "evaluate" | "goto">;
 	requested: BrowserCollectContext["requested"];
 	state: Record<string, unknown>;
@@ -856,6 +857,8 @@ interface StreamPlan {
 	/** Ids emitted for the stream in this run, across its views. */
 	readonly emitted: Set<string>;
 	readonly ownerId: string;
+	/** A selected-items request does not own the whole-list position. */
+	readonly selectedItems: boolean;
 	/** Nothing is collected yet, so read to the cap. */
 	readonly fullWalk: boolean;
 	readonly known: ReadonlySet<string>;
@@ -1437,7 +1440,7 @@ async function takeItem(
 	}
 	// A post outside the range is not kept as collected, so a later run with a
 	// wider range still reads it.
-	if (plan.until !== null && post.created_at > plan.until) {
+	if (plan.until !== null && post.created_at >= plan.until) {
 		// Newer than the granted range: skip it and keep scrolling to the
 		// older posts the grant covers (an until-only grant reads those).
 		return null;
@@ -1509,6 +1512,13 @@ async function takeItem(
 			}
 		}
 	}
+	const data = postData(post);
+	if (!validateRecord(view.stream, data).ok) {
+		// Do not move the position past a record that failed our own shape check.
+		outcome.unreadable += 1;
+		return null;
+	}
+	if (run.ctx.isRecordSelected?.(view.stream, data) === false) return null;
 	plan.emitted.add(post.id);
 	// Deep action-ordered backfill must not replace genuinely new head ids.
 	if (
@@ -1518,7 +1528,7 @@ async function takeItem(
 	) {
 		viewIds(plan, view.name).push(post.id);
 	}
-	await run.ctx.emitRecord(view.stream, postData(post));
+	await run.ctx.emitRecord(view.stream, data);
 	outcome.saved += 1;
 	if (inPlace) {
 		outcome.lastSaved = { aboveId: previousPostId, id: post.id };
@@ -2229,7 +2239,13 @@ function instant(value: string | undefined): string | null {
 		return null;
 	}
 	const parsed = Date.parse(value);
-	return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+	if (Number.isNaN(parsed)) return null;
+	// Records are millisecond ISO instants. Round fractional bounds upward
+	// rather than down, so both inclusive-since and exclusive-until compare
+	// correctly when the supplied instant has sub-millisecond precision.
+	const hasRemainder = /\.\d{3}\d*[1-9]\d*(?:Z|[+-]\d{2}:\d{2})$/i.test(value);
+	const rounded = new Date(parsed + (hasRemainder ? 1 : 0));
+	return Number.isFinite(rounded.getTime()) ? rounded.toISOString() : null;
 }
 
 interface RequestedRange {
@@ -2266,10 +2282,9 @@ function requestedRange(
 	return { since, until };
 }
 
-/** One saved view position; without one, or under a wider range, unfinished. */
+/** One saved view position; absent means unfinished. */
 function readHistory(
 	stored: z.infer<typeof historySchema> | undefined,
-	rangeExpanded: boolean,
 ): ViewHistory {
 	const postId = (id: string | null | undefined): string | null =>
 		typeof id === "string" && NUMERIC_ID_RE.test(id) ? id : null;
@@ -2280,7 +2295,7 @@ function readHistory(
 		backupAnchorId: backupAnchorId === resumeAfterId ? null : backupAnchorId,
 		bottomCursor: stored?.bottom_cursor ?? null,
 		knownWalkAfterId: postId(stored?.known_walk_after_id),
-		complete: stored?.complete === true && !rangeExpanded,
+		complete: stored?.complete === true,
 		below: null,
 	};
 }
@@ -2293,12 +2308,17 @@ function planStream(
 	ownerId: string,
 ): StreamPlan {
 	const stored = cursorSchema.safeParse(ctx.state[stream]);
+	const resources = ctx.requested.get(stream)?.resources;
+	const selectedItems = Array.isArray(resources);
 	// The position of another account, or one from before positions named their
 	// account, says nothing about these lists: they are read from the top. So
-	// does a full refresh. The posts keep their ids, so nothing is doubled.
+	// does a full refresh or a different request scope. The posts keep their ids.
 	const cursor: Partial<StreamCursor> =
 		stored.success &&
 		stored.data.owner_id === ownerId &&
+		!selectedItems &&
+		(stored.data.requested_since ?? null) === since &&
+		(stored.data.requested_until ?? null) === until &&
 		ctx.collectionMode !== "full_refresh"
 			? stored.data
 			: {};
@@ -2315,33 +2335,25 @@ function planStream(
 			storedIds(cursor.history?.[view]?.below?.head_ids),
 		),
 	]);
-	const storedSince =
-		typeof cursor.requested_since === "string" ? cursor.requested_since : null;
-	const storedUntil =
-		typeof cursor.requested_until === "string" ? cursor.requested_until : null;
-	// The stored head was collected under a narrower range than this run's,
-	// so posts outside it were never read and history is incomplete again.
-	const rangeExpanded =
-		(storedSince !== null && (since === null || since < storedSince)) ||
-		(storedUntil !== null && (until === null || until > storedUntil));
 	const history = new Map<ViewName, ViewHistory>();
 	for (const view of storedByView.keys()) {
 		const storedHistory = cursor.history?.[view];
 		const belowIds = storedIds(storedHistory?.below?.head_ids);
 		history.set(view, {
-			...readHistory(storedHistory, rangeExpanded),
+			...readHistory(storedHistory),
 			below:
 				storedHistory?.below === undefined || belowIds.length === 0
 					? null
 					: {
 							headIds: belowIds,
-							history: readHistory(storedHistory.below.history, rangeExpanded),
+							history: readHistory(storedHistory.below.history),
 						},
 		});
 	}
 	return {
 		emitted: new Set(),
 		ownerId,
+		selectedItems,
 		fullWalk: known.size === 0,
 		history,
 		known,
@@ -2751,6 +2763,7 @@ async function finishStream(
 					storedWalk !== outcome.furthestKnownId
 				);
 			}));
+	const next = plan.selectedItems ? run.ctx.state[stream] : nextCursor(stream, plan, outcomes);
 	if (failure !== null) {
 		// Only a budget stop whose cursor moves on is "more to come". A view that
 		// failed beside it keeps the plain skip. A lost anchor is dropped from the
@@ -2758,6 +2771,7 @@ async function finishStream(
 		const moreIsSaved =
 			failure.reason === "run_budget_reached" &&
 			(resumableStop || checkpointAdvanced) &&
+			placeMoved(run.ctx.state[stream], next) &&
 			outcomes.every(
 				(outcome) =>
 					outcome.failure === null ||
@@ -2779,11 +2793,11 @@ async function finishStream(
 			await emitSkip(run.ctx, stream, failure, counts);
 		}
 	}
-	if (failure === null || resumableStop || checkpointAdvanced) {
+	if (next !== undefined && (failure === null || resumableStop || checkpointAdvanced)) {
 		await run.ctx.emit({
 			type: "STATE",
 			stream,
-			cursor: nextCursor(stream, plan, outcomes),
+			cursor: next,
 		});
 	}
 	return counts.saved ?? 0;

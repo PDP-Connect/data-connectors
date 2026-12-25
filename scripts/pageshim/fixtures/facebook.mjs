@@ -15,6 +15,8 @@
 
 const ORIGIN = "https://www.facebook.com";
 const VIEWER = "100476";
+const POSTS_DOC_ID = "3333333333333";
+const POSTS_QUERY = "ProfileCometTimelineFeedRefetchQuery";
 const DTSG = "SYNTHETIC_DTSG_TOKEN";
 const FRIENDS_DOC_ID = "1111111111111";
 const FRIENDS_QUERY = "ProfileCometAppCollectionSelfFriendsListRendererPaginationQuery";
@@ -70,6 +72,24 @@ const activity = (n, title, extra = {}) => ({
 		...extra,
 	},
 	cursor: `activity-cursor-${n}`,
+});
+
+/** Page `page` (0 is the top) of a timeline of `pages` pages with five posts each, newest first. */
+const timelinePage = (page, pages) => ({
+	node: {
+		id: VIEWER,
+		timeline_list_feed_units: {
+			edges: [0, 1, 2, 3, 4].map((n) => ({
+				node: {
+					post_id: String(210000 + page * 5 + n),
+					creation_time: NOW - (page * 5 + n) * 3600,
+					actors: [{ id: VIEWER, name: "Ada Example" }],
+					message: { text: "A synthetic post." },
+				},
+			})),
+			page_info: { end_cursor: `posts-c${page + 1}`, has_next_page: page + 1 < pages },
+		},
+	},
 });
 
 /** Each page's preloaded Relay payload (the `data` of its root query). */
@@ -219,6 +239,16 @@ const signedOutPage = () =>
 		`<form id="login_form" action="/login/device-based/regular/login/" method="post"><input name="email"><input name="pass" type="password"></form><script type="application/json" data-sjs>${JSON.stringify({ define: [["CurrentUserInitialData", [], { USER_ID: "0", ACCOUNT_ID: "0" }, 270]] })}</script>`,
 	);
 
+let timelinePages = 0;
+
+/** Serve a timeline of this many pages instead of the single post; 0 brings that back. */
+export function setTimelinePages(pages) {
+	timelinePages = pages;
+}
+
+/** The query ids this fixture answers, by query name. */
+export const queryIds = { [POSTS_QUERY]: POSTS_DOC_ID, [FRIENDS_QUERY]: FRIENDS_DOC_ID, [GROUPS_QUERY]: GROUPS_DOC_ID };
+
 /** Every GraphQL request the connector sent: `friendly name doc_id`. */
 export const graphqlRequests = [];
 
@@ -239,6 +269,9 @@ function answerGraphql(request) {
 		return graphql(FRIENDS_PAGE_2);
 	if (form.get("doc_id") === GROUPS_DOC_ID && name === GROUPS_QUERY && variables.cursor === "groups-c1")
 		return graphql(GROUPS_PAGE_2);
+	const timelineCursor = /^posts-c(\d+)$/.exec(variables.cursor ?? "");
+	if (form.get("doc_id") === POSTS_DOC_ID && name === POSTS_QUERY && timelineCursor && Number(timelineCursor[1]) < timelinePages)
+		return graphql({ data: timelinePage(Number(timelineCursor[1]), timelinePages) });
 	return graphql({ errors: [{ message: "PersistedQueryNotFound", severity: "CRITICAL", path: [] }], data: null });
 }
 
@@ -248,10 +281,25 @@ export function resolveFixture(raw, request) {
 	const url = new URL(raw);
 	if (url.pathname === "/api/graphql/") return answerGraphql(request);
 	if (!loggedIn) return signedOutPage();
+	if (url.pathname === "/me" && timelinePages > 0) return signedInPage(timelinePage(0, timelinePages));
 	const data = PRELOADED[`${url.pathname}${url.search}`] ?? PRELOADED[url.pathname];
 	if (data) return signedInPage(data);
 	// Home and any other page: signed in, nothing preloaded.
 	return signedInPage({});
+}
+
+/** Answer a query the connector sends through its services, without a browser. */
+export function resolveFixtureGraphql(call) {
+	return resolveFixture(`${ORIGIN}/api/graphql/`, {
+		method: "POST",
+		postData: new URLSearchParams({
+			doc_id: call.docId,
+			fb_api_req_friendly_name: call.friendlyName,
+			fb_dtsg: DTSG,
+			av: VIEWER,
+			variables: call.variables,
+		}).toString(),
+	});
 }
 
 export const facebookFixtures = {

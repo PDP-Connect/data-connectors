@@ -11,11 +11,18 @@
  * The author picks one:
  * - nothing was lost: `progress`
  * - the connector stopped at its own limit: `moreToCome`
+ * - the source stopped the sync part way: `endedEarly`
  * - one item was not read: `itemNotRead`
+ * - one item cannot be stored: check the shape before `emitRecord`, count it as
+ *   not covered, and note it with `owedItems` if a later sync would not see it
  * - the list was not read: send no STATE for it, or call `reportStreamFailure`
  *
  * Today's cases are in held-positions.json. A case that is not there fails, and
  * so does an entry whose test no longer shows it, so the list only shrinks.
+ * A refused row and a failed list count too, although the runtime writes those
+ * skips: the place is lost all the same. A new entry carries its reason: `why`
+ * says what it costs and when it is repaired.
+ *
  * `unwatched` there names the connectors whose tests use no recorder of the test
  * harness, so nothing watches them. No new connector may join them.
  *
@@ -29,34 +36,16 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
+import { ServerMessages } from "../../../connectors/_conformance/host-model/server-messages.ts";
 import { connectorDir, repoRoot } from "./connector-paths.ts";
+import { noteReportFault, onReportFault } from "./report-faults.ts";
 
 export interface HeldPositionList {
 	/** Connector -> "<stream> <reason>" -> the test file that shows it. */
 	readonly cases: Readonly<Record<string, Readonly<Record<string, string>>>>;
+	/** Connector -> why its cases of a refused row or a failed list still stand. */
+	readonly why: Readonly<Record<string, string>>;
 	readonly unwatched: readonly string[];
-}
-
-/**
- * Skips that the runtime sends, not the connector's own choice: a refused row
- * on a host that does not store it, and a list that failed, which ends the run
- * with an error the person sees. A connector can send the first reason itself;
- * only the runtime adds the `issues` of the shape check.
- */
-function sentByRuntime({
-	diagnostics,
-	reason,
-}: {
-	diagnostics?: unknown;
-	reason: string;
-}): boolean {
-	return (
-		reason === "stream_collection_failed" ||
-		(reason === "shape_check_failed" &&
-			typeof diagnostics === "object" &&
-			diagnostics !== null &&
-			"issues" in diagnostics)
-	);
 }
 
 /**
@@ -83,7 +72,7 @@ export function watchHeldPositions(): {
 			if (message.type === "STATE") {
 				positions.add(message.stream);
 			}
-			if (message.type === "SKIP_RESULT" && !sentByRuntime(message)) {
+			if (message.type === "SKIP_RESULT") {
 				const skips =
 					"continuation" in message && message.continuation ? continued : plain;
 				skips.set(
@@ -115,7 +104,8 @@ export function fallbackReasons(source: string): Set<string> {
 	);
 }
 
-function connectorSource(connector: string): string {
+/** The connector's own code, without its tests, as one text. */
+export function connectorSource(connector: string): string {
 	const dir = connectorDir(connector);
 	return readdirSync(dir)
 		.filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
@@ -157,11 +147,71 @@ function connectorTest(): { connector: string; testFile: string } | null {
 		: null;
 }
 
+let faults: Set<string> | undefined;
+
+/**
+ * Fails a connector's test file when the server would refuse one of its
+ * messages, or when the shared code had to correct one (`report-faults.ts`),
+ * and `known-report-faults.json` does not name it. That list may only get
+ * shorter.
+ */
+export function watchReportFaults(): void {
+	const test = connectorTest();
+	if (faults || !test) return;
+	const found = new Set<string>();
+	faults = found;
+	onReportFault((fault) => found.add(fault));
+	process.on("exit", () => {
+		const isPartial = process.execArgv.some((arg) =>
+			arg.startsWith("--test-name-pattern"),
+		);
+		const known = JSON.parse(
+			readFileSync(
+				new URL("known-report-faults.json", import.meta.url),
+				"utf8",
+			),
+		) as Record<string, Record<string, string>>;
+		for (const problem of heldPositionProblems(
+			found,
+			known[test.connector] ?? {},
+			test.testFile,
+		)) {
+			if (isPartial && problem.startsWith("gone")) continue;
+			process.exitCode = 1;
+			process.stderr.write(
+				`[report-fault] ${test.connector} ${problem.replace("held-positions.json", "known-report-faults.json")}\n`,
+			);
+		}
+	});
+}
+
+/** Notes each message of one run that the server would refuse. */
+function watchServerRules(
+	connector: string,
+): (message: EmittedMessage) => void {
+	const { streams = [] } = JSON.parse(
+		readFileSync(join(connectorDir(connector), "manifest.json"), "utf8"),
+	) as { streams?: { name: string }[] };
+	// A list that was not asked for is the business of the shared code.
+	const names = new Set(streams.map(({ name }) => name));
+	const server = new ServerMessages(streams, names);
+	return (message) => {
+		if ("stream" in message && message.stream && !names.has(message.stream))
+			return;
+		try {
+			server.check(message);
+		} catch (error) {
+			noteReportFault((error as Error).message);
+		}
+	};
+}
+
 /**
  * The watcher for one run in a connector's own test file. The list is compared
  * when the file ends, because one file often runs the connector many times.
  */
 export function watchConnectorRun(): (message: EmittedMessage) => void {
+	watchReportFaults();
 	const test = connectorTest();
 	if (!test) {
 		return () => undefined;
@@ -205,5 +255,9 @@ export function watchConnectorRun(): (message: EmittedMessage) => void {
 	}
 	const run = watchHeldPositions();
 	watched.push(run);
-	return run.observe;
+	const obey = watchServerRules(test.connector);
+	return (message) => {
+		obey(message);
+		run.observe(message);
+	};
 }

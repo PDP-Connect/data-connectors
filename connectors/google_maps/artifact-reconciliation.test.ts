@@ -408,7 +408,7 @@ test("the later recorded export wins for co-present visits, regardless of file n
 	}
 });
 
-test("an equal-age new export does not replace a co-present already imported visit", async () => {
+test("an equal-age later imported export replaces a co-present visit once, independent of path order", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pdpp-gm-export-equal-"));
 	const exportBody = (probability: number) =>
 		JSON.stringify({
@@ -438,7 +438,13 @@ test("an equal-age new export does not replace a co-present already imported vis
 			["timeline_segments"],
 			savedByServer(first),
 		);
-		assert.equal(recordCount(second, "timeline_segments"), 0);
+		assert.equal(recordCount(second, "timeline_segments"), 1);
+		assert.deepEqual(second.flatMap(m => m.type === "RECORD" ? [m.data.probability] : []), [0.2]);
+		// Same two content hashes, opposite path order.
+		await writeFile(join(root, "a", "Timeline.json"), exportBody(0.8));
+		await writeFile(join(root, "z", "Timeline.json"), exportBody(0.2));
+		const third = await runImport(root, ["timeline_segments"], savedByServer(second));
+		assert.equal(recordCount(third, "timeline_segments"), 0);
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

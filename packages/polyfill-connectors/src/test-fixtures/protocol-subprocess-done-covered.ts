@@ -69,12 +69,13 @@ runConnector({
 			await emit(buildFullScanCoverageMessage("duplicate_proofs", 0));
 			await emit(buildFullScanCoverageMessage("duplicate_proofs", 0));
 		}
-		// Skipped.
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "skipped",
-			reason: "not_available",
-			message: "not available",
-		});
+		// Skipped. Unasked, it would count against every asked stream.
+		if (requested.has("skipped"))
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "skipped",
+				reason: "not_available",
+				message: "not available",
+			});
 	},
 });

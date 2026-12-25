@@ -755,6 +755,44 @@ test("after the update, an older export overwrites nothing on any later import, 
 	assert.deepEqual(typesOf(lost), []);
 });
 
+test("a complete current import retires only the uncertain legacy date", async () => {
+	const before = { last_start_time: "2024-06-01T06:00:00Z" };
+	const extra = ROW_RUN.replace("11385479490", "11385479400");
+	const old = csvOf(ROW_RUN, extra);
+	const [first, current, later] = await imports(
+		[old, csvOf(HIKE, ROW_RIDE, ROW_SWIM), old],
+		before,
+	);
+	assert.deepEqual(typesOf(first), []);
+	assert.match(keptOf(first).join(" "), /not known whether they were saved/);
+	assert.ok(stateOf(first, before).saved_through);
+	assert.equal(stateOf(current).saved_through, undefined);
+	assert.deepEqual(typesOf(later), [["11385479400", "Run"]]);
+	await withImportDir({ "activities.csv": old }, async (dir) => {
+		const refreshed = await runFullRefresh(dir, { activities: stateOf(later) });
+		assert.deepEqual(typesOf(refreshed), [["11385479400", "Run"]]);
+	});
+});
+
+test("bounded and interrupted current exports retain the legacy date", async () => {
+	const before = { last_start_time: "2024-06-01T06:00:00Z" };
+	const current = csvOf(HIKE, ROW_RIDE, ROW_SWIM);
+	await withImportDir({ "activities.csv": current }, async (dir) => {
+		const scoped = await run(
+			dir,
+			{ activities: before },
+			{ since: "2024-07-01" },
+			true,
+		);
+		// This import stored nothing, so the old position stays as it was.
+		const kept = stateOf(scoped, before);
+		assert.ok(kept.saved_through ?? kept.last_start_time);
+	});
+	const cut = current.slice(0, -6);
+	const [partial] = await imports([cut], before);
+	assert.ok(stateOf(partial, before).saved_through);
+});
+
 test("an export without a column does not empty the values saved from it", async () => {
 	const thin = (row: string) => row.slice(0, row.lastIndexOf(","));
 	const thinCsv = csvOf(ROW_RUN, ROW_RIDE, ROW_SWIM)

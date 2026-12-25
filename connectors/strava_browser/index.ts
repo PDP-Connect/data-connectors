@@ -202,6 +202,8 @@ interface ActivitiesState {
 	fingerprints?: Record<string, string>;
 	/** Earliest requested full-date represented by known_ids, when range-limited. */
 	requested_since?: string | null;
+	/** Exclusive end of the last requested date window, when bounded. */
+	requested_until?: string | null;
 }
 
 /**
@@ -222,7 +224,7 @@ type ListResponse =
 	  };
 
 const delay = (ms: number): Promise<void> =>
-	new Promise((resolve) => setTimeout(resolve, ms));
+	ms <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, ms));
 
 function isJson(text: string): boolean {
 	try {
@@ -786,6 +788,7 @@ export async function collectStravaBrowser(
 		(ctx.state[ACTIVITIES_STREAM] as ActivitiesState | undefined) ?? {};
 	const timeRange = ctx.requested.get(ACTIVITIES_STREAM)?.time_range;
 	const rangeSince = timeRange?.since ?? null;
+	const rangeUntil = timeRange?.until ?? null;
 	const priorKnownIds = new Set(
 		Array.isArray(stored.known_ids)
 			? stored.known_ids.filter((id): id is string => typeof id === "string")
@@ -841,7 +844,7 @@ export async function collectStravaBrowser(
 			.map(({ record }) => record.id)
 			.reverse()
 			.filter((id) => !debt.has(id) && !unavailable.has(id));
-	const rangeExpanded =
+	const sinceExpanded =
 		stored.requested_since != null &&
 		// True when the new since is an earlier day than the stored one. A
 		// cursor from 0.1.18 or earlier stored an instant, which is not a
@@ -853,6 +856,12 @@ export async function collectStravaBrowser(
 				rangeSince,
 				"date",
 			));
+	const untilExpanded =
+		stored.requested_until != null &&
+		(rangeUntil == null ||
+			(rangeUntil !== stored.requested_until &&
+				isOutsideTimeRange({ until: stored.requested_until }, rangeUntil, "date")));
+	const rangeExpanded = sinceExpanded || untilExpanded;
 	const fullListWalk =
 		fullRefresh || stored.list_complete !== true || rangeExpanded;
 	const wasInventoryComplete = stored.list_complete === true;
@@ -1070,6 +1079,7 @@ export async function collectStravaBrowser(
 	// New activities push the others to later pages, so the saved page still
 	// follows the ones read. After any other change the walk starts again.
 	const resume =
+		!rangeExpanded &&
 		stored.list_walk &&
 		isRecentWalk(stored.list_walk.started_at) &&
 		stored.list_walk.total + newlyListed.length === advertisedTotal
@@ -1228,7 +1238,7 @@ export async function collectStravaBrowser(
 			.filter((id) => modelsById.has(id) && !isRecentWalk(unavailableRetriedAt.get(id)))
 			.sort((a, b) => (unavailableRetriedAt.get(a) ?? "").localeCompare(unavailableRetriedAt.get(b) ?? ""))[0];
 		if (due !== undefined) {
-			unavailableRetriedAt.set(due, startedAt);
+			// A real missed detail updates the time in defer(); a rate limit does not.
 			await saveDetails([due]);
 		}
 	}
@@ -1405,9 +1415,10 @@ export async function collectStravaBrowser(
 		unavailableInRange.length > 0;
 	// An incomplete widening has not earned the new coverage boundary.
 	const requestedSince =
-		rangeExpanded && !listComplete
+		sinceExpanded && !listComplete
 			? (stored.requested_since ?? null)
 			: rangeSince;
+	const requestedUntil = untilExpanded && !listComplete ? stored.requested_until : rangeUntil;
 	const cursor: ActivitiesState = {
 		known_ids: [...knownIds],
 		pending_detail_ids: pendingIds,
@@ -1449,6 +1460,7 @@ export async function collectStravaBrowser(
 			),
 		},
 		requested_since: requestedSince,
+		...(rangeUntil !== null || stored.requested_until !== undefined ? { requested_until: requestedUntil } : {}),
 	};
 	const requestedFrom = timeRange?.since ?? "none";
 	const requestedTo = timeRange?.until ?? "none";

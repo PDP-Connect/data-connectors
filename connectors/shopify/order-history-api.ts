@@ -364,10 +364,10 @@ export interface OrderHistoryApiReader {
 
 /**
  * Pages through Shop's order-history endpoint in each list's cursor order.
- * Once the current list has answered, give both lists alternating turns. Each `read()`
- * fetches pages until both chains end, the time box is spent or the page
- * ceiling is reached, and returns every page read so far, so a caller that
- * re-reads after each step sees the history grow and then stop growing.
+ * Once the current list has answered, give it three turns for each archived
+ * turn while both remain open. Each read respects the same time box and page
+ * ceiling and returns all pages read so far, so a caller that re-reads after
+ * each step sees the history grow and then stop growing.
  * Returns `null` until a first usable page exists.
  */
 export function createOrderHistoryApiReader({
@@ -386,9 +386,9 @@ export function createOrderHistoryApiReader({
 }): OrderHistoryApiReader {
 	const current = startOrderList(false);
 	const archived = startOrderList(true);
-	let preferArchived = false;
+	let currentTurns = 0;
 	const nextList = (): OrderListWalk | undefined =>
-		(preferArchived ? [archived, current] : [current, archived]).find(
+		(currentTurns >= 3 ? [archived, current] : [current, archived]).find(
 			(list) =>
 				!list.ended &&
 				list.consecutiveFailures < MAX_CONSECUTIVE_PAGE_FAILURES &&
@@ -421,8 +421,8 @@ export function createOrderHistoryApiReader({
 			while (current.pages.length + archived.pages.length < maxPages) {
 				const list = nextList();
 				if (!list) break;
-				// Carry the next turn across read time boxes, even if this page fails.
-				preferArchived = list === current;
+				// Carry the next turn across time boxes without changing the read budget.
+				currentTurns = list === current ? Math.min(3, currentTurns + 1) : 0;
 				if (!(await ownsPage())) return null;
 				const reply = await fetchPage({
 					after: list.nextAfter,
@@ -433,7 +433,8 @@ export function createOrderHistoryApiReader({
 				if (!(await ownsPage())) return null;
 				const connection = readOrderHistoryConnection(reply);
 				if (!connection) {
-					// Temporary failures leave the cursor and give-up counter unchanged.
+					// Keep the existing failure stop and offer the other list next.
+					if (list === current) currentTurns = 3;
 					if (!isTransientOrderHistoryStatus(reply.status))
 						list.consecutiveFailures += 1;
 					break;
@@ -464,6 +465,7 @@ export function createOrderHistoryApiReader({
 						pageOrderIds.length === 0
 					) {
 						list.consecutiveFailures += 1;
+						if (list === current) currentTurns = 3;
 						break;
 					}
 					list.consecutiveOverlapPages += 1;

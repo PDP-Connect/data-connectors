@@ -2555,6 +2555,7 @@ export async function runYear(
 	year: number,
 	priorOrdersEvidence: PriorOrdersEvidence = { hasPriorOrders: false },
 	resumeFrom?: YearResume,
+	pace: (ms: number) => Promise<void> = politeDelay,
 ): Promise<YearRunResult> {
 	let position: YearResume = resumeFrom ?? {
 		last_order_ids: [],
@@ -2664,7 +2665,7 @@ export async function runYear(
 				// Pace the order-detail pages: back to back they read as a bot, and
 				// live runs were stopped by Amazon after about 32 of them in 2 minutes.
 				if (flags.detailAttempts > detailAttemptsBefore) {
-					await politeDelay(detailPaceMs());
+					await pace(detailPaceMs());
 				}
 				if (processed) {
 					flags.ordersRead = (flags.ordersRead ?? 0) + 1;
@@ -2678,7 +2679,7 @@ export async function runYear(
 				start_index: startIndex + START_INDEX_STEP,
 				undated_rows: undatedRows,
 			};
-			await politeDelay(POLITE_DELAY_MS);
+			await pace(POLITE_DELAY_MS);
 			return true;
 		},
 	});
@@ -2740,6 +2741,7 @@ export async function walkOrderYears(
 	years: readonly number[],
 	priorState: YearWalkProgress,
 	buildStateCursor: (walked: YearWalkProgress) => OrdersStateShape,
+	pace: (ms: number) => Promise<void> = politeDelay,
 ): Promise<YearWalkResult> {
 	const { emit, emittedAt, progress } = deps;
 	const yearsState = priorState.years ?? {};
@@ -2836,6 +2838,7 @@ export async function walkOrderYears(
 				year,
 				priorOrdersEvidenceForYear(yearsState, year),
 				resumeFrom,
+				pace,
 			);
 		} catch (error) {
 			const code = error instanceof Error ? error.message : "";

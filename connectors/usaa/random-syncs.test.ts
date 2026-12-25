@@ -1,0 +1,270 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, mock, test } from "node:test";
+import type { BrowserContext, Page } from "playwright";
+import {
+	consentTimeFieldResolver,
+	type DetailGapStartEntry,
+	type RecordData,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { skipPoliteDelays } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
+import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
+import { type EmitDeps, openTransactionFingerprintCursor, runTransactionsStream } from "./index.ts";
+import { validateRecord } from "./schemas.ts";
+import type { DashboardAccount } from "./types.ts";
+
+const STREAM = "transactions";
+const MANIFEST = JSON.parse(
+	readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+) as SyncPlan["manifest"];
+const timeRangeFieldFor = consentTimeFieldResolver("usaa");
+const fixtures = ["fixture-a", "fixture-b"];
+const accounts: DashboardAccount[] = fixtures.map((id, i) => ({
+	account_id_raw: id, account_type: "checking",
+	account_url: `/my/checking?accountId=${id}`,
+	balance_cents: 100, last_four: `000${i + 1}`, name: `Fictional ${i + 1}`, raw_text: "",
+}));
+
+// Local synthetic export-dialog fixture based on transactions-once.test.ts.
+// No actual bank page, account, credential, download or transaction.
+function exportPage(csvFor: (start: string, url: string) => string | null): {
+	ends: string[];
+	page: Page;
+	starts: string[];
+} {
+	const ends: string[] = [];
+	const starts: string[] = [];
+	const listeners = new Map<string, Set<(arg: unknown) => void>>();
+	const values = { end: "", start: "" };
+	let active: "end" | "start" | null = null;
+	let url = "";
+	const submit = (): void => {
+		starts.push(values.start);
+		ends.push(values.end);
+		const csv = csvFor(values.start, url);
+		if (csv === null) {
+			return;
+		}
+		const response = {
+			body: async () => Buffer.from(csv),
+			headers: () => ({
+				"content-disposition": 'attachment; filename="export.csv"',
+				"content-type": "text/csv",
+			}),
+			request: () => ({ method: () => "GET" }),
+			status: () => 200,
+			url: () => "https://www.usaa.com/export.csv",
+		};
+		for (const [event, arg] of [
+			["response", response],
+			["download", {}],
+		] as const) {
+			for (const listener of listeners.get(event) ?? []) {
+				listener(arg);
+			}
+		}
+	};
+	const locator = (selector: string): Record<string, unknown> => {
+		const field = /fromDate|startDate/.test(selector)
+			? "start"
+			: selector.includes("endDate")
+				? "end"
+				: null;
+		const isError = /errorMessage|no transactions/.test(selector);
+		const absent = selector.includes("selectionType");
+		const self: Record<string, unknown> = {
+			click: async () => {
+				if (selector.includes('type="submit"')) {
+					submit();
+				} else if (field) {
+					active = field;
+				}
+			},
+			count: async () => (absent ? 0 : 1),
+			filter: () => self,
+			first: () => self,
+			innerHTML: async () => "",
+			isEditable: async () => true,
+			isEnabled: async () => true,
+			isVisible: async () => true,
+			locator: (child: string) => locator(child),
+			pressSequentially: async (text: string) => {
+				if (field) {
+					values[field] += text;
+				}
+			},
+			textContent: async () => (isError ? "Please try again later" : null),
+			waitFor: async ({ state }: { state: string }) => {
+				const refused = isError && csvFor(values.start, url) === null;
+				if (state === "visible" && (absent || (isError && !refused))) {
+					throw new Error("not shown");
+				}
+			},
+		};
+		return self;
+	};
+	const page = {
+		context: () => ({
+			newCDPSession: () => Promise.reject(new Error("no CDP in a fixture")),
+		}),
+		evaluate: async () => null,
+		goto: async (next: string) => {
+			url = next;
+			return null;
+		},
+		keyboard: {
+			press: async () => {
+				if (active) {
+					values[active] = "";
+				}
+			},
+		},
+		locator,
+		off: (event: string, fn: (arg: unknown) => void) =>
+			listeners.get(event)?.delete(fn),
+		on: (event: string, fn: (arg: unknown) => void) =>
+			listeners.set(event, (listeners.get(event) ?? new Set()).add(fn)),
+		url: () => url,
+	};
+	return { ends, page: page as unknown as Page, starts };
+}
+
+
+type Row = { account: string; date: string; description: string; amount: number; balance: number };
+type Step = { mutation?: number | undefined; fault?: "account" | "row" | "stop" | undefined; refresh?: boolean | undefined };
+const day = (i: number) => `2026-08-${String(i).padStart(2, "0")}`;
+function random(seed: number) {
+	let state = seed >>> 0;
+	return (n: number) => {
+		state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+		return state % n;
+	};
+}
+function csv(source: Row[], start: string, url: string, step: Step): string {
+	const id = fixtures.find(id => url.includes(id));
+	assert.ok(id, "only fictional accounts may be requested");
+	const selected = source.filter(row => row.account === id);
+	const head = "Date,Description,Original Description,Category,Amount,Status,Balance";
+	if (id === fixtures[1] && step.fault === "account")
+		return head + "\ninvalid\n";
+	const startDate = /^\d\d\/\d\d\/\d{4}$/.test(start) ?
+		`${start.slice(6)}-${start.slice(0, 2)}-${start.slice(3, 5)}` : "";
+	const lines = selected.filter(row => !startDate || row.date >= startDate).map((row, i) =>
+		step.fault === "row" && id === fixtures[0] && i === 0 ? "unreadable" :
+			[row.date, row.description, row.description, "Fixture", (row.amount / 100).toFixed(2), "Posted",
+				(row.balance / 100).toFixed(2)].join(","));
+	return [head, ...lines].join("\n") + "\n";
+}
+
+async function journey(host: Host, steps: readonly Step[]) {
+	const source: Row[] = fixtures.flatMap(account => Array.from({ length: 3 }, (_, i) => ({
+		account, date: day(12 + i), description: `Invented ${i}`, amount: -100 * (i + 1), balance: 1000,
+	})));
+	// Exactly equal purchases are distinct occurrences, not duplicate IDs.
+	source.push({ ...source[0]! });
+	const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+	const stored = new Map<string, RecordData>();
+	for (const [index, step] of steps.entries()) {
+		if (step.mutation !== undefined) {
+			const id = step.mutation;
+			source.push({ account: fixtures[0]!, date: day(15 + id), description: `New ${id}`, amount: -200, balance: 900 },
+				{ account: fixtures[1]!, date: day(10 + id), description: `Late ${id}`, amount: -300, balance: 1100 });
+			source[(id % 2) + 1]!.balance += 100;
+		}
+		const { page } = exportPage((start, url) => csv(source, start, url, step));
+		let emits = 0;
+		const run = await runOnce({
+			host, manifest: MANIFEST, streams: [STREAM], validateRecord, timeRangeFieldFor,
+			collect: async ctx => {
+				const cursor = openTransactionFingerprintCursor(ctx.state, {});
+				const deps = {
+					emit: ctx.emit,
+					emitRecord: async (stream: string, data: RecordData) => {
+						if (step.fault === "stop" && ++emits === 3)
+							throw new Error("Synthetic interruption");
+						await ctx.emitRecord(stream, data);
+					},
+				} as unknown as EmitDeps;
+				const position = await runTransactionsStream(
+					deps, {} as BrowserContext, page,
+					async () => { throw new Error("Unexpected fixture interaction"); },
+					accounts, ctx.state, ctx.requested,
+					{ sessionDeadMidRun: false, sessionRepairAttempted: false }, cursor,
+				);
+				await ctx.emit({ type: "STATE", stream: STREAM, cursor: { ...position, fingerprints: cursor.toState() } });
+			},
+		}, kept, step.refresh);
+		const decision = host.decide(run);
+		const previous = new Set(stored.keys());
+		if (decision.rows && decision.replaced.includes(STREAM)) stored.clear();
+		const emitted = new Set<string>();
+		for (const message of run.messages) {
+			if (message.type === "RECORD" && message.stream === STREAM && decision.rows) {
+				const id = String(message.key);
+				assert.ok(!emitted.has(id), "no duplicate transaction key within a sync");
+				emitted.add(id);
+				assert.notEqual(message.op, "delete");
+				stored.set(id, message.data);
+			}
+			if (message.type === "STATE" && decision.positions.includes(message.stream))
+				kept.positions[message.stream] = message.cursor;
+			if (message.type === "DETAIL_GAP_RECOVERED") kept.gaps.delete(message.gap_id);
+			if (message.type === "DETAIL_GAP" && (message as { retryable?: boolean }).retryable !== false) {
+				const id = JSON.stringify([message.stream, message.record_key]);
+				kept.gaps.set(id, { ...message, gap_id: id } as DetailGapStartEntry);
+			}
+		}
+		for (const id of previous) assert.ok(stored.has(id), "retain previously accepted rows");
+		if (index === steps.length - 1) {
+			assert.equal(run.done.status, "succeeded", run.error ?? "");
+			const actual = [...stored.values()].map(row => JSON.stringify([
+				row.account_id, row.date, row.original_description, row.amount, row.balance_after_cents,
+			])).sort();
+			const expected = source.map(row => JSON.stringify([
+				row.account, row.date, row.description, row.amount, row.balance,
+			])).sort();
+			assert.deepEqual(actual, expected, "all invented purchases with latest balance, preserving multiplicity");
+		}
+	}
+}
+function stepsFor(seed: number): Step[] {
+	const rng = random(seed);
+	const faults: NonNullable<Step["fault"]>[] = ["account", "row", "stop"];
+	const steps: Step[] = [];
+	for (let i = 0; i < 3; i++) steps.push({
+		mutation: i + 1, fault: faults.splice(rng(faults.length), 1)[0], refresh: Boolean(rng(2)),
+	});
+	if (rng(2)) steps.push({ mutation: 4 });
+	return [...steps, {}, {}];
+}
+async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
+	const prefix = steps.slice(0, -2);
+	const candidates = Array.from({ length: 1 << prefix.length }, (_, bits) =>
+		prefix.filter((_, i) => bits & (1 << i))).sort((a, b) => a.length - b.length);
+	for (const candidate of candidates) {
+		const trial = [...candidate, {}, {}];
+		try { await journey(host, trial); } catch { return trial; }
+	}
+	return steps;
+}
+after(skipPoliteDelays());
+test("201 seeded fictional USAA CSV journeys through three host storage policies", { timeout: 60_000 }, async () => {
+	assert.equal(timeRangeFieldFor(STREAM), null);
+	mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-08-20T12:00Z") });
+	try {
+		for (let i = 0; i < 201; i++) {
+			const seed = 0x735000 + i;
+			const host = HOSTS[i % HOSTS.length]!;
+			const steps = stepsFor(seed);
+			try { await journey(host, steps); }
+			catch (error) {
+				const minimal = await shortest(host, steps);
+				assert.fail(`seed ${seed} ${host.name}: ${String(error)}; shortest failing sync series ${JSON.stringify(minimal)}`);
+			}
+		}
+	} finally { mock.timers.reset(); }
+});

@@ -491,7 +491,7 @@ test("a full run reads every stream through read methods only and follows the pr
 });
 
 /** A chat of `count` events (seq 1..count) served newest first, paged by before_seq like the app. */
-function pagedHistory(count: number) {
+function pagedHistory(count: number, revision = 31) {
 	const template = (fixture("history").chat_events as Json[])[0] ?? {};
 	const all = Array.from({ length: count }, (_, i) => ({
 		...template,
@@ -507,7 +507,7 @@ function pagedHistory(count: number) {
 			channel: "all",
 			chat_events: page,
 			has_more: older.length > page.length,
-			transcript_revision: 31,
+			transcript_revision: revision,
 		};
 	};
 }
@@ -2141,8 +2141,8 @@ test("finding 7: a pending gap that is read completely is reported recovered", a
 	assert.ok((recovered[0]?.index ?? -1) > lastSideMessage);
 });
 
-test("finding 9: a rate limit or outage stops the chat walk instead of gapping every chat", async () => {
-	for (const code of ["rate_limited", "server_error", "timeout", "rpc_error"]) {
+test("finding 9: a rate limit, timeout or unclassified error stops the chat walk", async () => {
+	for (const code of ["rate_limited", "timeout", "rpc_error"]) {
 		const { gateway, calls } = fakeGateway({
 			"chat.history": () => {
 				throw new MuseRpcError(code, `muse_rpc_failed: chat.history ${code}`);
@@ -3477,6 +3477,7 @@ test("resume: goals budget stop checkpoints, next run re-reads head and drains",
 		["goal_new", "goal_b", "goal_t", "goal_done"],
 	);
 	assert.equal(second.states("goals")[0]?.resume, undefined);
+	assert.equal(second.of("DETAIL_COVERAGE", "goals").length, 0);
 });
 
 test("a capped library defers until a complete current walk can be verified", async () => {
@@ -3638,6 +3639,7 @@ test("resume: sessions budget stop checkpoints, next run re-reads head and drain
 		[fresh.session_id, SIDE_CHAT],
 	);
 	assert.equal(second.states("conversations")[0]?.resume, undefined);
+	assert.equal(second.of("DETAIL_COVERAGE", "conversations").length, 0);
 });
 
 test("resume: history budget stop checkpoints, next run re-reads head and drains", async () => {
@@ -3675,6 +3677,7 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 		boundary_id: "m-71",
 		head_id: "m-120",
 		head_seq: 120,
+		transcript_revision: 31,
 	});
 	// More than two pages arrive at the head between runs.
 	side = pagedHistory(240);
@@ -3703,6 +3706,38 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 	assert.equal(third.states("conversations")[0]?.history_resume, undefined);
 });
 
+test("resume: a long chat that changes before every sync still reaches its first message", async () => {
+	let side = pagedHistory(240, 1);
+	const { gateway } = fakeGateway({
+		"chat.history": (p) =>
+			p.session_id === SIDE_CHAT ? side(p) : historyFor(String(p.session_id)),
+	});
+	const copied = new Set<string>();
+	let state: Json = {};
+	const sync = async (history: number) => {
+		const h = harness({ streams: ["conversations", "messages"], state });
+		await collectMuseWith(h.ctx, gateway, { history });
+		const sent = h.records("messages").filter((r) => r.session_id === SIDE_CHAT);
+		for (const r of sent) copied.add(String(r.id));
+		state = { conversations: h.states("conversations")[0] };
+		return sent.length;
+	};
+	const cursor = () => state.conversations as Json;
+	const mark = () => (cursor().chats as Json)[SIDE_CHAT] as Json | undefined;
+	for (let i = 0; i < 4; i++) {
+		side = pagedHistory(240 + 5 * i, 1 + i);
+		await sync(2);
+	}
+	assert.equal(copied.size, 255);
+	assert.equal(cursor().history_resume, undefined);
+	// A message copied in the first sync may have changed since. The mark is the
+	// revision of that first sync, so the whole chat is read once more.
+	assert.equal(mark()?.transcript_revision, 1);
+	assert.equal(await sync(10), 255);
+	assert.equal(mark()?.transcript_revision, 4);
+	assert.equal(await sync(10), 0);
+});
+
 test("resume: an old history cursor without a head anchor replays rather than skipping a middle page", async () => {
 	const side = pagedHistory(240);
 	const { gateway } = fakeGateway({
@@ -3722,4 +3757,48 @@ test("resume: an old history cursor without a head anchor replays rather than sk
 		.map((r) => String(r.id));
 	assert.equal(new Set(ids).size, 240);
 	assert.equal(h.states("conversations")[0]?.history_resume, undefined);
+});
+
+test("recovery alone retains the saved conversations list boundary", async () => {
+	const { gateway } = fakeGateway();
+	const resume = { active: { cursor: "fixture-next", boundary_id: "fixture-chat" } };
+	const h = harness({
+		recoveryOnly: true,
+		state: { conversations: {
+			version: 3, chats: {}, resume,
+			history_resume: { [SIDE_CHAT]: { cursor: 1, boundary_id: "fixture-message" } },
+		} },
+		detailGaps: [{
+			gap_id: "g1", status: "pending", stream: "messages",
+			record_key: SIDE_CHAT,
+			detail_locator: { kind: "muse.chat_history", chat_id: SIDE_CHAT },
+		}],
+	});
+	await collectMuseWith(h.ctx, gateway);
+	assert.deepEqual(h.states("conversations")[0]?.resume, resume);
+	assert.equal(h.states("conversations")[0]?.history_resume, undefined);
+});
+
+test("a failed per-chat revision probe leaves only that chat owed", async () => {
+	const marks = {
+		[SIDE_CHAT]: { updated_at_ms: 1792610689000, transcript_revision: 31 },
+		[MAIN_CHAT]: { updated_at_ms: 1792612428000, transcript_revision: 31 },
+	};
+	const { gateway } = fakeGateway({
+		"chat.history": (p) => {
+			if (p.session_id === SIDE_CHAT)
+				throw new MuseRpcError("server_error", "fixture revision unavailable");
+			const h = historyFor(String(p.session_id));
+			h.transcript_revision = 32;
+			return h;
+		},
+	});
+	const h = harness({
+		streams: ["conversations", "messages"],
+		state: { conversations: { version: 3, chats: marks } },
+	});
+	await collectMuseWith(h.ctx, gateway);
+	assert.deepEqual(h.of("DETAIL_COVERAGE", "messages")[0]?.m.gap_keys, [SIDE_CHAT]);
+	assert.ok(h.records("messages").some((r) => r.session_id === MAIN_CHAT));
+	assert.deepEqual(h.failures, []);
 });

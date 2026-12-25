@@ -118,6 +118,23 @@ const A = "111-1111111-1111111";
 const B = "222-2222222-2222222";
 const C = "333-3333333-3333333";
 
+test("known order values are bound to their saved fingerprint and expire", () => {
+	const now = Date.parse("2026-12-01T12:00:00Z");
+	const values = connector.recentConfirmedOrders({
+		confirmed_order_values: {
+			"fixture-current": { fingerprint: "current", order_date: "2026-11-15", item_count: 4, total_cents: 1234 },
+			"fixture-old": { fingerprint: "old", order_date: "2026-08-01", item_count: 2, total_cents: null },
+			"fixture-invalid": { fingerprint: "invalid", order_date: "2026-11-15", item_count: -1, total_cents: null },
+		},
+	}, now);
+	assert.deepEqual(Object.keys(values), ["fixture-current"]);
+	assert.deepEqual(connector.matchingConfirmedOrder(values, "fixture-current", "current"), {
+		fingerprint: "current", order_date: "2026-11-15", item_count: 4, total_cents: 1234,
+	});
+	assert.equal(connector.matchingConfirmedOrder(values, "fixture-current", "different"), undefined);
+	assert.equal(connector.matchingConfirmedOrder(values, "fixture-current", undefined), undefined);
+});
+
 test("an integer-quantity in-store row is one search row, not three", () => {
 	const { items } = parsers.parseOrderDetailDom(INTEGER_QTY_FIXTURE);
 	assert.equal(items.length, 3);
@@ -366,4 +383,23 @@ test("a signed-out order page still fails the run", async () => {
 		}),
 		/blocked or signed out/,
 	);
+});
+
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+
+test("a legacy order proves an earlier status only by an exact full fingerprint", () => {
+	const current = {
+		id: A, order_date: "2026-12-01", order_url: stub(A, 3).orderUrl,
+		status: "Delivered", item_count: 3, total_cents: null,
+	};
+	const old = { ...current, status: "On its way", item_count: 5 };
+	const fingerprint = recordFingerprint(old);
+	assert.deepEqual(connector.legacyOrderObservation(current, fingerprint, 5), {
+		fingerprint, order_date: current.order_date, status: "On its way",
+		item_count: null, total_cents: null,
+	});
+	assert.equal(connector.legacyOrderObservation(current, fingerprint, 9), undefined,
+		"unknown legacy details must not be reconstructed from a non-matching hash");
+	assert.equal(connector.legacyOrderObservation({ ...current, order_date: "2026-12-02" }, fingerprint, 5), undefined);
+	assert.equal(validateRecord("orders", { ...current, item_count: null }).ok, true);
 });

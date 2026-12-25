@@ -19,6 +19,9 @@ import { validateRecord } from "./schemas.ts";
 
 const STREAMS = ["books", "highlights"] as const;
 const CURSOR_SKEW_MS = 5 * 60 * 1000;
+// updatedAfter is strict. Re-read the saved boundary second, even when a
+// second update at that time becomes visible only after the previous export.
+const CURSOR_BOUNDARY_REPLAY_MS = 1000;
 
 type ReadPage = ReturnType<typeof createExportReader>;
 type ReadwiseContext = Pick<
@@ -65,7 +68,8 @@ export async function collectReadwise(
 	const updatedAfter =
 		ctx.collectionMode === "full_refresh" || !Number.isFinite(earliest)
 			? null
-			: new Date(earliest).toISOString();
+			: new Date(Math.max(earliest - CURSOR_BOUNDARY_REPLAY_MS, -8.64e15))
+					.toISOString();
 	const seen = new Set<string>();
 	let cursor: string | null = null;
 	const counts = {

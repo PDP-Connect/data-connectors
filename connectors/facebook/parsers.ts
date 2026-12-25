@@ -1514,19 +1514,19 @@ function pathsIntersect(
 }
 
 /**
- * How many items of this connection a GraphQL error made unreadable. An
+ * The items (by position) of this connection that a GraphQL error made unreadable. An
  * error points at the field it nulled: `…<key>.edges.<i>.node.<field…>`. The
  * item counts when the error nulled the item itself or a field the record is
  * built from (`readPaths`); errors on fields the connector never reads (the
  * live activity log reports some on `privacy_scope`) do not.
  */
-export function erroredItemCount(
+export function erroredItems(
 	errors: readonly GraphqlErrorInfo[],
 	connection: FoundConnection,
 	readPaths: readonly (readonly string[])[],
 	/** Items the run will not read at all (left out by the grant's resources). */
 	ignore: (index: number) => boolean = () => false,
-): number {
+): Set<number> {
 	const items = new Set<number>();
 	// The error must point inside this very list: its path starts with the
 	// list's full path, list positions included, then `edges.<i>`.
@@ -1544,7 +1544,7 @@ export function erroredItemCount(
 		)
 			if (!ignore(index)) items.add(index);
 	}
-	return items.size;
+	return items;
 }
 
 function startsWithSegments(

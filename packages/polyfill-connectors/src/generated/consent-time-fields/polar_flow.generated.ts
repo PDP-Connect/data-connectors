@@ -23,3 +23,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		training_sessions: { field: "start_date", format: "date" },
 	},
 };
+
+export const STREAM_PARENTS: Readonly<
+	Record<string, Readonly<Record<string, readonly string[]>>>
+> = {};

@@ -1,0 +1,105 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import type { ValidateRecord } from "@pdpp/connector-protocol/connector-runtime-protocol";
+import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { trackReplacements } from "../../packages/polyfill-connectors/src/replace-records.ts";
+import type { PhotoRecordOut } from "./types.ts";
+
+export type PhotoReplacementState = Record<string, [string, string[]]>;
+
+const PHOTO_ID = /^[0-9a-f]{24}$/;
+const isId = (id: unknown): id is string =>
+	typeof id === "string" && PHOTO_ID.test(id);
+
+/** Only ids and the old record's consent date belong in this cursor. */
+function readPairs(value: unknown): Map<string, [string, string[]]> {
+	const pairs = new Map<string, [string, string[]]>();
+	if (!value || typeof value !== "object" || Array.isArray(value)) return pairs;
+	for (const [id, pair] of Object.entries(value)) {
+		if (
+			isId(id) &&
+			Array.isArray(pair) &&
+			pair.length === 2 &&
+			typeof pair[0] === "string" &&
+			/^\d{4}-\d{2}-\d{2}T/.test(pair[0]) &&
+			Number.isFinite(Date.parse(pair[0])) &&
+			Array.isArray(pair[1]) &&
+			pair[1].length > 0 &&
+			pair[1].every(isId)
+		) {
+			pairs.set(id, [
+				new Date(pair[0]).toISOString(),
+				[...new Set<string>(pair[1])],
+			]);
+		}
+	}
+	return pairs;
+}
+
+export function trackPhotoReplacements(
+	run: {
+		emitRecord: CollectContext["emitRecord"];
+		isRecordSelected?: CollectContext["isRecordSelected"] | undefined;
+	},
+	validateRecord: ValidateRecord,
+	saved: unknown,
+) {
+	const pending = readPairs(saved);
+	const awaited = new Set([...pending.values()].flatMap(([, by]) => by));
+	const current = new Set<string>();
+	const incomplete = new Set<string>();
+	const replacements = trackReplacements(run, validateRecord, "photos");
+
+	return {
+		async emitRecord(record: PhotoRecordOut, formerId?: string) {
+			const data = { ...record };
+			current.add(record.id);
+			if (formerId !== undefined && formerId !== record.id && isId(formerId)) {
+				const prior = pending.get(formerId);
+				pending.set(formerId, [
+					prior?.[0] ?? record.file_modified_at,
+					[...new Set([...(prior?.[1] ?? []), record.id])],
+				]);
+				awaited.add(record.id);
+			}
+
+			// A replacement with a refused shape is already represented by its
+			// owed pair. Don't emit a retryable stream skip that discards it.
+			if (awaited.has(record.id) && !validateRecord("photos", data).ok) {
+				incomplete.add(record.id);
+				return;
+			}
+			if (record.hydration_status !== "hydrated" || record.blob_ref === null) {
+				// Metadata still goes out as before, but missing original bytes
+				// are not a replacement. A later failed duplicate must not let
+				// an earlier successful emit authorize deletion.
+				incomplete.add(record.id);
+				await run.emitRecord("photos", data);
+				return;
+			}
+			await replacements.emitRecord(data);
+		},
+
+		async finish(): Promise<PhotoReplacementState> {
+			// Only after the entire input scan: a later file may still need an
+			// old id, or another new id may belong to that same old record.
+			for (const [id, [date, by]] of pending) {
+				if (current.has(id)) {
+					pending.delete(id);
+					continue;
+				}
+				if (by.some((next) => incomplete.has(next))) continue;
+				if (
+					await replacements.replace(
+						{ id, file_modified_at: date, deleted: true },
+						by,
+					)
+				) {
+					pending.delete(id);
+				}
+			}
+			return Object.fromEntries(pending);
+		},
+	};
+}
