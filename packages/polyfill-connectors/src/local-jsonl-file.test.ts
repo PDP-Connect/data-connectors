@@ -45,10 +45,9 @@ async function putCompressed(path: string, text: string): Promise<void> {
 }
 
 const numbered = (from: number, to: number): string =>
-	Array.from(
-		{ length: to - from },
-		(_, i) => `${JSON.stringify({ n: from + i, text: "x".repeat(i % 90) })}\n`,
-	).join("");
+	Array.from({ length: to - from }, (_, i) => from + i)
+		.map((n) => `${JSON.stringify({ n, text: "x".repeat(n % 90) })}\n`)
+		.join("");
 
 async function scan(
 	path: string,

@@ -103,7 +103,7 @@ class CompressedJsonlFile implements LocalJsonlFile {
 	readonly #path: string;
 	readonly #plainBytes: number;
 	#chunks: AsyncGenerator<Buffer> | undefined;
-	#rest = Buffer.alloc(0);
+	#rest: Buffer = Buffer.alloc(0);
 	#position = 0;
 
 	constructor(
