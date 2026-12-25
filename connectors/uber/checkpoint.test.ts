@@ -64,13 +64,13 @@ test("Uber commits a partial page's starting position and replays that page on t
 		[
 			[
 				"trips",
-				"trips_run_budget_reached",
+				"trips_run_budget_deferred",
 				{ action: "retry_by_runtime", retryable: true },
 			],
 		],
 	);
 	const coverage = first.messages.find((m) => m.type === "DETAIL_COVERAGE");
-	assert.equal(coverage?.considered, 3);
+	assert.equal(coverage?.considered, 2);
 	assert.equal(coverage?.covered, 2);
 	assert.equal(first.result.done?.status, "succeeded");
 	assert.deepEqual(
