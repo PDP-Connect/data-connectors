@@ -123,6 +123,42 @@ test("listConnectionsPage surfaces PersonMetadata.deleted as a tombstone", async
 	assert.equal(page.people[0]?.deleted, true);
 });
 
+test("listConnectionsPage knows an expired token by its reason, not by HTTP 400", async () => {
+	const refusal = (status: string, reason: string) =>
+		jsonResponse(
+			{
+				error: {
+					code: 400,
+					message: `Sync token is expired. Clear local cache and retry call without the sync token. ${"x".repeat(500)}`,
+					status,
+					details: [
+						{
+							"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+							reason,
+							domain: "people.googleapis.com",
+						},
+					],
+				},
+			},
+			{ status: 400 },
+		);
+	const client = new GooglePeopleClient({
+		accessToken: "token",
+		fetch: makeFetch([
+			refusal("FAILED_PRECONDITION", "EXPIRED_SYNC_TOKEN"),
+			refusal("INVALID_ARGUMENT", "INVALID_SYNC_TOKEN"),
+		]).fetch,
+	});
+	await assert.rejects(
+		() => client.listConnectionsPage({ syncToken: "old" }),
+		PeopleSyncTokenExpiredError,
+	);
+	await assert.rejects(
+		() => client.listConnectionsPage({ syncToken: "malformed" }),
+		PeopleApiError,
+	);
+});
+
 test("listConnectionsPage throws PeopleSyncTokenExpiredError on HTTP 410", async () => {
 	const transport = makeFetch([
 		jsonResponse({ error: { message: "invalid sync token" } }, { status: 410 }),

@@ -586,7 +586,7 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 		progressMessages.map((message) => ({ type: "PROGRESS", message })),
 	);
 	assert.deepEqual(diagnostics, [
-		'[google_contacts-diagnostic] sync_token_rejected {"action":"full_resync","http_status":410,"stream":"people"}',
+		'[google_contacts-diagnostic] sync_token_rejected {"action":"full_resync","stream":"people"}',
 	]);
 });
 

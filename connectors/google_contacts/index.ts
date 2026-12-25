@@ -17,12 +17,11 @@
  * Incremental mechanism: `syncToken` (the real, LIVE People API mechanism —
  * NOT the dead Contacts API v3's `updated-min`). Deletion is in-band via
  * `PersonMetadata.deleted: true`. Google documents sync tokens as expiring 7
- * days after the full sync that produced them, so this connector tracks the
- * token's age explicitly and forces a full resync BEFORE that boundary,
- * defense-in-depth alongside the reactive HTTP 410 handler (Calendar's
- * syncToken expiry is unconfirmed to have the same fixed window, so it relies
- * on 410 alone; Contacts' 7-day window is confirmed, so a proactive check is
- * warranted here) — mirroring YNAB's existing incremental-fallback shape.
+ * days after the full sync that produced them. A full sync never names a
+ * deleted contact, so from the sixth day on this connector first takes the
+ * deletions with the token and then reads everything again, which starts a new
+ * seven days. If Google no longer accepts the token (`EXPIRED_SYNC_TOKEN`, or
+ * HTTP 410), it reads everything and deletes nothing.
  *
  * State shape:
  *   {
@@ -366,7 +365,6 @@ async function syncPeopleWithFallback(args: {
 		}
 		connectorDiagnostic("google_contacts", "sync_token_rejected", {
 			action: "full_resync",
-			http_status: 410,
 			stream: "people",
 		});
 		await ctx.progress(
