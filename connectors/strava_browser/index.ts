@@ -39,6 +39,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	activityGearId,
@@ -1220,6 +1221,21 @@ export async function collectStravaBrowser(
 	].filter((id) => !completedDetails.has(id) && !unavailable.has(id));
 
 	const unreadableMessage = `${unreadable} ${unreadable === 1 ? "activity" : "activities"} in the Strava list had no usable id, start time or local start day.`;
+	// The position sent below still lists what is owed here. Without this, the app
+	// drops that position, and the next run starts again from the one before it.
+	const stillListed = positionKnown
+		? {
+				continuation: {
+					boundary: "activities",
+					considered: listed.length + 1,
+					covered: listed.length,
+					owner: "runtime" as const,
+					remaining: true as const,
+					slice_start: 0,
+					slice_end: listed.length,
+				},
+			}
+		: {};
 	// Details a later run will fetch come first: only that skip keeps the saved
 	// position on every host.
 	if (failure || (unreadable > 0 && pendingIds.length === 0 && !walkOwed)) {
@@ -1250,6 +1266,7 @@ export async function collectStravaBrowser(
 						}
 					: {}),
 			},
+			...stillListed,
 		});
 	} else if (
 		maxDetails > 0 &&
@@ -1271,30 +1288,56 @@ export async function collectStravaBrowser(
 				: []),
 			...(unreadable > 0 ? [unreadableMessage] : []),
 		];
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: ACTIVITIES_STREAM,
-			reason:
-				pendingIds.length > 0
-					? "strava_browser_details_deferred"
-					: walkOwed
-						? "strava_browser_list_deferred"
-						: "records_unreadable",
-			...(deferred
-				? { recovery_hint: { action: "retry_by_runtime", retryable: true } }
+		const owedReason =
+			pendingIds.length > 0
+				? "strava_browser_details_deferred"
+				: "strava_browser_list_deferred";
+		const diagnostics = {
+			...(unreadable > 0 ? { unreadable } : {}),
+			details_pending: pendingIds.length,
+			details_unavailable: unavailable.size,
+			...(newlyUnavailable > 0
+				? { details_newly_unavailable: newlyUnavailable }
 				: {}),
-			message: deferred
-				? owedMessages.join(" ")
-				: "Some Strava activity details could not be collected.",
-			diagnostics: {
-				...(unreadable > 0 ? { unreadable } : {}),
-				details_pending: pendingIds.length,
-				details_unavailable: unavailable.size,
-				...(newlyUnavailable > 0
-					? { details_newly_unavailable: newlyUnavailable }
-					: {}),
-			},
-		});
+		};
+		// Nothing failed: only this run's own page or detail limit left work.
+		const stoppedAtOwnLimit =
+			deferred &&
+			positionKnown &&
+			!interrupted &&
+			unreadable === 0 &&
+			detailsDeferred === 0 &&
+			unavailable.size === 0;
+		await ctx.emit(
+			stoppedAtOwnLimit
+				? moreToCome({
+						stream: ACTIVITIES_STREAM,
+						reason: owedReason,
+						message: owedMessages.join(" "),
+						boundary: "activities",
+						positionSaved: true,
+						read: listed.length,
+						diagnostics,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream: ACTIVITIES_STREAM,
+						reason: deferred ? owedReason : "records_unreadable",
+						...(deferred
+							? {
+									recovery_hint: {
+										action: "retry_by_runtime",
+										retryable: true,
+									},
+								}
+							: {}),
+						message: deferred
+							? owedMessages.join(" ")
+							: "Some Strava activity details could not be collected.",
+						diagnostics,
+						...stillListed,
+					},
+		);
 	}
 
 	if (unplaced > 0) {

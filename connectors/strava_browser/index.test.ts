@@ -13,6 +13,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	collectStravaBrowser,
@@ -263,8 +264,8 @@ function harness(
 	};
 	const of = (stream: string) =>
 		records.filter((r) => r.stream === stream).map((r) => r.data);
-	const cursor = () =>
-		(messages.find((m) => m.type === "STATE") as { cursor: unknown }).cursor;
+	/** The position the desktop app keeps after this run. */
+	const cursor = () => savedPosition(messages, "activities", state.activities);
 	const skips = () => messages.filter((m) => m.type === "SKIP_RESULT");
 	return { ctx, messages, of, cursor, skips };
 }
