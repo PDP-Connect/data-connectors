@@ -162,7 +162,10 @@ export interface ClaudeMessagesCursorV1 {
 
 export interface ClaudeSessionsCursorV1 {
 	source_gaps?: Record<string, ClaudeSourceGap>;
+	/** True while `stale_session_ids` is not empty, for versions without it. */
 	session_rebuild_required?: boolean;
+	/** Sessions whose saved summary must be made again from all their files. */
+	stale_session_ids?: string[];
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeSessionFileCursorV1>;
 	file_mtimes: Record<string, number>;

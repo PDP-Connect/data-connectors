@@ -1693,6 +1693,9 @@ async function rereadRecentGroupMessages(
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null,
 	saved: SavedAttachments,
+	includeUnseen: boolean,
+	uploader: BlobUploader | undefined,
+	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
 ): Promise<number> {
 	let resp: GroupMessagesResponse;
 	try {
@@ -1717,6 +1720,23 @@ async function rereadRecentGroupMessages(
 		resp.messages || [],
 		sinceEpochSeconds,
 	);
+	// A message can appear behind the forward cursor after the history walk
+	// finished. Recover unseen rows in this observed window using the same
+	// attachment-aware emitter; an active history walk owns those rows instead.
+	if (includeUnseen) {
+		await emitInScopeGroupMessages(
+			resp.messages || [],
+			groupId,
+			{ before_id: firstNewMessageId },
+			"missing",
+			cursor,
+			uploader,
+			emitAttachmentRecord,
+			emitRecord,
+			sinceEpochSeconds,
+			saved,
+		);
+	}
 	for (const msg of inScope) {
 		if (cursor.priorFingerprint(msg.id) === undefined) {
 			// Never sent: the read of older messages sends it, with its pictures.
@@ -2750,6 +2770,7 @@ async function collectNewGroupMessages(
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null,
 	saved: SavedAttachments,
+	includeUnseen: boolean,
 ): Promise<NewGroupMessages | null> {
 	try {
 		const walk = await collectGroupMessagesForwardFromCursor(
@@ -2773,6 +2794,9 @@ async function collectNewGroupMessages(
 			emitRecord,
 			sinceEpochSeconds,
 			saved,
+			includeUnseen,
+			uploader,
+			emitAttachmentRecord,
 		);
 		return { ...walk, readAgain };
 	} catch (error) {
@@ -2931,6 +2955,7 @@ export async function collectGroupMessages(
 					emitRecord,
 					sinceEpochSeconds,
 					saved,
+					historyLeft[group.id] === undefined,
 				);
 				if (walk === null) {
 					historyLeft[group.id] = withoutPlace(historyLeft[group.id]);

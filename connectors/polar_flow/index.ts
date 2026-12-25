@@ -800,10 +800,12 @@ const readAgainFrom = (
 	return from < cursor.floor ? cursor.floor : from;
 };
 
-/** The days the position says were read: all it has passed but the refused ones. */
+/**
+ * The days the position says were read whole: all it has passed but the owed ones. On an owed day
+ * a record may never have been sent, so its sessions are remembered by id (rememberSessions).
+ */
 function readDays(cursor: DayCursor): Window[] {
 	const { next_day, floor, history_day, history_floor } = cursor;
-	const refused = (cursor.owed ?? []).filter((span) => !span.read);
 	const passed: Window[] = [];
 	if (floor !== undefined && next_day !== undefined && floor < next_day)
 		passed.push({ from: floor, to: addDays(next_day, -1) });
@@ -813,7 +815,7 @@ function readDays(cursor: DayCursor): Window[] {
 		history_floor < history_day
 	)
 		passed.push({ from: history_floor, to: addDays(history_day, -1) });
-	return passed.flatMap((span) => withoutDays(span, refused));
+	return passed.flatMap((span) => withoutDays(span, cursor.owed ?? []));
 }
 
 const holds = (spans: readonly Window[] | undefined, day: string): boolean =>
