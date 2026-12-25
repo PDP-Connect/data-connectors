@@ -444,6 +444,43 @@ test("emitStatementDetailCoverage: gap outcome with no carried hydration remains
 	);
 });
 
+test("emitStatementDetailCoverage: two rows with one id count once, with the outcome of the last row", async () => {
+	const gap = (id: string): StatementDetailOutcome => ({
+		kind: "gap",
+		id,
+		reason: "temporary_unavailable",
+		errorClass: "download_failed",
+	});
+	const { deps, messages } = makeHarness();
+	await emitStatementDetailCoverage(deps, [
+		{ kind: "hydrated", id: "saved-twice" },
+		{ kind: "hydrated", id: "saved-twice" },
+		gap("then-saved"),
+		{ kind: "hydrated", id: "then-saved" },
+		{ kind: "hydrated", id: "then-failed" },
+		gap("then-failed"),
+		gap("failed-twice"),
+		gap("failed-twice"),
+	]);
+
+	const coverage = messages.find((m) => m.type === "DETAIL_COVERAGE");
+	assert.ok(coverage?.type === "DETAIL_COVERAGE");
+	assert.deepEqual(coverage.required_keys, [
+		"saved-twice",
+		"then-saved",
+		"then-failed",
+		"failed-twice",
+	]);
+	assert.deepEqual(coverage.hydrated_keys, ["saved-twice", "then-saved"]);
+	assert.deepEqual(coverage.gap_keys, ["then-failed", "failed-twice"]);
+	assert.equal(coverage.considered, 4);
+	assert.equal(coverage.covered, 2);
+	assert.deepEqual(
+		messages.flatMap((m) => (m.type === "DETAIL_GAP" ? [m.record_key] : [])),
+		["then-failed", "failed-twice"],
+	);
+});
+
 test("emitStatementDetailCoverage: emits nothing when statements are out of scope", async () => {
 	const { deps, messages } = makeHarness({
 		requestedStreams: [{ name: "accounts" }],
