@@ -3237,7 +3237,7 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 	assert.deepEqual(
 		Object.keys(first.states["strava.activities"]).sort(),
 		["list_complete", "requested_since"],
-		"the PageShim checkpoint must not carry known_ids or pending_detail_ids",
+		"the PageShim checkpoint must not carry known_ids, fingerprints or pending_detail_ids",
 	);
 	assert.ok(
 		JSON.stringify(first.states["strava.activities"]).length < 256,
