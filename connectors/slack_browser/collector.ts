@@ -129,6 +129,12 @@ const MAX_OTHER_LIST_PAGES = 500;
 const MAX_INVENTORY_PAGES = 5000;
 /** Slack allows up to 999 per history page; fewer round trips on busy channels. */
 const HISTORY_PAGE_LIMIT = "999";
+/**
+ * While older history is owed, so many pages of the last week are read again for
+ * edits and reactions. They have no place of their own: each run takes the
+ * newest ones, and the owed history keeps its full share.
+ */
+const REFRESH_PAGES = 5;
 const LIST_PAGE_LIMIT = "200";
 const USERS_PAGE_LIMIT = "500";
 const SEARCH_PAGE_COUNT = "100";
@@ -1192,7 +1198,10 @@ async function walkHistory(
 	window: HistoryWindow,
 	fetchedThreads: Set<string>,
 	threadCaps: Map<string, ThreadContinuation[]>,
+	/** For a read of what was read before: fewer pages, and no word at the end. */
+	refreshPages?: number,
 ): Promise<HistoryWalk> {
+	const maxPages = Math.min(refreshPages ?? Infinity, run.pageCaps.history);
 	let cursor = "";
 	let newestTs: string | null = null;
 	let oldestReached: string | null = null;
@@ -1205,7 +1214,7 @@ async function walkHistory(
 	) {
 		return { newestTs: null, stoppedAt: null };
 	}
-	for (let pageNo = 0; pageNo < run.pageCaps.history; pageNo += 1) {
+	for (let pageNo = 0; pageNo < maxPages; pageNo += 1) {
 		const answer = parseAnswer(
 			historySchema,
 			"conversations.history",
@@ -1264,6 +1273,7 @@ async function walkHistory(
 			seenCursors,
 		);
 	}
+	if (refreshPages !== undefined) return { newestTs, stoppedAt: oldestReached };
 	await run.ctx.progress(
 		`${conversationLabel(conversation)}: stopped after ${run.pageCaps.history} pages with more history left; the next run continues from there`,
 		{ stream: "messages" },
@@ -1470,6 +1480,23 @@ async function walkConversation(
 			PAGE_CAP_REASON,
 			true,
 			null,
+		);
+	}
+	if (headReadOldest > headOldest) {
+		await walkHistory(
+			run,
+			team,
+			conversation,
+			{
+				// Late replies are looked for by themselves.
+				activeSince: Infinity,
+				latest: (headReadOldest + 0.000002).toFixed(6),
+				oldest: headOldest,
+				threadsOnly: false,
+			},
+			fetchedThreads,
+			threadCaps,
+			REFRESH_PAGES,
 		);
 	}
 	// The head is read; the older history earlier runs left is read from where

@@ -181,6 +181,24 @@ test("history longer than the page cap resumes next run, and a message that arri
 	);
 });
 
+test("an edit of a recent message arrives while older history is still owed", async () => {
+	const recent = [stamp(M5 + 3 * DAY), stamp(M5 + 4 * DAY)];
+	const store = [...OLD, ...recent].map((ts) => message(ts));
+	const cap = { history: 2 };
+	const first = await runOnce({}, server(() => store), cap);
+	assert.deepEqual(first.ids, [recent[1], recent[0]].map(id));
+
+	Object.assign(store.at(-2) as object, { text: "Edited later" });
+	const second = await runOnce({ messages: first.h.state("messages") }, server(() => store), cap);
+	assert.ok(
+		second.h.of("messages").some((m) => m.id === id(recent[0]) && m.text === "Edited later"),
+	);
+	// The owed history keeps its whole share of pages.
+	assert.ok(second.ids.includes(id(OLD[4])) && second.ids.includes(id(OLD[3])));
+	assert.equal(second.coverage?.covered, 0);
+	assert.ok(second.h.state("messages")?.history_continuations);
+});
+
 test("a temporarily excluded Slack tail is read when the grant widens", async () => {
 	const answer = server(() => OLD.map((ts) => message(ts)));
 	const first = await runOnce({}, answer, { history: 3 });
