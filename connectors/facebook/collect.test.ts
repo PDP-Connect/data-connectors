@@ -165,11 +165,11 @@ function harness(args: {
 				watch(message);
 				h.emitted.push({ type: message.type, message });
 			},
+			emittedAt: "2026-10-26T00:00:00.000Z",
 			emitRecord: async (stream, data) => {
 				const check = validateRecord(stream, data);
 				assert.equal(check.ok, true, `${stream} record validates`);
 				h.records.push({ stream, data });
-				watch({ type: "RECORD", stream, data } as Parameters<typeof watch>[0]);
 				h.emitted.push({ type: "RECORD", message: { stream } });
 			},
 			progress: async (message) => {
@@ -252,6 +252,20 @@ const FRIENDS_OP: CapturedOperation = {
 	},
 	asbdId: null,
 };
+
+/** The one notice of a list that was read to its end with items it could not read. */
+function assertUnread(h: Harness, stream: string, unread: number): void {
+	assert.deepEqual(h.failures, []);
+	assert.equal(stateFor(h, stream), undefined);
+	const notices = h.emitted
+		.filter((entry) => entry.type === "SKIP_RESULT")
+		.map((entry) => asRecord(entry.message));
+	assert.deepEqual(
+		notices.map((notice) => [notice?.stream, notice?.reason]),
+		[[stream, "shape_check_failed"]],
+	);
+	assert.match(String(notices[0]?.message), new RegExp(`^${unread} item`));
+}
 
 function stateFor(h: Harness, stream: string): unknown {
 	return h.emitted.find(
@@ -356,6 +370,30 @@ describe("collectFacebook", () => {
 			/^facebook_list_not_proven_complete: friends: the list repeated its cursor/,
 		);
 		assert.equal(stateFor(h, "friends"), undefined);
+	});
+
+	it("still fails friends that go on past the page limit, and keeps no place for them", async () => {
+		const page = (n: number): JsonRecord =>
+			friendsPage(n * 1000, { end_cursor: `c${n + 1}`, has_next_page: true });
+		const h = harness({
+			streams: ["friends"],
+			pages: {
+				[ME]: meSnapshot,
+				[FRIENDS_URL]: {
+					landedUrl: FRIENDS_URL,
+					scripts: [preloaded("adp_f", { data: page(0).data })],
+				},
+			},
+			captured: [FRIENDS_OP],
+			replies: [response(page(1)), response(page(2))],
+		});
+		await collectFacebook(h.ctx, h.services, undefined, { friends: 2 });
+		assert.match(
+			h.failures[0]?.message ?? "",
+			/^facebook_list_not_proven_complete: friends: stopped after 2 pages/,
+		);
+		assert.equal(h.records.length, 9);
+		assertNoCompletion(h, "friends");
 	});
 
 	it("does not claim completion when a page lacks page_info", async () => {
@@ -489,77 +527,6 @@ describe("collectFacebook", () => {
 			stream: "reactions",
 			cursor: {},
 		});
-	});
-
-	it("continues a mixed own-post page and reports only the unread own id", async () => {
-		const page = loadFixture(TIMELINE);
-		const units = ((page.data as JsonRecord).node as JsonRecord).timeline_list_feed_units as JsonRecord;
-		const edges = units.edges as JsonRecord[];
-		edges.push({ node: { id: "fixture-unit", post_id: "100099", actors: [{ id: TIMELINE_VIEWER }], creation_time: null } });
-		units.page_info = { end_cursor: null, has_next_page: false };
-		const h = harness({
-			streams: ["posts"], pages: { [ME]: meSnapshot },
-			moduleDocIds: { ProfileCometTimelineFeedRefetchQuery: "9876543210123" },
-			replies: [response(page)],
-		});
-		const debts: string[] = [];
-		h.ctx.itemNotRead = async item => { debts.push(String(item.recordKey)); };
-		await collectFacebook(h.ctx, h.services);
-		assert.deepEqual(h.failures, []);
-		assert.deepEqual(h.records.map(record => record.data.id), ["100011"]);
-		assert.deepEqual(debts, ["100099"]);
-		assert.deepEqual(stateFor(h, "posts"), {
-			type: "STATE", stream: "posts",
-			cursor: { incomplete: true, round_ended: true, unread_in_walk: 1 },
-		});
-	});
-
-	for (const kind of ["comment", "reaction"] as const) {
-		it(`continues a mixed ${kind} page with one unread item`, async () => {
-			const page = loadFixture(ACTIVITY);
-			const connection = ((page.data as JsonRecord).node as JsonRecord).activity_log_stories as JsonRecord;
-			const edges = connection.edges as JsonRecord[];
-			for (const [i, edge] of edges.entries()) (edge.node as JsonRecord).id = `fixture-activity-${i}`;
-			(edges[0]?.node as JsonRecord).creation_time = null;
-			connection.page_info = { end_cursor: null, has_next_page: false };
-			const url = activityUrl(TIMELINE_VIEWER, kind);
-			const stream = kind === "comment" ? "comments" : "reactions";
-			const h = harness({
-				streams: [stream], pages: { [ME]: meSnapshot, [url]: { landedUrl: url, scripts: [] } },
-				moduleDocIds: { CometActivityLogStoriesListPaginationQuery: "5555555555" },
-				replies: [response(page)],
-			});
-			const debts: string[] = [];
-			h.ctx.itemNotRead = async item => { debts.push(String(item.recordKey)); };
-			await collectFacebook(h.ctx, h.services);
-			assert.deepEqual(h.failures, []);
-			assert.equal(h.records.length, 2);
-			assert.deepEqual(debts, ["fixture-activity-0"]);
-			assert.deepEqual(stateFor(h, stream), {
-				type: "STATE", stream, cursor: { incomplete: true, round_ended: true, unread_in_walk: 1 },
-			});
-		});
-	}
-
-	it("holds the position when the whole first activity page is unreadable", async () => {
-		const page = loadFixture(ACTIVITY);
-		const connection = ((page.data as JsonRecord).node as JsonRecord).activity_log_stories as JsonRecord;
-		for (const edge of connection.edges as JsonRecord[]) {
-			(edge.node as JsonRecord).creation_time = null;
-		}
-		connection.page_info = { end_cursor: "next", has_next_page: true };
-		const url = activityUrl(TIMELINE_VIEWER, "reaction");
-		const h = harness({
-			streams: ["reactions"], pages: { [ME]: meSnapshot, [url]: { landedUrl: url, scripts: [] } },
-			moduleDocIds: { CometActivityLogStoriesListPaginationQuery: "5555555555" },
-			replies: [response(page)],
-		});
-		const debts: string[] = [];
-		h.ctx.itemNotRead = async item => { debts.push(String(item.recordKey)); };
-		await collectFacebook(h.ctx, h.services);
-		assert.equal(h.failures.length, 1);
-		assert.deepEqual(debts, []);
-		assert.equal(stateFor(h, "reactions"), undefined);
 	});
 
 	it("re-reads old posts every run, so an edit to an old post is collected (finding 2)", async () => {
@@ -867,7 +834,7 @@ describe("main-world evaluation", () => {
 });
 
 describe("review round 1", () => {
-	it("fails the stream instead of nulling text Facebook sent as binary (finding 3)", async () => {
+	it("leaves out an item with text Facebook sent as binary, instead of nulling it (finding 3)", async () => {
 		const page = loadFixture(ACTIVITY);
 		const stories = ((page.data as JsonRecord).node as JsonRecord)
 			.activity_log_stories as JsonRecord;
@@ -888,11 +855,11 @@ describe("review round 1", () => {
 			replies: [response(page)],
 		});
 		await collectFacebook(h.ctx, h.services);
-		assert.match(h.failures[0]?.message ?? "", /^facebook_unsafe_text/);
-		assert.equal(stateFor(h, "comments"), undefined);
+		assertUnread(h, "comments", 1);
+		assert.equal(h.records.length, 2);
 	});
 
-	it("fails the stream when a GraphQL error nulled a field a record is built from (finding 4)", async () => {
+	it("fails the stream when a GraphQL error made its only item unreadable (finding 4)", async () => {
 		const page = loadFixture(TIMELINE);
 		const units = ((page.data as JsonRecord).node as JsonRecord)
 			.timeline_list_feed_units as JsonRecord;
@@ -923,8 +890,9 @@ describe("review round 1", () => {
 		await collectFacebook(h.ctx, h.services);
 		assert.match(
 			h.failures[0]?.message ?? "",
-			/Facebook reported errors on 1 item/,
+			/^facebook_shape_changed: posts: none of 1 item/,
 		);
+		assert.deepEqual(h.records, []);
 		assert.equal(stateFor(h, "posts"), undefined);
 	});
 
@@ -1290,7 +1258,7 @@ describe("review round 2", () => {
 		);
 	});
 
-	it("does not claim complete inventory when a listed group is not a membership (finding 1)", async () => {
+	it("does not call the list complete when a listed group is not a membership (finding 1)", async () => {
 		const scripts = [
 			groupsPage([joinedGroup(1), joinedGroup(2, "CAN_REQUEST")], {
 				end_cursor: null,
@@ -1306,13 +1274,12 @@ describe("review round 2", () => {
 			replies: [],
 		});
 		await collectFacebook(h.ctx, h.services);
-		assert.deepEqual(h.failures, []);
-		assert.equal(h.records.length, 1);
-		assert.ok(!h.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
-		assert.deepEqual(stateFor(h, "groups"), {
-			type: "STATE", stream: "groups",
-			cursor: { incomplete: true, round_ended: true, unread_in_walk: 1 },
-		});
+		assertUnread(h, "groups", 1);
+		assertNoCompletion(h, "groups");
+		assert.deepEqual(
+			h.records.map((record) => record.data.id),
+			["1"],
+		);
 	});
 
 	it("completes an account with no joined groups (finding 2)", async () => {
@@ -1688,10 +1655,7 @@ describe("review round 3", () => {
 			replies: [],
 		});
 		await collectFacebook(h.ctx, h.services);
-		assert.match(
-			h.failures[0]?.message ?? "",
-			/Facebook reported errors on 1 item/,
-		);
+		assertUnread(h, "friends", 1);
 	});
 });
 
@@ -2085,13 +2049,11 @@ describe("read ownership regressions", () => {
 				replies: [],
 			});
 			await collectFacebook(h.ctx, h.services);
-			assert.equal(h.failures.length, 1);
-			assert.match(
-				h.failures[0]?.message ?? "",
-				/Facebook reported errors on 1 item/,
+			assertUnread(h, "reactions", 1);
+			assert.deepEqual(
+				h.records.map((record) => record.data.id),
+				["ownership-activity-1", "ownership-activity-2"],
 			);
-			assert.equal(h.records.length, 0);
-			assertNoCompletion(h, "reactions");
 		});
 	}
 
@@ -2139,301 +2101,6 @@ describe("read ownership regressions", () => {
 		assert.equal(h.records[0]?.data.target_text, null);
 		assert.equal(h.records[1]?.data.target_text, "Healthy target");
 		assert.ok(stateFor(h, "reactions"));
-	});
-});
-
-describe("resumable list walks", () => {
-	const cursorOf = (h: Harness): Record<string, unknown> =>
-		(stateFor(h, "friends") as { cursor: Record<string, unknown> }).cursor;
-	const runFriends = async (args: {
-		budget: number;
-		head?: JsonRecord | undefined;
-		replies: PageGraphqlResult[];
-		state?: Record<string, unknown>;
-		itemDebts?: boolean;
-	}): Promise<Harness> => {
-		const head =
-			args.head ??
-			friendsPage(0, { end_cursor: "cursor-1", has_next_page: true });
-		const h = harness({
-			streams: ["friends"],
-			state: args.state ?? {},
-			pages: {
-				[ME]: meSnapshot,
-				[FRIENDS_URL]: {
-					landedUrl: FRIENDS_URL,
-					scripts: [VIEWER_SCRIPT, preloaded("adp_f", { data: head.data })],
-				},
-			},
-			captured: [FRIENDS_OP],
-			replies: args.replies,
-		});
-		if (args.itemDebts) h.ctx.itemNotRead = async (item) => {
-			h.emitted.push({ type: "ITEM_NOT_READ", message: item });
-		};
-
-		await collectFacebook(h.ctx, h.services, SHORT, args.budget);
-		return h;
-	};
-	/** The usual first page with one new friend at its head. */
-	const headWithNew = (): JsonRecord => {
-		const page = friendsPage(0, {
-			end_cursor: "cursor-1",
-			has_next_page: true,
-		});
-		const items = ((page.data as JsonRecord).node as JsonRecord)
-			.pageItems as JsonRecord;
-		const edges = items.edges as JsonRecord[];
-		const fresh = JSON.parse(JSON.stringify(edges[0])) as JsonRecord;
-		const node = fresh.node as JsonRecord;
-		const inner = node.node as JsonRecord;
-		inner.id = String(Number(inner.id) + 9000);
-		node.id = `${String(node.id)}-9000`;
-		edges.unshift(fresh);
-		return page;
-	};
-
-	for (const stable of [false, true]) {
-		it(`copies 179 of 180 friends across 60 pages with one unread item (stable=${stable})`, async () => {
-			const pages = Array.from({ length: 60 }, (_, i) =>
-				friendsPage(i * 1000, { end_cursor: i === 59 ? null : `page-${i + 1}`, has_next_page: i !== 59 }));
-			const second = pages[1] as JsonRecord;
-			const items = ((second.data as JsonRecord).node as JsonRecord).pageItems as JsonRecord;
-			const edges = items.edges as JsonRecord[];
-			const node = edges[1]?.node as JsonRecord;
-			if (stable) {
-				delete node.title;
-				delete node.actions_renderer;
-			} else {
-				edges[1] = { node: { id: "unreadable-card" } };
-			}
-			const first = await runFriends({
-				budget: 40, head: pages[0], itemDebts: true,
-				replies: pages.slice(1, 40).map((page) => response(page)),
-			});
-			assert.deepEqual(first.failures, []);
-			assert.equal(first.records.length, 119);
-			assert.equal(cursorOf(first).next_cursor, "page-40");
-			assert.equal(cursorOf(first).unread_in_walk, 1);
-			assert.equal(first.emitted.filter((entry) => entry.type === "ITEM_NOT_READ").length, stable ? 1 : 0);
-			const last = await runFriends({
-				budget: 40, head: pages[0], itemDebts: true,
-				state: { friends: cursorOf(first) },
-				replies: pages.slice(40).map((page) => response(page)),
-			});
-			assert.deepEqual(last.failures, []);
-			assert.equal(new Set([...first.records, ...last.records].map((record) => record.data.id)).size, 179);
-			assert.deepEqual(cursorOf(last), { incomplete: true, round_ended: true, unread_in_walk: 1 });
-			assert.ok(!last.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
-			assert.ok(last.progress.some((message) => message.includes("could not be read")));
-			const next = await runFriends({
-				budget: 2, head: pages[0], itemDebts: true,
-				state: { friends: cursorOf(last) },
-				replies: [response(pages[1])],
-			});
-			assert.equal(JSON.parse(next.calls[0]?.variables ?? "{}").cursor, "page-1");
-			assert.equal(cursorOf(next).next_cursor, "page-2");
-		});
-	}
-
-	it("adds the new unread head before the saved anchor, without recounting the old prefix", async () => {
-		const bad = friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true });
-		const pageItems = ((bad.data as JsonRecord).node as JsonRecord).pageItems as JsonRecord;
-		const oldEdges = pageItems.edges as JsonRecord[];
-		oldEdges[1] = { node: { id: "old-unread" } };
-		const first = await runFriends({
-			budget: 2, itemDebts: true, replies: [response(bad)],
-		});
-		assert.equal(cursorOf(first).unread_in_walk, 1);
-		const head = headWithNew();
-		const headItems = ((head.data as JsonRecord).node as JsonRecord).pageItems as JsonRecord;
-		const firstNode = (headItems.edges as JsonRecord[])[0]?.node as JsonRecord;
-		// No name, but still a confirmed friend, so the page is known as the friends list.
-		delete firstNode.title;
-		delete (((firstNode.actions_renderer as JsonRecord).action as JsonRecord).profile_owner as JsonRecord).name;
-		const last = await runFriends({
-			budget: 2, head, itemDebts: true, state: { friends: cursorOf(first) },
-			replies: [response(friendsPage(2000, { end_cursor: null, has_next_page: false }))],
-		});
-		assert.deepEqual(last.failures, []);
-		assert.deepEqual(cursorOf(last), { incomplete: true, round_ended: true, unread_in_walk: 2 });
-		assert.equal(last.records.length, 6);
-		assert.ok(!last.emitted.some(entry => entry.type === "DETAIL_COVERAGE"));
-	});
-
-	it("drains a long list across budget-limited runs, reading a new head item first", async () => {
-		const first = await runFriends({
-			budget: 2,
-			replies: [
-				response(
-					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
-				),
-			],
-		});
-		assert.deepEqual(first.failures, []);
-		assert.equal(first.calls.length, 1);
-		assert.equal(first.records.length, 6);
-		assert.equal(cursorOf(first).incomplete, true);
-		assert.equal(cursorOf(first).next_cursor, "cursor-2");
-		assert.ok(cursorOf(first).newest_id);
-		assert.ok(!first.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
-
-		// A new friend arrives; the head is read first, then the tail resumes.
-		const second = await runFriends({
-			budget: 2,
-			head: headWithNew(),
-			state: { friends: cursorOf(first) },
-			replies: [
-				response(
-					friendsPage(2000, { end_cursor: "cursor-3", has_next_page: true }),
-				),
-			],
-		});
-		assert.deepEqual(second.failures, []);
-		assert.equal(second.calls.length, 1);
-		assert.equal(
-			JSON.parse(second.calls[0]?.variables ?? "{}").cursor,
-			"cursor-2",
-		);
-		assert.equal(cursorOf(second).incomplete, true);
-		assert.equal(cursorOf(second).next_cursor, "cursor-3");
-		assert.notEqual(cursorOf(second).newest_id, cursorOf(first).newest_id);
-
-		const third = await runFriends({
-			budget: 2,
-			head: headWithNew(),
-			state: { friends: cursorOf(second) },
-			replies: [
-				response(friendsPage(3000, { end_cursor: null, has_next_page: false })),
-			],
-		});
-		assert.deepEqual(third.failures, []);
-		assert.equal(
-			JSON.parse(third.calls[0]?.variables ?? "{}").cursor,
-			"cursor-3",
-		);
-		assert.deepEqual(cursorOf(third), {});
-		assert.ok(!third.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
-		const ids = new Set(
-			[...first.records, ...second.records, ...third.records].map(
-				(record) => record.data.id,
-			),
-		);
-		// Every page of the list was copied, including the new head friend.
-		assert.equal(ids.size, 13);
-	});
-
-	it("saves the new contiguous prefix if the old anchor is beyond one budget", async () => {
-		const first = await runFriends({
-			budget: 2,
-			replies: [
-				response(
-					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
-				),
-			],
-		});
-		const head = friendsPage(4000, {
-			end_cursor: "new-1",
-			has_next_page: true,
-		});
-		const second = await runFriends({
-			budget: 2,
-			head,
-			state: { friends: cursorOf(first) },
-			replies: [
-				response(
-					friendsPage(3000, { end_cursor: "new-2", has_next_page: true }),
-				),
-			],
-		});
-		assert.equal(cursorOf(second).next_cursor, "new-2");
-		const skip = second.emitted.find(({ type }) => type === "SKIP_RESULT");
-		// Without a continuation the app would drop the position saved above.
-		assert.ok(asRecord(skip?.message)?.continuation);
-		const third = await runFriends({
-			budget: 2,
-			head,
-			state: { friends: cursorOf(second) },
-			replies: [
-				response(
-					friendsPage(2000, { end_cursor: "new-3", has_next_page: true }),
-				),
-			],
-		});
-		assert.deepEqual(third.failures, []);
-		assert.equal(JSON.parse(third.calls[0]?.variables ?? "{}").cursor, "new-2");
-		assert.equal(cursorOf(third).next_cursor, "new-3");
-		assert.ok(!third.emitted.some(({ type }) => type === "DETAIL_COVERAGE"));
-	});
-
-	it("restarts the tail from the head when Facebook rejects the saved cursor", async () => {
-		const first = await runFriends({
-			budget: 2,
-			replies: [
-				response(
-					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
-				),
-			],
-		});
-		const second = await runFriends({
-			budget: 10,
-			state: { friends: cursorOf(first) },
-			replies: [
-				response({ errors: [{ message: "Invalid cursor" }] }),
-				response(
-					friendsPage(0, { end_cursor: "cursor-1", has_next_page: true }),
-				),
-				response(
-					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
-				),
-				response(friendsPage(2000, { end_cursor: null, has_next_page: false })),
-			],
-		});
-		assert.deepEqual(second.failures, []);
-		assert.deepEqual(
-			second.calls.map(
-				(call) => JSON.parse(call.variables).cursor as string | null,
-			),
-			["cursor-2", null, "cursor-1", "cursor-2"],
-		);
-		assert.deepEqual(cursorOf(second), {});
-		assert.equal(second.records.length, 9);
-	});
-
-	it("still works from an old empty STATE and ignores another account's checkpoint", async () => {
-		const states = [
-			{ friends: {} },
-			{
-				friends: {
-					v: 1,
-					account: "999999",
-					scope: "friends",
-					next_cursor: "bogus",
-					newest_id: "1",
-					incomplete: true,
-				},
-			},
-		];
-		await Promise.all(
-			states.map(async (state) => {
-				const h = await runFriends({
-					budget: 10,
-					state,
-					replies: [
-						response(
-							friendsPage(1000, { end_cursor: null, has_next_page: false }),
-						),
-					],
-				});
-				assert.deepEqual(h.failures, []);
-				assert.equal(
-					JSON.parse(h.calls[0]?.variables ?? "{}").cursor,
-					"cursor-1",
-				);
-				assert.deepEqual(cursorOf(h), {});
-				assert.equal(h.records.length, 6);
-			}),
-		);
 	});
 });
 

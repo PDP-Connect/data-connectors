@@ -1131,18 +1131,12 @@ function postPrivacy(
 	};
 }
 
-export function postAuthorId(node: JsonRecord): string | null {
+function postAuthorId(node: JsonRecord): string | null {
 	const actors =
 		asArray(node.actors) ??
 		asArray(getPath(node, ["comet_sections", "content", "story", "actors"])) ??
 		[];
 	const id = asRecord(actors[0])?.id;
-	return isNumericId(id) ? id : null;
-}
-
-/** A post record id, never the timeline wrapper id. */
-export function postRecordKey(node: JsonRecord): string | null {
-	const id = isNumericId(node.post_id) ? node.post_id : getPath(node, ["comet_sections", "content", "story", "post_id"]);
 	return isNumericId(id) ? id : null;
 }
 
@@ -1325,6 +1319,14 @@ export function edgeKey(edge: unknown): string | null {
 
 export function nodeOf(edge: unknown): JsonRecord | null {
 	return edgeNode(edge);
+}
+
+export function edgeCreationSeconds(edge: unknown): number | null {
+	const node = edgeNode(edge);
+	const value =
+		node?.creation_time ??
+		getPath(node, ["comet_sections", "timestamp", "story", "creation_time"]);
+	return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 /** A friend's record id from the raw edge, as `parseFriendNode` derives it. */
@@ -1512,19 +1514,19 @@ function pathsIntersect(
 }
 
 /**
- * How many items of this connection a GraphQL error made unreadable. An
+ * The items (by position) of this connection that a GraphQL error made unreadable. An
  * error points at the field it nulled: `…<key>.edges.<i>.node.<field…>`. The
  * item counts when the error nulled the item itself or a field the record is
  * built from (`readPaths`); errors on fields the connector never reads (the
  * live activity log reports some on `privacy_scope`) do not.
  */
-export function erroredItemCount(
+export function erroredItems(
 	errors: readonly GraphqlErrorInfo[],
 	connection: FoundConnection,
 	readPaths: readonly (readonly string[])[],
 	/** Items the run will not read at all (left out by the grant's resources). */
 	ignore: (index: number) => boolean = () => false,
-): number {
+): Set<number> {
 	const items = new Set<number>();
 	// The error must point inside this very list: its path starts with the
 	// list's full path, list positions included, then `edges.<i>`.
@@ -1542,7 +1544,7 @@ export function erroredItemCount(
 		)
 			if (!ignore(index)) items.add(index);
 	}
-	return items.size;
+	return items;
 }
 
 function startsWithSegments(

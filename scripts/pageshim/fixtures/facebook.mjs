@@ -15,10 +15,11 @@
 
 const ORIGIN = "https://www.facebook.com";
 const VIEWER = "100476";
+const POSTS_DOC_ID = "3333333333333";
+const POSTS_QUERY = "ProfileCometTimelineFeedRefetchQuery";
 const DTSG = "SYNTHETIC_DTSG_TOKEN";
 const FRIENDS_DOC_ID = "1111111111111";
-const FRIENDS_QUERY =
-	"ProfileCometAppCollectionSelfFriendsListRendererPaginationQuery";
+const FRIENDS_QUERY = "ProfileCometAppCollectionSelfFriendsListRendererPaginationQuery";
 const FRIENDS_COLLECTION = "YXBwX2NvbGxlY3Rpb246MTAwNDc2OjI=";
 const GROUPS_DOC_ID = "2222222222222";
 const GROUPS_QUERY = "GroupsCometAllJoinedGroupsSectionPaginationQuery";
@@ -53,21 +54,8 @@ const friend = (n, name) => ({
 		id: `YXBwX2NvbGxlY3Rpb25faXRlbTo${n}`,
 		title: { text: name },
 		url: `${ORIGIN}/profile.php?id=${n}`,
-		actions_renderer: {
-			action: {
-				profile_owner: {
-					id: String(n),
-					name,
-					friendship_status: "ARE_FRIENDS",
-				},
-			},
-		},
-		node: {
-			id: String(n),
-			__isEntity: "User",
-			__isNode: "User",
-			url: `${ORIGIN}/profile.php?id=${n}`,
-		},
+		actions_renderer: { action: { profile_owner: { id: String(n), name, friendship_status: "ARE_FRIENDS" } } },
+		node: { id: String(n), __isEntity: "User", __isNode: "User", url: `${ORIGIN}/profile.php?id=${n}` },
 	},
 	cursor: `friend-cursor-${n}`,
 });
@@ -86,24 +74,28 @@ const activity = (n, title, extra = {}) => ({
 	cursor: `activity-cursor-${n}`,
 });
 
+/** Page `page` (0 is the top) of a timeline of `pages` pages with five posts each, newest first. */
+const timelinePage = (page, pages) => ({
+	node: {
+		id: VIEWER,
+		timeline_list_feed_units: {
+			edges: [0, 1, 2, 3, 4].map((n) => ({
+				node: {
+					post_id: String(210000 + page * 5 + n),
+					creation_time: NOW - (page * 5 + n) * 3600,
+					actors: [{ id: VIEWER, name: "Ada Example" }],
+					message: { text: "A synthetic post." },
+				},
+			})),
+			page_info: { end_cursor: `posts-c${page + 1}`, has_next_page: page + 1 < pages },
+		},
+	},
+});
+
 /** Each page's preloaded Relay payload (the `data` of its root query). */
 const PRELOADED = {
 	"/me": {
-		user: {
-			id: VIEWER,
-			profile_intro_card: {
-				bio: { text: "Synthetic bio." },
-				context_items: {
-					nodes: [
-						{
-							renderer: {
-								context_item: { title: { text: "Lives in Lisbon" } },
-							},
-						},
-					],
-				},
-			},
-		},
+		user: { id: VIEWER, profile_intro_card: { bio: { text: "Synthetic bio." }, context_items: { nodes: [{ renderer: { context_item: { title: { text: "Lives in Lisbon" } } } }] } } },
 		node: {
 			id: VIEWER,
 			timeline_list_feed_units: {
@@ -116,23 +108,8 @@ const PRELOADED = {
 							permalink_url: `${ORIGIN}/${VIEWER}/posts/200001`,
 							actors: [{ id: VIEWER, name: "Ada Example" }],
 							comet_sections: {
-								content: {
-									story: {
-										message: { text: "A synthetic post." },
-										attachments: [],
-									},
-								},
-								context_layout: {
-									story: {
-										comet_sections: {
-											title: {
-												story: {
-													title: { text: "Ada Example updated her status." },
-												},
-											},
-										},
-									},
-								},
+								content: { story: { message: { text: "A synthetic post." }, attachments: [] } },
+								context_layout: { story: { comet_sections: { title: { story: { title: { text: "Ada Example updated her status." } } } } } },
 							},
 						},
 						cursor: "timeline-cursor-1",
@@ -165,16 +142,7 @@ const PRELOADED = {
 		nonAdminGroups: {
 			groups_tab: {
 				tab_groups_list: {
-					edges: [
-						{
-							node: {
-								id: "300002",
-								name: "Pinned group",
-								url: `${ORIGIN}/groups/300002/`,
-								has_viewer_pinned: true,
-							},
-						},
-					],
+					edges: [{ node: { id: "300002", name: "Pinned group", url: `${ORIGIN}/groups/300002/`, has_viewer_pinned: true } }],
 					page_info: { end_cursor: null, has_next_page: false },
 				},
 			},
@@ -193,11 +161,7 @@ const PRELOADED = {
 		node: {
 			id: VIEWER,
 			activity_log_stories: {
-				edges: [
-					activity(2, "Ada Example commented on a post.", {
-						message: { text: "Lovely!" },
-					}),
-				],
+				edges: [activity(2, "Ada Example commented on a post.", { message: { text: "Lovely!" } })],
 				page_info: { end_cursor: null, has_next_page: false },
 			},
 		},
@@ -233,12 +197,7 @@ const GROUPS_PAGE_2 = {
 };
 
 const MODULES = {
-	CurrentUserInitialData: {
-		USER_ID: VIEWER,
-		ACCOUNT_ID: VIEWER,
-		NAME: "Ada Example",
-		SHORT_NAME: "Ada",
-	},
+	CurrentUserInitialData: { USER_ID: VIEWER, ACCOUNT_ID: VIEWER, NAME: "Ada Example", SHORT_NAME: "Ada" },
 	DTSGInitialData: { token: DTSG },
 	LSD: { token: "SYNTHETIC_LSD" },
 	[`${FRIENDS_QUERY}_facebookRelayOperation`]: FRIENDS_DOC_ID,
@@ -256,31 +215,12 @@ function signedInPage(data) {
 					{
 						__bbox: {
 							define: [
-								[
-									"CurrentUserInitialData",
-									[],
-									MODULES.CurrentUserInitialData,
-									270,
-								],
+								["CurrentUserInitialData", [], MODULES.CurrentUserInitialData, 270],
 								["DTSGInitialData", [], MODULES.DTSGInitialData, 258],
 								["LSD", [], MODULES.LSD, 323],
 							],
 							require: [
-								[
-									"RelayPrefetchedStreamCache",
-									"next",
-									[],
-									[
-										"adp_synthetic",
-										{
-											__bbox: {
-												complete: true,
-												result: { data, extensions: { is_final: true } },
-												sequence_number: 0,
-											},
-										},
-									],
-								],
+								["RelayPrefetchedStreamCache", "next", [], ["adp_synthetic", { __bbox: { complete: true, result: { data, extensions: { is_final: true } }, sequence_number: 0 } }]],
 							],
 						},
 					},
@@ -299,6 +239,16 @@ const signedOutPage = () =>
 		`<form id="login_form" action="/login/device-based/regular/login/" method="post"><input name="email"><input name="pass" type="password"></form><script type="application/json" data-sjs>${JSON.stringify({ define: [["CurrentUserInitialData", [], { USER_ID: "0", ACCOUNT_ID: "0" }, 270]] })}</script>`,
 	);
 
+let timelinePages = 0;
+
+/** Serve a timeline of this many pages instead of the single post; 0 brings that back. */
+export function setTimelinePages(pages) {
+	timelinePages = pages;
+}
+
+/** The query ids this fixture answers, by query name. */
+export const queryIds = { [POSTS_QUERY]: POSTS_DOC_ID, [FRIENDS_QUERY]: FRIENDS_DOC_ID, [GROUPS_QUERY]: GROUPS_DOC_ID };
+
 /** Every GraphQL request the connector sent: `friendly name doc_id`. */
 export const graphqlRequests = [];
 
@@ -306,8 +256,7 @@ function answerGraphql(request) {
 	const form = new URLSearchParams(request?.postData ?? "");
 	const name = form.get("fb_api_req_friendly_name") ?? "";
 	graphqlRequests.push(`${name} ${form.get("doc_id")}`);
-	if (request?.method !== "POST" || /Mutation/.test(name))
-		return { status: 405, contentType: "text/plain", body: "" };
+	if (request?.method !== "POST" || /Mutation/.test(name)) return { status: 405, contentType: "text/plain", body: "" };
 	if (!loggedIn || form.get("fb_dtsg") !== DTSG || form.get("av") !== VIEWER)
 		return graphql({ __ar: 1, error: 1357001, errorSummary: "Not logged in" });
 	let variables = {};
@@ -316,25 +265,14 @@ function answerGraphql(request) {
 	} catch {
 		variables = {};
 	}
-	if (
-		form.get("doc_id") === FRIENDS_DOC_ID &&
-		name === FRIENDS_QUERY &&
-		variables.cursor === "friends-c1" &&
-		variables.id === FRIENDS_COLLECTION
-	)
+	if (form.get("doc_id") === FRIENDS_DOC_ID && name === FRIENDS_QUERY && variables.cursor === "friends-c1" && variables.id === FRIENDS_COLLECTION)
 		return graphql(FRIENDS_PAGE_2);
-	if (
-		form.get("doc_id") === GROUPS_DOC_ID &&
-		name === GROUPS_QUERY &&
-		variables.cursor === "groups-c1"
-	)
+	if (form.get("doc_id") === GROUPS_DOC_ID && name === GROUPS_QUERY && variables.cursor === "groups-c1")
 		return graphql(GROUPS_PAGE_2);
-	return graphql({
-		errors: [
-			{ message: "PersistedQueryNotFound", severity: "CRITICAL", path: [] },
-		],
-		data: null,
-	});
+	const timelineCursor = /^posts-c(\d+)$/.exec(variables.cursor ?? "");
+	if (form.get("doc_id") === POSTS_DOC_ID && name === POSTS_QUERY && timelineCursor && Number(timelineCursor[1]) < timelinePages)
+		return graphql({ data: timelinePage(Number(timelineCursor[1]), timelinePages) });
+	return graphql({ errors: [{ message: "PersistedQueryNotFound", severity: "CRITICAL", path: [] }], data: null });
 }
 
 let loggedIn = true;
@@ -343,14 +281,14 @@ export function resolveFixture(raw, request) {
 	const url = new URL(raw);
 	if (url.pathname === "/api/graphql/") return answerGraphql(request);
 	if (!loggedIn) return signedOutPage();
-	const data =
-		PRELOADED[`${url.pathname}${url.search}`] ?? PRELOADED[url.pathname];
+	if (url.pathname === "/me" && timelinePages > 0) return signedInPage(timelinePage(0, timelinePages));
+	const data = PRELOADED[`${url.pathname}${url.search}`] ?? PRELOADED[url.pathname];
 	if (data) return signedInPage(data);
 	// Home and any other page: signed in, nothing preloaded.
 	return signedInPage({});
 }
 
-/** Drive the fixture's synthetic POST from a connector service without a browser. */
+/** Answer a query the connector sends through its services, without a browser. */
 export function resolveFixtureGraphql(call) {
 	return resolveFixture(`${ORIGIN}/api/graphql/`, {
 		method: "POST",
@@ -375,14 +313,7 @@ export const facebookFixtures = {
 	},
 };
 
-const STREAMS = [
-	"profile",
-	"posts",
-	"friends",
-	"groups",
-	"reactions",
-	"comments",
-];
+const STREAMS = ["profile", "posts", "friends", "groups", "reactions", "comments"];
 
 export const pageshimCase = {
 	fixtures: facebookFixtures,
@@ -390,25 +321,11 @@ export const pageshimCase = {
 	exportSummary: {
 		count: 9,
 		label: "records",
-		details: {
-			profile: 1,
-			posts: 1,
-			friends: 3,
-			groups: 2,
-			reactions: 1,
-			comments: 1,
-		},
+		details: { profile: 1, posts: 1, friends: 3, groups: 2, reactions: 1, comments: 1 },
 	},
 	emptyExportSummary: {
 		count: 0,
 		label: "records",
-		details: {
-			profile: 0,
-			posts: 0,
-			friends: 0,
-			groups: 0,
-			reactions: 0,
-			comments: 0,
-		},
+		details: { profile: 0, posts: 0, friends: 0, groups: 0, reactions: 0, comments: 0 },
 	},
 };

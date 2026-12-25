@@ -257,6 +257,9 @@
 		"manifest": {
 			"connector_key": "facebook",
 			"reason_display_messages": {
+				"facebook_list_deferred": "This Facebook list is too long for one sync, so the next sync goes on where this one stopped.",
+				"facebook_reread_deferred": "Part of this Facebook list could not be read, so the next sync starts again at the top.",
+				"facebook_page_limit_reached": "This Facebook list is longer than one sync reads, so its older part was not read.",
 				"stream_collection_failed": "Facebook did not show that this list was read in full, so it will be read again next time.",
 				"shape_check_failed": "Facebook sent an item this connector could not read, so it was not saved.",
 				"scope_not_supported": "Facebook does not date this list, so it cannot be limited to a time range. Choose it without a time range to import it.",

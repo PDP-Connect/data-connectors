@@ -3,55 +3,42 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-	collectFacebook,
-	PAGE_DEADLINES,
-} from "../../connectors/facebook/collect.ts";
+import { collectFacebook, PAGE_DEADLINES } from "../../connectors/facebook/collect.ts";
 import { CollectionOutcome } from "./collection-outcome.ts";
-import { resolveFixture, resolveFixtureGraphql } from "./fixtures/facebook.mjs";
+import { queryIds, resolveFixture, resolveFixtureGraphql, setTimelinePages } from "./fixtures/facebook.mjs";
 
-test("PageShim retains a deferred Facebook cursor and resumes it on the next run", async () => {
-	const cursorCalls = [];
+const SCRIPT = /<script[^>]*data-sjs[^>]*>([\s\S]*?)<\/script>/g;
+
+test("PageShim keeps the place of a posts list at its page limit, and the next run goes on from it", async () => {
+	const cursors = [];
 	const ids = new Set();
 	const services = {
 		open: async (url) => ({
 			landedUrl: url,
-			scripts: [
-				...resolveFixture(url).body.matchAll(
-					/<script[^>]*data-sjs[^>]*>([\s\S]*?)<\/script>/g,
-				),
-			].map((match) => match[1]),
+			scripts: [...resolveFixture(url).body.matchAll(SCRIPT)].map((match) => match[1]),
 		}),
 		takeCaptured: () => null,
-		resolveModule: async () => ({ docId: "1111111111111", provided: {} }),
+		resolveModule: async (name) => ({ docId: queryIds[name], provided: {} }),
 		graphql: async (call) => {
-			cursorCalls.push(JSON.parse(call.variables).cursor);
-			const result = resolveFixtureGraphql(call);
-			return {
-				kind: "response",
-				status: result.status,
-				text: result.body,
-				contentType: result.contentType,
-				mitigated: null,
-				url: "https://www.facebook.com/api/graphql/",
-			};
+			cursors.push(JSON.parse(call.variables).cursor);
+			const { body, contentType, status } = resolveFixtureGraphql(call);
+			return { kind: "response", status, text: body, contentType, mitigated: null, url: "https://www.facebook.com/api/graphql/" };
 		},
-		scroll: async () =>
-			assert.fail("PageShim fixtures do not capture scroll requests"),
+		scroll: async () => assert.fail("this host cannot see the page's own requests, so nothing scrolls for one"),
 		sleep: async () => undefined,
 		random: () => 0,
 		observesRequests: false,
 		every: () => () => undefined,
 	};
-	const run = async (state, budget) => {
-		const outcome = new CollectionOutcome("facebook.", ["friends"]);
+	const run = async (state) => {
+		const outcome = new CollectionOutcome("facebook.", ["posts"]);
 		await collectFacebook(
 			{
-				requested: new Map([["friends", { name: "friends" }]]),
+				requested: new Map([["posts", { name: "posts" }]]),
 				state,
+				emittedAt: "2026-10-26T00:00:00.000Z",
 				emit: async (message) => {
-					if (message.type === "STATE")
-						outcome.checkpoint(message.stream, message.cursor);
+					if (message.type === "STATE") outcome.checkpoint(message.stream, message.cursor);
 					if (message.type === "SKIP_RESULT") outcome.skip(message);
 				},
 				emitRecord: async (stream, row) => {
@@ -63,18 +50,27 @@ test("PageShim retains a deferred Facebook cursor and resumes it on the next run
 			},
 			services,
 			PAGE_DEADLINES,
-			budget,
+			{ posts: 3 },
 		);
 		return outcome.finalize(new Set(), new Set());
 	};
-	const first = await run({}, 1);
-	assert.equal(first.partial, true);
-	assert.equal(first.streams[0].checkpoint?.cursor.next_cursor, "friends-c1");
-	assert.equal(first.streams[0].confirmedEmptyInventory, false);
-	assert.deepEqual(cursorCalls, []);
-	const second = await run({ friends: first.streams[0].checkpoint.cursor }, 2);
-	assert.equal(second.partial, false);
-	assert.deepEqual(second.streams[0].checkpoint?.cursor, {});
-	assert.deepEqual(cursorCalls, ["friends-c1"]);
-	assert.equal(ids.size, 3);
+	setTimelinePages(6);
+	try {
+		const first = await run({});
+		assert.equal(first.partial, true);
+		assert.equal(first.streams[0].confirmedEmptyInventory, false);
+		const place = first.streams[0].checkpoint?.cursor;
+		assert.equal(place?.next_cursor, "posts-c4");
+		assert.deepEqual(cursors.splice(0), ["posts-c1", "posts-c2", "posts-c3"]);
+		assert.equal(ids.size, 20);
+
+		const second = await run({ posts: place });
+		assert.equal(second.partial, false);
+		assert.deepEqual(second.streams[0].checkpoint?.cursor, {});
+		// Two pages at the top show that nothing is new there.
+		assert.deepEqual(cursors, ["posts-c1", "posts-c4", "posts-c5"]);
+		assert.equal(ids.size, 30);
+	} finally {
+		setTimelinePages(0);
+	}
 });
