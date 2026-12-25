@@ -15,6 +15,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	APP_URL,
@@ -1784,27 +1785,120 @@ test("at most 25 servers are searched in a run; the queue carries the rest", asy
 	assert.deepEqual(state.queue, [...ids.slice(25), ...ids.slice(0, 25)]);
 	assert.equal(requestPauses(pauses).length, one.calls.length - 1);
 
-	// The next run starts with the five servers never searched.
+	// The next run searches the five servers that are left, and no other.
 	const two = fakeDiscord({ respond: discordApi(servers) });
 	const second = harness(two, ["messages"], { messages: state });
 	await collectDiscordBrowser(second.ctx, fast());
 	assert.deepEqual(
-		searches(two)
-			.slice(0, 5)
-			.map((call) => call.path.split("/")[2]),
+		searches(two).map((call) => call.path.split("/")[2]),
 		ids.slice(25),
 	);
 	assert.equal(second.of("messages").length, 5);
-	// Five known servers were not reached this run, so it is not complete even
-	// though every server now has a cursor; rotation reads them next.
+	// Every server had its turn, so nothing is left; the next round starts with
+	// the servers searched longest ago.
+	assert.deepEqual(second.skips(), []);
 	assert.deepEqual(
-		second.skips().map((skip) => skip.reason),
-		["discord_run_limit_deferred"],
+		(second.cursor("messages") as { queue: string[] }).queue,
+		ids,
 	);
-	assert.deepEqual(
-		(second.cursor("messages") as { queue: string[] }).queue.slice(0, 5),
-		ids.slice(20, 25),
+});
+
+/**
+ * Sync until a run has no more to come, each from the state DataConnect saved.
+ * Fails if the syncs would go on for ever.
+ */
+async function syncUntilDone(
+	respond: ReturnType<typeof discordApi>,
+	start: Record<string, unknown>,
+	now: number,
+) {
+	const searched: Array<string | undefined> = [];
+	const saved: string[] = [];
+	let state = start;
+	let last: ReturnType<typeof harness> | undefined;
+	for (let more = true, runs = 0; more; runs += 1) {
+		assert.ok(runs < 10, "the syncs do not end");
+		const fake = fakeDiscord({ respond });
+		const h = harness(fake, ["messages"], state);
+		await collectDiscordBrowser(h.ctx, fast([], { now: () => now }));
+		searched.push(...searches(fake).map((call) => call.path.split("/")[2]));
+		saved.push(...h.of("messages").map((record) => String(record.id)));
+		more = continuations(h).some((part) => part !== undefined);
+		state = savedState("discord_browser", {
+			messages: h.messages,
+			prior: state,
+			requested: ["messages"],
+		});
+		last = h;
+	}
+	return { saved, searched, skips: last?.skips() ?? [], state };
+}
+
+test("over several syncs: more servers than one run searches are each read once a day, and the syncs end", async () => {
+	const ids = Array.from({ length: 60 }, (_, index) =>
+		flake(Date.parse("2022-01-01T00:00:00Z") + index * DAY_MS, index),
 	);
+	const servers = Object.fromEntries(
+		ids.map((id) => [id, messagesBy(OWNER, 1)]),
+	);
+	const first = await syncUntilDone(discordApi(servers), {}, NOW);
+	assert.deepEqual([...first.searched].sort(), [...ids].sort());
+	assert.equal(first.saved.length, 60);
+	assert.deepEqual(first.skips, []);
+	// Nothing new the next day: still every server once, and an end.
+	const second = await syncUntilDone(
+		discordApi(servers),
+		first.state,
+		NOW + DAY_MS,
+	);
+	assert.deepEqual([...second.searched].sort(), [...ids].sort());
+	assert.deepEqual(second.saved, []);
+	assert.deepEqual(second.skips, []);
+});
+
+test("over several syncs: a server that always refuses does not hold back the others", async () => {
+	const ids = Array.from({ length: 30 }, (_, index) =>
+		flake(Date.parse("2022-01-01T00:00:00Z") + index * DAY_MS, index),
+	);
+	const refused = ids[3];
+	const servers = Object.fromEntries(
+		ids.map((id) => [id, messagesBy(OWNER, 1)]),
+	);
+	const refuse = (path: string) =>
+		path.startsWith(`/guilds/${refused}/`)
+			? { status: 403, body: fixture("missing-access.json") }
+			: undefined;
+	const first = await syncUntilDone(discordApi(servers, refuse), {}, NOW);
+	assert.equal(first.saved.length, 29, "every other server once");
+	assert.match(first.skips[0]?.message ?? "", /could not be searched/);
+	// A new message in each server the next day: all come, none from before.
+	const later = Object.fromEntries(
+		ids.map((id) => [
+			id,
+			[...messagesBy(OWNER, 1, NOW + DAY_MS / 2), ...messagesBy(OWNER, 1)],
+		]),
+	);
+	const second = await syncUntilDone(
+		discordApi(later, refuse),
+		first.state,
+		NOW + DAY_MS,
+	);
+	assert.equal(second.saved.length, 29);
+});
+
+test("places saved for another Discord account are not used", async () => {
+	const servers = { [SERVER_A]: messagesBy(OWNER, 2) };
+	const first = await syncUntilDone(discordApi(servers), {}, NOW);
+	const place = first.state.messages as Record<string, unknown>;
+	assert.equal(place.owner_id, OWNER);
+	const other = await syncUntilDone(
+		discordApi(servers),
+		{ messages: { ...place, owner_id: OTHER } },
+		NOW,
+	);
+	assert.equal(other.saved.length, 2);
+	const same = await syncUntilDone(discordApi(servers), first.state, NOW);
+	assert.deepEqual(same.saved, []);
 });
 
 test("a server over budget moves to the back so every other is read first", async () => {
@@ -1870,14 +1964,12 @@ test("a server over budget moves to the back so every other is read first", asyn
 	assert.equal(afterSecond.servers[SERVER_B] !== undefined, true);
 	assert.equal(afterSecond.servers[SERVER_C] !== undefined, true);
 
-	// Run 3: A is retried after the small servers again and resumes the next
-	// 1,000 messages; the small servers stop at their known heads.
+	// Run 3: only A is left of this round and resumes the next 1,000 messages.
 	const three = fakeDiscord({ respond: discordApi(servers) });
 	const third = harness(three, ["messages"], { messages: afterSecond });
 	await collectDiscordBrowser(third.ctx, fast());
 	const thirdOrder = searches(three).map((call) => call.path.split("/")[2]);
-	assert.deepEqual(thirdOrder.slice(0, 2), [SERVER_B, SERVER_C]);
-	assert.ok(thirdOrder.indexOf(SERVER_A) > thirdOrder.indexOf(SERVER_C));
+	assert.deepEqual([...new Set(thirdOrder)], [SERVER_A]);
 	assert.equal(third.of("messages").length, MAX_MESSAGES_PER_RUN);
 	assert.deepEqual(
 		third
@@ -1982,8 +2074,13 @@ test("a host that drops STATE on other skips gets refused servers as a deferred 
 		["discord_run_limit_deferred"],
 	);
 	assert.match(h.skips()[0]?.message ?? "", /could not be searched/);
-	// A refusal is not "more to come".
-	assert.deepEqual(continuations(h), [undefined]);
+	// The other server's place moved, so it is kept and the next run tries the
+	// refused server again. That run moves nothing, so the chain ends there.
+	assert.equal(continuations(h)[0]?.remaining, true);
+	const next = harness(fake, ["messages"], { messages: h.cursor("messages") });
+	await collectDiscordBrowser(next.ctx, fast([], { deferredWork: "progress" }));
+	assert.equal(next.of("messages").length, 0);
+	assert.deepEqual(continuations(next), [undefined]);
 	assert.deepEqual(h.skips()[0]?.recovery_hint, {
 		action: "retry_by_runtime",
 		retryable: true,
@@ -2034,10 +2131,12 @@ test("a known complete server that does not answer keeps a phone run incomplete 
 	assert.match(second.skips()[0]?.message ?? "", /could not be searched/);
 	assert.ok(second.cursor("messages"));
 	assert.deepEqual(
-		(second.cursor("messages") as { servers: Record<string, unknown> })
-			.servers[SERVER_A],
-		(first.cursor("messages") as { servers: Record<string, unknown> })
-			.servers[SERVER_A],
+		(second.cursor("messages") as { servers: Record<string, unknown> }).servers[
+			SERVER_A
+		],
+		(first.cursor("messages") as { servers: Record<string, unknown> }).servers[
+			SERVER_A
+		],
 	);
 	assertUserFacingProgress(second.messages);
 

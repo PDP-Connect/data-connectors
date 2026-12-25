@@ -108,7 +108,14 @@ Constants in `index.ts`:
   messages newer than the newest collected id, then walks each saved gap.
   While any resume gap remains, that server's coverage is incomplete and the
   messages stream stays incomplete. The newest id never moves backward.
-  STATE holds ids, instants and offsets only.
+  STATE holds ids, instants and offsets only. It names the account too: places
+  saved for another account are not used.
+- One round searches every server once. When a run stops before the end of a
+  round, STATE lists the servers already read, and the next run searches only
+  the others. A round that no run went on with for an hour starts again.
+- A run says that more is to come only when a server's place moved, or when it
+  read servers of a round that has others left. A server that refuses is tried
+  again in the next run; a run that moved nothing ends with a plain skip.
 - A server whose walk cannot finish inside one run's budget resumes from its
   saved gaps on later runs (above), so a channel or server longer than one
   run's budget completes across runs; there is no date window, and the walk

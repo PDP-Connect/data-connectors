@@ -88,7 +88,10 @@ import type {
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	apiGetExpression,
 	DISCORD_ORIGIN,
@@ -120,6 +123,8 @@ export const LOGIN_URL = `${DISCORD_ORIGIN}/login`;
 export const MAX_MESSAGES_PER_RUN = 1000;
 /** Most servers searched in one run; the rest wait in the STATE queue. */
 export const MAX_SERVERS_PER_RUN = 25;
+/** A round nobody went on with for this long starts again with every server. */
+const ROUND_MAX_AGE_MS = 60 * 60 * 1000;
 /** Hard stop on requests in one run, whatever the other limits allow. */
 export const MAX_REQUESTS_PER_RUN = 100;
 /** Shortest pause between two requests. */
@@ -227,6 +232,10 @@ interface MessagesState {
 	/** Server ids in the order later runs search them. */
 	queue?: string[];
 	servers?: Record<string, ServerCursor>;
+	/** The account whose messages these places are about. */
+	owner_id?: string;
+	/** Servers read to their end in a round that has servers left. */
+	round?: { at_ms: number; read: string[] };
 }
 
 /** Why a run stops making requests. */
@@ -944,7 +953,9 @@ function validInstant(value: unknown): number | null {
 		: null;
 }
 
-function readMessagesState(value: unknown): Required<MessagesState> {
+function readMessagesState(
+	value: unknown,
+): Required<Pick<MessagesState, "queue" | "servers">> {
 	const state = (value ?? {}) as MessagesState;
 	const queue = Array.isArray(state.queue)
 		? state.queue.filter((id): id is string => snowflake(id) !== null)
@@ -1106,10 +1117,10 @@ async function emitStop(
 }
 
 /**
- * Report work left for a later run. `serversRead` is set only when nothing but
- * the run's own limit left work behind: every server this run searched was
- * read, and STATE holds where each one continues. A server that refused, did
- * not answer or sent an unreadable message leaves it null.
+ * Report work left for a later run. `serversRead` is set only when
+ * a place moved, so the next run reads on from there. A server that refused is
+ * tried again then; a run that only met refusals moved nothing, sends null and
+ * ends the chain. An unreadable message in a cut walk also leaves it null.
  */
 async function emitDeferred(
 	ctx: DiscordCollectContext,
@@ -1306,17 +1317,24 @@ export async function collectDiscordBrowser(
 		return;
 	}
 
-	const fullRefresh = ctx.collectionMode === "full_refresh";
-	const stored = readMessagesState(fullRefresh ? null : ctx.state[MESSAGES]);
+	const given = (ctx.state[MESSAGES] ?? {}) as MessagesState;
+	const startOver =
+		ctx.collectionMode === "full_refresh" ||
+		(given.owner_id !== undefined && given.owner_id !== ownerId);
+	const stored = readMessagesState(startOver ? null : given);
 	const joined = new Set(serverIds);
 	const cursors: Record<string, ServerCursor> = {};
 	for (const [id, cursor] of Object.entries(stored.servers)) {
 		if (joined.has(id)) cursors[id] = cursor;
 	}
+	const givenCursors = { ...cursors };
 	// Servers never searched come first, then the stored order.
 	const known = stored.queue.filter((id) => joined.has(id));
 	const knownSet = new Set(known);
-	const queue = [...serverIds.filter((id) => !knownSet.has(id)), ...known];
+	const everyServer = [
+		...serverIds.filter((id) => !knownSet.has(id)),
+		...known,
+	];
 
 	const timeRange = ctx.requested.get(MESSAGES)?.time_range;
 	const sinceMs = timeRange?.since ? Date.parse(timeRange.since) : Number.NaN;
@@ -1325,6 +1343,21 @@ export async function collectDiscordBrowser(
 		: Number.NaN;
 	// Full history unless the request asks for a later start.
 	const floorMs = Number.isNaN(sinceMs) ? 0 : sinceMs;
+	const untilMs = Number.isNaN(untilParsed) ? null : untilParsed;
+	// One round searches every server once and can take several runs. A run
+	// that goes on with a round leaves out the servers the round has read, so
+	// the round ends however many servers there are.
+	const round = startOver ? undefined : given.round;
+	const readBefore = new Set(
+		round && now - round.at_ms < ROUND_MAX_AGE_MS
+			? round.read.filter((id) =>
+					cursorCovers(cursors[id] ?? null, floorMs, untilMs),
+				)
+			: [],
+	);
+	if (everyServer.every((id) => readBefore.has(id))) readBefore.clear();
+	const queue = everyServer.filter((id) => !readBefore.has(id));
+	const readNow: string[] = [];
 	const budget = { messagesLeft: options.maxMessages ?? MAX_MESSAGES_PER_RUN };
 	const maxServers = options.maxServers ?? MAX_SERVERS_PER_RUN;
 	const searched: string[] = [];
@@ -1359,7 +1392,7 @@ export async function collectDiscordBrowser(
 			ownerId,
 			prior: cursors[serverId] ?? null,
 			server: { id: serverId, name: serverNames.get(serverId) ?? null },
-			untilMs: Number.isNaN(untilParsed) ? null : untilParsed,
+			untilMs,
 		});
 		// Every attempted server moves to the back, complete or not, so a walk
 		// that did not finish cannot starve the servers that never ran.
@@ -1368,6 +1401,7 @@ export async function collectDiscordBrowser(
 		// previous trusted cursor exactly as it was.
 		if (outcome.kind === "complete") {
 			cursors[serverId] = outcome.cursor;
+			readNow.push(serverId);
 			serversRead += 1;
 		}
 		if (outcome.kind === "limit" || outcome.kind === "stop") {
@@ -1404,6 +1438,7 @@ export async function collectDiscordBrowser(
 	const searchedSet = new Set(searched);
 	const nextQueue = [
 		...queue.filter((id) => !searchedSet.has(id)),
+		...everyServer.filter((id) => readBefore.has(id)),
 		...searched,
 	];
 	// A skipped server is still waiting even when an older complete cursor
@@ -1417,13 +1452,18 @@ export async function collectDiscordBrowser(
 			(cursors[id]?.resume?.length ?? 0) > 0,
 	).length;
 
+	const unattempted = queue.length - searched.length;
+	const roundHasMore = limitReached || unattempted > 0;
+	// The next run starts from another place only if a server's own place moved,
+	// or if this run read servers of a round that has others left.
+	const moved =
+		placeMoved(givenCursors, cursors) || (roundHasMore && readNow.length > 0);
 	if (stop) {
 		await stopRun(stop);
 	} else if (limitReached || waiting > 0) {
-		const unattempted = queue.length - searched.length;
 		await emitDeferred(
 			ctx,
-			limitReached || unattempted > 0
+			roundHasMore
 				? waiting > 0
 					? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(waiting, "server is", "servers are")} left for the next run.`
 					: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
@@ -1432,12 +1472,7 @@ export async function collectDiscordBrowser(
 						? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(waiting, "server is", "servers are")} left for the next run.`
 						: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
 					: `${plural(waiting, "server", "servers")} ${waiting === 1 ? "still has" : "still have"} messages left to search in the next run.`,
-			(limitReached || unattempted > 0) &&
-				skippedServers === 0 &&
-				!cutUnreadable &&
-				serversRead > 0
-				? serversRead
-				: null,
+			moved && !cutUnreadable ? serversRead : null,
 		);
 	}
 
@@ -1469,7 +1504,14 @@ export async function collectDiscordBrowser(
 	await ctx.emit({
 		type: "STATE",
 		stream: MESSAGES,
-		cursor: { queue: nextQueue, servers: cursors },
+		cursor: {
+			owner_id: ownerId,
+			queue: nextQueue,
+			servers: cursors,
+			...(roundHasMore
+				? { round: { at_ms: now, read: [...readBefore, ...readNow] } }
+				: {}),
+		},
 	});
 }
 
