@@ -1808,7 +1808,7 @@ test("a later sync says once that a full refresh reads older history", async () 
 		readiness: { last_day: "2026-08-03" },
 	};
 	assert.deepEqual(await shown(saved, "incremental"), [
-		"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your whole Oura history.",
+		"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your Oura history again, from your start date if you set one.",
 	]);
 	assert.deepEqual(await shown({}, "incremental"), []);
 	assert.deepEqual(await shown(saved, "full_refresh"), []);

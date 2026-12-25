@@ -1,7 +1,8 @@
 {
 	"cases": {
 		"amazon": {
-			"orders amazon_stopped_early": "integration.test.ts"
+			"orders amazon_stopped_early": "integration.test.ts",
+			"orders list_page_read_failed": "integration.test.ts"
 		},
 		"anthropic": {
 			"conversations export_conversations_incomplete": "integration.test.ts",
@@ -60,27 +61,6 @@
 			"messages truncated_jsonl_tail": "append-cursor.test.ts",
 			"sessions malformed_jsonl_line": "continued-sessions.test.ts"
 		},
-		"garmin_browser": {
-			"activities collection_interrupted": "collect.test.ts",
-			"activities sign_in_required": "collect.test.ts",
-			"activities source_limit_reached": "collect.test.ts",
-			"activities source_unreadable": "collect.test.ts",
-			"daily_summaries collection_interrupted": "collect.test.ts",
-			"daily_summaries sign_in_required": "collect.test.ts",
-			"daily_summaries source_limit_reached": "collect.test.ts",
-			"daily_summaries source_unreadable": "collect.test.ts",
-			"heart_rate collection_interrupted": "collect.test.ts",
-			"heart_rate source_limit_reached": "collect.test.ts",
-			"hrv sign_in_required": "collect.test.ts",
-			"hrv source_limit_reached": "collect.test.ts",
-			"hrv source_unreadable": "collect.test.ts",
-			"sleep collection_interrupted": "collect.test.ts",
-			"sleep sign_in_required": "collect.test.ts",
-			"sleep source_limit_reached": "collect.test.ts",
-			"sleep source_unreadable": "collect.test.ts",
-			"training_status sign_in_required": "collect.test.ts",
-			"training_status source_limit_reached": "collect.test.ts"
-		},
 		"google_maps": {
 			"timeline_points element_unaccounted": "artifact-reconciliation.test.ts",
 			"timeline_points timeline_points_not_found": "coverage.test.ts",
@@ -110,14 +90,6 @@
 		"steam": {
 			"friends steam_friend_persona_batch_incomplete": "mutation.test.ts"
 		},
-		"strava": {
-			"activities collection_interrupted": "index.test.ts",
-			"activities records_unreadable": "index.test.ts"
-		},
-		"uber": {
-			"receipts trips_run_budget_reached": "integration.test.ts",
-			"trips trips_run_budget_reached": "integration.test.ts"
-		},
 		"usaa": {
 			"inbox_messages inbox_rows_unresolved": "singleton-checkpoint-coverage-wiring.test.ts"
 		},
@@ -127,24 +99,6 @@
 		"whatsapp": {
 			"attachments blob_upload_unavailable": "attachment-coverage-honesty.test.ts",
 			"attachments media_exceeds_bounded_read_policy": "attachment-coverage-honesty.test.ts"
-		},
-		"whoop_browser": {
-			"cycles collection_interrupted": "collect.test.ts",
-			"cycles sign_in_required": "collect.test.ts",
-			"cycles source_limit_reached": "collect.test.ts",
-			"cycles source_unreadable": "collect.test.ts",
-			"recoveries collection_interrupted": "collect.test.ts",
-			"recoveries sign_in_required": "collect.test.ts",
-			"recoveries source_limit_reached": "collect.test.ts",
-			"recoveries source_unreadable": "collect.test.ts",
-			"sleeps collection_interrupted": "collect.test.ts",
-			"sleeps sign_in_required": "collect.test.ts",
-			"sleeps source_limit_reached": "collect.test.ts",
-			"sleeps source_unreadable": "collect.test.ts",
-			"workouts collection_interrupted": "collect.test.ts",
-			"workouts sign_in_required": "collect.test.ts",
-			"workouts source_limit_reached": "collect.test.ts",
-			"workouts source_unreadable": "collect.test.ts"
 		}
 	},
 	"unwatched": [
