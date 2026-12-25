@@ -37,6 +37,50 @@ const assertCleanRun = (run) =>
 		"runtime used no missing shim members or Node stubs",
 	);
 
+function captureResultWireMessages(target) {
+	return (method, args) => {
+		if (method !== "setData" || typeof args[0] !== "string" || !args[0].startsWith("result:")) {
+			return;
+		}
+		target.push({ key: args[0], value: structuredClone(args[1]) });
+	};
+}
+
+function assertExactStreamWireShapes(messages, { keepsUncoveredStreams }) {
+	const byKey = (key) => messages.filter((entry) => entry.key === key).map((entry) => entry.value);
+	const begins = byKey("result:begin");
+	const chunks = byKey("result:chunk");
+	const scopeDones = byKey("result:scope-done");
+	const dones = byKey("result:done");
+
+	assert.ok(begins.length > 0, "expected at least one result:begin message");
+	assert.ok(chunks.length > 0, "expected at least one result:chunk message");
+	assert.ok(scopeDones.length > 0, "expected at least one result:scope-done message");
+	assert.equal(dones.length, 1, "expected exactly one result:done message");
+
+	for (const msg of begins) {
+		assert.deepEqual(Object.keys(msg).sort(), ["scope"]);
+	}
+	for (const msg of chunks) {
+		assert.deepEqual(Object.keys(msg).sort(), ["scope", "sequence", "text"]);
+	}
+	for (const msg of scopeDones) {
+		assert.deepEqual(Object.keys(msg).sort(), ["chunkCount", "scope"]);
+	}
+
+	const expectedDoneKeys = keepsUncoveredStreams
+		? ["covered", "errors", "exportSummary", "scopeCount", "wholeStreamEvidence"]
+		: ["errors", "exportSummary", "scopeCount", "wholeStreamEvidence"];
+	assert.deepEqual(Object.keys(dones[0]).sort(), expectedDoneKeys);
+
+	for (const proof of Object.values(dones[0].wholeStreamEvidence ?? {})) {
+		assert.deepEqual(
+			Object.keys(proof).sort(),
+			["considered", "covered", "hydrated_keys", "required_keys", "state_stream"],
+		);
+	}
+}
+
 async function runCoverageOutcome(messages, { resultStreaming = true, streamRecords = true, keepsUncoveredStreams = true, ...hostOptions } = {}) {
 	await mkdir(root, { recursive: true });
 	const bundle = join(root, "outcome.js");
@@ -45,6 +89,7 @@ async function runCoverageOutcome(messages, { resultStreaming = true, streamReco
 		entryPoint: new URL("./test-fixtures/coverage-runtime.ts", import.meta.url).pathname,
 		outfile: bundle,
 		extraDefines: {
+			PAGESHIM_FULL_INVENTORY_STREAMS: JSON.stringify(["conversations"]),
 			PAGESHIM_COVERAGE_MESSAGES: JSON.stringify(messages),
 			PAGESHIM_COVERAGE_THROW: "false",
 			PAGESHIM_COVERAGE_RECORD: "true",
@@ -65,6 +110,7 @@ for (const scopeMode of ["bounded", "resources", "unbounded"]) {
 			entryPoint: new URL("./test-fixtures/coverage-runtime.ts", import.meta.url).pathname,
 			outfile: bundle,
 			extraDefines: {
+				PAGESHIM_FULL_INVENTORY_STREAMS: JSON.stringify(["conversations"]),
 				PAGESHIM_COVERAGE_MESSAGES: "[]",
 				PAGESHIM_COVERAGE_THROW: "false",
 				PAGESHIM_COVERAGE_RECORD: "false",
@@ -74,13 +120,16 @@ for (const scopeMode of ["bounded", "resources", "unbounded"]) {
 			},
 		});
 		const scope = "chatgpt.conversations";
+		const wireMessages = [];
 		const run = await runHarness({
 			bundle, fixtures, scopes: [scope], resultStreaming: true, keepsUncoveredStreams: true,
+			observeBridge: captureResultWireMessages(wireMessages),
 			resultSpoolDirectory: join(root, `replacement-spool-${scopeMode}`),
 		});
 		assertCleanRun(run);
 		assert.deepEqual(run.ret, { ok: true });
 		const complete = scopeMode === "unbounded";
+		assertExactStreamWireShapes(wireMessages, { keepsUncoveredStreams: true });
 		const { records } = JSON.parse(await readFile(run.streamScopeFiles[scope], "utf8"));
 		const collectedIds = records.map(record => record.id);
 		assert.deepEqual(collectedIds, complete ? ["retained", "filtered"] : ["retained"]);
@@ -1247,16 +1296,18 @@ for (const fullRefresh of [true, false]) {
 			outfile: bundle,
 		});
 		const scopes = ["watch_history", "likes", "playlist_items", "playlists", "subscriptions", "watch_later"].map(stream => `youtube.${stream}`);
+		const wireMessages = [];
 		const run = await runHarness({ bundle, fixtures, scopes, resultStreaming: true, keepsUncoveredStreams: true,
+			observeBridge: captureResultWireMessages(wireMessages),
 			initialState: fullRefresh ? {} : { "youtube.watch_history": { after: "w0" } },
 			resultSpoolDirectory: join(root, `done-evidence-spool-${fullRefresh}`) });
 		assertCleanRun(run);
 		assert.equal(run.data.error, undefined);
+		assertExactStreamWireShapes(wireMessages, { keepsUncoveredStreams: true });
 		const done = run.streamDone;
 		assert.deepEqual([...done.covered].sort(), ["playlist_items", "watch_later"]);
 		assert.deepEqual(done.wholeStreamEvidence, {
 			"youtube.playlist_items": { state_stream: "playlist_items", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] },
-			"youtube.watch_later": { state_stream: "watch_later", considered: 0, covered: 0, required_keys: [], hydrated_keys: [] },
 		});
 		assert.deepEqual(JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_later"], "utf8")), { records: [] });
 		assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
@@ -1272,15 +1323,17 @@ test("a host that drops streams left out of covered gets no covered list, and ke
 		outfile: bundle,
 	});
 	const scopes = ["watch_history", "likes", "playlist_items", "playlists", "subscriptions", "watch_later"].map(stream => `youtube.${stream}`);
+	const wireMessages = [];
 	const run = await runHarness({ bundle, fixtures, scopes, resultStreaming: true, initialState: {},
+		observeBridge: captureResultWireMessages(wireMessages),
 		resultSpoolDirectory: join(root, "done-evidence-spool-shipped-phone") });
 	assertCleanRun(run);
 	assert.equal(run.data.error, undefined);
+	assertExactStreamWireShapes(wireMessages, { keepsUncoveredStreams: false });
 	const done = run.streamDone;
 	assert.equal(Object.hasOwn(done, "covered"), false, "covered is sent only to a host that keeps uncovered streams");
 	assert.deepEqual(done.wholeStreamEvidence, {
 		"youtube.playlist_items": { state_stream: "playlist_items", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] },
-		"youtube.watch_later": { state_stream: "watch_later", considered: 0, covered: 0, required_keys: [], hydrated_keys: [] },
 	});
 	assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
 });

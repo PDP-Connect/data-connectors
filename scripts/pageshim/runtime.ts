@@ -36,6 +36,8 @@ import {
 
 /** Set by build.mjs: the connector directory whose manifest declares the streams. */
 declare const PAGESHIM_CONNECTOR_MANIFEST: string | undefined;
+/** Set by build.mjs: streams whose manifest declares coverage_strategy === "full_inventory". */
+declare const PAGESHIM_FULL_INVENTORY_STREAMS: readonly string[] | undefined;
 
 /** The subset of the PageShim page API this adapter calls. */
 export interface ShimPage {
@@ -1216,10 +1218,16 @@ async function runOnPageShim(
 		const outcomesByStream = new Map(
 			finalized.streams.map((stream) => [stream.stream, stream]),
 		);
+		const fullInventoryStreams =
+			typeof PAGESHIM_FULL_INVENTORY_STREAMS !== "undefined"
+				? new Set(PAGESHIM_FULL_INVENTORY_STREAMS)
+				: null;
 		const wholeStreamEvidence: Record<string, WholeStreamEvidence> =
-			Object.fromEntries(Object.entries(evidence).map(
-				([stream, proof]) => [`${prefix}${stream}`, proof],
-			));
+			Object.fromEntries(
+				Object.entries(evidence)
+					.filter(([stream]) => fullInventoryStreams === null || fullInventoryStreams.has(stream))
+					.map(([stream, proof]) => [`${prefix}${stream}`, proof]),
+			);
 		const sendDone = (
 			scopeCount: number,
 			exportSummary: unknown,
