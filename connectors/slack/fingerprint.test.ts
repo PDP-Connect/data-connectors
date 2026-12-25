@@ -15,7 +15,7 @@
  *      runs).
  *   4. Prune happens per-stream and only for streams the run requested.
  *      An unrequested stream's cursor keeps its full carry-forward.
- *   5. Anonymous records (no id) always emit and never touch cursor state.
+ *   5. Records without an id are never sent and never touch cursor state.
  *
  * These tests target `emitWithFingerprint` directly because the production
  * callers (`runWorkspaceStream`, `runUsersStream`, `runFilesStream`) are
@@ -370,15 +370,24 @@ test("prune: streams NOT requested this run keep their full carry-forward", () =
 	);
 });
 
-test("anonymous records (no id) emit unconditionally and do not touch the cursor", async () => {
+test("records without an id are not sent and do not touch the cursor", async () => {
 	const run = makeHarness({ files: { "F-old": "fp-old" } }, ["files"]);
-	await emitWithFingerprint(run.deps, "files", { filename: "no-id.txt" });
-	assert.equal(run.emitted.length, 1, "id-less record always emits");
+	for (const record of [
+		{ filename: "no-id.txt" },
+		{ id: null, filename: "no-id.txt" },
+		{ id: "", filename: "no-id.txt" },
+	]) {
+		assert.equal(
+			await emitWithFingerprint(run.deps, "files", record),
+			"cannot_be_stored",
+		);
+	}
+	assert.equal(run.emitted.length, 0, "the server could not store them");
 
 	pruneRequested(run);
 	assert.equal(
 		Object.keys(run.cursors.get("files")?.toState() ?? {}).length,
 		0,
-		"stale prior ID pruned despite id-less emits",
+		"stale prior ID pruned despite records without an id",
 	);
 });
