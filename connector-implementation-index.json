@@ -467,7 +467,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.90",
+				"version": "0.2.91",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1144,6 +1144,8 @@
 					"account_profile_unverified": "The exported user could not be matched to the signed-in Claude account. A later run can retry the profile.",
 					"export_pending": "Claude is still preparing your data export. This will finish automatically on a later run.",
 					"export_pending_deferred": "Claude is still preparing your data export. This will finish automatically on a later run.",
+					"session_expired": "Claude signed you out. Sign in to Claude again, and the next sync continues.",
+					"organizations_unavailable": "Claude did not answer with your account's details. This will retry automatically.",
 					"no_chat_organization": "No Claude organization with chat access could be found for this account.",
 					"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 					"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
@@ -1955,7 +1957,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.33",
+				"version": "0.1.35",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -2344,10 +2346,7 @@
 							}
 						]
 					}
-				],
-				"reason_display_messages": {
-					"group_inventory_short": "Your address book has contact groups we couldn't save"
-				}
+				]
 			}
 		},
 		{
@@ -2365,7 +2364,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.18",
+				"version": "0.2.19",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -2435,10 +2434,10 @@
 					{
 						"name": "activity",
 						"required": false,
-						"description": "Apple Health records of the types HealthKit's documentation groups under Activity, such as steps, distances, energy burned, flights climbed, exercise, move and stand time, stand hours, running, cycling, rowing and paddling metrics, workout effort, VO2 max and low cardio fitness notifications. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
+						"description": "Apple Health records of the types HealthKit's documentation groups under Activity, such as steps, distances, energy burned, flights climbed, exercise, move and stand time, stand hours, running, cycling, rowing and paddling metrics, workout effort, VO2 max and low cardio fitness notifications. The activity rings (ActivitySummary: daily totals and goals for move, exercise and stand) are not included. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
 							"label": "Your activity",
-							"detail": "Readings such as steps; walking, running, cycling, swimming, wheelchair, rowing, paddling, skating and snow-sports distances; flights climbed; active and resting energy; exercise, move and stand minutes and stand hours; running and cycling speed, power, cadence and form; workout effort; VO2 max, and notifications of low cardio fitness. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
+							"detail": "Readings such as steps; walking, running, cycling, swimming, wheelchair, rowing, paddling, skating and snow-sports distances; flights climbed; active and resting energy; exercise, move and stand minutes and stand hours; running and cycling speed, power, cadence and form; workout effort; VO2 max, and notifications of low cardio fitness. Your activity rings, the daily totals and goals for move, exercise and stand, are not included; the readings behind the totals are. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -2831,10 +2830,10 @@
 					{
 						"name": "vital_signs",
 						"required": false,
-						"description": "Apple Health records of the types HealthKit's documentation groups under Vital signs: heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib burden, oxygen saturation, body temperature, blood pressure, respiratory rate, and high, low and irregular heart rhythm and hypertension notifications. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
+						"description": "Apple Health records of the types HealthKit's documentation groups under Vital signs: heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib burden, oxygen saturation, body temperature, blood pressure, respiratory rate, and high, low and irregular heart rhythm and hypertension notifications. ECG recordings, which the export holds as separate files, are not included. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
 							"label": "Your vital signs",
-							"detail": "Heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib history, blood oxygen, body temperature, blood pressure and respiratory rate, and notifications of a high, low or irregular heart rhythm and of possible hypertension. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
+							"detail": "Heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib history, blood oxygen, body temperature, blood pressure and respiratory rate, and notifications of a high, low or irregular heart rhythm and of possible hypertension. ECG recordings are not included. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -3623,10 +3622,10 @@
 					{
 						"name": "other",
 						"required": false,
-						"description": "Apple Health records of every type no other stream carries: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any type this version does not assign to an area, such as one added to HealthKit later. A record is never dropped for having an unfamiliar type; this stream's receipt counts such records under records_type_unrecognized. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
+						"description": "Apple Health records of every type no other stream carries: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any type this version does not assign to an area, such as one added to HealthKit later. A record is never dropped for having an unfamiliar type; this stream's receipt counts such records under records_type_unrecognized. The activity rings (ActivitySummary) and ECG recordings are not records, and are not included in any stream. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
 							"label": "Your other Health data",
-							"detail": "Everything that belongs to none of the other areas: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any kind of Health data this version does not recognise yet, such as one Apple adds in a later iOS release, whatever it measures. Nothing is dropped for having an unfamiliar type, and the import receipt says how many such readings arrived. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
+							"detail": "Every reading that belongs to none of the other areas: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any kind of Health data this version does not recognise yet, such as one Apple adds in a later iOS release, whatever it measures. Nothing is dropped for having an unfamiliar type, and the import receipt says how many such readings arrived. Two parts of an export are not readings: your activity rings and ECG recordings are not included in any area. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -3862,7 +3861,7 @@
 						"description": "One receipt per requested data stream per import, saying what was covered and why it ends where it does. Like any stream, it honours a resource list: a request for specific receipt ids receives only those.",
 						"display": {
 							"label": "What was imported",
-							"detail": "A short receipt for each kind of data in each import: whether everything in your export was read, how many records arrived and the earliest and latest dates among them, how many duplicates were discarded, how many entries could not be read or were of a kind this version does not recognise, the names of any fields left empty, and the date your export was taken. The receipts alone therefore show, for each kind of data, whether you have any, how many, and over what dates: for example, whether your export holds reproductive-health records, how many, and from when to when."
+							"detail": "A short receipt for each kind of data in each import: whether everything of that kind in your export was read, how many records arrived and the earliest and latest dates among them, how many duplicates were discarded, how many entries could not be read or were of a kind this version does not recognise, the names of any fields left empty, and the date your export was taken. The receipts alone therefore show, for each kind of data, whether you have any, how many, and over what dates: for example, whether your export holds reproductive-health records, how many, and from when to when."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -4010,7 +4009,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.39",
+				"version": "0.1.41",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -4152,6 +4151,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"photo_blob_upload_too_large": "Some photos or videos are larger than this service accepts, so their originals were not uploaded yet.",
 					"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
 					"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
 					"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
@@ -9191,7 +9191,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.33",
+				"version": "0.1.35",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9220,7 +9220,7 @@
 						"rate_limit_sensitivity": "high",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Discord's terms forbid automating a user account outside its OAuth2 and bot APIs, and Discord can terminate an account for it, so a run happens only when the owner starts one, never in the background and at most once a day. Collection runs in the owner's own signed-in discord.com session; every request the connector makes is a GET, one at a time from inside the page, 3 to 5 seconds apart. Prompting an idle client into the in-app Shop link makes the Discord client save its own settings state (a PATCH the client issues, not the connector); that client-side write is an accepted side effect decided by the product owner on 2026-10-09. A run reads the owner's profile, server list and linked accounts, then the owner's own messages from the last 90 days, at most about 1,000 messages and 25 servers per run; a saved queue continues with the remaining servers on later runs, and only a fully readable walk that reached a server's range end records coverage, so a server cut short by an interruption, an unreadable group, the budget or a refusal is read from its newest message again next run. Discord's search listing stops at offset 9,975, which the product owner accepts as a server's range end. Direct messages, group DMs and the friends list are never read. A sign-in prompt, a captcha, an account check or a second rate limit ends the run without a retry."
+						"rationale": "Discord's terms forbid automating a user account outside its OAuth2 and bot APIs, and Discord can terminate an account for it, so a run happens only when the owner starts one, never in the background and at most once a day. Collection runs in the owner's own signed-in discord.com session; every request the connector makes is a GET, one at a time from inside the page, 3 to 5 seconds apart. Prompting an idle client into the in-app Shop link makes the Discord client save its own settings state (a PATCH the client issues, not the connector); that client-side write is an accepted side effect decided by the product owner on 2026-10-09. A run reads the owner's profile, server list and linked accounts, then the owner's own messages from their full history in each server, at most about 1,000 messages and 25 servers per run; a saved queue and saved per-server progress continue on later runs, new messages are still read, and coverage stays incomplete until every server's history is finished. Discord's search listing stops at offset 9,975, so search is sliced by message id to reach older results beyond that offset. Direct messages, group DMs and the friends list are never read. A sign-in prompt, a captcha, an account check or a second rate limit ends the run without a retry."
 					},
 					"public_listing": {
 						"tier": "development",
@@ -9481,7 +9481,7 @@
 					{
 						"name": "messages",
 						"required": false,
-						"description": "Messages the owner themselves wrote in servers, from the most recent 90 days. Other people's messages are never collected, and neither are direct messages or group DMs. A run saves at most about 1,000 messages from at most 25 servers; later runs continue with the remaining servers. Discord's search listing stops at offset 9,975, accepted as a server's range end; a server whose walk is cut short by an interruption, an unreadable group, the budget or a refusal is read from its newest message again on the next run.",
+						"description": "Messages the owner themselves wrote in servers, from their full history. Other people's messages are never collected, and neither are direct messages or group DMs. A run saves at most about 1,000 messages from at most 25 servers; later runs continue where earlier runs stopped and still read new messages, and the stream stays incomplete until every server is finished. Discord's search listing stops at offset 9,975, so search is sliced by message id to reach older results.",
 						"display": {
 							"label": "Your messages in servers",
 							"detail": "The text you wrote, when you sent and edited it, the server and channel, and the names and sizes of files you attached. No direct messages, and nothing written by anyone else."
@@ -9611,16 +9611,16 @@
 					"discord_verification_required": "Discord asked for a captcha or an account check, or refused a request, so collection stopped without retrying. Open Discord yourself and make sure your account is in good standing before running this again.",
 					"discord_rate_limited": "Discord asked us to slow down, so collection stopped early to protect your account. What was collected is saved. Wait at least a day before running this again.",
 					"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
-					"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
+					"discord_run_limit_deferred": "Some of your servers aren't finished yet. Either this run reached its safety limit of about 1,000 messages and 25 servers, or Discord wasn't ready to search a server. Everything collected is saved; the next run continues and still reads new messages.",
 					"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
 					"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
 					"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
-					"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
+					"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run continues where this one stopped."
 				},
 				"mobile": {
 					"pageshim": {
 						"entry": "discord_browser.ts",
-						"exception": "Opens the Discord app before the first sign-in check, passes saved STATE so the server queue resumes, and reports work left for a later run as progress so the host keeps that STATE.",
+						"exception": "Opens the Discord app before the first sign-in check, passes saved STATE so the server queue resumes, and reports the message and server limit as a deferred skip, and servers whose search was refused as progress, so the host keeps that STATE.",
 						"scope_prefix": "discord",
 						"login_url": "https://discord.com/login",
 						"login_message": "Sign in to Discord, then return here.",
@@ -13155,7 +13155,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.40",
+				"version": "0.2.45",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13232,7 +13232,7 @@
 						"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 						"display": {
 							"label": "Your messages",
-							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references."
+							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -13499,7 +13499,8 @@
 						},
 						"primary_key": ["id"],
 						"cursor_field": "last_message_date",
-						"consent_time_field": "first_message_date",
+						"consent_time_field": "last_message_date",
+						"consent_time_content_may_exceed": true,
 						"selection": {
 							"fields": true,
 							"resources": true
@@ -13834,7 +13835,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -13892,7 +13893,10 @@
 						"legacy_bundle_field_aliases": {
 							"refresh_token": "google_owner_account_refresh_token"
 						},
-						"scopes": ["https://www.googleapis.com/auth/calendar.readonly"]
+						"scopes": [
+							"https://www.googleapis.com/auth/calendar.readonly",
+							"https://www.googleapis.com/auth/userinfo.email"
+						]
 					},
 					"human_interaction": ["manual_action"],
 					"proven": {
@@ -14117,7 +14121,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.31",
+				"version": "0.1.33",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -14175,7 +14179,10 @@
 						"legacy_bundle_field_aliases": {
 							"refresh_token": "google_owner_account_refresh_token"
 						},
-						"scopes": ["https://www.googleapis.com/auth/contacts.readonly"]
+						"scopes": [
+							"https://www.googleapis.com/auth/contacts.readonly",
+							"https://www.googleapis.com/auth/userinfo.email"
+						]
 					},
 					"human_interaction": ["manual_action"],
 					"proven": {
@@ -14887,7 +14894,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.7",
+				"version": "0.1.9",
 				"display_name": "Google Messages (via gmcli)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14935,10 +14942,10 @@
 					{
 						"name": "messages",
 						"required": true,
-						"description": "Copies messages already present in the paired Google Messages helper's local archive. The connector reads the whole requested date range and saves only new or changed messages; it cannot copy messages that have not reached the helper archive.",
+						"description": "Copies messages already present in the paired Google Messages helper's local archive. The connector reads the whole requested date range and saves only new or changed messages; it cannot copy messages that have not reached the helper archive. A photo, video or other file is named by its type; the file itself is not copied.",
 						"display": {
 							"label": "Your Google Messages",
-							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
+							"detail": "Message id, conversation id/name, sender identifier, body text, whether it carries a photo, video or other file and of which type (the file itself is not copied), sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -14960,6 +14967,14 @@
 								"body": {
 									"type": "string",
 									"x_pdpp_role": "primary-title"
+								},
+								"has_media": {
+									"type": "boolean",
+									"description": "True when the message carries a photo, video, sound or other file. Its body is empty when it has no caption."
+								},
+								"mime_type": {
+									"type": ["string", "null"],
+									"description": "The type of that file, such as image/jpeg."
 								},
 								"sent_at": {
 									"type": "string",
@@ -15035,7 +15050,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.38",
+				"version": "0.1.41",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -15350,7 +15365,9 @@
 				],
 				"reason_display_messages": {
 					"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
-					"history_not_found": "We couldn't find any history to import",
+					"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
+					"export_file_unreadable": "A file in your Google Takeout export could not be read, so nothing from it was imported",
+					"history_not_found": "We couldn't find any history to import. In Google Takeout, choose JSON as the file format for your history and activity",
 					"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
 					"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
 					"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
@@ -15377,7 +15394,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.35",
+				"version": "0.1.38",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15506,7 +15523,7 @@
 						"description": "Messages in GroupMe groups.",
 						"display": {
 							"label": "Messages from your GroupMe groups",
-							"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
+							"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Every sync updates likes on the 100 messages before the new ones in each group; a full refresh updates older ones. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -15544,7 +15561,7 @@
 										"properties": {
 											"type": {
 												"type": "string",
-												"enum": ["image", "file", "location", "emoji"]
+												"enum": ["image", "file", "location", "emoji", "reply"]
 											},
 											"url": {
 												"type": ["string", "null"]
@@ -15555,6 +15572,15 @@
 											},
 											"name": {
 												"type": ["string", "null"]
+											},
+											"file_id": {
+												"type": "string"
+											},
+											"reply_id": {
+												"type": "string"
+											},
+											"base_reply_id": {
+												"type": "string"
 											},
 											"lat": {
 												"type": ["number", "null"]
@@ -15683,7 +15709,7 @@
 										"properties": {
 											"type": {
 												"type": "string",
-												"enum": ["image", "file", "location", "emoji"]
+												"enum": ["image", "file", "location", "emoji", "reply"]
 											},
 											"url": {
 												"type": ["string", "null"]
@@ -15694,6 +15720,15 @@
 											},
 											"name": {
 												"type": ["string", "null"]
+											},
+											"file_id": {
+												"type": "string"
+											},
+											"reply_id": {
+												"type": "string"
+											},
+											"base_reply_id": {
+												"type": "string"
 											}
 										}
 									}
@@ -15815,12 +15850,7 @@
 						"coverage_strategy": "parent_detail_accounting",
 						"freshness_strategy": "scheduled_window"
 					}
-				],
-				"reason_display_messages": {
-					"group_message_count_unanchored": "GroupMe didn't report a message count for some groups, so we can't confirm their history is complete",
-					"provider_reports_more_messages_than_walked": "GroupMe reports more messages than we collected, so some group history may be missing",
-					"history_ended_before_provider_count": "Some older group conversations stop partway because GroupMe will not hand back its oldest messages, and everything collected is saved"
-				}
+				]
 			}
 		},
 		{
@@ -16586,7 +16616,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.57",
+				"version": "0.1.59",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -16661,10 +16691,10 @@
 					},
 					{
 						"name": "notes",
-						"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. The legacy folder-name projection depends on the folders stream; collection fetches that dependency even when only notes are requested.",
+						"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. Notes that other people share with this account are in a different database and are not included. A note deleted in iCloud is deleted here. The folder name depends on the folders stream; collection fetches that dependency even when only notes are requested.",
 						"display": {
 							"label": "Your iCloud notes",
-							"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps."
+							"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps. Notes that other people share with you are not included."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -16685,7 +16715,7 @@
 								},
 								"folder_name": {
 									"type": ["string", "null"],
-									"description": "Folder display name from the same folder snapshot; null when there is no folder reference or the referenced folder could not be resolved. Unresolved names are reported in the stream omission details and do not count as covered."
+									"description": "Folder display name from the same folder snapshot; null when there is no folder reference or iCloud does not list the referenced folder."
 								},
 								"is_pinned": {
 									"type": ["boolean", "null"],
@@ -16746,7 +16776,7 @@
 					},
 					{
 						"name": "folders",
-						"description": "Folders used to organize iCloud Notes, queried from the CloudKit private database's 'parentless' search index.",
+						"description": "Folders used to organize iCloud Notes, including folders inside other folders, read from the change feed of the CloudKit private database's Notes zone. A folder deleted in iCloud is deleted here.",
 						"display": {
 							"label": "Your iCloud notes folders",
 							"detail": "Folder name and CloudKit record identity."
@@ -16810,7 +16840,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.36",
+				"version": "0.1.38",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16917,7 +16947,7 @@
 						"description": "Group-chat and one-to-one chat membership from chat_handle_join (undocumented, reverse-engineered chat.db schema). Optional: older macOS chat.db schema versions may not expose chat_handle_join, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
 						"display": {
 							"label": "Your iMessage chat participants",
-							"detail": "Chat and counterparty handle. is_from_me reports whether that handle has ever sent a message in the chat (a participant-level 'has this contact spoken here' marker) — not the per-message sender flag used in the messages stream, and best-effort only: the device owner's own handle is frequently absent from chat_handle_join entirely."
+							"detail": "Chat and counterparty handle. is_from_me is always false: the list holds the other people in the chat, and the device owner is not in it. Who sent a message is in the messages stream."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -17037,8 +17067,7 @@
 				"reason_display_messages": {
 					"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 					"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
-					"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
-					"message_date_unusable": "We skipped a message with a date we couldn't read"
+					"chat_message_join_table_missing": "Your Messages database is missing conversation links we need"
 				}
 			}
 		},
@@ -23804,7 +23833,7 @@
 				},
 				"connector_key": "signal",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
-				"version": "0.1.5",
+				"version": "0.1.6",
 				"display_name": "Signal Desktop",
 				"brand": {
 					"icon": "icon.svg",
@@ -23963,9 +23992,9 @@
 						"description": "Emoji reactions to Signal Desktop messages, derived from each message row's own JSON envelope (Signal Desktop has no standalone reactions table).",
 						"display": {
 							"label": "Your Signal message reactions",
-							"detail": "Emoji, reacting participant, and the message reacted to."
+							"detail": "Emoji, reacting participant, and the message reacted to. A reaction that was changed or taken back in Signal is removed at the next sync."
 						},
-						"semantics": "append_only",
+						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -23991,7 +24020,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"query": {
 							"search": {
 								"lexical_fields": ["sender"]
@@ -24014,7 +24043,7 @@
 						"description": "Attachment metadata and bytes exported via `sigtop export-attachments`, joined against Signal Desktop's message_attachments table when available (schema version >= 1360 only).",
 						"display": {
 							"label": "Your Signal attachments",
-							"detail": "Filename, MIME type, size, linked message when the join succeeds, and a blob reference when the local file was hydrated. Bytes are read only from inside sigtop's own decrypted export directory (a connector-controlled trusted root — canonicalized and verified before any read, rejecting `../` traversal and a symlink that escapes the root) since Signal Desktop encrypts attachment blobs at rest and only sigtop knows how to decrypt them. Optional: on a Signal Desktop schema older than version 1360 (no message_attachments table), attachment bytes still hydrate but message_id/content_type degrade to null/best-effort rather than the stream failing."
+							"detail": "Filename, MIME type, size, linked message when the send time and size fit only one, and a blob reference when the local file was hydrated. Bytes are read only from inside sigtop's own decrypted export directory (a connector-controlled trusted root — canonicalized and verified before any read, rejecting `../` traversal and a symlink that escapes the root) since Signal Desktop encrypts attachment blobs at rest and only sigtop knows how to decrypt them. Optional: on a Signal Desktop schema older than version 1360 (no message_attachments table), attachment bytes still hydrate but message_id/content_type degrade to null/best-effort rather than the stream failing."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -24095,11 +24124,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"backfill_check_unproven_legacy_cursor": "We couldn't check for older messages this run; the next run will check properly",
-					"invalid_record": "We skipped reactions without a readable emoji or sender",
-					"message_date_unusable": "We skipped a message with a date we couldn't read",
-					"no_attachments_exported": "sigtop found no attachments to export for this account",
-					"source_rows_below_watermark_unreachable": "Signal has older messages we haven't saved — run a full refresh to collect them"
+					"no_attachments_exported": "sigtop found no attachments to export for this account"
 				}
 			}
 		},
@@ -24118,7 +24143,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.5",
+				"version": "0.7.8",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -24707,6 +24732,7 @@
 					},
 					{
 						"name": "messages",
+						"required": true,
 						"description": "All messages across visible channels. Thread structure preserved via thread_ts. Slack marks deletions with subtype='tombstone' so messages stream is effectively mutable despite the append-only semantic class.",
 						"display": {
 							"label": "Your Slack messages",
@@ -24772,6 +24798,12 @@
 								"text": {
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
+								},
+								"display_text": {
+									"type": ["string", "null"],
+									"maxLength": 4000,
+									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
+									"x_pdpp_role": "secondary"
 								},
 								"edited_ts": {
 									"type": ["string", "null"]
@@ -24848,8 +24880,13 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["text", "subtype", "metadata_event_type"],
-								"semantic_fields": ["text"]
+								"lexical_fields": [
+									"text",
+									"display_text",
+									"subtype",
+									"metadata_event_type"
+								],
+								"semantic_fields": ["text", "display_text"]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"],
@@ -25644,11 +25681,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"channel_history_never_requested": "Some channels you're in have never been collected at all, because the archive stopped before reaching them",
-					"channel_history_not_finalized": "Some channels you're in have unproven history, so their messages may be incomplete",
-					"channel_history_out_of_member_scope": "Some public channels weren't collected because you're not a member of them. Set the Slack option MEMBER_ONLY to false to collect every channel your workspace lists, including ones you've left and ones that are archived",
-					"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it",
-					"source_partition_missing": "Some previously seen Slack channels are missing from this export, so message coverage is incomplete"
+					"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it"
 				},
 				"options_schema": {
 					"type": "object",
@@ -25716,7 +25749,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.21",
+				"version": "0.1.25",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -25752,7 +25785,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection calls the Slack Web API from the owner's own signed-in app.slack.com session, the way the web client does. A live session refreshes without a prompt; the first run and an expired session need the owner to sign in through the browser handoff. Calls are paced and retried on Slack's rate-limit answers. A conversation's first read covers the lookback window; a later read starts from its own checkpoint without a default catch-up limit (SLACK_MAX_BACKFILL_DAYS=0). An owner may choose a positive max-backfill window; workspace retention limits what Slack can serve."
+						"rationale": "Collection reads Slack through the owner's own signed-in browser session, the way the Slack web client does."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -25836,7 +25869,7 @@
 						"compaction_class_note": "num_members is a point-in-time sample carried on this record; retained history is never compactable.",
 						"display": {
 							"label": "Your Slack channels",
-							"detail": "Channel name, type flags (is_im/is_mpim/is_private/is_shared/is_archived), creator, topic and purpose (with last-set time), created-at. Only conversations you are a member of."
+							"detail": "The channels and direct messages you belong to, with their names, topics and who created them."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -26130,7 +26163,7 @@
 					},
 					{
 						"name": "messages",
-						"description": "Messages in the conversations you belong to, read from the same Web API the Slack web client uses: the lookback window on a conversation's first read, then everything since its checkpoint. Thread replies are read for every thread that got a reply in that time, including replies to older parents. Thread structure preserved via thread_ts.",
+						"description": "Messages in the conversations you belong to, read from the same Web API the Slack web client uses: its full history on a conversation's first read, as far back as Slack serves it, then everything since its checkpoint. Thread replies are read for every thread that got a reply in that time, including replies to older parents. Thread structure preserved via thread_ts.",
 						"display": {
 							"label": "Your Slack messages",
 							"detail": "Channel, author, timestamp, text, thread parent, reply count + reply_user_ids (who replied), edited-at, client_msg_id (dedup), subtype (joins/leaves/bot/tombstone), pinned status, block-kit metadata."
@@ -26195,6 +26228,12 @@
 								"text": {
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
+								},
+								"display_text": {
+									"type": ["string", "null"],
+									"maxLength": 4000,
+									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
+									"x_pdpp_role": "secondary"
 								},
 								"edited_ts": {
 									"type": ["string", "null"]
@@ -26271,8 +26310,13 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["text", "subtype", "metadata_event_type"],
-								"semantic_fields": ["text"]
+								"lexical_fields": [
+									"text",
+									"display_text",
+									"subtype",
+									"metadata_event_type"
+								],
+								"semantic_fields": ["text", "display_text"]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"],
@@ -30488,7 +30532,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.39",
+				"version": "0.2.41",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30630,12 +30674,13 @@
 					},
 					{
 						"name": "messages",
+						"required": true,
 						"description": "Messages from WhatsApp chat exports.",
 						"display": {
 							"label": "Your WhatsApp messages",
 							"detail": "Author, timestamp, text content per message. Media attachments are represented in the attachments stream when the export includes them."
 						},
-						"semantics": "append_only",
+						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -30791,10 +30836,12 @@
 					}
 				],
 				"reason_display_messages": {
+					"date_order_unknown": "We could not tell day from month in that WhatsApp export, so we did not import it. Export that chat again once it has a message from the 13th of a month or later",
 					"empty_export": "That WhatsApp export did not contain any messages to import",
 					"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
 					"media_exceeds_bounded_read_policy": "Some media files in that WhatsApp export were too large to safely import",
 					"no_exports_found": "We couldn't find any exports yet",
+					"several_chats_in_export": "That WhatsApp ZIP holds more than one chat, so we did not import it. Import one chat per ZIP",
 					"unsupported_export": "We could not read that WhatsApp export format yet"
 				}
 			}
@@ -30815,7 +30862,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.23",
+				"version": "0.1.25",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30995,7 +31042,7 @@
 								},
 								"text": {
 									"type": ["string", "null"],
-									"description": "The message's body for a chat message, or its caption for media."
+									"description": "The message's body for a chat message, or its caption for media. A message with neither has the names of the contacts it shares, its event's name, its place or its title."
 								},
 								"sent_at": {
 									"type": ["string", "null"],
@@ -35233,7 +35280,7 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.4",
+				"version": "0.1.6",
 				"display_name": "YouTube Takeout",
 				"brand": {
 					"icon": "icon.svg",

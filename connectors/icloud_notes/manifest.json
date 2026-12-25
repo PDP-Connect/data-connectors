@@ -9,7 +9,7 @@
 	},
 	"connector_key": "icloud-notes",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-	"version": "0.1.57",
+	"version": "0.1.59",
 	"display_name": "iCloud Notes",
 	"brand": {
 		"icon": "icon.svg",
@@ -83,10 +83,10 @@
 		},
 		{
 			"name": "notes",
-			"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. The legacy folder-name projection depends on the folders stream; collection fetches that dependency even when only notes are requested.",
+			"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. Notes that other people share with this account are in a different database and are not included. A note deleted in iCloud is deleted here. The folder name depends on the folders stream; collection fetches that dependency even when only notes are requested.",
 			"display": {
 				"label": "Your iCloud notes",
-				"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps."
+				"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps. Notes that other people share with you are not included."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -107,7 +107,7 @@
 					},
 					"folder_name": {
 						"type": ["string", "null"],
-						"description": "Folder display name from the same folder snapshot; null when there is no folder reference or the referenced folder could not be resolved. Unresolved names are reported in the stream omission details and do not count as covered."
+						"description": "Folder display name from the same folder snapshot; null when there is no folder reference or iCloud does not list the referenced folder."
 					},
 					"is_pinned": {
 						"type": ["boolean", "null"],
@@ -168,7 +168,7 @@
 		},
 		{
 			"name": "folders",
-			"description": "Folders used to organize iCloud Notes, queried from the CloudKit private database's 'parentless' search index.",
+			"description": "Folders used to organize iCloud Notes, including folders inside other folders, read from the change feed of the CloudKit private database's Notes zone. A folder deleted in iCloud is deleted here.",
 			"display": {
 				"label": "Your iCloud notes folders",
 				"detail": "Folder name and CloudKit record identity."

@@ -20,6 +20,6 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		labels: null,
 		message_bodies: { field: "message_received_at", format: "date-time" },
 		messages: { field: "received_at", format: "date-time" },
-		threads: { field: "first_message_date", format: "date-time" },
+		threads: { field: "last_message_date", format: "date-time" },
 	},
 };

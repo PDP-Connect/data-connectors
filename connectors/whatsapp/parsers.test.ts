@@ -8,49 +8,29 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import {
-	occurrenceKey,
+	extractWhatsAppChatArtifact,
+	messageContentFingerprint,
 	type ParsedWhatsAppMessage,
 	parseWhatsAppDateTime,
 	scanWhatsAppChatIdentity,
 	splitWhatsAppChatLines,
+	streamWhatsAppChatLinesFromBytes,
 	streamWhatsAppChatMessages,
 	streamWhatsAppChatMessagesAsync,
 	type WhatsAppChatSummary,
 } from "./parsers.ts";
+import { makeStoredZip } from "./test-support.ts";
 
 process.env.TZ = "America/Chicago";
 
-test("occurrenceKey bounds retained keys for long message content", () => {
-	const key = occurrenceKey(
-		"Fixture author",
-		"2024-05-06T14:15:22.000Z",
-		"x".repeat(100_000),
-	);
-	assert.equal(key.length, 64);
-	assert.match(key, /^[a-f0-9]{64}$/);
-});
-
-test("occurrenceKey is deterministic and distinguishes changed content", () => {
-	const author = "Fixture author";
-	const sentAt = "2024-05-06T14:15:22.000Z";
+test("a message id is still made from exactly the same text as in version 0.2.40", () => {
 	assert.equal(
-		occurrenceKey(author, sentAt, "first"),
-		occurrenceKey(author, sentAt, "first"),
+		messageContentFingerprint({ author: "a", sent_at: "b", content: "c" }, 0),
+		createHash("sha256").update("abc0").digest("hex").slice(0, 16),
 	);
-	assert.notEqual(
-		occurrenceKey(author, sentAt, "first"),
-		occurrenceKey(author, sentAt, "second"),
-	);
-});
-
-test("occurrenceKey hashes exactly the existing concatenation", () => {
-	assert.equal(
-		occurrenceKey("a", "b", "c"),
-		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-	);
-	assert.equal(occurrenceKey("a", "b", "c"), occurrenceKey("ab", "", "c"));
 });
 
 /**
@@ -66,36 +46,42 @@ function parseWhatsAppChatFileForTest(
 	filename: string,
 	content: string,
 ): { messages: ParsedWhatsAppMessage[] } & WhatsAppChatSummary {
-	const summary = scanWhatsAppChatIdentity(
-		filename,
+	const summary = scanWhatsAppChatIdentity(filename, () =>
 		splitWhatsAppChatLines(content),
 	);
 	const messages: ParsedWhatsAppMessage[] = [];
 	streamWhatsAppChatMessages(
 		splitWhatsAppChatLines(content),
 		summary.chatId,
-		(m) => messages.push(m),
+		// These fixtures are month-first and too short to show it.
+		"month_first",
+		(step) => {
+			if (step.kind === "message") messages.push(step.message);
+		},
 	);
 	return { ...summary, messages };
 }
 
 test("parseWhatsAppDateTime: returns null for an impossible calendar date", () => {
-	assert.equal(parseWhatsAppDateTime("31/02/2024", "09:15"), null);
-	assert.equal(parseWhatsAppDateTime("1/1/1969", "09:15"), null);
-	assert.ok(parseWhatsAppDateTime("6/5/24", "9:15:22 AM"));
+	assert.equal(
+		parseWhatsAppDateTime("31/02/2024", "09:15", "month_first"),
+		null,
+	);
+	assert.equal(parseWhatsAppDateTime("1/1/1969", "09:15", "month_first"), null);
+	assert.ok(parseWhatsAppDateTime("6/5/24", "9:15:22 AM", "month_first"));
 });
 
 test("parseWhatsAppDateTime: preserves local-time interpretation across DST transitions", () => {
 	assert.equal(
-		parseWhatsAppDateTime("3/10/24", "2:30 AM"),
+		parseWhatsAppDateTime("3/10/24", "2:30 AM", "month_first"),
 		"2024-03-10T08:30:00.000Z",
 	);
 	assert.equal(
-		parseWhatsAppDateTime("3/10/24", "1:30 AM"),
+		parseWhatsAppDateTime("3/10/24", "1:30 AM", "month_first"),
 		"2024-03-10T07:30:00.000Z",
 	);
 	assert.equal(
-		parseWhatsAppDateTime("11/3/24", "1:30 AM"),
+		parseWhatsAppDateTime("11/3/24", "1:30 AM", "month_first"),
 		"2024-11-03T06:30:00.000Z",
 	);
 });
@@ -338,7 +324,7 @@ test("pushLine does not throw when the message count stays at or below the cap",
 // tests isolate the EXACT boundary (messageCount === maxMessageCount, not
 // cap-1 or cap+1) against each pass's own accumulator/counter directly,
 // confirming `>` (not `>=`) is the live comparison on both:
-//  - pass 1: ChatIdentityAccumulator.onMessage (via scanWhatsAppChatIdentity)
+//  - pass 1: ChatIdentityAccumulator.onStep (via scanWhatsAppChatIdentity)
 //  - pass 2: streamWhatsAppChatMessagesAsync's own counter (the actual
 //    production call path index.ts drives; the sync streamWhatsAppChatMessages
 //    above is a test-only convenience, never called from index.ts)
@@ -352,8 +338,7 @@ test("pass 1 (scanWhatsAppChatIdentity): exactly messageCount === cap is accepte
 			"[6/5/24, 9:16:00 AM] Alice: two",
 			"[6/5/24, 9:17:00 AM] Alice: three",
 		].join("\n");
-		const summary = scanWhatsAppChatIdentity(
-			"export.txt",
+		const summary = scanWhatsAppChatIdentity("export.txt", () =>
 			splitWhatsAppChatLines(atCap),
 		);
 		assert.equal(
@@ -365,7 +350,9 @@ test("pass 1 (scanWhatsAppChatIdentity): exactly messageCount === cap is accepte
 		const overCap = `${atCap}\n[6/5/24, 9:18:00 AM] Alice: four`;
 		assert.throws(
 			() =>
-				scanWhatsAppChatIdentity("export.txt", splitWhatsAppChatLines(overCap)),
+				scanWhatsAppChatIdentity("export.txt", () =>
+					splitWhatsAppChatLines(overCap),
+				),
 			(err: unknown) => {
 				assert.ok(err instanceof WhatsAppMessageLimitExceededError);
 				return true;
@@ -395,8 +382,9 @@ test("pass 2 (streamWhatsAppChatMessagesAsync, the real production call path): e
 		await streamWhatsAppChatMessagesAsync(
 			splitWhatsAppChatLines(atCap),
 			"chat123",
-			(m) => {
-				atCapMessages.push(m);
+			"month_first",
+			(step) => {
+				atCapMessages.push(step.message);
 			},
 		);
 		assert.equal(
@@ -411,6 +399,7 @@ test("pass 2 (streamWhatsAppChatMessagesAsync, the real production call path): e
 				streamWhatsAppChatMessagesAsync(
 					splitWhatsAppChatLines(overCap),
 					"chat123",
+					"month_first",
 					() => {
 						/* intentionally empty */
 					},
@@ -440,7 +429,7 @@ test("pass 2 (streamWhatsAppChatMessagesAsync, the real production call path): e
 // perfectly bounded server look broken. A deterministic, GC/measurement-
 // independent proof is required instead: these tests assert on the API's
 // own CONCURRENCY CONTRACT (how many message objects can be alive between
-// one onMessage call finishing and the next starting), not on any absolute
+// one onStep call finishing and the next starting), not on any absolute
 // byte count.
 //
 // A generator-based line source is used throughout -- it computes each line
@@ -465,8 +454,7 @@ test("bounded-memory oracle: scanWhatsAppChatIdentity never holds more than 1 me
 		// is a structural, compile-time guarantee, not just a runtime one.
 		// Confirmed here at the value level too: the returned object has no
 		// enumerable property whose value is an array sized by message count.
-		const summary = scanWhatsAppChatIdentity(
-			"export.txt",
+		const summary = scanWhatsAppChatIdentity("export.txt", () =>
 			generateChatLines(2_000_000),
 		);
 		assert.equal(summary.messageCount, 2_000_000);
@@ -497,7 +485,8 @@ test("bounded-memory oracle: streamWhatsAppChatMessages hands off exactly one me
 		streamWhatsAppChatMessages(
 			generateChatLines(2_000_000),
 			"deadbeefdeadbeef",
-			(message) => {
+			"month_first",
+			({ message }) => {
 				// Simulates a consumer that "checks out" a message, does its work
 				// (assertion below stands in for emitRecord), then drops its
 				// reference -- streamWhatsAppChatMessages is synchronous, so if it
@@ -531,18 +520,18 @@ test("bounded-memory oracle: streamWhatsAppChatMessages hands off exactly one me
 test("bounded-memory oracle: streamWhatsAppChatMessages emits INTERLEAVED with line consumption, not buffer-then-drain-at-end", () => {
 	// Complementary to the "1 concurrently alive" oracle above -- that check
 	// alone cannot distinguish true streaming from "accumulate a full array,
-	// then replay it through onMessage one at a time at the end" (each replay
+	// then replay it through onStep one at a time at the end" (each replay
 	// call still only has 1 message alive AT THAT INSTANT, but the whole
 	// array was resident in memory the entire time it was being built). This
 	// test instruments the LINE SOURCE itself to count how many lines have
-	// been pulled by the time onMessage's FIRST call fires -- true streaming
-	// fires onMessage repeatedly while still pulling lines; buffer-then-
-	// replay only fires onMessage after the generator is fully exhausted.
+	// been pulled by the time onStep's FIRST call fires -- true streaming
+	// fires onStep repeatedly while still pulling lines; buffer-then-
+	// replay only fires onStep after the generator is fully exhausted.
 	const originalCap = process.env.WHATSAPP_MAX_MESSAGE_COUNT;
 	process.env.WHATSAPP_MAX_MESSAGE_COUNT = "3000000";
 	try {
 		let linesPulled = 0;
-		let firstOnMessageAtLinesPulled: number | null = null;
+		let firstOnStepAtLinesPulled: number | null = null;
 		function* countingLines() {
 			for (const line of generateChatLines(2_000_000)) {
 				linesPulled += 1;
@@ -550,17 +539,21 @@ test("bounded-memory oracle: streamWhatsAppChatMessages emits INTERLEAVED with l
 			}
 		}
 		let totalSeen = 0;
-		streamWhatsAppChatMessages(countingLines(), "deadbeefdeadbeef", () => {
-			if (firstOnMessageAtLinesPulled === null) {
-				firstOnMessageAtLinesPulled = linesPulled;
-			}
-			totalSeen += 1;
-		});
+		streamWhatsAppChatMessages(
+			countingLines(),
+			"deadbeefdeadbeef",
+			"month_first",
+			() => {
+				if (firstOnStepAtLinesPulled === null) {
+					firstOnStepAtLinesPulled = linesPulled;
+				}
+				totalSeen += 1;
+			},
+		);
 		assert.equal(totalSeen, 2_000_000);
 		assert.ok(
-			firstOnMessageAtLinesPulled !== null &&
-				firstOnMessageAtLinesPulled < 2_000_000,
-			`expected the first onMessage call to fire well before all 2,000,000 lines were pulled (true interleaving), but it fired after ${String(firstOnMessageAtLinesPulled)} -- looks like buffer-then-drain-at-end`,
+			firstOnStepAtLinesPulled !== null && firstOnStepAtLinesPulled < 2_000_000,
+			`expected the first onStep call to fire well before all 2,000,000 lines were pulled (true interleaving), but it fired after ${String(firstOnStepAtLinesPulled)} -- looks like buffer-then-drain-at-end`,
 		);
 	} finally {
 		if (originalCap === undefined) {
@@ -581,12 +574,13 @@ test("bounded-memory oracle: streamWhatsAppChatMessagesAsync awaits each emissio
 		await streamWhatsAppChatMessagesAsync(
 			generateChatLines(1_000_000),
 			"deadbeefdeadbeef",
-			async (message) => {
+			"month_first",
+			async ({ message }) => {
 				inFlight += 1;
 				peakInFlight = Math.max(peakInFlight, inFlight);
 				// A real async consumer (e.g. emitRecord awaiting a network write) --
 				// if streamWhatsAppChatMessagesAsync ever raced ahead and started a
-				// SECOND onMessage call before this one's promise settled, peakInFlight
+				// SECOND onStep call before this one's promise settled, peakInFlight
 				// would exceed 1.
 				await new Promise((resolve) => setImmediate(resolve));
 				assert.ok(message.id.startsWith("deadbeefdeadbeef:"));
@@ -598,7 +592,7 @@ test("bounded-memory oracle: streamWhatsAppChatMessagesAsync awaits each emissio
 		assert.equal(
 			peakInFlight,
 			1,
-			"streamWhatsAppChatMessagesAsync must await each onMessage call before starting the next -- at most 1 emission in flight",
+			"streamWhatsAppChatMessagesAsync must await each onStep call before starting the next -- at most 1 emission in flight",
 		);
 	} finally {
 		if (originalCap === undefined) {
@@ -607,4 +601,130 @@ test("bounded-memory oracle: streamWhatsAppChatMessagesAsync awaits each emissio
 			process.env.WHATSAPP_MAX_MESSAGE_COUNT = originalCap;
 		}
 	}
+});
+
+test("streamWhatsAppChatLinesFromBytes matches splitWhatsAppChatLines across tiny chunks", () => {
+	// Lowered chunk seam: with 8-byte chunks every line, CRLF pair, and
+	// multi-byte character below spans chunk boundaries, the same shape a
+	// >200 MiB chat entry has at the default chunk size. On the base this
+	// export does not exist and an oversized zip chat entry was silently
+	// skipped instead of streamed.
+	const original = process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES;
+	process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES = "8";
+	try {
+		const content =
+			"[6/5/24, 9:15:22 AM] Alice: caf\u00e9 \u{1f600} first\r\n" +
+			"continuation line\n" +
+			"[6/5/24, 9:16:00 AM] Bob: last\r";
+		assert.deepEqual(
+			[...streamWhatsAppChatLinesFromBytes(Buffer.from(content, "utf8"))],
+			splitWhatsAppChatLines(content),
+		);
+		assert.deepEqual(
+			[...streamWhatsAppChatLinesFromBytes(Buffer.alloc(0))],
+			[""],
+		);
+	} finally {
+		if (original === undefined) {
+			delete process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES;
+		} else {
+			process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES = original;
+		}
+	}
+});
+
+test("the date order comes from the whole file, or is said to be unknown", () => {
+	const orderOf = (...dates: string[]) =>
+		scanWhatsAppChatIdentity("chat.txt", () =>
+			dates.map((date) => `${date}, 14:05 - Ana: hi`),
+		).dateOrder;
+
+	// A date only one order allows, wherever it stands in the file.
+	assert.equal(orderOf("03/04/2024", "13/04/2024"), "day_first");
+	assert.equal(orderOf("3/4/24", "4/13/24"), "month_first");
+	// Read the other way these would run back in time at each new month.
+	const months = ["05/04/24", "01/05/24", "06/05/24", "02/06/24"];
+	assert.equal(orderOf(...months), "day_first");
+	assert.equal(orderOf("4/5/24", "5/1/24", "5/6/24", "6/2/24"), "month_first");
+	// A single step back can be a message that arrived late.
+	assert.equal(orderOf("05/03/2024", "09/02/2024"), null);
+	assert.equal(orderOf("05/03/2024", "09/02/2024", "13/04/2024"), "day_first");
+	// No message is from before WhatsApp existed.
+	assert.equal(orderOf("24/05/06"), "year_first");
+	// Nothing decides.
+	assert.equal(orderOf("03/04/2024"), null);
+	assert.equal(orderOf("03/04/2024", "04/04/2024", "05/05/2024"), null);
+	// Both readings are the same day, or the year comes first.
+	assert.notEqual(orderOf("04/04/24", "05/05/24"), null);
+	assert.notEqual(orderOf("2024-03-04"), null);
+	// No language writes month-day-year with dots or dashes.
+	assert.equal(orderOf("3.4.2024"), "day_first");
+	assert.equal(orderOf("03-04-2024"), "day_first");
+	// A line quoted from another phone does not turn a file round ...
+	const april = Array.from({ length: 30 }, (_, i) => `${i + 1}/04/24`);
+	assert.equal(orderOf(...april, "4/13/24"), "day_first");
+	// ... and does not decide one that shows nothing itself.
+	assert.equal(orderOf("05/06/24", "1/14/24", "05/07/24"), null);
+});
+
+test("a date that has not come yet shows the date order", (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 2, 10) });
+	const orderOf = (date: string) =>
+		scanWhatsAppChatIdentity("chat.txt", () => [`${date}, 14:05 - Ana: hi`])
+			.dateOrder;
+	assert.equal(orderOf("05/02/2026"), "day_first");
+	assert.equal(orderOf("02/05/2026"), "month_first");
+	assert.equal(orderOf("01/02/2026"), null);
+	// The phone's clock was wrong: both readings are still to come.
+	assert.equal(orderOf("01/02/2028"), null);
+});
+
+for (const [chatName, title] of [
+	["_chat.txt", "Ana"],
+	["WhatsApp Chat with Ana.txt", "WhatsApp Chat with Ana"],
+	["Chat de WhatsApp con Ana.txt", "Chat de WhatsApp con Ana"],
+] as const) {
+	test(`${chatName} is the chat of a ZIP, whatever other text files look like`, () => {
+		const sent = {
+			// Another chat, exported and sent in this one.
+			"00000012-WhatsApp Chat with Ben.txt": "[1/14/24, 3:04:05 PM] Ben: hi",
+			"notes.txt": "Invoice 01/05/2024 - total: 30",
+		};
+		const artifact = extractWhatsAppChatArtifact(
+			"WhatsApp Chat - Ana.zip",
+			makeStoredZip([
+				...Object.entries(sent).map(([name, data]) => ({ data, name })),
+				{ data: "[1/14/24, 3:04:05 PM] Ana: hello", name: chatName },
+				{ data: "", name: "__MACOSX/._chat.txt" },
+			]),
+		);
+		assert.ok(artifact);
+		assert.deepEqual(
+			[...artifact.chatLines()],
+			["[1/14/24, 3:04:05 PM] Ana: hello"],
+		);
+		assert.deepEqual(
+			artifact.mediaFiles.map((file) => file.filename),
+			Object.keys(sent),
+		);
+		assert.equal(
+			scanWhatsAppChatIdentity(artifact.chatFileName, artifact.chatLines).title,
+			title,
+		);
+	});
+}
+
+test("a ZIP without a file named like a chat still imports the text that is one", () => {
+	const artifact = extractWhatsAppChatArtifact(
+		"export.zip",
+		makeStoredZip([
+			{ data: "milk\nbread", name: "list.txt" },
+			{ data: "[1/14/24, 3:04:05 PM] Ana: hello", name: "Family.txt" },
+		]),
+	);
+	assert.equal(artifact?.chatFileName, "Family.txt");
+	assert.deepEqual(
+		artifact?.mediaFiles.map((file) => file.filename),
+		["list.txt"],
+	);
 });

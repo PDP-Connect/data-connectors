@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { Oauth2GenericProviderAuthError } from "./oauth2-generic-provider-auth.ts";
@@ -399,4 +400,94 @@ test("storeTokens returns a provider-neutral bundle shape (no provider-prefixed 
 	]);
 	assert.equal(bundle.access_token, "at");
 	assert.equal(bundle.refresh_token, "rt");
+});
+
+/** The rights Google's discovery document lists for `oauth2.userinfo.get`; any one is enough. */
+const GOOGLE_ACCOUNT_RIGHTS = [
+	"openid",
+	"https://www.googleapis.com/auth/userinfo.email",
+	"https://www.googleapis.com/auth/userinfo.profile",
+];
+
+/** One sign-in, from the address the person opens to the account it names. The provider grants what was asked, less `withheld`. */
+async function signIn(
+	manifest: ProviderAuthManifestLike,
+	withheld: readonly string[] = [],
+	accountRights: readonly string[] = [],
+) {
+	const adapter = await resolveProviderAuthAdapter("oauth2_generic");
+	assert.ok(adapter);
+	const { authorizationUrl } = await adapter.initiateAuthorization({
+		deploymentConfigResolver: readyResolver,
+		manifest,
+		redirectUri: REDIRECT_URI,
+		state: "s",
+	});
+	const granted = (new URL(authorizationUrl).searchParams.get("scope") ?? "")
+		.split(" ")
+		.filter((scope) => !withheld.includes(scope));
+	const mayName =
+		accountRights.length === 0 ||
+		accountRights.some((right) => granted.includes(right));
+	const fetchStub = makeFetch([
+		jsonResponse({
+			access_token: "at",
+			refresh_token: "rt",
+			scope: granted.join(" "),
+			token_type: "Bearer",
+		}),
+		mayName
+			? jsonResponse({ email: "owner@example.com", id: "synthetic-1" })
+			: jsonResponse({}, { status: 401 }),
+	]);
+	try {
+		const tokens = await adapter.exchangeCode({
+			code: "auth-code",
+			deploymentConfigResolver: readyResolver,
+			manifest,
+			redirectUri: REDIRECT_URI,
+			state: "s",
+		});
+		assert.ok(tokens);
+		return await adapter.runInventoryOrTest({ manifest, tokens });
+	} finally {
+		fetchStub.restore();
+	}
+}
+
+for (const connector of ["google_calendar", "google_contacts"]) {
+	test(`${connector} asks for a right that lets Google name the account`, async () => {
+		const manifest = JSON.parse(
+			readFileSync(
+				new URL(
+					`../../../connectors/${connector}/manifest.json`,
+					import.meta.url,
+				),
+				"utf8",
+			),
+		) as ProviderAuthManifestLike;
+		const { accounts } = await signIn(manifest, [], GOOGLE_ACCOUNT_RIGHTS);
+		assert.equal(accounts[0]?.displayLabel, "owner@example.com");
+	});
+}
+
+test("a sign-in that leaves out a declared right connects nothing and says why", async () => {
+	const [notes] = AURORA_MANIFEST.capabilities?.auth?.scopes ?? [];
+	assert.ok(notes);
+	const manifest: ProviderAuthManifestLike = {
+		...AURORA_MANIFEST,
+		capabilities: {
+			auth: {
+				...AURORA_MANIFEST.capabilities?.auth,
+				scopes: ["https://api.aurora.example/scopes/email", notes],
+			},
+		},
+	};
+	assert.equal((await signIn(manifest)).accounts.length, 1);
+	await assert.rejects(() => signIn(manifest, [notes]), {
+		code: "oauth2_generic_scope_missing",
+		message:
+			"The sign-in did not include everything this connector needs, so nothing was connected. Start again and allow everything it asks for.",
+		status: 422,
+	});
 });

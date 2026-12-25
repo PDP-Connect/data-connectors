@@ -1,0 +1,371 @@
+{
+	"dayFirst": {
+		"records": {
+			"chats": {
+				"90ad42408889b3e1": {
+					"id": "90ad42408889b3e1",
+					"title": "dayFirst",
+					"participants": ["Ana", "Ben"],
+					"message_count": 3,
+					"first_message_date": "2024-03-04T14:05:00.000Z",
+					"last_message_date": "2024-05-05T10:00:00.000Z"
+				}
+			},
+			"messages": {
+				"90ad42408889b3e1:b5e5ae7621c6dca1": {
+					"id": "90ad42408889b3e1:b5e5ae7621c6dca1",
+					"chat_id": "90ad42408889b3e1",
+					"author": "Ana",
+					"content": "hi",
+					"has_attachment": false,
+					"sent_at": "2024-03-04T14:05:00.000Z"
+				},
+				"90ad42408889b3e1:f907ab32eb88c1ce": {
+					"id": "90ad42408889b3e1:f907ab32eb88c1ce",
+					"chat_id": "90ad42408889b3e1",
+					"author": "Ben",
+					"content": "later",
+					"has_attachment": false,
+					"sent_at": "2024-04-13T09:00:00.000Z"
+				},
+				"90ad42408889b3e1:391bd507dab3285e": {
+					"id": "90ad42408889b3e1:391bd507dab3285e",
+					"chat_id": "90ad42408889b3e1",
+					"author": "Ana",
+					"content": "and later",
+					"has_attachment": false,
+					"sent_at": "2024-05-05T10:00:00.000Z"
+				}
+			}
+		},
+		"state": {
+			"chats": {
+				"fingerprints": {
+					"90ad42408889b3e1": "782dcc48c6ba9e69046d4f02c4fb00918a324a08"
+				}
+			},
+			"messages": {
+				"chat_identity": {
+					"aliases": {
+						"266bad7a14b0a0a6": [
+							{
+								"chat_id": "90ad42408889b3e1",
+								"fingerprint_sample": [
+									"b5e5ae7621c6dca1",
+									"f907ab32eb88c1ce",
+									"391bd507dab3285e"
+								]
+							}
+						]
+					}
+				},
+				"fingerprints": {
+					"90ad42408889b3e1:b5e5ae7621c6dca1": "d8f675873837a74d7c715741f5d769201751f7c9",
+					"90ad42408889b3e1:f907ab32eb88c1ce": "9fc51c3a0b0a2fc95808f0d5468716dcd7849c86",
+					"90ad42408889b3e1:391bd507dab3285e": "edf934d1d7d33bcec576fd7989b2e6c4bbf41be7"
+				}
+			}
+		}
+	},
+	"dateOrderUnknown": {
+		"records": {
+			"chats": {
+				"90ad42408889b3e1": {
+					"id": "90ad42408889b3e1",
+					"title": "dateOrderUnknown",
+					"participants": ["Ana", "Ben"],
+					"message_count": 2,
+					"first_message_date": "2024-03-04T14:05:00.000Z",
+					"last_message_date": "2024-04-04T09:00:00.000Z"
+				}
+			},
+			"messages": {
+				"90ad42408889b3e1:b5e5ae7621c6dca1": {
+					"id": "90ad42408889b3e1:b5e5ae7621c6dca1",
+					"chat_id": "90ad42408889b3e1",
+					"author": "Ana",
+					"content": "hi",
+					"has_attachment": false,
+					"sent_at": "2024-03-04T14:05:00.000Z"
+				},
+				"90ad42408889b3e1:d2cef480284089bf": {
+					"id": "90ad42408889b3e1:d2cef480284089bf",
+					"chat_id": "90ad42408889b3e1",
+					"author": "Ben",
+					"content": "hey",
+					"has_attachment": false,
+					"sent_at": "2024-04-04T09:00:00.000Z"
+				}
+			}
+		},
+		"state": {
+			"chats": {
+				"fingerprints": {
+					"90ad42408889b3e1": "b1e8301d01ffd9c31e500f5d4fbc74f62a289c9b"
+				}
+			},
+			"messages": {
+				"chat_identity": {
+					"aliases": {
+						"266bad7a14b0a0a6": [
+							{
+								"chat_id": "90ad42408889b3e1",
+								"fingerprint_sample": ["b5e5ae7621c6dca1", "d2cef480284089bf"]
+							}
+						]
+					}
+				},
+				"fingerprints": {
+					"90ad42408889b3e1:b5e5ae7621c6dca1": "d8f675873837a74d7c715741f5d769201751f7c9",
+					"90ad42408889b3e1:d2cef480284089bf": "915d43542d914cb01d33c68fc5db94397e1fd397"
+				}
+			}
+		}
+	},
+	"iphoneMedia": {
+		"records": {
+			"chats": {
+				"abf799333f6d456d": {
+					"id": "abf799333f6d456d",
+					"title": "iphoneMedia",
+					"participants": ["Ana"],
+					"message_count": 2,
+					"first_message_date": "2024-01-14T15:04:05.000Z",
+					"last_message_date": "2024-01-14T15:07:05.000Z"
+				}
+			},
+			"messages": {
+				"abf799333f6d456d:fb4d342fc39d874e": {
+					"id": "abf799333f6d456d:fb4d342fc39d874e",
+					"chat_id": "abf799333f6d456d",
+					"author": "Ana",
+					"content": "look at this\n‎[1/14/24, 3:05:05 PM] Bob: ‎<attached: 00000002-PHOTO.jpg>\n‎[1/14/24, 3:06:05 PM] Bob: ‎<attached: 00000003-PHOTO.jpg>",
+					"has_attachment": true,
+					"sent_at": "2024-01-14T15:04:05.000Z"
+				},
+				"abf799333f6d456d:9168a76cfc3aa3ac": {
+					"id": "abf799333f6d456d:9168a76cfc3aa3ac",
+					"chat_id": "abf799333f6d456d",
+					"author": "Ana",
+					"content": "nice",
+					"has_attachment": false,
+					"sent_at": "2024-01-14T15:07:05.000Z"
+				}
+			}
+		},
+		"state": {
+			"chats": {
+				"fingerprints": {
+					"abf799333f6d456d": "966f333c3b41358b0a65c82fc6b432f70426c323"
+				}
+			},
+			"messages": {
+				"chat_identity": {
+					"aliases": {
+						"dea210f058b407db": [
+							{
+								"chat_id": "abf799333f6d456d",
+								"fingerprint_sample": ["fb4d342fc39d874e", "9168a76cfc3aa3ac"]
+							}
+						]
+					}
+				},
+				"fingerprints": {
+					"abf799333f6d456d:fb4d342fc39d874e": "189908f376ad84e30d4fb4f10090143d8d4e8492",
+					"abf799333f6d456d:9168a76cfc3aa3ac": "c0f58f15f1d372db4eee91d30297037bb07fe2ca"
+				}
+			}
+		}
+	},
+	"group": {
+		"records": {
+			"chats": {
+				"0ffe6b4c83f95e01": {
+					"id": "0ffe6b4c83f95e01",
+					"title": "group",
+					"participants": ["Ann", "Bob"],
+					"message_count": 3,
+					"first_message_date": "2024-01-14T15:04:00.000Z",
+					"last_message_date": "2024-01-14T15:06:00.000Z"
+				}
+			},
+			"messages": {
+				"0ffe6b4c83f95e01:f3629816b3542f00": {
+					"id": "0ffe6b4c83f95e01:f3629816b3542f00",
+					"chat_id": "0ffe6b4c83f95e01",
+					"author": "Ann",
+					"content": "who is in",
+					"has_attachment": false,
+					"sent_at": "2024-01-14T15:04:00.000Z"
+				},
+				"0ffe6b4c83f95e01:a772f8ca8c5b70ce": {
+					"id": "0ffe6b4c83f95e01:a772f8ca8c5b70ce",
+					"chat_id": "0ffe6b4c83f95e01",
+					"author": "Bob",
+					"content": "me",
+					"has_attachment": false,
+					"sent_at": "2024-01-14T15:05:00.000Z"
+				},
+				"0ffe6b4c83f95e01:0f2e255d378fbacd": {
+					"id": "0ffe6b4c83f95e01:0f2e255d378fbacd",
+					"chat_id": "0ffe6b4c83f95e01",
+					"author": "Ann",
+					"content": "good",
+					"has_attachment": false,
+					"sent_at": "2024-01-14T15:06:00.000Z"
+				}
+			}
+		},
+		"state": {
+			"chats": {
+				"fingerprints": {
+					"0ffe6b4c83f95e01": "f35939413af3368cfdba71244bd13c8a4e052b17"
+				}
+			},
+			"messages": {
+				"chat_identity": {
+					"aliases": {
+						"9adb3b1da9ac5acc": [
+							{
+								"chat_id": "0ffe6b4c83f95e01",
+								"fingerprint_sample": [
+									"f3629816b3542f00",
+									"a772f8ca8c5b70ce",
+									"0f2e255d378fbacd"
+								]
+							}
+						]
+					}
+				},
+				"fingerprints": {
+					"0ffe6b4c83f95e01:f3629816b3542f00": "a5b167a9212979694706e62a2699b11f9952a434",
+					"0ffe6b4c83f95e01:a772f8ca8c5b70ce": "a278be80f10ff292df793768cc672a80a97d0b83",
+					"0ffe6b4c83f95e01:0f2e255d378fbacd": "41cc6769aa57b70f8309648fbee21d29971234e7"
+				}
+			}
+		}
+	},
+	"spanish": {
+		"records": {
+			"chats": {
+				"3e4a68949d4dda7e": {
+					"id": "3e4a68949d4dda7e",
+					"title": "spanish",
+					"participants": ["p. m. - Bob", "a. m. - Ana"],
+					"message_count": 2,
+					"first_message_date": "2024-01-14T03:04:00.000Z",
+					"last_message_date": "2024-01-14T11:05:00.000Z"
+				}
+			},
+			"messages": {
+				"3e4a68949d4dda7e:1f6695ecab9283da": {
+					"id": "3e4a68949d4dda7e:1f6695ecab9283da",
+					"chat_id": "3e4a68949d4dda7e",
+					"author": "p. m. - Bob",
+					"content": "hola",
+					"has_attachment": false,
+					"sent_at": "2024-01-14T03:04:00.000Z"
+				},
+				"3e4a68949d4dda7e:3c8b9627ae8df0c1": {
+					"id": "3e4a68949d4dda7e:3c8b9627ae8df0c1",
+					"chat_id": "3e4a68949d4dda7e",
+					"author": "a. m. - Ana",
+					"content": "buenas",
+					"has_attachment": false,
+					"sent_at": "2024-01-14T11:05:00.000Z"
+				}
+			}
+		},
+		"state": {
+			"chats": {
+				"fingerprints": {
+					"3e4a68949d4dda7e": "8dca0bc9f0196a6b6d3e42dec69dccc0b635f51e"
+				}
+			},
+			"messages": {
+				"chat_identity": {
+					"aliases": {
+						"f36baed3c6580f0f": [
+							{
+								"chat_id": "3e4a68949d4dda7e",
+								"fingerprint_sample": ["1f6695ecab9283da", "3c8b9627ae8df0c1"]
+							}
+						]
+					}
+				},
+				"fingerprints": {
+					"3e4a68949d4dda7e:1f6695ecab9283da": "c7afe8df281dfe78c2898dfa4c2d6679834b1b39",
+					"3e4a68949d4dda7e:3c8b9627ae8df0c1": "9b0ff238e1d7230515ffe009a8ffdb67afba22c9"
+				}
+			}
+		}
+	},
+	"systemLines": {
+		"records": {
+			"chats": {
+				"6149723db1bb862b": {
+					"id": "6149723db1bb862b",
+					"title": "systemLines",
+					"participants": ["Ann", "Bob changed the subject to \"Trip"],
+					"message_count": 3,
+					"first_message_date": "2024-01-14T15:04:00.000Z",
+					"last_message_date": "2024-01-14T15:07:00.000Z"
+				}
+			},
+			"messages": {
+				"6149723db1bb862b:1f5d2f0dc38d0a31": {
+					"id": "6149723db1bb862b:1f5d2f0dc38d0a31",
+					"chat_id": "6149723db1bb862b",
+					"author": "Ann",
+					"content": "hello\n1/14/24, 3:05 PM - Bob added Carl",
+					"has_attachment": false,
+					"sent_at": "2024-01-14T15:04:00.000Z"
+				},
+				"6149723db1bb862b:b8c04e7b7c654c1b": {
+					"id": "6149723db1bb862b:b8c04e7b7c654c1b",
+					"chat_id": "6149723db1bb862b",
+					"author": "Bob changed the subject to \"Trip",
+					"content": "May\"",
+					"has_attachment": false,
+					"sent_at": "2024-01-14T15:06:00.000Z"
+				},
+				"6149723db1bb862b:a66b248feec6dd60": {
+					"id": "6149723db1bb862b:a66b248feec6dd60",
+					"chat_id": "6149723db1bb862b",
+					"author": "Ann",
+					"content": "bye",
+					"has_attachment": false,
+					"sent_at": "2024-01-14T15:07:00.000Z"
+				}
+			}
+		},
+		"state": {
+			"chats": {
+				"fingerprints": {
+					"6149723db1bb862b": "d283037f48598ad1e3e018863bcbe989d068de65"
+				}
+			},
+			"messages": {
+				"chat_identity": {
+					"aliases": {
+						"4c19105471bd5712": [
+							{
+								"chat_id": "6149723db1bb862b",
+								"fingerprint_sample": [
+									"1f5d2f0dc38d0a31",
+									"b8c04e7b7c654c1b",
+									"a66b248feec6dd60"
+								]
+							}
+						]
+					}
+				},
+				"fingerprints": {
+					"6149723db1bb862b:1f5d2f0dc38d0a31": "6de894cb77c2efbada18df2760730cedd9c1eb34",
+					"6149723db1bb862b:b8c04e7b7c654c1b": "137987b3986f0c37dafede7863f11cbc397052b7",
+					"6149723db1bb862b:a66b248feec6dd60": "4d27c9e69e6e7cb270ce0e0713ebbdda985c46d0"
+				}
+			}
+		}
+	}
+}

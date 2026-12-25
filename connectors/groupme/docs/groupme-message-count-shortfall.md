@@ -12,6 +12,13 @@ the observation actually means.
 The reason code is now `history_ended_before_provider_count`, which
 describes what we observed rather than what we concluded about the provider.
 
+**Since version 0.1.38 there is no reason code at all.** The
+server does not save a stream's position when a `SKIP_RESULT` names the stream,
+and these totals never come right, so the skip made every sync read the whole
+history again. The missing messages now count in the stream's coverage
+(`considered` above `covered`), the sync log says how many there are, and the
+diagnostic `message_totals_not_reached` counts the groups.
+
 ## 1. What `count` actually means
 
 `count` is **undocumented**. GroupMe's API reference (dev.groupme.com/docs/v3)

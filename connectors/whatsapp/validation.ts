@@ -5,14 +5,15 @@ import { createHash } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import {
+	DATE_ORDER_UNKNOWN,
 	extractWhatsAppChatArtifact,
 	extractWhatsAppChatArtifactFromFile,
 	looksLikeWhatsAppChatExport,
 	scanWhatsAppChatIdentity,
 	scanWhatsAppChatIdentityStream,
-	splitWhatsAppChatLines,
 	type WhatsAppChatSummary,
 	WhatsAppMessageLimitExceededError,
+	WhatsAppSeveralChatsError,
 	WhatsAppZipPolicyRejection,
 	ZIP_EXT_RE,
 } from "./parsers.ts";
@@ -127,6 +128,14 @@ function baseValidation(
 	};
 }
 
+/** The file is a chat export, so the general advice for `unsupported` is wrong. */
+function severalChatsValidation(
+	base: ReturnType<typeof baseValidation>,
+	{ message }: WhatsAppSeveralChatsError,
+): WhatsAppChatExportValidation {
+	return { ...base, remediation: message, status: "unsupported" };
+}
+
 /**
  * Shared tail: builds the final validation result from an already-scanned
  * chat SUMMARY (aggregates only — never a message array; see
@@ -152,6 +161,10 @@ function buildValidationFromSummary(
 	}
 
 	const warnings: string[] = [];
+	if (summary.dateOrder === null) {
+		// No refusal: only the import knows whether this chat was seen before.
+		warnings.push(`This chat may not be imported: ${DATE_ORDER_UNKNOWN}`);
+	}
 	if (attachmentCount > 0 && mediaFileCount > 0) {
 		warnings.push(
 			"This export includes media files. They will be imported as WhatsApp attachment records.",
@@ -239,6 +252,9 @@ export function validateWhatsAppChatExportArtifact(
 				status: "too_large",
 			};
 		}
+		if (err instanceof WhatsAppSeveralChatsError) {
+			return severalChatsValidation(base, err);
+		}
 		throw err;
 	}
 	if (!artifact) {
@@ -253,7 +269,7 @@ export function validateWhatsAppChatExportArtifact(
 	try {
 		summary = scanWhatsAppChatIdentity(
 			artifact.chatFileName,
-			splitWhatsAppChatLines(artifact.text),
+			artifact.chatLines,
 		);
 	} catch (err) {
 		if (err instanceof WhatsAppMessageLimitExceededError) {
@@ -294,8 +310,8 @@ export interface WhatsAppChatExportFileValidationOptions {
  * artifact's bytes are never buffered whole. `fileSize` is used directly for
  * the size-limit check (no read needed), zip archives are read via
  * extractWhatsAppChatArtifactFromFile (bounded-zip-archive.ts's file-backed
- * reader; the chat-text entry it locates is bounded to MAX_CHAT_TEXT_BYTES
- * before being parsed), and plain .txt exports are parsed directly from a
+ * reader; the chat-text entry it locates is decoded line by line in
+ * chunks, with no chat-text size gate), and plain .txt exports are parsed directly from a
  * streamed line source (readline over createReadStream) via
  * parseWhatsAppChatFileStream — the message list is built in ONE pass either
  * way, never parsed twice. `fd`/`fileName` are caller-owned; this function
@@ -323,8 +339,11 @@ export async function validateWhatsAppChatExportArtifactFromFile(
 
 	const displayFileName = options.fileName ?? fileName;
 	const summary = ZIP_EXT_RE.test(fileName)
-		? parseZipArtifactSummary(fd, fileSize)
+		? parseZipArtifactSummary(displayFileName, fd, fileSize)
 		: await parseTextArtifactSummary(fileName, displayFileName);
+	if (summary instanceof WhatsAppSeveralChatsError) {
+		return severalChatsValidation(base, summary);
+	}
 	if (summary === "too_large") {
 		return {
 			...base,
@@ -348,13 +367,21 @@ export async function validateWhatsAppChatExportArtifactFromFile(
 }
 
 function parseZipArtifactSummary(
+	displayFileName: string,
 	fd: number,
 	fileSize: number,
-): ParsedArtifactSummary | "too_large" | null {
+): ParsedArtifactSummary | WhatsAppSeveralChatsError | "too_large" | null {
 	let artifact: ReturnType<typeof extractWhatsAppChatArtifactFromFile>;
 	try {
-		artifact = extractWhatsAppChatArtifactFromFile(fd, fileSize);
+		artifact = extractWhatsAppChatArtifactFromFile(
+			displayFileName,
+			fd,
+			fileSize,
+		);
 	} catch (err) {
+		if (err instanceof WhatsAppSeveralChatsError) {
+			return err;
+		}
 		if (err instanceof WhatsAppZipPolicyRejection) {
 			return "too_large";
 		}
@@ -366,7 +393,7 @@ function parseZipArtifactSummary(
 	try {
 		const summary = scanWhatsAppChatIdentity(
 			artifact.chatFileName,
-			splitWhatsAppChatLines(artifact.text),
+			artifact.chatLines,
 		);
 		return {
 			format: artifact.format,
@@ -382,10 +409,10 @@ function parseZipArtifactSummary(
 }
 
 /**
- * Streams lines from disk once, doing two things per line: feeding the
- * identity-scan accumulator (scanWhatsAppChatIdentityStream) AND checking
+ * Streams lines from disk, doing two things per line: feeding the
+ * identity scan (scanWhatsAppChatIdentityStream) AND checking
  * the format sniff (looksLikeWhatsAppChatExport), so this never needs a
- * second pass or a separate "peek the first N bytes" read. Distinguishes
+ * separate "peek the first N bytes" read. Distinguishes
  * "never looked like a WhatsApp export at all" (null -> unsupported,
  * matching the buffer path's pre-parse sniff gate in
  * extractWhatsAppChatArtifact) from "looked like one but zero messages
@@ -411,17 +438,16 @@ async function parseTextArtifactSummary(
 			yield line;
 		}
 	}
-	const stream = createReadStream(path, { encoding: "utf8" });
-	const lines = createInterface({
-		crlfDelay: Number.POSITIVE_INFINITY,
-		input: stream,
-	});
+	const readLines = () =>
+		sniffedLines(
+			createInterface({
+				crlfDelay: Number.POSITIVE_INFINITY,
+				input: createReadStream(path, { encoding: "utf8" }),
+			}),
+		);
 	let summary: WhatsAppChatSummary;
 	try {
-		summary = await scanWhatsAppChatIdentityStream(
-			displayFileName,
-			sniffedLines(lines),
-		);
+		summary = await scanWhatsAppChatIdentityStream(displayFileName, readLines);
 	} catch (err) {
 		if (err instanceof WhatsAppMessageLimitExceededError) {
 			return "too_large";

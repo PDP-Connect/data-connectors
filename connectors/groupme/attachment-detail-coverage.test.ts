@@ -138,7 +138,7 @@ test("recordAttachmentCoverage: a deferred attachment (no upload backend, or a n
 	);
 });
 
-test("recordAttachmentCoverage: provider-unavailable media is an explicit optional skip", () => {
+test("recordAttachmentCoverage: media that GroupMe no longer has is counted, and not required", () => {
 	const coverage = makeAttachmentDetailCoverage();
 	recordAttachmentCoverage(coverage, {
 		id: "gone",
@@ -149,7 +149,11 @@ test("recordAttachmentCoverage: provider-unavailable media is an explicit option
 	assert.equal(msg.considered, 1);
 	assert.equal(msg.covered, 1);
 	assert.deepEqual(msg.hydrated_keys, []);
-	assert.deepEqual(msg.optional_skip_keys, ["gone"]);
+	assert.deepEqual(
+		msg.required_keys,
+		[],
+		"a required file that never arrives would hold the position back for ever",
+	);
 });
 
 // ─── collect()-level: gating on parent-stream success/failure ──────────────
@@ -494,7 +498,7 @@ test("collect(): a parent stream that was never requested does not block attachm
 	}
 });
 
-test("collect(): a transient attachment failure stays uncovered so the parent cursor can be withheld", async () => {
+test("collect(): a transient attachment failure is noted as a gap, so the position can be saved", async () => {
 	const streams: StreamScope[] = [
 		{ name: "groups" },
 		{ name: "group_messages" },
@@ -545,10 +549,13 @@ test("collect(): a transient attachment failure stays uncovered so the parent cu
 	});
 	try {
 		const firstMessages = await run(false);
-		assert.equal(
-			firstMessages.some((message) => message.type === "DETAIL_GAP"),
-			false,
-			"a provider URL that cannot survive durable redaction must not be represented as independently replayable",
+		const gap = firstMessages.find((message) => message.type === "DETAIL_GAP");
+		assert.ok(gap && gap.type === "DETAIL_GAP");
+		assert.equal(gap.stream, "attachments");
+		assert.doesNotMatch(
+			JSON.stringify(gap),
+			/https?:/,
+			"the gap names the message; the server redacts a file address",
 		);
 		restoreFirst();
 		const restoreSecond = stubFetchByPath({
@@ -560,8 +567,7 @@ test("collect(): a transient attachment failure stays uncovered so the parent cu
 		});
 		let secondMessages: EmittedMessage[];
 		try {
-			// The runtime withholds group_messages state because the first coverage
-			// report is short. The next pass therefore re-enumerates the message.
+			// A run without the saved position and gap reads the message again.
 			secondMessages = await run(true);
 		} finally {
 			restoreSecond();
@@ -578,8 +584,9 @@ test("collect(): a transient attachment failure stays uncovered so the parent cu
 			[],
 		);
 		assert.equal(
-			firstCoverage?.type === "DETAIL_COVERAGE" && firstCoverage.gap_keys,
-			undefined,
+			firstCoverage?.type === "DETAIL_COVERAGE" &&
+				firstCoverage.gap_keys?.length,
+			1,
 		);
 		assert.equal(
 			secondCoverage?.type === "DETAIL_COVERAGE" && secondCoverage.covered,

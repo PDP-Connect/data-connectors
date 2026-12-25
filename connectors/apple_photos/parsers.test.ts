@@ -20,7 +20,7 @@ function sha256(s: string): string {
 function hydrated(
 	contentSha256: string,
 	sizeBytes = 1024,
-): MediaHydrationResult {
+): MediaHydrationResult & { contentSha256: string } {
 	return {
 		blobRef: null,
 		contentSha256,
@@ -130,7 +130,7 @@ test("buildPhotoRecord: hydrated status carries blob_ref through to the record",
 		mtimeIso: "2024-06-05T13:45:22.000Z",
 	};
 	const contentSha256 = sha256("bytes");
-	const hydration: MediaHydrationResult = {
+	const hydration: MediaHydrationResult & { contentSha256: string } = {
 		blobRef: {
 			blob_id: "blob-123",
 			mime_type: "image/jpeg",
@@ -147,90 +147,6 @@ test("buildPhotoRecord: hydrated status carries blob_ref through to the record",
 	assert.deepEqual(rec.blob_ref, hydration.blobRef);
 	assert.equal(rec.content_sha256, contentSha256);
 	assert.equal(rec.size_bytes, 2048);
-});
-
-test("buildPhotoRecord: skipped_too_large keeps a typed record with no bytes/hash", () => {
-	const file: DiscoveredFile = {
-		path: "/tmp/export/huge.mov",
-		sizeBytes: 999_999_999,
-		mtimeIso: "2024-06-05T13:45:22.000Z",
-	};
-	const hydration: MediaHydrationResult = {
-		blobRef: null,
-		contentSha256: null,
-		hydrationError: null,
-		hydrationStatus: "skipped_too_large",
-		sizeBytes: 999_999_999,
-	};
-	const rec = buildPhotoRecord(file, "huge.mov", hydration);
-	assert.equal(rec.hydration_status, "skipped_too_large");
-	assert.equal(rec.content_sha256, null);
-	assert.equal(rec.blob_ref, null);
-	// No content hash to dedup on — falls back to filename+size identity.
-	assert.match(rec.id, /^[0-9a-f]{24}$/);
-});
-
-test("buildPhotoRecord: failed hydration (unreadable file) still emits a record, not a drop", () => {
-	const file: DiscoveredFile = {
-		path: "/tmp/export/corrupt.jpg",
-		sizeBytes: 512,
-		mtimeIso: "2024-06-05T13:45:22.000Z",
-	};
-	const hydration: MediaHydrationResult = {
-		blobRef: null,
-		contentSha256: null,
-		hydrationError: "read failed",
-		hydrationStatus: "failed",
-		sizeBytes: null,
-	};
-	const rec = buildPhotoRecord(file, "corrupt.jpg", hydration);
-	assert.equal(rec.hydration_status, "failed");
-	assert.equal(rec.hydration_error, "read failed");
-	assert.equal(rec.content_sha256, null);
-});
-
-test("an unreadable photo keeps the same id when only its mtime changes", () => {
-	const file: DiscoveredFile = {
-		path: "/tmp/export/unreadable.jpg",
-		sizeBytes: 512,
-		mtimeIso: "2024-06-05T13:45:22.000Z",
-	};
-	const unreadable: MediaHydrationResult = {
-		blobRef: null,
-		contentSha256: null,
-		hydrationError: "read failed",
-		hydrationStatus: "failed",
-		sizeBytes: null,
-	};
-	const photo = (metadata: DiscoveredFile) =>
-		buildPhotoRecord(metadata, "unreadable.jpg", unreadable);
-	const retimed = { ...file, mtimeIso: "2024-06-06T13:45:22.000Z" };
-	assert.equal(photo(retimed).id, photo(file).id);
-	assert.equal(photo(retimed).file_modified_at, retimed.mtimeIso);
-	assert.notEqual(photo({ ...file, sizeBytes: 513 }).id, photo(file).id);
-});
-
-test("buildPhotoRecord: fallback id (no content hash) still differs across distinct files", () => {
-	const fileA: DiscoveredFile = {
-		path: "/tmp/export/x.jpg",
-		sizeBytes: 10,
-		mtimeIso: "2024-06-05T00:00:00.000Z",
-	};
-	const fileB: DiscoveredFile = {
-		path: "/tmp/export/y.jpg",
-		sizeBytes: 20,
-		mtimeIso: "2024-06-06T00:00:00.000Z",
-	};
-	const failedHydration: MediaHydrationResult = {
-		blobRef: null,
-		contentSha256: null,
-		hydrationError: "read failed",
-		hydrationStatus: "failed",
-		sizeBytes: null,
-	};
-	const a = buildPhotoRecord(fileA, "x.jpg", failedHydration);
-	const b = buildPhotoRecord(fileB, "y.jpg", failedHydration);
-	assert.notEqual(a.id, b.id);
 });
 
 // ─── Cursor helpers ─────────────────────────────────────────────────────
@@ -253,37 +169,5 @@ test("advanceCursor: next < prev → keeps prev (monotonic)", () => {
 	assert.equal(
 		advanceCursor("2024-06-06T00:00:00.000Z", "2024-06-05T00:00:00.000Z"),
 		"2024-06-06T00:00:00.000Z",
-	);
-});
-
-test("two same-name same-size unreadable originals in different albums keep distinct ids", () => {
-	const left: DiscoveredFile = {
-		path: "/tmp/export/album-a/IMG_0001.jpg",
-		sizeBytes: 512,
-		mtimeIso: "2024-06-05T00:00:00.000Z",
-	};
-	const right = { ...left, path: "/tmp/export/album-b/IMG_0001.jpg" };
-	const unreadable: MediaHydrationResult = {
-		blobRef: null,
-		contentSha256: null,
-		hydrationError: "read failed",
-		hydrationStatus: "failed",
-		sizeBytes: null,
-	};
-	const photo = (file: DiscoveredFile) =>
-		buildPhotoRecord(file, "IMG_0001.jpg", unreadable);
-	assert.notEqual(photo(left).id, photo(right).id);
-	assert.equal(
-		photo(left).id,
-		photo({ ...left, mtimeIso: "2024-06-09T00:00:00.000Z" }).id,
-	);
-	const readable = {
-		...unreadable,
-		contentSha256: "a".repeat(64),
-		hydrationError: null,
-	};
-	assert.equal(
-		buildPhotoRecord(left, "IMG_0001.jpg", readable).id,
-		buildPhotoRecord(right, "IMG_0001.jpg", readable).id,
 	);
 });

@@ -31,15 +31,15 @@
  *   - `body` is free-form message text → pdppSafeText.
  *   - `sent_at` is always a real ISO string derived from the row's own
  *     epoch-ms value; a row with no usable timestamp is never emitted
- *     (index.ts skips it with a SKIP_RESULT instead of substituting the run
+ *     (index.ts counts it as not covered instead of substituting the run
  *     clock — same discipline as imessage's `date`).
  *   - `type` is Signal's own message-type string (e.g. "incoming",
  *     "outgoing", "call-history") — open vocabulary, so pdppSafeText rather
  *     than a closed enum (Signal Desktop exposes it as free text, and new
  *     Signal message types have shipped over time).
- *   - `attachments.id` is a sha256 of the exported attachment's local path
- *     (never the raw path itself) — same never-leak-a-local-path invariant
- *     as imessage's attachments.id.
+ *   - `attachments.id` is a sha256: of the attachment's send time and content,
+ *     or, in an export folder the person chose, of its path there (never the
+ *     raw path itself). See index.ts's `AttachmentIds`.
  */
 
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
@@ -50,7 +50,7 @@ import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schem
 const ISO_DT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 const UUID_RE =
 	/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-const ATTACHMENT_ID_RE = /^[0-9a-f]{64}$/; // sha256 hex of local path
+const ATTACHMENT_ID_RE = /^[0-9a-f]{64}$/; // sha256 hex
 
 const isoDatetimeSchema = z
 	.string()
@@ -68,7 +68,7 @@ const blobRefSchema = z
 
 /**
  * messages stream: one record per Signal message row.
- * Cursor: sent_at (epoch-ms high-water mark tracked in STATE).
+ * STATE holds a fingerprint of each one sent, so that an edit is noticed.
  */
 export const messagesSchema = z.object({
 	id: uuidSchema,
@@ -95,7 +95,8 @@ export const conversationsSchema = z.object({
 
 /**
  * reactions stream: one record per (message, emoji, sender) reaction.
- * Semantics: append_only. Composite id, matching slack.reactions' shape.
+ * Semantics: mutable_state — a changed or withdrawn reaction is deleted.
+ * Composite id, matching slack.reactions' shape.
  */
 export const reactionsSchema = z.object({
 	id: z.string().min(1).max(600),

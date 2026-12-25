@@ -61,7 +61,10 @@ test("parseGmcliChatsJson throws a typed GmcliError on a chat missing conversati
 });
 
 test("parseGmcliMessagesJson parses the source-verified Message fixture shape", () => {
-	const parsed = parseGmcliMessagesJson(buildMessagesJsonFixture(), "Alice");
+	const { messages: parsed } = parseGmcliMessagesJson(
+		buildMessagesJsonFixture(),
+		"Alice",
+	);
 	assert.equal(parsed.length, 2);
 	const [first, second] = parsed;
 	assert.equal(first?.id, "msg_0001");
@@ -81,26 +84,26 @@ test("parseGmcliMessagesJson parses the source-verified Message fixture shape", 
 
 test("parseGmcliMessagesJson returns an empty array for an empty conversation", () => {
 	const parsed = parseGmcliMessagesJson(buildEmptyMessagesJsonFixture());
-	assert.deepEqual(parsed, []);
+	assert.deepEqual(
+		[parsed.messages, parsed.unreadable, parsed.rows],
+		[[], [], 0],
+	);
 });
 
 test("parseGmcliMessagesJson returns exactly `limit` rows for a full-page fixture (truncation proxy)", () => {
 	const parsed = parseGmcliMessagesJson(buildFullPageMessagesJsonFixture(50));
-	assert.equal(parsed.length, 50);
+	assert.equal(parsed.messages.length, 50);
+	assert.equal(parsed.rows, 50);
 });
 
-test("parseGmcliMessagesJson throws a typed GmcliError on missing required fields", () => {
-	assert.throws(
-		() => parseGmcliMessagesJson(buildMalformedMessagesJsonFixture()),
-		(err: unknown) => {
-			assert.ok(err instanceof GmcliError);
-			assert.equal(err.kind, "query_failed");
-			return true;
-		},
-	);
+test("parseGmcliMessagesJson lists a row that misses required fields", () => {
+	const parsed = parseGmcliMessagesJson(buildMalformedMessagesJsonFixture());
+	assert.deepEqual(parsed.messages, []);
+	assert.equal(parsed.unreadable.length, parsed.rows);
+	assert.ok(parsed.rows > 0);
 });
 
-test("parseGmcliMessagesJson rejects a zero timestamp_ms rather than stamping 1970 on sent_at", () => {
+test("parseGmcliMessagesJson gives a zero timestamp_ms no date rather than stamping 1970 on sent_at", () => {
 	const zeroTs = JSON.stringify([
 		{
 			message_id: "m1",
@@ -110,14 +113,9 @@ test("parseGmcliMessagesJson rejects a zero timestamp_ms rather than stamping 19
 			is_from_me: true,
 		},
 	]);
-	assert.throws(
-		() => parseGmcliMessagesJson(zeroTs),
-		(err: unknown) => {
-			assert.ok(err instanceof GmcliError);
-			assert.equal(err.kind, "query_failed");
-			return true;
-		},
-	);
+	const [message] = parseGmcliMessagesJson(zeroTs).messages;
+	assert.equal(message?.sent_at, null);
+	assert.equal(messagesSchema.safeParse(message).success, false);
 });
 
 test("parseGmcliMessagesJson throws a typed GmcliError on non-JSON output", () => {

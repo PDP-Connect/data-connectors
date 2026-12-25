@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Wire shapes for the CloudKit `records/query` response used by the
- * `com.apple.notes` private database. These are narrow, hand-written types
+ * Wire shapes for the CloudKit records of the `com.apple.notes` private
+ * database. These are narrow, hand-written types
  * for the fields this connector actually reads — CloudKit's record schema is
  * undocumented and not a stable public contract, so we narrow at the
  * boundary with manual guards (see `parsers.ts`) rather than trusting a
@@ -22,6 +22,8 @@ export interface CloudKitRecordRef {
 
 export interface CloudKitRecord {
 	recordName?: string;
+	/** Set on a deletion marker, which has no type and no fields. */
+	deleted?: unknown;
 	recordType?: unknown;
 	fields?: Record<string, CloudKitFieldValue>;
 	created?: { timestamp?: number };

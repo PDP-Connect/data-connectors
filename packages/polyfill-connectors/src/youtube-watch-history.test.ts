@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	adsLeftOutMessage,
 	buildWatchHistoryRecord,
 	hashWatchHistoryId,
 	type WatchHistoryEntry,
@@ -34,6 +35,25 @@ test("buildWatchHistoryRecord maps a full entry", () => {
 test("buildWatchHistoryRecord returns null when the entry has no timestamp", () => {
 	const entry: WatchHistoryEntry = { title: "Watched Music video" };
 	assert.equal(buildWatchHistoryRecord(entry), null);
+});
+
+test("an ad gives no record, and the same video without the mark keeps its id", () => {
+	const video: WatchHistoryEntry = {
+		time: "2024-06-05T13:45:22.123Z",
+		title: "Watched an invented video",
+		titleUrl: "https://www.youtube.com/watch?v=abc123",
+	};
+	const ad = { ...video, details: [{ name: "From Google Ads" }] };
+	const other = { ...video, details: [{ name: "Something else" }] };
+	const id = hashWatchHistoryId(`yt|${video.time}|${video.titleUrl}`);
+	assert.equal(buildWatchHistoryRecord(ad), null);
+	assert.equal(buildWatchHistoryRecord(video)?.id, id);
+	assert.equal(buildWatchHistoryRecord(other)?.id, id);
+	assert.equal(adsLeftOutMessage([video, other]), null);
+	assert.equal(
+		adsLeftOutMessage([ad, video, ad]),
+		"Left out 2 ads that the watch history lists as watched",
+	);
 });
 
 test("buildWatchHistoryRecord tolerates a missing titleUrl and subtitles (e.g. a removed video)", () => {

@@ -130,6 +130,8 @@ export interface AppleHealthGapCounts {
 	 * stream's receipt as unreadable.
 	 */
 	malformedElementsSkipped: number;
+	/** Entries that were read but that the schema refuses. */
+	invalidEntriesSkipped: number;
 	/** Record elements dropped for missing/unparseable startDate. */
 	recordsMissingStartDate: number;
 	/**
@@ -152,6 +154,8 @@ export interface AppleHealthGapCounts {
 	unrecognizedUnitsUnnamed: number;
 	/** WorkoutRoute elements (GPS route data nested under a Workout) seen but not captured — deliberately excluded, never parsed. */
 	workoutRoutesUncaptured: number;
+	/** ActivitySummary elements (one day's activity rings: totals and goals) seen but not captured. Gap summary only. */
+	activitySummariesUncaptured: number;
 	/** Workout elements dropped for missing/unparseable startDate. */
 	workoutsMissingStartDate: number;
 	// The oversized* counters below: elements the scanner gave up on because

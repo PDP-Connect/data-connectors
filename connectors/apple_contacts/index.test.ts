@@ -159,6 +159,7 @@ for (const prior of [undefined, "stale-token"]) {
 							fingerprints: {},
 							sync_token: prior,
 							initial_sync_completed: true,
+							forgets_deleted: true,
 						},
 					},
 				}
@@ -205,4 +206,71 @@ test("fixture vCards round trip a display name with backslash and newline", () =
 	const name = "Back\\slash\nNext";
 	const [card] = parseVCards(buildVCard({ uid: "fixture", fn: name }));
 	assert.equal(card?.fn, name);
+});
+
+test("collectAddressBook: a malformed middle contact is a named gap and no checkpoint moves past it", async () => {
+	// Initial sync enumerates three bodyless members; the multiget batch
+	// containing bob is rejected and bob alone still fails. Alice and
+	// carol copy, bob is named as a retryable gap, and neither the sync
+	// token nor the initial-sync marker advances past him. On the base
+	// the multiget rejection threw and no sibling was delivered.
+	const fetchImpl: DiscoveryFetch = (_url, init) => {
+		if (init.body?.includes("addressbook-multiget")) {
+			const requested = [
+				...(init.body ?? "").matchAll(/<D:href>([^<]+)<\/D:href>/g),
+			].map((m) => m[1] as string);
+			if (requested.some((href) => href.endsWith("/bob.vcf"))) {
+				return Promise.resolve({ ...response(""), status: 500 });
+			}
+			const blocks = CONTACTS.filter((contact) =>
+				requested.includes(contact.href),
+			)
+				.map(vcardResponse)
+				.join("");
+			return Promise.resolve(
+				response(
+					`<?xml version="1.0"?><D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">${blocks}</D:multistatus>`,
+				),
+			);
+		}
+		assert.match(init.body ?? "", /sync-collection/);
+		return Promise.resolve(response(initialSyncResponse));
+	};
+	const state = {};
+	const newState: Record<string, unknown> = structuredClone(state);
+	const records: RecordData[] = [];
+
+	const result = await collectAddressBook({
+		authHeader: "Basic fixture",
+		book: { url: BOOK_URL },
+		bookCursor: openFingerprintCursor({ fingerprints: {} }),
+		collectionMode: undefined,
+		emit: () => Promise.resolve(),
+		emitRecord: (_stream, data) => {
+			records.push(data);
+			return Promise.resolve();
+		},
+		fetchImpl,
+		newState,
+		progress: () => Promise.resolve(),
+		requested: new Map([["contacts", {}]]),
+		state,
+		trustedOrigins: ["https://contacts.example"],
+	});
+
+	assert.equal(records.length, 2);
+	assert.equal(result.contactsConsidered, 3);
+	assert.equal(result.contactsCovered, 2);
+	assert.deepEqual(result.contactGaps, [
+		{
+			href: "https://contacts.example/addressbooks/owner/card/bob.vcf",
+			reason: "member_status_500",
+		},
+	]);
+	const saved = newState.contacts as Record<
+		string,
+		{ initial_sync_completed?: boolean; sync_token?: string }
+	>;
+	assert.equal(saved[BOOK_KEY]?.initial_sync_completed, false);
+	assert.equal(saved[BOOK_KEY]?.sync_token, undefined);
 });
