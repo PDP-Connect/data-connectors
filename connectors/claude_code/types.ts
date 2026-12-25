@@ -11,11 +11,20 @@ export interface JsonlObject {
 	agentId?: string | null;
 	aiTitle?: string | null;
 	attachment?: {
+		/** `queued_command` lines: how the prompt entered the queue. */
+		commandMode?: string | null;
 		hookName?: string | null;
+		imagePasteIds?: unknown;
+		isMeta?: boolean | null;
+		origin?: { kind?: string | null } | null;
+		/** `queued_command` lines: text, or a list of content blocks. */
+		prompt?: unknown;
+		type?: string | null;
 		toolUseID?: string | null;
 		content?: unknown;
 		toolUseResult?: unknown;
 	};
+	customTitle?: string | null;
 	cwd?: string;
 	entrypoint?: string;
 	gitBranch?: string;
@@ -137,9 +146,10 @@ export interface ClaudeMessagesCursorV1 {
 	file_mtimes: Record<string, number>;
 	/**
 	 * 2 once messages were emitted with `prose` (a stored 1 is the old format);
-	 * 3 once every file cursor states which streams it covers.
+	 * 3 once every file cursor states which streams it covers;
+	 * 4 once messages typed while Claude works were sent.
 	 */
-	local_jsonl_cursor_version: 1 | 2 | 3;
+	local_jsonl_cursor_version: 1 | 2 | 3 | 4;
 	/** Start date the runtime applied, per stream, to what these positions passed. */
 	read_since?: { attachments?: string; messages?: string };
 }
@@ -150,7 +160,8 @@ export interface ClaudeSessionsCursorV1 {
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeSessionFileCursorV1>;
 	file_mtimes: Record<string, number>;
-	local_jsonl_cursor_version: 1;
+	/** 2 once given names, and messages typed while Claude works, were read. */
+	local_jsonl_cursor_version: 1 | 2;
 	/** Start date the runtime applied to the sessions sent so far. */
 	read_since?: string;
 	session_aggregates: Record<string, SessionAccumulator>;

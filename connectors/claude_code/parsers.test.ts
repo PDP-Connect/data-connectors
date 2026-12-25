@@ -14,6 +14,7 @@ import {
 	mergeSessionObservations,
 	parseCsvEnv,
 	parseFrontmatter,
+	queuedUserMessage,
 	SKILL_BODY_MAX_CHARS,
 	textPreview,
 	truncateBody,
@@ -41,6 +42,48 @@ test("truncateBody: caps long strings, leaves short ones", () => {
 	assert.equal(truncateBody("abc"), "abc");
 	const big = "x".repeat(SKILL_BODY_MAX_CHARS + 10);
 	assert.equal(truncateBody(big).length, SKILL_BODY_MAX_CHARS);
+});
+
+// ─── queuedUserMessage ──────────────────────────────────────────────────
+
+test("queuedUserMessage: a typed prompt, text or blocks, becomes a user line", () => {
+	const line = { type: "attachment", uuid: "u1", parentUuid: "p1" };
+	const blocks = [{ type: "text", text: "look" }];
+	for (const prompt of ["stop", blocks]) {
+		assert.deepEqual(
+			queuedUserMessage({
+				...line,
+				attachment: { type: "queued_command", commandMode: "prompt", prompt },
+			}),
+			{
+				type: "user",
+				uuid: "u1",
+				parentUuid: "p1",
+				attachment: { type: "queued_command", commandMode: "prompt", prompt },
+				message: { role: "user", content: prompt },
+				imagePasteIds: undefined,
+			},
+		);
+	}
+});
+
+test("queuedUserMessage: what no person typed is no message", () => {
+	const typed = { type: "queued_command", commandMode: "prompt", prompt: "x" };
+	for (const line of [
+		{ type: "attachment", isMeta: true, attachment: typed },
+		{ type: "attachment", attachment: { ...typed, isMeta: true } },
+		{
+			type: "attachment",
+			attachment: { ...typed, commandMode: "task-notification" },
+		},
+		{ type: "attachment", attachment: { ...typed, origin: { kind: "peer" } } },
+		{ type: "attachment", attachment: { ...typed, prompt: 7 } },
+		{ type: "attachment", attachment: { type: "hook_success" } },
+		{ type: "attachment" },
+		{ type: "user", attachment: typed },
+	]) {
+		assert.equal(queuedUserMessage(line), null, JSON.stringify(line));
+	}
 });
 
 // ─── extractContent ─────────────────────────────────────────────────────
@@ -384,15 +427,34 @@ test("parseCsvEnv: undefined → []", () => {
 
 // ─── buildUsageRecord ─────────────────────────────────────────────────────
 
-test("buildUsageRecord: null raw → honest missing-file record", () => {
-	const rec = buildUsageRecord(null);
-	assert.equal(rec.id, "usage:aggregate");
-	assert.equal(rec.source, "stats-cache-missing");
-	assert.equal(rec.total_sessions, null);
-	assert.equal(rec.total_cost_usd_cents, 0);
-	assert.deepEqual(rec.models, []);
-	assert.deepEqual(rec.daily_activity, []);
-	assert.equal(rec.longest_session, null);
+const NO_USE_YET = {
+	totalSessions: 0,
+	totalMessages: 0,
+	modelUsage: {},
+	dailyActivity: [],
+	dailyModelTokens: [],
+};
+
+test("buildUsageRecord: a file without one of its main parts makes no record", () => {
+	assert.equal(buildUsageRecord(NO_USE_YET).total_sessions, 0);
+	const incomplete = Object.keys(NO_USE_YET).flatMap((part) => [
+		{ ...NO_USE_YET, [part]: undefined },
+		{ ...NO_USE_YET, [part]: "3" },
+	]);
+	for (const raw of [null, 3, [], {}, { version: 1 }, ...incomplete])
+		assert.throws(() => buildUsageRecord(raw), TypeError);
+});
+
+test("buildUsageRecord: a list of models, or days of which none can be read, make no record", () => {
+	for (const part of [
+		{ modelUsage: [] },
+		{ dailyActivity: [{ day: "2026-01-06" }, null] },
+		{ dailyModelTokens: [{ date: "2026-04-31", tokensByModel: { m: 1 } }] },
+	])
+		assert.throws(
+			() => buildUsageRecord({ ...NO_USE_YET, ...part }),
+			TypeError,
+		);
 });
 
 test("buildUsageRecord: real-shaped stats-cache.json parses and converts units", () => {
@@ -481,6 +543,7 @@ test("buildUsageRecord: real-shaped stats-cache.json parses and converts units",
 
 test("buildUsageRecord: malformed daily entries are dropped, not crashed on", () => {
 	const rec = buildUsageRecord({
+		...NO_USE_YET,
 		dailyActivity: [{ date: "not-a-date" }, { date: "2026-01-06" }],
 	});
 	assert.deepEqual(rec.daily_activity, [
@@ -495,17 +558,23 @@ test("buildUsageRecord: malformed daily entries are dropped, not crashed on", ()
 
 test("buildUsageRecord: a date that never happened is dropped, a leap day is kept", () => {
 	const rec = buildUsageRecord({
+		...NO_USE_YET,
 		dailyActivity: [
 			{ date: "2026-02-30" },
 			{ date: "2026-13-01" },
 			{ date: "2026-02-29" },
 			{ date: "2028-02-29" },
 		],
-		dailyModelTokens: [{ date: "2026-04-31", tokensByModel: { m: 1 } }],
+		dailyModelTokens: [
+			{ date: "2026-04-31", tokensByModel: { m: 1 } },
+			{ date: "2026-04-30", tokensByModel: { m: 2 } },
+		],
 	});
 	assert.deepEqual(
 		(rec.daily_activity as Array<{ date: string }>).map((row) => row.date),
 		["2028-02-29"],
 	);
-	assert.deepEqual(rec.daily_model_tokens, []);
+	assert.deepEqual(rec.daily_model_tokens, [
+		{ date: "2026-04-30", tokens_by_model: { m: 2 } },
+	]);
 });
