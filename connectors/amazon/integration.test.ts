@@ -2163,6 +2163,20 @@ test("planIncrementalYears: historical years with prior last_scraped are skipped
 	assert.ok(skipped.some((s) => s.year === 2010));
 });
 
+test("planIncrementalYears: an old year that ends on a full page is read once more, until it is frozen", () => {
+	const year = (order_count: number, frozen = false) => ({
+		frozen,
+		last_scraped: "2025-06-01T00:00:00.000Z",
+		order_count,
+	});
+	const { planned } = planIncrementalYears(
+		[2026, 2025, 2024, 2023, 2022, 2021],
+		{ 2024: year(20), 2023: year(20, true), 2022: year(0), 2021: year(21) },
+		2026,
+	);
+	assert.deepEqual(planned, [2026, 2025, 2024]);
+});
+
 test("planIncrementalYears: newly-discovered historical year (no prior state) is still planned", () => {
 	// Scenario: user adds a new Amazon account with orders going back to 2015,
 	// but only 2025/2026 have been scraped so far. 2015 has no prior state.
@@ -3822,20 +3836,24 @@ for (const excluded of [true, false]) {
 			makeDetailPageStub(makeDetailHtml()),
 			{
 				capture: null,
-				detailGaps: [{
-					detail_locator: {
-						kind: "amazon.order_detail",
-						order_date: "2026-01-05",
-						order_id: orderId,
+				detailGaps: [
+					{
+						detail_locator: {
+							kind: "amazon.order_detail",
+							order_date: "2026-01-05",
+							order_id: orderId,
+						},
+						gap_id: "gap_selection",
+						record_key: orderId,
+						reference_only: true,
+						status: "pending",
+						stream: "order_items",
 					},
-					gap_id: "gap_selection",
-					record_key: orderId,
-					reference_only: true,
-					status: "pending",
-					stream: "order_items",
-				}],
+				],
 				emit: deps.emit,
-				emitRecord: async () => { attempted += 1; },
+				emitRecord: async () => {
+					attempted += 1;
+				},
 				isRecordSelected: () => !excluded,
 			},
 			makeRunFlags(),
@@ -3871,9 +3889,7 @@ test("recovery: an order whose item is always refused does not take the turn of 
 				{
 					capture: null,
 					detailGaps: [...waiting]
-						.sort(
-							([, a], [, b]) => a.tries - b.tries || a.lastTry - b.lastTry,
-						)
+						.sort(([, a], [, b]) => a.tries - b.tries || a.lastTry - b.lastTry)
 						.map(([orderId]) => ({
 							detail_locator: {
 								kind: "amazon.order_detail",
@@ -3919,7 +3935,10 @@ test("recovery: an order whose item is always refused does not take the turn of 
 
 	assert.deepEqual(await runSyncs(1), [healthy]);
 	// Two orders per sync: the refused one takes a place once, not every time.
-	assert.deepEqual(await runSyncs(2, 2), [healthy.slice(0, 1), healthy.slice(1)]);
+	assert.deepEqual(await runSyncs(2, 2), [
+		healthy.slice(0, 1),
+		healthy.slice(1),
+	]);
 });
 
 test("recoverPendingOrderItemDetailGaps: a recovered gap does NOT mark durable known-hydrated proof (no list-surface data available)", async () => {

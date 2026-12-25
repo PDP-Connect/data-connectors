@@ -2956,6 +2956,20 @@ export async function walkOrderYears(
 
 // ─── Incremental year planning ───────────────────────────────────────────
 
+/** Orders on one full page of Amazon's list. */
+const LIST_PAGE_ORDERS = 10;
+
+/**
+ * Up to 0.2.45, a list page that could not be read counted as the end of its
+ * year, so the orders on it and after it are missing. Such a year always ends on
+ * a full page. It is read once more: with the same count it is frozen, with a
+ * new one it holds what was missing.
+ */
+const mayHaveEndedEarly = (year: YearState): boolean =>
+	!year.frozen &&
+	year.order_count > 0 &&
+	year.order_count % LIST_PAGE_ORDERS === 0;
+
 /**
  * Given the full set of discovered years and prior year state, return the
  * subset that should be scraped on this run.
@@ -3000,14 +3014,15 @@ export function planIncrementalYears(
 			continue;
 		}
 		const prior = yearsState[String(year)];
-		if (prior?.last_scraped) {
+		if (prior?.last_scraped && !mayHaveEndedEarly(prior)) {
 			// Historical year with prior state: skip to prevent unbounded re-scrape.
 			skipped.push({
 				year,
 				reason: `prior state last_scraped=${prior.last_scraped}`,
 			});
 		} else {
-			// Newly discovered historical year (no prior state): include once.
+			// Newly discovered historical year (no prior state), or one that may
+			// have ended early: include once.
 			planned.push(year);
 		}
 	}
