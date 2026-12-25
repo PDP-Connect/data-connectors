@@ -121,7 +121,7 @@
 		}
 	},
 	"why": {
-		"anthropic": "wave 8: one message that cannot be stored costs the time of the last sync, so all changed chats are read again.",
+		"anthropic": "wave 8: one message that cannot be stored drops the place of the messages. Nothing reads that place, so it costs nothing today.",
 		"chase": "wave 8: one transaction that cannot be stored drops the new place of every account.",
 		"notion": "wave 8: one page that cannot be stored drops the list of pages already delivered, so all are read again.",
 		"slack": "wave 8: one message that cannot be stored drops the place of all channels, so they are read again.",

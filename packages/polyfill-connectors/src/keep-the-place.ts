@@ -99,9 +99,10 @@ export interface OwedItems {
 }
 
 /**
- * The items that the place moved past although they could not be stored. Note
- * only an item that was really seen. A list that failed, or a row that the host
- * refused, is not owed: there the place must not move.
+ * The items that the place moved past although they could not be stored: seen,
+ * but refused by the connector's own shape check or not readable. Contacts and
+ * books are such items. A page or a list that failed is not owed, and neither
+ * is a row that the host refused: there the place must not move.
  *
  * The connector must say when it reads an owed item again. Reading all of them
  * at once after an update is a burst of requests; spread them.
