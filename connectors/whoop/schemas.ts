@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schema-registry.ts";
 
-const sourceCycleSchema = z.object({
+export const sourceCycleSchema = z.object({
 	id: z.number().int(),
 	days: z.string().nullish(),
 	scaled_strain: z.number().nullish(),
@@ -66,17 +66,10 @@ function pendingOrScored<Shape extends z.ZodRawShape>(
 	return z.union([pending, scored]);
 }
 
-const sourceRecoverySchema = pendingOrScored(scoredRecoverySchema);
+export const sourceRecoverySchema = pendingOrScored(scoredRecoverySchema);
+export const sourceSleepSchema = pendingOrScored(scoredSleepSchema);
 
-const sourceSleepsSchema = z
-	.array(pendingOrScored(scoredSleepSchema))
-	.transform((sleeps) =>
-		sleeps.filter(
-			(sleep): sleep is NonNullable<typeof sleep> => sleep !== null,
-		),
-	);
-
-const sourceWorkoutSchema = z.object({
+export const sourceWorkoutSchema = z.object({
 	activity_id: z.string().nullish(),
 	during: z.string().nullish(),
 	timezone_offset: z.string().nullish(),
@@ -85,29 +78,6 @@ const sourceWorkoutSchema = z.object({
 	average_heart_rate: z.number().nullish(),
 	max_heart_rate: z.number().nullish(),
 });
-
-export const cyclesResponseSchema = z
-	.union([
-		z.array(
-			z.object({
-				cycle: sourceCycleSchema,
-				recovery: sourceRecoverySchema.nullish(),
-				sleeps: sourceSleepsSchema,
-				workouts: z.array(sourceWorkoutSchema).optional(),
-			}),
-		),
-		z.object({
-			records: z.array(
-				z.object({
-					cycle: sourceCycleSchema,
-					recovery: sourceRecoverySchema.nullish(),
-					sleeps: sourceSleepsSchema,
-					workouts: z.array(sourceWorkoutSchema).optional(),
-				}),
-			),
-		}),
-	])
-	.transform((value) => (Array.isArray(value) ? value : value.records));
 
 const profileSourceSchema = z.object({
 	user_id: z.number().int(),

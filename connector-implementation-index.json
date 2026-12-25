@@ -31658,7 +31658,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.39",
+				"version": "0.1.41",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31694,7 +31694,9 @@
 					}
 				},
 				"reason_display_messages": {
-					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
+					"whoop_account_unreadable": "WHOOP did not share your account details this time, so they were not updated.",
+					"whoop_history_deferred": "More WHOOP history remains and will be copied on the next sync.",
+					"whoop_record_unreadable": "Some WHOOP records could not be read, so they were not saved.",
 					"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 				},
 				"streams": [
