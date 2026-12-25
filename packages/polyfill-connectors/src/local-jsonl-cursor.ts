@@ -14,6 +14,13 @@ export interface LocalJsonlPhysicalCursorV1 {
 	committed_prefix_sha256: string;
 	observed_mtime_ms: number;
 	observed_size_bytes: number;
+	/**
+	 * Change time and inode of the file whose bytes were read, saved only with
+	 * `trustFileIdentity`. The system sets the change time on every write, and a
+	 * program cannot set it back, unlike `observed_mtime_ms`.
+	 */
+	observed_ctime_ms?: number;
+	observed_ino?: number;
 }
 
 export type LocalJsonlDecision =
@@ -47,6 +54,11 @@ export interface ScanLocalJsonlArgs {
 	) => Promise<void>;
 	path: string;
 	prior: LocalJsonlPhysicalCursorV1 | undefined;
+	/**
+	 * Take a file as unchanged, without reading it, when its size, times and
+	 * inode are the saved ones. Without this, every byte is hashed on every scan.
+	 */
+	trustFileIdentity?: boolean;
 }
 
 export class LocalJsonlUnstableSourceError extends Error {
@@ -128,6 +140,47 @@ function sameOpenFile(
 	right: { dev: number; ino: number },
 ): boolean {
 	return left.dev === right.dev && left.ino === right.ino;
+}
+
+interface FileStat {
+	ctimeMs: number;
+	dev: number;
+	ino: number;
+	mtimeMs: number;
+	size: number;
+}
+
+/**
+ * Two writes within one tick of the file system clock leave the same change
+ * time. A change time this much older than the look at the file cannot be
+ * shared by a later write.
+ */
+const SETTLED_AFTER_MS = 2000;
+
+function isSettled(file: FileStat, lookedAtMs: number): boolean {
+	return Math.max(file.ctimeMs, file.mtimeMs) < lookedAtMs - SETTLED_AFTER_MS;
+}
+
+function isSameUnwrittenFile(left: FileStat, right: FileStat): boolean {
+	return (
+		sameOpenFile(left, right) &&
+		left.size === right.size &&
+		left.mtimeMs === right.mtimeMs &&
+		left.ctimeMs === right.ctimeMs
+	);
+}
+
+/** `dev` is left out: some systems number their disks anew at each start. */
+function matchesSavedIdentity(
+	prior: LocalJsonlPhysicalCursorV1,
+	file: FileStat,
+): boolean {
+	return (
+		prior.observed_ctime_ms === file.ctimeMs &&
+		prior.observed_ino === file.ino &&
+		prior.observed_mtime_ms === file.mtimeMs &&
+		prior.observed_size_bytes === file.size
+	);
 }
 
 async function hashRange(
@@ -234,11 +287,32 @@ export async function scanLocalJsonl({
 	onIncompleteLine,
 	path,
 	prior,
+	trustFileIdentity = false,
 }: ScanLocalJsonlArgs): Promise<LocalJsonlScanResult> {
+	if (
+		trustFileIdentity &&
+		prior?.observed_ctime_ms !== undefined &&
+		isLocalJsonlPhysicalCursorV1(prior) &&
+		prior.committed_offset_bytes <= prior.observed_size_bytes &&
+		matchesSavedIdentity(prior, await sourceIo(path, "stat", () => stat(path)))
+	) {
+		return {
+			cursor: prior,
+			decision: { kind: "fast_skip" },
+			lines_delivered: 0,
+			prefix_bytes_hashed: 0,
+			tail_bytes_parsed: 0,
+		};
+	}
 	const handle = await sourceIo(path, "open", () => open(path, "r"));
 	let scanFailed = false;
 	try {
+		const lookedAtMs = Date.now();
 		const snapshot = await sourceIo(path, "stat", () => handle.stat());
+		const settled = trustFileIdentity && isSettled(snapshot, lookedAtMs);
+		const identity = settled
+			? { observed_ctime_ms: snapshot.ctimeMs, observed_ino: snapshot.ino }
+			: {};
 		let decision: LocalJsonlDecision;
 		let startOffset = 0;
 		let prefixBytesHashed = 0;
@@ -267,7 +341,7 @@ export async function scanLocalJsonl({
 				) {
 					await verifyStablePath(path, handle, snapshot);
 					return {
-						cursor: prior,
+						cursor: { ...prior, ...identity },
 						decision: { kind: "fast_skip" },
 						lines_delivered: 0,
 						prefix_bytes_hashed: prefixBytesHashed,
@@ -341,19 +415,34 @@ export async function scanLocalJsonl({
 		}
 
 		const committedPrefix = deliveredPrefix.digest("hex");
-		prefixBytesHashed += await proveCommittedPrefix({
-			bytes: committed,
-			expectedSha256: committedPrefix,
-			handle,
-			path,
-			snapshot,
-		});
+		// No write since the snapshot: the bytes delivered are the bytes there.
+		// Only a file that was just written, or is being written, is read again.
+		const unwritten =
+			settled &&
+			isSameUnwrittenFile(
+				snapshot,
+				await sourceIo(path, "stat", () => handle.stat()),
+			) &&
+			isSameUnwrittenFile(
+				snapshot,
+				await sourceIo(path, "stat", () => stat(path)),
+			);
+		if (!unwritten) {
+			prefixBytesHashed += await proveCommittedPrefix({
+				bytes: committed,
+				expectedSha256: committedPrefix,
+				handle,
+				path,
+				snapshot,
+			});
+		}
 		const cursor = {
 			committed_offset_bytes: committed,
 			committed_line_count: lineCount,
 			committed_prefix_sha256: committedPrefix,
 			observed_mtime_ms: snapshot.mtimeMs,
 			observed_size_bytes: snapshot.size,
+			...identity,
 		};
 		return {
 			cursor,
