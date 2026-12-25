@@ -1,7 +1,19 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+/**
+ * What a host sees of a message about a list that the sync did not ask for.
+ *
+ * The server ends the whole sync when a message names such a list, and so does
+ * the phone. A connector reads it all the same when an asked list hangs on it:
+ * the chats, for the messages. Then a chat that could not be read must still be
+ * told under the messages. Else the sync looks complete and the place moves on.
+ */
+
+import { noteReportFault } from "./report-faults.ts";
+
 type Message = { readonly type: string };
+type Fields = Record<string, unknown>;
 
 /** These only say something to a person: without the name they are still true. */
 const SPEAKS: ReadonlySet<string> = new Set([
@@ -9,35 +21,176 @@ const SPEAKS: ReadonlySet<string> = new Set([
 	"INTERACTION",
 	"ASSISTANCE",
 ]);
-/** These are about the stream they name, and mean nothing without it. */
-const REPORTS: ReadonlySet<string> = new Set([
+/** These are about the place or a stored item of the list they name. */
+const ONLY_ITS_OWN: ReadonlySet<string> = new Set([
 	"STATE",
-	"SKIP_RESULT",
-	"DETAIL_COVERAGE",
-	"DETAIL_GAP",
+	"STREAM_EVIDENCE",
 	"DETAIL_GAP_ATTEMPTED",
 	"DETAIL_GAP_RECOVERED",
 ]);
 
-/**
- * What a host may see of a message, or null for nothing. DataConnect's server
- * ends the whole sync when a message names a stream that the sync did not ask
- * for. A connector reads such a stream all the same when another one hangs on
- * it: the chats, for the messages.
- */
-export function forRequestedStreams<T extends Message>(
-	message: T,
-	requested: { has(stream: string): boolean },
-): T | null {
-	const { stream, state_stream: stateStream } = message as {
-		stream?: unknown;
-		state_stream?: unknown;
+const isCount = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const sizeOf = (keys: unknown): number =>
+	Array.isArray(keys) ? keys.length : 0;
+
+/** What a report counted. Without counts its keys speak. */
+function countsOf(report: Fields): { considered: number; covered: number } {
+	return {
+		considered: isCount(report.considered)
+			? report.considered
+			: sizeOf(report.required_keys),
+		covered: isCount(report.covered)
+			? report.covered
+			: sizeOf(report.hydrated_keys),
 	};
-	const asked = (name: unknown): boolean =>
-		typeof name !== "string" || requested.has(name);
-	if (asked(stream) && asked(stateStream)) return message;
-	if (REPORTS.has(message.type)) return null;
-	if (!SPEAKS.has(message.type)) return message;
-	const { stream: _unasked, ...rest } = message as T & { stream?: unknown };
-	return rest as unknown as T;
+}
+
+export class RequestedStreamsOnly {
+	private readonly requested: ReadonlySet<string>;
+	private readonly parents: Readonly<Record<string, readonly string[]>>;
+	private readonly reported = new Set<string>();
+	private readonly told = new Set<string>();
+
+	/** `parents`: the lists that each list hangs on, as the manifest says. */
+	constructor(
+		requested: Iterable<string>,
+		parents: Readonly<Record<string, readonly string[]>> = {},
+	) {
+		this.requested = new Set(requested);
+		this.parents = parents;
+	}
+
+	/**
+	 * The asked lists that a fault of `stream` touches. Where the manifest does
+	 * not say it, that is every asked list: the connector had a reason to read it.
+	 */
+	touchedBy(stream: string): string[] {
+		if (this.requested.has(stream)) return [stream];
+		const asked = [...this.requested];
+		const under = asked.filter((one) => this.hangsOn(one, stream));
+		if (under.length > 0) return under;
+		return asked.some((one) => this.hangsOn(stream, one)) ? [] : asked;
+	}
+
+	/** The messages that go out for this one: mostly itself, unchanged. */
+	shown<T extends Message>(sent: T): T[] {
+		const message = sent as unknown as Fields;
+		const { stream, type } = message;
+		if (typeof stream !== "string") return [sent];
+		if (type === "DETAIL_COVERAGE")
+			return this.report(sent, message, stream) as unknown as T[];
+		if (this.requested.has(stream)) return [sent];
+		const { stream: _unasked, ...rest } = message;
+		// A connector may name any list in a line for the person.
+		if (SPEAKS.has(sent.type)) return [rest as unknown as T];
+		const isNotice = type === "SKIP_RESULT" || type === "DETAIL_GAP";
+		if (!(isNotice || ONLY_ITS_OWN.has(sent.type))) return [sent];
+		noteReportFault(`${sent.type} about ${stream}, not asked for`);
+		return (isNotice ? this.notice(message, stream) : []) as unknown as T[];
+	}
+
+	private report(sent: Message, message: Fields, stream: string): object[] {
+		const parent = message.state_stream;
+		const { considered, covered } = countsOf(message);
+		const isShort = covered < considered || sizeOf(message.gap_keys) > 0;
+		const line = `${considered - covered} of ${considered} could not be read. A later sync tries again.`;
+		if (!this.requested.has(stream)) {
+			noteReportFault(`DETAIL_COVERAGE about ${stream}, not asked for`);
+			// Nobody asked for these items, but what hangs on them is missing too.
+			return isShort && this.touchedBy(stream).length > 0
+				? [{ type: "PROGRESS", message: line }]
+				: [];
+		}
+		const isParentAsked =
+			typeof parent !== "string" || this.requested.has(parent);
+		if (!isParentAsked)
+			noteReportFault(`DETAIL_COVERAGE of ${stream} under ${parent}`);
+		// The server takes the counts of such a list only under its parent.
+		if (!isParentAsked && this.parents[stream])
+			return isShort ? [{ type: "PROGRESS", stream, message: line }] : [];
+		const report = isParentAsked
+			? sent
+			: {
+					type: "DETAIL_COVERAGE",
+					reference_only: true,
+					stream,
+					state_stream: stream,
+					required_keys: [],
+					hydrated_keys: [],
+					considered,
+					covered: Math.min(covered, considered),
+				};
+		const key = JSON.stringify([isParentAsked ? parent : stream, stream]);
+		if (!this.reported.has(key)) {
+			this.reported.add(key);
+			return [report];
+		}
+		// The server takes one report for each list and place, and has it already.
+		noteReportFault(`DETAIL_COVERAGE of ${stream} twice`);
+		return isShort
+			? [
+					{
+						type: "SKIP_RESULT",
+						stream,
+						reason: "some_items_not_read",
+						message: line,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					},
+				]
+			: [];
+	}
+
+	/** The same notice for each asked list that the fault touches. */
+	private notice(message: Fields, unasked: string): object[] {
+		const { continuation: _limit, stream: _unasked, ...skip } = message;
+		if (message.type === "DETAIL_GAP" && message.retryable === false)
+			return [
+				{
+					type: "PROGRESS",
+					message: "One item cannot be read, now or later, so it is left out.",
+				},
+			];
+		const { last_error: error, reason } = message;
+		const why = (error as { message?: unknown } | null | undefined)?.message;
+		const notice =
+			message.type === "SKIP_RESULT"
+				? skip
+				: {
+						type: "SKIP_RESULT",
+						reason,
+						message:
+							typeof why === "string" && why.trim()
+								? why
+								: "One item could not be read. The next sync tries again.",
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					};
+		// Each gap is one item. One notice says that some are missing.
+		if (message.type === "DETAIL_GAP") {
+			const key = `${unasked} ${String(reason)}`;
+			if (this.told.has(key)) return [];
+			this.told.add(key);
+		}
+		return this.touchedBy(unasked).map((stream) => ({
+			...notice,
+			stream,
+			// The phone moves the place on beside a reason with this ending. But the
+			// place of the list that stopped is not saved, so nothing may move.
+			...(typeof reason === "string" && reason.endsWith("_deferred")
+				? { reason: "list_not_read_to_its_end" }
+				: {}),
+		}));
+	}
+
+	private hangsOn(
+		list: string,
+		parent: string,
+		seen: ReadonlySet<string> = new Set(),
+	): boolean {
+		if (seen.has(list)) return false;
+		const next = new Set([...seen, list]);
+		return (this.parents[list] ?? []).some(
+			(one) => one === parent || this.hangsOn(one, parent, next),
+		);
+	}
 }

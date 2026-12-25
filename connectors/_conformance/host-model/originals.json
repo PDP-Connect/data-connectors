@@ -1,6 +1,6 @@
 {
 	"repository": "https://github.com/PDP-Connect/data-connect",
-	"commit": "974ea849c6d6cdd0dae1addbbd50ab3e0a65df00",
+	"commit": "e51cf49f1b5c5082e09b1d0fdf17f78e98d689ed",
 	"originals": [
 		{
 			"host": "server",
@@ -24,14 +24,6 @@
 			"first": "      const isCertifiedStreamCollectionFailure =",
 			"last": "        });",
 			"sha256": "6113d73764e09a197f44205c6c983b2389e9a321d28ac4e6eed720e6c8580669"
-		},
-		{
-			"host": "server",
-			"rule": "which gaps are accepted",
-			"file": "reference-implementation/runtime/index.ts",
-			"first": "function validateDetailGapClassification(",
-			"last": "}",
-			"sha256": "2f81c17ffc7f7ce8f16f018a47577422d52e995728af0e5ba599387c29d0faeb"
 		},
 		{
 			"host": "server",
@@ -72,62 +64,6 @@
 			"first": "      // A stream-scoped failure reported by SKIP_RESULT ends the run as a failed",
 			"last": "      }",
 			"sha256": "8875f4d996cd2bb65423f437a3e18b76b781a5a1aec7ca767b6dc96d562e55e9"
-		},
-		{
-			"host": "server",
-			"rule": "the form of a saved position",
-			"file": "reference-implementation/runtime/index.ts",
-			"first": "function validateStateMessage(",
-			"last": "}",
-			"sha256": "11388099b22bb7f5b7acc36e4c82caeb4e725ba7fdc0e54c5c674bbe37c60989"
-		},
-		{
-			"host": "server",
-			"rule": "the form of a notice",
-			"file": "reference-implementation/runtime/index.ts",
-			"first": "function validateSkipResultMessage(",
-			"last": "}",
-			"sha256": "dec0af887e7578e20129512d7016f2b275fdb4850488f17e036cf9b62b75a79b"
-		},
-		{
-			"host": "server",
-			"rule": "the form of a recovery hint",
-			"file": "reference-implementation/runtime/connector-gap-bounding.ts",
-			"first": "export function isValidRecoveryHintShape(",
-			"last": "}",
-			"sha256": "c2e24e2b785d4b9a1debd5ee495c054cf198fb7095bc3bae853d1aa6645fa878"
-		},
-		{
-			"host": "server",
-			"rule": "the actions of a recovery hint",
-			"file": "reference-implementation/runtime/connector-gap-bounding.ts",
-			"first": "export const RECOVERY_ACTIONS",
-			"last": "]);",
-			"sha256": "8d7e194d0ca7ddada4b9468ab933c7c6e12b499e891d6b5e7c99c8c22b94d2c9"
-		},
-		{
-			"host": "server",
-			"rule": "the form of a coverage report",
-			"file": "reference-implementation/runtime/index.ts",
-			"first": "function validateDetailCoverageMessage(",
-			"last": "}",
-			"sha256": "4f805ab69dba3d0536783a2765111b69e07394d294c9d7631a1800d86debdba6"
-		},
-		{
-			"host": "server",
-			"rule": "the keys of a coverage report",
-			"file": "reference-implementation/runtime/index.ts",
-			"first": "function validateCoverageKeySets(",
-			"last": "}",
-			"sha256": "51c5929e380bdbc5d896239a1c42e6c5839dcecca7e13bc87035913bcfd46a1a"
-		},
-		{
-			"host": "server",
-			"rule": "which streams may send a coverage report",
-			"file": "reference-implementation/runtime/index.ts",
-			"first": "function validateDetailCoverageAgainstManifest(",
-			"last": "}",
-			"sha256": "c38c73bb6deee3fcfb90666ca5b72d8c467b06025f4c2815fa64c98e72ef5542"
 		},
 		{
 			"host": "desktop",
@@ -171,19 +107,161 @@
 		},
 		{
 			"host": "desktop",
-			"rule": "which gaps are accepted",
-			"file": "src-tauri/src/commands/pdpp_connector.rs",
-			"first": "        \"DETAIL_GAP\" => {",
-			"last": "        }",
-			"sha256": "c6e9dd270bb020c518985b132780f4be6d09f8baaa1f848b804108957d12f501"
-		},
-		{
-			"host": "desktop",
 			"rule": "what a sync is started with",
 			"file": "src-tauri/src/commands/pdpp_connector.rs",
 			"first": "pub struct PdppStart {",
 			"last": "}",
 			"sha256": "b923d1aae67910fd24497f742a8760d44a903c3fd7f0ceb45ca41f633bf17863"
+		},
+		{
+			"host": "server",
+			"rule": "the form of every message",
+			"file": "reference-implementation/runtime/index.ts",
+			"parts": [
+				{
+					"first": "function isNullish(",
+					"last": "}"
+				},
+				{
+					"first": "interface ConnectorMessage {",
+					"last": "}"
+				},
+				{
+					"first": "interface StreamScope {",
+					"last": "}"
+				},
+				{
+					"first": "type ScopeByStream"
+				},
+				{
+					"first": "interface AttachmentOutcome {",
+					"last": "}"
+				},
+				{
+					"first": "function validateStateMessage(",
+					"last": "}"
+				},
+				{
+					"first": "function requireOptionalNonEmptyString(",
+					"last": "}"
+				},
+				{
+					"first": "function validateOptionalScopedStream(",
+					"last": "}"
+				},
+				{
+					"first": "function validateProgressMessage(",
+					"last": "}"
+				},
+				{
+					"first": "function validateSkipRecoveryHint(",
+					"last": "}"
+				},
+				{
+					"first": "function validateSkipStringArray(",
+					"last": "}"
+				},
+				{
+					"first": "function validateSkipTimeRange(",
+					"last": "}"
+				},
+				{
+					"first": "function validateSkipResultMessage(",
+					"last": "}"
+				},
+				{
+					"first": "const RETRYABLE_DETAIL_GAP_REASON_SET"
+				},
+				{
+					"first": "function validateDetailGapClassification(",
+					"last": "}"
+				},
+				{
+					"first": "function validateDetailGapMessage(",
+					"last": "}"
+				},
+				{
+					"first": "function validateDetailGapAttemptedMessage(",
+					"last": "}"
+				},
+				{
+					"first": "function assertCoverageKeyArray(",
+					"last": "}"
+				},
+				{
+					"first": "function normalizeCoverageKey(",
+					"last": "}"
+				},
+				{
+					"first": "function validateCoverageKeySets(",
+					"last": "}"
+				},
+				{
+					"first": "function validateDetailCoverageAgainstManifest(",
+					"last": "}"
+				},
+				{
+					"first": "function validateDetailCoverageMessage(",
+					"last": "}"
+				},
+				{
+					"first": "function validateStreamEvidenceAgainstManifest(",
+					"last": "}"
+				},
+				{
+					"first": "interface StreamEvidenceOutcomes {",
+					"last": "}"
+				},
+				{
+					"first": "const STREAM_EVIDENCE_OUTCOME_KEYS"
+				},
+				{
+					"first": "function requireNonNegativeIntegerOutcome(",
+					"last": "}"
+				},
+				{
+					"first": "function validateStreamEvidenceMessage(",
+					"last": "}"
+				},
+				{
+					"first": "function validateDetailGapRecoveredMessage(",
+					"last": "}"
+				}
+			],
+			"copy": "data-connect/message-rules.ts",
+			"sha256": "b60305a3d0293800c2a927d438c414b55a44d167e7c6fc47c965448a52a7c3ce"
+		},
+		{
+			"host": "server",
+			"rule": "the form of a recovery hint",
+			"file": "reference-implementation/runtime/connector-gap-bounding.ts",
+			"parts": [
+				{
+					"first": "export const RECOVERY_ACTIONS",
+					"last": "]);"
+				},
+				{
+					"first": "export function isValidRecoveryHintShape(",
+					"last": "}"
+				}
+			],
+			"copy": "data-connect/recovery-hint-rules.ts",
+			"sha256": "dea02c9179dad5e8b88e3a5f21e17c6e20d559ea507ed88d3ee58e5c7606fafa"
+		},
+		{
+			"host": "server",
+			"rule": "the numbers in a progress line",
+			"file": "reference-implementation/runtime/progress-validators.ts",
+			"copy": "data-connect/progress-validators.ts",
+			"sha256": "3d422427433b2a5b8d6d3f420f249a860689a9ad1783ae9415a1990993176251"
+		},
+		{
+			"host": "server",
+			"rule": "one coverage report for each list and place",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "    if (entries.some((entry) => entry.stream === stream)) {",
+			"last": "    }",
+			"sha256": "2af639be59836f99d78d45b96b1af83cc534688555fb10b55603b89afe95e476"
 		}
 	]
 }

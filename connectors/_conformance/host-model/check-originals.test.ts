@@ -52,12 +52,14 @@ test("the copied file is the recorded original", () => {
 	const here = path.dirname(fileURLToPath(import.meta.url));
 	const { originals } = JSON.parse(
 		readFileSync(path.join(here, "originals.json"), "utf8"),
-	) as { originals: Array<{ copy?: string; sha256: string }> };
+	) as {
+		originals: Array<{ copy?: string; parts?: object[]; sha256: string }>;
+	};
 	const copied = originals.filter((o) => o.copy);
-	assert.equal(copied.length, 1);
-	for (const o of copied)
-		assert.equal(
-			sha(readFileSync(path.join(here, o.copy ?? ""), "utf8")),
-			o.sha256,
-		);
+	assert.equal(copied.length, 4);
+	for (const o of copied) {
+		const text = readFileSync(path.join(here, o.copy ?? ""), "utf8");
+		const below = text.split(/^\/\/ ---- Copied unchanged.*\n/m)[1];
+		assert.equal(sha(o.parts ? (below ?? "") : text), o.sha256);
+	}
 });

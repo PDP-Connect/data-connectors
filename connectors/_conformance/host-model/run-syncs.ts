@@ -17,7 +17,8 @@ import {
 	type StreamScope,
 	withholdsBoundedProgress,
 } from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { forRequestedStreams } from "../../../packages/polyfill-connectors/src/requested-streams-only.ts";
+import { watchReportFaults } from "../../../packages/polyfill-connectors/src/held-position.ts";
+import { RequestedStreamsOnly } from "../../../packages/polyfill-connectors/src/requested-streams-only.ts";
 import { TerminalError } from "../../../packages/polyfill-connectors/src/terminal-error.ts";
 import { timeRangeUnsupportedReason } from "../../../packages/polyfill-connectors/src/time-range.ts";
 import {
@@ -25,7 +26,7 @@ import {
 	portableUnprovenEnumerationSkip,
 } from "../../../packages/polyfill-connectors/src/unproven-enumeration.ts";
 import type { Host, StreamFacts, SyncRun } from "./hosts.ts";
-import { checkProgress } from "./server-messages.ts";
+import { ServerMessages } from "./server-messages.ts";
 
 /**
  * The runtime's own `itemNotRead` (#997). Until the runtime has it, no
@@ -150,9 +151,19 @@ export async function runOnce(
 		);
 	const messages: EmittedMessage[] = [];
 	let streamFailed = false;
+	watchReportFaults();
+	const requestedOnly = new RequestedStreamsOnly(
+		requested.keys(),
+		Object.fromEntries(
+			plan.manifest.streams.map(({ name, parent_streams, state_stream }) => [
+				name,
+				[...(parent_streams ?? []), ...(state_stream ? [state_stream] : [])],
+			]),
+		),
+	);
+	const lines = new ServerMessages(plan.manifest.streams, requested.keys());
 	const send = async (message: EmittedMessage): Promise<void> => {
-		const shown = forRequestedStreams(message, requested);
-		if (shown) messages.push(saved(shown));
+		messages.push(...requestedOnly.shown(message).map(saved));
 	};
 	const emittedAt = new Date().toISOString();
 	const records = makeEmitRecord({
@@ -188,8 +199,14 @@ export async function runOnce(
 		emitRecord: records.emit,
 		isRecordSelected: records.isSelected,
 		emittedAt,
-		progress: async (message, extra = {}) =>
-			checkProgress({ message, ...extra }),
+		progress: async (message, extra = {}) => {
+			for (const line of requestedOnly.shown({
+				type: "PROGRESS" as const,
+				message,
+				...extra,
+			}))
+				lines.check(line);
+		},
 		recoveryOnly: false,
 		reportStreamFailure: async (stream, message, options = {}) => {
 			streamFailed = true;

@@ -22,7 +22,7 @@ import {
 	streamsCheckpointedBy,
 } from "./data-connect/checkpoint-commit-decision.ts";
 import { CollectionOutcome } from "./phone-outcome.mjs";
-import { checkServerMessages } from "./server-messages.ts";
+import { ServerMessages } from "./server-messages.ts";
 
 type Message<T extends EmittedMessage["type"]> = Extract<
 	EmittedMessage,
@@ -112,12 +112,6 @@ const SERVER_GAP_REASONS: ReadonlySet<unknown> & ReadonlySet<string> = new Set([
 
 type Loose = Record<string, unknown>;
 
-/** `validateDetailGapClassification`: any other gap ends the sync as failed. */
-const serverTakesGap = (gap: Loose): boolean =>
-	gap.status === "pending" &&
-	SERVER_GAP_REASONS.has(gap.reason) &&
-	gap.retryable === (gap.reason !== PERMANENT_GAP_REASON);
-
 /** A permanent gap is stored and never served again: nothing more will come. */
 const isOpen = (gap: object): boolean => (gap as Loose).retryable !== false;
 
@@ -137,7 +131,8 @@ const desktopTakesGap = (gap: Loose): boolean =>
  * (`handleSkipResultMessage`) and which ends may commit (`handleDoneClose`).
  */
 function decideServer(run: SyncRun): Kept {
-	checkServerMessages(run);
+	const server = new ServerMessages(run.manifest, run.requested.keys());
+	for (const message of run.messages) server.check(message);
 	const skips = ofType(run, "SKIP_RESULT");
 	const omissions: ReportedOmission[] = [];
 	for (const skip of skips) {
@@ -157,10 +152,7 @@ function decideServer(run: SyncRun): Kept {
 		? run.done.status === "failed" &&
 			run.done.code === "stream_collection_failed"
 		: run.done.status === "succeeded";
-	const refused = ofType(run, "DETAIL_GAP").some(
-		(gap) => !serverTakesGap({ ...gap }),
-	);
-	if (refused || !acceptedEnd) return { ...NOTHING, rows: true };
+	if (!acceptedEnd) return { ...NOTHING, rows: true };
 
 	const reports = ofType(run, "DETAIL_COVERAGE");
 	const coverageByStateStream = new Map<string, CoverageReport[]>();

@@ -52,7 +52,6 @@ import { type AuthConfig, resolveAuth } from "@pdpp/connector-protocol/auth";
 import type {
 	AssistanceCompletionStatus,
 	AssistanceRequest,
-	DetailCoverageMessage,
 	DetailGapMessage,
 	DetailGapNetworkPressure,
 	DetailGapStartEntry,
@@ -81,6 +80,10 @@ import {
 import { connectorDiagnostic } from "./connector-diagnostic.ts";
 import { flushAndExitAfterRuntimeAck } from "./connector-exit.ts";
 import {
+	buildDetailCoverageMessage,
+	type DetailCoverageParams,
+} from "./detail-coverage.ts";
+import {
 	type CaptureSession,
 	createCaptureSession,
 } from "./fixture-capture.ts";
@@ -88,6 +91,7 @@ import { storedGapReasons } from "./gap-reasons.ts";
 import {
 	CONSENT_BOUND_CONNECTOR,
 	CONSENT_TIME_FIELDS,
+	STREAM_PARENTS,
 } from "./generated/consent-time-fields.generated.ts";
 import {
 	createWireObservationSink,
@@ -96,7 +100,7 @@ import {
 	setObservationSink,
 } from "./observation.ts";
 import { recordRefused } from "./refused-record.ts";
-import { forRequestedStreams } from "./requested-streams-only.ts";
+import { RequestedStreamsOnly } from "./requested-streams-only.ts";
 import { trackRunOwnedPages } from "./run-owned-pages.ts";
 import {
 	DEFAULT_RETRYABLE_PATTERN,
@@ -686,148 +690,11 @@ function makeShapeAnomalyReporter(): (
 	};
 }
 
-/**
- * Inputs for a per-run detail coverage report. A list+detail connector passes
- * the keys it considered for detail (`requiredKeys`, the denominator) and the
- * subset it hydrated (`hydratedKeys`, the numerator), so the console can tell a
- * partial run from a complete one without inferring it from gaps.
- */
-export interface DetailCoverageParams {
-	/**
-	 * Optional explicit `considered` denominator: how many items the run weighed
-	 * for this stream (the source inventory or boundary it enumerated). When
-	 * present it is preferred over `requiredKeys.length` so a list stream that has
-	 * no detail-hydration phase can still declare partial-vs-complete by passing
-	 * empty `requiredKeys`/`hydratedKeys` and a measured `considered` count. It
-	 * MUST be measured independently at the enumeration site, never aliased to the
-	 * collected/emitted count — the runtime never infers it from collected.
-	 */
-	considered?: number;
-	/**
-	 * Optional explicit `covered` count: how many of the `considered` in-boundary
-	 * items the run accounted for — the items it emitted plus the items it
-	 * deliberately suppressed as unchanged (a full-sync stream gated by a per-record
-	 * fingerprint). When present, the projection compares `considered` against
-	 * `covered` instead of the collected count, so a steady-state run that suppressed
-	 * every unchanged record reads `complete` rather than a false `partial`. It MUST
-	 * be measured at the enumeration site from objective per-record outcomes
-	 * (emitted, or suppressed-because-unchanged) and MUST NOT count a weighed-but-
-	 * dropped item — a dropped item is in neither the collected nor the covered
-	 * count, so it still reads `partial`. Never aliased to the collected count.
-	 */
-	covered?: number;
-	/** Keys for which a DETAIL_GAP was emitted and should be retried next run. */
-	gapKeys?: ReadonlyArray<string | number>;
-	/** Subset of requiredKeys whose detail was fetched and emitted. */
-	hydratedKeys: ReadonlyArray<string | number>;
-	/** Keys skipped by explicit policy, such as selection scope. */
-	optionalSkipKeys?: ReadonlyArray<string | number>;
-	/** Full set of keys considered for detail fetch this run. */
-	requiredKeys: ReadonlyArray<string | number>;
-	/** The list/parent stream whose cursor anchors the detail pass. */
-	stateStream: string;
-	/** The detail stream the coverage report describes. */
-	stream: string;
-}
-
-/**
- * Build one parent-boundary DETAIL_COVERAGE message after that detail work
- * settles. A shared detail stream emits one message per independently
- * checkpointed parent. Pure: the caller owns when/whether to emit. Empty
- * optional key sets are omitted so a fully hydrated boundary carries no gap
- * fields.
- *
- * DataConnect's server ends the whole sync for a key that stands twice, stands
- * in two sets, or has an outcome without being required. So each key gets one
- * outcome here, the first of hydrated, gap and skipped. A hydrated key or a gap
- * is required. A skipped key is not made so: the server counts it as unread,
- * and would hold the position back in every sync. It is left out instead.
- */
-export function buildDetailCoverageMessage(
-	params: DetailCoverageParams,
-): DetailCoverageMessage {
-	const {
-		stream,
-		stateStream,
-		requiredKeys,
-		hydratedKeys,
-		gapKeys,
-		optionalSkipKeys,
-		considered,
-		covered,
-	} = params;
-	const seen = new Set<string>();
-	/** The keys not seen before. The server compares them as text. */
-	const unseen = (keys: ReadonlyArray<string | number> = []) =>
-		keys.filter((key) => {
-			const known = seen.has(String(key));
-			seen.add(String(key));
-			return !known;
-		});
-	const hydrated = unseen(hydratedKeys);
-	const gaps = unseen(gapKeys);
-	const skipped = unseen(optionalSkipKeys);
-	seen.clear();
-	const required = unseen([...requiredKeys, ...hydrated, ...gaps]);
-	const skippedRequired = skipped.filter((key) => seen.has(String(key)));
-	return {
-		type: "DETAIL_COVERAGE",
-		reference_only: true,
-		stream,
-		state_stream: stateStream,
-		required_keys: required,
-		hydrated_keys: hydrated,
-		// Only emit `considered` when the connector supplied a non-negative integer.
-		// The runtime re-validates and drops anything unsafe to `unknown`; omitting
-		// it here keeps a no-considered run byte-identical to the prior shape.
-		...(typeof considered === "number" &&
-		Number.isInteger(considered) &&
-		considered >= 0
-			? { considered }
-			: {}),
-		// Same drop-don't-fabricate posture for the optional `covered` count: omitting
-		// it when absent or unsafe keeps a no-covered run byte-identical to the prior
-		// shape, so every existing declarer is unaffected.
-		...(typeof covered === "number" && Number.isInteger(covered) && covered >= 0
-			? { covered }
-			: {}),
-		...(gaps.length ? { gap_keys: gaps } : {}),
-		...(skippedRequired.length ? { optional_skip_keys: skippedRequired } : {}),
-	};
-}
-
-/**
- * Build the self-coverage DETAIL_COVERAGE for a full-scan stream: one whose
- * whole boundary is re-enumerated every run and which has no separate detail
- * hydration phase, so the key sets stay empty and `stream === state_stream`.
- *
- * `considered` is the enumerated boundary size, measured at the enumeration
- * site (see `DetailCoverageParams.considered`). The counts describe the source
- * enumeration, including items suppressed as unchanged.
- *
- * A host can replace stored rows only after receiving every distinct record
- * from that enumeration. A successful empty enumeration declares zero for
- * both counts.
- *
- * Emit only after successfully enumerating the entire unbounded stream.
- * A fetch or parse failure cannot prove that the enumeration reached its end.
- */
-export function buildFullScanCoverageMessage(
-	stream: string,
-	considered: number,
-): DetailCoverageMessage & { whole_stream: true } {
-	return {
-		...buildDetailCoverageMessage({
-			stream,
-			stateStream: stream,
-			requiredKeys: [],
-			hydratedKeys: [],
-			considered,
-			covered: considered,
-		}),
-		whole_stream: true,
-	};
-}
+export {
+	buildDetailCoverageMessage,
+	buildFullScanCoverageMessage,
+	type DetailCoverageParams,
+} from "./detail-coverage.ts";
 
 /**
  * Thin emit wrapper for connectors adopting the detail coverage contract. `ctx`
@@ -1163,7 +1030,7 @@ export function runConnector(config: RunConnectorConfig): void {
 	const timeRangeFieldFor = consentTimeFieldResolver(name, timeRangeField);
 	// Set once START names the requested streams; reads every message sent.
 	let streamCoverage: StreamCoverageObserver | undefined;
-	let requestedStreams: ReadonlyMap<string, unknown> | undefined;
+	let requestedOnly: RequestedStreamsOnly | undefined;
 
 	// Capture session: null unless PDPP_CAPTURE_FIXTURES=1.
 	const capture = createCaptureSession(name);
@@ -1185,16 +1052,16 @@ export function runConnector(config: RunConnectorConfig): void {
 		return emitToStdout(msg);
 	};
 	// Wraps stdout write with backpressure. RECORD messages auto-captured.
-	const emit = (sent: EmittedMessage): Promise<void> => {
+	const emitShown = (sent: EmittedMessage): Promise<void> => {
 		const msg = streamCoverage?.withoutBoundedClaim(sent) ?? sent;
 		streamCoverage?.observe(msg);
 		if (capture && msg.type === "RECORD") {
 			capture.recordRecord(msg);
 		}
-		const shown = requestedStreams
-			? forRequestedStreams(msg, requestedStreams)
-			: msg;
-		return shown ? writeUntilDone(shown) : Promise.resolve();
+		return writeUntilDone(msg);
+	};
+	const emit = async (sent: EmittedMessage): Promise<void> => {
+		await Promise.all((requestedOnly?.shown(sent) ?? [sent]).map(emitShown));
 	};
 
 	if (capture) {
@@ -1240,13 +1107,15 @@ export function runConnector(config: RunConnectorConfig): void {
 		message: string,
 		retryable: boolean,
 	): void => {
-		const prior = reportedStreamFailures.get(stream);
-		reportedStreamFailures.set(
-			stream,
-			prior === undefined
-				? { message, retryable }
-				: { message: prior.message, retryable: prior.retryable || retryable },
-		);
+		for (const asked of requestedOnly?.touchedBy(stream) ?? [stream]) {
+			const prior = reportedStreamFailures.get(asked);
+			reportedStreamFailures.set(
+				asked,
+				prior === undefined
+					? { message, retryable }
+					: { message: prior.message, retryable: prior.retryable || retryable },
+			);
+		}
 	};
 
 	const observationsDeclared =
@@ -1574,7 +1443,10 @@ export function runConnector(config: RunConnectorConfig): void {
 			startMsg.recovery_only === true,
 		);
 		streamCoverage = coverage;
-		requestedStreams = scopeRequested;
+		requestedOnly = new RequestedStreamsOnly(
+			scopeRequested.keys(),
+			streamParentsOf(name),
+		);
 		// §5.1: a bounded stream with no timestamp consent field cannot apply
 		// the bound. Report it and withhold it from collection rather than
 		// returning an empty success. The emitter keeps the full scope, so a
@@ -1777,6 +1649,14 @@ async function parseStart(
 		throw new TerminalError("Expected START message");
 	}
 	return startMsg;
+}
+
+/** The lists that each list of this connector hangs on, as its manifest says. */
+export function streamParentsOf(
+	name: string,
+): Readonly<Record<string, readonly string[]>> {
+	const key = name.replaceAll("-", "_");
+	return Object.hasOwn(STREAM_PARENTS, key) ? (STREAM_PARENTS[key] ?? {}) : {};
 }
 
 /**

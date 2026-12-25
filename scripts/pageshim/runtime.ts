@@ -21,8 +21,10 @@ import {
 	itemNotRead,
 	makeEmitRecord,
 	type StreamScope,
+	streamParentsOf,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RequestedStreamsOnly } from "../../packages/polyfill-connectors/src/requested-streams-only.ts";
 import {
 	isBoundedStreamScope,
 	normalizeRequestedScopes,
@@ -1074,7 +1076,16 @@ async function runOnPageShim(
 	};
 	const pendingStateWrites = new Set<Promise<void>>();
 	let stateWriteFailure: Error | null = null;
-	const emit = (msg: Msg): Promise<void> => {
+	const requestedOnly = new RequestedStreamsOnly(
+		requested.keys(),
+		typeof PAGESHIM_CONNECTOR_MANIFEST === "string"
+			? streamParentsOf(PAGESHIM_CONNECTOR_MANIFEST)
+			: {},
+	);
+	const emit = async (sent: Msg): Promise<void> => {
+		await Promise.all(requestedOnly.shown(sent).map(emitShown));
+	};
+	const emitShown = (msg: Msg): Promise<void> => {
 		const pending = emitMessage(msg);
 		if (msg.type === "STATE") {
 			const settled = pending.then(

@@ -492,3 +492,52 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		watch_later: null,
 	},
 };
+
+export const STREAM_PARENTS: Readonly<
+	Record<string, Readonly<Record<string, readonly string[]>>>
+> = {
+	character_ai: {
+		messages: ["chats"],
+	},
+	claude_code: {
+		attachments: ["sessions"],
+		memory_notes: ["sessions"],
+		messages: ["sessions"],
+	},
+	codex: {
+		function_calls: ["sessions"],
+		messages: ["sessions"],
+	},
+	gmail: {
+		message_bodies: ["messages"],
+	},
+	groupme: {
+		attachments: ["group_messages", "direct_chat_messages"],
+	},
+	instinct: {
+		chat_events: ["chats"],
+	},
+	meta: {
+		post_likes: ["posts"],
+	},
+	muse: {
+		messages: ["conversations"],
+	},
+	perplexity: {
+		messages: ["conversations"],
+	},
+	slack: {
+		message_attachments: ["messages"],
+		reactions: ["messages"],
+	},
+	slack_browser: {
+		message_attachments: ["messages"],
+		reactions: ["messages"],
+	},
+	tiktok: {
+		collection_items: ["favorite_collections"],
+	},
+	whatsapp_web: {
+		messages: ["chats"],
+	},
+};

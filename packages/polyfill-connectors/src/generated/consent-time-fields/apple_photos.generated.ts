@@ -19,3 +19,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		photos: { field: "file_modified_at", format: "date-time" },
 	},
 };
+
+export const STREAM_PARENTS: Readonly<
+	Record<string, Readonly<Record<string, readonly string[]>>>
+> = {};

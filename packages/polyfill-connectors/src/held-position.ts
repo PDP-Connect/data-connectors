@@ -37,6 +37,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { connectorDir, repoRoot } from "./connector-paths.ts";
+import { onReportFault } from "./report-faults.ts";
 
 export interface HeldPositionList {
 	/** Connector -> "<stream> <reason>" -> the test file that shows it. */
@@ -145,11 +146,49 @@ function connectorTest(): { connector: string; testFile: string } | null {
 		: null;
 }
 
+let faults: Set<string> | undefined;
+
+/**
+ * Fails a connector's test file when the shared code had to correct one of its
+ * reports (`report-faults.ts`) and `known-report-faults.json` does not name it.
+ * That list may only get shorter.
+ */
+export function watchReportFaults(): void {
+	const test = connectorTest();
+	if (faults || !test) return;
+	const found = new Set<string>();
+	faults = found;
+	onReportFault((fault) => found.add(fault));
+	process.on("exit", () => {
+		const isPartial = process.execArgv.some((arg) =>
+			arg.startsWith("--test-name-pattern"),
+		);
+		const known = JSON.parse(
+			readFileSync(
+				new URL("known-report-faults.json", import.meta.url),
+				"utf8",
+			),
+		) as Record<string, Record<string, string>>;
+		for (const problem of heldPositionProblems(
+			found,
+			known[test.connector] ?? {},
+			test.testFile,
+		)) {
+			if (isPartial && problem.startsWith("gone")) continue;
+			process.exitCode = 1;
+			process.stderr.write(
+				`[report-fault] ${test.connector} ${problem.replace("held-positions.json", "known-report-faults.json")}\n`,
+			);
+		}
+	});
+}
+
 /**
  * The watcher for one run in a connector's own test file. The list is compared
  * when the file ends, because one file often runs the connector many times.
  */
 export function watchConnectorRun(): (message: EmittedMessage) => void {
+	watchReportFaults();
 	const test = connectorTest();
 	if (!test) {
 		return () => undefined;
