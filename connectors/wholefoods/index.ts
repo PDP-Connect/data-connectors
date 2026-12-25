@@ -1695,7 +1695,6 @@ async function deliverPartialStubs(
 	return collectOrderStubs({
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
-		replacesLists: ctx.replacesLists,
 		detailGaps: ctx.detailGaps,
 		refreshKnown: ctx.collectionMode === "full_refresh",
 		isRecordSelected: ctx.isRecordSelected,

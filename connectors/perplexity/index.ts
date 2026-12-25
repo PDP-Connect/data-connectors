@@ -2233,7 +2233,7 @@ export async function collectPerplexity(
 				kind: "perplexity.thread",
 				slug: thread.slug,
 				entry_count: thread.entryCount,
-				...(cleanPartial && read.unreadable === 0 && !resumed?.unreadable && read.resumeOffset !== undefined && selection.range === null && selection.resources === null
+				...(cleanPartial && read.kind === "read" && read.unreadable === 0 && !resumed?.unreadable && read.resumeOffset !== undefined && selection.range === null && selection.resources === null
 					? {
 							entry_offset: read.resumeOffset,
 							boundary_entry_id: read.boundaryEntryId ?? null,

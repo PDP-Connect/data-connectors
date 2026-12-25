@@ -26,10 +26,10 @@ import { assertUserFacingProgress } from "./connector-diagnostic.ts";
 import { packageRoot as PACKAGE_ROOT } from "./connector-paths.ts";
 import {
 	type EmittedMessage,
+	makeEmitRecord,
 	politeDelay,
 	type ValidateRecord,
 } from "./connector-runtime.ts";
-import { makeEmitRecord } from "./connector-runtime.ts";
 import {
 	makeRecordingEmit,
 	missingKeyField,
@@ -83,7 +83,13 @@ test("makeRecordingEmit: a record without its full key fails the test, and the w
 		);
 	}
 	await assert.rejects(
-		h.emit({ type: "RECORD", stream: "items", key: "x", data: {}, emitted_at: "2026-01-01T00:00:00.000Z" }),
+		h.emit({
+			type: "RECORD",
+			stream: "items",
+			key: "x",
+			data: {},
+			emitted_at: "2026-01-01T00:00:00.000Z",
+		}),
 		/made_up\/items: a record lacks its key field id/u,
 	);
 	assert.equal(h.emitted.length, 1);

@@ -236,8 +236,8 @@ for (const host of HOSTS) {
 			assert.ok(kept.positions.messages, "the position is kept");
 			// Counts or a notice still say that something is missing.
 			assert.ok(messages.some((message) =>
-				message.stream === "messages" &&
 				(message.type === "SKIP_RESULT" || message.type === "PROGRESS") &&
+				message.stream === "messages" &&
 				/could not be read/.test(message.message ?? "")));
 			if (host.name !== "desktop") assert.ok(!decision.complete.includes("messages"));
 		}

@@ -54,11 +54,16 @@ test("itemNotRead for an item in the position: a gap where the host stores it, e
 		stream: "items",
 	};
 	const none = new Set<string>();
-	const said = (...rest: [ReadonlySet<string>, Parameters<typeof itemNotRead>[2]?]) => {
+	const said = (
+		...rest: [ReadonlySet<string>, Parameters<typeof itemNotRead>[2]?]
+	) => {
 		const message = itemNotRead(item, ...rest);
 		return "reason" in message ? message.reason : message.type;
 	};
-	assert.equal(said(new Set(["temporary_unavailable"])), "temporary_unavailable");
+	assert.equal(
+		said(new Set(["temporary_unavailable"])),
+		"temporary_unavailable",
+	);
 	assert.equal(said(none, { collectionMode: "incremental" }), "PROGRESS");
 	assert.equal(said(none), "example_items_deferred", "the phone");
 	assert.equal(

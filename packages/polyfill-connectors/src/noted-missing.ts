@@ -45,7 +45,10 @@ export function notedMissing({
 	message,
 	reason,
 	stream,
-}: NotedMissing): EmittedMessage[] {
+}: NotedMissing): Extract<
+	EmittedMessage,
+	{ type: "SKIP_RESULT" | "PROGRESS" | "DETAIL_COVERAGE" }
+>[] {
 	if (ctx.collectionMode === undefined || ctx.replacesLists) {
 		return [
 			{

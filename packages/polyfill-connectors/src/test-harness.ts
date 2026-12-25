@@ -236,9 +236,13 @@ function callingConnector(): RecordingManifest | undefined {
 		const path = scriptName.startsWith("file:")
 			? fileURLToPath(scriptName)
 			: scriptName;
-		const key = isAbsolute(path) ? relative(connectorsDir, path).split(sep)[0] : "";
+		const key = isAbsolute(path)
+			? relative(connectorsDir, path).split(sep)[0]
+			: "";
 		if (key && key !== ".." && !key.startsWith("_") && !isAbsolute(key)) {
-			return JSON.parse(readFileSync(manifestPath(key), "utf8")) as RecordingManifest;
+			return JSON.parse(
+				readFileSync(manifestPath(key), "utf8"),
+			) as RecordingManifest;
 		}
 	}
 	return undefined;
@@ -254,11 +258,14 @@ export function missingKeyField(
 	stream: string,
 	data: RecordData,
 ): string | null {
-	const fields = manifest.streams.find((item) => item.name === stream)?.primary_key ?? ["id"];
+	const fields = manifest.streams.find((item) => item.name === stream)
+		?.primary_key ?? ["id"];
 	return (
 		fields.find((field) => {
 			const value = data[field];
-			return !["string", "number", "boolean"].includes(typeof value) || value === "";
+			return (
+				!["string", "number", "boolean"].includes(typeof value) || value === ""
+			);
 		}) ?? null
 	);
 }
@@ -284,7 +291,8 @@ export function makeRecordingEmit(
 	validateRecord?: ValidateRecord,
 	keys?: RecordingManifest | "unchecked",
 ): RecordingEmit {
-	const manifest = keys === "unchecked" ? undefined : (keys ?? callingConnector());
+	const manifest =
+		keys === "unchecked" ? undefined : (keys ?? callingConnector());
 	const checkKey = (stream: string, data: RecordData): void => {
 		const field = manifest && missingKeyField(manifest, stream, data);
 		if (field) {
