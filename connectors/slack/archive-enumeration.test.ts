@@ -206,7 +206,7 @@ test("pickResumeTarget resumes a discovered archive when enumeration is complete
 			insertSession(db, 1, "archive", 1);
 		},
 		(_sqlitePath, archiveDir) => {
-			const { resumeTarget } = pickResumeTarget({}, archiveDir, {
+			const resumeTarget = pickResumeTarget(archiveDir, {
 				forceFullArchive: false,
 			});
 			assert.equal(
@@ -229,7 +229,7 @@ test("pickResumeTarget refuses to resume when the enumeration is still owed", as
 			insertSession(db, 1, "archive", 0);
 		},
 		(_sqlitePath, archiveDir) => {
-			const { resumeTarget } = pickResumeTarget({}, archiveDir, {
+			const resumeTarget = pickResumeTarget(archiveDir, {
 				forceFullArchive: true,
 			});
 			assert.equal(
@@ -241,78 +241,11 @@ test("pickResumeTarget refuses to resume when the enumeration is still owed", as
 	);
 });
 
-test("pickResumeTarget prefers the stream cursor over the legacy cursor and discovery", async () => {
-	await withArchive(seedSessionSchema, async (_file, discovered) => {
-		await withArchive(seedSessionSchema, (_other, named) => {
-			const legacy = { archive_dir: discovered };
-			const state = { ...legacy, messages: { archive_dir: named } };
-			assert.deepEqual(pickResumeTarget(state, discovered), {
-				resumeTarget: named,
-				priorArchive: named,
-			});
-			assert.deepEqual(pickResumeTarget(legacy, named), {
-				resumeTarget: discovered,
-				priorArchive: discovered,
-			});
-		});
-	});
-});
-
-test("pickResumeTarget disallows a state location without discarding its provenance", async () => {
-	await withArchive(seedSessionSchema, async (_file, discovered) => {
-		await withArchive(seedSessionSchema, (_other, named) => {
-			const state = { messages: { archive_dir: named } };
-			assert.deepEqual(
-				pickResumeTarget(state, discovered, { allowStateArchive: false }),
-				{ resumeTarget: discovered, priorArchive: named },
-			);
-			assert.deepEqual(
-				pickResumeTarget(state, join(discovered, "not-created"), {
-					allowStateArchive: false,
-				}),
-				{ resumeTarget: null, priorArchive: named },
-			);
-		});
-	});
-});
-
-test("pickResumeTarget still reports priorArchive when it forces a full archive", async () => {
-	// Callers use `priorArchive` to tell a STATE-named archive from one merely
-	// found on disk. Choosing a different subcommand does not change that fact.
-	await withArchive(
-		(db) => {
-			seedSessionSchema(db);
-			insertSession(db, 1, "archive", 0);
-		},
-		(_sqlitePath, archiveDir) => {
-			const state = { messages: { archive_dir: archiveDir } };
-			const { resumeTarget, priorArchive } = pickResumeTarget(
-				state,
-				archiveDir,
-				{ forceFullArchive: true },
-			);
-			assert.equal(resumeTarget, null);
-			assert.equal(priorArchive, archiveDir);
-		},
-	);
-});
-
-test("pickResumeTarget ignores a STATE-named archive too when the enumeration is owed", async () => {
-	// The STATE branch was the other road to the same trap: a prior run that
-	// recorded `archive_dir` made every later run resume, whether or not the
-	// enumeration behind that directory ever finished.
-	await withArchive(
-		(db) => {
-			seedSessionSchema(db);
-			insertSession(db, 1, "archive", 0);
-		},
-		(_sqlitePath, archiveDir) => {
-			const state = { messages: { archive_dir: archiveDir } };
-			const { resumeTarget } = pickResumeTarget(state, archiveDir, {
-				allowStateArchive: true,
-				forceFullArchive: true,
-			});
-			assert.equal(resumeTarget, null);
-		},
+test("pickResumeTarget has nothing to resume before the first archive", () => {
+	assert.equal(
+		pickResumeTarget(join(tmpdir(), "slack-archive-not-created"), {
+			forceFullArchive: false,
+		}),
+		null,
 	);
 });

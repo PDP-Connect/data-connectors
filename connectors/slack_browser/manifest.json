@@ -9,7 +9,7 @@
 	},
 	"connector_key": "slack-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-	"version": "0.1.21",
+	"version": "0.1.24",
 	"display_name": "Slack (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -484,6 +484,12 @@
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
+					"display_text": {
+						"type": ["string", "null"],
+						"maxLength": 4000,
+						"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
+						"x_pdpp_role": "secondary"
+					},
 					"edited_ts": {
 						"type": ["string", "null"]
 					},
@@ -559,8 +565,13 @@
 			],
 			"query": {
 				"search": {
-					"lexical_fields": ["text", "subtype", "metadata_event_type"],
-					"semantic_fields": ["text"]
+					"lexical_fields": [
+						"text",
+						"display_text",
+						"subtype",
+						"metadata_event_type"
+					],
+					"semantic_fields": ["text", "display_text"]
 				},
 				"range_filters": {
 					"sent_at": ["gte", "gt", "lte", "lt"],

@@ -9,7 +9,9 @@ token never leaves the page.
 `slack` remains the archive profile (slackdump over a pasted token). Both
 declare the same source, and every stream this profile declares carries the
 archive profile's record contract, so a reader cannot tell which profile
-collected a record.
+collected a record. The record builders and schemas of those streams live here
+(`archive-records.ts`, `message-display-text.ts`, `schemas.ts`); `slack`
+imports them.
 
 ## Streams
 
