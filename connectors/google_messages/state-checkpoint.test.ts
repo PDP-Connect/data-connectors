@@ -695,29 +695,28 @@ test("streaming: first conversation's records and STATE are emitted before the l
 	);
 });
 
-test("streaming: failure in conversation N keeps earlier records and progress, resume continues at N", async () => {
+test("streaming: failure in conversation N keeps the other records and progress, the next run brings N", async () => {
 	const events: StreamEvent[] = [];
 	await runCollectStreaming(events, {}, "chat_2");
 	assert.deepEqual(
 		events.filter((e) => e.kind === "RECORD").map((e) => e.value),
-		["stream_msg_1"],
-		"the failed conversation and later ones emit no records",
+		["stream_msg_1", "stream_msg_3"],
+		"only the failed conversation emits no records",
 	);
-	assert.ok(events.some((e) => e.kind === "SKIP_RESULT"));
 	assert.equal(
-		events.some((e) => e.kind === "DETAIL_COVERAGE"),
+		events.some((e) => e.kind === "SKIP_RESULT"),
 		false,
-		"a partial run must not claim full coverage",
+		"a skip would make the server drop the saved progress",
 	);
 	const saved = events.filter((e) => e.kind === "STATE").at(-1);
-	assert.ok(saved, "progress before the failure must be saved");
+	assert.ok(saved, "progress must be saved");
 	const resumed: StreamEvent[] = [];
 	await runCollectStreaming(resumed, {
 		messages: JSON.parse(saved.value) as unknown,
 	});
 	assert.deepEqual(
 		resumed.filter((e) => e.kind === "RECORD").map((e) => e.value),
-		["stream_msg_2", "stream_msg_3"],
-		"resume emits only the conversations that had not been saved",
+		["stream_msg_2"],
+		"the next run emits only the conversation that had not been saved",
 	);
 });

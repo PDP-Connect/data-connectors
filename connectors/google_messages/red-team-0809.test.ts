@@ -52,14 +52,26 @@ function skips(
 	);
 }
 
+/** The state the server keeps: a skip without a continuation keeps the old one. */
 function projectState(
 	messages: readonly EmittedMessage[],
+	prior: Record<string, unknown> = {},
 ): Record<string, unknown> {
-	return Object.fromEntries(
-		messages.flatMap((message) =>
-			message.type === "STATE" ? [[message.stream, message.cursor]] : [],
-		),
+	const held = new Set(
+		skips(messages)
+			.filter((m) => !(m as { continuation?: unknown }).continuation)
+			.map((m) => m.stream),
 	);
+	return {
+		...prior,
+		...Object.fromEntries(
+			messages.flatMap((message) =>
+				message.type === "STATE" && !held.has(message.stream)
+					? [[message.stream, message.cursor]]
+					: [],
+			),
+		),
+	};
 }
 
 function idsOf(rows: readonly Record<string, unknown>[]): Set<string> {
@@ -378,12 +390,12 @@ test("archive read failures retain connector-owned display copy", async () => {
 function archiveInvoker(
 	chats: RawChat[],
 	archive: RawMessage[],
-	failConversation?: string,
+	...failConversations: string[]
 ): GmcliInvoker {
 	return (argv) => {
 		const value = (key: string) =>
 			argv.includes(key) ? argv[argv.indexOf(key) + 1] : undefined;
-		if (!argv.includes("chats") && value("--conv") === failConversation) {
+		if (failConversations.includes(value("--conv") ?? "")) {
 			return Promise.reject(new GmcliError("boom", "query_failed"));
 		}
 		const limit = Number(value("--limit") ?? 50);
@@ -446,6 +458,13 @@ async function collectOnce(
 	return emitted;
 }
 
+const coverageOf = (messages: readonly EmittedMessage[]) => {
+	const coverage = messages.find((m) => m.type === "DETAIL_COVERAGE");
+	return [coverage?.considered, coverage?.covered];
+};
+const lastProgress = (messages: readonly EmittedMessage[]) =>
+	String(messages.findLast((m) => m.type === "PROGRESS")?.message);
+
 const T0 = 1_754_000_000_000;
 const rowsAt = (conversation: string, offsets: number[]) =>
 	offsets.map((offset) =>
@@ -493,7 +512,7 @@ test("a since grant keeps a message exactly at its start", async () => {
 	);
 });
 
-test("a failed conversation read keeps earlier conversations and their state, reports no coverage; the retry delivers only the rest", async () => {
+test("a failed conversation read keeps the others and their state, and lowers the coverage; the retry delivers only the rest", async () => {
 	const chats = [
 		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
 		chat({ conversation_id: "b", last_message_time_ms: T0 + 1000 }),
@@ -501,9 +520,8 @@ test("a failed conversation read keeps earlier conversations and their state, re
 	const archive = [...rowsAt("a", [1000, 2000]), ...rowsAt("b", [0, 1000])];
 	const failed = await collectOnce(archiveInvoker(chats, archive, "b"));
 	assert.equal(records(failed, "messages").length, 2);
-	assert.equal(failed.filter((m) => m.type === "STATE").length, 1);
-	assert.equal(failed.filter((m) => m.type === "DETAIL_COVERAGE").length, 0);
-	assert.equal(skips(failed).length, 1);
+	assert.equal(skips(failed).length, 0);
+	assert.deepEqual(coverageOf(failed), [3, 2]);
 	const retry = await collectOnce(
 		archiveInvoker(chats, archive),
 		projectState(failed),
@@ -752,13 +770,13 @@ test("a message without a date is reported, and every other message still arrive
 		idsOf(records(first, "messages")),
 		new Set(["new_8000", "new_9000", "old_100"]),
 	);
-	const skips = first.filter((m) => m.type === "SKIP_RESULT");
-	assert.equal(skips.length, 1);
-	assert.equal(skips[0]?.reason, "gmcli_messages_unreadable");
-	assert.match(String(skips[0]?.message), /^1 message /);
-	const coverage = first.find((m) => m.type === "DETAIL_COVERAGE");
-	assert.equal(coverage?.considered, 4);
-	assert.equal(coverage?.covered, 3);
+	assert.deepEqual(
+		skips(first),
+		[],
+		"a skip would make every sync send everything again",
+	);
+	assert.match(lastProgress(first), /^1 message could not be copied/);
+	assert.deepEqual(coverageOf(first), [4, 3]);
 
 	const second = await collectOnce(
 		archiveInvoker(chats, archive),
@@ -774,8 +792,91 @@ test("a message without a date is reported, and every other message still arrive
 		projectState(second),
 	);
 	assert.deepEqual(idsOf(records(third, "messages")), new Set(["undated"]));
+	assert.deepEqual(coverageOf(third), [4, 4]);
+});
+
+test("a conversation that never can be read does not hold back the older ones", async () => {
+	const ids = ["a", "b", "c", "d"];
+	const chats = ids.map((id, i) =>
+		chat({ conversation_id: id, last_message_time_ms: T0 + 9000 - i }),
+	);
+	const archive = ids.flatMap((id) => rowsAt(id, [1000]));
+	const first = await collectOnce(archiveInvoker(chats, archive, "b"));
+	assert.deepEqual(
+		idsOf(records(first, "messages")),
+		new Set(["a_1000", "c_1000", "d_1000"]),
+	);
+	assert.match(lastProgress(first), /^1 conversation could not be read/);
+	const second = await collectOnce(
+		archiveInvoker(chats, archive, "b"),
+		projectState(first),
+	);
+	assert.deepEqual(records(second, "messages"), [], "nothing is sent again");
+	const third = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(second, projectState(first)),
+	);
+	assert.deepEqual(idsOf(records(third, "messages")), new Set(["b_1000"]));
+});
+
+for (const [name, broken] of [
+	["without a sender side", { is_from_me: undefined }],
+	["with a date that no calendar has", { timestamp_ms: 9e18 }],
+] as const) {
+	for (const range of [undefined, { since: new Date(T0).toISOString() }]) {
+		test(`a message ${name} costs only that message (${range ? "with" : "without"} a start date)`, async () => {
+			const chats = [
+				chat({ conversation_id: "a", last_message_time_ms: T0 + 9000 }),
+				chat({ conversation_id: "b", last_message_time_ms: T0 + 100 }),
+			];
+			const [bad, ...good] = rowsAt("a", [3000, 2000, 1000]);
+			const archive = [
+				{ ...bad, ...broken } as RawMessage,
+				...good,
+				...rowsAt("b", [100]),
+			];
+			const out = await collectOnce(archiveInvoker(chats, archive), {}, range);
+			assert.deepEqual(
+				idsOf(records(out, "messages")),
+				new Set(["a_2000", "a_1000", "b_100"]),
+			);
+			assert.deepEqual(skips(out), []);
+			assert.deepEqual(coverageOf(out), [4, 3]);
+		});
+	}
+}
+
+test("reading stops after five conversations in a row that fail, and keeps what it has", async () => {
+	const ids = ["a", "b", "c", "d", "e", "f", "g"];
+	const chats = ids.map((id, i) =>
+		chat({ conversation_id: id, last_message_time_ms: T0 + 9000 - i }),
+	);
+	const archive = ids.flatMap((id) => rowsAt(id, [1000]));
+	const asked: string[] = [];
+	const invoke = archiveInvoker(chats, archive, ...ids.slice(1, 6));
+	const out = await collectOnce((argv) => {
+		if (argv.includes("--conv"))
+			asked.push(argv[argv.indexOf("--conv") + 1] ?? "");
+		return invoke(argv);
+	});
+	assert.deepEqual(asked, ["a", "b", "c", "d", "e", "f"]);
+	assert.deepEqual(idsOf(records(out, "messages")), new Set(["a_1000"]));
+	assert.deepEqual(skips(out), []);
+	assert.deepEqual(coverageOf(out), [7, 1]);
+});
+
+test("when not one conversation can be read, the sync says so and keeps the old position", async () => {
+	const chats = [
+		chat({ conversation_id: "a" }),
+		chat({ conversation_id: "b" }),
+	];
+	const out = await collectOnce(archiveInvoker(chats, [], "a", "b"));
+	assert.deepEqual(
+		skips(out).map((s) => s.reason),
+		["gmcli_query_failed"],
+	);
 	assert.equal(
-		third.some((m) => m.type === "SKIP_RESULT"),
+		out.some((m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE"),
 		false,
 	);
 });
