@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
@@ -179,8 +180,10 @@ async function journey(host: Host, steps: readonly Step[], large: boolean) {
 			assert.equal(reader.visited.size, SERVERS.length, "a local service failure does not stop healthy servers");
 			const state = run.messages.find((m) => m.type === "STATE" && m.stream === STREAM);
 			assert.ok(state && state.type === "STATE");
-			const cursor = state.cursor as { servers?: Record<string, unknown> };
-			assert.deepEqual(cursor.servers?.[step.target!], prior, "failed server retains its prior position");
+			const cursor = state.cursor as { servers?: Record<string, { resume?: unknown[] }> };
+			const after = cursor.servers?.[step.target!];
+			assert.ok(isDeepStrictEqual(after, prior) || (after?.resume?.length ?? 0) > 0,
+				"failed server retains its prior position or an open one");
 		}
 		if (step.fault === "row") {
 			const state = run.messages.find((m) => m.type === "STATE" && m.stream === STREAM);

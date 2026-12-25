@@ -547,7 +547,13 @@ type ServerOutcome =
 	 */
 	| { kind: "indexing"; restart: boolean }
 	/** This server could not be fully read now; the run goes on. */
-	| { kind: "skipped"; refused: boolean }
+	| {
+			kind: "skipped";
+			refused: boolean;
+			cursor?: ServerCursor;
+			/** Discord failed on a request before everything new was read. */
+			cutOff?: true;
+	  }
 	| { kind: "pending"; cursor: ServerCursor }
 	| { kind: "stop"; stop: RunStop; cursor?: ServerCursor };
 
@@ -818,14 +824,26 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				outcome = await api.get(path);
 			}
 			if (outcome.kind === "stop") {
-				// The reader distinguished a local service failure from a
-				// session-wide stop. Keep this server's old position without
-				// withholding the healthy servers beside it.
-				if (outcome.endpointLocal && outcome.stop === "collection_interrupted") {
-					return { kind: "skipped", refused: false };
-				}
-				if (outcome.stop === "request_limit") {
-					const cursor = partial(repairing ? [] : [cutGap(), ...remaining]);
+				if (placeStays(outcome.stop)) {
+					// Every answer before this request was handled in full, so the
+					// place is the same whether we, Discord or the network ended it.
+					const done = rereading ? finish() : null;
+					const cursor = done
+						? "cursor" in done
+							? done.cursor
+							: undefined
+						: partial(repairing ? [] : [cutGap(), ...remaining]);
+					// The reader distinguished a local service failure from a
+					// session-wide stop: the healthy servers beside it still run.
+					if (outcome.endpointLocal && outcome.stop === "collection_interrupted") {
+						return {
+							kind: "skipped",
+							refused: false,
+							// A server that is only checked for edits has nothing new left.
+							...(done ? {} : { cutOff: true }),
+							...(cursor ? { cursor } : {}),
+						};
+					}
 					return {
 						kind: "stop",
 						stop: outcome.stop,
@@ -1155,6 +1173,21 @@ function readMessagesState(
 		}
 	}
 	return { queue, servers };
+}
+
+/**
+ * Stops inside the messages that end only this sync. The server keeps no place
+ * beside a plain skip, so with one of these every sync would start at the same
+ * server again. The other stops need the person or a new version.
+ */
+function placeStays(
+	stop: RunStop,
+): stop is "request_limit" | "rate_limited" | "collection_interrupted" {
+	return (
+		stop === "request_limit" ||
+		stop === "rate_limited" ||
+		stop === "collection_interrupted"
+	);
 }
 
 async function emitStop(
@@ -1492,6 +1525,7 @@ export async function collectMessageInventory(
 	let skippedServers = 0;
 	let indexingServers = 0;
 	const skippedIds = new Set<string>();
+	const cutOffIds = new Set<string>();
 	let refusals = 0;
 	let limitReached = false;
 	let stop: RunStop | null = null;
@@ -1528,7 +1562,9 @@ export async function collectMessageInventory(
 		// leave the prior trusted cursor unless they have a bounded continuation.
 		if (outcome.kind === "complete" || outcome.kind === "pending") cursors[serverId] = outcome.cursor;
 		if (
-			(outcome.kind === "limit" || outcome.kind === "stop") &&
+			(outcome.kind === "limit" ||
+				outcome.kind === "stop" ||
+				outcome.kind === "skipped") &&
 			outcome.cursor
 		) {
 			cursors[serverId] = outcome.cursor;
@@ -1540,7 +1576,11 @@ export async function collectMessageInventory(
 		}
 		if (outcome.kind === "stop") {
 			if (outcome.stop === "request_limit") limitReached = true;
-			else stop = outcome.stop;
+			else {
+				stop = outcome.stop;
+				if (placeStays(stop)) cutOffIds.add(serverId);
+			}
+			if (!outcome.cursor) skippedIds.add(serverId);
 			break;
 		}
 		if (outcome.kind === "limit") {
@@ -1550,6 +1590,7 @@ export async function collectMessageInventory(
 		if (outcome.kind === "skipped") {
 			skippedServers += 1;
 			skippedIds.add(serverId);
+			if (outcome.cutOff) cutOffIds.add(serverId);
 			refusals = outcome.refused ? refusals + 1 : 0;
 			if (refusals >= MAX_CONSECUTIVE_SERVER_REFUSALS) {
 				stop = "verification_required";
@@ -1563,9 +1604,13 @@ export async function collectMessageInventory(
 	// Every server attempted this run goes to the back, finished or not; the
 	// servers never reached keep their place at the front and run first.
 	const searchedSet = new Set(searched);
+	const unreached = queue.filter((id) => !searchedSet.has(id));
+	// Among the attempted servers, those that Discord cut off come first. Else a
+	// failure at the same request would come before their turn in every sync.
 	const nextQueue = [
-		...queue.filter((id) => !searchedSet.has(id)),
-		...searched,
+		...unreached,
+		...searched.filter((id) => cutOffIds.has(id)),
+		...searched.filter((id) => !cutOffIds.has(id)),
 	];
 	// A skipped server is still waiting even when an older complete cursor
 	// survives: its newest messages were not read this run, so the run must
@@ -1579,7 +1624,14 @@ export async function collectMessageInventory(
 			(cursors[id]?.repair?.length ?? 0) > 0,
 	).length;
 
-	if (stop) {
+	if (stop && placeStays(stop)) {
+		connectorDiagnostic("discord_browser", "run_stopped", { stop });
+		await emitDeferred(ctx, options.deferredWork, {
+			saved,
+			waiting,
+			message: `${stop === "rate_limited" ? "Discord asked this sync to slow down" : "Discord stopped answering"} after ${plural(saved, "message", "messages")}, so it ended early. The next sync goes on with the rest.`,
+		});
+	} else if (stop) {
 		connectorDiagnostic("discord_browser", "run_stopped", { stop });
 		await emitStop(ctx, MESSAGES, stop);
 	} else if (limitReached || waiting > 0) {

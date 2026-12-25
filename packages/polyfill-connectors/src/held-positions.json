@@ -51,7 +51,6 @@
 			"sessions malformed_jsonl_line": "continued-sessions.test.ts"
 		},
 		"discord_browser": {
-			"messages discord_rate_limited": "index.test.ts",
 			"messages discord_run_limit_deferred": "index.test.ts",
 			"messages discord_verification_required": "index.test.ts"
 		},
