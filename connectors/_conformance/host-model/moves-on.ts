@@ -75,14 +75,16 @@ export async function assertPlaceMoves({
 			`${plan.host.name}, sync ${at + 1} (${end}): the place of ${name} was not kept`,
 		);
 	}
-	assert.equal(
-		syncs.at(syncsEach - 1)?.stored[name],
-		rows().length - outside.length,
+	// Everything readable has arrived, and nothing else, beside the refused item.
+	const arrived = (sync: number) => syncs.at(sync)?.keys[name]?.sort();
+	assert.deepEqual(
+		arrived(syncsEach - 1),
+		[...wanted()].sort(),
 		`${plan.host.name}: within the dates`,
 	);
-	assert.equal(
-		syncs.at(-1)?.stored[name],
-		rows().length,
+	assert.deepEqual(
+		arrived(-1),
+		[...wanted(), ...outside].sort(),
 		`${plan.host.name}: after the dates were widened`,
 	);
 	// The counts may stay one short for the refused item, so the stream may never

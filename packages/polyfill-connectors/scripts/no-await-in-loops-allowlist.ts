@@ -8218,7 +8218,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/_conformance/host-model/run-syncs.ts",
-			line: 386,
+			line: 388,
 			column: 15,
 			category: "shared_mutable_accumulator",
 			note: "runSyncs(): each sync starts from what the host kept of the one before.",

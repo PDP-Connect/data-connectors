@@ -100,6 +100,8 @@ export interface SyncReport {
 		end: string;
 		positions: Record<string, unknown>;
 		stored: Record<string, number>;
+		/** The keys of the stored rows. */
+		keys: Record<string, string[]>;
 	}>;
 }
 
@@ -408,6 +410,7 @@ export async function runSyncs(plan: SyncPlan): Promise<SyncReport> {
 			end: run.error ?? run.done.code ?? run.done.status,
 			positions: saved(kept.positions),
 			stored: Object.fromEntries([...heldAfter].map(([s, r]) => [s, r.size])),
+			keys: Object.fromEntries([...heldAfter].map(([s, r]) => [s, [...r]])),
 		});
 		if (sync < lastPlanned) continue;
 		idle = contents() === contentsBefore ? idle + 1 : 0;
@@ -464,6 +467,6 @@ export function assertSyncs(
 	assert.equal(
 		lines.length,
 		0,
-		`on the ${report.host} host:\n${lines.join("\n")}\n${JSON.stringify(report.syncs.slice(-3))}`,
+		`on the ${report.host} host:\n${lines.join("\n")}\n${JSON.stringify(report.syncs.slice(-3).map(({ keys: _keys, ...sync }) => sync))}`,
 	);
 }
