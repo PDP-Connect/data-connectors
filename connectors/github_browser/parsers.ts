@@ -5,7 +5,7 @@ import { parseHTML } from "linkedom";
 import { z } from "zod";
 import { type CollectionBoundary, type Continuation, InventoryEvidence, type InventoryTerminalProof } from "./inventory-evidence.ts";
 import type { BrowserPageObservation } from "./page-evidence.ts";
-import { type InventoryEndResult, boundCursor, carriesCurrentPage, inspectInventoryEnd } from "./page-evidence.ts";
+import { type InventoryEndResult, boundCursor, carriesCurrentPage, inspectInventoryEnd, profileLogin } from "./page-evidence.ts";
 import type {
 	LegacyContributionDay,
 	LegacyContributions,
@@ -605,7 +605,7 @@ export function parseProfilePage(
 	profileUrl: string,
 ): ParsedItem<ProfileRow> & { rejectedEntries: number; collectionsComplete: boolean; collectionFailures: ProfileCollectionFailure[] } {
 	const { document } = parseHTML(html);
-	const username = sourceText(document.querySelector("span.p-nickname"));
+	const username = profileLogin(sourceText(document.querySelector("span.p-nickname")));
 	const unreadableFields: string[] = [];
 	let rejectedEntries = 0;
 	if (!username || !/^[a-zA-Z0-9-]{1,39}$/u.test(username))
@@ -1389,10 +1389,12 @@ export function parseLegacyEventPageItem(raw: unknown): ParsedItem<EventRow> {
 			break;
 		}
 		default:
+			// Other events need not have these: one that makes a repository public
+			// has an empty payload. A field that is there must be readable.
 			for (const key of ["action", "title", "body", "url"] as const)
-				requireField(key, nullableText(payload[key]));
-			requireField("branch", nullableText(payload.ref));
-			requireField("commits", nullableNumber(payload.size));
+				requireField(key, payload[key] === undefined || nullableText(payload[key]));
+			requireField("branch", payload.ref === undefined || nullableText(payload.ref));
+			requireField("commits", payload.size === undefined || nullableNumber(payload.size));
 	}
 	return { row, complete: unreadableFields.length === 0, unreadableFields };
 }

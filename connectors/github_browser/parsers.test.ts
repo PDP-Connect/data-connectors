@@ -405,6 +405,16 @@ test("profile completeness distinguishes readable zeroes and empty fields from a
 	assert.equal(zero.complete, true);
 });
 
+test("a profile that shows pronouns reads the same as one without", async () => {
+	const html = await fixture("profile.html");
+	const nickname = '<span class="p-nickname">sample-user</span>';
+	assert.ok(html.includes(nickname));
+	const withPronouns = html.replace(nickname, '<span class="p-nickname">sample-user · <span itemprop="pronouns">they/them</span></span>');
+	const parsed = parseProfilePage(withPronouns, "https://github.com/sample-user");
+	assert.equal(parsed.row?.username, "sample-user");
+	assert.deepEqual(parsed, parseProfilePage(html, "https://github.com/sample-user"));
+});
+
 test("profile completeness accounts for rejected pinned and organization entries", async () => {
 	const html = await fixture("profile.html");
 	const pinned = parseProfilePage(html.replace('<div class="js-pinned-items-reorder-container"></div>', '<div class="js-pinned-items-reorder-container"><li><a href="/sponsors/sample-user">Sponsor</a></li></div>'), "https://github.com/sample-user");
@@ -468,6 +478,16 @@ test("history completeness preserves explicit empty/null/zero and rejects discar
 	assert.equal(parsed.row?.title, "");
 	assert.equal(parsed.row?.body, null);
 	assert.equal(parseLegacyHistoryPageItem({ ...item, labels: [{ name: "good" }, {}] }, "issue").complete, false);
+});
+
+test("an event that made a repository public has no details and is complete", () => {
+	const event = { id: "1", type: "PublicEvent", created_at: "2026-01-01T00:00:00Z", repo: { name: "sample-user/demo" }, public: true, payload: {} };
+	const parsed = parseLegacyEventPageItem(event);
+	assert.equal(parsed.complete, true);
+	assert.equal(parsed.row?.title, null);
+	for (const payload of [{ title: 7 }, { ref: {} }, { size: "many" }])
+		assert.equal(parseLegacyEventPageItem({ ...event, payload }).complete, false);
+	assert.equal(parseLegacyEventPageItem({ ...event, payload: undefined }).complete, false);
 });
 
 test("PushEvent preserves an explicit empty commit list and checks every commit entry", () => {
