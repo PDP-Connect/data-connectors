@@ -1642,10 +1642,13 @@ async function finish(
 				boundary: "days",
 				read: walk.progressed,
 				positionSaved: true,
-				...(stream === "training_sessions"
-					? {
-							reason: "polar_flow_heart_rate_deferred",
-							message: [
+				reason:
+					stream === "training_sessions"
+						? "polar_flow_heart_rate_deferred"
+						: "polar_flow_history_deferred",
+				message:
+					stream === "training_sessions"
+						? [
 								waiting > 0
 									? `${waiting} workout(s) still wait for heart rate samples; the workouts are saved, and the next syncs add the samples.`
 									: "",
@@ -1654,13 +1657,8 @@ async function finish(
 									: "",
 							]
 								.filter(Boolean)
-								.join(" "),
-						}
-					: {
-							reason: "polar_flow_history_deferred",
-							message:
-								"Read as much Polar Flow history as one sync allows; the next sync continues from there.",
-						}),
+								.join(" ")
+						: "Read as much Polar Flow history as one sync allows; the next sync continues from there.",
 			}),
 		);
 	}

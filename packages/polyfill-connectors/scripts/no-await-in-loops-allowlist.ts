@@ -7560,7 +7560,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/polar_flow/index.ts",
-			line: 1746,
+			line: 1744,
 			column: 25,
 			category: "ordered_protocol_emission",
 			note: "collectPolarFlow(): streams in manifest order; a lost sign-in on one skips every stream after it.",
