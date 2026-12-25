@@ -115,7 +115,8 @@ export function fallbackReasons(source: string): Set<string> {
 	);
 }
 
-function connectorSource(connector: string): string {
+/** The connector's own code, without its tests, as one text. */
+export function connectorSource(connector: string): string {
 	const dir = connectorDir(connector);
 	return readdirSync(dir)
 		.filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))

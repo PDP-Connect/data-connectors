@@ -616,7 +616,7 @@ export async function streamGmcliConversations(
 			});
 			const tooMany = failedInARow === MAX_FAILED_CHATS_IN_A_ROW;
 			const last = waiting.length === 0 || (tooMany && fromTheEnd);
-			if (unusable || (last && read === 0)) return failure;
+			if (unusable || (last && read === 0)) return classifyGmcliFetchError(err);
 			if (last) break;
 			if (tooMany) {
 				fromTheEnd = true;

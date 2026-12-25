@@ -45,6 +45,7 @@ import {
 	type CollectContext,
 	emitDetailCoverage,
 	type ItemNotRead,
+	itemNotRead,
 	type NormalizeTerminalError,
 	nowIso,
 	type RecordData,
@@ -2038,10 +2039,7 @@ async function transactionGap(
 	if (ctx.itemNotRead) {
 		await ctx.itemNotRead(item);
 	} else {
-		await ctx.emit({
-			type: "SKIP_RESULT", stream: item.stream,
-			message: item.message, ...item.otherwise,
-		});
+		await ctx.emit(itemNotRead(item, new Set()));
 	}
 }
 

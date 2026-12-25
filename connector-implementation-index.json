@@ -9876,6 +9876,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"doordash_order_unreadable": "One DoorDash order could not be read. The next sync tries it again.",
 					"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 					"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
@@ -17485,6 +17486,8 @@
 					}
 				],
 				"reason_display_messages": {
+					"order_not_found_in_list": "An H-E-B order that could not be read before is no longer in your order list. Nothing you have was removed.",
+					"order_row_unreadable": "One H-E-B order in the list could not be read. The next syncs look for it again.",
 					"heb_order_list_recovery_deferred": "Some H-E-B orders are still being read again. The next sync continues with them.",
 					"empty_page_before_max_page": "We hit an empty page of orders before we expected to, so we stopped to check rather than assume we were done",
 					"heb_empty_history_after_prior_orders": "H-E-B reported no order history, but we previously collected orders for this account. Your stored orders are retained and untouched. We stopped this run instead of recording an empty history, because a page showing no orders can't prove your history is gone",
@@ -21601,6 +21604,9 @@
 						"required": ["NOTION_API_TOKEN"]
 					}
 				},
+				"reason_display_messages": {
+					"notion_database_columns_unproven": "The columns of one Notion database could not be read in full. The columns saved before stay, and the next sync tries again."
+				},
 				"streams": [
 					{
 						"name": "pages",
@@ -22677,6 +22683,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"thread_detail_failed": "One Perplexity thread could not be opened. The next sync tries it again.",
 					"collection_deferred": "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
 					"covered_in_full": "All Perplexity threads in the selected time range have already been collected.",
 					"collection_interrupted": "Perplexity stopped answering partway through, so some threads are missing. The next run continues from where this one stopped.",
@@ -34474,6 +34481,8 @@
 					}
 				},
 				"reason_display_messages": {
+					"ynab_budget_transaction_window_unavailable": "The transactions of one YNAB budget could not be read. The next sync tries them again.",
+					"ynab_transaction_unrepresentable": "YNAB sent a transaction this connector cannot read, also after several tries. It was not saved.",
 					"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 				},
 				"streams": [
