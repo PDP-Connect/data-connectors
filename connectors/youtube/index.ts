@@ -117,19 +117,20 @@ export function historyIdentity(
 	dateReference: Date,
 ): string {
 	const label = video.watched_date_label ?? null;
-	const watchedDate = resolveWatchedDate(label, dateReference);
+	const watchedDate = resolveWatchedDate(
+		label,
+		dateReference,
+		video.watched_date_locale,
+	);
 	if (watchedDate) return `${videoIdentity(video)}|${watchedDate}`;
 	const sectionLabel = label
 		?.normalize("NFKC")
 		.trim()
 		.replace(/\s+/g, " ")
 		.toLowerCase();
-	// A label with a day number names one day whenever it is read. Any other
-	// label ("Heute") means a day only together with the day it was read.
-	if (sectionLabel && /\p{Nd}/u.test(sectionLabel))
-		return `${videoIdentity(video)}|unresolved:${sectionLabel}`;
-	const collectionDate = localDate(dateReference);
-	return `${videoIdentity(video)}|unresolved:${collectionDate}:${sectionLabel ?? "unknown-section"}`;
+	// Without a date we cannot tell repeated watches of the same video apart.
+	// Do not invent a date or create another record every collection day.
+	return `${videoIdentity(video)}|unresolved:${sectionLabel || "unknown-section"}`;
 }
 
 function recordValue(value: unknown): Record<string, unknown> | null {
@@ -338,9 +339,49 @@ function localDate(date: Date): string {
 	return `${year}-${month}-${day}`;
 }
 
+function localizedWatchedDate(
+	label: string,
+	now: Date,
+	locale: string,
+): string | null {
+	try {
+		if (!Intl.RelativeTimeFormat.supportedLocalesOf([locale]).length) return null;
+		const normalize = (value: string) =>
+			value
+				.normalize("NFKC")
+				.trim()
+				.replace(/\s+/g, " ")
+				.toLocaleLowerCase(locale);
+		const text = normalize(label);
+		const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+		for (const delta of [0, 1]) {
+			if (text === normalize(relative.format(-delta, "day")))
+				return localDate(
+					new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta),
+				);
+		}
+		const weekdays = (["long", "short"] as const).map(
+			(weekday) => new Intl.DateTimeFormat(locale, { weekday }),
+		);
+		const matches = new Set<string>();
+		for (let delta = 1; delta <= 7; delta += 1) {
+			const date = new Date(
+				now.getFullYear(), now.getMonth(), now.getDate() - delta, 12,
+			);
+			if (weekdays.some((format) => normalize(format.format(date)) === text))
+				matches.add(localDate(date));
+		}
+		return matches.size === 1 ? [...matches][0]! : null;
+	} catch {
+		// An absent or invalid browser locale is not evidence of a date.
+		return null;
+	}
+}
+
 export function resolveWatchedDate(
 	label: string | null,
 	now: Date,
+	locale?: string,
 ): string | null {
 	if (!label) return null;
 	const text = label.trim().toLowerCase();
@@ -364,6 +405,10 @@ export function resolveWatchedDate(
 		return localDate(
 			new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta),
 		);
+	}
+	if (locale) {
+		const localized = localizedWatchedDate(label, now, locale);
+		if (localized) return localized;
 	}
 	// "Dec 12, 2025", also written day first: "12 Dec 2025".
 	const match =
@@ -1012,6 +1057,7 @@ export type HistoryCursor = {
 	last_seen_video_id?: string;
 	position?: number;
 	complete?: boolean;
+	stable_date_keys?: true;
 };
 
 type HistoryPageRequest = {
@@ -1179,6 +1225,10 @@ async function readHistoryVideoList(
 		cursor?.complete === true
 			? null
 			: (cursor?.backfill_anchor_id ?? cursor?.last_seen_video_id ?? null);
+	// An earlier unresolved key may differ now that dates and labels are stable.
+	// Re-read instead of waiting for an old key that can no longer be found.
+	if (resumeAnchor?.includes("|unresolved:") && cursor?.stable_date_keys !== true)
+		resumeAnchor = null;
 	let resumeAnchorFound = resumeAnchor === null;
 	let phase: "backfill" | "head_reconciliation" = resumeAnchor
 		? "head_reconciliation"
@@ -2327,6 +2377,7 @@ export async function collectYoutubeBrowser(
 				const watchedDate = resolveWatchedDate(
 					video.watched_date_label ?? null,
 					dateReference,
+					video.watched_date_locale,
 				);
 				if (!watchedDate) unresolvedDateCount += 1;
 				const record = {
@@ -2364,11 +2415,17 @@ export async function collectYoutubeBrowser(
 			const moved = result.checkpointAnchor && result.checkpointAnchor !== priorAnchor &&
 				(!result.lastAccounted || videoIdentity(result.lastAccounted) !== priorAnchor);
 			const deferred = result.partialCheckpointAllowed && moved &&
-				unresolvedDateCount === 0 && refusedHistoryCount === 0 &&
+				refusedHistoryCount === 0 &&
 				(result.historyDiagnostics?.non2xxResponseCount ?? 0) === 0 &&
 				(result.historyDiagnostics?.unrecognizedResponseCount ?? 0) === 0;
 			if ((!result.exhausted && !deferred) || refusedHistoryCount > 0) {
 				await streams.fail("watch_history");
+			}
+			if (unresolvedDateCount > 0) {
+				await ctx.progress(
+					`YouTube: ${unresolvedDateCount} watch history date labels could not be read; those videos have no inferred watch date.`,
+					{ stream: "watch_history" },
+				);
 			}
 			if (fact) {
 				fact.enumerated_count = result.scannedCount ?? 0;
@@ -2411,6 +2468,10 @@ export async function collectYoutubeBrowser(
 							result.checkpointAnchor ??
 							priorCursor?.backfill_anchor_id ??
 							priorCursor?.last_seen_video_id,
+						...(result.checkpointAnchor?.includes("|unresolved:") ||
+							(!result.checkpointAnchor && priorCursor?.stable_date_keys === true)
+							? { stable_date_keys: true }
+							: {}),
 						position: result.checkpointPosition ?? priorCursor?.position ?? 0,
 						head_anchor_ids:
 							result.headAnchorIds ?? priorCursor?.head_anchor_ids ?? [],

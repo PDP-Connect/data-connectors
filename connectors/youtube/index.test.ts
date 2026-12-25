@@ -930,12 +930,6 @@ test("a real continuation permits a safe incomplete checkpoint", async () => {
 });
 
 test("a parsed suffix cannot checkpoint across a malformed history card", async () => {
-	const now = new Date();
-	const collectionDate = [
-		String(now.getFullYear()),
-		String(now.getMonth() + 1).padStart(2, "0"),
-		String(now.getDate()).padStart(2, "0"),
-	].join("-");
 	const rows = Array.from({ length: 10 }, (_, index) =>
 		index === 5
 			? `<yt-lockup-view-model><h3>hydrating</h3></yt-lockup-view-model>`
@@ -964,7 +958,7 @@ test("a parsed suffix cannot checkpoint across a malformed history card", async 
 	);
 	assert.equal(
 		state?.backfill_anchor_id,
-		`v4|unresolved:${collectionDate}:unknown-section`,
+		"v4|unresolved:unknown-section",
 	);
 	assert.equal(
 		messages.some((message) => message.reason === "stream_collection_failed"),
@@ -1171,7 +1165,7 @@ test("unresolved localized history dates keep section rows distinct and incomple
 	);
 });
 
-test("unresolved relative history labels use the collection date in record identity", async () => {
+test("unresolved relative history labels keep the same record identity across days", async () => {
 	const collectId = async (browserDate: [number, number, number]) => {
 		const page = new FixturePage();
 		page.evaluate = async (fn: Function, arg?: unknown) => {
@@ -1230,7 +1224,7 @@ test("unresolved relative history labels use the collection date in record ident
 	const laterVisit = await collectId([2026, 8, 24]);
 	assert.ok(firstVisit);
 	assert.ok(laterVisit);
-	assert.notEqual(firstVisit, laterVisit);
+	assert.equal(firstVisit, laterVisit);
 });
 
 test("resolved history dates keep the same record identity across runs", async () => {
@@ -3786,6 +3780,21 @@ test("a dated label gives one id on every collection day, in any language", () =
 			{ ...VIDEO, watched_date_label: "13. Dez. 2025" },
 			new Date(2025, 11, 24, 12),
 		),
+	);
+});
+
+test("localized relative watch dates and weekdays use the page locale", () => {
+	const now = new Date(2026, 8, 23, 12);
+	assert.equal(resolveWatchedDate("Heute", now, "de"), "2026-09-23");
+	assert.equal(resolveWatchedDate("Gestern", now, "de"), "2026-09-22");
+	assert.equal(resolveWatchedDate("Montag", now, "de"), "2026-09-21");
+	assert.equal(resolveWatchedDate("miércoles", now, "es"), "2026-09-16");
+	assert.equal(resolveWatchedDate("今日", now, "ja"), "2026-09-23");
+	assert.equal(resolveWatchedDate("Yesterday", now, "de"), "2026-09-22");
+	assert.equal(resolveWatchedDate("unknown", now, "not_a_locale"), null);
+	assert.equal(
+		historyIdentity({ ...VIDEO, watched_date_label: "Heute", watched_date_locale: "de" }, now),
+		historyIdentity({ ...VIDEO, watched_date_label: "Gestern", watched_date_locale: "de" }, new Date(2026, 8, 24, 12)),
 	);
 });
 
