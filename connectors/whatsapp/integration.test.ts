@@ -323,7 +323,7 @@ test("WhatsApp connector declares attachment coverage from parsed media inventor
 	}
 });
 
-test("WhatsApp connector reports a rejected export on all requested affected streams", async () => {
+test("WhatsApp connector names a rejected export on chats and counts it on every stream", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-skip-"));
 	try {
 		await writeFile(
@@ -354,11 +354,16 @@ test("WhatsApp connector reports a rejected export on all requested affected str
 			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
 				message.type === "SKIP_RESULT",
 		);
-		assert.deepEqual(skips.map((skip) => skip.stream).sort(), [
-			"attachments",
-			"chats",
-			"messages",
-		]);
+		assert.deepEqual(
+			skips.map((skip) => skip.stream),
+			["chats"],
+		);
+		for (const stream of ["chats", "messages"]) {
+			const coverage = detailCoverage(result.messages).find(
+				(message) => message.stream === stream,
+			);
+			assert.deepEqual([coverage?.considered, coverage?.covered], [1, 0]);
+		}
 		assert.equal(skips[0]?.reason, "unsupported_export");
 		assert.doesNotMatch(skips[0]?.message ?? "", /not-a-chat/);
 	} finally {
@@ -392,8 +397,14 @@ test("WhatsApp keeps prior fingerprints when one of two exports is rejected", as
 		prior: Record<string, unknown> = {},
 	) => {
 		const state = { ...prior };
+		// The host does not save the position of a stream that a skip names.
+		const heldBack = new Set(
+			messages.map((event) => event.type === "SKIP_RESULT" && event.stream),
+		);
 		for (const event of messages) {
-			if (event.type === "STATE") state[event.stream] = event.cursor;
+			if (event.type === "STATE" && !heldBack.has(event.stream)) {
+				state[event.stream] = event.cursor;
+			}
 		}
 		return state;
 	};
@@ -412,21 +423,19 @@ test("WhatsApp keeps prior fingerprints when one of two exports is rejected", as
 
 		await writeFile(secondExport, "not a WhatsApp export");
 		const partial = await run(before);
+		const after = saved(partial.messages, before);
 		assert.deepEqual(
-			saved(partial.messages, before),
-			before,
-			"both prior exports remain checkpointed",
+			(after.messages as typeof beforeMessages).fingerprints,
+			beforeMessages.fingerprints,
+			"the messages of both prior exports remain checkpointed",
 		);
-		assert.equal(
-			partial.messages.some((event) => event.type === "STATE"),
-			false,
+		assert.deepEqual(after.chats, before.chats);
+		const partialCoverage = detailCoverage(partial.messages).find(
+			(message) => message.stream === "messages",
 		);
-		assert.equal(
-			partial.messages.some(
-				(event) =>
-					event.type === "DETAIL_COVERAGE" && event.stream === "messages",
-			),
-			false,
+		assert.deepEqual(
+			[partialCoverage?.considered, partialCoverage?.covered],
+			[2, 1],
 		);
 		assert.deepEqual(
 			partial.messages.flatMap((event) => {
@@ -441,10 +450,7 @@ test("WhatsApp keeps prior fingerprints when one of two exports is rejected", as
 					[event.stream, typeof hint === "object" ? hint.retryable : undefined],
 				];
 			}),
-			[
-				["chats", true],
-				["messages", true],
-			],
+			[["chats", true]],
 		);
 
 		await writeFile(secondExport, fixtureB);
@@ -466,7 +472,7 @@ test("WhatsApp keeps prior fingerprints when one of two exports is rejected", as
 	}
 });
 
-test("WhatsApp connector reports unsupported scoped imports on a declared stream", async () => {
+test("WhatsApp connector reports an unsupported import when only messages are requested", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-skip-"));
 	try {
 		await writeFile(
@@ -491,10 +497,17 @@ test("WhatsApp connector reports unsupported scoped imports on a declared stream
 			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
 				message.type === "SKIP_RESULT",
 		);
-		assert.equal(skips.length, 1);
-		assert.equal(skips[0]?.stream, "messages");
-		assert.equal(skips[0]?.reason, "unsupported_export");
-		assert.doesNotMatch(skips[0]?.message ?? "", /not-a-chat/);
+		// A skip here would hold back the saved position of every other chat.
+		assert.deepEqual(skips, []);
+		const notice = result.messages.find(
+			(message) =>
+				message.type === "PROGRESS" && message.message.startsWith("Skipped"),
+		);
+		assert.ok(notice?.type === "PROGRESS");
+		assert.match(notice.message, /not a supported chat export/);
+		assert.doesNotMatch(notice.message, /not-a-chat/);
+		const [coverage] = detailCoverage(result.messages);
+		assert.deepEqual([coverage?.considered, coverage?.covered], [1, 0]);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}
@@ -533,12 +546,10 @@ test("WhatsApp connector's collect() rejects an export past the message-count ca
 			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
 				message.type === "SKIP_RESULT",
 		);
-		// One skip per requested stream (chats and messages): neither is read.
-		assert.equal(skips.length, 2);
-		assert.deepEqual(skips.map((skip) => skip.stream).sort(), [
-			"chats",
-			"messages",
-		]);
+		assert.deepEqual(
+			skips.map((skip) => skip.stream),
+			["chats"],
+		);
 		assert.equal(skips[0]?.reason, "import_exceeds_bounded_read_policy");
 		const done = result.messages.at(-1);
 		assert.equal(done?.type, "DONE");

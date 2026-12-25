@@ -9,7 +9,10 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -42,6 +45,10 @@ const IMPORTED_BY_0_2_40: Record<
 async function importOnto(
 	stored: { records: Records; state: State },
 	files: Record<string, Buffer | string>,
+	{
+		env = {},
+		streams = ["chats", "messages", "attachments"],
+	}: { env?: Record<string, string>; streams?: string[] } = {},
 ) {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-formats-"));
 	try {
@@ -53,23 +60,29 @@ async function importOnto(
 		const { messages } = await runConnectorProtocolSubprocess({
 			cwd: packageRoot,
 			entrypoint: connectorEntrypoint("whatsapp"),
-			env: { TZ: "UTC", WHATSAPP_EXPORT_DIR: dir },
+			env: {
+				PDPP_BLOB_UPLOAD_TOKEN: "",
+				PDPP_RS_URL: "",
+				RS_URL: "",
+				TZ: "UTC",
+				WHATSAPP_EXPORT_DIR: dir,
+				...env,
+			},
 			start: {
 				type: "START",
-				scope: {
-					streams: [
-						{ name: "chats" },
-						{ name: "messages" },
-						{ name: "attachments" },
-					],
-				},
+				scope: { streams: streams.map((name) => ({ name })) },
 				state: stored.state,
 			},
 		});
 		const records = structuredClone(stored.records);
 		const state = structuredClone(stored.state);
+		// The host does not save the position of a stream that a skip names,
+		// whatever the skip says about trying again.
+		const heldBack = new Set(skipsOf(messages).map((skip) => skip.stream));
 		for (const message of messages) {
-			if (message.type === "STATE") state[message.stream] = message.cursor;
+			if (message.type === "STATE" && !heldBack.has(message.stream)) {
+				state[message.stream] = message.cursor;
+			}
 			if (message.type !== "RECORD") continue;
 			records[message.stream] ??= {};
 			const rows = records[message.stream] as Record<string, Row>;
@@ -86,6 +99,17 @@ const importFresh = (files: Record<string, Buffer | string>) =>
 	importOnto({ records: {}, state: {} }, files);
 
 const text = (lines: readonly string[]) => lines.join("\n");
+
+const skipsOf = (messages: readonly EmittedMessage[]) =>
+	messages.filter((m) => m.type === "SKIP_RESULT");
+
+/** Per stream: how many were found, how many were read. */
+const coverageOf = (messages: readonly EmittedMessage[]) =>
+	Object.fromEntries(
+		messages
+			.filter((m) => m.type === "DETAIL_COVERAGE")
+			.map((c) => [c.stream, [c.considered, c.covered]]),
+	);
 
 function rowsOf(records: Records, stream: string): Row[] {
 	return Object.values(records[stream] ?? {});
@@ -185,6 +209,24 @@ for (const name of Object.keys(EXPECTED) as (keyof typeof EXPECTED)[]) {
 	});
 }
 
+test("a colon inside quoted words ends no sender's name, wherever the quote stands", async () => {
+	const line = "hat den Betreff von „Trip“ zu „Trip: May“ geändert.";
+	const { records } = await importFresh({
+		"chat.txt": text([
+			"14/01/2024, 10:01 - Ann: hallo",
+			`14/01/2024, 10:02 - Bob ${line}`,
+			"14/01/2024, 10:03 - Ann: see: „this“",
+			'14/01/2024, 10:04 - Cy 5": a "quoted" word',
+		]),
+	});
+	assert.deepEqual(transcript(records), [
+		"2024-01-14T10:01 Ann: hallo",
+		`2024-01-14T10:02 (system): Bob ${line}`,
+		"2024-01-14T10:03 Ann: see: „this“",
+		'2024-01-14T10:04 Cy 5": a "quoted" word',
+	]);
+});
+
 test("text stored from an earlier, shorter export is repaired by a longer one", async () => {
 	// What version 0.2.40 stored when the export ended after the first photo.
 	const [photoMessage] = Object.values(
@@ -215,51 +257,125 @@ test("text stored from an earlier, shorter export is repaired by a longer one", 
 
 // ─── A file that never shows its date order ─────────────────────────────────
 
-const skipsOf = (messages: readonly EmittedMessage[]) =>
-	messages.filter((m) => m.type === "SKIP_RESULT");
-
 test("a chat whose dates can be read two ways is refused in plain words, not guessed", async () => {
 	const stored = IMPORTED_BY_0_2_40.dateOrderUnknown;
 	const { messages, records } = await importOnto(stored, {
 		"unknown.txt": text(CHATS.dateOrderUnknown),
 	});
-	const skips = skipsOf(messages);
-	assert.deepEqual(skips.map((s) => s.stream).sort(), [
-		"attachments",
-		"chats",
-		"messages",
-	]);
-	for (const skip of skips) {
-		assert.equal(skip.reason, "date_order_unknown");
-		assert.match(skip.message, /13th/);
-		assert.deepEqual(skip.recovery_hint, {
-			action: "manual_action_required",
-			retryable: false,
-		});
-	}
+	const [skip, ...others] = skipsOf(messages);
+	assert.ok(skip);
+	assert.deepEqual(others, []);
+	assert.equal(skip.stream, "chats");
+	assert.equal(skip.reason, "date_order_unknown");
+	assert.match(skip.message, /13th/);
+	assert.deepEqual(skip.recovery_hint, {
+		action: "manual_action_required",
+		retryable: false,
+	});
 	// Stored records of that chat stay as they are.
 	assert.deepEqual(records, stored.records);
-	const coverage = messages.filter((m) => m.type === "DETAIL_COVERAGE");
-	assert.deepEqual(
-		Object.fromEntries(
-			coverage.map((c) => [c.stream, [c.considered, c.covered]]),
-		),
-		{ attachments: [0, 0], chats: [1, 0], messages: [2, 0] },
-	);
+	assert.deepEqual(coverageOf(messages), {
+		attachments: [0, 0],
+		chats: [1, 0],
+		messages: [2, 0],
+	});
 });
 
-test("a refused chat does not cost the other chats of the run their saved state", async () => {
+test("without the chats stream a refused chat still does not hold back the messages", async () => {
 	const files = {
 		"day-first.txt": text(CHATS.dayFirst),
 		"unknown.txt": text(CHATS.dateOrderUnknown),
 	};
-	const first = await importFresh(files);
-	assert.deepEqual(transcript(first.records), EXPECTED.dayFirst.transcript);
-	const second = await importOnto(first, files);
-	assert.equal(
-		second.messages.some((m) => m.type === "RECORD"),
-		false,
+	const { messages, state } = await importOnto(
+		{ records: {}, state: {} },
+		files,
+		{ streams: ["messages"] },
 	);
+	assert.deepEqual(skipsOf(messages), []);
+	assert.ok(
+		messages.some((m) => m.type === "PROGRESS" && /13th/.test(m.message)),
+	);
+	assert.deepEqual(coverageOf(messages), { messages: [5, 3] });
+	assert.ok(state.messages);
+});
+
+/** Files that cannot be imported, beside chats that can. */
+const NOT_IMPORTED = {
+	"a chat with unclear dates": {
+		"Z.txt": text(CHATS.dateOrderUnknown),
+	},
+	"a file that is no chat": { "notes.txt": "shopping\nmilk\n" },
+	"an empty file": { "empty.txt": "" },
+};
+const day = (d: number, minute: number, words: string) =>
+	`${d}/01/2024, 10:0${minute} - ${words}`;
+const FIRST_GROUP = [
+	day(14, 1, "Ann: one"),
+	day(14, 2, "Bob: two"),
+	day(15, 3, "Ann: three"),
+	day(15, 4, "Bob: four"),
+];
+const SECOND_GROUP = [
+	day(20, 1, "Ann: other group, one"),
+	day(20, 2, "Bob: other group, two"),
+	day(20, 3, "Ann: other group, three"),
+];
+
+for (const [what, notImported] of Object.entries(NOT_IMPORTED)) {
+	test(`${what} does not make the other chats lose their place`, async () => {
+		const files = { "A.txt": text(FIRST_GROUP), ...notImported };
+		const first = await importFresh(files);
+		assert.equal(rowsOf(first.records, "messages").length, 4);
+		const again = await importOnto(first, files);
+		assert.equal(
+			again.messages.some(
+				(m) => m.type === "RECORD" && m.stream === "messages",
+			),
+			false,
+		);
+		// Someone new speaks: still the same chat.
+		const { messages, records } = await importOnto(again, {
+			...files,
+			"A.txt": text([...FIRST_GROUP, day(16, 5, "Carl: five")]),
+		});
+		assert.equal(rowsOf(records, "messages").length, 5);
+		assert.equal(rowsOf(records, "chats").length, 1);
+		// What is missing stays visible.
+		assert.deepEqual(
+			[...new Set(skipsOf(messages).map((s) => s.stream))],
+			["chats"],
+		);
+		const [considered, covered] = coverageOf(messages).messages ?? [];
+		assert.ok(Number(considered) > Number(covered));
+	});
+
+	test(`${what} does not make two groups of the same people one`, async () => {
+		const first = await importFresh({
+			"M.txt": text(SECOND_GROUP),
+			...notImported,
+		});
+		// The other group's file now comes first.
+		const { records } = await importOnto(first, {
+			"A.txt": text(FIRST_GROUP),
+			"M.txt": text(SECOND_GROUP),
+			...notImported,
+		});
+		assert.equal(rowsOf(records, "chats").length, 2);
+		assert.equal(rowsOf(records, "messages").length, 7);
+	});
+}
+
+test("lines above the first message that could be read are counted as not read", async () => {
+	const { messages, records } = await importFresh({
+		"chat.txt": text([
+			"14.1.2024 klo 10.01 - Ann: one",
+			"",
+			"14.1.2024 klo 10.02 - Bob: look",
+			"14/01/2024, 09:00 - Eve: pasted",
+		]),
+	});
+	assert.equal(rowsOf(records, "messages").length, 1);
+	assert.deepEqual(coverageOf(messages).messages, [3, 1]);
 });
 
 test("the upload check warns that such a chat may not be imported and what to do", () => {
@@ -296,7 +412,7 @@ test("a later export of the same chat is read with the order an earlier one show
 	});
 	assert.deepEqual(
 		skipsOf(messages).map((s) => s.message.slice(0, 40)),
-		Array(3).fill("Skipped WhatsApp export 2 of 2: its date"),
+		["Skipped WhatsApp export 2 of 2: its date"],
 	);
 	assert.deepEqual(transcript(records), [
 		"2024-05-13T09:00 Ana: first",
@@ -349,6 +465,26 @@ test("dates with the year first are read that way", async () => {
 			"24/05/12, 10:00 - Ben: hey",
 		]),
 		{ days: ["2024-05-06", "2024-05-12"], skips: [] },
+	);
+});
+
+test("dates that may start with the year or with the day are not guessed", async () => {
+	const undecided = { days: [], skips: ["date_order_unknown"] };
+	assert.deepEqual(
+		await importedDays([
+			"23/12/15, 10:00 - Ana: hi",
+			"23/12/16, 10:00 - Ben: hey",
+			"23/12/18, 10:00 - Ana: ho",
+		]),
+		undecided,
+	);
+	// The usual day first: the first number moves, the last does not.
+	assert.deepEqual(
+		await importedDays([
+			"14/01/24, 10:00 - Ana: hi",
+			"15/01/24, 10:00 - Ben: hey",
+		]),
+		{ days: ["2024-01-14", "2024-01-15"], skips: [] },
 	);
 });
 
@@ -419,6 +555,96 @@ test("a last line without an author waits for the message after it", async () =>
 		"2024-06-14T09:00 Ana: hi",
 		"2024-06-14T09:01 (system): Ben left",
 		"2024-06-14T09:05 Ana: pity",
+	]);
+});
+
+// ─── An old and a new export of one chat side by side ──────────────────────
+
+const UNTIL_CARL = [
+	"14/01/2024, 10:01 - Ann: one",
+	"14/01/2024, 10:02 - Bob: two",
+	"14/01/2024, 10:03 - Ann: three",
+	"14/01/2024, 10:04 - Bob: four",
+	"14/01/2024, 10:05 - Bob added Carl",
+];
+const WITH_CARL = [
+	...UNTIL_CARL,
+	"14/01/2024, 10:06 - Ann: six",
+	"14/01/2024, 10:07 - Bob: seven",
+];
+const WHOLE_CHAT = [
+	"2024-01-14T10:01 Ann: one",
+	"2024-01-14T10:02 Bob: two",
+	"2024-01-14T10:03 Ann: three",
+	"2024-01-14T10:04 Bob: four",
+	"2024-01-14T10:05 (system): Bob added Carl",
+	"2024-01-14T10:06 Ann: six",
+	"2024-01-14T10:07 Bob: seven",
+];
+
+for (const [order, newer] of [
+	["before", "T (1).txt"],
+	["after", "T2.txt"],
+] as const) {
+	test(`an old and a new export side by side lose no message, the new one read ${order} the old`, async () => {
+		const old = { "T.txt": text(UNTIL_CARL) };
+		const both = { ...old, [newer]: text(WITH_CARL) };
+		const first = await importOnto(await importFresh(old), both);
+		assert.deepEqual(transcript(first.records), WHOLE_CHAT);
+		const second = await importOnto(first, both);
+		assert.deepEqual(second.records, first.records);
+		const { records } = await importOnto(second, {
+			[newer]: text(WITH_CARL),
+		});
+		assert.deepEqual(transcript(records), WHOLE_CHAT);
+		// One chat record, about the whole chat, not about one of its files.
+		assert.deepEqual(
+			rowsOf(first.records, "chats").map((c) => [
+				c.message_count,
+				String(c.last_message_date).slice(0, 16),
+			]),
+			[[7, "2024-01-14T10:07"]],
+		);
+		assert.equal(
+			second.messages.some((m) => m.type === "RECORD" && m.stream === "chats"),
+			false,
+		);
+	});
+}
+
+test("no words are lost while one of two exports cannot be read or is gone", async () => {
+	const files = { "T.txt": text(UNTIL_CARL), "T2.txt": text(WITH_CARL) };
+	const both = await importFresh(files);
+	const partial = await importOnto(both, { ...files, "T2.txt": "" });
+	const alone = await importOnto(both, { "T.txt": files["T.txt"] });
+	for (const { records } of [partial, alone]) {
+		const words = transcript(records).join("\n");
+		for (const line of WHOLE_CHAT) {
+			assert.ok(words.includes(line.split(": ")[1] ?? ""), line);
+		}
+	}
+	const { records } = await importOnto(partial, files);
+	assert.deepEqual(transcript(records), WHOLE_CHAT);
+});
+
+test("words sent twice stay two messages beside an export that ends below the first", async () => {
+	const upToTheNote = [
+		...UNTIL_CARL.slice(0, 4),
+		"14/01/2024, 10:05 - Ann: ok",
+		"12/01/2024, 10:00 - Bank", // earlier than the message: her own words
+	];
+	const { records } = await importFresh({
+		"T (1).txt": text([
+			...upToTheNote,
+			"14/01/2024, 10:05 - Ann: ok",
+			"14/01/2024, 10:06 - Bob: hi",
+		]),
+		"T.txt": text(upToTheNote),
+	});
+	assert.deepEqual(transcript(records).slice(4).sort(), [
+		"2024-01-14T10:05 Ann: ok",
+		"2024-01-14T10:05 Ann: ok\n12/01/2024, 10:00 - Bank",
+		"2024-01-14T10:06 Bob: hi",
 	]);
 });
 
@@ -551,6 +777,71 @@ test("media files are linked to their message in any language", async () => {
 			.sort(),
 		["15:03", "15:04", "15:05", "15:06"],
 	);
+});
+
+const PICTURE_CHAT = {
+	"T.zip": makeStoredZip([
+		{
+			name: "WhatsApp Chat with T.txt",
+			data: Buffer.from("14/01/2024, 10:02 - Bob: IMG-1.jpg (file attached)\n"),
+		},
+		{ name: "IMG-1.jpg", data: Buffer.from("picture") },
+	]),
+};
+
+test("a stored picture keeps its file when a later import cannot upload it", async (t) => {
+	let accepts = true;
+	const server = createServer((request, response) => {
+		const chunks: Buffer[] = [];
+		request.on("data", (chunk: Buffer) => chunks.push(chunk));
+		request.on("end", () => {
+			const bytes = Buffer.concat(chunks);
+			const sha256 = createHash("sha256").update(bytes).digest("hex");
+			response.writeHead(accepts ? 201 : 403, {
+				"Content-Type": "application/json",
+			});
+			response.end(
+				JSON.stringify(
+					accepts
+						? {
+								blob_id: `blob_${sha256}`,
+								mime_type: "image/jpeg",
+								object: "blob",
+								sha256,
+								size_bytes: bytes.length,
+							}
+						: { error: "refused" },
+				),
+			);
+		});
+	});
+	await new Promise<void>((resolve) => {
+		server.listen(0, "127.0.0.1", resolve);
+	});
+	t.after(() => server.close());
+	const { port } = server.address() as AddressInfo;
+	const upload = {
+		env: {
+			PDPP_BLOB_UPLOAD_TOKEN: "synthetic",
+			PDPP_RS_URL: `http://127.0.0.1:${port}`,
+		},
+	};
+	const stored = await importOnto(
+		{ records: {}, state: {} },
+		PICTURE_CHAT,
+		upload,
+	);
+	const [picture] = rowsOf(stored.records, "attachments");
+	assert.ok(picture?.blob_ref);
+
+	accepts = false;
+	const refused = await importOnto(stored, PICTURE_CHAT, upload);
+	assert.deepEqual(rowsOf(refused.records, "attachments"), [picture]);
+	assert.deepEqual(coverageOf(refused.messages).attachments, [1, 0]);
+	const refusedAgain = await importOnto(refused, PICTURE_CHAT, upload);
+	assert.deepEqual(rowsOf(refusedAgain.records, "attachments"), [picture]);
+	const noUpload = await importOnto(refusedAgain, PICTURE_CHAT);
+	assert.deepEqual(rowsOf(noUpload.records, "attachments"), [picture]);
 });
 
 test("a text-only export still says that a file was attached", async () => {

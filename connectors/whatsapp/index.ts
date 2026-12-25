@@ -186,8 +186,80 @@ async function discoverExportFiles(importDir: string): Promise<string[]> {
 	return [...new Set(found)].sort();
 }
 
+/** One chat, as all its exports of this run together show it. */
+type ChatOverview = Pick<
+	WhatsAppChatSummary,
+	| "chatId"
+	| "firstSentAt"
+	| "lastSentAt"
+	| "messageCount"
+	| "participants"
+	| "title"
+>;
+
+/** An old and a new export may lie side by side. The fuller one speaks for the
+ *  chat, but no export hides what another one shows. */
+function overviewOfBoth(a: ChatOverview, b: ChatOverview): ChatOverview {
+	const [fuller, other] = b.messageCount > a.messageCount ? [b, a] : [a, b];
+	const times = [a, b]
+		.flatMap(({ firstSentAt, lastSentAt }) => [firstSentAt, lastSentAt])
+		.filter((time) => time !== null)
+		.sort();
+	return {
+		...fuller,
+		firstSentAt: times[0] ?? null,
+		lastSentAt: times.at(-1) ?? null,
+		participants: [...new Set([...fuller.participants, ...other.participants])],
+	};
+}
+
+/**
+ * Stored records that messages of this run replace. An old and a new export of
+ * one chat can disagree about such a record, so this is settled only once every
+ * file was read.
+ */
+class ReplacedRecords {
+	private readonly kept = new Set<string>();
+	private readonly replaced = new Map<string, string>();
+	private readonly partsOfLastMessages = new Map<string, string>();
+	private readonly replacedByThisFile = new Map<string, string>();
+
+	/** A file can have a message again that it replaced further up. */
+	keep(id: string): void {
+		this.kept.add(id);
+		this.replacedByThisFile.delete(id);
+	}
+
+	replace(id: string, sentAt: string, inLastMessage: boolean): void {
+		const ids = inLastMessage
+			? this.partsOfLastMessages
+			: this.replacedByThisFile;
+		ids.set(id, sentAt);
+	}
+
+	endFile(): void {
+		for (const [id, sentAt] of this.replacedByThisFile) {
+			this.replaced.set(id, sentAt);
+		}
+		this.replacedByThisFile.clear();
+	}
+
+	/** Ids and times. What stands in the last message of a file can be a message
+	 *  of its own in another file: an export that goes on shows it, or the same
+	 *  words were sent twice. So it goes only when every file was read and none
+	 *  has it. */
+	settle(everyFileRead: boolean): ReadonlyMap<string, string> {
+		if (everyFileRead) {
+			for (const [id, sentAt] of this.partsOfLastMessages) {
+				if (!this.kept.has(id)) this.replaced.set(id, sentAt);
+			}
+		}
+		return this.replaced;
+	}
+}
+
 async function emitChatRecord(
-	summary: WhatsAppChatSummary,
+	summary: ChatOverview,
 	chatsCursor: FingerprintCursor,
 	emitRecord: EmitRecord,
 ): Promise<void> {
@@ -258,6 +330,7 @@ async function emitMessageRecords(
 	attachments: readonly ParsedWhatsAppAttachment[],
 	requestMessages: boolean,
 	messagesCursor: FingerprintCursor,
+	replacedRecords: ReplacedRecords,
 	emitRecord: EmitRecord,
 	progress: EmitProgress,
 	exportOrdinal: number,
@@ -273,14 +346,9 @@ async function emitMessageRecords(
 		dateOrder,
 		async (step) => {
 			if (step.kind === "replaced") {
-				// Sent whether or not this source stored it: a sync that saved no
-				// STATE leaves no trace of it, and removing an absent record does
-				// nothing.
 				if (requestMessages) {
-					await emitRecord("messages", {
-						...step.message,
-						replaced: true,
-					});
+					const { id, sent_at } = step.message;
+					replacedRecords.replace(id, sent_at, step.inLastMessage);
 				}
 				return;
 			}
@@ -288,6 +356,7 @@ async function emitMessageRecords(
 			const carriesFile = attachmentLinkIndex.observe(m);
 			processed += 1;
 			if (requestMessages) {
+				replacedRecords.keep(m.id);
 				const record = {
 					id: m.id,
 					chat_id: chatId,
@@ -313,6 +382,7 @@ async function emitMessageRecords(
 			}
 		},
 	);
+	replacedRecords.endFile();
 
 	// Streaming means the TOTAL message count is only known once the stream
 	// ends (unlike the old array-based design, which knew it upfront) -- a
@@ -464,9 +534,9 @@ function txtFileIdentitySnapshot(fd: number): TxtFileIdentity {
 }
 
 class TxtArtifactChangedError extends Error {
-	constructor(fileName: string) {
+	constructor() {
 		super(
-			`WhatsApp export "${basename(fileName)}" changed on disk between the identity scan and message emission passes; refusing to emit against inconsistent content.`,
+			`A WhatsApp export changed on disk between the identity scan and message emission passes; refusing to emit against inconsistent content.`,
 		);
 		this.name = "TxtArtifactChangedError";
 	}
@@ -571,7 +641,7 @@ async function parseTxtExportFile(
 						current.size !== identitySnapshot.size ||
 						current.mtimeMs !== identitySnapshot.mtimeMs
 					) {
-						throw new TxtArtifactChangedError(fileName);
+						throw new TxtArtifactChangedError();
 					}
 					return pinnedFdLines(fd);
 				},
@@ -626,7 +696,7 @@ async function finishParseExport(
 		...skipped,
 		undated: {
 			attachments: source.attachments.length,
-			messages: summary.messageCount,
+			messages: summary.messageCount + summary.unreadLineCount,
 		},
 	};
 }
@@ -899,6 +969,7 @@ async function emitAttachmentRecords(
 	reportBlobUploadGap: () => Promise<void>,
 ): Promise<{ covered: number; emitted: number; processed: number }> {
 	let emitted = 0;
+	let refused = 0;
 	let skipped = 0;
 	for (let index = 0; index < attachments.length; index += 1) {
 		const attachment = attachments[index];
@@ -914,6 +985,9 @@ async function emitAttachmentRecords(
 		if (!record) {
 			skipped += 1;
 			continue;
+		}
+		if (record.hydration_status === "failed") {
+			refused += 1;
 		}
 		if (attachmentsCursor.shouldEmit(record)) {
 			await emitRecord("attachments", record);
@@ -945,11 +1019,36 @@ async function emitAttachmentRecords(
 	// `covered` excludes media the read policy dropped. The runtime's coverage
 	// contract is explicit that a weighed-but-dropped item belongs to neither the
 	// collected nor the covered count, so counting the raw discovered length here
-	// would report a chat with skipped media as fully covered.
+	// would report a chat with skipped media as fully covered. The same goes for a
+	// file whose upload was refused.
 	return {
-		covered: attachments.length - skipped,
+		covered: attachments.length - skipped - refused,
 		emitted,
 		processed: attachments.length,
+	};
+}
+
+/**
+ * An attachment record without its file never replaces a stored record: that one
+ * may have the file, and an upload that is not possible today says nothing about
+ * it. A saved fingerprint proves that a record is stored.
+ */
+function neverEmptying(cursor: FingerprintCursor): FingerprintCursor {
+	const left = new Map<string, string>();
+	const sentWithFile = new Set<string>();
+	return {
+		...cursor,
+		shouldEmit(record) {
+			const id = String(record.id);
+			if (record.blob_ref) {
+				sentWithFile.add(id);
+				return cursor.shouldEmit(record);
+			}
+			const stored = cursor.priorFingerprint(id);
+			if (stored) left.set(id, stored);
+			return !stored && !sentWithFile.has(id) && cursor.shouldEmit(record);
+		},
+		toState: () => ({ ...cursor.toState(), ...Object.fromEntries(left) }),
 	};
 }
 
@@ -970,7 +1069,7 @@ function openWhatsAppCursors(
 		};
 	};
 	return {
-		attachments: openCursor("attachments"),
+		attachments: neverEmptying(openCursor("attachments")),
 		chats: openCursor("chats"),
 		messages: openCursor("messages"),
 	};
@@ -1337,7 +1436,7 @@ async function discoverImportFilesOrThrow(
 		return await discoverExportFiles(importDir);
 	} catch (err) {
 		throw new Error(
-			`import_dir_not_found: ${importDir} (set WHATSAPP_EXPORT_DIR or create the directory)`,
+			"import_dir_not_found: set WHATSAPP_EXPORT_DIR or create the directory",
 			{
 				cause: err,
 			},
@@ -1364,6 +1463,7 @@ async function emitParsedExport(
 	source: ParsedExportSource,
 	requested: RequestedStreams,
 	cursors: WhatsAppCursors,
+	replacedRecords: ReplacedRecords,
 	emit: EmitEvent,
 	emitRecord: EmitRecord,
 	progress: EmitProgress,
@@ -1378,19 +1478,6 @@ async function emitParsedExport(
 }> {
 	let records = 0;
 	let attachmentsCovered = 0;
-	if (requested.has("chats")) {
-		await emitChatRecord(summary, cursors.chats, emitRecord);
-		records += 1;
-		await progress(
-			`Imported chat metadata for WhatsApp export ${exportOrdinal} of ${exportTotal}.`,
-			{
-				count: exportOrdinal,
-				stream: "chats",
-				total: exportTotal,
-			},
-		);
-	}
-
 	// Pass 2 (message re-stream) is only needed if messages OR attachments
 	// are requested -- attachments need it too, for the message-link index
 	// (see AttachmentMessageLinkIndex), not just for message records
@@ -1403,6 +1490,7 @@ async function emitParsedExport(
 			source.attachments,
 			requested.has("messages"),
 			cursors.messages,
+			replacedRecords,
 			emitRecord,
 			progress,
 			exportOrdinal,
@@ -1457,14 +1545,19 @@ async function emitStateForCursor(
 	stream: string,
 	cursor: FingerprintCursor,
 	emit: EmitEvent,
-	extra?: Record<string, unknown>,
+	extra: Record<string, unknown> = {},
+	deleted: ReadonlyMap<string, string> = new Map(),
 ): Promise<void> {
 	const cursorState: Record<string, unknown> = {
 		synced_at: nowIso(),
 		...extra,
 	};
-	if (cursor.size() > 0) {
-		cursorState.fingerprints = cursor.toState();
+	// An export that has a deleted record can come back alone: then send it again.
+	const fingerprints = Object.entries(cursor.toState()).filter(
+		([id]) => !deleted.has(id),
+	);
+	if (fingerprints.length > 0) {
+		cursorState.fingerprints = Object.fromEntries(fingerprints);
 	}
 	await emit({ cursor: cursorState, stream, type: "STATE" });
 }
@@ -1487,6 +1580,7 @@ async function emitRequestedState(
 	requested: RequestedStreams,
 	cursors: WhatsAppCursors,
 	identityCursor: ChatIdentityCursor,
+	deletedMessages: ReadonlyMap<string, string>,
 	emit: EmitEvent,
 ): Promise<void> {
 	let identityStateWritten = false;
@@ -1495,9 +1589,13 @@ async function emitRequestedState(
 			continue;
 		}
 		if (stream === "messages") {
-			await emitStateForCursor(stream, cursor, emit, {
-				chat_identity: identityCursor.toState(),
-			});
+			await emitStateForCursor(
+				stream,
+				cursor,
+				emit,
+				{ chat_identity: identityCursor.toState() },
+				deletedMessages,
+			);
 			identityStateWritten = true;
 		} else {
 			await emitStateForCursor(stream, cursor, emit);
@@ -1525,6 +1623,36 @@ async function emitRequestedState(
 			});
 		}
 	}
+}
+
+/** Trying again does not help: only another export does. */
+const NEEDS_ANOTHER_EXPORT: ReadonlySet<string> = new Set([
+	"date_order_unknown",
+	"media_exceeds_bounded_read_policy",
+]);
+
+/**
+ * A skip holds back the saved position of the stream it names. In `messages`
+ * and `attachments` that position says which chat is which and which files are
+ * stored, for every chat, so one bad file must not hold it back. What is missing
+ * there shows as not covered.
+ */
+function namedOnChats(
+	event: EmittedMessage,
+	requested: RequestedStreams,
+): EmittedMessage {
+	if (event.type !== "SKIP_RESULT") return event;
+	const { message, reason } = event;
+	if (!requested.has("chats")) return { message, type: "PROGRESS" };
+	return {
+		message,
+		reason,
+		recovery_hint: NEEDS_ANOTHER_EXPORT.has(reason)
+			? { action: "manual_action_required", retryable: false }
+			: { action: "retry_by_runtime", retryable: true },
+		stream: "chats",
+		type: "SKIP_RESULT",
+	};
 }
 
 runConnector({
@@ -1578,10 +1706,13 @@ runConnector({
 		// considered even when parsing later rejects it; only successfully parsed
 		// exports are covered.
 		const consideredExports = files.length;
+		const chats = new Map<string, ChatOverview>();
+		const replacedRecords = new ReplacedRecords();
+		const emitForExport: EmitEvent = (event) =>
+			emit(namedOnChats(event, requested));
 		let importedExports = 0;
-		let undatedExports = 0;
-		let undatedAttachments = 0;
-		let undatedMessages = 0;
+		let unreadAttachments = 0;
+		let unreadMessages = 0;
 		let totalAttachments = 0;
 		let totalAttachmentsCovered = 0;
 		let totalMessages = 0;
@@ -1592,14 +1723,9 @@ runConnector({
 				continue;
 			}
 			const exportOrdinal = index + 1;
-			const exportSkips: Extract<EmittedMessage, { type: "SKIP_RESULT" }>[] =
-				[];
 			const { closeSource, result, undated } = await parseExportFile(
 				f,
-				async (event) => {
-					if (event.type === "SKIP_RESULT") exportSkips.push(event);
-					else await emit(event);
-				},
+				emitForExport,
 				progress,
 				exportOrdinal,
 				files.length,
@@ -1607,28 +1733,14 @@ runConnector({
 				identityCursor,
 			);
 			if (!result) {
-				if (undated) {
-					undatedExports += 1;
-					undatedAttachments += undated.attachments;
-					undatedMessages += undated.messages;
-				}
+				// Of a file that could not be read at all, only this much is known:
+				// something in it is missing.
+				unreadMessages += undated?.messages ?? 1;
+				unreadAttachments +=
+					undated?.attachments ?? (ZIP_EXT_RE.test(f) ? 1 : 0);
 				closeSource();
-				for (const skip of exportSkips) {
-					for (const stream of STREAM_PRIORITY) {
-						if (requested.has(stream)) {
-							await emit({
-								...skip,
-								stream,
-								recovery_hint: undated
-									? { action: "manual_action_required", retryable: false }
-									: { action: "retry_by_runtime", retryable: true },
-							});
-						}
-					}
-				}
 				continue;
 			}
-			for (const skip of exportSkips) await emit(skip);
 			const { source, summary: chatSummary } = result;
 			try {
 				// Resolve this export's provisional (identityKey-derived) chatId
@@ -1654,13 +1766,20 @@ runConnector({
 						type: "PROGRESS",
 					});
 				}
+				const summary = { ...chatSummary, chatId };
+				const sameChat = chats.get(chatId);
+				chats.set(
+					chatId,
+					sameChat ? overviewOfBoth(sameChat, summary) : summary,
+				);
 				const emitSummary = await emitParsedExport(
 					chatId,
-					{ ...chatSummary, chatId },
+					summary,
 					source,
 					requested,
 					cursors,
-					emit,
+					replacedRecords,
+					emitForExport,
 					emitRecord,
 					progress,
 					exportOrdinal,
@@ -1671,6 +1790,7 @@ runConnector({
 				totalAttachments += emitSummary.attachments;
 				totalAttachmentsCovered += emitSummary.attachmentsCovered;
 				totalMessages += emitSummary.messages;
+				unreadMessages += chatSummary.unreadLineCount;
 				totalRecords += emitSummary.records;
 			} finally {
 				// Every attachment's data() has now been read (or skipped) by
@@ -1681,17 +1801,26 @@ runConnector({
 			}
 		}
 
-		// A file whose dates have two readings was still read: what it holds is
-		// known, counted as not covered, and trying again would change nothing.
-		const inventoryComplete =
-			importedExports + undatedExports === consideredExports;
-		// One chat record per successfully parsed export file: `importedExports`
-		// counts the files that yielded a chat, measured at the discovery walk
-		// above rather than from the emit count, so a steady-state run whose chats
-		// were all fingerprint-suppressed still reads covered. Files rejected by
-		// `parseExportFile` emit their own SKIP_RESULT: they remain in the
-		// enumeration denominator but stay out of `covered`, so a rejected export
-		// correctly reads partial.
+		const everyFileRead = importedExports === consideredExports;
+		const deletedMessages = replacedRecords.settle(everyFileRead);
+		for (const [id, sent_at] of deletedMessages) {
+			// Sent whether or not this source stored it: a sync that saved no STATE
+			// leaves no trace of it, and removing an absent record does nothing.
+			await emitRecord("messages", { id, replaced: true, sent_at });
+		}
+		if (requested.has("chats")) {
+			for (const chat of chats.values()) {
+				await emitChatRecord(chat, cursors.chats, emitRecord);
+				totalRecords += 1;
+			}
+		}
+
+		// `importedExports` counts the files that yielded a chat, measured at the
+		// discovery walk above rather than from the emit count, so a steady-state
+		// run whose chats were all fingerprint-suppressed still reads covered.
+		// Files rejected by `parseExportFile` emit their own SKIP_RESULT: they
+		// remain in the enumeration denominator but stay out of `covered`, so a
+		// rejected export correctly reads partial.
 		if (requested.has("chats")) {
 			await emit(
 				buildDetailCoverageMessage({
@@ -1708,27 +1837,27 @@ runConnector({
 		// `totalMessages` is the parsed message count summed across exports
 		// (`parsed.messages.length`), not the emitted count — every parsed message
 		// is either emitted or suppressed as unchanged by the fingerprint cursor.
-		if (inventoryComplete && requested.has("messages")) {
+		if (requested.has("messages")) {
 			await emit(
 				buildDetailCoverageMessage({
 					stream: "messages",
 					stateStream: "messages",
 					requiredKeys: [],
 					hydratedKeys: [],
-					considered: totalMessages + undatedMessages,
+					considered: totalMessages + unreadMessages,
 					covered: totalMessages,
 				}),
 			);
 		}
 
-		if (inventoryComplete && requested.has("attachments")) {
+		if (requested.has("attachments")) {
 			await emit(
 				buildDetailCoverageMessage({
 					stream: "attachments",
 					stateStream: "attachments",
 					requiredKeys: [],
 					hydratedKeys: [],
-					considered: totalAttachments + undatedAttachments,
+					considered: totalAttachments + unreadAttachments,
 					// Media dropped by the bounded-read policy is discovered but not
 					// collected, so it must not inflate `covered` into a false complete.
 					covered: totalAttachmentsCovered,
@@ -1736,12 +1865,19 @@ runConnector({
 			);
 		}
 
-		// A rejected export may contain records in the prior fingerprint map.
-		// Leave the last complete STATE intact until every export was read.
-		if (inventoryComplete) {
+		// A rejected export may contain records in the prior fingerprint map: keep
+		// those. The rest is saved all the same, or the other chats of this run
+		// would lose their place for as long as that file is there.
+		if (everyFileRead) {
 			pruneRequestedCursors(requested, cursors);
-			await emitRequestedState(requested, cursors, identityCursor, emit);
 		}
+		await emitRequestedState(
+			requested,
+			cursors,
+			identityCursor,
+			deletedMessages,
+			emit,
+		);
 		await progress(
 			`Finished WhatsApp import: ${importedExports} export(s), ${totalMessages} messages, ${totalAttachments} media file(s).`,
 			{

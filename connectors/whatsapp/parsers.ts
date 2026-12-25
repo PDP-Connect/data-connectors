@@ -192,6 +192,8 @@ export interface WhatsAppChatSummary extends ChatEvidence {
 	transcriptDigest: string;
 	participants: string[];
 	title: string;
+	/** Lines with words above the first message: in no message, so not read. */
+	unreadLineCount: number;
 }
 
 // WhatsApp export line formats:
@@ -207,7 +209,7 @@ const HEAD_RE =
 const SPACED_DASH_RE = /^\s+[-–]\s+$/;
 const AUTHORED_RE = /^([^:]+?):\s?(.*)$/s;
 const QUOTE_RE = /["“”„«»]/g;
-const ENDS_QUOTED_RE = /["“”„«»]\W*$/;
+const OPENS_QUOTE_AT_END_RE = /(?:^|\s)["“”„«»][^"“”„«»]+$/;
 // How version 0.2.40 read a line. Stored message ids were made from that
 // reading, so it stays the rule that names a message. Never "improve" it.
 const NAMING_RE =
@@ -389,7 +391,7 @@ export function nowIso(): string {
 
 /** For the person: why a chat was not imported and what settles it. */
 export const DATE_ORDER_UNKNOWN =
-	"its dates can be read as day/month or as month/day, and nothing in the file shows which. Unless an earlier import of the same chat showed it, nothing is imported, to avoid storing wrong dates. Export this chat again once it has a message from the 13th of a month or later.";
+	"its dates can be read in more than one order, for example as day/month or as month/day, and nothing in the file shows which. Unless an earlier import of the same chat showed it, nothing is imported, to avoid storing wrong dates. Export this chat again once it has a message from the 13th of a month or later.";
 
 /** Which comes first in this file's dates. One phone, so one per file. */
 export type DateOrder = "day_first" | "month_first" | "year_first";
@@ -574,6 +576,11 @@ class DateOrderEvidence {
 	private readonly previous = { day_first: 0, month_first: 0 };
 	private readonly tomorrow: number;
 	private twoReadings = false;
+	/** The outer numbers of dates such as 23/12/15. */
+	private readonly outer = {
+		first: new Set<string>(),
+		last: new Set<string>(),
+	};
 
 	constructor() {
 		const tomorrow = new Date(Date.now() + ONE_DAY_MS);
@@ -639,12 +646,26 @@ class DateOrderEvidence {
 		if (dateStr.includes("/") && d && m && d.day !== m.day) {
 			this.twoReadings ||= possible.day_first === possible.month_first;
 		}
+		const [first = "", , last = ""] = dateStr.split("/");
+		if (first.length <= 2 && last.length === 2) {
+			this.outer.first.add(first);
+			this.outer.last.add(last);
+		}
+	}
+
+	/** 23/12/15, 23/12/16: days in a row with the year first, or the same day of
+	 *  two years with the day first. */
+	private yearMayBeFirst(): boolean {
+		return this.outer.first.size === 1 && this.outer.last.size > 1;
 	}
 
 	/** `null`: the file has dates with two readings and nothing decides. */
 	decide(): DateOrder | null {
 		const { day_first: day, month_first: month, year_first } = this.impossible;
 		if (year_first < Math.min(day, month)) return "year_first";
+		if (year_first === Math.min(day, month) && this.yearMayBeFirst()) {
+			return null;
+		}
 		if (day !== month) return day < month ? "day_first" : "month_first";
 		// No language writes the month first with dots or dashes (Unicode CLDR).
 		if (!this.twoReadings) return "day_first";
@@ -929,6 +950,8 @@ interface ReplacedMessage {
 interface CompletedMessages {
 	message: RawWhatsAppMessage | null;
 	replaced: ReplacedMessage | null;
+	/** The replaced record is a part of this file's last message. */
+	inLastMessage?: true;
 }
 
 interface LineHead {
@@ -940,11 +963,15 @@ interface LineHead {
 	time: string;
 }
 
-/** `Bob changed the subject to "Trip: May"`: the colon is not an author's. */
+/** `Bob changed the subject to "Trip: May"`: the colon is not an author's. Not
+ *  every language puts the quoted words last. */
 function quotesItsFirstColon(text: string): boolean {
-	const before = text.slice(0, text.indexOf(":"));
+	const colon = text.indexOf(":");
+	const before = text.slice(0, colon);
 	return (
-		(before.match(QUOTE_RE)?.length ?? 0) % 2 === 1 && ENDS_QUOTED_RE.test(text)
+		(before.match(QUOTE_RE)?.length ?? 0) % 2 === 1 &&
+		OPENS_QUOTE_AT_END_RE.test(before) &&
+		text.slice(colon).match(QUOTE_RE) !== null
 	);
 }
 
@@ -1024,6 +1051,8 @@ class RawWhatsAppLineReader {
 	private readonly dateOrder: DateOrder | null;
 	private readonly own = new OwnLineStart();
 	readonly participants = new Set<string>();
+	/** Lines with words above the first message. */
+	unreadLineCount = 0;
 	/** As version 0.2.40 listed them: saved chat identities are made of these. */
 	readonly namingParticipants = new Set<string>();
 
@@ -1072,9 +1101,14 @@ class RawWhatsAppLineReader {
 			if (message && this.current) {
 				const { name } = this.current;
 				shorter.push(
-					{ message: null, replaced: this.copyOfReplaced() },
 					{
 						message: null,
+						replaced: this.copyOfReplaced(),
+						inLastMessage: true,
+					},
+					{
+						message: null,
+						inLastMessage: true,
 						replaced: { hashes: MessageHashes.of(name), sent_at: name.sent_at },
 					},
 				);
@@ -1116,7 +1150,10 @@ class RawWhatsAppLineReader {
 	}
 
 	private appendText(line: string): void {
-		if (this.current && line.trim()) {
+		if (!line.trim()) return;
+		if (!this.current) {
+			this.unreadLineCount += 1;
+		} else {
 			this.current.content += `\n${line}`;
 			this.current.name.content += `\n${line}`;
 			this.replaced?.hashes.addLine(line);
@@ -1379,6 +1416,7 @@ class ChatIdentityAccumulator {
 			recognised,
 			transcriptDigest: this.transcriptHash.digest("hex"),
 			title: whatsappChatTitleFromFilename(filename),
+			unreadLineCount: reader.unreadLineCount,
 		};
 	}
 }
@@ -1462,11 +1500,17 @@ export async function scanWhatsAppChatIdentityStream(
 	return savedOrder ? summarize(savedOrder) : summary;
 }
 
-/** One step of pass 2. `replaced` is what version 0.2.40 stored in place of
- *  this and later messages; it must go, or their text is stored twice. */
+/** One step of pass 2. `replaced` is what an earlier import stored in place of
+ *  this and later messages; it must go, or their text is stored twice.
+ *  `inLastMessage`: it is a part of the file's last message, which another export
+ *  may show to be more than one message; then the part was right. */
 export type WhatsAppChatStep =
 	| { kind: "message"; message: ParsedWhatsAppMessage }
-	| { kind: "replaced"; message: { id: string; sent_at: string } };
+	| {
+			kind: "replaced";
+			message: { id: string; sent_at: string };
+			inLastMessage: boolean;
+	  };
 
 /**
  * Turns completed messages into steps: assigns the real content-addressed id
@@ -1494,7 +1538,7 @@ class ChatMessageSteps {
 	}
 
 	from(completed: readonly CompletedMessages[]): WhatsAppChatStep[] {
-		return completed.flatMap(({ message, replaced }) => {
+		return completed.flatMap(({ message, replaced, inLastMessage = false }) => {
 			const steps: WhatsAppChatStep[] = [];
 			if (replaced) {
 				const fingerprint = this.names.replacedRecord(replaced.hashes);
@@ -1504,6 +1548,7 @@ class ChatMessageSteps {
 						id: `${this.chatId}:${fingerprint}`,
 						sent_at: replaced.sent_at,
 					},
+					inLastMessage,
 				});
 			}
 			if (message) {
