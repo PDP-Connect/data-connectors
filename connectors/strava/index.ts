@@ -48,6 +48,7 @@
  * because a reader holds records rather than the manifest.
  */
 
+import { isMainModule } from "@pdpp/connector-protocol";
 import { createHash } from "node:crypto";
 import {
 	closeSync,
@@ -362,7 +363,7 @@ async function surveyExport(
 	};
 }
 
-async function collectActivities(
+export async function collectActivities(
 	ctx: CollectContext,
 	importDir: string,
 	state: ActivitiesState | undefined,
@@ -753,7 +754,7 @@ async function collectActivities(
 	});
 }
 
-runConnector({
+if (isMainModule(import.meta.url)) runConnector({
 	name: "strava",
 	validateRecord,
 	// Without this the runtime falls back to a field named "date", which these

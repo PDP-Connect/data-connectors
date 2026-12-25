@@ -220,6 +220,7 @@ interface SyncPeopleResult {
 	readonly fullResync: boolean;
 	readonly nextSyncToken: string | null;
 	readonly truncated: boolean;
+	readonly allSelected: boolean;
 }
 
 async function syncPeoplePages(args: {
@@ -234,6 +235,7 @@ async function syncPeoplePages(args: {
 	let nextSyncToken: string | null = null;
 	let considered = 0;
 	let covered = 0;
+	let allSelected = true;
 	const walk = await walkPagesWithCeiling({
 		maxPages,
 		fetchPage: async (pageNumber) => {
@@ -260,10 +262,15 @@ async function syncPeoplePages(args: {
 				// is what separates "accounted for" from "weighed and dropped".
 				// Without this the two counts could never diverge and the stream would
 				// report 100% coverage even while every contact was being rejected.
-				if (validateRecord("people", record).ok) {
+				const valid = validateRecord("people", record).ok;
+				const selected = ctx.isRecordSelected?.("people", record) ?? true;
+				if (valid) {
 					covered += 1;
 				}
-				if (cursor.shouldEmit(record)) {
+				if (!valid || !selected) allSelected = false;
+				// A refused shape must not enter the fingerprint map. Let the
+				// runtime report it, while retaining the last usable sync point.
+				if (!valid || cursor.shouldEmit(record)) {
 					await ctx.emitRecord("people", record);
 				}
 			}
@@ -278,6 +285,7 @@ async function syncPeoplePages(args: {
 		considered: considered + (walk.truncated ? 1 : 0),
 		covered,
 		truncated: walk.truncated,
+		allSelected,
 	};
 }
 
@@ -451,7 +459,7 @@ export async function collectGoogleContacts(
 	// A syncToken response is a PARTIAL delta; only a full resync (no
 	// syncToken, or the fallback path) may prune stale fingerprints — matching
 	// the Calendar connector's identical rule.
-	if (result.fullResync) {
+	if (result.fullResync && result.allSelected) {
 		peopleCursor.dropUnseenIds();
 	}
 	if (result.truncated) {
@@ -466,16 +474,20 @@ export async function collectGoogleContacts(
 			diagnostics: { page_limit: maxPages, unread_pages: 1 },
 		});
 	}
+	// A source token advances over all rows returned, including rows the
+	// runtime withheld. Retain the last usable token when any row was not
+	// eligible to be saved; a later unrestricted run can replay it.
+	const holdToken = result.truncated || !result.allSelected;
+	const checkpointToken = holdToken ? state.people?.sync_token : result.nextSyncToken;
+	const tokenAge = !holdToken && result.fullResync
+		? new Date(now()).toISOString()
+		: state.people?.synced_at;
 	const nextPeopleState: PeopleState = {
-		...(result.nextSyncToken
+		...(checkpointToken
 			? {
-					sync_token: result.nextSyncToken,
-					// A capped walk retained the input token; its age has not changed.
-					...(result.truncated
-						? state.people?.synced_at === undefined
-							? {}
-							: { synced_at: state.people.synced_at }
-						: { synced_at: new Date(now()).toISOString() }),
+					sync_token: checkpointToken,
+					// Incremental tokens do not renew the age of the full sync.
+					...(tokenAge === undefined ? {} : { synced_at: tokenAge }),
 				}
 			: {}),
 		fingerprints: peopleCursor.toState(),
