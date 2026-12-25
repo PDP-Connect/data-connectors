@@ -147,6 +147,7 @@ import {
 	emitDetailGap,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { endedEarly } from "../../packages/polyfill-connectors/src/keep-the-place.ts";
 import { moreToCome, placeMoved } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	isOutsideTimeRange,
@@ -1051,7 +1052,8 @@ export async function ensureTikTokSession(
 interface WalkResumeOptions {
 	/** Cursor of the next unread page (deep continuation), default top. */
 	startCursor?: string | undefined;
-	/** Ids already emitted this run (fresh-head), deduped in the deep walk. */
+	/** Ids another walk of this run handed on: not handed on again, but no
+	 * sign of a bad page either (two walks may read the same part). */
 	seenIds?: Set<string>;
 	/** Saved head ids: stop after the first page intersecting them. */
 	stopAtIds?: ReadonlySet<string> | undefined;
@@ -1096,6 +1098,21 @@ export class ListDeferred extends Error {
 		this.failedFields = failedFields;
 	}
 }
+
+/** A saved place whose own page leads nowhere: nothing on it, or no way on. */
+class DeadPlace extends TikTokStop {}
+
+/** An entry that could not be read or saved: never the fault of a saved place. */
+class BadEntry extends TikTokStop {}
+
+/** The error for a page that leads nowhere, by whether a saved place asked for it. */
+const leadsNowhere = (
+	savedPlace: boolean,
+	message: string,
+): TikTokStop =>
+	savedPlace
+		? new DeadPlace("incomplete", message)
+		: new TikTokStop("incomplete", message);
 
 interface WalkResult {
 	/** Entries the pages returned, repeats included. */
@@ -1142,6 +1159,8 @@ async function walkItemList(
 ): Promise<WalkResult> {
 	const seenCursors = new Set<string>();
 	const seenIds = resume?.seenIds ?? new Set<string>();
+	/** Ids this walk itself read: only these show a page that repeats. */
+	const walked = new Set<string>();
 	let cursor = resume?.startCursor ?? "0";
 	let headIds: string[] = [];
 	let boundaryIds: string[] = [];
@@ -1221,9 +1240,10 @@ async function walkItemList(
 		let added = 0;
 		entries += page.items.length;
 		for (const item of page.items) {
+			if (!walked.has(item.id)) added += 1;
+			walked.add(item.id);
 			if (seenIds.has(item.id)) continue;
 			seenIds.add(item.id);
-			added += 1;
 			await onItem(item);
 			read += 1;
 		}
@@ -1251,15 +1271,15 @@ async function walkItemList(
 			};
 		}
 		if (added === 0 && page.unreadable === 0) {
-			throw new TikTokStop(
-				"incomplete",
+			throw leadsNowhere(
+				pages === 0 && resume?.startCursor !== undefined,
 				`${path} said it had more but its page added nothing new`,
 			);
 		}
 		const next = page.cursor;
 		if (next === null || next === "" || seenCursors.has(next)) {
-			throw new TikTokStop(
-				"incomplete",
+			throw leadsNowhere(
+				pages === 0 && resume?.startCursor !== undefined,
 				`${path} said it had more but gave no new cursor`,
 			);
 		}
@@ -1288,6 +1308,8 @@ async function walkUserList(
 }> {
 	const seenCursors = new Set<number>();
 	const seenIds = resume?.seenIds ?? new Set<string>();
+	/** Ids this walk itself read: only these show a page that repeats. */
+	const walked = new Set<string>();
 	const start =
 		resume?.startCursor === undefined ? 0 : Number(resume.startCursor);
 	let minCursor = Number.isFinite(start) ? start : 0;
@@ -1352,9 +1374,10 @@ async function walkUserList(
 		unreadable += page.unreadable;
 		let added = 0;
 		for (const user of page.users) {
+			if (!walked.has(user.id)) added += 1;
+			walked.add(user.id);
 			if (seenIds.has(user.id)) continue;
 			seenIds.add(user.id);
-			added += 1;
 			read += 1;
 			await onUser(user);
 		}
@@ -1394,15 +1417,15 @@ async function walkUserList(
 			};
 		}
 		if (added === 0 && page.unreadable === 0) {
-			throw new TikTokStop(
-				"incomplete",
+			throw leadsNowhere(
+				pages === 0 && resume?.startCursor !== undefined,
 				"/api/user/list/ said it had more but its page added nothing new",
 			);
 		}
 		const next = page.minCursor;
 		if (next === null || seenCursors.has(next)) {
-			throw new TikTokStop(
-				"incomplete",
+			throw leadsNowhere(
+				pages === 0 && resume?.startCursor !== undefined,
 				"/api/user/list/ said it had more but gave no new cursor",
 			);
 		}
@@ -1436,7 +1459,7 @@ function assertComplete(
 			walk.failedFields && walk.failedFields.length > 0
 				? ` (fields: ${walk.failedFields.join(", ")})`
 				: "";
-		throw new TikTokStop(
+		throw new BadEntry(
 			"unreadable",
 			`${walk.unreadable} ${stream} ${walk.unreadable === 1 ? "entry" : "entries"} did not match the recorded shape${fields}`,
 		);
@@ -1637,12 +1660,12 @@ export async function collectTikTok(
 	};
 	const assertSafe = (stream: Stream): void => {
 		if (stream === VIDEOS && ownVideoUnaccepted > 0) {
-			throw new TikTokStop("unreadable", `${ownVideoUnaccepted} own videos were not accepted for storage`);
+			throw new BadEntry("unreadable", `${ownVideoUnaccepted} own videos were not accepted for storage`);
 		}
 		const count = unsafe.get(stream) ?? 0;
 		if (count > 0) {
 			connectorDiagnostic("tiktok", "unsafe_text", { stream, count });
-			throw new TikTokStop(
+			throw new BadEntry(
 				"unreadable",
 				`${count} ${stream} ${count === 1 ? "entry carries" : "entries carry"} text that is not safe text and ${count === 1 ? "was" : "were"} not saved`,
 			);
@@ -2745,6 +2768,8 @@ export async function collectTikTok(
 		stream: Stream,
 		count: number,
 		resume: TikTokResumePosition,
+		/** A place that TikTok refused was replaced in this sync. */
+		replaced = false,
 	): Promise<void> => {
 		// The count is a per-run observation, not evidence of an advanced
 		// page. When both frontiers are unchanged, retain the prior count.
@@ -2756,6 +2781,17 @@ export async function collectTikTok(
 			resume,
 		};
 		await ctx.emit({ type: "STATE", stream, cursor: next });
+		if (replaced) {
+			// The next sync must not start at once: TikTok could refuse again.
+			await endedEarly(ctx, {
+				stream,
+				read: count,
+				message: "TikTok did not take the saved place in this list, so part of it was read again. The next sync goes on with the rest.",
+				phoneReason: ctx.collectionMode === undefined ? "tiktok_list_deferred" : undefined,
+			});
+			finished.add(stream);
+			return;
+		}
 		await ctx.emit(
 			!placeMoved({ count: oldCount, resume: oldResume }, next)
 				? {
@@ -2826,15 +2862,17 @@ export async function collectTikTok(
 		return true;
 	};
 	/**
-	 * A deep walk refused with TikTok's own status code, or answering a page
-	 * this connector does not recognise, is treated as a stale/rejected saved
-	 * cursor: that list alone restarts from the top (once, below), and no
-	 * other list's saved position is touched. Auth/challenge/rate/server
-	 * stops are not cursor rejections and keep their run/stream meaning.
+	 * A saved place that TikTok refuses (its own status code, or a page this
+	 * connector does not recognise) or that leads nowhere is of no more use:
+	 * that list alone gets another place, and no other list's saved position
+	 * is touched. Auth/challenge/rate/server stops say nothing about the
+	 * place and keep their run/stream meaning.
 	 */
-	const isRejectedCursor = (error: unknown): boolean =>
-		error instanceof TikTokStop &&
-		(error.stop === "status_error" || error.stop === "unreadable");
+	const isBadPlace = (error: unknown): boolean =>
+		error instanceof DeadPlace ||
+		(error instanceof TikTokStop &&
+			!(error instanceof BadEntry) &&
+			(error.stop === "status_error" || error.stop === "unreadable"));
 
 	interface ResumableReadOptions {
 		seenIds?: Set<string>;
@@ -2843,9 +2881,18 @@ export async function collectTikTok(
 		pages?: number;
 	}
 	type ReadSlice = { ids: string[]; walk: WalkResult };
-	/** Reserve a third of the existing page budget for the old tail.
-	 * A capped head keeps its own
-	 * debt; it must not overwrite the tail or advance the head anchor. */
+	/**
+	 * Continue a list with two places: the head walk goes from the top down to
+	 * the part read before, the tail walk goes from the old place to the end.
+	 * A third of the page budget is reserved for the tail.
+	 *
+	 * It cannot stand still: each sync moves a place further down, so the
+	 * unread part above the old place or below it gets smaller. A head walk
+	 * that finds none of the known ids (all removed) passes the old place and
+	 * goes on to the end of the list, and that settles both.
+	 * A bad head place is dropped (again from the top); a bad old place is
+	 * replaced by the point the head walk reached.
+	 */
 	async function continueList(
 		stream: Stream, prior: TikTokResumePosition,
 		read: (options?: ResumableReadOptions) => Promise<ReadSlice>,
@@ -2853,86 +2900,107 @@ export async function collectTikTok(
 		finishSplit: (count: number) => Promise<void>,
 	): Promise<void> {
 		const next = structuredClone(prior);
-		const seenIds = new Set<string>();
+		let seenIds = new Set<string>();
 		const startRequests = api.requests();
 		const budget = Math.min(maxPages, api.remaining());
 		const headBudget = prior.tailDone || (stream === VIDEOS && budget === 1)
 			? budget : Math.max(0, budget - Math.ceil(budget / 3));
+		const left = (pages: number) =>
+			Math.min(pages - (api.requests() - startRequests), api.remaining());
 		let count = 0;
-		let headSettledFromTop = false;
+		let replaced = false;
+		/** Whether this sync's head walk began at the top. A resumed one may
+		 * miss new top entries: another pass must follow it. */
+		let headFromTop = false;
+		/** Everything above this point is read: where a new tail walk may start. */
+		let reached = { cursor: "0", headIds: prior.headIds, boundaryIds: [] as string[] };
+		if (prior.headResume) {
+			const { cursor, firstIds, boundaryIds } = prior.headResume;
+			reached = { cursor, headIds: firstIds, boundaryIds };
+		}
 		const check = (part: { read: number; unreadable: number; failedFields?: string[] }) => {
 			assertComplete(stream, { read: part.read, unreadable: part.unreadable, total: null,
 				...(stream === FOLLOWING || stream === FOLLOWERS ? {} : { failedFields: part.failedFields ?? [] }) });
 			assertSafe(stream);
 		};
-		if (headBudget > 0) {
+		/** Returns true when this walk read the whole list and settled it. */
+		const readHead = async (from: TikTokResumePosition["headResume"]): Promise<boolean> => {
 			try {
 				const head = await read({
 					seenIds, stopAtIds: new Set(prior.headIds),
-					startCursor: prior.headResume?.cursor, pages: headBudget,
+					startCursor: from?.cursor, pages: left(headBudget),
 				});
 				check(head.walk);
-				if (!head.walk.stopped && !prior.headResume) {
+				if (!head.walk.stopped && !from) {
 					await finishFull(head);
-					return;
+					return true;
 				}
 				count += head.walk.read;
-				next.headIds = prior.headResume?.firstIds ?? head.walk.headIds ?? prior.headIds;
+				next.headIds = from?.firstIds ?? head.walk.headIds ?? prior.headIds;
 				delete next.headResume;
-				// A resumed head may miss newly arrived top entries. It must
-				// be followed by another top pass before declaring completion.
-				headSettledFromTop = !prior.headResume;
+				if (!head.walk.stopped) next.tailDone = true;
+				reached = { cursor: head.walk.nextCursor || "0", headIds: next.headIds,
+					boundaryIds: head.walk.boundaryIds ?? [] };
+				headFromTop = !from;
 			} catch (error) {
 				if (!(error instanceof ListDeferred)) throw error;
 				check(error);
 				count += error.read;
-				if (error.pages > 0) next.headResume = {
-					cursor: error.nextCursor,
-					firstIds: prior.headResume?.firstIds ?? error.headIds,
-					boundaryIds: error.boundaryIds,
-				};
-			}
-		}
-		const remaining = Math.min(budget - (api.requests() - startRequests), api.remaining());
-		if (!prior.tailDone && remaining > 0) {
-			try {
-				const deep = await read({ seenIds, startCursor: prior.cursor, pages: remaining });
-				check(deep.walk);
-				count += deep.walk.read;
-				if (!deep.walk.stopped) next.tailDone = true;
-			} catch (error) {
-				if (error instanceof ListDeferred) {
-					check(error);
-					count += error.read;
-					if (error.pages > 0) {
-						next.cursor = error.nextCursor;
-						next.boundaryIds = error.boundaryIds;
-					}
-				} else {
-					if (!isRejectedCursor(error)) throw error;
-					const left = Math.min(budget - (api.requests() - startRequests), api.remaining());
-					if (left <= 0) throw error;
-					try {
-						const restart = await read({ seenIds: new Set(), pages: left });
-						check(restart.walk);
-						await finishFull(restart);
-						return;
-					} catch (restartError) {
-						if (!(restartError instanceof ListDeferred)) throw restartError;
-						check(restartError);
-						if (restartError.pages === 0) throw error;
-						await emitDeferred(stream, restartError.read, resumePosition(stream,
-							restartError.nextCursor, restartError.headIds, restartError.boundaryIds));
-						return;
-					}
+				if (error.pages > 0) {
+					const firstIds = from?.firstIds ?? error.headIds;
+					next.headResume = { cursor: error.nextCursor, firstIds, boundaryIds: error.boundaryIds };
+					reached = { cursor: error.nextCursor, headIds: firstIds, boundaryIds: error.boundaryIds };
+					headFromTop = !from;
 				}
 			}
+			return false;
+		};
+		const readTail = async (): Promise<void> => {
+			try {
+				const tail = await read({ seenIds, startCursor: next.cursor, pages: left(budget) });
+				check(tail.walk);
+				count += tail.walk.read;
+				if (!tail.walk.stopped) next.tailDone = true;
+			} catch (error) {
+				if (!(error instanceof ListDeferred)) throw error;
+				check(error);
+				count += error.read;
+				if (error.pages > 0) {
+					next.cursor = error.nextCursor;
+					next.boundaryIds = error.boundaryIds;
+				}
+			}
+		};
+		if (headBudget > 0) {
+			try {
+				if (await readHead(prior.headResume)) return;
+			} catch (error) {
+				if (!prior.headResume || !isBadPlace(error)) throw error;
+				replaced = true;
+				delete next.headResume;
+				reached = { cursor: "0", headIds: prior.headIds, boundaryIds: [] };
+				// A walk from the top counts the whole list again.
+				seenIds = new Set();
+				if (left(headBudget) > 0 && (await readHead(undefined))) return;
+			}
 		}
-		if (next.tailDone && headSettledFromTop && !next.headResume) {
+		if (!next.tailDone && left(budget) > 0) {
+			try {
+				await readTail();
+			} catch (error) {
+				// "0" is the top of the list, not a place TikTok gave.
+				if (prior.cursor === "0" || !isBadPlace(error)) throw error;
+				replaced = true;
+				Object.assign(next, reached);
+				delete next.headResume;
+				if (left(budget) > 0) await readTail();
+			}
+		}
+		if (next.tailDone && headFromTop && !next.headResume) {
 			await finishSplit(count);
 			return;
 		}
-		await emitDeferred(stream, count, next);
+		await emitDeferred(stream, count, next, replaced);
 	}
 
 	async function walkSaved(
