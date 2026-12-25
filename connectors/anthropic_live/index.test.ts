@@ -198,6 +198,16 @@ test("the list is paged and a backlog over the opt-in per-run count cap is defer
 			reason: "anthropic_live_backlog_deferred",
 			message: `Read ${TEST_CAP} of ${total} changed conversations; the rest remain for the next run.`,
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			// Without it DataConnect drops the position and starts over.
+			continuation: {
+				boundary: "conversations",
+				considered: TEST_CAP,
+				covered: TEST_CAP,
+				owner: "runtime",
+				remaining: true,
+				slice_end: TEST_CAP,
+				slice_start: 0,
+			},
 		},
 	]);
 	// The cursor sits at the newest conversation read, so the next run resumes.
