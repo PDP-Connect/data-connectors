@@ -15,6 +15,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { opendir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { isMainModule } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
@@ -823,11 +824,15 @@ async function finishStream(
 	covered: number,
 	unaccounted: number,
 ): Promise<void> {
-	await ctx.emit({
-		type: "STATE",
-		stream,
-		cursor: { ...cursor, start_date: startDate(ctx, stream) },
-	});
+	// A sync of chosen records only leaves the others out, and the position
+	// would hide them from the next full sync.
+	if (!ctx.requested.get(stream)?.resources?.length) {
+		await ctx.emit({
+			type: "STATE",
+			stream,
+			cursor: { ...cursor, start_date: startDate(ctx, stream) },
+		});
+	}
 	const considered = covered + unaccounted;
 	if (unaccounted > 0) {
 		await ctx.progress(
@@ -900,41 +905,44 @@ async function finishSegments(
 	);
 }
 
-runConnector({
-	name: "google_maps",
-	validateRecord,
-	async collect(ctx) {
-		const importDir =
-			process.env.GOOGLE_MAPS_TIMELINE_DIR ||
-			join(homedir(), ".pdpp/imports/google_maps");
-		const requestedPoints = ctx.requested.has("timeline_points");
-		const requestedSegments = ctx.requested.has("timeline_segments");
-		const summary = await loadExports(ctx, importDir, savedPositions(ctx));
+/** Actual production collector, with explicit import directory for isolated fixtures. */
+export async function collectGoogleMaps(ctx: CollectContext, importDir: string): Promise<void> {
+	const requestedPoints = ctx.requested.has("timeline_points");
+	const requestedSegments = ctx.requested.has("timeline_segments");
+	const summary = await loadExports(ctx, importDir, savedPositions(ctx));
 
-		if (requestedPoints && summary.complete && summary.pointCount === 0) {
-			await ctx.emit({
-				type: "SKIP_RESULT",
-				stream: "timeline_points",
-				reason: "timeline_points_not_found",
-				message:
-					"Google Maps Timeline point records were not found in the configured import directory",
-			});
-		}
-		if (requestedSegments && summary.complete && summary.segmentCount === 0) {
-			await ctx.emit({
-				type: "SKIP_RESULT",
-				stream: "timeline_segments",
-				reason: "timeline_segments_not_found",
-				message:
-					"Google Maps Timeline segment records were not found in the configured import directory",
-			});
-		}
+	if (requestedPoints && summary.complete && summary.pointCount === 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "timeline_points",
+			reason: "timeline_points_not_found",
+			message:
+				"Google Maps Timeline point records were not found in the configured import directory",
+		});
+	}
+	if (requestedSegments && summary.complete && summary.segmentCount === 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "timeline_segments",
+			reason: "timeline_segments_not_found",
+			message:
+				"Google Maps Timeline segment records were not found in the configured import directory",
+		});
+	}
 
-		if (requestedPoints) {
-			await finishPoints(ctx, summary);
-		}
-		if (requestedSegments) {
-			await finishSegments(ctx, summary);
-		}
-	},
-});
+	if (requestedPoints) {
+		await finishPoints(ctx, summary);
+	}
+	if (requestedSegments) {
+		await finishSegments(ctx, summary);
+	}
+}
+
+if (isMainModule(import.meta.url)) {
+	runConnector({
+		name: "google_maps",
+		validateRecord,
+		collect: ctx => collectGoogleMaps(ctx, process.env.GOOGLE_MAPS_TIMELINE_DIR ||
+			join(homedir(), ".pdpp/imports/google_maps")),
+	});
+}

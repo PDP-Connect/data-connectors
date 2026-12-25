@@ -1801,23 +1801,10 @@ export async function collectAnthropic({
 	const wantsMessages = requested.has(MESSAGES_STREAM);
 	const wantsProjects = requested.has(PROJECTS_STREAM);
 	const wantsDocuments = requested.has(PROJECT_DOCUMENTS_STREAM);
-	// A parent is worth reading if either requested scope can use it. An
-	// absent lower bound in any requested scope makes this coarse union
-	// unbounded; final selection still belongs to each record's own scope.
-	const windowSinceMs = Math.min(
-		...[CONVERSATIONS_STREAM, MESSAGES_STREAM]
-			.filter((stream) => requested.has(stream))
-			.map((stream) => {
-				const since = requested.get(stream)?.time_range?.since;
-				return since ? Date.parse(since) : Number.NEGATIVE_INFINITY;
-			}),
-	);
-	const isWithinTimeWindow = (value: unknown): boolean => {
-		if (!Number.isFinite(windowSinceMs)) return true;
-		if (typeof value !== "string") return false;
-		const updatedAt = Date.parse(value);
-		return Number.isFinite(updatedAt) && updatedAt >= windowSinceMs;
-	};
+	// The already-acquired export is selected by each record's creation time.
+	// A parent's update timestamp is not proof of a child's creation time,
+	// and may be missing or stale. Leave selection to the runtime at emission;
+	// never use that timestamp to discard valid children or parents.
 	// A sibling conversation scope must not widen messages' omission window.
 	// Only a child's own usable time locates it at a point. An undated
 	// child could fall anywhere between the parent's creation and update;
@@ -2112,6 +2099,7 @@ export async function collectAnthropic({
 	const emitMessage = async (
 		message: NonNullable<ReturnType<typeof parseMessage>>,
 	) => {
+		if (isRecordSelected?.(MESSAGES_STREAM, message) === false) return;
 		await emitTextRecord(MESSAGES_STREAM, message, () => {
 			if (deliveredMessageIds.has(message.id)) {
 				completeMessages = false;
@@ -2347,16 +2335,12 @@ export async function collectAnthropic({
 			record: (typeof parsed.projects)[number];
 			source: SourceRecordEnvelope;
 		}> = [];
-		const inWindowConversationIds = new Set<string>();
 		for (const [index, record] of parsed.conversations.entries()) {
-			if (isWithinTimeWindow(record.update_time))
-				inWindowConversationIds.add(record.id);
 			if (wantsConversations) {
 				const source = parsed.conversationSources[index];
 				if (!source || source.record_key !== record.id)
 					throw new Error("Anthropic conversation source alignment failed");
 				if (
-					isWithinTimeWindow(record.update_time) &&
 					isRecordSelected?.(CONVERSATIONS_STREAM, record)
 				)
 					selectedConversations.push({ record, source });
@@ -2465,11 +2449,6 @@ export async function collectAnthropic({
 		}
 		if (wantsMessages) {
 			for (const message of parsed.messages) {
-				if (
-					Number.isFinite(windowSinceMs) &&
-					!inWindowConversationIds.has(message.conversation_id)
-				)
-					continue;
 				await emitMessage(message);
 			}
 		}
@@ -2805,11 +2784,6 @@ export async function collectAnthropic({
 		let droppedConversations = 0;
 		const processConversation = async (raw: unknown) => {
 			await accountRawConversation(raw);
-			const updatedAt =
-				typeof raw === "object" && raw !== null && !Array.isArray(raw)
-					? (raw as Record<string, unknown>).updated_at
-					: undefined;
-			if (!isWithinTimeWindow(updatedAt)) return;
 			const parsed = parseConversation(raw);
 			if (!parsed) {
 				droppedConversations += 1;
@@ -2895,8 +2869,8 @@ export async function collectAnthropic({
 			);
 			if (messagesAccounted && scan.omittedMessageTimes.length > 0)
 				completeMessages = false;
-			// The scan already saw every child. Account omissions before the
-			// coarse parent gate, without rereading out-of-window messages.
+			// The scan already saw every child. Account omissions here,
+			// without rereading out-of-window messages.
 			if (
 				wantsMessages &&
 				((!chatMessagesIsArray && messageOmissionAffectsScope(null, header)) ||
@@ -2909,7 +2883,6 @@ export async function collectAnthropic({
 					[MESSAGES_STREAM],
 					value.startOffset,
 				);
-			if (!isWithinTimeWindow(header.updated_at)) return;
 			if (!conversation) {
 				droppedConversations += 1;
 				return;

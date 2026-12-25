@@ -7245,13 +7245,21 @@ for (const streaming of [false, true]) {
 	});
 }
 
-test("collectAnthropic: a time window selects an oversized parent by its late updated_at, and never drops it silently", async () => {
+test("collectAnthropic: a time window selects an oversized parent and children by their own creation times", async () => {
+	const oldParent = messagesFirstParent("outside", "2025-01-01T00:00:00.000Z", 4);
 	const files = [
 		{
 			name: "conversations.json",
 			content: [
 				messagesFirstParent("inside", "2026-02-01T00:00:00.000Z", 4),
-				messagesFirstParent("outside", "2025-01-01T00:00:00.000Z", 4),
+				{
+					...oldParent,
+					created_at: "2025-01-01T00:00:00.000Z",
+					chat_messages: (oldParent.chat_messages as Record<string, unknown>[]).map((m) => ({
+						...m,
+						created_at: "2025-01-01T00:00:00.000Z",
+					})),
+				},
 			],
 		},
 	];
@@ -8243,6 +8251,41 @@ for (const mode of [
 			}
 		}
 	}
+}
+
+for (const mode of ["buffered", "streaming", "oversized", "manifest"] as const) {
+	test(`selected child does not require a current parent update time: ${mode}`, async () => {
+		const run = await runFullCompletion(mode === "oversized" ? "streaming" : mode, {
+			streams: ["conversations", "messages"],
+			scope: {
+				conversations: { time_range: { since: "2026-06-01T00:00:00Z" } },
+				messages: { time_range: { since: "2026-06-01T00:00:00Z" } },
+			},
+			conversations: [
+				{
+					uuid: "old-parent",
+					created_at: "2026-05-01T00:00:00Z",
+					updated_at: "2026-05-01T00:00:00Z",
+					chat_messages: [
+						{ uuid: "old-child", created_at: "2026-05-01T00:00:00Z", sender: "human", text: "old" },
+						{ uuid: "new-child", created_at: "2026-06-02T00:00:00Z", sender: "human", text: "new" },
+					],
+				},
+				{
+					uuid: "new-parent",
+					created_at: "2026-06-03T00:00:00Z",
+					chat_messages: [{ uuid: "newer-child", created_at: "2026-06-03T00:00:00Z", sender: "human", text: "newer" }],
+				},
+			],
+			projects: [],
+			testOverrides: {
+				initialDelayMs: 0,
+				...(mode === "oversized" ? { maxBufferedObjectUnits: 16 } : {}),
+			},
+		});
+		assert.deepEqual(run.recordsOf("conversations").map((r) => r.data.id), ["new-parent"]);
+		assert.deepEqual(run.recordsOf("messages").map((r) => r.data.id), ["new-child", "newer-child"]);
+	});
 }
 
 test("conversation omission reasons have vetted display messages", () => {
