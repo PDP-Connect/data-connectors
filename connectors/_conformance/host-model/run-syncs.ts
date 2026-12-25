@@ -227,6 +227,8 @@ export async function runOnce(
 		requestDetailGapPage: async () => [],
 		requested,
 		state,
+		replacesLists:
+			fullRefresh && host.tellsMode && host.storedGapReasons.size === 0,
 		...(host.tellsMode
 			? {
 					collectionMode:

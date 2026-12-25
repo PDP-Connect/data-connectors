@@ -311,6 +311,12 @@ interface BaseCollectContext {
 	 * optional so connectors that do not implement recovery-only ignore it.
 	 */
 	recoveryOnly?: boolean;
+	/**
+	 * This run is a full refresh, and the app will replace each list that comes
+	 * without a notice: what the run could not read would go away there. The
+	 * desktop app does so. A host that stores gaps only adds.
+	 */
+	replacesLists?: boolean;
 	/** Report one item that this run did not read. See `itemNotRead`. */
 	itemNotRead?: (item: ItemNotRead) => Promise<void>;
 	/**
@@ -1544,6 +1550,8 @@ export function runConnector(config: RunConnectorConfig): void {
 			progress,
 			reportStreamFailure,
 			itemNotRead: (item) => emit(itemNotRead(item, storedGaps)),
+			replacesLists:
+				startMsg.collection_mode === "full_refresh" && storedGaps.size === 0,
 			capture,
 			sendInteraction,
 			emittedAt,

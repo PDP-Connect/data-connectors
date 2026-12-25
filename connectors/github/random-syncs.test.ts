@@ -9,7 +9,7 @@ import {
 	type DetailGapStartEntry,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
+import { desktop, HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { __setMaxGithubListPages, collectGithub, createGithubHttpGovernor } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
@@ -124,6 +124,8 @@ class FictionalSource {
 				return list(rows, (items) => ({ items, total_count: rows.length }));
 			}
 			const detail = /\/repos\/fictional\/repo-\d+\/pulls\/(\d+)$/.exec(url.pathname);
+			const issue = /\/repos\/fictional\/repo-\d+\/issues\/(\d+)$/.exec(url.pathname);
+			if (issue) return Response.json(this.pulls.find((r) => r.number === Number(issue[1])));
 			if (detail) {
 				const id = Number(detail[1]);
 				assert.ok(this.pulls.some((r) => r.number === id), "only a known fictional record");
@@ -177,11 +179,15 @@ async function journey(t: TestContext, host: Host, steps: readonly Step[]) {
 				assert.ok(faultFired, "the intended synthetic fault was exercised");
 			if (step.fault === "stop") assert.ok(delivered >= 3, "the simulated stop was reached");
 			if (step.fault === "detail") {
-				assert.ok(run.messages.some((m) => m.type === "SKIP_RESULT" && m.reason === "pr_detail_fetch_failed"));
-				for (const m of run.messages) {
-					if (m.type === "STATE" && m.stream === "pull_requests" && kept.positions.pull_requests !== undefined)
-						assert.deepEqual(m.cursor, kept.positions.pull_requests, "the owed detail holds the earlier position");
-				}
+				const place = run.messages.findLast((m) => m.type === "STATE" && m.stream === "pull_requests");
+				assert.deepEqual(
+					(place as { cursor?: { unread?: { pulls: unknown[] } } })?.cursor?.unread?.pulls.length,
+					1,
+					"the position names the owed detail",
+				);
+				assert.ok(
+					run.messages.some((m) => /did not give the details of 1 /.test((m as { message?: string }).message ?? "")),
+				);
 			}
 			if (step.fault === "repository") {
 				assert.ok(run.messages.some((m) => m.type === "RECORD" && m.stream === "issues"));
@@ -267,3 +273,25 @@ for (const host of HOSTS) {
 		await journey(t, host, [{}, { mutate: 1, fault: "repository" }, {}, {}]);
 	});
 }
+
+test("a full refresh on the desktop app does not take away a pull request that failed", async (t) => {
+	const source = new FictionalSource();
+	const sync = async (step: Step, fullRefresh: boolean, positions: Record<string, unknown>) => {
+		const mocked = t.mock.method(globalThis, "fetch", source.fakeFetch(step, () => {}));
+		try {
+			const run = await runOnce({
+				host: desktop, manifest: MANIFEST,
+				streams: [{ name: "pull_requests" }],
+				validateRecord,
+				timeRangeFieldFor: consentTimeFieldResolver("github"),
+				collect: (ctx) => collectGithub(
+					{ ...ctx, credentials: { GITHUB_PERSONAL_ACCESS_TOKEN: "fictional-local-only" } },
+					createGithubHttpGovernor({ now: () => 0, sleep: () => {}, retrySleep: () => {} }),
+				),
+			}, { positions, gaps: new Map() }, fullRefresh);
+			return desktop.decide(run);
+		} finally { mocked.mock.restore(); }
+	};
+	assert.deepEqual((await sync({ fault: "detail" }, true, {})).replaced, []);
+	assert.deepEqual((await sync({}, true, {})).replaced, ["pull_requests"]);
+});
