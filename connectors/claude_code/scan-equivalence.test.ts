@@ -205,6 +205,7 @@ async function run(
 	const sent: string[] = [];
 	const next: State = { ...state };
 	const deferred = new Set<string>();
+	const progress: string[] = [];
 	const skips: string[] = [];
 	for (const message of result.messages) {
 		if (message.type === "RECORD") {
@@ -214,6 +215,8 @@ async function run(
 			records[key] = digest(history, message.data);
 		} else if (message.type === "STATE") {
 			next[message.stream] = message.cursor;
+		} else if (message.type === "PROGRESS") {
+			progress.push(message.message);
 		} else if (message.type === "SKIP_RESULT") {
 			if ("continuation" in message && message.continuation)
 				deferred.add(message.stream);
@@ -225,6 +228,7 @@ async function run(
 	) as Record<string, number>;
 	return {
 		deferred,
+		progress,
 		records,
 		sent,
 		skips: skips.sort(),
@@ -423,6 +427,40 @@ test("a deleted damaged file holds back only the sessions with lines in it", asy
 	assert.equal(totals.session_aggregates[S(3)]?.message_count, 11);
 });
 
+test("a damaged file that was moved is counted once", async (t) => {
+	const history = await makeHistory("claude-moved-");
+	t.after(() => rm(history.home, { recursive: true, force: true }));
+	await delay(SETTLE_MS);
+	const summaries = (result: { state: State }) =>
+		(result.state.sessions as { session_aggregates: Record<string, unknown> })
+			.session_aggregates;
+	const first = await run(history);
+	// The whole folder, with the damaged file among sound ones.
+	const beta = dirname(history.files.broken);
+	const moved = join(dirname(beta), "-work-gamma");
+	await rename(beta, moved);
+	const inFolder = await run(history, first.state);
+	assert.deepEqual(summaries(inFolder), summaries(await run(history)));
+
+	// Only the damaged file, under a new name, with new lines.
+	const renamed = join(moved, "renamed.jsonl");
+	await rename(join(moved, `${S(8)}.jsonl`), renamed);
+	await appendFile(renamed, line(S(8), "broken-later", 5));
+	const alone = await run(history, inFolder.state);
+	assert.deepEqual(summaries(alone), summaries(await run(history)));
+	assert.deepEqual((await run(history, alone.state)).sent, []);
+
+	// Renamed again. It was read too soon after the write to save its inode.
+	const { file_cursors } = alone.state.sessions as unknown as SavedPosition;
+	assert.ok(file_cursors[renamed]);
+	assert.equal(file_cursors[renamed].observed_ino, undefined);
+	await rename(renamed, join(moved, "renamed-again.jsonl"));
+	assert.deepEqual(
+		summaries(await run(history, alone.state)),
+		summaries(await run(history)),
+	);
+});
+
 test("the summary of a session in several files is the one a full read gives", async (t) => {
 	const history = await makeHistory("claude-several-");
 	t.after(() => rm(history.home, { recursive: true, force: true }));
@@ -570,6 +608,11 @@ test("a long history is read in parts, and no part is lost or sent twice", async
 		Object.assign(collected, part.records);
 		state = part.state;
 		more = part.deferred.size > 0;
+		// The command line of the local collector shows nothing else of this.
+		assert.equal(
+			part.progress.filter((text) => text.includes("not copied yet")).length,
+			more ? 1 : 0,
+		);
 	}
 	assert.ok(runs > 5);
 	assert.deepEqual(sorted(collected), sorted(whole.records));

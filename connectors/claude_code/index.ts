@@ -2460,6 +2460,57 @@ async function scanSessionSource(input: {
 	};
 }
 
+function hasInode(path: string, inode: number | undefined): boolean {
+	try {
+		return inode !== undefined && statSync(path).ino === inode;
+	} catch {
+		return false;
+	}
+}
+
+async function startsWithLinesOf(
+	path: string,
+	cursor: LocalJsonlPhysicalCursorV1,
+): Promise<boolean> {
+	const hash = createHash("sha256");
+	try {
+		const lines = createReadStream(path, {
+			end: cursor.committed_offset_bytes - 1,
+		});
+		for await (const chunk of lines) hash.update(chunk);
+	} catch {
+		return false;
+	}
+	return hash.digest("hex") === cursor.committed_prefix_sha256;
+}
+
+/**
+ * True when a file that is gone is here under another path: a file without a
+ * position, with its name or inode, that starts with the lines read from it.
+ * A position without an inode, as older versions saved, leaves only the lines
+ * to go by. Its lines would otherwise be counted at both paths.
+ */
+async function wasMoved(
+	path: string,
+	cursor: ClaudeSessionFileCursorV1,
+	sources: readonly ClaudeJsonlSource[],
+	cursors: Readonly<Record<string, ClaudeSessionFileCursorV1>>,
+): Promise<boolean> {
+	if (cursor.committed_offset_bytes === 0) return false;
+	const name = basename(path);
+	for (const source of sources) {
+		if (cursors[source.path]) continue;
+		if (
+			(cursor.observed_ino === undefined ||
+				basename(source.path) === name ||
+				hasInode(source.path, cursor.observed_ino)) &&
+			(await startsWithLinesOf(source.path, cursor))
+		)
+			return true;
+	}
+	return false;
+}
+
 /**
  * How much one run reads for the first time before it stops and saves its
  * position. A run that is stopped from outside loses all it did, so this bounds
@@ -3847,9 +3898,14 @@ if (isMainModule(import.meta.url)) {
 					> = {};
 					retainUnavailable(priorSessionCursors, unavailableSessionCursors);
 					// Absence cannot prove a saved parse gap repaired. Keep the original
-					// boundary and evidence until this file can actually be read again.
+					// boundary and evidence until this file can actually be read again,
+					// here or where it was moved to.
 					for (const [path, cursor] of Object.entries(priorSessionCursors)) {
-						if (!enumeratedPaths.has(path) && cursor.jsonl_gaps?.length)
+						if (
+							!enumeratedPaths.has(path) &&
+							cursor.jsonl_gaps?.length &&
+							!(await wasMoved(path, cursor, sources, priorSessionCursors))
+						)
 							unavailableSessionCursors[path] = cursor;
 					}
 					for (const path of Object.keys(unavailableSessionCursors))
@@ -4238,6 +4294,11 @@ if (isMainModule(import.meta.url)) {
 						);
 						await emit({ type: "STATE", stream: "messages", cursor });
 					}
+					const partMessage =
+						"Part of your Claude Code history is not copied yet, and the rest will come on the next syncs.";
+					// The local collector shows a person only this message.
+					if (sessionsDeferred || childrenDeferred)
+						await emit({ type: "PROGRESS", message: partMessage });
 					for (const stream of ["sessions", "messages", "attachments"]) {
 						const deferred =
 							stream === "sessions" ? sessionsDeferred : childrenDeferred;
@@ -4246,8 +4307,7 @@ if (isMainModule(import.meta.url)) {
 							moreToCome({
 								stream,
 								reason: "transcript_budget_deferred",
-								message:
-									"Part of your Claude Code history is not copied yet, and the rest will come on the next syncs.",
+								message: partMessage,
 								boundary: "transcript_files",
 								positionSaved: true,
 								read: Object.keys(
