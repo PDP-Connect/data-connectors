@@ -21,7 +21,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
-import { repoRoot } from "./connector-paths.ts";
+import { connectorsDir, repoRoot } from "./connector-paths.ts";
 
 /** Connector -> "<stream> <reason>" -> the test file that shows it. */
 export type HeldPositionList = Readonly<
@@ -90,7 +90,7 @@ export function fallbackReasons(source: string): Set<string> {
 }
 
 function connectorSource(connector: string): string {
-	const dir = join(repoRoot, "connectors", connector);
+	const dir = join(connectorsDir, connector);
 	return readdirSync(dir)
 		.filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
 		.map((name) => readFileSync(join(dir, name), "utf8"))
@@ -126,7 +126,7 @@ function connectorTest(): { connector: string; testFile: string } | null {
 	return root === "connectors" && connector && !connector.startsWith("_")
 		? {
 				connector,
-				testFile: relative(`${repoRoot}/connectors/${connector}`, file),
+				testFile: relative(join(connectorsDir, connector), file),
 			}
 		: null;
 }
