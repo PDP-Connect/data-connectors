@@ -9070,4 +9070,18 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			category: "test_assertion_sequencing",
 			note: "each older position is checked in turn",
 		},
+		{
+			path: "connectors/gmail/integration.test.ts",
+			line: 382,
+			column: 15,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
+		{
+			path: "connectors/google_maps/index.ts",
+			line: 595,
+			column: 28,
+			category: "dependent_pagination",
+			note: "Each step follows from the previous answer.",
+		},
 	];
