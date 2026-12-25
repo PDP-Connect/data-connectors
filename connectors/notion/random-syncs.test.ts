@@ -7,6 +7,7 @@ import test from "node:test";
 import {
 	consentTimeFieldResolver,
 	type DetailGapStartEntry,
+	type EmittedMessage,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
@@ -236,3 +237,33 @@ for (const stream of ["pages", "databases"] as const) {
 		});
 	}
 }
+
+test("a rate limit after databases that cannot be saved is an error, not a place to go on from", async () => {
+	const source: Model[] = Array.from({ length: 4 }, (_, i) => ({ id: i + 1, day: i + 1, edit: i + 1, value: "x".repeat(5_000) }));
+	const io = fakeIO(source, "databases", {});
+	let reads = 0;
+	const reasons: string[] = [];
+	const positions: string[] = [];
+	const requested = new Map([["databases", { name: "databases" }]]);
+	await assert.rejects(
+		collectNotion({
+			credentials: { NOTION_API_TOKEN: "fictional-fixture" },
+			emit: async (message: EmittedMessage) => {
+				if (message.type === "SKIP_RESULT") reasons.push(message.reason);
+				if (message.type === "STATE") positions.push(message.stream);
+			},
+			emitRecord: async () => undefined,
+			progress: async () => undefined,
+			requested,
+			state: {},
+		} as unknown as Parameters<typeof collectNotion>[0], {
+			...io,
+			read: async (path, ...rest) => {
+				if (path !== "/search" && ++reads > 2) throw new Error("notion_rate_limited");
+				return io.read(path, ...rest);
+			},
+		} as NotionIO),
+		/notion_rate_limited/u,
+	);
+	assert.deepEqual([reasons, positions], [[], []]);
+});

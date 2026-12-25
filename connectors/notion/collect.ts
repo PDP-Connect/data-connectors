@@ -562,7 +562,9 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 			(a, b) => Number(delivered.has(a.id)) - Number(delivered.has(b.id)),
 		);
 	const visited = new Set<string>();
-	let sent = 0;
+	// Rows the next sync need not read again. Without one it would start at the
+	// same place, so there is nothing to go on from.
+	let settled = 0;
 	let latest = prior;
 	const validEditTimes: string[] = [];
 	let earliestRejected: string | undefined;
@@ -684,7 +686,10 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 					nextDelivered.set(item.id, stamp);
 					continue;
 				}
-				if (selected && stamp) nextDelivered.set(item.id, stamp);
+				if (selected && stamp) {
+					nextDelivered.set(item.id, stamp);
+					settled += 1;
+				}
 			} else if (
 				item.last_edited_time &&
 				(!earliestRejected || item.last_edited_time < earliestRejected)
@@ -692,10 +697,9 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				earliestRejected = item.last_edited_time;
 			}
 			await emitRecord(streamName, record);
-			if (selected) sent += 1;
 		}
 	} catch (error) {
-		if (!isRateLimit(error) || sent === 0) throw error;
+		if (!isRateLimit(error) || settled === 0) throw error;
 		// What this sync did not get to stays as an earlier one left it.
 		for (const [id, stamp] of delivered) {
 			if (!visited.has(id)) nextDelivered.set(id, stamp);

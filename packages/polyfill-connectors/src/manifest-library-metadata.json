@@ -689,8 +689,8 @@
 		"manifest": {
 			"connector_key": "notion",
 			"reason_display_messages": {
-				"notion_rate_limited": "Notion asked us to slow down, so part of your workspace is still to be read. The next sync tries again.",
-				"notion_rate_limit_deferred": "Notion asked us to slow down, so part of your workspace is still to be read. The next sync continues.",
+				"notion_rate_limited": "Notion asked us to slow down, so the next sync tries again to read your workspace.",
+				"notion_rate_limit_deferred": "Notion asked us to slow down, so the next sync reads the rest of your workspace.",
 				"notion_database_columns_unproven": "The columns of one Notion database could not be read in full, so the columns saved before stay and the next sync tries again."
 			}
 		}
