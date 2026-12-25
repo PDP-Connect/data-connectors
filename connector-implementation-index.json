@@ -6696,7 +6696,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.48",
+				"version": "0.3.51",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7796,7 +7796,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.34",
+				"version": "0.3.38",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",

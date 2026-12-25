@@ -175,6 +175,12 @@ test("a history too long for one run is finished by the next, with nothing sent 
 			["function_calls", "run_cap_deferred", hint],
 		],
 	);
+	for (const { continuation } of first.skips) {
+		assert.deepEqual(
+			[continuation?.boundary, continuation?.considered, continuation?.covered],
+			["session_files", 1, 1],
+		);
+	}
 	// A collector saves the position only of a run that succeeded, and the
 	// position may name only what was sent.
 	assert.equal(first.status, "succeeded");
@@ -483,7 +489,7 @@ test("a forked session keeps its copy of a call apart from the original", async 
 	);
 });
 
-test("a fork without a mark for the copied part keeps all its calls apart", async () => {
+test("a fork that does not tell which calls are its own keeps all apart", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
 	await session(home, PARENT, {}, [call("call_done"), answer("call_done")]);
 	await session(home, FORK, { forked_from_id: PARENT }, [
@@ -543,6 +549,185 @@ test("a fork that only points to its history has no copied calls", async () => {
 		answer("call_own"),
 	]);
 	assert.deepEqual([...rows(await collect(home)).keys()], ["call_own"]);
+});
+
+/** An ID that begins with its time, as Codex gives sessions and turns. */
+const idAt = (time: string, end: number) => {
+	const ms = Date.parse(time).toString(16).padStart(12, "0");
+	return `${ms.slice(0, 8)}-${ms.slice(8)}-7000-8000-${String(end).padStart(12, "0")}`;
+};
+const ORIGINAL = idAt("2026-10-15T10:00:00Z", 1);
+const COPY = idAt("2026-10-15T12:00:00Z", 2);
+const COPY_OF_COPY = idAt("2026-10-15T14:00:00Z", 3);
+const callIn = (turn: string, id: string) =>
+	call(id, { internal_chat_message_metadata_passthrough: { turn_id: turn } });
+const EARLY_TURN = idAt("2026-10-15T11:59:59.900Z", 11);
+const OWN_TURN = idAt("2026-10-15T12:00:00.100Z", 12);
+const LAST_TURN = idAt("2026-10-15T14:00:09Z", 13);
+/** A turn ID without a time; Codex has a few of these. */
+const TIMELESS_TURN = "0b8f2a52-6f0c-4b0e-9d57-3f1f5e0c7a11";
+
+const COPIED = [callIn(EARLY_TURN, "call_early"), answer("call_early")];
+/** Asks the same as the first session did, but is another call. */
+const OWN = [
+	{ ...callIn(OWN_TURN, "call_own"), input: "run call_early" },
+	answer("call_own", "did call_early"),
+];
+const FORKED = { forked_from_id: ORIGINAL };
+const EARLY_ROWS = [["call_early", `${ORIGINAL} exec did call_early`]] as const;
+const COPY_ROWS = [
+	[`${COPY}:call_early`, `${COPY} exec did call_early`],
+	["call_own", `${COPY} exec did call_early`],
+] as const;
+
+test("a copied session without a stated start keeps the old keys of its own calls", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	await session(home, ORIGINAL, {}, COPIED);
+	await session(home, COPY, FORKED, [...COPIED, ...OWN]);
+	const first = await collect(home);
+	assert.equal(first.calls.length, 3);
+	assert.deepEqual(rows(first), new Map([...EARLY_ROWS, ...COPY_ROWS]));
+
+	// 0.3.31 and older stored the same calls under `call_own` and `call_early`.
+	const old = structuredClone(first.state);
+	for (const cursor of Object.values(old.file_cursors)) {
+		delete cursor.calls_complete;
+		delete cursor.messages_complete;
+		delete cursor.forked_from_id;
+	}
+	assert.deepEqual(rows(await collect(home, old)), rows(first));
+});
+
+test("such a copied session gets the same keys when it is read in parts", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const [early, earlyAnswer] = COPIED;
+	const [own, ownAnswer] = OWN;
+	const copy = await session(home, COPY, FORKED, [early]);
+	const first = await collect(home);
+	await appendFile(copy, line("response_item", earlyAnswer));
+	await appendFile(copy, line("response_item", own));
+	const second = await collect(home, first.state);
+	await appendFile(copy, line("response_item", ownAnswer));
+	const third = await collect(home, second.state);
+	assert.deepEqual(rows(first, second, third), new Map(COPY_ROWS));
+	assert.deepEqual(rows(await collect(home)), new Map(COPY_ROWS));
+});
+
+test("the keys of a copied session do not depend on the original's file", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	await session(home, COPY, FORKED, [...COPIED, ...OWN]);
+	const alone = await collect(home);
+	assert.deepEqual(rows(alone), new Map(COPY_ROWS));
+
+	await session(home, ORIGINAL, {}, COPIED);
+	const back = await collect(home, alone.state);
+	assert.deepEqual(rows(back), new Map(EARLY_ROWS));
+});
+
+test("a call that 0.3.34 stored twice gets no third row", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const items = [...COPIED, ...OWN, callIn(OWN_TURN, "call_open")];
+	const copy = await session(home, COPY, FORKED, items);
+	const { state } = await collect(home);
+	const cursor = state.file_cursors[COPY];
+	assert.ok(cursor);
+	const open = cursor.open_calls as Record<string, { id: string }>;
+	assert.ok(open.call_open);
+	open.call_open.id = `${COPY}:call_open`;
+	const unchanged = await collect(home, state);
+	assert.deepEqual(unchanged.records, []);
+
+	// An open call keeps the key it was sent with; a new one gets the plain key.
+	await appendFile(copy, line("response_item", answer("call_open")));
+	const added = callIn(OWN_TURN, "call_added");
+	await appendFile(copy, line("response_item", added));
+	assert.deepEqual(
+		rows(await collect(home, unchanged.state)),
+		new Map([
+			[`${COPY}:call_open`, `${COPY} exec did call_open`],
+			["call_added", `${COPY} exec null`],
+		]),
+	);
+});
+
+test("a copy of a copy keeps all that it copied apart", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const last = callIn(LAST_TURN, "call_last");
+	await session(home, COPY_OF_COPY, { forked_from_id: COPY }, [
+		...COPIED,
+		...OWN,
+		last,
+	]);
+	assert.deepEqual(
+		[...rows(await collect(home)).keys()],
+		[`${COPY_OF_COPY}:call_early`, `${COPY_OF_COPY}:call_own`, "call_last"],
+	);
+});
+
+test("a stated start decides alone what is copied", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const stated = { ...FORKED, subagent_history_start_ordinal: 3 };
+	await session(home, COPY, stated, [
+		callIn(OWN_TURN, "call_before"),
+		answer("call_before"),
+		callIn(EARLY_TURN, "call_after"),
+	]);
+	assert.deepEqual(
+		[...rows(await collect(home)).keys()],
+		[`${COPY}:call_before`, "call_after"],
+	);
+});
+
+/** A copy without a stated start, and when each of its calls was written. */
+async function copyWritten(home: string, ...calls: [string, unknown][]) {
+	const copy = await session(home, COPY, FORKED, []);
+	const lines = calls.map(([timestamp, payload]) =>
+		JSON.stringify({ type: "response_item", timestamp, payload }),
+	);
+	await appendFile(copy, `${lines.join("\n")}\n`);
+}
+
+test("a copied call stays apart when the clock was set back before the copy", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	// By its ID the copied turn began after the copy was made.
+	const copied = callIn(idAt("2026-10-15T13:00:00Z", 14), "call_early");
+	await session(home, ORIGINAL, {}, [copied]);
+	await copyWritten(home, ["2026-10-15T12:00:01.000Z", copied]);
+	assert.deepEqual(
+		rows(await collect(home)),
+		new Map([
+			["call_early", `${ORIGINAL} exec null`],
+			[`${COPY}:call_early`, `${COPY} exec null`],
+		]),
+	);
+});
+
+// Such a call can be the copy's own, which then is stored twice after an update
+// from an old version. But nothing proves it, and a late copied line looks alike.
+test("a call whose turn tells no time counts as copied, however late it was written", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const timeless = (id: string) => callIn(TIMELESS_TURN, id);
+	await session(home, ORIGINAL, {}, [timeless("call_late")]);
+	await copyWritten(
+		home,
+		["2026-10-15T10:30:00.000Z", timeless("call_kept_time")],
+		["2026-10-15T12:00:20.000Z", call("call_no_turn")],
+		["2026-10-15T12:02:00.000Z", timeless("call_late")],
+		["damaged", callIn(OWN_TURN, "call_no_time")],
+	);
+	const keys = [...rows(await collect(home))].map(
+		([key, row]) => [String(key), row] as const,
+	);
+	assert.deepEqual(
+		keys.filter(([, row]) => row.startsWith(ORIGINAL)).map(([key]) => key),
+		["call_late"],
+	);
+	assert.ok(
+		keys.every(
+			([key, row]) => row.startsWith(ORIGINAL) || key.startsWith(`${COPY}:`),
+		),
+	);
+	assert.ok(keys.some(([key]) => key === `${COPY}:call_late`));
 });
 
 const QUERY = { type: "search", query: "weather", queries: ["weather"] };

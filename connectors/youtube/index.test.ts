@@ -665,7 +665,7 @@ test("a clean history budget yield retains a moved place without a plain failure
 	});
 });
 
-test("a budget stop after an unselected history row cannot keep a new place", async (t) => {
+test("a long history with a start date keeps its place, although older rows are not stored", async (t) => {
 	let now = 0;
 	t.mock.method(performance, "now", () => now);
 	const videos = [0, 1].map((i) => ({ ...VIDEO, video_id: `synthetic${i}`,
@@ -681,8 +681,27 @@ test("a budget stop after an unselected history row cannot keep a new place", as
 		reportStreamFailure: async (_stream, message) => { failures.push(message); },
 		progress: async () => undefined,
 	});
-	assert.equal(failures.length, 1);
-	assert.ok(messages.every((m) => m.type !== "STATE" && !m.continuation));
+	assert.deepEqual(failures, []);
+	assert.ok(messages.some((m) => m.type === "STATE"));
+	assert.ok(messages.some((m) => m.continuation));
+});
+
+test("a watch history read to its end with a start date is complete", async () => {
+	const videos = [0, 1].map((i) => ({ ...VIDEO, video_id: `synthetic${i}`,
+		video_url: `https://www.youtube.com/watch?v=synthetic${i}` }));
+	const messages: Record<string, unknown>[] = [];
+	const failures: string[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		isRecordSelected: (_stream, data) => data.video_id === "synthetic0",
+		emitRecord: async () => undefined,
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async (_stream, message) => { failures.push(message); },
+		progress: async () => undefined,
+	});
+	assert.deepEqual(failures, []);
+	assert.ok(messages.some((m) => m.type === "STATE"));
 });
 
 test("history checkpoints an accounted prefix but reports a pending continuation", async () => {

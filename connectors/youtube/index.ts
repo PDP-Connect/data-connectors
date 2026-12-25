@@ -2396,13 +2396,15 @@ export async function collectYoutubeBrowser(
 					views_text: video.views_text ?? null,
 					description: video.description,
 				};
-				if (!validateRecord("watch_history", record).ok ||
-					ctx.isRecordSelected?.("watch_history", record) === false) {
+				if (!validateRecord("watch_history", record).ok) {
 					refusedHistoryCount += 1;
 					await ctx.emitRecord("watch_history", record);
 					return;
 				}
 				await ctx.emitRecord("watch_history", record);
+				// One outside the owner's choice is read, but not stored and not a
+				// fault: with a start date set, most of a long history is outside.
+				if (ctx.isRecordSelected?.("watch_history", record) === false) return;
 				const fact = coverage.get("watch_history");
 				if (fact) fact.emitted_count += 1;
 			},

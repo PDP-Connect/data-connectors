@@ -113,6 +113,7 @@ import {
 	openInventoryFingerprintCursor,
 	reportLocalInventory,
 } from "../../packages/polyfill-connectors/src/local-source-inventory.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { CodexArtifactLedger } from "./artifact-ledger.ts";
 import {
 	buildPromptRecord,
@@ -1210,12 +1211,35 @@ function lineKey(state: RolloutParseState): string {
 	return `${sessionId}${own ? `:${own}` : ""}:${lineCount}`;
 }
 
-/** Whether this line of a forked session is a copy of the original's history. */
-function isCopiedLine(state: RolloutParseState, ordinal?: number): boolean {
+/** When a session or a turn began: Codex gives them IDs that start with it. */
+function idTime(id: string | null | undefined): number | null {
+	const hex = /^([0-9a-f]{8})-([0-9a-f]{4})-7/.exec(id ?? "");
+	return hex ? Number.parseInt(`${hex[1]}${hex[2]}`, 16) : null;
+}
+
+/** Copied lines are written when the fork is made, well within this time. */
+const COPY_WRITTEN_WITHIN_MS = 5000;
+
+/** Whether this call of a forked session is a copy from the original. If the
+ *  fork does not say where its own part starts, a call is its own only if its
+ *  turn began no earlier than the fork and its line was written after the copied
+ *  ones. Without that proof it is a copy: one taken for the fork's own would take
+ *  the place of the original call, the other mistake only stores a call twice. */
+function isCopiedCall(
+	state: RolloutParseState,
+	payload: RolloutPayload,
+	ts: string | null,
+	ordinal: number | undefined,
+): boolean {
 	const meta = state.sessionMeta;
 	if (!meta?.forked_from_id || meta.history_base) return false;
 	const firstOwn = meta.subagent_history_start_ordinal ?? null;
-	return firstOwn === null || ordinal === undefined || ordinal < firstOwn;
+	if (firstOwn !== null) return ordinal === undefined || ordinal < firstOwn;
+	const turn = payload.internal_chat_message_metadata_passthrough?.turn_id;
+	const forkedAt = idTime(state.sessionId);
+	const turnAt = idTime(turn);
+	if (forkedAt === null || turnAt === null || turnAt < forkedAt) return true;
+	return !(Date.parse(ts ?? "") > forkedAt + COPY_WRITTEN_WITHIN_MS);
 }
 
 function emitMessageRecord(
@@ -1297,7 +1321,9 @@ function registerFunctionCall(
 	// A fork's copy must not take the place of the original call.
 	const id =
 		sentId ??
-		(isCopiedLine(state, ordinal) ? `${sessionId}:${callId}` : callId);
+		(isCopiedCall(state, payload, ts, ordinal)
+			? `${sessionId}:${callId}`
+			: callId);
 	if (payload.call_id) {
 		state.openCalls.set(callId, { id, offset: state.lineOffset });
 		if (sentId === undefined) state.sentOpenCalls.delete(callId);
@@ -3070,7 +3096,7 @@ export async function scanRollouts(
 	}
 	addUpSessionFiles(args);
 	if (postponedFiles > 0) {
-		await reportPostponedRollouts(args.requested, postponedFiles);
+		await reportPostponedRollouts(args.requested, postponedFiles, settled.size);
 	}
 	connectorDiagnostic("codex", "rollout_scan_summary", {
 		parsed_items: parsedRollouts,
@@ -3125,16 +3151,22 @@ async function reportRolloutSourceGap(
 async function reportPostponedRollouts(
 	requested: Map<string, StreamScope>,
 	sessions: number,
+	/** Session files read so far, by this run or an earlier one. */
+	readFiles: number,
 ): Promise<void> {
 	for (const stream of ["sessions", "messages", "function_calls"] as const) {
 		if (!requested.has(stream)) continue;
-		emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "run_cap_deferred",
-			message: `Your Codex history is too long for one sync. The next syncs read the other ${sessions} sessions.`,
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
+		emit(
+			moreToCome({
+				stream,
+				reason: "run_cap_deferred",
+				message: `Your Codex history is too long for one sync. The next syncs read the other ${sessions} sessions.`,
+				boundary: "session_files",
+				// A postponed file keeps its earlier position in the STATE.
+				positionSaved: true,
+				read: readFiles,
+			}),
+		);
 	}
 	await waitForEmitDrain();
 }
