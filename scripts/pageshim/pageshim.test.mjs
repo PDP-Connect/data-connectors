@@ -3475,6 +3475,7 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 			"x.posts",
 		]);
 		assert.deepEqual(r.states["x.bookmarks"], {
+			owner_id: "1900000000000000001",
 			head_ids: ["1990000000000000401", "1950000000000000402"],
 			requested_since: null,
 			requested_until: null,
