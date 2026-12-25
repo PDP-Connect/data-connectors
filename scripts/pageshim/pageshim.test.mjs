@@ -3697,7 +3697,7 @@ test("discord_browser: the session token never crosses the bridge", {
 	const guilds = run.result["discord.servers"].records.map((r) => r.id);
 	const owner = run.result["discord.profile"].records[0].id;
 	const search = (id) =>
-		`GET /guilds/${id}/messages/search?author_id=${owner}&sort_by=timestamp&sort_order=desc&offset=0`;
+		`GET /guilds/${id}/messages/search?author_id=${owner}&sort_by=timestamp&sort_order=desc&include_nsfw=true&offset=0`;
 	assert.deepEqual(apiRequests.filter((r) => !clientOwn.test(r)), [
 		"GET /users/@me",
 		"GET /users/@me/guilds",
@@ -3743,8 +3743,97 @@ test("discord_browser: saved STATE stops each server at the collected messages",
 	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
 	assertCleanRun(second);
 	assert.deepEqual(second.result.errors, []);
-	assert.equal(second.result["discord.messages"], undefined);
+	// Recent messages are read again for edits; the position does not move.
+	assert.deepEqual(
+		second.result["discord.messages"].records.map((r) => r.id),
+		first.result["discord.messages"].records.map((r) => r.id),
+	);
+	assert.deepEqual(second.states["discord.messages"].servers, cursor.servers);
 	assert.equal(second.result["discord.profile"].records.length, 1);
+});
+
+test("discord_browser: a run that stops at its server limit resumes from the saved queue on PageShim", {
+	timeout: 180_000,
+}, async () => {
+	const { pageshimCase: c, apiRequests, configure, reset } = await import(
+		"./fixtures/discord_browser.mjs"
+	);
+	reset();
+	// Two fixture servers and 28 more: five more than one run searches (25).
+	configure({ extraGuilds: 28 });
+	try {
+		const built = await buildPageshim({
+			connector: "discord_browser",
+			outfile: join(out, "discord_browser-resume.js"),
+		});
+		let runNumber = 0;
+		const run = (initialState) => {
+			apiRequests.length = 0;
+			return runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				scopes: c.scopes,
+				initialState,
+				timerScale: 0.01,
+				gotoDelayMs: 100,
+				resultStreaming: true,
+				resultSpoolDirectory: join(out, `discord_browser-resume-${++runNumber}`),
+			});
+		};
+		const searched = () =>
+			apiRequests
+				.map((line) => /^GET \/guilds\/(\d+)\/messages\/search/.exec(line)?.[1])
+				.filter(Boolean)
+				.filter((id, index, all) => all.indexOf(id) === index);
+		const first = await run(undefined);
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		const firstSearched = searched();
+		assert.equal(firstSearched.length, 25);
+		const messagesError = first.streamDone.errors.find((e) => e.scope === "discord.messages");
+		assert.equal(messagesError?.code, "discord_run_limit_deferred");
+		assert.deepEqual(messagesError.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		const cursor = first.states["discord.messages"];
+		assert.ok(cursor, "the limit stop must keep the server queue on the phone host");
+		assert.equal(cursor.queue.length, 30);
+		const second = await run(first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		const secondSearched = searched();
+		assert.deepEqual(
+			secondSearched.slice(0, 5),
+			cursor.queue.filter((id) => !firstSearched.includes(id)),
+			"run 2 must start with the servers run 1 never reached",
+		);
+		assert.ok(
+			secondSearched.slice(0, 5).every((id) => !firstSearched.includes(id)),
+			"run 2 must not search run 1's servers first",
+		);
+		const after = second.states["discord.messages"];
+		assert.ok(after, "run 2 saves the queue it advanced");
+		assert.notDeepEqual(after.queue, cursor.queue);
+		assert.equal(Object.keys(after.servers).length, 30, "the two initial runs must establish every server cursor");
+
+		// A later sync is still partial if a *previously* covered server is skipped now.
+		const changedServer = after.queue.at(-1);
+		assert.ok(changedServer);
+		configure({ newMessageGuild: changedServer });
+		const third = await run(second.states);
+		assert.deepEqual(third.ret, { ok: true }, third.log.slice(-20).join("\n"));
+		const thirdSearched = searched();
+		assert.equal(thirdSearched.length, 25);
+		assert.equal(thirdSearched.includes(changedServer), false);
+		const deferred = third.streamDone.errors.find((e) => e.scope === "discord.messages");
+		assert.equal(deferred?.code, "discord_run_limit_deferred");
+		assert.deepEqual(deferred.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		const deferredCursor = third.states["discord.messages"];
+		assert.ok(deferredCursor);
+		assert.deepEqual(deferredCursor.servers[changedServer], after.servers[changedServer]);
+		const fourth = await run(third.states);
+		assert.deepEqual(fourth.ret, { ok: true }, fourth.log.slice(-20).join("\n"));
+		assert.ok(searched().slice(0, 5).includes(changedServer));
+		assert.notDeepEqual(fourth.states["discord.messages"]?.servers[changedServer], after.servers[changedServer]);
+	} finally {
+		reset();
+	}
 });
 
 test("discord_browser: an idle client ends the run with nothing read", {
