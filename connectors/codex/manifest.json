@@ -77,7 +77,8 @@
 			},
 			"display": {
 				"label": "Your Codex CLI sessions",
-				"detail": "Title, working directory, git commit/branch, model provider, CLI version, approval mode, sandbox policy, token usage, and counts."
+				"detail": "Title, working directory, git commit/branch, model provider, CLI version, approval mode, sandbox policy, token usage, and counts.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -193,7 +194,8 @@
 			},
 			"display": {
 				"label": "Your Codex messages",
-				"detail": "Role (user/assistant), text content, timestamp, session reference. Reasoning traces are referenced but content is encrypted and not stored."
+				"detail": "Role (user/assistant), text content, timestamp, session reference. Reasoning traces are referenced but content is encrypted and not stored.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -207,7 +209,12 @@
 					},
 					"role": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"x_pdpp_actor_values": {
+							"self": ["user"],
+							"service": ["assistant"],
+							"step": ["developer"]
+						}
 					},
 					"type": {
 						"type": ["string", "null"]
@@ -266,7 +273,8 @@
 			},
 			"display": {
 				"label": "Codex tool calls",
-				"detail": "Tool name, arguments, call_id, and output preview. Includes shell commands Codex ran and their results."
+				"detail": "Tool name, arguments, call_id, and output preview. Includes shell commands Codex ran and their results.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -340,7 +348,8 @@
 			},
 			"display": {
 				"label": "Your Codex approval rules",
-				"detail": "Each rule line (e.g. prefix_rule / decision=allow) from your .rules files, with ruleset and position."
+				"detail": "Each rule line (e.g. prefix_rule / decision=allow) from your .rules files, with ruleset and position.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -396,7 +405,8 @@
 			},
 			"display": {
 				"label": "Your Codex prompts",
-				"detail": "Name, description, body, and source path for each prompt template."
+				"detail": "Name, description, body, and source path for each prompt template.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -453,7 +463,8 @@
 			},
 			"display": {
 				"label": "Your Codex skills",
-				"detail": "Name, description, body, and source path for each skill."
+				"detail": "Name, description, body, and source path for each skill.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -561,7 +572,10 @@
 			"required": false,
 			"coverage_policy": "inventory_only",
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "device_heartbeat"
+			"freshness_strategy": "device_heartbeat",
+			"display": {
+				"feed_role": "account"
+			}
 		},
 		{
 			"name": "session_index",
@@ -622,7 +636,10 @@
 			"required": false,
 			"coverage_policy": "inventory_only",
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "device_heartbeat"
+			"freshness_strategy": "device_heartbeat",
+			"display": {
+				"feed_role": "account"
+			}
 		},
 		{
 			"name": "shell_snapshots",
@@ -683,7 +700,10 @@
 			"required": false,
 			"coverage_policy": "inventory_only",
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "device_heartbeat"
+			"freshness_strategy": "device_heartbeat",
+			"display": {
+				"feed_role": "account"
+			}
 		},
 		{
 			"name": "config_inventory",
@@ -744,7 +764,10 @@
 			"required": false,
 			"coverage_policy": "inventory_only",
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "device_heartbeat"
+			"freshness_strategy": "device_heartbeat",
+			"display": {
+				"feed_role": "account"
+			}
 		},
 		{
 			"name": "cache_inventory",
@@ -805,7 +828,10 @@
 			"required": false,
 			"coverage_policy": "inventory_only",
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "device_heartbeat"
+			"freshness_strategy": "device_heartbeat",
+			"display": {
+				"feed_role": "account"
+			}
 		}
 	],
 	"profiles": [

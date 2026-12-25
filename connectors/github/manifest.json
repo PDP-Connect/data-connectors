@@ -78,7 +78,8 @@
 			"compaction_class_note": "follower/repo/gist counts are point-in-time samples carried on this record; retained history is never compactable.",
 			"display": {
 				"label": "Your GitHub profile",
-				"detail": "Username, display name, bio, email if public, company, location, blog, twitter_username, avatar, created_at and updated_at, achievement badges. Follower/following/repo counts are in user_stats."
+				"detail": "Username, display name, bio, email if public, company, location, blog, twitter_username, avatar, created_at and updated_at, achievement badges. Follower/following/repo counts are in user_stats.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -195,7 +196,8 @@
 			"description": "Sampled metrics for the authenticated user, keyed by {user_id}:{YYYY-MM-DD}. One record per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of follower/following/repo counts without creating false entity-version churn on the user stream.",
 			"display": {
 				"label": "Your GitHub profile metrics (daily)",
-				"detail": "Daily snapshot of public_repos, public_gists, followers, following counts. Each record covers one calendar day."
+				"detail": "Daily snapshot of public_repos, public_gists, followers, following counts. Each record covers one calendar day.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -250,14 +252,17 @@
 				}
 			},
 			"coverage_strategy": "singleton_presence",
-			"freshness_strategy": "scheduled_window"
+			"freshness_strategy": "scheduled_window",
+			"required": true,
+			"singular_label": "Your daily GitHub profile snapshot"
 		},
 		{
 			"name": "repositories",
 			"description": "Repositories owned or contributed to by the user.",
 			"display": {
 				"label": "Your repositories",
-				"detail": "Full repo metadata: name, description, languages, topics, stars, forks, open issues, default branch, visibility, fork/archive status, created/updated/pushed timestamps."
+				"detail": "Full repo metadata: name, description, languages, topics, stars, forks, open issues, default branch, visibility, fork/archive status, created/updated/pushed timestamps.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -386,7 +391,8 @@
 			"description": "Repositories the user has starred, with starred_at timestamp.",
 			"display": {
 				"label": "Your starred repositories",
-				"detail": "Full repo metadata for every star you've given, plus the time you starred it."
+				"detail": "Full repo metadata for every star you've given, plus the time you starred it.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -450,7 +456,8 @@
 			"description": "Issues and pull requests across all repos the user has access to, authored by or assigned to them. GitHub's /issues endpoint returns both issues and PRs; the is_pull_request flag lets downstream consumers split them.",
 			"display": {
 				"label": "Your issues and PRs",
-				"detail": "Issue/PR number, title, body, labels, assignees, milestone, reactions, comment count, repository, state, timestamps, and a flag indicating which are pull requests."
+				"detail": "Issue/PR number, title, body, labels, assignees, milestone, reactions, comment count, repository, state, timestamps, and a flag indicating which are pull requests.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -571,14 +578,17 @@
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
-			"freshness_strategy": "scheduled_window"
+			"freshness_strategy": "scheduled_window",
+			"required": true,
+			"singular_label": "Your issue or PR"
 		},
 		{
 			"name": "pull_requests",
 			"description": "Pull requests authored by the user, with PR-specific detail (merge state, diff stats, base/head refs, reviewers). Sourced via the GitHub search API (type:pr author:<you>); PRs the user only reviewed are NOT included — that requires a follow-up reviewer: query.",
 			"display": {
 				"label": "Your pull requests",
-				"detail": "PRs you authored, including merge timestamp and committer, additions/deletions, changed files count, base and head refs, requested reviewers, and review-comment counts."
+				"detail": "PRs you authored, including merge timestamp and committer, additions/deletions, changed files count, base and head refs, requested reviewers, and review-comment counts.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -743,7 +753,8 @@
 			"description": "Gists the user has created (public and secret).",
 			"display": {
 				"label": "Your gists",
-				"detail": "Gist description, visibility, URL, up to 10 files per gist with filename/language/size/raw URL, comment count, created/updated timestamps."
+				"detail": "Gist description, visibility, URL, up to 10 files per gist with filename/language/size/raw URL, comment count, created/updated timestamps.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -840,7 +851,8 @@
 			"description": "The authenticated user's public activity (pushes, PRs, issues, stars, releases, and similar). GitHub.com's public events timeline returns at most 300 events from the past 30 days; older history is not available from GitHub to any caller and is not a gap in this connector.",
 			"display": {
 				"label": "Your recent activity",
-				"detail": "Event type, timestamp, and repository for each public activity event, limited to at most 300 events from the past 30 days."
+				"detail": "Event type, timestamp, and repository for each public activity event, limited to at most 300 events from the past 30 days.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -898,7 +910,8 @@
 			"description": "Daily contribution counts from the authenticated user's contribution graph, one record per calendar day (UTC), collected via the GitHub GraphQL contributionsCollection.",
 			"display": {
 				"label": "Your contribution history",
-				"detail": "One record per day with the total contribution count for that day, keyed by user and date."
+				"detail": "One record per day with the total contribution count for that day, keyed by user and date.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -949,7 +962,8 @@
 			"description": "The authenticated user's curated pinned-repository list (GraphQL user.pinnedItems, Repository nodes only; GitHub caps this at 6). Fully re-fetched each run to reflect current curation; there is no upstream cursor for a pin list.",
 			"display": {
 				"label": "Your pinned repositories",
-				"detail": "Repository full name, description, URL, languages, star/fork counts, and the user's chosen display position."
+				"detail": "Repository full name, description, URL, languages, star/fork counts, and the user's chosen display position.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -1019,7 +1033,8 @@
 			"description": "GitHub organizations the authenticated user is a member of (GET /user/orgs, requires the read:org scope). Fully re-fetched each run to reflect current membership.",
 			"display": {
 				"label": "Your organization memberships",
-				"detail": "Organization login, description, and avatar URL."
+				"detail": "Organization login, description, and avatar URL.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {

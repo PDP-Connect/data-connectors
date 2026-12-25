@@ -70,7 +70,8 @@
 			},
 			"display": {
 				"label": "Your Claude Code sessions",
-				"detail": "Session start time, duration, project directory, git branch, Claude Code version, total message count."
+				"detail": "Session start time, duration, project directory, git branch, Claude Code version, total message count.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -174,7 +175,8 @@
 			},
 			"display": {
 				"label": "Your Claude Code messages",
-				"detail": "Role (user/assistant), text content, timestamp, parent message (for threading), session reference, subagent id when the message came from a sidechain run."
+				"detail": "Role (user/assistant), text content, timestamp, parent message (for threading), session reference, subagent id when the message came from a sidechain run.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -191,7 +193,11 @@
 					},
 					"role": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"x_pdpp_actor_values": {
+							"self": ["user"],
+							"service": ["assistant"]
+						}
 					},
 					"type": {
 						"type": ["string", "null"]
@@ -281,7 +287,8 @@
 			},
 			"display": {
 				"label": "Claude Code events",
-				"detail": "System events attached to sessions: tool calls, hook outputs, file-history snapshots, permission-mode changes, and persisted tool-result files."
+				"detail": "System events attached to sessions: tool calls, hook outputs, file-history snapshots, permission-mode changes, and persisted tool-result files.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -326,10 +333,18 @@
 					"blob_ref": {
 						"type": ["object", "null"],
 						"properties": {
-							"blob_id": { "type": "string" },
-							"mime_type": { "type": "string" },
-							"size_bytes": { "type": "integer" },
-							"sha256": { "type": "string" }
+							"blob_id": {
+								"type": "string"
+							},
+							"mime_type": {
+								"type": "string"
+							},
+							"size_bytes": {
+								"type": "integer"
+							},
+							"sha256": {
+								"type": "string"
+							}
 						},
 						"required": ["blob_id", "mime_type", "size_bytes", "sha256"],
 						"additionalProperties": true
@@ -386,7 +401,8 @@
 			},
 			"display": {
 				"label": "Your Claude Code skills",
-				"detail": "Skill name, description, full SKILL.md body, frontmatter, and on-disk path."
+				"detail": "Skill name, description, full SKILL.md body, frontmatter, and on-disk path.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -450,7 +466,8 @@
 			},
 			"display": {
 				"label": "Your Claude Code memory notes",
-				"detail": "Project path, note path, name, description, body, frontmatter, and on-disk path."
+				"detail": "Project path, note path, name, description, body, frontmatter, and on-disk path.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -523,7 +540,8 @@
 			},
 			"display": {
 				"label": "Your custom slash commands",
-				"detail": "Command name, description, full command body, frontmatter, and on-disk path."
+				"detail": "Command name, description, full command body, frontmatter, and on-disk path.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -585,7 +603,8 @@
 			},
 			"display": {
 				"label": "Your Claude Code usage",
-				"detail": "Total sessions and messages, per-model token and cost totals, daily activity, hour-of-day distribution, and your longest session."
+				"detail": "Total sessions and messages, per-model token and cost totals, daily activity, hour-of-day distribution, and your longest session.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -622,15 +641,33 @@
 						"items": {
 							"type": "object",
 							"properties": {
-								"model": { "type": "string" },
-								"input_tokens": { "type": "integer" },
-								"output_tokens": { "type": "integer" },
-								"cache_read_input_tokens": { "type": "integer" },
-								"cache_creation_input_tokens": { "type": "integer" },
-								"web_search_requests": { "type": "integer" },
-								"cost_usd_cents": { "type": "integer" },
-								"context_window": { "type": ["integer", "null"] },
-								"max_output_tokens": { "type": ["integer", "null"] }
+								"model": {
+									"type": "string"
+								},
+								"input_tokens": {
+									"type": "integer"
+								},
+								"output_tokens": {
+									"type": "integer"
+								},
+								"cache_read_input_tokens": {
+									"type": "integer"
+								},
+								"cache_creation_input_tokens": {
+									"type": "integer"
+								},
+								"web_search_requests": {
+									"type": "integer"
+								},
+								"cost_usd_cents": {
+									"type": "integer"
+								},
+								"context_window": {
+									"type": ["integer", "null"]
+								},
+								"max_output_tokens": {
+									"type": ["integer", "null"]
+								}
 							}
 						}
 					},
@@ -639,10 +676,19 @@
 						"items": {
 							"type": "object",
 							"properties": {
-								"date": { "type": "string", "format": "date" },
-								"message_count": { "type": "integer" },
-								"session_count": { "type": "integer" },
-								"tool_call_count": { "type": "integer" }
+								"date": {
+									"type": "string",
+									"format": "date"
+								},
+								"message_count": {
+									"type": "integer"
+								},
+								"session_count": {
+									"type": "integer"
+								},
+								"tool_call_count": {
+									"type": "integer"
+								}
 							}
 						}
 					},
@@ -651,8 +697,13 @@
 						"items": {
 							"type": "object",
 							"properties": {
-								"date": { "type": "string", "format": "date" },
-								"tokens_by_model": { "type": "object" }
+								"date": {
+									"type": "string",
+									"format": "date"
+								},
+								"tokens_by_model": {
+									"type": "object"
+								}
 							}
 						}
 					},
@@ -662,10 +713,19 @@
 					"longest_session": {
 						"type": ["object", "null"],
 						"properties": {
-							"session_id": { "type": ["string", "null"] },
-							"duration_seconds": { "type": ["integer", "null"] },
-							"message_count": { "type": ["integer", "null"] },
-							"timestamp": { "type": ["string", "null"], "format": "date-time" }
+							"session_id": {
+								"type": ["string", "null"]
+							},
+							"duration_seconds": {
+								"type": ["integer", "null"]
+							},
+							"message_count": {
+								"type": ["integer", "null"]
+							},
+							"timestamp": {
+								"type": ["string", "null"],
+								"format": "date-time"
+							}
 						}
 					},
 					"source": {
@@ -766,7 +826,10 @@
 			"required": false,
 			"coverage_policy": "inventory_only",
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "device_heartbeat"
+			"freshness_strategy": "device_heartbeat",
+			"display": {
+				"feed_role": "account"
+			}
 		},
 		{
 			"name": "cache_inventory",
@@ -827,7 +890,10 @@
 			"required": false,
 			"coverage_policy": "inventory_only",
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "device_heartbeat"
+			"freshness_strategy": "device_heartbeat",
+			"display": {
+				"feed_role": "account"
+			}
 		},
 		{
 			"name": "backup_inventory",
@@ -888,7 +954,10 @@
 			"required": false,
 			"coverage_policy": "inventory_only",
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "device_heartbeat"
+			"freshness_strategy": "device_heartbeat",
+			"display": {
+				"feed_role": "account"
+			}
 		},
 		{
 			"name": "config_inventory",
@@ -949,7 +1018,10 @@
 			"required": false,
 			"coverage_policy": "inventory_only",
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "device_heartbeat"
+			"freshness_strategy": "device_heartbeat",
+			"display": {
+				"feed_role": "account"
+			}
 		}
 	],
 	"profiles": [
@@ -1025,14 +1097,18 @@
 		"properties": {
 			"CLAUDE_CODE_PROJECT_INCLUDE": {
 				"type": "array",
-				"items": { "type": "string" },
+				"items": {
+					"type": "string"
+				},
 				"description": "Substrings of project folder paths to include. A folder is collected if it contains any of these. Empty list means every project folder is eligible.",
 				"default": [],
 				"declared_option_kind": "collection_scope"
 			},
 			"CLAUDE_CODE_PROJECT_EXCLUDE": {
 				"type": "array",
-				"items": { "type": "string" },
+				"items": {
+					"type": "string"
+				},
 				"description": "Substrings of project folder paths to exclude. A folder is dropped if it contains any of these, even when the include list matched it.",
 				"default": [],
 				"declared_option_kind": "collection_scope"

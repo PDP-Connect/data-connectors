@@ -26,9 +26,7 @@
 		}
 	},
 	"capabilities": {
-		"human_interaction": [
-			"manual_action"
-		],
+		"human_interaction": ["manual_action"],
 		"refresh_policy": {
 			"recommended_mode": "manual",
 			"recommended_interval_seconds": 86400,
@@ -51,7 +49,8 @@
 			"description": "The owner's COROS account: their user id, nickname, region and unit system, how many activities COROS holds, and their current resting, threshold and maximum heart rate. No email address, birthday or body measurements are read.",
 			"display": {
 				"label": "Your COROS profile",
-				"detail": "Nickname, region, units, activity count and current heart-rate thresholds."
+				"detail": "Nickname, region, units, activity count and current heart-rate thresholds.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -62,66 +61,39 @@
 						"description": "COROS's user id."
 					},
 					"nickname": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title",
 						"description": "The owner's COROS nickname."
 					},
 					"region": {
 						"type": "string",
-						"enum": [
-							"us",
-							"cn",
-							"eu",
-							"sg"
-						],
+						"enum": ["us", "cn", "eu", "sg"],
 						"description": "The COROS data region the account lives in."
 					},
 					"unit_system": {
-						"type": [
-							"string",
-							"null"
-						],
-						"enum": [
-							"metric",
-							"imperial",
-							null
-						],
+						"type": ["string", "null"],
+						"enum": ["metric", "imperial", null],
 						"description": "The unit system the owner chose in COROS."
 					},
 					"activity_count": {
-						"type": [
-							"integer",
-							"null"
-						],
+						"type": ["integer", "null"],
 						"minimum": 0,
 						"description": "How many activities COROS holds for the account."
 					},
 					"resting_heart_rate_bpm": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 1,
 						"maximum": 300,
 						"description": "Current resting heart rate, in beats per minute."
 					},
 					"threshold_heart_rate_bpm": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 1,
 						"maximum": 300,
 						"description": "Current lactate threshold heart rate, in beats per minute."
 					},
 					"max_heart_rate_bpm": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 1,
 						"maximum": 300,
 						"description": "Current maximum heart rate, in beats per minute."
@@ -139,9 +111,7 @@
 				],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true
@@ -156,7 +126,8 @@
 			"description": "Activities in the owner's COROS Training Hub activity list: the sport, when each started (UTC) and on which local day, total and active time, distance, calories, average heart rate, COROS training load, ascent and descent, average power and cadence, steps and the device name. Activity names, routes, GPS tracks and laps are not read.",
 			"display": {
 				"label": "Your COROS activities",
-				"detail": "Sport, start time, duration, distance, calories, heart rate and training load for each activity. No names, routes or locations."
+				"detail": "Sport, start time, duration, distance, calories, heart rate and training load for each activity. No names, routes or locations.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -171,10 +142,7 @@
 						"description": "COROS's numeric sport type, such as 100 for Run or 200 for Bike."
 					},
 					"sport": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title",
 						"description": "COROS's name for the sport type, as Training Hub writes it, such as Run, Trail_Run, Bike or Pool_Swim; null for a sport type this connector does not know. COROS's vocabulary, which may grow: show an unrecognised value as it is."
 					},
@@ -185,126 +153,81 @@
 						"description": "When the activity started (RFC 3339, UTC)."
 					},
 					"end_at": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"format": "date-time",
 						"description": "When the activity ended (RFC 3339, UTC); null when COROS gives no end."
 					},
 					"start_date": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"format": "date",
 						"description": "The local calendar day the activity started on, from the activity's own time zone; null when COROS gives neither a zone nor a day."
 					},
 					"utc_offset_minutes": {
-						"type": [
-							"integer",
-							"null"
-						],
+						"type": ["integer", "null"],
 						"minimum": -960,
 						"maximum": 960,
 						"description": "The activity's offset from UTC at its start, in minutes, as the watch recorded it."
 					},
 					"total_time_s": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "Time from start to finish, pauses included, in seconds."
 					},
 					"workout_time_s": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "Active (timer) time, in seconds."
 					},
 					"distance_m": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "Distance, in metres; null for an activity without one."
 					},
 					"calories_kcal": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "Energy expended, in kilocalories."
 					},
 					"average_heart_rate_bpm": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 1,
 						"maximum": 300,
 						"description": "Average heart rate, in beats per minute; null when none was recorded."
 					},
 					"training_load": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "COROS's training load score for the activity."
 					},
 					"ascent_m": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "Total ascent, in metres."
 					},
 					"descent_m": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "Total descent, in metres."
 					},
 					"average_power_w": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"exclusiveMinimum": 0,
 						"exclusiveMaximum": 5000,
 						"description": "Average power, in watts; null when none was recorded."
 					},
 					"average_cadence": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"exclusiveMinimum": 0,
 						"exclusiveMaximum": 1000,
 						"description": "Average cadence as COROS reports it (steps or revolutions per minute, by sport); null when none was recorded."
 					},
 					"steps": {
-						"type": [
-							"integer",
-							"null"
-						],
+						"type": ["integer", "null"],
 						"minimum": 0,
 						"description": "Steps during the activity; null when none were counted."
 					},
 					"device": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"description": "The name of the device that recorded the activity, such as a watch model, or the owner's own name for it."
 					}
 				},
@@ -331,9 +254,7 @@
 				],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"cursor_field": "start_at",
 			"consent_time_field": "start_at",
 			"selection": {
@@ -343,52 +264,17 @@
 			"incremental": true,
 			"query": {
 				"range_filters": {
-					"start_at": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"end_at": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"start_date": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"distance_m": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"total_time_s": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"training_load": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					]
+					"start_at": ["gte", "gt", "lte", "lt"],
+					"end_at": ["gte", "gt", "lte", "lt"],
+					"start_date": ["gte", "gt", "lte", "lt"],
+					"distance_m": ["gte", "gt", "lte", "lt"],
+					"total_time_s": ["gte", "gt", "lte", "lt"],
+					"training_load": ["gte", "gt", "lte", "lt"]
 				},
 				"aggregations": {
 					"count": true,
-					"group_by_time": [
-						"start_at",
-						"start_date"
-					],
-					"group_by": [
-						"sport"
-					]
+					"group_by_time": ["start_at", "start_date"],
+					"group_by": ["sport"]
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
@@ -400,7 +286,8 @@
 			"description": "COROS's training and recovery metrics for each of the owner's days: resting heart rate, overnight heart rate variability and its normal range, the day's training load, acute and chronic load, fatigue and load ratio, VO2max, threshold heart rate and pace, and COROS's stamina level. A day COROS holds nothing for has no record.",
 			"display": {
 				"label": "Your COROS daily metrics",
-				"detail": "Resting heart rate, HRV, training load, fatigue, VO2max and threshold values for each day."
+				"detail": "Resting heart rate, HRV, training load, fatigue, VO2max and threshold values for each day.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -417,119 +304,77 @@
 						"description": "The owner's local calendar day, as COROS dates it."
 					},
 					"resting_heart_rate_bpm": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 1,
 						"maximum": 300,
 						"description": "Resting heart rate for the day, in beats per minute."
 					},
 					"hrv_ms": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"exclusiveMinimum": 0,
 						"exclusiveMaximum": 1000,
 						"description": "Average overnight heart rate variability, in milliseconds; null for a night without a reading."
 					},
 					"hrv_normal_low_ms": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"exclusiveMinimum": 0,
 						"exclusiveMaximum": 1000,
 						"description": "Low end of the owner's normal overnight HRV range, in milliseconds, as COROS sets it."
 					},
 					"hrv_normal_high_ms": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"exclusiveMinimum": 0,
 						"exclusiveMaximum": 1000,
 						"description": "High end of the owner's normal overnight HRV range, in milliseconds, as COROS sets it."
 					},
 					"training_load": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "Training load accumulated over the day, on COROS's scale."
 					},
 					"acute_load": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "COROS's acute (short-term) training load."
 					},
 					"chronic_load": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "COROS's chronic (long-term, base fitness) training load."
 					},
 					"fatigue": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"description": "COROS's fatigue value for the day."
 					},
 					"load_ratio": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "COROS's ratio of acute to chronic training load."
 					},
 					"vo2max": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"exclusiveMinimum": 0,
 						"exclusiveMaximum": 100,
 						"description": "COROS's VO2max estimate, in ml/kg/min."
 					},
 					"threshold_heart_rate_bpm": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 1,
 						"maximum": 300,
 						"description": "Lactate threshold heart rate, in beats per minute."
 					},
 					"threshold_pace_s_per_km": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"exclusiveMinimum": 0,
 						"exclusiveMaximum": 3600,
 						"description": "Lactate threshold pace, in seconds per kilometre."
 					},
 					"stamina_level": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"description": "COROS's stamina level score for the day."
 					},
 					"stamina_level_7d": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"description": "COROS's seven-day stamina level score."
 					}
 				},
@@ -553,9 +398,7 @@
 				],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"cursor_field": "date",
 			"consent_time_field": "date",
 			"selection": {
@@ -565,42 +408,15 @@
 			"incremental": true,
 			"query": {
 				"range_filters": {
-					"date": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"resting_heart_rate_bpm": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"hrv_ms": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"training_load": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"vo2max": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					]
+					"date": ["gte", "gt", "lte", "lt"],
+					"resting_heart_rate_bpm": ["gte", "gt", "lte", "lt"],
+					"hrv_ms": ["gte", "gt", "lte", "lt"],
+					"training_load": ["gte", "gt", "lte", "lt"],
+					"vo2max": ["gte", "gt", "lte", "lt"]
 				},
 				"aggregations": {
 					"count": true,
-					"group_by_time": [
-						"date"
-					]
+					"group_by_time": ["date"]
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
@@ -612,7 +428,8 @@
 			"description": "Workouts on the owner's COROS Training Hub calendar, past and up to four weeks ahead: the day, the workout's name and sport, its planned training load, how much of it was completed and the activity that completed it.",
 			"display": {
 				"label": "Your COROS training calendar",
-				"detail": "Planned workouts by day, with their sport, planned load and completion."
+				"detail": "Planned workouts by day, with their sport, planned load and completion.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -629,48 +446,30 @@
 						"description": "The calendar day the workout is planned for."
 					},
 					"name": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title",
 						"description": "The workout's name, as the owner or their coach wrote it; null when it has none."
 					},
 					"sport_type": {
-						"type": [
-							"integer",
-							"null"
-						],
+						"type": ["integer", "null"],
 						"description": "COROS's numeric sport for the workout: a workout category from 1 (Run) to 9 (Hyrox), or an activity sport type such as 100."
 					},
 					"sport": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"description": "The sport's name as Training Hub's calendar shows it, such as Run, Bike, Swim or Strength; null when unknown. COROS's vocabulary, which may grow: show an unrecognised value as it is."
 					},
 					"planned_training_load": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "The workout's planned training load, on COROS's scale."
 					},
 					"completion_rate": {
-						"type": [
-							"number",
-							"null"
-						],
+						"type": ["number", "null"],
 						"minimum": 0,
 						"description": "How much of the workout was completed, as COROS rates it (1 is fully)."
 					},
 					"completed_activity_id": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"description": "The id of the activity that completed the workout, matching an activities record; null while none has."
 					}
 				},
@@ -686,9 +485,7 @@
 				],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"cursor_field": "date",
 			"consent_time_field": "date",
 			"selection": {
@@ -698,32 +495,16 @@
 			"incremental": true,
 			"query": {
 				"search": {
-					"lexical_fields": [
-						"name"
-					]
+					"lexical_fields": ["name"]
 				},
 				"range_filters": {
-					"date": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					],
-					"planned_training_load": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					]
+					"date": ["gte", "gt", "lte", "lt"],
+					"planned_training_load": ["gte", "gt", "lte", "lt"]
 				},
 				"aggregations": {
 					"count": true,
-					"group_by_time": [
-						"date"
-					],
-					"group_by": [
-						"sport"
-					]
+					"group_by_time": ["date"],
+					"group_by": ["sport"]
 				}
 			},
 			"coverage_strategy": "checkpoint_window",

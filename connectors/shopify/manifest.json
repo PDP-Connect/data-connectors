@@ -46,7 +46,8 @@
 			"description": "Orders placed across merchants via the Shop app.",
 			"display": {
 				"label": "Your Shop app orders",
-				"detail": "Order date, merchant, item titles, totals, and status."
+				"detail": "Order date, merchant, item titles, totals, and status.",
+				"feed_role": "row"
 			},
 			"required": true,
 			"semantics": "mutable_state",

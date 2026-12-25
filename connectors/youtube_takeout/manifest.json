@@ -72,7 +72,8 @@
 			"description": "The owner's YouTube channels, one record per channel, from the Takeout channel export.",
 			"display": {
 				"label": "Your YouTube channel",
-				"detail": "Channel id and title from the Takeout channel export. Handle, join date, and stats are not present in that file and stay null."
+				"detail": "Channel id and title from the Takeout channel export. Handle, join date, and stats are not present in that file and stay null.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -84,25 +85,50 @@
 						"pattern": "\\S",
 						"description": "Google's channel id."
 					},
-					"channel_url": { "type": ["string", "null"], "format": "uri" },
+					"channel_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
 					"title": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
-					"handle": { "type": ["string", "null"] },
-					"email": { "type": ["string", "null"] },
-					"joined_at": { "type": ["string", "null"] },
-					"avatar_url": { "type": ["string", "null"], "format": "uri" },
-					"description": { "type": ["string", "null"] },
-					"country": { "type": ["string", "null"] },
-					"subscriber_count": { "type": ["integer", "null"] },
-					"view_count": { "type": ["integer", "null"] },
-					"video_count": { "type": ["integer", "null"] }
+					"handle": {
+						"type": ["string", "null"]
+					},
+					"email": {
+						"type": ["string", "null"]
+					},
+					"joined_at": {
+						"type": ["string", "null"]
+					},
+					"avatar_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
+					"description": {
+						"type": ["string", "null"]
+					},
+					"country": {
+						"type": ["string", "null"]
+					},
+					"subscriber_count": {
+						"type": ["integer", "null"]
+					},
+					"view_count": {
+						"type": ["integer", "null"]
+					},
+					"video_count": {
+						"type": ["integer", "null"]
+					}
 				},
 				"required": ["id"]
 			},
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": false,
 			"query": {
 				"search": {
@@ -119,30 +145,54 @@
 			"description": "Channels the owner is subscribed to, from the Takeout subscriptions export.",
 			"display": {
 				"label": "Your subscriptions",
-				"detail": "Channel id, URL, and title. Handle, avatar, subscriber count, verification, and notification state are not present in the export file this connector reads and stay null."
+				"detail": "Channel id, URL, and title. Handle, avatar, subscriber count, verification, and notification state are not present in the export file this connector reads and stay null.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"channel_id": { "type": "string" },
+					"id": {
+						"type": "string"
+					},
+					"channel_id": {
+						"type": "string"
+					},
 					"channel_title": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
-					"channel_url": { "type": ["string", "null"], "format": "uri" },
-					"handle": { "type": ["string", "null"] },
-					"avatar_url": { "type": ["string", "null"], "format": "uri" },
-					"subscriber_count": { "type": ["integer", "null"] },
-					"description": { "type": ["string", "null"] },
-					"is_verified": { "type": ["boolean", "null"] },
-					"notifications": { "type": ["boolean", "null"] }
+					"channel_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
+					"handle": {
+						"type": ["string", "null"]
+					},
+					"avatar_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
+					"subscriber_count": {
+						"type": ["integer", "null"]
+					},
+					"description": {
+						"type": ["string", "null"]
+					},
+					"is_verified": {
+						"type": ["boolean", "null"]
+					},
+					"notifications": {
+						"type": ["boolean", "null"]
+					}
 				},
 				"required": ["id", "channel_id"]
 			},
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": false,
 			"query": {
 				"search": {
@@ -159,28 +209,48 @@
 			"description": "Playlists the owner created, from the Takeout playlists index.",
 			"display": {
 				"label": "Your playlists",
-				"detail": "Playlist id, name, and visibility. URL, owner, video count, and view count are not present in the index file this connector reads and stay null."
+				"detail": "Playlist id, name, and visibility. URL, owner, video count, and view count are not present in the index file this connector reads and stay null.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"url": { "type": ["string", "null"], "format": "uri" },
+					"id": {
+						"type": "string"
+					},
+					"url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
 					"title": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
-					"owner": { "type": ["string", "null"] },
-					"owner_url": { "type": ["string", "null"], "format": "uri" },
-					"visibility": { "type": ["string", "null"] },
-					"video_count": { "type": ["integer", "null"] },
-					"view_count": { "type": ["integer", "null"] }
+					"owner": {
+						"type": ["string", "null"]
+					},
+					"owner_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
+					"visibility": {
+						"type": ["string", "null"]
+					},
+					"video_count": {
+						"type": ["integer", "null"]
+					},
+					"view_count": {
+						"type": ["integer", "null"]
+					}
 				},
 				"required": ["id"]
 			},
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": false,
 			"query": {
 				"search": {
@@ -197,32 +267,63 @@
 			"description": "Videos inside the owner's playlists, one record per (playlist, video).",
 			"display": {
 				"label": "Your playlist items",
-				"detail": "Video id and a derived watch URL per playlist entry. Title, channel, duration, and thumbnail are not present in the per-playlist export file this connector reads and stay null."
+				"detail": "Video id and a derived watch URL per playlist entry. Title, channel, duration, and thumbnail are not present in the per-playlist export file this connector reads and stay null.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"playlist_id": { "type": "string" },
-					"video_id": { "type": ["string", "null"] },
-					"video_url": { "type": ["string", "null"], "format": "uri" },
+					"id": {
+						"type": "string"
+					},
+					"playlist_id": {
+						"type": "string"
+					},
+					"video_id": {
+						"type": ["string", "null"]
+					},
+					"video_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
 					"video_title": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
-					"channel_title": { "type": ["string", "null"] },
-					"channel_url": { "type": ["string", "null"], "format": "uri" },
-					"duration_seconds": { "type": ["integer", "null"] },
-					"thumbnail_url": { "type": ["string", "null"], "format": "uri" }
+					"channel_title": {
+						"type": ["string", "null"]
+					},
+					"channel_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
+					"duration_seconds": {
+						"type": ["integer", "null"]
+					},
+					"thumbnail_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					}
 				},
 				"required": ["id", "playlist_id"]
 			},
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": false,
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"relationships": [
+				{
+					"name": "playlist",
+					"stream": "playlists",
+					"foreign_key": "playlist_id",
+					"cardinality": "has_one"
+				}
+			]
 		},
 		{
 			"name": "likes",
@@ -230,28 +331,49 @@
 			"description": "Videos the owner liked, from the Takeout \"Liked videos\" playlist export.",
 			"display": {
 				"label": "Your liked videos",
-				"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null."
+				"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"video_id": { "type": ["string", "null"] },
-					"video_url": { "type": ["string", "null"], "format": "uri" },
+					"id": {
+						"type": "string"
+					},
+					"video_id": {
+						"type": ["string", "null"]
+					},
+					"video_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
 					"video_title": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
-					"channel_title": { "type": ["string", "null"] },
-					"channel_url": { "type": ["string", "null"], "format": "uri" },
-					"duration_seconds": { "type": ["integer", "null"] },
-					"thumbnail_url": { "type": ["string", "null"], "format": "uri" }
+					"channel_title": {
+						"type": ["string", "null"]
+					},
+					"channel_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
+					"duration_seconds": {
+						"type": ["integer", "null"]
+					},
+					"thumbnail_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					}
 				},
 				"required": ["id"]
 			},
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": false,
 			"coverage_strategy": "snapshot_import_receipt",
 			"freshness_strategy": "manual_as_of"
@@ -262,28 +384,49 @@
 			"description": "Videos saved to Watch Later, from the Takeout \"Watch later\" playlist export.",
 			"display": {
 				"label": "Your watch later list",
-				"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null."
+				"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"video_id": { "type": ["string", "null"] },
-					"video_url": { "type": ["string", "null"], "format": "uri" },
+					"id": {
+						"type": "string"
+					},
+					"video_id": {
+						"type": ["string", "null"]
+					},
+					"video_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
 					"video_title": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
-					"channel_title": { "type": ["string", "null"] },
-					"channel_url": { "type": ["string", "null"], "format": "uri" },
-					"duration_seconds": { "type": ["integer", "null"] },
-					"thumbnail_url": { "type": ["string", "null"], "format": "uri" }
+					"channel_title": {
+						"type": ["string", "null"]
+					},
+					"channel_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
+					"duration_seconds": {
+						"type": ["integer", "null"]
+					},
+					"thumbnail_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					}
 				},
 				"required": ["id"]
 			},
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": false,
 			"coverage_strategy": "snapshot_import_receipt",
 			"freshness_strategy": "manual_as_of"
@@ -294,35 +437,55 @@
 			"description": "Videos the owner watched, from the Takeout watch-history.json export.",
 			"display": {
 				"label": "Your watch history",
-				"detail": "Watched timestamp, video id, video URL, title, and channel. View count and description are not present in the Takeout history export and stay null."
+				"detail": "Watched timestamp, video id, video URL, title, and channel. View count and description are not present in the Takeout history export and stay null.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
+					"id": {
+						"type": "string"
+					},
 					"watched_at": {
 						"type": "string",
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
-					"video_id": { "type": ["string", "null"] },
-					"video_url": { "type": ["string", "null"], "format": "uri" },
+					"video_id": {
+						"type": ["string", "null"]
+					},
+					"video_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
 					"video_title": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
-					"channel_title": { "type": ["string", "null"] },
-					"channel_url": { "type": ["string", "null"], "format": "uri" },
-					"view_count": { "type": ["integer", "null"] },
-					"description": { "type": ["string", "null"] }
+					"channel_title": {
+						"type": ["string", "null"]
+					},
+					"channel_url": {
+						"type": ["string", "null"],
+						"format": "uri"
+					},
+					"view_count": {
+						"type": ["integer", "null"]
+					},
+					"description": {
+						"type": ["string", "null"]
+					}
 				},
 				"required": ["id", "watched_at"]
 			},
 			"primary_key": ["id"],
 			"cursor_field": "watched_at",
 			"consent_time_field": "watched_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"search": {

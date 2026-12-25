@@ -60,7 +60,8 @@
 			"description": "The signed-in person's own Facebook profile.",
 			"display": {
 				"label": "Your Facebook profile",
-				"detail": "Name, profile link, and the intro you filled in (bio and the lines you chose to show, such as where you live or work)."
+				"detail": "Name, profile link, and the intro you filled in (bio and the lines you chose to show, such as where you live or work).",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -113,7 +114,8 @@
 			"description": "Posts the person published on their own timeline. Attachments are described by kind and title; media files are not downloaded.",
 			"display": {
 				"label": "Your posts",
-				"detail": "Your own words, the post's context line (such as a share or a profile picture update), the text of a post you shared, time, link, audience, and each attachment's kind and title."
+				"detail": "Your own words, the post's context line (such as a share or a profile picture update), the text of a post you shared, time, link, audience, and each attachment's kind and title.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -202,7 +204,8 @@
 			"description": "The person's Facebook friends.",
 			"display": {
 				"label": "Your friends",
-				"detail": "Each friend's name and profile link."
+				"detail": "Each friend's name and profile link.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -241,7 +244,8 @@
 			"description": "Facebook groups the person joined.",
 			"display": {
 				"label": "Your groups",
-				"detail": "Each group's name and link, and when you joined it if Facebook shows it."
+				"detail": "Each group's name and link, and when you joined it if Facebook shows it.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -287,7 +291,8 @@
 			"description": "Likes and reactions from the person's activity log.",
 			"display": {
 				"label": "Your likes and reactions",
-				"detail": "When you liked or reacted, what Facebook says you reacted to, and the post's link and text."
+				"detail": "When you liked or reacted, what Facebook says you reacted to, and the post's link and text.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -345,7 +350,8 @@
 				}
 			},
 			"coverage_strategy": "full_inventory",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"singular_label": "Your like or reaction"
 		},
 		{
 			"name": "comments",
@@ -353,7 +359,8 @@
 			"description": "Comments from the person's activity log.",
 			"display": {
 				"label": "Your comments",
-				"detail": "When you commented, your comment's text, and the post it was on."
+				"detail": "When you commented, your comment's text, and the post it was on.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {

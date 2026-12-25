@@ -81,7 +81,8 @@
 			},
 			"display": {
 				"label": "Your USAA accounts",
-				"detail": "Your account names, types, last four digits, and whether each account is open or closed."
+				"detail": "Your account names, types, last four digits, and whether each account is open or closed.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -126,7 +127,8 @@
 			"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 			"display": {
 				"label": "Your USAA account balances (daily)",
-				"detail": "A daily record of the balance and available balance for each of your accounts."
+				"detail": "A daily record of the balance and available balance for each of your accounts.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -184,7 +186,9 @@
 				}
 			},
 			"coverage_strategy": "singleton_presence",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"required": true,
+			"singular_label": "Your daily USAA account balance"
 		},
 		{
 			"name": "transactions",
@@ -195,7 +199,8 @@
 			},
 			"display": {
 				"label": "Your USAA transactions",
-				"detail": "The date, amount, payee, category, and running balance for money moving in and out of your accounts."
+				"detail": "The date, amount, payee, category, and running balance for money moving in and out of your accounts.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -330,7 +335,8 @@
 			},
 			"display": {
 				"label": "Your USAA statements",
-				"detail": "Your monthly statements and, when a copy has been downloaded, the saved statement file for each one."
+				"detail": "Your monthly statements and, when a copy has been downloaded, the saved statement file for each one.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -418,7 +424,8 @@
 			},
 			"display": {
 				"label": "Your USAA inbox",
-				"detail": "The subject, date, read or unread status, and a short preview of each message in your USAA inbox, without the full message."
+				"detail": "The subject, date, read or unread status, and a short preview of each message in your USAA inbox, without the full message.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -477,7 +484,8 @@
 			},
 			"display": {
 				"label": "Your credit card billing details",
-				"detail": "For each of your USAA credit cards, its nickname, credit limit, interest rates, and card holder names."
+				"detail": "For each of your USAA credit cards, its nickname, credit limit, interest rates, and card holder names.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -540,7 +548,8 @@
 			"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
 			"display": {
 				"label": "Your credit card balances (daily)",
-				"detail": "A daily record of each credit card's balance, available credit, cash rewards, and payment status."
+				"detail": "A daily record of each credit card's balance, available credit, cash rewards, and payment status.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -622,7 +631,9 @@
 				}
 			},
 			"coverage_strategy": "singleton_presence",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"required": true,
+			"singular_label": "Your daily credit card balance"
 		}
 	],
 	"profiles": [

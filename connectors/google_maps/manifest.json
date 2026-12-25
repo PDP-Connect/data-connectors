@@ -96,7 +96,8 @@
 			"description": "Timestamped Google Maps Timeline location points.",
 			"display": {
 				"label": "Your Google Maps location points",
-				"detail": "Timestamped latitude/longitude observations from Google Maps Timeline exports, including source format and activity hints when available."
+				"detail": "Timestamped latitude/longitude observations from Google Maps Timeline exports, including source format and activity hints when available.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -182,7 +183,8 @@
 			"description": "Google Maps Timeline visits, activities, and path segments.",
 			"display": {
 				"label": "Your Google Maps visits and activities",
-				"detail": "Normalized Timeline visits, activities, and movement segments when the export provides semantic Timeline entries."
+				"detail": "Normalized Timeline visits, activities, and movement segments when the export provides semantic Timeline entries.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -257,7 +259,8 @@
 				}
 			},
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"singular_label": "Your Google Maps visit or activity"
 		}
 	],
 	"reason_display_messages": {

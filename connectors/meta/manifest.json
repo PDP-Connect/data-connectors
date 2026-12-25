@@ -23,7 +23,11 @@
 			},
 			"browser": {
 				"required": true,
-				"features": ["page_navigation", "page_script_evaluation", "page_condition_wait"]
+				"features": [
+					"page_navigation",
+					"page_script_evaluation",
+					"page_condition_wait"
+				]
 			}
 		}
 	},
@@ -53,7 +57,8 @@
 			"description": "The user's Instagram profile.",
 			"display": {
 				"label": "Your Instagram profile",
-				"detail": "Username, name, bio, follower/following counts, post count."
+				"detail": "Username, name, bio, follower/following counts, post count.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -122,7 +127,8 @@
 			"description": "Posts on the user's own timeline.",
 			"display": {
 				"label": "Your posts",
-				"detail": "Caption, media type, timestamp, like/comment counts, location if tagged."
+				"detail": "Caption, media type, timestamp, like/comment counts, location if tagged.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -188,7 +194,8 @@
 			"description": "Likers of the user's own posts (bounded top-likers sample per post; Instagram exposes no full-likers listing endpoint from a logged-in web session).",
 			"display": {
 				"label": "Likes on your posts",
-				"detail": "Post id, liker id, username and profile picture. Sample, not a full likers list."
+				"detail": "Post id, liker id, username and profile picture. Sample, not a full likers list.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"relationships": [
@@ -240,7 +247,8 @@
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"singular_label": "Like on one of your posts"
 		},
 		{
 			"name": "following",
@@ -248,7 +256,8 @@
 			"description": "Accounts the user follows.",
 			"display": {
 				"label": "Accounts you follow",
-				"detail": "Username, name, private/verified status."
+				"detail": "Username, name, private/verified status.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -288,7 +297,8 @@
 				}
 			},
 			"coverage_strategy": "full_inventory",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"singular_label": "Account you follow"
 		},
 		{
 			"name": "ads",
@@ -296,7 +306,8 @@
 			"description": "Advertisers, ad topics, and targeting categories from Meta Accounts Center.",
 			"display": {
 				"label": "Your Instagram ad preferences",
-				"detail": "Advertisers who have your info, ad topics, and categories used to reach you."
+				"detail": "Advertisers who have your info, ad topics, and categories used to reach you.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {

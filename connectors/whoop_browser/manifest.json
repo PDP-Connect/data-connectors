@@ -3,7 +3,9 @@
 	"connector_id": "https://registry.pdpp.dev/connectors/whoop-browser",
 	"source": {
 		"id": "https://registry.pdpp.dev/sources/whoop_browser",
-		"display": { "name": "WHOOP (Browser Sign-In)" }
+		"display": {
+			"name": "WHOOP (Browser Sign-In)"
+		}
 	},
 	"connector_key": "whoop-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
@@ -15,8 +17,12 @@
 	},
 	"runtime_requirements": {
 		"bindings": {
-			"network": { "required": true },
-			"browser": { "required": true }
+			"network": {
+				"required": true
+			},
+			"browser": {
+				"required": true
+			}
 		}
 	},
 	"capabilities": {
@@ -32,7 +38,9 @@
 			"background_safe": false,
 			"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last fifteen days, which a device may have synced late and WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
 		},
-		"public_listing": { "tier": "development" }
+		"public_listing": {
+			"tier": "development"
+		}
 	},
 	"streams": [
 		{
@@ -41,7 +49,8 @@
 			"description": "WHOOP physiological cycles: each runs from one sleep's start to the next, with its day strain, energy and heart rate.",
 			"display": {
 				"label": "Your WHOOP cycles",
-				"detail": "Each cycle's start and end, strain, energy and heart rate."
+				"detail": "Each cycle's start and end, strain, energy and heart rate.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -101,7 +110,10 @@
 			"primary_key": ["id"],
 			"cursor_field": "start_at",
 			"consent_time_field": "start_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -124,7 +136,8 @@
 			"description": "WHOOP recovery for each cycle, scored from the sleep that opens it: recovery score, heart rate variability, resting heart rate, blood oxygen and skin temperature.",
 			"display": {
 				"label": "Your WHOOP recoveries",
-				"detail": "Recovery score, HRV, resting heart rate, SpO2 and skin temperature for each cycle."
+				"detail": "Recovery score, HRV, resting heart rate, SpO2 and skin temperature for each cycle.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -179,7 +192,10 @@
 			"primary_key": ["id"],
 			"cursor_field": "start_at",
 			"consent_time_field": "start_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -201,7 +217,8 @@
 			"description": "WHOOP sleeps, naps included: when each began and ended, its sleep-stage durations, sleep performance and respiratory rate.",
 			"display": {
 				"label": "Your WHOOP sleeps",
-				"detail": "Sleep and nap times, stage durations, sleep performance and respiratory rate."
+				"detail": "Sleep and nap times, stage durations, sleep performance and respiratory rate.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -283,7 +300,10 @@
 			"primary_key": ["id"],
 			"cursor_field": "start_at",
 			"consent_time_field": "start_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -305,7 +325,8 @@
 			"description": "WHOOP workouts and other activities: when each began and ended, its sport, strain, energy and heart rate.",
 			"display": {
 				"label": "Your WHOOP workouts",
-				"detail": "Activity times, sport, strain, energy and heart rate."
+				"detail": "Activity times, sport, strain, energy and heart rate.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -368,7 +389,10 @@
 			"primary_key": ["id"],
 			"cursor_field": "start_at",
 			"consent_time_field": "start_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {

@@ -50,7 +50,8 @@
 			"description": "iMessage + SMS messages from ~/Library/Messages/chat.db (macOS).",
 			"display": {
 				"label": "Your iMessages",
-				"detail": "Sender/recipient, text content, timestamp, service (iMessage or SMS), is_from_me flag, attachment presence."
+				"detail": "Sender/recipient, text content, timestamp, service (iMessage or SMS), is_from_me flag, attachment presence.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -113,7 +114,8 @@
 			"description": "Group-chat and one-to-one chat membership from chat_handle_join (undocumented, reverse-engineered chat.db schema). Optional: older macOS chat.db schema versions may not expose chat_handle_join, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
 			"display": {
 				"label": "Your iMessage chat participants",
-				"detail": "Chat and counterparty handle. is_from_me is always false: the list holds the other people in the chat, and the device owner is not in it. Who sent a message is in the messages stream."
+				"detail": "Chat and counterparty handle. is_from_me is always false: the list holds the other people in the chat, and the device owner is not in it. Who sent a message is in the messages stream.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -150,7 +152,8 @@
 			"description": "Attachment metadata and bytes from ~/Library/Messages, joined via message_attachment_join (undocumented, reverse-engineered chat.db schema). Bytes are read only from inside a trusted attachments root (default ~/Library/Messages/Attachments, override via IMESSAGE_ATTACHMENTS_ROOT) — the raw path recorded in chat.db is canonicalized and verified to resolve inside that root before any read, rejecting `../` traversal, an absolute path outside the root, and a symlink that escapes the root, and uploaded as a BlobRef when the runtime has blob-upload bindings. The local filesystem path itself never leaves the connector process. Optional: older macOS chat.db schema versions may not expose attachment/message_attachment_join, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
 			"display": {
 				"label": "Your iMessage attachments",
-				"detail": "Filename, MIME type, size, linked message/chat when detectable, and a blob reference when the local file was hydrated."
+				"detail": "Filename, MIME type, size, linked message/chat when detectable, and a blob reference when the local file was hydrated.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {

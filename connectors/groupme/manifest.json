@@ -71,7 +71,8 @@
 			"description": "GroupMe groups (group chats) the authenticated user participates in.",
 			"display": {
 				"label": "Your GroupMe groups",
-				"detail": "Group ID, name, description, avatar URL, creation time, and member count."
+				"detail": "Group ID, name, description, avatar URL, creation time, and member count.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -138,7 +139,8 @@
 			"description": "Messages in GroupMe groups.",
 			"display": {
 				"label": "Messages from your GroupMe groups",
-				"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Every sync updates likes on the 100 messages before the new ones in each group; a full refresh updates older ones. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
+				"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Every sync updates likes on the 100 messages before the new ones in each group; a full refresh updates older ones. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -231,14 +233,16 @@
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
-			"freshness_strategy": "scheduled_window"
+			"freshness_strategy": "scheduled_window",
+			"singular_label": "Message from a GroupMe group"
 		},
 		{
 			"name": "direct_messages",
 			"description": "Direct messages between the authenticated user and other GroupMe users.",
 			"display": {
 				"label": "Your GroupMe direct messages",
-				"detail": "Conversation ID, last message, recipient name/ID, avatar, and most recent message timestamp."
+				"detail": "Conversation ID, last message, recipient name/ID, avatar, and most recent message timestamp.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -286,7 +290,8 @@
 			"description": "Individual messages in GroupMe direct chats.",
 			"display": {
 				"label": "Your GroupMe direct messages",
-				"detail": "Message ID, sender, text, creation timestamp, and attachments. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
+				"detail": "Message ID, sender, text, creation timestamp, and attachments. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -374,7 +379,8 @@
 			"description": "Image and file attachments referenced by GroupMe group and direct messages.",
 			"display": {
 				"label": "Your GroupMe attachments",
-				"detail": "Filename, content type, size, and a blob reference when the attachment was retained."
+				"detail": "Filename, content type, size, and a blob reference when the attachment was retained.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {

@@ -86,7 +86,8 @@
 			"description": "Netflix viewing activity from either the immediate Download all export or the full data export.",
 			"display": {
 				"label": "Your Netflix viewing history",
-				"detail": "Titles watched, with date (day-only from the immediate export, full timestamp/device/duration from the full data export). watched_at_precision and source_schema say which source each record came from."
+				"detail": "Titles watched, with date (day-only from the immediate export, full timestamp/device/duration from the full data export). watched_at_precision and source_schema say which source each record came from.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -156,7 +157,8 @@
 				}
 			},
 			"coverage_strategy": "snapshot_import_receipt",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"singular_label": "Title you watched on Netflix"
 		}
 	],
 	"reason_display_messages": {

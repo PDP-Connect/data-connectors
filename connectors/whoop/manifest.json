@@ -17,8 +17,12 @@
 	},
 	"runtime_requirements": {
 		"bindings": {
-			"network": { "required": true },
-			"browser": { "required": true }
+			"network": {
+				"required": true
+			},
+			"browser": {
+				"required": true
+			}
 		}
 	},
 	"capabilities": {
@@ -53,28 +57,62 @@
 			"description": "WHOOP account, owner profile, and membership identity fields.",
 			"display": {
 				"label": "Your WHOOP profile",
-				"detail": "Account identity, location, profile preferences, and membership status."
+				"detail": "Account identity, location, profile preferences, and membership status.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"user_id": { "type": "integer" },
-					"username": { "type": "string", "x_pdpp_role": "primary-title" },
-					"email": { "type": "string" },
-					"account_type": { "type": "string" },
-					"first_name": { "type": "string" },
-					"last_name": { "type": "string" },
-					"country": { "type": ["string", "null"] },
-					"city": { "type": ["string", "null"] },
-					"gender": { "type": ["string", "null"] },
-					"unit_system": { "type": ["string", "null"] },
-					"fitness_level": { "type": ["string", "null"] },
-					"birthday": { "type": ["string", "null"] },
-					"timezone_offset": { "type": ["string", "null"] },
-					"membership_status": { "type": "string" },
-					"membership_in_effect": { "type": "boolean" },
+					"id": {
+						"type": "string"
+					},
+					"user_id": {
+						"type": "integer"
+					},
+					"username": {
+						"type": "string",
+						"x_pdpp_role": "primary-title"
+					},
+					"email": {
+						"type": "string"
+					},
+					"account_type": {
+						"type": "string"
+					},
+					"first_name": {
+						"type": "string"
+					},
+					"last_name": {
+						"type": "string"
+					},
+					"country": {
+						"type": ["string", "null"]
+					},
+					"city": {
+						"type": ["string", "null"]
+					},
+					"gender": {
+						"type": ["string", "null"]
+					},
+					"unit_system": {
+						"type": ["string", "null"]
+					},
+					"fitness_level": {
+						"type": ["string", "null"]
+					},
+					"birthday": {
+						"type": ["string", "null"]
+					},
+					"timezone_offset": {
+						"type": ["string", "null"]
+					},
+					"membership_status": {
+						"type": "string"
+					},
+					"membership_in_effect": {
+						"type": "boolean"
+					},
 					"observed_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
@@ -92,7 +130,10 @@
 			},
 			"primary_key": ["id"],
 			"cursor_field": "observed_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"search": {
@@ -115,19 +156,34 @@
 			"description": "WHOOP body measurements and heart-rate bounds.",
 			"display": {
 				"label": "Your WHOOP body measurements",
-				"detail": "Height, weight, maximum, minimum, and resting heart rate."
+				"detail": "Height, weight, maximum, minimum, and resting heart rate.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"user_id": { "type": "integer" },
-					"height_m": { "type": ["number", "null"] },
-					"weight_kg": { "type": ["number", "null"] },
-					"max_heart_rate": { "type": ["number", "null"] },
-					"min_heart_rate": { "type": ["number", "null"] },
-					"resting_heart_rate": { "type": ["number", "null"] },
+					"id": {
+						"type": "string"
+					},
+					"user_id": {
+						"type": "integer"
+					},
+					"height_m": {
+						"type": ["number", "null"]
+					},
+					"weight_kg": {
+						"type": ["number", "null"]
+					},
+					"max_heart_rate": {
+						"type": ["number", "null"]
+					},
+					"min_heart_rate": {
+						"type": ["number", "null"]
+					},
+					"resting_heart_rate": {
+						"type": ["number", "null"]
+					},
 					"observed_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
@@ -138,14 +194,19 @@
 			},
 			"primary_key": ["id"],
 			"cursor_field": "observed_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
 					"height_m": ["gte", "gt", "lte", "lt"],
 					"weight_kg": ["gte", "gt", "lte", "lt"]
 				},
-				"aggregations": { "count": true }
+				"aggregations": {
+					"count": true
+				}
 			},
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "manual_as_of"
@@ -156,32 +217,53 @@
 			"description": "WHOOP physiological cycles and day strain summaries.",
 			"display": {
 				"label": "Your WHOOP cycles",
-				"detail": "Cycle interval, strain, energy, and day heart-rate summary."
+				"detail": "Cycle interval, strain, energy, and day heart-rate summary.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"cycle_id": { "type": "integer" },
-					"days": { "type": ["string", "null"] },
+					"id": {
+						"type": "string"
+					},
+					"cycle_id": {
+						"type": "integer"
+					},
+					"days": {
+						"type": ["string", "null"]
+					},
 					"start_date": {
 						"type": ["string", "null"],
 						"format": "date",
 						"x_pdpp_role": "event-time"
 					},
-					"end_date": { "type": ["string", "null"], "format": "date" },
-					"scaled_strain": { "type": ["number", "null"] },
-					"day_kilojoules": { "type": ["number", "null"] },
-					"day_avg_heart_rate": { "type": ["number", "null"] },
-					"day_max_heart_rate": { "type": ["number", "null"] }
+					"end_date": {
+						"type": ["string", "null"],
+						"format": "date"
+					},
+					"scaled_strain": {
+						"type": ["number", "null"]
+					},
+					"day_kilojoules": {
+						"type": ["number", "null"]
+					},
+					"day_avg_heart_rate": {
+						"type": ["number", "null"]
+					},
+					"day_max_heart_rate": {
+						"type": ["number", "null"]
+					}
 				},
 				"required": ["id", "cycle_id"]
 			},
 			"primary_key": ["id"],
 			"cursor_field": "start_date",
 			"consent_time_field": "start_date",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -189,7 +271,10 @@
 					"end_date": ["gte", "gt", "lte", "lt"],
 					"scaled_strain": ["gte", "gt", "lte", "lt"]
 				},
-				"aggregations": { "count": true, "group_by_time": ["start_date"] }
+				"aggregations": {
+					"count": true,
+					"group_by_time": ["start_date"]
+				}
 			},
 			"coverage_strategy": "checkpoint_window",
 			"freshness_strategy": "manual_as_of"
@@ -200,24 +285,39 @@
 			"description": "WHOOP cycle recovery measurements.",
 			"display": {
 				"label": "Your WHOOP recoveries",
-				"detail": "Recovery score, HRV, resting heart rate, blood oxygen, and skin temperature."
+				"detail": "Recovery score, HRV, resting heart rate, blood oxygen, and skin temperature.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"cycle_id": { "type": "integer" },
+					"id": {
+						"type": "string"
+					},
+					"cycle_id": {
+						"type": "integer"
+					},
 					"created_at": {
 						"type": "string",
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
-					"hrv_rmssd": { "type": "number" },
-					"recovery_score": { "type": "number" },
-					"resting_heart_rate": { "type": ["number", "null"] },
-					"spo2": { "type": ["number", "null"] },
-					"skin_temp_celsius": { "type": ["number", "null"] }
+					"hrv_rmssd": {
+						"type": "number"
+					},
+					"recovery_score": {
+						"type": "number"
+					},
+					"resting_heart_rate": {
+						"type": ["number", "null"]
+					},
+					"spo2": {
+						"type": ["number", "null"]
+					},
+					"skin_temp_celsius": {
+						"type": ["number", "null"]
+					}
 				},
 				"required": [
 					"id",
@@ -230,14 +330,20 @@
 			"primary_key": ["id"],
 			"cursor_field": "created_at",
 			"consent_time_field": "created_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
 					"created_at": ["gte", "gt", "lte", "lt"],
 					"recovery_score": ["gte", "gt", "lte", "lt"]
 				},
-				"aggregations": { "count": true, "group_by_time": ["created_at"] }
+				"aggregations": {
+					"count": true,
+					"group_by_time": ["created_at"]
+				}
 			},
 			"coverage_strategy": "checkpoint_window",
 			"freshness_strategy": "manual_as_of"
@@ -248,35 +354,62 @@
 			"description": "WHOOP sleep activities and stage durations.",
 			"display": {
 				"label": "Your WHOOP sleeps",
-				"detail": "Sleep interval, score, respiratory rate, and sleep-stage durations in milliseconds."
+				"detail": "Sleep interval, score, respiratory rate, and sleep-stage durations in milliseconds.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"cycle_id": { "type": "integer" },
-					"during": { "type": "string" },
+					"id": {
+						"type": "string"
+					},
+					"cycle_id": {
+						"type": "integer"
+					},
+					"during": {
+						"type": "string"
+					},
 					"start_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
-					"end_at": { "type": ["string", "null"], "format": "date-time" },
-					"time_in_bed": { "type": "number" },
-					"light_sleep_duration": { "type": "number" },
-					"slow_wave_sleep_duration": { "type": "number" },
-					"rem_sleep_duration": { "type": "number" },
-					"wake_duration": { "type": "number" },
-					"respiratory_rate": { "type": ["number", "null"] },
-					"score": { "type": ["number", "null"] }
+					"end_at": {
+						"type": ["string", "null"],
+						"format": "date-time"
+					},
+					"time_in_bed": {
+						"type": "number"
+					},
+					"light_sleep_duration": {
+						"type": "number"
+					},
+					"slow_wave_sleep_duration": {
+						"type": "number"
+					},
+					"rem_sleep_duration": {
+						"type": "number"
+					},
+					"wake_duration": {
+						"type": "number"
+					},
+					"respiratory_rate": {
+						"type": ["number", "null"]
+					},
+					"score": {
+						"type": ["number", "null"]
+					}
 				},
 				"required": ["id", "cycle_id", "during"]
 			},
 			"primary_key": ["id"],
 			"cursor_field": "start_at",
 			"consent_time_field": "start_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -284,7 +417,10 @@
 					"end_at": ["gte", "gt", "lte", "lt"],
 					"score": ["gte", "gt", "lte", "lt"]
 				},
-				"aggregations": { "count": true, "group_by_time": ["start_at"] }
+				"aggregations": {
+					"count": true,
+					"group_by_time": ["start_at"]
+				}
 			},
 			"coverage_strategy": "checkpoint_window",
 			"freshness_strategy": "manual_as_of"
@@ -295,33 +431,56 @@
 			"description": "WHOOP workout activities.",
 			"display": {
 				"label": "Your WHOOP workouts",
-				"detail": "Workout interval, sport ID, energy, timezone, and heart-rate summary."
+				"detail": "Workout interval, sport ID, energy, timezone, and heart-rate summary.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"cycle_id": { "type": "integer" },
-					"during": { "type": ["string", "null"] },
+					"id": {
+						"type": "string"
+					},
+					"cycle_id": {
+						"type": "integer"
+					},
+					"during": {
+						"type": ["string", "null"]
+					},
 					"start_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
-					"end_at": { "type": ["string", "null"], "format": "date-time" },
-					"timezone_offset": { "type": ["string", "null"] },
-					"sport_id": { "type": ["number", "null"] },
-					"kilojoules": { "type": ["number", "null"] },
-					"average_heart_rate": { "type": ["number", "null"] },
-					"max_heart_rate": { "type": ["number", "null"] }
+					"end_at": {
+						"type": ["string", "null"],
+						"format": "date-time"
+					},
+					"timezone_offset": {
+						"type": ["string", "null"]
+					},
+					"sport_id": {
+						"type": ["number", "null"]
+					},
+					"kilojoules": {
+						"type": ["number", "null"]
+					},
+					"average_heart_rate": {
+						"type": ["number", "null"]
+					},
+					"max_heart_rate": {
+						"type": ["number", "null"]
+					}
 				},
 				"required": ["id", "cycle_id"]
 			},
 			"primary_key": ["id"],
 			"cursor_field": "start_at",
 			"consent_time_field": "start_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {

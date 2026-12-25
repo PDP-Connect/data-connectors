@@ -44,7 +44,8 @@
 			"description": "Calendar events from .ics files.",
 			"display": {
 				"label": "Your calendar events",
-				"detail": "Event title, start/end time, location, attendees, organizer, description."
+				"detail": "Event title, start/end time, location, attendees, organizer, description.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {

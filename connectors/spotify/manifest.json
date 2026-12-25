@@ -51,7 +51,8 @@
 			"description": "User's playlists.",
 			"display": {
 				"label": "Your playlists",
-				"detail": "Playlist names, ownership, public/collaborative flags, track counts, snapshot IDs."
+				"detail": "Playlist names, ownership, public/collaborative flags, track counts, snapshot IDs.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -120,7 +121,8 @@
 			"description": "Tracks within the user's playlists (D3 child stream of playlists).",
 			"display": {
 				"label": "Your playlist tracks",
-				"detail": "One record per track in a playlist: playlist, track identity, position, when and by whom it was added."
+				"detail": "One record per track in a playlist: playlist, track identity, position, when and by whom it was added.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -202,7 +204,8 @@
 			"description": "User's saved/liked tracks.",
 			"display": {
 				"label": "Your saved tracks",
-				"detail": "Liked tracks, when they were added, artist/album context."
+				"detail": "Liked tracks, when they were added, artist/album context.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -279,7 +282,8 @@
 			"description": "The authenticated Spotify account's profile from the web player.",
 			"display": {
 				"label": "Your Spotify profile",
-				"detail": "Account id, display name, follower count."
+				"detail": "Account id, display name, follower count.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -327,7 +331,8 @@
 			"description": "Recently played playback contexts and each context’s last played track. Spotify returns contexts, not individual play events. The connector saves checkpoint state when Spotify ends the list (a short page, or an empty 404 past the end or at the start) and withholds it at its 20-page cap.",
 			"display": {
 				"label": "Recently played contexts",
-				"detail": "Album, playlist, or artist context URI, its most recently played track, and last played time."
+				"detail": "Album, playlist, or artist context URI, its most recently played track, and last played time.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -372,7 +377,8 @@
 			"description": "Spotify’s ranked artists for short-term or long-term affinity windows. The connector requests at most 100 ranking rows per window; this is a bounded ranking snapshot, not a full inventory.",
 			"display": {
 				"label": "Your top artists",
-				"detail": "Spotify affinity ranking for each time window, limited to at most 100 rows per window. This is not a full inventory."
+				"detail": "Spotify affinity ranking for each time window, limited to at most 100 rows per window. This is not a full inventory.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -427,7 +433,8 @@
 			"description": "Spotify’s ranked tracks for short-term or long-term affinity windows. The connector requests at most 100 ranking rows per window; this is a bounded ranking snapshot, not a full inventory.",
 			"display": {
 				"label": "Your top tracks",
-				"detail": "Spotify affinity ranking for each time window, limited to at most 100 rows per window. This is not a full inventory."
+				"detail": "Spotify affinity ranking for each time window, limited to at most 100 rows per window. This is not a full inventory.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {

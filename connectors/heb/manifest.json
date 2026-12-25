@@ -80,7 +80,8 @@
 			"description": "H-E-B curbside/delivery orders scraped from Your Orders. Preferred source is the order-list page's embedded structured data when present and trustworthy; the rendered-DOM parser is a fail-safe fallback for a page or row where structured data is absent, malformed, or untrustworthy. In-store purchases are not available from heb.com and do not appear here.",
 			"display": {
 				"label": "Your H-E-B orders",
-				"detail": "Order date, total, fulfillment method (curbside/delivery), fulfillment location, status, item count, and (when the structured source supplies them) status code, timeslot, store name, and unfulfilled-item count. Curbside/delivery orders only; in-store purchases are not available from heb.com. Per-item breakdowns live in the order_items stream."
+				"detail": "Order date, total, fulfillment method (curbside/delivery), fulfillment location, status, item count, and (when the structured source supplies them) status code, timeslot, store name, and unfulfilled-item count. Curbside/delivery orders only; in-store purchases are not available from heb.com. Per-item breakdowns live in the order_items stream.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -228,7 +229,8 @@
 			"description": "Line items within H-E-B orders. Curbside/delivery orders only; in-store purchases are not available from heb.com. product_id is the H-E-B provider/catalog identifier observed on the order-detail purchase line, not a global product identity (GTIN/UPC/EAN); no such field is collected because no live-evidenced H-E-B response has been shown to carry one on the purchase line, and this connector does not crawl product pages to obtain one.",
 			"display": {
 				"label": "Your H-E-B order line items",
-				"detail": "Product name, department, H-E-B product id, product URL, image, quantity, line total, denormalized order date."
+				"detail": "Product name, department, H-E-B product id, product URL, image, quantity, line total, denormalized order date.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -267,7 +269,8 @@
 					"line_total_cents": {
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency": "USD",
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_role": "amount"
 					},
 					"order_date": {
 						"type": "string",
@@ -320,7 +323,8 @@
 			"description": "H-E-B account profile for this connection, scraped from My Account. Mirrors the wholefoods.profile shape (name, email) per the cutover capability map's lead_decision for heb.profile, extended with phone and delivery_addresses to close the legacy heb.profile parity gap.",
 			"display": {
 				"label": "Your H-E-B profile",
-				"detail": "Name, email, phone, and delivery addresses on file for your H-E-B account."
+				"detail": "Name, email, phone, and delivery addresses on file for your H-E-B account.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -382,7 +386,8 @@
 			"description": "Nutrition facts and lookup outcomes per unique H-E-B product ordered. Product URLs are retained from order-item source evidence; Unread, loading, mismatched or blocked product responses remain retryable unknown lookups; safely observed product fields are retained. Common nutrient field names (calories, protein_g, carbs_g, fat_g, sodium_mg, fiber_g, sugar_g, serving_size, servings_per_container) share the wholefoods.nutrition contract shape per the cutover capability map's lead_decision for heb.nutrition; H-E-B's extra legacy fields (vitamins, minerals, upc, ingredients, allergens, category, highlights) are additional optional fields.",
 			"display": {
 				"label": "Your H-E-B product nutrition",
-				"detail": "Calories, macros, vitamins/minerals, serving size, ingredients, and allergens for products in your orders."
+				"detail": "Calories, macros, vitamins/minerals, serving size, ingredients, and allergens for products in your orders.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {

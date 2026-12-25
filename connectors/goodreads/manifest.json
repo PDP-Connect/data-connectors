@@ -81,7 +81,8 @@
 			"description": "Every book on your Goodreads shelves, one record a book, saved only when Goodreads' library list and its book data name the same books. A run sends new and changed books, and deletes a book you took off your shelves.",
 			"display": {
 				"label": "Your Goodreads books",
-				"detail": "Every book on your shelves: title, authors, edition details, genres and series, your rating, shelves, reading dates, when you added it, its format and whether you own it. Your reviews and private notes are included unless you leave them out. Other members' reviews are not collected."
+				"detail": "Every book on your shelves: title, authors, edition details, genres and series, your rating, shelves, reading dates, when you added it, its format and whether you own it. Your reviews and private notes are included unless you leave them out. Other members' reviews are not collected.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -506,7 +507,8 @@
 			"description": "Your Goodreads shelves and tags, with the number of books on each. A book is on one exclusive shelf at most, and can have many tags. Saved only when Goodreads gives the whole list. A run sends new and changed shelves, and deletes a shelf you deleted.",
 			"display": {
 				"label": "Your Goodreads shelves",
-				"detail": "The names of your shelves and tags, and how many books are on each."
+				"detail": "The names of your shelves and tags, and how many books are on each.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -582,7 +584,8 @@
 			"description": "Your highlights and notes from ebooks, as your Goodreads notes pages show them: one record for each highlight, with its note if it has one, and one for each note on its own. Goodreads has them only if you linked your reading account and synced your notes. A run sends new and changed ones, and deletes those that are gone.",
 			"display": {
 				"label": "Your Goodreads highlights and notes",
-				"detail": "Each passage you highlighted and each note you wrote in an ebook, the book it is from, where in the book it is, and whether you shared it or marked it as a spoiler. Other readers' notes are not collected."
+				"detail": "Each passage you highlighted and each note you wrote in an ebook, the book it is from, where in the book it is, and whether you shared it or marked it as a spoiler. Other readers' notes are not collected.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -716,7 +719,8 @@
 			},
 			"display": {
 				"label": "Your Goodreads account",
-				"detail": "When you joined, how many ratings, reviews, friends, books and shelves your profile shows, your country, language and favourite genres, your privacy settings, and which kinds of account you can sign in with. Your name, username, email, gender, location, about-me text, photo and friends' names are not collected."
+				"detail": "When you joined, how many ratings, reviews, friends, books and shelves your profile shows, your country, language and favourite genres, your privacy settings, and which kinds of account you can sign in with. Your name, username, email, gender, location, about-me text, photo and friends' names are not collected.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -841,7 +845,8 @@
 			},
 			"display": {
 				"label": "Your Goodreads reading summary",
-				"detail": "How many books you have in all and on each shelf, your ratings, the books and pages you finished in each year, when you added your first and latest book, the books you reread, your formats, and how many you own. No titles, authors or text."
+				"detail": "How many books you have in all and on each shelf, your ratings, the books and pages you finished in each year, when you added your first and latest book, the books you reread, your formats, and how many you own. No titles, authors or text.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {

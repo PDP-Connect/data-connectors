@@ -78,28 +78,42 @@
 			"description": "CardDAV address book collections discovered under the account's addressbook-home-set.",
 			"display": {
 				"label": "Your address books",
-				"detail": "Address book collection URLs and display names, plus whether the server honors incremental sync-collection for this collection."
+				"detail": "Address book collection URLs and display names, plus whether the server honors incremental sync-collection for this collection.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
+					"id": {
+						"type": "string"
+					},
 					"display_name": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
-					"url": { "type": "string" },
-					"supports_sync_collection": { "type": "boolean" },
-					"deleted": { "type": "boolean" }
+					"url": {
+						"type": "string"
+					},
+					"supports_sync_collection": {
+						"type": "boolean"
+					},
+					"deleted": {
+						"type": "boolean"
+					}
 				},
 				"required": ["id", "url"]
 			},
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": false,
 			"query": {
-				"search": { "lexical_fields": ["display_name", "url"] }
+				"search": {
+					"lexical_fields": ["display_name", "url"]
+				}
 			},
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "scheduled_window",
@@ -110,32 +124,59 @@
 			"description": "Contacts (vCards) within each discovered address book. Full typed fields where the source vCard provides them: emails, phones, addresses, org/title, notes, birthday, and an inline photo where present.",
 			"display": {
 				"label": "Your contacts",
-				"detail": "Name, organization/title, notes, birthday, typed emails/phones/addresses (home/work/etc.), and an embedded photo when the vCard carries one. Group membership is projected separately via the contact_groups stream."
+				"detail": "Name, organization/title, notes, birthday, typed emails/phones/addresses (home/work/etc.), and an embedded photo when the vCard carries one. Group membership is projected separately via the contact_groups stream.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"addressbook_url": { "type": "string" },
-					"uid": { "type": ["string", "null"] },
+					"id": {
+						"type": "string"
+					},
+					"addressbook_url": {
+						"type": "string"
+					},
+					"uid": {
+						"type": ["string", "null"]
+					},
 					"display_name": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
-					"family_name": { "type": ["string", "null"] },
-					"given_name": { "type": ["string", "null"] },
-					"org": { "type": ["string", "null"] },
-					"title": { "type": ["string", "null"] },
-					"note": { "type": ["string", "null"], "x_pdpp_role": "secondary" },
-					"birthday": { "type": ["string", "null"] },
+					"family_name": {
+						"type": ["string", "null"]
+					},
+					"given_name": {
+						"type": ["string", "null"]
+					},
+					"org": {
+						"type": ["string", "null"]
+					},
+					"title": {
+						"type": ["string", "null"]
+					},
+					"note": {
+						"type": ["string", "null"],
+						"x_pdpp_role": "secondary"
+					},
+					"birthday": {
+						"type": ["string", "null"]
+					},
 					"emails": {
 						"type": "array",
 						"items": {
 							"type": "object",
 							"properties": {
-								"types": { "type": "array", "items": { "type": "string" } },
-								"value": { "type": "string" }
+								"types": {
+									"type": "array",
+									"items": {
+										"type": "string"
+									}
+								},
+								"value": {
+									"type": "string"
+								}
 							}
 						}
 					},
@@ -144,8 +185,15 @@
 						"items": {
 							"type": "object",
 							"properties": {
-								"types": { "type": "array", "items": { "type": "string" } },
-								"value": { "type": "string" }
+								"types": {
+									"type": "array",
+									"items": {
+										"type": "string"
+									}
+								},
+								"value": {
+									"type": "string"
+								}
 							}
 						}
 					},
@@ -154,29 +202,65 @@
 						"items": {
 							"type": "object",
 							"properties": {
-								"types": { "type": "array", "items": { "type": "string" } },
-								"value": { "type": "string" },
-								"po_box": { "type": ["string", "null"] },
-								"extended": { "type": ["string", "null"] },
-								"street": { "type": ["string", "null"] },
-								"city": { "type": ["string", "null"] },
-								"region": { "type": ["string", "null"] },
-								"postal_code": { "type": ["string", "null"] },
-								"country": { "type": ["string", "null"] }
+								"types": {
+									"type": "array",
+									"items": {
+										"type": "string"
+									}
+								},
+								"value": {
+									"type": "string"
+								},
+								"po_box": {
+									"type": ["string", "null"]
+								},
+								"extended": {
+									"type": ["string", "null"]
+								},
+								"street": {
+									"type": ["string", "null"]
+								},
+								"city": {
+									"type": ["string", "null"]
+								},
+								"region": {
+									"type": ["string", "null"]
+								},
+								"postal_code": {
+									"type": ["string", "null"]
+								},
+								"country": {
+									"type": ["string", "null"]
+								}
 							}
 						}
 					},
-					"has_photo": { "type": "boolean" },
-					"photo_media_type": { "type": ["string", "null"] },
-					"photo_base64": { "type": ["string", "null"] },
-					"etag": { "type": ["string", "null"] },
-					"rev": { "type": ["string", "null"] },
-					"deleted": { "type": "boolean" }
+					"has_photo": {
+						"type": "boolean"
+					},
+					"photo_media_type": {
+						"type": ["string", "null"]
+					},
+					"photo_base64": {
+						"type": ["string", "null"]
+					},
+					"etag": {
+						"type": ["string", "null"]
+					},
+					"rev": {
+						"type": ["string", "null"]
+					},
+					"deleted": {
+						"type": "boolean"
+					}
 				},
 				"required": ["id", "addressbook_url"]
 			},
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"relationships": [
 				{
@@ -247,22 +331,40 @@
 			"description": "Group membership derived from each contact's standard vCard CATEGORIES field (RFC 6350 §6.7.1). Apple's proprietary group-vCard collection mechanism is not modeled since its iCloud wire behavior is unconfirmed; CATEGORIES is the standards-based signal every CardDAV server honors.",
 			"display": {
 				"label": "Your contact groups",
-				"detail": "Group name and the member contact UIDs, derived from vCard CATEGORIES."
+				"detail": "Group name and the member contact UIDs, derived from vCard CATEGORIES.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"addressbook_url": { "type": "string" },
-					"name": { "type": "string", "x_pdpp_role": "primary-title" },
-					"member_uids": { "type": "array", "items": { "type": "string" } },
-					"deleted": { "type": "boolean" }
+					"id": {
+						"type": "string"
+					},
+					"addressbook_url": {
+						"type": "string"
+					},
+					"name": {
+						"type": "string",
+						"x_pdpp_role": "primary-title"
+					},
+					"member_uids": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						}
+					},
+					"deleted": {
+						"type": "boolean"
+					}
 				},
 				"required": ["id", "addressbook_url", "name"]
 			},
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"relationships": [
 				{
@@ -273,7 +375,9 @@
 				}
 			],
 			"query": {
-				"search": { "lexical_fields": ["name"] }
+				"search": {
+					"lexical_fields": ["name"]
+				}
 			},
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "scheduled_window",
@@ -285,9 +389,16 @@
 			"id": "full_archive",
 			"label": "Full Apple Contacts archive",
 			"streams": [
-				{ "name": "address_books" },
-				{ "name": "contacts", "view": "full" },
-				{ "name": "contact_groups" }
+				{
+					"name": "address_books"
+				},
+				{
+					"name": "contacts",
+					"view": "full"
+				},
+				{
+					"name": "contact_groups"
+				}
 			]
 		}
 	]

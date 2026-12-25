@@ -26,10 +26,7 @@
 		}
 	},
 	"capabilities": {
-		"human_interaction": [
-			"manual_action",
-			"otp"
-		],
+		"human_interaction": ["manual_action", "otp"],
 		"refresh_policy": {
 			"recommended_mode": "manual",
 			"minimum_interval_seconds": 7200,
@@ -49,8 +46,9 @@
 			"required": false,
 			"description": "The Amazon account used to place Whole Foods orders.",
 			"display": {
-				"label": "Your Amazon account",
-				"detail": "Name and email of the Amazon account whose order history was scraped."
+				"label": "Your Amazon account for Whole Foods",
+				"detail": "Name and email of the Amazon account whose order history was scraped.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -60,26 +58,16 @@
 						"type": "string"
 					},
 					"name": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
 					"email": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					}
 				},
-				"required": [
-					"id"
-				]
+				"required": ["id"]
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true
@@ -87,13 +75,12 @@
 			"incremental": false,
 			"query": {
 				"search": {
-					"lexical_fields": [
-						"name"
-					]
+					"lexical_fields": ["name"]
 				}
 			},
 			"coverage_strategy": "singleton_presence",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"singular_label": "Your Amazon account for Whole Foods"
 		},
 		{
 			"name": "orders",
@@ -101,7 +88,8 @@
 			"description": "Whole Foods orders via Amazon.",
 			"display": {
 				"label": "Your Whole Foods orders",
-				"detail": "Order date, order URL, total, item count, status. Uses your Amazon login."
+				"detail": "Order date, order URL, total, item count, status. Uses your Amazon login.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -111,50 +99,30 @@
 						"type": "string"
 					},
 					"order_date": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"format": "date",
 						"x_pdpp_role": "event-time"
 					},
 					"order_url": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"format": "uri"
 					},
 					"status": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					},
 					"total_cents": {
 						"x_pdpp_role": "amount",
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency": "USD",
-						"type": [
-							"integer",
-							"null"
-						]
+						"type": ["integer", "null"]
 					},
 					"item_count": {
-						"type": [
-							"integer",
-							"null"
-						]
+						"type": ["integer", "null"]
 					}
 				},
-				"required": [
-					"id",
-					"item_count"
-				]
+				"required": ["id", "item_count"]
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"consent_time_field": "order_date",
 			"selection": {
 				"fields": true,
@@ -163,18 +131,11 @@
 			"incremental": true,
 			"query": {
 				"range_filters": {
-					"order_date": [
-						"gte",
-						"gt",
-						"lte",
-						"lt"
-					]
+					"order_date": ["gte", "gt", "lte", "lt"]
 				},
 				"aggregations": {
 					"count": true,
-					"group_by_time": [
-						"order_date"
-					]
+					"group_by_time": ["order_date"]
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
@@ -186,7 +147,8 @@
 			"description": "Items within Whole Foods orders, each with a source Amazon product ID. Nutrition joins on `product_id`.",
 			"display": {
 				"label": "Your Whole Foods items",
-				"detail": "Product name, quantity, price."
+				"detail": "Product name, quantity, price.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"relationships": [
@@ -214,63 +176,36 @@
 						"type": "string"
 					},
 					"product_url": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"format": "uri"
 					},
 					"image_url": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					},
 					"quantity": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"unit_price_cents": {
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency": "USD",
-						"type": [
-							"integer",
-							"null"
-						]
+						"type": ["integer", "null"]
 					},
 					"quantity_unit": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					},
 					"price_unit": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					},
 					"line_total_cents": {
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency": "USD",
-						"type": [
-							"integer",
-							"null"
-						]
+						"type": ["integer", "null"],
+						"x_pdpp_role": "amount"
 					}
 				},
-				"required": [
-					"id",
-					"order_id",
-					"name",
-					"product_id"
-				]
+				"required": ["id", "order_id", "name", "product_id"]
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true
@@ -278,9 +213,7 @@
 			"incremental": false,
 			"query": {
 				"search": {
-					"lexical_fields": [
-						"name"
-					]
+					"lexical_fields": ["name"]
 				}
 			},
 			"coverage_strategy": "parent_detail_accounting",
@@ -292,7 +225,8 @@
 			"description": "Nutrition facts per ordered product, read from the Amazon product page and the Whole Foods product pages the order links to, keyed by `product_id` and joinable to `order_items`. A product whose Nutrition Facts panel could not be read, or that has none, has no record: the connector collects only what these pages show, and it does not look nutrition up anywhere else. Records written by connector 0.3.34 may also carry `source` = `usda_fdc`, `not_found`, `error` or `blocked`; this connector writes none of those.",
 			"display": {
 				"label": "Nutrition facts",
-				"detail": "Nutrition facts for each ordered product whose Nutrition Facts panel was read. A product whose panel could not be read has no row."
+				"detail": "Nutrition facts for each ordered product whose Nutrition Facts panel was read. A product whose panel could not be read has no row.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -302,10 +236,7 @@
 						"type": "string"
 					},
 					"name": {
-						"type": [
-							"string",
-							"null"
-						],
+						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title"
 					},
 					"source": {
@@ -323,86 +254,46 @@
 					},
 					"confidence": {
 						"type": "string",
-						"enum": [
-							"high",
-							"medium",
-							"low"
-						]
+						"enum": ["high", "medium", "low"]
 					},
 					"calories": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"protein_g": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"carbs_g": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"fat_g": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"sodium_mg": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"fiber_g": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"sugar_g": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"serving_size": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					},
 					"servings_per_container": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"id": {
 						"type": "string"
 					},
 					"added_sugar_g": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"allergens": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					},
 					"calcium_mg": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"category": {
 						"type": "array",
@@ -411,22 +302,13 @@
 						}
 					},
 					"cholesterol_mg": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"ingredients": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					},
 					"iron_mg": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"highlights": {
 						"type": "array",
@@ -435,57 +317,30 @@
 						}
 					},
 					"potassium_mg": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"raw_nutrition_text": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					},
 					"saturated_fat_g": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"trans_fat_g": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"upc": {
-						"type": [
-							"string",
-							"null"
-						]
+						"type": ["string", "null"]
 					},
 					"vitamin_d_mcg": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"type": {
-						"type": [
-							"string"
-						]
+						"type": ["string"]
 					}
 				},
-				"required": [
-					"id",
-					"product_id",
-					"source",
-					"confidence"
-				]
+				"required": ["id", "product_id", "source", "confidence"]
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true
@@ -493,9 +348,7 @@
 			"incremental": true,
 			"query": {
 				"search": {
-					"lexical_fields": [
-						"name"
-					]
+					"lexical_fields": ["name"]
 				}
 			},
 			"coverage_strategy": "parent_detail_accounting",

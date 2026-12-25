@@ -71,7 +71,8 @@
 			"description": "Notion pages and database items accessible to the integration, including each page's block text.",
 			"display": {
 				"label": "Your Notion pages",
-				"detail": "Page titles and text, parent, archived flag, created/edited timestamps and URL."
+				"detail": "Page titles and text, parent, archived flag, created/edited timestamps and URL.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -151,7 +152,8 @@
 			"description": "Notion databases.",
 			"display": {
 				"label": "Your Notion databases",
-				"detail": "Database titles, parent, property schema."
+				"detail": "Database titles, parent, property schema.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {

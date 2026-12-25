@@ -92,7 +92,8 @@
 			"description": "The authenticated owner's own Venmo account.",
 			"display": {
 				"label": "Your Venmo profile",
-				"detail": "Display name, username, phone, profile picture, about text, join date, and whether the account is a business account. No balance or payment-method data."
+				"detail": "Display name, username, phone, profile picture, about text, join date, and whether the account is a business account. No balance or payment-method data.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -168,7 +169,8 @@
 			"description": "The owner's Venmo friends list.",
 			"display": {
 				"label": "Your Venmo friends",
-				"detail": "Display name, username, phone (when visible), profile picture, about text, join date, and whether the entry is a group or an active user. No payment history."
+				"detail": "Display name, username, phone (when visible), profile picture, about text, join date, and whether the entry is a group or an active user. No payment history.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -248,7 +250,8 @@
 			"description": "Payments sent, requested, and received that are visible to the owner. Amounts in USD cents. Refunds, bank transfers, top-ups, card authorizations/withdrawals, and disbursements are not modeled (see connector header for why).",
 			"display": {
 				"label": "Your Venmo transactions",
-				"detail": "Date, amount (USD cents), payment type (pay/charge), audience (private/friends/public), status, note, device used, and the counterparty (actor/target) on each side of the payment."
+				"detail": "Date, amount (USD cents), payment type (pay/charge), audience (private/friends/public), status, note, device used, and the counterparty (actor/target) on each side of the payment.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -317,17 +320,29 @@
 					"actor": {
 						"type": ["object", "null"],
 						"properties": {
-							"id": { "type": "string" },
-							"username": { "type": ["string", "null"] },
-							"display_name": { "type": ["string", "null"] }
+							"id": {
+								"type": "string"
+							},
+							"username": {
+								"type": ["string", "null"]
+							},
+							"display_name": {
+								"type": ["string", "null"]
+							}
 						}
 					},
 					"target": {
 						"type": ["object", "null"],
 						"properties": {
-							"id": { "type": "string" },
-							"username": { "type": ["string", "null"] },
-							"display_name": { "type": ["string", "null"] }
+							"id": {
+								"type": "string"
+							},
+							"username": {
+								"type": ["string", "null"]
+							},
+							"display_name": {
+								"type": ["string", "null"]
+							}
 						}
 					},
 					"is_owner_actor": {
@@ -351,7 +366,14 @@
 			"incremental": false,
 			"query": {
 				"search": {
-					"lexical_fields": ["title", "counterparty_name", "note", "status", "payment_type", "device_used"],
+					"lexical_fields": [
+						"title",
+						"counterparty_name",
+						"note",
+						"status",
+						"payment_type",
+						"device_used"
+					],
 					"semantic_fields": ["title", "note"]
 				},
 				"range_filters": {

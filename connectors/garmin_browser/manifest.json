@@ -3,7 +3,9 @@
 	"connector_id": "https://registry.pdpp.dev/connectors/garmin-browser",
 	"source": {
 		"id": "https://registry.pdpp.dev/sources/garmin_browser",
-		"display": { "name": "Garmin" }
+		"display": {
+			"name": "Garmin"
+		}
 	},
 	"connector_key": "garmin-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
@@ -15,8 +17,12 @@
 	},
 	"runtime_requirements": {
 		"bindings": {
-			"network": { "required": true },
-			"browser": { "required": true }
+			"network": {
+				"required": true
+			},
+			"browser": {
+				"required": true
+			}
 		}
 	},
 	"capabilities": {
@@ -32,7 +38,9 @@
 			"background_safe": false,
 			"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or, when the grant sets no start, the last 90 days first and then the owner's whole older history: it walks backwards in 28-day chunks, newest chunk first, across as many runs as pacing allows, until it reaches 1 January 2008, the year Garmin Connect launched; empty chunks do not end it, so an owner who took a long break from their watch still gets the records from before it. The 2008 floor is this connector's assumption, not a limit Garmin enforces. A stream is incomplete until that walk reaches 2008, a chunk that fails is read again on a later run, and a cursor saved before the walk existed starts it below its floor on the next run with no grant start. A grant start bounds the history read instead. Sleep, HRV and activities are read in windows of at most 28 days because Garmin's sleep range refuses wider windows (29 days answers 400). Each later run first re-reads recent days and then continues from where the last run stopped; once the history walk has ended, a run reads only recent days and new data. It re-reads the last fifteen days of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
 		},
-		"public_listing": { "tier": "development" }
+		"public_listing": {
+			"tier": "development"
+		}
 	},
 	"streams": [
 		{
@@ -41,7 +49,8 @@
 			"description": "Garmin's summary of each of the owner's local calendar days: steps, resting and lowest heart rate, average stress, and the day's highest and lowest Body Battery. A day the watch recorded nothing for has no record.",
 			"display": {
 				"label": "Your Garmin daily summaries",
-				"detail": "Steps, resting and lowest heart rate, average stress and the Body Battery range for each day."
+				"detail": "Steps, resting and lowest heart rate, average stress and the Body Battery range for each day.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -108,7 +117,10 @@
 			"primary_key": ["id"],
 			"cursor_field": "date",
 			"consent_time_field": "date",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -130,7 +142,8 @@
 			"description": "Garmin's record of each night's sleep, dated by the day the owner woke: when sleep began and ended, time in deep, light and REM sleep and awake, the sleep score and its rating, breathing rate and, on watches with Pulse Ox, blood oxygen. A night the watch did not record has no record. Read in windows of at most 28 days, the widest Garmin's sleep range accepts (29 days answers 400).",
 			"display": {
 				"label": "Your Garmin sleep",
-				"detail": "Bedtime and wake time, sleep stages, sleep score, breathing rate and blood oxygen for each night."
+				"detail": "Bedtime and wake time, sleep stages, sleep score, breathing rate and blood oxygen for each night.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -229,7 +242,10 @@
 			"primary_key": ["id"],
 			"cursor_field": "start_at",
 			"consent_time_field": "start_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -253,7 +269,8 @@
 			"description": "Garmin's overnight heart rate variability for each night a watch with HRV Status measured it, dated by the day the owner woke: last night's average, the seven-day average and the HRV status Garmin assigns. Watches without HRV Status have no records here. Read in windows of at most 28 days, the widest Garmin's sleep range accepts (29 days answers 400).",
 			"display": {
 				"label": "Your Garmin HRV status",
-				"detail": "Last night's HRV, its seven-day average and Garmin's HRV status for each night."
+				"detail": "Last night's HRV, its seven-day average and Garmin's HRV status for each night.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -298,7 +315,10 @@
 			"primary_key": ["id"],
 			"cursor_field": "date",
 			"consent_time_field": "date",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -321,7 +341,8 @@
 			"description": "Garmin's training status for each of the owner's local calendar days: the status it assigned, its numeric code, the week's training load and whether training status was paused. A day without a status of its own has no record, and watches that do not compute training status have none.",
 			"display": {
 				"label": "Your Garmin training status",
-				"detail": "Training status, weekly training load and whether it was paused, for each day."
+				"detail": "Training status, weekly training load and whether it was paused, for each day.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -368,7 +389,10 @@
 			"primary_key": ["id"],
 			"cursor_field": "date",
 			"consent_time_field": "date",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -390,7 +414,8 @@
 			"description": "Activities recorded in Garmin Connect: the sport, when each started (UTC) and on which local day, elapsed and moving time, distance, calories and heart rate. Activity names, routes, coordinates, places and device details are not read. Read in windows of at most 28 days, the widest Garmin's sleep range accepts (29 days answers 400).",
 			"display": {
 				"label": "Your Garmin activities",
-				"detail": "Sport, start time, duration, distance, calories and heart rate for each activity. No names, routes or locations."
+				"detail": "Sport, start time, duration, distance, calories and heart rate for each activity. No names, routes or locations.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -466,7 +491,10 @@
 			"primary_key": ["id"],
 			"cursor_field": "start_at",
 			"consent_time_field": "start_at",
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"incremental": true,
 			"query": {
 				"range_filters": {
@@ -490,7 +518,8 @@
 			"description": "Garmin's heart rate for each of the owner's local calendar days: the day's resting, lowest and highest heart rate, Garmin's seven-day average resting heart rate, and every intraday sample the watch recorded, usually one every two minutes. A day the watch recorded no heart rate for has no record.",
 			"display": {
 				"label": "Your Garmin heart rate",
-				"detail": "Resting, lowest and highest heart rate for each day, and the heart rate measured through the day, usually every two minutes."
+				"detail": "Resting, lowest and highest heart rate for each day, and the heart rate measured through the day, usually every two minutes.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {

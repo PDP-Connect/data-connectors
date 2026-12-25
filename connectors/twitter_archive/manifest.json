@@ -44,7 +44,8 @@
 			"description": "Tweets (posts) authored by the user.",
 			"display": {
 				"label": "Your tweets",
-				"detail": "Tweet text, timestamps, reply/retweet/quote relationships, media counts."
+				"detail": "Tweet text, timestamps, reply/retweet/quote relationships, media counts.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -117,7 +118,8 @@
 			"description": "Direct messages to/from the user.",
 			"display": {
 				"label": "Your DMs",
-				"detail": "Sender, recipient, timestamp, text per DM."
+				"detail": "Sender, recipient, timestamp, text per DM.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {

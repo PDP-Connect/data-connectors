@@ -10,7 +10,13 @@
 	"connector_key": "youtube",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
 	"version": "0.2.71",
-	"mobile": { "pageshim": { "entry": "youtube.ts", "scope_prefix": "youtube", "login_url": "https://www.youtube.com/" } },
+	"mobile": {
+		"pageshim": {
+			"entry": "youtube.ts",
+			"scope_prefix": "youtube",
+			"login_url": "https://www.youtube.com/"
+		}
+	},
 	"display_name": "YouTube",
 	"brand": {
 		"icon": "icon.svg",
@@ -24,7 +30,11 @@
 			},
 			"browser": {
 				"required": true,
-				"features": ["page_navigation", "page_script_evaluation", "page_condition_wait"]
+				"features": [
+					"page_navigation",
+					"page_script_evaluation",
+					"page_condition_wait"
+				]
 			}
 		}
 	},
@@ -50,7 +60,8 @@
 			"description": "Signed-in owner account identity from the account menu, plus channel fields when YouTube exposes an owner channel.",
 			"display": {
 				"label": "Your YouTube channel",
-				"detail": "The owner channel ID, URL, title, handle and avatar when visible, plus the signed-in account email when visible."
+				"detail": "The owner channel ID, URL, title, handle and avatar when visible, plus the signed-in account email when visible.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -125,7 +136,8 @@
 			"description": "Channels visible in the signed-in subscriptions page.",
 			"display": {
 				"label": "Your subscriptions",
-				"detail": "Channel titles, links, badges and notification settings when the corresponding controls are visible."
+				"detail": "Channel titles, links, badges and notification settings when the corresponding controls are visible.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -192,7 +204,8 @@
 			"description": "Owner library playlists visible in the browser.",
 			"display": {
 				"label": "Your playlists",
-				"detail": "Playlist titles, URLs and visible header metadata."
+				"detail": "Playlist titles, URLs and visible header metadata.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -249,7 +262,8 @@
 			"description": "Videos visible in those playlists. A video that a playlist holds twice is one record.",
 			"display": {
 				"label": "Your playlist items",
-				"detail": "Video titles and URLs from each visible playlist."
+				"detail": "Video titles and URLs from each visible playlist.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"relationships": [
@@ -316,7 +330,8 @@
 			"description": "Videos visible in the signed-in Liked Videos (LL) playlist.",
 			"display": {
 				"label": "Your liked videos",
-				"detail": "Liked video titles and URLs from the signed-in playlist."
+				"detail": "Liked video titles and URLs from the signed-in playlist.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -372,7 +387,8 @@
 			"description": "Videos visible in the signed-in Watch Later (WL) playlist.",
 			"display": {
 				"label": "Your watch later list",
-				"detail": "Saved video titles and URLs from Watch Later."
+				"detail": "Saved video titles and URLs from Watch Later.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -428,7 +444,8 @@
 			"description": "Observed history entries keyed by video and normalized viewing date, reconciled from the signed-in browser list. Scheduled runs stream bounded backfill batches and refresh the recent head; completion covers the observed traversal, while YouTube history can change between runs. Watch dates have day precision. Shorts are not included.",
 			"display": {
 				"label": "Your watch history",
-				"detail": "Observed viewing dates are upserted by video and viewing date while history is traversed and the recent head is refreshed. A date is recorded when its section label can be resolved; no watch time is invented."
+				"detail": "Observed viewing dates are upserted by video and viewing date while history is traversed and the recent head is refreshed. A date is recorded when its section label can be resolved; no watch time is invented.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -503,7 +520,8 @@
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"singular_label": "Video you watched on YouTube"
 		}
 	],
 	"reason_display_messages": {

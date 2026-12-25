@@ -85,8 +85,9 @@
 			"name": "messages",
 			"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 			"display": {
-				"label": "Your messages",
-				"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
+				"label": "Your emails",
+				"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -106,7 +107,8 @@
 					"from_name": {
 						"type": ["string", "null"],
 						"x_pdpp_type": "person",
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"x_pdpp_actor_kind": "person-name"
 					},
 					"from_email": {
 						"type": ["string", "null"]
@@ -254,6 +256,12 @@
 					"stream": "attachments",
 					"foreign_key": "message_id",
 					"cardinality": "has_many"
+				},
+				{
+					"name": "thread",
+					"stream": "threads",
+					"foreign_key": "thread_id",
+					"cardinality": "has_one"
 				}
 			],
 			"query": {
@@ -303,7 +311,8 @@
 			},
 			"display": {
 				"label": "Your conversations",
-				"detail": "One row per email thread: participants, message counts, first/last dates, labels, unread/flagged counts."
+				"detail": "One row per email thread: participants, message counts, first/last dates, labels, unread/flagged counts.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -384,7 +393,8 @@
 			},
 			"display": {
 				"label": "Your labels",
-				"detail": "Standard Gmail labels (INBOX, Sent, Starred, etc.) and user-created labels."
+				"detail": "Standard Gmail labels (INBOX, Sent, Starred, etc.) and user-created labels.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -428,7 +438,8 @@
 			"description": "Full text and/or HTML body of each message, keyed 1:1 with messages. Kept in a separate stream so body content (sensitive, large) is independently grantable from headers/metadata.",
 			"display": {
 				"label": "The text of your emails",
-				"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your messages' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
+				"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your emails' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -504,7 +515,8 @@
 			},
 			"coverage_strategy": "checkpoint_window",
 			"state_stream": "messages",
-			"freshness_strategy": "scheduled_window"
+			"freshness_strategy": "scheduled_window",
+			"singular_label": "Your email text"
 		},
 		{
 			"name": "attachments",
@@ -512,7 +524,8 @@
 			"description": "Attachment metadata and, when hydrated, a blob reference for the attachment file bytes.",
 			"display": {
 				"label": "Your attachments",
-				"detail": "Filename, content-type, size, inline/attached disposition, and hydration status. When `blob_ref` is granted, clients can fetch the actual attachment file bytes through the blob endpoint."
+				"detail": "Filename, content-type, size, inline/attached disposition, and hydration status. When `blob_ref` is granted, clients can fetch the actual attachment file bytes through the blob endpoint.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {

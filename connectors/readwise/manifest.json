@@ -75,7 +75,8 @@
 			"description": "Books, articles and other sources the owner has highlighted in Readwise.",
 			"display": {
 				"label": "Your Readwise sources",
-				"detail": "Titles, authors, category, source, cover image, links, document notes and tags."
+				"detail": "Titles, authors, category, source, cover image, links, document notes and tags.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -170,7 +171,8 @@
 			"description": "Every Readwise highlight with its note, tags, location and source book.",
 			"display": {
 				"label": "Your Readwise highlights",
-				"detail": "Highlighted text, your notes, tags, colour, favourite flag, location, and the title and author of the source."
+				"detail": "Highlighted text, your notes, tags, colour, favourite flag, location, and the title and author of the source.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {

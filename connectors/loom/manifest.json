@@ -46,7 +46,8 @@
 			"description": "Loom videos the user has recorded.",
 			"display": {
 				"label": "Your Loom videos",
-				"detail": "Video titles, descriptions, duration, view counts, timestamps, transcript availability."
+				"detail": "Video titles, descriptions, duration, view counts, timestamps, transcript availability.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -112,7 +113,8 @@
 			"description": "Transcript text per video.",
 			"display": {
 				"label": "Your Loom transcripts",
-				"detail": "Per-video transcript text with word-level timings when available."
+				"detail": "Per-video transcript text with word-level timings when available.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {

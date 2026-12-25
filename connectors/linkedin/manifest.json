@@ -34,7 +34,10 @@
 			"login_message": "Sign in to LinkedIn, then return here.",
 			"collect_export": "collectLinkedInPageShim",
 			"probe_export": "probeLinkedInSession",
-			"summary": { "singular": "record", "plural": "records" }
+			"summary": {
+				"singular": "record",
+				"plural": "records"
+			}
 		}
 	},
 	"capabilities": {
@@ -59,7 +62,8 @@
 			"description": "The user's LinkedIn profile.",
 			"display": {
 				"label": "Your LinkedIn profile",
-				"detail": "Name, headline, summary, location, industry, current position, URL."
+				"detail": "Name, headline, summary, location, industry, current position, URL.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -127,7 +131,8 @@
 			"description": "Work experience entries.",
 			"display": {
 				"label": "Your work experience",
-				"detail": "Title, company, start/end dates, location, description per role."
+				"detail": "Title, company, start/end dates, location, description per role.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -187,7 +192,8 @@
 			"description": "Education entries.",
 			"display": {
 				"label": "Your education",
-				"detail": "School, degree, field of study, start/end dates."
+				"detail": "School, degree, field of study, start/end dates.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -243,7 +249,8 @@
 			"description": "Skills listed on the profile.",
 			"display": {
 				"label": "Your skills",
-				"detail": "Skill names plus endorsement counts if visible."
+				"detail": "Skill names plus endorsement counts if visible.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -282,7 +289,8 @@
 			"description": "Languages listed on the profile.",
 			"display": {
 				"label": "Your languages",
-				"detail": "Language name plus proficiency level, if visible."
+				"detail": "Language name plus proficiency level, if visible.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -321,7 +329,8 @@
 			"description": "The owner's first-degree LinkedIn connections.",
 			"display": {
 				"label": "Your connections",
-				"detail": "Name, headline, profile URL, and date connected."
+				"detail": "Name, headline, profile URL, and date connected.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {

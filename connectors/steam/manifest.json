@@ -82,11 +82,15 @@
 			"description": "Steam account profile information.",
 			"display": {
 				"label": "Your Steam profile",
-				"detail": "Public profile data: username, avatar, personalization state, account creation date, region."
+				"detail": "Public profile data: username, avatar, personalization state, account creation date, region.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"primary_key": ["steamid"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"required": false,
 			"coverage_strategy": "singleton_presence",
 			"freshness_strategy": "scheduled_window",
@@ -156,11 +160,15 @@
 			"description": "Games in the Steam owned-game response visible to this API key. Steam privacy settings can hide games or make playtime appear as zero, so this is not a complete ownership or playtime proof.",
 			"display": {
 				"label": "Your owned games",
-				"detail": "Steam-returned games: name, provider-reported total playtime, platform playtimes, last-played timestamp (where available), and community stats availability. Visibility limits are preserved as provider response semantics."
+				"detail": "Steam-returned games: name, provider-reported total playtime, platform playtimes, last-played timestamp (where available), and community stats availability. Visibility limits are preserved as provider response semantics.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"consent_time_field": "last_played_at",
 			"required": false,
 			"coverage_strategy": "full_inventory",
@@ -233,11 +241,15 @@
 			"description": "Games Steam lists as played in the last two weeks.",
 			"display": {
 				"label": "Your recently played games",
-				"detail": "Games you played on Steam in the last two weeks: the name, playtime in those two weeks and in total, playtime on each platform, and when you last played. Games your Steam privacy settings hide do not appear."
+				"detail": "Games you played on Steam in the last two weeks: the name, playtime in those two weeks and in total, playtime on each platform, and when you last played. Games your Steam privacy settings hide do not appear.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"required": false,
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "scheduled_window",
@@ -304,11 +316,15 @@
 			"description": "Your Steam friends list.",
 			"display": {
 				"label": "Your Steam friends",
-				"detail": "Steam friends: friend steamid, relationship type, friend-since timestamp, and (when the friend's profile is visible) display name, avatar, and profile URL."
+				"detail": "Steam friends: friend steamid, relationship type, friend-since timestamp, and (when the friend's profile is visible) display name, avatar, and profile URL.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"consent_time_field": "friend_since_at",
 			"required": false,
 			"coverage_strategy": "full_inventory",
@@ -376,11 +392,15 @@
 			"description": "Account Steam level.",
 			"display": {
 				"label": "Your Steam level",
-				"detail": "Account level, calculated from badges, achievements, and playtime."
+				"detail": "Account level, calculated from badges, achievements, and playtime.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"primary_key": ["id"],
-			"selection": { "fields": true, "resources": true },
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
 			"required": false,
 			"coverage_strategy": "singleton_presence",
 			"freshness_strategy": "scheduled_window",

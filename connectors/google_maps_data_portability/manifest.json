@@ -170,7 +170,8 @@
 			"description": "Google Data Portability archive job status for documented Maps resource groups.",
 			"display": {
 				"label": "Your Google Maps export jobs",
-				"detail": "Archive lifecycle evidence from Google's Data Portability API: requested resource group, job id, access type, state, and export time. This is not Timeline location history."
+				"detail": "Archive lifecycle evidence from Google's Data Portability API: requested resource group, job id, access type, state, and export time. This is not Timeline location history.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {

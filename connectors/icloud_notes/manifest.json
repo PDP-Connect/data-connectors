@@ -25,7 +25,8 @@
 	},
 	"mobile": {
 		"pageshim": {
-			"entry": "icloud_notes.ts", "scope_prefix": "icloud_notes",
+			"entry": "icloud_notes.ts",
+			"scope_prefix": "icloud_notes",
 			"login_url": "https://www.icloud.com/notes"
 		}
 	},
@@ -53,7 +54,8 @@
 			"description": "The signed-in iCloud account from the existing session validate response. The optional user_name is dsInfo.fullName, omitted when absent or unreadable; no additional network request or inferred fallback is used.",
 			"display": {
 				"label": "Your iCloud account",
-				"detail": "Account identity and source-stated display name."
+				"detail": "Account identity and source-stated display name.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -86,7 +88,8 @@
 			"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. Notes that other people share with this account are in a different database and are not included. A note deleted in iCloud is deleted here. The folder name depends on the folders stream; collection fetches that dependency even when only notes are requested.",
 			"display": {
 				"label": "Your iCloud notes",
-				"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps. Notes that other people share with you are not included."
+				"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps. Notes that other people share with you are not included.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -171,7 +174,8 @@
 			"description": "Folders used to organize iCloud Notes, including folders inside other folders, read from the change feed of the CloudKit private database's Notes zone. A folder deleted in iCloud is deleted here.",
 			"display": {
 				"label": "Your iCloud notes folders",
-				"detail": "Folder name and CloudKit record identity."
+				"detail": "Folder name and CloudKit record identity.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {

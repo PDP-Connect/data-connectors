@@ -19,9 +19,7 @@
 		"bindings": {
 			"network": {
 				"required": true,
-				"features": [
-					"host_http_request"
-				]
+				"features": ["host_http_request"]
 			},
 			"browser": {
 				"required": true,
@@ -36,9 +34,7 @@
 		}
 	},
 	"capabilities": {
-		"human_interaction": [
-			"manual_action"
-		],
+		"human_interaction": ["manual_action"],
 		"public_listing": {
 			"tier": "preview",
 			"rationale": "Separate browser-session profile for existing GitHub users. The PAT connector remains the recommended profile for new connections."
@@ -62,7 +58,8 @@
 			"description": "Legacy GitHub profile, pinned repositories, organization links, achievements, and displayed contribution count, collected from the signed-in profile page.",
 			"display": {
 				"label": "Your GitHub profile",
-				"detail": "Username, name, bio, company, location, pinned repositories, organizations, achievements and your contribution count, as shown on your profile page."
+				"detail": "Username, name, bio, company, location, pinned repositories, organizations, achievements and your contribution count, as shown on your profile page.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -114,19 +111,13 @@
 									"type": "string"
 								},
 								"url": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"description": {
 									"type": "string"
 								},
 								"language": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"stars": {
 									"type": "number"
@@ -138,9 +129,7 @@
 									"type": "string"
 								}
 							},
-							"required": [
-								"fullName"
-							],
+							"required": ["fullName"],
 							"additionalProperties": false
 						}
 					},
@@ -159,15 +148,10 @@
 									"type": "string"
 								},
 								"avatarUrl": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								}
 							},
-							"required": [
-								"login"
-							],
+							"required": ["login"],
 							"additionalProperties": false
 						}
 					},
@@ -180,35 +164,21 @@
 									"type": "string"
 								},
 								"iconUrl": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								}
 							},
-							"required": [
-								"name"
-							],
+							"required": ["name"],
 							"additionalProperties": false
 						}
 					},
 					"contributionsLastYear": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					}
 				},
-				"required": [
-					"id",
-					"username",
-					"profileUrl"
-				],
+				"required": ["id", "username", "profileUrl"],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true
@@ -216,15 +186,8 @@
 			"incremental": false,
 			"query": {
 				"search": {
-					"lexical_fields": [
-						"username",
-						"bio",
-						"company",
-						"location"
-					],
-					"semantic_fields": [
-						"bio"
-					]
+					"lexical_fields": ["username", "bio", "company", "location"],
+					"semantic_fields": ["bio"]
 				}
 			},
 			"coverage_strategy": "singleton_presence",
@@ -236,7 +199,8 @@
 			"description": "Repositories displayed in the signed-in user's repositories tab.",
 			"display": {
 				"label": "Your GitHub repositories",
-				"detail": "The repositories listed on your profile's repositories tab."
+				"detail": "The repositories listed on your profile's repositories tab.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -285,29 +249,18 @@
 									}
 								},
 								"updatedAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								}
 							},
-							"required": [
-								"name",
-								"url"
-							],
+							"required": ["name", "url"],
 							"additionalProperties": false
 						}
 					}
 				},
-				"required": [
-					"id",
-					"repositories"
-				],
+				"required": ["id", "repositories"],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true
@@ -322,7 +275,8 @@
 			"description": "Repositories displayed in the signed-in user's starred list.",
 			"display": {
 				"label": "Your starred GitHub repositories",
-				"detail": "The repositories you have starred."
+				"detail": "The repositories you have starred.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -362,29 +316,18 @@
 									"type": "string"
 								},
 								"updatedAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								}
 							},
-							"required": [
-								"fullName",
-								"url"
-							],
+							"required": ["fullName", "url"],
 							"additionalProperties": false
 						}
 					}
 				},
-				"required": [
-					"id",
-					"starred"
-				],
+				"required": ["id", "starred"],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true
@@ -399,7 +342,8 @@
 			"description": "One legacy aggregate snapshot of public events. A full 300-event cap is partial and never advances completion.",
 			"display": {
 				"label": "Your public GitHub events",
-				"detail": "A snapshot of your recent public activity. GitHub shows at most 300 events, so this can be partial."
+				"detail": "A snapshot of your recent public activity. GitHub shows at most 300 events, so this can be partial.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -429,50 +373,28 @@
 									"type": "string"
 								},
 								"action": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"title": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"body": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"url": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"branch": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"commits": {
-									"type": [
-										"number",
-										"null"
-									]
+									"type": ["number", "null"]
 								},
 								"isPublic": {
 									"type": "boolean"
 								}
 							},
-							"required": [
-								"id",
-								"type",
-								"repo"
-							],
+							"required": ["id", "type", "repo"],
 							"additionalProperties": false
 						}
 					},
@@ -484,16 +406,10 @@
 						"type": "string"
 					}
 				},
-				"required": [
-					"id",
-					"events",
-					"fetchedAt"
-				],
+				"required": ["id", "events", "fetchedAt"],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true
@@ -508,7 +424,8 @@
 			"description": "One legacy aggregate of contribution days and available summaries. The snapshot is saved only when all four year views could be read; otherwise nothing is saved in that run and the last snapshot stays.",
 			"display": {
 				"label": "Your GitHub contributions",
-				"detail": "Your contribution days and yearly summaries, as shown on your profile page."
+				"detail": "Your contribution days and yearly summaries, as shown on your profile page.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -518,10 +435,7 @@
 						"type": "string"
 					},
 					"totalContributionsLastYear": {
-						"type": [
-							"number",
-							"null"
-						]
+						"type": ["number", "null"]
 					},
 					"yearTotals": {
 						"type": "array",
@@ -535,10 +449,7 @@
 									"type": "number"
 								}
 							},
-							"required": [
-								"year",
-								"total"
-							],
+							"required": ["year", "total"],
 							"additionalProperties": false
 						}
 					},
@@ -554,16 +465,10 @@
 									"type": "number"
 								},
 								"level": {
-									"type": [
-										"number",
-										"null"
-									]
+									"type": ["number", "null"]
 								}
 							},
-							"required": [
-								"date",
-								"count"
-							],
+							"required": ["date", "count"],
 							"additionalProperties": false
 						}
 					},
@@ -579,18 +484,12 @@
 									"type": "number"
 								}
 							},
-							"required": [
-								"month",
-								"count"
-							],
+							"required": ["month", "count"],
 							"additionalProperties": false
 						}
 					},
 					"topDay": {
-						"type": [
-							"object",
-							"null"
-						],
+						"type": ["object", "null"],
 						"properties": {
 							"date": {
 								"type": "string"
@@ -599,10 +498,7 @@
 								"type": "number"
 							}
 						},
-						"required": [
-							"date",
-							"count"
-						],
+						"required": ["date", "count"],
 						"additionalProperties": false
 					},
 					"fetchedAt": {
@@ -610,16 +506,10 @@
 						"x_pdpp_role": "secondary"
 					}
 				},
-				"required": [
-					"id",
-					"days",
-					"fetchedAt"
-				],
+				"required": ["id", "days", "fetchedAt"],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true
@@ -634,7 +524,8 @@
 			"description": "One legacy aggregate snapshot of authored issues and pull requests. Each type completes after exactly min(stable total_count, 1000) valid distinct items; totals above 1000 describe a bounded search window. Otherwise the snapshot and checkpoint are withheld.",
 			"display": {
 				"label": "Your GitHub issues and pull requests",
-				"detail": "A snapshot of the issues and pull requests you have written in public repositories. GitHub search shows at most 1000 of each type."
+				"detail": "A snapshot of the issues and pull requests you have written in public repositories. GitHub search shows at most 1000 of each type.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -655,67 +546,37 @@
 									"type": "string"
 								},
 								"number": {
-									"type": [
-										"number",
-										"null"
-									]
+									"type": ["number", "null"]
 								},
 								"title": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"body": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"state": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"createdAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"updatedAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"closedAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"mergedAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"url": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"repo": {
 									"type": "string"
 								},
 								"repoUrl": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"labels": {
 									"type": "array",
@@ -733,11 +594,7 @@
 									"type": "boolean"
 								}
 							},
-							"required": [
-								"id",
-								"type",
-								"repo"
-							],
+							"required": ["id", "type", "repo"],
 							"additionalProperties": false
 						}
 					},
@@ -753,67 +610,37 @@
 									"type": "string"
 								},
 								"number": {
-									"type": [
-										"number",
-										"null"
-									]
+									"type": ["number", "null"]
 								},
 								"title": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"body": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"state": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"createdAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"updatedAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"closedAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"mergedAt": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"url": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"repo": {
 									"type": "string"
 								},
 								"repoUrl": {
-									"type": [
-										"string",
-										"null"
-									]
+									"type": ["string", "null"]
 								},
 								"labels": {
 									"type": "array",
@@ -831,11 +658,7 @@
 									"type": "boolean"
 								}
 							},
-							"required": [
-								"id",
-								"type",
-								"repo"
-							],
+							"required": ["id", "type", "repo"],
 							"additionalProperties": false
 						}
 					},
@@ -847,17 +670,10 @@
 						"type": "string"
 					}
 				},
-				"required": [
-					"id",
-					"pullRequests",
-					"issues",
-					"fetchedAt"
-				],
+				"required": ["id", "pullRequests", "issues", "fetchedAt"],
 				"additionalProperties": false
 			},
-			"primary_key": [
-				"id"
-			],
+			"primary_key": ["id"],
 			"selection": {
 				"fields": true,
 				"resources": true

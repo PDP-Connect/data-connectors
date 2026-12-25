@@ -47,7 +47,8 @@
 			"description": "Uber trips, one record per trip hydrated from the GetTrip GraphQL operation (status, requested/completed times, pickup/dropoff addresses, driver, distance, duration, product type, fare total). The Activities list feed only supplies trip identity (see capability-map.json's lead_decision_live).",
 			"display": {
 				"label": "Your Uber trips",
-				"detail": "Trip status, date, pickup/dropoff addresses, driver name, distance, duration, vehicle type, and fare total."
+				"detail": "Trip status, date, pickup/dropoff addresses, driver name, distance, duration, vehicle type, and fare total.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -136,7 +137,8 @@
 			"description": "Per-trip receipt detail: itemized fare breakdown, currency, and receipt totals. 1:1 with trips. Fetched from GetReceipt only.",
 			"display": {
 				"label": "Your Uber receipts",
-				"detail": "Itemized fare breakdown, currency, and the receipt's headline total. Fetched per-trip, so this stream is only populated when explicitly requested — a trips-only grant performs no GetReceipt calls."
+				"detail": "Itemized fare breakdown, currency, and the receipt's headline total. Fetched per-trip, so this stream is only populated when explicitly requested — a trips-only grant performs no GetReceipt calls.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {

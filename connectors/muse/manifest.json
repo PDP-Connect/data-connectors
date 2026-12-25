@@ -48,7 +48,8 @@
 			"description": "Muse chats: the main chat and side chats, active and archived, as sessions.list reports them. A time window selects chats by their last update.",
 			"display": {
 				"label": "Your Muse chats",
-				"detail": "Chat title, snippet of the latest message, create and update times, and whether the chat is the main chat, a thread, archived or pinned."
+				"detail": "Chat title, snippet of the latest message, create and update times, and whether the chat is the main chat, a thread, archived or pinned.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -66,12 +67,12 @@
 					},
 					"created_at": {
 						"type": ["string", "null"],
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"updated_at": {
 						"type": ["string", "null"],
-						"format": "date-time"
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
 					},
 					"is_primary": {
 						"type": ["boolean", "null"]
@@ -122,7 +123,8 @@
 			"description": "Messages in Muse chats, yours and the agent's, from chat.history, paged back to the start of each chat, or to the start of the requested time window. Collected only together with conversations (each message's chat record is emitted before it, unless the chat record itself is outside the requested window or resources); a request for messages without conversations is answered with scope_not_supported. A message is emitted again under the same id when its chat's transcript changes.",
 			"display": {
 				"label": "Your Muse messages",
-				"detail": "Role, message text, time, the message it replies to, source and visibility."
+				"detail": "Role, message text, time, the message it replies to, source and visibility.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -136,7 +138,11 @@
 					},
 					"role": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"x_pdpp_actor_values": {
+							"self": ["user"],
+							"service": ["assistant"]
+						}
 					},
 					"text": {
 						"type": ["string", "null"],
@@ -205,7 +211,8 @@
 			"description": "What the agent did, from Muse's activity log: tasks it ran, searches, reminders it set, files it changed.",
 			"display": {
 				"label": "Your Muse agent activity",
-				"detail": "Activity type, title, status, the task it belonged to and when it happened."
+				"detail": "Activity type, title, status, the task it belonged to and when it happened.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -267,14 +274,16 @@
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
-			"freshness_strategy": "scheduled_window"
+			"freshness_strategy": "scheduled_window",
+			"singular_label": "Step your Muse agent took"
 		},
 		{
 			"name": "goals",
 			"description": "Goals you set in Muse and goals the agent tracks for you.",
 			"display": {
 				"label": "Your Muse goals",
-				"detail": "Goal title, summary, description, status and momentum, whether you or the agent set it, and its times."
+				"detail": "Goal title, summary, description, status and momentum, whether you or the agent set it, and its times.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -356,7 +365,8 @@
 			"description": "Scheduled tasks and reminders the agent runs for you, from tasks.list.",
 			"display": {
 				"label": "Your Muse scheduled tasks",
-				"detail": "Task title, schedule, mode, whether it is enabled, next run time, time zone and cadence."
+				"detail": "Task title, schedule, mode, whether it is enabled, next run time, time zone and cadence.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -433,7 +443,8 @@
 			"description": "The agent's memory and profile files (MEMORY.md, USER.md, SOUL.md, IDENTITY.md, PROACTIVE_PREFERENCES.md) at the root of its workspace. No other file is read.",
 			"display": {
 				"label": "Your Muse agent's memory",
-				"detail": "Full text of what the agent remembers about you, its profile of you, and its own identity and preferences, with each file's size and modified time."
+				"detail": "Full text of what the agent remembers about you, its profile of you, and its own identity and preferences, with each file's size and modified time.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -494,7 +505,8 @@
 			"description": "Recent files in your Muse library (uploaded or produced by the agent): metadata only, no file contents.",
 			"display": {
 				"label": "Your Muse files",
-				"detail": "File name, path, size and modified time."
+				"detail": "File name, path, size and modified time.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -551,7 +563,8 @@
 			"description": "Services you connected to Muse (or that need you to reconnect them). Available but unconnected services are not included.",
 			"display": {
 				"label": "Your Muse connected apps",
-				"detail": "Service id and name, connection state, how it is managed, and whether it needs re-authorization."
+				"detail": "Service id and name, connection state, how it is managed, and whether it needs re-authorization.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {

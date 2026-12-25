@@ -61,14 +61,19 @@
 			"required": false,
 			"display": {
 				"label": "Your Claude account",
-				"detail": "Account display name, plan label, and export organization identity."
+				"detail": "Account display name, plan label, and export organization identity.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"organization_id": { "type": "string" },
+					"id": {
+						"type": "string"
+					},
+					"organization_id": {
+						"type": "string"
+					},
 					"full_name": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title",
@@ -100,9 +105,14 @@
 			},
 			"primary_key": ["id"],
 			"query": {
-				"search": { "lexical_fields": ["full_name"] }
+				"search": {
+					"lexical_fields": ["full_name"]
+				}
 			},
-			"selection": { "fields": true, "resources": false },
+			"selection": {
+				"fields": true,
+				"resources": false
+			},
 			"incremental": false,
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "manual_as_of"
@@ -116,7 +126,8 @@
 			},
 			"display": {
 				"label": "Your Claude plan",
-				"detail": "Which plan each chat-capable organization is on (free, Pro, Max, Team…) and when the organization was created, read from the account's organization list. No name, email, billing or message data. Other than record identity and is_default, every other field of this stream is empty here; the live-session connector fills the subscription dates and the card-issuing country (payment_country); an export has no payment data."
+				"detail": "Which plan each chat-capable organization is on (free, Pro, Max, Team…) and when the organization was created, read from the account's organization list. No name, email, billing or message data. Other than record identity and is_default, every other field of this stream is empty here; the live-session connector fills the subscription dates and the card-issuing country (payment_country); an export has no payment data.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -226,13 +237,16 @@
 			"required": false,
 			"display": {
 				"label": "Your Claude conversations",
-				"detail": "Conversation titles, create/update times, project membership, message counts."
+				"detail": "Conversation titles, create/update times, project membership, message counts.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
+					"id": {
+						"type": "string"
+					},
 					"title": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title",
@@ -248,20 +262,34 @@
 						"type": ["string", "null"],
 						"format": "date-time"
 					},
-					"project_id": { "type": ["string", "null"] },
-					"model": { "type": ["string", "null"] },
+					"project_id": {
+						"type": ["string", "null"]
+					},
+					"model": {
+						"type": ["string", "null"]
+					},
 					"message_count": {
 						"type": ["integer", "null"]
 					},
-					"is_starred": { "type": ["boolean", "null"] },
+					"is_starred": {
+						"type": ["boolean", "null"]
+					},
 					"blob_ref": {
 						"type": "object",
 						"description": "The raw source envelope as a Core blob. Absent when the envelope is over the host blob cap (33554432 bytes); the typed record and its children are still complete.",
 						"properties": {
-							"blob_id": { "type": "string" },
-							"mime_type": { "type": "string" },
-							"size_bytes": { "type": "integer" },
-							"sha256": { "type": "string" }
+							"blob_id": {
+								"type": "string"
+							},
+							"mime_type": {
+								"type": "string"
+							},
+							"size_bytes": {
+								"type": "integer"
+							},
+							"sha256": {
+								"type": "string"
+							}
 						},
 						"required": ["blob_id", "mime_type", "size_bytes", "sha256"]
 					}
@@ -298,19 +326,30 @@
 			"required": false,
 			"display": {
 				"label": "Your Claude messages",
-				"detail": "Role, content, model, creation time, per-conversation ordering."
+				"detail": "Role, content, model, creation time, per-conversation ordering.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"conversation_id": { "type": "string" },
+					"id": {
+						"type": "string"
+					},
+					"conversation_id": {
+						"type": "string"
+					},
 					"role": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"x_pdpp_actor_values": {
+							"self": ["human"],
+							"service": ["assistant"]
+						}
 					},
-					"parent_id": { "type": ["string", "null"] },
+					"parent_id": {
+						"type": ["string", "null"]
+					},
 					"content": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title",
@@ -321,17 +360,29 @@
 						"type": "object",
 						"description": "Present only when content is null because the message text is over the inline cap. The blob (application/json) is the JSON string of the exact source text, with no pdpp-safe-escape-v1 escaping: JSON.parse(bytes) returns the source text for the content field.",
 						"properties": {
-							"blob_id": { "type": "string" },
-							"mime_type": { "type": "string" },
-							"size_bytes": { "type": "integer" },
-							"sha256": { "type": "string" }
+							"blob_id": {
+								"type": "string"
+							},
+							"mime_type": {
+								"type": "string"
+							},
+							"size_bytes": {
+								"type": "integer"
+							},
+							"sha256": {
+								"type": "string"
+							}
 						},
 						"required": ["blob_id", "mime_type", "size_bytes", "sha256"],
 						"x_pdpp_blob_projects_field": "content",
 						"x_pdpp_blob_codec": "json-string-v1"
 					},
-					"model": { "type": ["string", "null"] },
-					"model_source": { "type": ["string", "null"] },
+					"model": {
+						"type": ["string", "null"]
+					},
+					"model_source": {
+						"type": ["string", "null"]
+					},
 					"create_time": {
 						"type": ["string", "null"],
 						"format": "date-time",
@@ -344,10 +395,18 @@
 					"attachments": {
 						"type": ["array", "null"],
 						"items": {
-							"type": "object"
+							"type": "object",
+							"properties": {
+								"file_name": {
+									"type": ["string", "null"],
+									"x_pdpp_role": "primary-title",
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1"
+								}
+							}
 						},
 						"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
-						"description": "Attachment objects as exported. Every string key and string value inside is encoded as pdpp-safe-escape-v1 (see messages.content for the encoding)."
+						"description": "Attachment objects as exported. Every string key and string value inside is encoded as pdpp-safe-escape-v1 (see messages.content for the encoding).",
+						"x_pdpp_role": "attachments"
 					}
 				},
 				"required": ["id", "conversation_id"]
@@ -390,13 +449,16 @@
 			"required": false,
 			"display": {
 				"label": "Your Claude projects",
-				"detail": "Project names, descriptions, create times, associated conversation counts."
+				"detail": "Project names, descriptions, create times, associated conversation counts.",
+				"feed_role": "facet"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
+					"id": {
+						"type": "string"
+					},
 					"name": {
 						"type": "string",
 						"x_pdpp_role": "primary-title",
@@ -418,7 +480,9 @@
 						"type": ["string", "null"],
 						"format": "date-time"
 					},
-					"is_archived": { "type": ["boolean", "null"] },
+					"is_archived": {
+						"type": ["boolean", "null"]
+					},
 					"prompt_template": {
 						"type": ["string", "null"],
 						"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
@@ -427,7 +491,9 @@
 					"creator": {
 						"type": ["object", "null"],
 						"properties": {
-							"uuid": { "type": "string" },
+							"uuid": {
+								"type": "string"
+							},
 							"full_name": {
 								"type": "string",
 								"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
@@ -436,8 +502,12 @@
 						},
 						"additionalProperties": false
 					},
-					"is_private": { "type": ["boolean", "null"] },
-					"is_starter_project": { "type": ["boolean", "null"] },
+					"is_private": {
+						"type": ["boolean", "null"]
+					},
+					"is_starter_project": {
+						"type": ["boolean", "null"]
+					},
 					"archived_at": {
 						"type": ["string", "null"],
 						"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
@@ -481,10 +551,18 @@
 						"type": "object",
 						"description": "The raw source envelope as a Core blob. Absent when the envelope is over the host blob cap (33554432 bytes); the typed record and its children are still complete.",
 						"properties": {
-							"blob_id": { "type": "string" },
-							"mime_type": { "type": "string" },
-							"size_bytes": { "type": "integer" },
-							"sha256": { "type": "string" }
+							"blob_id": {
+								"type": "string"
+							},
+							"mime_type": {
+								"type": "string"
+							},
+							"size_bytes": {
+								"type": "integer"
+							},
+							"sha256": {
+								"type": "string"
+							}
 						},
 						"required": ["blob_id", "mime_type", "size_bytes", "sha256"]
 					}
@@ -521,14 +599,19 @@
 			"required": false,
 			"display": {
 				"label": "Your Claude project documents",
-				"detail": "Filenames and content of documents attached to your Claude projects."
+				"detail": "Filenames and content of documents attached to your Claude projects.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
-					"id": { "type": "string" },
-					"project_id": { "type": "string" },
+					"id": {
+						"type": "string"
+					},
+					"project_id": {
+						"type": "string"
+					},
 					"filename": {
 						"type": ["string", "null"],
 						"x_pdpp_role": "primary-title",
@@ -544,10 +627,18 @@
 						"type": "object",
 						"description": "Present only when content is null because the document text is over the inline cap. The blob (application/json) is the JSON string of the exact source text, with no pdpp-safe-escape-v1 escaping: JSON.parse(bytes) returns the source text for the content field.",
 						"properties": {
-							"blob_id": { "type": "string" },
-							"mime_type": { "type": "string" },
-							"size_bytes": { "type": "integer" },
-							"sha256": { "type": "string" }
+							"blob_id": {
+								"type": "string"
+							},
+							"mime_type": {
+								"type": "string"
+							},
+							"size_bytes": {
+								"type": "integer"
+							},
+							"sha256": {
+								"type": "string"
+							}
 						},
 						"required": ["blob_id", "mime_type", "size_bytes", "sha256"],
 						"x_pdpp_blob_projects_field": "content",

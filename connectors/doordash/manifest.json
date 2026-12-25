@@ -76,7 +76,8 @@
 			"description": "DoorDash food-delivery orders.",
 			"display": {
 				"label": "Your DoorDash orders",
-				"detail": "Order date, restaurant, items, prices, tips, tax, delivery status, delivery address, fee breakdown."
+				"detail": "Order date, restaurant, items, prices, tips, tax, delivery status, delivery address, fee breakdown.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -156,7 +157,8 @@
 			"description": "Individual items within DoorDash orders.",
 			"display": {
 				"label": "Your DoorDash order items",
-				"detail": "Item name, quantity, unit price, customizations."
+				"detail": "Item name, quantity, unit price, customizations.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {

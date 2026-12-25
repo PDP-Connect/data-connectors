@@ -33,7 +33,7 @@ export const PUBLISHER_ID = "https://github.com/PDP-Connect";
 // concerns the SourceDeclaration schema forbids, so they are dropped. The
 // result is a copy, so editing a declaration never edits its manifest.
 function projectStream(stream) {
-  return structuredClone({
+  const projected = structuredClone({
     ...(stream.description !== undefined ? { description: stream.description } : {}),
     ...(stream.display !== undefined ? { display: stream.display } : {}),
     ...(stream.cursor_field !== undefined ? { cursor_field: stream.cursor_field } : {}),
@@ -49,6 +49,13 @@ function projectStream(stream) {
     semantics: stream.semantics,
     ...(stream.views !== undefined ? { views: stream.views } : {}),
   });
+  // Feed placement belongs to the installed Collection Profile. The
+  // SourceDeclaration's closed display object is reserved for consent copy.
+  if (projected.display?.feed_role !== undefined) {
+    delete projected.display.feed_role;
+    if (Object.keys(projected.display).length === 0) delete projected.display;
+  }
+  return projected;
 }
 
 // What a grant and the stored records depend on. Description and display

@@ -52,7 +52,8 @@
 			"description": "The signed-in owner's own X profile, as x.com shows it to them.",
 			"display": {
 				"label": "Your X profile",
-				"detail": "Handle, display name, bio, location, website, profile and banner image addresses, when the account was created, and your follower, following, post and like counts."
+				"detail": "Handle, display name, bio, location, website, profile and banner image addresses, when the account was created, and your follower, following, post and like counts.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -155,7 +156,8 @@
 			"description": "Posts the signed-in owner wrote on X: original posts, replies and quotes, and reposts where X lists them. Other people's posts in the same threads are not saved. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
 			"display": {
 				"label": "Your X posts",
-				"detail": "Your posts and replies: text, when you posted, what it replied to or quoted, links, hashtags, mentions, media addresses, and like, repost, reply, quote, bookmark and view counts. No direct messages."
+				"detail": "Your posts and replies: text, when you posted, what it replied to or quoted, links, hashtags, mentions, media addresses, and like, repost, reply, quote, bookmark and view counts. No direct messages.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -329,7 +331,8 @@
 			"description": "Posts the signed-in owner liked on X, with who wrote each and its text. X does not say when a post was liked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
 			"display": {
 				"label": "Posts you liked on X",
-				"detail": "The posts you liked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
+				"detail": "The posts you liked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -492,7 +495,8 @@
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"singular_label": "Post you liked on X"
 		},
 		{
 			"name": "bookmarks",
@@ -500,7 +504,8 @@
 			"description": "Posts the signed-in owner bookmarked on X, with who wrote each and its text. X does not say when a post was bookmarked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
 			"display": {
 				"label": "Posts you bookmarked on X",
-				"detail": "The posts you bookmarked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
+				"detail": "The posts you bookmarked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -663,7 +668,8 @@
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
-			"freshness_strategy": "manual_as_of"
+			"freshness_strategy": "manual_as_of",
+			"singular_label": "Post you bookmarked on X"
 		}
 	],
 	"reason_display_messages": {

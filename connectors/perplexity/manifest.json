@@ -57,7 +57,8 @@
 			"description": "Threads (question-and-answer conversations) in the owner's Perplexity library. One record per thread, keyed by Perplexity's stable thread context uuid.",
 			"display": {
 				"label": "Your Perplexity threads",
-				"detail": "Each thread in your library: title, search mode, model, last activity time, entry count and access level. Questions and answers are the separate messages stream."
+				"detail": "Each thread in your library: title, search mode, model, last activity time, entry count and access level. Questions and answers are the separate messages stream.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -85,7 +86,6 @@
 						"description": "The display model that answered, as the library shows it."
 					},
 					"create_time": {
-						"x_pdpp_role": "event-time",
 						"type": ["string", "null"],
 						"format": "date-time",
 						"description": "When the thread was created, taken from its first entry's creation time while the thread's entries are being read. Null on a conversations-only run or when the thread has no readable entry, because the list endpoint carries no creation time."
@@ -93,7 +93,8 @@
 					"update_time": {
 						"type": ["string", "null"],
 						"format": "date-time",
-						"description": "The thread's last activity (its last query time)."
+						"description": "The thread's last activity (its last query time).",
+						"x_pdpp_role": "event-time"
 					},
 					"entry_count": {
 						"type": ["integer", "null"],
@@ -147,7 +148,8 @@
 			"description": "The questions and answers inside each Perplexity thread. Every entry becomes two records: the user's question and the assistant's answer, including the citations the answer used. A thread is read again when it changes or when a run asks for messages outside the time range or resources it was collected under. A full refresh limited to a time range re-reads the threads inside it and keeps what earlier runs collected about threads outside it.",
 			"display": {
 				"label": "Your Perplexity messages",
-				"detail": "Each question you asked and each answer Perplexity gave, with the model, the time, and the web citations behind the answer."
+				"detail": "Each question you asked and each answer Perplexity gave, with the model, the time, and the web citations behind the answer.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -164,7 +166,11 @@
 					"role": {
 						"type": "string",
 						"x_pdpp_role": "actor",
-						"enum": ["user", "assistant"]
+						"enum": ["user", "assistant"],
+						"x_pdpp_actor_values": {
+							"self": ["user"],
+							"service": ["assistant"]
+						}
 					},
 					"content": {
 						"type": ["string", "null"],

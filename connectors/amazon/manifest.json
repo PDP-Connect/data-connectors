@@ -82,7 +82,8 @@
 			},
 			"display": {
 				"label": "Your Amazon orders",
-				"detail": "Order IDs, dates, totals, delivery status, shipping summaries, the shipping address postal code (ZIP or postal code only), payment method summary, recipient name, the Amazon store, whether the order is a subscription charge, and how many shipments were refunded, with the refund total when the order page shows one. Per-item breakdowns live in the order_items stream."
+				"detail": "Order IDs, dates, totals, delivery status, shipping summaries, the shipping address postal code (ZIP or postal code only), payment method summary, recipient name, the Amazon store, whether the order is a subscription charge, and how many shipments were refunded, with the refund total when the order page shows one. Per-item breakdowns live in the order_items stream.",
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -238,7 +239,8 @@
 			"description": "Line items within Amazon orders.",
 			"display": {
 				"label": "Your order line items",
-				"detail": "Product titles, ASINs, per-unit prices, quantities, sellers, product URLs, item-level return/refund status."
+				"detail": "Product titles, ASINs, per-unit prices, quantities, sellers, product URLs, item-level return/refund status.",
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -366,7 +368,8 @@
 			"description": "Best-effort account profile read from the Amazon nav bar (display name, Prime membership, default delivery postal code, store).",
 			"display": {
 				"label": "Your Amazon account",
-				"detail": "Display name, Prime membership status, the postal code of the default delivery address (no street address), and the Amazon store, as shown in the Amazon nav bar. Each is null when not observable, never guessed."
+				"detail": "Display name, Prime membership status, the postal code of the default delivery address (no street address), and the Amazon store, as shown in the Amazon nav bar. Each is null when not observable, never guessed.",
+				"feed_role": "account"
 			},
 			"semantics": "mutable_state",
 			"schema": {

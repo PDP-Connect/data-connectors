@@ -65,6 +65,20 @@ describe("buildSourceDeclaration", () => {
     assert.equal(result.ok, true, JSON.stringify(result.errors));
   });
 
+  it("does not project a manifest-only stream singular label into the declaration", () => {
+    const profile = structuredClone(validProfile);
+    profile.streams[0].singular_label = "Your sleep session";
+    const declaration = buildSourceDeclaration([profile]);
+    assert.equal(Object.hasOwn(declaration.streams[0], "singular_label"), false);
+    assert.equal(Object.hasOwn(declaration.streams[0].display, "singular_label"), false);
+    assert.deepEqual(
+      serializeSourceDeclaration(declaration),
+      serializeSourceDeclaration(buildSourceDeclaration([validProfile])),
+    );
+    assert.equal(validateSourceDeclaration(declaration).ok, true);
+    assert.equal(profile.streams[0].singular_label, "Your sleep session");
+  });
+
   it("carries the manifest's own facts, not invented ones", () => {
     const declaration = buildSourceDeclaration([validProfile]);
     assert.equal(declaration.source.kind, "connector");
@@ -107,6 +121,18 @@ describe("buildSourceDeclaration", () => {
     for (const forbidden of ["required", "incremental", "coverage_strategy", "freshness_strategy"]) {
       assert.equal(Object.hasOwn(stream, forbidden), false, `stream must not carry '${forbidden}'`);
     }
+  });
+
+  it("keeps feed placement in the profile and consent copy in the declaration", () => {
+    const profile = structuredClone(validProfile);
+    profile.streams[0].display.feed_role = "row";
+    const declaration = buildSourceDeclaration([profile]);
+    assert.deepEqual(declaration, buildSourceDeclaration([validProfile]));
+    assert.equal(profile.streams[0].display.feed_role, "row");
+    assert.deepEqual(profileDeclarationErrors(profile, declaration), []);
+
+    profile.streams[0].display = { feed_role: "row" };
+    assert.equal(buildSourceDeclaration([profile]).streams[0].display, undefined);
   });
 
   it("is deterministic: the same manifest always derives the same declaration", () => {
