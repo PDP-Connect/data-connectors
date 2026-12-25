@@ -2039,7 +2039,7 @@ for (const transcriptStreams of [["sessions", "messages"], ["messages"]]) {
 		assert.deepEqual(messageIds(absent), []);
 		assertLineGap(absent);
 		for (const stream of transcriptStreams)
-			assert.deepEqual(cursorFor(absent, stream), cursorFor(initial, stream));
+			assert.deepEqual(cursorFor(absent, stream), cursorFor(unchanged, stream));
 		await rename(absentDir, deniedDir);
 		await chmod(source.projects, 0o000);
 		const rootDenied = await run({ ...source, streams, state: absent.states });

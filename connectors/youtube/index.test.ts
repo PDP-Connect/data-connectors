@@ -3857,6 +3857,92 @@ test("localized relative watch dates and weekdays use the page locale", () => {
 	);
 });
 
+test("a history first read in another language is stored once more, then each entry keeps its id", async () => {
+	const rows = (address: string, day: number) =>
+		new URL(address).searchParams.get("hl") === "en"
+			? [
+					{ ...VIDEO, watched_date_label: day === 23 ? "Today" : "Sep 23" },
+					{ ...VIDEO, watched_date_label: "Aug 12" },
+				]
+			: [
+					{ ...VIDEO, watched_date_label: day === 23 ? "Heute" : "23. Sept." },
+					{ ...VIDEO, watched_date_label: "12. Aug." },
+				];
+	const stored = new Map<string, unknown>();
+	let state: Record<string, unknown> = {
+		// As the version before saved it: the day of reading is in the position.
+		watch_history: {
+			version: 2,
+			phase: "backfill",
+			backfill_anchor_id: `${VIDEO.video_id}|unresolved:2026-09-22:12. aug.`,
+			head_anchor_ids: [],
+			position: 0,
+			complete: false,
+		},
+	};
+	const sync = async (day: number) => {
+		const page = new FixturePage();
+		let address = "";
+		page.goto = async (url: string) => {
+			address = url;
+		};
+		page.evaluate = async (fn: Function, arg?: unknown) => {
+			if (fn.name === "hasYoutubeSessionOnCurrentPage") return true;
+			if (fn.name === "readBrowserDate") return [2026, 8, day];
+			if (typeof arg === "object" && arg !== null && "offset" in arg) {
+				const { limit, offset } = arg as { offset: number; limit: number };
+				const all = rows(address, day);
+				return {
+					offset,
+					totalRows: all.length,
+					rows: all.slice(offset, offset + limit),
+				};
+			}
+			if (typeof arg === "object" && arg !== null && "kind" in arg)
+				return {
+					dataReadable: true,
+					dataItemCount: 2,
+					dataHasContinuation: false,
+					domHasContinuation: false,
+					declaredTotal: 2,
+					domItemCount: 2,
+					domHasEndMarker: true,
+					verifiedEmpty: false,
+					pageBlocked: false,
+					latestHistoryResponse: null,
+				};
+			return undefined;
+		};
+		await collectYoutubeBrowser({
+			page: page as never,
+			state,
+			requested: new Map([
+				["watch_history", { name: "watch_history" }],
+			]) as never,
+			emitRecord: async (_stream, data) => {
+				stored.set(String(data.id), data.watched_date);
+			},
+			emit: async (message) => {
+				if (message.type === "STATE") state = { watch_history: message.cursor };
+			},
+			reportStreamFailure: async () => undefined,
+			progress: async () => undefined,
+		});
+		return stored.size;
+	};
+
+	assert.deepEqual(
+		[await sync(23), await sync(24), await sync(25)],
+		[2, 2, 2],
+		"a later day adds no copy",
+	);
+	assert.deepEqual([...stored.values()], ["2026-09-23", "2026-08-12"]);
+	assert.equal(
+		(state.watch_history as Record<string, unknown>).complete,
+		true,
+	);
+});
+
 test("day-first English dates resolve like month-first ones", () => {
 	const now = new Date(2025, 11, 24, 12);
 	assert.equal(resolveWatchedDate("12 Dec 2025", now), "2025-12-12");

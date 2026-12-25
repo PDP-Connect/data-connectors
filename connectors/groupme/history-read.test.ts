@@ -310,6 +310,24 @@ test("a group whose total is higher than what GroupMe serves is read again once"
 	);
 });
 
+test("a message that appears behind the newest one still arrives, with its picture", async () => {
+	server.groups = { g1: messagesOf("g1", 12) };
+	server.totals = { g1: 40 };
+	const all = server.groups.g1 ?? [];
+	const late = withPicture(all[10], "late");
+	server.groups.g1 = all.filter((m) => m.id !== late.id);
+	const first = await sync({ state: {} });
+	assert.equal(first.ids.length, 11);
+
+	server.groups.g1 = all.map((m) => (m.id === late.id ? late : m));
+	const second = await sync(first);
+	assert.deepEqual(second.ids, [late.id]);
+	assert.deepEqual(picturesOf(second.sent("group_messages")[0]), [
+		"blob-of-late",
+	]);
+	assert.deepEqual((await sync(second)).ids, [], "it is sent once");
+});
+
 test("a page that fails during the re-read holds back only its own group", async () => {
 	server.groups = {
 		g1: messagesOf("g1", 250),

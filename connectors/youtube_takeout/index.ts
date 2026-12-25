@@ -40,6 +40,7 @@ import type { CollectContext } from "../../packages/polyfill-connectors/src/conn
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	adsLeftOutMessage,
+	isAdEntry,
 	type WatchHistoryEntry,
 } from "../../packages/polyfill-connectors/src/youtube-watch-history.ts";
 import {
@@ -551,7 +552,8 @@ async function collectWatchHistory(
 	// imported before upserts itself. The cursor only records the latest
 	// time seen.
 	let latest = canonicalCursorTimestamp(streamState?.last_timestamp);
-	if (fact) fact.enumerated_count = json.length;
+	// Ads are left out on purpose, so they do not count as unreadable.
+	if (fact) fact.enumerated_count = json.filter((e) => !isAdEntry(e)).length;
 	connectorDiagnostic("youtube_takeout", "watch_history_emit_start", {
 		phase: "emit",
 		pass: "emit",

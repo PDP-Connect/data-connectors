@@ -3565,8 +3565,19 @@ async function processServedAttachmentRecoveryGap(
 	}
 
 	if (attachmentOutsideResourceScope(deps.requested, attachment)) return false;
-	if (!isInTimeRange(receivedAt, deps.requested?.get("attachments")?.time_range))
+	// The runtime would drop the record without a word, but not the delete of
+	// the wrongly numbered one, so the file would be gone.
+	if (
+		!isInTimeRange(receivedAt, deps.requested?.get("attachments")?.time_range)
+	) {
+		await deps.emitProtocol(
+			buildServedAttachmentRecoveryDeferredGap(
+				gap,
+				"attachment_outside_requested_time_range",
+			),
+		);
 		return false;
+	}
 
 	const attachmentBytes =
 		typeof attachment.size_bytes === "number"

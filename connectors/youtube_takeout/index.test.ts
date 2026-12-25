@@ -204,6 +204,7 @@ test("watch_history: ads are left out and counted", async () => {
 						"Left out 1 ad that the watch history lists as watched",
 				),
 			);
+			assert.deepEqual(messagesOf(result, "SKIP_RESULT"), []);
 			assertUserFacingProgress(progress);
 		},
 	);
