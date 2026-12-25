@@ -211,6 +211,9 @@ test("coros_browser: every reason the connector can emit has its own copy, and n
 			return value as string;
 		},
 	);
+	// The one reason outside the table: a run that stopped at its own limit.
+	assert.equal(source.match(/moreToCome\(\{/gu)?.length, 1);
+	reasons.push("coros_browser_history_deferred");
 	assert.deepEqual(
 		reasons.toSorted(),
 		Object.keys(manifest.reason_display_messages).toSorted(),

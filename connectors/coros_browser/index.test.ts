@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { type Answer, coded, corosApi, fixtureData } from "./fake-coros.ts";
+import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	activitiesPath,
 	addDays,
@@ -87,11 +88,12 @@ const idsOf = (
 	stream: Stream,
 ): string[] =>
 	records.filter((r) => r.stream === stream).map((r) => String(r.data.id));
-const statesOf = (messages: EmittedMessage[]) =>
+/** The positions the desktop app keeps of a run: none beside a plain skip. */
+const statesOf = (messages: EmittedMessage[]): Record<string, unknown> =>
 	Object.fromEntries(
-		messages.flatMap((m) =>
-			m.type === "STATE" ? [[String(m.stream), m.cursor]] : [],
-		),
+		Object.keys(EVERY)
+			.map((stream) => [stream, savedPosition(messages, stream)])
+			.filter(([, position]) => position !== undefined),
 	);
 const RETRY_LATER = [
 	"collection_interrupted",
@@ -1469,7 +1471,7 @@ test("collect: a cut daily-metrics history walk reads newest first, skips, and r
 	assert.deepEqual(skipsOf(first.messages), [
 		[
 			"daily_metrics",
-			"source_limit_reached",
+			"coros_browser_history_deferred",
 			{ action: "retry_by_runtime", retryable: true },
 		],
 	]);
@@ -1510,6 +1512,33 @@ test("collect: a cut daily-metrics history walk reads newest first, skips, and r
 		account: ACCOUNT,
 	});
 });
+
+for (const [stream, maxRequestsPerRun] of [
+	["activities", 10],
+	["daily_metrics", 40],
+	["planned_workouts", 40],
+] as const) {
+	test(`collect: a ${stream} history longer than one run allows is read to its first day by the runs after it`, async () => {
+		const { page, paths } = fakePage(corosApi());
+		let state: Record<string, unknown> = {};
+		const reasons: unknown[] = [];
+		for (let runs = 0; runs < 10; runs += 1) {
+			const run = context(page, { [stream]: undefined }, state);
+			await collectCorosBrowser(run.ctx, { ...FAST, maxRequestsPerRun }, NOW);
+			state = { ...state, ...statesOf(run.messages) };
+			const skips = skipsOf(run.messages);
+			if (skips.length === 0) break;
+			reasons.push(...skips.map(([, reason]) => reason));
+		}
+		assert.ok(reasons.length > 0 && reasons.length < 10, `${reasons.length}`);
+		// The phone app keeps the position only for a reason with this ending.
+		assert.ok(reasons.every((r) => r === "coros_browser_history_deferred"));
+		const saved = state[stream] as DayCursor;
+		assert.equal(saved.history_from, "2016-01-01");
+		assert.ok(saved.next_day >= "2026-11-12");
+		assert.ok(paths.some((path) => path.includes("20160101")));
+	});
+}
 
 test("collect: a failed history window resumes at its first unread day", async () => {
 	const { page, paths } = fakePage(

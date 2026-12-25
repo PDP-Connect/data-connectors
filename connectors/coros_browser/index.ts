@@ -24,6 +24,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	accountId,
 	activityPage,
@@ -902,11 +903,16 @@ async function emitClean(
 	return true;
 }
 
+/**
+ * `saved` is how many records this run read, when its position is saved and still lists the days
+ * not read or not readable. Without that word the app drops the position, and those days with it.
+ */
 async function finishStream(
 	ctx: CorosCollectContext,
 	stream: Stream,
 	unreadable: number,
 	failure: Failure | null,
+	saved: number | null = null,
 ): Promise<void> {
 	if (unreadable > 0) {
 		// A count, never an id or a value.
@@ -924,6 +930,19 @@ async function finishStream(
 			reason: SKIP_REASON[failure.reason],
 			recovery_hint: hintFor(failure.reason),
 			message: failure.message,
+			...(saved === null
+				? {}
+				: {
+						continuation: {
+							boundary: "days",
+							considered: saved + 1,
+							covered: saved,
+							owner: "runtime" as const,
+							remaining: true as const,
+							slice_start: 0,
+							slice_end: saved,
+						},
+					}),
 		});
 	}
 }
@@ -1039,6 +1058,7 @@ async function collectDays(
 	const seen = new Set<string>();
 	/** The windows read through with every row readable. */
 	const whole = new Set<HistoryDebt>();
+	let advanced = false;
 	for (const window of windows) {
 		const read = await readWindow(ctx, stream, window, p, run);
 		if (!read.ok) {
@@ -1080,6 +1100,7 @@ async function collectDays(
 			if (unreadable > unreadableBefore) owe(window);
 			else debt.delete(debtKey(window));
 			if (window.kind === "history") historyFrom = window.from;
+			advanced = true;
 			continue;
 		}
 		if (read.built.length > 0 && readableRows === 0) {
@@ -1101,6 +1122,7 @@ async function collectDays(
 			nextDay = through;
 		}
 		readTo = window.to;
+		advanced = true;
 	}
 	if (debt.size > 0 && failure === null) {
 		failure = {
@@ -1149,7 +1171,7 @@ async function collectDays(
 			message: `COROS answered with an empty training calendar. ${saved.size} planned workout(s) saved before were kept.`,
 		});
 	}
-	await finishStream(ctx, stream, unreadable, failure);
+	let cursor: DayCursor | null = null;
 	if (stream !== "activities") {
 		// A failure above already skipped the stream, so it stays incomplete until a later
 		// run walks history_from down to the floor; the cursor names the first unread day.
@@ -1163,7 +1185,7 @@ async function collectDays(
 						missingOnce.includes(id) ||
 						(saved.has(id) && !checked(id))),
 			);
-			const cursor: DayCursor = {
+			cursor = {
 				v: CURSOR_VERSION,
 				floor: plan.floor,
 				history_from: historyFrom,
@@ -1184,30 +1206,50 @@ async function collectDays(
 								: {}),
 						}),
 			};
-			await ctx.emit({ type: "STATE", stream, cursor });
 		}
-		return failure;
+	} else {
+		// The cursor moves only over days read through; a run that read none keeps the old one.
+		const readThrough = readTo === null ? undefined : addDays(readTo, 1);
+		const reached =
+			readThrough !== undefined && beyond !== null && beyond < readThrough
+				? beyond
+				: readThrough;
+		const next =
+			plan.kept !== undefined && (reached === undefined || plan.kept > reached)
+				? plan.kept
+				: reached;
+		if (next !== undefined) {
+			cursor = {
+				v: CURSOR_VERSION,
+				floor: plan.floor,
+				history_from: plan.floor,
+				next_day: next,
+				...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
+				...(owner !== undefined ? { account: owner } : {}),
+			};
+		}
 	}
-	// The cursor moves only over days read through; a run that read none keeps the old one.
-	const readThrough = readTo === null ? undefined : addDays(readTo, 1);
-	const reached =
-		readThrough !== undefined && beyond !== null && beyond < readThrough
-			? beyond
-			: readThrough;
-	const next =
-		plan.kept !== undefined && (reached === undefined || plan.kept > reached)
-			? plan.kept
-			: reached;
-	if (next !== undefined) {
-		const cursor: DayCursor = {
-			v: CURSOR_VERSION,
-			floor: plan.floor,
-			history_from: plan.floor,
-			next_day: next,
-			...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
-			...(owner !== undefined ? { account: owner } : {}),
-		};
-		await ctx.emit({ type: "STATE", stream, cursor });
+	if (cursor) await ctx.emit({ type: "STATE", stream, cursor });
+	const read = cursor ? seen.size : null;
+	if (
+		read !== null &&
+		advanced &&
+		failure?.reason === "source_limit_reached" &&
+		debt.size === 0
+	) {
+		await ctx.emit(
+			moreToCome({
+				stream,
+				reason: "coros_browser_history_deferred",
+				message:
+					"This run read as much COROS history as one run allows. The next sync continues from there.",
+				boundary: "days",
+				positionSaved: true,
+				read,
+			}),
+		);
+	} else {
+		await finishStream(ctx, stream, unreadable, failure, read);
 	}
 	return failure;
 }
