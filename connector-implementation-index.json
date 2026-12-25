@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.45",
+				"version": "0.2.48",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -13838,7 +13838,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.38",
+				"version": "0.1.40",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -35249,7 +35249,7 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.5",
+				"version": "0.1.7",
 				"display_name": "YouTube Takeout",
 				"brand": {
 					"icon": "icon.svg",
