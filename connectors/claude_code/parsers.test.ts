@@ -14,6 +14,7 @@ import {
 	mergeSessionObservations,
 	parseCsvEnv,
 	parseFrontmatter,
+	queuedUserMessage,
 	SKILL_BODY_MAX_CHARS,
 	textPreview,
 	truncateBody,
@@ -41,6 +42,48 @@ test("truncateBody: caps long strings, leaves short ones", () => {
 	assert.equal(truncateBody("abc"), "abc");
 	const big = "x".repeat(SKILL_BODY_MAX_CHARS + 10);
 	assert.equal(truncateBody(big).length, SKILL_BODY_MAX_CHARS);
+});
+
+// ─── queuedUserMessage ──────────────────────────────────────────────────
+
+test("queuedUserMessage: a typed prompt, text or blocks, becomes a user line", () => {
+	const line = { type: "attachment", uuid: "u1", parentUuid: "p1" };
+	const blocks = [{ type: "text", text: "look" }];
+	for (const prompt of ["stop", blocks]) {
+		assert.deepEqual(
+			queuedUserMessage({
+				...line,
+				attachment: { type: "queued_command", commandMode: "prompt", prompt },
+			}),
+			{
+				type: "user",
+				uuid: "u1",
+				parentUuid: "p1",
+				attachment: { type: "queued_command", commandMode: "prompt", prompt },
+				message: { role: "user", content: prompt },
+				imagePasteIds: undefined,
+			},
+		);
+	}
+});
+
+test("queuedUserMessage: what no person typed is no message", () => {
+	const typed = { type: "queued_command", commandMode: "prompt", prompt: "x" };
+	for (const line of [
+		{ type: "attachment", isMeta: true, attachment: typed },
+		{ type: "attachment", attachment: { ...typed, isMeta: true } },
+		{
+			type: "attachment",
+			attachment: { ...typed, commandMode: "task-notification" },
+		},
+		{ type: "attachment", attachment: { ...typed, origin: { kind: "peer" } } },
+		{ type: "attachment", attachment: { ...typed, prompt: 7 } },
+		{ type: "attachment", attachment: { type: "hook_success" } },
+		{ type: "attachment" },
+		{ type: "user", attachment: typed },
+	]) {
+		assert.equal(queuedUserMessage(line), null, JSON.stringify(line));
+	}
 });
 
 // ─── extractContent ─────────────────────────────────────────────────────
