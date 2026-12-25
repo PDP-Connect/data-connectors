@@ -42,8 +42,7 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		connector: "ical",
 		file: "index.ts",
 		pattern: "readFile",
-		lineIncludes:
-			'import { readdir, readFile, stat } from "node:fs/promises";',
+		lineIncludes: 'import { readdir, readFile, stat } from "node:fs/promises";',
 		reason: "Imports readFile for reviewed per-calendar ICS reads below.",
 	},
 	{
