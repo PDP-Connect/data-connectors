@@ -282,6 +282,16 @@ interface OuraStreamCursor {
 	last_day?: string | null;
 	resume?: unknown;
 	sleep_join?: unknown;
+	unread?: unknown;
+}
+
+/**
+ * Days before `last_day` that no run has saved, `until` not included: they were outside the range
+ * asked for, and the runtime saves nothing outside it. A run that is asked for them starts there.
+ */
+interface UnreadDays {
+	from: string;
+	until: string;
 }
 
 /** Read the saved unread tails for a stream, ignoring anything malformed
@@ -364,19 +374,22 @@ function sleepJoinEntries(state: Record<string, unknown>): {
 
 /** The STATE cursor for a stream: `last_day` always, plus the unread tails
  *  (and, for sleep, the unmatched join rows) while any history is still
- *  owed. An exhausted stream's cursor is exactly the shape it had before
- *  resume existed. */
+ *  owed, plus the days a narrower range left out. An exhausted stream's
+ *  cursor is exactly the shape it had before resume existed. */
 function streamCursor(
 	lastDay: string | null,
 	resume: readonly OuraResumeEntry[],
+	unread: UnreadDays | undefined,
 	sleepJoin?: OuraSleepJoin,
 ): {
 	last_day: string | null;
 	resume?: OuraResumeEntry[];
 	sleep_join?: OuraSleepJoin;
+	unread?: UnreadDays;
 } {
 	return {
 		last_day: lastDay,
+		...(unread ? { unread } : {}),
 		...(resume.length > 0 ? { resume: [...resume] } : {}),
 		...(sleepJoin &&
 		((sleepJoin.daily_sleep?.length ?? 0) > 0 ||
@@ -619,7 +632,7 @@ interface RunStreamArgs<T extends OuraRow> {
 	maxPages: number;
 	progress: (message: string, extra?: { stream?: string }) => Promise<void>;
 	reportStreamFailure: CollectContext["reportStreamFailure"];
-	requested: Map<string, { time_range?: { since?: string } }>;
+	requested: Requested;
 	state: Record<string, unknown>;
 	token: string;
 }
@@ -642,18 +655,88 @@ const OVERLAP_DAYS = 6 * 7 + 1;
 
 const DAY_MS = 86_400_000;
 
-function startDateFor(
+type Requested = Map<
+	string,
+	{ time_range?: { since?: string; until?: string } }
+>;
+
+const dayBefore = (day: string | null | undefined, days = 0): string | null => {
+	const time = Date.parse(day ?? "") - days * DAY_MS;
+	return Number.isNaN(time) ? null : new Date(time).toISOString().slice(0, 10);
+};
+
+function unreadDays(value: unknown): UnreadDays | undefined {
+	const { from, until } = (value ?? {}) as Record<string, unknown>;
+	return typeof from === "string" &&
+		typeof until === "string" &&
+		dayBefore(from) === from &&
+		dayBefore(until) === until &&
+		from < until
+		? { from, until }
+		: undefined;
+}
+
+/** The day a run reads from, and the days it leaves unread because they are before its range. */
+function planRead(
 	state: Record<string, unknown>,
-	requested: Map<string, { time_range?: { since?: string } }>,
+	requested: Requested,
 	stream: string,
-): string {
-	const lastDay = (state[stream] as OuraStreamCursor | undefined)?.last_day;
-	const reread = Date.parse(lastDay ?? "") - OVERLAP_DAYS * DAY_MS;
-	const since = Date.parse(requested.get(stream)?.time_range?.since ?? "");
-	const starts = [reread, since].filter((start) => !Number.isNaN(start));
-	return starts.length > 0
-		? new Date(Math.max(...starts)).toISOString().slice(0, 10)
-		: HISTORY_START;
+): { startDate: string; unread: UnreadDays | undefined } {
+	const cursor = state[stream] as OuraStreamCursor | undefined;
+	const since = dayBefore(requested.get(stream)?.time_range?.since);
+	const skipped = unreadDays(cursor?.unread);
+	let start = dayBefore(cursor?.last_day, OVERLAP_DAYS) ?? HISTORY_START;
+	if (
+		skipped &&
+		skipped.from < start &&
+		(since === null || since < skipped.until)
+	)
+		start = skipped.from;
+	if (since === null) return { startDate: start, unread: undefined };
+	// A saved tail reads on in its own range, whose days before `since` are not saved now.
+	const tails = resumeEntries(state, stream).map(
+		(entry) => entry.start_date ?? HISTORY_START,
+	);
+	const left = [start, ...tails]
+		.filter((from) => from < since)
+		.map((from) => ({ from, until: since }));
+	if (skipped && skipped.from < since) {
+		const until = skipped.until < since ? skipped.until : since;
+		left.push({ from: skipped.from, until });
+	}
+	const [first, ...others] = left;
+	return {
+		startDate: start > since ? start : since,
+		unread:
+			first &&
+			others.reduce(
+				(all, days) => ({
+					from: days.from < all.from ? days.from : all.from,
+					until: days.until > all.until ? days.until : all.until,
+				}),
+				first,
+			),
+	};
+}
+
+/**
+ * The newest day read so far. A day after the requested range does not count: the runtime does not
+ * save it, so the next run has to read it.
+ */
+function newestDay(
+	rows: readonly OuraRow[],
+	before: string | null,
+	requested: Requested,
+	stream: string,
+): string | null {
+	const until = dayBefore(requested.get(stream)?.time_range?.until);
+	return rows.reduce(
+		(newest, { day }) =>
+			day && (!newest || day > newest) && (until === null || day < until)
+				? day
+				: newest,
+		before,
+	);
 }
 
 function accountWide(error: unknown): boolean {
@@ -757,7 +840,7 @@ async function runStream<T extends OuraRow>(
 	} = args;
 	const { streamName, endpoint, toRecord } = config;
 	await progress(`Fetching ${streamName}`, { stream: streamName });
-	const startDate = startDateFor(state, requested, streamName);
+	const { startDate, unread } = planRead(state, requested, streamName);
 	const streamState = state[streamName] as OuraStreamCursor | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
 	const pending = resumeEntries(state, streamName).filter(
@@ -784,13 +867,7 @@ async function runStream<T extends OuraRow>(
 		return;
 	}
 	const { rows, resume } = walked;
-	let lastDay: string | null = priorDay;
-	for (const row of rows) {
-		await emitRecord(streamName, toRecord(row));
-		if (row.day && (!lastDay || row.day > lastDay)) {
-			lastDay = row.day;
-		}
-	}
+	for (const row of rows) await emitRecord(streamName, toRecord(row));
 
 	if (resume.length > 0) {
 		// History is still owed: disclose the stream as incomplete and let the
@@ -805,7 +882,11 @@ async function runStream<T extends OuraRow>(
 		// The next run reads new data from shortly before `last_day`. It may advance
 		// past unread older pages only because those pages' tokens are saved in
 		// `resume`; without them, advancing would skip days never read.
-		cursor: streamCursor(lastDay, resume),
+		cursor: streamCursor(
+			newestDay(rows, priorDay, requested, streamName),
+			resume,
+			unread,
+		),
 	});
 }
 
@@ -835,7 +916,7 @@ async function collectSleep(
 	} = args;
 	const streamName = "sleep";
 	await progress(`Fetching ${streamName}`, { stream: streamName });
-	const startDate = startDateFor(state, requested, streamName);
+	const { startDate, unread } = planRead(state, requested, streamName);
 	const streamState = state[streamName] as OuraStreamCursor | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
 	const pending = resumeEntries(state, streamName);
@@ -927,11 +1008,7 @@ async function collectSleep(
 	const dailyOwed = dailySleep.resume.length > 0;
 	const sessionsOwed = sessions.resume.length > 0;
 	const heldSessions: OuraSleepSession[] = [];
-	let lastDay: string | null = priorDay;
 	for (const row of sessionsById.values()) {
-		if (row.day && (!lastDay || row.day > lastDay)) {
-			lastDay = row.day;
-		}
 		const daily = dailySleepByDay.get(row.day);
 		if (!daily && dailyOwed) {
 			heldSessions.push(row);
@@ -966,7 +1043,12 @@ async function collectSleep(
 	await emit({
 		type: "STATE",
 		stream: streamName,
-		cursor: streamCursor(lastDay, resume, sleepJoin),
+		cursor: streamCursor(
+			newestDay([...sessionsById.values()], priorDay, requested, streamName),
+			resume,
+			unread,
+			sleepJoin,
+		),
 	});
 }
 

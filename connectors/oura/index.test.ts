@@ -1581,6 +1581,98 @@ test("reading days again never goes before the requested range", async () => {
 	assert.equal(later.start, "2026-07-20");
 });
 
+/** Oura and the app together: rows from the start date on, saved only inside the asked range. */
+async function journey(
+	days: readonly string[],
+	runs: ReadonlyArray<{ since?: string; until?: string; full?: true }>,
+	state: Record<string, unknown> = {},
+) {
+	const saved = new Set<string>();
+	let position: unknown = state.activity;
+	const original = globalThis.fetch;
+	try {
+		for (const { full, ...range } of runs) {
+			const { ctx, messages, records } = makeContext({
+				state: { activity: position },
+				streams: [{ name: "activity", time_range: range }],
+			});
+			globalThis.fetch = (async (input: URL | string) => {
+				const start = new URL(String(input)).searchParams.get("start_date");
+				const data = days
+					.filter((day) => day >= String(start))
+					.map((day) => ({ day, id: day }));
+				return new Response(JSON.stringify({ data, next_token: null }));
+			}) as typeof globalThis.fetch;
+			await collectOura(
+				full ? { ...ctx, collectionMode: "full_refresh" } : ctx,
+				{ httpGovernor: unpacedGovernor() },
+			);
+			for (const { data } of records) {
+				const day = String(data.day);
+				if (day >= (range.since ?? "") && day < (range.until ?? "9"))
+					saved.add(day);
+			}
+			position = savedPosition(messages, "activity", position);
+		}
+	} finally {
+		globalThis.fetch = original;
+	}
+	return { missing: days.filter((day) => !saved.has(day)), position };
+}
+
+const YEAR = Array.from({ length: 365 }, (_, i) =>
+	new Date(Date.UTC(2025, 10, 6 + i)).toISOString().slice(0, 10),
+);
+
+test("days a narrower range left out are read by the next sync that asks for them", async () => {
+	const upTo = { last_day: "2026-03-31" };
+	// All days up to the saved one are there already.
+	const later = YEAR.filter((day) => day > upTo.last_day);
+	const narrow = { since: "2026-10-01" };
+	assert.deepEqual(
+		(await journey(later, [narrow, {}], { activity: upTo })).missing,
+		[],
+	);
+	// The gap stays noted while it is not asked for, and is filled from each side.
+	const middle = await journey(
+		later,
+		[narrow, narrow, { since: "2026-06-01" }, narrow],
+		{ activity: upTo },
+	);
+	assert.deepEqual(
+		[middle.missing[0], middle.missing.at(-1)],
+		["2026-04-01", "2026-05-31"],
+	);
+	assert.deepEqual(
+		(await journey(later, [{}], { activity: middle.position })).missing[0],
+		undefined,
+	);
+	// The same for a first sync, and for a full refresh, that names a start date.
+	assert.deepEqual((await journey(YEAR, [narrow, {}])).missing, []);
+	const full = await journey(YEAR, [{ ...narrow, full: true }, {}], {
+		activity: { last_day: "2026-11-05" },
+	});
+	assert.deepEqual(full.missing, []);
+	assert.deepEqual(full.position, { last_day: "2026-11-05" });
+});
+
+test("days after the end of a range are read by the next sync that asks for them", async () => {
+	const { missing } = await journey(YEAR, [{ until: "2026-05-01" }, {}]);
+	assert.deepEqual(missing, []);
+});
+
+test("a tail read under a narrower range is read again when its days are asked for", async () => {
+	const tail = {
+		endpoint: "daily_activity",
+		next_token: "page-101",
+		start_date: "2015-01-01",
+	};
+	const { missing } = await journey(YEAR, [{ since: "2026-10-01" }, {}], {
+		activity: { last_day: "2026-11-05", resume: [tail] },
+	});
+	assert.deepEqual(missing, []);
+});
+
 test("a tail that starts over without a saved date asks for the whole history", async () => {
 	const { ctx } = makeContext({
 		state: {
