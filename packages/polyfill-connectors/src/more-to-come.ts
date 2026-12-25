@@ -66,3 +66,25 @@ export function moreToCome(part: MoreToCome): MoreToComeMessage {
 		...(part.diagnostics ? { diagnostics: part.diagnostics } : {}),
 	};
 }
+
+function sortKeys(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(sortKeys);
+	if (typeof value !== "object" || value === null) return value;
+	return Object.fromEntries(
+		Object.entries(value)
+			.sort(([a], [b]) => (a < b ? -1 : 1))
+			.map(([key, inner]) => [key, sortKeys(inner)]),
+	);
+}
+
+/**
+ * Whether the position this run saves differs from the one it was given. Only
+ * then is there "more to come": with an equal position the next run reads the
+ * same pages again. Hosts may reorder the keys of a stored position.
+ */
+export function placeMoved(given: unknown, saved: unknown): boolean {
+	return (
+		JSON.stringify(sortKeys(given ?? null)) !==
+		JSON.stringify(sortKeys(saved ?? null))
+	);
+}

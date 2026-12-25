@@ -673,7 +673,7 @@ function nonterminalPostsResponse(
 	} as unknown as Response;
 }
 
-test("completion rule: a capped posts walk reports both requested streams as failed", async () => {
+test("completion rule: a capped posts walk defers posts with a saved position, and post_likes with it", async () => {
 	const { ctx, emitNavigation, emitRequest, failures, harness } = setup([
 		"posts",
 		"post_likes",
@@ -715,21 +715,25 @@ test("completion rule: a capped posts walk reports both requested streams as fai
 		FAST_ADS_CLOCK,
 		FAST_PROFILE_CLOCK,
 	);
-	assert.deepEqual(failures, ["posts", "post_likes"]);
+	// The walk stops at its page budget. The likes are read with their posts,
+	// so a plain skip on them would drop the position saved for posts.
+	assert.deepEqual(failures, []);
 	assert.deepEqual(
 		harness.protocolMessages
 			.filter((message) => message.type === "SKIP_RESULT")
 			.map((message) => `${message.stream}:${message.reason}`)
 			.sort(),
-		["post_likes:inventory_not_proven_complete", "posts:inventory_not_proven_complete"],
+		["post_likes:inventory_resume_deferred", "posts:inventory_resume_deferred"],
 	);
-	assert.equal(
-		harness.protocolMessages.some((message) => message.type === "STATE"),
-		false,
+	const states = harness.protocolMessages.filter((message) => message.type === "STATE");
+	assert.deepEqual(
+		states.map((message) => message.stream),
+		["posts"],
 	);
+	assert.deepEqual(states[0]?.cursor, { pages_read: 100 });
 });
 
-test("completion rule: a capped posts walk keeps emitted records and fails only requested streams", async () => {
+test("completion rule: a capped posts walk keeps emitted records and defers only requested streams", async () => {
 	const { ctx, emitNavigation, emitRequest, failures, harness } = setup([
 		"posts",
 	]);
@@ -770,18 +774,19 @@ test("completion rule: a capped posts walk keeps emitted records and fails only 
 		FAST_ADS_CLOCK,
 		FAST_PROFILE_CLOCK,
 	);
-	assert.deepEqual(failures, ["posts"]);
+	assert.deepEqual(failures, []);
 	assert.deepEqual(
 		harness.emitted.map((record) => record.stream),
 		["posts"],
 	);
-	assert.equal(
-		harness.protocolMessages.some((message) => message.type === "STATE"),
-		false,
-	);
+	const skip = harness.protocolMessages.find((message) => message.type === "SKIP_RESULT");
+	assert.equal(skip?.reason, "inventory_resume_deferred");
+	assert.deepEqual(skip?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	const state = harness.protocolMessages.find((message) => message.type === "STATE");
+	assert.deepEqual(state?.cursor, { pages_read: 100 });
 });
 
-test("completion rule: a capped following walk keeps its users and reports following failed", async () => {
+test("completion rule: a capped following walk keeps its users and defers following with a saved position", async () => {
 	const pages: unknown[] = [];
 	for (let index = 0; index < 500; index += 1) {
 		pages.push({
@@ -801,7 +806,7 @@ test("completion rule: a capped following walk keeps its users and reports follo
 		FAST_ADS_CLOCK,
 		FAST_PROFILE_CLOCK,
 	);
-	assert.deepEqual(failures, ["following"]);
+	assert.deepEqual(failures, []);
 	assert.ok(
 		harness.emitted.filter((record) => record.stream === "following").length >
 			1,
@@ -810,12 +815,10 @@ test("completion rule: a capped following walk keeps its users and reports follo
 		harness.protocolMessages
 			.filter((message) => message.type === "SKIP_RESULT")
 			.map((message) => message.reason),
-		["inventory_not_proven_complete"],
+		["inventory_resume_deferred"],
 	);
-	assert.equal(
-		harness.protocolMessages.some((message) => message.type === "STATE"),
-		false,
-	);
+	const state = harness.protocolMessages.find((message) => message.type === "STATE");
+	assert.equal(typeof (state?.cursor as { resume_cursor?: unknown }).resume_cursor, "string");
 });
 
 for (const malformed of [
