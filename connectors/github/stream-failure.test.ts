@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { collectGithub, createGithubHttpGovernor } from "./index.ts";
 
 const day = "2026-05-01T00:00:00Z";
@@ -20,6 +21,7 @@ async function fixture(
 ): Promise<void> {
 	const original = globalThis.fetch;
 	const seen: string[] = [];
+	const observe = watchConnectorRun();
 	const messages: EmittedMessage[] = [];
 	const records: string[] = [];
 	globalThis.fetch = async (url) => {
@@ -53,6 +55,7 @@ async function fixture(
 				state: {},
 				requested: new Map(scopes.map((scope) => [scope.name, scope])),
 				emit: async (message: EmittedMessage) => {
+					observe(message);
 					messages.push(message);
 				},
 				emitRecord: async (stream: string, row: Record<string, unknown>) => {

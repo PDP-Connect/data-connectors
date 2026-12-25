@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	activityUrl,
 	type CollectorContext,
@@ -149,6 +150,7 @@ function harness(args: {
 	state?: Record<string, unknown>;
 	streams: string[];
 }): Harness {
+	const watch = watchConnectorRun();
 	const h: Harness = {
 		progress: [],
 		tickers: [],
@@ -160,12 +162,14 @@ function harness(args: {
 		scrolls: 0,
 		ctx: {
 			emit: async (message) => {
+				watch(message);
 				h.emitted.push({ type: message.type, message });
 			},
 			emitRecord: async (stream, data) => {
 				const check = validateRecord(stream, data);
 				assert.equal(check.ok, true, `${stream} record validates`);
 				h.records.push({ stream, data });
+				watch({ type: "RECORD", stream, data } as Parameters<typeof watch>[0]);
 				h.emitted.push({ type: "RECORD", message: { stream } });
 			},
 			progress: async (message) => {

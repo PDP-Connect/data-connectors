@@ -10,6 +10,7 @@ import type {
 	StartMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type {
 	AccessTypeResult,
 	ArchiveStateResult,
@@ -113,6 +114,7 @@ function makeContext({
 	readonly records: Array<{ data: RecordData; stream: string }>;
 } {
 	const state = cursor === undefined ? {} : { archive_jobs: cursor };
+	const observe = watchConnectorRun();
 	const messages: EmittedMessage[] = [];
 	const records: Array<{ data: RecordData; stream: string }> = [];
 	const start: StartMessage = {
@@ -130,6 +132,7 @@ function makeContext({
 			credentials: {},
 			detailGaps: [],
 			emit: (msg) => {
+				observe(msg);
 				messages.push(msg);
 				return Promise.resolve();
 			},
@@ -139,7 +142,9 @@ function makeContext({
 			},
 			emittedAt: "2026-06-11T00:00:00.000Z",
 			progress: (message, extra = {}) => {
-				messages.push({ type: "PROGRESS", message, ...extra });
+				const event: EmittedMessage = { type: "PROGRESS", message, ...extra };
+				observe(event);
+				messages.push(event);
 				return Promise.resolve();
 			},
 			requested: new Map(streams.map((stream) => [stream.name, stream])),

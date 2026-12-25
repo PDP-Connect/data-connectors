@@ -7,6 +7,7 @@ import type {
 	EmittedMessage,
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { collectTikTok, type TikTokPage } from "./index.ts";
 
 const ACCOUNT = "/passport/account/info/v2/";
@@ -61,6 +62,7 @@ async function collectWithFailure(
 	html = false,
 ) {
 	const calls: string[] = [];
+	const watch = watchConnectorRun();
 	const messages: EmittedMessage[] = [];
 	const records: { stream: string; data: RecordData }[] = [];
 	const page: TikTokPage = {
@@ -87,10 +89,12 @@ async function collectWithFailure(
 		{
 			collectionMode: "incremental",
 			emit: async (m) => {
+				watch(m);
 				messages.push(m);
 			},
 			emitRecord: async (stream, data) => {
 				records.push({ stream, data });
+				watch({ type: "RECORD", stream, data } as EmittedMessage);
 			},
 			page,
 			requested: new Map(STREAMS.map((name) => [name, { name }])),

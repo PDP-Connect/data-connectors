@@ -14,6 +14,7 @@ import type {
 	StartMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import { PeopleApiError, PeopleSyncTokenExpiredError } from "./api.ts";
 import type { GoogleContactsState } from "./index.ts";
@@ -98,6 +99,7 @@ function makeContext({
 	readonly progressMessages: string[];
 	readonly records: Array<{ data: RecordData; stream: string }>;
 } {
+	const observe = watchConnectorRun();
 	const messages: EmittedMessage[] = [];
 	const progressMessages: string[] = [];
 	const records: Array<{ data: RecordData; stream: string }> = [];
@@ -120,6 +122,7 @@ function makeContext({
 			credentials: {},
 			detailGaps: [],
 			emit: (msg) => {
+				observe(msg);
 				messages.push(msg);
 				return Promise.resolve();
 			},

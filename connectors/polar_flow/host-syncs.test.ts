@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { consentTimeFieldResolver } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { HOSTS } from "../_conformance/host-model/hosts.ts";
 import {
 	assertSyncs,
@@ -70,11 +71,29 @@ function plan(data: SiteData): Omit<SyncPlan, "host"> {
 		validateRecord,
 		timeRangeFieldFor: consentTimeFieldResolver("polar_flow"),
 		rows: () => ({ [STREAM]: data.training.map((row) => String(row.id)) }),
-		collect: (ctx) =>
-			collectPolarFlow({ ...ctx, page }, { sleep: async () => {} }, NOW),
+		collect: (ctx) => {
+			const watch = watchConnectorRun();
+			return collectPolarFlow({ ...ctx, page, emit: (message) => {
+				watch(message);
+				return ctx.emit(message);
+			} }, { sleep: async () => {} }, NOW);
+		},
 		work: { used: () => requests, perSync: 60 },
 	};
 }
+
+// The desktop app drops a position that comes with "more to come", so it reads
+// the same months at each sync. The server and the phone keep it.
+const knownOn = (host: (typeof HOSTS)[number]): KnownFault[] =>
+	host.name === "desktop"
+		? [
+				{
+					check: "stuck",
+					stream: STREAM,
+					why: "a sync reads 40 months, says there is more, and the desktop app then drops its position, so the next sync reads the same 40 months; #847",
+				},
+			]
+		: [];
 
 for (const host of HOSTS) {
 	test(`training sessions of the last two years, ${host.name}`, async () => {
@@ -91,17 +110,11 @@ for (const host of HOSTS) {
 					2: () => data.training.push(session(data, 3, "2026-11-04")),
 				},
 			}),
+			knownOn(host),
 		);
 	});
 
 	test(`training sessions of the last ten years, ${host.name}`, async () => {
-		const known: KnownFault[] = [
-			{
-				check: "stuck",
-				stream: STREAM,
-				why: "a sync reads 40 months, says there is more, and every host then drops its position, so the next sync reads the same 40 months; #847",
-			},
-		];
 		const data = fixtureData();
 		data.training = Array.from({ length: 10 }, (_, i) =>
 			session(data, i + 1, `${String(2017 + i)}-03-04`),
@@ -111,8 +124,7 @@ for (const host of HOSTS) {
 			host,
 			streams: [{ name: STREAM, time_range: { since: "2016-11-05" } }],
 		});
-		assertSyncs(report, known);
-		// The sync does store what it reads; it only never gets further.
+		assertSyncs(report, knownOn(host));
 		assert.ok((report.syncs[0]?.stored[STREAM] ?? 0) > 0);
 	});
 }

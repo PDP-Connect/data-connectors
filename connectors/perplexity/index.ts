@@ -1696,10 +1696,16 @@ async function recoverDetailGapsOnly(
 			) {
 				continue;
 			}
+			let allAccepted = true;
 			for (const message of read.messages) {
-				await ctx.emitRecord("messages", { ...message });
+				let accepted = false;
+				await ctx.emitRecord("messages", { ...message }, {
+					beforeEmit: async () => { accepted = true; },
+				});
+				if (!accepted) allAccepted = false;
 			}
 			unreadableEntries += read.unreadable;
+			if (!allAccepted) continue;
 			for (const gap of gaps) {
 				await ctx.emit(gapRecovered(gap, conversationId));
 			}
@@ -2052,6 +2058,28 @@ export async function collectPerplexity(
 			messagesRead += read.messages.length;
 			incompleteEntries += read.incomplete;
 			unreadableEntries += read.unreadable;
+		}
+		if (read.kind === "failed" && read.serviceError &&
+			ctx.itemNotRead && thread.entryCount !== null) {
+			// This known thread is owed, not the whole library. The helper
+			// holds the old position if the host cannot save the item.
+			await ctx.itemNotRead({
+				stream: "messages",
+				parentStream: "conversations",
+				recordKey: thread.id,
+				reason: "temporary_unavailable",
+				locator: {
+					kind: "perplexity.thread",
+					slug: thread.slug,
+					entry_count: thread.entryCount,
+				},
+				message: "A Perplexity thread could not be opened.",
+				otherwise: {
+					reason: "thread_detail_failed",
+					recovery_hint: { ...RETRY_BY_RUNTIME },
+				},
+			});
+			continue;
 		}
 		gapKeys.push(thread.id);
 		if (read.kind === "failed" && read.serviceError) {

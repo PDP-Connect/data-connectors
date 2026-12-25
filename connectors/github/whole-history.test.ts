@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	collectContributions,
@@ -73,6 +74,7 @@ async function sync(
 			record[CONSENT_FIELD[name] ?? "created_at"],
 			name === "contributions" ? "date" : "date-time",
 		);
+	const observe = watchConnectorRun();
 	const records: Record<string, unknown>[] = [];
 	const skips: string[] = [];
 	const progress: string[] = [];
@@ -80,6 +82,7 @@ async function sync(
 	let withheld = false;
 	await collect({
 		emit: (msg) => {
+			observe(msg);
 			if (msg.type === "STATE") next[msg.stream] = msg.cursor;
 			if (msg.type === "SKIP_RESULT") {
 				skips.push(msg.reason);

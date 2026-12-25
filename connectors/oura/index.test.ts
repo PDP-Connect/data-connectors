@@ -20,6 +20,7 @@ import type {
 	StartMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { ouraPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { collectOura } from "./index.ts";
@@ -123,6 +124,7 @@ function makeContext({
 	readonly records: Array<{ data: RecordData; stream: string }>;
 } {
 	const messages: EmittedMessage[] = [];
+	const watch = watchConnectorRun();
 	const records: Array<{ data: RecordData; stream: string }> = [];
 	const start: StartMessage = { type: "START", scope: { streams }, state };
 	return {
@@ -135,6 +137,7 @@ function makeContext({
 			credentials: { OURA_PERSONAL_ACCESS_TOKEN: "token-test" },
 			detailGaps: [],
 			emit: (msg) => {
+				watch(msg);
 				messages.push(msg);
 				return Promise.resolve();
 			},

@@ -11,6 +11,7 @@ import type {
 	EmittedMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import { savedByServer } from "./__fixtures__/server-saves.ts";
 import {
@@ -137,6 +138,7 @@ async function sync(
 	): boolean =>
 		!time_range ||
 		!isOutsideTimeRange(time_range, record[consentField(stream)]);
+	const observe = watchConnectorRun();
 	const records: Record<string, unknown>[] = [];
 	const messages: EmittedMessage[] = [];
 	const progress: string[] = [];
@@ -144,6 +146,7 @@ async function sync(
 		collectionMode: options.collectionMode ?? "incremental",
 		credentials: { GITHUB_PERSONAL_ACCESS_TOKEN: "fixture-only" },
 		emit: (message) => {
+			observe(message);
 			messages.push(message);
 			return Promise.resolve();
 		},

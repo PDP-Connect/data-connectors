@@ -13,6 +13,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
@@ -239,6 +240,7 @@ function harness(
 	collectionMode?: "full_refresh" | "incremental",
 ) {
 	const messages: EmittedMessage[] = [];
+	const watch = watchConnectorRun();
 	const records: Array<{ stream: string; data: RecordData }> = [];
 	const ctx: StravaCollectContext = {
 		collectionMode,
@@ -254,6 +256,7 @@ function harness(
 			]),
 		),
 		emit: async (message: EmittedMessage) => {
+			watch(message);
 			messages.push(message);
 		},
 		emitRecord: async (stream: string, data: RecordData) => {

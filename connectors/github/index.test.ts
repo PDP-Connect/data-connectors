@@ -9,6 +9,7 @@ import {
 	readPersistedPacingInterval,
 } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	closeDb,
 	getDb,
@@ -161,6 +162,7 @@ function makeCtx(
 	states: Array<{ stream: string; cursor: unknown }>;
 	progresses: Array<{ message: string; extra?: { phase?: string } }>;
 } {
+	const observe = watchConnectorRun();
 	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
 	const states: Array<{ stream: string; cursor: unknown }> = [];
 	const skips: CapturedSkip[] = [];
@@ -173,6 +175,7 @@ function makeCtx(
 	return {
 		ctx: {
 			emit: (msg) => {
+				observe(msg);
 				if (msg.type === "SKIP_RESULT") {
 					skips.push({
 						stream: msg.stream,

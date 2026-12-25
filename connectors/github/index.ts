@@ -1508,28 +1508,32 @@ const PR_SEARCH_RESULT_CAP = 1000;
 function parsePrSearchResponse(data: unknown): {
 	items: GitHubIssue[];
 	total_count: number;
+	incomplete_results: boolean;
 } {
 	if (!data || typeof data !== "object") {
 		throw malformedGithubResponse(
 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
 		);
 	}
-	const { items, total_count: totalCount } = data as {
+	const { items, total_count: totalCount, incomplete_results: incomplete } = data as {
 		items?: unknown;
 		total_count?: unknown;
+		incomplete_results?: unknown;
 	};
-	if (!(Array.isArray(items) && Number.isInteger(totalCount))) {
+	if (!(Array.isArray(items) && Number.isInteger(totalCount)) ||
+		(incomplete !== undefined && typeof incomplete !== "boolean")) {
 		throw malformedGithubResponse(
 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
 		);
 	}
 	const count = totalCount as number;
-	if (count < 0 || count < items.length || (count > 0 && items.length === 0)) {
+	if (count < 0 || count < items.length ||
+		(count > 0 && items.length === 0 && incomplete !== true)) {
 		throw malformedGithubResponse(
 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
 		);
 	}
-	return { items: items as GitHubIssue[], total_count: count };
+	return { items: items as GitHubIssue[], total_count: count, incomplete_results: incomplete === true };
 }
 
 interface PullDetailResult {
@@ -1644,6 +1648,7 @@ interface PrPageResult {
 interface PrWindowResult {
 	/** True when this window's reported total exceeded the search cap (gap). */
 	capTruncated: boolean;
+	incompleteResults: boolean;
 	detailFailed: number;
 	refused: number;
 	emitted: number;
@@ -1762,6 +1767,7 @@ async function drainPrSearchWindow(
 	let emitted = 0;
 	let evaluated = 0;
 	let reportedTotal = 0;
+	let incompleteResults = false;
 	let latest = latestIn;
 	const visitedPaths = new Set<string>();
 	while (path && !stop) {
@@ -1796,6 +1802,7 @@ async function drainPrSearchWindow(
 		}
 		const search = parsePrSearchResponse(page.data);
 		const { items, total_count: totalCount } = search;
+		incompleteResults ||= search.incomplete_results;
 		reportedTotal = Math.max(reportedTotal, totalCount);
 		const result = await emitPullRequestPage(
 			ctx,
@@ -1826,6 +1833,7 @@ async function drainPrSearchWindow(
 	}
 	return {
 		capTruncated: reportedTotal > PR_SEARCH_RESULT_CAP,
+		incompleteResults,
 		detailFailed,
 		refused,
 		emitted,
@@ -1864,6 +1872,7 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	let fetchedTotal = 0;
 	let evaluatedTotal = 0;
 	let capTruncatedWindows = 0;
+	let incompleteWindows = 0;
 	let maxReportedTotal = 0;
 	let pageIndex = 0;
 	for (const createdRange of windows) {
@@ -1886,6 +1895,7 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		if (result.capTruncated) {
 			capTruncatedWindows += 1;
 		}
+		if (result.incompleteResults) incompleteWindows += 1;
 		pageIndex = result.pageIndexEnd;
 	}
 
@@ -1917,6 +1927,16 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	// emitted. One bounded summary per run (counts only — no PR identifiers). The
 	// runtime forwards this to the run's known_gap so the projection is honestly
 	// incomplete rather than silently truncated.
+	if (incompleteWindows > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "pull_requests",
+			reason: "pr_search_incomplete_results",
+			message: "GitHub reported an incomplete pull-request search. Available records were kept; the next sync can retry.",
+			diagnostics: { incomplete_windows: incompleteWindows },
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
 	if (capTruncatedWindows > 0) {
 		const message =
 			`${String(capTruncatedWindows)} search window(s) reported more than ${String(PR_SEARCH_RESULT_CAP)} ` +
@@ -1934,6 +1954,11 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 		throw createConnectorFailure("github_pagination_gap", message, {
+			retryable: true,
+		});
+	}
+	if (incompleteWindows > 0) {
+		throw createConnectorFailure("github_pagination_gap", "GitHub pull-request search returned incomplete results", {
 			retryable: true,
 		});
 	}

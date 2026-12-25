@@ -14,6 +14,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	collectTikTok,
@@ -126,6 +127,7 @@ function harness(
 	page: TikTokPage,
 	extra: Partial<TikTokCollectContext> = {},
 ) {
+	const watch = watchConnectorRun();
 	const messages: EmittedMessage[] = [];
 	const records: { stream: string; data: RecordData }[] = [];
 	const failures: Failure[] = [];
@@ -139,13 +141,16 @@ function harness(
 	const ctx: TikTokCollectContext = {
 		collectionMode: "incremental",
 		emit: async (message: EmittedMessage) => {
+			watch(message);
 			messages.push(message);
 		},
 		emitRecord: async (stream: string, data: RecordData) => {
 			const valid = validateRecord(stream, data);
 			assert.equal(valid.ok, true, JSON.stringify(valid));
 			records.push({ stream, data });
-			messages.push({ type: "RECORD", stream, data } as EmittedMessage);
+			const message = { type: "RECORD", stream, data } as EmittedMessage;
+			watch(message);
+			messages.push(message);
 		},
 		reportStreamFailure: async (stream, message, options) => {
 			failures.push({
@@ -272,6 +277,22 @@ test("own videos continue a bounded unscoped inventory without changing record i
 	);
 	await collectTikTok(scoped.ctx, noDelay);
 	assert.equal(stateOf(scoped, "videos"), undefined);
+});
+
+test("own videos: a refused new video does not move the place when only the first page is read", async () => {
+	const pages = Object.fromEntries(
+		Object.entries(POST_PAGES).map(([key, value]) => [key, { ...value, total: 6 }]),
+	);
+	const first = harness(["videos"], fakePage(postPages(pages)).page);
+	await collectTikTok(first.ctx, { ...noDelay, maxPages: 2 });
+	const saved = stateOf(first, "videos")?.cursor;
+	const second = harness(["videos"], fakePage(postPages(pages)).page, {
+		isRecordSelected: (_stream, record) => record.id !== "901",
+		state: { videos: saved },
+	});
+	await collectTikTok(second.ctx, { ...noDelay, maxPages: 1 });
+	assert.equal(stateOf(second, "videos"), undefined);
+	assert.ok(second.failures.some((failure) => failure.stream === "videos"));
 });
 
 test("own videos with an unaccepted item retain the prior position", async () => {

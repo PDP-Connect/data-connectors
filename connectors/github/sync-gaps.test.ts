@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	collectIssues,
 	collectPullRequests,
@@ -13,10 +14,12 @@ import {
 type Event = Parameters<StreamCtx["emit"]>[0];
 
 function capture(stream: string, state: StreamCtx["state"] = {}) {
+	const observe = watchConnectorRun();
 	const emitted: Event[] = [];
 	const records: Record<string, unknown>[] = [];
 	const ctx: StreamCtx = {
 		emit: async (event) => {
+			observe(event);
 			emitted.push(event);
 		},
 		emitRecord: async (_stream, data) => {
@@ -46,7 +49,7 @@ function json(data: unknown, status = 200) {
 	});
 }
 
-function installPrWindow(t: TestContext, missingDetail: boolean) {
+function installPrWindow(t: TestContext, missingDetail: boolean, incomplete?: () => boolean) {
 	const year = new Date().getUTCFullYear();
 	const items = ["owner/a", "owner/b"].map((repo, i) => ({
 		id: i + 1,
@@ -68,7 +71,8 @@ function installPrWindow(t: TestContext, missingDetail: boolean) {
 			});
 		if (url.pathname === "/search/issues") {
 			queried.push(url.searchParams.get("q") ?? "");
-			return json({ total_count: 1023, items });
+			return json({ total_count: incomplete ? items.length : 1023, items,
+				...(incomplete ? { incomplete_results: incomplete() } : {}) });
 		}
 		if (
 			url.pathname === "/repos/owner/a/pulls/1" ||
@@ -140,6 +144,27 @@ for (const missingDetail of [true, false]) {
 		},
 	);
 }
+
+test("PR search incomplete results retain readable records and withhold the position until a complete sync", async (t) => {
+	let incomplete = true;
+	const { queried, year } = installPrWindow(t, false, () => incomplete);
+	const prior = { pull_requests: { last_updated_at: `${year}-05-01T00:00:00Z`, read_since: null } };
+	const first = capture("pull_requests", prior);
+	await assert.rejects(() => collectPullRequests(first.ctx), { code: "github_pagination_gap" });
+	assert.equal(first.records.length, 2);
+	assert.equal(skips(first.emitted, "pr_search_incomplete_results").length, 1);
+	assert.ok(!first.emitted.some(event => event.type === "STATE" || event.type === "DETAIL_COVERAGE"));
+	assert.equal(queried.length, 1);
+
+	incomplete = false;
+	const second = capture("pull_requests", prior);
+	await collectPullRequests(second.ctx);
+	assert.deepEqual(second.records.map(record => record.id), first.records.map(record => record.id));
+	assert.equal(skips(second.emitted, "pr_search_incomplete_results").length, 0);
+	assert.ok(second.emitted.some(event => event.type === "STATE"));
+	assert.ok(second.emitted.some(event => event.type === "DETAIL_COVERAGE"));
+	assert.equal(queried.length, 2);
+});
 
 const cursor = "2026-06-01T00:00:10Z";
 const next = "2026-06-01T00:00:11Z";

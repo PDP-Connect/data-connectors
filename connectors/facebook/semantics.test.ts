@@ -12,6 +12,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	BrowserHandoffReadinessTimedOutError,
 	BrowserSignInCancelledError,
@@ -325,9 +326,11 @@ function runOf(args: {
 			every: () => () => undefined,
 		},
 	};
+	const watch = watchConnectorRun();
 	const gate = makeEmitRecord({
 		requested,
 		emit: async (message) => {
+			watch(message);
 			run.emitted.push(message as unknown as JsonRecord);
 		},
 		emittedAt: "2026-10-26T00:00:00.000Z",
@@ -340,6 +343,7 @@ function runOf(args: {
 			// As the runtime does: no checkpoint after a record at or after `until` was withheld.
 			if (withholdsBoundedProgress(message, gate.withheldAtOrAfterUntil))
 				return;
+			watch(message);
 			run.emitted.push(message as unknown as JsonRecord);
 		},
 		emitRecord: gate.emit,

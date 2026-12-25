@@ -597,6 +597,24 @@ test("a thread that fails is a reported gap, not a silent hole", async () => {
 	});
 });
 
+test("a known unavailable thread uses host-owned item debt and keeps the sibling", async () => {
+	const library = perplexityLibrary({ total: 2, failingSlugs: [threadSlug(1)], failStatus: 500 });
+	await withBrowser(library.serve, async () => {
+		const h = harness(ALL_STREAMS, page());
+		const { itemNotRead } = await import("../../packages/polyfill-connectors/src/connector-runtime.ts");
+		Object.assign(h.ctx, {
+			itemNotRead: async (item: Parameters<typeof itemNotRead>[0]) => {
+				await h.ctx.emit(itemNotRead(item, new Set(["temporary_unavailable"])));
+			},
+		});
+		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
+		assert.ok(h.messages.some(m => m.type === "DETAIL_GAP" && m.record_key === threadId(1)));
+		assert.equal(h.failures.length, 0);
+		assert.equal(detailCoverage(h.messages, "messages").covered, 1);
+		assert.ok(stateCursor(h.messages, "messages"));
+	});
+});
+
 test("a dead session during a run aborts it loudly", async () => {
 	const library = perplexityLibrary({
 		total: 2,
@@ -2114,6 +2132,33 @@ test("recovery-only holds a gapped thread to the entry count its locator recorde
 			.filter((r) => r.method === "GET")
 			.map((r) => r.url.pathname);
 		assert.deepEqual(reads, [`/rest/thread/${threadSlug(1)}`]);
+	});
+});
+
+test("recovery-only keeps a gap when its messages are not selected", async () => {
+	const library = scriptedLibrary({
+		listPage: () => [],
+		thread: () => Response.json({ entries: entriesOf(1), has_next_page: false }),
+	});
+	await withBrowser(library.serve, async () => {
+		const h = harness(ALL_STREAMS, page(), {}, {}, { resources: { messages: ["not-selected"] } });
+		Object.assign(h.ctx, {
+			recoveryOnly: true,
+			detailGaps: [{
+				status: "pending",
+				stream: "messages",
+				record_key: threadId(1),
+				gap_id: "gap-unselected",
+				detail_locator: {
+					kind: "perplexity.thread",
+					slug: threadSlug(1),
+					entry_count: 1,
+				},
+			}],
+		});
+		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
+		assert.equal(h.records.length, 0);
+		assert.ok(!h.messages.some(m => m.type === "DETAIL_GAP_RECOVERED"));
 	});
 });
 

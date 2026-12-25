@@ -15,6 +15,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	APP_URL,
@@ -348,6 +349,7 @@ function harness(
 	} = {},
 ) {
 	const messages: EmittedMessage[] = [];
+	const observe = watchConnectorRun();
 	const records: Array<{ stream: string; data: RecordData }> = [];
 	const ctx: DiscordCollectContext = {
 		collectionMode: extra.collectionMode,
@@ -365,6 +367,7 @@ function harness(
 			]),
 		),
 		emit: async (message: EmittedMessage) => {
+			observe(message);
 			messages.push(message);
 		},
 		emitRecord: async (stream: string, data: RecordData) => {
@@ -1310,7 +1313,7 @@ test("disjoint ranges do not merge into one covered interval", async () => {
 	assert.equal(collected.size, 90);
 });
 
-test("an unreadable group withholds coverage so the next run recovers it", async () => {
+test("an unreadable group keeps a repair range so the next run recovers it", async () => {
 	const all = messagesBy(OWNER, 50);
 	const groupsAt = (offset: number) =>
 		all
@@ -1346,23 +1349,48 @@ test("an unreadable group withholds coverage so the next run recovers it", async
 		line.includes("search_hits_unreadable"),
 	);
 	assert.ok(unreadable);
-	// A walk with an unreadable group writes no trusted coverage.
+	// The bounded failed range is still owed, not full coverage.
 	const afterFirst = first.cursor("messages") as {
-		servers: Record<string, unknown>;
+		servers: Record<string, { repair?: unknown[] }>;
 	};
-	assert.equal(afterFirst.servers[SERVER_A], undefined);
+	assert.equal(afterFirst.servers[SERVER_A]?.repair?.length, 1);
 
 	// A healthy second run re-reads the range and recovers the missing message.
 	const healthy = fakeDiscord({ respond: discordApi({ [SERVER_A]: all }) });
 	const second = harness(healthy, ["messages"], { messages: afterFirst });
 	await collectDiscordBrowser(second.ctx, fast());
-	assert.equal(second.of("messages").length, 50);
+	assert.equal(second.of("messages").length, 3);
 	assert.ok(
 		second.of("messages").some((record) => String(record.id) === all[3]?.id),
 	);
 });
 
-test("a hit whose author id is unusable withholds the walk for its server", async () => {
+test("2500 messages with one unreadable group deliver all readable messages across bounded runs", async () => {
+	const all = messagesBy(OWNER, 2500);
+	const missing = all[3]?.id;
+	const source = discordApi({ [SERVER_A]: all });
+	let state: Record<string, unknown> = {};
+	const seen = new Set<string>();
+	for (let run = 0; run < 4; run += 1) {
+		const fake = fakeDiscord({ respond: (path, call) => {
+			const answer = source(path, call);
+			if (!path.includes("/messages/search")) return answer;
+			const body = answer.body as { total_results: number; messages: RawMessage[][] };
+			return ok({ ...body, messages: body.messages.map((group) =>
+				group[0]?.id === missing ? [{ hit: true }] : group) });
+		} });
+		const h = harness(fake, ["messages"], state);
+		await collectDiscordBrowser(h.ctx, fast([], { deferredWork: "progress" }));
+		assert.ok(h.of("messages").length <= MAX_MESSAGES_PER_RUN);
+		for (const record of h.of("messages")) seen.add(String(record.id));
+		state = { messages: h.cursor("messages") };
+		const cursor = h.cursor("messages") as { servers: Record<string, { repair?: unknown[] }> };
+		assert.equal(cursor.servers[SERVER_A]?.repair?.length, 1);
+	}
+	assert.deepEqual(seen, new Set(all.filter((message) => message.id !== missing).map((message) => message.id)));
+});
+
+test("a hit whose author id is unusable keeps a repair range for its server", async () => {
 	// Each malformed author makes its group unreadable: the walk cannot prove
 	// the message is someone else's, so it must not claim coverage.
 	const variants: Array<[string, unknown]> = [
@@ -1397,11 +1425,11 @@ test("a hit whose author id is unusable withholds the walk for its server", asyn
 		const first = harness(broken, ["messages"]);
 		await collectDiscordBrowser(first.ctx, fast());
 		assert.equal(first.of("messages").length, 49, name);
-		// The unreadable author withholds coverage: no cursor for the server.
+		// The unreadable author is a debt, not a complete server.
 		const state = first.cursor("messages") as {
-			servers: Record<string, unknown>;
+			servers: Record<string, { repair?: unknown[] }>;
 		};
-		assert.equal(state.servers[SERVER_A], undefined, name);
+		assert.equal(state.servers[SERVER_A]?.repair?.length, 1, name);
 
 		// A healthy run over the same state recovers the missing message.
 		const healthy = fakeDiscord({ respond: discordApi({ [SERVER_A]: all }) });
@@ -1409,7 +1437,7 @@ test("a hit whose author id is unusable withholds the walk for its server", asyn
 			messages: first.cursor("messages"),
 		});
 		await collectDiscordBrowser(second.ctx, fast());
-		assert.equal(second.of("messages").length, 50, name);
+		assert.equal(second.of("messages").length, 3, name);
 		assert.ok(
 			second.of("messages").some((record) => String(record.id) === all[3]?.id),
 			name,

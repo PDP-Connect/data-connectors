@@ -166,7 +166,7 @@ test("every listed case names a test file that still runs the connector", () => 
 });
 
 test("a new connector has a test that is watched", () => {
-	const recorder = /\b(?:makeRecordingEmit|runConnectorProtocolSubprocess)\(/u;
+	const recorder = /\b(?:makeRecordingEmit|runConnectorProtocolSubprocess|watchConnectorRun)\(/u;
 	// The index, not the directory: other tests put short-lived connectors there.
 	const index = JSON.parse(
 		readFileSync(join(repoRoot, "connector-implementation-index.json"), "utf8"),
@@ -177,7 +177,7 @@ test("a new connector has a test that is watched", () => {
 		.filter((connector) => {
 			const dir = connectorDir(connector);
 			return !readdirSync(dir, { encoding: "utf8", recursive: true })
-				.filter((name) => name.endsWith(".test.ts"))
+				.filter((name) => /(?:\.test|test-support)\.ts$/u.test(name))
 				.map((name) => readFileSync(join(dir, name), "utf8"))
 				// Vitest does not start the test file itself, so the check sees no name.
 				.some((test) => recorder.test(test) && !test.includes('from "vitest"'));
@@ -185,6 +185,6 @@ test("a new connector has a test that is watched", () => {
 	assert.deepEqual(
 		unwatched,
 		[...list.unwatched],
-		"run the connector with makeRecordingEmit or runConnectorProtocolSubprocess in one of its tests; a watched connector leaves `unwatched` in held-positions.json",
+		"run the connector with makeRecordingEmit, runConnectorProtocolSubprocess or watchConnectorRun in one of its tests; a watched connector leaves `unwatched` in held-positions.json",
 	);
 });

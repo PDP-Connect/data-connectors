@@ -639,6 +639,52 @@ test("finding the history anchor does not start a second clock", async (t) => {
 	assert.equal(cursor.stop_reason, "time-budget");
 });
 
+test("a clean history budget yield retains a moved place without a plain failure", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const videos = [0, 1, 2].map((i) => ({
+		...VIDEO, video_id: `synthetic${i}`, video_url: `https://www.youtube.com/watch?v=synthetic${i}`,
+	}));
+	const messages: Record<string, unknown>[] = [];
+	const failures: string[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		emitRecord: async () => { now = 181_000; },
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async (_stream, message) => { failures.push(message); },
+		progress: async () => undefined,
+	});
+	assert.deepEqual(failures, []);
+	assert.ok(messages.some((m) => m.type === "STATE"));
+	const skip = messages.find((m) => m.type === "SKIP_RESULT");
+	assert.equal(skip?.reason, "watch_history_deferred");
+	assert.deepEqual(skip?.continuation, {
+		boundary: "watch_history", considered: 1, covered: 1, owner: "runtime",
+		remaining: true, slice_end: 1, slice_start: 0,
+	});
+});
+
+test("a budget stop after an unselected history row cannot keep a new place", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const videos = [0, 1].map((i) => ({ ...VIDEO, video_id: `synthetic${i}`,
+		video_url: `https://www.youtube.com/watch?v=synthetic${i}` }));
+	const messages: Record<string, unknown>[] = [];
+	const failures: string[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		isRecordSelected: () => false,
+		emitRecord: async () => { now = 181_000; },
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async (_stream, message) => { failures.push(message); },
+		progress: async () => undefined,
+	});
+	assert.equal(failures.length, 1);
+	assert.ok(messages.every((m) => m.type !== "STATE" && !m.continuation));
+});
+
 test("history checkpoints an accounted prefix but reports a pending continuation", async () => {
 	const videos = Array.from({ length: 41 }, (_, i) => ({
 		...VIDEO,
@@ -3568,7 +3614,7 @@ test("after a complete run, history that runs out of time keeps its rows and is 
 		const { records, states, failures } = await runHistory(page, { watch_history: completeHistoryCursor(3) });
 		// Rows read before the deadline: 200 of the 250 rendered.
 		assert.equal(records.length, 200);
-		assert.equal(failures.length, 1);
+		assert.equal(failures.length, 0);
 		assert.deepEqual(states, [{
 			version: 2,
 			scope: "watch_history",
@@ -3648,7 +3694,7 @@ test("history needing cap+1 scroll loads resumes across runs with a new watch be
 	const videos = historyVideos(403);
 	const first = await runHistory(growingHistoryPage(videos, { loaded: 1, perScroll: 1 }));
 	assert.equal(first.records.length, 401);
-	assert.equal(first.failures.length, 1);
+	assert.equal(first.failures.length, 0);
 	assert.equal(first.states.length, 1);
 	assert.equal(first.states[0]?.complete, false);
 	assert.equal(first.states[0]?.stop_reason, "scroll-budget");
@@ -3686,7 +3732,7 @@ test("an old bare last_seen_video_id cursor backfills older history across the s
 		{ watch_history: { last_seen_video_id: "video2" } },
 	);
 	// Two scrolls reach the old cursor's video; 400 more use the budget.
-	assert.equal(first.failures.length, 1);
+	assert.equal(first.failures.length, 0);
 	assert.equal(first.states[0]?.complete, false);
 	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
 	const second = await runHistory(

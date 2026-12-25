@@ -2946,6 +2946,7 @@ export async function collectTikTok(
 			const headIds = head.walk.headIds ?? prior.headIds;
 			const remaining = maxPages - head.walk.pages;
 			if (remaining <= 0) {
+				assertSafe(stream);
 				assertComplete(stream, {
 					read: head.walk.read,
 					total: null,
@@ -3140,6 +3141,7 @@ export async function collectTikTok(
 			const headIds = head.headIds ?? prior.headIds;
 			const remaining = maxPages - head.pages;
 			if (remaining <= 0) {
+				assertSafe(stream);
 				assertComplete(stream, {
 					read: head.read,
 					total: null,

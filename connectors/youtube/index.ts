@@ -14,6 +14,7 @@ import {
 	type EnsureSessionArgs,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	type BrowserVideo,
 	CHANNEL_TITLE_SELECTOR,
@@ -1448,7 +1449,8 @@ async function readHistoryVideoList(
 		if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) {
 			sourceEnded = false;
 			verifiedEmpty = false;
-			if (!parseGap) stopReason = "time-budget";
+			// A real failure already found is not a budget yield.
+			if (!parseGap && stopReason === "source-end") stopReason = "time-budget";
 			break;
 		}
 		await responseTracker.flush();
@@ -1738,9 +1740,7 @@ async function readableVideos(
 			historyRecord,
 			historyIdentityForVideo,
 		);
-		// A budget stop keeps a resume checkpoint, but the list is still not
-		// proven complete.
-		if (!result.exhausted) await streams.fail(stream);
+		// The caller decides whether a budget stop actually moved a valid place.
 		return result;
 	} catch (error) {
 		const preciseReason =
@@ -1803,6 +1803,7 @@ type BrowserContext = Pick<
 	| "emit"
 	| "progress"
 	| "reportStreamFailure"
+	| "isRecordSelected"
 > & {
 	state?: BrowserCollectContext["state"];
 	capture?: BrowserCollectContext["capture"];
@@ -2315,6 +2316,7 @@ export async function collectYoutubeBrowser(
 				? new Date(browserDate[0]!, browserDate[1]!, browserDate[2]!, 12)
 				: new Date(capturedAt);
 		let unresolvedDateCount = 0;
+		let refusedHistoryCount = 0;
 		const result = await readableVideos(
 			ctx,
 			streams,
@@ -2327,7 +2329,7 @@ export async function collectYoutubeBrowser(
 					dateReference,
 				);
 				if (!watchedDate) unresolvedDateCount += 1;
-				await emit("watch_history", {
+				const record = {
 					id: await youtubeRecordId(
 						`history|${historyIdentity(video, dateReference)}`,
 					),
@@ -2342,12 +2344,32 @@ export async function collectYoutubeBrowser(
 					view_count: parseCount(video.views_text),
 					views_text: video.views_text ?? null,
 					description: video.description,
-				});
+				};
+				if (!validateRecord("watch_history", record).ok ||
+					ctx.isRecordSelected?.("watch_history", record) === false) {
+					refusedHistoryCount += 1;
+					await ctx.emitRecord("watch_history", record);
+					return;
+				}
+				await ctx.emitRecord("watch_history", record);
+				const fact = coverage.get("watch_history");
+				if (fact) fact.emitted_count += 1;
 			},
 			(video) => historyIdentity(video, dateReference),
 		);
 		if (result) {
 			const fact = coverage.get("watch_history");
+			const priorAnchor = priorCursor?.complete === true ? null :
+				(priorCursor?.backfill_anchor_id ?? priorCursor?.last_seen_video_id ?? null);
+			const moved = result.checkpointAnchor && result.checkpointAnchor !== priorAnchor &&
+				(!result.lastAccounted || videoIdentity(result.lastAccounted) !== priorAnchor);
+			const deferred = result.partialCheckpointAllowed && moved &&
+				unresolvedDateCount === 0 && refusedHistoryCount === 0 &&
+				(result.historyDiagnostics?.non2xxResponseCount ?? 0) === 0 &&
+				(result.historyDiagnostics?.unrecognizedResponseCount ?? 0) === 0;
+			if ((!result.exhausted && !deferred) || refusedHistoryCount > 0) {
+				await streams.fail("watch_history");
+			}
 			if (fact) {
 				fact.enumerated_count = result.scannedCount ?? 0;
 				fact.parsed_count = result.parsedCount ?? 0;
@@ -2358,14 +2380,14 @@ export async function collectYoutubeBrowser(
 					? await youtubeRecordId(result.checkpointAnchor)
 					: null;
 				fact.unresolved_date_count = unresolvedDateCount;
-				if (unresolvedDateCount > 0) fact.incomplete = true;
+				if (unresolvedDateCount > 0 || refusedHistoryCount > 0) fact.incomplete = true;
 				if (result.historyDiagnostics)
 					reportHistoryTraversal(result.historyDiagnostics);
 			}
 			if (result.verifiedEmpty) {
 				await emitVerifiedEmptyState(lists, "watch_history", capturedAt);
 			} else if (
-				!result.blocked &&
+				!result.blocked && refusedHistoryCount === 0 &&
 				// A walk that stopped early replaces a complete cursor with a
 				// complete: false resume cursor: it proved nothing complete.
 				(result.exhausted || result.checkpointAnchor)
@@ -2397,6 +2419,14 @@ export async function collectYoutubeBrowser(
 						evidence,
 					},
 				});
+				if (deferred) await ctx.emit(moreToCome({
+					stream: "watch_history",
+					boundary: "watch_history",
+					reason: "watch_history_deferred",
+					message: "This sync reached its limit. Your next sync can continue the history.",
+					positionSaved: true,
+					read: fact?.emitted_count ?? 0,
+				}));
 			}
 		}
 	}

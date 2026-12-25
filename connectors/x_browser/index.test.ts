@@ -15,6 +15,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	ACTION_DELAY_MAX_MS,
@@ -897,6 +898,7 @@ function harness(
 	} = {},
 ) {
 	const messages: EmittedMessage[] = [];
+	const observe = watchConnectorRun();
 	const records: Array<{ stream: string; data: RecordData }> = [];
 	const ctx: XCollectContext = {
 		collectionMode: extra.collectionMode,
@@ -914,6 +916,7 @@ function harness(
 			]),
 		),
 		emit: async (message: EmittedMessage) => {
+			observe(message);
 			messages.push(message);
 		},
 		emitRecord: async (stream: string, data: RecordData) => {
