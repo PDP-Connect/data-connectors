@@ -5,7 +5,7 @@
 // they can be unit-tested in isolation (see parsers.test.ts). The HTTP
 // client and pagination loops live in index.ts.
 
-import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
+import { stripForbiddenControlChars } from "@pdpp/connector-protocol/safe-text-preview";
 import { parseHTML } from "linkedom";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import type {
@@ -42,19 +42,12 @@ export function parseNextLink(link: string | null): string | null {
 // ─── Small field helpers ────────────────────────────────────────────────
 
 /**
- * Free text that a person wrote, without the characters that the schema's own
- * check refuses. One such character would refuse the whole record. The check
- * itself decides, so the two can't drift apart. Never for ids and addresses.
+ * Free text that a person wrote, without the control characters that the
+ * schema's check refuses. One such character would refuse the whole record.
+ * Never for ids and addresses.
  */
 export function withoutRefusedChars<T extends string | null>(text: T): T {
-	if (typeof text !== "string" || pdppSafeText.safeParse(text).success) {
-		return text;
-	}
-	// By code point, so that an emoji stays whole and a lone half of one is
-	// judged by itself.
-	return Array.from(text)
-		.filter((char) => pdppSafeText.safeParse(char).success)
-		.join("") as T;
+	return (text === null ? null : stripForbiddenControlChars(text)) as T;
 }
 
 export function labelNames(
