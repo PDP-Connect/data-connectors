@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Two syncs in a row against a scripted YNAB, through the real collector and
- * the runtime's real record gate. The second sync must read every month whose
- * category amounts may have changed, and must delete what YNAB stopped listing.
+ * Syncs in a row against a scripted YNAB, through the real collector and the
+ * runtime's real record gate. A later sync must read every month whose category
+ * amounts may have changed, and must delete what YNAB stopped listing, but only
+ * after 7 days and three saved syncs without it.
  */
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import {
 	type CollectContext,
 	type EmittedMessage,
@@ -234,149 +235,276 @@ test("a budget planned months ahead still re-reads the current month", async () 
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-for (const [stream, rows] of [
-	["accounts", (ids: string[]) => ({ accounts: ids.map(account) })],
-	["payee_locations", (ids: string[]) => ({ locations: ids.map(location) })],
-	["budgets", (ids: string[]) => ({ budgets: ids })],
-] as const) {
-	test(`${stream}: a row is deleted once two lists in a row leave it out`, async () => {
-		const first = await sync([stream], rows([KEPT, GONE]));
-		assert.deepEqual(first.deleted, []);
-		const second = await sync([stream], rows([KEPT]), first.state);
-		assert.deepEqual(second.deleted, []);
-		const third = await sync([stream], rows([KEPT]), second.state);
-		assert.deepEqual(third.deleted, [`${stream} ${GONE}`]);
-		const fourth = await sync([stream], rows([KEPT]), third.state);
-		assert.deepEqual(fourth.deleted, []);
-	});
+/**
+ * One sync on each of these days, from the state the one before it saved, and
+ * what each of them deleted.
+ */
+async function syncOnDays(
+	t: TestContext,
+	streams: readonly string[],
+	days: readonly (readonly [day: number, script: Script])[],
+	state: Record<string, unknown> = {},
+): Promise<{
+	deleted: string[][];
+	runs: Awaited<ReturnType<typeof sync>>[];
+}> {
+	const start = Date.UTC(2026, 7, 1);
+	t.mock.timers.enable({ apis: ["Date"], now: start });
+	const runs: Awaited<ReturnType<typeof sync>>[] = [];
+	let saved = state;
+	for (const [day, script] of days) {
+		t.mock.timers.setTime(start + day * DAY_MS);
+		const run = await sync(streams, script, saved);
+		runs.push(run);
+		saved = run.state;
+	}
+	return { deleted: runs.map((run) => run.deleted), runs };
+}
 
-	test(`${stream}: a row that comes back starts the count again`, async () => {
-		const first = await sync([stream], rows([KEPT, GONE]));
-		const second = await sync([stream], rows([KEPT]), first.state);
-		const back = await sync([stream], rows([KEPT, GONE]), second.state);
-		const again = await sync([stream], rows([KEPT]), back.state);
-		assert.deepEqual(
-			[second.deleted, back.deleted, again.deleted],
-			[[], [], []],
+/** `count` syncs that deleted nothing. */
+function nothing(count: number): string[][] {
+	return Array.from({ length: count }, () => []);
+}
+
+/** A list of these ids, and one in which the first row cannot be read. */
+const lists: [
+	stream: string,
+	rows: (ids: string[]) => Script,
+	unreadable: (ids: string[]) => Script,
+][] = [
+	[
+		"accounts",
+		(ids) => ({ accounts: ids.map(account) }),
+		([first = "", ...ids]) => ({
+			accounts: [{ ...account(first), name: 7 }, ...ids.map(account)],
+		}),
+	],
+	[
+		"payee_locations",
+		(ids) => ({ locations: ids.map(location) }),
+		([first = "", ...ids]) => ({
+			locations: [{ ...location(first), payee_id: 7 }, ...ids.map(location)],
+		}),
+	],
+	[
+		"budgets",
+		(ids) => ({ budgets: ids }),
+		(ids) => ({ budgets: ids, unreadableBudgets: true }),
+	],
+];
+
+for (const [stream, rows, unreadable] of lists) {
+	const both = rows([KEPT, GONE]);
+	const one = rows([KEPT]);
+	const gone = [`${stream} ${GONE}`];
+
+	test(`${stream}: a row is deleted once, after 7 days and three saved syncs without it`, async (t) => {
+		const { deleted } = await syncOnDays(
+			t,
+			[stream],
+			[
+				[0, both],
+				[1, one],
+				[3, one],
+				[5, one],
+				[7.9, one],
+				[8, one],
+				[9, one],
+			],
 		);
+		assert.deepEqual(deleted, [...nothing(5), gone, []]);
 	});
 
-	test(`${stream}: an empty list deletes nothing until it has lasted 7 days`, async (t) => {
-		t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 7, 1) });
-		const first = await sync([stream], rows([KEPT, GONE]));
-		const empty = await sync([stream], rows([]), first.state);
-		assert.deepEqual(empty.deleted, []);
+	test(`${stream}: 7 days without three saved syncs delete nothing`, async (t) => {
+		const { deleted, runs } = await syncOnDays(
+			t,
+			[stream],
+			[
+				[0, both],
+				[1, one],
+				[20, one],
+				[40, one],
+				[60, one],
+			],
+		);
+		assert.deepEqual(deleted, [...nothing(4), gone]);
 		assert.ok(
-			empty.said.some((message) =>
-				message.startsWith("YNAB no longer lists 2 of 2 saved"),
+			runs[1]?.said.some((message) =>
+				message.startsWith("YNAB no longer lists 1 of 2 saved"),
 			),
 		);
-		t.mock.timers.tick(6 * DAY_MS);
-		const sixDays = await sync([stream], rows([]), empty.state);
-		assert.deepEqual(sixDays.deleted, []);
+	});
 
-		// The full list is back: nothing was lost, and the count starts again.
-		const back = await sync([stream], rows([KEPT, GONE]), sixDays.state);
-		t.mock.timers.tick(2 * DAY_MS);
-		const emptyAgain = await sync([stream], rows([]), back.state);
-		assert.deepEqual([back.deleted, emptyAgain.deleted], [[], []]);
+	test(`${stream}: a row that comes back starts the count again`, async (t) => {
+		const { deleted } = await syncOnDays(
+			t,
+			[stream],
+			[
+				[0, both],
+				[1, one],
+				[2, one],
+				[3, one],
+				[9, both],
+				[10, one],
+				[11, one],
+				[12, one],
+				[16, one],
+				[17, one],
+			],
+		);
+		assert.deepEqual(deleted, [...nothing(9), gone]);
+	});
 
-		t.mock.timers.tick(DAY_MS);
-		const sevenDays = await sync([stream], rows([]), sixDays.state);
-		assert.deepEqual(
-			sevenDays.deleted.sort(),
-			[KEPT, GONE].map((id) => `${stream} ${id}`),
+	test(`${stream}: an empty list deletes nothing and does not count`, async (t) => {
+		const none = rows([]);
+		const { deleted, runs } = await syncOnDays(
+			t,
+			[stream],
+			[
+				[0, both],
+				[1, none],
+				[2, none],
+				[3, none],
+				[20, none],
+				[21, one],
+				[22, one],
+				[23, one],
+				[28, one],
+			],
+		);
+		assert.deepEqual(deleted, [...nothing(8), gone]);
+		assert.ok(
+			runs[1]?.said.some((message) => message.endsWith("They are kept")),
 		);
 	});
-}
 
-for (const [stream, rows] of [
-	["accounts", (ids: string[]) => ({ accounts: ids.map(account) })],
-	["payee_locations", (ids: string[]) => ({ locations: ids.map(location) })],
-] as const) {
-	test(`${stream}: an unreadable row holds deletions at every sync`, async () => {
-		const broken = () => {
-			const script = rows([KEPT]);
-			for (const row of Object.values(script)[0] ?? []) {
-				row.name = 7;
-				row.payee_id = 7;
-			}
-			return script;
-		};
-		let { state } = await sync([stream], rows([KEPT, GONE]));
-		for (const _ of [1, 2, 3]) {
-			const run = await sync([stream], broken(), state);
-			assert.deepEqual(run.deleted, []);
-			state = run.state;
-		}
-		const clean = await sync([stream], rows([KEPT]), state);
-		const agreed = await sync([stream], rows([KEPT]), clean.state);
-		assert.deepEqual(agreed.deleted, [`${stream} ${GONE}`]);
+	test(`${stream}: a list with an unreadable row deletes nothing and does not count`, async (t) => {
+		const broken = unreadable([KEPT]);
+		const { deleted } = await syncOnDays(
+			t,
+			[stream],
+			[
+				[0, both],
+				[1, broken],
+				[2, broken],
+				[3, broken],
+				[20, broken],
+				[21, one],
+				[22, one],
+				[23, one],
+				[28, one],
+			],
+		);
+		assert.deepEqual(deleted, [...nothing(8), gone]);
+	});
+
+	test(`${stream}: an unreadable row does not start the count of a missing row again`, async (t) => {
+		const { deleted } = await syncOnDays(
+			t,
+			[stream],
+			[
+				[0, both],
+				[1, one],
+				[2, unreadable([KEPT])],
+				[3, one],
+				[4, one],
+				[8, one],
+			],
+		);
+		assert.deepEqual(deleted, [...nothing(5), gone]);
+	});
+
+	test(`${stream}: a row that comes back beside an unreadable one starts the count again`, async (t) => {
+		const { deleted } = await syncOnDays(
+			t,
+			[stream],
+			[
+				[0, both],
+				[1, one],
+				[2, one],
+				[3, one],
+				[9, unreadable([KEPT, GONE])],
+				[10, one],
+			],
+		);
+		assert.deepEqual(deleted, nothing(6));
 	});
 }
 
-test("budgets: a token of another YNAB user deletes nothing", async () => {
+test("budgets: a token of another YNAB user deletes nothing", async (t) => {
+	const theirs = { budgets: [KEPT, GONE, CATEGORY], user: "user-2" };
+	const { deleted } = await syncOnDays(
+		t,
+		["budgets"],
+		[
+			[0, { budgets: [BUDGET, OTHER_BUDGET] }],
+			[1, theirs],
+			[2, theirs],
+			[3, theirs],
+			[20, theirs],
+		],
+	);
+	assert.deepEqual(deleted, nothing(5));
+});
+
+test("budgets: a position saved before its user was deletes nothing", async (t) => {
 	const mine = await sync(["budgets"], { budgets: [BUDGET, OTHER_BUDGET] });
-	let { state } = mine;
-	for (const _ of [1, 2, 3]) {
-		const theirs = await sync(
-			["budgets"],
-			{ budgets: [KEPT, GONE, CATEGORY], user: "user-2" },
-			state,
-		);
-		assert.deepEqual(theirs.deleted, []);
-		state = theirs.state;
-	}
-	// A position saved before the user was: whose budgets these are is unknown.
 	const { user_id: _, ...unknownUser } = mine.state.budgets as Record<
 		string,
 		unknown
 	>;
-	const once = await sync(
+	const one = { budgets: [BUDGET] };
+	const { deleted } = await syncOnDays(
+		t,
 		["budgets"],
-		{ budgets: [BUDGET] },
-		{
-			budgets: unknownUser,
-		},
+		[
+			[1, one],
+			[2, one],
+			[3, one],
+			[20, one],
+		],
+		{ budgets: unknownUser },
 	);
-	const twice = await sync(["budgets"], { budgets: [BUDGET] }, once.state);
-	assert.deepEqual([once.deleted, twice.deleted], [[], []]);
+	assert.deepEqual(deleted, nothing(4));
 });
 
-const unreadableLists: [string, (ids: string[]) => Script, Script][] = [
-	[
-		"payee_locations",
-		(ids: string[]) => ({ locations: ids.map(location) }),
-		{ locations: [{ ...location(KEPT), payee_id: 7 }] },
-	],
-	[
-		"budgets",
-		(ids: string[]) => ({ budgets: ids }),
-		{ budgets: [KEPT], unreadableBudgets: true },
-	],
-];
-for (const [stream, listed, broken] of unreadableLists) {
-	test(`${stream}: an unreadable row does not start the count of a missing row again`, async () => {
-		const first = await sync([stream], listed([KEPT, GONE]));
-		const missing = await sync([stream], listed([KEPT]), first.state);
-		const unreadable = await sync([stream], broken, missing.state);
-		assert.deepEqual([missing.deleted, unreadable.deleted], [[], []]);
-		const agreed = await sync([stream], listed([KEPT]), unreadable.state);
-		assert.deepEqual(agreed.deleted, [`${stream} ${GONE}`]);
-	});
-}
-
-test("budgets: a sync where YNAB does not name its user goes on and deletes nothing", async () => {
-	const first = await sync(["budgets"], { budgets: [KEPT, GONE] });
-	const missing = await sync(["budgets"], { budgets: [KEPT] }, first.state);
-	const unnamed = await sync(
+test("budgets: a sync where YNAB does not name its user goes on and deletes nothing", async (t) => {
+	const one = { budgets: [KEPT] };
+	const { deleted, runs } = await syncOnDays(
+		t,
 		["budgets", "payee_locations"],
-		{ budgets: [KEPT], locations: [location(CATEGORY)], user: null },
-		missing.state,
+		[
+			[0, { budgets: [KEPT, GONE] }],
+			[1, one],
+			[2, one],
+			[3, one],
+			[9, { ...one, locations: [location(CATEGORY)], user: null }],
+			[10, { ...one, locations: [location(CATEGORY)] }],
+		],
 	);
-	assert.deepEqual(unnamed.deleted, []);
-	assert.ok("payee_locations" in unnamed.state, "the other data is read");
-	assert.ok(unnamed.said.some((message) => message.includes("whose budgets")));
-	const named = await sync(["budgets"], { budgets: [KEPT] }, unnamed.state);
-	assert.deepEqual(named.deleted, [`budgets ${GONE}`]);
+	assert.deepEqual(deleted, [...nothing(5), [`budgets ${GONE}`]]);
+	const unnamed = runs[4];
+	assert.match(
+		JSON.stringify(unnamed?.state.payee_locations),
+		new RegExp(CATEGORY),
+		"the other data is read",
+	);
+	assert.ok(unnamed?.said.some((message) => message.includes("whose budgets")));
+});
+
+test("budgets: a budget that comes back while YNAB does not name its user starts the count again", async (t) => {
+	const one = { budgets: [KEPT] };
+	const { deleted } = await syncOnDays(
+		t,
+		["budgets"],
+		[
+			[0, { budgets: [KEPT, GONE] }],
+			[1, one],
+			[2, one],
+			[3, one],
+			[9, { budgets: [KEPT, GONE], user: null }],
+			[10, one],
+		],
+	);
+	assert.deepEqual(deleted, nothing(6));
 });

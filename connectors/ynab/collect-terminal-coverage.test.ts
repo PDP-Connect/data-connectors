@@ -1049,13 +1049,12 @@ test("ynabCollect: a run on an established (many-runs-old) connection still prov
 // call is a full walk, an id genuinely missing this run MUST be dropped from
 // `newState.accounts[budgetId].fingerprints`, or a future re-creation of the
 // same id would silently no-op against the stale fingerprint instead of
-// re-emitting. `collectAccounts` calls `entityCursor.dropUnseenIds()` right
-// before serializing `fingerprints` into STATE — this test proves that call
-// is load-bearing by asserting the deleted account's fingerprint is actually
-// gone from the second run's committed cursor, not just that the record
-// wasn't re-emitted.
+// re-emitting. One list can be wrong, so `settleMissing` prunes it only once it
+// was missing for 7 days and in three saved runs — this test asserts the
+// deleted account's fingerprint is then actually gone from the committed
+// cursor, not just that the record wasn't re-emitted.
 
-test("ynabCollect: an account absent from the full lists of runs 2 and 3 is pruned from committed accounts STATE by run 3", async () => {
+test("ynabCollect: an account missing for 7 days and three runs is pruned from committed accounts STATE", async () => {
 	const runOneFixtures: BudgetFixture[] = [
 		{ id: BUDGET_A, accounts: [account(ACCOUNT_1), account(ACCOUNT_2)] },
 	];
@@ -1117,15 +1116,21 @@ test("ynabCollect: an account absent from the full lists of runs 2 and 3 is prun
 	);
 
 	const { request: requestThree } = fakeRequest(runTwoFixtures);
+	// The position after three runs without ACCOUNT_2, the first one long ago.
 	const third = makeCtx(["accounts"], {
-		accounts: secondStateMsg.cursor as Record<string, unknown>,
+		accounts: {
+			[BUDGET_A]: {
+				...secondCursor[BUDGET_A],
+				missed: { [ACCOUNT_2]: ["2026-08-01", "2026-08-03", "2026-08-05"] },
+			},
+		},
 	});
 	await ynabCollect(third.ctx, requestThree);
 	const thirdStateMsg = third.messages.find(
 		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
 			m.type === "STATE" && m.stream === "accounts",
 	);
-	assert.ok(thirdStateMsg, "run 3 commits an accounts STATE cursor");
+	assert.ok(thirdStateMsg, "the last run commits an accounts STATE cursor");
 	const thirdFingerprints =
 		(
 			thirdStateMsg.cursor as Record<
@@ -1135,7 +1140,7 @@ test("ynabCollect: an account absent from the full lists of runs 2 and 3 is prun
 		)[BUDGET_A]?.fingerprints ?? {};
 	assert.ok(
 		!(ACCOUNT_2 in thirdFingerprints),
-		"the second list without ACCOUNT_2 removes its fingerprint, or a re-created ACCOUNT_2 would silently no-op against the stale entry",
+		"the list after that wait removes ACCOUNT_2's fingerprint, or a re-created ACCOUNT_2 would silently no-op against the stale entry",
 	);
 
 	const secondCov = coverageFor(second.messages, "accounts");
@@ -1584,6 +1589,41 @@ test("YNAB keeps failed and malformed detail rows queued and counts them as unco
 	const coverage = coverageFor(run.messages, "transactions");
 	assert.equal(coverage?.considered, 3);
 	assert.equal(coverage?.covered, 1);
+});
+
+test("YNAB says on a full read that transactions could not be read", async () => {
+	// One transaction without an id, and an imported one with a broken amount.
+	const request = txnRequest(
+		() =>
+			txnWindow([
+				{ ...txn(HISTORICAL_TXN), id: null },
+				{ ...pair(), amount: 1.25 },
+				txn(ORDINARY_TXN),
+			]),
+		(id) => ({ data: { transaction: txn(id, { amount: 1.25 }) } }),
+	);
+	const skips = async (collectionMode: "full_refresh" | "incremental") => {
+		const run = makeCtx(["transactions"]);
+		await ynabCollect({ ...run.ctx, collectionMode }, request);
+		assert.deepEqual(
+			run.emitted.map(({ data }) => data.id),
+			[ORDINARY_TXN],
+		);
+		return run.messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" ? [[message.stream, message.message]] : [],
+		);
+	};
+	assert.deepEqual(await skips("full_refresh"), [
+		[
+			"transactions",
+			"2 YNAB transaction(s) could not be read. What was saved before is kept.",
+		],
+	]);
+	assert.deepEqual(
+		await skips("incremental"),
+		[],
+		"a normal sync removes nothing and keeps its position",
+	);
 });
 
 test("YNAB emits a valid detail row, and an own-id 404 needs no surviving partner", async () => {
