@@ -4984,14 +4984,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/strava/index.test.ts",
-			line: 609,
+			line: 616,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "imports(): each synthetic import starts from the prior import's STATE.",
 		},
 		{
 			path: "connectors/strava/index.test.ts",
-			line: 685,
+			line: 714,
 			column: 25,
 			category: "test_assertion_sequencing",
 			note: "Each kind of undecidable export is its own pair of synthetic imports, asserted before the next.",
