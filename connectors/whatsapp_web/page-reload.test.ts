@@ -340,7 +340,7 @@ test("a history request interrupted by a reload is not resent; the chat's gap sa
 	assert.equal(lastError.class, "history_remains_on_phone");
 	assert.match(
 		String(lastError.message),
-		/delivery is unconfirmed and it was not retried$/,
+		/delivery is unconfirmed and it was not retried\. To get all of this chat/,
 	);
 });
 
@@ -357,7 +357,7 @@ test("a history request the page refused names the page's reason in the gap", as
 	const lastError = asObject(gapsOf(harness)[0]?.last_error);
 	assert.match(
 		String(lastError.message),
-		/no on-demand history request was sent this run \(history_sync_on_demand_gate_unverified\)$/,
+		/no on-demand history request was sent this run \(history_sync_on_demand_gate_unverified\)\. To get all of this chat/,
 	);
 });
 
@@ -708,7 +708,7 @@ test("a history request that fails with page text names only a fixed reason in t
 	assert.equal(JSON.stringify(gaps).includes("15550001111"), false);
 	assert.match(
 		String(asObject(gaps[0]?.last_error).message),
-		/\(history_sync_on_demand_send_failed\)$/,
+		/\(history_sync_on_demand_send_failed\)\. To get all of this chat/,
 	);
 });
 

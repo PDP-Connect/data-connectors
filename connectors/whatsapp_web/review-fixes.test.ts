@@ -649,13 +649,72 @@ test("review 2 #2: later gap pages are drained, and a pending chat missing from 
 		!recovered.some((g) => g.record_key === GONE),
 		"the absent chat's gap is never acknowledged",
 	);
-	const failure = r.failures.find((f) => f.stream === "messages");
-	assert.ok(
-		failure,
-		"messages are not checkpointed while a pending chat is unreadable",
+	assert.deepEqual(r.failures, []);
+	assert.deepEqual(messagesOf(r, "DETAIL_COVERAGE")[0]?.required_keys, [
+		PEER,
+		OTHER,
+	]);
+});
+
+test("a deleted chat with messages still missing does not fail the sync of the others", async () => {
+	const GONE = "15550000009@c.us";
+	const world: World = { chats: () => [chatRow(PEER), chatRow(OTHER)] };
+	const r = await run(world, { detailGaps: [pendingGap(GONE)] });
+	assert.deepEqual(r.failures, []);
+	assert.equal(recordsOf(r, "messages").length, 2);
+	const coverage = messagesOf(r, "DETAIL_COVERAGE")[0];
+	assert.deepEqual(coverage?.required_keys, [PEER, OTHER]);
+	assert.deepEqual(coverage?.hydrated_keys, [PEER, OTHER]);
+	assert.ok(stateOf(r, "chats"));
+	// The gap stays as it is, and the person is told without the phone number.
+	assert.deepEqual(messagesOf(r, "DETAIL_GAP"), []);
+	assert.deepEqual(messagesOf(r, "DETAIL_GAP_RECOVERED"), []);
+	assert.deepEqual(messagesOf(r, "SKIP_RESULT"), []);
+	const said = messagesOf(r, "PROGRESS").map((m) => String(m.message));
+	assert.equal(
+		said.filter((m) => /chat list no longer has 1 chat/u.test(m)).length,
+		1,
 	);
-	assert.equal(failure.retryable, true);
-	assert.equal(messagesOf(r, "DETAIL_COVERAGE").length, 0);
+	assert.ok(!JSON.stringify(r.harness.protocolMessages).includes(GONE));
+
+	// The same in a run that only fetches what is missing.
+	const recovery = await run(world, {
+		detailGaps: [pendingGap(GONE), pendingGap(PEER)],
+		recoveryOnly: true,
+	});
+	assert.deepEqual(recovery.failures, []);
+	assert.deepEqual(
+		messagesOf(recovery, "DETAIL_GAP_RECOVERED").map((g) => g.record_key),
+		[PEER],
+	);
+});
+
+test("a pending chat that is there but cannot be stored still fails messages", async () => {
+	const r = await run(
+		{
+			chats: () => [chatRow(PEER), chatRow(OTHER, { title: "bad\u0000title" })],
+		},
+		{ detailGaps: [pendingGap(OTHER)], recoveryOnly: true },
+	);
+	assert.deepEqual(
+		r.failures.map((f) => [f.stream, f.retryable]),
+		[["messages", false]],
+	);
+	assert.deepEqual(messagesOf(r, "PROGRESS"), []);
+});
+
+test("a pending chat is not called gone while the chat list was not read to its end", async () => {
+	await assert.rejects(
+		run(
+			{
+				chats: () => [chatRow(PEER)],
+				sync: () => ({ mode: "SYNCING", resume_complete: false }),
+			},
+			{ detailGaps: [pendingGap(OTHER)] },
+		),
+		(error: unknown) =>
+			asObject(error).code === "whatsapp_web_chat_list_never_settled",
+	);
 });
 
 test("review 3 #1: no child gap is emitted for a chat whose parent record this run never emitted", async () => {
@@ -671,7 +730,6 @@ test("review 3 #1: no child gap is emitted for a chat whose parent record this r
 			`gap ${String(gap.record_key)} has its parent chat record in this run`,
 		);
 	}
-	assert.ok(r.failures.some((f) => f.stream === "messages" && f.retryable));
 });
 
 test("review 2 #2: a recovery-only run walks pending chats from every gap page", async () => {
@@ -1142,4 +1200,226 @@ test("a nonadvancing local walk reports exhausted history rather than success", 
 		class: "local_walk_page_cap",
 		message: "the local walk stopped after its page budget (no_progress)",
 	});
+});
+
+// ─── one odd value must not end the run ──────────────────────────────────
+
+test("a chat marked as unread (unread_count -1) is imported with 0 unread messages", async () => {
+	const r = await run({
+		chats: () => [
+			chatRow(PEER, { unread_count: -1 }),
+			chatRow(OTHER, { unread_count: 3 }),
+		],
+	});
+	assert.deepEqual(
+		recordsOf(r, "chats").map((c) => c.data.unread_count),
+		[0, 3],
+	);
+	assert.ok(stateOf(r, "chats"));
+	assert.deepEqual(r.failures, []);
+});
+
+test("empty and fractional media values are stored as unknown, not refused", async () => {
+	const r = await run({
+		chats: () => [chatRow(PEER)],
+		walk: (id) => ({
+			...completeWalk(id, [
+				messageRow(id, 1, {
+					type: "document",
+					from_me: true,
+					filename: "",
+					mimetype: "",
+					size: 1.5,
+					call_outcome: "",
+					quoted_id: "",
+				}),
+			]),
+			me_id: "",
+		}),
+	});
+	const [message] = recordsOf(r, "messages");
+	assert.ok(message !== undefined);
+	for (const field of [
+		"media_filename",
+		"media_mimetype",
+		"media_size",
+		"call_log",
+		"quoted_id",
+		"author",
+	])
+		assert.equal(message.data[field], null, field);
+	assert.deepEqual(messagesOf(r, "DETAIL_GAP"), []);
+});
+
+test("a group whose owner id is empty is imported with no owner", async () => {
+	const r = await run({
+		chats: () => [chatRow(GROUP)],
+		groups: () => [{ id: GROUP, subject: "Synthetic", owner: "" }],
+	});
+	assert.equal(recordsOf(r, "groups")[0]?.data.owner, null);
+	assert.deepEqual(r.failures, []);
+});
+
+test("one message that fails its check is withheld with a gap; the rest is imported", async () => {
+	const r = await run({
+		chats: () => [chatRow(PEER), chatRow(OTHER)],
+		walk: (id) =>
+			completeWalk(id, [
+				messageRow(id, 1, id === PEER ? { subtype: "bad\u0000" } : {}),
+				messageRow(id, 2),
+			]),
+	});
+	assert.equal(recordsOf(r, "messages").length, 3);
+	assert.deepEqual(
+		messagesOf(r, "DETAIL_GAP").map((g) => g.record_key),
+		[PEER],
+	);
+	assert.ok(stateOf(r, "chats"));
+});
+
+test("one chat that fails its check is withheld and reported; the other chats are imported", async () => {
+	const r = await run({
+		chats: () => [
+			chatRow(PEER, { history_state: "bad\u0000" }),
+			chatRow(OTHER),
+		],
+	});
+	assert.deepEqual(
+		recordsOf(r, "chats").map((c) => c.data.id),
+		[OTHER],
+	);
+	assert.equal(recordsOf(r, "messages").length, 1);
+	assert.equal(stateOf(r, "chats"), undefined);
+	assert.ok(r.failures.some((f) => f.stream === "chats"));
+});
+
+// ─── older history, asked for again ──────────────────────────────────────
+
+const STATE_4 = "COMPLETE_ON_DEMAND_SYNC_BUT_MORE_MSG_REMAIN_ON_PRIMARY";
+
+test("a chat whose phone still holds older messages is asked again, once per run", async () => {
+	let answered = false;
+	const r = await run({
+		chats: () => [
+			chatRow(PEER, { history_state: answered ? STATE_1 : STATE_4 }),
+		],
+		send: () => {
+			answered = true;
+			return { sent: true, acknowledged: true };
+		},
+		walk: (id) =>
+			completeWalk(
+				id,
+				answered ? [messageRow(id, 1), messageRow(id, 2)] : [messageRow(id, 2)],
+			),
+	});
+	assert.deepEqual(r.calls.sends, [PEER]);
+	assert.equal(recordsOf(r, "messages").length, 2);
+	assert.deepEqual(messagesOf(r, "DETAIL_GAP"), []);
+});
+
+test("a repeated request reads the chat list once: the state may not change", async () => {
+	let reads = 0;
+	const harness = makeRecordingEmit(validateRecord);
+	const { page, calls } = fakePage({
+		chats: () => {
+			reads += 1;
+			return [chatRow(PEER, { history_state: STATE_4 })];
+		},
+		send: () => ({ sent: true, acknowledged: true }),
+	});
+	await collect(
+		{
+			requested: new Map(
+				["chats", "messages"].map((name) => [name, { name }] as const),
+			),
+			page: page as Parameters<typeof collect>[0]["page"],
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+		},
+		{ ...TIMINGS, historyAttempts: 20 },
+	);
+	assert.deepEqual(calls.sends, [PEER]);
+	assert.equal(reads, 3, "two reads settle the list, one follows the request");
+	const gap = harness.protocolMessages
+		.map(asObject)
+		.find((m) => m.type === "DETAIL_GAP");
+	assert.match(
+		String(asObject(gap?.last_error).message),
+		/export the chat on your phone and import it with WhatsApp \(chat export\)/u,
+	);
+});
+
+test("a phone that does not answer is not asked again for every other chat", async () => {
+	const ids = Array.from(
+		{ length: 6 },
+		(_, i) => `1555000010${String(i)}@c.us`,
+	);
+	const r = await run({
+		chats: () => ids.map((id) => chatRow(id, { history_state: STATE_4 })),
+		send: () => ({ sent: true, acknowledged: false }),
+	});
+	assert.deepEqual(r.calls.sends, ids.slice(0, 3));
+	assert.equal(messagesOf(r, "DETAIL_GAP").length, 6, "every chat is reported");
+	assert.equal(recordsOf(r, "messages").length, 6);
+});
+
+// ─── messages that carry a name or title instead of text ─────────────────
+
+test("shared contacts, events, places and titles are stored as the message's text", async () => {
+	const vcard = (name: string) =>
+		`BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\nFN:${name}\r\nitem1.TEL:+1 555 000 0000\r\nEND:VCARD`;
+	const rows = [
+		{ type: "vcard", vcard_name: "Sample Person" },
+		{
+			type: "multi_vcard",
+			vcards: [vcard("Sample One"), vcard("Two\\, Sample"), null],
+		},
+		{ type: "event_creation", event_name: "Sample event" },
+		{ type: "location", lat: 1, lng: 2, loc: "Sample cafe\nSample street 1" },
+		{ type: "interactive", title: "Sample title" },
+		{ type: "document", title: "a.pdf", filename: "a.pdf" },
+		{ type: "image", caption: "Sample caption", title: "Other" },
+		{ type: "chat", body: "https://example.com", title: "Page title" },
+	];
+	const r = await run({
+		chats: () => [chatRow(PEER)],
+		walk: (id) =>
+			completeWalk(
+				id,
+				rows.map((extra, n) => messageRow(id, n, { body: null, ...extra })),
+			),
+	});
+	assert.deepEqual(
+		recordsOf(r, "messages").map((m) => m.data.text),
+		[
+			"Sample Person",
+			"Sample One, Two, Sample",
+			"Sample event",
+			"Sample cafe\nSample street 1",
+			"Sample title",
+			null,
+			"Sample caption",
+			"https://example.com",
+		],
+	);
+});
+
+// ─── the run log ─────────────────────────────────────────────────────────
+
+test("no chat id (a phone number) reaches the run log", async (t) => {
+	const lines: string[] = [];
+	t.mock.method(console, "error", (...args: unknown[]) => {
+		lines.push(args.map((a) => (a instanceof Error ? a.stack : a)).join(" "));
+	});
+	const r = await run({
+		chats: () => [chatRow(PEER, { history_state: STATE_0 })],
+		send: () => "not an answer",
+		walk: (id) => {
+			throw new Error(`evaluate failed: const chatId = "${id}"`);
+		},
+	});
+	assert.equal(messagesOf(r, "DETAIL_GAP").length, 1);
+	assert.ok(lines.length >= 2, "both problems are still logged");
+	assert.doesNotMatch(lines.join("\n"), /15550000001/u);
 });
