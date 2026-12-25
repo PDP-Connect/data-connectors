@@ -846,7 +846,7 @@ for (const [name, broken] of [
 	}
 }
 
-test("reading stops after five conversations in a row that fail, and keeps what it has", async () => {
+test("after five conversations in a row that fail, the rest is read from the other end", async () => {
 	const ids = ["a", "b", "c", "d", "e", "f", "g"];
 	const chats = ids.map((id, i) =>
 		chat({ conversation_id: id, last_message_time_ms: T0 + 9000 - i }),
@@ -859,10 +859,13 @@ test("reading stops after five conversations in a row that fail, and keeps what 
 			asked.push(argv[argv.indexOf("--conv") + 1] ?? "");
 		return invoke(argv);
 	});
-	assert.deepEqual(asked, ["a", "b", "c", "d", "e", "f"]);
-	assert.deepEqual(idsOf(records(out, "messages")), new Set(["a_1000"]));
+	assert.deepEqual(asked, ["a", "b", "c", "d", "e", "f", "g"]);
+	assert.deepEqual(
+		idsOf(records(out, "messages")),
+		new Set(["a_1000", "g_1000"]),
+	);
 	assert.deepEqual(skips(out), []);
-	assert.deepEqual(coverageOf(out), [7, 1]);
+	assert.deepEqual(coverageOf(out), [7, 2]);
 });
 
 test("when not one conversation can be read, the sync says so and keeps the old position", async () => {

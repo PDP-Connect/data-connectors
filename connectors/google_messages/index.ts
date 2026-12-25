@@ -596,7 +596,12 @@ export async function streamGmcliConversations(
 
 	let read = 0;
 	let failedInARow = 0;
-	for (const chat of sortChatsByRecency(chats)) {
+	// Conversations that always fail must not hide the ones behind them: after
+	// too many failures in a row the rest is read once from the other end.
+	let fromTheEnd = false;
+	const waiting = sortChatsByRecency(chats);
+	while (waiting.length > 0) {
+		const chat = (fromTheEnd ? waiting.pop() : waiting.shift())!;
 		let found: Awaited<ReturnType<typeof fetchChatMessages>>;
 		try {
 			found = await fetchChatMessages(invoke, chat, range);
@@ -609,10 +614,14 @@ export async function streamGmcliConversations(
 			connectorDiagnostic("google_messages", "conversation_unread", {
 				message: failure.message?.replaceAll(chat.id, "[conversation]"),
 			});
-			const last =
-				failedInARow === Math.min(MAX_FAILED_CHATS_IN_A_ROW, chats.length);
-			if (unusable || (last && read === 0)) return classifyGmcliFetchError(err);
+			const tooMany = failedInARow === MAX_FAILED_CHATS_IN_A_ROW;
+			const last = waiting.length === 0 || (tooMany && fromTheEnd);
+			if (unusable || (last && read === 0)) return failure;
 			if (last) break;
+			if (tooMany) {
+				fromTheEnd = true;
+				failedInARow = 0;
+			}
 			continue;
 		}
 		read += 1;
