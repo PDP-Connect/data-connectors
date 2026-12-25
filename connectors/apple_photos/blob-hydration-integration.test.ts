@@ -126,6 +126,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-hydrate-"));
 	try {
 		await writeFile(join(dir, "IMG_1111.jpg"), TINY_JPEG_A);
+		let uploadedFor: string | null = null;
 
 		await withBlobServer(
 			async (req) => {
@@ -133,6 +134,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 				assert.equal(req.headers["content-type"], "application/octet-stream");
 				const url = new URL(req.url ?? "", "http://127.0.0.1");
 				assert.equal(url.searchParams.get("mime_type"), "image/jpeg");
+				uploadedFor = url.searchParams.get("record_key");
 				const body = await readRequestBody(req);
 				const sha256 = createHash("sha256").update(body).digest("hex");
 				return {
@@ -152,6 +154,8 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 					PDPP_RS_URL: baseUrl,
 				});
 				assert.equal(photos.length, 1);
+				// The server serves a file only through the record it belongs to.
+				assert.equal(uploadedFor, photos[0]?.id);
 				assert.equal(photos[0]?.hydration_status, "hydrated");
 				assert.equal(photos[0]?.hydration_error, null);
 				assert.deepEqual(photos[0]?.blob_ref, {

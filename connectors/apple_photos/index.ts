@@ -86,6 +86,7 @@ import {
 import {
 	advanceCursor,
 	buildPhotoRecord,
+	photoIdForContent,
 	SUPPORTED_EXTENSIONS,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -344,7 +345,8 @@ async function hydratePhotoOriginal(args: {
 							highWaterMark: 1024 * 1024,
 						}),
 						mimeType: contentTypeForFileName(args.fileName),
-						recordKey: contentSha256,
+						// The server serves a file only through the record it belongs to.
+						recordKey: photoIdForContent(contentSha256),
 						stream: "photos",
 					})
 				: null;

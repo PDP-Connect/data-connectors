@@ -50,6 +50,11 @@ export function hashId(s: string): string {
 		.slice(0, RECORD_ID_HASH_LENGTH);
 }
 
+/** The id of the record of a photo with this content. */
+export function photoIdForContent(contentSha256: string): string {
+	return hashId(`photo|${contentSha256}`);
+}
+
 /** Detects MIME type by file extension. Case-insensitive. */
 export function detectMimeType(filename: string): string {
 	const ext = extname(filename).toLowerCase();
@@ -91,7 +96,7 @@ export function buildPhotoRecord(
 ): PhotoRecordOut {
 	const contentSha256 = hydration.blobRef?.sha256 ?? hydration.contentSha256;
 	const id = contentSha256
-		? hashId(`photo|${contentSha256}`)
+		? photoIdForContent(contentSha256)
 		: file.path
 			? hashId(JSON.stringify(["photo-path", file.path, file.sizeBytes]))
 			: hashId(`photo|${filename}|${file.sizeBytes}`);
