@@ -15,7 +15,7 @@ test("LinkedIn retains the complete skills list across eleven pages", async () =
 	const offsets: number[] = [];
 	const walk = new Function(
 		"isRecord",
-		"voyagerFetch",
+		"voyagerRead",
 		"politeDelay",
 		"PAGE_DELAY_MS",
 		"isFetchError",

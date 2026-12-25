@@ -10,9 +10,29 @@ import {
 	probeAnthropicSession,
 } from "./index.ts";
 
+const SESSION_COOKIE = { name: "sessionKey", value: "synthetic" };
+
+/** Answer the connector's two in-page reads: the origin, and the status of
+ * Claude's organization list (0: no answer). */
+function evaluateStub(
+	origin: () => string,
+	organizationsStatus: () => number,
+): Page["evaluate"] {
+	return ((read: () => unknown) =>
+		Promise.resolve(
+			String(read).includes("location.origin")
+				? origin()
+				: {
+						status: organizationsStatus(),
+						json: organizationsStatus() === 200 ? [] : null,
+					},
+		)) as Page["evaluate"];
+}
+
 function makeArgs(
 	cookies: Array<{ name: string; value: string }>,
 	goto?: () => Promise<unknown>,
+	{ origin = "https://claude.ai", organizationsStatus = 200 } = {},
 ) {
 	const navigations: Array<{ url: string; options: unknown }> = [];
 	return {
@@ -20,6 +40,10 @@ function makeArgs(
 		args: {
 			context: { cookies: async () => cookies },
 			page: {
+				evaluate: evaluateStub(
+					() => origin,
+					() => organizationsStatus,
+				),
 				goto: async (url: string, options: unknown) => {
 					navigations.push({ url, options });
 					return goto?.();
@@ -53,11 +77,66 @@ test("Claude login-origin navigation failure propagates", async () => {
 });
 
 test("live Claude cookie probe leaves the current page alone", async () => {
-	const { args, navigations } = makeArgs([
-		{ name: "sessionKey", value: "synthetic" },
-	]);
+	const { args, navigations } = makeArgs([SESSION_COOKIE]);
 	assert.equal(await probeAnthropicSession(args), true);
 	assert.deepEqual(navigations, []);
+});
+
+for (const organizationsStatus of [401, 403]) {
+	test(`a Claude cookie that Claude refuses (HTTP ${String(organizationsStatus)}) is not a live session`, async () => {
+		const { args, navigations } = makeArgs([SESSION_COOKIE], undefined, {
+			origin: "null",
+			organizationsStatus,
+		});
+		assert.equal(await probeAnthropicSession(args), false);
+		assert.deepEqual(
+			navigations.map(({ url }) => url),
+			["https://claude.ai/new"],
+		);
+	});
+}
+
+for (const organizationsStatus of [0, 429, 503]) {
+	test(`a failure at Claude (${String(organizationsStatus)}) is not a reason to ask for a new sign-in`, async () => {
+		const { args } = makeArgs([SESSION_COOKIE], undefined, {
+			organizationsStatus,
+		});
+		assert.equal(await probeAnthropicSession(args), true);
+	});
+}
+
+test("Claude manual login waits for a working session, not for a cookie", async () => {
+	// The expired cookie is there from the start. The owner signs in through
+	// another site and comes back.
+	const steps = [
+		{ origin: "https://claude.ai", status: 403 },
+		{ origin: "https://accounts.example.test", status: 0 },
+		{ origin: "https://claude.ai", status: 200 },
+	];
+	let reads = 0;
+	const page = makePageWithReadinessPages(() => {
+		reads += 1;
+		return [SESSION_COOKIE];
+	});
+	const step = () => steps[Math.min(reads, steps.length) - 1] ?? steps[0];
+	page.evaluate = evaluateStub(
+		() => step()?.origin ?? "",
+		() => step()?.status ?? 0,
+	);
+	await ensureAnthropicSession({
+		assist: () => Promise.resolve("assist-1"),
+		autoProbeIntervalMs: 0,
+		autoProbeWindowMs: 10_000,
+		capture: null,
+		completeAssistance: () => Promise.resolve(),
+		context: page.context(),
+		now: () => 0,
+		page,
+		sendInteraction: () =>
+			Promise.resolve({ kind: "manual_action", data: {} } as never),
+	});
+	assert.equal(reads, 3);
+	assert.deepEqual(page.navigations, []);
 });
 
 test("Claude manual login handoff auto-resumes when readiness probe sees a live session", async () => {
@@ -67,9 +146,7 @@ test("Claude manual login handoff auto-resumes when readiness probe sees a live 
 	const interactions: unknown[] = [];
 	const handoffPage = makePageWithReadinessPages(() => {
 		readinessProbeCount += 1;
-		return readinessProbeCount >= 2
-			? [{ name: "sessionKey", value: "synthetic" }]
-			: [];
+		return readinessProbeCount >= 2 ? [SESSION_COOKIE] : [];
 	});
 
 	await ensureAnthropicSession({
@@ -195,6 +272,10 @@ function makePage(
 			cookies: () => Promise.resolve(cookies()),
 			newPage: () => Promise.resolve(newPage?.() ?? makePage(cookies)),
 		}) as ReturnType<Page["context"]>;
+	page.evaluate = evaluateStub(
+		() => "https://claude.ai",
+		() => 200,
+	);
 	page.goto = () => Promise.resolve(null);
 	return page;
 }

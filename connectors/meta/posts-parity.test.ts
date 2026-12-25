@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "playwright";
-import { collectAllStreams, fetchAllPosts } from "./index.ts";
+import { collectAllStreams, fetchAllPosts, parsePagesRead, parseResumeCursor } from "./index.ts";
 
 const NO_DELAY = (): Promise<void> => Promise.resolve();
 const FAST_POSTS_CLOCK = { sleep: async (): Promise<void> => undefined };
@@ -1250,3 +1250,64 @@ for (const kind of ["changed", "unreadable", "failed", "identical"] as const) {
 		}
 	});
 }
+
+
+test("fetchAllPosts: cap+1 posts arrive over two runs with a new post between them", async () => {
+	const page = (id: string, after: string | null, endCursor: string | null) => ({
+		after,
+		json: timelineEnvelope(
+			[{ node: { id, taken_at: 1_700_000_000 } }],
+			endCursor === null
+				? { has_next_page: false }
+				: { has_next_page: true, end_cursor: endCursor },
+		),
+		status: 200,
+	});
+	// Run 1 reads the 100-page budget of a 101-page history and reports how
+	// far down it came.
+	const run1 = await fetchAllPosts(
+		makePostsPage({
+			postsScript: Array.from({ length: 100 }, (_, i) =>
+				page(`p${i + 1}`, i === 0 ? null : `c${i}`, `c${i + 1}`)),
+		}),
+		"testuser", null, async () => undefined, NO_DELAY, FAST_POSTS_CLOCK, "u1",
+	);
+	assert.equal(run1.edges.length, 100);
+	assert.equal(run1.truncated, true);
+	assert.equal(run1.sourceEnd, false);
+	assert.equal(run1.stoppedAfterPages, 100);
+	// A new post lands at the head between runs. Run 2 reads the same pages
+	// again plus up to 100 more, and reaches the 101st post.
+	const run2 = await fetchAllPosts(
+		makePostsPage({
+			postsScript: [
+				page("p0", null, "c0"),
+				...Array.from({ length: 100 }, (_, i) =>
+					page(`p${i + 1}`, i === 0 ? "c0" : `c${i}`, `c${i + 1}`)),
+				page("p101", "c100", null),
+			],
+		}),
+		"testuser", null, async () => undefined, NO_DELAY, FAST_POSTS_CLOCK, "u1",
+		run1.stoppedAfterPages ?? 0,
+	);
+	assert.equal(run2.sourceEnd, true);
+	assert.equal(run2.truncated, false);
+	assert.equal(run2.stoppedAfterPages, null);
+	assert.equal(run2.pagesRead, 102);
+	assert.equal(run2.edges[0]?.node.id, "p0");
+	assert.ok(run2.edges.some((edge) => edge.node.id === "p101"));
+});
+
+test("parsePagesRead: anything but a page count starts from the first page budget", () => {
+	for (const state of [undefined, null, {}, { resume_cursor: "c100" }, { pages_read: "100" }, { pages_read: -1 }, { pages_read: 1.5 }])
+		assert.equal(parsePagesRead(state), 0);
+	assert.equal(parsePagesRead({ pages_read: 200 }), 200);
+});
+
+test("parseResumeCursor: an old saved state still works as no resume", () => {
+	assert.equal(parseResumeCursor({}), null);
+	assert.equal(parseResumeCursor({ old: true }), null);
+	assert.equal(parseResumeCursor(null), null);
+	assert.equal(parseResumeCursor({ resume_cursor: 42 }), null);
+	assert.equal(parseResumeCursor({ resume_cursor: "c100" }), "c100");
+});

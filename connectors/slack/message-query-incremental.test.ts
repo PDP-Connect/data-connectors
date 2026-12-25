@@ -109,7 +109,7 @@ function referenceQuery(thresholds: Thresholds): {
 
 function runRows(
 	db: DatabaseSync,
-	q: { params: string[]; sql: string },
+	q: { params: (number | string)[]; sql: string },
 ): string[] {
 	const rows = db.prepare(q.sql).all(...q.params) as Array<{
 		CHANNEL_ID: string;

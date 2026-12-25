@@ -842,7 +842,8 @@ test("an upload that cannot be read is reported in a plain sentence, never by it
 	const cases = [
 		{
 			stage: "inspect",
-			message: "The uploaded file could not be read, so nothing was imported.",
+			message:
+				"The uploaded file could not be read, so nothing was imported. Upload it again, or export again from the Health app.",
 			setUp: async (dir: string) => {
 				await writeFile(join(dir, "export.xml"), exportTakenOn("2026-09-01"));
 				await chmod(join(dir, "export.xml"), 0o000);
@@ -852,7 +853,7 @@ test("an upload that cannot be read is reported in a plain sentence, never by it
 		{
 			stage: "extract",
 			message:
-				"The export inside the uploaded .zip could not be unpacked, so nothing was imported.",
+				"The export inside the uploaded .zip could not be unpacked, so nothing was imported. Export again from the Health app, or unzip it on a computer and upload the export.xml inside.",
 			setUp: async (dir: string) => {
 				await mkdir(join(dir, "ro"));
 				await writeFile(join(dir, "ro", "export.zip"), zip);
@@ -989,13 +990,84 @@ test("a .zip the reader cannot open is logged by the reader's own reason", async
 		const [skip] = messagesOf(result, "SKIP_RESULT");
 		assert.equal(
 			skip?.message,
-			"The uploaded .zip could not be read, so nothing was imported.",
+			"The uploaded .zip could not be read, so nothing was imported. Export again from the Health app, or unzip it on a computer and upload the export.xml inside.",
 		);
 		assert.match(
 			result.stderr,
 			/\[apple_health-diagnostic\] upload_unreadable \{"stage":"inspect","code":"unsupported_zip_compression_method:9"\}/,
 		);
 	});
+});
+
+test("daily activity rings are named as not included, and are never called read", async () => {
+	const ring = (day: string): string =>
+		` <ActivitySummary dateComponents="${day}" activeEnergyBurned="410" activeEnergyBurnedGoal="500" activeEnergyBurnedUnit="kcal" appleExerciseTime="25" appleExerciseTimeGoal="30" appleStandHours="11" appleStandHoursGoal="12"/>\n`;
+	const withRings = (rings: string): string =>
+		`<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+ <ExportDate value="2026-09-01 12:00:00 -0500"/>
+ <Record type="HKQuantityTypeIdentifierStepCount" unit="count" startDate="2024-06-05 08:00:00 -0500" endDate="2024-06-05 08:05:00 -0500" value="1"/>
+${rings}</HealthData>
+`;
+	for (const [rings, line] of [
+		[
+			ring("2024-06-05"),
+			"Activity rings (daily move, exercise and stand goals) for 1 day not included",
+		],
+		[
+			ring("2024-06-05") + ring("2024-06-06"),
+			"Activity rings (daily move, exercise and stand goals) for 2 days not included",
+		],
+		["", "Everything you asked for in your export was read"],
+	] as const) {
+		await withImportDir({ "export.xml": withRings(rings) }, async (dir) => {
+			const result = await run(dir);
+			const lines = messagesOf(result, "PROGRESS").map((m) =>
+				String(m.message),
+			);
+			assert.equal(lines.at(-1), line);
+			assertUserFacingProgress(result.messages);
+			assert.equal(receiptOf(result, "activity")?.record_count, 1);
+		});
+	}
+});
+
+test("an entry that the schema refuses is named, and the import does not say it read everything", async () => {
+	const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+ <ExportDate value="2026-09-01 12:00:00 -0500"/>
+ <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="-3" durationUnit="min" startDate="2024-06-05 07:00:00 -0500" endDate="2024-06-05 07:30:00 -0500"/>
+</HealthData>
+`;
+	await withImportDir({ "export.xml": xml }, async (dir) => {
+		const result = await run(dir);
+		assert.equal(receiptOf(result, "workouts")?.reason, "records_unreadable");
+		assert.equal(
+			messagesOf(result, "PROGRESS").at(-1)?.message,
+			"1 entry could not be read",
+		);
+	});
+});
+
+test("the manifest names the parts of an export that no stream carries", () => {
+	const manifest = JSON.parse(
+		readFileSync(manifestPath("apple_health"), "utf8"),
+	) as {
+		streams: Array<{
+			description: string;
+			display: { detail: string };
+			name: string;
+		}>;
+	};
+	for (const [name, missing] of [
+		["activity", /activity rings[^.]* not included/i],
+		["vital_signs", /ECG recordings[^.]* not included/],
+		["other", /activity rings[^.]* and ECG recordings[^.]* not included/i],
+	] as const) {
+		const stream = manifest.streams.find((s) => s.name === name);
+		assert.match(stream?.description ?? "", missing, name);
+		assert.match(stream?.display.detail ?? "", missing, name);
+	}
 });
 
 test("an export that ends early is never reported as read completely", async () => {
@@ -1014,7 +1086,9 @@ test("an export that ends early is never reported as read completely", async () 
 			),
 			lines.join("\n"),
 		);
-		assert.ok(!lines.includes("Apple Health export read completely"));
+		assert.ok(
+			!lines.includes("Everything you asked for in your export was read"),
+		);
 		assert.equal(gapSummaryOf(result).truncated, true);
 	});
 });
@@ -1036,19 +1110,20 @@ test("no export uploaded yet is a waiting state with a receipt, not a silent not
 			assert.equal(r.status, "empty");
 		}
 		const skips = messagesOf(result, "SKIP_RESULT");
-		assert.equal(
-			skips.length,
-			1,
-			"one skip for the import, not one per stream",
+		// An app can replace every list without a notice on a full read.
+		assert.deepEqual(
+			skips.map((skip) => [skip.stream, skip.reason]),
+			DATA_STREAMS.map((stream) => [stream, "awaiting_upload"]),
 		);
-		assert.equal(skips[0]?.reason, "awaiting_upload");
-		assert.equal(skips[0]?.stream, "activity", "the first requested stream");
 
-		// The skip names a stream the host asked for.
+		// The skip names a stream the host asked for, and no other.
 		const sleepOnly = await run(dir, {
 			streams: ["sleep", "coverage_diagnostics"],
 		});
-		assert.equal(messagesOf(sleepOnly, "SKIP_RESULT")[0]?.stream, "sleep");
+		assert.deepEqual(
+			messagesOf(sleepOnly, "SKIP_RESULT").map((skip) => skip.stream),
+			["sleep"],
+		);
 		assert.deepEqual(
 			recordsOf(sleepOnly, "coverage_diagnostics").map((r) => r.stream),
 			["sleep"],
@@ -3851,4 +3926,57 @@ test("clinical records from healthcare providers reach no stream", async () => {
 			assert.equal(r.records_skipped_unreadable, 0, String(r.stream));
 		}
 	});
+});
+
+test("an import that read nothing sends a notice for every list, so a full read removes nothing", async () => {
+	const cases: [string, Record<string, string>, string][] = [
+		["not an export", { "export.xml": "<html></html>" }, "source_unreadable"],
+		[
+			"an archive that cannot be unpacked",
+			{ "export.zip": "PK\u0003\u0004 broken" },
+			"export_extraction_failed",
+		],
+	];
+	for (const [name, files, reason] of cases) {
+		await withImportDir(files, async (dir) => {
+			assert.deepEqual(
+				messagesOf(await run(dir), "SKIP_RESULT").map((skip) => [
+					skip.stream,
+					skip.reason,
+				]),
+				DATA_STREAMS.map((stream) => [stream, reason]),
+				name,
+			);
+		});
+	}
+	await withImportDir({ "export.xml": EXPORT_XML }, async (dir) => {
+		assert.deepEqual(messagesOf(await run(dir), "SKIP_RESULT"), []);
+	});
+});
+
+test("nothing disappears when a cut-off export is imported between two full ones", async () => {
+	const stored = new Map<string, Set<string>>();
+	const total = () => [...stored.values()].reduce((n, ids) => n + ids.size, 0);
+	/** An app that replaces, on a full read, every list without a notice. */
+	const importAll = async (xml: string) => {
+		await withImportDir({ "export.xml": xml }, async (dir) => {
+			const result = await run(dir);
+			const noticed = messagesOf(result, "SKIP_RESULT").map((m) => m.stream);
+			for (const stream of DATA_STREAMS) {
+				const ids = noticed.includes(stream) ? stored.get(stream) : undefined;
+				stored.set(stream, new Set([...(ids ?? []), ...idsOf(result, stream)]));
+			}
+		});
+	};
+	await importAll(EXPORT_XML);
+	const full = new Map([...stored].map(([stream, ids]) => [stream, [...ids]]));
+	const count = total();
+	assert.ok(count > 0);
+	for (const xml of [TRUNCATED_XML, EXPORT_XML]) {
+		await importAll(xml);
+		for (const [stream, ids] of full) {
+			for (const id of ids) assert.ok(stored.get(stream)?.has(id), stream);
+		}
+	}
+	assert.equal(total(), count, "the last full export is stored as before");
 });

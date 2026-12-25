@@ -213,7 +213,10 @@ export async function walkConversationList(
 	deps: StreamDeps,
 	hooks: UsageStreamHooks,
 	limit: Limiter,
-	opts: { archived: boolean; workers?: number },
+	opts: {
+		archived: boolean;
+		workers?: number | undefined;
+	},
 ): Promise<ListPass> {
 	const pages = new Map<number, ConversationListPage>();
 	const failures = new Map<number, ListOutcome>();
@@ -273,7 +276,9 @@ export async function walkConversationList(
 	}
 	const items = [...byId.values()];
 	const outcome: ListOutcome =
-		failedAt <= endAt
+		// No failure leaves failedAt at Infinity, which would equal an unset
+		// endAt and read a walk that hit its page limit as a failure.
+		failures.size > 0 && failedAt <= endAt
 			? (failures.get(failedAt) ?? "failed")
 			: endAt !== Number.POSITIVE_INFINITY
 				? "complete"
@@ -414,11 +419,19 @@ export async function walkProjectConversations(
 	};
 }
 
+type SharedOutcome = "complete" | "not_available" | "capped" | "failed";
+
+interface SharedPass {
+	/** Null only when the listing is not served, so the count is unknown. */
+	ids: Set<string> | null;
+	outcome: SharedOutcome;
+}
+
 async function readSharedIds(
 	deps: StreamDeps,
 	hooks: UsageStreamHooks,
 	limit: Limiter,
-): Promise<Set<string> | null> {
+): Promise<SharedPass> {
 	const ids = new Set<string>();
 	for (let page = 0; page < SHARED_MAX_PAGES; page += 1) {
 		const r = await limit(() =>
@@ -429,11 +442,12 @@ async function readSharedIds(
 				"shared_conversation_ids",
 			),
 		);
-		if (r.kind === "status" && r.status === 404) return ids;
-		if (r.kind !== "ok") return null;
+		if (page === 0 && isUnavailable(r))
+			return { ids: null, outcome: "not_available" };
+		if (r.kind !== "ok") return { ids, outcome: "failed" };
 		const j = r.json as { items?: unknown; total?: unknown } | null;
 		const items = Array.isArray(j?.items) ? j.items : null;
-		if (!items) return null;
+		if (!items) return { ids, outcome: "failed" };
 		for (const item of items) {
 			const id = (item as { conversation_id?: unknown } | null)
 				?.conversation_id;
@@ -444,10 +458,9 @@ async function readSharedIds(
 			items.length < SHARED_PAGE_LIMIT ||
 			(total !== null && (page + 1) * SHARED_PAGE_LIMIT >= total)
 		)
-			return ids;
+			return { ids, outcome: "complete" };
 	}
-	// More shares than the page cap: the flag would under-report.
-	return null;
+	return { ids, outcome: "capped" };
 }
 
 // ─── Detail ───────────────────────────────────────────────────────────
@@ -793,7 +806,8 @@ async function runAccountProfile(
 			type: "SKIP_RESULT",
 			stream: "account_profile",
 			reason: "http_error",
-			message: "The account profile was read in part, but memory settings could not be read",
+			message:
+				"The account profile was read in part, but memory settings could not be read",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 		return;
@@ -809,23 +823,23 @@ async function runAccountProfile(
 
 // ─── usage_summary ────────────────────────────────────────────────────
 
-function listSkipReason(
-	outcome: ListOutcome,
-):
-	| "pagination_cap_truncated"
-	| "parse_error"
-	| "upstream_pressure"
-	| "conversation_list_unstable" {
-	switch (outcome) {
-		case "capped":
-			return "pagination_cap_truncated";
-		case "parse_error":
-			return "parse_error";
-		case "deferred":
-			return "upstream_pressure";
-		default:
-			return "conversation_list_unstable";
-	}
+/** Discard legacy ordinal resumes without pruning the last trusted fingerprints. */
+async function preserveUsageState(
+	deps: StreamDeps,
+	state: CollectContext["state"],
+): Promise<void> {
+	const previous = state.usage_summary;
+	const cursor = openFingerprintCursor(previous);
+	await deps.emit({
+		type: "STATE",
+		stream: "usage_summary",
+		cursor: {
+			...(isRecord(previous) && typeof previous.fetched_at === "string"
+				? { fetched_at: previous.fetched_at }
+				: {}),
+			fingerprints: cursor.toState(),
+		},
+	});
 }
 
 async function runUsageSummary(
@@ -843,32 +857,45 @@ async function runUsageSummary(
 	});
 
 	// 1. Lists, project lists and shares, sharing one in-flight limit.
+	// An old offset is not a snapshot: a deletion in a skipped prefix can
+	// hide a new row and keep a deleted row. Start every listing at its head.
 	const limit = createLimiter(REQUESTS_IN_FLIGHT);
-	const [main, archived, sharedIds, projectPass] = await Promise.all([
+	const [main, archived, shared, projectPass] = await Promise.all([
 		walkConversationList(deps, hooks, limit, { archived: false }),
 		walkConversationList(deps, hooks, limit, { archived: true, workers: 1 }),
 		readSharedIds(deps, hooks, limit),
 		sidebar.then((s) => walkProjectConversations(deps, hooks, limit, s)),
 	]);
 	const archivedRead = archived.outcome === "complete";
-	// A truncated list proves nothing about the account as a whole, so the
-	// summary is withheld rather than built from part of it.
-	if (
-		main.outcome !== "complete" ||
-		!(archivedRead || archived.outcome === "not_available")
-	) {
+	const mainDone = main.outcome === "complete";
+	const archivedDone = archivedRead || archived.outcome === "not_available";
+	const sharedDone =
+		shared.outcome === "complete" || shared.outcome === "not_available";
+	// Never publish an account summary from an incomplete conversation listing.
+	// Shared links only add one count, which stays unknown when they can't be read.
+	if (!mainDone || !archivedDone) {
+		if (!stateless) await preserveUsageState(deps, state);
+		const stoppedListOutcome = mainDone ? archived.outcome : main.outcome;
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "usage_summary",
-			reason: listSkipReason(
-				main.outcome !== "complete" ? main.outcome : archived.outcome,
-			),
+			// One literal per branch, so every emitted reason code is a plain
+			// string the display-message check can resolve.
+			reason:
+				stoppedListOutcome === "capped"
+					? "pagination_cap_truncated"
+					: stoppedListOutcome === "parse_error"
+						? "parse_error"
+						: stoppedListOutcome === "deferred"
+							? "upstream_pressure"
+							: "conversation_list_unstable",
 			message:
-				"The conversation list was not read completely, so no summary was built this run",
+				"Some conversations could not be read, so the usage summary was not updated.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 		return;
 	}
+	const sharedIds = sharedDone ? shared.ids : null;
 	// Listings overlap; merge copies of one conversation field by field.
 	const byId = new Map<string, UsageListItem>();
 	for (const c of [...main.items, ...archived.items]) {
@@ -908,7 +935,9 @@ async function runUsageSummary(
 		};
 	});
 
-	const listingComplete = projectPass.failed === 0 &&
+	const listingComplete =
+		sharedDone &&
+		projectPass.failed === 0 &&
 		!projectPass.truncated &&
 		(projectPass.sidebar === "ok" || projectPass.sidebar === "not_available");
 	const summary = buildUsageSummaryRecord({
@@ -936,8 +965,17 @@ async function runUsageSummary(
 		),
 	});
 	if (!listingComplete) {
-		// Keep the partial observation, but do not checkpoint or certify a full scan.
+		// Keep the partial observation, but do not certify a full scan. It replaces
+		// the stored summary, so the next full one is sent even if nothing changed
+		// since the last full one.
 		await deps.emitRecord("usage_summary", summary);
+		if (!stateless) {
+			await deps.emit({
+				type: "STATE",
+				stream: "usage_summary",
+				cursor: { fingerprints: openFingerprintCursor(undefined).toState() },
+			});
+		}
 		return;
 	}
 	await emitGated(deps, state, "usage_summary", stateless, [summary]);

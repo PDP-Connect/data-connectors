@@ -69,9 +69,11 @@ interface SteamPlayerSummary {
 	commentcount?: number;
 	communityvisibilitystate?: number;
 	lastlogoff?: number;
-	loccityid?: string;
+	/** Steam's internal city number, sent as a JSON integer. */
+	loccityid?: number | string;
 	loccountrycode?: string;
-	loccstatecode?: string;
+	/** Steam's name has one "c"; the published record field has two. */
+	locstatecode?: string;
 	personaname?: string;
 	personastate?: number;
 	personastateflags?: number;
@@ -419,8 +421,8 @@ function profileRecord(summary: SteamPlayerSummary): RecordData {
 		primaryclanid: summary.primaryclanid ?? null,
 		timecreated: summary.timecreated ?? null,
 		loccountrycode: summary.loccountrycode ?? null,
-		loccstatecode: summary.loccstatecode ?? null,
-		loccityid: summary.loccityid ?? null,
+		loccstatecode: summary.locstatecode ?? null,
+		loccityid: summary.loccityid == null ? null : String(summary.loccityid),
 		lastlogoff: summary.lastlogoff ?? null,
 		commentcount: summary.commentcount ?? null,
 	};
@@ -579,6 +581,8 @@ export async function emitSteamSnapshotRecords(
 		const selected = isRecordSelected?.(stream, record) ?? true;
 		if (selected) considered += 1;
 		if (!validateRecord(stream, record).ok) {
+			// The runtime does not store it and reports what could not be read.
+			await emitRecord(stream, record);
 			continue;
 		}
 		if (selected) {
@@ -622,7 +626,9 @@ async function collectProfile(
 	if (player) {
 		const record = profileRecord(player);
 		const covered = validateRecord("profile", record).ok ? 1 : 0;
-		if (covered === 1) await deps.emitRecord("profile", record);
+		// The runtime reports a record it cannot store, so an unreadable profile
+		// is named and not only counted.
+		await deps.emitRecord("profile", record);
 		await emitDetailCoverage(
 			{ emit: deps.emit },
 			{

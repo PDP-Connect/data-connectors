@@ -9,7 +9,7 @@
 	},
 	"connector_key": "youtube",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-	"version": "0.2.70",
+	"version": "0.2.71",
 	"mobile": { "pageshim": { "entry": "youtube.ts", "scope_prefix": "youtube", "login_url": "https://www.youtube.com/" } },
 	"display_name": "YouTube",
 	"brand": {
@@ -246,10 +246,10 @@
 		{
 			"name": "playlist_items",
 			"required": false,
-			"description": "Videos visible in those playlists, up to 20 scroll rounds per playlist.",
+			"description": "Videos visible in those playlists. A video that a playlist holds twice is one record.",
 			"display": {
 				"label": "Your playlist items",
-				"detail": "Video titles and URLs from each visible playlist. Scrolling is bounded."
+				"detail": "Video titles and URLs from each visible playlist."
 			},
 			"semantics": "mutable_state",
 			"relationships": [
@@ -316,7 +316,7 @@
 			"description": "Videos visible in the signed-in Liked Videos (LL) playlist.",
 			"display": {
 				"label": "Your liked videos",
-				"detail": "Liked video titles and URLs from the signed-in playlist. Scrolling is bounded."
+				"detail": "Liked video titles and URLs from the signed-in playlist."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -372,7 +372,7 @@
 			"description": "Videos visible in the signed-in Watch Later (WL) playlist.",
 			"display": {
 				"label": "Your watch later list",
-				"detail": "Saved video titles and URLs from Watch Later. Scrolling is bounded."
+				"detail": "Saved video titles and URLs from Watch Later."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -425,7 +425,7 @@
 		{
 			"name": "watch_history",
 			"required": false,
-			"description": "Observed history entries keyed by video and normalized viewing date, reconciled from the signed-in browser list. Scheduled runs stream bounded backfill batches and refresh the recent head; completion covers the observed traversal, while YouTube history can change between runs. Watch dates have day precision.",
+			"description": "Observed history entries keyed by video and normalized viewing date, reconciled from the signed-in browser list. Scheduled runs stream bounded backfill batches and refresh the recent head; completion covers the observed traversal, while YouTube history can change between runs. Watch dates have day precision. Shorts are not included.",
 			"display": {
 				"label": "Your watch history",
 				"detail": "Observed viewing dates are upserted by video and viewing date while history is traversed and the recent head is refreshed. A date is recorded when its section label can be resolved; no watch time is invented."

@@ -47,6 +47,7 @@ const pageMetadata = {
 	last_edited_time: null,
 	created_by_id: null,
 	last_edited_by_id: null,
+	body_text: null,
 };
 
 test("page metadata accepts explicit null title but requires the title key", () => {
@@ -86,7 +87,7 @@ async function runWithPages(
 		`
 globalThis.fetch = async (_input, init) => {
   const body = JSON.parse(init?.body ?? "{}");
-  const isPage = body.filter?.value === "page";
+  const isPage = body.filter?.value === "page" && !body.filter.in_trash;
   return new Response(JSON.stringify({
     has_more: false,
     next_cursor: null,

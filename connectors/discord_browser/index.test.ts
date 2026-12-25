@@ -25,7 +25,6 @@ import {
 	LOGIN_URL,
 	MAX_MESSAGES_PER_RUN,
 	MAX_SERVERS_PER_RUN,
-	MESSAGE_WINDOW_DAYS,
 	probeDiscordBrowserSession,
 	REQUEST_PAUSE_MAX_MS,
 	REQUEST_PAUSE_MIN_MS,
@@ -57,6 +56,10 @@ const CONNECTIONS = fixture("connections.json");
 
 const flake = (ms: number, sequence = 0): string =>
 	String(((BigInt(ms) - 1_420_070_400_000n) << 22n) | BigInt(sequence));
+
+/** The saved resume bound for a cut at `message`: the first id of the next millisecond. */
+const bucketEnd = (message: RawMessage | undefined): string =>
+	flake(Date.parse(message?.timestamp ?? "") + 1);
 
 interface RawMessage {
 	author: { id: string };
@@ -98,6 +101,8 @@ const ok = (body: unknown): Answer => ({ status: 200, body });
 function discordApi(
 	servers: Record<string, RawMessage[]>,
 	override?: (path: string, call: number) => Answer | undefined,
+	/** Discord does not document whether search max_id is inclusive. */
+	maxIdMode: "exclusive" | "inclusive" = "inclusive",
 ): Responder {
 	return (path, call) => {
 		const custom = override?.(path, call);
@@ -115,7 +120,16 @@ function discordApi(
 			assert.equal(url.searchParams.get("author_id"), OWNER);
 			assert.equal(url.searchParams.get("sort_by"), "timestamp");
 			assert.equal(url.searchParams.get("sort_order"), "desc");
-			const all = servers[match[1]] ?? [];
+			const maxId = url.searchParams.get("max_id");
+			const minId = url.searchParams.get("min_id");
+			const all = (servers[match[1]] ?? []).filter(
+				(message) =>
+					(maxId === null ||
+						(maxIdMode === "inclusive"
+							? BigInt(message.id) <= BigInt(maxId)
+							: BigInt(message.id) < BigInt(maxId))) &&
+					(minId === null || BigInt(message.id) > BigInt(minId)),
+			);
 			const offset = Number(url.searchParams.get("offset"));
 			return ok({
 				total_results: all.length,
@@ -377,7 +391,10 @@ function harness(
 	return { ctx, messages, records, of, cursor, skips };
 }
 
-/** Collection with no real waiting; `pauses` receives every delay asked for. */
+/**
+ * Collection with no real waiting, as the phone host runs it; `pauses`
+ * receives every delay asked for.
+ */
 function fast(
 	pauses: number[] = [],
 	extra: DiscordCollectOptions = {},
@@ -386,11 +403,21 @@ function fast(
 		delay: async (ms) => {
 			pauses.push(ms);
 		},
+		deferredWork: "skip_result",
 		now: () => NOW,
 		random: () => 0.5,
 		...extra,
 	};
 }
+
+/** What DataConnect saves: any skip of a stream drops that stream's new STATE. */
+const savedByDataConnect = (
+	h: ReturnType<typeof harness>,
+	before: Record<string, unknown>,
+): Record<string, unknown> =>
+	h.skips().some((skip) => skip.stream === "messages")
+		? before
+		: { messages: h.cursor("messages") };
 
 /** The pauses between API requests, apart from the half-second page polls. */
 const requestPauses = (pauses: number[]) =>
@@ -406,6 +433,12 @@ async function captureDiagnostics(fn: () => Promise<void>): Promise<string[]> {
 	}
 	return lines;
 }
+
+/** The records an earlier run had not stored yet. */
+const unseen = (h: ReturnType<typeof harness>, known: RawMessage[]) => {
+	const ids = new Set(known.map((message) => message.id));
+	return h.of("messages").filter((record) => !ids.has(String(record.id)));
+};
 
 const searches = (fake: ReturnType<typeof fakeDiscord>) =>
 	fake.calls.filter((call) => call.path.includes("/messages/search"));
@@ -489,8 +522,8 @@ test("a run reads the four streams with the client's own headers", async () => {
 			"/users/@me",
 			"/users/@me/guilds",
 			"/users/@me/connections",
-			`/guilds/${SERVER_A}/messages/search?author_id=${OWNER}&sort_by=timestamp&sort_order=desc&offset=0`,
-			`/guilds/${SERVER_B}/messages/search?author_id=${OWNER}&sort_by=timestamp&sort_order=desc&offset=0`,
+			`/guilds/${SERVER_A}/messages/search?author_id=${OWNER}&sort_by=timestamp&sort_order=desc&include_nsfw=true&offset=0`,
+			`/guilds/${SERVER_B}/messages/search?author_id=${OWNER}&sort_by=timestamp&sort_order=desc&include_nsfw=true&offset=0`,
 		],
 	);
 	for (const call of fake.calls) {
@@ -525,16 +558,19 @@ test("a run reads the four streams with the client's own headers", async () => {
 	assert.equal(h.of("messages")[0]?.server_name, `Synthetic ${SERVER_A}`);
 	assert.deepEqual(h.skips(), []);
 	assert.deepEqual(h.cursor("messages"), {
+		owner_id: OWNER,
 		queue: [SERVER_A, SERVER_B],
 		servers: {
 			[SERVER_A]: {
 				newest_id: h.of("messages")[0]?.id,
-				floor_ms: NOW - MESSAGE_WINDOW_DAYS * DAY_MS,
+				age_restricted: true,
+				floor_ms: 0,
 				until_ms: null,
 			},
 			[SERVER_B]: {
 				newest_id: null,
-				floor_ms: NOW - MESSAGE_WINDOW_DAYS * DAY_MS,
+				age_restricted: true,
+				floor_ms: 0,
 				until_ms: null,
 			},
 		},
@@ -888,10 +924,7 @@ test("a search index that is not ready is waited for once, then skipped", async 
 	assert.equal(h.of("messages").length, 2);
 	assert.deepEqual(
 		h.skips().map((skip) => [skip.stream, skip.reason]),
-		[
-			["messages", "discord_servers_skipped"],
-			["messages", "discord_run_limit_reached"],
-		],
+		[["messages", "discord_run_limit_deferred"]],
 	);
 	// The skipped server has no coverage, so it still counts as waiting.
 	assert.equal(
@@ -923,7 +956,7 @@ test("a server that refuses the search is skipped; three in a row end the run", 
 	assert.equal(first.of("messages").length, 2);
 	assert.deepEqual(
 		first.skips().map((skip) => skip.reason),
-		["discord_servers_skipped", "discord_run_limit_reached"],
+		["discord_run_limit_deferred"],
 	);
 
 	const ids = [SERVER_A, SERVER_B, SERVER_C, "1300000000000000006"];
@@ -1002,8 +1035,8 @@ for (const [label, answer, reason] of [
 	});
 }
 
-test("messages older than the window are not read", async () => {
-	const edge = NOW - MESSAGE_WINDOW_DAYS * DAY_MS;
+test("messages older than 90 days are read on a first run", async () => {
+	const edge = NOW - 90 * DAY_MS;
 	const fake = fakeDiscord({
 		respond: discordApi({
 			[SERVER_A]: [
@@ -1014,10 +1047,25 @@ test("messages older than the window are not read", async () => {
 	});
 	const h = harness(fake, ["messages"]);
 	await collectDiscordBrowser(h.ctx, fast());
-	assert.equal(h.of("messages").length, 30);
-	// The walk stopped at the first old message: two pages, not four.
-	assert.equal(searches(fake).length, 2);
+	// Full history: the 60 messages below the old 90-day edge are read too.
+	assert.equal(h.of("messages").length, 90);
 	assert.deepEqual(h.skips(), []);
+});
+
+test("a requested since earlier than 90 days is honoured", async () => {
+	const listing = messagesBy(OWNER, 150, NOW - DAY_MS, DAY_MS);
+	const since = new Date(NOW - 120 * DAY_MS).toISOString();
+	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: listing }) });
+	const h = harness(fake, ["messages"], {}, { timeRange: { since } });
+	await collectDiscordBrowser(h.ctx, fast());
+	// Days 1..120 are inside the requested bound; the old 90-day floor must
+	// not override the earlier since date.
+	assert.equal(h.of("messages").length, 120);
+	assert.deepEqual(h.skips(), []);
+	const state = h.cursor("messages") as {
+		servers: Record<string, { floor_ms: number }>;
+	};
+	assert.equal(state.servers[SERVER_A]?.floor_ms, NOW - 120 * DAY_MS);
 });
 
 test("a malformed hit does not stop pagination", async () => {
@@ -1141,7 +1189,7 @@ test("a wider later range reads below the stored floor", async () => {
 	};
 	assert.equal(afterFirst.servers[SERVER_A]?.floor_ms, NOW - 7 * DAY_MS);
 
-	// The next run asks for the default 90-day window. It reads days 8..30 and
+	// The next run asks for the full history (no since bound). It reads days 8..30 and
 	// does not emit any of the seven already collected.
 	const two = fakeDiscord({ respond: discordApi(servers) });
 	const second = harness(two, ["messages"], { messages: afterFirst });
@@ -1248,7 +1296,7 @@ test("disjoint ranges do not merge into one covered interval", async () => {
 	await collectDiscordBrowser(second.ctx, fast());
 	assert.equal(second.of("messages").length, 7);
 
-	// The full window must read days 8..30 rather than treat them as covered.
+	// The full-history run must read days 8..30 rather than treat them as covered.
 	const three = fakeDiscord({ respond: discordApi(servers) });
 	const third = harness(three, ["messages"], {
 		messages: second.cursor("messages"),
@@ -1398,7 +1446,8 @@ test("an interrupted disjoint expansion cannot omit the uncovered interval", asy
 		{ timeRange: { until } },
 	);
 	await collectDiscordBrowser(second.ctx, fast());
-	assert.equal(second.of("messages").length, 20);
+	// The request is bounded to the until window, so every page is in range.
+	assert.equal(second.of("messages").length, 50);
 
 	// Run 3 asks for the whole window. Days 8..30 were never read and must not
 	// be treated as covered by the failed run's resume marker.
@@ -1415,7 +1464,7 @@ test("an interrupted disjoint expansion cannot omit the uncovered interval", asy
 	assert.equal(collected.size, 90);
 });
 
-test("an unread tail at the search offset ceiling leaves the server incomplete", async () => {
+test("past the 9,975 offset ceiling the walk slices by max_id and completes", async () => {
 	const all = messagesBy(OWNER, 10_500);
 	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: all }) });
 	const h = harness(fake, ["messages"]);
@@ -1423,23 +1472,34 @@ test("an unread tail at the search offset ceiling leaves the server incomplete",
 		h.ctx,
 		fast([], { maxMessages: 20_000, maxRequests: 450 }),
 	);
-	assert.equal(searches(fake).length, 400);
-	assert.equal(h.of("messages").length, 10_000);
-	const skips = h.skips();
-	assert.equal(skips.length, 1);
-	assert.equal(skips[0]?.reason, "discord_servers_skipped");
-	assert.match(skips[0]?.message ?? "", /9,975-offset/);
-	const state = h.cursor("messages") as { servers: Record<string, unknown> };
-	assert.equal(state.servers[SERVER_A], undefined);
+	assert.ok(searches(fake).length > 400);
+	assert.ok(
+		searches(fake).some((call) => call.path.includes("max_id=")),
+		"expected a max_id-sliced search past the offset ceiling",
+	);
+	assert.equal(h.of("messages").length, 10_500);
+	assert.deepEqual(h.skips(), []);
+	const state = h.cursor("messages") as {
+		servers: Record<
+			string,
+			{ floor_ms: number; newest_id: string; until_ms: number | null }
+		>;
+	};
+	assert.equal(state.servers[SERVER_A]?.newest_id, all[0]?.id);
+	assert.equal(state.servers[SERVER_A]?.floor_ms, 0);
+	assert.equal(state.servers[SERVER_A]?.until_ms, null);
 });
 
 test("the default request budget stops a 10,500-message server before the search offset ceiling", async () => {
-	const all = messagesBy(OWNER, 10_500);
+	// The newest 2,000 hits belong to someone else: scanning them consumes
+	// requests but not the message budget.
+	const others = messagesBy(OTHER, 2_000);
+	const all = [
+		...others,
+		...messagesBy(OWNER, 8_500, NOW - DAY_MS - 2_000 * 60_000),
+	];
 	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: all }) });
-	// Leave both budgets untouched; scanning the newest 2,000 excluded hits
-	// consumes requests but not the message budget.
-	const until = all[1_999]!.timestamp;
-	const h = harness(fake, ["messages"], {}, { timeRange: { until } });
+	const h = harness(fake, ["messages"]);
 	await collectDiscordBrowser(h.ctx, fast());
 	assert.equal(fake.calls.length, 100);
 	assert.equal(searches(fake).length, 98);
@@ -1447,10 +1507,27 @@ test("the default request budget stops a 10,500-message server before the search
 	assert.ok(h.of("messages").length < MAX_MESSAGES_PER_RUN);
 	assert.deepEqual(
 		h.skips().map((skip) => skip.reason),
-		["discord_run_limit_reached"],
+		["discord_run_limit_deferred"],
 	);
-	const state = h.cursor("messages") as { servers: Record<string, unknown> };
-	assert.equal(state.servers[SERVER_A], undefined);
+	// Coverage stays incomplete: a partial cursor records the resume gap
+	// instead of claiming the whole range, so the next run continues there.
+	const state = h.cursor("messages") as {
+		servers: Record<
+			string,
+			{
+				floor_ms: number;
+				newest_id: string;
+				resume?: { after_id: string | null; max_id: string }[];
+				until_ms: number | null;
+			}
+		>;
+	};
+	assert.equal(state.servers[SERVER_A]?.floor_ms, 0);
+	// Someone else's 2,000 newest hits are never collected.
+	assert.equal(state.servers[SERVER_A]?.newest_id, all[2000]?.id);
+	assert.equal(state.servers[SERVER_A]?.resume?.length, 1);
+	assert.equal(state.servers[SERVER_A]?.resume?.[0]?.after_id, null);
+	assert.ok(state.servers[SERVER_A]?.resume?.[0]?.max_id);
 });
 
 test("a 300-message server still writes complete coverage", async () => {
@@ -1467,21 +1544,20 @@ test("a 300-message server still writes complete coverage", async () => {
 		>;
 	};
 	assert.equal(state.servers[SERVER_A]?.newest_id, all[0]?.id);
-	assert.equal(
-		state.servers[SERVER_A]?.floor_ms,
-		NOW - MESSAGE_WINDOW_DAYS * DAY_MS,
-	);
+	assert.equal(state.servers[SERVER_A]?.floor_ms, 0);
 	assert.equal(state.servers[SERVER_A]?.until_ms, null);
 });
 
 test("a legacy cursor without recorded bounds is not trusted", async () => {
 	const listing = messagesBy(OWNER, 5);
 	const legacy = {
+		owner_id: OWNER,
 		queue: [SERVER_A],
 		servers: {
 			[SERVER_A]: {
+				age_restricted: true,
 				newest_id: listing[0]?.id,
-				floor_ms: NOW - MESSAGE_WINDOW_DAYS * DAY_MS,
+				floor_ms: 0,
 			},
 		},
 	};
@@ -1500,9 +1576,11 @@ test("a stored resume marker is dropped rather than trusted", async () => {
 	// An old cursor could carry a valid-looking range plus a resume offset that
 	// skipped an uncovered interval. It must not be trusted.
 	const legacy = {
+		owner_id: OWNER,
 		queue: [SERVER_A],
 		servers: {
 			[SERVER_A]: {
+				age_restricted: true,
 				newest_id: listing[0]?.id,
 				floor_ms: NOW - 7 * DAY_MS,
 				until_ms: null,
@@ -1532,64 +1610,76 @@ test("an unchanged request still stops at the known head", async () => {
 		messages: first.cursor("messages"),
 	});
 	await collectDiscordBrowser(second.ctx, fast());
-	assert.deepEqual(second.of("messages"), []);
+	assert.deepEqual(unseen(second, listing), []);
 	// One search reaches the known head and stops there.
 	assert.equal(searches(two).length, 1);
 });
 
-test("an interrupted walk writes no coverage and the next run starts over", async () => {
+test("an interrupted walk resumes where it stopped and completes across runs", async () => {
 	const listing = messagesBy(OWNER, 70);
 	const servers = { [SERVER_A]: listing };
 
-	// Two runs hit the message limit before reaching the end. Neither writes
-	// coverage, so the next starts from the newest message again.
+	// The first run hits the message limit before reaching the end. It writes
+	// a partial cursor with a resume gap (coverage incomplete), not coverage
+	// of the whole range.
 	const one = fakeDiscord({ respond: discordApi(servers) });
 	const first = harness(one, ["messages"]);
 	await collectDiscordBrowser(first.ctx, fast([], { maxMessages: 40 }));
 	assert.equal(first.of("messages").length, 40);
-	assert.equal(
-		(first.cursor("messages") as { servers: Record<string, unknown> }).servers[
-			SERVER_A
-		],
-		undefined,
+	assert.deepEqual(
+		first.skips().map((skip) => skip.reason),
+		["discord_run_limit_deferred"],
 	);
+	const afterFirst = first.cursor("messages") as {
+		servers: Record<
+			string,
+			{ resume?: { after_id: string | null; max_id: string }[] }
+		>;
+	};
+	assert.deepEqual(afterFirst.servers[SERVER_A]?.resume, [
+		{ after_id: null, max_id: bucketEnd(listing[40]) },
+	]);
 
+	// The next run continues at the resume gap and completes the channel;
+	// together the two runs emit every message exactly once.
 	const two = fakeDiscord({ respond: discordApi(servers) });
 	const second = harness(two, ["messages"], {
 		messages: first.cursor("messages"),
 	});
 	await collectDiscordBrowser(second.ctx, fast([], { maxMessages: 30 }));
-	// Re-emitting already stored messages is acceptable; missing one is not.
 	assert.deepEqual(
 		second.of("messages").map((record) => record.id),
-		listing.slice(0, 30).map((message) => message.id),
+		listing.slice(40).map((message) => message.id),
 	);
+	assert.deepEqual(second.skips(), []);
+	const afterSecond = second.cursor("messages") as {
+		servers: Record<
+			string,
+			{ floor_ms: number; resume?: unknown; until_ms: number | null }
+		>;
+	};
+	assert.equal(afterSecond.servers[SERVER_A]?.floor_ms, 0);
+	assert.equal(afterSecond.servers[SERVER_A]?.until_ms, null);
+	assert.equal(afterSecond.servers[SERVER_A]?.resume, undefined);
 
-	// A healthy run reaches the end and records the whole range.
+	// A further run finds nothing new and stops at the known head.
 	const three = fakeDiscord({ respond: discordApi(servers) });
 	const third = harness(three, ["messages"], {
 		messages: second.cursor("messages"),
 	});
 	await collectDiscordBrowser(third.ctx, fast());
-	assert.equal(third.of("messages").length, 70);
-	const afterThird = third.cursor("messages") as {
-		servers: Record<string, { floor_ms: number; until_ms: number | null }>;
-	};
-	assert.equal(
-		afterThird.servers[SERVER_A]?.floor_ms,
-		NOW - MESSAGE_WINDOW_DAYS * DAY_MS,
-	);
-	assert.equal(afterThird.servers[SERVER_A]?.until_ms, null);
+	assert.deepEqual(unseen(third, listing), []);
 });
 
-test("the message limit writes no coverage; a later run re-reads and completes", async () => {
+test("the message limit leaves a resume gap; a later run completes it", async () => {
 	const listing = messagesBy(OWNER, 70);
 	const servers = {
 		[SERVER_A]: listing,
 		[SERVER_B]: messagesBy(OWNER, 3, NOW - 3 * DAY_MS),
 	};
 
-	// The first run hits the message limit inside server A and writes nothing.
+	// The first run hits the message limit inside server A and records a
+	// partial resume cursor for it, claiming no complete coverage.
 	const one = fakeDiscord({ respond: discordApi(servers) });
 	const first = harness(one, ["messages"]);
 	await collectDiscordBrowser(first.ctx, fast([], { maxMessages: 40 }));
@@ -1598,48 +1688,62 @@ test("the message limit writes no coverage; a later run re-reads and completes",
 		first.skips().map((skip) => [skip.reason, skip.recovery_hint]),
 		[
 			[
-				"discord_run_limit_reached",
+				"discord_run_limit_deferred",
 				{ action: "retry_by_runtime", retryable: true },
 			],
 		],
 	);
 	assert.deepEqual(first.cursor("messages"), {
+		owner_id: OWNER,
 		queue: [SERVER_B, SERVER_A],
-		servers: {},
+		servers: {
+			[SERVER_A]: {
+				age_restricted: true,
+				newest_id: listing[0]?.id,
+				floor_ms: 0,
+				until_ms: null,
+				resume: [{ after_id: null, max_id: bucketEnd(listing[40]) }],
+			},
+		},
 	});
 
-	// A later healthy run starts over, reaches the end of both servers, and
-	// records full coverage.
+	// A later healthy run reads server B and resumes server A at its gap,
+	// reaching the end of both and recording full coverage.
 	const two = fakeDiscord({ respond: discordApi(servers) });
 	const second = harness(two, ["messages"], {
 		messages: first.cursor("messages"),
 	});
 	await collectDiscordBrowser(second.ctx, fast());
-	assert.equal(second.of("messages").length, 73);
+	// Server B's 3 messages plus server A's 30-message remainder.
+	assert.equal(second.of("messages").length, 33);
 	const afterSecond = second.cursor("messages");
 	assert.deepEqual(afterSecond, {
+		owner_id: OWNER,
 		queue: [SERVER_B, SERVER_A],
 		servers: {
 			[SERVER_A]: {
+				age_restricted: true,
 				newest_id: servers[SERVER_A]?.[0]?.id,
-				floor_ms: NOW - MESSAGE_WINDOW_DAYS * DAY_MS,
+				floor_ms: 0,
 				until_ms: null,
 			},
 			[SERVER_B]: {
+				age_restricted: true,
 				newest_id: servers[SERVER_B]?.[0]?.id,
-				floor_ms: NOW - MESSAGE_WINDOW_DAYS * DAY_MS,
+				floor_ms: 0,
 				until_ms: null,
 			},
 		},
 	});
 	assert.deepEqual(second.skips(), []);
 
-	// Nothing new: one request per server, each stopping at its first hit.
+	// Nothing new: A's 70 messages of the last week take three pages to check
+	// for edits, B's three take one.
 	const three = fakeDiscord({ respond: discordApi(servers) });
 	const third = harness(three, ["messages"], { messages: afterSecond });
 	await collectDiscordBrowser(third.ctx, fast());
-	assert.deepEqual(third.of("messages"), []);
-	assert.equal(searches(three).length, 2);
+	assert.deepEqual(unseen(third, Object.values(servers).flat()), []);
+	assert.equal(searches(three).length, 4);
 	assert.deepEqual(third.skips(), []);
 
 	// A full refresh ignores the cursor.
@@ -1654,7 +1758,7 @@ test("the message limit writes no coverage; a later run re-reads and completes",
 	assert.equal(fourth.of("messages").length, 73);
 });
 
-test("an interrupted walk re-reads after deletions shift the listing", async () => {
+test("an interrupted walk resumes past deletions without missing the remainder", async () => {
 	const listing = messagesBy(OWNER, 70);
 	const one = fakeDiscord({ respond: discordApi({ [SERVER_A]: listing }) });
 	const first = harness(one, ["messages"]);
@@ -1666,11 +1770,13 @@ test("an interrupted walk re-reads after deletions shift the listing", async () 
 		messages: first.cursor("messages"),
 	});
 	await collectDiscordBrowser(second.ctx, fast());
-	// No coverage was claimed, so the walk reads the shifted listing whole.
+	// The resume gap is keyed by message id, so deletions above it do not
+	// shift the walk: exactly the unread remainder is emitted, none missing.
 	assert.deepEqual(
 		second.of("messages").map((record) => String(record.id)),
-		shifted.map((message) => message.id),
+		listing.slice(40).map((message) => message.id),
 	);
+	assert.deepEqual(second.skips(), []);
 });
 
 test("at most 25 servers are searched in a run; the queue carries the rest", async () => {
@@ -1688,7 +1794,7 @@ test("at most 25 servers are searched in a run; the queue carries the rest", asy
 	assert.equal(first.of("messages").length, MAX_SERVERS_PER_RUN);
 	assert.deepEqual(
 		first.skips().map((skip) => skip.reason),
-		["discord_run_limit_reached"],
+		["discord_run_limit_deferred"],
 	);
 	const state = first.cursor("messages") as { queue: string[] };
 	assert.deepEqual(state.queue, [...ids.slice(25), ...ids.slice(0, 25)]);
@@ -1704,9 +1810,23 @@ test("at most 25 servers are searched in a run; the queue carries the rest", asy
 			.map((call) => call.path.split("/")[2]),
 		ids.slice(25),
 	);
-	assert.equal(second.of("messages").length, 5);
-	// Every server has now been searched, so the rotation is not a shortfall.
-	assert.deepEqual(second.skips(), []);
+	assert.deepEqual(
+		second
+			.of("messages")
+			.slice(0, 5)
+			.map((record) => record.server_id),
+		ids.slice(25),
+	);
+	// Five known servers were not reached this run, so it is not complete even
+	// though every server now has a cursor; rotation reads them next.
+	assert.deepEqual(
+		second.skips().map((skip) => skip.reason),
+		["discord_run_limit_deferred"],
+	);
+	assert.deepEqual(
+		(second.cursor("messages") as { queue: string[] }).queue.slice(0, 5),
+		ids.slice(20, 25),
+	);
 });
 
 test("a server over budget moves to the back so every other is read first", async () => {
@@ -1719,8 +1839,9 @@ test("a server over budget moves to the back so every other is read first", asyn
 		[SERVER_C]: smallC,
 	};
 
-	// Run 1: A exhausts the message budget and leaves no coverage. Its walk
-	// did not finish, so it moves behind the servers that never ran.
+	// Run 1: A exhausts the message budget and leaves a partial resume
+	// cursor. Its walk did not finish, so it moves behind the servers that
+	// never ran.
 	const one = fakeDiscord({ respond: discordApi(servers) });
 	const first = harness(one, ["messages"]);
 	await collectDiscordBrowser(first.ctx, fast());
@@ -1762,47 +1883,283 @@ test("a server over budget moves to the back so every other is read first", asyn
 		servers: Record<string, unknown>;
 	};
 	assert.deepEqual(afterSecond.queue, [SERVER_B, SERVER_C, SERVER_A]);
-	assert.equal(afterSecond.servers[SERVER_A], undefined);
+	// A progressed through its resume gap in run 2 but is still incomplete.
+	const aAfterSecond = afterSecond.servers[SERVER_A] as {
+		resume?: { after_id: string | null; max_id: string }[];
+	};
+	assert.equal(aAfterSecond.resume?.length, 1);
+	assert.equal(aAfterSecond.resume?.[0]?.max_id, bucketEnd(big[1994]));
 	assert.equal(afterSecond.servers[SERVER_B] !== undefined, true);
 	assert.equal(afterSecond.servers[SERVER_C] !== undefined, true);
 
-	// Run 3: A is retried after the small servers again and still makes no
-	// progress past the budget; the small servers stop at their known heads.
+	// Run 3: A is retried after the small servers again and resumes the next
+	// 1,000 messages; the small servers stop at their known heads.
 	const three = fakeDiscord({ respond: discordApi(servers) });
 	const third = harness(three, ["messages"], { messages: afterSecond });
 	await collectDiscordBrowser(third.ctx, fast());
 	const thirdOrder = searches(three).map((call) => call.path.split("/")[2]);
 	assert.deepEqual(thirdOrder.slice(0, 2), [SERVER_B, SERVER_C]);
 	assert.ok(thirdOrder.indexOf(SERVER_A) > thirdOrder.indexOf(SERVER_C));
-	assert.equal(third.of("messages").length, MAX_MESSAGES_PER_RUN);
-	assert.equal(
-		(third.cursor("messages") as { servers: Record<string, unknown> }).servers[
-			SERVER_A
-		],
-		undefined,
+	const small = [...smallB, ...smallC];
+	assert.equal(unseen(third, small).length, MAX_MESSAGES_PER_RUN);
+	assert.deepEqual(
+		unseen(third, small)
+			.map((record) => String(record.id))
+			.sort(),
+		big
+			.slice(1994, 2994)
+			.map((message) => message.id)
+			.sort(),
 	);
+	const aAfterThird = (
+		third.cursor("messages") as {
+			servers: Record<
+				string,
+				{
+					floor_ms: number;
+					resume?: { after_id: string | null; max_id: string }[];
+					until_ms: number | null;
+				}
+			>;
+		}
+	).servers[SERVER_A];
+	assert.equal(aAfterThird?.floor_ms, 0);
+	assert.equal(aAfterThird?.until_ms, null);
+	assert.deepEqual(aAfterThird?.resume, [
+		{ after_id: null, max_id: bucketEnd(big[2994]) },
+	]);
+
+	// Run 4: the final 6 messages complete A; coverage is now whole.
+	const four = fakeDiscord({ respond: discordApi(servers) });
+	const fourth = harness(four, ["messages"], {
+		messages: third.cursor("messages"),
+	});
+	await collectDiscordBrowser(fourth.ctx, fast());
+	assert.deepEqual(
+		unseen(fourth, small).map((record) => String(record.id)),
+		big.slice(2994).map((message) => message.id),
+	);
+	assert.deepEqual(fourth.skips(), []);
+	const aAfterFourth = (
+		fourth.cursor("messages") as {
+			servers: Record<string, { resume?: unknown }>;
+		}
+	).servers[SERVER_A];
+	assert.equal(aAfterFourth?.resume, undefined);
 });
 
-test("a host that drops STATE on a skip gets deferred work as progress", async () => {
+test("the message limit is a deferred skip the phone host keeps STATE for", async () => {
 	const fake = fakeDiscord({
 		respond: discordApi({ [SERVER_A]: messagesBy(OWNER, 30) }),
 	});
 	const h = harness(fake, ["messages"]);
-	await collectDiscordBrowser(
-		h.ctx,
-		fast([], { maxMessages: 10, deferredWork: "progress" }),
-	);
+	await collectDiscordBrowser(h.ctx, fast([], { maxMessages: 10 }));
 	assert.equal(h.of("messages").length, 10);
-	assert.deepEqual(h.skips(), []);
-	assert.ok(
-		h.messages.some(
+	// PageShim keeps a skipped stream's STATE only for a skip whose reason ends in
+	// `_deferred`, hinted retry_by_runtime, with no uncovered-inventory counts.
+	assert.deepEqual(
+		h.skips().map((skip) => [skip.reason, skip.recovery_hint]),
+		[
+			[
+				"discord_run_limit_deferred",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		],
+	);
+	assert.deepEqual(
+		h.messages.filter(
 			(m) =>
-				m.type === "PROGRESS" &&
-				/reached its limit/.test(String((m as { message?: string }).message)),
+				m.type === "DETAIL_COVERAGE" ||
+				(m.type === "SKIP_RESULT" && "diagnostics" in m),
 		),
+		[],
 	);
 	assert.ok(h.cursor("messages"));
 	assertUserFacingProgress(h.messages);
+});
+
+test("on DataConnect a server that never gets ready does not hold back the others", async () => {
+	const never = messagesBy(OWNER, 40);
+	const small = messagesBy(OWNER, 5, NOW - 3 * DAY_MS);
+	const listings = discordApi({ [SERVER_A]: never, [SERVER_B]: small });
+	const respond: Responder = (path, call) => {
+		const answer = listings(path, call);
+		return path.startsWith(`/guilds/${SERVER_A}/`)
+			? {
+					...answer,
+					body: {
+						...(answer.body as object),
+						doing_deep_historical_index: true,
+					},
+				}
+			: answer;
+	};
+	let state: Record<string, unknown> = {};
+	const sent: string[][] = [];
+	for (let run = 0; run < 3; run += 1) {
+		const h = harness(fakeDiscord({ respond }), ["messages"], state);
+		// As DataConnect runs it: no option about deferred work.
+		const { deferredWork: _phone, ...options } = fast([], { maxMessages: 30 });
+		await collectDiscordBrowser(h.ctx, options);
+		sent.push(h.of("messages").map((record) => String(record.id)));
+		const coverage = h.messages.find((m) => m.type === "DETAIL_COVERAGE") as
+			| { considered?: number; covered?: number }
+			| undefined;
+		assert.ok(
+			(coverage?.covered ?? 0) < (coverage?.considered ?? 0),
+			"the run still reports that something is missing",
+		);
+		assertUserFacingProgress(h.messages);
+		state = savedByDataConnect(h, state);
+	}
+	const all = new Set(sent.flat());
+	assert.deepEqual(
+		small.filter((message) => !all.has(message.id)),
+		[],
+		"the small server is read",
+	);
+	assert.notDeepEqual(sent[1], sent[0], "the second run does not start over");
+});
+
+test("a second Discord account starts its own position", async () => {
+	const mine = messagesBy(OWNER, 3);
+	const first = harness(
+		fakeDiscord({ respond: discordApi({ [SERVER_A]: mine }) }),
+		["messages"],
+	);
+	await collectDiscordBrowser(first.ctx, fast());
+	assert.deepEqual(first.skips(), []);
+
+	const theirs = messagesBy(OTHER, 80, NOW - 30 * DAY_MS);
+	const second = harness(
+		fakeDiscord({
+			respond: (path) => {
+				if (path === "/users/@me") {
+					return ok({ ...(USER as Record<string, unknown>), id: OTHER });
+				}
+				if (path === "/users/@me/guilds") {
+					return ok([{ id: SERVER_A, name: "Synthetic" }]);
+				}
+				const params = new URL(path, ORIGIN).searchParams;
+				const maxId = params.get("max_id");
+				const minId = params.get("min_id");
+				const offset = Number(params.get("offset"));
+				const all = theirs.filter(
+					(message) =>
+						(maxId === null || BigInt(message.id) <= BigInt(maxId)) &&
+						(minId === null || BigInt(message.id) > BigInt(minId)),
+				);
+				return ok({
+					total_results: all.length,
+					messages: all.slice(offset, offset + 25).map((message) => [message]),
+				});
+			},
+		}),
+		["messages"],
+		{ messages: first.cursor("messages") },
+	);
+	await collectDiscordBrowser(second.ctx, fast());
+	assert.equal(second.of("messages").length, 80);
+	assert.equal(
+		(second.cursor("messages") as { owner_id?: string }).owner_id,
+		OTHER,
+	);
+});
+
+test("the phone host gets refused servers as a deferred skip", async () => {
+	const refuse = (path: string) =>
+		path.startsWith(`/guilds/${SERVER_A}/`)
+			? { status: 403, body: fixture("missing-access.json") }
+			: undefined;
+	const fake = fakeDiscord({
+		respond: discordApi(
+			{ [SERVER_A]: messagesBy(OWNER, 1), [SERVER_B]: messagesBy(OWNER, 2) },
+			refuse,
+		),
+	});
+	const h = harness(fake, ["messages"]);
+	await collectDiscordBrowser(h.ctx, fast());
+	assert.equal(h.of("messages").length, 2);
+	// The refused server also stays queued, which is the deferred skip's own case.
+	assert.deepEqual(
+		h.skips().map((skip) => skip.reason),
+		["discord_run_limit_deferred"],
+	);
+	assert.match(h.skips()[0]?.message ?? "", /could not be searched/);
+	assert.deepEqual(h.skips()[0]?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.ok(h.cursor("messages"));
+	assertUserFacingProgress(h.messages);
+});
+
+test("a known complete server that does not answer keeps a phone run incomplete until it yields its new message", async () => {
+	const oldA = messagesBy(OWNER, 1, NOW - 2 * DAY_MS);
+	const oldB = messagesBy(OWNER, 1, NOW - 2 * DAY_MS - 60_000);
+	const fresh = messagesBy(OWNER, 1, NOW - DAY_MS);
+	const phone = fast();
+	const firstFake = fakeDiscord({
+		respond: discordApi({ [SERVER_A]: oldA, [SERVER_B]: oldB }),
+	});
+	const first = harness(firstFake, ["messages"]);
+	await collectDiscordBrowser(first.ctx, phone);
+	assert.deepEqual(first.skips(), []);
+	assert.equal(first.of("messages").length, 2);
+
+	// Server A is known and complete, but its search index is not ready; B
+	// answers and has nothing new. The run must still end deferred, with
+	// STATE kept and A's prior cursor preserved, not complete.
+	const secondFake = fakeDiscord({
+		respond: discordApi(
+			{ [SERVER_A]: [...fresh, ...oldA], [SERVER_B]: oldB },
+			(path) =>
+				path.startsWith(`/guilds/${SERVER_A}/`)
+					? { status: 202, body: fixture("search-index-not-ready.json") }
+					: undefined,
+		),
+	});
+	const second = harness(secondFake, ["messages"], {
+		messages: first.cursor("messages"),
+	});
+	await collectDiscordBrowser(second.ctx, phone);
+	assert.deepEqual(unseen(second, oldB), []);
+	assert.deepEqual(
+		second.skips().map((skip) => [skip.reason, skip.recovery_hint]),
+		[
+			[
+				"discord_run_limit_deferred",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		],
+	);
+	assert.match(second.skips()[0]?.message ?? "", /could not be searched/);
+	assert.ok(second.cursor("messages"));
+	assert.deepEqual(
+		(second.cursor("messages") as { servers: Record<string, unknown> }).servers[
+			SERVER_A
+		],
+		(first.cursor("messages") as { servers: Record<string, unknown> }).servers[
+			SERVER_A
+		],
+	);
+	assertUserFacingProgress(second.messages);
+
+	const thirdFake = fakeDiscord({
+		respond: discordApi({
+			[SERVER_A]: [...fresh, ...oldA],
+			[SERVER_B]: oldB,
+		}),
+	});
+	const third = harness(thirdFake, ["messages"], {
+		messages: second.cursor("messages"),
+	});
+	await collectDiscordBrowser(third.ctx, phone);
+	assert.deepEqual(
+		unseen(third, [...oldA, ...oldB]).map((record) => String(record.id)),
+		[fresh[0]?.id],
+	);
+	assert.deepEqual(third.skips(), []);
 });
 
 test("the request limit ends a run even when the other limits do not", async () => {
@@ -1815,14 +2172,13 @@ test("the request limit ends a run even when the other limits do not", async () 
 	assert.equal(h.of("messages").length, 75);
 	assert.deepEqual(
 		h.skips().map((skip) => skip.reason),
-		["discord_run_limit_reached"],
+		["discord_run_limit_deferred"],
 	);
 });
 
 test("the default limits are the documented ones", () => {
 	assert.equal(MAX_MESSAGES_PER_RUN, 1000);
 	assert.equal(MAX_SERVERS_PER_RUN, 25);
-	assert.equal(MESSAGE_WINDOW_DAYS, 90);
 	assert.equal(REQUEST_PAUSE_MIN_MS, 3000);
 	assert.equal(REQUEST_PAUSE_MAX_MS, 5000);
 });
@@ -1878,5 +2234,539 @@ test("a short search page with a larger total_results is not the end", async () 
 				total === 3 ? ["0", "2"] : ["0"],
 			);
 		}),
+	);
+});
+
+test("a server one message over the run limit finishes next run, reading a new message too", async () => {
+	const base = messagesBy(OWNER, MAX_MESSAGES_PER_RUN + 1, NOW - 2 * DAY_MS);
+	const one = fakeDiscord({ respond: discordApi({ [SERVER_A]: base }) });
+	const first = harness(one, ["messages"]);
+	await collectDiscordBrowser(first.ctx, fast());
+	assert.equal(first.of("messages").length, MAX_MESSAGES_PER_RUN);
+	assert.equal(first.skips().length, 1);
+
+	// A new message arrives before the second run.
+	const fresh = messagesBy(OWNER, 1, NOW - 60_000);
+	const two = fakeDiscord({
+		respond: discordApi({ [SERVER_A]: [...fresh, ...base] }),
+	});
+	const second = harness(two, ["messages"], {
+		messages: first.cursor("messages"),
+	});
+	await collectDiscordBrowser(second.ctx, fast());
+	const ids = second.of("messages").map((record) => String(record.id));
+	assert.deepEqual(ids.sort(), [fresh[0]?.id, base.at(-1)?.id].sort());
+	assert.deepEqual(second.skips(), []);
+});
+
+test("an until-only request reads its older messages instead of reporting them empty", async () => {
+	const until = new Date(NOW - 30 * DAY_MS).toISOString();
+	const listing = messagesBy(OWNER, 40, NOW - 100 * DAY_MS);
+	const fake = fakeDiscord({
+		respond: discordApi({
+			[SERVER_A]: [...messagesBy(OWNER, 5, NOW - DAY_MS), ...listing],
+		}),
+	});
+	const h = harness(fake, ["messages"], {}, { timeRange: { until } });
+	await collectDiscordBrowser(h.ctx, fast());
+	assert.equal(h.of("messages").length, 40);
+	assert.deepEqual(h.skips(), []);
+});
+
+/**
+ * `count` messages with consecutive ids, newest first, three to a millisecond
+ * (Discord's worker and sequence bits allow at most a few per millisecond in
+ * practice), so adjacent ids sit on both sides of every cut.
+ */
+function adjacentMessages(count: number): RawMessage[] {
+	return Array.from({ length: count }, (_, index) => {
+		const group = Math.floor(index / 3);
+		const ms = NOW - DAY_MS - group * 1000;
+		return {
+			id: flake(ms, 3 - (index % 3)),
+			author: { id: OWNER },
+			channel_id: "797751839293440006",
+			content: `Synthetic message ${index}`,
+			hit: true as const,
+			timestamp: new Date(ms).toISOString(),
+		};
+	});
+}
+
+for (const maxIdMode of ["inclusive", "exclusive"] as const) {
+	const cuts: Array<[string, number, DiscordCollectOptions]> = [
+		["record limit", 200, { maxMessages: 30 }],
+		["request limit", 200, { maxRequests: 7 }],
+		["offset limit", 10_200, { maxMessages: 20_000, maxRequests: 450 }],
+	];
+	for (const [cut, count, limits] of cuts) {
+		test(`a ${cut} cut loses nothing when search max_id is ${maxIdMode}`, async () => {
+			const listing = adjacentMessages(count);
+			const servers = { [SERVER_A]: listing };
+			const seen: string[] = [];
+			let state: Record<string, unknown> = {};
+			let done = false;
+			for (let run = 0; run < 400 && !done; run += 1) {
+				const fake = fakeDiscord({
+					respond: discordApi(servers, undefined, maxIdMode),
+				});
+				const h = harness(fake, ["messages"], state);
+				await collectDiscordBrowser(h.ctx, fast([], limits));
+				for (const record of h.of("messages")) seen.push(String(record.id));
+				state = { messages: h.cursor("messages") };
+				const cursor = state.messages as {
+					servers: Record<string, { resume?: unknown[] }>;
+				};
+				done = h.skips().length === 0 && !cursor.servers[SERVER_A]?.resume;
+			}
+			assert.ok(done, "the walk completes");
+			assert.equal(new Set(seen).size, seen.length, "no repeats");
+			assert.deepEqual(
+				[...seen].sort(),
+				listing.map((message) => message.id).sort(),
+			);
+		});
+	}
+}
+
+/**
+ * `count` messages in groups that share one millisecond, newest group first.
+ * Discord sorts by timestamp only, so inside a group the ids may come back in
+ * any order: ascending here, or a fixed shuffle.
+ */
+function tiedMessages(
+	count: number,
+	groupSize: number,
+	order: "ascending" | "shuffled",
+): RawMessage[] {
+	const out: RawMessage[] = [];
+	for (let start = 0; start < count; start += groupSize) {
+		const ms = NOW - DAY_MS - (start / groupSize) * 1000;
+		const size = Math.min(groupSize, count - start);
+		const group = Array.from({ length: size }, (_, index) => ({
+			id: flake(ms, index + 1),
+			author: { id: OWNER },
+			channel_id: "797751839293440006",
+			content: `Synthetic message ${start + index}`,
+			hit: true as const,
+			timestamp: new Date(ms).toISOString(),
+		}));
+		if (order === "shuffled") {
+			group.sort(
+				(a, b) =>
+					((Number(a.id.slice(-3)) * 7) % 5) -
+						((Number(b.id.slice(-3)) * 7) % 5) || (a.id < b.id ? -1 : 1),
+			);
+		}
+		out.push(...group);
+	}
+	return out;
+}
+
+for (const maxIdMode of ["inclusive", "exclusive"] as const) {
+	for (const order of ["ascending", "shuffled"] as const) {
+		const cuts: Array<[string, number, DiscordCollectOptions]> = [
+			["record limit", 200, { maxMessages: 30 }],
+			["tie split across pages", 200, { maxRequests: 7 }],
+			["offset limit", 10_200, { maxMessages: 20_000, maxRequests: 450 }],
+		];
+		for (const [cut, count, limits] of cuts) {
+			test(`a ${cut} cut in a tied ${order} bucket loses nothing when search max_id is ${maxIdMode}`, async () => {
+				const listing = tiedMessages(count, 4, order);
+				const servers = { [SERVER_A]: listing };
+				const seen: string[] = [];
+				let state: Record<string, unknown> = {};
+				let done = false;
+				for (let run = 0; run < 400 && !done; run += 1) {
+					const fake = fakeDiscord({
+						respond: discordApi(servers, undefined, maxIdMode),
+					});
+					const h = harness(fake, ["messages"], state);
+					await collectDiscordBrowser(h.ctx, fast([], limits));
+					for (const record of h.of("messages")) seen.push(String(record.id));
+					state = { messages: h.cursor("messages") };
+					const cursor = state.messages as {
+						servers: Record<string, { resume?: unknown[] }>;
+					};
+					done = h.skips().length === 0 && !cursor.servers[SERVER_A]?.resume;
+				}
+				assert.ok(done, "the walk completes");
+				assert.equal(new Set(seen).size, seen.length, "no repeats");
+				assert.deepEqual(
+					[...seen].sort(),
+					listing.map((message) => message.id).sort(),
+				);
+			});
+		}
+	}
+}
+
+test("a request cut after two skip-only pages retains the whole handled prefix", async () => {
+	const ascending = tiedMessages(51, 51, "ascending");
+	const listing = [ascending.at(50) as RawMessage, ...ascending.slice(0, 50)];
+	const normal = discordApi({ [SERVER_A]: listing });
+	const first = harness(fakeDiscord({ respond: normal }), ["messages"]);
+	await collectDiscordBrowser(first.ctx, fast([], { maxMessages: 50 }));
+	assert.equal(first.of("messages").length, 50);
+
+	// Model an empty head recheck separately from the unchanged gap pages.
+	const respond: Responder = (path, call) =>
+		path.includes("/messages/search") &&
+		!new URL(path, ORIGIN).searchParams.has("max_id")
+			? ok({ total_results: 0, messages: [] })
+			: normal(path, call);
+	const second = harness(fakeDiscord({ respond }), ["messages"], {
+		messages: first.cursor("messages"),
+	});
+	await collectDiscordBrowser(second.ctx, fast([], { maxRequests: 5 }));
+	assert.equal(second.of("messages").length, 0);
+	const handled = (cursor: unknown) =>
+		(
+			cursor as {
+				servers: Record<string, { resume: Array<{ handled_ids?: string[] }> }>;
+			}
+		).servers[SERVER_A]?.resume[0]?.handled_ids;
+	assert.equal(handled(first.cursor("messages"))?.length, 50);
+	assert.deepEqual(
+		handled(second.cursor("messages")),
+		handled(first.cursor("messages")),
+	);
+
+	const third = harness(fakeDiscord({ respond }), ["messages"], {
+		messages: second.cursor("messages"),
+	});
+	await collectDiscordBrowser(third.ctx, fast());
+	assert.deepEqual(
+		third.of("messages").map((row) => row.id),
+		[listing[50]?.id],
+	);
+	assert.deepEqual(third.skips(), []);
+});
+
+test("a lower tied hit on the second page does not hide a higher tied hit", async () => {
+	const tied = tiedMessages(3, 3, "ascending");
+	const [lower, previous, higher] = tied as [
+		RawMessage,
+		RawMessage,
+		RawMessage,
+	];
+	const old = messagesBy(OWNER, 1, NOW - 2 * DAY_MS)[0] as RawMessage;
+	const first = harness(
+		fakeDiscord({
+			respond: discordApi({ [SERVER_A]: [previous, lower, old] }),
+		}),
+		["messages"],
+	);
+	await collectDiscordBrowser(first.ctx, fast([], { maxMessages: 1 }));
+	const fresh = messagesBy(OWNER, 25, NOW - 60_000);
+	const listing = [...fresh, lower, higher, previous, old];
+	const second = harness(
+		fakeDiscord({
+			respond: discordApi({ [SERVER_A]: listing }),
+		}),
+		["messages"],
+		{ messages: first.cursor("messages") },
+	);
+	await collectDiscordBrowser(second.ctx, fast([], { maxRequests: 4 }));
+	assert.deepEqual(
+		second
+			.of("messages")
+			.map((row) => String(row.id))
+			.sort(),
+		[...fresh, higher].map((row) => row.id).sort(),
+	);
+	const third = harness(
+		fakeDiscord({
+			respond: discordApi({ [SERVER_A]: listing }),
+		}),
+		["messages"],
+		{ messages: second.cursor("messages") },
+	);
+	await collectDiscordBrowser(third.ctx, fast());
+	assert.deepEqual(
+		third
+			.of("messages")
+			.map((row) => String(row.id))
+			.sort(),
+		[lower.id, old.id].sort(),
+	);
+});
+
+test("handled ids outside the saved millisecond force a safe server re-read", async () => {
+	const listing = adjacentMessages(3);
+	const newest = listing[0] as RawMessage;
+	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: listing }) });
+	const h = harness(fake, ["messages"], {
+		messages: {
+			servers: {
+				[SERVER_A]: {
+					newest_id: newest.id,
+					age_restricted: true,
+					floor_ms: 0,
+					until_ms: null,
+					resume: [
+						{
+							max_id: bucketEnd(newest),
+							after_id: null,
+							handled_ids: [
+								(messagesBy(OWNER, 1, NOW - 3 * DAY_MS)[0] as RawMessage).id,
+							],
+						},
+					],
+				},
+			},
+		},
+	});
+	await collectDiscordBrowser(h.ctx, fast());
+	assert.deepEqual(
+		h.of("messages").map((row) => row.id),
+		listing.map((row) => row.id),
+	);
+	assert.equal(searches(fake).length, 1);
+});
+
+test("the search request itself is bounded to the since and until window", async () => {
+	const listing = messagesBy(OWNER, 90, NOW - DAY_MS, DAY_MS);
+	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: listing }) });
+	const since = new Date(NOW - 60 * DAY_MS).toISOString();
+	const until = new Date(NOW - 30 * DAY_MS).toISOString();
+	const h = harness(fake, ["messages"], {}, { timeRange: { since, until } });
+	await collectDiscordBrowser(h.ctx, fast());
+	const [first] = searches(fake);
+	const query = new URL(first?.path ?? "", ORIGIN).searchParams;
+	assert.ok(BigInt(query.get("min_id") ?? "0") > 0n);
+	assert.ok(
+		BigInt(query.get("min_id") ?? "0") <= BigInt(flake(Date.parse(since))),
+	);
+	assert.ok(
+		BigInt(query.get("max_id") ?? "0") >= BigInt(flake(Date.parse(until))) - 1n,
+	);
+	assert.ok(
+		BigInt(query.get("max_id") ?? "0") <= BigInt(flake(Date.parse(until))),
+	);
+	for (const record of h.of("messages")) {
+		const ms = Date.parse(String(record.timestamp));
+		assert.ok(ms >= Date.parse(since) && ms < Date.parse(until));
+	}
+	assert.ok(h.of("messages").length > 0);
+});
+
+type Cursors = {
+	servers: Record<string, { newest_id: string; resume?: unknown[] }>;
+};
+const cursorsOf = (h: ReturnType<typeof harness>) =>
+	(h.cursor("messages") as Cursors).servers;
+
+test("messages in age-restricted channels are collected, also below a head an older walk proved without them", async () => {
+	const listing = messagesBy(OWNER, 4);
+	const restricted = new Set([listing[1]?.id, listing[3]?.id]);
+	// Discord leaves age-restricted channels out unless include_nsfw is true.
+	const respond: Responder = (path, call) =>
+		discordApi({
+			[SERVER_A]: path.includes("&include_nsfw=true")
+				? listing
+				: listing.filter((message) => !restricted.has(message.id)),
+		})(path, call);
+	const older = {
+		owner_id: OWNER,
+		queue: [SERVER_A],
+		servers: {
+			[SERVER_A]: { newest_id: listing[0]?.id, floor_ms: 0, until_ms: null },
+		},
+	};
+	for (const state of [{}, { messages: older }]) {
+		const h = harness(fakeDiscord({ respond }), ["messages"], state);
+		await collectDiscordBrowser(h.ctx, fast());
+		assert.deepEqual(
+			h.of("messages").map((record) => record.id),
+			listing.map((message) => message.id),
+		);
+		assert.deepEqual(h.skips(), []);
+	}
+});
+
+/** A server whose index holds only `indexed` while Discord is building it. */
+const indexingApi = (all: RawMessage[], indexed: RawMessage[]): Responder => {
+	const respond = discordApi({ [SERVER_A]: indexed });
+	return (path, call) => {
+		const answer = respond(path, call);
+		return path.includes("/messages/search")
+			? {
+					...answer,
+					body: {
+						...(answer.body as object),
+						doing_deep_historical_index: all.length > indexed.length,
+					},
+				}
+			: answer;
+	};
+};
+
+test("a server Discord is still indexing is not recorded as complete, and the next run reads the rest", async () => {
+	const all = messagesBy(OWNER, 40);
+	const first = harness(
+		fakeDiscord({ respond: indexingApi(all, all.slice(0, 10)) }),
+		["messages"],
+	);
+	await collectDiscordBrowser(first.ctx, fast());
+	assert.equal(first.of("messages").length, 10);
+	assert.equal(cursorsOf(first)[SERVER_A], undefined);
+	assert.deepEqual(
+		first.skips().map((skip) => skip.reason),
+		["discord_run_limit_deferred"],
+	);
+	assert.match(
+		first.skips()[0]?.message ?? "",
+		/still preparing the search of 1 server, so messages from there may be missing/,
+	);
+	assertUserFacingProgress(first.messages);
+
+	const second = harness(
+		fakeDiscord({ respond: indexingApi(all, all) }),
+		["messages"],
+		{ messages: first.cursor("messages") },
+	);
+	await collectDiscordBrowser(second.ctx, fast());
+	assert.equal(second.of("messages").length, 40);
+	assert.equal(cursorsOf(second)[SERVER_A]?.newest_id, all[0]?.id);
+	assert.deepEqual(second.skips(), []);
+});
+
+test("a known server that starts indexing again keeps its proven head", async () => {
+	const all = messagesBy(OWNER, 6);
+	const first = harness(
+		fakeDiscord({ respond: discordApi({ [SERVER_A]: all.slice(3) }) }),
+		["messages"],
+	);
+	await collectDiscordBrowser(first.ctx, fast());
+	// Of three new messages, the index holds only the newest.
+	const partIndexed = [all[0] as RawMessage, ...all.slice(3)];
+	const second = harness(
+		fakeDiscord({ respond: indexingApi(all, partIndexed) }),
+		["messages"],
+		{ messages: first.cursor("messages") },
+	);
+	await collectDiscordBrowser(second.ctx, fast());
+	assert.deepEqual(cursorsOf(second), cursorsOf(first));
+	const third = harness(
+		fakeDiscord({ respond: indexingApi(all, all) }),
+		["messages"],
+		{ messages: second.cursor("messages") },
+	);
+	await collectDiscordBrowser(third.ctx, fast());
+	assert.deepEqual(
+		unseen(third, all.slice(3)).map((record) => record.id),
+		all.slice(0, 3).map((message) => message.id),
+	);
+});
+
+test("a walk over several runs that met an unfinished index is walked again, not recorded as complete", async () => {
+	const all = messagesBy(OWNER, 60);
+	const first = harness(
+		fakeDiscord({
+			respond: indexingApi(
+				all,
+				all.filter((_, index) => index !== 5),
+			),
+		}),
+		["messages"],
+	);
+	await collectDiscordBrowser(first.ctx, fast([], { maxMessages: 30 }));
+	assert.equal(cursorsOf(first)[SERVER_A]?.resume?.length, 1);
+	// Indexing ends before the second run, which finishes the older part.
+	const second = harness(
+		fakeDiscord({ respond: indexingApi(all, all) }),
+		["messages"],
+		{ messages: first.cursor("messages") },
+	);
+	await collectDiscordBrowser(second.ctx, fast());
+	assert.equal(cursorsOf(second)[SERVER_A], undefined);
+	assert.equal(second.skips().length, 1);
+	const third = harness(
+		fakeDiscord({ respond: indexingApi(all, all) }),
+		["messages"],
+		{ messages: second.cursor("messages") },
+	);
+	await collectDiscordBrowser(third.ctx, fast());
+	assert.ok(third.of("messages").some((record) => record.id === all[5]?.id));
+	assert.deepEqual(third.skips(), []);
+});
+
+test("an edit made after collection replaces the stored text", async () => {
+	const listing = messagesBy(OWNER, 3);
+	const first = harness(
+		fakeDiscord({ respond: discordApi({ [SERVER_A]: listing }) }),
+		["messages"],
+	);
+	await collectDiscordBrowser(first.ctx, fast());
+	const edited = listing.map((message, index) =>
+		index === 1
+			? {
+					...message,
+					content: "Synthetic edit",
+					edited_timestamp: "2026-09-30T12:00:00.000Z",
+				}
+			: message,
+	);
+	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: edited }) });
+	const second = harness(fake, ["messages"], {
+		messages: first.cursor("messages"),
+	});
+	await collectDiscordBrowser(second.ctx, fast());
+	const stored = second
+		.of("messages")
+		.find((record) => record.id === listing[1]?.id);
+	assert.equal(stored?.content, "Synthetic edit");
+	assert.equal(stored?.edited_timestamp, "2026-09-30T12:00:00.000Z");
+	assert.equal(searches(fake).length, 1);
+	assert.deepEqual(cursorsOf(second), cursorsOf(first));
+	// Only new messages are counted as saved.
+	assert.ok(
+		second.messages.some(
+			(message) =>
+				message.type === "PROGRESS" &&
+				message.message === "Finished reading Discord: 0 messages saved",
+		),
+	);
+});
+
+test("the re-read for edits stops after a week or 100 messages, and never leaves work behind", async () => {
+	const rerun = async (
+		listing: RawMessage[],
+		options: DiscordCollectOptions = {},
+		override?: (path: string) => Answer | undefined,
+	) => {
+		const first = harness(
+			fakeDiscord({ respond: discordApi({ [SERVER_A]: listing }) }),
+			["messages"],
+		);
+		await collectDiscordBrowser(first.ctx, fast());
+		const fake = fakeDiscord({
+			respond: discordApi({ [SERVER_A]: listing }, override),
+		});
+		const second = harness(fake, ["messages"], {
+			messages: first.cursor("messages"),
+		});
+		await collectDiscordBrowser(second.ctx, fast([], options));
+		assert.deepEqual(second.skips(), []);
+		assert.deepEqual(cursorsOf(second), cursorsOf(first));
+		return searches(fake).length;
+	};
+	const hour = 60 * 60_000;
+	// 300 messages in five hours: the count ends it.
+	assert.equal(await rerun(messagesBy(OWNER, 300)), 4);
+	// One every four hours: 42 fall in the week, so the second page ends it.
+	assert.equal(await rerun(messagesBy(OWNER, 90, NOW, 4 * hour)), 2);
+	// One a day: the first page already goes back further than a week.
+	assert.equal(await rerun(messagesBy(OWNER, 90, NOW, 24 * hour)), 1);
+	// The request limit and a refusal end the re-read, not the server.
+	assert.equal(await rerun(messagesBy(OWNER, 300), { maxRequests: 4 }), 2);
+	assert.equal(
+		await rerun(messagesBy(OWNER, 300), {}, (path) =>
+			path.includes("offset=25")
+				? { status: 403, body: { message: "Missing Access", code: 50_001 } }
+				: undefined,
+		),
+		2,
 	);
 });

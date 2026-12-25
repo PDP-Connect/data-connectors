@@ -17,9 +17,9 @@ const SINCE_2024 = { time_range: { since: "2024-01-01T00:00:00Z" } };
 const UNTIL_2024 = { time_range: { until: "2024-01-01T00:00:00Z" } };
 
 const EXPORTS = {
-	"WhatsApp Chat - Alice.txt": `[6/5/23, 9:15:22 AM] Alice: old one
-[6/5/24, 9:16:00 AM] Bob: new one`,
-	"WhatsApp Chat - Carol.txt": "[6/6/24, 9:15:22 AM] Carol: new chat",
+	"WhatsApp Chat - Alice.txt": `[6/15/23, 9:15:22 AM] Alice: old one
+[6/15/24, 9:16:00 AM] Bob: new one`,
+	"WhatsApp Chat - Carol.txt": "[6/16/24, 9:15:22 AM] Carol: new chat",
 };
 
 async function withExports(

@@ -136,7 +136,7 @@ for (const pages of [1, 2]) {
   } });
   assert.equal(calls, pages);
   assert.equal(result.records.length, 1);
-  assert.match(String(result.records[0]?.data.windowDescription), /300.*90 days/);
+  assert.match(String(result.records[0]?.data.windowDescription), /300.*30 days/);
   assert.ok(result.messages.some(m => m.type === "DETAIL_COVERAGE"));
  });
 }

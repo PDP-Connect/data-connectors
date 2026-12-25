@@ -80,7 +80,8 @@ async function collectSavedTracks(
 		pathname?: string;
 		requested?: string[];
 		profileEnrichment?: unknown;
-		profileEnrichmentStatus?: number;
+		/** One status for every answer, or one per request; "dropped" is a lost connection. */
+		profileEnrichmentStatus?: number | Array<number | "dropped">;
 		onFailure?: (result: FailedCollectionCapture) => void;
 		/** Set false to send fixtures exactly as written, with no absent field filled. */
 		completeFixtures?: boolean;
@@ -178,8 +179,11 @@ async function collectSavedTracks(
 			return new Response(options.chunks[url], { status: 200 });
 		}
 		if (url.startsWith("https://spclient.wg.spotify.com/user-profile-view/")) {
+			const scripted = options.profileEnrichmentStatus;
+			const status = Array.isArray(scripted) ? scripted.shift() : scripted;
+			if (status === "dropped") throw new TypeError("Failed to fetch");
 			return new Response(JSON.stringify(options.profileEnrichment ?? {}), {
-				status: options.profileEnrichmentStatus ?? 200,
+				status: status ?? 200,
 			});
 		}
 		if (url === "https://api-partner.spotify.com/pathfinder/v2/query") {
@@ -3525,4 +3529,113 @@ test("an unreadable or repeated ranking row withholds that row only and asks for
 	};
 	check(await withRow((items) => { items[3]!.name = null; }));
 	check(await withRow((items) => { items[3] = { ...items[2]! }; }));
+});
+
+/** Runs `run` with every pause skipped; returns its result and the pauses. */
+async function withoutPauses<T>(run: () => Promise<T>): Promise<{ pauses: number[]; result: T }> {
+	const originalSetTimeout = globalThis.setTimeout;
+	const pauses: number[] = [];
+	globalThis.setTimeout = ((callback: () => void, delay = 0) => {
+		pauses.push(Number(delay));
+		return originalSetTimeout(callback, 0);
+	}) as typeof globalThis.setTimeout;
+	try {
+		return { pauses, result: await run() };
+	} finally {
+		globalThis.setTimeout = originalSetTimeout;
+	}
+}
+
+test("one dropped connection does not end a saved-songs read", async () => {
+	const { pauses, result } = await withoutPauses(() =>
+		collectSavedTracks((offset, requestIndex) => {
+			if (requestIndex === 2) throw new TypeError("Failed to fetch");
+			return savedResponse([savedTrack(offset === 0 ? "first" : "second")], 2, offset);
+		}),
+	);
+	assert.deepEqual(result.requests, [0, 1, 1]);
+	assert.deepEqual(result.emittedRecords.map((record) => record.data.id), ["first", "second"]);
+	assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === "saved_tracks"));
+	assert.deepEqual(pauses, [1000]);
+});
+
+test("a connection that stays down is tried three times and saves nothing", async () => {
+	let tries = 0;
+	await withoutPauses(() =>
+		assertRejectedWithoutAuthority(() => {
+			tries += 1;
+			throw new TypeError("Failed to fetch");
+		}),
+	);
+	assert.equal(tries, 3);
+});
+
+for (const failure of [503, 429, "dropped"] as const) {
+	test(`one failed profile lookup (${failure}) does not withhold the profile`, async () => {
+		const { result } = await withoutPauses(() =>
+			collectSavedTracks(
+				() => ({
+					data: { me: { profile: {
+						imageUrl: null, name: "Made Up", uri: "spotify:user:made-up", username: "made-up",
+					} } },
+				}),
+				{
+					profileEnrichment: {
+						followers_count: 42, following_count: 10, uri: "spotify:user:made-up",
+					},
+					profileEnrichmentStatus: [failure, 200],
+					requested: ["profile"],
+				},
+			),
+		);
+		const profiles = result.emittedRecords.filter((record) => record.stream === "profile");
+		assert.deepEqual(profiles.map(({ data }) => [data.id, data.followers]), [["made-up", 42]]);
+	});
+}
+
+test("a 1970-01-01 added date is stored as unknown, any other date as it is", async () => {
+	const dates = ["1970-01-01T00:00:00Z", "2024-01-01T00:00:00Z", "1970-01-01T00:00:00.000Z"];
+	const saved = await collectSavedTracks(() =>
+		savedResponse(dates.map((addedAt, index) => savedTrack(`song${index}`, { addedAt })), dates.length),
+	);
+	const expected = [null, "2024-01-01T00:00:00Z", null];
+	assert.deepEqual(saved.emittedRecords.map((record) => record.data.added_at), expected);
+
+	const playlist = await collectSavedTracks(
+		(_offset, _index, operationName, variables) =>
+			operationName === "libraryV3"
+				? { data: { me: { libraryV3: { offset: 0, totalCount: 1, items: [
+						{ item: { data: { __typename: "Playlist", uri: "spotify:playlist:pl1" } } },
+					] } } } }
+				: { data: { playlistV2: { uri: String(variables?.uri), content: {
+						offset: 0, totalCount: dates.length,
+						items: dates.map((isoString) => ({ ...completePlaylistTrackItem(), addedAt: { isoString } })),
+					} } } },
+		{ requested: ["playlist_items"] },
+	);
+	assert.deepEqual(playlist.emittedRecords.map((record) => record.data.added_at), expected);
+	assert.deepEqual(selfCoverage(playlist.messages, "playlist_items"), [
+		{ considered: 3, covered: 3, whole: true },
+	]);
+});
+
+test("a saved song whose recording code is not an ISRC is kept without the code", async () => {
+	const codes = ["USABC2400001", "US-ABC-24-00001", "12ABC2400001", ""];
+	const result = await collectSavedTracks(() =>
+		savedResponse(
+			codes.map((isrc, index) => {
+				const song = savedTrack(`song${index}`);
+				song.track.data.externalIds = { isrc };
+				return song;
+			}),
+			codes.length,
+		),
+	);
+	assert.deepEqual(
+		result.emittedRecords.map((record) => [record.data.id, record.data.isrc]),
+		[["song0", "USABC2400001"], ["song1", null], ["song2", null], ["song3", null]],
+	);
+	assert.deepEqual(selfCoverage(result.messages, "saved_tracks"), [
+		{ considered: 4, covered: 4, whole: true },
+	]);
 });

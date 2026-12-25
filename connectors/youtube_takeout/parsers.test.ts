@@ -14,6 +14,7 @@ import {
 	durationTextToSeconds,
 	extractVideoId,
 	hashId,
+	headerIndex,
 	intOrNull,
 	parseCsvRows,
 	parseLikesCsv,
@@ -25,9 +26,7 @@ import {
 } from "./parsers.ts";
 import { profileSchema } from "./schemas.ts";
 
-function columnsOf(header: readonly string[]): Map<string, number> {
-	return new Map(header.map((name, i) => [name, i]));
-}
+const columnsOf = headerIndex;
 
 test("parseCsvRows handles quoted commas and doubled quotes", () => {
 	const rows = parseCsvRows('a,"b, c","d""e"\n1,2,3\n');
@@ -178,7 +177,8 @@ test("buildSubscriptionRecordFromCsvRow requires a Channel Id", () => {
 });
 
 test("parsePlaylistsCsv maps rows", () => {
-	const text = "Playlist Id,Playlist Name\nPL1,My Mix\nPL2,Favorites\n";
+	const text =
+		"Playlist Id,Playlist Title (Original)\nPL1,My Mix\nPL2,Favorites\n";
 	const records = parsePlaylistsCsv(text);
 	assert.equal(records.length, 2);
 	assert.equal(records[0]?.id, "PL1");
@@ -187,7 +187,7 @@ test("parsePlaylistsCsv maps rows", () => {
 });
 
 test("buildPlaylistRecordFromCsvRow requires a Playlist Id", () => {
-	const columns = columnsOf(["Playlist Name"]);
+	const columns = columnsOf(["Playlist Title (Original)"]);
 	assert.equal(buildPlaylistRecordFromCsvRow(["No Id"], columns), null);
 });
 
@@ -202,7 +202,9 @@ test("subscription CSV skips an identity-less row but keeps later valid rows", (
 
 test("playlist CSV without the identity column does not invent records", () => {
 	assert.deepEqual(
-		parsePlaylistsCsv("Playlist Name,Playlist Visibility\nExample,private"),
+		parsePlaylistsCsv(
+			"Playlist Title (Original),Playlist Visibility\nExample,private",
+		),
 		[],
 	);
 });

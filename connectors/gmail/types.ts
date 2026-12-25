@@ -88,6 +88,8 @@ export interface RecordMessage {
 	data: Record<string, unknown>;
 	emitted_at: string;
 	key: string | readonly string[];
+	/** Absent on an upsert. */
+	op?: "delete";
 	stream: string;
 	type: "RECORD";
 }

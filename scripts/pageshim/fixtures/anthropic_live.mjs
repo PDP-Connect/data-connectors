@@ -25,6 +25,29 @@ export const setLoggedIn = (value) => {
 	loggedIn = value;
 };
 
+// More than one conversation: a synthetic list longer than one run lists,
+// newest first, one second apart. Reset to 1 after use so the gate case
+// below is unchanged.
+let conversationCount = 1;
+export const setConversationCount = (value) => {
+	conversationCount = value;
+};
+const generatedId = (index) =>
+	`00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+function generatedConversation(index) {
+	const updated = new Date(loadedAt - index * 1000).toISOString();
+	return {
+		uuid: generatedId(index),
+		name: `Synthetic conversation ${index + 1}`,
+		summary: "",
+		model: "claude-sonnet-4-6",
+		created_at: new Date(loadedAt - index * 1000 - 60_000).toISOString(),
+		updated_at: updated,
+		is_starred: false,
+		project_uuid: null,
+	};
+}
+
 // Inside the harness's default 30-day window; fixed for the process so two
 // runs return identical records.
 const loadedAt = Date.now();
@@ -124,10 +147,32 @@ export function resolveFixture(raw) {
 		});
 	}
 	if (p === `${O}/chat_conversations`) {
+		if (conversationCount > 1) {
+			const offset = Number(url.searchParams.get("offset") ?? 0);
+			const limit = Number(url.searchParams.get("limit") ?? 50);
+			const page = [];
+			for (
+				let index = offset;
+				index < Math.min(offset + limit, conversationCount);
+				index++
+			) {
+				page.push(generatedConversation(index));
+			}
+			return json(page);
+		}
 		return json(url.searchParams.get("offset") === "0" ? [conversation()] : []);
 	}
 	if (p === `${O}/chat_conversations/${CONVERSATION}`) {
 		return json({ ...conversation(), chat_messages: messages() });
+	}
+	if (conversationCount > 1 && p.startsWith(`${O}/chat_conversations/`)) {
+		const index = Number(p.slice(-12)) - 1;
+		if (index >= 0 && index < conversationCount) {
+			return json({
+				...generatedConversation(index),
+				chat_messages: messages(),
+			});
+		}
 	}
 	if (p === "/api/account") {
 		return json({
@@ -166,6 +211,7 @@ export const anthropicLiveFixtures = {
 	hosts: /^https:\/\/claude\.ai\//,
 	resolve: resolveFixture,
 	setLoggedIn,
+	setConversationCount,
 	loginUrl: "https://claude.ai/login",
 	homeUrl: "https://claude.ai/new",
 };

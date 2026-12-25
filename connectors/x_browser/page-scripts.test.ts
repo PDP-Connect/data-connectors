@@ -259,6 +259,7 @@ test("the observer buffers GraphQL responses by operation name and changes no re
 			operation: "Likes",
 			variables: '{"userId":"42"}',
 			status: 200,
+			replay: false,
 			wanted: true,
 			body: '{"data":{"likes":1}}',
 			refused: false,
@@ -980,6 +981,7 @@ test("reusing one XHR records only its own completion and leaves fetch unchanged
 		},
 	].map((entry) => ({
 		...entry,
+		replay: false,
 		wanted: true,
 		refused: false,
 		errorCode: null,
@@ -1006,6 +1008,7 @@ test("reusing one XHR records only its own completion and leaves fetch unchanged
 			operation: "UserByScreenName",
 			variables: '{"screen_name":"fetch"}',
 			status: 200,
+			replay: false,
 			wanted: true,
 			body: fetchBody,
 			refused: false,

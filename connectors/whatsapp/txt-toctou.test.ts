@@ -63,14 +63,14 @@ async function waitForBarrier(path: string, timeoutMs = 5000): Promise<void> {
 
 const WHATSAPP_ENTRYPOINT = connectorEntrypoint("whatsapp");
 
-const ORIGINAL_EXPORT = `[6/5/24, 9:15:22 AM] Alice: Hello
-[6/5/24, 9:16:00 AM] Bob: Hi there`;
+const ORIGINAL_EXPORT = `[6/15/24, 9:15:22 AM] Alice: Hello
+[6/15/24, 9:16:00 AM] Bob: Hi there`;
 
 // Same byte length as ORIGINAL_EXPORT so a size-only identity check (no
 // mtime component) would NOT catch this mutation -- proves the fix checks
 // mtimeMs too, not just size.
-const REWRITTEN_SAME_SIZE_EXPORT = `[6/5/24, 9:15:22 AM] Alice: Zzzzz
-[6/5/24, 9:16:00 AM] Bob: Hi there`;
+const REWRITTEN_SAME_SIZE_EXPORT = `[6/15/24, 9:15:22 AM] Alice: Zzzzz
+[6/15/24, 9:16:00 AM] Bob: Hi there`;
 
 test("a .txt export rewritten (same size, new mtime) between pass 1 and pass 2 fails the run rather than emitting mismatched content", async () => {
 	assert.equal(

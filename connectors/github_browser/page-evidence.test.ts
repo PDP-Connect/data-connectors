@@ -79,6 +79,14 @@ test("inventory end evidence is bound to the exact owner request and navigation"
 	);
 });
 
+test("a profile page that shows pronouns belongs to its login only", () => {
+	for (const pronouns of [" · they/them", ' · <span itemprop="pronouns">they/them</span>']) {
+		const html = ownerPage.replace("sample-user</span>", `sample-user${pronouns}</span>`);
+		assert.equal(hasExpectedOwner(html, "sample-user"), true);
+		assert.equal(hasExpectedOwner(html.replace("sample-user ·", "other-user ·"), "sample-user"), false);
+	}
+});
+
 test("source end proof rejects entry loss, absent lists and ambiguous evidence", () => {
  assert.equal(inspectInventoryEnd(inventoryEvidence({
   noProgress: true, renderComplete: true,

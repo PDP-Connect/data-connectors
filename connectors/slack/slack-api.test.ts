@@ -10,6 +10,8 @@ import {
 	fetchAllStars,
 	fetchAllUserGroups,
 	fetchDmReadStates,
+	fetchMessageReactions,
+	fetchSlackAccount,
 	resetSlackApiGovernor,
 	SlackApiAuthError,
 } from "./slack-api.ts";
@@ -55,6 +57,53 @@ function jsonResponse(
 
 const TOKEN = "xoxc-fake";
 const COOKIE = "fake-d-cookie";
+
+// ─── auth.test ─────────────────────────────────────────────────────────
+
+test("fetchSlackAccount names the workspace and person behind a sign-in", async () => {
+	globalThis.fetch = () =>
+		Promise.resolve(jsonResponse({ ok: true, team_id: "T1", user_id: "U1" }));
+	assert.deepEqual(await fetchSlackAccount(TOKEN, COOKIE), {
+		teamId: "T1",
+		userId: "U1",
+	});
+});
+
+test("fetchSlackAccount rejects an expired sign-in as a sign-in failure", async () => {
+	globalThis.fetch = () =>
+		Promise.resolve(jsonResponse({ ok: false, error: "token_expired" }));
+	await assert.rejects(fetchSlackAccount(TOKEN, COOKIE), SlackApiAuthError);
+});
+
+// ─── reactions.get ─────────────────────────────────────────────────────
+
+test("fetchMessageReactions asks for the full list", async () => {
+	let body = "";
+	globalThis.fetch = (_url, init) => {
+		body = String(init?.body);
+		return Promise.resolve(
+			jsonResponse({
+				ok: true,
+				message: {
+					reactions: [{ count: 2, name: "wave", users: ["U1", "U2"] }],
+				},
+			}),
+		);
+	};
+	const reactions = await fetchMessageReactions(TOKEN, COOKIE, "C1", "1.2");
+	assert.match(body, /full/);
+	assert.deepEqual(reactions?.[0]?.users, ["U1", "U2"]);
+});
+
+test("fetchMessageReactions separates a refusal from a failure", async () => {
+	globalThis.fetch = () =>
+		Promise.resolve(jsonResponse({ ok: false, error: "message_not_found" }));
+	assert.equal(await fetchMessageReactions(TOKEN, COOKIE, "C1", "1.2"), null);
+
+	globalThis.fetch = () =>
+		Promise.resolve(jsonResponse({ ok: false, error: "internal_error" }));
+	await assert.rejects(fetchMessageReactions(TOKEN, COOKIE, "C1", "1.2"));
+});
 
 // ─── stars.list ────────────────────────────────────────────────────────
 

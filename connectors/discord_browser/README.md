@@ -8,7 +8,7 @@ Runs on desktop and on the mobile PageShim host.
 | `profile` | `GET /users/@me` | Username, display name, avatar and banner hashes, bio, locale, Nitro level. |
 | `servers` | `GET /users/@me/guilds` | Each server's name, icon hash, features, and the owner's permissions in it. |
 | `connections` | `GET /users/@me/connections` | Linked third-party accounts: service, account name and id, visibility. |
-| `messages` | `GET /guilds/{id}/messages/search?author_id={owner}&sort_by=timestamp&sort_order=desc&offset={n}` | Messages the owner wrote in servers, with the server's id and name. |
+| `messages` | `GET /guilds/{id}/messages/search?author_id={owner}&sort_by=timestamp&sort_order=desc&include_nsfw=true&offset={n}` | Messages the owner wrote in servers, with the server's id and name. |
 
 Not collected: direct messages, group DMs, the friends list, other people's
 messages, attachment contents or links, the owner's email address, phone
@@ -79,7 +79,7 @@ Constants in `index.ts`:
 | --- | --- |
 | Requests in flight | 1 |
 | Pause between requests | 3 to 5 s, random |
-| Message window | newest 90 days |
+| Message window | full history (or the requested start date) |
 | Messages saved per run | 1,000 |
 | Servers searched per run | 25 |
 | Requests per run | 100 |
@@ -89,8 +89,8 @@ Constants in `index.ts`:
 
 - The `messages` STATE holds a queue of server ids and, per server, the newest
   collected message id plus the since and until bounds of the completed walk
-  that proved its coverage. A later run stops a server at the first message
-  already collected only when those recorded bounds exist and the current
+  that proved its coverage. A later run stops a server near the first message
+  already collected (see the re-read below) only when those recorded bounds exist and the current
   request is equal to or narrower; any other cursor is ignored for stopping,
   and the requested range is walked afresh, skipping only instants an earlier
   completed walk already proved. A server's cursor is written only when a
@@ -100,26 +100,64 @@ Constants in `index.ts`:
   message it is, so it neither emits it nor treats it as someone else's, and it
   withholds that walk's coverage. A well-formed author id that differs from the
   owner's is the only proof that drops a hit, and it is dropped on that proof.
-  Any other ending (interruption, an unreadable group, the message or request
-  cap, or the site's own offset ceiling excepted below) writes no new coverage
-  and leaves the previous trusted cursor exactly as it was, so the next run
-  reads that server from its newest message again. The newest id never moves
-  backward. STATE holds ids, instants and offsets only.
-- A server whose walk cannot finish inside one run's budget is read again from
-  its newest message on every later run and does not progress past that budget.
-  Every server a run attempts moves to the back of the queue, finished or not,
-  so a server that cannot finish is retried only after every other server has
-  been attempted: no server is starved by one that never completes. The
-  accepted cost is that an over-budget server is re-read from its newest
-  message whenever its turn comes and never progresses past the budget. The
-  binding limits are `MAX_MESSAGES_PER_RUN` (1,000) and
+  Any other ending (interruption or an unreadable group) writes no new
+  coverage and leaves the previous trusted cursor exactly as it was. When a
+  run instead stops only because its message or request budget ran out, the
+  cursor records the unfinished ranges as resume gaps (bounded by message
+  ids), so the next run continues where this one stopped: it first reads
+  messages newer than the newest collected id, then walks each saved gap.
+  While any resume gap remains, that server's coverage is incomplete and the
+  messages stream stays incomplete. The newest id never moves backward.
+  STATE holds ids, instants and offsets only.
+- Each search sends `include_nsfw=true`, because Discord's public API
+  documentation gives false as the default. A stored cursor records that its
+  walk asked for age-restricted channels (`age_restricted`); one without that
+  record proves nothing about them, so the server is walked again once. Its
+  messages keep their ids, so the host replaces them in place.
+- A search answer with `doing_deep_historical_index: true` comes from a server
+  Discord is still indexing, so messages may be absent anywhere in it. What it
+  holds is saved, but the server is not recorded as complete: the run says so
+  and a later run reads the server again. An unfinished walk that met such an
+  answer keeps its resume gaps, and starts over once it reaches the end.
+- For edits, a run also re-reads what is already stored: the rest of the page
+  that reaches the newest stored message, then further pages while they are
+  within 7 days of that message (`REREAD_MS`) and fewer than 100 messages were
+  re-read (`MAX_REREAD_MESSAGES`). Re-read messages do not count against the
+  1,000, and a re-read cut short does not leave the server unfinished. Edits
+  to older messages are not seen. A deleted message stays stored: its absence
+  from a partial re-read proves nothing. A full refresh reads all edits.
+- A server whose walk cannot finish inside one run's budget resumes from its
+  saved gaps on later runs (above), so a channel or server longer than one
+  run's budget completes across runs; there is no date window, and the walk
+  goes back to the start of the history or the requested start date,
+  whichever is later. Every server a run attempts moves to the back of the
+  queue, finished or not, so no server is starved by one that takes many
+  runs. The binding per-run limits are `MAX_MESSAGES_PER_RUN` (1,000) and
   `MAX_REQUESTS_PER_RUN` (100); at Discord's fixed 25 results per search page,
-  1,000 messages is 40 pages. A server with more than 1,000 messages in the
-  90-day window therefore stays at its newest 1,000 records. Re-emitting
-  messages the host already stored is expected; the host de-duplicates by id.
-- A search listing stops at Discord's result offset ceiling (9,975). The
-  product owner accepts that as a server's range end: a walk that reaches it
-  records complete coverage of everything the site will serve.
+  1,000 messages is 40 pages. Re-emitting messages the host already stored is
+  expected; the host de-duplicates by id.
+- Work left for a later run (a limit, a server that was refused or is still
+  being indexed) must not hold back the servers that were read. DataConnect
+  drops the new STATE of a stream that has any SKIP_RESULT, so there it is
+  progress text plus a `DETAIL_COVERAGE` below complete. The phone host has no
+  such report but keeps STATE for a skip whose reason ends in `_deferred`, so
+  its entry file asks for the skip `discord_run_limit_deferred`. A run that
+  Discord stops (rate limit, repeated refusals, an account check) still sends
+  a skip on both.
+- STATE names its account (`owner_id`). A position of another account, or one
+  without an account, is not used: that account starts its own.
+- Discord caps a search listing's result offset at 9,975. When a walk would
+  page past that ceiling, it restarts the listing below the oldest message
+  seen so far (a `max_id` bound) with the offset reset, so results beyond
+  9,975 are still reached; the ceiling is a paging boundary, not a range end.
+- Discord does not document whether a search `max_id` is inclusive. Every
+  cut (message limit, request limit, offset ceiling) therefore resumes from
+  the last message it fully handled, re-reads that message, and skips it by
+  id without charging it to the budget, so nothing is lost either way.
+- Each search request carries `min_id` and `max_id` derived from the current
+  since and until dates, so Discord is asked only for that window. The walk
+  still checks every message's time itself, in case Discord ignores either
+  parameter.
 - A 401, a captcha or account-check payload, a 403 on a profile endpoint, a
   second 429, a long or account-wide 429, or a server error ends the run with
   no retry. A 403 or a search index that is still not ready skips that server.
@@ -202,7 +240,12 @@ reason, and nothing is guessed.
   documentation.
 - Search past the first page: the 25-per-page size and the offset ceiling
   (9,975).
-- Whether a search without `include_nsfw` leaves out age-restricted channels.
+- Whether the web client's search leaves out age-restricted channels without
+  `include_nsfw`, as the documentation of the bot API says, and whether it
+  returns them with it.
+- Whether answers really lack messages while `doing_deep_historical_index` is
+  true, and how long Discord keeps it true. A server where it never turned
+  false would be read again on every run and never reported complete.
 - The status and code a server returns when its search is refused.
 - Whether `/users/@me/guilds` returns every server in one answer for an
   account in more than 200.
@@ -218,5 +261,5 @@ reason, and nothing is guessed.
   seconds they are in place.
 - On desktop, Patchright's main-world evaluation on discord.com.
 - Whether the mobile host merges a scope's records across runs or replaces
-  them. An unchanged or narrower run emits only new messages; a wider range
+  them. An unchanged or narrower run emits new and recent messages; a wider range
   can re-emit messages the host already stored.

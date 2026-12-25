@@ -17,9 +17,8 @@ import {
 	savedRecord,
 	submittedRecord,
 	submittedStatsRecord,
-	TEXT_MAX_CHARS,
 	textLen,
-	truncateText,
+	textOrNull,
 	voteRecord,
 	voteStatsRecord,
 } from "./parsers.ts";
@@ -88,24 +87,17 @@ test("domainOf: invalid / null / empty → null", () => {
 	assert.equal(domainOf("not-a-url"), null);
 });
 
-// ─── truncateText / textLen ─────────────────────────────────────────────
+// ─── textOrNull / textLen ───────────────────────────────────────────────
 
-test("truncateText: caps at TEXT_MAX_CHARS", () => {
-	const long = "a".repeat(TEXT_MAX_CHARS + 500);
-	const t = truncateText(long);
-	assert.ok(t);
-	assert.equal(t.length, TEXT_MAX_CHARS);
+test("textOrNull: keeps text whole and null as null", () => {
+	const long = "a".repeat(40_000);
+	assert.equal(textOrNull(long), long);
+	assert.equal(textOrNull(null), null);
+	assert.equal(textOrNull(undefined), null);
 });
 
-test("truncateText: preserves null, passes short strings through", () => {
-	assert.equal(truncateText(null), null);
-	assert.equal(truncateText(undefined), null);
-	assert.equal(truncateText("short"), "short");
-});
-
-test("textLen: returns original length even after truncation", () => {
-	const long = "b".repeat(TEXT_MAX_CHARS + 500);
-	assert.equal(textLen(long), TEXT_MAX_CHARS + 500);
+test("textLen: returns the text's length", () => {
+	assert.equal(textLen("b".repeat(40_000)), 40_000);
 	assert.equal(textLen(""), 0);
 	assert.equal(textLen(null), null);
 	assert.equal(textLen(undefined), null);
@@ -169,8 +161,8 @@ test("submittedRecord: full link post → enriched record, passes schema", () =>
 	assert.ok(v.ok, `schema failed: ${v.ok ? "" : JSON.stringify(v.issues)}`);
 });
 
-test("submittedRecord: self post → domain null, long selftext truncated, len preserves original", () => {
-	const longBody = "x".repeat(TEXT_MAX_CHARS + 250);
+test("submittedRecord: self post → domain null, a long selftext is kept whole", () => {
+	const longBody = "x".repeat(40_000);
 	const d: RedditChildData = {
 		name: "t3_self01",
 		subreddit: "test",
@@ -186,7 +178,7 @@ test("submittedRecord: self post → domain null, long selftext truncated, len p
 	};
 	const r = submittedRecord(d, FETCHED_AT);
 	assert.equal(r.domain, null, "self-post pseudo-domain must be null");
-	assert.equal((r.selftext as string).length, TEXT_MAX_CHARS);
+	assert.equal(r.selftext, longBody);
 	assert.equal(r.selftext_len, longBody.length);
 	const v = validateRecord("submitted", r);
 	assert.ok(v.ok, `schema failed: ${v.ok ? "" : JSON.stringify(v.issues)}`);
@@ -491,6 +483,23 @@ test("voteRecord: accepts Reddit's archived legacy reddit.com subreddit", () => 
 	assert.ok(v.ok, `schema failed: ${v.ok ? "" : JSON.stringify(v.issues)}`);
 });
 
+for (const username of ["some-name", "a2345678901234567890", "-_-"]) {
+	test(`a post and a comment on the profile of ${username} pass the schema`, () => {
+		const subreddit = `u_${username}`;
+		const permalink = `/user/${username}/comments/abc/x/`;
+		const post = submittedRecord(
+			{ name: "t3_abc", subreddit, title: "x", permalink, created_utc: 1 },
+			FETCHED_AT,
+		);
+		const comment = commentRecord(
+			{ name: "t1_abc", subreddit, body: "x", permalink, created_utc: 1 },
+			FETCHED_AT,
+		);
+		assert.equal(validateRecord("submitted", post).ok, true);
+		assert.equal(validateRecord("comments", comment).ok, true);
+	});
+}
+
 test("voteRecord: rejects unverified dotted subreddit names", () => {
 	const c: RedditChild = {
 		kind: "t3",
@@ -517,11 +526,11 @@ test("voteRecord: rejects unverified dotted subreddit names", () => {
 test("pagePath: builds URL with limit, encodes 'after'", () => {
 	assert.equal(
 		pagePath("/user/u/comments.json", null),
-		"/user/u/comments.json?limit=100",
+		"/user/u/comments.json?raw_json=1&limit=100",
 	);
 	assert.equal(
 		pagePath("/user/u/comments.json", "t3_abc+def"),
-		"/user/u/comments.json?limit=100&after=t3_abc%2Bdef",
+		"/user/u/comments.json?raw_json=1&limit=100&after=t3_abc%2Bdef",
 	);
 });
 

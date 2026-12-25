@@ -6,7 +6,12 @@ source-evidence checks: profile, subscriptions, playlists, playlist_items, likes
 and watch_later. Connector-local adapters implement count/click/readiness using
 evaluate and use bounded local sleeps; no missing facade member is probed.
 
-Record IDs use WebCrypto SHA-256 with the same 24-hex-character IDs as Desktop.
+Record IDs use WebCrypto SHA-256 with the same 24-hex-character IDs as Desktop,
+except in watch_history. There the phone keeps one record per video (its most
+recent watch) and Desktop one per video and watch date, so a person who uses
+both has two records of one watch. Moving the phone to Desktop's IDs needs a way
+to delete the records it already stored: the host protocol only adds records.
+For the same reason the phone never deletes entries that left a list.
 Timing uses the browser/global performance clock. Desktop response correlation,
 history traversal limits, and completeness checks are unchanged.
 

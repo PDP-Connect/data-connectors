@@ -75,6 +75,11 @@ export function payloadOutputPreview(
 	if (typeof output !== "string" && output !== null && output !== undefined) {
 		toPreview = outputText(output) ?? JSON.stringify(output);
 	}
+	// Terminal output has colour codes, whose ESC may not be stored. A U+0000
+	// means the output is not text, so that one stays without a preview.
+	if (typeof toPreview === "string" && !toPreview.includes("\u0000")) {
+		toPreview = stripForbiddenControlChars(toPreview);
+	}
 	const r = safeTextPreview(toPreview, max);
 	return {
 		preview: r.preview,

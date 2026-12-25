@@ -65,6 +65,11 @@ export const pagesSchema = z.object({
 	last_edited_time: isoDateTimeNullable,
 	created_by_id: notionIdSchema.nullable(),
 	last_edited_by_id: notionIdSchema.nullable(),
+	// Plain text of the page's blocks in reading order; null when the
+	// blocks could not be read (never "" for unread — "" is a page read
+	// successfully with no text). No length cap beyond safe-text: page
+	// text is copied in full.
+	body_text: pdppSafeText.nullable(),
 });
 
 /**

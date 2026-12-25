@@ -356,3 +356,92 @@ test("collection_scope.since still composes with the per-channel predicate", () 
 		db.close();
 	}
 });
+
+// ─── Popular reactions ───────────────────────────────────────────────────
+
+function popularRow(ts: string): MessageRow {
+	return {
+		...messageRow("C_IN", ts),
+		DATA: JSON.stringify({
+			reactions: [{ count: 3, name: "wave", users: ["U1"] }],
+			text: "hi",
+			user: "U1",
+		}),
+	};
+}
+
+function reactionDeps(
+	fetchReactions: NonNullable<
+		Parameters<typeof emitMessagesPass>[0]["fetchReactions"]
+	>,
+): ReturnType<typeof scopedDeps> {
+	const scoped = scopedDeps(new Set(["C_IN"]));
+	scoped.deps.fetchReactions = fetchReactions;
+	scoped.deps.requested = new Map([
+		["messages", { name: "messages" }],
+		["reactions", { name: "reactions" }],
+	]);
+	return scoped;
+}
+
+test("a reaction Slack shortened is stored with everyone who gave it", async () => {
+	const asked: string[] = [];
+	const { deps, emitted } = reactionDeps((channelId, ts) => {
+		asked.push(`${channelId}:${ts}`);
+		return Promise.resolve([
+			{ count: 3, name: "wave", users: ["U1", "U2", "U3"] },
+		]);
+	});
+	const result = await emitMessagesPass(
+		deps,
+		[popularRow("1700000000.000100"), messageRow("C_IN", "1700000001.000100")],
+		null,
+	);
+
+	assert.deepEqual(asked, ["C_IN:1700000000.000100"]);
+	assert.deepEqual(
+		emitted.filter((r) => "emoji" in r).map((r) => r.user_id),
+		["U1", "U2", "U3"],
+	);
+	assert.deepEqual(result.reactionCoverage, { considered: 3, covered: 3 });
+	assert.equal(result.allRowsSettled, true);
+});
+
+test("people Slack will not name are reported as missing, once", async () => {
+	const { deps } = reactionDeps(() => Promise.resolve(null));
+	const result = await emitMessagesPass(
+		deps,
+		[popularRow("1700000000.000100")],
+		null,
+	);
+
+	assert.deepEqual(result.reactionCoverage, { considered: 3, covered: 1 });
+	assert.equal(result.allRowsSettled, true);
+});
+
+test("a failed look-up stops further ones, and only those messages are owed", async () => {
+	let calls = 0;
+	const { deps, emitted } = reactionDeps(() => {
+		calls += 1;
+		return Promise.reject(new Error("slack_api_error_ratelimited"));
+	});
+	const owedReactions = new Set<string>();
+	const result = await emitMessagesPass(
+		{ ...deps, owedReactions },
+		[
+			popularRow("1700000000.000100"),
+			messageRow("C_IN", "1700000000.500100"),
+			popularRow("1700000001.000100"),
+		],
+		null,
+	);
+
+	assert.equal(calls, 1);
+	assert.equal(emitted.length, 5, "all messages and both named reactions");
+	assert.deepEqual(result.reactionCoverage, { considered: 6, covered: 2 });
+	assert.deepEqual(
+		[...owedReactions],
+		["C_IN/1700000000.000100", "C_IN/1700000001.000100"],
+	);
+	assert.equal(result.allRowsSettled, true, "the position moves on");
+});

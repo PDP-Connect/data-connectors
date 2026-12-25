@@ -25,9 +25,9 @@
  *     cursor (fingerprint-cursor.ts), the same primitive YNAB/Slack/Gmail
  *     use for full-rescan sources.
  *   - Tombstones are only emitted when the server actually reports a
- *     deletion (sync-collection 404 response, or absence from a full
- *     rescan whose cursor pruning proves the prior id vanished at the
- *     source) — never fabricated.
+ *     deletion: a 404 in a sync-collection response, or a 404 for a contact
+ *     that a full list no longer has and that is then asked for by its href.
+ *     Absence from a list alone never deletes a contact.
  *
  * Auth: APPLE_ID (account email) + APPLE_APP_SPECIFIC_PASSWORD, HTTP Basic.
  * Credentials are never logged; vCard bodies are never logged (PROGRESS
@@ -59,6 +59,8 @@ import {
 	addressbookMultiget,
 	addressbookQueryAll,
 	CardDavStructuralError,
+	type ContactGap,
+	findGoneHrefs,
 	listAddressBooks,
 	syncCollectionReport,
 	type VCardResource,
@@ -200,6 +202,11 @@ function addressBookId(url: string): string {
 
 function contactId(bookUrl: string, href: string): string {
 	return `${addressBookId(bookUrl)}::${href}`;
+}
+
+/** The href that `contactId` put into this id. */
+function contactHref(bookUrl: string, id: string): string {
+	return id.slice(contactId(bookUrl, "").length);
 }
 
 /** Stable id for group membership. Apple group vCards carry a provider UID;
@@ -426,6 +433,34 @@ async function emitAddressBookRecordIfRequested(args: {
 	return true;
 }
 
+/** The saved groups of one book: record id -> href of the group's own vCard,
+ *  or null for a group that exists only as a CATEGORIES word on contacts. */
+type SavedGroups = Record<string, string | null>;
+
+/** Send a delete for each saved group that is gone, and return the others.
+ *  `savedGroups` are the ones that a complete snapshot no longer has. */
+async function deleteGoneGroups(
+	savedGroups: SavedGroups,
+	snapshotHasContacts: boolean,
+	findGone: (hrefs: readonly string[]) => Promise<Set<string>>,
+	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+): Promise<SavedGroups> {
+	const gone = await findGone(
+		Object.values(savedGroups).filter((href) => href !== null),
+	);
+	const kept: SavedGroups = {};
+	for (const [id, href] of Object.entries(savedGroups)) {
+		// A CATEGORIES group is gone when no contact carries the word. An
+		// answer without any contact is no proof of that.
+		if (href === null ? snapshotHasContacts : gone.has(href)) {
+			await emitRecord("contact_groups", { id, deleted: true });
+		} else {
+			kept[id] = href;
+		}
+	}
+	return kept;
+}
+
 async function emitContactGroupsIfRequested(args: {
 	bookUrl: string;
 	boundaryEstablished: boolean;
@@ -435,6 +470,8 @@ async function emitContactGroupsIfRequested(args: {
 		cursor: unknown;
 	}) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	findGone: (hrefs: readonly string[]) => Promise<Set<string>>;
+	newState: Record<string, unknown>;
 	requested: Map<string, unknown>;
 	seenCards: Array<{ card: ParsedVCard; uid: string }>;
 }): Promise<{ emitted: number; anchor: GroupAnchor }> {
@@ -443,6 +480,8 @@ async function emitContactGroupsIfRequested(args: {
 		boundaryEstablished,
 		emit,
 		emitRecord,
+		findGone,
+		newState,
 		requested,
 		seenCards,
 	} = args;
@@ -460,15 +499,43 @@ async function emitContactGroupsIfRequested(args: {
 		return { emitted: 0, anchor };
 	}
 
+	const hrefOfGroup = new Map(
+		groups.map(({ card, uid }) => [
+			groupId(bookUrl, "", card.uid ?? uid),
+			contactHref(bookUrl, uid),
+		]),
+	);
+	const current: SavedGroups = {};
 	let groupsEmitted = 0;
 	for (const group of deriveGroups(bookUrl, seenCards)) {
 		await emitRecord("contact_groups", group);
+		const id = String(group.id);
+		current[id] = hrefOfGroup.get(id) ?? null;
 		groupsEmitted += 1;
 	}
+	const bookKey = addressBookId(bookUrl);
+	const savedBooks =
+		(newState.contact_groups as { groups?: Record<string, SavedGroups> })
+			?.groups ?? {};
+	const unlisted = Object.fromEntries(
+		Object.entries(savedBooks[bookKey] ?? {}).filter(
+			([id]) => !(id in current),
+		),
+	);
+	const kept = await deleteGoneGroups(
+		unlisted,
+		contacts.length > 0,
+		findGone,
+		emitRecord,
+	);
+	newState.contact_groups = {
+		fetched_at: nowIso(),
+		groups: { ...savedBooks, [bookKey]: { ...current, ...kept } },
+	};
 	await emit({
 		type: "STATE",
 		stream: "contact_groups",
-		cursor: { fetched_at: nowIso() },
+		cursor: newState.contact_groups,
 	});
 	return {
 		emitted: groupsEmitted,
@@ -480,8 +547,9 @@ async function emitContactGroupsIfRequested(args: {
  * Fetch and emit vCard bodies for members a sync-collection response
  * enumerated without inlining `address-data` (RFC 6352 §8.7
  * addressbook-multiget). Returns the count of enumerated members whose body
- * the server never handed over, so the caller can keep them in the coverage
- * denominator instead of dropping them.
+ * the server never handed over, plus each such member named as a gap, so
+ * the caller can keep them in the coverage denominator and report them as
+ * retryable instead of dropping them.
  */
 async function hydrateMissingBodies(args: {
 	authHeader: string;
@@ -494,7 +562,7 @@ async function hydrateMissingBodies(args: {
 		extra?: { count?: number; stream?: string; total?: number },
 	) => Promise<void>;
 	trustedOrigins: string[];
-}): Promise<number> {
+}): Promise<{ unfetched: number; gaps: ContactGap[] }> {
 	const {
 		authHeader,
 		bookUrl,
@@ -505,7 +573,7 @@ async function hydrateMissingBodies(args: {
 		trustedOrigins,
 	} = args;
 	if (hrefs.length === 0) {
-		return 0;
+		return { unfetched: 0, gaps: [] };
 	}
 	connectorDiagnostic("apple_contacts", "contact_multiget_fallback", {
 		pending_hrefs: hrefs.length,
@@ -515,7 +583,7 @@ async function hydrateMissingBodies(args: {
 		count: 0,
 		total: hrefs.length,
 	});
-	const fetched = await addressbookMultiget({
+	const { resources: fetched, gaps } = await addressbookMultiget({
 		bookUrl,
 		authHeader,
 		fetchImpl,
@@ -536,7 +604,7 @@ async function hydrateMissingBodies(args: {
 		}
 		unfetched += 1;
 	}
-	return unfetched;
+	return { unfetched, gaps };
 }
 
 async function loadFullGroupSnapshot(args: {
@@ -549,7 +617,7 @@ async function loadFullGroupSnapshot(args: {
 	complete: boolean;
 }> {
 	const { authHeader, bookUrl, fetchImpl, trustedOrigins } = args;
-	const { resources, unreadable } = await addressbookQueryAll({
+	const { resources, unreadable, gaps } = await addressbookQueryAll({
 		bookUrl,
 		authHeader,
 		fetchImpl,
@@ -558,7 +626,7 @@ async function loadFullGroupSnapshot(args: {
 		throw classifyCardDavRequestFailure(err, { retryableByDefault: true });
 	});
 	const cards: Array<{ card: ParsedVCard; uid: string }> = [];
-	let complete = unreadable === 0;
+	let complete = unreadable === 0 && gaps.length === 0;
 	for (const resource of resources) {
 		const [card] = parseVCards(resource.vcardText);
 		if (!card) {
@@ -639,6 +707,10 @@ export async function collectAddressBook(
 	contactsBoundaryEstablished: boolean;
 	contactsConsidered: number;
 	contactsCovered: number;
+	/** Contacts this run enumerated but could not read. The checkpoint already
+	 *  stayed behind them (see safeSyncToken / initialSyncCompleted), so the
+	 *  next sync tries them again. */
+	contactGaps: ContactGap[];
 	covered: boolean;
 	groupAnchor: GroupAnchor;
 	groupsEmitted: number;
@@ -664,19 +736,24 @@ export async function collectAddressBook(
 		state.contacts as Record<
 			string,
 			{
+				forgets_deleted?: boolean;
 				initial_sync_completed?: boolean;
 				sync_token?: string;
 				fingerprints?: Record<string, string>;
 			}
 		>
 	)?.[bookKey];
+	// Earlier versions kept a deleted contact in the position as "already
+	// sent", so it did not return when it was restored. The position does not
+	// say which ones: read the book once in full and send every contact.
+	const sendsAll = priorSync !== undefined && !priorSync.forgets_deleted;
 
 	// See `resolveResumableSyncToken`: a full_refresh run withholds the stored
 	// token so this book re-establishes its enumeration boundary.
 	const priorSyncToken = await resolveResumableSyncToken(
 		collectionMode,
 		priorSync?.sync_token,
-		priorSync?.initial_sync_completed === true,
+		priorSync?.initial_sync_completed === true && !sendsAll,
 		progress,
 	);
 
@@ -735,9 +812,27 @@ export async function collectAddressBook(
 	let contactCount = 0;
 	let resourcesEnumerated = 0;
 	let unparseableResources = 0;
+	const contactGaps: ContactGap[] = [];
+	const listedIds = new Set<string>();
+	const deletedIds = new Set<string>();
+	const deleteContact = async (href: string): Promise<void> => {
+		await emitRecord("contacts", contactTombstone(book.url, href));
+		deletedIds.add(contactId(book.url, href));
+	};
+	const findGone = (hrefs: readonly string[]): Promise<Set<string>> =>
+		findGoneHrefs({
+			bookUrl: book.url,
+			authHeader,
+			fetchImpl,
+			hrefs,
+			trustedOrigins,
+		}).catch((err: unknown) => {
+			throw classifyCardDavRequestFailure(err, { retryableByDefault: true });
+		});
 
 	const emitContactRecord = async (resource: VCardResource): Promise<void> => {
 		resourcesEnumerated += 1;
+		listedIds.add(contactId(book.url, resource.href));
 		const [card] = parseVCards(resource.vcardText);
 		if (!card) {
 			// The server enumerated this resource, but its vCard body didn't parse
@@ -747,6 +842,7 @@ export async function collectAddressBook(
 			// vanishing — see the honest-coverage note on collectAddressBook's
 			// return value below.
 			unparseableResources += 1;
+			contactGaps.push({ href: resource.href, reason: "unparseable_vcard" });
 			return;
 		}
 		const record = contactRecord(book.url, resource, card);
@@ -761,7 +857,7 @@ export async function collectAddressBook(
 		if (
 			!isGroup &&
 			requested.has("contacts") &&
-			entityCursor.shouldEmit(record)
+			(entityCursor.shouldEmit(record) || sendsAll)
 		) {
 			await emitRecord("contacts", record);
 		}
@@ -772,6 +868,12 @@ export async function collectAddressBook(
 	};
 
 	if (supportsSync) {
+		// Members the enumeration itself could not read: delivered siblings
+		// still copy, each gap stays in the denominator and holds the
+		// checkpoint (unparseableResources drives safeSyncToken below).
+		contactGaps.push(...resolvedSyncResult.gaps);
+		resourcesEnumerated += resolvedSyncResult.gaps.length;
+		unparseableResources += resolvedSyncResult.gaps.length;
 		for (const resource of resolvedSyncResult.resources) {
 			await emitContactRecord(resource);
 		}
@@ -781,7 +883,7 @@ export async function collectAddressBook(
 		// bodies explicitly (RFC 6352 §8.7 addressbook-multiget) — treating an
 		// un-inlined member as absent is what made a populated address book
 		// report zero contacts.
-		const unfetched = await hydrateMissingBodies({
+		const { unfetched, gaps: multigetGaps } = await hydrateMissingBodies({
 			authHeader,
 			bookUrl: book.url,
 			emitContactRecord,
@@ -795,9 +897,11 @@ export async function collectAddressBook(
 		// partial, where dropping it would fabricate a complete claim.
 		resourcesEnumerated += unfetched;
 		unparseableResources += unfetched;
+		// Already counted via `unfetched`; named here for the gap report.
+		contactGaps.push(...multigetGaps);
 		for (const deletedHref of resolvedSyncResult.deletedHrefs) {
 			if (requested.has("contacts")) {
-				await emitRecord("contacts", contactTombstone(book.url, deletedHref));
+				await deleteContact(deletedHref);
 			}
 		}
 		connectorDiagnostic("apple_contacts", "address_book_synced", {
@@ -815,7 +919,7 @@ export async function collectAddressBook(
 		// original string-pattern behavior) or one of davRequest's structural
 		// CardDavStructuralError shapes (never retryable — see
 		// classifyCardDavRequestFailure).
-		const { resources, unreadable } = await addressbookQueryAll({
+		const { resources, unreadable, gaps } = await addressbookQueryAll({
 			bookUrl: book.url,
 			authHeader,
 			fetchImpl,
@@ -828,7 +932,8 @@ export async function collectAddressBook(
 		}
 		resourcesEnumerated += unreadable;
 		unparseableResources += unreadable;
-		if (unparseableResources === 0) entityCursor.dropUnseenIds();
+		// Already counted via `unreadable`; named here for the gap report.
+		contactGaps.push(...gaps);
 		connectorDiagnostic("apple_contacts", "address_book_synced", {
 			path: "bounded_full_snapshot",
 			contacts: contactCount,
@@ -838,6 +943,21 @@ export async function collectAddressBook(
 			count: contactCount,
 			total: contactCount,
 		});
+	}
+
+	// A full list says nothing about a contact that it lacks, so the server is
+	// asked for each of them. One that is not confirmed gone stays in the saved
+	// position, and the next full read asks again.
+	if (contactsBoundaryEstablished && requested.has("contacts")) {
+		for (const { href } of contactGaps) {
+			listedIds.add(contactId(book.url, href));
+		}
+		const unlisted = Object.keys(entityCursor.toState())
+			.filter((id) => !(listedIds.has(id) || deletedIds.has(id)))
+			.map((id) => contactHref(book.url, id));
+		for (const href of await findGone(unlisted)) {
+			await deleteContact(href);
+		}
 	}
 
 	let groupCards = seenCards;
@@ -869,6 +989,8 @@ export async function collectAddressBook(
 			boundaryEstablished: groupsBoundaryEstablished,
 			emit,
 			emitRecord,
+			findGone,
+			newState,
 			requested,
 			seenCards: groupCards,
 		});
@@ -903,6 +1025,7 @@ export async function collectAddressBook(
 		(newState.contacts as Record<
 			string,
 			{
+				forgets_deleted?: boolean;
 				initial_sync_completed?: boolean;
 				sync_token?: string;
 				fingerprints?: Record<string, string>;
@@ -913,12 +1036,24 @@ export async function collectAddressBook(
 			? priorSync?.sync_token
 			: resolvedSyncResult.syncToken;
 	contactsState[bookKey] = {
-		fingerprints: entityCursor.toState(),
+		// A deleted contact is forgotten, so that it is sent again if it returns.
+		fingerprints: Object.fromEntries(
+			Object.entries(entityCursor.toState()).filter(
+				([id]) => !deletedIds.has(id),
+			),
+		),
+		forgets_deleted: true,
 		initial_sync_completed: initialSyncCompleted,
 		...(supportsSync && safeSyncToken ? { sync_token: safeSyncToken } : {}),
 	};
 	newState.contacts = contactsState;
-	await emit({ type: "STATE", stream: "contacts", cursor: newState.contacts });
+	if (requested.has("contacts")) {
+		await emit({
+			type: "STATE",
+			stream: "contacts",
+			cursor: newState.contacts,
+		});
+	}
 
 	// `contactsConsidered` counts every resource the server actually
 	// enumerated (resourcesEnumerated), NOT the successfully-parsed subset —
@@ -943,6 +1078,7 @@ export async function collectAddressBook(
 		contactsBoundaryEstablished,
 		contactsConsidered: resourcesEnumerated - groupAnchor.serverGroupVCards,
 		contactsCovered: contactCount,
+		contactGaps,
 		hadUnparseableResource: unparseableResources > 0,
 		covered: bookCovered,
 		groupsEmitted,
@@ -1081,9 +1217,26 @@ if (isMainModule(import.meta.url)) {
 				fingerprints: priorBookState.fingerprints,
 			});
 
+			if (
+				books.length === 0 &&
+				Object.keys({
+					...priorBookState.fingerprints,
+					...(state.contacts as Record<string, unknown> | undefined),
+				}).length > 0
+			) {
+				// There were address books before. An empty list does not prove that
+				// they are gone, so it is not reported as a complete, empty copy.
+				await progress(
+					"Your contacts service listed no address book this time. The contacts you have stay as they are.",
+					{ stream: "address_books" },
+				);
+				return;
+			}
+
 			let considered = 0;
 			let covered = 0;
 			let groupsConsidered = 0;
+			let groupsMissing = 0;
 			let groupsBoundaryEstablished = true;
 			let contactsConsidered = 0;
 			let contactsCovered = 0;
@@ -1097,6 +1250,7 @@ if (isMainModule(import.meta.url)) {
 					contactsConsidered: bookContactsConsidered,
 					contactsCovered: bookContactsCovered,
 					covered: bookCovered,
+					contactGaps,
 					groupAnchor,
 					groupsEmitted,
 					groupsBoundaryEstablished: bookGroupsBoundaryEstablished,
@@ -1118,22 +1272,26 @@ if (isMainModule(import.meta.url)) {
 				if (bookCovered) {
 					covered += 1;
 				}
+				// Not a SKIP_RESULT: for one, DataConnect drops the position of the
+				// whole stream, and a contact can stay unreadable for ever. The
+				// book's own checkpoint already stayed behind it, and the progress
+				// and the coverage below tell how many there are.
+				for (const gap of contactGaps) {
+					connectorDiagnostic("apple_contacts", "contact_unreadable", {
+						gap_reason: gap.reason,
+					});
+				}
 				// The completeness anchor for this book's groups. `short` is the
 				// case the connector was previously blind to: the server enumerated
-				// group vCards that never became records. It is reported as a
-				// SKIP_RESULT here, where the full `emit` is in scope.
+				// group vCards that never became records. For the same reason this
+				// is no SKIP_RESULT.
 				const groupVerdict = groupAnchorVerdict(groupAnchor);
 				if (groupVerdict.status === "short") {
-					await emit({
-						type: "SKIP_RESULT",
+					groupsMissing += groupVerdict.missing;
+					await progress("Some contact groups could not be saved", {
 						stream: "contact_groups",
-						reason: "group_inventory_short",
-						message: "The address book holds groups this run did not record",
-						diagnostics: {
-							considered: groupVerdict.considered,
-							covered: groupVerdict.covered,
-							missing: groupVerdict.missing,
-						},
+						count: groupVerdict.covered,
+						total: groupVerdict.considered,
 					});
 				}
 				// deriveGroups has no drop/filter path: every derived group is
@@ -1210,9 +1368,13 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			if (requested.has("contact_groups") && groupsBoundaryEstablished) {
-				await emit(
-					buildFullScanCoverageMessage("contact_groups", groupsConsidered),
-				);
+				await emit({
+					...buildFullScanCoverageMessage(
+						"contact_groups",
+						groupsConsidered + groupsMissing,
+					),
+					covered: groupsConsidered,
+				});
 			}
 
 			if (requested.has("address_books")) {

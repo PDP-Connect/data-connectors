@@ -42,6 +42,7 @@ test("a profile parse failure still saves all independent streams on the phone p
 	const page = {
 		goto: async (url: string) => {
 			const parsed = new URL(url);
+			parsed.searchParams.delete("hl");
 			current = parsed.pathname + parsed.search;
 			visits.push(current);
 		},

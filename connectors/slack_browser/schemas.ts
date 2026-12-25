@@ -6,11 +6,8 @@
  * browser profile reads.
  *
  * The browser profile emits the same records as the archive profile for the
- * streams it declares. The record schemas below are copies of the archive
- * profile's (connectors/slack/schemas.ts), kept here so this published
- * connector imports nothing from that held connector; archive-parity.test.ts
- * asserts they still accept and reject the same records, and index.test.ts
- * asserts the two manifests carry identical stream contracts.
+ * streams it declares: connectors/slack uses the record schemas below, and
+ * index.test.ts asserts the two manifests carry identical stream contracts.
  *
  * The Web API schemas are deliberately loose: a message, channel or user
  * object keeps every field Slack sent, because the record builders in
@@ -22,6 +19,7 @@
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
 import { z } from "zod";
 import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schema-registry.ts";
+import { SLACK_DISPLAY_TEXT_LIMIT } from "./message-display-text.ts";
 
 // Module-scoped regexes (Biome useTopLevelRegex).
 const SLACK_TS_RE = /^\d{10}\.\d{1,6}$/; // "seconds.micros" format, not ISO
@@ -134,6 +132,10 @@ export const messagesSchema = z.object({
 	subtype: z.string().nullable(), // "bot_message", "channel_join", etc. or null
 	is_tombstone: z.boolean(),
 	text: pdppSafeText.max(10_000_000).nullable(), // Very large messages allowed
+	display_text: pdppSafeText
+		.max(SLACK_DISPLAY_TEXT_LIMIT)
+		.nullable()
+		.optional(),
 	edited_ts: slackTsSchema,
 	edited_by: slackIdSchema,
 	has_files: z.boolean(),
@@ -268,7 +270,6 @@ export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 
 export const validateRecord = makeValidateRecord(SCHEMAS);
 
-
 // ─── Web API answers ────────────────────────────────────────────────────
 
 /** What every Web API method answers with, on top of its own payload. */
@@ -354,6 +355,12 @@ export const historySchema = envelopeSchema.extend({
 	has_more: z.boolean().optional(),
 });
 
+export const reactionsGetSchema = envelopeSchema.extend({
+	message: z
+		.looseObject({ reactions: z.array(z.unknown()).optional() })
+		.optional(),
+});
+
 export const userGroupObjectSchema = z.object({
 	id: z.string(),
 	team_id: z.string().optional(),
@@ -422,6 +429,12 @@ export const searchMessagesSchema = envelopeSchema.extend({
 		.optional(),
 });
 
+const historyContinuationSchema = z.object({
+	latest: z.string(),
+	oldest: z.number(),
+	top: z.string(),
+});
+
 /** The `messages` stream's checkpoint, as this profile writes it. */
 export const messagesCursorSchema = z.object({
 	channel_last_ts: z.record(z.string(), z.string()),
@@ -429,4 +442,47 @@ export const messagesCursorSchema = z.object({
 	format: z.literal(1),
 	/** When the run that wrote this cursor started, in Unix seconds: thread replies before it were looked for. */
 	replies_checked_ts: z.number().optional(),
+	/**
+	 * Conversations whose history a run stopped reading at its page cap, by
+	 * `<team>/<conversation>`: `latest` is the oldest message reached (the next
+	 * run resumes below it), `oldest` the floor of that walk, `top` the newest
+	 * message read. The new-message watermark (channel_last_ts) does not move
+	 * until the conversation is read down to its floor.
+	 */
+	history_continuations: z
+		.record(
+			z.string(),
+			z.union([
+				historyContinuationSchema,
+				// More than one owed interval: a walk narrowed by a grant's until can
+				// leave a part above it and a part below where it stopped.
+				z.array(historyContinuationSchema).min(1),
+			]),
+		)
+		.optional(),
+	/**
+	 * Thread replies still owed: `<team>/<conversation>` to parent ts to the
+	 * last reply read, or to disjoint owed intervals (`after` the last reply
+	 * read, before `latest` when set) when a temporary scope clipped a fetch
+	 * and left the parts outside it owed separately.
+	 */
+	thread_continuations: z
+		.record(
+			z.string(),
+			z.record(
+				z.string(),
+				z.union([
+					z.string(),
+					z
+						.array(
+							z.object({
+								after: z.string(),
+								latest: z.string().optional(),
+							}),
+						)
+						.min(1),
+				]),
+			),
+		)
+		.optional(),
 });

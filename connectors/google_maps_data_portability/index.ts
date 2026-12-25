@@ -8,12 +8,20 @@ import {
 	type CollectContext,
 	createConnectorFailure,
 	emitDetailCoverage,
+	type NormalizeTerminalError,
 	nowIso,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	GoogleOAuthError,
+	type GoogleOAuthFetch,
+	refreshGoogleAccessToken,
+} from "../../packages/polyfill-connectors/src/google-oauth.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
+import {
 	type AccessTypeResult,
+	DataPortabilityApiError,
 	GOOGLE_MAPS_DATA_PORTABILITY_RESOURCE_GROUPS,
 	GoogleDataPortabilityClient,
 	type InitiateArchiveResult,
@@ -45,21 +53,26 @@ interface DataPortabilityClientLike {
 	) => Promise<InitiateArchiveResult>;
 }
 
-interface ArchiveJobRecord extends RecordData {
+interface ArchiveJob {
 	readonly access_type: string | null;
-	readonly archive_job_id: string | null;
+	readonly archive_job_id: string;
 	readonly download_url_count: number;
 	readonly export_time: string | null;
-	readonly id: string;
 	readonly resource_group: string;
-	readonly source: "google_data_portability_api";
 	readonly start_time: string | null;
 	readonly state: string | null;
+}
+
+interface ArchiveJobRecord extends ArchiveJob, RecordData {
+	readonly id: string;
+	readonly source: "google_data_portability_api";
 }
 
 interface GoogleDataPortabilityCollectOptions {
 	readonly clientFactory?: (accessToken: string) => DataPortabilityClientLike;
 	readonly env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+	/** Token endpoint only; the API client has its own. */
+	readonly fetch?: GoogleOAuthFetch;
 }
 
 const TERMINAL_STATES = new Set(["COMPLETE", "FAILED", "CANCELLED"]);
@@ -86,6 +99,52 @@ function requiredAccessToken(
 	}
 	return token;
 }
+
+/**
+ * Google ends an access token after an hour, while an export can take days, so
+ * a run renews it. A connection made before the refresh token was stored has
+ * only its first access token.
+ */
+async function currentAccessToken(
+	env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+	fetchImpl: GoogleOAuthFetch | undefined,
+): Promise<string> {
+	const clientId = cleanString(env.GOOGLE_DATAPORTABILITY_CLIENT_ID);
+	const clientSecret = cleanString(env.GOOGLE_DATAPORTABILITY_CLIENT_SECRET);
+	const refreshToken = cleanString(env.GOOGLE_DATAPORTABILITY_REFRESH_TOKEN);
+	if (!(clientId && clientSecret && refreshToken)) {
+		return requiredAccessToken(env);
+	}
+	try {
+		const { accessToken } = await refreshGoogleAccessToken(
+			{ clientId, clientSecret, refreshToken },
+			fetchImpl ? { fetch: fetchImpl } : {},
+		);
+		return accessToken;
+	} catch (error) {
+		if (
+			error instanceof GoogleOAuthError &&
+			error.bodySnippet.includes("invalid_grant")
+		) {
+			throw new Error("google_dataportability_grant_ended", { cause: error });
+		}
+		throw error;
+	}
+}
+
+export const normalizeTerminalError: NormalizeTerminalError = plainStops(
+	"google_maps_data_portability",
+	[
+		{
+			hint: "refresh_credentials",
+			match:
+				/google_dataportability_grant_ended|google_data_portability_api_error: 401/,
+			retryable: false,
+			sentence:
+				"Google ended this connector's access to your Maps exports, so sign in again.",
+		},
+	],
+);
 
 function selectedResourceGroups(ctx: CollectContext): readonly string[] {
 	const requested = new Set<string>();
@@ -120,7 +179,11 @@ function archiveStreamTimeRange(ctx: CollectContext): {
 }
 
 function stateFromContext(ctx: CollectContext): DataPortabilityState {
-	const state = ctx.state.google_maps_data_portability;
+	// Saved state comes back under the stream it was emitted for.
+	const saved = ctx.state.archive_jobs as
+		| { readonly google_maps_data_portability?: unknown }
+		| undefined;
+	const state = saved?.google_maps_data_portability;
 	return state && typeof state === "object" && !Array.isArray(state)
 		? (state as DataPortabilityState)
 		: {};
@@ -157,27 +220,43 @@ function cursorForResource(
 	return cursor && typeof cursor.archive_job_id === "string" ? cursor : null;
 }
 
-function shouldPollExisting(
-	cursor: ArchiveJobCursor | null,
-): cursor is ArchiveJobCursor {
+function shouldPollExisting(cursor: ArchiveJobCursor | null): boolean {
 	return Boolean(
 		cursor?.archive_job_id && !TERMINAL_STATES.has(cursor.state ?? ""),
 	);
 }
 
-function recordId(resourceGroup: string, archiveJobId: string | null): string {
-	return `${resourceGroup}:${archiveJobId ?? "not_started"}`;
+/** Google closes an export after 14 days; its job can then never be read. */
+function isClosedExport(error: unknown): boolean {
+	return (
+		error instanceof DataPortabilityApiError &&
+		(error.status === 403 || error.status === 404)
+	);
+}
+
+/**
+ * Google repeats an export at most once a day, and not at all under one-time
+ * access. Until then the export already made is still the answer.
+ */
+function isTooSoonToRepeat(error: unknown): boolean {
+	return (
+		error instanceof DataPortabilityApiError &&
+		(error.status === 429 || error.bodySnippet.includes("FAILED_PRECONDITION"))
+	);
+}
+
+function archiveRecord(job: ArchiveJob): ArchiveJobRecord {
+	return {
+		...job,
+		id: `${job.resource_group}:${job.archive_job_id}`,
+		source: "google_data_portability_api",
+	};
 }
 
 function accessTypeForResource(
 	resourceGroup: string,
-	initiated: InitiateArchiveResult | null,
-	oneTime: ReadonlySet<string>,
-	timeBased: ReadonlySet<string>,
+	{ oneTime, timeBased }: ReturnType<typeof mergeAccessType>,
 ): string | null {
-	if (initiated?.accessType) {
-		return initiated.accessType;
-	}
 	if (oneTime.has(resourceGroup)) {
 		return "ACCESS_TYPE_ONE_TIME";
 	}
@@ -190,7 +269,7 @@ function accessTypeForResource(
 function archiveCursorFromRecord(record: ArchiveJobRecord): ArchiveJobCursor {
 	return {
 		access_type: record.access_type,
-		archive_job_id: record.archive_job_id ?? "",
+		archive_job_id: record.archive_job_id,
 		export_time: record.export_time,
 		start_time: record.start_time,
 		state: record.state,
@@ -218,53 +297,59 @@ async function collectResourceGroup({
 	};
 }): Promise<ArchiveJobRecord> {
 	const prior = cursorForResource(state, resourceGroup);
-	let initiated: InitiateArchiveResult | null = null;
-	let archiveJobId = prior?.archive_job_id ?? null;
-	let stateName = prior?.state ?? null;
-	let startTime = prior?.start_time ?? null;
-	let exportTime = prior?.export_time ?? null;
-	let urls: readonly string[] = [];
 	const pollExisting = shouldPollExisting(prior);
-
-	if (!pollExisting) {
-		await ctx.progress("Initiating Google Data Portability archive", {
-			stream: "archive_jobs",
-		});
-		initiated = await client.initiateArchive({
+	if (prior && pollExisting) {
+		try {
+			const polled = await client.getArchiveState(prior.archive_job_id);
+			return archiveRecord({
+				access_type: accessTypeForResource(resourceGroup, accessType),
+				archive_job_id: prior.archive_job_id,
+				download_url_count: polled.urls.length,
+				export_time: polled.exportTime ?? prior.export_time ?? null,
+				resource_group: resourceGroup,
+				start_time: polled.startTime ?? prior.start_time ?? null,
+				state: polled.state,
+			});
+		} catch (error) {
+			if (!isClosedExport(error)) {
+				throw error;
+			}
+		}
+	}
+	await ctx.progress("Initiating Google Data Portability archive", {
+		stream: "archive_jobs",
+	});
+	try {
+		const initiated = await client.initiateArchive({
 			resources: [resourceGroup],
 			...timeRange,
 		});
-		({ archiveJobId } = initiated);
-		stateName = "IN_PROGRESS";
-		// Settled timestamps belong to the previous job, not this new export.
-		startTime = null;
-		exportTime = null;
+		return archiveRecord({
+			access_type:
+				initiated.accessType ??
+				accessTypeForResource(resourceGroup, accessType),
+			archive_job_id: initiated.archiveJobId,
+			download_url_count: 0,
+			// Settled timestamps belong to the previous job, not this new export.
+			export_time: null,
+			resource_group: resourceGroup,
+			start_time: null,
+			state: "IN_PROGRESS",
+		});
+	} catch (error) {
+		if (!(prior && !pollExisting && isTooSoonToRepeat(error))) {
+			throw error;
+		}
+		return archiveRecord({
+			access_type: prior.access_type ?? null,
+			archive_job_id: prior.archive_job_id,
+			download_url_count: prior.url_count ?? 0,
+			export_time: prior.export_time ?? null,
+			resource_group: resourceGroup,
+			start_time: prior.start_time ?? null,
+			state: prior.state ?? null,
+		});
 	}
-
-	if (archiveJobId && pollExisting) {
-		const archiveState = await client.getArchiveState(archiveJobId);
-		stateName = archiveState.state;
-		startTime = archiveState.startTime ?? startTime;
-		exportTime = archiveState.exportTime ?? exportTime;
-		({ urls } = archiveState);
-	}
-
-	return {
-		access_type: accessTypeForResource(
-			resourceGroup,
-			initiated,
-			accessType.oneTime,
-			accessType.timeBased,
-		),
-		archive_job_id: archiveJobId,
-		download_url_count: urls.length,
-		export_time: exportTime,
-		id: recordId(resourceGroup, archiveJobId),
-		resource_group: resourceGroup,
-		source: "google_data_portability_api",
-		start_time: startTime,
-		state: stateName,
-	};
 }
 
 export async function collectGoogleMapsDataPortability(
@@ -278,11 +363,10 @@ export async function collectGoogleMapsDataPortability(
 		return;
 	}
 	const env = options.env ?? process.env;
+	const accessToken = await currentAccessToken(env, options.fetch);
 	const client = options.clientFactory
-		? options.clientFactory(requiredAccessToken(env))
-		: new GoogleDataPortabilityClient({
-				accessToken: requiredAccessToken(env),
-			});
+		? options.clientFactory(accessToken)
+		: new GoogleDataPortabilityClient({ accessToken });
 	const state = stateFromContext(ctx);
 	const checkedAccessType = mergeAccessType(
 		await client.checkAccessType(),
@@ -340,8 +424,8 @@ export async function collectGoogleMapsDataPortability(
 		// terminal cursor must still wait for its record: otherwise a failed
 		// emission could make a retry initiate a different archive.
 		const initiatedJob =
-			Boolean(record.archive_job_id) &&
-			!shouldPollExisting(cursorForResource(state, resourceGroup));
+			record.archive_job_id !==
+			cursorForResource(state, resourceGroup)?.archive_job_id;
 		await (initiatedJob
 			? checkpoint().then(emitRecord)
 			: emitRecord().then(checkpoint));
@@ -384,5 +468,6 @@ if (isMainModule(import.meta.url)) {
 		retryablePattern:
 			/429|5\d\d|timeout|temporar|rate|unavailable|google_data_portability_api_error/i,
 		collect: collectGoogleMapsDataPortability,
+		normalizeTerminalError,
 	});
 }

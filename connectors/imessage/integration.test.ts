@@ -28,7 +28,9 @@ import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connecto
 import {
 	ADJACENT_APPLE_NANOS,
 	appleSecFromUnixMs,
+	attributedBodyOf,
 	buildChatDbFixture,
+	type FixtureMessage,
 } from "./fixtures.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -128,6 +130,15 @@ function skips(
 	);
 }
 
+/** What the run says about messages it could not take over whole. */
+function messageNotices(messages: readonly EmittedMessage[]): string[] {
+	return messages.flatMap((m) =>
+		m.type === "PROGRESS" && /^(?:Skipped|Saved) /.test(m.message ?? "")
+			? [m.message ?? ""]
+			: [],
+	);
+}
+
 function states(
 	messages: readonly EmittedMessage[],
 ): Extract<EmittedMessage, { type: "STATE" }>[] {
@@ -183,6 +194,7 @@ function runImessage(
 	streams: string[],
 	env: Record<string, string> = {},
 	state: Record<string, unknown> = {},
+	since?: string,
 ) {
 	return runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -195,7 +207,12 @@ function runImessage(
 			...env,
 		},
 		start: {
-			scope: { streams: streams.map((name) => ({ name })) },
+			scope: {
+				streams: streams.map((name) => ({
+					name,
+					...(since ? { time_range: { since } } : {}),
+				})),
+			},
 			state,
 			type: "START",
 		},
@@ -334,7 +351,13 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: t0 - 1 } },
+			{
+				messages: {
+					last_apple_date: t0 - 1,
+					last_rowid: "0",
+					read_since: null,
+				},
+			},
 		);
 		const firstMsgs = records(first.messages, "messages");
 		assert.equal(firstMsgs.length, 2);
@@ -342,15 +365,19 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			(s) => s.stream === "messages",
 		);
 		assert.ok(firstState, "expected a messages STATE checkpoint");
-		const cursor = (firstState.cursor as { last_apple_date: string })
-			.last_apple_date;
-		assert.equal(cursor, String(t0 + 120));
+		assert.deepEqual(firstState.cursor, {
+			last_apple_date: String(t0 + 120),
+			last_rowid: "2",
+			last_guid: "MSG-2",
+			undated: 0,
+			read_since: null,
+		});
 
 		const second = await runImessage(
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: t0 } },
+			{ messages: { last_apple_date: t0, last_rowid: "1", read_since: null } },
 		);
 		const secondMsgs = records(second.messages, "messages");
 		// The message at the saved instant is replayed under its stable id so a
@@ -359,6 +386,89 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			secondMsgs.map((r) => r.id),
 			["MSG-1", "MSG-2"],
 		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("after an earlier or removed start date, iMessage reads the older messages once", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-start-date-"));
+	const dbPath = join(dir, "chat.db");
+	const message = (rowid: number, date: string | null) => ({
+		chatId: 1,
+		dateAppleSec: date === null ? 0 : appleSecFromUnixMs(Date.parse(date)),
+		guid: `MSG-${rowid}`,
+		handleRowid: 10,
+		isFromMe: false,
+		rowid,
+		text: "synthetic",
+	});
+	const build = (path: string, dates: Array<string | null>) =>
+		buildChatDbFixture(path, {
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: dates.map((date, index) => message(index + 1, date)),
+		});
+	async function sync(
+		path: string,
+		state: Record<string, unknown>,
+		since?: string,
+	) {
+		const { messages } = await runImessage(
+			path,
+			["messages"],
+			{},
+			state,
+			since,
+		);
+		const saved = states(messages).find((row) => row.stream === "messages");
+		return {
+			ids: records(messages, "messages").map((row) => row.id),
+			said: messages.flatMap((row) =>
+				row.type === "PROGRESS" && row.message.startsWith("Reading everything")
+					? [row.message]
+					: [],
+			),
+			state: saved ? { messages: saved.cursor } : state,
+		};
+	}
+	const dates = ["2024-01-05T13:00:00Z", "2024-06-05T13:00:00Z"];
+	try {
+		build(dbPath, dates);
+		const first = await sync(dbPath, {}, "2024-06-01T00:00:00Z");
+		assert.deepEqual([first.ids, first.said], [["MSG-2"], []]);
+		const second = await sync(dbPath, first.state);
+		assert.deepEqual(second.ids, ["MSG-1", "MSG-2"]);
+		assert.deepEqual(second.said, [
+			"Reading everything again once, because the start date is now earlier",
+		]);
+		const third = await sync(dbPath, second.state);
+		assert.deepEqual([third.ids, third.said], [["MSG-2"], []]);
+
+		// A position of an older version does not say which start date it had. A
+		// message without a usable date does not make the read repeat.
+		const undated = join(dir, "undated.db");
+		build(undated, [...dates, null]);
+		const position = {
+			last_apple_date: String(
+				appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00Z")),
+			),
+			last_rowid: "2",
+		};
+		const upgraded = await sync(undated, { messages: position });
+		assert.deepEqual(upgraded.ids, ["MSG-1", "MSG-2"]);
+		assert.equal(upgraded.said.length, 1);
+		assert.deepEqual(upgraded.state, {
+			messages: {
+				...position,
+				last_rowid: "3",
+				last_guid: "MSG-3",
+				undated: 1,
+				read_since: null,
+			},
+		});
+		const after = await sync(undated, upgraded.state);
+		assert.deepEqual([after.ids, after.said], [["MSG-2"], []]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -398,12 +508,9 @@ test("a zero-date message is counted in the unusable-date skip", async () => {
 			records(result.messages, "messages").map((row) => row.id),
 			["DATED"],
 		);
-		const missing = skips(result.messages).filter(
-			(m) => m.reason === "message_date_unusable",
-		);
-		assert.equal(missing.length, 1);
-		assert.match(missing[0]?.message ?? "", /Skipped 1 message/);
-		assert.ok(states(result.messages).every((s) => s.stream !== "messages"));
+		assert.deepEqual(messageNotices(result.messages), [
+			"Skipped 1 message without a usable date",
+		]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -452,12 +559,9 @@ test("scan progress counts only emitted messages", async () => {
 		);
 		assert.equal(progress.at(-1)?.message, `Imported ${msgs.length} messages`);
 
-		const skip = skips(result.messages).find((s) => s.stream === "messages");
-		assert.ok(skip, "expected a messages SKIP_RESULT for the null-date row");
-		assert.equal(skip?.reason, "message_date_unusable");
-		assert.match(skip?.message ?? "", /Skipped 1 message/);
-
-		assert.ok(states(result.messages).every((s) => s.stream !== "messages"));
+		assert.deepEqual(messageNotices(result.messages), [
+			"Skipped 1 message without a usable date",
+		]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -557,11 +661,6 @@ test("iMessage models group-chat participants without duplicating messages per p
 		]);
 		for (const p of participants) {
 			assert.equal(p.chat_id, "7");
-		}
-
-		// Every participant here is false: none of chat 7's messages carries
-		// is_from_me=1 (see the discriminating test below for the true case).
-		for (const p of participants) {
 			assert.equal(p.is_from_me, false);
 		}
 	} finally {
@@ -569,19 +668,11 @@ test("iMessage models group-chat participants without duplicating messages per p
 	}
 });
 
-test("iMessage participant is_from_me discriminates per handle (message-level is_from_me=1 join)", async () => {
+test("iMessage participants are never the owner, also when the owner wrote to them", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
 	const dbPath = join(dir, "chat.db");
 	const t0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
 	try {
-		// Exercises queryParticipantRows's EXISTS(...) join directly, as
-		// implemented: a participant's is_from_me is true only when at least
-		// one message row in that chat has BOTH handle_id = this participant's
-		// handle AND is_from_me = 1. This is a literal reflection of chat.db's
-		// own message.is_from_me/handle_id columns, not a reinterpretation —
-		// real chat.db data may rarely satisfy this for non-owner handles
-		// (outgoing messages typically carry a null/owner handle_id), which is
-		// exactly why the manifest documents this as best-effort.
 		buildChatDbFixture(dbPath, {
 			chatIds: [7],
 			handles: [
@@ -593,8 +684,7 @@ test("iMessage participant is_from_me discriminates per handle (message-level is
 				{ chatId: 7, handleRowid: 22 },
 			],
 			messages: [
-				// A row whose handle_id + is_from_me=1 combination directly
-				// satisfies the EXISTS(...) predicate for alice.
+				// The owner sent this. handle_id names the person it went to.
 				{
 					chatId: 7,
 					dateAppleSec: t0,
@@ -608,10 +698,73 @@ test("iMessage participant is_from_me discriminates per handle (message-level is
 		});
 
 		const result = await runImessage(dbPath, ["participants"]);
-		const participants = records(result.messages, "participants");
-		const byHandle = new Map(participants.map((p) => [p.handle, p.is_from_me]));
-		assert.equal(byHandle.get("alice@example.com"), true);
-		assert.equal(byHandle.get("carol@example.com"), false);
+		assert.deepEqual(
+			records(result.messages, "participants").map((p) => [
+				p.handle,
+				p.is_from_me,
+			]),
+			[
+				["alice@example.com", false],
+				["carol@example.com", false],
+			],
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage keeps the chat of a message and its attachment after the message goes to Recently Deleted", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	const t0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
+	try {
+		buildChatDbFixture(dbPath, {
+			attachments: [
+				{
+					filename: "~/Library/Messages/Attachments/note.txt",
+					messageRowid: 1,
+					mimeType: "text/plain",
+					rowid: 100,
+				},
+			],
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: [
+				{
+					chatId: 1,
+					dateAppleSec: t0,
+					guid: "MSG-1",
+					handleRowid: 10,
+					hasAttachments: true,
+					isFromMe: false,
+					rowid: 1,
+					text: "see the note",
+				},
+			],
+		});
+		const chats = async () => {
+			const { messages } = await runImessage(dbPath, [
+				"messages",
+				"attachments",
+			]);
+			return ["messages", "attachments"].map((stream) =>
+				records(messages, stream).map((record) => record.chat_id),
+			);
+		};
+		// Older macOS versions have no table for deleted messages.
+		assert.deepEqual(await chats(), [["1"], ["1"]]);
+
+		const db = new DatabaseSync(dbPath);
+		db.exec(`
+			CREATE TABLE chat_recoverable_message_join (
+				chat_id INTEGER, message_id INTEGER, delete_date INTEGER
+			);
+			INSERT INTO chat_recoverable_message_join
+				SELECT chat_id, message_id, 1 FROM chat_message_join;
+			DELETE FROM chat_message_join;
+		`);
+		db.close();
+		assert.deepEqual(await chats(), [["1"], ["1"]]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -1738,7 +1891,7 @@ test("iMessage emits messages without the optional chat join table", async () =>
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: 0 } },
+			{ messages: { last_apple_date: 0, read_since: null } },
 		);
 		assert.deepEqual(
 			records(result.messages, "messages").map((row) => [row.id, row.chat_id]),
@@ -1776,22 +1929,30 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 			})),
 		});
 		const fresh = await runImessage(dbPath, ["messages"]);
-		assert.ok(
-			skips(fresh.messages).some(
-				(row) => row.reason === "message_date_unusable",
-			),
-		);
+		assert.equal(messageNotices(fresh.messages).length, 1);
 		const { messages } = await runImessage(
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: ADJACENT_APPLE_NANOS[0].toString() } },
+			{
+				messages: {
+					last_apple_date: ADJACENT_APPLE_NANOS[0].toString(),
+					last_rowid: "4",
+					read_since: null,
+				},
+			},
 		);
 		assert.deepEqual(
 			records(messages, "messages").map((row) => row.id),
 			["message-0", "message-1", "message-2"],
 		);
-		assert.ok(states(messages).every((row) => row.stream !== "messages"));
+		assert.deepEqual(states(messages).at(-1)?.cursor, {
+			last_apple_date: "800000001",
+			last_rowid: "4",
+			last_guid: "message-3",
+			undated: 1,
+			read_since: null,
+		});
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -1819,18 +1980,245 @@ test("an undated message in two chats is counted once", async () => {
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: saved } },
+			{ messages: { last_apple_date: saved, read_since: null } },
 		);
 		assert.deepEqual(records(result.messages, "messages"), []);
-		const unusable = skips(result.messages).filter(
-			(row) => row.reason === "message_date_unusable",
-		);
-		assert.equal(unusable.length, 1);
-		assert.match(unusable[0]?.message ?? "", /Skipped 1 message/);
-		assert.ok(
-			states(result.messages).every((row) => row.stream !== "messages"),
-		);
+		assert.deepEqual(messageNotices(result.messages), [
+			"Skipped 1 message without a usable date",
+		]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
+});
+
+const DAY_SEC = 86_400;
+const NOON = appleSecFromUnixMs(Date.parse("2026-12-20T12:00:00.000Z"));
+
+function message(
+	rowid: number,
+	guid: string,
+	daysAgo: number,
+	rest: Partial<FixtureMessage> = {},
+): FixtureMessage {
+	return {
+		chatId: 1,
+		dateAppleSec: NOON - daysAgo * DAY_SEC,
+		guid,
+		handleRowid: 10,
+		isFromMe: false,
+		rowid,
+		text: guid,
+		...rest,
+	};
+}
+
+/** Runs the messages stream against a new database with these messages. */
+async function syncMessages(
+	messages: FixtureMessage[],
+	position?: Record<string, unknown>,
+) {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-sync-"));
+	try {
+		const dbPath = join(dir, "chat.db");
+		buildChatDbFixture(dbPath, {
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages,
+		});
+		const run = await runImessage(
+			dbPath,
+			["messages"],
+			{},
+			position ? { messages: position } : {},
+		);
+		assertUserFacingProgress(run.messages);
+		// The local collector stops a run that sends one of these.
+		assert.ok(
+			!run.messages.some(
+				(m) => m.type === "DETAIL_COVERAGE" || m.type === "DETAIL_GAP",
+			),
+			"the local collector refuses detail messages",
+		);
+		return {
+			notices: messageNotices(run.messages),
+			skipped: skips(run.messages),
+			position: states(run.messages)[0]?.cursor as
+				| Record<string, unknown>
+				| undefined,
+			texts: Object.fromEntries(
+				records(run.messages, "messages").map((row) => [row.id, row.text]),
+			),
+		};
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+}
+
+/** The position that DataConnect holds after a run: a skip withholds it. */
+function savedAfter(
+	run: Awaited<ReturnType<typeof syncMessages>>,
+	before?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+	return run.skipped.length === 0 ? run.position : before;
+}
+
+test("a message whose text is only in attributedBody arrives with its text", async () => {
+	const body = attributedBodyOf("See you at 7");
+	const { skipped, texts } = await syncMessages([
+		message(1, "plain", 3),
+		message(2, "null-text", 2, { text: null, attributedBody: body }),
+		message(3, "empty-text", 1, { text: "", attributedBody: body }),
+		message(4, "no-text-at-all", 0, { text: null }),
+	]);
+	assert.deepEqual(texts, {
+		plain: "plain",
+		"null-text": "See you at 7",
+		"empty-text": "See you at 7",
+		"no-text-at-all": null,
+	});
+	assert.deepEqual(skipped, []);
+});
+
+test("a message whose text cannot be read is saved and reported", async () => {
+	const run = await syncMessages([
+		message(1, "broken", 1, {
+			text: null,
+			attributedBody: Buffer.from("not a known format"),
+		}),
+	]);
+	assert.deepEqual(run.texts, { broken: null });
+	assert.deepEqual(run.notices, [
+		"Saved 1 message without its text, because the text could not be read",
+	]);
+});
+
+for (const [name, odd] of [
+	["an undated message", { dateAppleSec: 0 }],
+	[
+		"an unreadable text",
+		{ text: null, attributedBody: Buffer.from("not a known format") },
+	],
+] as const) {
+	test(`${name} does not make every sync read everything again`, async () => {
+		const messages = [
+			message(1, "odd", 50, odd),
+			message(2, "old", 40),
+			message(3, "newest", 0),
+		];
+		const saved = { last_apple_date: String(NOON) };
+		const first = await syncMessages(messages, saved);
+		const second = await syncMessages(messages, savedAfter(first, saved));
+		assert.deepEqual(second.texts, { newest: "newest" });
+		assert.equal(first.notices.length, 1);
+	});
+}
+
+test("messages that arrive late or change later are collected; old known ones are not read again", async () => {
+	const before = [
+		message(1, "old", 40),
+		message(2, "edited", 2),
+		message(3, "newest", 0),
+	];
+	const first = await syncMessages(before);
+	assert.deepEqual(first.position, {
+		last_apple_date: String(NOON),
+		last_guid: "newest",
+		last_rowid: "3",
+		undated: 0,
+		read_since: null,
+	});
+	const second = await syncMessages(
+		[
+			message(1, "old", 40),
+			message(2, "edited", 2, { text: "corrected" }),
+			message(3, "newest", 0),
+			message(4, "late", 30),
+		],
+		first.position,
+	);
+	assert.deepEqual(second.texts, {
+		late: "late",
+		edited: "corrected",
+		newest: "newest",
+	});
+	assert.deepEqual(second.position, {
+		last_apple_date: String(NOON),
+		last_guid: "late",
+		last_rowid: "4",
+		undated: 0,
+		read_since: null,
+	});
+});
+
+test("an undated message arrives when it gets its date; later syncs read little again", async () => {
+	const messages = (late: number) => [
+		message(1, "late", 40, { dateAppleSec: late }),
+		message(2, "old", 30),
+		message(3, "newest", 0),
+	];
+	const first = await syncMessages(messages(0));
+	const second = await syncMessages(messages(0), savedAfter(first));
+	assert.deepEqual(second.texts, { newest: "newest" });
+	const dated = messages(NOON - 40 * DAY_SEC);
+	const third = await syncMessages(dated, savedAfter(second));
+	assert.equal(third.texts.late, "late");
+	const fourth = await syncMessages(dated, savedAfter(third));
+	assert.deepEqual(fourth.texts, { newest: "newest" });
+});
+
+test("another Mac's database is read whole, also when it has more rows", async () => {
+	const first = await syncMessages([
+		message(1, "a", 40),
+		message(2, "newest", 0),
+	]);
+	const moved = [
+		message(1, "never-read", 60),
+		message(2, "a", 40),
+		message(3, "newest", 0),
+	];
+	const second = await syncMessages(moved, savedAfter(first));
+	assert.equal(second.texts["never-read"], "never-read");
+	const third = await syncMessages(moved, savedAfter(second));
+	assert.deepEqual(third.texts, { newest: "newest" });
+});
+
+test("a message dated in the future does not hide later edits", async () => {
+	const messages = (text: string) => [
+		message(1, "edited", 2, { text }),
+		message(2, "newest", 0),
+		message(3, "future", -20 * 365),
+	];
+	const first = await syncMessages(messages("draft"));
+	const second = await syncMessages(messages("corrected"), savedAfter(first));
+	assert.equal(second.texts.edited, "corrected");
+	assert.equal(second.texts.future, "future");
+});
+
+test("a position of an earlier version, or of a larger database, reads everything once", async () => {
+	const messages = [message(1, "old", 40), message(2, "newest", 0)];
+	for (const position of [
+		{ last_apple_date: String(NOON), read_since: null },
+		{ last_apple_date: String(NOON), last_rowid: "900", read_since: null },
+	]) {
+		const run = await syncMessages(messages, position);
+		assert.deepEqual(run.texts, { old: "old", newest: "newest" });
+		assert.equal(run.position?.last_rowid, "2");
+	}
+});
+
+test("a database that cannot be opened names Full Disk Access", async () => {
+	const result = await runConnectorProtocolSubprocess({
+		allowFailedDone: true,
+		cwd: PACKAGE_ROOT,
+		entrypoint: ENTRYPOINT,
+		env: { IMESSAGE_DB_PATH: "/nonexistent/chat.db" },
+		start: {
+			type: "START",
+			scope: { streams: [{ name: "messages" }] },
+			state: {},
+		},
+	});
+	const done = result.messages.findLast((msg) => msg.type === "DONE");
+	assert.ok(done?.type === "DONE");
+	assert.match(done.error?.message ?? "", /Full Disk Access/);
 });

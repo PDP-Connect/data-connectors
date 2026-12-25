@@ -10,7 +10,7 @@
 	},
 	"connector_key": "whatsapp-web",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-	"version": "0.1.24",
+	"version": "0.1.25",
 	"display_name": "WhatsApp (web)",
 	"brand": {
 		"icon": "icon.svg",
@@ -190,7 +190,7 @@
 					},
 					"text": {
 						"type": ["string", "null"],
-						"description": "The message's body for a chat message, or its caption for media."
+						"description": "The message's body for a chat message, or its caption for media. A message with neither has the names of the contacts it shares, its event's name, its place or its title."
 					},
 					"sent_at": {
 						"type": ["string", "null"],

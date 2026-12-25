@@ -34,9 +34,10 @@ export { spotifyMobileCollect, probeSpotifyMobileSession } from "./mobile.ts";
 const API = "https://api.spotify.com/v1";
 const SPOTIFY_WEB_HOME = "https://open.spotify.com/";
 // Only 429 and 5xx are worth a retry. A 4xx (the recently-played 404 Spotify
-// began returning on 6 Nov 2026) fails the same way on every attempt.
+// began returning on 6 Nov 2026) fails the same way on every attempt. A list
+// that changed while its pages were read reads normally on the next sync.
 export const spotifyRetryablePattern =
-	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_profile_attributes_unavailable\b|spotify_session_check_inconclusive\b/i;
+	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_profile_attributes_unavailable\b|spotify_session_check_inconclusive\b|spotify_\w+_(?:total_changed|count_changed|identity_repeated|repeated_identity)\b/i;
 
 /**
  * Streams that read one source surface each. A failure on that surface fails
@@ -1673,6 +1674,48 @@ export const spotifyPageCollector = async (
 				} catch {}
 			}
 		}
+		/**
+		 * `fetch`, repeated after a dropped connection, a 429 or a 5xx: three
+		 * tries in all. The last answer or the last connection error is the
+		 * result. Any other status, a refused sign-in too, is returned at once.
+		 */
+		async function sourceFetch(
+			url: string,
+			request: RequestInit,
+		): Promise<Response> {
+			const maxAttempts = 3;
+			const maxRetryDelayMs = 30_000;
+			for (let attempt = 0; ; attempt += 1) {
+				let retryAfter: string | null = null;
+				try {
+					const resp = await fetch(url, request);
+					const temporary = resp.status === 429 || resp.status >= 500;
+					if (!temporary || attempt === maxAttempts - 1) return resp;
+					retryAfter = resp.headers.get("retry-after");
+				} catch (error) {
+					if (attempt === maxAttempts - 1) throw error;
+				}
+				const retryAfterSeconds =
+					retryAfter === null ? NaN : Number(retryAfter);
+				const retryAfterDate =
+					retryAfter === null ? NaN : Date.parse(retryAfter);
+				const retryAfterMs = Number.isFinite(retryAfterSeconds)
+					? retryAfterSeconds * 1000
+					: retryAfterDate - Date.now();
+				const fallbackDelayMs = 1000 * 2 ** attempt;
+				const delayMs = Math.min(
+					maxRetryDelayMs,
+					Number.isFinite(retryAfterMs) && retryAfterMs >= 0
+						? retryAfterMs
+						: fallbackDelayMs,
+				);
+				await new Promise((resolve) => setTimeout(resolve, delayMs));
+			}
+		}
+		/** Spotify gives 1970-01-01 for a date it does not have. */
+		function knownDate(value: string | null): string | null {
+			return value !== null && Date.parse(value) === 0 ? null : value;
+		}
 		async function gql(
 			operationName: string,
 			variables: Record<string, unknown>,
@@ -1695,44 +1738,21 @@ export const spotifyPageCollector = async (
 					extensions: { persistedQuery: { version: 1, sha256Hash: hash } },
 				}),
 			};
-			const maxAttempts = 3;
-			const maxRetryDelayMs = 30_000;
-			for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-				const resp = await fetch(
-					"https://api-partner.spotify.com/pathfinder/v2/query",
-					request,
-				);
-				if (resp.ok) {
-					const data = await resp.json();
-					if (data.errors)
-						throw new Error(`spotify_graphql_${operationName}_errors`);
-					return data;
-				}
-				const retryable = resp.status === 429 || resp.status >= 500;
-				if (!retryable) {
-					throw new Error(`spotify_graphql_${operationName}_${resp.status}`);
-				}
-				if (attempt === maxAttempts - 1) {
-					throw new Error(`spotify_retryable_status_${resp.status}`);
-				}
-				const retryAfter = resp.headers.get("retry-after");
-				const retryAfterSeconds =
-					retryAfter === null ? NaN : Number(retryAfter);
-				const retryAfterDate =
-					retryAfter === null ? NaN : Date.parse(retryAfter);
-				const retryAfterMs = Number.isFinite(retryAfterSeconds)
-					? retryAfterSeconds * 1000
-					: retryAfterDate - Date.now();
-				const fallbackDelayMs = 1000 * 2 ** attempt;
-				const delayMs = Math.min(
-					maxRetryDelayMs,
-					Number.isFinite(retryAfterMs) && retryAfterMs >= 0
-						? retryAfterMs
-						: fallbackDelayMs,
-				);
-				await new Promise((resolve) => setTimeout(resolve, delayMs));
+			const resp = await sourceFetch(
+				"https://api-partner.spotify.com/pathfinder/v2/query",
+				request,
+			);
+			if (resp.ok) {
+				const data = await resp.json();
+				if (data.errors)
+					throw new Error(`spotify_graphql_${operationName}_errors`);
+				return data;
 			}
-			throw new Error("spotify_retryable_status_unknown");
+			throw new Error(
+				resp.status === 429 || resp.status >= 500
+					? `spotify_retryable_status_${resp.status}`
+					: `spotify_graphql_${operationName}_${resp.status}`,
+			);
 		}
 
 		// Only this lookup is shared; profile enrichment is not needed for recent playback.
@@ -1776,7 +1796,7 @@ export const spotifyPageCollector = async (
 				let enrichment: unknown = null;
 				let enrichmentAvailable = false;
 				try {
-					const enriched = await fetch(
+					const enriched = await sourceFetch(
 						`https://spclient.wg.spotify.com/user-profile-view/v3/profile/${encodeURIComponent(username)}`,
 						{
 							headers: {
@@ -2410,7 +2430,7 @@ export const spotifyPageCollector = async (
 									track_id: trackId,
 									uri: trackUri,
 									position: trackPosition,
-									added_at: addedAtValue,
+									added_at: knownDate(addedAtValue),
 									added_by: addedByName,
 									name: trackName ?? undefined,
 									artist_names: artistNames,
@@ -2733,8 +2753,10 @@ export const spotifyPageCollector = async (
 							album_name: albumName,
 							duration_ms: duration,
 							popularity,
-							added_at: addedAt,
-							isrc,
+							added_at: knownDate(addedAt),
+							// A code that is not an ISRC is no reason to drop the song.
+							isrc:
+								isrc !== null && /^[A-Za-z]{2}[0-9A-Za-z]{3}\d{7}$/.test(isrc) ? isrc : null,
 							uri: trackUri,
 							explicit:
 								contentLabel === null || contentLabel === ""
@@ -2829,7 +2851,7 @@ export const spotifyPageCollector = async (
 					filter: "default,collection-new-episodes",
 					market: "from_token",
 				});
-				const response = await fetch(
+				const response = await sourceFetch(
 					`https://spclient.wg.spotify.com/recently-played/v3/user/${encodeURIComponent(profile.username)}/recently-played?${params}`,
 					{
 						headers: {

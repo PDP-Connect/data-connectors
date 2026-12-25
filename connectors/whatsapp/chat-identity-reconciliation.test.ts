@@ -131,15 +131,15 @@ test("two DISTINCT chats sharing the same participant list stay distinct, not si
 		await writeFile(
 			join(importRoot, "chat-one.txt"),
 			[
-				"[6/5/24, 9:15:22 AM] Alice: Hey Bob, are we still on for the trip?",
-				"[6/5/24, 9:16:00 AM] Bob: Yes! See you at 10.",
+				"[6/15/24, 9:15:22 AM] Alice: Hey Bob, are we still on for the trip?",
+				"[6/15/24, 9:16:00 AM] Bob: Yes! See you at 10.",
 			].join("\n"),
 		);
 		await writeFile(
 			join(importRoot, "chat-two.txt"),
 			[
-				"[1/2/23, 3:05:00 PM] Alice: Bob, did you finish the quarterly report?",
-				"[1/2/23, 3:10:00 PM] Bob: Almost done, sending it tonight.",
+				"[1/20/23, 3:05:00 PM] Alice: Bob, did you finish the quarterly report?",
+				"[1/20/23, 3:10:00 PM] Bob: Almost done, sending it tonight.",
 			].join("\n"),
 		);
 
@@ -203,8 +203,8 @@ test("a genuine re-export of the SAME chat (overlapping content, different filen
 		await writeFile(
 			join(importRootRun1, "WhatsApp Chat with Alice.txt"),
 			[
-				"[6/5/24, 9:15:22 AM] Alice: Hey, are we still on for tomorrow?",
-				"[6/5/24, 9:16:00 AM] Bob: Yes! See you at 10.",
+				"[6/15/24, 9:15:22 AM] Alice: Hey, are we still on for tomorrow?",
+				"[6/15/24, 9:16:00 AM] Bob: Yes! See you at 10.",
 			].join("\n"),
 		);
 		const run1 = await runImport(importRootRun1);
@@ -223,9 +223,9 @@ test("a genuine re-export of the SAME chat (overlapping content, different filen
 		await writeFile(
 			join(importRootRun2, "WhatsApp Chat with Alice (1).txt"),
 			[
-				"[6/5/24, 9:15:22 AM] Alice: Hey, are we still on for tomorrow?",
-				"[6/5/24, 9:16:00 AM] Bob: Yes! See you at 10.",
-				"[6/6/24, 8:00:00 AM] Alice: That was fun yesterday!",
+				"[6/15/24, 9:15:22 AM] Alice: Hey, are we still on for tomorrow?",
+				"[6/15/24, 9:16:00 AM] Bob: Yes! See you at 10.",
+				"[6/16/24, 8:00:00 AM] Alice: That was fun yesterday!",
 			].join("\n"),
 		);
 		const run2 = await runImport(importRootRun2, priorState);
@@ -271,8 +271,8 @@ test("alias-list growth per identityKey is capped, not unbounded (H4)", async ()
 			await writeFile(
 				join(importRoot, "chat.txt"),
 				[
-					`[1/${(i % 12) + 1}/20, 3:0${i % 10}:00 PM] Alice: unique conversation number ${i} about topic ${i}`,
-					`[1/${(i % 12) + 1}/20, 3:1${i % 10}:00 PM] Bob: reply to conversation ${i}`,
+					`[1/${(i % 12) + 13}/20, 3:0${i % 10}:00 PM] Alice: unique conversation number ${i} about topic ${i}`,
+					`[1/${(i % 12) + 13}/20, 3:1${i % 10}:00 PM] Bob: reply to conversation ${i}`,
 				].join("\n"),
 			);
 			const run = await runImport(importRoot, state);
@@ -337,8 +337,8 @@ test("two distinct chats sharing participants, seen across SEPARATE runs (not on
 		await writeFile(
 			join(importRootRun1, "chat-one.txt"),
 			[
-				"[6/5/24, 9:15:22 AM] Alice: Hey Bob, are we still on for the trip?",
-				"[6/5/24, 9:16:00 AM] Bob: Yes! See you at 10.",
+				"[6/15/24, 9:15:22 AM] Alice: Hey Bob, are we still on for the trip?",
+				"[6/15/24, 9:16:00 AM] Bob: Yes! See you at 10.",
 			].join("\n"),
 		);
 		const run1 = await runImport(importRootRun1);
@@ -357,8 +357,8 @@ test("two distinct chats sharing participants, seen across SEPARATE runs (not on
 		await writeFile(
 			join(importRootRun2, "chat-two.txt"),
 			[
-				"[1/2/23, 3:05:00 PM] Alice: Bob, did you finish the quarterly report?",
-				"[1/2/23, 3:10:00 PM] Bob: Almost done, sending it tonight.",
+				"[1/20/23, 3:05:00 PM] Alice: Bob, did you finish the quarterly report?",
+				"[1/20/23, 3:10:00 PM] Bob: Almost done, sending it tonight.",
 			].join("\n"),
 		);
 		const run2 = await runImport(importRootRun2, priorState);
@@ -401,10 +401,10 @@ test("overlap sampling keeps all evidence below the cap and none at zero capacit
 test("an empty higher-priority alias list cannot shadow valid sibling evidence", async () => {
 	const { mintChatId, scanWhatsAppChatIdentity } = await import("./parsers.ts");
 	const lines = [
-		"[6/5/24, 9:15:22 AM] Alice: Hey Bob, are we still on for the trip?",
-		"[6/5/24, 9:16:00 AM] Bob: Yes! See you at 10.",
+		"[6/15/24, 9:15:22 AM] Alice: Hey Bob, are we still on for the trip?",
+		"[6/15/24, 9:16:00 AM] Bob: Yes! See you at 10.",
 	];
-	const summary = scanWhatsAppChatIdentity("chat.txt", lines);
+	const summary = scanWhatsAppChatIdentity("chat.txt", () => lines);
 	// A synthetic canonical alias id, distinct from the provisional id a
 	// first-sight export would mint, so reusing it proves the saved alias
 	// was actually consulted.
@@ -427,7 +427,7 @@ test("an empty higher-priority alias list cannot shadow valid sibling evidence",
 						[summary.identityKey]: [
 							{
 								chat_id: canonicalChatId,
-								fingerprint_sample: summary.messageFingerprintSample,
+								fingerprint_sample: summary.messageSample,
 							},
 						],
 					},

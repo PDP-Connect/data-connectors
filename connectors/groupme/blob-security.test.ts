@@ -402,20 +402,78 @@ describe("GroupMe blob attachment security (production seam)", () => {
 			assert.strictEqual(result, null);
 		});
 
-		it("rejects missing content-length", async () => {
-			(global as any).fetch = async (_url: string) => ({
-				ok: true,
-				status: 200,
-				headers: new Headers({}), // No content-length
-				body: { getReader: () => ({ read: async () => ({ done: true }) }) },
-			});
+		it("accepts a picture without content-length: the reader enforces the byte cap", async () => {
+			(global as any).fetch = async () => new Response("test");
 
 			const result = await fetchAttachmentBlob(
 				"https://i.groupme.com/image.jpg",
 				"test3",
 			);
-			assert.strictEqual(result, null);
+			assert.strictEqual(result?.buffer.toString(), "test");
+			assert.strictEqual(result?.size, 4);
 		});
+
+		const oversized = () =>
+			new ReadableStream({
+				pull(controller) {
+					controller.enqueue(new Uint8Array(10_000_000));
+				},
+			});
+		for (const [label, url, response, reason] of [
+			[
+				"on another host",
+				"https://media.example.com/a.jpg",
+				() => assert.fail("must not be requested"),
+				"attachment_url_invalid",
+			],
+			[
+				"declared over the size limit",
+				"https://i.groupme.com/a.jpg",
+				() => new Response("x", { headers: { "content-length": "60000000" } }),
+				"attachment_too_large",
+			],
+			[
+				"over the size limit without saying so",
+				"https://i.groupme.com/a.jpg",
+				() => new Response(oversized()),
+				"attachment_too_large",
+			],
+		] as const) {
+			it(`a picture ${label} is final, not a failure to try again`, async () => {
+				(global as any).fetch = async () => response();
+				deepStrictEqual(await fetchAttachmentBlobOutcome(url, "final"), {
+					kind: "unavailable",
+					reason,
+				});
+			});
+		}
+
+		for (const [label, fetchStub] of [
+			[
+				"a refused redirect",
+				() => Promise.reject(new TypeError("Failed to fetch: redirect")),
+			],
+			...["5", "4junk", "99999999999999999999"].map(
+				(length) =>
+					[
+						`a wrong content-length (${length})`,
+						async () =>
+							fakeAttachmentResponse(
+								{ "content-length": length },
+								Buffer.from("test"),
+							),
+					] as const,
+			),
+		] as const) {
+			it(`${label} stays worth another try`, async () => {
+				(global as any).fetch = fetchStub;
+				const outcome = await fetchAttachmentBlobOutcome(
+					"https://i.groupme.com/a.jpg",
+					"retry",
+				);
+				strictEqual(outcome.kind, "failed");
+			});
+		}
 
 		it("rejects invalid content-length (non-numeric)", async () => {
 			(global as any).fetch = async (_url: string) => ({

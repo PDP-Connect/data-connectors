@@ -11,6 +11,14 @@ import { collectYoutubeBrowser } from "./index.ts";
 import { collectYoutubeHistoryPageShim } from "./pageshim.ts";
 import { validateRecord } from "./schemas.ts";
 
+/** The fixtures' key for an address: the path and query without the language. */
+function pageKey(url: URL): string {
+	const plain = new URL(url);
+	assert.equal(plain.searchParams.get("hl") ?? "en", "en");
+	plain.searchParams.delete("hl");
+	return `${plain.pathname}${plain.search}`;
+}
+
 test("mobile history navigation failure does not claim it read a prefix", async () => {
 	const emitted: unknown[] = [];
 	const ctx = {
@@ -153,7 +161,7 @@ test("routed browser collection emits seven schema-valid streams without a Takeo
 				});
 				return;
 			}
-			const html = pages[`${url.pathname}${url.search}`];
+			const html = pages[pageKey(url)];
 			await route.fulfill({
 				status: html ? 200 : 404,
 				contentType: "text/html",
@@ -453,10 +461,13 @@ test("current empty lockup playlist index, liked message and subscription data c
 			"/feed/playlists": fixture("playlist-index-builtins-only.html"),
 			"/playlist?list=LL": fixture("liked-videos-empty-tab.html"),
 			"/feed/channels": fixture("subscriptions-four-source-items.html"),
+			"/": '<button id="avatar-btn">Account</button><ytd-active-account-header-renderer><span id="channel-handle">@owner</span></ytd-active-account-header-renderer>',
+			"/@owner":
+				'<link rel="canonical" href="https://www.youtube.com/channel/UCowner"><h1 id="title">Owner</h1>',
 		};
 		await page.route("https://www.youtube.com/**", async (route) => {
 			const url = new URL(route.request().url());
-			const html = pages[`${url.pathname}${url.search}`];
+			const html = pages[pageKey(url)];
 			await route.fulfill({
 				status: html ? 200 : 404,
 				contentType: "text/html",
@@ -504,6 +515,7 @@ test("current empty lockup playlist index, liked message and subscription data c
 				["likes", "youtube_page_data_empty"],
 				["playlist_items", "youtube_page_data_empty"],
 				["playlists", "youtube_page_data_empty"],
+				["subscriptions", undefined],
 			],
 		);
 		assert.equal(subscriptions.length, 4);
@@ -954,7 +966,7 @@ async function collectRouted(
 		const page = await browser.newPage();
 		await page.route("https://www.youtube.com/**", async (route) => {
 			const url = new URL(route.request().url());
-			const html = pages[`${url.pathname}${url.search}`];
+			const html = pages[pageKey(url)];
 			await route.fulfill({
 				status: html ? 200 : 404,
 				contentType: "text/html",

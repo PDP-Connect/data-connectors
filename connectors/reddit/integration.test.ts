@@ -91,8 +91,22 @@ const REDDIT_MANUAL_ACTION_ERROR_CODES = [
 	"reddit_login_unexpected_ui",
 	"reddit_login_submit_missing",
 	"reddit_2fa_cancelled",
-	"reddit_login_post_submit_failed",
 ] as const;
+
+test("a sign-in that Reddit did not finish asks for the username and password, not for a browser", () => {
+	assert.deepEqual(
+		normalizeRedditTerminalError({
+			message: "reddit_login_post_submit_failed",
+			retryable: false,
+		}),
+		{
+			message:
+				"The Reddit sign-in did not finish. Check your Reddit username (not your email address) and password.",
+			recovery_hint: "refresh_credentials",
+			retryable: false,
+		},
+	);
+});
 
 for (const code of REDDIT_MANUAL_ACTION_ERROR_CODES) {
 	test(`normalizeRedditTerminalError classifies exact production code ${code} as manual action`, () => {
@@ -514,8 +528,8 @@ for (const stream of buildStreamTable(USER_PATH, EMITTED_AT)) {
 		);
 		assert.equal(out.truncated, false);
 		assert.deepEqual(calls, [
-			`${stream.endpoint}?limit=100`,
-			`${stream.endpoint}?limit=100&after=${after}`,
+			`${stream.endpoint}?raw_json=1&limit=100`,
+			`${stream.endpoint}?raw_json=1&limit=100&after=${after}`,
 		]);
 	});
 }

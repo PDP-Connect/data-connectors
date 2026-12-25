@@ -105,10 +105,10 @@ export const JellyfinItemSchema = z.object({
 		})
 		.nullable()
 		.optional(),
-	Genres: z.array(z.string()).optional(),
+	Genres: z.array(z.string()).nullable().optional(),
 	PremiereDate: z.string().nullable().optional(),
-	PrimaryImageTag: z.string().nullable().optional(),
-	ProviderIds: z.record(z.string(), z.any()).optional(),
+	ImageTags: z.record(z.string(), z.unknown()).nullable().optional(),
+	ProviderIds: z.record(z.string(), z.any()).nullable().optional(),
 	ProductionYear: z.number().int().nullable().optional(),
 	ParentId: z.string().nullable().optional(),
 	SeriesId: z.string().nullable().optional(),

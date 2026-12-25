@@ -14,10 +14,10 @@
  */
 
 import assert from "node:assert/strict";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { assertUserFacingProgress } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
@@ -29,7 +29,11 @@ import type { EmittedMessage } from "../../packages/polyfill-connectors/src/conn
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { SIGNAL_DEFAULT_STREAMS } from "./collector-definition.ts";
 import { buildSignalExportFixture, setupMockSigtop } from "./fixtures.ts";
-import { runSigtop } from "./index.ts";
+import {
+	DEFAULT_MAX_ATTACHMENT_BYTES,
+	resolveMaxAttachmentBytes,
+	runSigtop,
+} from "./index.ts";
 
 const ENTRYPOINT = connectorEntrypoint("signal");
 
@@ -67,7 +71,6 @@ function runSignal(
 	scriptPath: string,
 	streams: string[],
 	env: Record<string, string> = {},
-	state: Record<string, unknown> = {},
 ) {
 	return runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -77,11 +80,13 @@ function runSignal(
 			PDPP_RS_URL: "",
 			RS_URL: "",
 			SIGTOP_BIN: scriptPath,
+			// A sync deletes what earlier ones left in the temp folder, so a test
+			// must not run in the real one.
+			TMPDIR: dirname(scriptPath),
 			...env,
 		},
 		start: {
 			scope: { streams: streams.map((name) => ({ name })) },
-			state,
 			type: "START",
 		},
 	});
@@ -149,7 +154,7 @@ test("signal reports a failed DONE when check-database fails", async () => {
 	}
 });
 
-test("signal emits messages with a monotonic sent_at cursor", async () => {
+test("signal emits messages and a checkpoint", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-signal-"));
 	try {
 		const t0 = Date.parse("2024-06-05T13:00:00.000Z");
@@ -200,102 +205,10 @@ test("signal emits messages with a monotonic sent_at cursor", async () => {
 		assert.equal(msgs[0]?.sender, SENDER_CONV_ID);
 		assert.equal(msgs[1]?.sender, null);
 
-		const state = states(result.messages).find((s) => s.stream === "messages");
-		assert.ok(state, "expected a messages STATE checkpoint");
-		const cursor = state.cursor as { last_sent_at_ms: number };
-		assert.equal(cursor.last_sent_at_ms, t0 + 60_000);
-	} finally {
-		await rm(dir, { force: true, recursive: true });
-	}
-});
-
-test("signal cursor carries forward: a second run with prior STATE only emits newer messages", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "pdpp-signal-"));
-	try {
-		const t0 = Date.parse("2024-06-05T13:00:00.000Z");
-		const scriptPath = setupMockSigtop(dir, {
-			conversations: [{ id: CONV_A, name: "Alice", type: "private" }],
-			messages: [
-				{
-					body: "first",
-					conversationId: CONV_A,
-					id: "22222222-2222-2222-2222-222222222222",
-					sentAt: t0,
-					sourceServiceId: SENDER,
-					type: "incoming",
-				},
-				{
-					body: "second",
-					conversationId: CONV_A,
-					id: "55555555-5555-5555-5555-555555555555",
-					sentAt: t0 + 120_000,
-					sourceServiceId: SENDER,
-					type: "incoming",
-				},
-			],
-		});
-
-		const first = await runSignal(
-			scriptPath,
-			["messages"],
-			{},
-			{ messages: { last_sent_at_ms: t0 - 1 } },
+		assert.ok(
+			states(result.messages).some((s) => s.stream === "messages"),
+			"expected a messages STATE checkpoint",
 		);
-		assert.equal(records(first.messages, "messages").length, 2);
-
-		const second = await runSignal(
-			scriptPath,
-			["messages"],
-			{},
-			{ messages: { last_sent_at_ms: t0 } },
-		);
-		const secondMsgs = records(second.messages, "messages");
-		assert.equal(secondMsgs.length, 1);
-		assert.equal(secondMsgs[0]?.id, "55555555-5555-5555-5555-555555555555");
-	} finally {
-		await rm(dir, { force: true, recursive: true });
-	}
-});
-
-test("legacy incremental messages cursor does not claim a complete emitted-ID inventory", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "pdpp-signal-legacy-"));
-	try {
-		const t0 = Date.parse("2024-06-05T13:00:00.000Z");
-		const scriptPath = setupMockSigtop(dir, {
-			messages: [
-				{
-					body: "old",
-					conversationId: CONV_A,
-					id: "22222222-2222-2222-2222-222222222222",
-					sentAt: t0,
-				},
-				{
-					body: "new",
-					conversationId: CONV_A,
-					id: "55555555-5555-5555-5555-555555555555",
-					sentAt: t0 + 2_000,
-				},
-			],
-		});
-		const first = await runSignal(
-			scriptPath,
-			["messages"],
-			{},
-			{ messages: { last_sent_at_ms: t0 + 1_000 } },
-		);
-		const cursor = states(first.messages).find(
-			(message) => message.stream === "messages",
-		)?.cursor;
-		assert.ok(cursor);
-		const next = await runSignal(
-			scriptPath,
-			["messages"],
-			{},
-			{ messages: cursor },
-		);
-		const reasons = skips(next.messages).map((message) => message.reason);
-		assert.ok(reasons.includes("backfill_check_unproven_legacy_cursor"));
-		assert.ok(!reasons.includes("source_rows_below_watermark_unreachable"));
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -328,9 +241,16 @@ test("signal skips a message with no usable sent_at/received_at_ms deterministic
 		assert.equal(msgs.length, 1);
 		assert.equal(msgs[0]?.id, "55555555-5555-5555-5555-555555555555");
 
-		const skip = skips(result.messages).find((s) => s.stream === "messages");
-		assert.ok(skip, "expected a messages SKIP_RESULT for the null-date row");
-		assert.equal(skip?.reason, "message_date_unusable");
+		// Said in words: a skip would keep the position from being saved, and the
+		// local collector ends the run on a coverage report with a shortfall.
+		assert.deepEqual(skips(result.messages), []);
+		assert.ok(!result.messages.some((m) => m.type === "DETAIL_COVERAGE"));
+		assert.ok(
+			result.messages.some(
+				(m) =>
+					m.type === "PROGRESS" && /^Only 1 of 2 messages /.test(m.message),
+			),
+		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -410,7 +330,7 @@ test("signal emits conversations as a full resnapshot with null member_count", a
 	}
 });
 
-test("message watermark is not offered before combined reaction delivery settles", async () => {
+test("message checkpoint is not offered before combined reaction delivery settles", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-signal-"));
 	try {
 		const t0 = Date.parse("2024-06-05T13:00:00.000Z");
@@ -471,14 +391,7 @@ test("signal derives reactions when only the reactions stream is requested (mess
 			],
 		});
 
-		const result = await runSignal(
-			scriptPath,
-			["reactions"],
-			{},
-			{
-				messages: { last_sent_at_ms: t0 + 1_000 },
-			},
-		);
+		const result = await runSignal(scriptPath, ["reactions"]);
 		assert.ok(
 			states(result.messages).every((message) => message.stream !== "messages"),
 		);
@@ -520,7 +433,12 @@ test("signal hydrates an exported attachment and joins metadata from message_att
 			},
 			{
 				attachments: [
-					{ bytes, conversationDir: "Alice", filename: "IMG_0001.jpg" },
+					{
+						bytes,
+						conversationDir: "Alice",
+						filename: "IMG_0001.jpg",
+						sentAt: t0,
+					},
 				],
 			},
 		);
@@ -535,7 +453,7 @@ test("signal hydrates an exported attachment and joins metadata from message_att
 		assert.equal(a?.message_id, messageId);
 		assert.equal(a?.size_bytes, bytes.byteLength);
 		assert.match(String(a?.content_sha256), /^[0-9a-f]{64}$/);
-		// id is a sha256 of the local export path, never the raw path itself.
+		// The id is a digest, never a local path.
 		assert.match(String(a?.id), /^[0-9a-f]{64}$/);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
@@ -781,6 +699,41 @@ test("signal reports once per run that attachment bytes were not uploaded when t
 			"token value leaked into the protocol stream",
 		);
 	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("signal requires a positive whole-byte attachment limit override", () => {
+	assert.equal(
+		resolveMaxAttachmentBytes({ PDPP_SIGNAL_MAX_ATTACHMENT_BYTES: "4096" }),
+		4096,
+	);
+	for (const value of ["0", "-1", "1.5", "4096bytes"]) {
+		assert.equal(
+			resolveMaxAttachmentBytes({ PDPP_SIGNAL_MAX_ATTACHMENT_BYTES: value }),
+			DEFAULT_MAX_ATTACHMENT_BYTES,
+		);
+	}
+});
+
+test("a sigtop call that takes too long has ended before it is reported", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "signal-timeout-"));
+	const previous = process.env.SIGTOP_BIN;
+	try {
+		const pidFile = join(dir, "pid");
+		const script = join(dir, "slow-sigtop");
+		writeFileSync(script, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 60\n`);
+		chmodSync(script, 0o755);
+		process.env.SIGTOP_BIN = script;
+		await assert.rejects(
+			runSigtop(["export-database"], { timeoutMs: 3000 }),
+			/sigtop_timeout/,
+		);
+		const pid = Number(readFileSync(pidFile, "utf8"));
+		assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+	} finally {
+		if (previous === undefined) delete process.env.SIGTOP_BIN;
+		else process.env.SIGTOP_BIN = previous;
 		await rm(dir, { force: true, recursive: true });
 	}
 });

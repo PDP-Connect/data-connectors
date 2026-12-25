@@ -183,6 +183,8 @@ export interface RolloutPayload {
 	id?: string;
 	/** What a custom tool call was given, as free text. */
 	input?: string;
+	/** In a tool call, the turn that made it. A copied call keeps its turn. */
+	internal_chat_message_metadata_passthrough?: { turn_id?: string } | null;
 	model_provider?: string;
 	name?: string;
 	originator?: string;
