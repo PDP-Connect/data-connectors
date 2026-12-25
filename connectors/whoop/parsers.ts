@@ -2,16 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { bootstrapResponseSchema, cyclesResponseSchema } from "./schemas.ts";
+import { bootstrapResponseSchema } from "./schemas.ts";
 import type { WhoopBootstrap, WhoopCycleRecord } from "./types.ts";
 
 // A range still in progress may arrive with no end, as ['2026-07-10',).
 // No captured WHOOP response shows one yet.
 const RANGE_RE = /^\['([^']+)',(?:'([^']+)')?\)$/;
-
-export function parseCyclesResponse(value: unknown): WhoopCycleRecord[] {
-	return cyclesResponseSchema.parse(value);
-}
 
 export function parseBootstrapResponse(value: unknown): WhoopBootstrap {
 	return bootstrapResponseSchema.parse(value);
@@ -120,8 +116,8 @@ function hasWorkoutId(id: string | null | undefined): id is string {
 
 export function workoutRecords(source: WhoopCycleRecord): RecordData[] {
 	// A workout without an activity_id cannot be given a stable record id, so it
-	// is left out here and counted by unidentifiedWorkoutCount; the rest of the
-	// cycle's records are still valid.
+	// is left out here and counted by the caller; the rest of the cycle's records
+	// are still valid.
 	return (source.workouts ?? []).flatMap((workout) => {
 		if (!hasWorkoutId(workout.activity_id)) {
 			return [];
@@ -141,10 +137,4 @@ export function workoutRecords(source: WhoopCycleRecord): RecordData[] {
 			},
 		];
 	});
-}
-
-export function unidentifiedWorkoutCount(source: WhoopCycleRecord): number {
-	return (source.workouts ?? []).filter(
-		(workout) => !hasWorkoutId(workout.activity_id),
-	).length;
 }

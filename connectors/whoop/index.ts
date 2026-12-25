@@ -14,6 +14,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	bodyRecord,
 	cycleRecord,
@@ -58,6 +59,7 @@ interface CollectWhoopArgs {
 	collectionMode?: BrowserCollectContext["collectionMode"];
 	emit: (message: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	fetchPath: WhoopFetch;
 	now: Date;
 	requested: ReadonlySet<string>;
@@ -603,6 +605,7 @@ async function emitCounted(
 		counts.malformed += 1;
 		return;
 	}
+	if (args.isRecordSelected?.(stream, data) === false) return;
 	await args.emitRecord(stream, data);
 	counts.ids.add(data.id);
 }
@@ -668,10 +671,7 @@ function projectAggregate(
 	return records;
 }
 
-export async function collectWhoop(run: CollectWhoopArgs): Promise<void> {
-	// The saved positions still come with a full refresh, which reads without them.
-	const args =
-		run.collectionMode === "full_refresh" ? { ...run, state: {} } : run;
+export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 	let bootstrap: WhoopBootstrap;
 	try {
 		bootstrap = await fetchBootstrap(args.fetchPath);
@@ -728,8 +728,10 @@ export async function collectWhoop(run: CollectWhoopArgs): Promise<void> {
 	);
 	if (!streams.length) return;
 	const now = args.now.getTime();
+	// The saved positions still come with a full refresh, which reads without them.
+	const state = args.collectionMode === "full_refresh" ? {} : args.state;
 	const plans = streams.map((stream) =>
-		historyPlan(bootstrap, args.state, stream, now),
+		historyPlan(bootstrap, state, stream, now),
 	);
 	const warmed = new Set<AggregateStream>();
 	let turn = 0;
@@ -823,28 +825,43 @@ export async function collectWhoop(run: CollectWhoopArgs): Promise<void> {
 					}
 				: { through: args.now.toISOString() },
 		});
-		if (unreadable) {
-			await skipCoverage(
-				args,
+		const read = counts.ids.size;
+		if (unreadable || incompleteRecord) {
+			await args.emit({
+				type: "SKIP_RESULT",
 				stream,
-				"whoop_history_unreadable",
-				"A WHOOP history window could not be read, so this stream will be retried.",
-			);
-		} else if (incompleteRecord) {
-			await skipCoverage(
-				args,
-				stream,
-				"whoop_record_unreadable",
-				counts.malformed && !counts.unknown
-					? `${counts.malformed} WHOOP ${stream === "workouts" ? (counts.malformed === 1 ? "workout" : "workouts") : counts.malformed === 1 ? "record" : "records"} could not be read and will be retried.`
-					: "Some WHOOP records could not be read and will be retried.",
-			);
+				reason: unreadable
+					? "whoop_history_unreadable"
+					: "whoop_record_unreadable",
+				message: unreadable
+					? "A WHOOP history window could not be read, so this stream will be retried."
+					: counts.malformed && !counts.unknown
+						? `${counts.malformed} WHOOP ${stream === "workouts" ? (counts.malformed === 1 ? "workout" : "workouts") : counts.malformed === 1 ? "record" : "records"} could not be read and will be retried.`
+						: "Some WHOOP records could not be read and will be retried.",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				// The position above still lists these windows. Without this, the
+				// app would drop it and never read them.
+				continuation: {
+					boundary: "whoop_history",
+					considered: read + Math.max(1, counts.malformed),
+					covered: read,
+					owner: "runtime",
+					remaining: true,
+					slice_start: 0,
+					slice_end: read,
+				},
+			});
 		} else if (needsMore) {
-			await skipCoverage(
-				args,
-				stream,
-				"whoop_history_budget",
-				"More WHOOP history remains and will be copied on the next sync.",
+			await args.emit(
+				moreToCome({
+					stream,
+					reason: "whoop_history_deferred",
+					message:
+						"More WHOOP history remains and will be copied on the next sync.",
+					boundary: "whoop_history",
+					positionSaved: true,
+					read,
+				}),
 			);
 		}
 	}
@@ -883,6 +900,9 @@ if (isMainModule(import.meta.url)) {
 				collectionMode: ctx.collectionMode,
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
+				...(ctx.isRecordSelected
+					? { isRecordSelected: ctx.isRecordSelected }
+					: {}),
 				fetchPath: rereadAfterNavigation(makeWhoopPageFetch(ctx.page)),
 				now: new Date(ctx.emittedAt),
 				requested: new Set(ctx.requested.keys()),

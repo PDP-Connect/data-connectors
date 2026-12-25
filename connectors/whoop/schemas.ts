@@ -69,14 +69,6 @@ function pendingOrScored<Shape extends z.ZodRawShape>(
 export const sourceRecoverySchema = pendingOrScored(scoredRecoverySchema);
 export const sourceSleepSchema = pendingOrScored(scoredSleepSchema);
 
-const sourceSleepsSchema = z
-	.array(sourceSleepSchema)
-	.transform((sleeps) =>
-		sleeps.filter(
-			(sleep): sleep is NonNullable<typeof sleep> => sleep !== null,
-		),
-	);
-
 export const sourceWorkoutSchema = z.object({
 	activity_id: z.string().nullish(),
 	during: z.string().nullish(),
@@ -86,29 +78,6 @@ export const sourceWorkoutSchema = z.object({
 	average_heart_rate: z.number().nullish(),
 	max_heart_rate: z.number().nullish(),
 });
-
-export const cyclesResponseSchema = z
-	.union([
-		z.array(
-			z.object({
-				cycle: sourceCycleSchema,
-				recovery: sourceRecoverySchema.nullish(),
-				sleeps: sourceSleepsSchema,
-				workouts: z.array(sourceWorkoutSchema).optional(),
-			}),
-		),
-		z.object({
-			records: z.array(
-				z.object({
-					cycle: sourceCycleSchema,
-					recovery: sourceRecoverySchema.nullish(),
-					sleeps: sourceSleepsSchema,
-					workouts: z.array(sourceWorkoutSchema).optional(),
-				}),
-			),
-		}),
-	])
-	.transform((value) => (Array.isArray(value) ? value : value.records));
 
 const profileSourceSchema = z.object({
 	user_id: z.number().int(),
