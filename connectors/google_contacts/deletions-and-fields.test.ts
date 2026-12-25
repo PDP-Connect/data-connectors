@@ -5,8 +5,8 @@
  * What is left in the store after a sync, for deleted contacts and labels and
  * for the birthday, events, web addresses and chat names of a contact. `Store`
  * follows DataConnect's ingest rules: a record replaces the row with its key,
- * only an explicit delete removes a row, and a record or delete outside the
- * time limit ends the run.
+ * only an explicit delete removes a row, and a record outside the time limit
+ * ends the run.
  */
 
 import assert from "node:assert/strict";
@@ -40,6 +40,15 @@ const person = (id: string, updateTime = IN_2026, extra = {}): ApiPerson => ({
 	...extra,
 });
 
+const builtInLabel = {
+	resourceName: "contactGroups/myContacts",
+	groupType: "SYSTEM_CONTACT_GROUP",
+};
+const label = (id: string) => ({
+	resourceName: `contactGroups/${id}`,
+	groupType: "USER_CONTACT_GROUP",
+});
+
 /** Google's documented reason, on a status its reference does not name. */
 const EXPIRED = {
 	error: {
@@ -62,7 +71,7 @@ const EXPIRED = {
  */
 class FakeGoogle {
 	log: ApiPerson[] = [];
-	groups: unknown[] = [{ resourceName: "contactGroups/myContacts" }];
+	groups: unknown[] = [builtInLabel];
 	pageSize = 1000;
 	reads: string[] = [];
 	expiredAnswer: (() => Response) | null = null;
@@ -128,6 +137,7 @@ class Store {
 			if (message.type === "STATE") saved[message.stream] = message.cursor;
 			if (message.type !== "RECORD") return Promise.resolve();
 			if (
+				message.op !== "delete" &&
 				message.stream === "people" &&
 				time_range &&
 				isOutsideTimeRange(time_range, message.data.updated)
@@ -288,29 +298,69 @@ test("an answer without the end of the list deletes nothing", async () => {
 	assert.deepEqual(store.ids(), ["a"]);
 });
 
+for (const [name, listing] of [
+	["an empty complete list", () => []],
+	["the list of another account", () => [person("x"), person("y")]],
+] as const) {
+	test(`${name} deletes no contact, also in later full reads`, async () => {
+		const store = new Store();
+		store.google.log.push(person("a"), person("b"));
+		await store.sync();
+		const others = listing();
+		store.google.log = [...others];
+		store.google.expiredAnswer = () => new Response("", { status: 410 });
+		for (let run = 0; run < 3; run += 1) {
+			await store.sync();
+			assert.deepEqual(store.google.reads, ["changes", "full"]);
+			assert.deepEqual(
+				store.ids(),
+				["a", "b", ...others.map((p) => p.resourceName.slice(7))],
+				`run ${run}`,
+			);
+		}
+	});
+}
+
+test("the labels of another account delete none of the labels stored before", async () => {
+	const store = new Store();
+	store.google.groups = [builtInLabel, label("climbing"), label("family")];
+	await store.sync();
+	store.google.groups = [builtInLabel, label("work")];
+	for (let run = 0; run < 2; run += 1) {
+		await store.sync();
+		assert.deepEqual(store.ids("contactGroups/"), [
+			"climbing",
+			"family",
+			"myContacts",
+			"work",
+		]);
+	}
+});
+
 test("a removed label is deleted, and an empty list of labels deletes none", async () => {
 	const store = new Store();
-	const mine = { resourceName: "contactGroups/myContacts" };
-	store.google.groups = [mine, { resourceName: "contactGroups/climbing" }];
+	const all = ["climbing", "family", "myContacts"];
+	store.google.groups = [builtInLabel, label("climbing"), label("family")];
 	await store.sync();
-	assert.deepEqual(store.ids("contactGroups/"), ["climbing", "myContacts"]);
+	assert.deepEqual(store.ids("contactGroups/"), all);
 
 	store.google.groups = [];
 	await store.sync();
-	assert.deepEqual(store.ids("contactGroups/"), ["climbing", "myContacts"]);
+	assert.deepEqual(store.ids("contactGroups/"), all);
 
-	store.google.groups = [mine];
+	store.google.groups = [builtInLabel, label("climbing"), label("family")];
 	await store.sync();
-	assert.deepEqual(store.ids("contactGroups/"), ["myContacts"]);
+	store.google.groups = [builtInLabel, label("family")];
+	await store.sync();
+	assert.deepEqual(store.ids("contactGroups/"), ["family", "myContacts"]);
 	assert.deepEqual(store.deletes, ["contactGroups/climbing"]);
 });
 
 test("a label Google sends without its name does not count as removed", async () => {
 	const store = new Store();
-	const mine = { resourceName: "contactGroups/myContacts" };
-	store.google.groups = [mine, { resourceName: "contactGroups/climbing" }];
+	store.google.groups = [builtInLabel, label("climbing")];
 	await store.sync();
-	store.google.groups = [mine, { name: "Climbing" }];
+	store.google.groups = [builtInLabel, { name: "Climbing" }];
 	await store.sync();
 	assert.deepEqual(store.ids("contactGroups/"), ["climbing", "myContacts"]);
 });
