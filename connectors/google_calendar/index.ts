@@ -62,6 +62,7 @@ import {
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_calendarPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
@@ -473,42 +474,16 @@ async function syncWidenedCalendarEvents(
 	});
 }
 
-async function persistCalendarEventsResult(args: {
-	readonly ctx: CollectContext;
+function saveCalendarPosition(args: {
 	readonly calendarId: string;
 	readonly cursor: FingerprintCursor;
-	readonly maxPages: number;
 	readonly nextEventsState: Record<string, EventsCalendarState>;
 	readonly result: EventsSyncResult;
 	readonly syncedSince: string | undefined;
-}): Promise<boolean> {
-	const {
-		ctx,
-		calendarId,
-		cursor,
-		maxPages,
-		nextEventsState,
-		result,
-		syncedSince,
-	} = args;
+}): void {
+	const { calendarId, cursor, nextEventsState, result, syncedSince } = args;
 	if (result.fullResync) {
 		cursor.dropUnseenIds();
-	}
-	if (result.truncated) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "events",
-			reason: "older_pages_deferred_page_budget",
-			// The ceiling reported here is the one actually enforced, not the
-			// module default — otherwise a lowered cap would disclose a limit the
-			// walk never applied.
-			message: `Google Calendar ${calendarId}: stopped at the ${String(maxPages)}-page limit with more events listed`,
-			diagnostics: {
-				calendar_id: calendarId,
-				page_limit: maxPages,
-				unread_pages: 1,
-			},
-		});
 	}
 	nextEventsState[calendarId] = {
 		...(result.nextSyncToken ? { sync_token: result.nextSyncToken } : {}),
@@ -516,7 +491,6 @@ async function persistCalendarEventsResult(args: {
 		...(syncedSince ? { synced_since: syncedSince } : {}),
 		fingerprints: cursor.toState(),
 	};
-	return !result.truncated;
 }
 
 /** Structural shape the connector needs from a Calendar client — lets tests
@@ -653,6 +627,8 @@ export async function collectGoogleCalendar(
 	};
 	const requiredCalendarIds = calendars.map((c) => c.id);
 	const coveredCalendarIds: string[] = [];
+	// Calendars that stopped at the page limit with their next page saved.
+	const pausedCalendarIds: string[] = [];
 	let refusedEvents = false;
 	let rateLimitedEvents = false;
 	let hasEventsCheckpoint = false;
@@ -714,25 +690,42 @@ export async function collectGoogleCalendar(
 		// A syncToken response is a PARTIAL delta (only changed/deleted events
 		// surface), so pruning is only valid on the full-resync path — the same
 		// rule Gmail/YNAB apply to their own delta vs. full-scan cursors.
-		if (
-			await persistCalendarEventsResult({
-				ctx,
-				calendarId: entry.id,
-				cursor: eventsCursor,
-				maxPages: maxPagesPerCalendar,
-				nextEventsState,
-				result,
-				// A widened sync cut off while still reading changes has not started
-				// its full listing, so the next sync must still see the old limit.
-				syncedSince:
-					widened && result.truncated && result.nextSyncToken
-						? priorCalendarState?.synced_since
-						: since,
-			})
-		) {
-			coveredCalendarIds.push(entry.id);
-		}
+		saveCalendarPosition({
+			calendarId: entry.id,
+			cursor: eventsCursor,
+			nextEventsState,
+			result,
+			// A widened sync cut off while still reading changes has not started
+			// its full listing, so the next sync must still see the old limit.
+			syncedSince:
+				widened && result.truncated && result.nextSyncToken
+					? priorCalendarState?.synced_since
+					: since,
+		});
+		(result.truncated ? pausedCalendarIds : coveredCalendarIds).push(entry.id);
 		hasEventsCheckpoint = true;
+	}
+
+	// One message for the stream. A refused or rate-limited calendar still sends
+	// its own plain skip below, and DataConnect then saves no position for any
+	// calendar of this run.
+	const readCalendars = coveredCalendarIds.length + pausedCalendarIds.length;
+	if (pausedCalendarIds.length > 0) {
+		await ctx.emit(
+			moreToCome({
+				stream: "events",
+				reason: "page_budget_deferred",
+				message:
+					"Part of your calendar history is not copied yet, and the rest will come on the next syncs.",
+				boundary: "calendars",
+				positionSaved: true,
+				read: readCalendars,
+				diagnostics: {
+					calendar_ids: pausedCalendarIds,
+					page_limit: maxPagesPerCalendar,
+				},
+			}),
+		);
 	}
 
 	if (refusedEvents) {
@@ -765,13 +758,18 @@ export async function collectGoogleCalendar(
 	// A skipped calendar leaves events incomplete rather than looking
 	// complete: coverage is declared with the calendars actually read, and
 	// the skipped calendar keeps its prior position for the next run.
+	// A paused calendar counts as covered, because this run read its part, and
+	// the message above says that it has more. It is not a required key:
+	// DataConnect saves no position while a required key is not hydrated.
 	await emitDetailCoverage(ctx, {
 		stream: "events",
 		stateStream: "events",
-		requiredKeys: requiredCalendarIds,
+		requiredKeys: requiredCalendarIds.filter(
+			(id) => !pausedCalendarIds.includes(id),
+		),
 		hydratedKeys: coveredCalendarIds,
 		considered: requiredCalendarIds.length,
-		covered: coveredCalendarIds.length,
+		covered: readCalendars,
 	});
 }
 

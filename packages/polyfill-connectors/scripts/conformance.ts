@@ -54,6 +54,7 @@ import {
 	packageRoot as PACKAGE_ROOT,
 	repoRoot,
 } from "../src/connector-paths.ts";
+import { scanConnectorForReasonEmissions } from "../src/reason-emission-scan.ts";
 import {
 	computeDeclarationDigest,
 	computeSourceDigest,
@@ -62,6 +63,7 @@ import { checkSubmissionBehavior } from "../src/submission-pilot/check.ts";
 import {
 	checkCoverageProof,
 	checkEvidence,
+	checkMoreToCome,
 	checkSemantics,
 	checkSharedHelpers,
 	checkVersion,
@@ -412,6 +414,14 @@ function readinessStepsOrThrow(connector: string): Step[] {
 		checkCoverageProof(connector, manifest, source, registry),
 		...(version ? [version] : []),
 		checkSharedHelpers(source, manifest),
+		checkMoreToCome(
+			scanConnectorForReasonEmissions(dir).deferredWithoutContinuation.map(
+				(found) => ({
+					...found,
+					file: relative(dir, found.file),
+				}),
+			),
+		),
 		checkSemantics(manifest),
 	];
 }
