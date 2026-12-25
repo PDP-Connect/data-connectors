@@ -1134,6 +1134,8 @@ interface RunDeps {
 	unread: string[];
 	/** Chats Character.AI answered 404 for: proven not to exist. */
 	absent: string[];
+	/** Chats, listed or not, of which this run stored nothing because a read failed. */
+	withheld: number;
 }
 
 /**
@@ -1181,6 +1183,7 @@ async function processChat(
 		if (scope.wantMessages) {
 			await recordGap(ctx, chat.chat_id, outcome, deps);
 		}
+		deps.withheld += 1;
 		return { status: "withheld", recordInScope, recordEmitted: false };
 	}
 	const { turns } = outcome;
@@ -1265,6 +1268,7 @@ async function processChatByDetail(
 		connectorDiagnostic("character_ai", "chat_detail_unread", {
 			class: detail.errorClass,
 		});
+		deps.withheld += 1;
 		return { status: "withheld", recordInScope: true, recordEmitted: false };
 	}
 	return processChat(ctx, detail.chat, deps);
@@ -1315,6 +1319,28 @@ function messagesNarrowed(scope: RunScope): boolean {
 	);
 }
 
+/**
+ * On a full read the desktop app removes what is stored in every stream that no
+ * skip names, so a stream of which something was not read is named then. It is
+ * not retryable, so it holds back no checkpoint: the gaps say what to read again.
+ */
+async function keepStored(
+	ctx: BrowserCollectContext,
+	stream: "chats" | "messages",
+): Promise<void> {
+	if (ctx.collectionMode !== "full_refresh") {
+		return;
+	}
+	await ctx.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "chats_not_fully_read",
+		message:
+			"Some Character.AI chats could not be read completely, so what was stored before stays.",
+		recovery_hint: { action: "not_retriable", retryable: false },
+	});
+}
+
 async function finishMessages(
 	ctx: BrowserCollectContext,
 	requiredKeys: string[],
@@ -1345,6 +1371,9 @@ async function finishMessages(
 		considered: requiredKeys.length,
 		covered: tally.hydratedKeys.length,
 	});
+	if (tally.gapKeys.length > 0 || deps.withheld > 0) {
+		await keepStored(ctx, "messages");
+	}
 	if (tally.gapKeys.length > 0) {
 		await ctx.progress(
 			`${String(tally.gapKeys.length)} Character.AI chat(s) could not be read completely; they will be read again next time`,
@@ -1473,6 +1502,9 @@ async function finishRun(
 		considered: inventory.considered,
 		covered: inventory.covered,
 	});
+	if (inventory.covered < inventory.considered || deps.withheld > 0) {
+		await keepStored(ctx, "chats");
+	}
 	if (inventory.covered < inventory.considered) {
 		await ctx.progress(
 			`${String(inventory.considered - inventory.covered)} Character.AI chat(s) could not be read this run and were left as previously stored`,
@@ -1557,6 +1589,7 @@ export async function collectCharacterAi(
 		tally: { gapKeys: [], hydratedKeys: [], turnsRead: 0 },
 		unread: [],
 		absent: [],
+		withheld: 0,
 	};
 	if (ctx.recoveryOnly === true) {
 		if (scope.wantMessages) {

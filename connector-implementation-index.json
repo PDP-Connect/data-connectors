@@ -4175,7 +4175,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.22",
+				"version": "0.1.23",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4409,6 +4409,7 @@
 				],
 				"reason_display_messages": {
 					"stream_collection_failed": "Character.AI could not be read completely this time. Nothing already saved was lost.",
+					"chats_not_fully_read": "Some Character.AI chats could not be read completely, so what was already stored was kept.",
 					"scope_not_supported": "Character.AI messages can only be imported together with your chats. Select both to import your messages.",
 					"character_ai_auth_failed": "Your Character.AI session has ended. Sign in to Character.AI again to continue.",
 					"character_ai_challenge": "Character.AI is asking for a human check. Complete it in the browser, then sync again.",

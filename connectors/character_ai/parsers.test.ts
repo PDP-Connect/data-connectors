@@ -253,6 +253,7 @@ function harness(
 	options: {
 		streams?: string[];
 		detailGaps?: unknown[];
+		fullRead?: boolean;
 		recoveryOnly?: boolean;
 		/** Pages the runtime answers DETAIL_GAPS_PAGE_REQUEST with, in order; then empty. */
 		gapPages?: unknown[][];
@@ -300,6 +301,7 @@ function harness(
 		page,
 		state: {},
 		detailGaps: options.detailGaps ?? [],
+		collectionMode: options.fullRead ? "full_refresh" : "incremental",
 		recoveryOnly: options.recoveryOnly === true,
 		requested,
 		emit: async (message: EmittedMessage) => {
@@ -1456,6 +1458,72 @@ test("a chat list row with no usable id fails both streams without a checkpoint;
 	);
 	assert.equal(ofType(h.messages, "STATE").length, 0);
 	assert.equal(ofType(h.messages, "DETAIL_COVERAGE").length, 0);
+});
+
+/** What the desktop app has after a run: a full read starts every stream again that no skip names. */
+function storedAfter(
+	before: ReadonlyMap<string, ReadonlySet<string>>,
+	h: Harness,
+): Map<string, Set<string>> {
+	const kept = new Set(
+		ofType(h.messages, "SKIP_RESULT").map((skip) => skip.stream),
+	);
+	const after = new Map(
+		["chats", "messages"].map((stream) => [
+			stream,
+			new Set(kept.has(stream) ? before.get(stream) : []),
+		]),
+	);
+	for (const { stream, data } of h.records) {
+		after.get(stream)?.add(String(data.id));
+	}
+	return after;
+}
+
+test("a full read keeps the stored chats and messages it could not read", async () => {
+	const [, second] = CHAT_IDS;
+	assert.ok(second);
+	const whole = harness(fakePage(defaultRoute(), []), { fullRead: true });
+	await collectCharacterAi(whole.ctx);
+	assert.equal(ofType(whole.messages, "SKIP_RESULT").length, 0);
+	const stored = storedAfter(new Map(), whole);
+	assert.deepEqual(
+		[stored.get("chats")?.size, stored.get("messages")?.size],
+		[3, 9],
+	);
+	const badRow = fixture("get-neo-chats-recent.json") as {
+		chats: Array<Record<string, unknown>>;
+	};
+	assert.ok(badRow.chats[1]);
+	badRow.chats[1].state = "not an enum";
+	const broken: Array<[string, Record<string, Route>]> = [
+		[
+			"its turns cannot be read",
+			{ [second]: () => json({ turns: "nope", meta: {} }) },
+		],
+		[
+			"one turn cannot be stored",
+			{ [second]: turnsWithCandidate(second, { model_type: "not an enum" }) },
+		],
+		[
+			"neither its row nor its own endpoint can be read",
+			{
+				chats: () => json(badRow),
+				[`chat:${second}`]: () => json({ chat: "nope" }),
+			},
+		],
+	];
+	for (const [what, routes] of broken) {
+		const h = harness(fakePage(defaultRoute(routes), []), { fullRead: true });
+		await collectCharacterAi(h.ctx);
+		assert.deepEqual(storedAfter(stored, h), stored, what);
+		assert.deepEqual(h.failures, [], what);
+		assert.equal(ofType(h.messages, "STATE").length, 1, what);
+		// An ordinary run removes nothing, so it needs no notice.
+		const ordinary = harness(fakePage(defaultRoute(routes), []));
+		await collectCharacterAi(ordinary.ctx);
+		assert.equal(ofType(ordinary.messages, "SKIP_RESULT").length, 0, what);
+	}
 });
 
 test("a page of turns that cannot be parsed is a gap for that chat, not a failed run", async () => {
