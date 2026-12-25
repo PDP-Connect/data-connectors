@@ -854,6 +854,10 @@ async function emitPhotos(
 	const idsWithDetails = new Set<string>();
 	const currentIds = new Set<string>();
 	const mismatchedFormerDates = new Set<string>();
+	// Old ids of files that have no details file, so the old record has none of
+	// its own that could get lost.
+	const formerWithoutDetails = new Set<string>();
+	const formerWithDetails = new Set<string>();
 	let refusedPhotos = 0;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
@@ -886,6 +890,10 @@ async function emitPhotos(
 			const [eventTime, by] = replacing[former.id] ?? [former.event_time, []];
 			if (eventTime !== former.event_time) mismatchedFormerDates.add(former.id);
 			replacing[former.id] = [eventTime, [...new Set([...by, record.id])]];
+			(result.hasDetails || result.detailsDamaged
+				? formerWithDetails
+				: formerWithoutDetails
+			).add(former.id);
 		}
 		// A record that breaks a limit is refused, so its details aren't stored.
 		const valid = validateRecord(stream, { ...record }).ok;
@@ -936,7 +944,11 @@ async function emitPhotos(
 			// A refused record is not sent: the runtime's notice would cost this
 			// stream its STATE. The next run reads the whole archive again.
 			if (valid) {
-				await replacements.emitRecord({ ...record });
+				// Without its bytes this copy must not replace one that has them.
+				await replacements.emitRecord(
+					{ ...record },
+					{ incomplete: retryableUpload },
+				);
 				if (detailsAccepted) storedWithDetails.add(record.id);
 				if (fits && record.hydration_status === "hydrated" && record.blob_ref)
 					recoveredUploadIds.add(record.id);
@@ -975,8 +987,13 @@ async function emitPhotos(
 	// after a readable inventory, and only after all new emissions.
 	if (unreadableFiles === 0 && missingTimeCount === 0) {
 		for (const [id, [event_time, by]] of Object.entries(replacing)) {
+			// The old record may hold details that this archive does not have.
+			const losesDetails =
+				!(formerWithoutDetails.has(id) && !formerWithDetails.has(id)) &&
+				!by.every((next) => storedWithDetails.has(next));
 			if (
 				!mismatchedFormerDates.has(id) &&
+				!losesDetails &&
 				(await replacements.replace({ deleted: true, event_time, id }, by))
 			)
 				delete replacing[id];

@@ -1358,6 +1358,50 @@ for (const limit of ["shape", "ids", "dates", "poorer-copy"] as const) {
 	});
 }
 
+test("a photo without its details file does not take the place of an older record", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-no-details-"));
+	try {
+		// An album folder holds only the picture. The older record is from an
+		// archive that also held the details file, and still waits.
+		const dir = join(root, "Photos", "Fictional album");
+		await mkdir(dir, { recursive: true });
+		const file = join(dir, "fictional.jpg");
+		await writeFile(file, TINY_JPEG_A);
+		const oldTime = "2024-01-01T00:00:00.000Z";
+		const old = "a".repeat(24);
+		const id = createHash("sha256")
+			.update(`photo|${createHash("sha256").update(TINY_JPEG_A).digest("hex")}`)
+			.digest("hex")
+			.slice(0, 24);
+		const before = new Map([
+			[old, { id: old, description: "fictional details" }],
+		]);
+		const waiting = { photos: { replacing: { [old]: [oldTime, [id]] } } };
+		const album = await runTakeoutImportWithFiles(root, ["photos"], {}, waiting);
+		const held = hostStore(album.messages, before);
+		assert.deepEqual([...held.keys()], [old, id]);
+		assert.deepEqual(savedByServer(album.messages)?.replacing, {
+			[old]: [oldTime, [id]],
+		});
+
+		await writeFile(
+			`${file}.json`,
+			JSON.stringify({
+				description: "fictional details",
+				photoTakenTime: { timestamp: String(Date.parse(oldTime) / 1000) },
+			}),
+		);
+		const full = await runTakeoutImportWithFiles(root, ["photos"], {}, {
+			photos: savedByServer(album.messages),
+		});
+		const end = hostStore(full.messages, held);
+		assert.deepEqual([...end.keys()], [id]);
+		assert.equal(end.get(id)?.description, "fictional details");
+	} finally {
+		await rm(root, { force: true, recursive: true });
+	}
+});
+
 test("an older id that still names a current richer photo is not removed", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-shared-old-"));
 	try {
