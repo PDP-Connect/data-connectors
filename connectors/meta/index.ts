@@ -110,6 +110,8 @@
  *     it (see ads-source.ts), and rows the dialog did not show are read from
  *     that list. A categories dialog with no list that says "No categories to
  *     show" is an empty section.
+ *   v0.4.59 — ads: a click the page was not ready for is made again, and the
+ *     failed step says whether the tab, the link or the dialog was missing.
  *   v0.4.53 — post_likes liker_ordinal is a decimal string, as the
  *     primary-key string rule requires; the value is unchanged.
  *   v0.4.32 — scrape legacy targeting categories before advertiser pagination
@@ -217,6 +219,9 @@ type AdsSurface = (typeof ADS_REQUIRED_SURFACES)[number];
 type AdsSurfaceStep =
 	| "navigation_failed"
 	| "control_not_found"
+	| "tab_not_opened"
+	| "link_not_found"
+	| "dialog_not_opened"
 	| "destination_list_not_found"
 	| "page_script_failed"
 	| "reached_empty"
@@ -1997,17 +2002,32 @@ async function openAllAdTopics(page: Page, label: string): Promise<boolean> {
 	if (!label || !(await safeGoto(page, `${ACCOUNTS_CENTER_ORIGIN}/ads/ad_topics/`))) return false;
 	const button = page.locator('[role="dialog"] [role="button"], [role="dialog"] button')
 		.filter({ hasText: label }).first();
+	let requested = false;
+	let settled = false;
+	const onRequest = (request: Request): void => { requested ||= /\/graphql(?:[/?]|$)/.test(request.url()); };
+	// A button that is still there and asked the server for nothing lost its click.
+	const clickAgain = async (): Promise<void> => {
+		await politeDelay(ADS_RECLICK_LINK_MS);
+		if (settled || requested || !(await button.isVisible())) return;
+		await button.click({ timeout: ADS_RECLICK_LINK_MS });
+		return clickAgain();
+	};
 	try {
-		await Promise.all([
-			page.waitForResponse(async (response) =>
-				/\/graphql(?:[/?]|$)/.test(response.url()) &&
-				readAdsSourceList("ad_topics", adsPayloadsOf(await response.text().catch(() => ""))) !== null,
-			{ timeout: ADS_DIALOG_TIMEOUT_MS }),
-			button.click({ timeout: ADS_DIALOG_TIMEOUT_MS }),
-		]);
+		const answer = page.waitForResponse(async (response) =>
+			/\/graphql(?:[/?]|$)/.test(response.url()) &&
+			readAdsSourceList("ad_topics", adsPayloadsOf(await response.text().catch(() => ""))) !== null,
+		{ timeout: ADS_DIALOG_TIMEOUT_MS }).finally(() => { settled = true; });
+		const click = button.waitFor({ timeout: ADS_DIALOG_TIMEOUT_MS }).then(() => {
+			page.on("request", onRequest);
+			return button.click({ timeout: ADS_DIALOG_TIMEOUT_MS });
+		});
+		void click.then(clickAgain).catch((): undefined => undefined);
+		await Promise.all([answer, click]);
 		return true;
 	} catch {
 		return false;
+	} finally {
+		page.off("request", onRequest);
 	}
 }
 
@@ -2073,6 +2093,99 @@ async function waitForAdsList(page: Page): Promise<boolean> {
 		Boolean(document.querySelector('[role="dialog"] [role="list"]')),
 	);
 	return shellReady;
+}
+
+// The Ads page shows its controls before its scripts handle them, and a click
+// made in that time is lost: a first click on "Manage info" can open nothing
+// while a second one half a second later works. The helpers below click again,
+// but only a control that opens a tab or a list, and never once that tab or a
+// dialog is open.
+const ADS_RECLICK_TAB_MS = 500;
+const ADS_RECLICK_LINK_MS = 1_000;
+const ADS_CLICK_POLL_MS = 100;
+const ADS_OPEN_TIMEOUT_MS = 8_000;
+const ADS_LEGACY_ADVERTISERS_SELECTOR =
+	'[role="button"][aria-label*="advertiser" i], button[aria-label*="advertiser" i]';
+const ADS_PANEL_LINK_SELECTOR =
+	'[role="tabpanel"] a, [role="tabpanel"] [role="link"], [role="tabpanel"] button, [role="tabpanel"] [role="button"]';
+let adsClickSequence = 0;
+
+/** Open the "Manage info" tab and wait for the link that opens a section.
+ * Returns null, or the step that failed. */
+async function openManageInfoTab(page: Page, linkText: string): Promise<AdsSurfaceStep | null> {
+	const args = {
+		linkSelector: ADS_PANEL_LINK_SELECTOR, linkText,
+		reclickMs: ADS_RECLICK_TAB_MS, token: `tab-${++adsClickSequence}`,
+	};
+	const ready = await page.waitForFunction((args) => {
+		const doc = document as Document & { __pdppAdsTab?: { at: number; token: string } };
+		const tab = Array.from(document.querySelectorAll('[role="tab"]')).find((candidate) =>
+			(candidate.textContent ?? "").includes("Manage info")) as HTMLElement | undefined;
+		// Destructured, so that the bundler adds no name helper the page lacks.
+		const [hasLink] = [(): boolean => Array.from(document.querySelectorAll(args.linkSelector))
+			.some((link) => (link.textContent ?? "").includes(args.linkText))] as const;
+		const last = doc.__pdppAdsTab?.token === args.token ? doc.__pdppAdsTab.at : null;
+		const selected = tab?.getAttribute("aria-selected") === "true";
+		if ((selected || last !== null) && hasLink()) return true;
+		if (!tab || selected || (last !== null && Date.now() - last < args.reclickMs)) return false;
+		doc.__pdppAdsTab = { at: Date.now(), token: args.token };
+		tab.click();
+		return hasLink();
+	}, args, { polling: ADS_CLICK_POLL_MS, timeout: ADS_OPEN_TIMEOUT_MS })
+		.then(() => true, () => false);
+	if (ready) return null;
+	const opened = await page.evaluate(() =>
+		Array.from(document.querySelectorAll('[role="tab"]')).some((candidate) =>
+			(candidate.textContent ?? "").includes("Manage info") && candidate.getAttribute("aria-selected") !== "false"),
+	).catch(() => true);
+	return opened ? "link_not_found" : "tab_not_opened";
+}
+
+/** Click the control that opens a section and wait for the list in its dialog.
+ * Returns null, or the step that failed. */
+async function openAdsListDialog(
+	page: Page, selector: string, text: string, notFound: AdsSurfaceStep,
+): Promise<AdsSurfaceStep | null> {
+	const args = { reclickMs: ADS_RECLICK_LINK_MS, selector, text, token: `dialog-${++adsClickSequence}` };
+	type Opening = { at: number; before: Element[]; token: string; url: string };
+	const ready = await page.waitForFunction((args) => {
+		const doc = document as Document & { __pdppAdsDialog?: Opening };
+		const [hasList] = [(): boolean => Boolean(document.querySelector('[role="dialog"] [role="list"]'))] as const;
+		const dialogs = Array.from(document.querySelectorAll('[role="dialog"]'));
+		const opening = doc.__pdppAdsDialog?.token === args.token ? doc.__pdppAdsDialog : null;
+		if (opening && hasList()) return true;
+		const control = Array.from(document.querySelectorAll(args.selector))
+			.find((candidate) => (candidate.textContent ?? "").includes(args.text)) as HTMLElement | undefined;
+		if (!control) return false;
+		if (opening) {
+			if (Date.now() - opening.at < args.reclickMs || document.URL !== opening.url) return false;
+			if (document.querySelector('[role="progressbar"], [aria-busy="true"]')) return false;
+			if (dialogs.some((dialog) => {
+				const rect = dialog.getBoundingClientRect();
+				return !opening.before.includes(dialog) || (rect.width > 0 && rect.height > 0);
+			})) return false;
+			// A label that only mentions advertisers may be another control.
+			if (!args.text && !/^advertisers\b/i.test(control.getAttribute("aria-label") ?? "")) return false;
+		}
+		doc.__pdppAdsDialog = {
+			at: Date.now(), before: opening?.before ?? dialogs, token: args.token, url: document.URL,
+		};
+		control.click();
+		return hasList();
+	}, args, { polling: ADS_CLICK_POLL_MS, timeout: ADS_OPEN_TIMEOUT_MS })
+		.then(() => true, () => false);
+	if (ready) return null;
+	// Desktop's browser runs evaluate and waitForFunction in separate script
+	// worlds, so this reads the page itself and not the marker set above.
+	const outcome = await page.evaluate((args) => {
+		if (!Array.from(document.querySelectorAll(args.selector))
+			.some((control) => (control.textContent ?? "").includes(args.text))) return "no_control";
+		return Array.from(document.querySelectorAll('[role="dialog"]')).some((dialog) => {
+			const rect = dialog.getBoundingClientRect();
+			return rect.width > 0 && rect.height > 0;
+		}) ? "opened" : "closed";
+	}, args).catch(() => "opened");
+	return outcome === "no_control" ? notFound : outcome === "closed" ? "dialog_not_opened" : "destination_list_not_found";
 }
 
 /** Wait for a DOM condition that identifies the intended Accounts Center
@@ -2153,31 +2266,13 @@ export async function scrapeAdvertisers(
 		return scrapeAdvertisersFromManageInfo(page, clock);
 	}
 
-	const clicked = await page.evaluate(() => {
-		const btn = document.querySelector(
-			'[role="button"][aria-label*="advertiser" i], button[aria-label*="advertiser" i]',
-		) as HTMLElement | null;
-		if (btn) {
-			btn.click();
-			return true;
-		}
-		return false;
-	});
-	if (!clicked) {
-		return {
-			items: [],
-			reached: false,
-			step: "control_not_found",
-			surface: "advertisers",
-		};
-	}
-	const listReady = await waitForAdsList(page);
-	if (!listReady) {
+	const failedStep = await openAdsListDialog(page, ADS_LEGACY_ADVERTISERS_SELECTOR, "", "control_not_found");
+	if (failedStep) {
 		await closeDialog(page);
 		return {
 			items: [],
 			reached: false,
-			step: "destination_list_not_found",
+			step: failedStep,
 			surface: "advertisers",
 		};
 	}
@@ -2192,6 +2287,7 @@ const AD_TOPICS_TRAVERSAL_UI_RE = new RegExp(`${NON_TOPIC_RE.source}|${ADS_SEE_M
 const ADS_MAX_EXPANSIONS = 50;
 const ADS_TRAVERSAL_SETTLE_MS = 2_500;
 const ADS_EXPANSION_WAIT_MS = 10_000;
+const ADS_RECLICK_EXPANSION_MS = 2_000;
 
 type AdsTraversalRow = { description: string | null; name: string };
 type AdsTraversalState = {
@@ -2339,7 +2435,7 @@ function inspectDialogExpansion(args: {
 
 let adsTraversalSequence = 0;
 async function expandAdsDialog(
- page: Page, label: string, clock: AdsSettleClock, uiOnly?: RegExp,
+ page: Page, label: string, clock: AdsSettleClock, uiOnly?: RegExp, servedOpen = false,
 ): Promise<{ attempted: boolean; coversDialog: boolean; exhausted: boolean; failed: boolean; token: string; rows: AdsTraversalRow[] }> {
  const token = `meta-ads-${++adsTraversalSequence}`;
  let rows: AdsTraversalRow[] = [];
@@ -2391,8 +2487,18 @@ async function expandAdsDialog(
   fetchPage: async () => {
    const before = await sample(true);
    if (!before.clicked) { failed ||= before.failed || clickedOnce || initial.visible; return false; }
+   // A dialog that came with the page can show its control before the page
+   // handles clicks. Only the first click can be lost that way.
+   const deadline = clock.now() + ADS_EXPANSION_WAIT_MS;
+   const mayBeLost = servedOpen && !clickedOnce;
    clickedOnce = true;
-   const after = await waitForGrowth(before.rows, clock.now() + ADS_EXPANSION_WAIT_MS);
+   const grow = async (): Promise<Awaited<ReturnType<typeof sample>>> => {
+    const after = await waitForGrowth(before.rows, mayBeLost ? Math.min(deadline, clock.now() + ADS_RECLICK_EXPANSION_MS) : deadline);
+    if (after.failed || JSON.stringify(after.rows) !== JSON.stringify(before.rows) || clock.now() >= deadline) return after;
+    if (after.visible && !after.loading) await sample(true);
+    return grow();
+   };
+   const after = await grow();
    const keys = after.rows.map(row => JSON.stringify(row));
    if (after.failed || after.loading || after.rows.length <= before.rows.length ||
     !before.rows.every(row => keys.includes(JSON.stringify(row)))) {
@@ -2412,9 +2518,10 @@ async function expandAdsDialog(
 async function scrapeExpandedAdsNames(
 	page: Page, emptyMessage: string, uiOnly: RegExp, clock: AdsSettleClock,
 	extra: Partial<Parameters<typeof classifyAdsDialogInPage>[0]> = {},
+	servedOpen = false,
 ): Promise<{ items: string[]; reached: boolean; step: AdsSurfaceStep | null }> {
 	try {
-		const traversal = await expandAdsDialog(page, "See more", clock, uiOnly);
+		const traversal = await expandAdsDialog(page, "See more", clock, uiOnly, servedOpen);
 		const result = await scrapeDialogListItems(page, emptyMessage, uiOnly, clock, {
 			...extra, traversalToken: traversal.token,
 			...(traversal.exhausted ? { expansionExhausted: "list" as const } : {}),
@@ -2447,39 +2554,14 @@ async function scrapeAdvertisersFromManageInfo(
 		step,
 		surface: "advertisers",
 	});
-	const clickedTab = await page.evaluate(() => {
-		const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(
-			(candidate) => (candidate.textContent ?? "").includes("Manage info"),
-		) as HTMLElement | undefined;
-		tab?.click();
-		return tab !== undefined;
-	});
-	if (!clickedTab) return failed("control_not_found");
-	const linkReady = await waitForAdsCondition(page, () =>
-		Array.from(
-			document.querySelectorAll(
-				'[role="tabpanel"] a, [role="tabpanel"] [role="link"], [role="tabpanel"] [role="button"]',
-			),
-		).some((link) =>
-			(link.textContent ?? "").includes("Advertisers using your activity"),
-		),
+	const tabStep = await openManageInfoTab(page, "Advertisers using your activity");
+	if (tabStep) return failed(tabStep);
+	const dialogStep = await openAdsListDialog(
+		page, ADS_PANEL_LINK_SELECTOR, "Advertisers using your activity", "link_not_found",
 	);
-	if (!linkReady) return failed("control_not_found");
-	const clickedLink = await page.evaluate(() => {
-		const link = Array.from(
-			document.querySelectorAll(
-				'[role="tabpanel"] a, [role="tabpanel"] [role="link"], [role="tabpanel"] [role="button"]',
-			),
-		).find((candidate) =>
-			(candidate.textContent ?? "").includes("Advertisers using your activity"),
-		) as HTMLElement | undefined;
-		link?.click();
-		return link !== undefined;
-	});
-	if (!clickedLink) return failed("control_not_found");
-	if (!(await waitForAdsList(page))) {
+	if (dialogStep) {
 		await closeDialog(page);
-		return failed("destination_list_not_found");
+		return failed(dialogStep);
 	}
 	return {
 		...await scrapeExpandedAdsNames(page, "No advertisers", ADS_SEE_MORE_RE, clock, { rowsAreControls: true }),
@@ -2514,7 +2596,7 @@ export async function scrapeAdTopics(
 	return {
 		...await scrapeExpandedAdsNames(
 			page, "No ad topics", AD_TOPICS_TRAVERSAL_UI_RE, clock,
-			{ alternateEmptyMessages: AD_TOPICS_EMPTY_MESSAGES },
+			{ alternateEmptyMessages: AD_TOPICS_EMPTY_MESSAGES }, true,
 		),
 		surface: "ad_topics",
 	};
@@ -2552,73 +2634,16 @@ export async function scrapeTargetingCategories(
 		};
 	}
 
-	const clickedTab = await page.evaluate(() => {
-		const tabs = document.querySelectorAll('[role="tab"]');
-		for (const tab of Array.from(tabs)) {
-			if ((tab.textContent ?? "").includes("Manage info")) {
-				(tab as HTMLElement).click();
-				return true;
-			}
-		}
-		return false;
-	});
-	if (!clickedTab) {
-		return {
-			items: [],
-			reached: false,
-			step: "control_not_found",
-			surface: "targeting_categories",
-		};
-	}
-	const panelLinkReady = await waitForAdsCondition(page, () =>
-		Array.from(
-			document.querySelectorAll(
-				'[role="tabpanel"] a, [role="tabpanel"] [role="link"], [role="tabpanel"] button, [role="tabpanel"] [role="button"]',
-			),
-		).some((link) =>
-			(link.textContent ?? "").includes("Categories used to reach you"),
-		),
+	const tabStep = await openManageInfoTab(page, "Categories used to reach you");
+	if (tabStep) return { items: [], reached: false, step: tabStep, surface: "targeting_categories" };
+	const dialogStep = await openAdsListDialog(
+		page, ADS_PANEL_LINK_SELECTOR, "Categories used to reach you", "link_not_found",
 	);
-	if (!panelLinkReady) {
-		return {
-			items: [],
-			reached: false,
-			step: "control_not_found",
-			surface: "targeting_categories",
-		};
-	}
-
-	const clickedCategories = await page.evaluate(() => {
-		const links = document.querySelectorAll(
-			'[role="tabpanel"] a, [role="tabpanel"] [role="link"], [role="tabpanel"] button, [role="tabpanel"] [role="button"]',
-		);
-		for (const link of Array.from(links)) {
-			if ((link.textContent ?? "").includes("Categories used to reach you")) {
-				(link as HTMLElement).click();
-				return true;
-			}
-		}
-		return false;
-	});
-	if (!clickedCategories) {
-		return {
-			items: [],
-			reached: false,
-			step: "control_not_found",
-			surface: "targeting_categories",
-		};
-	}
-	const categoryListReady = await waitForAdsList(page);
-	if (!categoryListReady) {
+	if (dialogStep) {
 		const empty = await categoriesDialogSaysEmpty(page, clock);
 		await closeDialog(page);
 		if (empty) return { items: [], reached: true, step: "reached_empty", surface: "targeting_categories" };
-		return {
-			items: [],
-			reached: false,
-			step: "destination_list_not_found",
-			surface: "targeting_categories",
-		};
+		return { items: [], reached: false, step: dialogStep, surface: "targeting_categories" };
 	}
 	const classificationArgs = {
 		emptyMessage: "No categories",
