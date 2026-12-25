@@ -184,6 +184,7 @@ export interface MockSigtopOptions {
 	exportAttachmentsExitCode?: number;
 	exportAttachmentsStderr?: string;
 	exportDatabaseExitCode?: number;
+	exportDatabaseStderr?: string;
 	/** `export-database` succeeds but writes no file. */
 	exportDatabaseWritesNothing?: boolean;
 	fixtureDbPath: string;
@@ -224,6 +225,7 @@ export function writeMockSigtopScript(
 		exportAttachmentsExitCode: opts.exportAttachmentsExitCode ?? 0,
 		exportAttachmentsStderr: opts.exportAttachmentsStderr ?? "",
 		exportDatabaseExitCode: opts.exportDatabaseExitCode ?? 0,
+		exportDatabaseStderr: opts.exportDatabaseStderr ?? "",
 		exportDatabaseWritesNothing: opts.exportDatabaseWritesNothing ?? false,
 		fixtureDbPath: opts.fixtureDbPath,
 	};
@@ -256,6 +258,7 @@ if (cmd === "check-database") {
     process.stderr.write("mock sigtop: target already exists (O_EXCL)\\n");
     process.exit(1);
   }
+  process.stderr.write(data.exportDatabaseStderr);
   if (data.exportDatabaseExitCode !== 0) {
     process.exit(data.exportDatabaseExitCode);
   }

@@ -751,9 +751,6 @@
 		"manifest": {
 			"connector_key": "signal",
 			"reason_display_messages": {
-				"attachments_incomplete": "Some attachments could not be copied, for example because Signal Desktop has not downloaded them. All others were copied",
-				"invalid_record": "We skipped reactions without a readable emoji or sender",
-				"message_date_unusable": "We skipped a message with a date we couldn't read",
 				"no_attachments_exported": "sigtop found no attachments to export for this account"
 			}
 		}

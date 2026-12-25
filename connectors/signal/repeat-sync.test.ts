@@ -4,8 +4,9 @@
 /**
  * What a person ends up with after several syncs. Each test runs the real
  * entrypoint once per sync against a changed Signal database, and applies the
- * records to a store the way a server does (same id replaces, `delete`
- * removes). All data is synthetic.
+ * records to a store the way a server does: the same id replaces, `delete`
+ * removes, and a stream that a skip names keeps its old position. All data is
+ * synthetic.
  */
 
 import assert from "node:assert/strict";
@@ -122,8 +123,16 @@ class Person {
 				type: "START",
 			},
 		});
+		const skipped = new Set(
+			messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.stream] : [])),
+		);
+		const succeeded = messages.some(
+			(m) => m.type === "DONE" && m.status === "succeeded",
+		);
 		for (const m of messages) {
-			if (m.type === "STATE") this.state[m.stream] = m.cursor;
+			if (m.type === "STATE" && succeeded && !skipped.has(m.stream)) {
+				this.state[m.stream] = m.cursor;
+			}
 			if (m.type !== "RECORD") continue;
 			if (m.op === "delete") this.stored(m.stream).delete(String(m.key));
 			else this.stored(m.stream).set(String(m.key), m.data);
@@ -157,6 +166,15 @@ function sentIds(messages: readonly EmittedMessage[], stream: string) {
 
 function skipReasons(messages: readonly EmittedMessage[]) {
 	return messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.reason] : []));
+}
+
+/** How many of a stream's items the sync says it could account for, of how many. */
+function coverage(messages: readonly EmittedMessage[], stream: string) {
+	return messages.flatMap((m) =>
+		m.type === "DETAIL_COVERAGE" && m.stream === stream
+			? [`${m.covered} of ${m.considered}`]
+			: [],
+	);
 }
 
 function sha256(value: string | Buffer): string {
@@ -228,27 +246,36 @@ test("reactions that cannot be read any more delete nothing, and the run says so
 		{ messages: [message(FIRST, { json: reactedWith("👍", "❤️") })] },
 		{ streams },
 	);
-	for (const reactions of [
+	for (const [readable, reactions] of [
 		[
-			{ emoji: "👍", from: FRIEND },
-			{ emoji: "❤️", from: FRIEND },
+			"0 of 2",
+			[
+				{ emoji: "👍", from: FRIEND },
+				{ emoji: "❤️", from: FRIEND },
+			],
 		],
 		[
-			{ fromId: FRIEND, symbol: "👍" },
-			{ fromId: FRIEND, symbol: "❤️" },
+			"0 of 2",
+			[
+				{ fromId: FRIEND, symbol: "👍" },
+				{ fromId: FRIEND, symbol: "❤️" },
+			],
 		],
 		// One can be read: the other may be the unreadable one.
 		[
-			{ emoji: "👍", fromId: FRIEND },
-			{ emoji: "❤️", from: FRIEND },
+			"1 of 2",
+			[
+				{ emoji: "👍", fromId: FRIEND },
+				{ emoji: "❤️", from: FRIEND },
+			],
 		],
-	]) {
+	] as const) {
 		const messages = await person.sync(
 			{ messages: [message(FIRST, { json: JSON.stringify({ reactions }) })] },
 			{ streams },
 		);
 		assert.equal(person.stored("reactions").size, 2);
-		assert.deepEqual(skipReasons(messages), ["invalid_record"]);
+		assert.deepEqual(coverage(messages, "reactions"), [readable]);
 	}
 	// Still remembered: once readable, a real withdrawal arrives.
 	await person.sync(
@@ -259,6 +286,30 @@ test("reactions that cannot be read any more delete nothing, and the run says so
 		[...person.stored("reactions").values()].map((r) => r.emoji),
 		["👍"],
 	);
+});
+
+test("a reaction that is added and then taken back goes, also while another one stays unreadable", async (t) => {
+	const person = await Person.create(t);
+	const unreadable = JSON.stringify({ reactions: [{ emoji: "👍" }] });
+	for (const [reactions, expected] of [
+		[[], []],
+		[["👍"], ["👍"]],
+		[[], []],
+	] as const) {
+		await person.sync(
+			{
+				messages: [
+					message(FIRST, { json: reactedWith(...reactions) }),
+					message(SECOND, { json: unreadable }),
+				],
+			},
+			{ streams: ["reactions"] },
+		);
+		assert.deepEqual(
+			[...person.stored("reactions").values()].map((r) => r.emoji),
+			expected,
+		);
+	}
 });
 
 test("a reaction taken back during a narrower request goes at the next full one", async (t) => {
@@ -347,6 +398,17 @@ test("a message that a sync from an older version skipped arrives, under the sam
 		{ streams: ["messages"] },
 	);
 	assert.deepEqual([...person.stored("messages").keys()], [FIRST, SECOND]);
+});
+
+test("a message without a date does not make every sync send the whole history", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["messages"];
+	const undated = message(SECOND, { receivedAtMs: null, sentAt: null });
+	const database = { messages: [message(FIRST), undated] };
+	const first = await person.sync(database, { streams });
+	assert.deepEqual(coverage(first, "messages"), ["1 of 2"]);
+	const second = await person.sync(database, { streams });
+	assert.deepEqual(sentIds(second, "messages"), []);
 });
 
 test("a full refresh sends every message and reaction again", async (t) => {
@@ -589,11 +651,22 @@ test("attachments that could be exported arrive when others could not, and the r
 		},
 	);
 	assert.equal(person.stored("attachments").size, 1);
-	assert.deepEqual(
-		skipReasons(messages).filter((r) => r !== "blob_upload_unavailable"),
-		["attachments_incomplete"],
-	);
+	assert.deepEqual(coverage(messages, "attachments"), ["1 of 2"]);
 	assert.ok(!JSON.stringify(messages).includes("Alex"), "names a contact");
+});
+
+test("an attachment that Signal Desktop is still downloading counts as missing", async (t) => {
+	const person = await Person.create(t);
+	const messages = await person.sync(
+		TWO_PICTURES,
+		{ streams: ["attachments"] },
+		{
+			attachments: [exported(PICTURE, T0, "image.jpg")],
+			exportAttachmentsStderr:
+				'skipping pending attachment (conversation: "Alex", sent: 2024-06-05 13:00:05)\n',
+		},
+	);
+	assert.deepEqual(coverage(messages, "attachments"), ["1 of 2"]);
 });
 
 test("a run fails without naming a chat when no attachment could be exported", async (t) => {
@@ -632,7 +705,33 @@ test("a run fails without naming a chat when no attachment could be exported", a
 			exportAttachmentsStderr: never,
 		},
 	);
-	assert.ok(skipReasons(nothing).includes("attachments_incomplete"));
+	assert.deepEqual(skipReasons(nothing), ["no_attachments_exported"]);
+	assert.deepEqual(coverage(nothing, "attachments"), ["0 of 1"]);
+});
+
+test("a run that sigtop's database steps fail does not repeat what sigtop said", async (t) => {
+	const person = await Person.create(t);
+	const said = "row 5 of Alex Doe (+15550100) is broken";
+	for (const [error, sigtop] of [
+		[
+			/signal_db_check_failed/,
+			{ checkDatabaseExitCode: 1, checkDatabaseStdout: said },
+		],
+		[
+			/sigtop_export_database_failed/,
+			{ exportDatabaseExitCode: 1, exportDatabaseStderr: said },
+		],
+	] as const) {
+		const failed = JSON.stringify(
+			await person.sync(
+				TWO_PICTURES,
+				{ allowFailedDone: true, streams: ["messages"] },
+				sigtop,
+			),
+		);
+		assert.match(failed, error);
+		assert.doesNotMatch(failed, /Alex|15550100/);
+	}
 });
 
 /** Runs `fn` while a folder cannot be read. */
@@ -663,21 +762,18 @@ test("attachments in a folder that cannot be read are reported, and the others a
 	const sam = join(exportDir, "Sam");
 	mkdirSync(sam, { recursive: true });
 	writeFileSync(join(sam, "image.jpg"), OTHER_PICTURE);
-	const reasons = (messages: readonly EmittedMessage[]) =>
-		skipReasons(messages).filter((r) => r !== "blob_upload_unavailable");
 	const some = await whileUnreadable(sam, () =>
 		person.sync(TWO_PICTURES, options, {
 			attachments: [exported(PICTURE, T0, "image.jpg")],
 		}),
 	);
-	assert.deepEqual(reasons(some), ["attachments_incomplete"]);
+	assert.deepEqual(coverage(some, "attachments"), ["1 of 2"]);
 	assert.equal(person.stored("attachments").size, 1);
 
 	await rm(join(exportDir, "Alex"), { recursive: true });
 	const none = await whileUnreadable(sam, () =>
 		person.sync(TWO_PICTURES, { ...options, allowFailedDone: true }),
 	);
-	assert.deepEqual(reasons(none), []);
 	assert.match(JSON.stringify(none), /signal_attachments_unreadable/);
 	assert.doesNotMatch(JSON.stringify(none), /Sam/);
 });
@@ -715,6 +811,75 @@ async function uploadServer(t: TestContext) {
 	};
 	return server;
 }
+
+for (const folder of ["temporary", "kept"]) {
+	test(`a stored picture keeps its file when a later sync cannot upload it (${folder} folder)`, async (t) => {
+		const person = await Person.create(t);
+		const server = await uploadServer(t);
+		const env: Record<string, string> =
+			folder === "kept"
+				? { SIGNAL_ATTACHMENTS_EXPORT_DIR: join(dirname(person.tmp), "kept") }
+				: {};
+		const sync = (more: Record<string, string>, fullRefresh = false) =>
+			person.sync(
+				TWO_PICTURES,
+				{ env: { ...env, ...more }, fullRefresh, streams: ["attachments"] },
+				{ attachments: [exported(PICTURE, T0, "image.jpg")] },
+			);
+		const stored = () =>
+			[...person.stored("attachments").values()].map((a) => [
+				a.hydration_status,
+				(a.blob_ref as { sha256?: string } | null)?.sha256,
+			]);
+		await sync(server.env);
+		assert.deepEqual(stored(), [["hydrated", sha256(PICTURE)]]);
+		for (const fullRefresh of [false, true]) {
+			await sync({}, fullRefresh);
+			assert.deepEqual(stored(), [["hydrated", sha256(PICTURE)]], "no upload");
+			await sync(
+				{ ...server.env, PDPP_SIGNAL_MAX_ATTACHMENT_BYTES: "3" },
+				fullRefresh,
+			);
+			assert.deepEqual(stored(), [["hydrated", sha256(PICTURE)]], "limit");
+			server.accepts = false;
+			await sync(server.env, fullRefresh);
+			assert.deepEqual(stored(), [["hydrated", sha256(PICTURE)]], "refused");
+			server.accepts = true;
+		}
+	});
+}
+
+test("a stored picture keeps its file while others are missing, refused or not asked for", async (t) => {
+	const person = await Person.create(t);
+	const server = await uploadServer(t);
+	const idOf = (bytes: Buffer, sentAt: number) =>
+		sha256(`${sentAt}:${sha256(bytes)}:0`);
+	const sync = (stream: string | { name: string; resources: string[] }) =>
+		person.sync(
+			TWO_PICTURES,
+			{ env: server.env, streams: [stream] },
+			{
+				attachments: [
+					exported(PICTURE, T0, "image.jpg"),
+					exported(OTHER_PICTURE, T0 + 5000, "image-2.jpg"),
+				],
+				exportAttachmentsExitCode: 1,
+				exportAttachmentsStderr:
+					'skipping attachment without path (conversation: "Alex", sent: 2024-06-05 13:00:09)\n',
+			},
+		);
+	await sync({ name: "attachments", resources: [idOf(PICTURE, T0)] });
+	server.accepts = false;
+	const refused = await sync("attachments");
+	const stored = person.stored("attachments");
+	assert.equal(stored.get(idOf(PICTURE, T0))?.hydration_status, "hydrated");
+	assert.equal(
+		stored.get(idOf(OTHER_PICTURE, T0 + 5000))?.hydration_status,
+		"failed",
+		"never stored, so its record arrives without the file",
+	);
+	assert.deepEqual(coverage(refused, "attachments"), ["1 of 3"]);
+});
 
 const OLD_FOLDER =
 	"pdpp-signal-attachments-88888888-8888-4888-8888-88888888888";
@@ -768,7 +933,11 @@ test("copies left by earlier syncs are deleted, and the doubled records with the
 		"export.sqlite": Buffer.from("messages"),
 	});
 	person.stored("attachments").clear();
-	leave(person, `${OLD_FOLDER}1`, { "Alex/image.jpg": PICTURE });
+	// Those versions stored sigtop's own list as an attachment too.
+	leave(person, `${OLD_FOLDER}1`, {
+		".incremental": Buffer.from("exported-id\n"),
+		"Alex/image.jpg": PICTURE,
+	});
 	// Signal has deleted the picture that had the name then. It is as large as
 	// the one that has the name now.
 	const [gone = ""] = leave(person, `${OLD_FOLDER}2`, {
@@ -895,6 +1064,29 @@ test("an earlier folder that cannot be compared in full is left for a later sync
 		],
 	});
 	assert.equal(person.stored("attachments").size, 2);
+	assert.deepEqual(person.folders(), []);
+});
+
+test("an earlier folder does not stay for a file that was exported under a name without a type", async (t) => {
+	const person = await Person.create(t);
+	const { env } = await uploadServer(t);
+	leave(person, `${OLD_FOLDER}1`, {
+		"Alex/image.jpg": PICTURE,
+		"Sam/image.jpg": OTHER_PICTURE, // its message expired since
+	});
+	await person.sync(
+		TWO_PICTURES,
+		{ env, streams: ["attachments"] },
+		{
+			attachments: [exported(PICTURE, T0, "attachment-1")],
+			exportAttachmentsExitCode: 1,
+			exportAttachmentsStderr: [
+				'no filename extension for content type "application/x-synthetic" (sent: 1717592400123)',
+				"attachment without content type (sent: 1717592400123)",
+				'skipping attachment without path (conversation: "Alex", sent: 2024-06-05 13:00:09)\n',
+			].join("\n"),
+		},
+	);
 	assert.deepEqual(person.folders(), []);
 });
 

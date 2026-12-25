@@ -31,7 +31,7 @@
  *   - `body` is free-form message text → pdppSafeText.
  *   - `sent_at` is always a real ISO string derived from the row's own
  *     epoch-ms value; a row with no usable timestamp is never emitted
- *     (index.ts skips it with a SKIP_RESULT instead of substituting the run
+ *     (index.ts counts it as not covered instead of substituting the run
  *     clock — same discipline as imessage's `date`).
  *   - `type` is Signal's own message-type string (e.g. "incoming",
  *     "outgoing", "call-history") — open vocabulary, so pdppSafeText rather

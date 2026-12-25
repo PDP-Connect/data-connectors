@@ -117,6 +117,7 @@ import type { Dirent } from "node:fs";
 import {
 	closeSync,
 	createReadStream,
+	existsSync,
 	constants as fsConstants,
 	fstatSync,
 	mkdtempSync,
@@ -135,6 +136,7 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import {
 	buildDetailCoverageMessage,
 	type CollectContext,
+	type EmittedMessage,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -386,7 +388,7 @@ function withExportedDatabase<T>(
 		const result = await runSigtop(["export-database", dbFile]);
 		if (result.code !== 0) {
 			throw new Error(
-				`sigtop_export_database_failed: exit code ${String(result.code)}: ${result.stderr.trim()}`,
+				`sigtop_export_database_failed: sigtop could not export the Signal database (exit code ${String(result.code)}).`,
 			);
 		}
 		const db = new DatabaseSync(dbFile, { readOnly: true });
@@ -516,6 +518,27 @@ function savedObject(value: unknown): Record<string, unknown> {
 }
 
 /**
+ * How many of a stream's items this sync could account for. What it could not
+ * is said here and not with a SKIP_RESULT: a skip that names a stream keeps
+ * that stream's position from being saved, so one item that stays unreadable
+ * would make every sync forget what it sent.
+ */
+function coverageOf(
+	stream: string,
+	considered: number,
+	covered: number,
+): EmittedMessage {
+	return buildDetailCoverageMessage({
+		stream,
+		stateStream: stream,
+		requiredKeys: [],
+		hydratedKeys: [],
+		considered,
+		covered,
+	});
+}
+
+/**
  * Sends messages that are new or changed since the last sync. Every sync
  * reads all rows, because an edit, a deletion or a late message can touch any
  * of them and no date tells which.
@@ -567,6 +590,7 @@ class ReactionSync {
 	readonly #ctx: CollectContext;
 	readonly #prior: Record<string, unknown>;
 	readonly #next: Record<string, string[]> = {};
+	considered = 0;
 	unreadable = 0;
 
 	constructor(ctx: CollectContext) {
@@ -584,6 +608,7 @@ class ReactionSync {
 		const reactions = extractReactionsFromMessageJson(messageId, json);
 		const listIsReadable =
 			Array.isArray(json.reactions) && reactions.droppedCount === 0;
+		this.considered += reactions.length + reactions.droppedCount;
 		this.unreadable += reactions.droppedCount;
 		for (const reaction of reactions) {
 			const record = buildReactionRecord(reaction);
@@ -1067,7 +1092,36 @@ async function uploadExportedAttachment(
 	}
 }
 
-/** Sends one record per exported file. Returns how many could not be read. */
+/**
+ * The ids of the attachments that were stored with their file. A record
+ * without its file must never replace one of these: once the message has
+ * expired in Signal, no sync can bring the file back.
+ */
+class StoredWithFile {
+	readonly #ids: Set<unknown>;
+
+	constructor(ctx: CollectContext) {
+		const saved = savedObject(ctx.state.attachments).with_file;
+		this.#ids = new Set(Array.isArray(saved) ? saved : []);
+	}
+
+	has(id: string): boolean {
+		return this.#ids.has(id.slice(0, FINGERPRINT_LENGTH));
+	}
+
+	add(id: string): void {
+		this.#ids.add(id.slice(0, FINGERPRINT_LENGTH));
+	}
+
+	cursor(): unknown[] {
+		return [...this.#ids];
+	}
+}
+
+/**
+ * Sends one record per exported file. Returns how many files could not be
+ * read, and how many could be read but not stored.
+ */
 async function emitAttachmentRows({
 	ctx,
 	exportRoot,
@@ -1075,6 +1129,7 @@ async function emitAttachmentRows({
 	ids,
 	links,
 	stored,
+	withFile,
 }: {
 	ctx: CollectContext;
 	exportRoot: string;
@@ -1082,8 +1137,9 @@ async function emitAttachmentRows({
 	ids: AttachmentIds;
 	links: AttachmentLinks;
 	stored: StoredFiles;
-}): Promise<number> {
-	const { emit, emitRecord, progress } = ctx;
+	withFile: StoredWithFile;
+}): Promise<{ refused: number; unread: number }> {
+	const { emit, emitRecord, isRecordSelected, progress } = ctx;
 	const maxBytes = resolveMaxAttachmentBytes(process.env);
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "signal",
@@ -1091,6 +1147,7 @@ async function emitAttachmentRows({
 		stream: "attachments",
 	});
 	let emitted = 0;
+	let refused = 0;
 	let unread = 0;
 	for (const file of files) {
 		const local = readExportedAttachment(file.path, maxBytes, exportRoot);
@@ -1106,8 +1163,11 @@ async function emitAttachmentRows({
 			id,
 			reportBlobUploadGap,
 		);
+		if (digest !== null) stored.add(file, digest, result.hydrationStatus);
+		if (result.blobRef === null && withFile.has(id)) continue;
+		if (digest !== null && result.hydrationStatus === "failed") refused += 1;
 
-		await emitRecord("attachments", {
+		const record = {
 			id,
 			message_id: link.messageId,
 			conversation_id: null,
@@ -1118,9 +1178,12 @@ async function emitAttachmentRows({
 			hydration_status: result.hydrationStatus,
 			hydration_error: result.hydrationError,
 			blob_ref: result.blobRef,
-		});
+		};
+		await emitRecord("attachments", record);
 		emitted += 1;
-		if (digest !== null) stored.add(file, digest, result.hydrationStatus);
+		if (result.blobRef && (isRecordSelected?.("attachments", record) ?? true)) {
+			withFile.add(id);
+		}
 
 		if (emitted % ATTACHMENT_PROGRESS_INTERVAL === 0) {
 			connectorDiagnostic("signal", "stage_progress", {
@@ -1134,7 +1197,7 @@ async function emitAttachmentRows({
 			});
 		}
 	}
-	return unread;
+	return { refused, unread };
 }
 
 /**
@@ -1164,6 +1227,11 @@ async function deleteDoubledCopies(
 		if (same) same.push(file);
 		else copies.set(key, [file]);
 	}
+	if (existsSync(join(folder, INCREMENTAL_MARKER))) {
+		// Those versions stored sigtop's own list as an attachment too.
+		const id = sha256(join(folder, INCREMENTAL_MARKER));
+		await emitRecord("attachments", { id, removed: true });
+	}
 	let settled = true;
 	for (const [key, same] of copies) {
 		// These files do not carry their message's time, but that of the export.
@@ -1178,6 +1246,13 @@ async function deleteDoubledCopies(
 	}
 	return settled;
 }
+
+/** sigtop's line for an attachment that Signal Desktop has not downloaded. */
+const NOT_DOWNLOADED =
+	/skipping (?:pending attachment|attachment without path) \(conversation: /;
+/** sigtop's lines for an attachment it exported under a name without a type. */
+const EXPORTED =
+	/no filename extension for content type|attachment without content type/;
 
 /** Folders to delete once the server has stored this sync. */
 const foldersToDelete: string[] = [];
@@ -1215,15 +1290,12 @@ async function collectAttachmentsInto(
 	]);
 	const { files, unread: unlisted } =
 		await listExportedAttachmentFiles(exportRoot);
-	// sigtop writes a line per attachment that Signal Desktop never downloaded;
-	// such lines alone are no failure. No line is repeated anywhere: they can
-	// hold a chat's name or phone number.
+	// No line is repeated anywhere: they can hold a chat's name or phone number.
+	const lines = result.stderr.trim().split("\n");
+	const notDownloaded = lines.filter((line) => NOT_DOWNLOADED.test(line));
 	const exportFailed =
 		result.code !== 0 &&
-		result.stderr
-			.trim()
-			.split("\n")
-			.some((line) => !line.includes("(conversation: "));
+		lines.some((line) => !(NOT_DOWNLOADED.test(line) || EXPORTED.test(line)));
 	if (files.length === 0 && exportFailed) {
 		throw new Error(
 			`sigtop_export_attachments_failed: sigtop could not export any attachment (exit code ${String(result.code)}). Run "sigtop export-attachments" in a terminal to see why.`,
@@ -1248,24 +1320,24 @@ async function collectAttachmentsInto(
 		stream: "attachments",
 	});
 	const stored = new StoredFiles(exportRoot);
-	const unread = await emitAttachmentRows({
+	const withFile = new StoredWithFile(ctx);
+	const { refused, unread } = await emitAttachmentRows({
 		ctx,
 		exportRoot,
 		files,
 		ids: new AttachmentIds(keptFolder),
 		links,
 		stored,
+		withFile,
 	});
-	const incomplete = unlisted + unread > 0;
-	if (result.code !== 0 || incomplete) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "attachments",
-			reason: "attachments_incomplete",
-			message:
-				"Some attachments could not be exported or read, for example because Signal Desktop has not downloaded them. All others were imported.",
-		});
-	}
+	await emit(
+		coverageOf(
+			"attachments",
+			// How many a failed export left out is not known; it is at least one.
+			files.length + unlisted + notDownloaded.length + (exportFailed ? 1 : 0),
+			files.length - unread - refused,
+		),
+	);
 	if (files.length === 0) {
 		await emit({
 			type: "SKIP_RESULT",
@@ -1278,7 +1350,7 @@ async function collectAttachmentsInto(
 	if (!(scope?.resources || scope?.time_range)) {
 		// A narrower request may leave out the new record or the old one's
 		// deletion, so the folders wait for a full one.
-		const exportComplete = !(exportFailed || incomplete);
+		const exportComplete = !exportFailed && unlisted + unread === 0;
 		for (const folder of await leftoverFolders(KEPT_ATTACHMENTS_FOLDER)) {
 			if (
 				await deleteDoubledCopies(folder, stored, exportComplete, emitRecord)
@@ -1290,7 +1362,10 @@ async function collectAttachmentsInto(
 	await emit({
 		type: "STATE",
 		stream: "attachments",
-		cursor: { synced_at: new Date().toISOString() },
+		cursor: {
+			synced_at: new Date().toISOString(),
+			with_file: withFile.cursor(),
+		},
 	});
 }
 
@@ -1348,14 +1423,13 @@ async function collectMessagesAndReactions(
 	}
 
 	if (reactions) {
-		if (reactions.unreadable > 0) {
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "reactions",
-				reason: "invalid_record",
-				message: `Skipped ${reactions.unreadable} Signal reaction(s) with a missing emoji or sender. No stored reaction to the same messages was deleted.`,
-			});
-		}
+		await emit(
+			coverageOf(
+				"reactions",
+				reactions.considered,
+				reactions.considered - reactions.unreadable,
+			),
+		);
 		await emit({
 			type: "STATE",
 			stream: "reactions",
@@ -1364,26 +1438,9 @@ async function collectMessagesAndReactions(
 	}
 
 	if (messages) {
-		if (undated > 0) {
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "messages",
-				reason: "message_date_unusable",
-				message: `Skipped ${undated} message(s) with a missing or unusable sent_at/received_at_ms; they cannot be dated without fabricating a timestamp.`,
-			});
-		}
 		// Signal Desktop is a linked device: this covers every message it holds,
 		// not those it never received.
-		await emit(
-			buildDetailCoverageMessage({
-				stream: "messages",
-				stateStream: "messages",
-				requiredKeys: [],
-				hydratedKeys: [],
-				considered,
-				covered: considered - undated,
-			}),
-		);
+		await emit(coverageOf("messages", considered, considered - undated));
 		await emit({
 			type: "STATE",
 			stream: "messages",
@@ -1447,7 +1504,7 @@ async function runHealthCheck(ctx: CollectContext): Promise<void> {
 	const health = await runSigtop(["check-database"]);
 	if (health.code !== 0) {
 		throw new Error(
-			`signal_db_check_failed: sigtop check-database reported a problem: ${health.stderr.trim() || health.stdout.trim()}`,
+			`signal_db_check_failed: sigtop found a problem in the Signal database (exit code ${String(health.code)}). Run "sigtop check-database" in a terminal to see it.`,
 		);
 	}
 }

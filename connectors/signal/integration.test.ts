@@ -241,9 +241,10 @@ test("signal skips a message with no usable sent_at/received_at_ms deterministic
 		assert.equal(msgs.length, 1);
 		assert.equal(msgs[0]?.id, "55555555-5555-5555-5555-555555555555");
 
-		const skip = skips(result.messages).find((s) => s.stream === "messages");
-		assert.ok(skip, "expected a messages SKIP_RESULT for the null-date row");
-		assert.equal(skip?.reason, "message_date_unusable");
+		// Counted, not skipped: a skip would keep the position from being saved.
+		assert.deepEqual(skips(result.messages), []);
+		const coverage = result.messages.find((m) => m.type === "DETAIL_COVERAGE");
+		assert.deepEqual([coverage?.covered, coverage?.considered], [1, 2]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
