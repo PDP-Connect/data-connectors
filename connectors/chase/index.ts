@@ -104,6 +104,7 @@ import {
 	isOfxRecord,
 	isoToPacked,
 	isUsablePdfBuffer,
+	oldCardActivityIds,
 	parseCurrentActivityDom,
 	parseCurrentActivityDomWithCoverage,
 	parseDashboardAccountsDom,
@@ -125,6 +126,7 @@ import type {
 	DateFillResult,
 	DownloadOptions,
 	DownloadResult,
+	QfxTransaction,
 	StatementDownloadResult,
 	StatementRow,
 	TransactionCursor,
@@ -1517,6 +1519,7 @@ export interface EmitDeps {
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
 	emittedAt: string;
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	maxSeenByAccount: Record<string, TransactionCursor>;
 	progress: ProgressFn;
 	requested: RequestedScopes;
@@ -1528,6 +1531,11 @@ export interface EmitDeps {
 	 *  durable gap moves to `recovered` instead of being reset to `pending` by
 	 *  runtime cleanup. Empty on an ordinary run with no served gaps. */
 	servedAccountGaps?: ReadonlyMap<string, string> | undefined;
+	/** The transactions of each account that are stored after this run's export.
+	 *  `whole`: the export held all that Chase offers, and each one is stored. */
+	storedTransactions?:
+		| Map<string, { transactions: QfxTransaction[]; whole: boolean }>
+		| undefined;
 	/** Pending `statements` PDF gaps the runtime served this run at START,
 	 *  keyed by statement `id` → served `gap_id`. When a served statement's
 	 *  PDF is hydrated again this run, the connector emits `DETAIL_GAP_RECOVERED`
@@ -1809,6 +1817,7 @@ export async function emitTransactionsForAccount(
 	const prior = deps.maxSeenByAccount[account.internal_id];
 	let maxDate: string | null = prior?.max_seen_date ?? null;
 	let rejected = 0;
+	const stored: QfxTransaction[] = [];
 	for (const t of transactions) {
 		if (!t.date) {
 			continue;
@@ -1849,10 +1858,17 @@ export async function emitTransactionsForAccount(
 		if (!fingerprintCursor || fingerprintCursor.shouldEmit(record)) {
 			await deps.emitRecord("transactions", record);
 		}
+		if (deps.isRecordSelected?.("transactions", record) !== false) {
+			stored.push(t);
+		}
 		if (!maxDate || t.date > maxDate) {
 			maxDate = t.date;
 		}
 	}
+	deps.storedTransactions?.set(account.internal_id, {
+		transactions: stored,
+		whole: activity === "all" && stored.length === transactions.length,
+	});
 	if (maxDate) {
 		const today = deps.emittedAt.slice(0, 10);
 		// An export limited by the request's own dates may start after the prior
@@ -1944,6 +1960,81 @@ function findStoredPendingCopies(
 		}
 	}
 	return found;
+}
+
+/**
+ * The card rows that a version up to 0.2.38 stored and no sync has corrected,
+ * with the sign the dashboard shows. Such a position names no `accounts`; later
+ * ones carry the rows that are still open. A row with Chase's own id is not
+ * among them: its transaction can't be found.
+ */
+function readOldCardRows(
+	deps: EmitDeps,
+	accounts: readonly ChaseAccount[],
+): Set<string> {
+	const saved = (deps.currentActivityState ?? {}) as {
+		accounts?: unknown;
+		old_card_rows?: string[];
+	};
+	const ids = saved.accounts
+		? (saved.old_card_rows ?? [])
+		: Object.keys(deps.currentActivityFingerprintCursor?.toState() ?? {});
+	const cards = accounts.filter(({ type }) => type === "credit_card");
+	return new Set(
+		ids.filter((id) =>
+			cards.some((card) => id.startsWith(`${card.internal_id}|fallback:`)),
+		),
+	);
+}
+
+/**
+ * The old card rows whose transaction is stored, by record id, with their day.
+ * They can go: the transaction has the right sign. After an export of all
+ * transactions, the rows without one are taken out of `oldRows`: a later export
+ * holds no more.
+ */
+function findStoredOldCardRows(
+	deps: EmitDeps,
+	oldRows: Set<string>,
+): Map<string, string> {
+	const found = new Map<string, string>();
+	for (const [accountId, stored] of deps.storedTransactions ?? []) {
+		for (const transaction of stored.transactions) {
+			for (const id of oldCardActivityIds(accountId, transaction)) {
+				if (oldRows.has(id)) found.set(id, transaction.date ?? "");
+			}
+		}
+		if (stored.whole) {
+			for (const id of oldRows) {
+				if (id.startsWith(`${accountId}|`) && !found.has(id)) {
+					oldRows.delete(id);
+				}
+			}
+		}
+	}
+	return found;
+}
+
+/** Returns the ids it deleted. The runtime would withhold the delete of a row
+ *  that the request leaves out; a later sync makes it. */
+async function deleteActivityRows(
+	deps: EmitDeps,
+	rows: ReadonlyMap<string, string>,
+): Promise<string[]> {
+	const range = deps.requested.get("current_activity")?.time_range ?? {};
+	const deleted: string[] = [];
+	for (const [id, day] of rows) {
+		const row = { id, activity_date: day, deleted: true };
+		if (
+			isOutsideTimeRange(range, day, "date") ||
+			deps.isRecordSelected?.("current_activity", row) === false
+		) {
+			continue;
+		}
+		await deps.emitRecord("current_activity", row);
+		deleted.push(id);
+	}
+	return deleted;
 }
 
 /**
@@ -2625,6 +2716,10 @@ export async function processParsedAccountQfx(
 		(!integrity.sourceShapeValid ||
 			integrity.malformedCount > 0 ||
 			rejectedCount > 0);
+	const storedHere = deps.storedTransactions?.get(account.internal_id);
+	if (partial && storedHere) {
+		storedHere.whole = false;
+	}
 	const advancedCursor = scratchCursors[account.internal_id];
 	if (deps.wantsTransactions && !partial && advancedCursor) {
 		deps.maxSeenByAccount[account.internal_id] = advancedCursor;
@@ -2914,6 +3009,15 @@ export async function runCurrentActivity(
 		Object.keys(accounts).length +
 		Math.max(accountsFound.unreadable ?? 0, onPage.unreadable);
 	const deletedIds: string[] = [];
+	const oldCardRows = readOldCardRows(deps, filteredAccounts);
+	const deleteRows = async (
+		rows: ReadonlyMap<string, string>,
+	): Promise<void> => {
+		for (const id of await deleteActivityRows(deps, rows)) {
+			oldCardRows.delete(id);
+			deletedIds.push(id);
+		}
+	};
 	const buildCursor = (): Record<string, unknown> => {
 		const cursor: Record<string, unknown> = {
 			accounts,
@@ -2926,6 +3030,9 @@ export async function runCurrentActivity(
 			}
 			cursor.fingerprints = fingerprints;
 		}
+		if (oldCardRows.size > 0) {
+			cursor.old_card_rows = [...oldCardRows];
+		}
 		return cursor;
 	};
 
@@ -2934,6 +3041,7 @@ export async function runCurrentActivity(
 	}
 
 	if (accountCount > 1) {
+		await deleteRows(findStoredOldCardRows(deps, oldCardRows));
 		connectorDiagnostic("chase", "current_activity_skipped_ambiguous", {
 			stream: "current_activity",
 			account_count: accountCount,
@@ -3025,18 +3133,14 @@ export async function runCurrentActivity(
 		fingerprintCursor,
 		today,
 	);
-	for (const [id, day] of copies) {
-		if (isOutsideTimeRange(range, day, "date")) {
-			// The runtime would withhold this delete. A later sync makes it.
-			continue;
+	await deleteRows(copies);
+	// A row that is on the dashboard keeps its id and was corrected in place.
+	for (const row of rows) {
+		if (!isOutsideTimeRange(range, row.activity_date, "date")) {
+			oldCardRows.delete(currentActivityId(account.internal_id, row));
 		}
-		await deps.emitRecord("current_activity", {
-			id,
-			activity_date: day,
-			deleted: true,
-		});
-		deletedIds.push(id);
 	}
+	await deleteRows(findStoredOldCardRows(deps, oldCardRows));
 	if (rows.length === 0) {
 		// Zero parsed rows is never distinguishable here from a parse/render
 		// failure (the dashboard overview always shows something when it loads
@@ -3416,12 +3520,14 @@ if (isMainModule(import.meta.url)) {
 				emit,
 				emitRecord,
 				emittedAt,
+				isRecordSelected: ctx.isRecordSelected,
 				maxSeenByAccount,
 				progress,
 				requested,
 				resFilters,
 				servedAccountGaps: buildServedAccountGapLookup(ctx.detailGaps),
 				servedStatementGaps: buildServedStatementGapLookup(ctx.detailGaps),
+				storedTransactions: new Map(),
 				tmpDir,
 				txState,
 				transactionsFingerprintCursor,

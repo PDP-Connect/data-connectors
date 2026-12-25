@@ -20,7 +20,11 @@ import {
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
-import { type EmitDeps, runCurrentActivity } from "./index.ts";
+import {
+	type EmitDeps,
+	processParsedAccountQfx,
+	runCurrentActivity,
+} from "./index.ts";
 import { shortHash } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { ChaseAccount, TransactionsStateShape } from "./types.ts";
@@ -60,6 +64,22 @@ function overview(...rows: Row[]): string {
 		.join("")}</tbody></table>`;
 }
 
+type Charge = [day: string, name: string, amount: string];
+/** The QFX file of one account, and which part of its history it holds. */
+type Export = { activity: "all" | "date_range"; charges: Charge[] };
+
+function qfx(charges: Charge[]): unknown {
+	const STMTTRN = charges.map(([day, NAME, TRNAMT], i) => ({
+		DTPOSTED: `${day.replaceAll("-", "")}120000`,
+		FITID: `${day}-${i}`,
+		NAME,
+		TRNAMT,
+		TRNTYPE: "DEBIT",
+	}));
+	const CCSTMTRS = { BANKTRANLIST: { STMTTRN }, CURDEF: "USD" };
+	return { OFX: { CREDITCARDMSGSRSV1: { CCSTMTTRNRS: { CCSTMTRS } } } };
+}
+
 /** What a host holds after each sync, and the position it hands to the next. */
 function openStore(
 	state: Record<string, unknown> = {},
@@ -67,6 +87,7 @@ function openStore(
 ) {
 	const records = new Map<string, RecordData>();
 	const skips: [reason: string, message: string][] = [];
+	const transactions: string[] = [];
 	let writes = 0;
 	const sync = async (
 		day: string,
@@ -75,6 +96,7 @@ function openStore(
 		/** The accounts found before the page with the activity was read. */
 		dashboard: readonly ChaseAccount[] = [account],
 		time_range?: StreamScope["time_range"],
+		exported?: Export,
 	): Promise<void> => {
 		const emittedAt = `${day}T18:00:00.000Z`;
 		const requested = new Map<string, StreamScope>([
@@ -82,19 +104,28 @@ function openStore(
 				"current_activity",
 				{ name: "current_activity", ...(time_range ? { time_range } : {}) },
 			],
+			...(exported
+				? [["transactions", { name: "transactions" }] as const]
+				: []),
 		]);
 		const emit = (message: EmittedMessage): Promise<void> => {
-			if (message.type === "RECORD") {
+			if (message.type === "RECORD" && message.stream === "transactions") {
+				transactions.push(String(message.key));
+			} else if (message.type === "RECORD") {
 				writes += 1;
 				const key = String(message.key);
 				if (message.op === "delete") records.delete(key);
 				else records.set(key, message.data);
 			}
-			if (message.type === "SKIP_RESULT") {
+			if (
+				message.type === "SKIP_RESULT" &&
+				message.stream === "current_activity"
+			) {
 				skips.push([message.reason, message.message]);
 			}
 			if (
 				message.type === "STATE" &&
+				message.stream === "current_activity" &&
 				runtime.withheldAtOrAfterUntil.size === 0
 			) {
 				state.current_activity = JSON.parse(JSON.stringify(message.cursor));
@@ -105,9 +136,12 @@ function openStore(
 			emit,
 			emittedAt,
 			isTombstone: (_stream, data) => data.deleted === true,
-			recordKeyFields: { current_activity: ["id"] },
+			recordKeyFields: { current_activity: ["id"], transactions: ["id"] },
 			requested,
-			timeRangeFieldFor: () => ({ field: "activity_date", format: "date" }),
+			timeRangeFieldFor: (stream) => ({
+				field: stream === "transactions" ? "date" : "activity_date",
+				format: "date",
+			}),
 			validateRecord,
 		});
 		const deps: EmitDeps = {
@@ -119,18 +153,24 @@ function openStore(
 			emit,
 			emitRecord: runtime.emit,
 			emittedAt,
+			isRecordSelected: runtime.isSelected,
 			maxSeenByAccount: {},
 			progress: (): Promise<void> => Promise.resolve(),
 			requested,
 			resFilters: new Map(),
+			storedTransactions: new Map(),
 			tmpDir: "/tmp/chase-test",
 			txState,
 			wantsAccounts: false,
 			wantsBalances: false,
 			wantsCurrentActivity: true,
 			wantsStatements: false,
-			wantsTransactions: false,
+			wantsTransactions: exported !== undefined,
 		};
+		if (exported) {
+			const { activity, charges } = exported;
+			await processParsedAccountQfx(deps, account, activity, qfx(charges));
+		}
 		await runCurrentActivity(deps, html, [account], dashboard);
 	};
 	return {
@@ -144,6 +184,7 @@ function openStore(
 				r.description,
 				r.amount,
 			]),
+		transactions,
 		writes: () => writes,
 	};
 }
@@ -332,6 +373,86 @@ test("pending charges an earlier version stored are removed, and its posted ones
 	const writes = store.writes();
 	await store.sync("2026-05-18", page);
 	assert.equal(store.writes(), writes, "deleted once");
+});
+
+const PAGE = overview(["May 10, 2026", "GROCER", "$20.00"]);
+const GROCER: Charge = ["2026-05-10", "GROCER", "-20.00"];
+const BAKERY: Charge = ["2026-04-02", "Bakery", "-7.00"];
+/** What version 0.2.38 stored for them, with money out as a plus. */
+const oldGrocer = storedId("posted", "2026-05-10", 2000, "grocer");
+const oldBakery = storedId("posted", "2026-04-02", 700, "bakery");
+
+test("a card row that has left the dashboard goes once its transaction is stored", async () => {
+	const oldRefund = storedId("posted", "2026-04-03", -900, "shoe shop");
+	const unmatched = storedId("posted", "2026-04-04", 100, "short name");
+	const store = openEarlierStore(oldGrocer, oldBakery, oldRefund, unmatched);
+	const refund: Charge = ["2026-04-03", "SHOE SHOP", "9.00"];
+	const other: Charge = ["2026-04-04", "ANOTHER NAME", "-1.00"];
+	const charges = [GROCER, BAKERY, refund, other];
+	await store.sync("2026-05-17", PAGE, CARD, [CARD], undefined, {
+		activity: "all",
+		charges,
+	});
+	assert.equal(store.transactions.length, 4);
+	assert.deepEqual(
+		[...store.records.keys()].sort(),
+		[oldGrocer, unmatched].sort(),
+	);
+	assert.equal(store.records.get(oldGrocer)?.amount, -2000);
+
+	// Corrected in place, so it is not an old row when it leaves the dashboard.
+	const later = overview(["May 16, 2026", "CAFE", "$4.00"]);
+	await store.sync("2026-05-18", later, CARD, [CARD], undefined, {
+		activity: "date_range",
+		charges,
+	});
+	assert.equal(store.records.get(oldGrocer)?.amount, -2000);
+	assert.equal(store.records.size, 3);
+});
+
+test("an old card row stays until its transaction is stored", async () => {
+	const store = openEarlierStore(oldBakery);
+	const sync = (day: string, ...charges: Charge[]) =>
+		store.sync(day, PAGE, CARD, [CARD], undefined, {
+			activity: "all",
+			charges,
+		});
+	// No export, one that Chase refused, and one whose row the schema refuses.
+	await store.sync("2026-05-17", PAGE);
+	assert.ok(store.records.has(oldBakery));
+	await sync("2026-05-18", ["2026-04-02", "Bakery", "not a number"]);
+	assert.ok(store.records.has(oldBakery));
+	await sync("2026-05-19", GROCER, BAKERY);
+	assert.equal(store.records.has(oldBakery), false);
+});
+
+test("a sync limited to later dates leaves an old card row for the next one", async () => {
+	const store = openEarlierStore(oldBakery);
+	const exported: Export = { activity: "all", charges: [BAKERY] };
+	const since = { since: "2026-05-01" };
+	await store.sync("2026-05-17", PAGE, CARD, [CARD], since, exported);
+	assert.ok(store.records.has(oldBakery));
+	await store.sync("2026-05-18", PAGE, CARD, [CARD], undefined, exported);
+	assert.equal(store.records.has(oldBakery), false);
+});
+
+test("a bank account's rows stay: their sign was right", async () => {
+	const id = oldBakery.replace("1001", "2002");
+	const store = openEarlierStore(id);
+	await store.sync("2026-05-17", PAGE, CHECKING, [CHECKING], undefined, {
+		activity: "all",
+		charges: [BAKERY],
+	});
+	assert.ok(store.records.has(id));
+});
+
+test("old card rows go too when the dashboard has several accounts", async () => {
+	const store = openEarlierStore(oldBakery);
+	await store.sync("2026-05-17", PAGE, CARD, [CARD, CHECKING], undefined, {
+		activity: "all",
+		charges: [BAKERY],
+	});
+	assert.equal(store.records.size, 0);
 });
 
 test("an old pending copy outside the dates of the first sync is removed by a later one", async () => {

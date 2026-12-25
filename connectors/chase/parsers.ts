@@ -734,6 +734,36 @@ export function currentActivityId(
 }
 
 /**
+ * The ids that versions up to 0.2.38 gave a posted card charge in
+ * `current_activity`, computed from its transaction. Those versions stored the
+ * amount as the dashboard shows it, which for a card is the reverse of the
+ * transaction. The dashboard's text is not always the text of the export: then
+ * no id matches.
+ */
+export function oldCardActivityIds(
+	accountId: string,
+	{ amount_cents, date, memo, name }: QfxTransaction,
+): string[] {
+	if (!(date && amount_cents)) return [];
+	const texts = [name, memo, name && memo && `${name} ${memo}`]
+		.map((text) => normalizeDescription(text ?? ""))
+		.filter(Boolean);
+	return [...new Set(texts)].map((description) =>
+		currentActivityId(accountId, {
+			activity_date: date,
+			amount_cents,
+			description,
+			memo: null,
+			occurrence: 0,
+			posted_date: date,
+			shown_amount_cents: -amount_cents,
+			status: "posted",
+			ui_transaction_id: null,
+		}),
+	);
+}
+
+/**
  * Collects rows once each. Two identical rows in one list are two charges, so
  * the second gets its own `occurrence`. The same row in another list is Chase
  * showing the list twice: it has the same occurrence and is dropped.
