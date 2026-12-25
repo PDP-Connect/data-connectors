@@ -450,8 +450,7 @@
 					"created_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
-						"description": "When the trust record or request was created (ISO 8601).",
-						"x_pdpp_role": "event-time"
+						"description": "When the trust record or request was created (ISO 8601)."
 					},
 					"expires_at": {
 						"type": ["string", "null"],

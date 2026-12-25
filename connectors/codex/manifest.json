@@ -110,12 +110,12 @@
 					},
 					"started_at": {
 						"type": ["string", "null"],
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"last_event_at": {
 						"type": ["string", "null"],
-						"format": "date-time"
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
 					},
 					"message_count": {
 						"type": ["integer", "null"]

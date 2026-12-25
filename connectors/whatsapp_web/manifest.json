@@ -160,7 +160,7 @@
 			"display": {
 				"label": "Your WhatsApp messages",
 				"detail": "Message text or caption, who sent it, when, whether it was forwarded or starred, media metadata, calls, polls and locations.",
-				"feed_role": "row"
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {

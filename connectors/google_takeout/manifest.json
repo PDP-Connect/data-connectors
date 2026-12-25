@@ -51,7 +51,7 @@
 			"display": {
 				"label": "Your Google location history",
 				"detail": "Places you've been with timestamps, lat/lon, accuracy, activity type when available. Parsed from Google Takeout Records.json.",
-				"feed_role": "account"
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {

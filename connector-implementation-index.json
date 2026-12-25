@@ -727,12 +727,12 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"project_id": {
 									"type": ["string", "null"]
@@ -1296,12 +1296,12 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"project_id": {
 									"type": ["string", "null"]
@@ -4313,12 +4313,12 @@
 								},
 								"create_time": {
 									"type": "string",
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"last_interaction_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"turn_count": {
 									"type": ["integer", "null"]
@@ -4413,7 +4413,8 @@
 								},
 								"create_time": {
 									"type": "string",
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"last_update_time": {
 									"type": ["string", "null"],
@@ -4688,8 +4689,7 @@
 									"type": "string"
 								},
 								"account_name": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"type": ["string", "null"]
 								},
 								"fitid": {
 									"type": "string",
@@ -4834,8 +4834,7 @@
 									"type": "string"
 								},
 								"account_name": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"type": ["string", "null"]
 								},
 								"status": {
 									"type": "string",
@@ -8005,12 +8004,12 @@
 								},
 								"started_at": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"last_event_at": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"message_count": {
 									"type": ["integer", "null"]
@@ -11555,8 +11554,7 @@
 									"type": ["string", "null"]
 								},
 								"company": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"type": ["string", "null"]
 								},
 								"location": {
 									"type": ["string", "null"]
@@ -11660,8 +11658,7 @@
 									"type": "string"
 								},
 								"user_id": {
-									"type": "string",
-									"x_pdpp_role": "actor"
+									"type": "string"
 								},
 								"observed_on": {
 									"type": "string",
@@ -11785,8 +11782,7 @@
 								},
 								"created_at": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"updated_at": {
 									"type": ["string", "null"],
@@ -12305,7 +12301,7 @@
 						"display": {
 							"label": "Your recent activity",
 							"detail": "Event type, timestamp, and repository for each public activity event, limited to at most 300 events from the past 30 days.",
-							"feed_role": "account"
+							"feed_role": "row"
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -12324,8 +12320,7 @@
 									"x_pdpp_role": "event-time"
 								},
 								"repository_full_name": {
-									"type": "string",
-									"x_pdpp_role": "actor"
+									"type": "string"
 								},
 								"is_public": {
 									"type": "boolean"
@@ -12374,8 +12369,7 @@
 									"type": "string"
 								},
 								"user_id": {
-									"type": "string",
-									"x_pdpp_role": "actor"
+									"type": "string"
 								},
 								"date": {
 									"type": "string",
@@ -16331,7 +16325,7 @@
 						"display": {
 							"label": "Your Google location history",
 							"detail": "Places you've been with timestamps, lat/lon, accuracy, activity type when available. Parsed from Google Takeout Records.json.",
-							"feed_role": "account"
+							"feed_role": "row"
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -16722,8 +16716,7 @@
 								},
 								"created_at": {
 									"type": "string",
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"updated_at": {
 									"type": "string",
@@ -16884,8 +16877,7 @@
 									"type": ["string", "null"]
 								},
 								"other_user_name": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"type": ["string", "null"]
 								},
 								"avatar_url": {
 									"type": ["string", "null"]
@@ -18221,8 +18213,7 @@
 									"type": "string"
 								},
 								"handle": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"type": ["string", "null"]
 								},
 								"is_from_me": {
 									"type": "boolean"
@@ -18798,8 +18789,7 @@
 								"created_at": {
 									"type": ["string", "null"],
 									"format": "date-time",
-									"description": "When the trust record or request was created (ISO 8601).",
-									"x_pdpp_role": "event-time"
+									"description": "When the trust record or request was created (ISO 8601)."
 								},
 								"expires_at": {
 									"type": ["string", "null"],
@@ -21961,8 +21951,7 @@
 								},
 								"created_time": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"last_edited_time": {
 									"type": ["string", "null"],
@@ -22868,7 +22857,8 @@
 								"create_time": {
 									"type": ["string", "null"],
 									"format": "date-time",
-									"description": "For a question, its entry's creation time; for an answer, the entry's last update time, which is when the answer finished."
+									"description": "For a question, its entry's creation time; for an answer, the entry's last update time, which is when the answer finished.",
+									"x_pdpp_role": "event-time"
 								},
 								"model": {
 									"type": ["string", "null"],
@@ -25748,8 +25738,7 @@
 								},
 								"created_at": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"topic": {
 									"type": ["string", "null"],
@@ -26805,8 +26794,7 @@
 								},
 								"created_at": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"updated": {
 									"type": ["integer", "null"]
@@ -27310,8 +27298,7 @@
 								},
 								"created_at": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"topic": {
 									"type": ["string", "null"],
@@ -28070,8 +28057,7 @@
 								},
 								"created_at": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"updated": {
 									"type": ["integer", "null"]
@@ -29212,7 +29198,6 @@
 									"description": "Unix epoch seconds, as returned by Steam's GetFriendList. Not named *_at because it is raw epoch seconds, not ISO-8601 (see the profile stream's timecreated/lastlogoff for the same convention). Null when Steam sends no value."
 								},
 								"friend_since_at": {
-									"x_pdpp_role": "event-time",
 									"type": ["string", "null"],
 									"format": "date-time",
 									"description": "When the friendship began, as an RFC 3339 time derived from friend_since. Null when Steam reports 0 or no value."
@@ -31077,8 +31062,7 @@
 									"type": "string"
 								},
 								"account_name": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"type": ["string", "null"]
 								},
 								"date": {
 									"type": "string",
@@ -32120,7 +32104,7 @@
 						"display": {
 							"label": "Your WhatsApp messages",
 							"detail": "Author, timestamp, text content per message. Media attachments are represented in the attachments stream when the export includes them.",
-							"feed_role": "row"
+							"feed_role": "part"
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -32455,7 +32439,7 @@
 						"display": {
 							"label": "Your WhatsApp messages",
 							"detail": "Message text or caption, who sent it, when, whether it was forwarded or starred, media metadata, calls, polls and locations.",
-							"feed_role": "row"
+							"feed_role": "part"
 						},
 						"semantics": "mutable_state",
 						"schema": {

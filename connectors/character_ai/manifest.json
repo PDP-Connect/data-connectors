@@ -84,12 +84,12 @@
 					},
 					"create_time": {
 						"type": "string",
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"last_interaction_time": {
 						"type": ["string", "null"],
-						"format": "date-time"
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
 					},
 					"turn_count": {
 						"type": ["integer", "null"]
@@ -184,7 +184,8 @@
 					},
 					"create_time": {
 						"type": "string",
-						"format": "date-time"
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
 					},
 					"last_update_time": {
 						"type": ["string", "null"],

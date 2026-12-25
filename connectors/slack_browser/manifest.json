@@ -191,8 +191,7 @@
 					},
 					"created_at": {
 						"type": ["string", "null"],
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"topic": {
 						"type": ["string", "null"],
@@ -946,8 +945,7 @@
 					},
 					"created_at": {
 						"type": ["string", "null"],
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"updated": {
 						"type": ["integer", "null"]

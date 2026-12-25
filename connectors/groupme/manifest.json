@@ -93,8 +93,7 @@
 					},
 					"created_at": {
 						"type": "string",
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"updated_at": {
 						"type": "string",
@@ -255,8 +254,7 @@
 						"type": ["string", "null"]
 					},
 					"other_user_name": {
-						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"type": ["string", "null"]
 					},
 					"avatar_url": {
 						"type": ["string", "null"]

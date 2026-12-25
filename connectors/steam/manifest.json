@@ -360,7 +360,6 @@
 						"description": "Unix epoch seconds, as returned by Steam's GetFriendList. Not named *_at because it is raw epoch seconds, not ISO-8601 (see the profile stream's timecreated/lastlogoff for the same convention). Null when Steam sends no value."
 					},
 					"friend_since_at": {
-						"x_pdpp_role": "event-time",
 						"type": ["string", "null"],
 						"format": "date-time",
 						"description": "When the friendship began, as an RFC 3339 time derived from friend_since. Null when Steam reports 0 or no value."

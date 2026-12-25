@@ -102,8 +102,7 @@
 						"type": ["string", "null"]
 					},
 					"company": {
-						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"type": ["string", "null"]
 					},
 					"location": {
 						"type": ["string", "null"]
@@ -207,8 +206,7 @@
 						"type": "string"
 					},
 					"user_id": {
-						"type": "string",
-						"x_pdpp_role": "actor"
+						"type": "string"
 					},
 					"observed_on": {
 						"type": "string",
@@ -332,8 +330,7 @@
 					},
 					"created_at": {
 						"type": ["string", "null"],
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"updated_at": {
 						"type": ["string", "null"],
@@ -852,7 +849,7 @@
 			"display": {
 				"label": "Your recent activity",
 				"detail": "Event type, timestamp, and repository for each public activity event, limited to at most 300 events from the past 30 days.",
-				"feed_role": "account"
+				"feed_role": "row"
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -871,8 +868,7 @@
 						"x_pdpp_role": "event-time"
 					},
 					"repository_full_name": {
-						"type": "string",
-						"x_pdpp_role": "actor"
+						"type": "string"
 					},
 					"is_public": {
 						"type": "boolean"
@@ -921,8 +917,7 @@
 						"type": "string"
 					},
 					"user_id": {
-						"type": "string",
-						"x_pdpp_role": "actor"
+						"type": "string"
 					},
 					"date": {
 						"type": "string",

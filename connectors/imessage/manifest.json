@@ -128,8 +128,7 @@
 						"type": "string"
 					},
 					"handle": {
-						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"type": ["string", "null"]
 					},
 					"is_from_me": {
 						"type": "boolean"

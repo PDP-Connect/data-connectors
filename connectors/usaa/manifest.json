@@ -213,8 +213,7 @@
 						"type": "string"
 					},
 					"account_name": {
-						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"type": ["string", "null"]
 					},
 					"date": {
 						"type": "string",

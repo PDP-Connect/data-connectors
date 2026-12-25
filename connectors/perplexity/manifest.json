@@ -180,7 +180,8 @@
 					"create_time": {
 						"type": ["string", "null"],
 						"format": "date-time",
-						"description": "For a question, its entry's creation time; for an answer, the entry's last update time, which is when the answer finished."
+						"description": "For a question, its entry's creation time; for an answer, the entry's last update time, which is when the answer finished.",
+						"x_pdpp_role": "event-time"
 					},
 					"model": {
 						"type": ["string", "null"],

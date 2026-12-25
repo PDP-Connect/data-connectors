@@ -157,7 +157,7 @@
 			"display": {
 				"label": "Your WhatsApp messages",
 				"detail": "Author, timestamp, text content per message. Media attachments are represented in the attachments stream when the export includes them.",
-				"feed_role": "row"
+				"feed_role": "part"
 			},
 			"semantics": "mutable_state",
 			"schema": {
