@@ -22,7 +22,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -39,13 +39,48 @@ const ENTRYPOINT = connectorEntrypoint("google_maps");
 async function runImport(
 	importRoot: string,
 	streams: readonly string[] = ["timeline_points"],
+	state: Record<string, unknown> = {},
+	since?: string,
 ): Promise<EmittedMessage[]> {
-	return (await runImportWithStderr(importRoot, streams)).messages;
+	return (await runImportWithStderr(importRoot, streams, state, since))
+		.messages;
+}
+
+const progressTexts = (messages: readonly EmittedMessage[]): string[] =>
+	messages.flatMap((m) => (m.type === "PROGRESS" ? [m.message] : []));
+
+const recordCount = (
+	messages: readonly EmittedMessage[],
+	stream: string,
+): number =>
+	messages.filter((m) => m.type === "RECORD" && m.stream === stream).length;
+
+/**
+ * What the DataConnect server keeps of a run's STATE: nothing of a stream that
+ * sent a skip without `continuation`. Counts alone never hold a STATE back.
+ */
+function savedByServer(
+	messages: readonly EmittedMessage[],
+): Record<string, unknown> {
+	const dropped = new Set(
+		messages.flatMap((m) =>
+			m.type === "SKIP_RESULT" && !("continuation" in m) ? [m.stream] : [],
+		),
+	);
+	return Object.fromEntries(
+		messages.flatMap((m) =>
+			m.type === "STATE" && !dropped.has(m.stream)
+				? [[m.stream, m.cursor]]
+				: [],
+		),
+	);
 }
 
 async function runImportWithStderr(
 	importRoot: string,
 	streams: readonly string[] = ["timeline_points"],
+	state: Record<string, unknown> = {},
+	since?: string,
 ): Promise<{ messages: EmittedMessage[]; stderr: string }> {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -57,8 +92,13 @@ async function runImportWithStderr(
 			RS_URL: "",
 		},
 		start: {
-			scope: { streams: streams.map((name) => ({ name })) },
-			state: {},
+			scope: {
+				streams: streams.map((name) => ({
+					name,
+					...(since ? { time_range: { since } } : {}),
+				})),
+			},
+			state,
 			type: "START",
 		},
 	});
@@ -174,48 +214,170 @@ test("a point element with no timestamp stays in the denominator as considered-b
 	}
 });
 
-test("an unaccounted point element surfaces an element_unaccounted skip naming the true denominator", async () => {
-	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-gm-unaccounted-skip-"));
+test("one entry without a time or place doesn't make the next import send everything again", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-gm-unusable-entry-"));
+	const both = ["timeline_points", "timeline_segments"];
 	try {
+		const usable = {
+			timestampMs: "1717595122000",
+			latitudeE7: 377_749_000,
+			longitudeE7: -1_224_194_000,
+		};
 		await writeFile(
 			join(importRoot, "Records.json"),
 			JSON.stringify({
 				locations: [
-					{
-						timestampMs: "1717595122000",
-						latitudeE7: 377_749_000,
-						longitudeE7: -1_224_194_000,
-						accuracy: 12.4,
-					},
-					{
-						latitudeE7: 377_800_000,
-						longitudeE7: -1_224_100_000,
-						accuracy: 9.1,
-					},
+					usable,
+					{ latitudeE7: 377_800_000, longitudeE7: -1_224_100_000 },
+					{ timestampMs: "1717598722000" },
 				],
 			}),
 		);
-		const messages = await runImport(importRoot);
-
-		const skip = messages.find(
-			(m) =>
-				m.type === "SKIP_RESULT" &&
-				m.stream === "timeline_points" &&
-				m.reason === "element_unaccounted",
+		await writeFile(
+			join(importRoot, "Timeline.json"),
+			JSON.stringify({
+				semanticSegments: [
+					{
+						activity: { activityType: "WALKING" },
+						duration: { startTimestamp: "2024-06-05T13:45:22.000Z" },
+					},
+					{ activity: { activityType: "CYCLING" } },
+				],
+			}),
+		);
+		const first = await runImport(importRoot, both);
+		assert.equal(recordCount(first, "timeline_points"), 1);
+		assert.equal(recordCount(first, "timeline_segments"), 1);
+		assertUserFacingProgress(first);
+		const texts = progressTexts(first);
+		assert.ok(
+			texts.includes(
+				"2 of 3 location points have no usable time or place and were left out",
+			),
+			String(texts),
 		);
 		assert.ok(
-			skip,
-			"a dropped element must be visible as a skip, not swallowed",
+			texts.includes(
+				"1 of 2 visits and trips have no usable start time and were left out",
+			),
+			String(texts),
 		);
-		assert.equal(
-			(skip as { diagnostics?: { considered?: number; unaccounted?: number } })
-				.diagnostics?.unaccounted,
-			1,
+
+		const second = await runImport(importRoot, both, savedByServer(first));
+		assert.equal(recordCount(second, "timeline_points"), 0);
+		assert.equal(recordCount(second, "timeline_segments"), 0);
+		assert.equal(coverageFor(second, "timeline_points").considered, 3);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("removing the start date brings in the older records of a file that is already imported", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-gm-start-date-"));
+	const both = ["timeline_points", "timeline_segments"];
+	const years = ["2018", "2020", "2024"];
+	try {
+		await writeFile(
+			join(importRoot, "Records.json"),
+			JSON.stringify({
+				locations: years.map((year) => ({
+					timestamp: `${year}-06-05T13:00:00.000Z`,
+					latitudeE7: 377_749_000,
+					longitudeE7: -1_224_194_000,
+				})),
+			}),
 		);
-		assert.equal(
-			(skip as { diagnostics?: { considered?: number } }).diagnostics
-				?.considered,
-			2,
+		await writeFile(
+			join(importRoot, "Timeline.json"),
+			JSON.stringify({
+				semanticSegments: years.map((year) => ({
+					activity: { activityType: "WALKING" },
+					duration: { startTimestamp: `${year}-06-05T13:00:00.000Z` },
+				})),
+			}),
+		);
+		const since = "2023-01-01T00:00:00.000Z";
+		const limited = await runImport(importRoot, both, {}, since);
+		const limitedAgain = await runImport(
+			importRoot,
+			both,
+			savedByServer(limited),
+			since,
+		);
+		const all = await runImport(importRoot, both, savedByServer(limitedAgain));
+		const allAgain = await runImport(importRoot, both, savedByServer(all));
+		for (const stream of both) {
+			assert.deepEqual(
+				[limited, limitedAgain, all, allAgain].map((run) =>
+					recordCount(run, stream),
+				),
+				[1, 0, 3, 0],
+				stream,
+			);
+		}
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("a shorter export never claims to be the whole history", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-gm-shorter-export-"));
+	const both = ["timeline_points", "timeline_segments"];
+	const visit = (month: string) => ({
+		startTime: `2024-${month}-05T13:00:00Z`,
+		endTime: `2024-${month}-05T14:00:00Z`,
+		visit: {
+			topCandidate: {
+				placeId: "synthetic-place",
+				placeLocation: { latLng: "37.7749°, -122.4194°" },
+			},
+		},
+	});
+	const writeExport = (months: string[]) =>
+		writeFile(
+			join(importRoot, "Timeline.json"),
+			JSON.stringify({ semanticSegments: months.map(visit) }),
+		);
+	try {
+		await writeExport(["01", "02", "03"]);
+		const first = await runImport(importRoot, both);
+		assert.equal(recordCount(first, "timeline_segments"), 3);
+
+		// Google Maps has deleted the older months; the person exports again.
+		await writeExport(["03", "04"]);
+		const second = await runImport(importRoot, both, savedByServer(first));
+		assert.equal(recordCount(second, "timeline_segments"), 2);
+		for (const messages of [first, second]) {
+			for (const stream of both) {
+				assert.equal(
+					"whole_stream" in coverageFor(messages, stream),
+					false,
+					`${stream} must not let the host replace what it stored`,
+				);
+			}
+		}
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("Takeout's monthly files are named as left out", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-gm-monthly-"));
+	try {
+		const year = join(importRoot, "Semantic Location History", "2023");
+		await mkdir(year, { recursive: true });
+		await Promise.all(
+			["2023_JANUARY.json", "2023_FEBRUARY.json"].map((name) =>
+				writeFile(join(year, name), JSON.stringify({ timelineObjects: [] })),
+			),
+		);
+		const messages = await runImport(importRoot);
+		assertUserFacingProgress(messages);
+		assert.ok(
+			progressTexts(messages).includes(
+				"Monthly Timeline files from Google Takeout, named like 2023_JANUARY, can't be imported yet. Files left out: 2",
+			),
+			String(progressTexts(messages)),
 		);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
@@ -251,12 +413,7 @@ test("a segment element with no start time stays in the denominator", async () =
 		);
 		assert.equal(coverage.covered, 1, "only the keyable segment is covered");
 		assert.ok(
-			messages.some(
-				(m) =>
-					m.type === "SKIP_RESULT" &&
-					m.stream === "timeline_segments" &&
-					m.reason === "element_unaccounted",
-			),
+			progressTexts(messages).some((text) => text.startsWith("1 of 2 visits")),
 			"the dropped segment must be visible",
 		);
 	} finally {
@@ -302,13 +459,11 @@ test("a fully accountable artifact still reconciles as complete on both streams"
 			"timeline_segments",
 		]);
 
-		// No drop => no skip, and the reconciliation reads complete. This guards the
+		// No drop => no report of one, and the reconciliation reads complete. This guards the
 		// opposite failure: a guard that counts every element as unaccounted would
 		// make every clean import read a false `partial`.
 		assert.equal(
-			messages.some(
-				(m) => m.type === "SKIP_RESULT" && m.reason === "element_unaccounted",
-			),
+			progressTexts(messages).some((text) => text.endsWith("were left out")),
 			false,
 			"a clean artifact must not report an unaccounted element",
 		);

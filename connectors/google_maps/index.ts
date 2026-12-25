@@ -19,7 +19,6 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	buildDetailCoverageMessage,
-	buildFullScanCoverageMessage,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
@@ -43,12 +42,19 @@ const SUPPORTED_FILE_NAMES = new Set([
 	"timeline.json",
 	"records.json",
 ]);
+/**
+ * Takeout's visits by month, `Semantic Location History/2023/2023_JANUARY.json`.
+ * Named, not imported: a record's id includes the format of its file, so next
+ * to a Timeline.json of the same months every visit would be stored twice.
+ */
+const MONTHLY_FILE_RE = /^\d{4}_[a-z]+\.json$/i;
 type DiscoveryIncompleteReason = "missing" | "read_error";
 
 interface TimelineDiscovery {
 	readonly complete: boolean;
 	readonly files: string[];
 	readonly incompleteReason: DiscoveryIncompleteReason | undefined;
+	readonly monthlyFiles: number;
 }
 
 function isLikelyTimelineJson(path: string): boolean {
@@ -70,6 +76,7 @@ function isLikelyTimelineJson(path: string): boolean {
 interface DiscoveryState {
 	found: string[];
 	incompleteReason: DiscoveryIncompleteReason | undefined;
+	monthlyFiles: number;
 }
 
 function markDiscoveryIncomplete(
@@ -112,6 +119,8 @@ async function walkDiscoveryDirectory(
 					pending.push(path);
 				} else if (entry.isFile() && isLikelyTimelineJson(path)) {
 					state.found.push(path);
+				} else if (entry.isFile() && MONTHLY_FILE_RE.test(entry.name)) {
+					state.monthlyFiles += 1;
 				}
 			}
 		} catch {
@@ -124,17 +133,24 @@ async function discoverTimelineFiles(
 	importDir: string,
 ): Promise<TimelineDiscovery> {
 	if (!existsSync(importDir)) {
-		return { complete: false, files: [], incompleteReason: "missing" };
+		return {
+			complete: false,
+			files: [],
+			incompleteReason: "missing",
+			monthlyFiles: 0,
+		};
 	}
 	const state: DiscoveryState = {
 		found: [],
 		incompleteReason: undefined,
+		monthlyFiles: 0,
 	};
 	await walkDiscoveryDirectory(importDir, state);
 	return {
 		complete: state.incompleteReason === undefined,
 		files: [...new Set(state.found)].sort(),
 		incompleteReason: state.incompleteReason,
+		monthlyFiles: state.monthlyFiles,
 	};
 }
 
@@ -584,6 +600,11 @@ async function loadExports(
 		source_files: files.length,
 	});
 	await ctx.progress(`Found ${files.length} Google Maps files to read`);
+	if (discovery.monthlyFiles > 0) {
+		await ctx.progress(
+			`Monthly Timeline files from Google Takeout, named like 2023_JANUARY, can't be imported yet. Files left out: ${discovery.monthlyFiles}`,
+		);
+	}
 	if (requestedPoints) {
 		connectorDiagnostic("google_maps", "points_emit_started", {
 			phase: "emit",
@@ -658,6 +679,74 @@ async function loadExports(
 	return summary;
 }
 
+function startDate(ctx: CollectContext, stream: string): string | undefined {
+	return ctx.requested.get(stream)?.time_range?.since;
+}
+
+/**
+ * The saved positions that still hold. A position is the last time seen in the
+ * files, also when the run left out records before the chosen start date. With
+ * another start date, or none, it would hide those records for good, so the
+ * files are read in full once; stable record ids absorb what is sent again.
+ */
+function savedPositions(ctx: CollectContext): GoogleMapsState {
+	const saved = ctx.state as GoogleMapsState;
+	const { timeline_points: points, timeline_segments: segments } = saved;
+	return {
+		...(points && points.start_date === startDate(ctx, "timeline_points")
+			? { timeline_points: points }
+			: {}),
+		...(segments && segments.start_date === startDate(ctx, "timeline_segments")
+			? { timeline_segments: segments }
+			: {}),
+	};
+}
+
+/**
+ * The saved position and the counts of one stream, for the files in the folder.
+ *
+ * `considered` is every element of the files, measured at the parse site;
+ * `covered` is what this run could key and dedupe. An element without a usable
+ * time or place makes the stream read `partial`. It is told as progress, not as
+ * a skip: reading the file again can't repair the element, and a skip makes the
+ * host drop this STATE, so every later run would send everything again.
+ *
+ * The counts never claim the whole stream. A file proves only what it contains;
+ * a newer export can be shorter than the history stored from earlier ones.
+ */
+async function finishStream(
+	ctx: CollectContext,
+	stream: "timeline_points" | "timeline_segments",
+	cursor: Record<string, unknown>,
+	covered: number,
+	unaccounted: number,
+): Promise<void> {
+	await ctx.emit({
+		type: "STATE",
+		stream,
+		cursor: { ...cursor, start_date: startDate(ctx, stream) },
+	});
+	const considered = covered + unaccounted;
+	if (unaccounted > 0) {
+		await ctx.progress(
+			stream === "timeline_points"
+				? `${unaccounted} of ${considered} location points have no usable time or place and were left out`
+				: `${unaccounted} of ${considered} visits and trips have no usable start time and were left out`,
+			{ stream },
+		);
+	}
+	await ctx.emit(
+		buildDetailCoverageMessage({
+			stream,
+			stateStream: stream,
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered,
+			covered,
+		}),
+	);
+}
+
 async function finishPoints(
 	ctx: CollectContext,
 	summary: LoadSummary,
@@ -665,47 +754,15 @@ async function finishPoints(
 	if (!summary.complete) {
 		return;
 	}
-	await ctx.emit({
-		type: "STATE",
-		stream: "timeline_points",
-		cursor: {
+	await finishStream(
+		ctx,
+		"timeline_points",
+		{
 			last_timestamp: summary.latestPoint,
 			file_hashes: [...new Set(summary.fileHashes)].sort(),
 		},
-	});
-	// Artifact reconciliation, NOT an account-completeness claim. The denominator
-	// is every point element the parser produced from the uploaded file —
-	// accounted-for plus unaccountable — measured at the parse site. The numerator
-	// is only what this run could actually key and dedupe. When the artifact holds
-	// an element with no id/timestamp, `covered < considered` and the stream reads
-	// `partial`, which is the honest verdict.
-	//
-	// What this CANNOT say: whether the artifact itself is a complete export of
-	// the owner's Google Maps history. Google decides what goes into the file; a
-	// fully-reconciled artifact only proves this run ingested everything the file
-	// contained, never that the file contained everything the provider holds.
-	const pointsConsidered = summary.pointCount + summary.pointsUnaccounted;
-	if (summary.pointsUnaccounted > 0) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "timeline_points",
-			reason: "element_unaccounted",
-			message: `${String(summary.pointsUnaccounted)} of ${String(pointsConsidered)} Google Maps Timeline point element(s) lacked a usable id or timestamp and could not be ingested`,
-			diagnostics: {
-				considered: pointsConsidered,
-				unaccounted: summary.pointsUnaccounted,
-			},
-		});
-	}
-	await ctx.emit(
-		buildDetailCoverageMessage({
-			stream: "timeline_points",
-			stateStream: "timeline_points",
-			requiredKeys: [],
-			hydratedKeys: [],
-			considered: pointsConsidered,
-			covered: summary.pointCount,
-		}),
+		summary.pointCount,
+		summary.pointsUnaccounted,
 	);
 }
 
@@ -729,43 +786,15 @@ async function finishSegments(
 			{ stream: "timeline_segments" },
 		);
 	}
-	await ctx.emit({
-		type: "STATE",
-		stream: "timeline_segments",
-		cursor: {
+	await finishStream(
+		ctx,
+		"timeline_segments",
+		{
 			last_start_time: summary.latestSegment,
 			file_hashes: [...new Set(summary.fileHashes)].sort(),
 		},
-	});
-	// Same artifact reconciliation as `finishPoints`. `buildFullScanCoverageMessage`
-	// is deliberately NOT used when an element went unaccounted: it forces
-	// `covered === considered`, which would re-hide the very drop this counts.
-	const segmentsConsidered = summary.segmentCount + summary.segmentsUnaccounted;
-	if (summary.segmentsUnaccounted > 0) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "timeline_segments",
-			reason: "element_unaccounted",
-			message: `${String(summary.segmentsUnaccounted)} of ${String(segmentsConsidered)} Google Maps Timeline segment element(s) lacked a usable id or start time and could not be ingested`,
-			diagnostics: {
-				considered: segmentsConsidered,
-				unaccounted: summary.segmentsUnaccounted,
-			},
-		});
-		await ctx.emit(
-			buildDetailCoverageMessage({
-				stream: "timeline_segments",
-				stateStream: "timeline_segments",
-				requiredKeys: [],
-				hydratedKeys: [],
-				considered: segmentsConsidered,
-				covered: summary.segmentCount,
-			}),
-		);
-		return;
-	}
-	await ctx.emit(
-		buildFullScanCoverageMessage("timeline_segments", summary.segmentCount),
+		summary.segmentCount,
+		summary.segmentsUnaccounted,
 	);
 }
 
@@ -776,10 +805,9 @@ runConnector({
 		const importDir =
 			process.env.GOOGLE_MAPS_TIMELINE_DIR ||
 			join(homedir(), ".pdpp/imports/google_maps");
-		const typedState = ctx.state as GoogleMapsState;
 		const requestedPoints = ctx.requested.has("timeline_points");
 		const requestedSegments = ctx.requested.has("timeline_segments");
-		const summary = await loadExports(ctx, importDir, typedState);
+		const summary = await loadExports(ctx, importDir, savedPositions(ctx));
 
 		if (requestedPoints && summary.complete && summary.pointCount === 0) {
 			await ctx.emit({

@@ -73,6 +73,19 @@ function scaleE7(value: unknown): number | null {
 	return n === null ? null : n / GOOGLE_E7_DIVISOR;
 }
 
+/**
+ * Some Records.json files hold a negative coordinate as an unsigned 32-bit
+ * number, which is above 180 degrees and so can't be a place. Only for its
+ * points, which were refused until now: a visit or trip was stored without its
+ * place, and the place is part of its id, so this would store it twice.
+ */
+function scaleRecordsE7(value: unknown): number | null {
+	const degrees = scaleE7(value);
+	return degrees !== null && degrees > 180
+		? scaleE7(Number(value) - 2 ** 32)
+		: degrees;
+}
+
 function parseIso(value: unknown): string | null {
 	const raw = asString(value);
 	if (!raw) {
@@ -272,8 +285,8 @@ function parseLegacyRecords(json: Record<string, unknown>): ParseResult {
 	for (const loc of locations) {
 		const timestamp =
 			parseTimestamp(loc.timestamp) ?? parseTimestampMs(loc.timestampMs);
-		const latitude = scaleE7(loc.latitudeE7);
-		const longitude = scaleE7(loc.longitudeE7);
+		const latitude = scaleRecordsE7(loc.latitudeE7);
+		const longitude = scaleRecordsE7(loc.longitudeE7);
 		if (
 			!timestamp ||
 			latitude === null ||

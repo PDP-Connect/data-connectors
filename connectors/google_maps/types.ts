@@ -29,6 +29,8 @@ export interface StreamTimestampState {
 	file_hashes?: string[];
 	last_start_time?: string;
 	last_timestamp?: string;
+	/** The start date the person had chosen when this position was saved. */
+	start_date?: string;
 }
 
 export interface GoogleMapsState {
