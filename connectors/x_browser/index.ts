@@ -1104,11 +1104,16 @@ interface Drained {
  * the buffer is local to the page: it sends nothing to X. Every response's
  * post count is applied to the run's budget as it is drained, wanted or not,
  * so a run stops as soon as the posts X sent reach the cap. Wanted responses
- * accumulate in `run.pending` until the current view reads them.
+ * accumulate in `run.pending` until the current view reads them. When X refuses
+ * a list, the buffer is still read for the owner's profile, for at most as many
+ * answers as were waiting then (the last read may include a few newer ones).
+ * One read from an untrusted page ends it.
  */
 async function drain(run: Run): Promise<Drained> {
 	let atBottom = false;
-	while (run.stop === null) {
+	let listRefused = false;
+	let bufferedAtRefusal = 0;
+	while (run.stop === null || bufferedAtRefusal > 0) {
 		const reading = await readPage(run.ctx.page);
 		if (reading === null) {
 			run.pageReadFailures += 1;
@@ -1125,7 +1130,13 @@ async function drain(run: Run): Promise<Drained> {
 		atBottom = reading.atBottom;
 		for (const entry of reading.entries) {
 			if (run.stop !== null) {
-				break;
+				// Count the posts, but neither save them nor move a timeline
+				// cursor after the stop.
+				run.postsSeen += entry.postCount;
+				if (listRefused && isTrustedPage(run, reading) && isAnsweredProfile(entry)) {
+					takeProfile(run, entry);
+				}
+				continue;
 			}
 			if (
 				entry.replay === true &&
@@ -1144,6 +1155,8 @@ async function drain(run: Run): Promise<Drained> {
 			}
 			const answered = checkStatus(run, entry) && checkRefusal(run, entry);
 			if (!answered) {
+				listRefused =
+					run.stop !== null && entry.wanted && isTimelineOperation(entry.operation);
 				continue;
 			}
 			// Every post X sent spends the owner's allowance, whichever view
@@ -1155,7 +1168,14 @@ async function drain(run: Run): Promise<Drained> {
 		}
 		checkSession(run, reading);
 		if (run.stop !== null) {
-			break;
+			if (!listRefused || run.profile !== null || !isTrustedPage(run, reading)) {
+				break;
+			}
+			bufferedAtRefusal =
+				bufferedAtRefusal === 0
+					? reading.remaining
+					: Math.min(bufferedAtRefusal - reading.entries.length, reading.remaining);
+			continue;
 		}
 		if (postBudgetReached(run)) {
 			const capped = run.postsSeen >= run.maxPosts + MAX_KNOWN_REREADS_PER_RUN;
@@ -1225,6 +1245,30 @@ async function runAction(run: Run, script: string): Promise<string> {
 	const parsed = navigationSchema.safeParse(result);
 	await settleAction(run, actionEffect(result));
 	return parsed.success ? parsed.data.via : "none";
+}
+
+/** Whether this read came from the owner's signed-in page with its buffer intact. */
+function isTrustedPage(run: Run, reading: PageReading): boolean {
+	return (
+		run.stop?.reason !== "sign_in_required" &&
+		reading.origin === ORIGIN &&
+		!SIGN_IN_PATH_RE.test(reading.path) &&
+		reading.userId === run.ownerId &&
+		reading.hasCsrfCookie &&
+		reading.observerAlive &&
+		reading.dropped === 0
+	);
+}
+
+/** Whether X itself answered this profile request with a usable body. */
+function isAnsweredProfile(entry: Observed): boolean {
+	return (
+		entry.operation === PROFILE_OPERATION &&
+		entry.wanted &&
+		entry.status === 200 &&
+		!entry.refused &&
+		entry.replay !== true
+	);
 }
 
 /** Keep the owner's own `UserByScreenName` response; ignore anyone else's. */
