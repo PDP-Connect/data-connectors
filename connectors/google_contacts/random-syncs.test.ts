@@ -313,8 +313,9 @@ test("a contact deleted before the six-day full read goes away", async (t) => wi
 		await sync(host, s, kept, { now: NOW + 6 * DAY, ...(refused ? { fault: refused } : {}) });
 		assert.equal(s.fullReads, 2, "the full read still follows");
 		assert.equal(kept.stored.get("people")!.get("people/c4")?.nickname, "new");
-		// Google names a deleted contact only to a token that it still accepts.
-		assert.equal(ids(kept).includes("people/c3"), refused !== false, `${host.name}: refused token ${refused}`);
+		// Google names it only to a token that it still accepts. Else the full list says it.
+		assert.ok(!ids(kept).includes("people/c3"), `${host.name}: refused token ${refused}`);
+		assert.equal(ids(kept).length, 6, "and only this one");
 	}
 }));
 test("a refused contact and dates that move do not cost the place", async (t) => withClock(t, async () => {

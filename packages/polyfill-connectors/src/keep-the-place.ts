@@ -114,7 +114,10 @@ interface Noted {
 	reading?: true;
 	/** The read under way was begun by a full refresh. */
 	refresh?: true;
-	/** Deletions outside the limits. They go out when the limits allow it. */
+	/**
+	 * Deletions outside the limits. They go out when the limits allow it. Only
+	 * the last `OWED_MAX`: an older one stays in the app.
+	 */
 	removed?: RecordData[];
 }
 
@@ -187,7 +190,11 @@ export class PlacePart {
 	private readonly ctx: PlaceContext;
 	private readonly options: PlaceOptions;
 	private readonly refresh: boolean;
-	/** A read that a full refresh began: known entries are sent again too. */
+	/**
+	 * Known entries are sent again too: in a full refresh, and in a full read for
+	 * other limits. Earlier versions noted as sent what the limits had left out,
+	 * so there the connector's memory is not proof that the app has it.
+	 */
 	private readonly again: boolean;
 	private leftOut: boolean;
 	private adds = true;
@@ -207,7 +214,8 @@ export class PlacePart {
 			this.saved = savedPartOf(at, this.before, this.refresh);
 		}
 		this.needsFullRead = needsFullRead(this.saved, this.asked);
-		this.again = this.refresh || this.before.refresh === true;
+		this.again =
+			this.refresh || this.needsFullRead || this.before.refresh === true;
 		// Dates that nobody here can check may leave something out unseen.
 		this.leftOut =
 			ctx.requested.get(options.stream)?.time_range !== undefined &&
@@ -302,7 +310,9 @@ export class PlacePart {
 
 	/** @internal */
 	get wholeList(): boolean {
-		return this.result?.wholeList === true && !this.leftOut;
+		return (
+			this.result?.wholeList === true && !this.leftOut && !this.result.leftOut
+		);
 	}
 
 	/** @internal */
@@ -424,7 +434,11 @@ export function openPlace(ctx: PlaceContext, options: PlaceOptions) {
 	});
 
 	return {
-		/** A calendar, an account, a year. A list without parts has one, "". */
+		/**
+		 * A calendar, an account, a year. A list without parts has one, "". Open
+		 * each part that the person asks for, also when it has nothing new: what is
+		 * missing in it counts only then.
+		 */
 		part(id = ""): PlacePart {
 			if (parts.has(id)) throw new Error(`${stream}: part ${id} opened twice`);
 			if (parts.size > 0 && (id === "") !== parts.has(""))
@@ -454,9 +468,8 @@ export function openPlace(ctx: PlaceContext, options: PlaceOptions) {
 			unclosedPlaces.delete(stream);
 			let missing = 0;
 			let read = 0;
-			for (const [id, noted] of Object.entries(notes))
-				if (!parts.has(id))
-					missing += (noted.owed?.length ?? 0) + (noted.more ?? 0);
+			// Only of the opened parts: nobody asks for a calendar that is not chosen.
+			// What it misses stays noted, and counts again when it is opened again.
 			for (const part of parts.values()) {
 				const { ids, more } = part.owed();
 				missing += ids.length + more;
@@ -514,6 +527,8 @@ export function openPlace(ctx: PlaceContext, options: PlaceOptions) {
 			);
 			const claimsWholeList =
 				decision.say === "nothing" &&
+				// A host may replace what it has, also the rows of a part not opened.
+				Object.keys(saved).every((id) => parts.has(id)) &&
 				[...parts.values()].every((part) => part.wholeList);
 			for (const message of messages)
 				await ctx.emit(

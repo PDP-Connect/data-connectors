@@ -198,6 +198,108 @@ test("a person omitted by selection comes on a later full read", async () => {
 	assert.equal(whole.records.length, 1);
 });
 
+test("contacts from before the start date come later, also when the released version noted them as sent", async () => {
+	const people = [
+		makePerson({ resourceName: "people/old", updated: "2026-01-01T00:00:00Z" }),
+		makePerson({ resourceName: "people/new", updated: "2026-07-01T00:00:00Z" }),
+	];
+	const run = async (state: GoogleContactsState, since?: string) => {
+		const { ctx, messages, records } = makeContext({
+			state,
+			streams: [{ name: "people", ...(since ? { time_range: { since } } : {}) }],
+		});
+		await collectGoogleContacts(ctx, {
+			clientFactory: () =>
+				new FakePeopleClient({
+					onListConnections: ({ syncToken }) => ({
+						people: syncToken ? [] : people,
+						nextPageToken: null,
+						nextSyncToken: "sync-2",
+					}),
+				}),
+			env: ENV,
+			now: () => FIXED_NOW,
+			...FAKE_TOKEN,
+		});
+		return {
+			sent: records.map(({ data }) => data.id),
+			state: { people: lastStateCursor(messages, "people") } as GoogleContactsState,
+		};
+	};
+	// The released version noted every contact, also those the runtime left out.
+	const all = await run({});
+	const { fingerprints } = all.state.people ?? {};
+	assert.deepEqual(Object.keys(fingerprints ?? {}).sort(), ["people/new", "people/old"]);
+	const released = {
+		people: {
+			sync_token: "sync-1",
+			synced_at: "2026-08-06T00:00:00.000Z",
+			fingerprints,
+		},
+	} as GoogleContactsState;
+	const updated = await run(released, "2026-06-01T00:00:00Z");
+	assert.deepEqual(updated.sent, ["people/new"]);
+	const quiet = await run(updated.state, "2026-06-01T00:00:00Z");
+	assert.deepEqual(quiet.sent, []);
+	const wider = await run(quiet.state);
+	assert.deepEqual(wider.sent, ["people/old", "people/new"]);
+	assert.deepEqual((await run(wider.state)).sent, []);
+});
+
+for (const { name, listed, scope, expected, keeps } of [
+	{ name: "is deleted", listed: ["people/a"], expected: ["people/a", "people/gone deleted"] },
+	{ name: "is not deleted when a page is missing", listed: ["people/a"], expected: ["people/a"], keeps: true },
+	{ name: "is not deleted when Google lists nobody", listed: [], expected: [], keeps: true },
+	{ name: "waits while there is a start date", listed: ["people/a"], scope: { since: "2026-01-01T00:00:00Z" }, expected: ["people/a"] },
+].map((one) => ({ scope: undefined, keeps: false, ...one })))
+	test(`a contact deleted before the sync point expired ${name}`, async () => {
+		const sync = async (state: GoogleContactsState, limits?: typeof scope) => {
+			const { ctx, messages, records } = makeContext({
+				state,
+				streams: [{ name: "people", ...(limits ? { time_range: limits } : {}) }],
+			});
+			await collectGoogleContacts({ ...ctx, collectionMode: "incremental" }, {
+				clientFactory: () =>
+					new FakePeopleClient({
+						onListConnections: ({ syncToken }) => {
+							if (syncToken === "sync-expired")
+								throw new PeopleSyncTokenExpiredError();
+							return {
+								people: listed.map((resourceName) => makePerson({ resourceName })),
+								nextPageToken: name.includes("page") ? "more" : null,
+								nextSyncToken: "sync-fresh",
+							};
+						},
+					}),
+				env: ENV,
+				maxPages: 1,
+				now: () => FIXED_NOW,
+				...FAKE_TOKEN,
+			});
+			return {
+				sent: records.map(({ data }) => `${data.id}${data.deleted ? " deleted" : ""}`),
+				state: { people: lastStateCursor(messages, "people") } as GoogleContactsState,
+			};
+		};
+		const limits = { items: null, since: scope ? Date.parse(scope.since) : null, until: null };
+		const { sent, state } = await sync(
+			{
+				people: {
+					sync_token: "sync-expired",
+					place: { limits },
+					synced_at: "2026-08-06T00:00:00Z",
+					fingerprints: { "people/gone": "abc" },
+				},
+			},
+			scope,
+		);
+		assert.deepEqual(sent, expected);
+		if (state.people)
+			assert.equal(Boolean(state.people.fingerprints?.["people/gone"]), keeps);
+		if (scope)
+			assert.ok((await sync(state)).sent.includes("people/gone deleted"));
+	});
+
 test("emits people and contact_groups, advancing the syncToken cursor", async () => {
 	const fakeClient = new FakePeopleClient({
 		connectionPages: [
@@ -576,7 +678,13 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 		setConnectorDiagnosticSink(undefined);
 	}
 
-	assert.equal(records.filter((r) => r.stream === "people").length, 1);
+	assert.deepEqual(
+		records.map(({ data }) => [data.id, data.deleted]),
+		[
+			["people/c-full", false],
+			["stale", true],
+		],
+	);
 	const cursor = lastStateCursor(messages, "people") as {
 		sync_token?: string;
 		fingerprints?: Record<string, string>;

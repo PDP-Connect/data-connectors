@@ -229,7 +229,8 @@ test("a refused entry is not asked about as new, so the connector does not note 
 		part.page(3);
 		return whole();
 	});
-	assert.deepEqual(next.sent, ["b", "old"]);
+	// "a" too: under new limits the note is not proof that the app has it.
+	assert.deepEqual(next.sent, ["a", "b", "old"]);
 });
 
 test("an entry on or after the end date does not cost the place", async () => {
@@ -379,6 +380,36 @@ test("a full refresh sends known entries again, once, also in the sync that goes
 	assert.deepEqual(after.sent, []);
 });
 
+test("an entry that an earlier version only noted as sent comes with an earlier start date", async () => {
+	const w = syncs(server);
+	const since = (n: number) => ({ limits: { time_range: { since: day(n) } } });
+	const known = () => false;
+	const all = [note("old", 1), note("mid", 3), note("new", 5)];
+	const read =
+		(end: () => Done, entries = all) =>
+		async (part: PlacePart) => {
+			for (const entry of entries) await part.take(entry, known);
+			part.page(entries.length);
+			return part.needsFullRead || !part.at ? end() : whole({ fresh: false });
+		};
+	// The connector knows all three. The app has only what each choice let in.
+	const first = await w.sync(read(whole), since(4));
+	assert.deepEqual(first.sent, ["new"]);
+	assert.deepEqual((await w.sync(read(whole), since(4))).sent, []);
+	const wider = await w.sync(
+		read(
+			() => refused({ at: { token: 2 }, fresh: true, moved: true }),
+			[note("mid", 3)],
+		),
+		since(2),
+	);
+	assert.deepEqual(wider.sent, ["mid"]);
+	const goesOn = await w.sync(read(whole), since(2));
+	assert.deepEqual(goesOn.sent, ["mid", "new"]);
+	assert.deepEqual((await w.sync(read(whole), since(2))).sent, []);
+	assert.deepEqual((await w.sync(read(whole))).sent, ["old", "mid", "new"]);
+});
+
 test("one part that is refused for ever: the others keep theirs, a quiet sync gives the notice", async () => {
 	for (const host of HOSTS) {
 		const w = syncs(host);
@@ -412,6 +443,26 @@ test("one part that is refused for ever: the others keep theirs, a quiet sync gi
 	}
 });
 
+test("a part that was not opened: its missing entries are not counted, and no whole list is claimed", async () => {
+	const w = syncs(server);
+	const read = async (part: PlacePart) => {
+		await page(part, part.needsFullRead ? [note("ok"), note("bad1")] : []);
+		return whole({ fresh: part.needsFullRead });
+	};
+	const both = await w.sync(read, { parts: ["a", "b"] });
+	assert.deepEqual(both.counts, [[4, 2]]);
+	const all = async (part: PlacePart) => {
+		await page(part, [note("ok")]);
+		return whole({ fresh: true, wholeList: true });
+	};
+	const one = await w.sync(all, { parts: ["c"] });
+	assert.deepEqual([one.counts, one.whole], [[[1, 1]], false]);
+	const again = await w.sync(read, { parts: ["a", "c"] });
+	assert.deepEqual(again.counts, [[1, 0]], "a still misses one");
+	const every = await w.sync(all, { parts: ["a", "b", "c"] });
+	assert.equal(every.whole, true);
+});
+
 test("the whole list is claimed only when one sync read all of it", async () => {
 	const run = async (done: Partial<Done>, limits = {}) =>
 		(
@@ -429,6 +480,7 @@ test("the whole list is claimed only when one sync read all of it", async () => 
 		await run({ wholeList: true }, { time_range: { since: day(2) } }),
 		false,
 	);
+	assert.equal(await run({ wholeList: true, leftOut: true }), false);
 	const w = syncs(server);
 	const { whole: claimed } = await w.sync(async (part) => {
 		await page(part, [note("a"), note("bad1")]);

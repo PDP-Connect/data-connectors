@@ -22,7 +22,8 @@
  * again, which starts a new seven days, and then takes the deletions with the
  * old token. In this order a contact deleted between the two reads goes too.
  * If Google no longer accepts the token (`EXPIRED_SYNC_TOKEN`, HTTP 410, or any
- * HTTP 400 for a token of six days), it reads everything and deletes nothing.
+ * HTTP 400 for a token of six days), it reads everything, and what the whole list
+ * does not name any more was deleted.
  *
  * State shape:
  *   {
@@ -184,6 +185,23 @@ function personRecord(person: Person): RecordData {
 	};
 }
 
+/** A contact that Google does not list any more. Only its id is still known. */
+const deletedPersonRecord = (resourceName: string): RecordData =>
+	personRecord({
+		addresses: [],
+		biography: null,
+		deleted: true,
+		emailAddresses: [],
+		memberships: [],
+		names: [],
+		nickname: null,
+		organizations: [],
+		phoneNumbers: [],
+		photoUrl: null,
+		resourceName,
+		updated: null,
+	});
+
 function contactGroupRecord(group: ContactGroup): RecordData {
 	return {
 		id: group.resourceName,
@@ -226,6 +244,8 @@ interface PeopleRead {
 	readonly token: string | undefined;
 	/** Contacts sent or deleted. */
 	readonly changed: number;
+	/** At least one contact came in a form that could be read. */
+	readonly readable: boolean;
 	/** The read stopped at the page limit. */
 	readonly truncated: boolean;
 }
@@ -237,15 +257,26 @@ async function readPeople(args: {
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
 	readonly part: PlacePart;
+	/** Every contact that Google named in this sync, deleted or not. */
+	readonly seen: Set<string>;
 	readonly syncToken?: string | undefined;
 	/** Take only deletions: the rest was just read in full. */
 	readonly deletionsOnly?: boolean;
 }): Promise<PeopleRead> {
-	const { client, ctx, cursor, deletionsOnly, maxPages, part, syncToken } =
-		args;
+	const {
+		client,
+		ctx,
+		cursor,
+		deletionsOnly,
+		maxPages,
+		part,
+		seen,
+		syncToken,
+	} = args;
 	let pageToken: string | undefined;
 	let token: string | undefined;
 	let changed = 0;
+	let readable = false;
 	const { truncated } = await walkPagesWithCeiling({
 		maxPages,
 		fetchPage: async (pageNumber) => {
@@ -266,16 +297,19 @@ async function readPeople(args: {
 			);
 			for (const person of people) {
 				const record = personRecord(person);
+				seen.add(person.resourceName);
 				if (person.deleted) {
 					// Noted as deleted, or the same contact, restored, looks sent.
 					if (cursor.shouldEmit(record)) {
 						part.remove(record);
 						changed += 1;
 					} else part.pass(person.resourceName, "known");
-				} else if (
-					(await part.take(record, (one) => cursor.shouldEmit(one))) === "sent"
-				) {
-					changed += 1;
+				} else {
+					const taken = await part.take(record, (one) =>
+						cursor.shouldEmit(one),
+					);
+					if (taken === "sent") changed += 1;
+					if (taken !== "owed") readable = true;
 				}
 			}
 			part.page(people.length);
@@ -284,7 +318,7 @@ async function readPeople(args: {
 			return Boolean(pageToken);
 		},
 	});
-	return { changed, token, truncated };
+	return { changed, readable, token, truncated };
 }
 
 async function collectPeople(args: {
@@ -317,7 +351,8 @@ async function collectPeople(args: {
 	const cursor = openFingerprintCursor(saved, {
 		excludeFromFingerprint: [...PERSON_FINGERPRINT_EXCLUDE],
 	});
-	const read = { client, ctx, cursor, maxPages, part };
+	const seen = new Set<string>();
+	const read = { client, ctx, cursor, maxPages, part, seen };
 	const isOld = syncTokenIsStale(saved, now);
 	/** Null: Google does not accept the token any more. */
 	const readChanges = async (
@@ -359,13 +394,24 @@ async function collectPeople(args: {
 	const isDue = isOld || part.needsFullRead;
 	let changes = isDue ? null : await readChanges(false);
 	let everything: PeopleRead | null = null;
+	let gone: string[] = [];
 	if (!changes) {
 		everything = await readPeople(read);
-		if (!everything.truncated) cursor.dropUnseenIds();
+		// Nobody at all, or nobody readable, is no proof that all were deleted.
+		const isProof = !everything.truncated && everything.readable;
+		if (isProof) cursor.dropUnseenIds();
 		// Not after a refused token: it would be refused again.
 		if (isDue) changes = await readChanges(!everything.truncated);
+		// Without the old token nothing else says that these were deleted.
+		if (isProof)
+			gone = Object.keys(saved?.fingerprints ?? {}).filter(
+				(id) => !seen.has(id),
+			);
+		for (const id of gone) part.remove(deletedPersonRecord(id));
+		part.page(gone.length);
 	}
-	const changed = (everything?.changed ?? 0) + (changes?.changed ?? 0);
+	const changed =
+		(everything?.changed ?? 0) + (changes?.changed ?? 0) + gone.length;
 	const truncated = Boolean(everything?.truncated || changes?.truncated);
 	const isFull = everything !== null && !truncated;
 	const token = isFull
