@@ -69,6 +69,10 @@ import {
 	createAttachmentReplacements,
 } from "./attachment-replacements.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
+import {
+	onSkipped,
+	recordSkipped,
+} from "../../packages/polyfill-connectors/src/refused-record.ts";
 import type { ReferenceBlobUploadFn } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import {
 	makeReferenceBlobUploader as makeSharedReferenceBlobUploader,
@@ -2111,7 +2115,10 @@ export async function emitLabelsStream(
 			message_count: null, // we could SELECT each to get EXISTS but not worth it
 		};
 		// Fingerprint by the label `name` (the record key for this stream).
-		if (cursor.shouldEmit({ id: name, ...record })) {
+		const keyed = { id: name, ...record };
+		if (cursor.shouldEmit(keyed)) {
+			// The record that goes out is not the object the cursor noted.
+			onSkipped(record, () => recordSkipped(keyed));
 			await emitRecord("labels", record, "name");
 		}
 	}
@@ -5967,6 +5974,9 @@ export function makeEmitRecord(
 		const canonical = String(keyCandidate);
 		const resSet = resFilters.get(stream);
 		if (resSet && !resSet.has(canonical)) {
+			// Same rule as the shared runtime: a cursor that noted this row must
+			// not count it as sent.
+			recordSkipped(raw);
 			return false;
 		}
 
