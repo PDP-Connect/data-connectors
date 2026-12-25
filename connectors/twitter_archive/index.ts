@@ -11,9 +11,13 @@
  * ~/.pdpp/imports/twitter_archive/), and runs this connector.
  *
  * The archive contains JS files that assign to a global — we strip the
- * prefix to get JSON. Expected files:
+ * prefix to get JSON. Expected files, each with `-part<N>` files beside it
+ * in a large archive:
  *   data/tweets.js  (or data/tweet.js in older archives)
+ *   data/note-tweet.js  (full text of long posts)
  *   data/direct-messages.js
+ *   data/direct-messages-group.js
+ *   data/manifest.js  (the archive's own list of its files)
  */
 
 import { homedir } from "node:os";
@@ -24,12 +28,18 @@ import {
 	type EmittedMessage,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { archiveExists, streamJsArchive } from "./archive-stream.ts";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
+import {
+	archiveFiles,
+	missingArchiveFiles,
+	streamArchiveFiles,
+} from "./archive-stream.ts";
 import {
 	advanceCursor,
+	archivedText,
 	buildDmRecord,
 	buildTweetRecord,
-	isBeforeCursor,
+	LongTextMatcher,
 	unwrapDmConversation,
 	unwrapDmMessage,
 	unwrapTweetEntry,
@@ -37,18 +47,49 @@ import {
 import { validateRecord } from "./schemas.ts";
 import type { StreamState } from "./types.ts";
 
+/** The tweets files, or the files under the older `tweet` name. */
+function tweetArchiveFiles(importDir: string): string[] {
+	const modern = archiveFiles(importDir, "tweets");
+	return modern.length > 0 ? modern : archiveFiles(importDir, "tweet");
+}
+
 /**
- * Locate `tweets.js`, falling back to the older `tweet.js` filename some
- * archives use. Returns the streaming source path, or null when neither file
- * is present.
+ * The full text of each long post, by post id. Reads the tweets once ahead of
+ * the import, because a pair is certain only when no other post fits it.
  */
-function resolveTweetArchivePath(importDir: string): string | null {
-	const modern = join(importDir, "data", "tweets.js");
-	if (archiveExists(modern)) {
-		return modern;
+async function readFullTexts(
+	importDir: string,
+	tweetFiles: readonly string[],
+	emit: TweetsContext["emit"],
+): Promise<Map<string, string>> {
+	const noteFiles = archiveFiles(importDir, "note-tweet");
+	if (noteFiles.length === 0) {
+		return new Map();
 	}
-	const legacy = join(importDir, "data", "tweet.js");
-	return archiveExists(legacy) ? legacy : null;
+	const matcher = new LongTextMatcher();
+	try {
+		for await (const raw of streamArchiveFiles(noteFiles)) {
+			matcher.addNote(raw);
+		}
+	} catch {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "tweets",
+			reason: "archive_malformed",
+			message:
+				"The archive file with your long posts is malformed, so they stay cut. Retry with a complete export.",
+		});
+		return new Map();
+	}
+	try {
+		for await (const raw of streamArchiveFiles(tweetFiles)) {
+			matcher.addTweet(unwrapTweetEntry(raw));
+		}
+	} catch {
+		// The import reads the same files next and reports the damage.
+		return new Map();
+	}
+	return matcher.fullTexts();
 }
 
 interface TweetsContext {
@@ -56,12 +97,13 @@ interface TweetsContext {
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>;
 	importDir: string;
 	state: StreamState | undefined;
+	timeRange?: { since?: string; until?: string } | undefined;
 }
 
 export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
-	const { emit, emitRecord, importDir, state } = ctx;
-	const path = resolveTweetArchivePath(importDir);
-	if (!path) {
+	const { emit, emitRecord, importDir, state, timeRange } = ctx;
+	const files = tweetArchiveFiles(importDir);
+	if (files.length === 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "tweets",
@@ -73,6 +115,9 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	}
 	const since = state?.last_created_at;
 	let latest: string | undefined = since;
+	// Identity is the stable source id, not time: a replacement or older
+	// export may carry unique rows older than every row already imported.
+	const seenIds = new Set<string>(state?.seen_ids ?? []);
 	connectorDiagnostic("twitter_archive", "stream_started", {
 		phase: "emit",
 		pass: "emit",
@@ -83,9 +128,19 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		stream: "tweets",
 		message: "Reading your tweets",
 	});
+	await reportMissingFiles(emit, "tweets", importDir, [
+		"tweets",
+		"tweet",
+		"note-tweet",
+	]);
+	const fullTexts = await readFullTexts(importDir, files, emit);
+	// A post imported before its full text was found, or before its codes were
+	// decoded, is sent again, once.
+	const fullTextIds = new Set<string>(state?.full_text_ids ?? []);
+	const decodedIds = new Set<string>(state?.decoded_ids ?? []);
 	let itemOrdinal = 0;
 	let unreadable = 0;
-	const iterator = streamJsArchive(path)[Symbol.asyncIterator]();
+	const iterator = streamArchiveFiles(files)[Symbol.asyncIterator]();
 	try {
 		for (;;) {
 			let step: IteratorResult<unknown>;
@@ -113,11 +168,31 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 				unreadable += 1;
 				continue;
 			}
-			if (isBeforeCursor(rec.created_at, since)) {
+			if (timeRange && isOutsideTimeRange(timeRange, rec.created_at)) {
 				continue;
 			}
+			const id = String(rec.id);
+			const longRec = { ...rec, text: fullTexts.get(id) ?? null };
+			// A full text that cannot be saved must not cost the post itself.
+			const isLong =
+				longRec.text !== null && validateRecord("tweets", longRec).ok;
+			const isDecoded = rec.text !== archivedText(tweet);
+			if (
+				seenIds.has(id) &&
+				(!isLong || fullTextIds.has(id)) &&
+				(!isDecoded || decodedIds.has(id))
+			) {
+				continue;
+			}
+			seenIds.add(id);
+			if (isLong) {
+				fullTextIds.add(id);
+			}
+			if (isDecoded) {
+				decodedIds.add(id);
+			}
 			latest = advanceCursor(latest, rec.created_at);
-			await emitRecord("tweets", { ...rec });
+			await emitRecord("tweets", isLong ? longRec : { ...rec });
 			if (itemOrdinal % 10_000 === 0) {
 				connectorDiagnostic("twitter_archive", "stream_progress", {
 					phase: "emit",
@@ -136,15 +211,41 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		await iterator.return?.(undefined);
 	}
 	if (unreadable > 0) {
-		// An unreadable entry can be older than the latest readable one.
-		// Deliver the readable rows, but don't move past a possible repair.
+		// Report the unreadable rows without stopping the rest. Their ids are
+		// not in seenIds, so a repaired export can still import them, while
+		// the readable rows are checkpointed by id and never repeat.
 		await reportUnreadableRows(emit, "tweets", unreadable);
-		return;
 	}
 	await emit({
 		type: "STATE",
 		stream: "tweets",
-		cursor: { last_created_at: latest },
+		cursor: {
+			last_created_at: latest,
+			seen_ids: [...seenIds],
+			...(fullTextIds.size > 0 ? { full_text_ids: [...fullTextIds] } : {}),
+			...(decodedIds.size > 0 ? { decoded_ids: [...decodedIds] } : {}),
+		},
+	});
+}
+
+/** The rows that are there are still imported; a complete archive adds the rest. */
+async function reportMissingFiles(
+	emit: TweetsContext["emit"],
+	stream: "tweets" | "direct_messages",
+	importDir: string,
+	names: readonly string[],
+): Promise<void> {
+	const missing = await missingArchiveFiles(importDir, names);
+	if (missing.length === 0) {
+		return;
+	}
+	await emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "archive_incomplete",
+		message: `Files of your archive are missing from its data folder: ${missing.join(", ")}. Put the complete archive there and sync again.`,
+		recovery_hint: { action: "manual_action_required", retryable: true },
+		diagnostics: { missing_files: missing.length, retryable: true },
 	});
 }
 
@@ -171,10 +272,13 @@ interface DmsContext {
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>;
 	importDir: string;
 	state: StreamState | undefined;
+	timeRange?: { since?: string; until?: string } | undefined;
 }
 
 /** Cursor box threaded through the per-message loop. */
 interface DmCursor {
+	seenIds: Set<string>;
+	timeRange?: { since?: string; until?: string } | undefined;
 	unreadable: number;
 	latest: string | undefined;
 	since: string | undefined;
@@ -215,18 +319,28 @@ async function emitDmConversation(
 			}
 			continue;
 		}
-		if (isBeforeCursor(rec.created_at, cursor.since)) {
+		if (
+			cursor.timeRange &&
+			isOutsideTimeRange(cursor.timeRange, rec.created_at)
+		) {
 			continue;
 		}
+		if (cursor.seenIds.has(String(rec.id))) {
+			continue;
+		}
+		cursor.seenIds.add(String(rec.id));
 		cursor.latest = advanceCursor(cursor.latest, rec.created_at);
 		await emitRecord("direct_messages", { ...rec });
 	}
 }
 
 export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
-	const { emit, emitRecord, importDir, state } = ctx;
-	const path = join(importDir, "data", "direct-messages.js");
-	if (!archiveExists(path)) {
+	const { emit, emitRecord, importDir, state, timeRange } = ctx;
+	const files = [
+		...archiveFiles(importDir, "direct-messages"),
+		...archiveFiles(importDir, "direct-messages-group"),
+	];
+	if (files.length === 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "direct_messages",
@@ -237,6 +351,8 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 		return;
 	}
 	const cursor: DmCursor = {
+		seenIds: new Set<string>(state?.seen_ids ?? []),
+		timeRange,
 		unreadable: 0,
 		since: state?.last_created_at,
 		latest: state?.last_created_at,
@@ -251,8 +367,12 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 		stream: "direct_messages",
 		message: "Reading your direct messages",
 	});
+	await reportMissingFiles(emit, "direct_messages", importDir, [
+		"direct-messages",
+		"direct-messages-group",
+	]);
 	let conversationOrdinal = 0;
-	const iterator = streamJsArchive(path)[Symbol.asyncIterator]();
+	const iterator = streamArchiveFiles(files)[Symbol.asyncIterator]();
 	try {
 		for (;;) {
 			let step: IteratorResult<unknown>;
@@ -294,12 +414,14 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 	}
 	if (cursor.unreadable > 0) {
 		await reportUnreadableRows(emit, "direct_messages", cursor.unreadable);
-		return;
 	}
 	await emit({
 		type: "STATE",
 		stream: "direct_messages",
-		cursor: { last_created_at: cursor.latest },
+		cursor: {
+			last_created_at: cursor.latest,
+			seen_ids: [...cursor.seenIds],
+		},
 	});
 }
 
@@ -317,6 +439,7 @@ if (isMainModule(import.meta.url)) {
 				await runTweetsStream({
 					importDir,
 					state: typedState.tweets,
+					timeRange: requested.get("tweets")?.time_range,
 					emit,
 					emitRecord,
 				});
@@ -326,6 +449,7 @@ if (isMainModule(import.meta.url)) {
 				await runDirectMessagesStream({
 					importDir,
 					state: typedState.direct_messages,
+					timeRange: requested.get("direct_messages")?.time_range,
 					emit,
 					emitRecord,
 				});
