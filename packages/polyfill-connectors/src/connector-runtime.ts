@@ -96,6 +96,7 @@ import {
 	setObservationSink,
 } from "./observation.ts";
 import { recordRefused } from "./refused-record.ts";
+import { forRequestedStreams } from "./requested-streams-only.ts";
 import { trackRunOwnedPages } from "./run-owned-pages.ts";
 import {
 	DEFAULT_RETRYABLE_PATTERN,
@@ -735,6 +736,12 @@ export interface DetailCoverageParams {
  * checkpointed parent. Pure: the caller owns when/whether to emit. Empty
  * optional key sets are omitted so a fully hydrated boundary carries no gap
  * fields.
+ *
+ * DataConnect's server ends the whole sync for a key that stands twice, stands
+ * in two sets, or has an outcome without being required. So each key gets one
+ * outcome here, the first of hydrated, gap and skipped. A hydrated key or a gap
+ * is required. A skipped key is not made so: the server counts it as unread,
+ * and would hold the position back in every sync. It is left out instead.
  */
 export function buildDetailCoverageMessage(
 	params: DetailCoverageParams,
@@ -749,13 +756,27 @@ export function buildDetailCoverageMessage(
 		considered,
 		covered,
 	} = params;
+	const seen = new Set<string>();
+	/** The keys not seen before. The server compares them as text. */
+	const unseen = (keys: ReadonlyArray<string | number> = []) =>
+		keys.filter((key) => {
+			const known = seen.has(String(key));
+			seen.add(String(key));
+			return !known;
+		});
+	const hydrated = unseen(hydratedKeys);
+	const gaps = unseen(gapKeys);
+	const skipped = unseen(optionalSkipKeys);
+	seen.clear();
+	const required = unseen([...requiredKeys, ...hydrated, ...gaps]);
+	const skippedRequired = skipped.filter((key) => seen.has(String(key)));
 	return {
 		type: "DETAIL_COVERAGE",
 		reference_only: true,
 		stream,
 		state_stream: stateStream,
-		required_keys: [...requiredKeys],
-		hydrated_keys: [...hydratedKeys],
+		required_keys: required,
+		hydrated_keys: hydrated,
 		// Only emit `considered` when the connector supplied a non-negative integer.
 		// The runtime re-validates and drops anything unsafe to `unknown`; omitting
 		// it here keeps a no-considered run byte-identical to the prior shape.
@@ -770,10 +791,8 @@ export function buildDetailCoverageMessage(
 		...(typeof covered === "number" && Number.isInteger(covered) && covered >= 0
 			? { covered }
 			: {}),
-		...(gapKeys?.length ? { gap_keys: [...gapKeys] } : {}),
-		...(optionalSkipKeys?.length
-			? { optional_skip_keys: [...optionalSkipKeys] }
-			: {}),
+		...(gaps.length ? { gap_keys: gaps } : {}),
+		...(skippedRequired.length ? { optional_skip_keys: skippedRequired } : {}),
 	};
 }
 
@@ -1144,6 +1163,7 @@ export function runConnector(config: RunConnectorConfig): void {
 	const timeRangeFieldFor = consentTimeFieldResolver(name, timeRangeField);
 	// Set once START names the requested streams; reads every message sent.
 	let streamCoverage: StreamCoverageObserver | undefined;
+	let requestedStreams: ReadonlyMap<string, unknown> | undefined;
 
 	// Capture session: null unless PDPP_CAPTURE_FIXTURES=1.
 	const capture = createCaptureSession(name);
@@ -1171,7 +1191,10 @@ export function runConnector(config: RunConnectorConfig): void {
 		if (capture && msg.type === "RECORD") {
 			capture.recordRecord(msg);
 		}
-		return writeUntilDone(msg);
+		const shown = requestedStreams
+			? forRequestedStreams(msg, requestedStreams)
+			: msg;
+		return shown ? writeUntilDone(shown) : Promise.resolve();
 	};
 
 	if (capture) {
@@ -1551,6 +1574,7 @@ export function runConnector(config: RunConnectorConfig): void {
 			startMsg.recovery_only === true,
 		);
 		streamCoverage = coverage;
+		requestedStreams = scopeRequested;
 		// §5.1: a bounded stream with no timestamp consent field cannot apply
 		// the bound. Report it and withhold it from collection rather than
 		// returning an empty success. The emitter keeps the full scope, so a

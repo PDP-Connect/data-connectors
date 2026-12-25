@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { HOSTS, server } from "./hosts.ts";
+import { checkProgress } from "./server-messages.ts";
 
 const COUNTS = {
 	type: "DETAIL_COVERAGE",
@@ -13,6 +14,15 @@ const COUNTS = {
 	state_stream: "notes",
 	required_keys: ["a"],
 	hydrated_keys: ["a"],
+};
+const PART = {
+	boundary: "days",
+	considered: 3,
+	covered: 2,
+	owner: "runtime",
+	remaining: true,
+	slice_start: 0,
+	slice_end: 2,
 };
 const NOTICE = { type: "SKIP_RESULT", stream: "notes", reason: "x" };
 
@@ -42,6 +52,7 @@ const GOOD: Record<string, object> = {
 		...NOTICE,
 		recovery_hint: { action: "retry_by_runtime", retryable: true },
 	},
+	"a notice with the part that was read": { ...NOTICE, continuation: PART },
 	"a notice for all lists": { type: "SKIP_RESULT", reason: "x" },
 };
 const BAD: Record<string, object> = {
@@ -71,6 +82,10 @@ const BAD: Record<string, object> = {
 	},
 	"an unknown action": { ...NOTICE, recovery_hint: { action: "again" } },
 	"an empty reason": { ...NOTICE, reason: "" },
+	"a part that is not a count": {
+		...NOTICE,
+		continuation: { ...PART, covered: -1 },
+	},
 };
 
 for (const [name, message] of Object.entries(GOOD))
@@ -86,3 +101,12 @@ for (const [name, message] of Object.entries(BAD))
 	test(`the server refuses ${name}`, () => {
 		assert.throws(() => send(server, message), /The server refuses the sync/);
 	});
+
+test("a progress line has a text, and no count below zero", () => {
+	assert.doesNotThrow(() => checkProgress({ message: "Reading", count: 0 }));
+	assert.throws(() => checkProgress({ message: " " }), /PROGRESS.message/);
+	assert.throws(
+		() => checkProgress({ message: "Reading", total: -1 }),
+		/PROGRESS.total/,
+	);
+});

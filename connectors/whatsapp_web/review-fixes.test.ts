@@ -1184,7 +1184,7 @@ test("resources: an unrelated chat's pending gap does not hold a scoped run back
 	assert.equal(messagesOf(r, "DETAIL_GAP_RECOVERED").length, 0);
 });
 
-test("resources: the unselected chats are reported as skipped by scope", async () => {
+test("resources: the unselected chats are not in the report", async () => {
 	const r = await run(
 		{ chats: () => [chatRow(PEER), chatRow(OTHER)] },
 		{
@@ -1192,9 +1192,9 @@ test("resources: the unselected chats are reported as skipped by scope", async (
 			scopes: { messages: { resources: [`false_${PEER}_SYNTH1`] } },
 		},
 	);
-	assert.deepEqual(messagesOf(r, "DETAIL_COVERAGE")[0]?.optional_skip_keys, [
-		OTHER,
-	]);
+	const [coverage] = messagesOf(r, "DETAIL_COVERAGE");
+	assert.deepEqual(coverage?.required_keys, [PEER]);
+	assert.equal(coverage?.optional_skip_keys, undefined);
 });
 
 test("resources: a recovery-only run does not walk a pending chat the requested ids do not name", async () => {
@@ -1246,8 +1246,9 @@ test("resources: the fallback search for a missing id stops once it is found and
 	assert.equal(releasesOf(r), 1);
 	assert.deepEqual(r.failures, []);
 	assert.equal(messagesOf(r, "DETAIL_GAP").length, 0);
-	assert.deepEqual(messagesOf(r, "DETAIL_COVERAGE")[0]?.optional_skip_keys, [
-		THIRD,
+	assert.deepEqual(messagesOf(r, "DETAIL_COVERAGE")[0]?.required_keys, [
+		PEER,
+		OTHER,
 	]);
 });
 

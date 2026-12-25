@@ -7651,14 +7651,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/connector-runtime.ts",
-			line: 1569,
+			line: 1593,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "run(): report each unsupported bounded stream's SKIP_RESULT before collection starts",
 		},
 		{
 			path: "src/connector-runtime.ts",
-			line: 2560,
+			line: 2584,
 			column: 7,
 			category: "shared_mutable_accumulator",
 			note: "closeBrowserContextPagesExcept(): loop body mutates a shared closed accumulator the next iteration reads",
@@ -8239,7 +8239,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/_conformance/host-model/run-syncs.ts",
-			line: 382,
+			line: 386,
 			column: 15,
 			category: "shared_mutable_accumulator",
 			note: "runSyncs(): each sync starts from what the host kept of the one before.",

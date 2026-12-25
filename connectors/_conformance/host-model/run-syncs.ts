@@ -17,6 +17,7 @@ import {
 	type StreamScope,
 	withholdsBoundedProgress,
 } from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { forRequestedStreams } from "../../../packages/polyfill-connectors/src/requested-streams-only.ts";
 import { TerminalError } from "../../../packages/polyfill-connectors/src/terminal-error.ts";
 import { timeRangeUnsupportedReason } from "../../../packages/polyfill-connectors/src/time-range.ts";
 import {
@@ -24,6 +25,7 @@ import {
 	portableUnprovenEnumerationSkip,
 } from "../../../packages/polyfill-connectors/src/unproven-enumeration.ts";
 import type { Host, StreamFacts, SyncRun } from "./hosts.ts";
+import { checkProgress } from "./server-messages.ts";
 
 /**
  * The runtime's own `itemNotRead` (#997). Until the runtime has it, no
@@ -149,7 +151,8 @@ export async function runOnce(
 	const messages: EmittedMessage[] = [];
 	let streamFailed = false;
 	const send = async (message: EmittedMessage): Promise<void> => {
-		messages.push(saved(message));
+		const shown = forRequestedStreams(message, requested);
+		if (shown) messages.push(saved(shown));
 	};
 	const emittedAt = new Date().toISOString();
 	const records = makeEmitRecord({
@@ -185,7 +188,8 @@ export async function runOnce(
 		emitRecord: records.emit,
 		isRecordSelected: records.isSelected,
 		emittedAt,
-		progress: async () => undefined,
+		progress: async (message, extra = {}) =>
+			checkProgress({ message, ...extra }),
 		recoveryOnly: false,
 		reportStreamFailure: async (stream, message, options = {}) => {
 			streamFailed = true;

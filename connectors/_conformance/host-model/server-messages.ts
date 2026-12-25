@@ -41,6 +41,8 @@ const absent = (value: unknown): value is null | undefined =>
 	value === null || value === undefined;
 const isText = (value: unknown): value is string =>
 	typeof value === "string" && value.trim() !== "";
+const isCount = (value: unknown): boolean =>
+	Number.isSafeInteger(value) && Number(value) >= 0;
 const isObject = (value: unknown): value is Loose =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -71,6 +73,31 @@ function checkSkip(message: Loose): void {
 				(absent(hint.retryable) || typeof hint.retryable === "boolean")),
 		"SKIP_RESULT.recovery_hint",
 	);
+	const part = message.continuation;
+	check(
+		absent(part) ||
+			(isObject(part) &&
+				isText(part.boundary) &&
+				part.owner === "runtime" &&
+				part.remaining === true &&
+				[part.considered, part.covered, part.slice_start, part.slice_end].every(
+					isCount,
+				) &&
+				Number(part.slice_end) >= Number(part.slice_start)),
+		"SKIP_RESULT.continuation",
+	);
+}
+
+/** A progress line. The runtime takes out the name of a stream not asked for. */
+export function checkProgress(message: Loose): void {
+	check(isText(message.message), "PROGRESS.message");
+	for (const field of ["count", "total"]) {
+		const value = message[field];
+		check(
+			absent(value) || (Number.isFinite(value) && Number(value) >= 0),
+			`PROGRESS.${field}`,
+		);
+	}
 }
 
 function keysOf(message: Loose, field: string): Set<string> {
