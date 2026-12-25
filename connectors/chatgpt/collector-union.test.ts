@@ -31,6 +31,7 @@ const row = (n: number): ConversationListItem => ({
 	create_time: BASE / 1000,
 });
 const completed = {
+	read_since: null,
 	last_update_time: iso(1000),
 	detail_version: 2,
 	detail_frontier: null,
