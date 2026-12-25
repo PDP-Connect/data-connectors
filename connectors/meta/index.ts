@@ -100,6 +100,8 @@
  *     exemption rule).
  *
  * CHANGES
+ *   v0.4.57 — post_likes sends no counts of its own; the server ended every
+ *     sync that did.
  *   v0.4.56 — posts, post_likes and following read to Instagram's own last
  *     page report plain counts when only the proof of a full inventory is
  *     missing, instead of a failure. They save no checkpoint. A positive total
@@ -2722,6 +2724,9 @@ function fullInventoryCoverage(
 		recovery_hint: { action: "retry_by_runtime", retryable: true },
 		diagnostics: { items_read: read, reason: why, ...evidence },
 	}];
+	// `post_likes` has a `state_stream` in the manifest, so its completeness is that
+	// of `posts`. The server ends the whole sync if such a stream sends counts.
+	if (stream === "post_likes") return [];
 	return [buildDetailCoverageMessage({
 		stream, stateStream: stream, requiredKeys: [], hydratedKeys: [],
 		considered: read, covered: read,

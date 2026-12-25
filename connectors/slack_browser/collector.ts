@@ -271,7 +271,6 @@ interface PendingGap {
 interface MessagesCoverage {
 	gaps: Set<string>;
 	hydrated: Set<string>;
-	refused: Set<string>;
 	required: Set<string>;
 }
 
@@ -1379,14 +1378,15 @@ async function collectMessages(
 		{ count: run.messagesEmitted, stream: "messages" },
 	);
 	// A conversation Slack refuses to this session (not_in_channel and the
-	// like) is outside the inventory the owner can read: it is reported in
-	// optional_skip_keys and left out of the required keys, so one refused
-	// conversation cannot hold the messages checkpoint back on every run. Any
-	// other lasting failure — an answer this connector cannot parse among
-	// them — never becomes an optional skip either: it is a fault on data the
-	// owner owns, and a permanent one (Slack answers the same shape every
-	// run), so it ends the run closed with source_unreadable instead of
-	// filing an eternally retried gap. The boundary is reported once for the
+	// like) is outside the inventory the owner can read: it is counted in
+	// the progress above and left out of the required keys, so one refused
+	// conversation cannot hold the messages checkpoint back on every run. The
+	// coverage does not name it: the server ends a sync whose optional skip is
+	// not also a required key. Any other lasting failure — an answer this
+	// connector cannot parse among them — is never left out like that: it is a
+	// fault on data the owner owns, and a permanent one (Slack answers the same
+	// shape every run), so it ends the run closed with source_unreadable instead
+	// of filing an eternally retried gap. The boundary is reported once for the
 	// whole run when it finishes, every workspace's keys together.
 	const refused = new Set(outcome.refused);
 	const coverage = run.messagesCoverage;
@@ -1394,9 +1394,6 @@ async function collectMessages(
 		if (!refused.has(conversation.id)) {
 			coverage.required.add(conversation.id);
 		}
-	}
-	for (const id of refused) {
-		coverage.refused.add(id);
 	}
 	for (const id of outcome.gaps) {
 		coverage.gaps.add(id);
@@ -1444,16 +1441,14 @@ async function emitRunCoverage(
 		return;
 	}
 	// A conversation shared between two workspaces (Slack Connect) is one key:
-	// left to retry if either read left it, hydrated only if none did, and an
-	// optional skip only if no workspace could read it.
-	const { gaps, hydrated, refused, required } = run.messagesCoverage;
+	// left to retry if either read left it, hydrated only if none did.
+	const { gaps, hydrated, required } = run.messagesCoverage;
 	const hydratedKeys = [...hydrated].filter((id) => !gaps.has(id));
 	await emitDetailCoverage(run.ctx, {
 		considered: required.size,
 		covered: hydratedKeys.length,
 		gapKeys: [...gaps],
 		hydratedKeys,
-		optionalSkipKeys: [...refused].filter((id) => !required.has(id)),
 		requiredKeys: [...required],
 		stateStream: "messages",
 		stream: "messages",
@@ -1738,7 +1733,6 @@ export async function collectSlackBrowser(
 		messagesCoverage: {
 			gaps: new Set(),
 			hydrated: new Set(),
-			refused: new Set(),
 			required: new Set(),
 		},
 		pendingGaps: null,
