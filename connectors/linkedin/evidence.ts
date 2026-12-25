@@ -42,6 +42,7 @@ export function collectionEvidence(value: unknown): EvidenceFailure {
 	if (!isRecord(value.paging) || value.paging.start !== 0 || !safeTotal(value.paging.total)) {
 		return "collection_paging_invalid";
 	}
+	if (safeTotal(value.paging.count) && value.paging.count < value.elements.length) return "collection_paging_invalid";
 	if (value.paging.links !== undefined && (!Array.isArray(value.paging.links) || value.paging.links.length > 0)) return "collection_continuation_advertised";
 	const ids = new Set<string>();
 	for (const element of value.elements) {

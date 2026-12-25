@@ -596,7 +596,7 @@ test("full GitHub replay publishes every manifest stream in one offline collecto
 		assert.deepEqual((data("history")[key] as Array<{ id: string }>).map(row => row.id), ids(1, 101).map(id => `gh-${type}-${id}`));
 	assert.deepEqual((data("contributions").days as Array<{ date: string }>).map(day => day.date).sort(), replayDates("2023-01-01", "2026-01-01"));
 	assert.equal(data("contributions").totalContributionsLastYear, 365);
-	assert.deepEqual(data("contributions").yearTotals, [{ year: 2026, total: 365 }, { year: 2025, total: 365 }, { year: 2024, total: 366 }, { year: 2023, total: 365 }]);
+	assert.deepEqual(data("contributions").yearTotals, [{ year: 2026, total: 1 }, { year: 2025, total: 365 }, { year: 2024, total: 366 }, { year: 2023, total: 365 }]);
 	// The replay answers carry no exhausted rate-limit headers, so the pacer never waits.
 	assert.deepEqual(result.timeline.filter(item => item.kind === "sleep").map(item => item.milliseconds), []);
 	// Browser streams, events and history run in separate lanes, so their

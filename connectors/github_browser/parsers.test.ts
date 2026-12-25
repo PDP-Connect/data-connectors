@@ -148,6 +148,44 @@ test("contribution summary requires the full rolling year and three complete pri
 	assert.equal(snapshot?.yearTotals[0]?.year, 2026);
 });
 
+test("this year's total counts this year's days, not the last twelve months", () => {
+	const once = (from: string, to: string) =>
+		calendarDays(from, to).map((day) => ({ ...day, count: 1 }));
+	const snapshot = buildContributionSnapshot(
+		[
+			{ days: once("2025-03-02", "2026-03-01"), total: 365, year: 2026 },
+			...[2025, 2024, 2023].map((year) => {
+				const days = once(`${year}-01-01`, `${year}-12-31`);
+				return { days, total: days.length, year };
+			}),
+		],
+		"2026-03-01T12:00:00Z",
+	);
+	assert.equal(snapshot?.totalContributionsLastYear, 365);
+	assert.deepEqual(snapshot?.yearTotals, [
+		{ total: 60, year: 2026 },
+		{ total: 365, year: 2025 },
+		{ total: 366, year: 2024 },
+		{ total: 365, year: 2023 },
+	]);
+});
+
+test("on the last day of a leap year, this year's total still counts 1 January", () => {
+	const once = (from: string, to: string) =>
+		calendarDays(from, to).map((day) => ({ ...day, count: 1 }));
+	const snapshot = buildContributionSnapshot(
+		[
+			{ days: once("2027-12-26", "2028-12-31"), total: 372, year: 2028 },
+			...[2027, 2026, 2025].map((year) => {
+				const days = once(`${year}-01-01`, `${year}-12-31`);
+				return { days, total: days.length, year };
+			}),
+		],
+		"2028-12-31T12:00:00Z",
+	);
+	assert.deepEqual(snapshot?.yearTotals[0], { total: 366, year: 2028 });
+});
+
 test("the rolling contribution graph may end on the viewer's date, the day before the UTC date", async () => {
 	// A scrubbed GitHub profile graph, saved at 2026-12-03T00:18Z by a viewer
 	// in America/Toronto: GitHub drew it through 2026-12-02, the viewer's date,
@@ -367,6 +405,16 @@ test("profile completeness distinguishes readable zeroes and empty fields from a
 	assert.equal(zero.complete, true);
 });
 
+test("a profile that shows pronouns reads the same as one without", async () => {
+	const html = await fixture("profile.html");
+	const nickname = '<span class="p-nickname">sample-user</span>';
+	assert.ok(html.includes(nickname));
+	const withPronouns = html.replace(nickname, '<span class="p-nickname">sample-user · <span itemprop="pronouns">they/them</span></span>');
+	const parsed = parseProfilePage(withPronouns, "https://github.com/sample-user");
+	assert.equal(parsed.row?.username, "sample-user");
+	assert.deepEqual(parsed, parseProfilePage(html, "https://github.com/sample-user"));
+});
+
 test("profile completeness accounts for rejected pinned and organization entries", async () => {
 	const html = await fixture("profile.html");
 	const pinned = parseProfilePage(html.replace('<div class="js-pinned-items-reorder-container"></div>', '<div class="js-pinned-items-reorder-container"><li><a href="/sponsors/sample-user">Sponsor</a></li></div>'), "https://github.com/sample-user");
@@ -430,6 +478,16 @@ test("history completeness preserves explicit empty/null/zero and rejects discar
 	assert.equal(parsed.row?.title, "");
 	assert.equal(parsed.row?.body, null);
 	assert.equal(parseLegacyHistoryPageItem({ ...item, labels: [{ name: "good" }, {}] }, "issue").complete, false);
+});
+
+test("an event that made a repository public has no details and is complete", () => {
+	const event = { id: "1", type: "PublicEvent", created_at: "2026-01-01T00:00:00Z", repo: { name: "sample-user/demo" }, public: true, payload: {} };
+	const parsed = parseLegacyEventPageItem(event);
+	assert.equal(parsed.complete, true);
+	assert.equal(parsed.row?.title, null);
+	for (const payload of [{ title: 7 }, { ref: {} }, { size: "many" }])
+		assert.equal(parseLegacyEventPageItem({ ...event, payload }).complete, false);
+	assert.equal(parseLegacyEventPageItem({ ...event, payload: undefined }).complete, false);
 });
 
 test("PushEvent preserves an explicit empty commit list and checks every commit entry", () => {

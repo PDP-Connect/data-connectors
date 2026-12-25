@@ -40,6 +40,7 @@ function voyagerPage(): Page {
 		if (path.includes("memberIdentity=")) return respond(BASIC_PROFILE);
 		if (path === "/voyager/api/me") return respond(ME);
 		return Promise.resolve({
+			headers: new Headers(),
 			ok: false,
 			status: 404,
 			json: () => Promise.resolve(null),

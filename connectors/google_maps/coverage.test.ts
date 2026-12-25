@@ -593,29 +593,8 @@ test("google_maps fails closed when discovery misses the source boundary", async
 		tmpdir(),
 		`pdpp-google-maps-not-a-directory-${String(process.pid)}-${Date.now()}`,
 	);
-	const deepRoot = await mkdtemp(join(tmpdir(), "pdpp-google-maps-deep-"));
-	const cappedRoot = await mkdtemp(join(tmpdir(), "pdpp-google-maps-capped-"));
 	try {
 		await writeFile(readErrorRoot, "not a directory");
-		const deepPaths: string[] = [];
-		let deepPath = deepRoot;
-		for (let level = 0; level < 6; level += 1) {
-			deepPath = join(deepPath, `level-${String(level)}`);
-			deepPaths.push(deepPath);
-		}
-		await deepPaths.reduce(
-			(previous, path) => previous.then(() => mkdir(path)),
-			Promise.resolve(),
-		);
-		await Promise.all(
-			Array.from({ length: 2001 }, (_, index) =>
-				writeFile(
-					join(cappedRoot, `unrelated-${String(index).padStart(4, "0")}.txt`),
-					"",
-				),
-			),
-		);
-
 		const runDiscoveryCase = async (importRoot: string): Promise<void> => {
 			const { messages } = await runImport(importRoot, {}, [
 				"timeline_points",
@@ -647,15 +626,212 @@ test("google_maps fails closed when discovery misses the source boundary", async
 				false,
 			);
 		};
-		await [missingRoot, readErrorRoot, deepRoot, cappedRoot].reduce(
+		await [missingRoot, readErrorRoot].reduce(
 			(previous, importRoot) =>
 				previous.then(() => runDiscoveryCase(importRoot)),
 			Promise.resolve(),
 		);
 	} finally {
 		await rm(readErrorRoot, { force: true, recursive: true });
-		await rm(deepRoot, { force: true, recursive: true });
-		await rm(cappedRoot, { force: true, recursive: true });
+	}
+});
+
+test("google_maps imports a Timeline export nested six directories deep", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-google-maps-deep-"));
+	try {
+		const deepPath = join(
+			importRoot,
+			...Array.from({ length: 6 }, (_, level) => `level-${String(level)}`),
+		);
+		await mkdir(deepPath, { recursive: true });
+		await writeFile(
+			join(deepPath, "Records.json"),
+			JSON.stringify(EXPORT_FIXTURE),
+		);
+		const { messages } = await runImport(importRoot);
+		assert.equal(
+			messages.filter(
+				(message) =>
+					message.type === "RECORD" && message.stream === "timeline_points",
+			).length,
+			2,
+			"the depth-six export must import both points",
+		);
+		assert.equal(
+			messages.some(
+				(message) =>
+					message.type === "SKIP_RESULT" &&
+					message.reason === "source_incomplete",
+			),
+			false,
+		);
+		assert.ok(
+			messages.some(
+				(message) =>
+					message.type === "STATE" && message.stream === "timeline_points",
+			),
+		);
+		const coverage = pointsCoverage(messages);
+		assert.equal(coverage.considered, 2);
+		assert.equal(coverage.covered, 2);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("google_maps imports a Timeline export past the two-thousandth directory entry", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-google-maps-many-"));
+	try {
+		await Promise.all(
+			Array.from({ length: 2001 }, (_, index) =>
+				writeFile(
+					join(importRoot, `unrelated-${String(index).padStart(4, "0")}.txt`),
+					"",
+				),
+			),
+		);
+		await writeFile(
+			join(importRoot, "Records.json"),
+			JSON.stringify(EXPORT_FIXTURE),
+		);
+		const { messages } = await runImport(importRoot);
+		assert.equal(
+			messages.filter(
+				(message) =>
+					message.type === "RECORD" && message.stream === "timeline_points",
+			).length,
+			2,
+			"entry 2,001 and beyond must not hide the export",
+		);
+		assert.equal(
+			messages.some(
+				(message) =>
+					message.type === "SKIP_RESULT" &&
+					message.reason === "source_incomplete",
+			),
+			false,
+		);
+		assert.ok(
+			messages.some(
+				(message) =>
+					message.type === "STATE" && message.stream === "timeline_points",
+			),
+		);
+		const coverage = pointsCoverage(messages);
+		assert.equal(coverage.considered, 2);
+		assert.equal(coverage.covered, 2);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+/** Each stream's saved position, as the host hands it to the next run. */
+function savedState(
+	messages: readonly EmittedMessage[],
+): Record<string, unknown> {
+	return Object.fromEntries(
+		messages.flatMap((message) =>
+			message.type === "STATE" ? [[message.stream, message.cursor]] : [],
+		),
+	);
+}
+
+test("google_maps imports an iPhone export once, also over a position saved by an earlier version", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-google-maps-iphone-"));
+	const streams = ["timeline_points", "timeline_segments"];
+	const recordCount = (messages: readonly EmittedMessage[]): number =>
+		messages.filter((message) => message.type === "RECORD").length;
+	try {
+		await writeFile(
+			join(importRoot, "location-history.json"),
+			JSON.stringify([
+				{
+					startTime: "2024-06-05T09:00:00.000-07:00",
+					endTime: "2024-06-05T10:30:00.000-07:00",
+					visit: {
+						probability: "0.81",
+						topCandidate: { placeLocation: "geo:37.774900,-122.419400" },
+					},
+				},
+				{
+					startTime: "2024-06-05T10:30:00.000-07:00",
+					endTime: "2024-06-05T10:50:00.000-07:00",
+					activity: {
+						start: "geo:37.774900,-122.419400",
+						end: "geo:37.780000,-122.410000",
+						distanceMeters: "1003.5",
+						topCandidate: { type: "walking", probability: "0.75" },
+					},
+				},
+			]),
+		);
+		// An earlier version read this file, stored less than it holds (or
+		// nothing), and saved a position past its last entry.
+		const first = await runImport(
+			importRoot,
+			{
+				timeline_points: { last_timestamp: "2024-06-06T00:00:00.000Z" },
+				timeline_segments: { last_start_time: "2024-06-06T00:00:00.000Z" },
+			},
+			streams,
+		);
+		assert.equal(recordCount(first.messages), 5);
+		assert.ok(
+			first.messages.every((message) => message.type !== "SKIP_RESULT"),
+		);
+
+		const second = await runImport(
+			importRoot,
+			savedState(first.messages),
+			streams,
+		);
+		assert.equal(recordCount(second.messages), 0);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("google_maps reads an Android trip's start, end and distance from the file", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-google-maps-trip-"));
+	try {
+		await writeFile(
+			join(importRoot, "Timeline.json"),
+			JSON.stringify({
+				semanticSegments: [
+					{
+						startTime: "2024-06-05T13:00:00Z",
+						endTime: "2024-06-05T13:20:00Z",
+						activity: {
+							start: { latLng: "37.7749000°, -122.4194000°" },
+							end: { latLng: "37.7800000°, -122.4100000°" },
+							distanceMeters: 1003.5,
+							topCandidate: { type: "WALKING", probability: 0.8 },
+						},
+					},
+				],
+			}),
+		);
+		const { messages } = await runImport(importRoot, {}, [
+			"timeline_points",
+			"timeline_segments",
+		]);
+		const records = messages.flatMap((message) =>
+			message.type === "RECORD" ? [message.data] : [],
+		);
+		assert.deepEqual(
+			records.map((data) => [
+				data.source_kind ?? data.segment_kind,
+				data.latitude,
+				data.distance_meters,
+			]),
+			[
+				["activity_start", 37.7749, undefined],
+				["activity_end", 37.78, undefined],
+				["activity", 37.7749, 1003.5],
+			],
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
 	}
 });
 
@@ -666,11 +842,13 @@ test("google_maps still declares full coverage when the incremental cursor suppr
 			join(importRoot, "Records.json"),
 			JSON.stringify(EXPORT_FIXTURE),
 		);
-		// A cursor past the newest fixture point: the re-import re-enumerates the
-		// whole boundary and emits nothing.
-		const { messages } = await runImport(importRoot, {
-			timeline_points: { last_timestamp: "2030-01-01T00:00:00.000Z" },
-		});
+		// The second import of the same file re-enumerates the whole boundary and
+		// emits nothing.
+		const first = await runImport(importRoot);
+		const { messages } = await runImport(
+			importRoot,
+			savedState(first.messages),
+		);
 
 		const emitted = messages.filter(
 			(message) =>
@@ -683,6 +861,215 @@ test("google_maps still declares full coverage when the incremental cursor suppr
 		const coverage = pointsCoverage(messages);
 		assert.equal(coverage.considered, 2);
 		assert.equal(coverage.covered, 2);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("google_maps skips one object over 4 MiB, imports its siblings, and does not report complete", async () => {
+	const importRoot = await mkdtemp(
+		join(tmpdir(), "pdpp-google-maps-oversized-"),
+	);
+	try {
+		await writeFile(
+			join(importRoot, "Records.json"),
+			JSON.stringify({
+				locations: [
+					{
+						timestampMs: "1717595122000",
+						latitudeE7: 377_749_000,
+						longitudeE7: -1_224_194_000,
+					},
+					{
+						timestampMs: "1717596000000",
+						latitudeE7: 377_760_000,
+						longitudeE7: -1_224_190_000,
+						note: "x".repeat(4 * 1024 * 1024 + 1024),
+					},
+					{
+						timestampMs: "1717598722000",
+						latitudeE7: 377_800_000,
+						longitudeE7: -1_224_100_000,
+					},
+				],
+			}),
+		);
+		const { messages } = await runImport(importRoot, {}, [
+			"timeline_points",
+			"timeline_segments",
+		]);
+		const records = messages.filter(
+			(message) =>
+				message.type === "RECORD" && message.stream === "timeline_points",
+		);
+		assert.equal(
+			records.length,
+			2,
+			"both small siblings of the oversized object must import",
+		);
+		assert.ok(
+			messages.some(
+				(message) =>
+					message.type === "SKIP_RESULT" &&
+					message.reason === "record_too_large",
+			),
+			"the oversized object must be named with a retry reason",
+		);
+		assert.equal(
+			messages.some((message) => message.type === "STATE"),
+			false,
+			"no STATE may advance past an oversized element, so it is retried",
+		);
+		assert.equal(
+			messages.some((message) => message.type === "DETAIL_COVERAGE"),
+			false,
+			"the affected stream must not declare coverage as if complete",
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("google_maps adds unique entries from an older export uploaded after a newer one", async () => {
+	const importRoot = await mkdtemp(
+		join(tmpdir(), "pdpp-google-maps-older-upload-"),
+	);
+	const recordIds = (
+		messages: readonly EmittedMessage[],
+		stream: string,
+	): string[] =>
+		messages
+			.filter(
+				(message) => message.type === "RECORD" && message.stream === stream,
+			)
+			.map((message) => {
+				const record = (
+					message as unknown as {
+						data?: { id?: unknown };
+						record?: { id?: unknown };
+					}
+				).record;
+				const data = (message as unknown as { data?: { id?: unknown } }).data;
+				return String(record?.id ?? data?.id);
+			});
+	const stateFrom = (
+		messages: readonly EmittedMessage[],
+	): Record<string, unknown> => {
+		const state: Record<string, unknown> = {};
+		for (const message of messages) {
+			if (message.type === "STATE") {
+				state[message.stream] = (
+					message as unknown as { cursor?: unknown }
+				).cursor;
+			}
+		}
+		return state;
+	};
+	try {
+		await writeFile(
+			join(importRoot, "location-history.json"),
+			JSON.stringify({
+				locations: [
+					{
+						timestampMs: "1717598722000",
+						latitudeE7: 377_800_000,
+						longitudeE7: -1_224_100_000,
+					},
+				],
+				semanticSegments: [
+					{
+						activity: { activityType: "WALKING" },
+						duration: {
+							startTimestamp: "2024-06-05T14:00:00.000Z",
+							endTimestamp: "2024-06-05T14:30:00.000Z",
+						},
+					},
+				],
+			}),
+		);
+		const first = await runImport(importRoot, {}, [
+			"timeline_points",
+			"timeline_segments",
+		]);
+		const newerPointIds = recordIds(first.messages, "timeline_points");
+		const newerSegmentIds = recordIds(first.messages, "timeline_segments");
+		assert.equal(newerPointIds.length, 1);
+		assert.equal(newerSegmentIds.length, 1);
+		const firstState = stateFrom(first.messages) as {
+			timeline_points?: { file_hashes?: string[] };
+			timeline_segments?: { file_hashes?: string[] };
+		};
+		assert.equal(
+			firstState.timeline_points?.file_hashes?.length,
+			1,
+			"STATE must record the imported file by content hash",
+		);
+		assert.equal(firstState.timeline_segments?.file_hashes?.length, 1);
+
+		// An older export arrives after the newer one was already imported.
+		await writeFile(
+			join(importRoot, "timeline.json"),
+			JSON.stringify({
+				locations: [
+					{
+						timestampMs: "1717000000000",
+						latitudeE7: 377_700_000,
+						longitudeE7: -1_224_200_000,
+					},
+				],
+				semanticSegments: [
+					{
+						activity: { activityType: "CYCLING" },
+						duration: {
+							startTimestamp: "2024-05-29T14:00:00.000Z",
+							endTimestamp: "2024-05-29T14:30:00.000Z",
+						},
+					},
+				],
+			}),
+		);
+		const second = await runImport(
+			importRoot,
+			firstState as Record<string, unknown>,
+			["timeline_points", "timeline_segments"],
+		);
+		const olderPointIds = recordIds(second.messages, "timeline_points");
+		const olderSegmentIds = recordIds(second.messages, "timeline_segments");
+		assert.equal(
+			olderPointIds.length,
+			1,
+			"the older upload's unique point must import despite the cursor",
+		);
+		assert.equal(
+			olderSegmentIds.length,
+			1,
+			"the older upload's unique segment must import despite the cursor",
+		);
+		assert.notEqual(olderPointIds[0], newerPointIds[0]);
+		assert.notEqual(olderSegmentIds[0], newerSegmentIds[0]);
+		const secondState = stateFrom(second.messages) as {
+			timeline_points?: { file_hashes?: string[] };
+		};
+		assert.equal(
+			secondState.timeline_points?.file_hashes?.length,
+			2,
+			"both files are recorded by hash once the older one imports",
+		);
+
+		// A fresh import of both files emits the same record ids: importing
+		// the older file late must not change any record's identity.
+		const fresh = await runImport(importRoot, {}, [
+			"timeline_points",
+			"timeline_segments",
+		]);
+		assert.deepEqual(
+			[...recordIds(fresh.messages, "timeline_points")].sort(),
+			[...newerPointIds, ...olderPointIds].sort(),
+		);
+		assert.deepEqual(
+			[...recordIds(fresh.messages, "timeline_segments")].sort(),
+			[...newerSegmentIds, ...olderSegmentIds].sort(),
+		);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}

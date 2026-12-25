@@ -23,13 +23,9 @@ import type {
 /** Reddit's old web JSON caps per-page at 100 for listings. */
 export const PAGE_LIMIT = 100;
 
-/** Safety cap on pagination loops. 100 pages * 100 items = 10k records. */
+/** Loop guard. Reddit itself ends a listing at about 1,000 items (10 pages),
+ *  so a walk that reaches 100 pages is not getting anywhere. */
 export const MAX_PAGES = 100;
-
-/** Bound on emitted text-field length. Reddit permits up to 40k chars in
- *  selftext and 10k in comments; truncating at 10k keeps records
- *  query-friendly without losing the overwhelming majority of content. */
-export const TEXT_MAX_CHARS = 10_000;
 
 // ─── Error classification (non-I/O, pure) ───────────────────────────────
 
@@ -93,16 +89,12 @@ export function domainOf(rawUrl: string | null | undefined): string | null {
 	}
 }
 
-/** Truncate free-form text before emit; preserves null semantics. */
-export function truncateText(text: string | null | undefined): string | null {
-	if (text === null || text === undefined) {
-		return null;
-	}
-	return typeof text === "string" ? text.slice(0, TEXT_MAX_CHARS) : null;
+/** Free-form text, whole; null when Reddit sent none. */
+export function textOrNull(text: string | null | undefined): string | null {
+	return typeof text === "string" ? text : null;
 }
 
-/** UTF-16 code-unit length — matches what `slice()` above produces and
- *  what downstream JSON consumers see. For English-heavy Reddit text
+/** UTF-16 code-unit length — what downstream JSON consumers see. For English-heavy Reddit text
  *  this is effectively character count; for emoji-heavy text it slightly
  *  over-counts, which is fine for a record-size signal. */
 export function textLen(text: string | null | undefined): number | null {
@@ -132,7 +124,7 @@ export function submittedRecord(
 	// Kept positionally so call sites and siblings stay stable.
 	_fetchedAt: string,
 ): SubmittedRecord {
-	const selftext = truncateText(d.selftext ?? null);
+	const selftext = textOrNull(d.selftext ?? null);
 	return {
 		id: d.name ?? "",
 		subreddit: d.subreddit ?? null,
@@ -154,7 +146,7 @@ export function commentRecord(
 	// Kept positionally so call sites and siblings stay stable.
 	_fetchedAt: string,
 ): CommentRecord {
-	const body = truncateText(d.body ?? null);
+	const body = textOrNull(d.body ?? null);
 	return {
 		id: d.name ?? "",
 		subreddit: d.subreddit ?? null,
@@ -175,7 +167,7 @@ export function savedRecord(
 	_fetchedAt: string,
 ): SavedRecord {
 	const d = c.data;
-	const body = truncateText(d.body ?? d.selftext ?? null);
+	const body = textOrNull(d.body ?? d.selftext ?? null);
 	return {
 		id: d.name ?? "",
 		kind: c.kind,
@@ -201,7 +193,7 @@ export function voteRecord(
 	_fetchedAt: string,
 ): VoteRecord {
 	const d = c.data;
-	const body = truncateText(d.body ?? d.selftext ?? null);
+	const body = textOrNull(d.body ?? d.selftext ?? null);
 	return {
 		id: d.name ?? "",
 		kind: c.kind,
@@ -340,14 +332,15 @@ export function dedupeByFullname(
 	return out;
 }
 
-/** Build the `?after=…&limit=100` path segment given an endpoint and
- *  the current pagination cursor. */
+/** Build the listing path for an endpoint and the current pagination cursor.
+ *  Without `raw_json=1` Reddit sends "&", "<" and ">" as HTML entities in every
+ *  text and link. */
 export function pagePath(
 	endpoint: string,
 	after: string | null,
 	limit = PAGE_LIMIT,
 ): string {
-	const qs = `limit=${String(limit)}${after ? `&after=${encodeURIComponent(after)}` : ""}`;
+	const qs = `raw_json=1&limit=${String(limit)}${after ? `&after=${encodeURIComponent(after)}` : ""}`;
 	return `${endpoint}?${qs}`;
 }
 

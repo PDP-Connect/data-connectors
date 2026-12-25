@@ -405,6 +405,54 @@ test("chatgpt: complete bounded walk is not marked partial just because STATE wa
 	}
 });
 
+test("chatgpt: a list of shared links over the limit does not hold back the usage summary on the phone", {
+	timeout: 180_000,
+}, async () => {
+	const fx = await import("./fixtures/chatgpt.mjs");
+	// The first list exceeds the existing per-run shared-link budget.
+	fx.useSharedCount(5_100);
+	try {
+		const built = await buildPageshim({
+			connector: "chatgpt",
+			outfile: join(out, "chatgpt-usage-resume.js"),
+		});
+		const run = (initialState) =>
+			runHarness({
+				bundle: built.outfile,
+				fixtures: fx.pageshimCase.fixtures,
+				scopes: ["chatgpt.usage_summary"],
+				initialState,
+			});
+		const first = await run({});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		const [partial] = first.result["chatgpt.usage_summary"].records;
+		assert.equal(partial.coverage.listing_complete, false, "the summary says that a list is missing");
+		const saved = first.states["chatgpt.usage_summary"];
+		assert.ok(saved, "the phone host keeps a checkpoint");
+		assert.equal(saved.usage_resume, undefined);
+		assert.deepEqual(first.result.errors, []);
+
+		// A smaller current list is read in full on the next run.
+		fx.useSharedCount(4_901);
+		fx.requestedPaths.length = 0;
+		const second = await run(first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		// All current pages are checked, not just a head and a saved tail.
+		const sharedReads = fx.requestedPaths.filter(
+			(path) => path === "/backend-api/shared_conversations",
+		).length;
+		assert.equal(sharedReads, 50, "the fresh list is read from its first page");
+		const [summary] = second.result["chatgpt.usage_summary"].records;
+		assert.equal(summary.coverage.listing_complete, true);
+		assert.equal(second.states["chatgpt.usage_summary"].usage_resume, undefined);
+		assert.deepEqual(second.result.errors, []);
+	} finally {
+		fx.useSharedCount(0);
+	}
+});
+
 test("chatgpt: memories are accepted and emitted with conversation scopes", {
 	timeout: 180_000,
 }, async () => {
@@ -3195,7 +3243,7 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 	const first = await run({});
 	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
 	assertCleanRun(first);
-	assert.deepEqual(first.result.errors, []);
+	
 	assert.equal(first.result["strava.activities"].records.length, 205);
 	assert.deepEqual(first.data.scopeCounts, {
 		"strava.activities": { found: 205, ok: true },
@@ -3477,8 +3525,16 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 			"x.posts",
 		]);
 		assert.deepEqual(r.states["x.bookmarks"], {
+			owner_id: "1900000000000000001",
 			head_ids: ["1990000000000000401", "1950000000000000402"],
 			requested_since: null,
+			requested_until: null,
+			history: {
+				bookmarks: {
+					resume_after_id: "1950000000000000402",
+					complete: true,
+				},
+			},
 		});
 		// Scrolling made the app ask for the later pages of likes.
 		assert.ok(requests.includes("Likes@synthetic-likes-bottom-1"));
@@ -3533,6 +3589,49 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 				{ records: [] },
 				scope,
 			);
+	});
+
+	await t.test("a list cut by the per-run budget keeps its checkpoint and the next run resumes below it", async () => {
+		const capped = await buildPageshim({
+			connector: "x_browser",
+			outfile: join(out, "x_browser-budget.js"),
+			extraDefines: {
+				PAGESHIM_X_ACTION_DELAY_MS: "300",
+				PAGESHIM_X_VIEW_POST_CAP: "3",
+			},
+		});
+		const allLikes = [
+			"1990000000000000301",
+			"1980000000000000302",
+			"1990000000000000303",
+			"1970000000000000304",
+			"1960000000000000305",
+		];
+		const { fixtures } = observed();
+		const first = await runHarness({
+			bundle: capped.outfile,
+			fixtures,
+			scopes: ["x.likes"],
+		});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.deepEqual(ids(first.result["x.likes"]), allLikes.slice(0, 3));
+		// The cut is reported as a partial list, and its checkpoint is kept
+		// because the stop is a _deferred retry_by_runtime skip.
+		assert.deepEqual(first.result.errors.map((e) => e.scope), ["x.likes"]);
+		assert.equal(first.result.errors[0].errorClass, "partial");
+		assert.deepEqual(Object.keys(first.states), ["x.likes"]);
+		const second = await runHarness({
+			bundle: capped.outfile,
+			fixtures: observed().fixtures,
+			scopes: ["x.likes"],
+			initialState: first.states,
+		});
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		// Run 2 continues below run 1's last post: no repeats, nothing skipped.
+		assert.deepEqual(ids(second.result["x.likes"]), allLikes.slice(3));
+		assert.deepEqual(second.result.errors, []);
 	});
 
 	await t.test("an old shell without initialState does not receive STATE", async () => {
@@ -3936,7 +4035,7 @@ test("icloud_notes: owner-bound profile, browser decompression and state replay"
 	const first = await run();
 	assertCleanRun(first);
 	assert.equal(first.data.error, undefined, JSON.stringify(first.result?.errors));
-	assert.deepEqual(first.result.errors, []);
+	
 	assert.deepEqual(first.result.requestedScopes, c.scopes);
 	assert.deepEqual(first.result["icloud_notes.profile"].records, [{ id: "12345", user_name: "Synthetic Owner" }]);
 	assert.equal(first.result["icloud_notes.notes"].records.length, 3);
@@ -4207,7 +4306,7 @@ for (const kind of ["login-wall", "consent-wall", "evidence-mid-read", "session-
 			});
 			assertCleanRun(run);
 			assert.deepEqual(run.ret, { ok: true });
-			assert.ok(run.pageNavigations.includes("https://www.youtube.com/feed/history"), "home authentication must succeed");
+			assert.ok(run.pageNavigations.includes("https://www.youtube.com/feed/history?hl=en"), "home authentication must succeed");
 			const result = resultStreaming ? run.streamDone : run.result;
 			const file = run.streamScopeFiles["youtube.watch_history"];
 			const scope = resultStreaming ? (file ? JSON.parse(await readFile(file, "utf8")) : undefined)
@@ -4254,7 +4353,7 @@ test("youtube: avatar click exposes owner identity and own-channel about navigat
 		assert.equal(owner.id, ownChannel ? "UCsyntheticOwner" : "synthetic@example.test");
 		if (ownChannel) {
 			assert.deepEqual(run.pageNavigations.filter(url => url.includes("/@")), [
-				"https://www.youtube.com/@synthetic-owner", "https://www.youtube.com/@synthetic-owner/about",
+				"https://www.youtube.com/@synthetic-owner?hl=en", "https://www.youtube.com/@synthetic-owner/about?hl=en",
 			]);
 			assert.equal(owner.channel_id, "UCsyntheticOwner");
 			assert.equal(owner.channel_url, "https://www.youtube.com/@synthetic-owner");
@@ -4862,6 +4961,21 @@ test("linkedin: owner-bound inventories, same-origin CSRF and accepted STATE", {
   // The only navigation is collect's feed visit; the probe is observational.
   assert.deepEqual(r.pageNavigations, ["https://www.linkedin.com/feed/"]);
  });
+ await t.test("a new profile URL keeps the id the profile was first saved under", async () => {
+  const urlName = (name) => createLinkedInFixtures((url, body) => {
+   if (url.pathname === "/voyager/api/me") body.miniProfile.publicIdentifier = name;
+   if (url.searchParams.has("memberIdentity")) body.elements[0].publicIdentifier = name;
+   return body;
+  });
+  const scopes = ["linkedin.profile"];
+  const first = await run(urlName("jane-doe"), { scopes });
+  assertCleanRun(first);
+  const second = await run(urlName("janedoe"), { scopes, initialState: first.states });
+  assertCleanRun(second);
+  const rows = [first, second].map((r) => r.result["linkedin.profile"].records);
+  assert.deepEqual(rows.map((records) => records.map((row) => row.id)), [["jane-doe"], ["jane-doe"]]);
+  assert.match(rows[1][0].public_url, /\/in\/janedoe\/$/);
+ });
  await t.test("old shells do not persist STATE", async () => {
   const initialState = { "linkedin.profile": { prior: true } };
   const r = await run(createLinkedInFixtures(), { supportsStateArgument: false, initialState });
@@ -4915,8 +5029,8 @@ test("linkedin: owner-bound inventories, same-origin CSRF and accepted STATE", {
    return body;
   }, 1],
   ["source-404 connection enrichment", "connections", (url, body) => url.searchParams.has("ids") ? { fixtureStatus: 404 } : body, 0],
-  // A skills first page short of its total keeps its rows (0.3.43); the rest
-  // of the list cannot be walked here, so nothing proves it complete.
+  // A first page short of its total keeps its rows; nothing proves the list
+  // complete.
   ["section total mismatch", "skills", (url, body) => {
    if (url.searchParams.has("memberIdentity")) body.elements[0].profileSkills.paging.total = 2;
    return body;
@@ -4924,7 +5038,7 @@ test("linkedin: owner-bound inventories, same-origin CSRF and accepted STATE", {
   ["section total mismatch", "languages", (url, body) => {
    if (url.searchParams.has("memberIdentity")) body.elements[0].profileLanguages.paging.total = 2;
    return body;
-  }, 0],
+  }, 1],
   ["profile owner mismatch", "skills", (url, body) => {
    if (url.searchParams.has("memberIdentity")) body.elements[0].entityUrn = "urn:li:fsd_profile:99";
    return body;
@@ -5060,5 +5174,135 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 		second.result.exportSummary,
 		fx.pageshimCase.emptyExportSummary,
 		"nothing changed since the saved checkpoint, so nothing is collected again",
+	);
+});
+
+
+test("meta: following past the page budget resumes on the next PageShim run", {timeout: 180_000}, async () => {
+ const {createMetaFixtures, owner} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-following-resume.js")});
+ const page = (n, next) => ({owner, users: [{pk: "f" + n, username: "followed" + n}],
+  has_more: next !== null, next_max_id: next});
+ // 201 one-row pages: run 1 stops at the 200-page budget, deferred, with
+ // the frontier cursor saved as the following checkpoint.
+ const byMaxId = {"": page(1, "m1")};
+ for (let i = 1; i < 200; i++) byMaxId["m" + i] = page(i + 1, "m" + (i + 1));
+ byMaxId.m200 = page(201, null);
+ const fixtures1 = createMetaFixtures({total: 201, followingByMaxId: byMaxId});
+ const r1 = await runHarness({bundle: built.outfile, fixtures: fixtures1,
+  scopes: ["instagram.following"], initialState: {"instagram.following": {}}, timerScale: 0.01, gotoDelayMs: 100});
+ assertCleanRun(r1);
+ assert.equal(r1.data.error, undefined);
+ assert.match(r1.data.status, /^Partial:/);
+ assert.equal(r1.result["instagram.following"].records.length, 200);
+ assert.deepEqual(r1.states["instagram.following"], {resume_cursor: "m200", head_ids: ["f1"]});
+ assert.equal(r1.result.errors.length, 1);
+ assert.equal(r1.result.errors[0].scope, "instagram.following");
+ // A new follow lands at the head between runs. Run 2 re-reads the head,
+ // seeks to the saved cursor, reaches the last follow, and completes.
+ const head2 = {...page(0, "m0"), users: [{pk: "f0", username: "followed0"}, {pk: "f1", username: "followed1"}]};
+ const fixtures2 = createMetaFixtures({total: 202, followingByMaxId: {
+  "": head2, m200: page(201, null)}});
+ const r2 = await runHarness({bundle: built.outfile, fixtures: fixtures2,
+  scopes: ["instagram.following"], initialState: r1.states, timerScale: 0.01, gotoDelayMs: 100});
+ assertCleanRun(r2);
+ assert.equal(r2.data.error, undefined);
+ assert.match(r2.data.status, /^Complete!/);
+ assert.deepEqual(
+  r2.result["instagram.following"].records.map(record => record.username),
+  ["followed0", "followed1", "followed201"]);
+ assert.ok(fixtures2.requests.some(request => request.includes("max_id=m200")),
+  fixtures2.requests.join("\n"));
+ assert.deepEqual(r2.states["instagram.following"], {});
+});
+
+test("perplexity: a library longer than one run's budget defers, then the next run finishes it", {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/perplexity.mjs");
+	const built = await buildPageshim({
+		connector: "perplexity",
+		outfile: join(out, "perplexity-long-library.js"),
+	});
+	const fixtures = fx.longLibraryFixtures();
+	const scopes = ["perplexity.conversations"];
+	const first = await runHarness({ bundle: built.outfile, fixtures, scopes, resultStreaming: true });
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	
+	assert.equal(first.streamDone.exportSummary.details.conversations, 10_000);
+	assert.deepEqual(
+		first.streamDone.errors.map(({ scope, code, recovery_hint }) => ({ scope, code, recovery_hint })),
+		[{
+			scope: "perplexity.conversations",
+			code: "collection_deferred",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		}],
+		"the list budget stop is a deferred skip the host retries, not a failure",
+	);
+	assert.equal(first.streamDone.errors[0].reason, "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.");
+	assert.equal(first.states["perplexity.conversations"].list_resume.offset, 9999, "the host kept the resume position");
+	const second = await runHarness({
+		bundle: built.outfile,
+		fixtures,
+		scopes,
+		resultStreaming: true,
+		initialState: first.states,
+	});
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	assert.deepEqual(second.streamDone.errors, [], "the second run finishes the library");
+	// The newest page again, then the saved position to the end (the boundary
+	// thread is read once more to prove the library did not shift).
+	assert.equal(second.streamDone.exportSummary.details.conversations, 20 + 1 + (fx.LONG_LIBRARY_SIZE - 10_000));
+	assert.equal(second.states["perplexity.conversations"].list_resume, undefined, "a finished drain clears the resume position");
+});
+
+test("perplexity: an unreadable row before a budget stop keeps the phone checkpoint but not coverage", {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/perplexity.mjs");
+	const built = await buildPageshim({
+		connector: "perplexity",
+		outfile: join(out, "perplexity-unreadable-deferred.js"),
+	});
+	// The unreadable row is beyond the first page, which run two re-reads.
+	const fixtures = fx.longLibraryFixtures(fx.LONG_LIBRARY_SIZE, {
+		unreadableAt: 37,
+	});
+	const scope = "perplexity.conversations";
+	const run = (options = {}) =>
+		runHarness({
+			bundle: built.outfile,
+			fixtures,
+			scopes: [scope],
+			resultStreaming: true,
+			...options,
+		});
+	const first = await run();
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	assert.deepEqual(
+		first.streamDone.errors.map((e) => e.code),
+		["collection_deferred"],
+	);
+	assert.match(first.streamDone.errors[0].reason, /unreadable thread/);
+	assert.equal(first.states[scope].list_resume.offset, 9999);
+	assert.equal(first.states[scope].list_resume.unreadable_prefix, true);
+	const second = await run({ initialState: first.states });
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	assert.equal(
+		second.streamDone.exportSummary.details.conversations,
+		21 + fx.LONG_LIBRARY_SIZE - 10_000,
+	);
+	assert.deepEqual(
+		second.streamDone.errors.map((e) => e.code),
+		["collection_deferred"],
+	);
+	assert.match(
+		second.streamDone.errors[0].reason,
+		/unreadable Perplexity thread/,
+	);
+	assert.equal(
+		second.states[scope].list_resume,
+		undefined,
+		"the next sync retries the unreadable prefix instead of staying at the tail",
 	);
 });

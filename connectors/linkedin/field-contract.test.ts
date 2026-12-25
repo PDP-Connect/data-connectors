@@ -257,6 +257,7 @@ function fakePage(routes: Routes): Page {
 					"_error" in (body as Record<string, unknown>);
 				return {
 					json: async () => body,
+					headers: new Headers(),
 					ok: !failed,
 					status: failed ? 500 : 200,
 				};

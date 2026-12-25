@@ -9,7 +9,7 @@
 	},
 	"connector_key": "amazon",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-	"version": "0.2.46",
+	"version": "0.2.48",
 	"display_name": "Amazon",
 	"brand": {
 		"icon": "icon.svg",

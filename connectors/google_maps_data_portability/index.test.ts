@@ -16,7 +16,11 @@ import type {
 	InitiateArchiveInput,
 	InitiateArchiveResult,
 } from "./api.ts";
-import { collectGoogleMapsDataPortability } from "./index.ts";
+import { DataPortabilityApiError } from "./api.ts";
+import {
+	collectGoogleMapsDataPortability,
+	normalizeTerminalError,
+} from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 const ARCHIVE_METADATA_ROW = {
@@ -96,17 +100,19 @@ class FakeGoogleDataPortabilityClient {
 	}
 }
 
+/** `cursor` is what an earlier run emitted; the runtime returns it by stream. */
 function makeContext({
-	state = {},
+	cursor,
 	streams = [{ name: "archive_jobs" }],
 }: {
-	readonly state?: Record<string, unknown>;
+	readonly cursor?: unknown;
 	readonly streams?: readonly StreamScope[];
 } = {}): {
 	readonly ctx: CollectContext;
 	readonly messages: EmittedMessage[];
 	readonly records: Array<{ data: RecordData; stream: string }>;
 } {
+	const state = cursor === undefined ? {} : { archive_jobs: cursor };
 	const messages: EmittedMessage[] = [];
 	const records: Array<{ data: RecordData; stream: string }> = [];
 	const start: StartMessage = {
@@ -227,7 +233,7 @@ test("Google Maps Data Portability connector initiates archive jobs for authoriz
 test("Google Maps Data Portability connector resumes an in-progress archive instead of initiating a duplicate", async () => {
 	const fakeClient = new FakeGoogleDataPortabilityClient();
 	const { ctx, records } = makeContext({
-		state: {
+		cursor: {
 			google_maps_data_portability: {
 				archive_jobs: {
 					"maps.starred_places": {
@@ -278,7 +284,7 @@ test("a replacement archive never inherits settled timestamps from its predecess
 	});
 	const streams = [{ name: "archive_jobs", resources: [resource] }];
 	const fresh = makeContext({
-		state: stateWith(
+		cursor: stateWith(
 			"settled-previous",
 			"COMPLETE",
 			"2026-05-01T00:00:00Z",
@@ -296,7 +302,7 @@ test("a replacement archive never inherits settled timestamps from its predecess
 	);
 
 	const poll = makeContext({
-		state: stateWith("job-activity", "IN_PROGRESS", null, null),
+		cursor: stateWith("job-activity", "IN_PROGRESS", null, null),
 		streams,
 	});
 	await collectGoogleMapsDataPortability(poll.ctx, options);
@@ -310,7 +316,7 @@ test("a replacement archive never inherits settled timestamps from its predecess
 
 function pendingArchiveContext() {
 	return makeContext({
-		state: {
+		cursor: {
 			google_maps_data_portability: {
 				archive_jobs: {
 					"maps.starred_places": {
@@ -510,7 +516,7 @@ test("Google Maps Data Portability checkpoints each job before a later group fai
 		false,
 	);
 
-	const retry = makeContext({ streams, state: structuredClone(cursor) });
+	const retry = makeContext({ streams, cursor: structuredClone(cursor) });
 	const resumedClient = new FakeGoogleDataPortabilityClient();
 	await collectGoogleMapsDataPortability(retry.ctx, {
 		clientFactory: () => resumedClient,
@@ -575,7 +581,7 @@ test("Google Maps Data Portability resumes a created job after archive record em
 		false,
 	);
 
-	const retry = makeContext({ streams, state: structuredClone(cursor) });
+	const retry = makeContext({ streams, cursor: structuredClone(cursor) });
 	const retryClient = new FakeGoogleDataPortabilityClient();
 	await collectGoogleMapsDataPortability(retry.ctx, {
 		clientFactory: () => retryClient,
@@ -602,7 +608,7 @@ test("Google Maps Data Portability leaves a prior resumable cursor if emitting t
 			},
 		},
 	};
-	const failed = makeContext({ streams, state: structuredClone(state) });
+	const failed = makeContext({ streams, cursor: structuredClone(state) });
 	const failure = new Error("synthetic terminal record rejection");
 	const fakeClient = new FakeGoogleDataPortabilityClient();
 	const env = { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-test-token" };
@@ -623,7 +629,7 @@ test("Google Maps Data Portability leaves a prior resumable cursor if emitting t
 		failed.messages.filter((message) => message.type === "STATE").length,
 		0,
 	);
-	const retry = makeContext({ streams, state: structuredClone(state) });
+	const retry = makeContext({ streams, cursor: structuredClone(state) });
 	await collectGoogleMapsDataPortability(retry.ctx, {
 		clientFactory: () => fakeClient,
 		env,
@@ -699,7 +705,7 @@ test("an export still in progress is not reported covered", async () => {
 			}
 		}
 		const { ctx, messages } = makeContext({
-			state: {
+			cursor: {
 				google_maps_data_portability: {
 					archive_jobs: {
 						"maps.starred_places": {
@@ -739,4 +745,152 @@ test("an export still in progress is not reported covered", async () => {
 			assert.equal(skip.reason, "archive_export_incomplete");
 		}
 	}
+});
+
+const ALREADY_EXPORTED = new DataPortabilityApiError(
+	429,
+	JSON.stringify({
+		error: {
+			code: 429,
+			message: "Requested resources have already been exported.",
+			status: "RESOURCE_EXHAUSTED",
+		},
+	}),
+);
+
+test("a finished export Google will not repeat yet stays covered and does not stop the other groups", async () => {
+	const { ctx, messages, records } = makeContext({
+		cursor: {
+			google_maps_data_portability: {
+				archive_jobs: {
+					"maps.starred_places": {
+						access_type: "ACCESS_TYPE_ONE_TIME",
+						archive_job_id: "job-finished",
+						export_time: "2026-05-02T00:00:00Z",
+						start_time: "2026-05-01T00:00:00Z",
+						state: "COMPLETE",
+						url_count: 2,
+					},
+					"myactivity.maps": {
+						archive_job_id: "job-activity",
+						state: "IN_PROGRESS",
+					},
+				},
+			},
+		},
+		streams: [
+			{
+				name: "archive_jobs",
+				resources: ["maps.starred_places", "myactivity.maps"],
+			},
+		],
+	});
+	const client = new FakeGoogleDataPortabilityClient();
+	client.initiateArchive = () => Promise.reject(ALREADY_EXPORTED);
+	await collectGoogleMapsDataPortability(ctx, {
+		clientFactory: () => client,
+		env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-only" },
+	});
+	assert.deepEqual(records[0]?.data, {
+		access_type: "ACCESS_TYPE_ONE_TIME",
+		archive_job_id: "job-finished",
+		download_url_count: 2,
+		export_time: "2026-05-02T00:00:00Z",
+		id: "maps.starred_places:job-finished",
+		resource_group: "maps.starred_places",
+		source: "google_data_portability_api",
+		start_time: "2026-05-01T00:00:00Z",
+		state: "COMPLETE",
+	});
+	assert.equal(records[1]?.data.state, "COMPLETE");
+	const coverage = messages.find((msg) => msg.type === "DETAIL_COVERAGE");
+	assert.equal(coverage?.covered, 2);
+});
+
+test("a refused first export is still an error", async () => {
+	const { ctx, records } = makeContext();
+	const client = new FakeGoogleDataPortabilityClient();
+	client.initiateArchive = () => Promise.reject(ALREADY_EXPORTED);
+	await assert.rejects(
+		collectGoogleMapsDataPortability(ctx, {
+			clientFactory: () => client,
+			env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-only" },
+		}),
+		ALREADY_EXPORTED,
+	);
+	assert.deepEqual(records, []);
+});
+
+test("an export Google no longer gives access to is ordered again", async () => {
+	for (const status of [403, 404]) {
+		const h = pendingArchiveContext();
+		const client = new FakeGoogleDataPortabilityClient();
+		client.getArchiveState = () =>
+			Promise.reject(new DataPortabilityApiError(status, ""));
+		await collectGoogleMapsDataPortability(h.ctx, {
+			clientFactory: () => client,
+			env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-only" },
+		});
+		assert.equal(h.records[0]?.data.archive_job_id, "job-starred");
+		assert.equal(h.records[0]?.data.state, "IN_PROGRESS");
+	}
+});
+
+const RENEWABLE_ENV = {
+	GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "expired-access",
+	GOOGLE_DATAPORTABILITY_CLIENT_ID: "client-id",
+	GOOGLE_DATAPORTABILITY_CLIENT_SECRET: "client-secret",
+	GOOGLE_DATAPORTABILITY_REFRESH_TOKEN: "refresh-token",
+};
+
+test("each run renews the access Google ends after an hour", async () => {
+	const { ctx } = pendingArchiveContext();
+	const tokensUsed: string[] = [];
+	const refreshBodies: URLSearchParams[] = [];
+	await collectGoogleMapsDataPortability(ctx, {
+		clientFactory: (accessToken) => {
+			tokensUsed.push(accessToken);
+			return new FakeGoogleDataPortabilityClient();
+		},
+		env: RENEWABLE_ENV,
+		fetch: (_url, init) => {
+			refreshBodies.push(new URLSearchParams(String(init.body)));
+			return Promise.resolve(
+				Response.json({ access_token: "fresh-access", expires_in: 3600 }),
+			);
+		},
+	});
+	assert.deepEqual(tokensUsed, ["fresh-access"]);
+	assert.equal(refreshBodies.length, 1);
+	assert.equal(refreshBodies[0]?.get("refresh_token"), "refresh-token");
+	assert.equal(refreshBodies[0]?.get("client_id"), "client-id");
+});
+
+test("ended access asks the person to sign in again and is not retried", async () => {
+	const { ctx } = pendingArchiveContext();
+	const ended = await collectGoogleMapsDataPortability(ctx, {
+		clientFactory: () => new FakeGoogleDataPortabilityClient(),
+		env: RENEWABLE_ENV,
+		fetch: () =>
+			Promise.resolve(
+				Response.json({ error: "invalid_grant" }, { status: 400 }),
+			),
+	}).then(
+		() => assert.fail("a dead grant must stop the run"),
+		(error: Error) => error,
+	);
+	for (const message of [
+		ended.message,
+		new DataPortabilityApiError(401, "").message,
+	]) {
+		const stop = normalizeTerminalError({ message, retryable: true });
+		assert.equal(stop.recovery_hint, "refresh_credentials");
+		assert.equal(stop.retryable, false);
+		assert.match(stop.message, /sign in again/);
+	}
+	const busy = {
+		message: "google_data_portability_api_error: 503",
+		retryable: true,
+	};
+	assert.deepEqual(normalizeTerminalError(busy), busy);
 });

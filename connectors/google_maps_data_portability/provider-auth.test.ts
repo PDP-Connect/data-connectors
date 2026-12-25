@@ -325,10 +325,12 @@ test("storeTokens returns generic (non-prefixed) bundle field names given the pe
 			"denied_resource_groups",
 			"expires_at",
 			"one_time_resource_groups",
+			"refresh_token",
 			"time_based_resource_groups",
 			"token_kind",
 		]);
 		assert.equal(bundle.access_token, "ya29.store-access");
+		assert.equal(bundle.refresh_token, "store-refresh-token");
 		assert.equal(
 			bundle.authorized_resource_groups,
 			"maps.starred_places,myactivity.maps",

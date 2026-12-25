@@ -47,6 +47,9 @@ const SEMANTIC_SEGMENT_PROJECTION_PATHS = [
 	"$.semanticSegments.*.activity.topActivity.type",
 	"$.semanticSegments.*.activity.activityType",
 	"$.semanticSegments.*.activity.probability",
+	"$.semanticSegments.*.activity.start",
+	"$.semanticSegments.*.activity.end",
+	"$.semanticSegments.*.activity.distanceMeters",
 	"$.semanticSegments.*.timelinePath.*",
 ];
 const WRAPPED_ARRAY_ELEMENT_PATHS = [
@@ -223,10 +226,24 @@ export type GoogleMapsStreamEvent =
 			readonly kind: "element";
 			readonly value: unknown;
 	  }
-	| { readonly format: GoogleMapsSourceFormat; readonly kind: "shape" };
+	| { readonly format: GoogleMapsSourceFormat; readonly kind: "shape" }
+	| {
+			readonly format: GoogleMapsSourceFormat;
+			readonly kind: "oversized";
+	  };
 
 export interface GoogleMapsStreamOptions {
 	readonly maxSingleElementBytes?: number;
+	/**
+	 * What an element over `maxSingleElementBytes` does. The default
+	 * `"throw"` preserves the upload validator's contract: it calls with no
+	 * options and maps `GoogleMapsElementTooLargeError` to a too-large
+	 * verdict, so an oversized element must never silently validate. The
+	 * collector passes `"event"`: the element is blanked before the parser
+	 * can materialise it, an `oversized` event names the skip, and sibling
+	 * elements still stream.
+	 */
+	readonly oversizedElement?: "event" | "throw";
 }
 
 export class GoogleMapsElementTooLargeError extends Error {
@@ -274,10 +291,12 @@ type ByteTrackerFrame =
 	  }
 	| {
 			activeElement: boolean;
+			currentOrdinal: number | undefined;
 			elementBytes: number;
 			excludeFromParentElementBytes: boolean;
 			format: GoogleMapsSourceFormat | undefined;
 			kind: "array";
+			nextOrdinal: number;
 			state: "comma_or_end" | "primitive" | "value_or_end";
 	  };
 
@@ -454,17 +473,152 @@ class ElementByteTracker {
 	private stringIsKey = false;
 	private stringRaw = "";
 	private readonly maxElementBytes: number;
+	private readonly recordOversized: boolean;
+	private readonly blankKeys:
+		| ReadonlyMap<string, GoogleMapsSourceFormat>
+		| undefined;
+	private readonly oversized = new Map<string, GoogleMapsSourceFormat>();
+	private activeBlankKey: string | undefined;
+	/** The blanked element is a bare scalar, whose terminating delimiter is not part of it. */
+	private activeBlankIsScalar = false;
+	private blankReplacement: string | undefined;
+	private readonly startedBlanked: Array<{
+		format: GoogleMapsSourceFormat;
+		key: string;
+	}> = [];
 
-	constructor(maxElementBytes: number) {
+	constructor(
+		maxElementBytes: number,
+		options: {
+			blankKeys?: ReadonlyMap<string, GoogleMapsSourceFormat>;
+			recordOversized?: boolean;
+		} = {},
+	) {
 		this.maxElementBytes = maxElementBytes;
+		this.blankKeys = options.blankKeys;
+		this.recordOversized = options.recordOversized ?? false;
 	}
 
-	consume(text: string): void {
+	/** Oversized element keys found by a recording (pre-scan) pass. */
+	get oversizedElements(): ReadonlyMap<string, GoogleMapsSourceFormat> {
+		return this.oversized;
+	}
+
+	/** Blanking passes: oversized elements whose blanking has started. */
+	takeStartedBlanked(): Array<{
+		format: GoogleMapsSourceFormat;
+		key: string;
+	}> {
+		return this.startedBlanked.splice(0);
+	}
+
+	/**
+	 * Scan `text`, returning the text the parser should see. In a blanking
+	 * pass each oversized element is replaced by an empty value of the same
+	 * container kind (`{}`, `[]`, or `null`) followed by spaces, so the
+	 * parser never materialises it and sibling elements stream normally.
+	 * The tracker always scans the original text, so element ordinals match
+	 * the pre-scan exactly.
+	 */
+	consume(text: string): string {
+		const blanking = this.blankKeys !== undefined && this.blankKeys.size > 0;
+		let output = "";
 		for (const char of text) {
+			const wasBlanking = this.activeBlankKey !== undefined;
+			const endsPrimitive =
+				wasBlanking &&
+				this.activeBlankIsScalar &&
+				this.mode === "primitive" &&
+				isJsonDelimiter(char);
 			this.consumeChar(
 				char,
 				char.charCodeAt(0) < 0x80 ? 1 : Buffer.byteLength(char, "utf8"),
 			);
+			if (!blanking) {
+				continue;
+			}
+			if (this.blankReplacement !== undefined) {
+				output += this.blankReplacement;
+				this.blankReplacement = undefined;
+			} else if (wasBlanking && !endsPrimitive) {
+				output += " ";
+			} else {
+				output += char;
+			}
+		}
+		return blanking ? output : text;
+	}
+
+	private elementIdentity(
+		frame: Extract<ByteTrackerFrame, { kind: "array" }>,
+	): { format: GoogleMapsSourceFormat; key: string } | undefined {
+		if (frame.currentOrdinal === undefined) {
+			return undefined;
+		}
+		if (frame.excludeFromParentElementBytes) {
+			const frameIndex = this.stack.indexOf(frame);
+			const enclosing = this.stack
+				.slice(0, frameIndex)
+				.reverse()
+				.find(
+					(
+						candidate,
+					): candidate is Extract<ByteTrackerFrame, { kind: "array" }> =>
+						candidate.kind === "array" && candidate.format !== undefined,
+				);
+			const format = enclosing?.format ?? "semantic_segments";
+			return {
+				format,
+				key: `${format}:${String(enclosing?.currentOrdinal ?? -1)}:timelinePath:${String(frame.currentOrdinal)}`,
+			};
+		}
+		if (frame.format === undefined) {
+			return undefined;
+		}
+		return {
+			format: frame.format,
+			key: `${frame.format}:${String(frame.currentOrdinal)}`,
+		};
+	}
+
+	private noteElementStart(
+		frame: Extract<ByteTrackerFrame, { kind: "array" }>,
+		replacement: string,
+	): void {
+		frame.currentOrdinal = frame.nextOrdinal;
+		frame.nextOrdinal += 1;
+		if (this.activeBlankKey !== undefined || !this.blankKeys) {
+			return;
+		}
+		const identity = this.elementIdentity(frame);
+		if (identity && this.blankKeys.has(identity.key)) {
+			this.activeBlankKey = identity.key;
+			this.activeBlankIsScalar = replacement === "null";
+			this.blankReplacement = replacement;
+			this.startedBlanked.push(identity);
+		}
+	}
+
+	private noteElementEnd(
+		frame: Extract<ByteTrackerFrame, { kind: "array" }>,
+	): void {
+		const identity = this.elementIdentity(frame);
+		if (identity && identity.key === this.activeBlankKey) {
+			this.activeBlankKey = undefined;
+		}
+		frame.currentOrdinal = undefined;
+	}
+
+	private noteOversized(
+		frame: Extract<ByteTrackerFrame, { kind: "array" }>,
+		message: string,
+	): void {
+		if (!this.recordOversized && !this.blankKeys) {
+			throw new GoogleMapsElementTooLargeError(message);
+		}
+		const identity = this.elementIdentity(frame);
+		if (identity && !this.oversized.has(identity.key)) {
+			this.oversized.set(identity.key, identity.format);
 		}
 	}
 
@@ -513,7 +667,7 @@ class ElementByteTracker {
 		if (char === '"') {
 			const frame = this.stack.at(-1);
 			this.stringIsKey =
-				frame?.kind === "object" && frame.root && frame.state === "key_or_end";
+				frame?.kind === "object" && frame.state === "key_or_end";
 			if (!this.stringIsKey) {
 				this.beginScalar();
 			}
@@ -554,10 +708,12 @@ class ElementByteTracker {
 					? { kind, pendingKey: undefined, root: true, state: "key_or_end" }
 					: {
 							activeElement: false,
+							currentOrdinal: undefined,
 							elementBytes: 0,
 							excludeFromParentElementBytes: false,
 							format: "timeline_objects",
 							kind,
+							nextOrdinal: 0,
 							state: "value_or_end",
 						},
 			);
@@ -578,10 +734,12 @@ class ElementByteTracker {
 					? { kind, pendingKey: undefined, root: false, state: "key_or_end" }
 					: {
 							activeElement: false,
+							currentOrdinal: undefined,
 							elementBytes: 0,
 							excludeFromParentElementBytes: isTimelinePath,
 							format,
 							kind,
+							nextOrdinal: 0,
 							state: "value_or_end",
 						},
 			);
@@ -592,15 +750,18 @@ class ElementByteTracker {
 		}
 		parent.activeElement = true;
 		parent.state = "comma_or_end";
+		this.noteElementStart(parent, kind === "object" ? "{}" : "[]");
 		this.stack.push(
 			kind === "object"
 				? { kind, pendingKey: undefined, root: false, state: "key_or_end" }
 				: {
 						activeElement: false,
+						currentOrdinal: undefined,
 						elementBytes: 0,
 						excludeFromParentElementBytes: false,
 						format: undefined,
 						kind,
+						nextOrdinal: 0,
 						state: "value_or_end",
 					},
 		);
@@ -623,6 +784,7 @@ class ElementByteTracker {
 			frame.elementBytes = 0;
 			frame.state = "primitive";
 			this.primitiveIsDirectArrayElement = true;
+			this.noteElementStart(frame, "null");
 		}
 	}
 
@@ -648,6 +810,7 @@ class ElementByteTracker {
 				frame.activeElement = false;
 				frame.state = "comma_or_end";
 				frame.elementBytes = 0;
+				this.noteElementEnd(frame);
 			}
 		}
 		this.primitiveIsDirectArrayElement = false;
@@ -672,6 +835,7 @@ class ElementByteTracker {
 		) {
 			parent.activeElement = false;
 			parent.elementBytes = 0;
+			this.noteElementEnd(parent);
 		}
 	}
 
@@ -704,7 +868,8 @@ class ElementByteTracker {
 		if (pathFrame) {
 			pathFrame.elementBytes += bytes;
 			if (pathFrame.elementBytes > this.maxElementBytes) {
-				throw new GoogleMapsElementTooLargeError(
+				this.noteOversized(
+					pathFrame,
 					`a single Timeline path point exceeded ${String(this.maxElementBytes)} bytes`,
 				);
 			}
@@ -737,7 +902,8 @@ class ElementByteTracker {
 		}
 		frame.elementBytes += bytes;
 		if (frame.elementBytes > this.maxElementBytes) {
-			throw new GoogleMapsElementTooLargeError(
+			this.noteOversized(
+				frame,
 				`a single Timeline array element exceeded ${String(this.maxElementBytes)} bytes`,
 			);
 		}
@@ -801,6 +967,7 @@ function createParser(
 	onElement: (format: GoogleMapsSourceFormat, value: unknown) => void,
 	onEnd: () => void,
 	semanticRun: SemanticProjectionRun | undefined,
+	blankKeys?: ReadonlyMap<string, GoogleMapsSourceFormat>,
 ): JSONParser {
 	const parser = new JSONParser({
 		emitPartialValues: true,
@@ -865,6 +1032,15 @@ function createParser(
 		semanticProjection ??= { timelinePath: undefined };
 		if (semanticPath.at(-2) === "timelinePath") {
 			semanticHasPath = true;
+			if (
+				blankKeys?.has(
+					`semantic_segments:${String(nextIndex)}:timelinePath:${String(semanticPath.at(-1))}`,
+				)
+			) {
+				// This path point was oversized and blanked; the oversized
+				// event already names the skip, so emit no point for it.
+				return true;
+			}
 			semanticProjection.timelinePath = [info.value];
 			for (const key of unknownKeys.get(nextIndex) ?? []) {
 				semanticProjection[key] ??= {};
@@ -906,6 +1082,7 @@ function initializeParser(
 	onEnd: () => void,
 	semanticRun: SemanticProjectionRun | undefined,
 	pathsOverride?: readonly string[],
+	blankKeys?: ReadonlyMap<string, GoogleMapsSourceFormat>,
 ): { parser: JSONParser; text: string } | null {
 	const firstIndex = text.search(FIRST_JSON_VALUE_RE);
 	if (firstIndex === -1) {
@@ -915,7 +1092,14 @@ function initializeParser(
 		pathsOverride ??
 		(text[firstIndex] === "[" ? ROOT_ARRAY_PATHS : WRAPPED_ARRAY_ELEMENT_PATHS);
 	return {
-		parser: createParser(paths, shapeTracker, onElement, onEnd, semanticRun),
+		parser: createParser(
+			paths,
+			shapeTracker,
+			onElement,
+			onEnd,
+			semanticRun,
+			blankKeys,
+		),
 		text: text.slice(firstIndex),
 	};
 }
@@ -926,6 +1110,7 @@ async function feedParserChunk(
 	elementByteTracker: ElementByteTracker,
 	pending: GoogleMapsStreamEvent[],
 	onEvent: GoogleMapsStreamEventHandler,
+	emitOversized = false,
 ): Promise<void> {
 	if (parser.isEnded) {
 		// Keep feeding later chunks so the tokenizer can reject trailing
@@ -933,9 +1118,43 @@ async function feedParserChunk(
 		parser.write(text);
 		return;
 	}
-	elementByteTracker.consume(text);
-	parser.write(text);
+	parser.write(elementByteTracker.consume(text));
+	if (emitOversized) {
+		for (const started of elementByteTracker.takeStartedBlanked()) {
+			pending.push({ format: started.format, kind: "oversized" });
+		}
+	}
 	await drain(pending, onEvent);
+}
+
+/**
+ * First pass for `"event"` mode: record which elements exceed the bound
+ * without feeding a parser, so the streaming pass can blank exactly those
+ * elements before the parser materialises them. Memory is one entry per
+ * oversized element; the file is read again for the streaming pass (and
+ * once more for the semantic path replay, as before).
+ */
+async function scanOversizedElements(
+	path: string,
+	maxSingleElementBytes: number,
+): Promise<ReadonlyMap<string, GoogleMapsSourceFormat>> {
+	const tracker = new ElementByteTracker(maxSingleElementBytes, {
+		recordOversized: true,
+	});
+	const stream = createReadStream(path, {
+		encoding: "utf8",
+		highWaterMark: READ_BUFFER_SIZE,
+	});
+	try {
+		for await (const chunk of stream as AsyncIterable<string | Buffer>) {
+			tracker.consume(
+				typeof chunk === "string" ? chunk : chunk.toString("utf8"),
+			);
+		}
+	} finally {
+		stream.destroy();
+	}
+	return tracker.oversizedElements;
 }
 
 async function replaySemanticPath(
@@ -943,6 +1162,7 @@ async function replaySemanticPath(
 	maxSingleElementBytes: number,
 	semanticProjections: Map<number, SemanticProjection>,
 	onEvent: GoogleMapsStreamEventHandler,
+	blankKeys?: ReadonlyMap<string, GoogleMapsSourceFormat>,
 ): Promise<void> {
 	const pending: GoogleMapsStreamEvent[] = [];
 	const onElement = (format: GoogleMapsSourceFormat, value: unknown): void => {
@@ -964,7 +1184,10 @@ async function replaySemanticPath(
 		},
 	};
 	const shapeTracker = new RootShapeTracker(() => undefined);
-	const elementByteTracker = new ElementByteTracker(maxSingleElementBytes);
+	const elementByteTracker = new ElementByteTracker(
+		maxSingleElementBytes,
+		blankKeys ? { blankKeys } : {},
+	);
 	let parser: JSONParser | null = null;
 	const stream = createReadStream(path, {
 		encoding: "utf8",
@@ -982,6 +1205,7 @@ async function replaySemanticPath(
 					() => undefined,
 					semanticRun,
 					SEMANTIC_SEGMENT_PROJECTION_PATHS,
+					blankKeys,
 				);
 				if (!initialized) {
 					continue;
@@ -1017,6 +1241,10 @@ export async function streamGoogleMapsExport(
 ): Promise<void> {
 	const maxSingleElementBytes =
 		options.maxSingleElementBytes ?? DEFAULT_MAX_SINGLE_ELEMENT_BYTES;
+	const blankKeys =
+		options.oversizedElement === "event"
+			? await scanOversizedElements(path, maxSingleElementBytes)
+			: undefined;
 	const pending: GoogleMapsStreamEvent[] = [];
 	const seenShapes = new Set<GoogleMapsSourceFormat>();
 	const semanticProjections = new Map<number, SemanticProjection>();
@@ -1030,7 +1258,10 @@ export async function streamGoogleMapsExport(
 	};
 
 	const shapeTracker = new RootShapeTracker(markShape);
-	const elementByteTracker = new ElementByteTracker(maxSingleElementBytes);
+	const elementByteTracker = new ElementByteTracker(
+		maxSingleElementBytes,
+		blankKeys ? { blankKeys } : {},
+	);
 	const onElement = (format: GoogleMapsSourceFormat, value: unknown): void => {
 		pending.push({ format, kind: "element", value });
 	};
@@ -1060,6 +1291,8 @@ export async function streamGoogleMapsExport(
 					onElement,
 					() => undefined,
 					firstSemanticRun,
+					undefined,
+					blankKeys,
 				);
 				if (!initialized) {
 					continue;
@@ -1072,6 +1305,7 @@ export async function streamGoogleMapsExport(
 				elementByteTracker,
 				pending,
 				onEvent,
+				blankKeys !== undefined,
 			);
 		}
 	} finally {
@@ -1098,6 +1332,7 @@ export async function streamGoogleMapsExport(
 			maxSingleElementBytes,
 			semanticProjections,
 			onEvent,
+			blankKeys,
 		);
 	}
 

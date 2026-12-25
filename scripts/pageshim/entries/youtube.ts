@@ -27,7 +27,7 @@ definePageShimEntry((page) => ({
 		const ctx = raw as unknown as Parameters<typeof collectYoutubeBrowser>[0];
 		const requested = new Map(ctx.requested);
 		requested.delete("watch_history");
-		await collectYoutubeBrowser({ ...ctx, requested });
+		await collectYoutubeBrowser({ ...ctx, requested, canDeleteRecords: false });
 		if (ctx.requested.has("watch_history")) await collectYoutubeHistoryPageShim(ctx);
 	},
 	toScope: (_stream, records) => ({ records }),

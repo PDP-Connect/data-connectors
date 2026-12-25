@@ -39,6 +39,8 @@ declare const PAGESHIM_CONNECTOR_VERSION: string;
 declare const PAGESHIM_CONNECTOR_STREAMS: string[];
 // Set only by harness tests, to shorten the pauses between actions.
 declare const PAGESHIM_X_ACTION_DELAY_MS: number | undefined;
+// Set only by harness tests, to make each list stop after this many new posts.
+declare const PAGESHIM_X_VIEW_POST_CAP: number | undefined;
 
 type ScopeEntriesPage = ShimPage & {
 	requestedScopeEntries?: () => unknown;
@@ -82,19 +84,33 @@ definePageShimEntry((page) => ({
 				...context,
 				emit: (message) =>
 					context.emit(
-						message.type === "SKIP_RESULT"
+						message.type === "SKIP_RESULT" &&
+							// A budget stop that saved resume STATE keeps its own
+							// _deferred reason, so the host keeps that checkpoint.
+							!String(message.reason).endsWith("_deferred")
 							? { ...message, reason: "stream_collection_failed" }
 							: message,
 					),
 			},
-			typeof PAGESHIM_X_ACTION_DELAY_MS === "number"
-				? {
-						actionDelayMs: [
-							PAGESHIM_X_ACTION_DELAY_MS,
-							PAGESHIM_X_ACTION_DELAY_MS,
-						],
-					}
-				: {},
+			{
+				...(typeof PAGESHIM_X_ACTION_DELAY_MS === "number"
+					? {
+							actionDelayMs: [
+								PAGESHIM_X_ACTION_DELAY_MS,
+								PAGESHIM_X_ACTION_DELAY_MS,
+							] as const,
+						}
+					: {}),
+				...(typeof PAGESHIM_X_VIEW_POST_CAP === "number"
+					? {
+							viewPostCaps: {
+								posts: PAGESHIM_X_VIEW_POST_CAP,
+								likes: PAGESHIM_X_VIEW_POST_CAP,
+								bookmarks: PAGESHIM_X_VIEW_POST_CAP,
+							},
+						}
+					: {}),
+			},
 		);
 	},
 	toScope: (_stream, records) => ({ records }),

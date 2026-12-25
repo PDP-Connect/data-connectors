@@ -110,6 +110,7 @@ import {
 	connectionEnrichmentHasMalformedFields,
 	connectionEnrichmentIsReadable,
 	type DashProfileSource,
+	firstPageAt,
 	pageElementsAt,
 } from "./parsers.ts";
 import { connectionEvidence, profileEvidence, sectionEvidence, summaryEvidence } from "./evidence.ts";
@@ -127,6 +128,12 @@ import type {
 const LINKEDIN_FEED_URL = "https://www.linkedin.com/feed/";
 const LINKEDIN_LOGIN_URL = "https://www.linkedin.com/login";
 const SESSION_COOKIE = /li_at|JSESSIONID/;
+/** Where LinkedIn sends a browser it does not accept: sign-in, sign-up wall
+ *  or security check. */
+const SIGN_IN_PATH = /^\/(?:login|uas|authwall|checkpoint)(?:\/|$)/u;
+/** Failures of the sign-in step that a later run can get past by itself. */
+export const LINKEDIN_RETRYABLE_PATTERN =
+	/linkedin_unavailable|linkedin_login_page_unreachable|ECONN|ETIMEDOUT|timeout/i;
 const CONNECTIONS_PAGE_SIZE = 40;
 // LinkedIn caps first-degree connections at 30,000; still read the empty boundary.
 const CONNECTIONS_MAX = 30_000;
@@ -148,14 +155,24 @@ const PROFILE_DECORATION_IDS = [
  *  body can quote private text, so only these classes leave the page. */
 type VoyagerReadCause = `http_${number}` | "malformed_json_body" | "transport_failed";
 
+/** Tries of one read, the first included. */
+const READ_ATTEMPTS = 3;
+/** LinkedIn may ask for a longer wait; the read then fails for this run. */
+const MAX_RETRY_WAIT_MS = 60_000;
+
 type PageVoyagerResult =
-	| { _error: VoyagerReadCause }
+	| { _error: VoyagerReadCause; _retryAfter?: string | null }
 	| { _body: unknown; _status: number };
 
 // JSON can contain any string key, including _error and recognized cause names.
 // Only envelopes created here carry this process-local, non-JSON brand.
 const VOYAGER_FAILURE = Symbol("voyager_failure");
-type VoyagerFailure = { [VOYAGER_FAILURE]: true; _error: VoyagerReadCause };
+type VoyagerFailure = {
+	[VOYAGER_FAILURE]: true;
+	_error: VoyagerReadCause;
+	/** The wait LinkedIn asked for, as its header states it. */
+	_retryAfter?: string | null;
+};
 type VoyagerJsonResult<T> = VoyagerFailure | (T & { [VOYAGER_FAILURE]?: never });
 
 function isVoyagerReadCause(value: unknown): value is VoyagerReadCause {
@@ -196,7 +213,10 @@ async function voyagerFetch<T>(
 					headers: { "csrf-token": csrfToken ?? "" },
 				});
 				if (!resp.ok) {
-					return { _error: `http_${resp.status}` };
+					return {
+						_error: `http_${resp.status}`,
+						_retryAfter: resp.headers.get("retry-after"),
+					};
 				}
 				return { _body: await resp.json(), _status: resp.status };
 			} catch (err) {
@@ -210,7 +230,7 @@ async function voyagerFetch<T>(
 		{ path: endpoint },
 	);
 	if ("_error" in result) {
-		return voyagerFailure(result._error);
+		return { ...voyagerFailure(result._error), _retryAfter: result._retryAfter ?? null };
 	}
 	capture?.captureHttp(label ?? endpoint, result._body, {
 		endpoint,
@@ -237,6 +257,33 @@ function isFetchError<T>(
 	);
 }
 
+/** How long to wait before the next try, or null when there must be none. A
+ *  rejected sign-in, a missing page and LinkedIn's own refusal (999) are
+ *  answers, not hiccups. */
+function retryWaitMs(failure: VoyagerFailure, attempt: number): number | null {
+	const temporary = /^(?:transport_failed|http_429|http_5\d\d)$/u.test(failure._error);
+	if (!temporary || attempt >= READ_ATTEMPTS) return null;
+	const usual = 1000 * 2 ** (attempt - 1);
+	const told = failure._retryAfter?.trim();
+	if (!told) return usual;
+	const ms = /^\d+$/u.test(told) ? Number(told) * 1000 : Date.parse(told) - Date.now();
+	if (Number.isNaN(ms)) return usual;
+	return ms <= MAX_RETRY_WAIT_MS ? Math.max(0, ms) : null;
+}
+
+/** `voyagerFetch`, repeated when a dropped connection, a rate limit or a server
+ *  error stopped it: one such answer must not cost the rest of a long walk. */
+async function voyagerRead<T>(
+	...args: Parameters<typeof voyagerFetch>
+): Promise<VoyagerJsonResult<T>> {
+	for (let attempt = 1; ; attempt += 1) {
+		const result = await voyagerFetch<T>(...args);
+		const waitMs = isFetchError(result) ? retryWaitMs(result, attempt) : null;
+		if (waitMs === null) return result;
+		await politeDelay(waitMs);
+	}
+}
+
 interface DashProfileResult {
 	profile: VoyagerProfileElement | null;
 	source: DashProfileSource;
@@ -261,9 +308,8 @@ function hasRecognizedProfileField(profile: Record<string, unknown>): boolean {
 	].some((key) => Object.hasOwn(profile, key));
 }
 
-/** Session liveness: an authenticated `/voyager/api/me` call succeeds. Used
- *  both as the runtime's `probeSession` and as collect()'s own pre-flight —
- *  a session can die between probe and collect on a long-running host. */
+/** Session liveness while the owner signs in: an authenticated
+ *  `/voyager/api/me` call succeeds. */
 async function checkApiAuth(
 	page: Page,
 	capture?: CaptureSession | null,
@@ -277,6 +323,44 @@ async function checkApiAuth(
 	return !isFetchError(result);
 }
 
+type SavedSession =
+	| { state: "live"; me: VoyagerMeResponse }
+	| { state: "signed_out" }
+	| { state: "unavailable"; cause: VoyagerReadCause };
+
+/** Whether the saved sign-in still works. It is over only when LinkedIn says
+ *  so: 401, 403, a redirect to a sign-in page, or a redirect loop. A rate
+ *  limit, a server error or a lost connection says nothing about it. */
+async function readSavedSession(
+	page: Page,
+	capture?: CaptureSession | null,
+): Promise<SavedSession> {
+	let redirectLoop = false;
+	await page
+		.goto(LINKEDIN_FEED_URL, {
+			timeout: 30_000,
+			waitUntil: "domcontentloaded",
+		})
+		.catch((err: unknown): undefined => {
+			redirectLoop = String(err).includes("ERR_TOO_MANY_REDIRECTS");
+		});
+	await politeDelay(1500);
+	const me = await voyagerRead<VoyagerMeResponse>(
+		page,
+		"/voyager/api/me",
+		capture,
+		"me",
+	);
+	if (!isFetchError(me)) return { state: "live", me };
+	if (redirectLoop || isRejectedSession(me._error)) return { state: "signed_out" };
+	const path = await page
+		.evaluate(() => location.pathname)
+		.catch((): string => "");
+	return SIGN_IN_PATH.test(path)
+		? { state: "signed_out" }
+		: { state: "unavailable", cause: me._error };
+}
+
 /** Fetch the full dash profile, trying each known decoration id in turn.
  *  A successful full decoration recovers earlier failures. A weaker basic
  *  fallback retains the failed decoration cause for unavailable sections. */
@@ -288,7 +372,7 @@ async function fetchDashProfile(
 	const publicIdStr = encodeURIComponent(publicIdentifier);
 	let decorationFailure: VoyagerReadCause | undefined;
 	for (const decorationId of PROFILE_DECORATION_IDS) {
-		const result = await voyagerFetch<VoyagerDashProfilesResponse>(
+		const result = await voyagerRead<VoyagerDashProfilesResponse>(
 			page,
 			`/voyager/api/identity/dash/profiles?q=memberIdentity&memberIdentity=${publicIdStr}&decorationId=${decorationId}`,
 			capture,
@@ -310,7 +394,7 @@ async function fetchDashProfile(
 		}
 		await politeDelay(300);
 	}
-	const basic = await voyagerFetch<VoyagerDashProfilesResponse>(
+	const basic = await voyagerRead<VoyagerDashProfilesResponse>(
 		page,
 		`/voyager/api/identity/dash/profiles?q=memberIdentity&memberIdentity=${publicIdStr}`,
 		capture,
@@ -363,7 +447,7 @@ async function walkProfileSkills(
 	// fewer than asked for.
 	let start = 0;
 	for (let index = 0; index < SKILLS_MAX_PAGES; index += 1) {
-		const result = await voyagerFetch<Record<string, unknown>>(page,
+		const result = await voyagerRead<Record<string, unknown>>(page,
 			`/voyager/api/identity/dash/profileSkills?q=viewee&profileUrn=${urn}&start=${start}&count=${SKILLS_PAGE_SIZE}`,
 			capture, `skills-page-${String(start).padStart(4, "0")}`);
 		if (isFetchError(result)) return { outcome: `page_${result._error}` };
@@ -430,6 +514,7 @@ async function fetchConnections(
 	let observed = 0;
 	let missingUrnCount = 0;
 	let total: number | null = null;
+	let repeated = false;
 	const finish = (
 		terminationReason: ConnectionsResult["terminationReason"],
 		error?: string,
@@ -443,7 +528,7 @@ async function fetchConnections(
 	});
 
 	while (start <= CONNECTIONS_MAX) {
-		const result = await voyagerFetch<VoyagerConnectionsResponse>(
+		const result = await voyagerRead<VoyagerConnectionsResponse>(
 			page,
 			`/voyager/api/relationships/dash/connections?count=${CONNECTIONS_PAGE_SIZE}&q=search&sortType=RECENTLY_ADDED&start=${start}`,
 			capture,
@@ -506,6 +591,7 @@ async function fetchConnections(
 			(!Array.isArray(paging.links) || paging.links.length > 0);
 		if (page_elements.length === 0) {
 			if (continuationAdvertised) return finish("continuation_advertised");
+			if (repeated) return finish("repeated_page");
 			return total === null || elements.length === total
 				? finish("observed_end_unproven")
 				: finish("malformed_page");
@@ -520,7 +606,7 @@ async function fetchConnections(
 			return finish("repeated_page");
 		}
 		seenPageFingerprints.add(fingerprint);
-		let duplicateMember = false;
+		let added = false;
 		let missingUrn = false;
 		for (const element of page_elements) {
 			const urn = element.connectedMember;
@@ -530,15 +616,17 @@ async function fetchConnections(
 				continue;
 			}
 			if (seenUrns.has(urn)) {
-				duplicateMember = true;
+				repeated = true;
 				continue;
 			}
 			seenUrns.add(urn);
 			elements.push(element);
+			added = true;
 		}
-		if (duplicateMember) {
-			return finish("repeated_page");
-		}
+		// Someone who connects during the walk moves every row down by one, so
+		// the next page starts with a member already read. Read on; the walk
+		// still ends as unproven.
+		if (repeated && !added) return finish("repeated_page");
 		if (missingUrn) return finish("malformed_page");
 		await progress("Fetched LinkedIn connections page", {
 			count: elements.length,
@@ -635,7 +723,7 @@ async function resolveConnectionProfiles(
 		const batch = memberUrns.slice(i, i + RESOLVE_BATCH_SIZE);
 		const requested = new Set(batch);
 		const urnList = batch.map((u) => encodeURIComponent(u)).join(",");
-		const result = await voyagerFetch<VoyagerProfilesByIdResponse>(
+		const result = await voyagerRead<VoyagerProfilesByIdResponse>(
 			page,
 			`/voyager/api/identity/dash/profiles?ids=List(${urnList})`,
 			capture,
@@ -755,15 +843,10 @@ export async function ensureLinkedInSession(
 	timeoutSeconds = 1800,
 ): Promise<void> {
 	if (await hasLinkedInSessionCookie(context)) {
-		await page
-			.goto(LINKEDIN_FEED_URL, {
-				timeout: 30_000,
-				waitUntil: "domcontentloaded",
-			})
-			.catch((): undefined => undefined);
-		if (await checkApiAuth(page, capture)) {
-			return;
-		}
+		const session = await readSavedSession(page, capture);
+		if (session.state === "live") return;
+		// A bare code: the runtime keeps it as the error code of this step.
+		if (session.state === "unavailable") throw new Error("linkedin_unavailable");
 	}
 
 	try {
@@ -815,21 +898,38 @@ export async function collectLinkedInPageShim(ctx: BrowserCollectContext): Promi
 	});
 }
 
+interface ProfileKey {
+	id: string;
+	member: string;
+}
+
+/** The id of the owner's profile row. It is the public identifier at the first
+ *  complete read, and stays that when the member changes their profile URL: a
+ *  row that never moves needs no delete, which a phone cannot do. Null when
+ *  LinkedIn does not name the member; the saved id may be someone else's then. */
+function profileKeyFor(me: unknown, publicIdentifier: string, state: unknown): ProfileKey | null {
+	const member = textAt(me, ["miniProfile", "dashEntityUrn"]);
+	if (member.kind !== "read" || member.value.length === 0) return null;
+	const saved = isRecord(state) && isRecord(state.profile_key) ? state.profile_key : null;
+	const id = saved?.member === member.value && typeof saved.id === "string" && saved.id.length > 0
+		? saved.id
+		: publicIdentifier;
+	return { id, member: member.value };
+}
+
 export async function collectLinkedIn(
 	ctx: BrowserCollectContext,
 ): Promise<void> {
 	const { capture, emit, emitRecord, page, progress, requested } = ctx;
 
-	await page
-		.goto(LINKEDIN_FEED_URL, {
-			timeout: 30_000,
-			waitUntil: "domcontentloaded",
-		})
-		.catch((): undefined => undefined);
-	await politeDelay(1500);
-
-	const isAuthenticated = await checkApiAuth(page, capture);
-	if (!isAuthenticated) {
+	const session = await readSavedSession(page, capture);
+	if (session.state === "unavailable") {
+		throw createConnectorFailure("linkedin_unavailable",
+			`linkedin_unavailable: LinkedIn did not answer the first request (${session.cause}); try again later`,
+			{ retryable: true, recoveryHint: { action: "retry_by_runtime", retryable: true } },
+		);
+	}
+	if (session.state === "signed_out") {
 		throw createConnectorFailure("linkedin_session_dead",
 			"linkedin_session_dead: no live Voyager session (li_at/JSESSIONID cookie missing or expired); manual login required in the connector's browser profile",
 			{ retryable: false, recoveryHint: { action: "manual_action_required", retryable: false } },
@@ -837,15 +937,7 @@ export async function collectLinkedIn(
 	}
 
 	await progress("Fetching LinkedIn profile", { stream: "profile" });
-	const meResult = await voyagerFetch<VoyagerMeResponse>(
-		page,
-		"/voyager/api/me",
-		capture,
-		"me",
-	);
-	if (isFetchError(meResult)) {
-		throw new Error(`linkedin_profile_fetch_failed: ${meResult._error}`);
-	}
+	const meResult = session.me;
 	const publicIdentifier = firstOf(
 		[
 			textAt(meResult, ["miniProfile", "publicIdentifier"]),
@@ -890,16 +982,16 @@ export async function collectLinkedIn(
 	let afterSummary: ReturnType<typeof summaryEvidence> = { reason: "summary_request_failed" };
 	let confirmation: unknown = null;
 	if (wantsProfileFields || wantsConnections) {
-		beforeSummary = summaryEvidence(await voyagerFetch(page,
+		beforeSummary = summaryEvidence(await voyagerRead(page,
 			"/voyager/api/relationships/connectionsSummary/", capture, "connections-summary-before"), meResult);
 		await progress("Fetching LinkedIn connections", { stream: "connections" });
 		connectionsResult = await fetchConnections(page, progress, capture);
 		if (beforeSummary.total !== undefined && beforeSummary.total <= CONNECTIONS_MAX) {
-			confirmation = await voyagerFetch(page,
+			confirmation = await voyagerRead(page,
 				`/voyager/api/relationships/dash/connections?count=${CONNECTIONS_PAGE_SIZE}&q=search&sortType=RECENTLY_ADDED&start=${beforeSummary.total}`,
 				capture, "connections-confirmation");
 		}
-		afterSummary = summaryEvidence(await voyagerFetch(page,
+		afterSummary = summaryEvidence(await voyagerRead(page,
 			"/voyager/api/relationships/connectionsSummary/", capture, "connections-summary-after"), meResult);
 	}
 	// Preserve the observed distinct count when no owner-bound summary is usable.
@@ -922,6 +1014,7 @@ export async function collectLinkedIn(
 	};
 
 	if (wantsProfileFields) {
+		const profileKey = profileKeyFor(meResult, publicIdentifier.value, ctx.state?.profile);
 		await emitRows(
 			sink,
 			"profile",
@@ -931,6 +1024,7 @@ export async function collectLinkedIn(
 				dashSource: dashProfileResult.source,
 				me: meResult,
 				publicIdentifier: publicIdentifier.value,
+				...(profileKey ? { savedId: profileKey.id } : {}),
 			}),
 			{
 				enumerated: !ownerEvidence,
@@ -940,6 +1034,7 @@ export async function collectLinkedIn(
 						? "dashProfileUnavailable"
 						: "profileFieldsUnavailable",
 				...(dashProfileResult.failure ? { readFailure: "read_failed" as const } : {}),
+				...(profileKey ? { position: { profile_key: profileKey } } : {}),
 			},
 		);
 	}
@@ -949,12 +1044,12 @@ export async function collectLinkedIn(
 		// from the basic fallback is not evidence of an empty section.
 		let items =
 			dashProfileResult.source === "decoration"
-				? collectionAt(dashProfile, section.key)
+				? (section.stream === "skills" ? collectionAt : firstPageAt)(dashProfile, section.key)
 				: unavailable("source_unavailable");
-		// The profile decoration carries only the first page of a long or
-		// categorized skills list. Its rows are readable: they are upserted and
+		// The profile decoration carries only the first page of a long list (seen:
+		// 20 skills, 10 employers). Its rows are readable: they are upserted and
 		// the stream reports the unproven enumeration, rather than dropping
-		// every skill (0.3.4x returned none for such accounts).
+		// every row. Only skills are read further.
 		let walked: SkillsWalk | null = null;
 		if (section.stream === "skills" && items.kind === "unavailable" && items.reason === "walk_unverified") {
 			items = pageElementsAt(dashProfile, section.key);
@@ -1136,6 +1231,8 @@ async function emitRows(
 		diagnostics?: Record<string, unknown>;
 		enumerated: boolean;
 		gapReason: RowGapReason;
+		/** Saved with the position of a complete read. */
+		position?: Record<string, unknown>;
 		/** The walk stopped because a request failed, not because the end was
 		 *  unproven: a rejected session ends the run, any other failure is a
 		 *  failed read of this stream. */
@@ -1158,7 +1255,7 @@ async function emitRows(
 		// The requested subset is complete, but cannot certify a global cursor.
 		if (selectedCount !== rows.records.length) return;
 		await sink.emit(coverageMessage(stream, rows.considered, rows.covered));
-		await sink.emit({ type: "STATE", stream, cursor: { full_scan_at: new Date().toISOString() } });
+		await sink.emit({ type: "STATE", stream, cursor: { ...options.position, full_scan_at: new Date().toISOString() } });
 		return;
 	}
 	if (rows.covered < rows.considered &&
@@ -1274,6 +1371,7 @@ if (isMainModule(import.meta.url)) {
 			return hasLinkedInSessionCookie(context);
 		},
 		validateRecord,
+		retryablePattern: LINKEDIN_RETRYABLE_PATTERN,
 		async collect(ctx: BrowserCollectContext): Promise<void> {
 			await collectLinkedIn(ctx);
 		},
