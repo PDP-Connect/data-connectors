@@ -37,6 +37,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { BrowserContext, Page } from "playwright";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
@@ -45,6 +46,7 @@ import {
 	classifyCsvTransactionResult,
 	type EmitDeps,
 	emitTransactionsDetailCoverage,
+	runTransactionsStream,
 } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -479,4 +481,48 @@ test("emitTransactionsDetailCoverage: unreached accounts after session death rea
 	assert.equal(coverage.covered, 1);
 	assert.deepEqual(coverage.required_keys, ["ACCT-OK", "ACCT-UNREACHED"]);
 	assert.deepEqual(coverage.hydrated_keys, ["ACCT-OK"]);
+});
+
+// ─── transactions chosen without accounts ───────────────────────────────
+
+for (const [names, stateStream] of [
+	[["transactions"], "transactions"],
+	[["transactions", "accounts"], "accounts"],
+] as const) {
+	test(`runTransactionsStream: with ${names.join(" and ")} chosen the counts stand under ${stateStream}`, async () => {
+		const { deps, messages } = makeHarness();
+		await runTransactionsStream(
+			deps,
+			{} as BrowserContext,
+			{} as Page,
+			async () => assert.fail("no account needs an answer"),
+			[],
+			{},
+			new Map(names.map((name) => [name, { name }])),
+			{ sessionDeadMidRun: false, sessionRepairAttempted: false },
+		);
+		const coverage = coverageOf(messages);
+		assert.ok(coverage);
+		// The server ends the whole sync for a stream that it did not ask for.
+		assert.equal(coverage.state_stream, stateStream);
+		assert.deepEqual([coverage.considered, coverage.covered], [0, 0]);
+	});
+}
+
+test("emitTransactionsDetailCoverage: without accounts a failed account still shows, and holds back no position", async () => {
+	const { deps, messages } = makeHarness();
+	await emitTransactionsDetailCoverage(
+		deps,
+		[
+			{ accountId: "ACCT-OK", kind: "hydrated" },
+			{ accountId: "ACCT-UNREACHED", kind: "unaccounted" },
+		],
+		false,
+		false,
+	);
+	const coverage = coverageOf(messages);
+	assert.ok(coverage);
+	assert.deepEqual([coverage.considered, coverage.covered], [2, 1]);
+	assert.deepEqual([coverage.required_keys, coverage.hydrated_keys], [[], []]);
+	assert.equal(coverage.gap_keys, undefined);
 });
