@@ -7609,7 +7609,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/goodreads/index.test.ts",
-			line: 230,
+			line: 247,
 			column: 15,
 			category: "test_assertion_sequencing",
 			note: "Each case runs before the next one is set up.",
@@ -7672,7 +7672,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/goodreads/index.test.ts",
-			line: 310,
+			line: 327,
 			column: 15,
 			category: "test_assertion_sequencing",
 			note: "Each case runs before the next one is set up.",
@@ -7686,7 +7686,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/goodreads/index.test.ts",
-			line: 359,
+			line: 376,
 			column: 16,
 			category: "test_assertion_sequencing",
 			note: "Each case runs before the next one is set up.",
@@ -7700,7 +7700,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/goodreads/index.test.ts",
-			line: 372,
+			line: 389,
 			column: 15,
 			category: "test_assertion_sequencing",
 			note: "Each case runs before the next one is set up.",
@@ -7714,7 +7714,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/goodreads/index.test.ts",
-			line: 400,
+			line: 417,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each case runs before the next one is set up.",
@@ -7784,7 +7784,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/goodreads/index.test.ts",
-			line: 520,
+			line: 537,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each case runs before the next one is set up.",
