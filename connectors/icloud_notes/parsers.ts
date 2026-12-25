@@ -114,6 +114,8 @@ type ProtobufMessage = "note_body" | "note_document" | "rich_text";
  *  only these fields are read: everything else is formatting or attachment
  *  metadata and never contributes text. */
 interface MessageShape {
+	/** Scalar version metadata; never proves there is a text document. */
+	versionField?: number;
 	/** Field holding a UTF-8 text run. */
 	textField?: number;
 	/** Field holding a nested message that may carry text. */
@@ -124,7 +126,7 @@ interface MessageShape {
 }
 
 const MESSAGE_SHAPES: Record<ProtobufMessage, MessageShape> = {
-	note_body: { textField: 1, childField: 2, child: "note_document" },
+	note_body: { versionField: 1, childField: 2, child: "note_document" },
 	note_document: { childField: 3, child: "rich_text" },
 	rich_text: { textField: 2, metadataFields: [3] },
 };
@@ -231,6 +233,12 @@ function walkMessage(bytes: Uint8Array, message: ProtobufMessage): MessageWalk {
 	const runs: string[] = [];
 	let recognized = false;
 	for (const field of fields) {
+		if (field.fieldNumber === shape.versionField) {
+			if (field.wireType !== 0) {
+				return { kind: "UNDECODABLE", cause: "body_structure_unrecognized" };
+			}
+			continue;
+		}
 		if (field.fieldNumber === shape.textField) {
 			if (field.wireType !== 2 || !field.value) {
 				return { kind: "UNDECODABLE", cause: "body_text_wrong_wire_type" };

@@ -179,11 +179,14 @@ test("decodeNoteBodyBytes: reads UTF-8 strings from length-delimited protobuf fi
 	assert.deepEqual(decodeNoteBodyBytes(decompressed), decoded(text));
 });
 
+test("decodeNoteBodyBytes: accepts a versioned body with a nested document", () => {
+	const body = encodeBodyText("Invented note");
+	assert.deepEqual(body.subarray(0, 3), Buffer.from([0x08, 0x00, 0x12]));
+	assert.deepEqual(decodeNoteBodyBytes(body), decoded("Invented note"));
+});
+
 test("decodeNoteBodyBytes: preserves text that resembles a nested protobuf", async () => {
-	const body = Buffer.from([
-		0x0a, 0x0c, 0x52, 0x0a, 0x43, 0x61, 0x6c, 0x6c,
-		0x20, 0x41, 0x6c, 0x69, 0x63, 0x65,
-	]);
+	const body = encodeBodyText("R\nCall Alice");
 	assert.deepEqual(decodeNoteBodyBytes(body), decoded("R\nCall Alice"));
 });
 
@@ -193,10 +196,7 @@ test("decodeNoteBodyBytes: recurses into the known structural field", async () =
 });
 
 test("readNoteRecord: preserves text that resembles a nested protobuf", async () => {
-	const body = Buffer.from([
-		0x0a, 0x0c, 0x52, 0x0a, 0x43, 0x61, 0x6c, 0x6c,
-		0x20, 0x41, 0x6c, 0x69, 0x63, 0x65,
-	]);
+	const body = encodeBodyText("R\nCall Alice");
 	const result = await readNoteRecord({
 		recordName: "note-ambiguous-text",
 		recordType: "Note",
@@ -244,8 +244,10 @@ function decoded(text: string) {
 }
 
 function encodeBodyText(text: string): Buffer {
-	const value = Buffer.from(text, "utf-8");
-	return encodeLengthDelimitedField(1, value);
+	return Buffer.concat([
+		Buffer.from([0x08, 0x00]),
+		encodeStructuredBodyText(text),
+	]);
 }
 
 function encodeVarint(value: number): Buffer {
@@ -318,8 +320,11 @@ test("readNoteRecord: nonempty undecodable protobuf body is unavailable", async 
 test("readNoteRecord: unreadable UTF-8 in a valid body withholds the field", async () => {
 	await Promise.all(
 		[
-			Buffer.from([0x0a, 0x01, 0xff]),
-			Buffer.from([0x0a, 0x02, 0x48, 0x69, 0x0a, 0x01, 0xff]),
+			structuredBody(encodeLengthDelimitedField(2, Buffer.from([0xff]))),
+			structuredBody(
+				textRun("Hi"),
+				encodeLengthDelimitedField(2, Buffer.from([0xff])),
+			),
 		].map(async (body) => {
 			const compressed = gzipSync(body);
 			const result = await readNoteRecord({
@@ -1113,7 +1118,6 @@ test("structured body: a known text field with the wrong wire type is undecodabl
 
 test("structured body: wrong wire type is undecodable at every level", async () => {
 	const cases: [string, Buffer][] = [
-		["note_body text as varint", Buffer.from([0x08, 0x01])],
 		["note_body document as varint", Buffer.from([0x10, 0x01])],
 		[
 			"note_document rich text as varint",
@@ -1137,6 +1141,21 @@ test("structured body: wrong wire type is undecodable at every level", async () 
 	);
 });
 
+test("structured body: version alone or a non-scalar version does not prove a document", () => {
+	assert.deepEqual(decodeNoteBodyBytes(Buffer.from([0x08, 0x01])), {
+		kind: "UNDECODABLE",
+		cause: "body_structure_unrecognized",
+	});
+	const malformedVersion = Buffer.concat([
+		encodeLengthDelimitedField(1, Buffer.from("not a version")),
+		structuredBody(textRun("Invented note")),
+	]);
+	assert.deepEqual(decodeNoteBodyBytes(malformedVersion), {
+		kind: "UNDECODABLE",
+		cause: "body_structure_unrecognized",
+	});
+});
+
 test("structured body: each undecodable cause is recorded and none becomes empty or metadata", async () => {
 	const cases: [string, Buffer, string][] = [
 		[
@@ -1146,7 +1165,7 @@ test("structured body: each undecodable cause is recorded and none becomes empty
 		],
 		[
 			"invalid UTF-8 text",
-			Buffer.from([0x0a, 0x01, 0xff]),
+			structuredBody(encodeLengthDelimitedField(2, Buffer.from([0xff]))),
 			"body_text_invalid_utf8",
 		],
 		[
