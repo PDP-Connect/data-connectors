@@ -12,6 +12,8 @@ import type {
 
 export interface ApplePhotosState {
 	last_modified?: string;
+	/** Record ids whose originals the service refused for size; retried next run. */
+	pending_photo_ids?: string[];
 }
 
 /** A single file discovered under the export directory. */

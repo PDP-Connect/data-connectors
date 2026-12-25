@@ -10,7 +10,14 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	rm,
+	truncate,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -166,7 +173,10 @@ test("photos stream discovers files, matches sidecars, and skips unsupported fil
 		await writeFile(join(photosDir, "IMG_0001-edited.jpg"), TINY_JPEG_B);
 		// Genuinely sidecar-less file (no other JSON in the directory shares a
 		// meaningful prefix with it) — must still produce a record, not an error.
-		await writeFile(join(photosDir, "zzz_no_sidecar.png"), TINY_JPEG_B);
+		await writeFile(
+			join(photosDir, "zzz_no_sidecar.png"),
+			Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+		);
 		// Unsupported file type alongside real media.
 		await writeFile(join(photosDir, "notes.txt"), "not a photo");
 		// Per-album metadata.json must not be treated as a media sidecar match target for unrelated files.
@@ -232,6 +242,134 @@ test("photos stream discovers files, matches sidecars, and skips unsupported fil
 	}
 });
 
+test("iPhone, raw and older video types are imported, and the rest is named with counts", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-types-"));
+	try {
+		const photosDir = join(importRoot, "Google Photos", "Photos from 2024");
+		await mkdir(photosDir, { recursive: true });
+		const imported = [
+			"IMG_0001.HEIC",
+			"IMG_0002.heif",
+			"IMG_0003.dng",
+			"IMG_0004.tif",
+			"IMG_0005.TIFF",
+			"IMG_0006.avif",
+			"IMG_0007.mpg",
+			"IMG_0008.mpeg",
+		];
+		const others = [
+			"clip one.MP",
+			"clip two.mp",
+			"notes.txt",
+			"no type",
+			"private name.private words",
+		];
+		await Promise.all(
+			[...imported, ...others].map((name) =>
+				writeFile(join(photosDir, name), name),
+			),
+		);
+
+		const { messages, photos } = await runPhotosImport(importRoot);
+
+		assert.deepEqual(photos.map(({ filename }) => filename).sort(), imported);
+		assert.ok(
+			progressMessages(messages, "photos").includes(
+				"5 files in your Google Photos export were not imported because their type is not supported: mp (2), other (2), txt (1).",
+			),
+		);
+		assert.doesNotMatch(JSON.stringify(messages), /private/);
+		assert.ok(
+			messages.some((m) => m.type === "STATE" && m.stream === "photos"),
+			"an unsupported file does not hold the import back",
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("a cut-off history file is reported as damaged, not as missing", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-damaged-"));
+	try {
+		const files: Record<string, string[]> = {
+			location_history: ["Location History", "Records.json"],
+			search_history: ["My Activity", "Search", "MyActivity.json"],
+			youtube_watch_history: [
+				"YouTube and YouTube Music",
+				"history",
+				"watch-history.json",
+			],
+		};
+		await Promise.all(
+			Object.values(files).map(async (path) => {
+				await mkdir(join(importRoot, ...path.slice(0, -1)), {
+					recursive: true,
+				});
+				await writeFile(join(importRoot, ...path), '[{"title":"Watched an inv');
+			}),
+		);
+		const { messages } = await runTakeoutImport(importRoot, Object.keys(files));
+		assert.deepEqual(
+			skipResults(messages)
+				.map(({ stream, reason, message }) => [stream, reason, message])
+				.sort(),
+			Object.keys(files).map((stream) => [
+				stream,
+				"export_file_damaged",
+				"This file is damaged or incomplete. Download the export again.",
+			]),
+		);
+		assert.equal(
+			messages.some((m) => m.type === "STATE" || m.type === "RECORD"),
+			false,
+		);
+		assert.equal(messages.at(-1)?.type, "DONE");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("the Takeout folder that Google's zip unpacks to is found inside the import folder", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-parent-"));
+	try {
+		const time = "2026-01-15T12:00:00.000Z";
+		const write = async (path: string[], value: unknown) => {
+			await mkdir(join(importRoot, "Takeout", ...path.slice(0, -1)), {
+				recursive: true,
+			});
+			await writeFile(
+				join(importRoot, "Takeout", ...path),
+				Buffer.isBuffer(value) ? value : JSON.stringify(value),
+			);
+		};
+		await write(["Location History", "Records.json"], {
+			locations: [{ timestamp: time, latitudeE7: 1, longitudeE7: 2 }],
+		});
+		await write(
+			["YouTube and YouTube Music", "history", "watch-history.json"],
+			[{ time, title: "Watched an invented video" }],
+		);
+		await write(
+			["My Activity", "Search", "MyActivity.json"],
+			[{ time, title: "Searched for example flowers" }],
+		);
+		await write(["Google Photos", "Trip", "IMG_1.jpg"], TINY_JPEG_A);
+		const streams = [
+			"location_history",
+			"youtube_watch_history",
+			"search_history",
+			"photos",
+		];
+		const { messages } = await runTakeoutImport(importRoot, streams);
+		assert.deepEqual(
+			streams.map((stream) => records(messages, stream).length),
+			[1, 1, 1, 1],
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("requested missing Takeout stores emit redacted coverage progress", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-missing-"));
 	try {
@@ -286,7 +424,7 @@ test("a malformed location store skips its stream without advancing its cursor o
 
 		assert.deepEqual(
 			skipResults(messages).map(({ stream, reason }) => [stream, reason]),
-			[["location_history", "records_not_found"]],
+			[["location_history", "export_file_damaged"]],
 		);
 		assert.deepEqual(records(messages, "location_history"), []);
 		assert.equal(
@@ -320,10 +458,14 @@ test("an unreadable photo sidecar preserves the photo and uses its file timestam
 
 		const { messages, photos } = await runPhotosImport(importRoot);
 
-		// No upload credential is given, so the run reports its blob gap; the sidecar itself adds no skip.
 		assert.deepEqual(
 			skipResults(messages).map(({ reason }) => reason),
 			["blob_upload_unavailable"],
+		);
+		assert.ok(
+			progressMessages(messages, "photos").includes(
+				"1 photo or video was imported without date taken, place and description, because the file with these details is damaged. Download the export again.",
+			),
 		);
 		assert.equal(photos.length, 1);
 		assert.equal(photos[0]?.filename, "sample.jpg");
@@ -449,32 +591,460 @@ test("photos stream collapses duplicate album copies of the same photo to one re
 	}
 });
 
-test("photos stream matches a truncated supplemental-metadata sidecar by prefix", async () => {
+test("photos stream matches a sidecar whose name was cut", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-truncated-"));
 	try {
 		const photosDir = join(importRoot, "Photos", "Photos from 2024");
 		await mkdir(photosDir, { recursive: true });
 		const longName = "a_very_long_original_filename_from_a_phone_camera.jpg";
 		await writeFile(join(photosDir, longName), TINY_JPEG_A);
-		// Simulates Google's real truncation of the newer sidecar suffix.
+		// Google cuts the sidecar's name at 46 characters.
 		await writeFile(
-			join(
-				photosDir,
-				"a_very_long_original_filename_from_a_ph.supplemental-m.json",
-			),
-			JSON.stringify({ title: "Truncated sidecar match" }),
+			join(photosDir, `${longName.slice(0, 46)}.json`),
+			JSON.stringify({ title: longName }),
 		);
 
 		const { photos } = await runPhotosImport(importRoot);
 
 		assert.equal(photos.length, 1);
-		assert.equal(photos[0]?.title, "Truncated sidecar match");
+		assert.equal(photos[0]?.title, longName);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}
 });
 
-test("photos stream skips oversized files without dropping the record", async () => {
+test("photos whose long names start alike each keep their own details", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-long-names-"));
+	try {
+		const photosDir = join(importRoot, "Photos", "Photos from 1998");
+		await mkdir(photosDir, { recursive: true });
+		const start = "Family vacation photos from the summer of 1998";
+		const details = (number: string, timestamp: string) =>
+			JSON.stringify({
+				title: `${start} - ${number}.jpg`,
+				photoTakenTime: { timestamp },
+			});
+		await writeFile(join(photosDir, `${start} - 001.jpg`), TINY_JPEG_A);
+		await writeFile(join(photosDir, `${start} - 002.jpg`), TINY_JPEG_B);
+		await writeFile(
+			join(photosDir, `${start}.json`),
+			details("001", "899280000"),
+		);
+		await writeFile(
+			join(photosDir, `${start}(1).json`),
+			details("002", "901958400"),
+		);
+
+		const { photos } = await runPhotosImport(importRoot);
+
+		assert.deepEqual(
+			photos
+				.map((p) => [p.filename, p.title, p.event_time])
+				.sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+			[
+				[
+					`${start} - 001.jpg`,
+					`${start} - 001.jpg`,
+					"1998-07-01T08:00:00.000Z",
+				],
+				[
+					`${start} - 002.jpg`,
+					`${start} - 002.jpg`,
+					"1998-08-01T08:00:00.000Z",
+				],
+			],
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("an album copy without details does not replace the photo's record", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-album-"));
+	try {
+		// The same bytes in two albums without details and in the year folder
+		// with them; names that sort on both sides of the year folder.
+		await Promise.all(
+			["A trip", "Photos from 2020", "Trip"].map(async (folder) => {
+				const dir = join(importRoot, "Photos", folder);
+				await mkdir(dir, { recursive: true });
+				await writeFile(join(dir, "IMG_0042.jpg"), TINY_JPEG_A);
+			}),
+		);
+		await writeFile(
+			join(importRoot, "Photos", "Photos from 2020", "IMG_0042.jpg.json"),
+			JSON.stringify({
+				title: "IMG_0042.jpg",
+				description: "At the lake",
+				photoTakenTime: { timestamp: "1593590400" },
+			}),
+		);
+
+		const { photos } = await runPhotosImport(importRoot);
+
+		assert.equal(new Set(photos.map((p) => p.id)).size, 1);
+		assert.equal(photos.at(-1)?.description, "At the lake");
+		assert.equal(photos.at(-1)?.event_time, "2020-07-01T08:00:00.000Z");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+/** One photo's file in each folder, with its details file in those of `detailed`. */
+async function writePhoto(
+	importRoot: string,
+	folders: string[],
+	detailed: string[] = [],
+): Promise<void> {
+	await rm(join(importRoot, "Photos"), { force: true, recursive: true });
+	await Promise.all(
+		folders.map(async (folder) => {
+			const dir = join(importRoot, "Photos", folder);
+			await mkdir(dir, { recursive: true });
+			await writeFile(join(dir, "IMG_0042.jpg"), TINY_JPEG_A);
+			if (!detailed.includes(folder)) return;
+			await writeFile(
+				join(dir, "IMG_0042.jpg.json"),
+				JSON.stringify({
+					title: "IMG_0042.jpg",
+					description: "At the lake",
+					photoTakenTime: { timestamp: "1593590400" },
+				}),
+			);
+		}),
+	);
+}
+
+const photosCursor = (
+	messages: readonly EmittedMessage[],
+): Record<string, unknown> | undefined => {
+	const state = messages.findLast(
+		(message) => message.type === "STATE" && message.stream === "photos",
+	);
+	return state?.type === "STATE"
+		? (state.cursor as Record<string, unknown>)
+		: undefined;
+};
+
+test("a later export with only the album copy keeps the photo's date, place and title", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-album-only-"));
+	const run = async (state?: Record<string, unknown>) => {
+		const { messages } = await runTakeoutImport(
+			importRoot,
+			["photos"],
+			{},
+			state && { photos: state },
+		);
+		return {
+			photos: records(messages, "photos"),
+			state: photosCursor(messages),
+		};
+	};
+	try {
+		await writePhoto(importRoot, ["Photos from 2020"], ["Photos from 2020"]);
+		const first = await run();
+		assert.equal(first.photos[0]?.description, "At the lake");
+		assert.deepEqual(first.state?.ids_with_details, [first.photos[0]?.id]);
+
+		await writePhoto(importRoot, ["Trip"]);
+		const albumOnly = await run(first.state);
+		assert.deepEqual(albumOnly.photos, []);
+		// Still known, and the file's own date moved nothing.
+		assert.deepEqual(albumOnly.state, first.state);
+
+		// An export with the details is imported as ever.
+		await writePhoto(importRoot, ["Trip"], ["Trip"]);
+		const again = await run(albumOnly.state);
+		assert.equal(again.photos[0]?.description, "At the lake");
+
+		// Without a record of its details the copy is all there is.
+		await writePhoto(importRoot, ["Trip"]);
+		assert.equal((await run()).photos.length, 1);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+/** The DataConnect server saves no STATE of a stream that sent a skip without `continuation`. */
+const savedByServer = (
+	messages: readonly EmittedMessage[],
+): Record<string, unknown> | undefined =>
+	skipResults(messages).some(
+		(skip) => skip.stream === "photos" && !("continuation" in skip),
+	)
+		? undefined
+		: photosCursor(messages);
+
+test("a file that can't be imported or a damaged details file doesn't lose the saved details", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-kept-list-"));
+	const run = (state?: Record<string, unknown>) =>
+		withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						mime_type: "image/jpeg",
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const { messages } = await runTakeoutImport(
+					importRoot,
+					["photos"],
+					{ PDPP_BLOB_UPLOAD_TOKEN: "test-token", PDPP_RS_URL: baseUrl },
+					state && { photos: state },
+				);
+				return {
+					photos: records(messages, "photos"),
+					saved: savedByServer(messages),
+				};
+			},
+		);
+	const addOther = async (folder: string, name: string, body: string) => {
+		await writeFile(join(importRoot, "Photos", folder, name), body);
+	};
+	try {
+		await writePhoto(importRoot, ["Photos from 2020"], ["Photos from 2020"]);
+		await addOther("Photos from 2020", "notes.txt", "not a photo");
+		await addOther("Photos from 2020", "IMG_0077.jpg", "another photo");
+		await addOther("Photos from 2020", "IMG_0077.jpg.json", '{"title":');
+		const first = await run();
+		assert.equal(first.photos.length, 2);
+		const id = first.photos.find((p) => p.description === "At the lake")?.id;
+		assert.ok(id);
+		assert.deepEqual(first.saved?.ids_with_details, [id]);
+
+		await writePhoto(importRoot, ["Trip"]);
+		await addOther("Trip", "notes.txt", "not a photo");
+		const albumOnly = await run(first.saved);
+		assert.deepEqual(albumOnly.photos, []);
+		assert.deepEqual(albumOnly.saved?.ids_with_details, [id]);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("a photo whose details are refused isn't remembered as stored with details", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-refused-"));
+	try {
+		await writePhoto(importRoot, ["Photos from 2020", "Trip"]);
+		await writeFile(
+			join(importRoot, "Photos", "Photos from 2020", "IMG_0042.jpg.json"),
+			JSON.stringify({
+				title: "IMG_0042.jpg",
+				description: "a".repeat(4001),
+				photoTakenTime: { timestamp: "1593590400" },
+			}),
+		);
+		const { messages, photos } = await runPhotosImport(importRoot);
+		assert.ok(
+			skipResults(messages).some(
+				({ reason }) => reason === "shape_check_failed",
+			),
+		);
+		// The album copy is all that can be stored.
+		assert.deepEqual(
+			photos.map(({ description }) => description),
+			[null],
+		);
+		assert.equal(photosCursor(messages)?.ids_with_details, undefined);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+const TOO_LARGE =
+	"1 photo or video is larger than this service accepts, so the original was not uploaded. The next import tries again.";
+
+test("an album copy still uploads a file that was refused before", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-album-file-"));
+	const env = { PDPP_BLOB_UPLOAD_TOKEN: "test-token" };
+	const uploads: string[] = [];
+	const run = (accept: boolean, state?: Record<string, unknown>) =>
+		withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				if (!accept) return { body: { error: "too large" }, status: 413 };
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				uploads.push(sha256);
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						mime_type: "image/jpeg",
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const { messages } = await runTakeoutImport(
+					importRoot,
+					["photos"],
+					{ ...env, PDPP_RS_URL: baseUrl },
+					state && { photos: state },
+				);
+				return {
+					messages,
+					photos: records(messages, "photos"),
+					state: savedByServer(messages),
+				};
+			},
+		);
+	try {
+		await writePhoto(importRoot, ["Photos from 2020"], ["Photos from 2020"]);
+		const first = await run(false);
+		const id = first.photos[0]?.id;
+		// Saved, so the copy below doesn't take the photo's details away.
+		assert.deepEqual(first.state?.pending_photo_ids, [id]);
+		assert.deepEqual(first.state?.ids_with_details, [id]);
+
+		await writePhoto(importRoot, ["Trip"]);
+		const refused = await run(false, first.state);
+		assert.deepEqual(refused.photos, []);
+		assert.deepEqual(refused.state, first.state);
+		assert.ok(progressMessages(refused.messages, "photos").includes(TOO_LARGE));
+
+		const accepted = await run(true, refused.state);
+		assert.deepEqual(accepted.photos, []);
+		assert.deepEqual(uploads, [
+			createHash("sha256").update(TINY_JPEG_A).digest("hex"),
+		]);
+		assert.deepEqual(accepted.state?.ids_with_details, [id]);
+		assert.equal(accepted.state?.pending_photo_ids, undefined);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("an earlier export beside a later Takeout folder is read too, and other folders are named", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-two-"));
+	const write = async (path: string[], value: Buffer | object) => {
+		await mkdir(join(importRoot, ...path.slice(0, -1)), { recursive: true });
+		await writeFile(
+			join(importRoot, ...path),
+			Buffer.isBuffer(value) ? value : JSON.stringify(value),
+		);
+	};
+	try {
+		const year = ["Google Photos", "Photos from 2020"];
+		await write([...year, "IMG_0042.jpg"], TINY_JPEG_A);
+		await write([...year, "IMG_0042.jpg.json"], {
+			title: "IMG_0042.jpg",
+			description: "At the lake",
+			photoTakenTime: { timestamp: "1593590400" },
+		});
+		await write([...year, "IMG_0043.jpg"], TINY_JPEG_B);
+		await write(
+			["Takeout", "Google Photos", "Trip", "IMG_0042.jpg"],
+			TINY_JPEG_A,
+		);
+		const searches = ["My Activity", "Search", "MyActivity.json"];
+		const watched = ["YouTube and YouTube Music", "history"];
+		const places = ["Location History", "Records.json"];
+		await Promise.all(
+			[2020, 2026].map(async (at) => {
+				const root = at === 2020 ? [] : ["Takeout"];
+				const time = `${at}-01-15T12:00:00.000Z`;
+				await write(
+					[...root, ...searches],
+					[{ time, title: "Searched for example flowers" }],
+				);
+				await write(
+					[...root, ...watched, "watch-history.json"],
+					[{ time, title: "Watched an invented video" }],
+				);
+				await write([...root, ...places], {
+					locations: [{ timestamp: time, latitudeE7: 1, longitudeE7: 2 }],
+				});
+			}),
+		);
+		await Promise.all(
+			["Takeout 2", "Takeout (1)", "Takeout of somebody", "Other"].map((name) =>
+				mkdir(join(importRoot, name)),
+			),
+		);
+
+		const streams = [
+			"location_history",
+			"youtube_watch_history",
+			"search_history",
+			"photos",
+		];
+		const { messages } = await runTakeoutImport(importRoot, streams);
+
+		assert.deepEqual(
+			streams.map((stream) => records(messages, stream).length),
+			[2, 2, 2, 2],
+		);
+		const photos = records(messages, "photos");
+		const details = photos.find((p) => p.filename === "IMG_0042.jpg");
+		assert.equal(details?.description, "At the lake");
+		assert.equal(details?.event_time, "2020-07-01T08:00:00.000Z");
+		const told = messages.flatMap((m) =>
+			m.type === "PROGRESS" && m.message.startsWith("Not imported")
+				? [m.message]
+				: [],
+		);
+		assert.deepEqual(told, [
+			"Not imported: Takeout (1), Takeout 2. Only the folder named Takeout is read. Move what is in the others into it and import again.",
+		]);
+		assertUserFacingProgress(messages);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("a file over the old size limit replaces the record that an earlier import made of it", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-former-"));
+	try {
+		const dir = join(importRoot, "Photos", "Photos from 2024");
+		await mkdir(dir, { recursive: true });
+		// The clip has no details file. The earlier import took the date from the
+		// photo's, whose name starts alike.
+		const clip = "IMG_20240101_120000.mp4";
+		await writeFile(join(dir, clip), "");
+		await truncate(join(dir, clip), 26 * 1024 * 1024);
+		const saved = new Date("2024-03-04T05:06:07.000Z");
+		await utimes(join(dir, clip), saved, saved);
+		await writeFile(join(dir, "IMG_20240101_130000.jpg"), TINY_JPEG_A);
+		await writeFile(
+			join(dir, "IMG_20240101_130000.jpg.json"),
+			JSON.stringify({ photoTakenTime: { timestamp: "1593590400" } }),
+		);
+
+		const { messages } = await runPhotosImport(importRoot);
+
+		const sent = messages.flatMap((m) => (m.type === "RECORD" ? [m] : []));
+		const kept = sent.filter((m) => m.op !== "delete");
+		assert.deepEqual(
+			kept.map((m) => m.data.event_time).sort(),
+			["2020-07-01T08:00:00.000Z", "2024-03-04T05:06:07.000Z"],
+			"the clip now has its own date",
+		);
+		assert.deepEqual(
+			sent.filter((m) => m.op === "delete").map((m) => m.key),
+			[
+				createHash("sha256")
+					.update(`photo|2020-07-01T08:00:00.000Z|${clip}`)
+					.digest("hex")
+					.slice(0, 24),
+			],
+		);
+		assert.equal(sent.at(-1)?.op, "delete", "after the new record");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("photos stream keeps an original above the old local threshold instead of skipping it", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-oversized-"));
 	try {
 		const photosDir = join(importRoot, "Photos", "Photos from 2024");
@@ -486,9 +1056,13 @@ test("photos stream skips oversized files without dropping the record", async ()
 		});
 
 		assert.equal(photos.length, 1);
-		assert.equal(photos[0]?.hydration_status, "skipped_too_large");
+		assert.equal(photos[0]?.hydration_status, "unavailable");
 		assert.equal(photos[0]?.blob_ref, null);
-		assert.equal(photos[0]?.content_sha256, null);
+		assert.equal(
+			photos[0]?.content_sha256,
+			createHash("sha256").update(TINY_JPEG_A).digest("hex"),
+		);
+		assert.equal(photos[0]?.size_bytes, TINY_JPEG_A.byteLength);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}
@@ -829,5 +1403,133 @@ test("photos stream reports once per run that bytes were not uploaded when the r
 		);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("photos above the old local threshold finish uploading, a size refusal is told, and the next run recovers one stable record", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-large-"));
+	try {
+		const photosDir = join(importRoot, "Photos");
+		await mkdir(photosDir, { recursive: true });
+		const bytes = Buffer.alloc(64, 0x68);
+		await writeFile(join(photosDir, "big.jpg"), bytes);
+		const env = {
+			PDPP_GOOGLE_TAKEOUT_MAX_PHOTO_BYTES: "8",
+			PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+		};
+		let cursor: Record<string, unknown> | undefined;
+		let refusedId: unknown;
+		await withBlobServer(
+			async () => ({ body: { error: "too large" }, status: 413 }),
+			async (baseUrl) => {
+				const { messages, photos } = await runPhotosImport(importRoot, {
+					...env,
+					PDPP_RS_URL: baseUrl,
+				});
+				assert.equal(photos.length, 1);
+				refusedId = photos[0]?.id;
+				assert.equal(
+					photos[0]?.content_sha256,
+					createHash("sha256").update(bytes).digest("hex"),
+				);
+				assert.equal(photos[0]?.hydration_status, "failed");
+				assert.deepEqual(skipResults(messages), []);
+				assert.ok(progressMessages(messages, "photos").includes(TOO_LARGE));
+				assertUserFacingProgress(messages);
+				const state = messages.find(
+					(message) => message.type === "STATE" && message.stream === "photos",
+				);
+				assert.ok(state?.type === "STATE");
+				cursor = state.cursor as Record<string, unknown>;
+				assert.deepEqual(cursor.pending_photo_ids, [refusedId]);
+			},
+		);
+		await withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						mime_type: "image/jpeg",
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const result = await runTakeoutImport(
+					importRoot,
+					["photos"],
+					{ ...env, PDPP_RS_URL: baseUrl },
+					{ photos: cursor },
+				);
+				const photos = records(result.messages, "photos");
+				assert.equal(photos.length, 1);
+				assert.equal(photos[0]?.id, refusedId);
+				assert.equal(photos[0]?.hydration_status, "hydrated");
+				assert.equal(photos[0]?.size_bytes, bytes.byteLength);
+				const state = result.messages.find(
+					(message) => message.type === "STATE" && message.stream === "photos",
+				);
+				assert.ok(state?.type === "STATE");
+				assert.equal(
+					(state.cursor as Record<string, unknown>).pending_photo_ids,
+					undefined,
+				);
+			},
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("a size refusal does not release the checkpoint while another photo is still unread", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-refused-invalid-"));
+	try {
+		const photosDir = join(root, "Photos");
+		await mkdir(photosDir);
+		const invalidPath = join(photosDir, "invalid.jpg");
+		await writeFile(invalidPath, TINY_JPEG_A);
+		await writeFile(join(photosDir, "valid.jpg"), TINY_JPEG_B);
+		const preload = join(root, "invalid-mtime.mjs");
+		await writeFile(
+			preload,
+			`
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const originalStat = fs.stat;
+fs.stat = async (file, ...args) => {
+	const value = await originalStat(file, ...args);
+	if (file === ${JSON.stringify(invalidPath)}) value.mtimeMs = 253_402_300_800_000;
+	return value;
+};
+syncBuiltinESMExports();
+`,
+		);
+		await withBlobServer(
+			async () => ({ body: { error: "too large" }, status: 413 }),
+			async (baseUrl) => {
+				const { messages } = await runPhotosImport(root, {
+					NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+					PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+					PDPP_RS_URL: baseUrl,
+				});
+				const reasons = skipResults(messages).map((skip) => skip.reason);
+				assert.deepEqual(reasons, ["photo_event_time_missing"]);
+				assert.ok(progressMessages(messages, "photos").includes(TOO_LARGE));
+				assert.ok(
+					!messages.some(
+						(message) =>
+							message.type === "STATE" && message.stream === "photos",
+					),
+					"another unread photo holds the checkpoint",
+				);
+			},
+		);
+	} finally {
+		await rm(root, { force: true, recursive: true });
 	}
 });

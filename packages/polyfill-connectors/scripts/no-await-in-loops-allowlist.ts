@@ -3374,14 +3374,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
-			line: 243,
-			column: 3,
-			category: "ordered_protocol_emission",
-			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
-		},
-		{
-			path: "connectors/google_takeout/index.ts",
-			line: 312,
+			line: 307,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
@@ -3395,7 +3388,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
-			line: 545,
+			line: 443,
+			column: 3,
+			category: "ordered_protocol_emission",
+			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+		},
+		{
+			path: "connectors/google_takeout/index.ts",
+			line: 475,
+			column: 21,
+			category: "dependent_file_cursor",
+			note: "readJsonIf(): one details file at a time; opening a folder of thousands at once runs out of file handles",
+		},
+		{
+			path: "connectors/google_takeout/index.ts",
+			line: 809,
 			column: 18,
 			category: "dependent_file_cursor",
 			note: "buildPhotoRecordForFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
