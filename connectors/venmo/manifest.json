@@ -9,7 +9,7 @@
 	},
 	"connector_key": "venmo",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-	"version": "0.2.47",
+	"version": "0.2.48",
 	"display_name": "Venmo",
 	"brand": {
 		"icon": "icon.svg",

@@ -303,6 +303,7 @@
 		"manifest": {
 			"connector_key": "github",
 			"reason_display_messages": {
+				"github_details_deferred": "GitHub did not give the details of some pull requests this time. Everything else was saved, and the next sync asks for them again.",
 				"pr_search_incomplete_results": "GitHub gave only part of a pull request search. What it gave was saved, and the next sync asks again.",
 				"github_achievements_not_read": "GitHub's profile page could not be read, so your achievement badges are the last known ones",
 				"github_history_deferred": "Some GitHub history remains to be read on a later sync.",
@@ -446,6 +447,7 @@
 		"manifest": {
 			"connector_key": "heb",
 			"reason_display_messages": {
+				"heb_orders_deferred": "Some H-E-B orders could not be read this time. The others were saved, and the next sync asks for them again.",
 				"order_not_found_in_list": "An H-E-B order that could not be read before is no longer in your order list. Nothing you have was removed.",
 				"order_row_unreadable": "One H-E-B order in the list could not be read. The next syncs look for it again.",
 				"heb_order_list_recovery_deferred": "Some H-E-B orders are still being read again. The next sync continues with them.",
@@ -646,8 +648,8 @@
 		"manifest": {
 			"connector_key": "mountain-project",
 			"reason_display_messages": {
+				"mountain_project_rows_deferred": "Some rows of your Mountain Project export could not be read and were not saved. Everything else was saved, and each sync tries again.",
 				"stream_collection_failed": "Mountain Project could not be read completely this time. Nothing already saved was lost.",
-				"records_unreadable": "Some rows of your Mountain Project export could not be read and were not saved. Everything else was saved.",
 				"export_shorter_than_profile_count": "Your Mountain Project export had fewer entries than your profile counts, so this list may be incomplete. Everything in the export was saved.",
 				"mountain_project_auth_failed": "Your Mountain Project session has ended. Sign in to Mountain Project again to continue.",
 				"mountain_project_interrupted": "The Mountain Project page was closed or left during the sync. Sync again to continue.",
@@ -687,6 +689,8 @@
 		"manifest": {
 			"connector_key": "notion",
 			"reason_display_messages": {
+				"notion_rate_limited": "Notion asked us to slow down, so part of your workspace is still to be read. The next sync tries again.",
+				"notion_rate_limit_deferred": "Notion asked us to slow down, so part of your workspace is still to be read. The next sync continues.",
 				"notion_database_columns_unproven": "The columns of one Notion database could not be read in full, so the columns saved before stay and the next sync tries again."
 			}
 		}
@@ -719,6 +723,7 @@
 		"manifest": {
 			"connector_key": "perplexity",
 			"reason_display_messages": {
+				"perplexity_answers_deferred": "Some Perplexity answers can't be read by this version of the connector. Everything else was saved.",
 				"thread_detail_failed": "One Perplexity thread could not be opened. The next sync tries it again.",
 				"collection_deferred": "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
 				"covered_in_full": "All Perplexity threads in the selected time range have already been collected.",
@@ -1041,6 +1046,7 @@
 		"manifest": {
 			"connector_key": "wholefoods",
 			"reason_display_messages": {
+				"wholefoods_nutrition_deferred": "The nutrition facts of some Whole Foods products could not be read this time. Your orders were saved, and a later sync tries again.",
 				"wholefoods_filter_pending": "Whole Foods filter support isn't wired up yet",
 				"wholefoods_order_item_asin_missing": "Some items had no product ID on the order page and were left out. The orders they belong to were saved.",
 				"wholefoods_order_item_count_unverified": "Some Whole Foods orders were saved without an item count, and some of their items may be missing. An item had no product ID, one product was on two lines, or the order page and your order history show different numbers of items.",
