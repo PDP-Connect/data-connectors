@@ -20,6 +20,10 @@ import {
 // A sleep record exactly as sleepRecord emits it. Float HRV/efficiency are the
 // real Oura shape — the schema must NOT require integers here.
 const SLEEP_RECORD = {
+	record_type: "sleep_session",
+	awake_time: 1200,
+	daily_sleep_id: "5b2e8d1c-1111-4c1a-9f00-0a1b2c3d4e5f",
+	daily_sleep_timestamp: "2024-05-20T00:00:00+00:00",
 	id: "8f9d6e1a-3b2c-4d5e-9f8a-1b2c3d4e5f60",
 	day: "2024-05-20",
 	bedtime_start: "2024-05-20T23:14:05-07:00",
@@ -51,6 +55,7 @@ const SLEEP_RECORD = {
 };
 
 const READINESS_RECORD = {
+	timestamp: "2024-05-20T00:00:00+00:00",
 	id: "11112222-3333-4444-5555-666677778888",
 	day: "2024-05-20",
 	score: 82,
@@ -64,6 +69,7 @@ const READINESS_RECORD = {
 };
 
 const ACTIVITY_RECORD = {
+	timestamp: "2024-05-20T00:00:00+00:00",
 	id: "aaaabbbb-cccc-dddd-eeee-ffff00001111",
 	day: "2024-05-20",
 	score: 88,
@@ -260,6 +266,7 @@ test("validateRecord routes by stream and passes unknown streams through", () =>
 
 // Invented shape-only record; no provider capture or personal measurements.
 const SYNTHETIC_READINESS = {
+	timestamp: null,
 	id: "00000000-0000-4000-8000-000000000001",
 	day: "2030-01-01",
 	score: null,
@@ -401,5 +408,18 @@ test("sleep session types may evolve within the size limit but cannot be blank",
 			sleepSchema.safeParse({ ...SLEEP_RECORD, type: value }).success,
 			false,
 		);
+	}
+});
+
+test("a saved night, readiness and activity keep every field the connector sends", () => {
+	const sent = {
+		sleep: SLEEP_RECORD,
+		readiness: READINESS_RECORD,
+		activity: ACTIVITY_RECORD,
+	};
+	for (const [stream, record] of Object.entries(sent)) {
+		const result = validateRecord(stream, record);
+		assert.ok(result.ok, stream);
+		assert.deepEqual(result.data, record);
 	}
 });

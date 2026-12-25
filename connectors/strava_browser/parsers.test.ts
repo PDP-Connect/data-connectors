@@ -56,7 +56,12 @@ test("activity type prefers the legacy type, then folds sport_type to its coarse
 	assert.equal(at({ type: null, sport_type: "TrailRun" }), "Run");
 	assert.equal(at({ sport_type: "MountainBikeRide" }), "Ride");
 	// A legacy type wins even when it is itself a fine-grained sport name.
-	for (const type of ["GravelRide", "MountainBikeRide", "TrailRun", "EMountainBikeRide"]) {
+	for (const type of [
+		"GravelRide",
+		"MountainBikeRide",
+		"TrailRun",
+		"EMountainBikeRide",
+	]) {
 		assert.equal(at({ type, sport_type: "Swim" }), type);
 	}
 	assert.equal(

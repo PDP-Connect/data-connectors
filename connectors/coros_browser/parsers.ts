@@ -208,15 +208,18 @@ type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The COROS user an account answer is of. */
+export const accountId = (account: unknown): string | null =>
+	isObj(account) ? idOf(account.userId) : null;
+
 /** `/account/query` and `/dashboard/query` together: the owner and their current thresholds. */
 export function profileRecord(
 	account: unknown,
 	dashboard: unknown,
 	region: RegionKey,
 ): RecordData | null {
-	if (!isObj(account)) return null;
-	const id = idOf(account.userId);
-	if (id === null) return null;
+	const id = accountId(account);
+	if (!isObj(account) || id === null) return null;
 	const summary =
 		isObj(dashboard) && isObj(dashboard.summaryInfo)
 			? dashboard.summaryInfo
@@ -356,10 +359,11 @@ export interface Schedule {
 export function schedule(data: unknown): Schedule | null {
 	const parsed = scheduleSchema.safeParse(data);
 	if (!parsed.success) return null;
-	return {
-		entities: parsed.data.entities ?? [],
-		programs: parsed.data.programs ?? [],
-	};
+	const { entities, programs } = parsed.data;
+	// An empty calendar has neither list; workouts without the list that places them on days is
+	// another shape.
+	if (!entities && programs?.length) return null;
+	return { entities: entities ?? [], programs: programs ?? [] };
 }
 
 /** A plan id for joining: a missing, empty or zero plan id all mean "no plan". */

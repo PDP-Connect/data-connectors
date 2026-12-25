@@ -24,12 +24,12 @@ import {
 	type EmittedMessage,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import { archiveExists, streamJsArchive } from "./archive-stream.ts";
 import {
 	advanceCursor,
 	buildDmRecord,
 	buildTweetRecord,
-	isBeforeCursor,
 	unwrapDmConversation,
 	unwrapDmMessage,
 	unwrapTweetEntry,
@@ -56,10 +56,11 @@ interface TweetsContext {
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>;
 	importDir: string;
 	state: StreamState | undefined;
+	timeRange?: { since?: string; until?: string } | undefined;
 }
 
 export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
-	const { emit, emitRecord, importDir, state } = ctx;
+	const { emit, emitRecord, importDir, state, timeRange } = ctx;
 	const path = resolveTweetArchivePath(importDir);
 	if (!path) {
 		await emit({
@@ -73,6 +74,9 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	}
 	const since = state?.last_created_at;
 	let latest: string | undefined = since;
+	// Identity is the stable source id, not time: a replacement or older
+	// export may carry unique rows older than every row already imported.
+	const seenIds = new Set<string>(state?.seen_ids ?? []);
 	connectorDiagnostic("twitter_archive", "stream_started", {
 		phase: "emit",
 		pass: "emit",
@@ -113,9 +117,13 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 				unreadable += 1;
 				continue;
 			}
-			if (isBeforeCursor(rec.created_at, since)) {
+			if (timeRange && isOutsideTimeRange(timeRange, rec.created_at)) {
 				continue;
 			}
+			if (seenIds.has(String(rec.id))) {
+				continue;
+			}
+			seenIds.add(String(rec.id));
 			latest = advanceCursor(latest, rec.created_at);
 			await emitRecord("tweets", { ...rec });
 			if (itemOrdinal % 10_000 === 0) {
@@ -136,15 +144,15 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		await iterator.return?.(undefined);
 	}
 	if (unreadable > 0) {
-		// An unreadable entry can be older than the latest readable one.
-		// Deliver the readable rows, but don't move past a possible repair.
+		// Report the unreadable rows without stopping the rest. Their ids are
+		// not in seenIds, so a repaired export can still import them, while
+		// the readable rows are checkpointed by id and never repeat.
 		await reportUnreadableRows(emit, "tweets", unreadable);
-		return;
 	}
 	await emit({
 		type: "STATE",
 		stream: "tweets",
-		cursor: { last_created_at: latest },
+		cursor: { last_created_at: latest, seen_ids: [...seenIds] },
 	});
 }
 
@@ -171,10 +179,13 @@ interface DmsContext {
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>;
 	importDir: string;
 	state: StreamState | undefined;
+	timeRange?: { since?: string; until?: string } | undefined;
 }
 
 /** Cursor box threaded through the per-message loop. */
 interface DmCursor {
+	seenIds: Set<string>;
+	timeRange?: { since?: string; until?: string } | undefined;
 	unreadable: number;
 	latest: string | undefined;
 	since: string | undefined;
@@ -215,16 +226,23 @@ async function emitDmConversation(
 			}
 			continue;
 		}
-		if (isBeforeCursor(rec.created_at, cursor.since)) {
+		if (
+			cursor.timeRange &&
+			isOutsideTimeRange(cursor.timeRange, rec.created_at)
+		) {
 			continue;
 		}
+		if (cursor.seenIds.has(String(rec.id))) {
+			continue;
+		}
+		cursor.seenIds.add(String(rec.id));
 		cursor.latest = advanceCursor(cursor.latest, rec.created_at);
 		await emitRecord("direct_messages", { ...rec });
 	}
 }
 
 export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
-	const { emit, emitRecord, importDir, state } = ctx;
+	const { emit, emitRecord, importDir, state, timeRange } = ctx;
 	const path = join(importDir, "data", "direct-messages.js");
 	if (!archiveExists(path)) {
 		await emit({
@@ -237,6 +255,8 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 		return;
 	}
 	const cursor: DmCursor = {
+		seenIds: new Set<string>(state?.seen_ids ?? []),
+		timeRange,
 		unreadable: 0,
 		since: state?.last_created_at,
 		latest: state?.last_created_at,
@@ -294,12 +314,14 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 	}
 	if (cursor.unreadable > 0) {
 		await reportUnreadableRows(emit, "direct_messages", cursor.unreadable);
-		return;
 	}
 	await emit({
 		type: "STATE",
 		stream: "direct_messages",
-		cursor: { last_created_at: cursor.latest },
+		cursor: {
+			last_created_at: cursor.latest,
+			seen_ids: [...cursor.seenIds],
+		},
 	});
 }
 
@@ -317,6 +339,7 @@ if (isMainModule(import.meta.url)) {
 				await runTweetsStream({
 					importDir,
 					state: typedState.tweets,
+					timeRange: requested.get("tweets")?.time_range,
 					emit,
 					emitRecord,
 				});
@@ -326,6 +349,7 @@ if (isMainModule(import.meta.url)) {
 				await runDirectMessagesStream({
 					importDir,
 					state: typedState.direct_messages,
+					timeRange: requested.get("direct_messages")?.time_range,
 					emit,
 					emitRecord,
 				});

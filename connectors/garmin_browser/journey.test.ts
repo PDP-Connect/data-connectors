@@ -505,12 +505,12 @@ test("garmin_browser: sign-in and collection keep one headless Patchright page",
 					.filter((m) => m.type === "SKIP_RESULT")
 					.map((m) => [m.stream, m.reason]),
 				[
-					["daily_summaries", "source_limit_reached"],
-					["sleep", "source_limit_reached"],
-					["hrv", "source_limit_reached"],
-					["training_status", "source_limit_reached"],
-					["activities", "source_limit_reached"],
-					["heart_rate", "source_limit_reached"],
+					["daily_summaries", "garmin_browser_history_deferred"],
+					["sleep", "garmin_browser_history_deferred"],
+					["hrv", "garmin_browser_history_deferred"],
+					["training_status", "garmin_browser_history_deferred"],
+					["activities", "garmin_browser_history_deferred"],
+					["heart_rate", "garmin_browser_history_deferred"],
 				],
 			);
 			for (const stream of STREAMS) {
