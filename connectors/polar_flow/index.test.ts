@@ -470,12 +470,11 @@ test("a heart-rate budget stop saves older debt and the next run emits its sampl
 		firstSite.fetches.filter((f) => f.url.endsWith("/details")).length,
 		0,
 	);
-	assert.ok(
-		!recordsOf(first.out, "training_sessions").some(
-			(row) => row.id === "8349588454",
-		),
-		"a budget stop must not replace an earlier sample series with null",
+	const [unsampled] = recordsOf(first.out, "training_sessions").filter(
+		(row) => row.id === "8349588454",
 	);
+	assert.equal(unsampled?.max_heart_rate_bpm, 176, "a new workout is saved");
+	assert.equal(unsampled?.heart_rate_samples, null, "its samples follow");
 	assert.equal(
 		skipsOf(first.out).find(
 			(m) => m.reason === "polar_flow_heart_rate_deferred",
@@ -509,6 +508,62 @@ test("a heart-rate budget stop saves older debt and the next run emits its sampl
 			(m) => m.reason === "polar_flow_heart_rate_deferred",
 		),
 		false,
+	);
+});
+
+test("a first sync saves all of 402 workouts, those the heart-rate time did not reach without their samples", async () => {
+	const data = fixtureData();
+	for (let i = 0; i < 400; i += 1)
+		addDay(
+			data,
+			"training_sessions",
+			addDays("2026-11-04", -Math.floor(i * 1.8)),
+			7100000000 + i,
+		);
+	const sync = (state: unknown, now: string) => {
+		let clock = 0;
+		const s = site({
+			data,
+			override: () => {
+				clock += 500;
+				return undefined;
+			},
+		});
+		return training(s, state, now, {
+			sleep: async (ms) => {
+				clock += ms;
+			},
+			now: () => clock,
+		});
+	};
+	const idsOf = (rows: Array<Record<string, unknown>>, whole: boolean) =>
+		rows
+			.filter((row) => Array.isArray(row.heart_rate_samples) === whole)
+			.map((row) => row.id);
+
+	const first = await sync(undefined, NOW.toISOString());
+	assert.equal(new Set(first.rows.map((row) => row.id)).size, 402);
+	assert.equal(first.rows.length, 402, "each workout once");
+	const whole = new Set(idsOf(first.rows, true));
+	// All but the manual entry recorded heart rate.
+	const waiting = 401 - whole.size;
+	assert.ok(whole.size > 0 && waiting > 0);
+	assert.equal(first.position?.heart_rate_pending?.length, waiting);
+	assert.equal(first.skips.length, 1);
+	assert.match(
+		String(first.skips[0]?.message),
+		new RegExp(
+			`${waiting} workout\\(s\\) still wait for heart rate samples`,
+			"u",
+		),
+	);
+
+	const second = await sync(first.position, "2026-11-06T12:00:00Z");
+	assert.ok((second.position?.heart_rate_pending?.length ?? 0) < waiting);
+	assert.deepEqual(
+		idsOf(second.rows, false).filter((id) => whole.has(id)),
+		[],
+		"no saved samples are emptied",
 	);
 });
 

@@ -1220,13 +1220,23 @@ async function readTraining(
 			summary && summary.id === row.id ? summary : null,
 		);
 		if (hr.deferred) {
-			// Do not replace samples an earlier sync saved with a null value.
+			// No time left for samples: the session stays owed. One no run has sent goes out without
+			// them now; one that was sent stays as it was saved.
 			const debt = run.sessionDebt.get(row.id);
 			if (!debt || !isGivenUp(debt))
 				run.sessionDebt.set(row.id, {
 					...(debt ?? session),
 					...(saved ? { saved: true } : {}),
 				});
+			if (saved) continue;
+			run.visited.add(row.id);
+			const undelivered = await deliver(
+				ctx,
+				"training_sessions",
+				trainingSessionRecord(row, summary, null),
+				run.issues.training_sessions,
+			);
+			if (undelivered) missSession(run, session, false);
 			continue;
 		}
 		if (hr.failure) return failed(hr.failure);
@@ -1579,6 +1589,7 @@ async function finish(
 			message: `${unreadable} record(s) unreadable.`,
 		});
 	}
+	const waiting = stream === "training_sessions" ? owedSessions(run).length : 0;
 	const part = {
 		// The position names every day still to read, the ones that failed too. The host drops a
 		// position sent beside a skip that does not say so.
@@ -1624,10 +1635,7 @@ async function finish(
 			message: missing.join(" "),
 			...part,
 		});
-	} else if (
-		walk.deferred ||
-		(stream === "training_sessions" && owedSessions(run).length > 0)
-	) {
+	} else if (walk.deferred || waiting > 0) {
 		await ctx.emit(
 			moreToCome({
 				stream,
@@ -1637,9 +1645,16 @@ async function finish(
 				...(stream === "training_sessions"
 					? {
 							reason: "polar_flow_heart_rate_deferred",
-							message: walk.deferred
-								? "Polar Flow will continue collecting training history on a later sync."
-								: "Polar Flow will collect the remaining heart rate samples on a later sync.",
+							message: [
+								waiting > 0
+									? `${waiting} workout(s) still wait for heart rate samples; the workouts are saved, and the next syncs add the samples.`
+									: "",
+								walk.deferred
+									? "Polar Flow will continue collecting training history on a later sync."
+									: "",
+							]
+								.filter(Boolean)
+								.join(" "),
 						}
 					: {
 							reason: "polar_flow_history_deferred",
