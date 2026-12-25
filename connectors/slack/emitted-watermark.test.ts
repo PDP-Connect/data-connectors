@@ -419,20 +419,29 @@ test("people Slack will not name are reported as missing, once", async () => {
 	assert.equal(result.allRowsSettled, true);
 });
 
-test("a failed look-up stops further ones and leaves the rows to be read again", async () => {
+test("a failed look-up stops further ones, and only those messages are owed", async () => {
 	let calls = 0;
 	const { deps, emitted } = reactionDeps(() => {
 		calls += 1;
 		return Promise.reject(new Error("slack_api_error_ratelimited"));
 	});
+	const owedReactions = new Set<string>();
 	const result = await emitMessagesPass(
-		deps,
-		[popularRow("1700000000.000100"), popularRow("1700000001.000100")],
+		{ ...deps, owedReactions },
+		[
+			popularRow("1700000000.000100"),
+			messageRow("C_IN", "1700000000.500100"),
+			popularRow("1700000001.000100"),
+		],
 		null,
 	);
 
 	assert.equal(calls, 1);
-	assert.equal(emitted.length, 4, "both messages and both named reactions");
+	assert.equal(emitted.length, 5, "all messages and both named reactions");
 	assert.deepEqual(result.reactionCoverage, { considered: 6, covered: 2 });
-	assert.equal(result.allRowsSettled, false);
+	assert.deepEqual(
+		[...owedReactions],
+		["C_IN/1700000000.000100", "C_IN/1700000001.000100"],
+	);
+	assert.equal(result.allRowsSettled, true, "the position moves on");
 });

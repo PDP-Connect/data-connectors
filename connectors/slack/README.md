@@ -19,7 +19,11 @@ Not collected: a reply to a thread that was quiet for more than 30 days, and a f
 
 The connector then reads the archive from where it stopped (`read_chunk_ids` in STATE), so edits and late replies reach PDPP although they are older than the channel's newest stored message. Slack shortens the list of people on a popular reaction. For those messages the connector asks for the full list (`reactions.get`, one paced request each) and reports anyone still missing.
 
-Channels the archive does not hold in full are counted in the progress messages, listed in the run log, and lower the coverage of `messages`. They are not reported as a skip: the server drops the position of a stream that a skip names, so every sync would read the whole archive again and repeat the daily `-threads` sweep.
+Channels the archive does not hold in full, also those Slack lists that slackdump could not open and those in a separate archive that stopped part-way, are named in the progress messages, listed in the run log, and lower the coverage of `messages`. They are not reported as a skip: the server drops the position of a stream that a skip names, so every sync would read the whole archive again and repeat the daily `-threads` sweep. Instead each one gets a stored `DETAIL_GAP` (on `channels` when that stream is synced, else on `messages`), so the source page still shows it later. The connector opens it once, never repeats it, and closes it when the channel has arrived. It must not repeat it: the server counts a repeat as a failed attempt and sets the gap aside for good after eight. A channel Slack no longer lists for this account is said, not counted, and gets no gap; one opened earlier stays.
+
+If Slack returns an empty channel list, the sync says so, counts at least one channel as missing, and updates the channels it already has.
+
+A reaction list that could not be read in full does not hold back the position either. The messages concerned are kept in the position as `owed_reactions`, and the next sync that includes `reactions` asks for them again.
 
 ## One account per archive
 
@@ -27,7 +31,7 @@ Before each sync the connector asks Slack which workspace and person the sign-in
 
 If the archive on disk belongs to another workspace or person, it is not read or added to. The account gets its own archive under `<workspace>/<team>-<user>/` and starts over.
 
-**If records of two accounts are already mixed**, the connector cannot tell which stored records belong to whom, so it does not delete any. Each sync says so in its progress messages. To remove the other account's messages, delete the Slack connection together with its saved data, then connect again. The old folder under `<artifact-root>/slack/<workspace>/` can then be deleted by hand.
+**If a connection may hold records of two accounts**, because another sign-in saved messages in it before, each sync says so in its progress messages. The connector deletes nothing: it cannot tell which stored records belong to whom, and Slack can give the same person new ids, for example when a workspace moves to Enterprise Grid. If only your own account was ever connected, keep everything. Only if you know that another account was connected, and you want its messages gone, delete the Slack connection together with its saved data and connect again. The old folder under `<artifact-root>/slack/<workspace>/` can then be deleted by hand.
 
 ## Retry budget and the "exit 6" class of failure
 

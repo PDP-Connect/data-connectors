@@ -47,9 +47,11 @@ export interface MessagesState {
 	deep_checked_at?: Record<string, string>;
 	last_ts?: string | null;
 	observed_channel_ids?: string[];
-	/** True once an earlier sync saved another account's data under this
+	/** True once an earlier sync saved messages of another sign-in under this
 	 * connection; only deleting that data ends it. */
 	other_account_data?: boolean;
+	/** Messages (`messageKey`) whose full reaction list Slack still owes. */
+	owed_reactions?: string[];
 	/** Newest archive chunk already read, keyed by archive path. */
 	read_chunk_ids?: Record<string, number>;
 	/**

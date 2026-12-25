@@ -49,29 +49,62 @@ function hasTable(db: DatabaseSync, name: string): boolean {
 }
 
 /**
- * Whether any session in this archive signed in as an account other than
+ * The sessions of this archive that signed in as an account other than
  * `accountKey`. slackdump records the signed-in team and user once per
- * session, so one foreign row means the archive holds what that account sees.
+ * session. A row without either names nobody, so it says nothing.
  */
-export function archiveHoldsOtherAccount(
+function otherAccountSessions(db: DatabaseSync, accountKey: string): number[] {
+	if (!(hasTable(db, "WORKSPACE") && hasTable(db, "CHUNK"))) {
+		return [];
+	}
+	const rows = db
+		.prepare(
+			`SELECT DISTINCT c.SESSION_ID AS session, w.TEAM_ID AS teamId, w.USER_ID AS userId
+       FROM WORKSPACE w JOIN CHUNK c ON c.ID = w.CHUNK_ID
+       WHERE w.TEAM_ID != '' AND w.USER_ID != ''`,
+		)
+		.iterate() as unknown as Iterable<SlackAccount & { session: number }>;
+	const sessions: number[] = [];
+	for (const row of rows) {
+		if (slackAccountKey(row) !== accountKey) {
+			sessions.push(row.session);
+		}
+	}
+	return sessions;
+}
+
+/**
+ * Whether another account ever signed in to this archive. If so, it can list
+ * channels and people only that account sees, even without any message.
+ */
+export function archiveHasOtherSignIn(
+	sqlitePath: string,
+	accountKey: string,
+): boolean {
+	return withArchive(
+		sqlitePath,
+		false,
+		(db) => otherAccountSessions(db, accountKey).length > 0,
+	);
+}
+
+/** Whether another account's sign-in downloaded messages into this archive. */
+export function archiveHoldsOtherAccountMessages(
 	sqlitePath: string,
 	accountKey: string,
 ): boolean {
 	return withArchive(sqlitePath, false, (db) => {
-		if (!hasTable(db, "WORKSPACE")) {
-			return false;
-		}
-		const rows = db
-			.prepare(
-				"SELECT DISTINCT TEAM_ID AS teamId, USER_ID AS userId FROM WORKSPACE",
-			)
-			.iterate() as Iterable<unknown> as Iterable<SlackAccount>;
-		for (const row of rows) {
-			if (slackAccountKey(row) !== accountKey) {
-				return true;
-			}
-		}
-		return false;
+		const sessions = otherAccountSessions(db, accountKey);
+		return (
+			sessions.length > 0 &&
+			db
+				.prepare(
+					`SELECT 1 FROM MESSAGE WHERE CHUNK_ID IN (
+             SELECT ID FROM CHUNK WHERE SESSION_ID IN (${sessions.map(() => "?").join(", ")})
+           ) LIMIT 1`,
+				)
+				.get(...sessions) !== undefined
+		);
 	});
 }
 

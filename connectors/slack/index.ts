@@ -91,7 +91,8 @@ import {
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
-	archiveHoldsOtherAccount,
+	archiveHasOtherSignIn,
+	archiveHoldsOtherAccountMessages,
 	channelsOwedInFull,
 	dropRepeatedArchiveRows,
 	newestMessageChunk,
@@ -489,68 +490,210 @@ function logUncollectedChannels(state: string, ids: readonly string[]): void {
 	});
 }
 
-function reportMissingChannels(
-	progress: CollectContext["progress"],
-	missingChannelIds: readonly string[],
-): void {
-	if (missingChannelIds.length === 0) {
-		return;
-	}
-	logUncollectedChannels("missing", missingChannelIds);
-	progress(
-		`Could not find ${channelCount(missingChannelIds)} seen in earlier syncs, so newer messages there are missing`,
-		{ stream: "messages" },
-	);
+interface UncollectedChannels {
+	/** Left out by the member-only setting. */
+	outOfScope: string[];
+	/** Started, not finished. */
+	partial: string[];
+	/** Never downloaded, or Slack lists it and slackdump could not open it. */
+	untouched: string[];
 }
 
 /**
- * Report the channels of this archive that slackdump never proved it finished
- * walking, and return how many of them this account's syncs should have
- * collected. Without this, a channel the archive never visited looks the same
- * as a channel with no messages.
+ * The channels of `inventory` that slackdump never proved it finished walking
+ * in this archive. Without this, a channel the archive never visited looks the
+ * same as a channel with no messages.
  *
- * Reports nothing when the archive carries no `CHUNK` bookkeeping at all: an
- * archive that cannot report finality cannot prove anything is missing.
+ * Finds nothing when the archive has no message chunk at all: an archive that
+ * cannot report finality cannot prove anything is missing.
  */
-function reportUnfinishedChannels(
-	progress: CollectContext["progress"],
+function findUncollectedChannels(
 	db: DatabaseSync,
+	inventory: ReadonlySet<string>,
 	memberOnly: boolean,
-): number {
-	const finalized = archiveFinalizedChannelIds(db);
-	if (finalized.size === 0) {
-		return 0;
+): UncollectedChannels {
+	const started = startedChannelIds(db);
+	if (started.size === 0) {
+		return { outOfScope: [], partial: [], untouched: [] };
 	}
 	const { inScope, outOfScope } = partitionUnprovenChannels(
-		unprovenChannelIds(archiveInventoryChannelIds(db), finalized),
+		unprovenChannelIds(inventory, archiveFinalizedChannelIds(db)),
 		archiveChannelReachability(db),
 		memberOnly,
 	);
-	const untouched = untouchedChannelIds(db);
-	const neverRequested = inScope.filter((id) => untouched.has(id));
-	const startedUnfinished = inScope.filter((id) => !untouched.has(id));
-	if (neverRequested.length > 0) {
-		logUncollectedChannels("never_requested", neverRequested);
-		progress(
-			`${channelCount(neverRequested)} ${neverRequested.length === 1 ? "has" : "have"} not been downloaded yet. The next sync tries again`,
-			{ stream: "messages" },
-		);
+	return {
+		outOfScope,
+		partial: inScope.filter((id) => started.has(id)),
+		untouched: inScope.filter((id) => !started.has(id)),
+	};
+}
+
+/**
+ * Report every channel this sync could not collect in full, over the main
+ * archive and the separate ones, and return those a later sync can still
+ * collect. `listed` is what Slack lists for this account now, when asked.
+ */
+function reportUncollectedChannels(deps: {
+	db: DatabaseSync;
+	listed: readonly string[] | null;
+	memberOnly: boolean;
+	missingChannelIds: readonly string[];
+	progress: CollectContext["progress"];
+	scopedArchives: readonly SelectedScopedArchive[];
+}): string[] {
+	const { db, memberOnly, missingChannelIds, progress } = deps;
+	const listed = new Set(deps.listed);
+	const elsewhere = new Set([
+		...missingChannelIds,
+		...deps.scopedArchives.flatMap((archive) => archive.channelIds),
+	]);
+	const found = [
+		findUncollectedChannels(
+			db,
+			new Set(
+				[...archiveInventoryChannelIds(db), ...listed].filter(
+					(id) => !elsewhere.has(id),
+				),
+			),
+			memberOnly,
+		),
+	];
+	for (const { channelIds, paths } of deps.scopedArchives) {
+		const scopedDb = new DatabaseSync(paths.sqlitePath, { readOnly: true });
+		try {
+			found.push(
+				findUncollectedChannels(scopedDb, new Set(channelIds), memberOnly),
+			);
+		} finally {
+			scopedDb.close();
+		}
 	}
-	if (startedUnfinished.length > 0) {
-		logUncollectedChannels("not_finalized", startedUnfinished);
-		progress(
-			`${channelCount(startedUnfinished)} ${startedUnfinished.length === 1 ? "is" : "are"} only partly downloaded. The next sync tries again`,
-			{ stream: "messages" },
-		);
+	// Without a list (not asked for, or Slack sent an empty one) every channel
+	// counts as one a later sync can still collect.
+	const open = (id: string): boolean => listed.size === 0 || listed.has(id);
+	const untouched = found.flatMap((archive) => archive.untouched);
+	const partial = found.flatMap((archive) => archive.partial);
+	const outOfScope = found.flatMap((archive) => archive.outOfScope);
+	const incomplete = [...missingChannelIds, ...untouched, ...partial];
+	const closed = incomplete.filter((id) => !open(id));
+	const say = (
+		state: string,
+		ids: readonly string[],
+		message: string,
+	): void => {
+		if (ids.length > 0) {
+			logUncollectedChannels(state, ids);
+			progress(message, { stream: "messages" });
+		}
+	};
+	const missing = missingChannelIds.filter(open);
+	say(
+		"missing",
+		missing,
+		`Could not find ${channelCount(missing)} seen in earlier syncs, so newer messages there are missing`,
+	);
+	const notStarted = untouched.filter(open);
+	say(
+		"never_requested",
+		notStarted,
+		`${channelCount(notStarted)} ${notStarted.length === 1 ? "has" : "have"} not been downloaded yet. The next sync tries again`,
+	);
+	const unfinished = partial.filter(open);
+	say(
+		"not_finalized",
+		unfinished,
+		`${channelCount(unfinished)} ${unfinished.length === 1 ? "is" : "are"} only partly downloaded. The next sync tries again`,
+	);
+	say(
+		"no_longer_listed",
+		closed,
+		`Slack no longer lists ${channelCount(closed)} for this account. Messages already saved stay; the rest cannot be downloaded`,
+	);
+	say(
+		"out_of_member_scope",
+		outOfScope,
+		`Left out ${channelCount(outOfScope, "public channel")} you are not a member of. Set the Slack option MEMBER_ONLY to false to collect every channel`,
+	);
+	return [...missing, ...notStarted, ...unfinished];
+}
+
+/** The channels whose messages this sync holds to the end. */
+function collectedChannelIds(
+	db: DatabaseSync,
+	scopedArchives: readonly SelectedScopedArchive[],
+): Set<string> {
+	const collected = archiveFinalizedChannelIds(db);
+	for (const { channelIds, paths } of scopedArchives) {
+		const scopedDb = new DatabaseSync(paths.sqlitePath, { readOnly: true });
+		try {
+			const finalized = archiveFinalizedChannelIds(scopedDb);
+			for (const id of channelIds) {
+				if (finalized.has(id)) {
+					collected.add(id);
+				}
+			}
+		} finally {
+			scopedDb.close();
+		}
 	}
-	if (outOfScope.length > 0) {
-		logUncollectedChannels("out_of_member_scope", outOfScope);
-		progress(
-			`Left out ${channelCount(outOfScope, "public channel")} you are not a member of. Set the Slack option MEMBER_ONLY to false to collect every channel`,
-			{ stream: "messages" },
-		);
+	return collected;
+}
+
+/**
+ * Keep one stored gap for each channel still to be collected, so the source
+ * page names what is missing after the run's progress messages are gone.
+ *
+ * A gap already open is not emitted again: the server counts each repeat as a
+ * failed attempt, and after a few it sets the item aside for good, also when
+ * the channel is collected later. Left alone it stays open at no cost, because
+ * every sync asks Slack for these channels anyway.
+ */
+async function settleChannelGaps(deps: {
+	collected: ReadonlySet<string>;
+	detailGaps: readonly DetailGapStartEntry[];
+	emit: CollectContext["emit"];
+	requested: CollectContext["requested"];
+	uncollected: readonly string[];
+}): Promise<void> {
+	const { collected, emit, requested } = deps;
+	const open = deps.detailGaps.filter(
+		(gap) =>
+			requested.has(gap.stream) &&
+			SLACK_CONVERSATION_ID_RE.test(String(gap.record_key ?? "")),
+	);
+	const openIds = new Set(open.map((gap) => String(gap.record_key)));
+	// Counted as channels where possible: how many messages are missing is unknown.
+	const stream = ["channels", "messages"].find((name) => requested.has(name));
+	if (stream) {
+		for (const id of deps.uncollected) {
+			if (!openIds.has(id)) {
+				await emit(
+					buildDetailGap({
+						stream,
+						recordKey: id,
+						reason: "temporary_unavailable",
+						locator: { channel_id: id, kind: "slack.channel" },
+						error: {
+							class: "channel_not_collected",
+							message: "The channel's messages are not downloaded in full",
+						},
+					}),
+				);
+			}
+		}
 	}
-	return inScope.length;
+	for (const gap of open) {
+		const id = String(gap.record_key);
+		if (collected.has(id)) {
+			await emit({
+				type: "DETAIL_GAP_RECOVERED",
+				reference_only: true,
+				gap_id: gap.gap_id,
+				record_key: id,
+				stream: gap.stream,
+			});
+		}
+	}
 }
 
 function selectCommittedChannelLastTs(
@@ -1231,39 +1374,45 @@ function resolveAccountArchivePaths(
 	const own = resolveArchivePaths(workspace, accountKey);
 	return existsSync(own.dumpDir) ||
 		[shared, ...listExistingScopedArchivePaths(shared)].some((paths) =>
-			archiveHoldsOtherAccount(paths.sqlitePath, accountKey),
+			archiveHasOtherSignIn(paths.sqlitePath, accountKey),
 		)
 		? own
 		: shared;
 }
 
 /**
- * Whether what this connection saved so far came, in part or whole, from
- * another Slack account.
+ * Whether the saved position was reached with another sign-in (`startOver`),
+ * and whether that sign-in also saved messages here (`savedMessages`).
  */
-function savedFromOtherAccount(
+function otherSignInBefore(
 	messagesState: MessagesState | undefined,
 	accountKey: string | undefined,
-): boolean {
+): { savedMessages: boolean; startOver: boolean } {
 	if (messagesState === undefined || accountKey === undefined) {
-		return false;
+		return { savedMessages: false, startOver: false };
 	}
 	if (messagesState.account !== undefined) {
-		return messagesState.account !== accountKey;
+		const startOver = messagesState.account !== accountKey;
+		return { savedMessages: startOver && !!messagesState.last_ts, startOver };
 	}
-	return (
-		messagesState.archive_dir !== undefined &&
-		archiveHoldsOtherAccount(
-			join(messagesState.archive_dir, "slackdump.sqlite"),
-			accountKey,
-		)
-	);
+	if (messagesState.archive_dir === undefined) {
+		return { savedMessages: false, startOver: false };
+	}
+	const sqlitePath = join(messagesState.archive_dir, "slackdump.sqlite");
+	return {
+		savedMessages: archiveHoldsOtherAccountMessages(sqlitePath, accountKey),
+		startOver: archiveHasOtherSignIn(sqlitePath, accountKey),
+	};
 }
 
+// "May": Slack can give the same person new ids, for example when a workspace
+// moves to Enterprise Grid. Their earlier messages are then their own.
 const OTHER_ACCOUNT_DATA_NOTICE =
-	"Earlier syncs saved messages from a different Slack account under this connection. " +
-	"Syncs now save only your own. To remove the other account's messages, " +
-	"delete this Slack connection together with its saved data, then connect Slack again";
+	"This connection may also hold messages from another Slack account, " +
+	"because an earlier sync used a different sign-in. " +
+	"If you only ever connected your own account here, keep everything: nothing is wrong. " +
+	"Only if you know that another account was connected and you want its messages gone, " +
+	"delete this Slack connection together with its saved data and connect Slack again";
 
 interface SelectedScopedArchive {
 	channelIds: readonly string[];
@@ -1302,43 +1451,63 @@ function readArchiveChannelIds(sqlitePath: string): string[] {
 	}
 }
 
+/** When slackdump last downloaded messages of each channel into this archive. */
+function channelDownloadTimes(sqlitePath: string): Map<string, number> {
+	const db = new DatabaseSync(sqlitePath, { readOnly: true });
+	try {
+		const rows = safeAll<{ at: number; id: string }>(
+			db,
+			"SELECT CHANNEL_ID AS id, MAX(UNIX_TS) AS at FROM CHUNK WHERE TYPE_ID = 0 GROUP BY CHANNEL_ID",
+		);
+		return new Map((rows ?? []).map((row) => [row.id, Number(row.at)]));
+	} finally {
+		db.close();
+	}
+}
+
+/**
+ * The separate archive to read each of `channelIds` from. Several can hold the
+ * same channel, and an older one would bring back old text. So the archive
+ * already being read wins, then the one that downloaded the channel last, then
+ * the one with more of these channels.
+ */
 function selectScopedArchivesForChannels(
 	base: ArchivePaths,
 	channelIds: readonly string[],
+	readChunkIds: Readonly<Record<string, number>>,
 ): SelectedScopedArchive[] {
-	const remaining = new Set(channelIds);
-	if (remaining.size === 0) {
+	const wanted = new Set(channelIds);
+	if (wanted.size === 0) {
 		return [];
 	}
 	const candidates = listExistingScopedArchivePaths(base)
 		.map((paths) => ({
 			channelIds: readArchiveChannelIds(paths.sqlitePath).filter((id) =>
-				remaining.has(id),
+				wanted.has(id),
 			),
+			downloadedAt: channelDownloadTimes(paths.sqlitePath),
 			paths,
+			wasRead: readChunkIds[paths.archivePath] !== undefined,
 		}))
-		.filter((candidate) => candidate.channelIds.length > 0)
-		.sort(
-			(a, b) =>
-				b.channelIds.length - a.channelIds.length ||
-				a.paths.archivePath.localeCompare(b.paths.archivePath),
-		);
-
-	const selected: SelectedScopedArchive[] = [];
-	for (const candidate of candidates) {
-		const covers = candidate.channelIds.filter((id) => remaining.has(id));
-		if (covers.length === 0) {
-			continue;
-		}
-		selected.push({ channelIds: covers.sort(), paths: candidate.paths });
-		for (const id of covers) {
-			remaining.delete(id);
-		}
-		if (remaining.size === 0) {
-			break;
+		.filter((candidate) => candidate.channelIds.length > 0);
+	const chosen = new Map<string, SelectedScopedArchive>();
+	for (const id of [...wanted].sort()) {
+		const best = candidates
+			.filter((candidate) => candidate.channelIds.includes(id))
+			.sort(
+				(a, b) =>
+					Number(b.wasRead) - Number(a.wasRead) ||
+					(b.downloadedAt.get(id) ?? 0) - (a.downloadedAt.get(id) ?? 0) ||
+					b.channelIds.length - a.channelIds.length ||
+					a.paths.archivePath.localeCompare(b.paths.archivePath),
+			)[0];
+		if (best) {
+			const { paths } = best;
+			const ids = chosen.get(paths.archivePath)?.channelIds ?? [];
+			chosen.set(paths.archivePath, { channelIds: [...ids, id], paths });
 		}
 	}
-	return selected;
+	return [...chosen.values()];
 }
 
 function unionStrings(...values: ReadonlyArray<readonly string[]>): string[] {
@@ -1525,7 +1694,6 @@ async function refreshScopedArchive(
 			deep: true,
 			opts,
 			positionalChannels: [...archive.channelIds],
-			priorArchive: undefined,
 			progress,
 			resumeTarget: useResume ? archive.paths.archivePath : null,
 			sqlitePath: archive.paths.sqlitePath,
@@ -1600,7 +1768,6 @@ async function repairMissingScopedArchive(
 			deep: true,
 			opts,
 			positionalChannels: [...missingChannelIds],
-			priorArchive: undefined,
 			progress,
 			resumeTarget: useResume ? repairPaths.archivePath : null,
 			sqlitePath: repairPaths.sqlitePath,
@@ -1719,6 +1886,7 @@ async function reconcileMessageSourceCache(deps: {
 	nowIso: string;
 	priorObservedChannelIds: readonly string[];
 	priorScopedArchiveResumedAt: Record<string, string>;
+	readChunkIds: Readonly<Record<string, number>>;
 }): Promise<MessageSourceCacheReconciliation> {
 	const {
 		archiveRuntime,
@@ -1731,6 +1899,7 @@ async function reconcileMessageSourceCache(deps: {
 		nowIso: nowIsoValue,
 		priorObservedChannelIds,
 		priorScopedArchiveResumedAt,
+		readChunkIds,
 	} = deps;
 	if (!(messageFamilyRequested && isUnscopedMessageBoundary)) {
 		return {
@@ -1769,6 +1938,7 @@ async function reconcileMessageSourceCache(deps: {
 	const scopedArchives = selectScopedArchivesForChannels(
 		baseArchivePaths,
 		baseMissingChannelIds,
+		readChunkIds,
 	);
 	// Channels selectScopedArchivesForChannels could NOT cover from an existing
 	// scoped archive: exactly the set that determines (before any subprocess
@@ -2005,41 +2175,19 @@ async function mergeScopedMessageArchivePasses(deps: {
 }
 
 /**
- * Channel ids the archive's own inventory lists that slackdump never opened
- * a single messages chunk for.
+ * Channel ids slackdump opened at least one messages chunk for.
  *
- * Distinct from `unprovenChannelIds`, and the distinction is the whole point.
  * "Unproven" spans two very different states: a channel slackdump STARTED and
- * did not finish (non-final chunks exist — `resume` closes it), and a channel
- * slackdump NEVER TOUCHED (no chunk of any type — `resume` will never reach
- * it). `resume` walks the channels already recorded in the archive within a
- * lookback window; it does not re-enumerate the workspace, so a channel absent
- * from the archive stays absent no matter how many times it runs.
- *
- * On this owner's workspace the `archive` pass (SESSION 1) died 16 minutes in
- * having opened messages chunks for 5 channels. The 1360 `resume` sessions
- * that followed over the next three months never grew that set past 5 — the
- * set of channels with any messages chunk is still exactly the 5 SESSION 1
- * reached. Twelve joined, unarchived channels have never been requested even
- * once.
+ * did not finish, and one it NEVER TOUCHED. `resume` alone walks only channels
+ * already in the archive, so an untouched one stays absent unless it is asked
+ * for by id (see `channelsOwedInFull`).
  */
-function untouchedChannelIds(db: DatabaseSync): Set<string> {
+function startedChannelIds(db: DatabaseSync): Set<string> {
 	const rows = safeAll<{ id: string }>(
 		db,
-		`
-    SELECT DISTINCT c.ID AS id
-    FROM CHANNEL c
-    WHERE c.ID IS NOT NULL AND c.ID != ''
-      AND NOT EXISTS (
-        SELECT 1 FROM CHUNK k
-        WHERE k.TYPE_ID = 0 AND k.CHANNEL_ID = c.ID
-      )
-  `,
+		"SELECT DISTINCT CHANNEL_ID AS id FROM CHUNK WHERE TYPE_ID = 0 AND CHANNEL_ID != ''",
 	);
-	if (rows === null) {
-		return new Set();
-	}
-	return new Set(rows.map((r) => r.id));
+	return new Set((rows ?? []).map((r) => r.id));
 }
 
 /**
@@ -2139,12 +2287,13 @@ function reportOwedEnumeration(
 
 /**
  * Incremental via slackdump resume, full via archive.
- * Resume path: (a) explicit state.archive_dir from a prior successful run,
- * or (b) an archive directory already exists on disk from a timed-out or
- * crashed prior run. Resuming salvages partial progress — slackdump picks
- * up from the last recorded chunk for each channel it already holds.
  *
- * `forceFullArchive` overrides both: an archive whose enumeration never
+ * Resume `archivePath` when it is on disk, also after a crashed or timed-out
+ * run: slackdump picks up from the last chunk of each channel it holds. The
+ * `archive_dir` in STATE is never resumed: this run reads `archivePath`, so
+ * updating any other archive would leave it stale or absent.
+ *
+ * `forceFullArchive` overrides this: an archive whose enumeration never
  * completed (see `archiveEnumerationIncomplete`) must re-run `archive`, not
  * resume, or the channels enumeration never reached stay unreachable forever.
  * slackdump's `archive` is itself resumable against the same directory, so
@@ -2152,33 +2301,10 @@ function reportOwedEnumeration(
  * already on disk.
  */
 export function pickResumeTarget(
-	state: CollectContext["state"],
 	archivePath: string,
-	{
-		allowStateArchive = true,
-		forceFullArchive = false,
-	}: { allowStateArchive?: boolean; forceFullArchive?: boolean } = {},
-): { resumeTarget: string | null; priorArchive: string | undefined } {
-	// STATE is stream-keyed per Collection Profile: state is returned as
-	// { <stream>: <cursor>, ... }. We write `archive_dir` into the messages
-	// stream's cursor, so reads must qualify by that stream.
-	const messagesState = state.messages as MessagesState | undefined;
-	const legacyArchiveDir = (state as Record<string, unknown>).archive_dir as
-		| string
-		| undefined;
-	const priorArchive = messagesState?.archive_dir || legacyArchiveDir; // fallback for pre-fix state
-	if (forceFullArchive) {
-		// `priorArchive` is still reported: callers use it to distinguish an
-		// archive named by STATE from one merely discovered on disk, and that
-		// fact is unchanged by which subcommand we choose to run.
-		return { resumeTarget: null, priorArchive };
-	}
-	const discoveredArchive = existsSync(archivePath) ? archivePath : null;
-	const resumeTarget =
-		allowStateArchive && priorArchive && existsSync(priorArchive)
-			? priorArchive
-			: discoveredArchive;
-	return { resumeTarget, priorArchive };
+	{ forceFullArchive }: { forceFullArchive: boolean },
+): string | null {
+	return !forceFullArchive && existsSync(archivePath) ? archivePath : null;
 }
 
 interface ArchiveArgsInput {
@@ -2236,7 +2362,6 @@ interface RunArchiveDeps {
 	deep: boolean;
 	opts: SlackOpts;
 	positionalChannels: string[];
-	priorArchive: string | undefined;
 	progress: CollectContext["progress"];
 	resumeTarget: string | null;
 	sqlitePath: string;
@@ -2317,25 +2442,22 @@ function buildResumeArgs(input: {
 	];
 }
 
-async function runArchiveOrResume(deps: RunArchiveDeps): Promise<void> {
+/** Resolves the conversations asked for; `null` when Slack was not asked for a list. */
+async function runArchiveOrResume(
+	deps: RunArchiveDeps,
+): Promise<readonly string[] | null> {
 	const {
 		childEnv,
 		apiConfigPath,
 		archivePath,
 		opts,
-		priorArchive,
 		progress,
 		resumeTarget,
 		useResume,
 	} = deps;
 	slackDiagnostic(
 		useResume ? "slackdump_resume_start" : "slackdump_archive_start",
-		useResume
-			? {
-					resume_target: resumeTarget,
-					discovered_on_disk: !priorArchive,
-				}
-			: { archive_path: archivePath },
+		useResume ? { resume_target: resumeTarget } : { archive_path: archivePath },
 	);
 	progress(
 		useResume
@@ -2347,6 +2469,14 @@ async function runArchiveOrResume(deps: RunArchiveDeps): Promise<void> {
 			deps.positionalChannels.length > 0
 				? deps.positionalChannels
 				: await listSlackChannels(childEnv, apiConfigPath, opts.MEMBER_ONLY);
+		// Every account has at least one, so an empty list is a failed listing.
+		if (candidates.length === 0) {
+			slackDiagnostic("channel_list_empty", { member_only: opts.MEMBER_ONLY });
+			progress(
+				"Slack returned an empty list of your channels, so this sync could not look for new channels or direct messages. The channels it already had are updated. The next sync tries again",
+				{ stream: "messages" },
+			);
+		}
 		const resumedSqlitePath = join(resumeTarget, "slackdump.sqlite");
 		const fullHistoryIds = channelsOwedInFull(resumedSqlitePath, candidates, {
 			includeEmpty: deps.deep,
@@ -2376,7 +2506,7 @@ async function runArchiveOrResume(deps: RunArchiveDeps): Promise<void> {
 				rows: dropRepeatedArchiveRows(resumedSqlitePath),
 			});
 		}
-		return;
+		return candidates;
 	}
 	const args = buildArchiveArgs({
 		apiConfigPath,
@@ -2392,6 +2522,7 @@ async function runArchiveOrResume(deps: RunArchiveDeps): Promise<void> {
 		progressLabel: "archive",
 		sqlitePath: deps.sqlitePath,
 	});
+	return deps.positionalChannels.length > 0 ? deps.positionalChannels : null;
 }
 
 // ─── Cross-stream messages pass (sqlite-free, testable) ───────────────
@@ -2439,15 +2570,23 @@ export interface MessagesPassDeps {
 	emittedAt: string;
 	/** All reactions of one message; see `fetchMessageReactions`. */
 	fetchReactions?: FetchReactionsFn;
+	/**
+	 * Messages (`messageKey`) whose full reaction list is still to be asked
+	 * for. The pass adds those it could not get and removes those it settled;
+	 * what is left goes into STATE and is read again on the next sync.
+	 */
+	owedReactions?: Set<string>;
 	progress: CollectContext["progress"];
 	requested: CollectContext["requested"];
 }
 
+/** Stable name of one message, as kept in `owed_reactions`. */
+function messageKey(channelId: string, ts: string): string {
+	return `${channelId}/${ts}`;
+}
+
 export interface MessagesPassResult {
-	/**
-	 * True when no row of this pass needs reading again: every message was
-	 * accepted, and Slack answered every request for a shortened reaction list.
-	 */
+	/** True when every message of this pass was accepted. */
 	allRowsSettled: boolean;
 	/**
 	 * The DURABLE per-channel cursor contribution: the max Slack ts among
@@ -2672,8 +2811,11 @@ export async function emitMessagesPass(
 		if (wantReactions) {
 			const unlisted = countUnlistedReactions(parsed.blob.reactions);
 			reactionCoverage.considered += unlisted;
+			const key = messageKey(r.CHANNEL_ID, r.TS);
 			if (unlisted > 0 && deps.fetchReactions && !fetchReactions) {
-				allRowsSettled = false;
+				deps.owedReactions?.add(key);
+			} else {
+				deps.owedReactions?.delete(key);
 			}
 		}
 		await emitMessageDetails(
@@ -2742,6 +2884,7 @@ export interface StreamDeps {
 	failedStreams: Set<string>;
 	/** All reactions of one message; see `fetchMessageReactions`. */
 	fetchReactions?: FetchReactionsFn;
+	owedReactions?: Set<string>;
 	fingerprintCursors: Map<string, FingerprintCursor>;
 	progress: CollectContext["progress"];
 	requested: CollectContext["requested"];
@@ -3175,6 +3318,8 @@ interface MessageCursorThresholds {
 	legacyLastTs: string | null;
 	/** Read only these channels. Absent: every channel of the archive. */
 	onlyChannelIds?: readonly string[];
+	/** Messages (`messageKey`) returned again whatever their `TS` and chunk. */
+	owedMessageKeys?: readonly string[];
 	sinceTs: string | null;
 }
 
@@ -3301,6 +3446,10 @@ export function buildMessageRowsQuery(thresholds: MessageCursorThresholds): {
 	if (dedupWhere && thresholds.afterChunkId !== undefined) {
 		dedupWhere = `${dedupWhere} OR m.CHUNK_ID > ?`;
 		params.push(thresholds.afterChunkId);
+	}
+	if (dedupWhere && thresholds.owedMessageKeys?.length) {
+		dedupWhere = `${dedupWhere} OR m.CHANNEL_ID || '/' || m.TS IN (SELECT value FROM json_each(?))`;
+		params.push(JSON.stringify(thresholds.owedMessageKeys));
 	}
 	dedupWhere = dedupWhere
 		? `WHERE ${HAS_CONTENT_SQL} AND (${dedupWhere})`
@@ -3683,6 +3832,7 @@ export interface StateEmitDeps {
 	fingerprintCursors: Map<string, FingerprintCursor>;
 	observedChannelIds: readonly string[];
 	otherAccountData: boolean;
+	owedReactions: ReadonlySet<string>;
 	readChunkIds: Record<string, number>;
 	requested: CollectContext["requested"];
 	scopedArchiveResumedAt: Record<string, string>;
@@ -3718,6 +3868,9 @@ export function emitStateCheckpoints(deps: StateEmitDeps): void {
 				archive_dir: deps.archivePath,
 				...(deps.account === undefined ? {} : { account: deps.account }),
 				...(deps.otherAccountData ? { other_account_data: true } : {}),
+				...(deps.owedReactions.size > 0
+					? { owed_reactions: [...deps.owedReactions].sort() }
+					: {}),
 				deep_checked_at: deps.deepCheckedAt,
 				read_chunk_ids: deps.readChunkIds,
 				scoped_archive_resumed_at: deps.scopedArchiveResumedAt,
@@ -3774,7 +3927,6 @@ interface EnsureArchiveDeps {
 	deep: boolean;
 	opts: SlackOpts;
 	positionalChannels: string[];
-	priorArchive: string | undefined;
 	progress: CollectContext["progress"];
 	resumeTarget: string | null;
 	sqlitePath: string;
@@ -3794,9 +3946,15 @@ interface EnsureArchiveDeps {
  * PDPP_SLACK_SKIP_SLACKDUMP=1 to ingest whatever's already on disk without
  * touching the network. This salvages a partial archive into PDPP records
  * instead of leaving the data stranded.
+ *
+ * Resolves the conversations asked for; `null` when Slack was not asked for a
+ * list.
  */
-async function ensureArchiveOnDisk(deps: EnsureArchiveDeps): Promise<void> {
+async function ensureArchiveOnDisk(
+	deps: EnsureArchiveDeps,
+): Promise<readonly string[] | null> {
 	const { archivePath, sqlitePath, progress, token, cookie } = deps;
+	let listed: readonly string[] | null = null;
 	const skipSlackdump = process.env.PDPP_SLACK_SKIP_SLACKDUMP === "1";
 	const childEnv = {
 		...deps.childEnv,
@@ -3831,14 +3989,13 @@ async function ensureArchiveOnDisk(deps: EnsureArchiveDeps): Promise<void> {
 				"../../config/slackdump-api-config.toml",
 				import.meta.url,
 			).pathname;
-			await runArchiveOrResume({
+			listed = await runArchiveOrResume({
 				apiConfigPath,
 				archivePath,
 				childEnv,
 				deep: deps.deep,
 				opts: deps.opts,
 				positionalChannels: deps.positionalChannels,
-				priorArchive: deps.priorArchive,
 				progress,
 				resumeTarget: deps.resumeTarget,
 				sqlitePath: deps.sqlitePath,
@@ -3859,6 +4016,7 @@ async function ensureArchiveOnDisk(deps: EnsureArchiveDeps): Promise<void> {
 	if (!existsSync(sqlitePath)) {
 		throw new Error(`slackdump output not found at ${sqlitePath}`);
 	}
+	return listed;
 }
 
 /**
@@ -3998,6 +4156,9 @@ export async function runRequestedStreams(
 			...(options.onlyChannelIds === undefined
 				? {}
 				: { onlyChannelIds: options.onlyChannelIds }),
+			owedMessageKeys: deps.requested.has("reactions")
+				? [...(deps.owedReactions ?? [])]
+				: [],
 			sinceTs: options.sinceTs ?? null,
 		});
 		// The messages/reactions/message_attachments DETAIL_COVERAGE is NOT
@@ -4163,10 +4324,13 @@ if (isMainModule(import.meta.url)) {
 					: await resolveAccountKey(token, cookie);
 			// A position reached with another account's messages says nothing
 			// about this account's: start over.
-			const startOver = savedFromOtherAccount(savedMessagesState, account);
+			const { savedMessages, startOver } = otherSignInBefore(
+				savedMessagesState,
+				account,
+			);
 			const state = startOver ? {} : ctx.state;
 			const otherAccountData =
-				startOver || savedMessagesState?.other_account_data === true;
+				savedMessages || savedMessagesState?.other_account_data === true;
 			if (otherAccountData) {
 				progress(OTHER_ACCOUNT_DATA_NOTICE, { stream: "messages" });
 			}
@@ -4192,14 +4356,9 @@ if (isMainModule(import.meta.url)) {
 				archivePath,
 				progress,
 			);
-			const { resumeTarget, priorArchive } = pickResumeTarget(
-				state,
-				archivePath,
-				{
-					allowStateArchive: isUnscopedMessageBoundary,
-					forceFullArchive: enumerationIncomplete,
-				},
-			);
+			const resumeTarget = pickResumeTarget(archivePath, {
+				forceFullArchive: enumerationIncomplete,
+			});
 			const useResume = Boolean(resumeTarget);
 			const messagesState = state.messages as MessagesState | undefined;
 			const deepCheckedAt = normalizeStringRecord(
@@ -4218,7 +4377,7 @@ if (isMainModule(import.meta.url)) {
 				DEEP_CHECK_INTERVAL_DAYS,
 				ctx.emittedAt,
 			);
-			await timedPhase("slackdump-subprocess", () =>
+			const listed = await timedPhase("slackdump-subprocess", () =>
 				ensureArchiveOnDisk({
 					archivePath,
 					childEnv,
@@ -4226,7 +4385,6 @@ if (isMainModule(import.meta.url)) {
 					deep,
 					opts,
 					positionalChannels,
-					priorArchive,
 					progress,
 					resumeTarget,
 					sqlitePath,
@@ -4279,6 +4437,7 @@ if (isMainModule(import.meta.url)) {
 				fetchReactions: (channelId, ts) =>
 					fetchMessageReactions(token, cookie, channelId, ts),
 				fingerprintCursors,
+				owedReactions: new Set(messagesState?.owed_reactions),
 				progress,
 				requested,
 			};
@@ -4322,17 +4481,23 @@ if (isMainModule(import.meta.url)) {
 						nowIso: ctx.emittedAt,
 						priorObservedChannelIds,
 						priorScopedArchiveResumedAt,
+						readChunkIds,
 					}),
 			);
 
-			reportMissingChannels(progress, reconciledSourceCache.missingChannelIds);
-			// Compares the archive with slackdump's own end-of-pagination marker,
-			// so it also finds a channel no sync has ever observed.
-			const uncollectedChannels =
-				reconciledSourceCache.missingChannelIds.length +
-				(messageFamilyRequested
-					? reportUnfinishedChannels(progress, db, opts.MEMBER_ONLY)
-					: 0);
+			// Compares the archives with Slack's list and with slackdump's own
+			// end-of-pagination marker, so it also finds a channel no sync has ever
+			// observed.
+			const uncollected = messageFamilyRequested
+				? reportUncollectedChannels({
+						db,
+						listed,
+						memberOnly: opts.MEMBER_ONLY,
+						missingChannelIds: reconciledSourceCache.missingChannelIds,
+						progress,
+						scopedArchives: reconciledSourceCache.scopedArchives,
+					})
+				: [];
 
 			// Register the opt-in __uploads reclaim once every archive this run
 			// actually read is known: the base/scoped archive, every scoped archive
@@ -4358,9 +4523,10 @@ if (isMainModule(import.meta.url)) {
 				: null;
 
 			// Everything from here through mergeScopedMessageArchivePasses below
-			// reads only the already-downloaded local sqlite archive(s) and posts
-			// to this run's own ingest endpoint — no further slackdump subprocess,
-			// no further Slack API call, no provider rate limit. `maxRunWallClockMs`
+			// reads the already-downloaded local sqlite archive(s) and posts to this
+			// run's own ingest endpoint — no further slackdump subprocess. The only
+			// Slack requests left are for shortened reaction lists and the small
+			// optional streams. `maxRunWallClockMs`
 			// (run-executor.ts) is sized for the external walk that already
 			// finished above; this marker tells the scheduler watchdog to stop
 			// applying it for the remainder of the attempt, so a large local
@@ -4368,9 +4534,12 @@ if (isMainModule(import.meta.url)) {
 			// still rate-limited by Slack. See run_1787407222861: slackdump had
 			// archived 1,066,135 messages to disk and only this local read-and-emit
 			// pass was in flight when the external-walk ceiling killed the run.
-			progress("Finished contacting Slack; processing the data now", {
-				phase_boundary: "local_only_phase_started",
-			});
+			progress(
+				"Finished downloading messages from Slack; processing them now",
+				{
+					phase_boundary: "local_only_phase_started",
+				},
+			);
 			const newestChunkId = messageFamilyRequested ? newestMessageChunk(db) : 0;
 			let messageResult = await timedPhase("read-and-emit", () =>
 				runRequestedStreams(deps, state, { workspace, token, cookie }, emit, {
@@ -4380,9 +4549,11 @@ if (isMainModule(import.meta.url)) {
 						newestChunkId,
 					),
 					allowLegacyMessageCursorFallback: isUnscopedMessageBoundary,
-					ignoreMessageChannelCursors: Boolean(
-						msgResFilter && msgResFilter.size > 0,
-					),
+					// The channel positions were reached in another archive. They say
+					// nothing about this one until it has been read once itself.
+					ignoreMessageChannelCursors:
+						Boolean(msgResFilter?.size) &&
+						readChunkIds[archivePath] === undefined,
 					sinceTs: parseSinceTs(requested, "messages"),
 				}),
 			);
@@ -4409,8 +4580,22 @@ if (isMainModule(import.meta.url)) {
 			await declareMergedMessageCoverage(
 				deps,
 				messageResult,
-				uncollectedChannels,
+				// An empty list is a failed listing: at least one channel unknown.
+				uncollected.length + (listed?.length === 0 ? 1 : 0),
 			);
+			// After the messages: closing a gap says they are here.
+			if (messageFamilyRequested) {
+				await settleChannelGaps({
+					collected: collectedChannelIds(
+						db,
+						reconciledSourceCache.scopedArchives,
+					),
+					detailGaps: ctx.detailGaps,
+					emit,
+					requested,
+					uncollected,
+				});
+			}
 
 			// Drop fingerprint entries for IDs that disappeared from the source
 			// since the prior run on streams we actually requested. Streams the
@@ -4454,6 +4639,7 @@ if (isMainModule(import.meta.url)) {
 				fingerprintCursors,
 				observedChannelIds,
 				otherAccountData,
+				owedReactions: deps.owedReactions ?? new Set(),
 				readChunkIds,
 				requested,
 				scopedArchiveResumedAt: reconciledSourceCache.scopedArchiveResumedAt,

@@ -412,6 +412,59 @@ test("message display text preserves bare rich links, is safe and truncates at a
 	assert.ok(messagesSchema.safeParse(record).success);
 });
 
+test("message display text reads the blocks and fields of an attachment, markdown and tables", () => {
+	const cell = (text: string) => ({ type: "raw_text", text });
+	const record = displayTextRecord({
+		attachments: [
+			{
+				fallback: "[no preview available]",
+				blocks: [
+					{ type: "section", text: { type: "mrkdwn", text: "Build failed" } },
+				],
+			},
+			{
+				fallback: "Unused fallback",
+				fields: [{ title: "Severity", value: "High", short: true }],
+			},
+			{ fallback: "[no preview available]" },
+		],
+		blocks: [
+			{ type: "markdown", text: "Weekly summary\nAll checks ran" },
+			{
+				type: "table",
+				rows: [
+					[cell("Job"), cell("Result")],
+					[
+						cell("Lint"),
+						{
+							type: "rich_text",
+							elements: [
+								{
+									type: "rich_text_section",
+									elements: [{ type: "text", text: "passed" }],
+								},
+							],
+						},
+					],
+				],
+			},
+		],
+	});
+	assert.equal(
+		record.display_text,
+		[
+			"Weekly summary",
+			"All checks ran",
+			"Job | Result",
+			"Lint | passed",
+			"Build failed",
+			"Severity",
+			"High",
+		].join("\n"),
+	);
+	assert.ok(messagesSchema.safeParse(record).success);
+});
+
 function messageRecordWithReactions(reactions: unknown) {
 	const row: MessageRow = {
 		CHANNEL_ID: "C-invented",

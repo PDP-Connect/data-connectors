@@ -19,6 +19,8 @@ const SLACK_DECORATION =
 	/(^|[\s(])([*_~\u0060])([^*_~\u0060\n]{1,4096})\2(?=$|[\s.,!?;:)])/gu;
 const SLACK_MENTION_ID = /^[A-Z][A-Z0-9]+$/u;
 const LONE_SURROGATE = /[\uD800-\uDFFF]/gu;
+// Slack's fallback for an attachment whose content is all in its blocks.
+const NO_PREVIEW = "[no preview available]";
 
 function object(value: unknown): Record<string, unknown> | null {
 	return value && typeof value === "object" && !Array.isArray(value)
@@ -97,6 +99,28 @@ function textObject(value: unknown): string {
 		: "";
 }
 
+function tableCell(value: unknown): string {
+	const node = object(value);
+	return node?.type === "raw_text"
+		? str(node.text)
+		: rich(node).replace(WHITESPACE, " ");
+}
+
+function* attachmentLines(
+	attachment: Record<string, unknown>,
+): Generator<string> {
+	yield str(attachment.pretext);
+	yield str(attachment.title);
+	yield str(attachment.text);
+	for (const raw of Array.isArray(attachment.fields) ? attachment.fields : []) {
+		const field = object(raw);
+		yield str(field?.title);
+		yield str(field?.value);
+	}
+	for (const block of Array.isArray(attachment.blocks) ? attachment.blocks : [])
+		yield* blockLines(block);
+}
+
 function* blockLines(value: unknown): Generator<string> {
 	const node = object(value);
 	if (!node) return;
@@ -115,6 +139,16 @@ function* blockLines(value: unknown): Generator<string> {
 		case "context":
 			for (const child of Array.isArray(node.elements) ? node.elements : [])
 				yield textObject(child);
+			return;
+		case "markdown":
+			yield* str(node.text).split("\n");
+			return;
+		case "table":
+			for (const row of Array.isArray(node.rows) ? node.rows : [])
+				yield (Array.isArray(row) ? row : [])
+					.map((cell) => tableCell(cell).trim())
+					.filter(Boolean)
+					.join(" | ");
 			return;
 		default:
 			// No image alt text, interactive controls, or layout as message prose.
@@ -169,13 +203,17 @@ export function slackDisplayText(
 	for (const raw of attachments) {
 		const attachment = object(raw);
 		if (!attachment) continue;
-		const prose = [attachment.pretext, attachment.title, attachment.text]
-			.map((part) => safeLine(str(part)))
-			.filter((part) => part && !URL_ONLY.test(part));
-		const fallback = prose.length ? "" : safeLine(str(attachment.fallback));
-		if (fallback && !URL_ONLY.test(fallback)) prose.push(fallback);
-		for (const line of prose) {
+		let readable = false;
+		for (const part of attachmentLines(attachment)) {
+			const line = safeLine(part);
+			if (!line || URL_ONLY.test(line)) continue;
+			readable = true;
 			append(line);
+			if (done()) return wordBoundedPreview(merged);
+		}
+		const fallback = safeLine(str(attachment.fallback));
+		if (!readable && fallback !== NO_PREVIEW && !URL_ONLY.test(fallback)) {
+			append(fallback);
 			if (done()) return wordBoundedPreview(merged);
 		}
 	}

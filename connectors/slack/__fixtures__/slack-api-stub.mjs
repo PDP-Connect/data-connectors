@@ -22,6 +22,9 @@ globalThis.fetch = (input) => {
 			),
 		);
 	}
+	if (method === "reactions.get" && process.env.TEST_SLACK_REACTIONS) {
+		return Promise.resolve(json(JSON.parse(process.env.TEST_SLACK_REACTIONS)));
+	}
 	return Promise.resolve(json({ error: "not_stubbed", ok: false }));
 };
 

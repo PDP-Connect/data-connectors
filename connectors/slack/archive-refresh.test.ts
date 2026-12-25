@@ -26,7 +26,10 @@ import {
 	connectorEntrypoint,
 	packageRoot as PACKAGE_ROOT,
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
-import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import type {
+	DetailGapStartEntry,
+	EmittedMessage,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { SLACK_API_STUB_ENV } from "./test-support.ts";
 
@@ -45,7 +48,8 @@ const SCHEMA = `
   CREATE TABLE SESSION (ID INTEGER PRIMARY KEY, FINISHED SMALLINT, MODE TEXT);
   CREATE TABLE CHUNK (
     ID INTEGER PRIMARY KEY, SESSION_ID INTEGER, TYPE_ID SMALLINT NOT NULL,
-    NUM_REC INTEGER, FINAL SMALLINT NOT NULL DEFAULT 0, CHANNEL_ID TEXT, THREAD_ONLY BOOLEAN
+    NUM_REC INTEGER, FINAL SMALLINT NOT NULL DEFAULT 0, CHANNEL_ID TEXT, THREAD_ONLY BOOLEAN,
+    UNIX_TS INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE WORKSPACE (ID INTEGER PRIMARY KEY, CHUNK_ID INTEGER, TEAM TEXT, TEAM_ID TEXT, USER_ID TEXT, URL TEXT, DATA BLOB);
   CREATE TABLE CHANNEL (ID TEXT, CHUNK_ID INTEGER, NAME TEXT, DATA BLOB, PRIMARY KEY (ID, CHUNK_ID));
@@ -67,7 +71,7 @@ function workspaceSql(team: string, user: string): string {
 }
 
 function chunkSql(id: number, channel: string, type: 0 | 1 = 0): string {
-	return `INSERT INTO CHUNK VALUES (${String(id)}, 1, ${String(type)}, 0, 1, '${channel}', 0);`;
+	return `INSERT INTO CHUNK (ID, SESSION_ID, TYPE_ID, NUM_REC, FINAL, CHANNEL_ID, THREAD_ONLY) VALUES (${String(id)}, 1, ${String(type)}, 0, 1, '${channel}', 0);`;
 }
 
 function channelSql(id: string, chunk: number): string {
@@ -104,8 +108,10 @@ interface Harness {
 	query: <T>(archive: string, sql: string) => T[];
 	run: (options?: {
 		allowFailedDone?: boolean;
+		detailGaps?: DetailGapStartEntry[];
 		env?: Record<string, string>;
 		listed?: string[];
+		resources?: string[];
 		refreshSql?: string;
 		state?: Record<string, unknown>;
 		streams?: string[];
@@ -203,8 +209,10 @@ async function withHarness(body: (h: Harness) => Promise<void>): Promise<void> {
 						scope: {
 							streams: (options.streams ?? ["messages"]).map((name) => ({
 								name,
+								...(options.resources ? { resources: options.resources } : {}),
 							})),
 						},
+						...(options.detailGaps ? { detail_gaps: options.detailGaps } : {}),
 						state: options.state ?? {},
 						type: "START",
 					},
@@ -266,9 +274,41 @@ function resumeCall(calls: Call[]): string[] {
 	return call.args;
 }
 
+const messageCoverage = (messages: EmittedMessage[]): unknown[] => {
+	const found = messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "messages",
+	) as { considered?: number; covered?: number } | undefined;
+	return [found?.considered, found?.covered];
+};
+
+/** The stored gaps a run opens or closes, as `type stream key`. */
+const gapMessages = (messages: EmittedMessage[]): string[] =>
+	messages.flatMap((m) =>
+		m.type === "DETAIL_GAP" || m.type === "DETAIL_GAP_RECOVERED"
+			? [`${m.type} ${m.stream} ${String(m.record_key)}`]
+			: [],
+	);
+
+/** What the server hands back on START for a gap a run opened. */
+const pendingGap = (key: string): DetailGapStartEntry => ({
+	gap_id: `gap-${key}`,
+	record_key: key,
+	status: "pending",
+	stream: "messages",
+});
+
 /** Channel ids a resume call asks for in full: everything after the archive. */
 const askedInFull = (args: string[], archive: string): string[] =>
 	args.slice(args.indexOf(archive) + 1);
+
+/** Any wording of the notice that another account's messages are here. */
+const OTHER_ACCOUNT = /(another|different) Slack account/i;
+
+/** One more slackdump session, signed in as `team`/`user`, in chunk `id`. */
+const sessionSql = (id: number, team: string, user: string): string =>
+	`INSERT INTO SESSION VALUES (${String(id)}, 1, 'resume');
+	INSERT INTO CHUNK (ID, SESSION_ID, TYPE_ID, NUM_REC, FINAL, CHANNEL_ID, THREAD_ONLY) VALUES (${String(id)}, ${String(id)}, 5, 1, 1, '', 0);
+	INSERT INTO WORKSPACE (CHUNK_ID, TEAM, TEAM_ID, USER_ID, URL, DATA) VALUES (${String(id)}, 'x', '${team}', '${user}', '', '{}');`;
 
 const OWN = workspaceSql("T1", "U1");
 const C1 = chunkSql(1, "C1") + channelSql("C1", 1);
@@ -312,7 +352,7 @@ test("a channel that was cut off part-way is requested in full again", async () 
 		await h.seed(
 			h.baseArchive,
 			`${OWN + C1 + messageSql("C1", ts(3), 1, said("a"))}
-			INSERT INTO CHUNK VALUES (2, 1, 0, 100, 0, 'C2', 0);` +
+			INSERT INTO CHUNK (ID, SESSION_ID, TYPE_ID, NUM_REC, FINAL, CHANNEL_ID, THREAD_ONLY) VALUES (2, 1, 0, 100, 0, 'C2', 0);` +
 				messageSql("C2", ts(3), 2, said("b")),
 		);
 		await h.run({ listed: ["C1", "C2"] });
@@ -539,7 +579,7 @@ test("a folder holding another Slack account's download is left alone and never 
 			OWN + chunkSql(1, "C5") + messageSql("C5", ts(2), 1, said("my own"));
 		const first = await h.run({ listed: ["C5"], refreshSql });
 		assert.deepEqual(texts(first.messages), ["my own"]);
-		assert.doesNotMatch(progressTexts(first.messages), /different Slack/);
+		assert.doesNotMatch(progressTexts(first.messages), OTHER_ACCOUNT);
 		const archive = (await h.calls()).find(({ args }) => args[0] === "archive");
 		const ownDir = dirname(
 			archive?.args[(archive?.args.indexOf("-o") ?? 0) + 1] ?? "",
@@ -588,7 +628,8 @@ test("a connection that already saved another account's messages starts over and
 			["my own"],
 			"the other account's position does not hide this account's messages",
 		);
-		const notice = /delete this Slack connection .*connect Slack again/i;
+		const notice =
+			/may also hold messages from another Slack account.*Only if you know that another account.*delete this Slack connection/i;
 		assert.match(progressTexts(first.messages), notice);
 
 		const second = await h.run({
@@ -601,6 +642,137 @@ test("a connection that already saved another account's messages starts over and
 			"the notice stays until the mixed data is gone",
 		);
 		assert.deepEqual(texts(second.messages), [], "nothing is read twice");
+	});
+});
+
+test("only another sign-in that saved messages raises the mixed-account notice", async () => {
+	const own = OWN + C1 + messageSql("C1", ts(3), 1, said("my own"));
+	const position = {
+		channel_last_ts: { C1: ts(3) },
+		last_ts: ts(3),
+	};
+	for (const { expected, name, sql, state } of [
+		{
+			expected: false,
+			name: "another person signed in, but no message was downloaded",
+			sql: own + sessionSql(2, "T9", "U9"),
+			state: position,
+		},
+		{
+			expected: false,
+			name: "a sign-in row without ids",
+			sql: own + sessionSql(2, "", ""),
+			state: position,
+		},
+		{
+			expected: true,
+			name: "another account's messages, then the own account again",
+			sql:
+				own +
+				sessionSql(2, "T9", "U9") +
+				"INSERT INTO CHUNK (ID, SESSION_ID, TYPE_ID, NUM_REC, FINAL, CHANNEL_ID, THREAD_ONLY) VALUES (3, 2, 0, 1, 1, 'C1', 0);" +
+				messageSql("C1", ts(2), 3, said("other company")) +
+				sessionSql(4, "T1", "U1"),
+			state: position,
+		},
+		{
+			expected: false,
+			name: "a position of another account that never saved a message",
+			sql: own,
+			state: { account: "T9-U9", last_ts: null },
+		},
+		{
+			expected: true,
+			name: "a position another account reached with messages",
+			sql: own,
+			state: { ...position, account: "T9-U9" },
+		},
+	]) {
+		await withHarness(async (h) => {
+			await h.seed(h.baseArchive, sql);
+			const { messages } = await h.run({
+				listed: ["C1"],
+				state: { messages: { archive_dir: h.baseArchive, ...state } },
+			});
+			assert.equal(OTHER_ACCOUNT.test(progressTexts(messages)), expected, name);
+		});
+	}
+});
+
+test("one failed reaction look-up owes that message only, and the next sync asks again", async () => {
+	await withHarness(async (h) => {
+		const popular = ts(3);
+		await h.seed(
+			h.baseArchive,
+			OWN +
+				C1 +
+				messageSql("C1", ts(4), 1, said("plain")) +
+				messageSql(
+					"C1",
+					popular,
+					1,
+					said("popular", {
+						reactions: [{ count: 2, name: "wave", users: ["U1"] }],
+					}),
+				),
+		);
+		const streams = ["messages", "reactions"];
+		const failing = {
+			TEST_SLACK_REACTIONS: '{"ok":false,"error":"internal_error"}',
+		};
+		const first = await h.run({ env: failing, streams });
+		assert.deepEqual(texts(first.messages), ["plain", "popular"]);
+
+		const second = await h.run({
+			env: failing,
+			state: nextState(first.messages),
+			streams,
+		});
+		assert.deepEqual(
+			texts(second.messages),
+			["popular"],
+			"only the owed message is read again",
+		);
+
+		// Without the reactions stream the debt is kept, not forgotten.
+		const third = await h.run({ state: nextState(second.messages) });
+		assert.deepEqual(texts(third.messages), []);
+
+		const fourth = await h.run({
+			env: {
+				TEST_SLACK_REACTIONS: JSON.stringify({
+					message: {
+						reactions: [{ count: 2, name: "wave", users: ["U1", "U2"] }],
+					},
+					ok: true,
+				}),
+			},
+			state: nextState(third.messages),
+			streams,
+		});
+		assert.deepEqual(
+			records(fourth.messages, "reactions").map((r) => r.data.user_id),
+			["U1", "U2"],
+		);
+
+		const fifth = await h.run({ state: nextState(fourth.messages), streams });
+		assert.deepEqual(texts(fifth.messages), [], "nothing is owed any more");
+	});
+});
+
+test("an empty channel list from Slack is said and lowers the coverage", async () => {
+	await withHarness(async (h) => {
+		await h.seed(
+			h.baseArchive,
+			OWN + C1 + messageSql("C1", ts(3), 1, said("a")),
+		);
+		const empty = await h.run({ listed: [] });
+		assert.match(progressTexts(empty.messages), /empty list of your channels/);
+		assert.deepEqual(messageCoverage(empty.messages), [2, 1]);
+
+		const listed = await h.run({ state: nextState(empty.messages) });
+		assert.doesNotMatch(progressTexts(listed.messages), /empty list/);
+		assert.deepEqual(messageCoverage(listed.messages), [0, 0]);
 	});
 });
 
@@ -632,7 +804,7 @@ test("channels that could not be collected are reported without losing the posit
 		await h.seed(
 			h.baseArchive,
 			`${OWN + C1 + messageSql("C1", ts(3), 1, said("a"))}
-			INSERT INTO CHUNK VALUES (2, 1, 0, 100, 0, 'C2', 0);` +
+			INSERT INTO CHUNK (ID, SESSION_ID, TYPE_ID, NUM_REC, FINAL, CHANNEL_ID, THREAD_ONLY) VALUES (2, 1, 0, 100, 0, 'C2', 0);` +
 				channelSql("C2", 2) +
 				channelSql("C3", 2) +
 				`INSERT INTO CHANNEL VALUES ('C4', 2, 'C4', '{"is_channel":true,"is_member":false}');`,
@@ -648,11 +820,8 @@ test("channels that could not be collected are reported without losing the posit
 		assert.match(said1, /1 channel has not been downloaded yet/);
 		assert.match(said1, /1 channel is only partly downloaded/);
 		assert.match(said1, /1 public channel you are not a member of/);
-		const coverage = first.messages.find(
-			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "messages",
-		) as { considered?: number; covered?: number } | undefined;
 		assert.deepEqual(
-			[coverage?.considered, coverage?.covered],
+			messageCoverage(first.messages),
 			[4, 1],
 			"C2, C3 and C9 count as missing; C4 is left out by a setting",
 		);
@@ -698,5 +867,192 @@ test("a separate archive for a missed channel does not bring back old messages o
 		assert.ok(sent.includes("new text"));
 		assert.ok(!sent.includes("old text"));
 		assert.ok(!sent.includes("before the deletion"));
+	});
+});
+
+test("the saved position never sends the update to an archive this sync does not read", async () => {
+	await withHarness(async (h) => {
+		const own = messageSql("C1", ts(3), 1, said("my own"));
+		await h.seed(h.baseArchive, OWN + C1 + own);
+		// Another sign-in used this folder once, so this account gets its own.
+		await h.seed(
+			join(h.workspaceDir, "archive-scoped", "other"),
+			workspaceSql("T9", "U9") + C1,
+		);
+		const { messages } = await h.run({
+			refreshSql: OWN + C1 + own,
+			state: {
+				messages: {
+					archive_dir: h.baseArchive,
+					channel_last_ts: { C1: ts(3) },
+					last_ts: ts(3),
+				},
+			},
+		});
+		const position = nextState(messages).messages as { archive_dir: string };
+		const read = position.archive_dir;
+		assert.notEqual(read, h.baseArchive);
+		const updated = (await h.calls()).find(({ args }) =>
+			["archive", "resume"].includes(String(args[0])),
+		);
+		assert.ok(updated?.args.includes(read));
+	});
+});
+
+test("a missed channel in two separate archives is read from the one downloaded last", async () => {
+	await withHarness(async (h) => {
+		const edited = ts(5);
+		await h.seed(
+			h.baseArchive,
+			OWN + C1 + messageSql("C1", ts(6), 1, said("main")),
+		);
+		const missed = (text: string, at: number): string =>
+			OWN +
+			chunkSql(1, "C2") +
+			channelSql("C2", 1) +
+			messageSql("C2", edited, 1, said(text)) +
+			`UPDATE CHUNK SET UNIX_TS = ${String(at)};`;
+		const older = join(h.workspaceDir, "archive-scoped", "a-older");
+		await h.seed(
+			older,
+			`${missed("old text", NOW_S - 9000)}
+			INSERT INTO CHUNK (ID, SESSION_ID, TYPE_ID, NUM_REC, FINAL, CHANNEL_ID) VALUES (90, 1, 1, 0, 1, 'C2');` +
+				chunkSql(91, "C3") +
+				channelSql("C3", 91),
+		);
+		await h.seed(
+			join(h.workspaceDir, "archive-scoped", "b-newer"),
+			missed("new text", NOW_S - 60),
+		);
+		const env = { PDPP_SLACK_SKIP_SLACKDUMP: "1" };
+		const first = await h.run({
+			env,
+			state: { messages: { observed_channel_ids: ["C1", "C2", "C3"] } },
+		});
+		assert.deepEqual(texts(first.messages), ["main", "new text"]);
+		const second = await h.run({ env, state: nextState(first.messages) });
+		assert.deepEqual(texts(second.messages), [], "nothing is read twice");
+	});
+});
+
+test("a sync of chosen channels sends each message once", async () => {
+	await withHarness(async (h) => {
+		const options = { listed: ["C1"], resources: ["C1"] };
+		const first = await h.run({
+			...options,
+			refreshSql: OWN + C1 + messageSql("C1", ts(3), 1, said("a")),
+			// Reached in the main archive; says nothing about this one.
+			state: { messages: { channel_last_ts: { C1: ts(1) }, last_ts: ts(1) } },
+		});
+		assert.deepEqual(texts(first.messages), ["a"]);
+		const second = await h.run({
+			...options,
+			refreshSql: chunkSql(2, "C1") + messageSql("C1", ts(2), 2, said("b")),
+			state: nextState(first.messages),
+		});
+		assert.deepEqual(texts(second.messages), ["b"]);
+	});
+});
+
+test("a listed channel slackdump could not download is said, counted and kept as one stored gap", async () => {
+	await withHarness(async (h) => {
+		await h.seed(
+			h.baseArchive,
+			OWN + C1 + messageSql("C1", ts(3), 1, said("a")),
+		);
+		const listed = ["C1", "C2"];
+		const first = await h.run({ listed });
+		assert.match(
+			progressTexts(first.messages),
+			/1 channel has not been downloaded yet/,
+		);
+		assert.deepEqual(messageCoverage(first.messages), [2, 1]);
+		assert.deepEqual(gapMessages(first.messages), ["DETAIL_GAP messages C2"]);
+
+		// The server sets a gap aside for good after a few repeats.
+		const second = await h.run({
+			detailGaps: [pendingGap("C2")],
+			listed,
+			state: nextState(first.messages),
+		});
+		assert.deepEqual(gapMessages(second.messages), []);
+		assert.deepEqual(messageCoverage(second.messages), [1, 0]);
+
+		const third = await h.run({
+			detailGaps: [pendingGap("C2")],
+			listed,
+			refreshSql:
+				chunkSql(5, "C2") +
+				channelSql("C2", 5) +
+				messageSql("C2", ts(9), 5, said("here at last")),
+			state: nextState(second.messages),
+		});
+		assert.deepEqual(texts(third.messages), ["here at last"]);
+		assert.deepEqual(gapMessages(third.messages), [
+			"DETAIL_GAP_RECOVERED messages C2",
+		]);
+		const types = third.messages.map((m) => m.type);
+		assert.ok(
+			types.lastIndexOf("RECORD") < types.indexOf("DETAIL_GAP_RECOVERED"),
+			"closed after the channel's messages",
+		);
+	});
+});
+
+test("missing channels are stored as channels when the channel list is synced too", async () => {
+	await withHarness(async (h) => {
+		await h.seed(
+			h.baseArchive,
+			OWN + C1 + messageSql("C1", ts(3), 1, said("a")),
+		);
+		const { messages } = await h.run({
+			listed: ["C1", "C2"],
+			streams: ["channels", "messages"],
+		});
+		assert.deepEqual(gapMessages(messages), ["DETAIL_GAP channels C2"]);
+	});
+});
+
+test("a separate archive that stopped part-way counts as unfinished", async () => {
+	await withHarness(async (h) => {
+		await h.seed(
+			h.baseArchive,
+			OWN + C1 + messageSql("C1", ts(6), 1, said("main")),
+		);
+		await h.seed(
+			join(h.workspaceDir, "archive-scoped", "missed"),
+			OWN +
+				chunkSql(1, "C2") +
+				"UPDATE CHUNK SET FINAL = 0;" +
+				channelSql("C2", 1) +
+				messageSql("C2", ts(5), 1, said("half")),
+		);
+		const { messages } = await h.run({
+			env: { PDPP_SLACK_SKIP_SLACKDUMP: "1" },
+			state: { messages: { observed_channel_ids: ["C1", "C2"] } },
+		});
+		assert.match(
+			progressTexts(messages),
+			/1 channel is only partly downloaded/,
+		);
+		assert.deepEqual(messageCoverage(messages), [3, 2]);
+		assert.deepEqual(gapMessages(messages), ["DETAIL_GAP messages C2"]);
+	});
+});
+
+test("an unfinished channel Slack no longer lists is said without promising another try", async () => {
+	await withHarness(async (h) => {
+		await h.seed(
+			h.baseArchive,
+			`${OWN + C1 + messageSql("C1", ts(3), 1, said("a"))}
+			INSERT INTO CHUNK (ID, SESSION_ID, TYPE_ID, NUM_REC, FINAL, CHANNEL_ID) VALUES (2, 1, 0, 100, 0, 'C2');` +
+				channelSql("C2", 2),
+		);
+		const { messages } = await h.run({ listed: ["C1"] });
+		const spoken = progressTexts(messages);
+		assert.match(spoken, /no longer lists 1 channel/);
+		assert.doesNotMatch(spoken, /The next sync tries again/);
+		assert.deepEqual(messageCoverage(messages), [1, 1]);
+		assert.deepEqual(gapMessages(messages), []);
 	});
 });

@@ -109,6 +109,7 @@ function emitStateFor(
 		fingerprintCursors: deps.fingerprintCursors,
 		observedChannelIds: [],
 		otherAccountData: false,
+		owedReactions: new Set(),
 		readChunkIds: {},
 		requested: requested(stream),
 		scopedArchiveResumedAt: {},
