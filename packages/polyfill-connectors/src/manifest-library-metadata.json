@@ -425,17 +425,6 @@
 		}
 	},
 	{
-		"file": "groupme.json",
-		"manifest": {
-			"connector_key": "groupme",
-			"reason_display_messages": {
-				"group_message_count_unanchored": "GroupMe didn't report a message count for some groups, so we can't confirm their history is complete",
-				"provider_reports_more_messages_than_walked": "GroupMe reports more messages than we collected, so some group history may be missing",
-				"history_ended_before_provider_count": "Some older group conversations stop partway because GroupMe will not hand back its oldest messages, and everything collected is saved"
-			}
-		}
-	},
-	{
 		"file": "heb.json",
 		"manifest": {
 			"connector_key": "heb",

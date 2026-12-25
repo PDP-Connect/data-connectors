@@ -1721,7 +1721,7 @@ test("a stored picture message whose saved picture is not known is left as it is
 		const run = await syncOnce({
 			group_messages: {
 				cursors: { "group-1": "m-1" },
-				fingerprints: {},
+				fingerprints: { "m-0": "as sent before", "m-1": "as sent before" },
 				read_since: null,
 			},
 		});
@@ -1824,7 +1824,7 @@ test("the re-read stays inside a requested start date", async () => {
 			{
 				group_messages: {
 					cursors: { "group-1": "m-1" },
-					fingerprints: {},
+					fingerprints: { "m-0": "as sent before", "m-1": "as sent before" },
 					read_since: null,
 				},
 			},
