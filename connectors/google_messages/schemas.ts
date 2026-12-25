@@ -48,8 +48,8 @@
  *   `mime_type`/`reactions_json`/`reply_to_id` are Go `*string`
  *   (pointer, `omitempty`) — genuinely absent, not merely empty, on some
  *   rows. This connector emits ONLY id, chat_id, chat_name, sender_id,
- *   body, sent_at, direction — no reactions, media, reply-threading, or
- *   RCS-vs-SMS transport distinction (`source_platform` exists on the
+ *   body, has_media, mime_type, sent_at, direction — no reactions, media
+ *   files, reply-threading, or RCS-vs-SMS transport distinction (`source_platform` exists on the
  *   struct but is not surfaced as a typed field; no claim about its
  *   meaning/values was independently verified).
  */
@@ -81,6 +81,8 @@ export const messagesSchema = z.object({
 	chat_name: pdppSafeText.max(512).nullable(),
 	sender_id: pdppSafeText.max(512).nullable(),
 	body: pdppSafeText.max(200_000),
+	has_media: z.boolean(),
+	mime_type: z.string().nullable(),
 	sent_at: isoDateTimeSchema,
 	direction: z.string().regex(DIRECTION_RE),
 });
