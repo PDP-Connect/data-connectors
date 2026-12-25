@@ -319,6 +319,13 @@ export function applyIcsProperty(event: IcsEvent, line: IcsLine): void {
 		case "RRULE":
 			event.rrule = line.value;
 			return;
+		case "SEQUENCE":
+			if (/^\d+$/.test(line.value)) event.sequence = Number(line.value);
+			return;
+		case "LAST-MODIFIED":
+			if (ICAL_DATETIME_UTC_RE.test(line.value))
+				event.last_modified = line.value;
+			return;
 		default:
 			return;
 	}

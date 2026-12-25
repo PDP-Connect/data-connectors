@@ -15,7 +15,7 @@
  * RDATE, RECURRENCE-ID, STATUS.
  */
 
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -75,9 +75,11 @@ async function loadLocalSources(
 	let incomplete = false;
 	for (const file of files) {
 		try {
+			const path = join(dir, file);
 			sources.push({
+				modified: (await stat(path)).mtimeMs,
 				name: file.replace(ICS_EXT_RE, ""),
-				text: await readFile(join(dir, file), "utf8"),
+				text: await readFile(path, "utf8"),
 			});
 		} catch {
 			incomplete = true;
@@ -105,7 +107,7 @@ async function loadSubscriptionSources(
 	for (const url of urls) {
 		try {
 			const text = await fetchIcs(url);
-			sources.push({ name: new URL(url).hostname, text });
+			sources.push({ modified: null, name: new URL(url).hostname, text });
 		} catch {
 			incomplete = true;
 			await emit({
@@ -130,8 +132,8 @@ function readSubscriptionUrls(): string[] {
 /** One file or subscription, with the calendar that it belongs to. */
 interface CalendarSource {
 	calendar: string;
-	/** The number a browser gave a repeated download; 0 for the first one. */
-	copy: number;
+	/** When the file was written; null for a subscription. */
+	modified: number | null;
 	name: string;
 	parsed: ParsedCalendar;
 }
@@ -146,13 +148,15 @@ function assignCalendars(
 	sources: readonly IcsSource[],
 	calendars: Record<string, string>,
 ): CalendarSource[] {
-	return sources
-		.map((source) => ({
-			name: source.name,
-			copy: Number(COPY_NUMBER_RE.exec(source.name)?.[1] ?? 0),
-			parsed: parseIcsWithStatus(source.text, source.name),
+	const copyNumber = ({ name }: IcsSource): number =>
+		Number(COPY_NUMBER_RE.exec(name)?.[1] ?? 0);
+	return [...sources]
+		.sort((a, b) => copyNumber(a) - copyNumber(b))
+		.map(({ modified, name, text }) => ({
+			modified,
+			name,
+			parsed: parseIcsWithStatus(text, name),
 		}))
-		.sort((a, b) => a.copy - b.copy)
 		.map((source) => {
 			if (source.parsed.title === null)
 				return { ...source, calendar: source.name };
@@ -170,29 +174,63 @@ interface PlacedEvent {
 	slot: string;
 }
 
+/**
+ * True when `a` holds an older revision of an event than `b`. The event's own
+ * revision decides; when both files hold the same one, or do not say, the file
+ * that was written last is newer. The number in a file name says nothing: a
+ * browser uses a free name again.
+ */
+function isOlderDownload(
+	a: CalendarSource,
+	b: CalendarSource,
+	uid: string | undefined,
+): boolean {
+	const [ours, theirs] = [a, b].map(({ parsed }) =>
+		parsed.events.find((event) => event.uid === uid && !event.recurrence),
+	);
+	for (const key of ["sequence", "last_modified"] as const) {
+		const [mine, other] = [ours?.[key], theirs?.[key]];
+		if (mine !== undefined && other !== undefined && mine !== other)
+			return mine < other;
+	}
+	return (a.modified ?? 0) < (b.modified ?? 0);
+}
+
 /** The events of every source. The newest download of a calendar decides about
  *  an event; an older download adds only the events that the newest lacks. */
 function placeEvents(sources: readonly CalendarSource[]): {
 	events: PlacedEvent[];
+	/** Older copies of an event that a newer download also has. */
+	outdated: PlacedEvent[];
 	unreadable: number;
 } {
 	const events: PlacedEvent[] = [];
+	const outdated: PlacedEvent[] = [];
 	let unreadable = 0;
-	const newestCopy = new Map<string, number>();
-	for (const { calendar, copy, parsed } of sources) {
-		for (const { uid } of parsed.events)
-			newestCopy.set(JSON.stringify([calendar, uid]), copy);
+	const newest = new Map<string, CalendarSource>();
+	for (const source of sources) {
+		// Subscriptions share a calendar name by host, not by calendar.
+		if (source.modified === null) continue;
+		for (const uid of new Set(source.parsed.events.map((event) => event.uid))) {
+			const key = JSON.stringify([source.calendar, uid]);
+			const other = newest.get(key);
+			if (!(other && isOlderDownload(source, other, uid)))
+				newest.set(key, source);
+		}
 	}
-	for (const { calendar, copy, name, parsed } of sources) {
+	for (const source of sources) {
+		const { calendar, name, parsed } = source;
+		const older: PlacedEvent[] = [];
 		for (const event of parsed.events) {
 			const record = buildEventRecord(event, calendar, parsed.zones);
 			if (!record) {
 				unreadable += 1;
 				continue;
 			}
-			if (newestCopy.get(JSON.stringify([calendar, event.uid])) !== copy)
-				continue;
-			events.push({
+			const isOutdated =
+				source.modified !== null &&
+				newest.get(JSON.stringify([calendar, event.uid])) !== source;
+			(isOutdated ? older : events).push({
 				record,
 				formerId: hashId(`${name}|${event.last_uid}|${event.start}`),
 				slot: hashId(
@@ -200,24 +238,22 @@ function placeEvents(sources: readonly CalendarSource[]): {
 				),
 			});
 		}
+		const shared = sharedSlots(older);
+		outdated.push(...older.filter(({ slot }) => !shared.has(slot)));
 	}
-	return { events, unreadable };
+	return { events, outdated, unreadable };
 }
 
-/** Where each event is now. A UID that a calendar gives to several events does
- *  not identify one of them, so such events have no place. */
-function placesOf(
-	events: readonly PlacedEvent[],
-): Map<string, [id: string, start: string]> {
-	const places = new Map<string, [id: string, start: string]>();
+/** The slots that a calendar gives to several events. Such a UID does not
+ *  identify one of them. */
+function sharedSlots(events: readonly PlacedEvent[]): ReadonlySet<string> {
+	const ids = new Map<string, string>();
 	const shared = new Set<string>();
 	for (const { record, slot } of events) {
-		const place = places.get(slot);
-		if (place && place[0] !== record.id) shared.add(slot);
-		places.set(slot, [record.id, record.start]);
+		if ((ids.get(slot) ?? record.id) !== record.id) shared.add(slot);
+		ids.set(slot, record.id);
 	}
-	for (const slot of shared) places.delete(slot);
-	return places;
+	return shared;
 }
 
 export function isIcalTombstone(
@@ -232,7 +268,14 @@ runConnector({
 	retryablePattern: RETRYABLE_FETCH_RE,
 	validateRecord,
 	isTombstone: isIcalTombstone,
-	async collect({ state, emit, emitRecord, progress, requested }) {
+	async collect({
+		state,
+		emit,
+		emitRecord,
+		isRecordSelected,
+		progress,
+		requested,
+	}) {
 		const dir =
 			process.env.ICAL_IMPORT_DIR || join(homedir(), ".pdpp/imports/ical");
 		const subscriptionUrls = readSubscriptionUrls();
@@ -259,12 +302,32 @@ runConnector({
 			...assignCalendars(localSources.sources, calendars),
 			...remoteSources.sources.map((source) => ({
 				name: source.name,
+				modified: null,
 				calendar: source.name,
-				copy: 0,
 				parsed: parseIcsWithStatus(source.text, source.name),
 			})),
 		];
-		const { events, unreadable } = placeEvents(sources);
+		const { events, outdated, unreadable } = placeEvents(sources);
+
+		// The id contains the start, but an event that moves keeps the id under
+		// which it is stored. Its record then changes in place, also in a run that
+		// cannot save its position. An event that is only missing stays: a file or
+		// feed may hold just a part of the calendar.
+		const shared = sharedSlots(events);
+		const placed = { ...position?.placed };
+		const replaced = new Map<string, string>();
+		for (const { record, slot } of events) {
+			const before = placed[slot];
+			if (shared.has(slot)) {
+				delete placed[slot];
+				continue;
+			}
+			if (before) record.id = before[0];
+			// It moved out of the date limit, so its old time cannot be corrected.
+			if (before && isRecordSelected?.("events", { ...record }) === false)
+				replaced.set(...before);
+			placed[slot] = [record.id, record.start];
+		}
 
 		// Re-read the entire input so a later-added older event is not skipped.
 		let latest = position?.latest_start;
@@ -273,24 +336,15 @@ runConnector({
 			await emitRecord("events", { ...record });
 		}
 
-		// An event that moved has a new id, so its record at the old time goes.
-		// An event that is only missing stays: a file or feed may hold just a part
-		// of the calendar.
-		const current = new Set(events.map(({ record }) => record.id));
-		const places = placesOf(events);
-		const replaced = new Map<string, string>();
-		for (const [slot, [id]] of places) {
-			const before = position?.placed?.[slot];
-			if (before && before[0] !== id) replaced.set(before[0], before[1]);
-		}
+		// Earlier versions stored an event of every download, some under a wrong
+		// id. Those records go once their event has its one place.
 		if (!position?.placed) {
-			for (const { formerId, record } of events)
-				replaced.set(formerId, record.start);
+			const current = new Set(events.map(({ record }) => record.id));
+			for (const { formerId, record } of [...events, ...outdated])
+				if (!current.has(formerId)) replaced.set(formerId, record.start);
 		}
-		for (const [id, start] of replaced) {
-			if (!current.has(id))
-				await emitRecord("events", { id, start, replaced: true });
-		}
+		for (const [id, start] of replaced)
+			await emitRecord("events", { id, start, replaced: true });
 
 		const malformedEvents = sources.some(({ parsed }) => parsed.incomplete);
 		if (malformedEvents) {
@@ -303,35 +357,27 @@ runConnector({
 					"A calendar source had unreadable events. Export or download it again, then retry sync.",
 			});
 		}
+		// Not a SKIP_RESULT: DataConnect saves no position for a stream that sent
+		// one. These events can stay as they are for ever, and without a position
+		// each move of another event would leave a copy at its old time.
 		if (unreadable > 0) {
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "events",
-				reason: "invalid_record",
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
-				message: `Skipped ${unreadable} unreadable calendar event(s) with no UID or usable start time.`,
-			});
+			await progress(
+				`Left out ${unreadable} calendar event(s) with no UID or usable start time.`,
+				{ stream: "events" },
+			);
 		}
 		// A date limit compares instants, so it leaves out a time without a zone.
 		const zoneless = requested.get("events")?.time_range
 			? events.filter(({ record }) => isLocalTime(record.start)).length
 			: 0;
 		if (zoneless > 0) {
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "events",
-				reason: "time_zone_unknown",
-				message: `Left out ${zoneless} calendar event(s): their time zone is not known, so they cannot be compared with the date limit.`,
-			});
+			await progress(
+				`Left out ${zoneless} calendar event(s): their time zone is not known, so they cannot be compared with the date limit.`,
+				{ stream: "events" },
+			);
 		}
 
-		if (incomplete || malformedEvents || unreadable > 0) return;
-		const placed = { ...position?.placed };
-		for (const { slot } of events) {
-			const place = places.get(slot);
-			if (place) placed[slot] = place;
-			else delete placed[slot];
-		}
+		if (incomplete || malformedEvents) return;
 		await emit({
 			type: "STATE",
 			stream: "events",

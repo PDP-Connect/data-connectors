@@ -27,6 +27,8 @@ export interface IcsEvent {
 	end?: string | null;
 	end_tzid?: string | null;
 	excluded_dates?: IcsTime[];
+	/** LAST-MODIFIED, as written: UTC in a form that sorts by time. */
+	last_modified?: string;
 	/** The last UID line, a reminder's included: older versions used it. */
 	last_uid?: string;
 	location?: string;
@@ -34,6 +36,8 @@ export interface IcsEvent {
 	/** The occurrence of a series that this event replaces. */
 	recurrence?: IcsTime | null;
 	rrule?: string;
+	/** SEQUENCE: grows when the organizer changes the event. */
+	sequence?: number;
 	start?: string | null;
 	start_tzid?: string | null;
 	status?: string;
@@ -42,6 +46,8 @@ export interface IcsEvent {
 }
 
 export interface IcsSource {
+	/** When the file was written; null for a subscription. */
+	modified: number | null;
 	name: string;
 	text: string;
 }
