@@ -145,7 +145,9 @@ test("a large synthetic WhatsApp .txt export (well past the old 1 GiB cap) parse
 				scope: { streams: [{ name: "chats" }, { name: "messages" }] },
 				type: "START",
 			},
-			timeoutMs: 60_000,
+			// This proves bounded memory, not speed: 26 to over 60 s on a shared
+			// GitHub runner. The limit only ends a run that hangs.
+			timeoutMs: 180_000,
 		});
 
 		assert.ok(
