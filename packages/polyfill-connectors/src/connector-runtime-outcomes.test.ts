@@ -99,20 +99,17 @@ for (const [host, start] of [
 	["an older server", { detail_gaps: [] }],
 	["server 2.6", { detail_gaps: [], protocol_capabilities: [] }],
 ] as const) {
-	test(`a refused row stays today's plain skip on ${host}`, async () => {
+	test(`a refused row is a plain skip without the row on ${host}`, async () => {
 		const { emit, messages } = emitter(refuse, start);
-		const data = { id: "1", size: "big" };
-		await emit("events", data);
+		await emit("events", { id: "1", size: "big" });
 		assert.deepEqual(messages, [
 			{
 				type: "SKIP_RESULT",
 				stream: "events",
 				reason: "shape_check_failed",
-				message: "1: size: expected number",
+				message: "size: expected number",
 				diagnostics: {
-					id: "1",
 					issues: [{ path: "size", message: "expected number" }],
-					record: data,
 				},
 			},
 		]);
