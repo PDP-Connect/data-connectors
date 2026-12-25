@@ -4114,6 +4114,29 @@ test("scrapeTargetingCategories completes the live View all screen: the earlier 
 	});
 });
 
+test("scrapeTargetingCategories completes when the earlier screen stays visible for a moment after View all", async () => {
+	const row = (name: string): string => `<div role="listitem"><span>${name}</span><button>Remove</button></div>`;
+	const result = await withAccountsCenterPage(
+		htmlPage(
+			categoriesControl(`
+				${insertDialog(`<div role="dialog"><div id="first-screen" role="list">${row("Category A")}</div><button id="dialog-view-all">View all</button></div>`)}
+				document.querySelector('#dialog-view-all').addEventListener('click', () => {
+					document.querySelector('[role="dialog"]').insertAdjacentHTML('beforeend', '<div role="list">${row("Category A")}${row("Category B")}</div><div role="list"><div role="listitem"><div role="button">Removed categories</div></div></div>');
+					setTimeout(() => {
+						document.querySelector('#first-screen').style.display = 'none';
+						document.querySelector('#dialog-view-all').style.display = 'none';
+					}, 400);
+				});`),
+		),
+		// The page ends the overlap on its own timer, so this needs real time.
+		(page) => scrapeTargetingCategories(page),
+	);
+	assert.deepEqual(result, {
+		items: [{ description: null, name: "Category A" }, { description: null, name: "Category B" }],
+		reached: true, step: null, surface: "targeting_categories",
+	});
+});
+
 test("scrapeTargetingCategories withholds completion when the hidden earlier View all screen holds a category the new screen does not show", async () => {
 	const result = await withAccountsCenterPage(
 		htmlPage(

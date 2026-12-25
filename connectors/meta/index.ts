@@ -2339,6 +2339,9 @@ function inspectDialogExpansion(args: {
   .filter(control => normalize(control.textContent ?? "").toLowerCase() === args.label.toLowerCase());
  const shown = controls.find(visible) as HTMLElement | undefined;
  const rows: AdsTraversalRow[] = [];
+ // Rows of the lists that were there at the first sample, and of the newer ones.
+ const firstScreen: string[] = [];
+ const newerLists: string[] = [];
  const uiOnly = args.uiOnlyPatternSource ? new RegExp(args.uiOnlyPatternSource, "i") : null;
  const hiddenRows: Element[] = [];
  let unreadable = false;
@@ -2379,6 +2382,8 @@ function inspectDialogExpansion(args: {
    unreadable = true; continue;
   }
   rows.push({name, description});
+  const list = row.closest('[role="list"]');
+  (list && state.initialRowCounts.has(list) ? firstScreen : newerLists).push(JSON.stringify({name, description}));
  }
  // Capture evidence before any click can mutate or reuse these nodes. Never
  // discharge prior evidence by node identity, visibility, or freshly changed text.
@@ -2407,7 +2412,13 @@ function inspectDialogExpansion(args: {
  unreadable ||= state.unresolvedRows.length > 0;
  const keys = rows.map(row => JSON.stringify(row));
  const retained = state.rows.every(row => keys.includes(JSON.stringify(row)));
- if (!retained || new Set(rows.map(row => row.name)).size !== rows.length) state.failed = true;
+ // "View all" can show the first screen and the full list together for a moment.
+ // That is unsettled, not wrong, only while the newer lists repeat every first
+ // row exactly. If it lasts, the dialog never settles and is not proven.
+ const [distinct] = [(values: string[]) => new Set(values.map(value => (JSON.parse(value) as AdsTraversalRow).name)).size === values.length] as const;
+ const overlapping = args.label === "View all" && firstScreen.length > 0 &&
+  distinct(firstScreen) && distinct(newerLists) && firstScreen.every(row => newerLists.includes(row));
+ if (!retained || (!overlapping && new Set(rows.map(row => row.name)).size !== rows.length)) state.failed = true;
  // Keep every readable record even if a later sample loses it or shows an error.
  for (const row of rows) {
   if (!state.rows.some(previous => JSON.stringify(previous) === JSON.stringify(row))) state.rows.push(row);
@@ -2417,7 +2428,7 @@ function inspectDialogExpansion(args: {
   Array.from(dialog.querySelectorAll('[role="alert"]')).some(visible) ||
   /\b(?:could not be loaded|try again|temporarily unavailable|something went wrong|error loading)\b/i.test(text);
  if (error) state.failed = true;
- const loading = dialog.matches('[aria-busy="true"]') ||
+ const loading = overlapping || dialog.matches('[aria-busy="true"]') ||
   Array.from(dialog.querySelectorAll('[aria-busy="true"], [role="progressbar"]')).some(visible) ||
   /\b(?:loading|please wait)\b/i.test(text);
  // A busy dialog is transient: it blocks acceptance until idle but is not a
@@ -2426,7 +2437,7 @@ function inspectDialogExpansion(args: {
  // Snapshot before dispatch: a synchronous handler must not move the baseline.
  const snapshot = {clicked: false, visible: Boolean(shown), failed, loading, coversDialog, rows: rows.slice()};
  if (state.failed) snapshot.rows = state.rows.slice();
- if (args.click && shown && !state.failed) {
+ if (args.click && shown && !state.failed && !overlapping) {
   shown.click();
   snapshot.clicked = true;
  }
