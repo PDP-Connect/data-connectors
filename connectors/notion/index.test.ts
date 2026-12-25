@@ -121,6 +121,18 @@ globalThis.fetch = async (input, init) => {
   if (mode === "provider_failure") {
     return new Response(JSON.stringify({ message: "bounded mock provider failure" }), { status: 503 });
   }
+  if (String(input).includes("/databases/")) {
+    return new Response(JSON.stringify({
+      id: ${JSON.stringify(DATABASE_ID)},
+      object: "database",
+      parent: { type: "workspace", workspace: true },
+      title: [{ plain_text: "Bounded database" }],
+      url: "https://www.notion.so/${DATABASE_ID}",
+      in_trash: false,
+      created_time: "2026-08-10T00:00:00.000Z",
+      last_edited_time: "2026-08-10T01:00:00.000Z"
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }
   const body = JSON.parse(init?.body ?? "{}");
   const object = body.filter?.value;
   const isPage = object === "page";
@@ -177,9 +189,10 @@ globalThis.fetch = async (input, init) => {
         ]
       : [
           {
-            id: ${JSON.stringify(DATABASE_ID)},
-            object: "database",
-            parent: { type: "workspace", workspace: true },
+            id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            object: "data_source",
+            parent: { type: "database_id", database_id: ${JSON.stringify(DATABASE_ID)} },
+            database_parent: { type: "workspace", workspace: true },
             title: [{ plain_text: "Bounded database" }],
             properties: { Name: { type: "title" } },
             url: "https://www.notion.so/${DATABASE_ID}",

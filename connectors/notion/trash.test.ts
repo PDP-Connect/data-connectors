@@ -53,20 +53,35 @@ async function sync(
 		wrapper,
 		`
 const items = ${JSON.stringify(items)};
-const reply = (results) => new Response(
-  JSON.stringify({ has_more: false, next_cursor: null, results }),
+const reply = (results) => answer({ has_more: false, next_cursor: null, results });
+const answer = (body) => new Response(JSON.stringify(body),
   { status: 200, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (input, init) => {
   if (String(input).includes("/blocks/")) return reply([]);
+  if (String(input).includes("/databases/")) {
+    const { id, last_edited_time } = items.find((i) => String(input).endsWith(i.id));
+    return answer({
+      id, last_edited_time, object: "database", in_trash: false, title: [],
+      parent: { type: "workspace", workspace: true },
+      url: "https://www.notion.so/" + id,
+      created_time: "2026-08-12T00:00:00.000Z",
+    });
+  }
   const filter = JSON.parse(init.body).filter;
   return reply(items
-    .filter((i) => i.kind === filter.value && (i.in_trash === true) === (filter.in_trash === true))
+    .filter((i) => (i.kind === "page" ? "page" : "data_source") === filter.value && (i.in_trash === true) === (filter.in_trash === true))
     .map(({ kind, in_trash = false, ...i }) => ({
       ...i,
-      object: kind,
+      ...(kind === "page"
+        ? { object: "page", parent: { type: "workspace", workspace: true } }
+        : {
+            object: "data_source",
+            id: i.id.replace(/^......../, "dddddddd"),
+            parent: { type: "database_id", database_id: i.id },
+            database_parent: { type: "workspace", workspace: true },
+          }),
       in_trash,
       archived: in_trash,
-      parent: { type: "workspace", workspace: true },
       properties: {},
       title: [],
       url: "https://www.notion.so/" + i.id,
