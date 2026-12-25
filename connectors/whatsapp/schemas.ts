@@ -20,10 +20,13 @@
  *   - `id` (chat) is a 16-hex sha256 slice of the sorted participant set plus
  *     the earliest message's sent_at — stable across re-exports with a
  *     different filename. Message `id` is `${chatId}:${contentHash}`, a
- *     16-hex sha256 slice of author+sent_at+content — stable across
- *     reordering or prepended history in a re-export, unlike an array index.
+ *     16-hex sha256 slice of author+date+content as version 0.2.40 read them
+ *     (parsers.ts, MessageName) — stable across reordering or prepended
+ *     history in a re-export, unlike an array index, and across every later
+ *     correction of the author or the date.
  *   - `title`, `author`, `content` are free-form human text → pdppSafeText.
- *     `author` is a trimmed regex capture and can be empty string; `content`
+ *     `author` is a trimmed regex capture and can be empty string, or null
+ *     for a line WhatsApp wrote itself ("Bob added Carl"); `content`
  *     can be empty (e.g. an attachment-only line) — pdppSafeText permits "".
  *   - `sent_at` is always an ISO string, and always a real parsed export
  *     timestamp — a line whose date won't parse folds into the preceding
@@ -78,7 +81,7 @@ export const chatsSchema = z.object({
 export const messagesSchema = z.object({
 	id: z.string().regex(MESSAGE_ID_RE, "message id must be <chatId>:<index>"),
 	chat_id: chatIdSchema,
-	author: pdppSafeText.max(200),
+	author: pdppSafeText.max(200).nullable(),
 	content: pdppSafeText.max(10_000_000),
 	has_attachment: z.boolean(),
 	sent_at: isoDatetimeSchema,

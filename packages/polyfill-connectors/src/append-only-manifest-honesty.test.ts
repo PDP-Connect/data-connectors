@@ -8,10 +8,7 @@ import test from "node:test";
 import { connectorsDir, manifestPath } from "./connector-paths.ts";
 
 /** The streams whose records never change once collected, each with the reason. A server refuses a changed copy of these. */
-const IMMUTABLE_EVENTS: Record<string, string> = {
-	"whatsapp/messages":
-		"the ID covers every field, so an edit gives a new record",
-};
+const IMMUTABLE_EVENTS: Record<string, string> = {};
 
 interface Manifest {
 	streams?: { name: string; semantics?: string }[];

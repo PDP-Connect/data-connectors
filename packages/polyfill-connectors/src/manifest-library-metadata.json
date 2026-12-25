@@ -954,10 +954,12 @@
 		"manifest": {
 			"connector_key": "whatsapp",
 			"reason_display_messages": {
+				"date_order_unknown": "We could not tell day from month in that WhatsApp export, so we did not import it. Export that chat again once it has a message from the 13th of a month or later",
 				"empty_export": "That WhatsApp export did not contain any messages to import",
 				"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
 				"media_exceeds_bounded_read_policy": "Some media files in that WhatsApp export were too large to safely import",
 				"no_exports_found": "We couldn't find any exports yet",
+				"several_chats_in_export": "That WhatsApp ZIP holds more than one chat, so we did not import it. Import one chat per ZIP",
 				"unsupported_export": "We could not read that WhatsApp export format yet"
 			}
 		}

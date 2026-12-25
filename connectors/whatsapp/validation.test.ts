@@ -3,63 +3,15 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { makeStoredZip } from "./test-support.ts";
 import { validateWhatsAppChatExportArtifact } from "./validation.ts";
 
 process.env.TZ = "America/Chicago";
 
-const VALID_EXPORT = `[6/5/24, 9:15:22 AM] Alice: Hello
-[6/5/24, 9:16:00 AM] Bob: <Media omitted>
-[6/5/24, 9:17:00 AM] Alice: Multi
+const VALID_EXPORT = `[6/15/24, 9:15:22 AM] Alice: Hello
+[6/15/24, 9:16:00 AM] Bob: <Media omitted>
+[6/15/24, 9:17:00 AM] Alice: Multi
 line message`;
-
-function zipHeader(signature: number, size: number): Buffer {
-	const header = Buffer.alloc(size);
-	header.writeUInt32LE(signature, 0);
-	return header;
-}
-
-function makeStoredZip(
-	entries: readonly { name: string; data: string | Buffer }[],
-): Buffer {
-	const chunks: Buffer[] = [];
-	const central: Buffer[] = [];
-	let offset = 0;
-	for (const entry of entries) {
-		const name = Buffer.from(entry.name, "utf8");
-		const data = Buffer.isBuffer(entry.data)
-			? entry.data
-			: Buffer.from(entry.data, "utf8");
-		const local = zipHeader(0x04_03_4b_50, 30);
-		local.writeUInt16LE(0x08_00, 6);
-		local.writeUInt16LE(0, 8);
-		local.writeUInt32LE(0, 14);
-		local.writeUInt32LE(data.length, 18);
-		local.writeUInt32LE(data.length, 22);
-		local.writeUInt16LE(name.length, 26);
-		chunks.push(local, name, data);
-
-		const directory = zipHeader(0x02_01_4b_50, 46);
-		directory.writeUInt16LE(20, 4);
-		directory.writeUInt16LE(20, 6);
-		directory.writeUInt16LE(0x08_00, 8);
-		directory.writeUInt16LE(0, 10);
-		directory.writeUInt32LE(0, 16);
-		directory.writeUInt32LE(data.length, 20);
-		directory.writeUInt32LE(data.length, 24);
-		directory.writeUInt16LE(name.length, 28);
-		directory.writeUInt32LE(offset, 42);
-		central.push(directory, name);
-		offset += local.length + name.length + data.length;
-	}
-	const centralStart = offset;
-	const centralBytes = Buffer.concat(central);
-	const end = zipHeader(0x06_05_4b_50, 22);
-	end.writeUInt16LE(entries.length, 8);
-	end.writeUInt16LE(entries.length, 10);
-	end.writeUInt32LE(centralBytes.length, 12);
-	end.writeUInt32LE(centralStart, 16);
-	return Buffer.concat([...chunks, centralBytes, end]);
-}
 
 test("validateWhatsAppChatExportArtifact reports messages, participants, media, and range", () => {
 	const validation = validateWhatsAppChatExportArtifact(VALID_EXPORT, {
@@ -85,10 +37,22 @@ test("validateWhatsAppChatExportArtifact reports messages, participants, media, 
 		"Alice",
 		"Bob",
 	]);
-	assert.equal(validation.date_range.start, "2024-06-05T14:15:22.000Z");
-	assert.equal(validation.date_range.end, "2024-06-05T14:17:00.000Z");
+	assert.equal(validation.date_range.start, "2024-06-15T14:15:22.000Z");
+	assert.equal(validation.date_range.end, "2024-06-15T14:17:00.000Z");
 	assert.match(validation.file_sha256, /^[0-9a-f]{64}$/);
 	assert.match(validation.warnings[0] ?? "", /media files are not included/i);
+});
+
+test("the upload check says what is wrong with a zip that holds two chats", () => {
+	const validation = validateWhatsAppChatExportArtifact(
+		makeStoredZip([
+			{ name: "WhatsApp Chat - Alice.txt", data: VALID_EXPORT },
+			{ name: "WhatsApp Chat - Casey.txt", data: VALID_EXPORT },
+		]),
+		{ fileName: "chats.zip" },
+	);
+	assert.equal(validation.status, "unsupported");
+	assert.match(validation.remediation ?? "", /one chat per ZIP/i);
 });
 
 test("validateWhatsAppChatExportArtifact accepts zip exports with media present", () => {
@@ -378,10 +342,10 @@ test("validateWhatsAppChatExportArtifactFromFile: a .txt export past WHATSAPP_MA
 	process.env.WHATSAPP_MAX_MESSAGE_COUNT = "3";
 	try {
 		const lines = [
-			"[6/5/24, 9:15:22 AM] Alice: one",
-			"[6/5/24, 9:16:00 AM] Alice: two",
-			"[6/5/24, 9:17:00 AM] Alice: three",
-			"[6/5/24, 9:18:00 AM] Alice: four",
+			"[6/15/24, 9:15:22 AM] Alice: one",
+			"[6/15/24, 9:16:00 AM] Alice: two",
+			"[6/15/24, 9:17:00 AM] Alice: three",
+			"[6/15/24, 9:18:00 AM] Alice: four",
 		].join("\n");
 		await withTempFile(
 			"bulk.txt",
@@ -413,10 +377,10 @@ test("validateWhatsAppChatExportArtifactFromFile: a .zip export past WHATSAPP_MA
 	process.env.WHATSAPP_MAX_MESSAGE_COUNT = "3";
 	try {
 		const lines = [
-			"[6/5/24, 9:15:22 AM] Alice: one",
-			"[6/5/24, 9:16:00 AM] Alice: two",
-			"[6/5/24, 9:17:00 AM] Alice: three",
-			"[6/5/24, 9:18:00 AM] Alice: four",
+			"[6/15/24, 9:15:22 AM] Alice: one",
+			"[6/15/24, 9:16:00 AM] Alice: two",
+			"[6/15/24, 9:17:00 AM] Alice: three",
+			"[6/15/24, 9:18:00 AM] Alice: four",
 		].join("\n");
 		const zip = makeStoredZip([
 			{ name: "WhatsApp Chat - Alice.txt", data: lines },
@@ -451,9 +415,9 @@ test("validateWhatsAppChatExportArtifactFromFile: a .txt export with EXACTLY WHA
 	process.env.WHATSAPP_MAX_MESSAGE_COUNT = "3";
 	try {
 		const lines = [
-			"[6/5/24, 9:15:22 AM] Alice: one",
-			"[6/5/24, 9:16:00 AM] Alice: two",
-			"[6/5/24, 9:17:00 AM] Alice: three",
+			"[6/15/24, 9:15:22 AM] Alice: one",
+			"[6/15/24, 9:16:00 AM] Alice: two",
+			"[6/15/24, 9:17:00 AM] Alice: three",
 		].join("\n");
 		await withTempFile(
 			"at-cap.txt",
@@ -488,9 +452,9 @@ test("validateWhatsAppChatExportArtifactFromFile: a .zip export with EXACTLY WHA
 	process.env.WHATSAPP_MAX_MESSAGE_COUNT = "3";
 	try {
 		const lines = [
-			"[6/5/24, 9:15:22 AM] Alice: one",
-			"[6/5/24, 9:16:00 AM] Alice: two",
-			"[6/5/24, 9:17:00 AM] Alice: three",
+			"[6/15/24, 9:15:22 AM] Alice: one",
+			"[6/15/24, 9:16:00 AM] Alice: two",
+			"[6/15/24, 9:17:00 AM] Alice: three",
 		].join("\n");
 		const zip = makeStoredZip([
 			{ name: "WhatsApp Chat - Alice.txt", data: lines },
@@ -569,7 +533,7 @@ function sparseZipFixture(
 	// huge entry-data region in between is never written (a sparse hole), so
 	// creating this fixture costs no real disk or memory.
 	const GIB = 1024 * 1024 * 1024;
-	const hugeDeclaredSize = GIB + 999_999; // > 1 GiB, comfortably larger than any sane buffer for a "preview" call
+	const hugeDeclaredSize = 3 * GIB; // past the 2 GiB per-entry zip safety policy, so it is rejected as too_large without inflating
 	const nameBuf = Buffer.from("WhatsApp Chat - Huge.txt", "utf8");
 
 	const localHeader = Buffer.alloc(30);
@@ -645,17 +609,12 @@ test("countertest: validateWhatsAppChatExportArtifactFromFile's .zip path does n
 				grewBy < 100 * 1024 * 1024,
 				`RSS grew by ${grewBy} bytes validating a ${size}-byte declared archive -- expected a bounded read, not proportional to file size`,
 			);
-			// The declared entry is a .txt over MAX_CHAT_TEXT_BYTES (parsers.ts),
-			// so it's skipped by findChatTextEntry's fast declared-size check and
-			// no chat entry is found -- "unsupported" (no other .txt in this
-			// fixture), not "too_large" (that status is for the zip-bomb
-			// maxEntryUncompressedBytes/maxTotalUncompressedBytes policy, a
-			// different, larger bound this fixture doesn't trip). Either
-			// classification confirms the call actually exercised the
-			// zip-reading path (not a short-circuit before touching the file at
-			// all) rather than the memory bound being trivially satisfied by
-			// doing nothing.
-			assert.equal(result.status, "unsupported");
+			// The declared entry is past the per-entry zip safety policy, the
+			// one size bound that remains now that chat text itself is
+			// streamed with no size gate -- so it surfaces as the named
+			// "too_large" outcome, never a silent skip, and is rejected
+			// without inflating the declared bytes.
+			assert.equal(result.status, "too_large");
 		} finally {
 			closeSync(fd);
 		}
@@ -675,7 +634,7 @@ test("countertest: validateWhatsAppChatExportArtifactFromFile's .txt path alloca
 	// isolates exactly that extra cost, without guessing an absolute number
 	// that would be sensitive to V8/GC internals unrelated to this bug.
 	const oneMessage =
-		"[6/5/24, 9:15:22 AM] Alice: Hello there, this is a test message with some bulk padding text.\n";
+		"[6/15/24, 9:15:22 AM] Alice: Hello there, this is a test message with some bulk padding text.\n";
 	const targetSize = 64 * 1024 * 1024; // 64 MiB
 	const dir = mkdtempSync(join(tmpdir(), "pdpp-wa-validate-bulk-"));
 	try {
@@ -736,5 +695,38 @@ test("countertest: validateWhatsAppChatExportArtifactFromFile's .txt path alloca
 		}
 	} finally {
 		rmSync(dir, { force: true, recursive: true });
+	}
+});
+
+test("a zip chat entry far larger than the decode chunk imports fully", () => {
+	// Lowered bound seam: WHATSAPP_CHAT_TEXT_CHUNK_BYTES=16 makes this
+	// small fixture span hundreds of decode chunks, the same streaming
+	// path a >200 MiB chat entry takes at the default chunk size. On the
+	// base there was no seam and no streaming: an entry over the 200 MiB
+	// chat-text cap was silently continued, extract returned null, and
+	// the chat was skipped with no reason.
+	const original = process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES;
+	process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES = "16";
+	try {
+		const lines: string[] = [];
+		for (let i = 0; i < 200; i += 1) {
+			lines.push(
+				`[6/15/24, 9:15:22 AM] Alice: message ${i} caf\u00e9 with enough text to span chunks`,
+			);
+		}
+		const zip = makeStoredZip([
+			{ name: "WhatsApp Chat - Alice.txt", data: lines.join("\r\n") },
+		]);
+		const validation = validateWhatsAppChatExportArtifact(zip, {
+			fileName: "WhatsApp Chat - Alice.zip",
+		});
+		assert.equal(validation.status, "valid");
+		assert.equal(validation.estimated_messages, 200);
+	} finally {
+		if (original === undefined) {
+			delete process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES;
+		} else {
+			process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES = original;
+		}
 	}
 });
