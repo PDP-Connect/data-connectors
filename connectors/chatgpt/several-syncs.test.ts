@@ -6,9 +6,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type {
-	CollectContext,
-	EmittedMessage,
+import {
+	type CollectContext,
+	consentTimeFieldResolver,
+	type EmittedMessage,
+	makeEmitRecord,
+	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
@@ -48,6 +51,8 @@ interface Account {
 	busyFrom?: number;
 	/** The same for the search list. */
 	busySearchFrom?: number;
+	/** Chats a list shows without a date. */
+	undatedIn?: { main?: readonly string[]; search?: readonly string[] };
 }
 
 const busy = (): Error =>
@@ -57,9 +62,16 @@ const busy = (): Error =>
 
 /** An account whose two lists page like ChatGPT's. */
 function accountApi(account: Account, reads: string[]): ChatGptApi {
-	const page = (path: string, key: string, size: number) => {
+	const page = (path: string, key: "cursor" | "offset", size: number) => {
 		const at = Number(new URLSearchParams(path.split("?")[1]).get(key));
-		return { at, items: account.list.slice(at, at + size) };
+		const undated =
+			account.undatedIn?.[key === "cursor" ? "search" : "main"] ?? [];
+		return {
+			at,
+			items: account.list
+				.slice(at, at + size)
+				.map((c) => (undated.includes(c.id) ? { ...c, update_time: null } : c)),
+		};
 	};
 	return {
 		auth: () => Promise.reject(new Error("not used")),
@@ -108,25 +120,40 @@ async function sync(
 	account: Account,
 	state: CollectContext["state"],
 	since: { conversations?: string; messages?: string } = {},
+	streams: readonly ("conversations" | "messages")[] = [
+		"conversations",
+		"messages",
+	],
 ): Promise<Sync> {
 	const harness = makeRecordingEmit(validateRecord);
 	const reads: string[] = [];
+	const requested = new Map(
+		streams.map((name): [string, StreamScope] => {
+			const start = since[name];
+			return [
+				name,
+				{ name, ...(start ? { time_range: { since: start } } : {}) },
+			];
+		}),
+	);
+	// The runtime's own date check decides what is stored.
+	const records = makeEmitRecord({
+		requested,
+		emit: harness.emit,
+		emittedAt: "2026-12-20T00:00:00Z",
+		validateRecord,
+		isTombstone: undefined,
+		timeRangeFieldFor: consentTimeFieldResolver("chatgpt"),
+	});
 	await runConversationsAndMessagesStreams(
 		{
 			api: accountApi(account, reads),
 			sleep: () => Promise.resolve(),
 			emit: harness.emit,
-			emitRecord: harness.emitRecord,
+			emitRecord: records.emit,
+			isRecordSelected: records.isSelected,
 			progress: () => Promise.resolve(),
-			requested: new Map(
-				(["conversations", "messages"] as const).map((name) => {
-					const start = since[name];
-					return [
-						name,
-						{ name, ...(start ? { time_range: { since: start } } : {}) },
-					];
-				}),
-			),
+			requested,
 		},
 		state,
 		{ detailPacing: NO_DETAIL_WAITS },
@@ -303,4 +330,114 @@ test("a full refresh reads every chat again", async () => {
 	const refreshed = await sync(account, stateForFullRefresh(first.state));
 	assert.equal(refreshed.reads.length, 3);
 	assert.deepEqual((await sync(account, refreshed.state)).reads, []);
+});
+
+const DECEMBER = "2026-12-01T00:00:00Z";
+const SINCE_DECEMBER = { conversations: DECEMBER, messages: DECEMBER };
+
+for (const streams of [
+	["conversations", "messages"],
+	["conversations"],
+	["messages"],
+] as const) {
+	test(`with a start date, a chat neither list dates is read, not left out (${streams.join(" and ")})`, async () => {
+		const undated = ["chat-1"];
+		const account: Account = {
+			list: chats(4),
+			undatedIn: { main: undated, search: undated },
+		};
+		const first = await sync(account, {}, SINCE_DECEMBER, streams);
+		assert.deepEqual(first.reads.toSorted(), [
+			"chat-0",
+			"chat-1",
+			"chat-2",
+			"chat-3",
+		]);
+		for (const stream of streams) assert.ok(first.state[stream]);
+	});
+}
+
+test("a chat neither list dates is stored only when its own date is inside the start date", async () => {
+	const undated = ["chat-0", "chat-1", "chat-2"];
+	const ownDate: Record<string, string> = {
+		"chat-0": "2026-12-10T00:00:00Z",
+		"chat-1": "2026-11-10T00:00:00Z",
+	};
+	const account: Account = {
+		list: chats(4),
+		undatedIn: { main: undated, search: undated },
+		detail: (id) => {
+			const answer = readConversationDetail(`/conversation/${id}`);
+			const at = ownDate[id];
+			if (at === undefined) return answer;
+			const json = structuredClone(answer.json) as {
+				update_time?: number;
+				mapping: Record<string, { message?: { create_time: number } }>;
+			};
+			json.update_time = Date.parse(at) / 1000;
+			const message = json.mapping[`${id}-m0`]?.message;
+			if (message) message.create_time = json.update_time;
+			return { ...answer, json };
+		},
+	};
+	const { messages } = await sync(account, {}, SINCE_DECEMBER);
+	const stored = messages.flatMap((m) =>
+		m.type === "RECORD" ? [`${m.stream} ${m.key}`] : [],
+	);
+	// chat-1 is older, and chat-2 has no date anywhere.
+	assert.deepEqual(
+		stored.filter((key) => key.startsWith("conversations")).toSorted(),
+		["conversations chat-0", "conversations chat-3"],
+	);
+	assert.equal(stored.filter((key) => key.startsWith("messages")).length, 1);
+	assert.match(
+		stored.find((key) => key.startsWith("messages")) ?? "",
+		/chat-0/,
+	);
+});
+
+for (const list of ["main", "search"] as const) {
+	test(`with a start date, an older chat that only the ${list} list leaves undated is not opened`, async () => {
+		const old: ConversationListItem = {
+			id: "old",
+			create_time: Date.parse("2026-01-01T00:00:00Z") / 1000,
+			update_time: Date.parse("2026-01-02T00:00:00Z") / 1000,
+		};
+		const account: Account = {
+			list: [...chats(2), old],
+			undatedIn: { [list]: ["old", "chat-1"] },
+		};
+		const first = await sync(account, {}, SINCE_DECEMBER);
+		assert.deepEqual(first.reads.toSorted(), ["chat-0", "chat-1"]);
+		const second = await sync(account, first.state, SINCE_DECEMBER);
+		assert.deepEqual(second.reads, [], "a chat read before is not read again");
+	});
+}
+
+test("the synced count holds only chats that were read, over all passes of a sync", async () => {
+	const account: Account = {
+		list: chats(4),
+		detail: (id) =>
+			id === "chat-1"
+				? { status: 404, json: null }
+				: readConversationDetail(`/conversation/${id}`),
+	};
+	const synced = ({ messages }: Sync) =>
+		messages.flatMap((m) =>
+			m.type === "PROGRESS" && m.message.startsWith("Synced ")
+				? [m.message]
+				: [],
+		);
+	const first = await sync(account, {});
+	assert.equal(synced(first).at(-1), "Synced 3 / 4 conversations");
+
+	// The next sync reads one new chat, then asks for the gone one in a second pass.
+	account.list = [
+		{ id: "chat-new", create_time: NEWEST + 60, update_time: NEWEST + 60 },
+		...account.list,
+	];
+	assert.deepEqual(synced(await sync(account, first.state)), [
+		"Synced 1 / 1 conversations",
+		"Synced 1 / 2 conversations",
+	]);
 });
