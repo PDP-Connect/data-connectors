@@ -36,7 +36,10 @@ import { join } from "node:path";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	emitDetailCoverage,
+	runConnector,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	contentTypeForFileName,
 	DEFAULT_MAX_MEDIA_BYTES,
@@ -123,6 +126,7 @@ async function emitCoverageProgress(
 			| "collected"
 			| "records_not_found"
 			| "photo_event_time_missing"
+			| "photo_shape_refused"
 			| "photo_blob_upload_incomplete"
 			| "photo_blob_upload_too_large"
 			| "photo_blob_upload_needs_attention"
@@ -818,6 +822,7 @@ async function emitPhotos(
 	latest: string | undefined;
 	processedItems: number;
 	missingTimeCount: number;
+	refusedPhotos: number;
 	retryableUploads: number;
 	ownerActionUploads: number;
 	sizeRefusedIds: string[];
@@ -839,10 +844,7 @@ async function emitPhotos(
 	const idsWithDetails = new Set<string>();
 	const currentIds = new Set<string>();
 	const mismatchedFormerDates = new Set<string>();
-	const awaited = new Set(Object.values(replacing).flatMap(([, by]) => by));
-	// An invalid record may be another file's awaited target discovered later.
-	// Delay its ordinary shape-refusal notice until all associations are known.
-	const refused: PhotoRecord[] = [];
+	let refusedPhotos = 0;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -874,7 +876,6 @@ async function emitPhotos(
 			const [eventTime, by] = replacing[former.id] ?? [former.event_time, []];
 			if (eventTime !== former.event_time) mismatchedFormerDates.add(former.id);
 			replacing[former.id] = [eventTime, [...new Set([...by, record.id])]];
-			awaited.add(record.id);
 		}
 		// A record that breaks a limit is refused, so its details aren't stored.
 		const valid = validateRecord(stream, { ...record }).ok;
@@ -896,8 +897,10 @@ async function emitPhotos(
 		const selected = ctx.isRecordSelected?.(stream, { ...record }) !== false;
 		if (detailsAccepted && selected) storedWithDetails.add(record.id);
 		if (selected) {
+			// A refused record is not sent: the runtime's notice would cost this
+			// stream its STATE. The next run reads the whole archive again.
 			if (valid) await replacements.emitRecord({ ...record });
-			else refused.push(record);
+			else refusedPhotos += 1;
 		}
 
 		if (processedItems % 10_000 === 0) {
@@ -907,12 +910,6 @@ async function emitPhotos(
 		if (!latest || record.event_time > latest) {
 			latest = record.event_time;
 		}
-	}
-	// Ordinary shape failures still get their existing runtime diagnostic.
-	// An awaited shape failure instead keeps its compact waiting pair and gets
-	// a progress notice, so it cannot prevent that position being saved.
-	for (const record of refused) {
-		if (!awaited.has(record.id)) await replacements.emitRecord({ ...record });
 	}
 	// Some current id is itself a former id: never delete it, even if its
 	// current record was filtered or the poorer copy was not sent today.
@@ -937,22 +934,11 @@ async function emitPhotos(
 		});
 	}
 
-	if (missingTimeCount > 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "photo_event_time_missing",
-			message:
-				"Google Takeout skipped photos or videos with no usable date or time.",
-			diagnostics: {
-				missing_time_count: missingTimeCount,
-			},
-		});
-	}
 	return {
 		latest,
 		processedItems,
 		missingTimeCount,
+		refusedPhotos,
 		retryableUploads,
 		ownerActionUploads,
 		sizeRefusedIds,
@@ -1073,6 +1059,7 @@ async function collectPhotos(
 	const {
 		latest,
 		missingTimeCount,
+		refusedPhotos,
 		retryableUploads,
 		ownerActionUploads,
 		sizeRefusedIds,
@@ -1108,6 +1095,21 @@ async function collectPhotos(
 			type: "PROGRESS",
 			stream,
 			message: `${damagedDetails} ${damagedDetails === 1 ? "photo or video was" : "photos or videos were"} imported without date taken, place and description, because the file with these details is damaged. Download the export again.`,
+		});
+	}
+	// These files stay as they are, so a skip would cost the STATE on every run.
+	if (missingTimeCount > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message: `${missingTimeCount} ${missingTimeCount === 1 ? "photo or video was" : "photos or videos were"} not imported, because Google Takeout gave no usable date for ${missingTimeCount === 1 ? "it" : "them"}.`,
+		});
+	}
+	if (refusedPhotos > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message: `${refusedPhotos} ${refusedPhotos === 1 ? "photo or video was" : "photos or videos were"} not imported with ${refusedPhotos === 1 ? "its" : "their"} details, because the details in the export have an unexpected form.`,
 		});
 	}
 	const pendingPhotoIds = [...new Set(sizeRefusedIds)].sort();
@@ -1162,25 +1164,35 @@ async function collectPhotos(
 						? "photo_blob_upload_needs_attention"
 						: missingTimeCount > 0
 							? "photo_event_time_missing"
-							: "collected";
+							: refusedPhotos > 0
+								? "photo_shape_refused"
+								: "collected";
 	const partial = reason !== "collected";
 	await emitCoverageProgress(emit, {
-		items: mediaEntries.length - missingTimeCount - unreadableFiles,
+		items:
+			mediaEntries.length - missingTimeCount - refusedPhotos - unreadableFiles,
 		reason,
 		status: partial ? "partial" : "collected",
 		stream,
 		unsupportedFiles: unsupportedCount,
 	});
-	// Other gaps hold the checkpoint so the next run retries. A size refusal
-	// does not: the checkpoint names the refused records as pending, and every
-	// run reads the whole archive again, so those originals are retried on the
-	// next run and drop off the list once they upload.
-	const otherGapHoldsCheckpoint =
-		unreadableFiles > 0 ||
-		retryableUploads > 0 ||
-		ownerActionUploads > 0 ||
-		missingTimeCount > 0;
-	if (!partial || (pendingPhotoIds.length > 0 && !otherGapHoldsCheckpoint)) {
+	const leftBehind = missingTimeCount + refusedPhotos;
+	if (leftBehind > 0) {
+		await emitDetailCoverage(ctx, {
+			stream,
+			stateStream: stream,
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered: mediaEntries.length,
+			covered: mediaEntries.length - leftBehind - unreadableFiles,
+		});
+	}
+	// A file or an upload that may work next time holds the checkpoint. A photo
+	// without a date, a refused record and a size refusal do not: they come back
+	// on every run, and every run reads the whole archive again and tries them.
+	const holdsCheckpoint =
+		unreadableFiles > 0 || retryableUploads > 0 || ownerActionUploads > 0;
+	if (!holdsCheckpoint) {
 		await emit({
 			type: "STATE",
 			stream,

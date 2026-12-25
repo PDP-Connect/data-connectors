@@ -733,6 +733,29 @@ test("an album copy without details does not replace the photo's record", async 
 	}
 });
 
+/** Runs with this environment read a time that no date can hold for `paths`. */
+async function withoutFileTime(
+	root: string,
+	paths: readonly string[],
+): Promise<{ NODE_OPTIONS: string }> {
+	const preload = join(root, "invalid-mtime.mjs");
+	await writeFile(
+		preload,
+		`
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const originalStat = fs.stat;
+fs.stat = async (file, ...args) => {
+	const value = await originalStat(file, ...args);
+	if (${JSON.stringify(paths)}.includes(file)) value.mtimeMs = 253_402_300_800_000;
+	return value;
+};
+syncBuiltinESMExports();
+`,
+	);
+	return { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
+}
+
 /** One photo's file in each folder, with its details file in those of `detailed`. */
 async function writePhoto(
 	importRoot: string,
@@ -820,6 +843,9 @@ const savedByServer = (
 
 test("a file that can't be imported or a damaged details file doesn't lose the saved details", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-kept-list-"));
+	const undated = ["Photos from 2020", "Trip"].map((folder) =>
+		join(importRoot, "Photos", folder, "undated.jpg"),
+	);
 	const run = (state?: Record<string, unknown>) =>
 		withBlobServer(
 			async (req) => {
@@ -840,7 +866,11 @@ test("a file that can't be imported or a damaged details file doesn't lose the s
 				const { messages } = await runTakeoutImport(
 					importRoot,
 					["photos"],
-					{ PDPP_BLOB_UPLOAD_TOKEN: "test-token", PDPP_RS_URL: baseUrl },
+					{
+						...(await withoutFileTime(importRoot, undated)),
+						PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+						PDPP_RS_URL: baseUrl,
+					},
 					state && { photos: state },
 				);
 				return {
@@ -852,11 +882,25 @@ test("a file that can't be imported or a damaged details file doesn't lose the s
 	const addOther = async (folder: string, name: string, body: string) => {
 		await writeFile(join(importRoot, "Photos", folder, name), body);
 	};
+	/** The same two photos on every run: one without a date, one refused. */
+	const addBadPhotos = async (folder: string) => {
+		await addOther(folder, "undated.jpg", "no date");
+		await addOther(folder, "refused.jpg", "refused photo");
+		await addOther(
+			folder,
+			"refused.jpg.json",
+			JSON.stringify({
+				description: "bad\u0000text",
+				photoTakenTime: { timestamp: "1593590400" },
+			}),
+		);
+	};
 	try {
 		await writePhoto(importRoot, ["Photos from 2020"], ["Photos from 2020"]);
 		await addOther("Photos from 2020", "notes.txt", "not a photo");
 		await addOther("Photos from 2020", "IMG_0077.jpg", "another photo");
 		await addOther("Photos from 2020", "IMG_0077.jpg.json", '{"title":');
+		await addBadPhotos("Photos from 2020");
 		const first = await run();
 		assert.equal(first.photos.length, 2);
 		const id = first.photos.find((p) => p.description === "At the lake")?.id;
@@ -865,6 +909,7 @@ test("a file that can't be imported or a damaged details file doesn't lose the s
 
 		await writePhoto(importRoot, ["Trip"]);
 		await addOther("Trip", "notes.txt", "not a photo");
+		await addBadPhotos("Trip");
 		const albumOnly = await run(first.saved);
 		assert.deepEqual(albumOnly.photos, []);
 		assert.deepEqual(albumOnly.saved?.ids_with_details, [id]);
@@ -887,8 +932,8 @@ test("a photo whose details are refused isn't remembered as stored with details"
 		);
 		const { messages, photos } = await runPhotosImport(importRoot);
 		assert.ok(
-			skipResults(messages).some(
-				({ reason }) => reason === "shape_check_failed",
+			progressMessages(messages, "photos").some((line) =>
+				line.startsWith("1 photo or video was not imported with its details"),
 			),
 		);
 		// The album copy is all that can be stored.
@@ -1443,7 +1488,7 @@ syncBuiltinESMExports();
 	});
 }
 
-test("out-of-range mtime and sidecar times hold the checkpoint, not valid records", async () => {
+test("a photo with no usable date is told and holds back neither the others nor the checkpoint", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-invalid-time-"));
 	try {
 		const photosDir = join(root, "Photos");
@@ -1457,24 +1502,10 @@ test("out-of-range mtime and sidecar times hold the checkpoint, not valid record
 			`${sidecarPath}.json`,
 			JSON.stringify({ photoTakenTime: { timestamp: "253402300800" } }),
 		);
-		const preload = join(root, "invalid-mtime.mjs");
-		await writeFile(
-			preload,
-			`
-import fs from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
-const originalStat = fs.stat;
-fs.stat = async (file, ...args) => {
-	const value = await originalStat(file, ...args);
-	if (file === ${JSON.stringify(invalidPath)} || file === ${JSON.stringify(sidecarPath)}) value.mtimeMs = 253_402_300_800_000;
-	return value;
-};
-syncBuiltinESMExports();
-`,
+		const { photos, messages, stderr } = await runPhotosImport(
+			root,
+			await withoutFileTime(root, [invalidPath, sidecarPath]),
 		);
-		const { photos, messages, stderr } = await runPhotosImport(root, {
-			NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
-		});
 		assert.match(
 			stderr,
 			/"reason":"photo_event_time_missing","status":"partial"/,
@@ -1487,19 +1518,17 @@ syncBuiltinESMExports();
 			skipResults(messages)
 				.filter((skip) => skip.reason !== "blob_upload_unavailable")
 				.map((skip) => skip.reason),
-			["photo_event_time_missing"],
-		);
-		assert.deepEqual(
-			skipResults(messages).find(
-				(skip) => skip.reason === "photo_event_time_missing",
-			)?.diagnostics,
-			{ missing_time_count: 2 },
+			[],
 		);
 		assert.ok(
-			!messages.some(
-				(message) => message.type === "STATE" && message.stream === "photos",
+			progressMessages(messages, "photos").includes(
+				"2 photos or videos were not imported, because Google Takeout gave no usable date for them.",
 			),
 		);
+		const counts = messages.find((m) => m.type === "DETAIL_COVERAGE");
+		assert.ok(counts?.type === "DETAIL_COVERAGE");
+		assert.deepEqual([counts.considered, counts.covered], [3, 1]);
+		assert.ok(photosCursor(messages));
 	} finally {
 		await rm(root, { force: true, recursive: true });
 	}
@@ -1743,7 +1772,7 @@ test("photos above the old local threshold finish uploading, a size refusal is t
 	}
 });
 
-test("a size refusal does not release the checkpoint while another photo is still unread", async () => {
+test("a size refusal and a photo without a date are both told, and the checkpoint moves", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-refused-invalid-"));
 	try {
 		const photosDir = join(root, "Photos");
@@ -1751,39 +1780,18 @@ test("a size refusal does not release the checkpoint while another photo is stil
 		const invalidPath = join(photosDir, "invalid.jpg");
 		await writeFile(invalidPath, TINY_JPEG_A);
 		await writeFile(join(photosDir, "valid.jpg"), TINY_JPEG_B);
-		const preload = join(root, "invalid-mtime.mjs");
-		await writeFile(
-			preload,
-			`
-import fs from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
-const originalStat = fs.stat;
-fs.stat = async (file, ...args) => {
-	const value = await originalStat(file, ...args);
-	if (file === ${JSON.stringify(invalidPath)}) value.mtimeMs = 253_402_300_800_000;
-	return value;
-};
-syncBuiltinESMExports();
-`,
-		);
 		await withBlobServer(
 			async () => ({ body: { error: "too large" }, status: 413 }),
 			async (baseUrl) => {
 				const { messages } = await runPhotosImport(root, {
-					NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+					...(await withoutFileTime(root, [invalidPath])),
 					PDPP_BLOB_UPLOAD_TOKEN: "test-token",
 					PDPP_RS_URL: baseUrl,
 				});
-				const reasons = skipResults(messages).map((skip) => skip.reason);
-				assert.deepEqual(reasons, ["photo_event_time_missing"]);
+				assert.deepEqual(skipResults(messages), []);
 				assert.ok(progressMessages(messages, "photos").includes(TOO_LARGE));
-				assert.ok(
-					!messages.some(
-						(message) =>
-							message.type === "STATE" && message.stream === "photos",
-					),
-					"another unread photo holds the checkpoint",
-				);
+				const pending = photosCursor(messages)?.pending_photo_ids;
+				assert.equal(Array.isArray(pending) && pending.length, 1);
 			},
 		);
 	} finally {
