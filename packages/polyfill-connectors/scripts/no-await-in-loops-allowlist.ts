@@ -5746,6 +5746,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "rereadAfterNavigation(): at most three more tries of a read a navigation dropped, each after a pause for the page to land.",
 		},
 		{
+			path: "connectors/whoop/integration.test.ts",
+			line: 1419,
+			column: 16,
+			category: "test_assertion_sequencing",
+			note: "Each saved position is its own synthetic full refresh, asserted before the next.",
+		},
+		{
 			path: "connectors/whoop_browser/collect.test.ts",
 			line: 2313,
 			column: 13,
