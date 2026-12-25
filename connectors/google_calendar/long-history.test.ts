@@ -191,14 +191,23 @@ test("a calendar that may not be read is not reported as more to come", async ()
 	calendar.refused = ["refused"];
 	const result = await run(calendar, undefined, 2);
 	assert.equal(result.error, undefined);
-	// The refusal comes last: a host reads the last skip as the stream's state.
 	assert.deepEqual(
-		result.skips.map((skip) => [skip.reason, skip.continuation !== undefined]),
-		[
-			["page_budget_deferred", true],
-			["calendar_events_access_denied", false],
-		],
+		result.skips.map((skip) => [skip.reason, skip.continuation?.considered]),
+		[["page_budget_deferred", 1]],
 	);
-	assert.deepEqual(result.coverage?.required_keys, ["refused"]);
-	assert.deepEqual(result.coverage?.hydrated_keys, []);
+	// The refused calendar is a gap in the coverage, and no required key.
+	assert.deepEqual(result.coverage?.required_keys, []);
+	assert.equal(result.coverage?.considered, 2);
+	assert.equal(result.coverage?.covered, 1);
+});
+
+test("when Google refuses every calendar, the stream is skipped", async () => {
+	const calendar = new SyntheticCalendar(10);
+	calendar.refused = ["primary", "refused"];
+	const result = await run(calendar, undefined, 2);
+	assert.deepEqual(
+		result.skips.map((skip) => [skip.reason, skip.continuation]),
+		[["calendar_events_access_denied", undefined]],
+	);
+	assert.equal(result.state, undefined);
 });

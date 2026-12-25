@@ -1126,18 +1126,8 @@ test("a refusal in the middle of calendar event reads keeps each calendar at its
 	assert.ok(eventsCoverage && eventsCoverage.type === "DETAIL_COVERAGE");
 	assert.equal(eventsCoverage.considered, 3);
 	assert.equal(eventsCoverage.covered, 2);
-	assert.deepEqual(
-		run.messages.flatMap((m) =>
-			m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
-		),
-		[
-			[
-				"events",
-				"calendar_events_access_denied",
-				{ action: "retry_by_runtime", retryable: true },
-			],
-		],
-	);
+	assert.deepEqual(eventsCoverage.required_keys, eventsCoverage.hydrated_keys);
+	assert.ok(!run.messages.some((m) => m.type === "SKIP_RESULT"));
 });
 
 for (const reason of ["rateLimitExceeded", "userRateLimitExceeded"]) {

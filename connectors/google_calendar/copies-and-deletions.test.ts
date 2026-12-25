@@ -149,6 +149,9 @@ class Store {
 	readonly google = new FakeGoogle();
 	readonly rows = new Map<string, RecordData>();
 	deletes: string[] = [];
+	notes: string[] = [];
+	/** The calendars of the last sync: [found, read]. */
+	coverage: unknown[] = [];
 	state: Record<string, unknown> = {};
 
 	/** One sync through the runtime's own record gate. */
@@ -159,6 +162,7 @@ class Store {
 	): Promise<void> {
 		this.google.reads = [];
 		this.deletes = [];
+		this.notes = [];
 		const requested = new Map<string, StreamScope>([
 			["calendars", { name: "calendars" }],
 			["events", { name: "events", ...(time_range ? { time_range } : {}) }],
@@ -169,6 +173,12 @@ class Store {
 			if (message.type === "STATE") saved[message.stream] = message.cursor;
 			if (message.type === "SKIP_RESULT" && !message.continuation)
 				skipped.add(message.stream);
+			if (message.type === "DETAIL_COVERAGE" && message.stream === "events") {
+				this.coverage = [message.considered, message.covered];
+				// DataConnect saves no position while a required key was not read.
+				if (message.required_keys.length > message.hydrated_keys.length)
+					skipped.add(message.stream);
+			}
 			if (message.type !== "RECORD") return Promise.resolve();
 			if (
 				message.op !== "delete" &&
@@ -196,7 +206,10 @@ class Store {
 				emit,
 				emitRecord: gate.emit,
 				isRecordSelected: gate.isSelected,
-				progress: () => Promise.resolve(),
+				progress: (note: string) => {
+					this.notes.push(note);
+					return Promise.resolve();
+				},
 				requested,
 				state: this.state,
 			} as unknown as CollectContext,
@@ -273,6 +286,21 @@ test("rows of earlier versions are replaced once, without a double or a loss", a
 	assert.deepEqual(store.google.reads, ["me:changes", "team:changes"]);
 	assert.deepEqual(store.deletes, []);
 	assert.deepEqual(store.copies(), expected);
+});
+
+test("every event of an earlier version is still there after three syncs", async () => {
+	const store = new Store();
+	store.google.put("me", timed("a", JUNE), timed("b", JUNE));
+	store.earlierVersion({ me: ["a", "b"] });
+	for (const reads of ["me:full", "me:changes", "me:changes"]) {
+		await store.sync();
+		assert.deepEqual(store.google.reads, [reads]);
+		assert.deepEqual(store.copies(), ["me a", "me b"]);
+		assert.deepEqual(
+			store.events().map((e) => e.id),
+			["me/a", "me/b"],
+		);
+	}
 });
 
 test("rows of an earlier version that no saved position names are replaced, not doubled", async () => {
@@ -408,6 +436,26 @@ test("events deleted while the saved position had expired are removed", async ()
 		await store.sync(range);
 		assert.deepEqual(store.copies(), ["me kept"]);
 	}
+});
+
+test("an empty full read deletes nothing and says so, and a later one with events does", async () => {
+	const store = new Store();
+	store.google.put("me", timed("a", JUNE), timed("b", JUNE));
+	await store.sync();
+	const { me } = store.google.calendars;
+	assert.ok(me);
+	store.google.calendars.me = { log: [] };
+	store.google.tokensExpired = true;
+	const kept = /listed no events.*kept/;
+	await store.sync();
+	assert.deepEqual(store.copies(), ["me a", "me b"]);
+	assert.equal(store.notes.filter((note) => kept.test(note)).length, 1);
+
+	store.google.calendars.me = me;
+	store.google.remove("me", "b");
+	await store.sync();
+	assert.deepEqual(store.copies(), ["me a"]);
+	assert.equal(store.notes.filter((note) => kept.test(note)).length, 0);
 });
 
 test("a full read that stops at the page limit removes only what no page showed", async () => {
@@ -610,6 +658,25 @@ test("a calendar Google no longer finds does not stop the others", async () => {
 	store.google.missing.add("dead");
 	await store.sync();
 	assert.deepEqual(store.copies(), ["me mine"]);
+});
+
+test("a calendar Google always refuses does not hold back the others", async () => {
+	const store = new Store();
+	store.google.put("dead", timed("x", JUNE));
+	store.google.put("me", timed("mine", JUNE), timed("gone", JUNE));
+	store.google.missing.add("dead");
+	await store.sync();
+	store.google.remove("me", "gone");
+	await store.sync();
+	assert.deepEqual(store.google.reads, ["dead:full", "me:changes"]);
+	assert.deepEqual(store.copies(), ["me mine"]);
+	assert.deepEqual(store.coverage, [2, 1]);
+	assert.ok(store.notes.some((note) => /^1 calendar could not be read/.test(note)));
+
+	store.google.missing.clear();
+	await store.sync();
+	assert.deepEqual(store.copies(), ["dead x", "me mine"]);
+	assert.deepEqual(store.coverage, [2, 2]);
 });
 
 test("the fake answers a missing calendar and an expired position as Google does", async () => {

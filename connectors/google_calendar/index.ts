@@ -372,6 +372,8 @@ interface StoredEvents {
 	readonly beginFullListing: () => void;
 	/** A full listing reached its last page: delete what it did not show. */
 	readonly endFullListing: () => Promise<void>;
+	/** Google answered every change since the saved position. */
+	readonly positionAccepted: () => void;
 	readonly removeAll: () => Promise<void>;
 	readonly take: (event: CalendarEvent) => Promise<void>;
 	readonly toState: () => Pick<
@@ -399,6 +401,9 @@ function openStoredEvents(args: {
 	// events after the limit's end, so until a first full listing is done, rows
 	// of earlier versions can exist that no position names.
 	const mayHaveUnnamedRows = !prior?.sync_token;
+	// Google showed an event or accepted the saved position in this sync. Without
+	// either, an empty full listing is no proof that every event is gone.
+	let emptyIsProof = false;
 
 	/**
 	 * Delete a stored event. One outside today's time limit cannot be deleted
@@ -442,13 +447,26 @@ function openStoredEvents(args: {
 			for (const id of fingerprints.keys()) unconfirmed.add(id);
 		},
 		async endFullListing() {
+			const kept = [...fingerprints.keys()];
+			// An earlier sync can have begun this listing: it showed no stored event
+			// if all of them are still unconfirmed.
+			const empty = !emptyIsProof && kept.every((id) => unconfirmed.has(id));
+			if (empty && kept.length > 0)
+				await ctx.progress(
+					`Google listed no events for a calendar with ${String(kept.length)} stored ones, so they were kept`,
+					{ stream: "events" },
+				);
 			// A calendar that shares only free or busy times can leave out events.
-			if (calendar.accessRole !== "freeBusyReader")
+			else if (calendar.accessRole !== "freeBusyReader")
 				await removeAll(unconfirmed);
 			unconfirmed.clear();
 		},
+		positionAccepted() {
+			emptyIsProof = true;
+		},
 		removeAll: () => removeAll(fingerprints.keys()),
 		async take(event) {
+			emptyIsProof = true;
 			const record = eventRecord(calendar, event);
 			const { id, start } = record;
 			unconfirmed.delete(id);
@@ -471,10 +489,13 @@ function openStoredEvents(args: {
 				await ctx.emitRecord("events", record);
 				return;
 			}
+			// The listing showed this event, so its row under the old id is replaced
+			// here. Left in `unconfirmed`, it would take the new row with it at the
+			// end of the listing.
+			unconfirmed.delete(event.id);
 			if (!validateRecord("events", record).ok) {
 				// The runtime reports this record instead of sending it, so the row
 				// stored before stays, also under its old id.
-				unconfirmed.delete(event.id);
 				await ctx.emitRecord("events", record);
 				return;
 			}
@@ -571,7 +592,10 @@ async function pageThroughEvents(args: {
 			return Boolean(pageToken);
 		},
 	});
-	if (!syncToken && !walk.truncated) await stored.endFullListing();
+	if (!walk.truncated) {
+		if (syncToken) stored.positionAccepted();
+		else await stored.endFullListing();
+	}
 	return {
 		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
 		nextPageToken: walk.truncated ? pageToken : undefined,
@@ -861,7 +885,7 @@ export async function collectGoogleCalendar(
 	const coveredCalendarIds: string[] = [];
 	// Calendars that stopped at the page limit with their next page saved.
 	const pausedCalendarIds: string[] = [];
-	let refusedEvents = false;
+	const refusedCalendarIds: string[] = [];
 	let rateLimitedEvents = false;
 	let hasEventsCheckpoint = false;
 	const since = ctx.requested.get("events")?.time_range?.since;
@@ -945,7 +969,7 @@ export async function collectGoogleCalendar(
 				cause instanceof CalendarApiError &&
 				(cause.status === 403 || cause.status === 404)
 			) {
-				refusedEvents = true;
+				refusedCalendarIds.push(entry.id);
 				return null;
 			}
 			if (
@@ -977,9 +1001,9 @@ export async function collectGoogleCalendar(
 		hasEventsCheckpoint = true;
 	}
 
-	// One message for the stream. A refused or rate-limited calendar still sends
-	// its own plain skip below, and DataConnect then saves no position for any
-	// calendar of this run.
+	// One message for the stream. A rate-limited calendar still sends its own
+	// plain skip below, and DataConnect then saves no position for any calendar
+	// of this run.
 	const readCalendars = coveredCalendarIds.length + pausedCalendarIds.length;
 	if (pausedCalendarIds.length > 0) {
 		await ctx.emit(
@@ -999,7 +1023,15 @@ export async function collectGoogleCalendar(
 		);
 	}
 
-	if (refusedEvents) {
+	// A note and the coverage below, not a skip: Google can refuse one calendar
+	// on every sync, and a skip would hold back the positions of all the others.
+	if (refusedCalendarIds.length > 0 && readCalendars > 0) {
+		await ctx.progress(
+			`${String(refusedCalendarIds.length)} ${refusedCalendarIds.length === 1 ? "calendar" : "calendars"} could not be read, because Google denied access or no longer finds it. The next sync tries again`,
+			{ stream: "events" },
+		);
+	}
+	if (refusedCalendarIds.length > 0 && readCalendars === 0) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: "events",
@@ -1030,13 +1062,15 @@ export async function collectGoogleCalendar(
 	// complete: coverage is declared with the calendars actually read, and
 	// the skipped calendar keeps its prior position for the next run.
 	// A paused calendar counts as covered, because this run read its part, and
-	// the message above says that it has more. It is not a required key:
-	// DataConnect saves no position while a required key is not hydrated.
+	// the message above says that it has more. A refused calendar is considered
+	// but not covered. Neither is a required key: DataConnect saves no position
+	// while a required key is not hydrated.
 	await emitDetailCoverage(ctx, {
 		stream: "events",
 		stateStream: "events",
 		requiredKeys: requiredCalendarIds.filter(
-			(id) => !pausedCalendarIds.includes(id),
+			(id) =>
+				!(pausedCalendarIds.includes(id) || refusedCalendarIds.includes(id)),
 		),
 		hydratedKeys: coveredCalendarIds,
 		considered: requiredCalendarIds.length,

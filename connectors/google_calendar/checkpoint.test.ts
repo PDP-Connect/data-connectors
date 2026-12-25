@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeCollectorCheckpointHarness } from "../../packages/polyfill-connectors/src/test-fixtures/collector-checkpoint.ts";
 
-test("Google Calendar saves readable calendars' positions with a retryable events skip", async (t) => {
+test("Google Calendar saves the readable calendars' positions when Google refuses one", async (t) => {
 	const prior = {
 		sync_token: "fixture-old",
 		fingerprints: {},
@@ -54,18 +54,8 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 	`,
 	);
 
-	assert.deepEqual(
-		messages.flatMap((m) =>
-			m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
-		),
-		[
-			[
-				"events",
-				"calendar_events_access_denied",
-				{ action: "retry_by_runtime", retryable: true },
-			],
-		],
-	);
+	// A skip would make DataConnect save no position for any calendar.
+	assert.ok(!messages.some((m) => m.type === "SKIP_RESULT"));
 	assert.deepEqual(
 		messages.flatMap((m) =>
 			m.type === "RECORD" && m.stream === "events" && m.op !== "delete"
