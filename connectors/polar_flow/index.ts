@@ -28,6 +28,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	activityDays,
 	type Built,
@@ -460,13 +461,11 @@ export const ensureSession = makeEnsureSession();
 type Reason =
 	| "collection_interrupted"
 	| "sign_in_required"
-	| "source_limit_reached"
 	| "source_unreadable";
 /** A bare object literal, so the reason scan resolves SKIP_REASON[x]. */
 const SKIP_REASON: Record<Reason, string> = {
 	collection_interrupted: "collection_interrupted",
 	sign_in_required: "sign_in_required",
-	source_limit_reached: "source_limit_reached",
 	source_unreadable: "source_unreadable",
 };
 /** A `function`, so the recovery-hint scan reads its literals. */
@@ -1469,6 +1468,7 @@ async function finish(
 	samplesPending = false,
 ): Promise<void> {
 	const unreadable = walk.missed.length;
+	const saved = walk.progressed > 0 || !walk.failure ? cursor : null;
 	if (unreadable > 0) {
 		await ctx.emit({
 			type: "PROGRESS",
@@ -1477,14 +1477,11 @@ async function finish(
 			message: `${unreadable} record(s) unreadable.`,
 		});
 	}
-	const deferredTraining = stream === "training_sessions" && walk.deferred;
 	const reason: Reason | null = walk.failure
 		? walk.failure.reason
 		: unreadable > 0
 			? "source_unreadable"
-			: walk.deferred && !deferredTraining
-				? "source_limit_reached"
-				: null;
+			: null;
 	if (reason) {
 		const passed = passedFor(walk, cursor);
 		const unreadableMessage = `${unreadable} record(s) were not in the shape expected and were not saved in full; ${
@@ -1497,11 +1494,22 @@ async function finish(
 			stream,
 			reason: SKIP_REASON[reason],
 			recovery_hint: hintFor(reason),
-			message:
-				walk.failure?.message ??
-				(unreadable > 0
-					? unreadableMessage
-					: "Read as much as one run allows; the next run continues from the saved day."),
+			message: walk.failure?.message ?? unreadableMessage,
+			// The position names every day still to read, the ones that failed too. The
+			// host drops a position sent beside a skip that does not say so.
+			...(saved
+				? {
+						continuation: {
+							boundary: "days",
+							considered: walk.progressed + 1,
+							covered: walk.progressed,
+							owner: "runtime" as const,
+							remaining: true as const,
+							slice_start: 0,
+							slice_end: walk.progressed,
+						},
+					}
+				: {}),
 			...(issues.size > 0
 				? {
 						diagnostics: {
@@ -1512,23 +1520,30 @@ async function finish(
 				: {}),
 		});
 	}
-	if (
-		(deferredTraining || samplesPending) &&
-		!walk.failure &&
-		unreadable === 0
-	) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "polar_flow_heart_rate_deferred",
-			message: deferredTraining
-				? "Polar Flow will continue collecting training history on a later sync."
-				: "Polar Flow will collect the remaining heart rate samples on a later sync.",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
+	if (!reason && (walk.deferred || samplesPending)) {
+		await ctx.emit(
+			moreToCome({
+				stream,
+				boundary: "days",
+				read: walk.progressed,
+				positionSaved: true,
+				...(stream === "training_sessions"
+					? {
+							reason: "polar_flow_heart_rate_deferred",
+							message: walk.deferred
+								? "Polar Flow will continue collecting training history on a later sync."
+								: "Polar Flow will collect the remaining heart rate samples on a later sync.",
+						}
+					: {
+							reason: "polar_flow_history_deferred",
+							message:
+								"Read as much Polar Flow history as one sync allows; the next sync continues from there.",
+						}),
+			}),
+		);
 	}
-	if (cursor && (walk.progressed > 0 || !walk.failure)) {
-		await ctx.emit({ type: "STATE", stream, cursor: { ...cursor } });
+	if (saved) {
+		await ctx.emit({ type: "STATE", stream, cursor: { ...saved } });
 	}
 }
 

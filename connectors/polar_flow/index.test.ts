@@ -15,6 +15,7 @@ import type {
 	BrowserCollectContext,
 	EnsureSessionArgs,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { fixtureData, polarApi, type SiteData } from "./fake-polar.ts";
 import {
 	activityRequest,
@@ -163,8 +164,9 @@ const ALL = [
 ];
 const recordsOf = (out: Emitted, stream: string) =>
 	out.records.filter((r) => r.stream === stream).map((r) => r.data);
-const stateOf = (out: Emitted, stream: string) =>
-	out.messages.find((m) => m.type === "STATE" && m.stream === stream)?.cursor;
+/** What the host keeps for the next run, not what the run sent. */
+const stateOf = (out: Emitted, stream: string, before?: unknown) =>
+	savedPosition(out.messages, stream, before);
 const skipsOf = (out: Emitted) =>
 	out.messages.filter((m) => m.type === "SKIP_RESULT");
 /** The fixture's two sessions as a saved position names them. */
@@ -875,7 +877,7 @@ test("collects every stream from the fixtures, with a cursor at the owner's tomo
 			stream,
 			stream === "training_sessions"
 				? "polar_flow_heart_rate_deferred"
-				: "source_limit_reached",
+				: "polar_flow_history_deferred",
 		]),
 	);
 
@@ -1294,7 +1296,9 @@ test("an account with a recent week of data finishes in one run when the grant s
 	const open = context(site(), streams);
 	await collectPolarFlow(open.ctx, { sleep: instant }, NOW);
 	assert.ok(
-		skipsOf(open.out).some((skip) => skip.reason === "source_limit_reached"),
+		skipsOf(open.out).some(
+			(skip) => skip.reason === "polar_flow_history_deferred",
+		),
 	);
 	// A grant that starts a month back reads the whole week in one run.
 	const since = "2026-10-06";
@@ -1324,7 +1328,7 @@ test("a run that reaches its window limit says so and saves where it stopped", a
 	);
 	await collectPolarFlow(ctx, { sleep: instant }, NOW);
 	const [skip] = skipsOf(out);
-	assert.equal(skip?.reason, "source_limit_reached");
+	assert.equal(skip?.reason, "polar_flow_history_deferred");
 	// The newest 90 days first (23 windows of 4 days), then 77 history windows of
 	// 4 days from 2025-01-01: the walk resumes at 2025-11-05 next run.
 	assert.deepEqual(stateOf(out, "daily_activity"), {
@@ -1526,7 +1530,7 @@ const training = async (
 		out,
 		rows: recordsOf(out, "training_sessions"),
 		skips: skipsOf(out),
-		position: stateOf(out, "training_sessions") as
+		position: stateOf(out, "training_sessions", state) as
 			| ReturnType<typeof readCursor>
 			| undefined,
 	};
@@ -1735,7 +1739,7 @@ test("refused days stay owed after they leave the days every run reads, and are 
 			ranges,
 		);
 		await collectPolarFlow(ctx, { sleep: instant }, new Date(now));
-		return { out, position: readCursor(stateOf(out, "daily_activity")) };
+		return { out, position: readCursor(stateOf(out, "daily_activity", state)) };
 	};
 	const start = { next_day: "2026-11-05", floor: "2011-01-01" };
 	const refused = (url: string) =>
@@ -1762,6 +1766,44 @@ test("refused days stay owed after they leave the days every run reads, and are 
 	);
 	assert.equal(third.position.owed, undefined);
 	assert.deepEqual(skipsOf(third.out), []);
+});
+
+test("a history longer than one run allows is read to its first day by the runs after it", async () => {
+	for (const mode of ["incremental", "full_refresh"] as const) {
+		for (const stream of ALL.slice(1) as Array<keyof typeof PLANS>) {
+			const s = site();
+			// A full refresh is asked for once, on a position that was already finished.
+			let state: unknown =
+				mode === "full_refresh"
+					? { next_day: "2026-11-05", floor: "2011-01-01", sent: [] }
+					: undefined;
+			let runs = 0;
+			let skips = 1;
+			while (skips > 0) {
+				runs += 1;
+				assert.ok(runs <= 20, `${stream} ${mode}: still not finished`);
+				const { ctx, out } = context(
+					s,
+					[stream],
+					{ [stream]: state },
+					{},
+					runs === 1 ? mode : "incremental",
+				);
+				await collectPolarFlow(ctx, { sleep: instant }, NOW);
+				state = stateOf(out, stream, state);
+				skips = skipsOf(out).length;
+			}
+			assert.ok(runs > 1, stream);
+			assert.equal(readCursor(state).floor, "2011-01-01");
+			assert.equal(readCursor(state).history_day, undefined);
+			if (stream !== "sleep") continue;
+			const asked = s.fetches
+				.map((f) => new URL(f.url, FLOW).searchParams.get("from") ?? "")
+				.map((day) => day.slice(0, 4));
+			for (let year = 2011; year <= 2025; year += 1)
+				assert.ok(asked.includes(String(year)), `${mode}: ${year} never read`);
+		}
+	}
 });
 
 test("a lost sign-in or a rate limit on old days stops the stream", async () => {
