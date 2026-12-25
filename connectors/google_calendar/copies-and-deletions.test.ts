@@ -150,16 +150,12 @@ class Store {
 	readonly rows = new Map<string, RecordData>();
 	deletes: string[] = [];
 	notes: string[] = [];
-	/** The calendars of the last sync: [found, read]. */
+	/** The last sync: [calendars found and events refused, calendars read]. */
 	coverage: unknown[] = [];
 	state: Record<string, unknown> = {};
 
 	/** One sync through the runtime's own record gate. */
-	async sync(
-		time_range?: TimeRange,
-		maxPagesPerCalendar = 200,
-		refusedRecords = 0,
-	): Promise<void> {
+	async sync(time_range?: TimeRange, maxPagesPerCalendar = 200): Promise<void> {
 		this.google.reads = [];
 		this.deletes = [];
 		this.notes = [];
@@ -220,7 +216,8 @@ class Store {
 				maxPagesPerCalendar,
 			},
 		);
-		assert.equal(gate.counters.totalSkipped, refusedRecords);
+		// DataConnect saves no position for a stream with a refused record.
+		assert.equal(gate.counters.totalSkipped, 0, "every record can be taken");
 		for (const stream of skipped) saved[stream] = this.state[stream];
 		// The runtime saves no position for a stream with a record held back by
 		// the end of the range.
@@ -323,7 +320,7 @@ test("an event DataConnect cannot take keeps the row it has", async () => {
 	const long = { summary: "x".repeat(4001) };
 	store.google.put("me", timed("fine", JUNE), timed("long", JUNE, long));
 	store.earlierVersion({ me: ["fine", "long"] });
-	await store.sync(undefined, 200, 1);
+	await store.sync();
 	assert.deepEqual(store.copies(), ["me fine", "me long"]);
 	assert.deepEqual(store.deletes, ["fine"]);
 
@@ -333,11 +330,124 @@ test("an event DataConnect cannot take keeps the row it has", async () => {
 	assert.ok(store.rows.has("events:me/long"));
 
 	store.google.put("me", timed("long", JUNE, long));
-	await store.sync(undefined, 200, 1);
+	await store.sync();
 	assert.equal(store.rows.get("events:me/long")?.summary, "long");
 	store.google.put("me", timed("long", JUNE, { summary: "short" }));
 	await store.sync();
 	assert.equal(store.rows.get("events:me/long")?.summary, "short");
+});
+
+test("one event DataConnect cannot take holds back no position and no deletion, and is tried again", async () => {
+	const store = new Store();
+	const long = { summary: "x".repeat(4001) };
+	const refused = /^1 event could not be copied/;
+	store.google.put("me", timed("a", JUNE), timed("gone", JUNE));
+	store.google.put("me", timed("bad", JUNE, long), timed("changed", JUNE));
+	store.google.put("team", timed("theirs", JUNE));
+	await store.sync();
+	assert.deepEqual(store.coverage, [3, 2]);
+	assert.equal(store.notes.filter((note) => refused.test(note)).length, 1);
+
+	// Deleted while the position had expired, so only a full read can show it.
+	store.google.remove("me", "gone");
+	store.google.put("me", timed("changed", JUNE, long));
+	store.google.tokensExpired = true;
+	await store.sync();
+	assert.deepEqual(store.copies(), ["me a", "me changed", "team theirs"]);
+	assert.deepEqual(store.deletes, ["me/gone"]);
+	assert.equal(store.rows.get("events:me/changed")?.summary, "changed");
+	assert.deepEqual(store.coverage, [4, 2]);
+
+	// Nothing changed at Google, and both events are still tried and counted.
+	store.google.tokensExpired = false;
+	await store.sync();
+	assert.deepEqual(store.google.reads, [
+		"me:changes",
+		"me:full",
+		"team:changes",
+	]);
+	assert.deepEqual(store.coverage, [4, 2]);
+	assert.deepEqual(store.deletes, []);
+
+	store.google.put("me", timed("bad", JUNE), timed("changed", JUNE));
+	await store.sync();
+	assert.deepEqual(store.copies(), [
+		"me a",
+		"me bad",
+		"me changed",
+		"team theirs",
+	]);
+	assert.deepEqual(store.coverage, [2, 2]);
+	assert.equal(store.notes.filter((note) => refused.test(note)).length, 0);
+	await store.sync();
+	assert.deepEqual(store.google.reads, ["me:changes", "team:changes"]);
+});
+
+test("a refused event is remembered while a long calendar is paused", async () => {
+	const store = new Store();
+	const long = { summary: "x".repeat(4001) };
+	store.google.put("me", timed("bad", JUNE, long), timed("b", JUNE));
+	store.google.pageSize = 1;
+	await store.sync(undefined, 1);
+	await store.sync(undefined, 1);
+	assert.deepEqual(store.copies(), ["me b"]);
+	assert.deepEqual(store.coverage, [2, 1]);
+	await store.sync(undefined, 1);
+	assert.deepEqual(store.google.reads, ["me:changes", "me:full"]);
+});
+
+test("a refused event of an earlier version whose row no position names is not doubled later", async () => {
+	const store = new Store();
+	const long = { summary: "x".repeat(4001) };
+	store.google.put("me", timed("bad", JUNE, long));
+	store.rows.set("events:bad", { id: "bad", calendar_id: "me" });
+	await store.sync();
+	await store.sync();
+	store.google.put("me", timed("bad", JUNE));
+	await store.sync();
+	assert.deepEqual(
+		store.events().map((e) => e.id),
+		["me/bad"],
+	);
+});
+
+test("a refused event that is deleted at Google leaves with the others", async () => {
+	const store = new Store();
+	const long = { summary: "x".repeat(4001) };
+	store.google.put("me", timed("only", JUNE));
+	await store.sync();
+	store.google.put("me", timed("only", JUNE, long));
+	await store.sync();
+	assert.deepEqual(store.copies(), ["me only"]);
+	store.google.remove("me", "only");
+	await store.sync();
+	assert.deepEqual(store.copies(), []);
+	assert.deepEqual(store.coverage, [1, 1]);
+});
+
+test("one calendar entry DataConnect cannot take holds back no position and is tried again", async () => {
+	const store = new Store();
+	store.google.put("me", timed("mine", JUNE));
+	store.google.put("team", timed("theirs", JUNE));
+	store.google.put("left", timed("other", JUNE));
+	await store.sync();
+	const { team } = store.google.calendars;
+	assert.ok(team);
+	team.timeZone = "x".repeat(200);
+	delete store.google.calendars.left;
+	await store.sync();
+	assert.ok(store.rows.has("calendars:team"));
+	assert.equal(store.rows.has("calendars:left"), false);
+	assert.ok(
+		store.notes.some((note) =>
+			note.startsWith("The details of 1 calendar could not be copied"),
+		),
+	);
+
+	// The stored row is still known, so it leaves with its calendar.
+	delete store.google.calendars.team;
+	await store.sync();
+	assert.equal(store.rows.has("calendars:team"), false);
 });
 
 test("an event deleted before the move to new ids was saved leaves no row", async () => {
@@ -671,7 +781,9 @@ test("a calendar Google always refuses does not hold back the others", async () 
 	assert.deepEqual(store.google.reads, ["dead:full", "me:changes"]);
 	assert.deepEqual(store.copies(), ["me mine"]);
 	assert.deepEqual(store.coverage, [2, 1]);
-	assert.ok(store.notes.some((note) => /^1 calendar could not be read/.test(note)));
+	assert.ok(
+		store.notes.some((note) => /^1 calendar could not be read/.test(note)),
+	);
 
 	store.google.missing.clear();
 	await store.sync();

@@ -27,7 +27,8 @@
  *         primary?: true,
  *         fingerprints: { [recordId]: sha1 },
  *         starts: { [recordId]: string },
- *         unconfirmed: string[]
+ *         unconfirmed: string[],
+ *         refused?: string[]
  *       }
  *     }
  *   }
@@ -54,12 +55,17 @@
  * calendar in full once. `until` needs no such record: the runtime saves no
  * STATE for a run that held back an event at or after it.
  *
+ * `refused` names the events Google listed that DataConnect could not take. The
+ * sync token would not list them again either, so while there are any, each sync
+ * also reads the calendar in full.
+ *
  * Auth: GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET (shared Google app
  * registration) + GOOGLE_CALENDAR_REFRESH_TOKEN (this connector's own consent
  * grant). See src/google-oauth.ts for the shared refresh primitive.
  */
 
 import { isMainModule } from "@pdpp/connector-protocol";
+import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	ConnectorRateLimitedError,
 	createConnectorHttpGovernor,
@@ -246,6 +252,7 @@ interface EventsCalendarState {
 	readonly synced_since?: string;
 	readonly next_page_token?: string;
 	readonly primary?: true;
+	readonly refused?: readonly string[];
 	readonly starts?: Record<string, string>;
 	readonly unconfirmed?: readonly string[];
 }
@@ -366,6 +373,22 @@ export function isCalendarTombstone(
 	return data.deleted === true;
 }
 
+/**
+ * True when DataConnect can take the record. One it cannot take is counted in
+ * the coverage and not handed over: the skip the runtime would report makes the
+ * server drop the position of the whole stream.
+ */
+function canBeTaken(stream: "calendars" | "events", record: RecordData) {
+	const check = validateRecord(stream, record);
+	if (!check.ok) {
+		connectorDiagnostic("google_calendar", "record_refused", {
+			stream,
+			fields: check.issues.map((issue) => issue.path).join(","),
+		});
+	}
+	return check.ok;
+}
+
 /** One calendar's stored events: what this sync sends, deletes and saves. */
 interface StoredEvents {
 	/** A full listing starts from its first page. */
@@ -374,11 +397,13 @@ interface StoredEvents {
 	readonly endFullListing: () => Promise<void>;
 	/** Google answered every change since the saved position. */
 	readonly positionAccepted: () => void;
+	/** How many listed events DataConnect could not take. */
+	readonly refusedCount: () => number;
 	readonly removeAll: () => Promise<void>;
 	readonly take: (event: CalendarEvent) => Promise<void>;
 	readonly toState: () => Pick<
 		EventsCalendarState,
-		"fingerprints" | "starts" | "unconfirmed"
+		"fingerprints" | "refused" | "starts" | "unconfirmed"
 	>;
 }
 
@@ -393,14 +418,16 @@ function openStoredEvents(args: {
 	const fingerprints = new Map(Object.entries(prior?.fingerprints ?? {}));
 	const starts = new Map(Object.entries(prior?.starts ?? {}));
 	const unconfirmed = new Set(prior?.unconfirmed ?? []);
+	const refused = new Set(prior?.refused ?? []);
 	const deletedSeries = new Set<string>();
 	const timeRange = ctx.requested.get("events")?.time_range;
 	const selected = (record: RecordData): boolean =>
 		ctx.isRecordSelected?.("events", record) ?? true;
-	// DataConnect saves no position for a sync with a refused calendar or with
-	// events after the limit's end, so until a first full listing is done, rows
-	// of earlier versions can exist that no position names.
-	const mayHaveUnnamedRows = !prior?.sync_token;
+	// DataConnect saves no position for a sync with events after the limit's end,
+	// so until a first full listing is done, rows of earlier versions can exist
+	// that no position names. An event refused since then can still have one.
+	const mayHaveUnnamedRow = (id: string): boolean =>
+		!prior?.sync_token || Boolean(prior.refused?.includes(id));
 	// Google showed an event or accepted the saved position in this sync. Without
 	// either, an empty full listing is no proof that every event is gone.
 	let emptyIsProof = false;
@@ -445,6 +472,7 @@ function openStoredEvents(args: {
 		beginFullListing() {
 			unconfirmed.clear();
 			for (const id of fingerprints.keys()) unconfirmed.add(id);
+			refused.clear();
 		},
 		async endFullListing() {
 			const kept = [...fingerprints.keys()];
@@ -464,12 +492,14 @@ function openStoredEvents(args: {
 		positionAccepted() {
 			emptyIsProof = true;
 		},
+		refusedCount: () => refused.size,
 		removeAll: () => removeAll(fingerprints.keys()),
 		async take(event) {
 			emptyIsProof = true;
 			const record = eventRecord(calendar, event);
 			const { id, start } = record;
 			unconfirmed.delete(id);
+			refused.delete(id);
 			if (isDeleted(event)) {
 				deletedSeries.add(event.id);
 				await removeAll([id, ...datesOf(id)]);
@@ -493,10 +523,9 @@ function openStoredEvents(args: {
 			// here. Left in `unconfirmed`, it would take the new row with it at the
 			// end of the listing.
 			unconfirmed.delete(event.id);
-			if (!validateRecord("events", record).ok) {
-				// The runtime reports this record instead of sending it, so the row
-				// stored before stays, also under its old id.
-				await ctx.emitRecord("events", record);
+			if (!canBeTaken("events", record)) {
+				// The row stored before stays, also under its old id.
+				refused.add(id);
 				return;
 			}
 			const fingerprint = recordFingerprint(record, EVENT_FINGERPRINT_EXCLUDE);
@@ -505,13 +534,14 @@ function openStoredEvents(args: {
 				fingerprints.set(id, fingerprint);
 				if (start) starts.set(id, start);
 			}
-			if (fingerprints.has(event.id) || mayHaveUnnamedRows)
+			if (fingerprints.has(event.id) || mayHaveUnnamedRow(id))
 				await remove(event.id, start);
 		},
 		toState: () => ({
 			fingerprints: Object.fromEntries(fingerprints),
 			starts: Object.fromEntries(starts),
 			unconfirmed: [...unconfirmed],
+			...(refused.size > 0 ? { refused: [...refused] } : {}),
 		}),
 	};
 }
@@ -685,10 +715,11 @@ function startsEarlier(
 }
 
 /**
- * Catch up a calendar whose saved position was read under a later `since`. The
- * saved changes are read first because a full listing omits deleted events.
+ * Catch up a calendar with events its sync token does not list again: ones a
+ * later `since` left out, or ones DataConnect could not take. The saved changes
+ * are read first because a full listing omits deleted events.
  */
-async function syncWidenedCalendarEvents(
+async function syncChangesThenAll(
 	args: SyncCalendarEventsArgs,
 ): Promise<EventsSyncResult> {
 	if (args.priorSyncToken) {
@@ -837,8 +868,18 @@ export async function collectGoogleCalendar(
 	const primary = calendars.find((entry) => entry.primary)?.id;
 	const calendarsCursor = openFingerprintCursor(state.calendars);
 	if (wantsCalendars) {
+		const taken: string[] = [];
+		// A refused calendar keeps the row it has, so a later sync must still know
+		// that row to delete it.
+		const keptFingerprints: Record<string, string> = {};
 		for (const entry of calendars) {
 			const record = calendarRecord(entry);
+			if (!canBeTaken("calendars", record)) {
+				const stored = calendarsCursor.priorFingerprint(entry.id);
+				if (stored !== undefined) keptFingerprints[entry.id] = stored;
+				continue;
+			}
+			taken.push(entry.id);
 			if (calendarsCursor.shouldEmit(record)) {
 				await ctx.emitRecord("calendars", record);
 			}
@@ -856,19 +897,26 @@ export async function collectGoogleCalendar(
 			}
 			calendarsCursor.dropUnseenIds();
 		}
+		const refused = calendars.length - taken.length;
+		if (refused > 0) {
+			await ctx.progress(
+				`The details of ${String(refused)} ${refused === 1 ? "calendar" : "calendars"} could not be copied, because DataConnect can't take them. The next sync tries again`,
+				{ stream: "calendars" },
+			);
+		}
 		await emitDetailCoverage(ctx, {
 			stream: "calendars",
 			stateStream: "calendars",
-			requiredKeys: calendars.map((entry) => entry.id),
-			hydratedKeys: calendars.map((entry) => entry.id),
+			requiredKeys: taken,
+			hydratedKeys: taken,
 			considered: calendars.length,
-			covered: calendars.length,
+			covered: taken.length,
 		});
 		await ctx.emit({
 			type: "STATE",
 			stream: "calendars",
 			cursor: {
-				fingerprints: calendarsCursor.toState(),
+				fingerprints: { ...calendarsCursor.toState(), ...keptFingerprints },
 				...((saved ?? primary) ? { primary: saved ?? primary } : {}),
 			},
 		});
@@ -886,6 +934,7 @@ export async function collectGoogleCalendar(
 	// Calendars that stopped at the page limit with their next page saved.
 	const pausedCalendarIds: string[] = [];
 	const refusedCalendarIds: string[] = [];
+	let refusedEvents = 0;
 	let rateLimitedEvents = false;
 	let hasEventsCheckpoint = false;
 	const since = ctx.requested.get("events")?.time_range?.since;
@@ -934,7 +983,12 @@ export async function collectGoogleCalendar(
 		const readAgain = !priorCalendarState?.unconfirmed;
 		await ctx.progress("Syncing Google Calendar events", { stream: "events" });
 		const widened = startsEarlier(since, priorCalendarState?.synced_since);
-		const syncEvents = widened ? syncWidenedCalendarEvents : syncCalendarEvents;
+		// Without a sync token, a full listing is already under way.
+		const retriesRefused = Boolean(
+			priorCalendarState?.sync_token && priorCalendarState.refused,
+		);
+		const syncEvents =
+			widened || retriesRefused ? syncChangesThenAll : syncCalendarEvents;
 		const result = await syncEvents({
 			calendarId: entry.id,
 			client,
@@ -997,6 +1051,7 @@ export async function collectGoogleCalendar(
 					? priorCalendarState?.synced_since
 					: since,
 		});
+		refusedEvents += stored.refusedCount();
 		(result.truncated ? pausedCalendarIds : coveredCalendarIds).push(entry.id);
 		hasEventsCheckpoint = true;
 	}
@@ -1028,6 +1083,12 @@ export async function collectGoogleCalendar(
 	if (refusedCalendarIds.length > 0 && readCalendars > 0) {
 		await ctx.progress(
 			`${String(refusedCalendarIds.length)} ${refusedCalendarIds.length === 1 ? "calendar" : "calendars"} could not be read, because Google denied access or no longer finds it. The next sync tries again`,
+			{ stream: "events" },
+		);
+	}
+	if (refusedEvents > 0) {
+		await ctx.progress(
+			`${String(refusedEvents)} ${refusedEvents === 1 ? "event" : "events"} could not be copied, because DataConnect can't take the details. The next sync tries again`,
 			{ stream: "events" },
 		);
 	}
@@ -1064,7 +1125,7 @@ export async function collectGoogleCalendar(
 	// A paused calendar counts as covered, because this run read its part, and
 	// the message above says that it has more. A refused calendar is considered
 	// but not covered. Neither is a required key: DataConnect saves no position
-	// while a required key is not hydrated.
+	// while a required key is not hydrated. Each refused event is considered too.
 	await emitDetailCoverage(ctx, {
 		stream: "events",
 		stateStream: "events",
@@ -1073,7 +1134,7 @@ export async function collectGoogleCalendar(
 				!(pausedCalendarIds.includes(id) || refusedCalendarIds.includes(id)),
 		),
 		hydratedKeys: coveredCalendarIds,
-		considered: requiredCalendarIds.length,
+		considered: requiredCalendarIds.length + refusedEvents,
 		covered: readCalendars,
 	});
 }
