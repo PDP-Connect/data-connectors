@@ -611,7 +611,7 @@ export async function streamGmcliConversations(
 			});
 			const last =
 				failedInARow === Math.min(MAX_FAILED_CHATS_IN_A_ROW, chats.length);
-			if (unusable || (last && read === 0)) return failure;
+			if (unusable || (last && read === 0)) return classifyGmcliFetchError(err);
 			if (last) break;
 			continue;
 		}
