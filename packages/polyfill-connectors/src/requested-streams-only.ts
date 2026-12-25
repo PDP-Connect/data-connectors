@@ -46,6 +46,15 @@ function countsOf(report: Fields): { considered: number; covered: number } {
 	};
 }
 
+/** Says that items are missing, and keeps the place, so that they come again. */
+const shortNotice = (stream: string, message: string): object => ({
+	type: "SKIP_RESULT",
+	stream,
+	reason: "some_items_not_read",
+	message,
+	recovery_hint: { action: "retry_by_runtime", retryable: true },
+});
+
 export class RequestedStreamsOnly {
 	private readonly requested: ReadonlySet<string>;
 	private readonly parents: Readonly<Record<string, readonly string[]>>;
@@ -94,11 +103,16 @@ export class RequestedStreamsOnly {
 		const parent = message.state_stream;
 		const { considered, covered } = countsOf(message);
 		const isShort = covered < considered || sizeOf(message.gap_keys) > 0;
+		// Each gap was sent as a message of its own, and comes again by itself.
+		const isLost = considered - covered > sizeOf(message.gap_keys);
 		const line = `${considered - covered} of ${considered} could not be read. A later sync tries again.`;
 		if (!this.requested.has(stream)) {
 			noteReportFault(`DETAIL_COVERAGE about ${stream}, not asked for`);
 			// Nobody asked for these items, but what hangs on them is missing too.
-			return isShort && this.touchedBy(stream).length > 0
+			const touched = this.touchedBy(stream);
+			if (isLost && touched.every((one) => this.hangsOn(one, stream)))
+				return touched.map((one) => shortNotice(one, line));
+			return isShort && touched.length > 0
 				? [{ type: "PROGRESS", message: line }]
 				: [];
 		}
@@ -107,8 +121,10 @@ export class RequestedStreamsOnly {
 		if (!isParentAsked)
 			noteReportFault(`DETAIL_COVERAGE of ${stream} under ${parent}`);
 		// The server takes the counts of such a list only under its parent.
-		if (!isParentAsked && this.parents[stream])
+		if (!isParentAsked && this.parents[stream]) {
+			if (isLost) return [shortNotice(stream, line)];
 			return isShort ? [{ type: "PROGRESS", stream, message: line }] : [];
+		}
 		const report = isParentAsked
 			? sent
 			: {
@@ -128,17 +144,7 @@ export class RequestedStreamsOnly {
 		}
 		// The server takes one report for each list and place, and has it already.
 		noteReportFault(`DETAIL_COVERAGE of ${stream} twice`);
-		return isShort
-			? [
-					{
-						type: "SKIP_RESULT",
-						stream,
-						reason: "some_items_not_read",
-						message: line,
-						recovery_hint: { action: "retry_by_runtime", retryable: true },
-					},
-				]
-			: [];
+		return isShort ? [shortNotice(stream, line)] : [];
 	}
 
 	/** The same notice for each asked list that the fault touches. */

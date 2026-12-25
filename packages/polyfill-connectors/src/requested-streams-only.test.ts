@@ -142,13 +142,25 @@ test("counts under a parent that was not asked for stand under the list itself",
 		[{ ...alone, considered: 5, covered: 3 }],
 	);
 	// The server refuses that form when the manifest names the parent.
-	assert.deepEqual(shown({ ...message, considered: 5, covered: 3 }), [
-		{
-			type: "PROGRESS",
-			stream: "messages",
-			message: "2 of 5 could not be read. A later sync tries again.",
-		},
-	]);
+	const missing = {
+		type: "SKIP_RESULT",
+		stream: "messages",
+		reason: "some_items_not_read",
+		message: "2 of 5 could not be read. A later sync tries again.",
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+	};
+	assert.deepEqual(shown({ ...message, considered: 5, covered: 3 }), [missing]);
+	assert.deepEqual(
+		shown({ ...report("chats", "chats"), considered: 5, covered: 3 }),
+		[missing],
+		"chats that are missing take their messages with them",
+	);
+	const [line] = shown(message);
+	assert.deepEqual(line, {
+		type: "PROGRESS",
+		stream: "messages",
+		message: "1 of 2 could not be read. A later sync tries again.",
+	});
 	assert.deepEqual(
 		shown(
 			report("messages", "chats", { hydrated_keys: ["a", "b"], gap_keys: [] }),
