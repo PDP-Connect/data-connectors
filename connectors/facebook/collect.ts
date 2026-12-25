@@ -133,6 +133,12 @@ export const OLDER_ITEMS_TO_STOP: Readonly<Record<string, number>> = {
  * never be read would start the same reading again and again.
  */
 export const RESTART_WAIT_MS = 20 * 60 * 60 * 1000;
+/**
+ * How long a place is used. While a page below it fails for good, no sync gets
+ * past it, and what is new between the top and the place is not seen. After
+ * this time the list is read from the top again.
+ */
+export const PLACE_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 
 /** Slack added on each side of a time bound sent in the source's own date variables. */
 export const PUSHED_BOUND_SLACK_SECONDS = 86_400;
@@ -1082,6 +1088,8 @@ function limitNotice(stream: string, unread: number): SkipResult {
  */
 type SavedPlace = { account: string } & (
 	| (Place & {
+			/** When this place was reached. */
+			saved_at: string;
 			/** Items above the cursor that could not be read. */
 			unread: number;
 	  })
@@ -1091,17 +1099,26 @@ type SavedPlace = { account: string } & (
 	  }
 );
 
-/** The place in this state, or null when there is none for this account. */
-function savedPlace(state: unknown, account: string): SavedPlace | null {
+/**
+ * The place in this state, or null when there is none for this account, or
+ * when it is too old or does not say when it was reached.
+ */
+function savedPlace(
+	state: unknown,
+	account: string,
+	now: string,
+): SavedPlace | null {
 	const saved = asRecord(state);
 	if (saved?.account !== account) return null;
-	const { newest_time, next_cursor, restart, unread } = saved;
+	const { newest_time, next_cursor, restart, saved_at, unread } = saved;
 	if (typeof restart === "string") return { account, restart };
 	return typeof next_cursor === "string" &&
 		next_cursor.length > 0 &&
 		typeof newest_time === "number" &&
+		typeof saved_at === "string" &&
+		isWithin(PLACE_MAX_AGE_MS, saved_at, now) &&
 		typeof unread === "number"
-		? { account, newest_time, next_cursor, unread }
+		? { account, newest_time, next_cursor, saved_at, unread }
 		: null;
 }
 
@@ -1126,7 +1143,7 @@ async function readPlacedList(
 	const { emit, emittedAt, state } = run.ctx;
 	const account = run.viewer.id;
 	const given = state[stream];
-	const saved = grant.limited ? null : savedPlace(given, account);
+	const saved = grant.limited ? null : savedPlace(given, account, emittedAt);
 	const from = saved && "next_cursor" in saved ? saved : null;
 	const first = await read(from);
 	const refused = first.walked.end === "refused";
@@ -1185,17 +1202,18 @@ async function readPlacedList(
 			...part,
 			reason: "facebook_list_deferred",
 			message:
-				"I saved part of this Facebook list. The next sync goes on from there.",
+				"I saved part of this Facebook list. The next sync looks for more.",
 		}),
 	);
-	await save({ account, ...walked.place, unread });
+	await save({ account, ...walked.place, saved_at: emittedAt, unread });
 }
 
 function restartedLately(saved: SavedPlace, now: string): boolean {
-	return (
-		"restart" in saved &&
-		Math.abs(Date.parse(now) - Date.parse(saved.restart)) < RESTART_WAIT_MS
-	);
+	return "restart" in saved && isWithin(RESTART_WAIT_MS, saved.restart, now);
+}
+
+function isWithin(span: number, time: string, now: string): boolean {
+	return Math.abs(Date.parse(now) - Date.parse(time)) < span;
 }
 
 async function collectProfile(run: StreamRun): Promise<void> {

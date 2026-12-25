@@ -20,7 +20,7 @@ import {
 	type SyncPlan,
 	type SyncReport,
 } from "../_conformance/host-model/run-syncs.ts";
-import { RESTART_WAIT_MS } from "./collect.ts";
+import { PLACE_MAX_AGE_MS, RESTART_WAIT_MS } from "./collect.ts";
 import {
 	type Damage,
 	everyList,
@@ -216,6 +216,36 @@ test("a desktop full refresh keeps 15 posts when it cannot read one, or stops at
 	}
 });
 
+for (const host of HOSTS)
+	test(`a page that always fails does not hide posts above the place for good, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("posts", 90);
+		const memory = new HostMemory(host);
+		const broken = facebook.at("posts", 62).rank;
+		const sync = async () => {
+			facebook.now += DAY;
+			facebook.trouble = ({ after }) =>
+				after !== null && after <= broken ? "server_error" : null;
+			return memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		};
+		await sync();
+		// They appear between the top and the place, among posts read before.
+		const ids = [10, 20, 30]
+			.map((index) => facebook.at("posts", index))
+			.map(
+				({ rank, time }, n) =>
+					facebook.add("posts", 1000 + n, { rank: rank - 0.5, time }).id,
+			);
+		const has = () => ids.every((id) => memory.rows.get("posts")?.has(id));
+		let syncs = 0;
+		while (!has() && syncs < 45) {
+			await sync();
+			syncs += 1;
+		}
+		assert.ok(has(), "all three arrived");
+		assert.ok(syncs <= PLACE_MAX_AGE_MS / DAY + 1, `after ${syncs} syncs`);
+	});
+
 // ─── The place ──────────────────────────────────────────────────────────
 
 for (const host of PLACE_HOSTS) {
@@ -233,6 +263,7 @@ for (const host of PLACE_HOSTS) {
 			account: facebook.account,
 			next_cursor: String(facebook.at("posts", 38).rank),
 			newest_time: facebook.at("posts", 0).time,
+			saved_at: new Date(facebook.now).toISOString(),
 			unread: 1,
 		});
 		assert.deepEqual(
@@ -269,6 +300,7 @@ for (const host of PLACE_HOSTS) {
 		const cursor = {
 			next_cursor: String(facebook.at("posts", 60).rank),
 			newest_time: facebook.at("posts", 0).time,
+			saved_at: new Date(facebook.now).toISOString(),
 			unread: 0,
 		};
 		const restart = { restart: new Date(facebook.now).toISOString() };
@@ -320,7 +352,7 @@ for (const host of PLACE_HOSTS) {
 			assert.equal(refusals, 1);
 			assertSyncs(report);
 			assert.ok(
-				"restart" in (report.syncs[1]?.positions.posts as object),
+				"restart" in ((report.syncs[1]?.positions.posts ?? {}) as object),
 				"the sync that was refused starts again at the top",
 			);
 		});
