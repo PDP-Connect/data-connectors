@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { Page } from "playwright";
 import type { BrowserCollectContext, EmittedMessage, RecordData, StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { collectOuraBrowser, initialStartDate } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -361,9 +362,9 @@ test("an unbounded full refresh ignores a same-account cursor and requests the f
 });
 
 function savedReadiness(h: ReturnType<typeof harness>): Record<string, unknown> {
-  const state = h.messages.find(message => message.type === "STATE" && message.stream === "readiness");
-  assert.ok(state && state.type === "STATE");
-  return { readiness: state.cursor };
+  const readiness = savedPosition(h.messages, "readiness");
+  assert.ok(readiness, "the app keeps the position");
+  return { readiness };
 }
 
 test("first open sync passes a year-long empty history gap and finds the oldest row", async t => {
@@ -454,18 +455,44 @@ test("a run that only runs out of its history budget says so with a deferred rea
   assert.equal(h.messages.filter(message => message.type === "STATE").length, 1);
 });
 
-test("a budget stop on the desktop host still sets the stream failure latch", async t => {
-  t.mock.method(Date, "now", () => Date.parse("2026-09-23T12:00:00Z"));
-  const h = harness({ streams: ["readiness"], openRange: true, answers: () => ({ data: [], next_token: null }) });
-  const failures: Array<{ stream: string; retryable: unknown }> = [];
-  const ctx = Object.assign(Object.create(h.ctx) as BrowserCollectContext, {
-    browserSurface: "desktop" as never,
-    reportStreamFailure: async (stream: string, _message: string, options?: { retryable?: boolean }) => { failures.push({ stream, retryable: options?.retryable }); },
+for (const [label, broken] of [["longer than one run allows", null], ["with days Oura cannot serve once", "2017-01-20"]] as const) {
+  test(`on the desktop, a history ${label} is read to its last open day by the runs after it`, async t => {
+    t.mock.method(Date, "now", () => Date.parse("2026-09-23T12:00:00Z"));
+    let state: Record<string, unknown> = {};
+    let refused = false;
+    const starts: string[] = [];
+    let runs = 0;
+    for (let open = true; open && runs < 10; runs += 1) {
+      const h = harness({ streams: ["readiness"], openRange: true, state, answers: (_endpoint, _token, { start, end }) => {
+        if (broken && !refused && String(start) <= broken && broken < String(end)) {
+          refused = true;
+          return { status: 503 };
+        }
+        return { data: [], next_token: null };
+      } });
+      // The desktop app gives both; a failure it is told of drops the position.
+      const ctx = Object.assign(Object.create(h.ctx) as BrowserCollectContext, {
+        browserSurface: "desktop" as never,
+        reportStreamFailure: async (stream: string, message: string) => {
+          h.messages.push({ type: "SKIP_RESULT", stream, reason: "stream_collection_failed", message });
+        },
+      });
+      await collectOuraBrowser(ctx, ACCESS);
+      state = { readiness: savedPosition(h.messages, "readiness", state.readiness) };
+      starts.push(...h.calls.map(call => String(call.start)).filter(start => start < "2026-01-01"));
+      const skips = h.messages.filter(message => message.type === "SKIP_RESULT");
+      // The phone app keeps the position only for a reason with this ending.
+      assert.ok(skips.every(skip => String(skip.reason).endsWith("_deferred")), JSON.stringify(skips));
+      open = skips.length > 0;
+    }
+    assert.ok(runs > 1 && runs < 10, `${runs} runs`);
+    assert.equal(refused, broken !== null);
+    const { history_next, history_end } = state.readiness as { history_next: string; history_end: string };
+    assert.ok(history_next > history_end, `${history_next} ${history_end}`);
+    // Only the refused days are asked for twice.
+    assert.equal(starts.length - new Set(starts).size, broken ? 1 : 0);
   });
-  await collectOuraBrowser(ctx, ACCESS, 3);
-  assert.deepEqual(failures, [{ stream: "readiness", retryable: true }]);
-  assert.equal(h.messages.filter(message => message.type === "STATE").length, 1);
-});
+}
 
 test("a budget stop together with a real read failure stays an unproven enumeration", async t => {
   t.mock.method(Date, "now", () => Date.parse("2026-09-23T12:00:00Z"));
@@ -599,8 +626,7 @@ function syncs(mock: { method: (object: typeof Date, name: "now", value: () => n
     now = Date.parse(`${today}T12:00:00Z`);
     const h = harness({ streams: [stream], openRange: true, state, answers });
     await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
-    const saved = h.messages.find(message => message.type === "STATE");
-    if (saved?.type === "STATE") state = { [stream]: saved.cursor };
+    state = { [stream]: savedPosition(h.messages, stream, state[stream]) };
     const skip = h.messages.find(message => message.type === "SKIP_RESULT");
     return { ...h, cursor: state[stream] as Record<string, unknown>, note: skip?.type === "SKIP_RESULT" ? skip.message : null };
   };

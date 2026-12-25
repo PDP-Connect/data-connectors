@@ -11,6 +11,7 @@ import type {
   EnsureSessionArgs,
   RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { validateRecord } from "./schemas.ts";
@@ -258,6 +259,10 @@ function chunksOf(ranges: DayRange[]): DayRange[] {
     }
     return chunks;
   });
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000));
 }
 
 async function fetchWindow(
@@ -539,10 +544,9 @@ export async function collectOuraBrowser(
           ...(owed.length > 0 ? { owed } : {}),
         };
         // Save only proved progress. A cursor is not a completeness claim while the SKIP_RESULT remains.
-        if (failures.size === 0 || historyNext > historyStart || forwardNext > forwardStart ||
-          JSON.stringify(owed) !== JSON.stringify(saved?.owed ?? [])) {
-          await ctx.emit({ type: "STATE", stream, cursor });
-        }
+        const progressed = historyNext > historyStart || forwardNext > forwardStart ||
+          JSON.stringify(owed) !== JSON.stringify(saved?.owed ?? []);
+        if (failures.size === 0 || progressed) await ctx.emit({ type: "STATE", stream, cursor });
         if (failures.size > 0) {
           const onlySignIn = failures.size === 1 && failures.has("sign_in_required");
           const onlyAccess = failures.size === 1 && failures.has("access_denied");
@@ -555,10 +559,27 @@ export async function collectOuraBrowser(
           : newDaysRead && !historyOpen
           ? "Your newest Oura days are saved. Some older days could not be read again; the next sync tries them again."
           : "Oura did not finish reading this date range.";
-          // A run that only ran out of its history budget is a planned stop: the cursor above is proved
-          // progress and the next run continues from it. The `_deferred` reason is what lets the phone
-          // host keep that cursor; every other cause stays an unproven enumeration and drops it.
           const budgetOnly = failures.size === 1 && failures.has("run_budget");
+          // The cursor above still lists every day not read, so both apps may keep it. The desktop app
+          // does so only with a `continuation` and no reported failure, the phone app only for a
+          // `_deferred` reason.
+          if (progressed) {
+            const read = daysBetween(historyStart, historyNext) + daysBetween(forwardStart, forwardNext);
+            await ctx.emit(budgetOnly
+              ? moreToCome({ stream, reason: "oura_browser_window_deferred", message, boundary: "days", positionSaved: true, read,
+                diagnostics: { failures: [...failures].sort() } })
+              : {
+                type: "SKIP_RESULT", stream, message,
+                reason: recoveryHint().retryable ? "oura_browser_days_deferred" : "oura_browser_account_action_needed",
+                diagnostics: { failures: [...failures].sort() },
+                recovery_hint: recoveryHint(),
+                continuation: {
+                  boundary: "days", considered: read + 1, covered: read, owner: "runtime", remaining: true,
+                  slice_start: 0, slice_end: read,
+                },
+              });
+            return;
+          }
           await ctx.emit({
             type: "SKIP_RESULT", stream, reason: budgetOnly ? "oura_browser_window_deferred" : "inventory_not_proven_complete",
             message,
