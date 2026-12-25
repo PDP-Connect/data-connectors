@@ -158,27 +158,42 @@ const hasMoved = (part: PartResult, before: SavedPart | undefined): boolean =>
 		// The end of a full read is worth a place, also when it brought no new row.
 		((part.fresh || (before?.reading ?? false)) && part.end === "whole"));
 
+/** Everything within these is read, as far as this part got. */
+function limitsAfter(
+	{ asked, fresh, leftOut }: PartResult,
+	before: SavedPart | undefined,
+): Limits | null {
+	const known = fresh ? NO_LIMITS : (before?.limits ?? null);
+	return leftOut && known ? overlap(known, asked) : known;
+}
+
 /**
  * A part that does not add up ends like one that was refused. So does one that
  * reached our limit and got no further: the next sync would do the same again.
+ * A read that began under narrower limits ends like one that reached our limit:
+ * what they left out comes with the next full read.
  */
 function endOf(part: PartResult, before: SavedPart | undefined): PartEnd {
 	if (part.end === "stopped") return "stopped";
 	if (!part.addsUp) return "refused";
-	return part.end === "limit" && !hasMoved(part, before) ? "refused" : part.end;
+	const limits = limitsAfter(part, before);
+	const end =
+		part.end === "whole" && !(limits && contains(limits, part.asked))
+			? "limit"
+			: part.end;
+	return end === "limit" && !hasMoved(part, before) ? "refused" : end;
 }
 
 function savedPart(
 	part: PartResult,
 	before: SavedPart | undefined,
 ): SavedPart | undefined {
-	const { asked, end, fresh, leftOut, reached } = part;
+	const { end, fresh, reached } = part;
 	if (!(hasMoved(part, before) || endOf(part, before) === "whole"))
 		return before;
-	const known = fresh ? NO_LIMITS : (before?.limits ?? null);
 	return {
 		at: reached,
-		limits: leftOut && known ? overlap(known, asked) : known,
+		limits: limitsAfter(part, before),
 		reading: end !== "whole" && (fresh || (before?.reading ?? false)),
 	};
 }

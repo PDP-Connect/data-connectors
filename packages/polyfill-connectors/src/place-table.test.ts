@@ -458,9 +458,10 @@ test("limits that narrow and widen inside one long read do not lose what the nar
 	w.sync(server, { asked: NO_LIMITS, pages: 2 });
 	w.sync(server, { asked: from(9), pages: 2 });
 	assert.deepEqual(w.saved()?.limits, from(9));
-	w.sync(server, { asked: NO_LIMITS });
+	const { say } = w.sync(server, { asked: NO_LIMITS });
 	assert.equal(w.fullReads(), 1, "the read under way ends first");
 	assert.notDeepEqual(w.missing(NO_LIMITS), []);
+	assert.equal(say, "more", "the list is not called complete");
 	w.sync(server, { asked: NO_LIMITS });
 	assert.equal(w.fullReads(), 2);
 	assert.deepEqual(w.missing(NO_LIMITS), []);
@@ -499,6 +500,8 @@ test("every series of three syncs under changing limits and stops loses nothing,
 		from(6),
 		from(null, 6),
 		from(3, 9),
+		// The start goes back and the end goes forward in one step.
+		from(4, 6),
 		from(null, null, ["e0", "e2", "e6"]),
 		from(null, 6, ["e2", "e5", "n1"]),
 	];
@@ -520,18 +523,23 @@ test("every series of three syncs under changing limits and stops loses nothing,
 						series++;
 						const w = world(8);
 						const name = `${host.name} ${JSON.stringify([a, b, c, last])}`;
-						w.sync(host, a);
-						w.sync(host, {
+						const sync = (step: Sync) => {
+							const { say } = w.sync(host, step);
+							if (say === "nothing")
+								assert.deepEqual(w.missing(step.asked), [], `not all: ${name}`);
+						};
+						sync(a);
+						sync({
 							...b,
 							change: [
 								{ id: "e1", day: 7 },
 								{ id: "n1", day: 2 },
 							],
 						});
-						w.sync(host, { ...c, change: [{ id: "e6", day: 0 }] });
+						sync({ ...c, change: [{ id: "e6", day: 0 }] });
 						// Once nothing is in the way: end the read under way, begin a full one if
 						// the limits ask for it, and take the changes behind it.
-						for (let i = 0; i < 3; i++) w.sync(host, { asked: last });
+						for (let i = 0; i < 3; i++) sync({ asked: last });
 						assert.deepEqual(w.missing(last), [], name);
 						assert.equal(needsFullRead(w.saved(), last), false, name);
 					}

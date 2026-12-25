@@ -15,7 +15,7 @@ const MANIFEST = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.
 const stamp = (day: number) => new Date(Date.UTC(2026, 0, day + 1, 12)).toISOString();
 const NOW = Date.parse("2026-02-01T00:00:00Z");
 type Scope = { since?: string; until?: string };
-type Step = { scope?: Scope | undefined; mutate?: number; fault?: "page" | "expired" | "groups" | "stop"; maxPages?: number; now?: number };
+type Step = { between?: () => void; scope?: Scope | undefined; mutate?: number; fault?: "page" | "expired" | "refused" | "full" | "groups" | "stop"; maxPages?: number; now?: number };
 type Row = { person: Person; revision: number };
 const person = (id: string, day: number, label = id): Person => ({
 	resourceName: `people/${id}`, updated: stamp(day), deleted: false,
@@ -33,13 +33,18 @@ const source = () => ({
 function fakeClient(s: ReturnType<typeof source>, step: Step) {
 	let snapshot: Person[] | undefined;
 	let failed = false;
+	let reads = 0;
 	return {
 		listConnectionsPage: async (options: { pageToken?: string; syncToken?: string }): Promise<ConnectionsPage> => {
 			if (step.fault === "expired" && options.syncToken && !failed) {
 				failed = true;
 				throw new PeopleSyncTokenExpiredError();
 			}
+			// Google's own answer does not always say that the token is too old.
+			if (step.fault === "refused" && options.syncToken) throw new PeopleApiError(400, "INVALID_ARGUMENT");
+			if (step.fault === "full" && !options.syncToken) throw new PeopleApiError(503, "synthetic failure");
 			if (options.pageToken === undefined) {
+				if (++reads === 2) step.between?.();
 				const revision = options.syncToken === undefined ? -1 : Number(options.syncToken.slice(1));
 				// A full listing never names a deleted contact; only a token does.
 				snapshot = s.rows.filter((r) => r.revision > revision && (revision >= 0 || !r.person.deleted)).map((r) => r.person);
@@ -237,15 +242,10 @@ const UNREADABLE = { biography: `bio${String.fromCharCode(0)}drift` };
 /** Contacts still there. The phone stores a deletion as a contact marked deleted. */
 const ids = (kept: ReturnType<typeof keptState>) =>
 	[...kept.stored.get("people")!].filter(([, row]) => row.deleted !== true).map(([id]) => id).sort();
-/**
- * The phone keeps no place beside anything that is still owed, so a refused
- * contact costs it a full read each time. It does not run this connector.
- */
-const KEEPS_OWED = HOSTS.filter((host) => host.name !== "phone");
 const kinds = [["a standing start date", { since: stamp(2) }, false], ["one contact that is always refused", undefined, true]] as const;
 for (const [name, scope, refuse] of kinds)
 	test(`deletions and changes arrive under ${name}, without a full read each time`, async (t) => withClock(t, async () => {
-		for (const host of refuse ? KEEPS_OWED : HOSTS) {
+		for (const host of HOSTS) {
 			const s = source();
 			const kept = keptState();
 			if (refuse) change(s, "c0", 0, UNREADABLE);
@@ -278,7 +278,7 @@ test("a token from an older version reports its deletions, then one full read br
 		const s = source();
 		const kept = keptState();
 		await sync(host, s, kept, { scope: { since: stamp(2) } });
-		const { read_under: _new, ...older } = kept.positions.people as Record<string, unknown>;
+		const { place: _new, ...older } = kept.positions.people as Record<string, unknown>;
 		kept.positions.people = older;
 		change(s, "c5", 20, { deleted: true });
 		await sync(host, s, kept, {});
@@ -288,52 +288,75 @@ test("a token from an older version reports its deletions, then one full read br
 	}
 }));
 test("a contact deleted before the six-day full read goes away", async (t) => withClock(t, async () => {
-	for (const host of HOSTS) for (const refused of [false, true]) {
+	for (const host of HOSTS) for (const refused of [false, "expired", "refused"] as const) {
 		const s = source();
 		const kept = keptState();
 		await sync(host, s, kept, {});
 		change(s, "c3", 5, { deleted: true });
 		change(s, "c4", 5, { nickname: "new" });
-		await sync(host, s, kept, { now: NOW + 6 * DAY, ...(refused ? { fault: "expired" } : {}) });
+		await sync(host, s, kept, { now: NOW + 6 * DAY, ...(refused ? { fault: refused } : {}) });
 		assert.equal(s.fullReads, 2, "the full read still follows");
 		assert.equal(kept.stored.get("people")!.get("people/c4")?.nickname, "new");
 		// Google names a deleted contact only to a token that it still accepts.
-		assert.equal(ids(kept).includes("people/c3"), refused, `${host.name}: refused token ${refused}`);
+		assert.equal(ids(kept).includes("people/c3"), refused !== false, `${host.name}: refused token ${refused}`);
 	}
 }));
-test("a refused contact and one before the start date do not cost the place", async (t) => withClock(t, async () => {
-	for (const host of KEEPS_OWED) {
+test("a refused contact and dates that move do not cost the place", async (t) => withClock(t, async () => {
+	for (const host of HOSTS) {
 		const s = source();
 		change(s, "c4", 4, UNREADABLE);
-		const time_range = { since: stamp(1) };
+		const outside = ["people/c0", "people/c4", "people/c6"];
 		await assertPlaceMoves({
 			host, manifest: MANIFEST, validateRecord,
-			stream: { name: "people", time_range }, refused: "people/c4", leftOut: "people/c0",
+			stream: { name: "people", time_range: { since: stamp(1), until: stamp(6) } },
+			refused: "people/c4", older: "people/c0", newer: "people/c6",
 			timeRangeFieldFor: (stream) => stream === "people" ? { field: "updated", format: "date-time" } : null,
 			isTombstone: (stream, data) => stream === "people" && data.deleted === true,
-			wanted: () => s.rows.map((r) => r.person.resourceName).filter((id) => id !== "people/c4" && id !== "people/c0"),
-			changes: { 2: () => mutate(s, 10), 3: () => mutate(s, 11) },
+			wanted: () => s.rows.map((r) => r.person.resourceName).filter((id) => !outside.includes(id)),
+			changes: { 2: () => change(s, "c2", 3, { nickname: "two" }), 3: () => change(s, "c3", 4, { nickname: "three" }) },
 			collect: (ctx) => collectGoogleContacts(ctx, {
 				clientFactory: () => fakeClient(s, {}),
 				getAccessToken: async () => ({ accessToken: "fixture-only", expiresAt: NOW + 3600000 }),
 				env: {}, now: () => NOW,
 			}),
 		});
-		assert.equal(s.fullReads, 1, `${host.name}: the later syncs read only changes`);
+		assert.equal(s.fullReads, 2, `${host.name}: one full read, and one for the other dates`);
+	}
+}));
+test("a contact deleted while a full read fails is not lost when it comes back unchanged", async (t) => withClock(t, async () => {
+	for (const host of HOSTS) {
+		const s = source();
+		const kept = keptState();
+		await sync(host, s, kept, {});
+		change(s, "c3", 3, { deleted: true });
+		await sync(host, s, kept, { now: NOW + 6 * DAY, fault: "full" });
+		change(s, "c3", 3, { deleted: false });
+		await sync(host, s, kept, { now: NOW + 6 * DAY });
+		assert.ok(ids(kept).includes("people/c3"), host.name);
+	}
+}));
+test("a contact deleted between the two reads of one sync goes away", async (t) => withClock(t, async () => {
+	for (const host of HOSTS) {
+		const s = source();
+		const kept = keptState();
+		await sync(host, s, kept, {});
+		await sync(host, s, kept, { now: NOW + 6 * DAY, between: () => change(s, "c3", 3, { deleted: true }) });
+		await sync(host, s, kept, { now: NOW + 7 * DAY });
+		assert.ok(!ids(kept).includes("people/c3"), host.name);
 	}
 }));
 test("a refused contact arrives once it is readable, at the latest with the six-day full read", async (t) => withClock(t, async () => {
-	for (const host of KEEPS_OWED) for (const changed of [true, false]) {
+	for (const host of HOSTS) for (const changed of [true, false]) {
 		const s = source();
 		const kept = keptState();
 		change(s, "c0", 0, UNREADABLE);
 		await sync(host, s, kept, {});
-		assert.deepEqual((kept.positions.people as { refused?: string[] }).refused, ["people/c0"]);
+		assert.deepEqual((kept.positions.people as { place: { owed?: string[] } }).place.owed, ["people/c0"]);
 		if (changed) change(s, "c0", 20, { biography: null });
 		else s.rows[0]!.person = { ...s.rows[0]!.person, biography: null };
 		await sync(host, s, kept, { now: NOW + (changed ? 1 : 6) * DAY });
 		assert.ok(ids(kept).includes("people/c0"));
-		assert.equal((kept.positions.people as { refused?: string[] }).refused, undefined);
+		assert.equal((kept.positions.people as { place: { owed?: string[] } }).place.owed, undefined);
 	}
 }));
 test("200 seeded series of deletions, refusals and changing limits end with the right contacts", async (t) => withClock(t, async () => {
@@ -359,7 +382,7 @@ test("200 seeded series of deletions, refusals and changing limits end with the 
 			const id = live[pick(live.length)]!.person.resourceName.slice(7);
 			const kind = pick(4);
 			if (kind === 0) change(s, id, 20 + i, { deleted: true });
-			if (kind === 1 && KEEPS_OWED.includes(host)) change(s, id, 20 + i, UNREADABLE);
+			if (kind === 1) change(s, id, 20 + i, UNREADABLE);
 			if (kind === 2) change(s, id, 20 + i, { biography: null, nickname: `n${i}` });
 			log.push({ since, id, kind });
 			await sync(host, s, kept, since ? { scope: { since } } : {});

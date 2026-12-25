@@ -330,7 +330,7 @@ for (const [label, answer] of Object.entries(TROUBLE)) {
 	});
 }
 
-test("a refused book and one that the request leaves out do not cost the place of a long library", async () => {
+test("a refused book and dates that move do not cost the place of a long library", async () => {
 	const site = invent(MANY);
 	const api: typeof site.api = (op, call, visit) => {
 		const answer = site.api(op, call, visit);
@@ -344,11 +344,11 @@ test("a refused book and one that the request leaves out do not cost the place o
 	for (const host of HOSTS.filter(({ name }) => name !== "desktop")) await assertPlaceMoves({
 		host, manifest: MANIFEST, validateRecord, isTombstone: CONNECTOR_CONFIG.isTombstone,
 		timeRangeFieldFor: consentTimeFieldResolver("goodreads"),
-		stream: { name: "books", time_range: { since: date(2) } },
-		refused: reviewId(449), leftOut: reviewId(1),
-		wanted: () => MANY.filter((n) => n !== 449 && n !== 1).map(reviewId),
+		stream: { name: "books", time_range: { since: date(2), until: date(450) } },
+		refused: reviewId(449), older: reviewId(1), newer: reviewId(450),
+		wanted: () => MANY.filter((n) => n !== 449 && n !== 1 && n !== 450).map(reviewId),
 		collect: async (ctx) => {
-			await readGoodreads({ books: { time_range: { since: date(2) } } }, {
+			await readGoodreads({ books: ctx.requested.get("books") ?? {} }, {
 				...site, api, requests: 9, collectContext: ctx,
 				mode: host.name === "phone" ? "phone" : "incremental",
 			});

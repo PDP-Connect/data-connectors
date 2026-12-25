@@ -17,6 +17,7 @@ import {
 	type StreamScope,
 	withholdsBoundedProgress,
 } from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { unclosedPlaces } from "../../../packages/polyfill-connectors/src/keep-the-place.ts";
 import { TerminalError } from "../../../packages/polyfill-connectors/src/terminal-error.ts";
 import { timeRangeUnsupportedReason } from "../../../packages/polyfill-connectors/src/time-range.ts";
 import {
@@ -215,8 +216,11 @@ export async function runOnce(
 	};
 	let done: SyncRun["done"] = { status: "succeeded", threw: false };
 	let error: string | undefined;
+	unclosedPlaces.clear();
 	try {
 		await plan.collect(ctx as CollectContext);
+		// Without close() the place and the held deletions are never sent.
+		assert.deepEqual([...unclosedPlaces], [], "place.close() was not called");
 		if (streamFailed)
 			done = {
 				status: "failed",

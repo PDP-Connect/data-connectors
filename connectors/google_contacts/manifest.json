@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-contacts",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-	"version": "0.1.36",
+	"version": "0.1.37",
 	"display_name": "Google Contacts",
 	"brand": {
 		"icon": "icon.svg",
@@ -235,6 +235,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"google_contacts_read_deferred": "Some of your Google contacts are not copied yet. The next sync goes on with them.",
 		"shape_check_failed": "Many of your Google contacts had data in an unexpected form. The next run reads them all again.",
 		"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
 		"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"

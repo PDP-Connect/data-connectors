@@ -557,8 +557,9 @@ for (const mode of ["incremental", "phone"] as const) {
 		];
 		assert.equal(read.length, MANY.length);
 		assert.equal(new Set(read).size, MANY.length);
+		// The counts are of this run; the first one counted its own books.
 		assert.deepEqual(second.coverage, {
-			books: [3214, 3214],
+			books: [1614, 1614],
 			usage_summary: [1, 1],
 		});
 		const summary = second.records("usage_summary")[0];
@@ -635,7 +636,8 @@ test("a full refresh that pauses still sends every book once", async () => {
 	const rest = await readGoodreads(requested, { state: paused.state });
 	assert.equal(paused.records("books").length, 3);
 	assert.equal(rest.records("books").length, 2);
-	assert.deepEqual(rest.coverage.books, [5, 5]);
+	assert.deepEqual(rest.coverage.books, [2, 2]);
+	assert.deepEqual(rest.whole, [], "one run did not read the whole list");
 
 	// A refresh asked for part way through an ordinary read starts over.
 	const ordinary = await readGoodreads(requested, { requests: 4 });
@@ -679,7 +681,7 @@ test("a read that Goodreads interrupts keeps its place", async () => {
 		assert.equal(first.records("books").length, 3, label);
 		const second = await readGoodreads({ books: {} }, { state: first.state });
 		assert.equal(second.records("books").length, 2, label);
-		assert.deepEqual(second.coverage.books, [5, 5], label);
+		assert.deepEqual(second.coverage.books, [2, 2], label);
 	}
 	// A rate limit on the first page left nothing to continue from.
 	const atOnce = await readGoodreads(
@@ -753,7 +755,11 @@ test("a book its schema rejects is neither covered nor remembered, and is sent a
 		{ api: rejecting, state: fixed.state },
 	);
 	assert.deepEqual(broken.deleted("books"), []);
-	assert.deepEqual(broken.state, fixed.state);
+	assert.deepEqual(
+		broken.state.books.fingerprints,
+		fixed.state.books.fingerprints,
+	);
+	assert.equal(broken.state.books.place.owed.length, 1);
 });
 
 test("a run narrowed by date or by record filters, claims nothing and forgets nothing", async () => {
@@ -774,7 +780,11 @@ test("a run narrowed by date or by record filters, claims nothing and forgets no
 		assert.deepEqual(added(run.records("books")), expected, label);
 		assert.deepEqual(run.failures, [], label);
 		assert.deepEqual(run.deleted("books"), [], label);
-		assert.deepEqual(run.coverage, {}, label);
-		assert.deepEqual(run.state, first.state, label);
+		assert.deepEqual(run.whole, [], label);
+		assert.deepEqual(
+			run.state.books.fingerprints,
+			first.state.books.fingerprints,
+			label,
+		);
 	}
 });

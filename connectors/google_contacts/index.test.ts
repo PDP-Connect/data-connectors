@@ -391,17 +391,18 @@ test("a page cap with a continuation token discloses truncation instead of claim
 		1,
 		"the enumerated prefix may be emitted",
 	);
-	const skip = messages.find(
-		(message): message is Extract<typeof message, { type: "SKIP_RESULT" }> =>
-			message.type === "SKIP_RESULT" && message.stream === "people",
+	// The ceiling named must be the one in force. No plain skip: beside it the
+	// app would forget which contacts it was sent.
+	assert.ok(
+		messages.some(
+			(message) =>
+				message.type === "PROGRESS" &&
+				message.stream === "people" &&
+				/1-page limit/.test(message.message),
+		),
+		"a truncated walk must disclose itself to the owner",
 	);
-	assert.ok(skip, "a truncated walk must disclose itself to the owner");
-	assert.equal(skip.reason, "older_pages_deferred_page_budget");
-	assert.match(
-		skip.message,
-		/1-page limit/,
-		"the disclosed ceiling must be the one actually enforced",
-	);
+	assert.ok(!messages.some((message) => message.type === "SKIP_RESULT"));
 	// Coverage IS emitted on a truncated walk — suppressing it would leave the
 	// stream with no denominator at all. What must never happen is a COMPLETE
 	// claim: the unread page inflates `considered`, so the shortfall is visible.
@@ -429,7 +430,7 @@ test("a page cap with a continuation token discloses truncation instead of claim
 	);
 });
 
-test("a capped incremental run preserves the age of the retained sync point", async () => {
+test("a capped incremental run that read nothing new says so and keeps the saved sync point", async () => {
 	const syncedAt = "2026-08-06T00:00:00Z";
 	const fakeClient = new FakePeopleClient({
 		connectionPages: [
@@ -439,7 +440,12 @@ test("a capped incremental run preserves the age of the retained sync point", as
 	});
 	const { ctx, messages } = makeContext({
 		state: {
-			people: { sync_token: "sync-old", synced_at: syncedAt, fingerprints: {} },
+			people: {
+				sync_token: "sync-old",
+				synced_at: syncedAt,
+				fingerprints: {},
+				place: { limits: { items: null, since: null, until: null } },
+			},
 		},
 		streams: [{ name: "people" }],
 	});
@@ -452,15 +458,14 @@ test("a capped incremental run preserves the age of the retained sync point", as
 		...FAKE_TOKEN,
 	});
 
-	const state = messages.find(
-		(message) => message.type === "STATE" && message.stream === "people",
+	// Nothing is sent as the new place, so the app keeps the one it has.
+	assert.ok(!messages.some((message) => message.type === "STATE"));
+	assert.deepEqual(
+		messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" ? [message.reason] : [],
+		),
+		["older_pages_deferred_page_budget"],
 	);
-	assert.ok(state?.type === "STATE");
-	assert.deepEqual(state.cursor, {
-		sync_token: "sync-old",
-		synced_at: syncedAt,
-		fingerprints: {},
-	});
 });
 
 test("carries forward the prior syncToken cursor on an incremental run", async () => {
@@ -477,7 +482,7 @@ test("carries forward the prior syncToken cursor on an incremental run", async (
 		people: {
 			sync_token: "sync-1",
 			synced_at: "2026-08-06T00:00:00Z",
-			read_under: "everything",
+			place: { limits: { items: null, since: null, until: null } },
 			fingerprints: {},
 		},
 	};
@@ -548,6 +553,7 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 	const priorState = {
 		people: {
 			sync_token: "sync-expired",
+			place: { limits: { items: null, since: null, until: null } },
 			synced_at: "2026-08-06T00:00:00Z",
 			fingerprints: { stale: "abc" },
 		},
@@ -590,7 +596,7 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 	]);
 });
 
-test("reads everything again when the syncToken nears its 7-day end, after taking the deletions with it", async () => {
+test("reads everything again when the syncToken nears its 7-day end, and takes the deletions with it", async () => {
 	const fakeClient = new FakePeopleClient({
 		onListConnections: ({ syncToken }) => ({
 			people: [
@@ -633,11 +639,11 @@ test("reads everything again when the syncToken nears its 7-day end, after takin
 
 	assert.deepEqual(
 		fakeClient.calls.map((c) => (c.args as { syncToken?: string }).syncToken),
-		["sync-old", undefined],
+		[undefined, "sync-old"],
 	);
 	assert.deepEqual(
 		records.map((r) => r.data.id),
-		["people/gone", "people/c1"],
+		["people/c1", "people/gone"],
 	);
 	const cursor = lastStateCursor(messages, "people") as { sync_token?: string };
 	assert.equal(cursor.sync_token, "sync-new");
@@ -669,7 +675,7 @@ test("does not force a full resync when the syncToken is still within its validi
 		people: {
 			sync_token: "sync-recent",
 			synced_at: oneDayAgo,
-			read_under: "everything",
+			place: { limits: { items: null, since: null, until: null } },
 			fingerprints: {},
 		},
 	};
@@ -911,7 +917,7 @@ test("an incremental syncToken run counts only what it enumerated, not the carry
 		people: {
 			sync_token: "sync-prior",
 			synced_at: new Date(FIXED_NOW).toISOString(),
-			read_under: "everything",
+			place: { limits: { items: null, since: null, until: null } },
 			fingerprints: {
 				"people/c1": "aaa",
 				"people/c2": "bbb",

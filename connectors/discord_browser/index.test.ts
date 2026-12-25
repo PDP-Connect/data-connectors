@@ -406,7 +406,6 @@ function fast(
 		delay: async (ms) => {
 			pauses.push(ms);
 		},
-		deferredWork: "skip_result",
 		now: () => NOW,
 		random: () => 0.5,
 		...extra,
@@ -890,13 +889,15 @@ async function endedEarly(
 	cut: (path: string, call: number) => Answer | undefined,
 	syncs: number,
 ) {
-	const { deferredWork: _phone, ...options } = fast();
+	const options = fast();
 	let state: Record<string, unknown> = {};
 	const stored = new Set<string>();
 	let sent = 0;
 	for (let sync = 0; sync < syncs; sync += 1) {
 		const fake = fakeDiscord({ respond: discordApi(servers, cut) });
-		const h = harness(fake, ["messages"], state);
+		const h = harness(fake, ["messages"], state, {
+			collectionMode: "incremental",
+		});
 		await collectDiscordBrowser(h.ctx, options);
 		for (const { id } of h.of("messages")) stored.add(String(id));
 		sent += h.of("messages").length;
@@ -1436,8 +1437,10 @@ test("2500 messages with one unreadable group deliver all readable messages acro
 			return ok({ ...body, messages: body.messages.map((group) =>
 				group[0]?.id === missing ? [{ hit: true }] : group) });
 		} });
-		const h = harness(fake, ["messages"], state);
-		await collectDiscordBrowser(h.ctx, fast([], { deferredWork: "progress" }));
+		const h = harness(fake, ["messages"], state, {
+			collectionMode: "incremental",
+		});
+		await collectDiscordBrowser(h.ctx, fast());
 		assert.ok(h.of("messages").length <= MAX_MESSAGES_PER_RUN);
 		for (const record of h.of("messages")) seen.add(String(record.id));
 		state = { messages: h.cursor("messages") };
@@ -2082,10 +2085,10 @@ test("on DataConnect a server that never gets ready does not hold back the other
 	let state: Record<string, unknown> = {};
 	const sent: string[][] = [];
 	for (let run = 0; run < 3; run += 1) {
-		const h = harness(fakeDiscord({ respond }), ["messages"], state);
-		// As DataConnect runs it: no option about deferred work.
-		const { deferredWork: _phone, ...options } = fast([], { maxMessages: 30 });
-		await collectDiscordBrowser(h.ctx, options);
+		const h = harness(fakeDiscord({ respond }), ["messages"], state, {
+			collectionMode: "incremental",
+		});
+		await collectDiscordBrowser(h.ctx, fast([], { maxMessages: 30 }));
 		sent.push(h.of("messages").map((record) => String(record.id)));
 		const coverage = h.messages.find((m) => m.type === "DETAIL_COVERAGE") as
 			| { considered?: number; covered?: number }
