@@ -734,6 +734,27 @@ test("a position saved before exports were told apart: its own file corrects, an
 	assert.equal(keptOf(older).length, 1);
 });
 
+test("after the update, an older export overwrites nothing on any later import, until a newer one comes", async () => {
+	const before = { last_start_time: "2024-06-01T06:00:00Z" };
+	const old = csvOf(ROW_RUN);
+	const runs = await imports([old, old, csvOf(HIKE, ROW_RIDE), old], before);
+	assert.deepEqual(runs.map(typesOf), [
+		[],
+		[],
+		[
+			["11385479490", "Hike"],
+			["11385479491", "Ride"],
+		],
+		[],
+	]);
+	// An activity the newer export cannot give may still be saved from before the update.
+	const [, lost] = await imports(
+		[csvOf(HIKE.replace(/^\d+/, ""), ROW_RIDE), old],
+		before,
+	);
+	assert.deepEqual(typesOf(lost), []);
+});
+
 test("an export without a column does not empty the values saved from it", async () => {
 	const thin = (row: string) => row.slice(0, row.lastIndexOf(","));
 	const thinCsv = csvOf(ROW_RUN, ROW_RIDE, ROW_SWIM)

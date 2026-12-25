@@ -104,6 +104,11 @@ interface ExportIdentity {
 interface ActivitiesState {
 	last_start_time?: string;
 	fingerprints?: Record<string, string>;
+	/**
+	 * The position from before fingerprints were kept. Any activity up to it may be saved, with
+	 * values nobody noted, so it stays: a later export may leave out or garble one of them.
+	 */
+	saved_through?: string;
 	/** The newest export imported so far. */
 	export?: ExportIdentity;
 	/** Every optional column an imported export had, so a saved record may hold a value for it. */
@@ -122,6 +127,12 @@ const OPTIONAL_COLUMNS = {
 	total_elevation_gain_m: "elevationGainM",
 } as const satisfies Record<string, keyof ColumnIndex>;
 
+const savedThrough = (state: ActivitiesState | undefined): string | null =>
+	canonicalStartCursor(
+		state?.saved_through ??
+			(state?.fingerprints ? undefined : state?.last_start_time),
+	);
+
 /**
  * Why this file must not replace what is saved, or null when it may. A file older than the last
  * one imported holds older values. Its newest activity tells its age, or the date inside the ZIP;
@@ -137,7 +148,7 @@ function whyKeep(
 	if (!last) {
 		// A position saved before exports were told apart: the file it was saved from is
 		// usually still in the folder, with that position as its newest activity.
-		const position = canonicalStartCursor(state?.last_start_time);
+		const position = savedThrough(state);
 		return position && startIsBefore(file.newest_start, position)
 			? OLDER
 			: null;
@@ -430,14 +441,11 @@ async function collectActivities(
 	const saved = openFingerprintCursor(state, {
 		excludeFromFingerprint: RUN_FIELDS,
 	});
-	const position = canonicalStartCursor(state?.last_start_time);
-	const fingerprints = state?.fingerprints;
+	const position = savedThrough(state);
 	/** Saved, or perhaps saved: before fingerprints a position was all that was kept. */
 	const maybeSaved = (record: ActivityRecord): boolean =>
 		saved.priorFingerprint(record.id) !== undefined ||
-		(!fingerprints &&
-			position !== null &&
-			!startIsAfter(record.start_time, position));
+		(position !== null && !startIsAfter(record.start_time, position));
 	const hadColumns = state?.columns ?? (position ? OPTIONAL_FIELDS : []);
 	let keep: string | null = null;
 	let kept = 0;
@@ -697,6 +705,7 @@ async function collectActivities(
 		stream: ACTIVITIES_STREAM,
 		cursor: {
 			fingerprints: saved.toState(),
+			...(position ? { saved_through: position } : {}),
 			...(newest ? { export: newest } : {}),
 			columns: OPTIONAL_FIELDS.filter(
 				(field) =>
