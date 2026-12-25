@@ -30,9 +30,9 @@ export const HIGHLIGHTS = "highlights";
  */
 export interface GoodreadsCollectContext {
 	/**
-	 * Set by the desktop runtime on every run. PageShim leaves it out and
-	 * accepts no deletion records: it clears what is gone when a run sends the
-	 * whole stream, so there every record is sent every time.
+	 * Set by the desktop runtime on every run. PageShim leaves it out: it
+	 * accepts no deletion records and keeps no state of a finished read, so
+	 * there every record is sent every time and nothing is ever removed.
 	 */
 	collectionMode?: BrowserCollectContext["collectionMode"];
 	emit: BrowserCollectContext["emit"];
@@ -250,11 +250,17 @@ export class StreamWriter {
 		}
 	}
 
-	/** The whole stream was read: `considered` records, sent or unchanged. */
+	/**
+	 * The whole stream was read: `considered` records, sent or unchanged.
+	 *
+	 * A host may replace all it has with a stream sent whole. PageShim has no
+	 * saved account to compare with, so what it has may be another account's:
+	 * there the counts are reported without that claim.
+	 */
 	async finish(considered: number): Promise<void> {
 		if (!this.narrowed) {
 			await this.ctx.emit(
-				this.rejected === 0
+				this.rejected === 0 && this.ctx.collectionMode !== undefined
 					? buildFullScanCoverageMessage(this.stream, considered)
 					: buildDetailCoverageMessage({
 							considered,

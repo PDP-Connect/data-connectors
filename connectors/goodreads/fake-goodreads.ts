@@ -317,6 +317,8 @@ export interface Read {
 	state: Record<string, Json>;
 	/** Pages the browser opened, in order. */
 	visits: string[];
+	/** Streams that claim to be whole, so a host may replace what it has. */
+	whole: string[];
 }
 
 /** Run the connector once. */
@@ -465,6 +467,9 @@ export async function readGoodreads(
 			...Object.fromEntries(of("STATE").map((m) => [m.stream, m.cursor])),
 		},
 		visits,
+		whole: of("DETAIL_COVERAGE")
+			.filter((m) => "whole_stream" in m)
+			.map((m) => m.stream),
 	};
 }
 

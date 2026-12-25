@@ -104,6 +104,34 @@ test("a phone is sent everything each time, and only an unfinished read saves st
 	assert.equal(again.records("books").length, 5);
 });
 
+test("on a phone, another account does not replace what the first one saved", async () => {
+	// A phone passes no state of a finished read, so B's run cannot see A.
+	const phone = { mode: "phone" } as const;
+	const a = await readGoodreads(ALL_STREAMS, {
+		...signedInAs(USER_ID, invent([101, 102, 103])),
+		...phone,
+	});
+	const b = await readGoodreads(ALL_STREAMS, {
+		...signedInAs(OTHER_USER, invent([104])),
+		...phone,
+		state: a.state,
+	});
+	assert.equal(a.records("books").length, 3);
+	assert.equal(b.records("books").length, 1);
+	assert.deepEqual(b.whole, []);
+	// Each stream still counts as read to its end.
+	assert.deepEqual(b.skipped, []);
+	assert.deepEqual(b.coverage.books, [1, 1]);
+	assert.deepEqual(
+		Object.keys(b.coverage).sort(),
+		Object.keys(ALL_STREAMS).sort(),
+	);
+
+	// The desktop knows the account, and there a whole read still says so.
+	const desktop = await readGoodreads(ALL_STREAMS);
+	assert.deepEqual(desktop.whole.sort(), Object.keys(ALL_STREAMS).sort());
+});
+
 test("a run asks only for what its streams need", async () => {
 	const nothing = await readGoodreads({});
 	assert.deepEqual([nothing.paths, nothing.messages], [[], []]);
