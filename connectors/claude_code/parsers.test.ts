@@ -384,10 +384,22 @@ test("parseCsvEnv: undefined → []", () => {
 
 // ─── buildUsageRecord ─────────────────────────────────────────────────────
 
-test("buildUsageRecord: a file without totals makes no record", () => {
-	for (const raw of [null, 3, [], {}, { version: 1 }, { totalSessions: "3" }])
+const NO_USE_YET = {
+	totalSessions: 0,
+	totalMessages: 0,
+	modelUsage: {},
+	dailyActivity: [],
+	dailyModelTokens: [],
+};
+
+test("buildUsageRecord: a file without one of its main parts makes no record", () => {
+	assert.equal(buildUsageRecord(NO_USE_YET).total_sessions, 0);
+	const incomplete = Object.keys(NO_USE_YET).flatMap((part) => [
+		{ ...NO_USE_YET, [part]: undefined },
+		{ ...NO_USE_YET, [part]: "3" },
+	]);
+	for (const raw of [null, 3, [], {}, { version: 1 }, ...incomplete])
 		assert.throws(() => buildUsageRecord(raw), TypeError);
-	assert.equal(buildUsageRecord({ totalSessions: 0 }).total_sessions, 0);
 });
 
 test("buildUsageRecord: real-shaped stats-cache.json parses and converts units", () => {
@@ -476,7 +488,7 @@ test("buildUsageRecord: real-shaped stats-cache.json parses and converts units",
 
 test("buildUsageRecord: malformed daily entries are dropped, not crashed on", () => {
 	const rec = buildUsageRecord({
-		totalSessions: 1,
+		...NO_USE_YET,
 		dailyActivity: [{ date: "not-a-date" }, { date: "2026-01-06" }],
 	});
 	assert.deepEqual(rec.daily_activity, [
@@ -491,7 +503,7 @@ test("buildUsageRecord: malformed daily entries are dropped, not crashed on", ()
 
 test("buildUsageRecord: a date that never happened is dropped, a leap day is kept", () => {
 	const rec = buildUsageRecord({
-		totalSessions: 1,
+		...NO_USE_YET,
 		dailyActivity: [
 			{ date: "2026-02-30" },
 			{ date: "2026-13-01" },

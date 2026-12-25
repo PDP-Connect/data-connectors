@@ -610,12 +610,21 @@ interface RawStatsCache {
 	totalSpeculationTimeSavedMs?: unknown;
 }
 
-/** Build the `usage` record from a parsed `stats-cache.json`. */
+/** Build the `usage` record from a parsed `stats-cache.json`. All totals are one
+ *  record, so a file without one of the main parts would empty the stored one. */
 export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 	const stats = (raw ?? {}) as RawStatsCache;
 	const totalSessions = readNonNegInt(stats.totalSessions);
-	if (totalSessions === null)
-		throw new TypeError("The Claude Code usage file holds no totals");
+	const totalMessages = readNonNegInt(stats.totalMessages);
+	if (
+		totalSessions === null ||
+		totalMessages === null ||
+		!Array.isArray(stats.dailyActivity) ||
+		!Array.isArray(stats.dailyModelTokens) ||
+		!stats.modelUsage ||
+		typeof stats.modelUsage !== "object"
+	)
+		throw new TypeError("The Claude Code usage file is not complete");
 	const models = buildModelUsageRecords(stats.modelUsage);
 	const totalCostUsdCents = models.reduce(
 		(sum, m) => sum + (m.cost_usd_cents as number),
@@ -624,7 +633,7 @@ export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 	return {
 		id: "usage:aggregate",
 		total_sessions: totalSessions,
-		total_messages: readNonNegInt(stats.totalMessages),
+		total_messages: totalMessages,
 		first_session_date: readStr(stats.firstSessionDate),
 		last_computed_date: readStr(stats.lastComputedDate),
 		total_speculation_time_saved_ms: readNonNegInt(

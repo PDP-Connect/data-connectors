@@ -27,6 +27,8 @@ const stats = (count: number) =>
 		totalSessions: count,
 		totalMessages: 2 * count,
 		dailyActivity: days(count),
+		dailyModelTokens: [],
+		modelUsage: {},
 	});
 
 async function newHome(): Promise<{ home: string; file: string }> {
@@ -112,6 +114,8 @@ const UNREADABLE: Record<string, (file: string) => Promise<unknown>> = {
 	"is only half written": (file) => writeFile(file, stats(3).slice(0, 50)),
 	"holds something else": (file) => writeFile(file, "null"),
 	"holds no totals": (file) => writeFile(file, '{"version":1}'),
+	"holds only one of its parts": (file) =>
+		writeFile(file, '{"totalSessions":900}'),
 };
 for (const [name, spoil] of Object.entries(UNREADABLE)) {
 	test(`a usage file that ${name} is reported, and read once it is right`, async () => {
