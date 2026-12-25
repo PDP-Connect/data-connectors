@@ -1591,39 +1591,45 @@ test("YNAB keeps failed and malformed detail rows queued and counts them as unco
 	assert.equal(coverage?.covered, 1);
 });
 
-test("YNAB says on a full read that transactions could not be read", async () => {
-	// One transaction without an id, and an imported one with a broken amount.
+test("YNAB: a transaction that stays unreadable is asked for in each sync while the position moves on", async () => {
+	let readable = false;
+	const windows: unknown[] = [];
 	const request = txnRequest(
-		() =>
-			txnWindow([
-				{ ...txn(HISTORICAL_TXN), id: null },
-				{ ...pair(), amount: 1.25 },
-				txn(ORDINARY_TXN),
-			]),
-		(id) => ({ data: { transaction: txn(id, { amount: 1.25 }) } }),
+		(options) => {
+			windows.push(options);
+			return options.knowledge === undefined
+				? txnWindow([{ ...pair(), amount: 1.25 }, txn(ORDINARY_TXN)], 50)
+				: txnWindow([], options.knowledge === 1 ? 60 : options.knowledge + 10);
+		},
+		(id) => ({
+			data: { transaction: txn(id, readable ? {} : { amount: 1.25 }) },
+		}),
 	);
-	const skips = async (collectionMode: "full_refresh" | "incremental") => {
-		const run = makeCtx(["transactions"]);
-		await ynabCollect({ ...run.ctx, collectionMode }, request);
-		assert.deepEqual(
-			run.emitted.map(({ data }) => data.id),
-			[ORDINARY_TXN],
+	let state: Record<string, unknown> = {};
+	const sync = async () => {
+		const run = makeCtx(["transactions"], state);
+		await ynabCollect(run.ctx, request);
+		assert.equal(
+			run.messages.some((message) => message.type === "SKIP_RESULT"),
+			false,
+			"the server drops the position of a list with a skip",
 		);
-		return run.messages.flatMap((message) =>
-			message.type === "SKIP_RESULT" ? [[message.stream, message.message]] : [],
-		);
+		state = { transactions: { [BUDGET_A]: txnCursor(run) } };
+		return {
+			ids: run.emitted.map(({ data }) => data.id),
+			pending: txnCursor(run).pending_hidden_check,
+		};
 	};
-	assert.deepEqual(await skips("full_refresh"), [
-		[
-			"transactions",
-			"2 YNAB transaction(s) could not be read. What was saved before is kept.",
-		],
+	assert.deepEqual(await sync(), { ids: [ORDINARY_TXN], pending: [H] });
+	assert.deepEqual(await sync(), { ids: [], pending: [H] });
+	readable = true;
+	assert.deepEqual(await sync(), { ids: [H], pending: undefined });
+	assert.deepEqual(windows, [
+		{ sinceDate: F },
+		{ knowledge: 50 },
+		{ knowledge: 1 },
+		{ knowledge: 60 },
 	]);
-	assert.deepEqual(
-		await skips("incremental"),
-		[],
-		"a normal sync removes nothing and keeps its position",
-	);
 });
 
 test("YNAB emits a valid detail row, and an own-id 404 needs no surviving partner", async () => {

@@ -1248,7 +1248,6 @@ type ProgressFn = (
 
 export interface BudgetCtx {
 	budgetId: string;
-	collectionMode?: CollectContext["collectionMode"];
 	currencyIsoCode?: string | undefined;
 	budgetOrdinal?: number;
 	emit: EmitFn;
@@ -2014,7 +2013,6 @@ export async function collectTransactions(
 ): Promise<CoverageFact> {
 	const {
 		budgetId,
-		collectionMode,
 		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
@@ -2300,24 +2298,6 @@ export async function collectTransactions(
 		count: covered,
 		total: rows.size,
 	});
-	// A full read replaces the saved transactions unless the stream says that
-	// some are missing. A normal sync removes nothing, and there a skip would
-	// lose the position that asks for these transactions again.
-	const unread =
-		invalidIds +
-		[...pending].filter((id) => {
-			const row = current.get(id);
-			return row !== undefined && !stage(row).valid;
-		}).length;
-	if (collectionMode === "full_refresh" && unread > 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "transactions",
-			reason: "shape_check_failed",
-			message: `${unread} YNAB transaction(s) could not be read. What was saved before is kept.`,
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
-	}
 	const txns =
 		(newState.transactions as
 			| Record<string, YnabTransactionCursor>
@@ -3176,7 +3156,6 @@ async function emitYnabCoverage(
  */
 export async function ynabCollect(
 	{
-		collectionMode,
 		state,
 		requested,
 		credentials,
@@ -3294,7 +3273,6 @@ export async function ynabCollect(
 		const facts = await collectForBudget(
 			{
 				budgetId,
-				collectionMode,
 				currencyIsoCode: budgetCurrencyCode(budget),
 				budgetOrdinal,
 				request,
