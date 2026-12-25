@@ -69,7 +69,6 @@ export type Trouble =
 	| "timeout"
 	| "top_again";
 
-const VIEWER = "100476";
 const HOUR = 3600;
 const PER_PAGE: Readonly<Record<PlacedStream, number>> = {
 	posts: 3,
@@ -95,7 +94,7 @@ const response = (body: unknown, status = 200): PageGraphqlResult => ({
 	text: JSON.stringify(body),
 });
 
-function nodeFor(stream: PlacedStream, item: Item): JsonRecord {
+function nodeFor(stream: PlacedStream, item: Item, viewer: string): JsonRecord {
 	const text = item.damage === "binary" ? "bad\u0000bytes" : item.text;
 	const named = item.damage !== "nameless";
 	const dated = named && item.damage !== "undated";
@@ -103,13 +102,20 @@ function nodeFor(stream: PlacedStream, item: Item): JsonRecord {
 		...(named ? { id: stream === "posts" ? `unit-${item.id}` : item.id } : {}),
 		...(named && stream === "posts" ? { post_id: item.id } : {}),
 		creation_time: dated ? item.time : null,
-		actors: [{ id: VIEWER, name: "Ada Example" }],
+		actors: [{ id: viewer, name: "Ada Example" }],
 		message: { text },
 		title: { text: "Ada Example" },
 	};
 }
 
+/** One person's Facebook. */
 export class FakeFacebook {
+	readonly account: string;
+	private readonly firstId: number;
+	/** How many items the page itself shows before the first request. */
+	firstPage: number | null = null;
+	/** Set when the page of a list cannot be opened. */
+	cannotOpen: PlacedStream | null = null;
 	/** The time of the running sync. */
 	now = Date.UTC(2026, 9, 26);
 	readonly items: Record<PlacedStream, Item[]> = {
@@ -120,6 +126,11 @@ export class FakeFacebook {
 	requests: PageRequest[] = [];
 	trouble: (request: PageRequest) => Trouble | null = () => null;
 
+	constructor(account = "100476", firstId = 5_000_000) {
+		this.account = account;
+		this.firstId = firstId;
+	}
+
 	/** Adds `count` items an hour apart, the newest `newest` hours after the start. */
 	fill(stream: PlacedStream, count: number, newest = 0): void {
 		for (let n = 0; n < count; n += 1) this.add(stream, newest - n);
@@ -128,7 +139,9 @@ export class FakeFacebook {
 	add(stream: PlacedStream, hour: number, patch: Partial<Item> = {}): Item {
 		const time = 1_700_000_000 + hour * HOUR;
 		const id =
-			stream === "posts" ? String(5_000_000 + hour) : `S:_I1:VK:${hour}`;
+			stream === "posts"
+				? String(this.firstId + hour)
+				: `S:_I1:VK:${this.firstId + hour}`;
 		const item: Item = { id, rank: time, text: `text ${id}`, time, ...patch };
 		this.items[stream].push(item);
 		this.items[stream].sort((a, b) => b.rank - a.rank);
@@ -152,7 +165,10 @@ export class FakeFacebook {
 		const below = this.items[stream].filter(
 			(item) => after === null || item.rank < after,
 		);
-		const shown = below.slice(0, PER_PAGE[stream]);
+		const shown = below.slice(
+			0,
+			(after === null ? this.firstPage : null) ?? PER_PAGE[stream],
+		);
 		const key = LIST_KEY[stream];
 		const errors = shown.flatMap((item, index) =>
 			item.damage === "errored"
@@ -167,9 +183,11 @@ export class FakeFacebook {
 		return {
 			data: {
 				node: {
-					id: VIEWER,
+					id: this.account,
 					[key]: {
-						edges: shown.map((item) => ({ node: nodeFor(stream, item) })),
+						edges: shown.map((item) => ({
+							node: nodeFor(stream, item, this.account),
+						})),
 						page_info: {
 							end_cursor: String(shown.at(-1)?.rank ?? "end"),
 							has_next_page: below.length > shown.length,
@@ -227,13 +245,15 @@ export class FakeFacebook {
 						: category === ACTIVITY_CATEGORIES.comment
 							? "comments"
 							: "reactions";
+				if (this.cannotOpen === stream && category !== null)
+					throw new Error(`page.goto: net::ERR_FAILED at ${url}`);
 				return {
 					landedUrl: url,
 					scripts: [
 						JSON.stringify([
 							"CurrentUserInitialData",
 							[],
-							{ USER_ID: VIEWER, NAME: "Ada Example" },
+							{ USER_ID: this.account, NAME: "Ada Example" },
 							270,
 						]),
 						script(this.page(stream, null)),

@@ -116,8 +116,10 @@ export const MAX_PAGES: Readonly<Record<string, number>> = {
 /**
  * A walk under `since` ends when this many items in a row, closing a page,
  * are older than `since`. More than one page of each list, so a single item
- * out of order (a pinned or back-dated post) cannot end it early. The same
- * number shows that a continued run has read all that is new at the top.
+ * out of order (a pinned or back-dated post) cannot end it early. A saved
+ * place counts the same number twice: that many items at the top give its
+ * newest date, and that many older ones in a row show a continued run that it
+ * has read all that is new.
  */
 export const OLDER_ITEMS_TO_STOP: Readonly<Record<string, number>> = {
 	posts: 9,
@@ -396,7 +398,7 @@ async function resolveOperation(
 interface Place {
 	/** The source's cursor for the next page. */
 	next_cursor: string;
-	/** The latest time on the first page, in epoch seconds: newer items are new. */
+	/** The latest time at the top of the list (`NewestTime`), in epoch seconds: newer items are new. */
 	newest_time: number;
 }
 
@@ -434,7 +436,7 @@ interface WalkState {
 	edges: number;
 	/** Until the walk goes on from its place: whether the new items at the top were read. */
 	head: OlderRun | null;
-	newestTime: number | null;
+	newest: NewestTime;
 	ownerId: string | null;
 	seenCursors: Set<string>;
 	seenKeys: Set<string>;
@@ -451,6 +453,55 @@ interface Walked {
 	end: "end" | "limit" | "refused";
 	/** At the limit: where the next run can go on. */
 	place: Place | null;
+}
+
+/** The times of the items not met before, null for one without a readable time. */
+function newTimes(
+	edges: readonly unknown[],
+	keyOf: (edge: unknown) => string | null,
+	observed: Set<string>,
+): (number | null)[] {
+	const times: (number | null)[] = [];
+	for (const edge of edges) {
+		const key = keyOf(edge);
+		if (key !== null) {
+			if (observed.has(key)) continue;
+			observed.add(key);
+		}
+		times.push(edgeCreationSeconds(edge));
+	}
+	return times;
+}
+
+/**
+ * The latest time among the first `enough` items that have one. One item is
+ * not enough: a page can show nothing but a pinned old post.
+ */
+class NewestTime {
+	private readonly enough: number;
+	private readonly keyOf: (edge: unknown) => string | null;
+	private latest: number | null = null;
+	private readonly observed = new Set<string>();
+	private used = 0;
+
+	constructor(enough: number, keyOf: (edge: unknown) => string | null) {
+		this.enough = enough;
+		this.keyOf = keyOf;
+	}
+
+	observe(edges: readonly unknown[]): void {
+		if (this.used >= this.enough) return;
+		for (const seconds of newTimes(edges, this.keyOf, this.observed)) {
+			if (seconds === null) continue;
+			if (this.used >= this.enough) return;
+			this.used += 1;
+			this.latest = Math.max(this.latest ?? seconds, seconds);
+		}
+	}
+
+	value(): number | null {
+		return this.latest;
+	}
 }
 
 /**
@@ -479,13 +530,7 @@ class OlderRun {
 	}
 
 	observe(edges: readonly unknown[]): void {
-		for (const edge of edges) {
-			const key = this.keyOf(edge);
-			if (key !== null) {
-				if (this.observed.has(key)) continue;
-				this.observed.add(key);
-			}
-			const seconds = edgeCreationSeconds(edge);
+		for (const seconds of newTimes(edges, this.keyOf, this.observed)) {
 			if (seconds === null && this.undated === "ignored") continue;
 			this.run =
 				seconds !== null && seconds < this.olderThan ? this.run + 1 : 0;
@@ -514,17 +559,6 @@ function addKeys(
 		added += 1;
 	}
 	return added;
-}
-
-/** The latest time among these items, or null when none has a readable time. */
-function latestTime(edges: readonly unknown[]): number | null {
-	let latest: number | null = null;
-	for (const edge of edges) {
-		const seconds = edgeCreationSeconds(edge);
-		if (seconds !== null && (latest === null || seconds > latest))
-			latest = seconds;
-	}
-	return latest;
 }
 
 /**
@@ -593,7 +627,7 @@ async function takePage(
 	errored: ReadonlySet<number>,
 ): Promise<void> {
 	state.edges += connection.edges.length;
-	state.newestTime ??= latestTime(connection.edges);
+	state.newest.observe(connection.edges);
 	state.head?.observe(connection.edges);
 	await plan.onEdges(connection.edges, errored);
 }
@@ -713,33 +747,37 @@ export async function walkList(
 				plan.spec.prefer,
 			);
 	const first = preloaded?.connection ?? null;
+	const enough = OLDER_ITEMS_TO_STOP[plan.stream] ?? 30;
 	const state: WalkState = {
 		continued: false,
 		cursor: null,
 		edges: 0,
 		head: plan.place
 			? new OlderRun({
-					enough: OLDER_ITEMS_TO_STOP[plan.stream] ?? 30,
+					enough,
 					keyOf: plan.spec.itemKey,
 					// "As old or older" than the newest item of the last run.
 					olderThan: plan.place.newest_time + 1,
 					undated: "ignored",
 				})
 			: null,
-		newestTime: null,
+		newest: new NewestTime(enough, plan.spec.itemKey),
 		ownerId: first?.ownerId ?? null,
 		seenCursors: new Set(),
 		seenKeys: new Set(),
 	};
-	const walked = (end: Walked["end"]): Walked => ({
-		continued: state.continued,
-		edges: state.edges,
-		end,
-		place:
-			end === "limit" && state.cursor !== null && state.newestTime !== null
-				? { next_cursor: state.cursor, newest_time: state.newestTime }
-				: null,
-	});
+	const walked = (end: Walked["end"]): Walked => {
+		const newest = state.newest.value();
+		return {
+			continued: state.continued,
+			edges: state.edges,
+			end,
+			place:
+				end === "limit" && state.cursor !== null && newest !== null
+					? { next_cursor: state.cursor, newest_time: newest }
+					: null,
+		};
+	};
 	if (preloaded && first) {
 		addKeys(plan.spec, state, first.edges);
 		await takePage(
@@ -1037,8 +1075,12 @@ function limitNotice(stream: string, unread: number): SkipResult {
 
 // ─── The saved place ────────────────────────────────────────────────────
 
-/** What a list that is not finished keeps between two runs; `{}` when it is finished. */
-type SavedPlace =
+/**
+ * What a list that is not finished keeps between two runs; `{}` when it is
+ * finished. It holds only for the account it was read from: another person's
+ * list has other dates, and a jump into it would leave out what is above.
+ */
+type SavedPlace = { account: string } & (
 	| (Place & {
 			/** Items above the cursor that could not be read. */
 			unread: number;
@@ -1046,17 +1088,20 @@ type SavedPlace =
 	| {
 			/** The next run starts at the top. When this was decided. */
 			restart: string;
-	  };
+	  }
+);
 
-function savedPlace(state: unknown): SavedPlace | null {
+/** The place in this state, or null when there is none for this account. */
+function savedPlace(state: unknown, account: string): SavedPlace | null {
 	const saved = asRecord(state);
-	if (typeof saved?.restart === "string") return { restart: saved.restart };
-	const { newest_time, next_cursor, unread } = saved ?? {};
+	if (saved?.account !== account) return null;
+	const { newest_time, next_cursor, restart, unread } = saved;
+	if (typeof restart === "string") return { account, restart };
 	return typeof next_cursor === "string" &&
 		next_cursor.length > 0 &&
 		typeof newest_time === "number" &&
 		typeof unread === "number"
-		? { newest_time, next_cursor, unread }
+		? { account, newest_time, next_cursor, unread }
 		: null;
 }
 
@@ -1079,8 +1124,9 @@ async function readPlacedList(
 	read: (place: Place | null) => Promise<ListRead>,
 ): Promise<void> {
 	const { emit, emittedAt, state } = run.ctx;
+	const account = run.viewer.id;
 	const given = state[stream];
-	const saved = grant.limited ? null : savedPlace(given);
+	const saved = grant.limited ? null : savedPlace(given, account);
 	const from = saved && "next_cursor" in saved ? saved : null;
 	const first = await read(from);
 	const refused = first.walked.end === "refused";
@@ -1122,7 +1168,7 @@ async function readPlacedList(
 					"This sync could not read all of this Facebook list. The next one starts again at the top.",
 			}),
 		);
-		await save({ restart: emittedAt });
+		await save({ account, restart: emittedAt });
 		return;
 	}
 	if (!atLimit) {
@@ -1142,7 +1188,7 @@ async function readPlacedList(
 				"I saved part of this Facebook list. The next sync goes on from there.",
 		}),
 	);
-	await save({ ...walked.place, unread });
+	await save({ account, ...walked.place, unread });
 }
 
 function restartedLately(saved: SavedPlace, now: string): boolean {
@@ -1382,9 +1428,16 @@ async function failStream(
 	ctx: CollectorContext,
 	stream: string,
 	error: unknown,
+	account: string,
 ): Promise<void> {
-	const message = error instanceof Error ? error.message : String(error);
-	if (!ctx.reportStreamFailure) throw error;
+	const text = error instanceof Error ? error.message : String(error);
+	// The browser names the address it could not open, and the activity log's
+	// address holds the account id.
+	const message = text.replace(
+		new RegExp(`(?<!\\d)${account}(?!\\d)`, "g"),
+		"(account)",
+	);
+	if (!ctx.reportStreamFailure) throw new Error(message);
 	await ctx.reportStreamFailure(stream, message.slice(0, 500), {
 		recoveryHint: streamFailureHint(message),
 	});
@@ -1496,7 +1549,7 @@ export async function collectFacebook(
 				await runStream(ctx, services, viewer, me, stream, maxPages);
 			} catch (error) {
 				if (isRunEndingError(error, "stream")) throw error;
-				await failStream(ctx, stream, error);
+				await failStream(ctx, stream, error, viewer.id);
 			}
 		}
 	} finally {
