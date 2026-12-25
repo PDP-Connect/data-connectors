@@ -100,8 +100,10 @@
  *     exemption rule).
  *
  * CHANGES
- *   v0.4.57 — a posts or following list longer than one run's page limit saves
+ *   v0.4.58 — a posts or following list longer than one run's page limit saves
  *     its position, and the next run continues from it.
+ *   v0.4.57 — post_likes sends no counts of its own; DataConnect ended every
+ *     sync that did.
  *   v0.4.56 — posts, post_likes and following read to Instagram's own last
  *     page report plain counts when only the proof of a full inventory is
  *     missing, instead of a failure. They save no checkpoint. A positive total
@@ -2844,6 +2846,9 @@ function fullInventoryCoverage(
 	}];
 	// This run went on from a saved place, so its count is not the whole list's.
 	if (outcome === "resumed_to_end") return [];
+	// `post_likes` has a `state_stream` in the manifest, so its completeness is that
+	// of `posts`. DataConnect ends the whole sync if such a stream sends counts.
+	if (stream === "post_likes") return [];
 	return [buildDetailCoverageMessage({
 		stream, stateStream: stream, requiredKeys: [], hydratedKeys: [],
 		considered: read, covered: read,

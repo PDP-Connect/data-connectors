@@ -395,7 +395,6 @@ export async function collectGoogleMapsDataPortability(
 		...(state.archive_jobs ?? {}),
 	};
 	const hydrated: string[] = [];
-	const gapKeys: string[] = [];
 	const timeRange = archiveStreamTimeRange(ctx);
 
 	for (const resourceGroup of resourceGroups) {
@@ -432,7 +431,6 @@ export async function collectGoogleMapsDataPortability(
 		if (record.state === "COMPLETE") {
 			hydrated.push(resourceGroup);
 		} else {
-			gapKeys.push(resourceGroup);
 			// Progress, not a skip notice: a notice makes the server and the
 			// desktop app drop the position, and with it the ids of all exports.
 			await ctx.progress(
@@ -447,13 +445,13 @@ export async function collectGoogleMapsDataPortability(
 	// An export without its files leaves the stream partial (`considered` above
 	// `covered`). It is not a required key: a required key without data makes the
 	// server drop the position. The next sync would then ask Google for the same
-	// export again, which Google refuses, instead of looking if it is ready.
+	// export again, which Google refuses, instead of looking if it is ready. It is
+	// not a gap key either: the server ends a sync whose gap is not a required key.
 	await emitDetailCoverage(ctx, {
 		stream: "archive_jobs",
 		stateStream: "archive_jobs",
 		requiredKeys: hydrated,
 		hydratedKeys: hydrated,
-		gapKeys,
 		considered: selected.length,
 		covered: hydrated.length,
 	});

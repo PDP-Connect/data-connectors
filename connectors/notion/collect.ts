@@ -560,7 +560,6 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	// it was enumerated. Tallied from the same `validateRecord` verdict the
 	// runtime's emitRecord applies.
 	let covered = 0;
-	const gapKeys: string[] = [];
 	for (const listed of items) {
 		let item = listed;
 		let gapError: { class: string; httpStatus?: number } | undefined;
@@ -593,7 +592,6 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 				item = { ...database, properties: listed.properties ?? {} };
 			} catch (error) {
 				gapError = gapErrorOf(error);
-				gapKeys.push(listed.id);
 			}
 		}
 		const record = toRecord(item);
@@ -623,7 +621,6 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 				// page. The page is not covered and its stamp is not stored (so
 				// the next run retries it), and the run continues.
 				gapError = gapErrorOf(error);
-				gapKeys.push(item.id);
 			}
 		}
 		if (gapError) {
@@ -704,6 +701,9 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	// `considered` is that boundary (`items.length`, measured at the enumeration
 	// site); `covered` is the independently tallied count above, so a page the
 	// schema rejected reads a real `partial` instead of being silently absorbed.
+	// A page that could not be read is in `considered` only. It has no key here: the
+	// server ends a sync whose gap is not a required key, and a required key that
+	// is missing would cost the position of every other page.
 	// `buildFullScanCoverageMessage` is deliberately NOT used: it forces
 	// `covered === considered`, which cannot express a dropped page.
 	//
@@ -722,7 +722,6 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 			hydratedKeys: [],
 			considered: items.length,
 			covered,
-			gapKeys,
 		}),
 	);
 	await emit({
