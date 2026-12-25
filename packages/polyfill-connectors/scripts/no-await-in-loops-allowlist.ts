@@ -7790,13 +7790,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "collect(): each record's pacing sleep must complete before that record's own RECORD emission so the watchdog-window proof observes real inter-record gaps, not a burst",
 		},
 		{
-			path: "src/test-harness.test.ts",
-			line: 356,
-			column: 18,
-			category: "bounded_retry_polling",
-			note: "runConnectorProtocolSubprocess grandchild test: poll the grandchild's /proc stat until it exits or the deadline passes; each probe must observe the state the previous one left",
-		},
-		{
 			path: "scripts/test-dispatch.mjs",
 			line: 96,
 			column: 18,
@@ -11402,6 +11395,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "Each synthetic sync starts from the state the previous one saved.",
 		},
 		{
+			path: "src/test-harness.test.ts",
+			line: 416,
+			column: 18,
+			category: "bounded_retry_polling",
+			note: "runConnectorProtocolSubprocess grandchild test: poll the grandchild's /proc stat until it exits or the deadline passes; each probe must observe the state the previous one left",
+		},
+		{
 			path: "src/keep-the-place.test.ts",
 			line: 389,
 			column: 3,
@@ -11596,5 +11596,19 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+		},
+		{
+			path: "src/test-harness.test.ts",
+			line: 80,
+			column: 3,
+			category: "bounded_retry_polling",
+			note: "runConnectorProtocolSubprocess grandchild test: poll the grandchild's /proc stat until it exits or the deadline passes; each probe must observe the state the previous one left",
+		},
+		{
+			path: "src/test-harness.test.ts",
+			line: 110,
+			column: 4,
+			category: "bounded_retry_polling",
+			note: "runConnectorProtocolSubprocess grandchild test: poll the grandchild's /proc stat until it exits or the deadline passes; each probe must observe the state the previous one left",
 		},
 	];
