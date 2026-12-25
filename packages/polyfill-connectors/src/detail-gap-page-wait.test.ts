@@ -11,9 +11,12 @@ import { awaitDetailGapPage } from "./connector-runtime.ts";
 
 const ID = "dgp_1";
 
-function host(readableEnded = false) {
+function host({ destroyed = false, readableEnded = false } = {}) {
 	const rl = new EventEmitter();
-	const stdin = Object.assign(new EventEmitter(), { readableEnded });
+	const stdin = Object.assign(new EventEmitter(), {
+		destroyed,
+		readableEnded,
+	});
 	return {
 		rl,
 		stdin,
@@ -69,16 +72,18 @@ for (const [from, event] of [
 	});
 }
 
-test("a host that left before the request ends the wait at once", async () => {
-	const { rl, stdin, left } = host(true);
-	let requests = 0;
-	const wait = awaitDetailGapPage(rl, stdin, ID, async () => {
-		requests += 1;
+for (const how of ["readableEnded", "destroyed"] as const) {
+	test(`a host that left before the request (${how}) ends the wait at once`, async () => {
+		const { rl, stdin, left } = host({ [how]: true });
+		let requests = 0;
+		const wait = awaitDetailGapPage(rl, stdin, ID, async () => {
+			requests += 1;
+		});
+		await assert.rejects(within(wait), /ended before a response/);
+		assert.equal(requests, 0);
+		assert.equal(left(), 0);
 	});
-	await assert.rejects(within(wait), /ended before a response/);
-	assert.equal(requests, 0);
-	assert.equal(left(), 0);
-});
+}
 
 test("closing after the answer changes nothing", async () => {
 	const { rl, stdin, left } = host();
