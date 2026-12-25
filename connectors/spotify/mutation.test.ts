@@ -1684,6 +1684,29 @@ test("a browser network failure or bridge timeout on recently played is retryabl
 	);
 });
 
+for (const [name, failure] of [
+	["503", () => new Response("", { status: 503 })],
+	["429", () => new Response("", { status: 429, headers: { "retry-after": "1" } })],
+	["dropped connection", () => { throw new TypeError("Failed to fetch"); }],
+] as const) {
+	test(`one ${name} on recently played is asked for again`, async () => {
+		let calls = 0;
+		const result = await withoutTimers(() =>
+			collectWithInPageFetch(["recently_played_contexts"], profileAndTopFixture, undefined, {
+				recentlyPlayed: () => {
+					calls += 1;
+					if (calls === 1) return failure();
+					return new Response(JSON.stringify({ playContexts: [
+						{ uri: "spotify:album:album1", lastPlayedTime: 1_720_000_000_000, lastPlayedTrackUri: null },
+					] }), { status: 200 });
+				},
+			}),
+		);
+		assert.equal(calls, 2);
+		assert.equal(result.emittedRecords.filter((r) => r.stream === "recently_played_contexts").length, 1);
+	});
+}
+
 test("something played between two pages of recently played asks for another try, not a new connector", async () => {
 	const failures: unknown[] = [];
 	const context = (index: number) => ({
