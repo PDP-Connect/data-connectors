@@ -818,8 +818,15 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				outcome = await api.get(path);
 			}
 			if (outcome.kind === "stop") {
-				if (outcome.stop === "request_limit") {
-					const cursor = partial(repairing ? [] : [cutGap(), ...remaining]);
+				if (placeStays(outcome.stop)) {
+					// Every answer before this request was handled in full, so the
+					// place is the same whether we, Discord or the network ended it.
+					const done = rereading ? finish() : null;
+					const cursor = done
+						? "cursor" in done
+							? done.cursor
+							: undefined
+						: partial(repairing ? [] : [cutGap(), ...remaining]);
 					return {
 						kind: "stop",
 						stop: outcome.stop,
@@ -1149,6 +1156,21 @@ function readMessagesState(
 		}
 	}
 	return { queue, servers };
+}
+
+/**
+ * Stops inside the messages that end only this sync. The server keeps no place
+ * beside a plain skip, so with one of these every sync would start at the same
+ * server again. The other stops need the person or a new version.
+ */
+function placeStays(
+	stop: RunStop,
+): stop is "request_limit" | "rate_limited" | "collection_interrupted" {
+	return (
+		stop === "request_limit" ||
+		stop === "rate_limited" ||
+		stop === "collection_interrupted"
+	);
 }
 
 async function emitStop(
@@ -1513,6 +1535,7 @@ export async function collectDiscordBrowser(
 		if (outcome.kind === "stop") {
 			if (outcome.stop === "request_limit") limitReached = true;
 			else stop = outcome.stop;
+			if (!outcome.cursor) skippedIds.add(serverId);
 			break;
 		}
 		if (outcome.kind === "limit") {
@@ -1535,10 +1558,14 @@ export async function collectDiscordBrowser(
 	// Every server attempted this run goes to the back, finished or not; the
 	// servers never reached keep their place at the front and run first.
 	const searchedSet = new Set(searched);
-	const nextQueue = [
-		...queue.filter((id) => !searchedSet.has(id)),
-		...searched,
-	];
+	const unreached = queue.filter((id) => !searchedSet.has(id));
+	const cutOff = stop !== null && placeStays(stop);
+	// When all others were read before the one that was cut off, it goes first
+	// next time. Else a stop at the same request would come before its turn each time.
+	const nextQueue =
+		cutOff && unreached.length === 0
+			? [...searched.slice(-1), ...searched.slice(0, -1)]
+			: [...unreached, ...searched];
 	// A skipped server is still waiting even when an older complete cursor
 	// survives: its newest messages were not read this run, so the run must
 	// end deferred rather than complete.
@@ -1551,7 +1578,14 @@ export async function collectDiscordBrowser(
 			(cursors[id]?.repair?.length ?? 0) > 0,
 	).length;
 
-	if (stop) {
+	if (stop && placeStays(stop)) {
+		connectorDiagnostic("discord_browser", "run_stopped", { stop });
+		await emitDeferred(ctx, options.deferredWork, {
+			saved,
+			waiting,
+			message: `${stop === "rate_limited" ? "Discord asked this sync to slow down" : "Discord stopped answering"} after ${plural(saved, "message", "messages")}, so it ended early. The next sync goes on with the rest.`,
+		});
+	} else if (stop) {
 		await stopRun(stop);
 	} else if (limitReached || waiting > 0) {
 		const unattempted = queue.length - searched.length;
