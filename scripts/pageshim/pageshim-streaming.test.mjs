@@ -1373,6 +1373,21 @@ test("PageShim forwards only verified empty full-inventory proofs while both inv
 	}
 });
 
+for (const [label, messages, options, finishes] of [
+	["with a time range", [], { scopes: [{ name: "chatgpt.conversations", time_range: { since: "2026-01-01T00:00:00Z" } }] }, false],
+	["with a skipped part", [{ type: "SKIP_RESULT", stream: "conversations", reason: "page_unread" }], {}, true],
+]) {
+	test(`PageShim sends no proof for an empty list ${label}`, { timeout: 60_000 }, async () => {
+		const run = await runCoverageOutcome([{ ...completeConversations, considered: 0, covered: 0 }, ...messages], {
+			initialState: {}, emitRecord: false, ...options,
+		});
+		assertCleanRun(run);
+		// A run with nothing in its time range sends the host no result at all.
+		assert.equal(run.streamDone !== null, finishes);
+		assert.deepEqual(run.streamDone?.wholeStreamEvidence ?? {}, {});
+	});
+}
+
 test("PageShim observes host bounds even if the entry does not read them", { timeout: 60_000 }, async () => {
 	const run = await runCoverageOutcome([completeConversations], {
 		scopes: [{ name: "chatgpt.conversations", time_range: { until: "2026-10-22T00:00:00Z" } }],

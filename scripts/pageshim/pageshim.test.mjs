@@ -5122,3 +5122,33 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 		"nothing changed since the saved checkpoint, so nothing is collected again",
 	);
 });
+
+test("mountain_project: an entry removed at the service is kept on a phone, and later syncs stay clean", { timeout: 180_000 }, async () => {
+	const { mountainProjectFixtures } = await import("./fixtures/mountain_project.mjs");
+	const built = await buildPageshim({ connector: "mountain_project", outfile: join(out, "mountain-project-removed.js") });
+	const scope = "mountain_project.ticks";
+	// The same account with its last tick removed, in the export and in the count.
+	const oneTickLess = {
+		...mountainProjectFixtures,
+		resolve: (url, request) => {
+			const page = mountainProjectFixtures.resolve(url, request);
+			if (url.includes("tick-export")) return { ...page, body: `${page.body.trimEnd().split("\n").slice(0, -1).join("\n")}\n` };
+			return { ...page, body: page.body.replace("View All 5", "View All 4") };
+		},
+	};
+	const run = (fixtures, initialState) => runHarness({ bundle: built.outfile, scopes: [scope], fixtures, initialState: structuredClone(initialState) });
+	const first = await run(mountainProjectFixtures, {});
+	assertCleanRun(first);
+	const ids = Object.keys(first.states[scope].fingerprints).sort();
+	assert.equal(ids.length, 5);
+	let states = first.states;
+	for (const label of ["second sync", "third sync"]) {
+		const next = await run(oneTickLess, states);
+		assertCleanRun(next);
+		assert.deepEqual(next.result.errors, [], label);
+		assert.equal(next.stateMessages.length, 1, `${label} saves its place`);
+		assert.deepEqual(Object.keys(next.states[scope].fingerprints).sort(), ids, `${label} keeps the removed entry's id`);
+		assert.equal(next.states[scope].rows, 4);
+		states = next.states;
+	}
+});

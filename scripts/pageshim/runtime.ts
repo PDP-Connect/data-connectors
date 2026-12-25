@@ -1109,6 +1109,12 @@ async function runOnPageShim(
 		isTombstone: undefined,
 		timeRangeFieldFor,
 	});
+	// No phone host can store a single delete. A connector asks isRecordSelected
+	// before it sends one; answering no makes it keep the entry and its id. A
+	// record that the connector's schema accepts is data, even with `deleted`.
+	const isDeleteMarker = (stream: string, data: Rec): boolean =>
+		data.deleted === true &&
+		connector.validateRecord?.(stream, data as never).ok === false;
 	const result = (
 		scopes: Record<string, unknown>,
 		resultErrors: ConnectorError[],
@@ -1152,7 +1158,8 @@ async function runOnPageShim(
 						})
 					: emit(msg),
 			emitRecord: emitRecord.emit,
-			isRecordSelected: emitRecord.isSelected,
+			isRecordSelected: (stream, data) =>
+				!isDeleteMarker(stream, data) && emitRecord.isSelected(stream, data),
 			page,
 			progress: (message: string) =>
 				shim.setProgress({
