@@ -2141,8 +2141,8 @@ test("finding 7: a pending gap that is read completely is reported recovered", a
 	assert.ok((recovered[0]?.index ?? -1) > lastSideMessage);
 });
 
-test("finding 9: a rate limit or outage stops the chat walk instead of gapping every chat", async () => {
-	for (const code of ["rate_limited", "server_error", "timeout", "rpc_error"]) {
+test("finding 9: a rate limit, timeout or unclassified error stops the chat walk", async () => {
+	for (const code of ["rate_limited", "timeout", "rpc_error"]) {
 		const { gateway, calls } = fakeGateway({
 			"chat.history": () => {
 				throw new MuseRpcError(code, `muse_rpc_failed: chat.history ${code}`);

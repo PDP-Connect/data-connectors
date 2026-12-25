@@ -351,13 +351,14 @@ function normalizeWatchedHeading(value: string, locale: string): string {
 
 const watchedDateTables = new Map<string, Map<string, string>>();
 let watchedDateTableDay = "";
-function watchedDateTable(now: Date, locale: string): Map<string, string> {
+function watchedDateTable(now: Date, locale: string, explicitYear?: number): Map<string, string> {
 	const today = localDate(now);
 	if (watchedDateTableDay !== today) {
 		watchedDateTables.clear();
 		watchedDateTableDay = today;
 	}
-	const cached = watchedDateTables.get(locale);
+	const key = explicitYear === undefined ? locale : `${locale}:${explicitYear}`;
+	const cached = watchedDateTables.get(key);
 	if (cached) return cached;
 	const forms: Intl.DateTimeFormatOptions[] = [
 		{ day: "numeric", month: "short" },
@@ -368,15 +369,47 @@ function watchedDateTable(now: Date, locale: string): Map<string, string> {
 	];
 	const formats = forms.map((form) => new Intl.DateTimeFormat(locale, form));
 	const table = new Map<string, string>();
-	for (let delta = 0; delta < 400; delta += 1) {
-		const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta, 12);
-		for (const format of formats) {
-			const text = normalizeWatchedHeading(format.format(date), locale);
-			if (!table.has(text)) table.set(text, localDate(date));
+	const variants = new Map<string, string>();
+	const add = (date: Date, form: number): void => {
+		const put = (label: string, target = table): void => {
+			const text = normalizeWatchedHeading(label, locale);
+			if (!target.has(text)) target.set(text, localDate(date));
+		};
+		put(formats[form]!.format(date));
+		// Some headings keep the full-date grammar but shorten the month:
+		// use the locale's own literals and month part, not a word list.
+		if (form === 1 || form === 3) {
+			const shortMonth = formats[form - 1]!.formatToParts(date).find(part => part.type === "month")?.value;
+			if (shortMonth) put(formats[form]!.formatToParts(date)
+				.map(part => part.type === "month" ? shortMonth : part.value).join(""), variants);
+		}
+	};
+	if (explicitYear === undefined) {
+		// Most recent matching day first. Preserve every old 400-day match,
+		// and allow Feb 29 when the last leap day is further back.
+		for (let delta = 0; delta < 400; delta += 1) {
+			const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta, 12);
+			for (let form = 0; form < formats.length; form++) add(date, form);
+		}
+		for (let year = now.getFullYear(); year >= now.getFullYear() - 8; year--) {
+			const leapDay = new Date(year, 1, 29, 12);
+			if (leapDay.getMonth() !== 1 || localDate(leapDay) > today) continue;
+			for (const form of [0, 1]) add(leapDay, form);
+			break;
+		}
+	} else {
+		// A heading that explicitly gives its year is not limited to the
+		// recent history window. Enumerate only that calendar year.
+		for (let delta = 0; delta < 366; delta++) {
+			const date: Date = new Date(explicitYear, 11, 31 - delta, 12);
+			if (date.getFullYear() !== explicitYear || localDate(date) > today) continue;
+			for (let form = 2; form < formats.length; form++) add(date, form);
 		}
 	}
+	// Never remap a label already recognized before adding the new variants.
+	for (const [label, date] of variants) if (!table.has(label)) table.set(label, date);
 	if (watchedDateTables.size >= 32) watchedDateTables.delete(watchedDateTables.keys().next().value!);
-	watchedDateTables.set(locale, table);
+	watchedDateTables.set(key, table);
 	return table;
 }
 
@@ -408,7 +441,15 @@ function localizedWatchedDate(
 				matches.add(localDate(date));
 		}
 		if (matches.size > 0) return matches.size === 1 ? [...matches][0]! : null;
-		return watchedDateTable(now, locale).get(text) ?? null;
+		const recent = watchedDateTable(now, locale).get(text);
+		if (recent) return recent;
+		// An explicit year must be a unique four-digit token. The generated
+		// localized full-date forms still have to match every part of the label.
+		const years = [...text.matchAll(/(?:^|[^\d])(\d{4})(?!\d)/g)];
+		if (years.length !== 1) return null;
+		const year = Number(years[0]![1]);
+		if (year < 1000 || year > now.getFullYear()) return null;
+		return watchedDateTable(now, locale, year).get(text) ?? null;
 	} catch {
 		// An absent or invalid browser locale is not evidence of a date.
 		return null;

@@ -2843,7 +2843,8 @@ export async function collectTikTok(
 		pages?: number;
 	}
 	type ReadSlice = { ids: string[]; walk: WalkResult };
-	/** Reserve one existing page for the old tail. A capped head keeps its own
+	/** Reserve a third of the existing page budget for the old tail.
+	 * A capped head keeps its own
 	 * debt; it must not overwrite the tail or advance the head anchor. */
 	async function continueList(
 		stream: Stream, prior: TikTokResumePosition,
@@ -2856,7 +2857,7 @@ export async function collectTikTok(
 		const startRequests = api.requests();
 		const budget = Math.min(maxPages, api.remaining());
 		const headBudget = prior.tailDone || (stream === VIDEOS && budget === 1)
-			? budget : Math.max(0, budget - 1);
+			? budget : Math.max(0, budget - Math.ceil(budget / 3));
 		let count = 0;
 		let headSettledFromTop = false;
 		const check = (part: { read: number; unreadable: number; failedFields?: string[] }) => {

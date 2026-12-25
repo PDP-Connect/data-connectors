@@ -195,3 +195,53 @@ for (const host of HOSTS) {
 		await journey(host, "collection_items", [{}, { mutation: 1, fault: "page" }, {}, {}]);
 	});
 }
+
+// Synthetic page-budget accounting only: never execute page scripts or
+// contact any source. Existing provider and per-run caps remain unchanged.
+for (const host of HOSTS.filter(candidate => candidate.name !== "desktop")) {
+	test(`a capped local fixture reserves a third of the existing pages for old debt on ${host.name}`, async () => {
+		const source = Array.from({ length: 40 }, (_, i) => ({ id: 901000 + i, day: i, text: "Fictional old " + i, collection: A }));
+		const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+		const stored = new Set<string>();
+		const sync = async (resources?: string[]) => {
+			const run = await runOnce({
+				host, manifest: MANIFEST,
+				streams: [{ name: "likes", ...(resources ? { resources } : {}) }],
+				validateRecord, timeRangeFieldFor: consentTimeFieldResolver("tiktok"),
+				collect: ctx => collectTikTok({ ...ctx, page: fakePage(source, "likes", {}) },
+					{ delay: async () => undefined, random: () => 0, maxPages: 6 }),
+			}, kept);
+			const decision = host.decide(run);
+			const accepted = new Set<string>();
+			for (const message of run.messages) {
+				if (message.type === "RECORD" && message.stream === "likes" && decision.rows) {
+					accepted.add(String(message.key));
+					stored.add(String(message.key));
+				}
+				if (message.type === "STATE" && decision.positions.includes(message.stream))
+					kept.positions[message.stream] = message.cursor;
+			}
+			return accepted;
+		};
+		await sync();
+		const oldBefore = new Set(stored);
+		assert.equal(oldBefore.size, 12);
+		const before = structuredClone(kept.positions.likes);
+		assert.ok(before, "host retained the bounded position");
+		await sync([String(source.at(-1)!.id)]);
+		assert.deepEqual(kept.positions.likes, before, "chosen items cannot erase the shared position");
+		for (let i=0; i<16; i++) source.push({ id: 902000+i, day: 60+i, text: "Fictional new " + i, collection: A });
+		const added = await sync();
+		const additionalOld = [...added].filter(id => id.startsWith("901") && !oldBefore.has(id));
+		assert.ok(additionalOld.length >= 4, "two of six existing fixture pages retire old debt even while the head is capped");
+		let followups = 0;
+		while ((kept.positions.likes as { resume?: unknown } | undefined)?.resume && followups < 8) {
+			await sync();
+			followups++;
+		}
+		assert.ok(!(kept.positions.likes as { resume?: unknown } | undefined)?.resume, "fixture reaches the end within eight more bounded syncs");
+		assert.equal(stored.size, source.length);
+		for (const row of source) assert.ok(stored.has(String(row.id)));
+		assert.equal(followups, 3, "fixture reaches its end after three additional bounded syncs");
+	});
+}

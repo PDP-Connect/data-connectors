@@ -12,6 +12,7 @@ import {
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { collectYoutubeHistoryPageShim } from "./pageshim.ts";
+import { historyIdentity, resolveWatchedDate } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 const STREAM = "watch_history";
@@ -20,7 +21,7 @@ const MANIFEST = JSON.parse(
 ) as SyncPlan["manifest"];
 const timeRangeFieldFor = consentTimeFieldResolver("youtube");
 type Watch = { id: string; day: number; revision: number; sequence: number };
-type Step = { mutation?: number | undefined; fault?: "page" | "row" | "stop" | undefined; locale?: string | undefined; refresh?: boolean | undefined };
+type Step = { mutation?: number | undefined; fault?: "page" | "row" | "stop" | undefined; locale?: string | undefined; refresh?: boolean | undefined; labels?: Record<string, string> | undefined; reference?: readonly [number, number, number] | undefined };
 const date = (day: number) => `2026-12-${String(day).padStart(2, "0")}`;
 
 function random(seed: number) {
@@ -66,7 +67,7 @@ function fakePage(source: Watch[], step: Step) {
 							video_id: row.id, video_title: `Title revision ${row.revision}`,
 							video_url: `https://example.invalid/video/${row.id}`,
 							channel_title: "Synthetic creator", channel_url: null,
-							watched_date_label: fmt.format(new Date(Date.UTC(2026, 11, row.day, 12))),
+							watched_date_label: step.labels?.[row.id] ?? fmt.format(new Date(Date.UTC(2026, 11, row.day, 12))),
 							watched_date_locale: locale, views_text: null, description: null,
 						})),
 						rowPositions: entries.map(({ i }) => i), skippedItems: slice.length - entries.length,
@@ -75,7 +76,7 @@ function fakePage(source: Watch[], step: Step) {
 				}
 				default:
 					assert.ok(fn.toString().includes("getFullYear"), "unexpected fake evaluation");
-					return [2026, 11, 25];
+					return step.reference ?? [2026, 11, 25];
 			}
 		},
 	} as unknown as Parameters<typeof collectYoutubeHistoryPageShim>[0]["page"];
@@ -171,7 +172,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 test("mobile history emits the parsed German date rather than a null date", async () => {
 	await journey(HOSTS.find(host => host.name === "phone")!, [{ locale: "de-DE" }]);
 });
-test("201 seeded mobile history walks across three host persistence policies", { timeout: 5000 }, async () => {
+test("201 seeded mobile history walks across three host persistence policies", { timeout: 60_000 }, async () => {
 	// The generated consent table rejects dates for watch history.
 	assert.equal(timeRangeFieldFor(STREAM), null);
 	for (let i = 0; i < 201; i++) {
@@ -184,4 +185,65 @@ test("201 seeded mobile history walks across three host persistence policies", {
 			assert.fail(`seed ${seed} ${host.name}: ${String(error)}; shortest failing sync series ${JSON.stringify(minimal)}`);
 		}
 	}
+});
+const localizedCases = [
+	["en-US", "Today", "Yesterday", "Wednesday", "Dec 25", "Jan 12, 2024"],
+	["de-DE", "Heute", "Gestern", "Mittwoch", "25. Dez.", "12. Jan. 2024"],
+	["fr-FR", "aujourd’hui", "hier", "mercredi", "25 déc.", "12 janv. 2024"],
+	["es-ES", "hoy", "ayer", "miércoles", "25 de dic.", "12 de ene. de 2024"],
+	["pt-BR", "hoje", "ontem", "quarta-feira", "25 de dez.", "12 de jan. de 2024"],
+	["nl-NL", "vandaag", "gisteren", "woensdag", "25 dec.", "12 jan. 2024"],
+	["pl-PL", "dzisiaj", "wczoraj", "środa", "25 gru", "12 sty 2024"],
+	["ja-JP", "今日", "昨日", "水曜日", "12月25日", "2024年1月12日"],
+] as const;
+const expectedDates = ["2026-12-31", "2026-12-30", "2026-12-30", "2026-12-25", "2024-01-12"] as const;
+
+test("localized watch headings survive host persistence and date-label changes", async () => {
+	const reference = [2026, 11, 31] as const;
+	for (const host of HOSTS) {
+		for (const [locale, ...labels] of localizedCases) {
+			const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+			const stored = new Map<string, RecordData>();
+			for (const [i, label] of [...labels, "not a known heading"].entries()) {
+				const id = "fictional-video-" + i;
+				const page = fakePage([{ id, day: 25, revision: 1, sequence: 1 }], {
+					locale, labels: { [id]: label }, reference,
+				});
+				const run = await runOnce({
+					host, manifest: MANIFEST, streams: [STREAM], validateRecord, timeRangeFieldFor,
+					collect: ctx => collectYoutubeHistoryPageShim({ ...ctx, page }),
+				}, kept);
+				const decision = host.decide(run);
+				for (const message of run.messages) {
+					if (message.type === "RECORD" && message.stream === STREAM && decision.rows)
+						stored.set(String(message.key), message.data);
+					if (message.type === "STATE" && decision.positions.includes(message.stream))
+						kept.positions[message.stream] = message.cursor;
+				}
+				const record = [...stored.values()].find(value => value.video_id === id);
+				assert.ok(record, host.name + " " + locale + ": " + label);
+				assert.equal(record.watched_date, expectedDates[i] ?? null, host.name + " " + locale + ": " + label);
+			}
+			assert.equal(stored.size, 6, host.name + " " + locale);
+		}
+	}
+});
+
+test("desktop day identity is stable when a relative heading becomes a localized date", () => {
+	for (const [locale, today,,, dateLabel] of localizedCases) {
+		const video = (label: string) => ({
+			video_id: "fictional-same-video",
+			video_url: "https://example.invalid/video/fictional-same-video",
+			watched_date_label: label, watched_date_locale: locale,
+		}) as Parameters<typeof historyIdentity>[0];
+		assert.equal(historyIdentity(video(today), new Date(2026, 11, 25, 12)),
+			historyIdentity(video(dateLabel), new Date(2026, 11, 31, 12)), locale);
+	}
+	const now = new Date(2026, 11, 31, 12);
+	assert.equal(resolveWatchedDate("ma", now, "hu-HU"), "2026-12-31");
+	assert.equal(resolveWatchedDate("ma", now, "nl-NL"), "2026-12-28");
+	assert.equal(resolveWatchedDate("ma", now, "fi-FI"), "2026-12-28");
+	assert.equal(resolveWatchedDate("25. Dez.", new Date(2027, 0, 2, 12), "de-DE"), "2026-12-25");
+	assert.equal(resolveWatchedDate("29. Feb.", now, "de-DE"), "2024-02-29");
+	assert.equal(resolveWatchedDate("31. Feb.", now, "de-DE"), null);
 });

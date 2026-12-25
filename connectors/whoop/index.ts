@@ -546,6 +546,7 @@ function historyPlan(
 		pending,
 		debt: savedDebt ?? [],
 		failed: [] as Window[],
+		unscored: [] as Window[],
 		// Every window still owed is saved with the position, so the position
 		// always accounts for the whole history under this start date.
 		readSince: read.finished,
@@ -835,40 +836,35 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 			if (observation.unknown || observation.malformed > 0)
 				plan.failed.push(window);
 			// WHOOP may still score this row, also after the device overlap. Some are
-			// never scored, so it is asked for again for a limited time only.
+			// never scored, so it is asked for again for a limited time only. Nothing
+			// failed, so no notice: the app would drop the position for one.
 			const scored = Math.max(start, now - PENDING_SCORE_DAYS * DAY_MS);
 			if (observation.pendingScore && scored < end) {
-				plan.counts.pendingScore = true;
-				plan.failed.push([scored, end]);
+				plan.unscored.push([scored, end]);
 			}
 		}
 	}
 
-	for (const {
-		stream,
-		counts,
-		pending,
-		debt,
-		failed,
-		readSince,
-		unreadable,
-	} of plans) {
-		const resumedDebt = mergeWindows([...debt, ...failed]);
-		const needsMore = pending.length > 0 || resumedDebt.length > 0;
+	for (const plan of plans) {
+		const { stream, counts, pending, debt, failed, readSince, unreadable } =
+			plan;
+		const needsMore = pending.length + debt.length + failed.length > 0;
+		const resumedDebt = mergeWindows([...debt, ...failed, ...plan.unscored]);
 		const incompleteRecord = counts.unknown || counts.malformed > 0;
-		counts.unknown ||= unreadable || pending.length > 0 || debt.length > 0 || counts.pendingScore === true;
+		counts.unknown ||= unreadable || pending.length > 0 || debt.length > 0;
 		await emitCoverage(args, stream, counts);
 		await args.emit({
 			type: "STATE",
 			stream,
-			cursor: needsMore
-				? {
-						history_top: now,
-						history_pending: pending,
-						...(resumedDebt.length > 0 ? { history_debt: resumedDebt } : {}),
-						...readSince,
-					}
-				: { through: args.now.toISOString(), ...readSince },
+			cursor:
+				needsMore || resumedDebt.length > 0
+					? {
+							history_top: now,
+							history_pending: pending,
+							...(resumedDebt.length > 0 ? { history_debt: resumedDebt } : {}),
+							...readSince,
+						}
+					: { through: args.now.toISOString(), ...readSince },
 		});
 		const read = counts.ids.size;
 		if (unreadable || incompleteRecord) {

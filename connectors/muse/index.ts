@@ -1066,10 +1066,16 @@ async function listSessions(
 
 /**
  * Gateway error codes that concern one chat, not the gateway as a whole.
- * Only "not found" is item-level evidence; every other failure (timeout,
- * rate limit, server error, an unclassified error) stops the chat walk.
+ * Only "not found" is item-level evidence for parent lookups.
  */
 const PER_ITEM_RPC_CODES: ReadonlySet<string> = new Set(["not_found"]);
+
+// A history read already has a known parent. A server error on that
+// specific history is an unread chat, not proof of deletion or completion.
+const HISTORY_GAP_CODES: ReadonlySet<string> = new Set([
+	"not_found",
+	"server_error",
+]);
 
 type HistoryOutcome =
 	| { kind: "hydrated"; revision: number | null }
@@ -1139,11 +1145,11 @@ async function hydrateChat(
 		try {
 			raw = await call(gateway, "chat.history", params);
 		} catch (error) {
-			// Only a failure about this chat is a per-chat gap; a timeout, rate
-			// limit or outage stops the walk for a runtime retry.
+			// Isolate known history failures; rate limits, timeouts and
+			// unclassified errors still stop the walk for a runtime retry.
 			if (
 				!(error instanceof MuseRpcError) ||
-				!PER_ITEM_RPC_CODES.has(error.code)
+				!HISTORY_GAP_CODES.has(error.code)
 			)
 				throw error;
 			return {
@@ -1222,10 +1228,15 @@ async function hydrateChat(
 				} catch (error) {
 					if (
 						!(error instanceof MuseRpcError) ||
-						!PER_ITEM_RPC_CODES.has(error.code)
+						!HISTORY_GAP_CODES.has(error.code)
 					)
 						throw error;
-					latest = Number.NaN; // the chat went away: not unchanged
+					if (error.code === "not_found") latest = Number.NaN;
+					else return {
+						kind: "gap",
+						errorClass: `muse_history_${error.code}`,
+						message: "chat revision could not be confirmed",
+					};
 				}
 				if (latest !== revision) revisionMoved = true;
 			}
@@ -1500,7 +1511,13 @@ async function hydrateChats(
 			deferred.add(sessionId);
 			continue;
 		}
-		if (!partialScope && probeFailure === undefined) delete historyResume[sessionId];
+		// Do not move the failed chat's saved place. The next successful
+		// hydration still has to validate the saved revision and head.
+		const temporaryHistoryError =
+			outcome.kind === "gap" &&
+			outcome.errorClass === "muse_history_server_error";
+		if (!partialScope && probeFailure === undefined && !temporaryHistoryError)
+			delete historyResume[sessionId];
 		const pendingHere = pending.has(sessionId);
 		if (outcome.kind === "hydrated" && !(partialScope && pendingHere)) {
 			hydrated.push(sessionId);

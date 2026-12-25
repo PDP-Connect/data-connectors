@@ -1869,3 +1869,80 @@ test("a pending recovery deferred on one run is emitted by the next run inside t
 		[66],
 	);
 });
+
+test("a night scored later than the overlap still arrives, and stops being asked for after 60 days", async () => {
+	const source = await scoredCycle();
+	const bootstrap = await fixture("bootstrap.json");
+	const night = {
+		...source,
+		cycle: { ...source.cycle, days: "['2026-07-10','2026-07-11')" },
+	};
+	const unscored = {
+		...night,
+		recovery: { state: "pending", hrv_rmssd: null, recovery_score: null },
+	};
+	const state: Record<string, unknown> = {};
+	const syncOn = async (now: string, row: unknown) => {
+		const run = makeRecordingEmit(validateRecord);
+		let askedForNight = false;
+		await collectWhoop({
+			emit: run.emit,
+			emitRecord: run.emitRecord,
+			// Like WHOOP, answer only with the nights of the asked range.
+			fetchPath: async (path) => {
+				if (path.startsWith("/users-service")) {
+					return { status: 200, json: bootstrap };
+				}
+				const range = new URL(path, "https://example.invalid").searchParams;
+				const has =
+					(range.get("startTime") ?? "") <= "2026-07-10T12" &&
+					"2026-07-10T12" < (range.get("endTime") ?? "");
+				askedForNight ||= has;
+				return { status: 200, json: has ? [row] : [] };
+			},
+			now: new Date(now),
+			requested: new Set(["cycles", "recoveries"]),
+			state,
+		});
+		keepPositions(state, run);
+		assert.equal(
+			run.protocolMessages.some((m) => m.type === "SKIP_RESULT"),
+			false,
+			"nothing failed; the desktop app drops the position for any notice",
+		);
+		return {
+			askedForNight,
+			scores: emittedData(run, "recoveries").map((r) => r.recovery_score),
+		};
+	};
+	assert.deepEqual((await syncOn("2026-07-12T21:00:00Z", unscored)).scores, []);
+	assert.deepEqual((await syncOn("2026-08-11T21:00:00Z", unscored)).scores, []);
+	assert.deepEqual((await syncOn("2026-08-15T21:00:00Z", night)).scores, [66]);
+	assert.equal(
+		(await syncOn("2026-08-16T21:00:00Z", night)).askedForNight,
+		false,
+		"a scored night is not asked for again",
+	);
+
+	// A position as the version before saved it: only how far it had read.
+	for (const stream of ["cycles", "recoveries"]) {
+		state[stream] = { through: "2026-07-15T21:00:00.000Z" };
+	}
+	assert.deepEqual((await syncOn("2026-07-20T21:00:00Z", unscored)).scores, []);
+	// Both the overlap and the owed days hold it; the same key is stored once.
+	assert.deepEqual(
+		new Set((await syncOn("2026-08-25T21:00:00Z", night)).scores),
+		new Set([66]),
+	);
+
+	for (const key of Object.keys(state)) {
+		delete state[key];
+	}
+	await syncOn("2026-07-12T21:00:00Z", unscored);
+	await syncOn("2026-09-20T21:00:00Z", unscored);
+	assert.equal(
+		(await syncOn("2026-10-20T21:00:00Z", unscored)).askedForNight,
+		false,
+		"a night that never gets a score does not stay owed for ever",
+	);
+});

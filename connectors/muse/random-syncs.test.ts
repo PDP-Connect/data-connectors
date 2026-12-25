@@ -47,11 +47,11 @@ type Goal = {
 	status: string;
 };
 type Step = {
-	mutate?: number;
-	since?: string;
-	until?: string;
-	fault?: "chat" | "list" | "goal" | "stop";
-	budgets?: MusePageBudgets;
+	mutate?: number | undefined;
+	since?: string | undefined;
+	until?: string | undefined;
+	fault?: "chat" | "list" | "goal" | "stop" | undefined;
+	budgets?: MusePageBudgets | undefined;
 };
 
 function random(seed: number) {
@@ -286,4 +286,61 @@ for (const host of HOSTS) {
 	test(`a narrow fictional goals window leaves the earlier whole-list place alone on ${host.name}`, async () => {
 		await journey(host, [{ budgets: { goals: 1 } }, { mutate: 1, since: stamp(5), budgets: { goals: 2 } }, {}, {}]);
 	});
+}
+
+// A failing chat with a perfectly readable sibling must not make the
+// host discard those sibling rows. This exercises the real history
+// reader (not only its one-message revision probe).
+for (const host of HOSTS) {
+	for (const stage of ["first-page", "next-page", "final-revision"] as const) {
+		test(`isolated fictional history failure at ${stage}, ${host.name}`, async () => {
+			const source = new FictionalSource();
+			const failed = source.chats[0]!;
+			const healthy = source.chats[1]!;
+			const base = source.gateway({});
+			let continuationRead = false;
+			const savedResume = { cursor: 4, boundary_id: failed.messages[3]!.message_id,
+				head_id: failed.messages[4]!.message_id, head_seq: 5, transcript_revision: failed.revision };
+			const kept = { positions: { conversations: { version: 3, chats: {},
+				history_resume: { [failed.session_id]: savedResume } } },
+				gaps: new Map<string, DetailGapStartEntry>() };
+			const collect = async (ctx: Parameters<typeof collectMuseWith>[0]) =>
+				collectMuseWith(ctx, {
+					async call(method, params) {
+						if (method === "chat.history" && params.session_id === failed.session_id) {
+							const continuation = typeof params.before_seq === "number";
+							if (stage === "first-page" ||
+								(stage === "next-page" && continuation) ||
+								(stage === "final-revision" && continuationRead && params.limit === 1))
+								throw new MuseRpcError("server_error", "Invented history failure");
+							const raw = await base.call(method, params);
+							if (stage === "final-revision" && continuation) {
+								continuationRead = true;
+								return { ...(raw as Record<string, unknown>), transcript_revision: null };
+							}
+							return raw;
+						}
+						return base.call(method, params);
+					},
+				});
+			const plan = { host, manifest: MANIFEST, validateRecord,
+				streams: ["conversations", "messages"], collect };
+			const run = await runOnce(plan, kept);
+			assert.equal(run.done.status, "succeeded");
+			assert.ok(host.decide(run).rows);
+			assert.deepEqual(run.messages.flatMap(m =>
+				m.type === "DETAIL_GAP" ? [m.record_key] : []), [failed.session_id]);
+			const healthyRows = run.messages.flatMap(m =>
+				m.type === "RECORD" && m.stream === "messages" &&
+					m.data.session_id === healthy.session_id ? [String(m.key)] : []);
+			assert.deepEqual(new Set(healthyRows), new Set(healthy.messages.map(m => m.message_id)));
+			const state = run.messages.find(m => m.type === "STATE" && m.stream === "conversations");
+			assert.ok(state?.type === "STATE");
+			const marks = (state.cursor as { chats: Record<string, unknown> }).chats;
+			assert.ok(marks[healthy.session_id]);
+			assert.equal(marks[failed.session_id], undefined);
+			assert.deepEqual((state.cursor as { history_resume: Record<string, unknown> })
+				.history_resume[failed.session_id], savedResume);
+		});
+	}
 }
