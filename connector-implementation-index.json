@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.45",
+				"version": "0.2.44",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -446,8 +446,8 @@
 					"renderer_diagnostics_failed": "We couldn't inspect an empty orders page, so we stopped before advancing",
 					"selector_drift": "The page layout changed and we couldn't find what we needed",
 					"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
+					"unparseable_order_date": "We skipped some orders because their dates couldn't be read",
 					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
-					"order_history_deferred": "Your Amazon order history is too long for one sync, so the next syncs read the rest",
 					"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 				}
 			}
@@ -1188,7 +1188,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.8",
+				"version": "0.4.7",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -8670,7 +8670,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.17",
+				"version": "0.1.15",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -8697,7 +8697,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection reads the account, activity list, daily metrics and training calendar that t.coros.com (COROS Training Hub) loads for the owner's own signed-in session, from inside that page, with the access token the app keeps in its own cookie, on the account's regional API host; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on COROS's own sign-in page. The first run reads activities from the start of the grant, or all of them when the grant sets no start; daily metrics and the training calendar from the start of the grant or all the way back to before COROS sold its first watch, newest days first, continuing across runs until the history is complete, with the calendar also read four weeks ahead. Later runs re-read the last four weeks of activities and daily metrics and the calendar's past week and coming four weeks, then continue the history walk from where the last run stopped. One run makes at most 400 requests, one at a time with pauses; past that, the next run continues."
+						"rationale": "Collection reads the account, activity list, daily metrics and training calendar that t.coros.com (COROS Training Hub) loads for the owner's own signed-in session, from inside that page, with the access token the app keeps in its own cookie, on the account's regional API host; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on COROS's own sign-in page. The first run reads activities from the start of the grant, or all of them when the grant sets no start; daily metrics from the start of the grant or the last 180 days; and the training calendar from four weeks back to four weeks ahead. Later runs re-read the last two weeks of activities, the last week of daily metrics and the calendar's coming four weeks, then continue from where the last run stopped. One run makes at most 400 requests, one at a time with pauses; past that, the next run continues."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -9170,9 +9170,8 @@
 				],
 				"reason_display_messages": {
 					"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
-					"coros_browser_history_deferred": "This run read as much COROS history as one run allows. The next sync continues from there.",
 					"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
-					"source_limit_reached": "This run had no requests left for this part of COROS. The next sync reads it.",
+					"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
 					"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
 				}
 			}
@@ -10670,7 +10669,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.21",
+				"version": "0.1.20",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -10697,7 +10696,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or, when the grant sets no start, the last 90 days first and then the owner's whole older history: it walks backwards in 28-day chunks, newest chunk first, across as many runs as pacing allows, until it reaches 1 January 2008, the year Garmin Connect launched; empty chunks do not end it, so an owner who took a long break from their watch still gets the records from before it. The 2008 floor is this connector's assumption, not a limit Garmin enforces. A stream is incomplete until that walk reaches 2008, a chunk that fails is read again on a later run, and a cursor saved before the walk existed starts it below its floor on the next run with no grant start. A grant start bounds the history read instead. Sleep, HRV and activities are read in windows of at most 28 days because Garmin's sleep range refuses wider windows (29 days answers 400). Each later run first re-reads recent days and then continues from where the last run stopped; once the history walk has ended, a run reads only recent days and new data. It re-reads the last fifteen days of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
+						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or, when the grant sets no start, the last 90 days first and then the owner's whole older history: it walks backwards in 28-day chunks, newest chunk first, across as many runs as pacing allows, until it reaches 1 January 2008, the year Garmin Connect launched; empty chunks do not end it, so an owner who took a long break from their watch still gets the records from before it. The 2008 floor is this connector's assumption, not a limit Garmin enforces. A stream is incomplete until that walk reaches 2008, a chunk that fails is read again on a later run, and a cursor saved before the walk existed starts it below its floor on the next run with no grant start. A grant start bounds the history read instead. Sleep, HRV and activities are read in windows of at most 28 days because Garmin's sleep range refuses wider windows (29 days answers 400). Each later run first re-reads recent days and then continues from where the last run stopped; once the history walk has ended, a run reads only recent days and new data. It re-reads the last week of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -11275,7 +11274,7 @@
 				"reason_display_messages": {
 					"collection_interrupted": "Garmin Connect stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 					"sign_in_required": "Garmin Connect needs you to sign in again before this can continue.",
-					"garmin_browser_history_deferred": "This run read as much Garmin history as one run allows. The next run continues from where this one stopped.",
+					"source_limit_reached": "This run read as much Garmin history as one run allows. The next run continues from where this one stopped.",
 					"source_unreadable": "Garmin Connect answered with something this connector doesn't recognise, so nothing more was read. Garmin may have changed its site; please report this rather than retrying."
 				}
 			}
@@ -12433,7 +12432,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.38",
+				"version": "0.3.37",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -13835,7 +13834,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.38",
+				"version": "0.1.37",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -14099,7 +14098,7 @@
 					"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
 					"calendar_list_malformed_page": "The list of Google calendars could not be read",
 					"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
-					"page_budget_deferred": "Part of your calendar history is not copied yet, and the rest will come on the next syncs"
+					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 				}
 			}
 		},
@@ -20675,7 +20674,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -20693,7 +20692,7 @@
 					"credential_capture": {
 						"kind": "personal_access_token",
 						"label": "Oura personal access token",
-						"description": "Use an Oura Ring personal access token for the account this connection should collect.",
+						"description": "Oura stopped issuing personal access tokens in December 2025. Use this connection only if you still have a token that works. Otherwise add the Oura connection that signs in with your browser.",
 						"submit_label": "Create Oura connection and start first sync",
 						"fields": [
 							{
@@ -20703,8 +20702,7 @@
 								"required": true,
 								"secret": true,
 								"autocomplete": "off",
-								"help_url": "https://cloud.ouraring.com/personal-access-tokens",
-								"help_text": "Create a personal access token in your Oura account developer settings, then paste it here.",
+								"help_text": "Paste a personal access token you already have. New ones can no longer be created.",
 								"env": ["OURA_PERSONAL_ACCESS_TOKEN"]
 							}
 						]
@@ -20993,7 +20991,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+					"oura_history_deferred": "Some of your older Oura history is still being collected and will continue on the next sync.",
+					"older_pages_deferred_page_budget": "Some of your older Oura history is still being collected and will continue on the next sync.",
 					"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 				}
 			}
@@ -21013,7 +21012,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.68",
+				"version": "0.1.69",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -21055,7 +21054,7 @@
 				"streams": [
 					{
 						"name": "sleep",
-						"description": "Daily sleep sessions and one record per daily sleep score, including score-only days and multiple score documents for one date. A session carries its day's score fields only when that day has exactly one score document. Collection covers your full Oura history.",
+						"description": "Daily sleep sessions and one record per daily sleep score, including score-only days and multiple score documents for one date. A session carries its day's score fields only when that day has exactly one score document. Initial collection covers the most recent 90 days; earlier days require a requested time range.",
 						"display": {
 							"label": "Your sleep sessions",
 							"detail": "Per-night: total sleep duration, awake time, stages (REM, deep, light), heart rate range, HRV, temperature deviation, efficiency, latency, timing, and daily score contributors."
@@ -21167,7 +21166,7 @@
 					},
 					{
 						"name": "readiness",
-						"description": "Daily readiness scores. Collection covers your full Oura history.",
+						"description": "Daily readiness scores. Initial collection covers the most recent 90 days; earlier days require a requested time range.",
 						"display": {
 							"label": "Your readiness",
 							"detail": "Daily readiness score with contributing factors (activity balance, recovery index, HRV balance, etc.)."
@@ -21227,7 +21226,7 @@
 					},
 					{
 						"name": "activity",
-						"description": "Daily activity and movement. Collection covers your full Oura history.",
+						"description": "Daily activity and movement. Initial collection covers the most recent 90 days; earlier days require a requested time range.",
 						"display": {
 							"label": "Your activity",
 							"detail": "Daily steps, active calories, total calories, inactive/low/medium/high activity time, target progress."
@@ -21314,9 +21313,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"oura_browser_account_action_needed": "Sign in to Oura again, or check what your Oura account may read, to finish this sync. The days read so far are saved.",
-					"oura_browser_days_deferred": "Oura could not give some days this time. The other days are saved. Each missing day is asked for again on later syncs, on three days at most, and then left out.",
-					"oura_browser_window_deferred": "This run read only part of your Oura history. The rest will be read on later runs.",
+					"oura_browser_window_deferred": "This run read at most 90 days of Oura history. Later days will be retried from the saved checkpoint.",
 					"stream_collection_failed": "Observed Oura records were imported, but the source did not prove the inventory complete. Retry to refresh."
 				},
 				"mobile": {
@@ -21751,7 +21748,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.18",
+				"version": "0.1.14",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -21786,7 +21783,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection reads the profile, training sessions, daily activity, sleep and Nightly Recharge that flow.polar.com loads for the owner's own signed-in session, from inside that page; the sleep report comes from sleep-api.flow.polar.com, which accepts the same session from that page. Every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Polar's own sign-in page. Each run first reads the newest days, then walks older history back to the start of the grant or, without one, to 2011, oldest first, until the whole history has been copied; a run that reaches its limit before then says the stream is not complete yet and the next run continues the walk. Each later run reads the days since the last one first, then the 22 days before them again, because devices may sync late. A day or workout Polar does not serve, or serves with a record that does not read cleanly, is reported and written down as owed; collection goes on past it. Later runs ask for it again, on at most three different days, and then leave it out and say so. One run reads at most 40 months of sessions, 400 days of activity, 5 years of sleep and 20 four-week windows of Nightly Recharge across the newest days and the older history together; the next run continues from there. Requests go one at a time with pauses."
+						"rationale": "Collection reads the profile, training sessions, daily activity, sleep and Nightly Recharge that flow.polar.com loads for the owner's own signed-in session, from inside that page; the sleep report comes from sleep-api.flow.polar.com, which accepts the same session from that page. Every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Polar's own sign-in page. The first run reads from the start of the grant or, without one, the last two years of training sessions, the last 90 days of daily activity and the last year of sleep and Nightly Recharge, oldest first. Each later run re-reads the last days before where the last one stopped (two weeks of sessions, three days of activity, a week of sleep and Nightly Recharge, which devices may sync late) and continues to today. A day whose record did not read cleanly is reported and read once more on the next run. One run reads at most 40 months of sessions, 400 days of activity, 5 years of sleep and 20 four-week windows of Nightly Recharge; the next run continues from there. Requests go one at a time with pauses."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -21959,7 +21956,7 @@
 					{
 						"name": "training_sessions",
 						"required": false,
-						"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). More heart rate samples are collected on later syncs when the history takes longer to read. GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
+						"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
 						"display": {
 							"label": "Your Polar training sessions",
 							"detail": "Sport, start time, duration, distance, calories, training load and second-by-second heart rate for each session. No routes or locations."
@@ -22528,11 +22525,9 @@
 					}
 				],
 				"reason_display_messages": {
-					"polar_flow_heart_rate_deferred": "The workouts read so far are saved. Later syncs add the heart rate samples still missing, and older training history.",
 					"collection_interrupted": "Polar Flow stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 					"sign_in_required": "Polar Flow needs you to sign in again before this can continue.",
-					"polar_flow_days_deferred": "Polar Flow did not give some of your data. Each missing part is asked for again on later syncs, on three days at most, and then left out.",
-					"polar_flow_history_deferred": "This sync read as much Polar Flow history as one sync allows. The next sync continues from where this one stopped.",
+					"source_limit_reached": "This run read as much Polar Flow history as one run allows. The next run continues from where this one stopped.",
 					"source_unreadable": "Polar Flow answered with something this connector doesn't recognise, so nothing more was read. Polar may have changed its site; please report this rather than retrying."
 				}
 			}
@@ -28054,7 +28049,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.66",
+				"version": "0.1.64",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -28218,8 +28213,6 @@
 					"records_unreadable": "Some activities in your Strava list couldn't be read and were skipped — everything else was collected normally.",
 					"sign_in_required": "Strava needs you to sign in again before this can continue.",
 					"source_limit_reached": "This run reached a source limit. The next run will retry the remaining activity work.",
-					"strava_browser_list_deferred": "Your newest Strava activities are saved. The older part of your list still has to be checked for changes, and the next run continues with it.",
-					"strava_browser_details_deferred": "Strava activity summaries are saved, but some activities' details are still being collected. The next run continues with them.",
 					"source_unreadable": "Strava answered with a page this connector doesn't recognise, so nothing more was read. Strava may have changed its site — please report this rather than retrying."
 				},
 				"mobile": {
@@ -31665,7 +31658,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.41",
+				"version": "0.1.39",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31701,9 +31694,7 @@
 					}
 				},
 				"reason_display_messages": {
-					"whoop_account_unreadable": "WHOOP did not share your account details this time, so they were not updated.",
-					"whoop_history_deferred": "More WHOOP history remains and will be copied on the next sync.",
-					"whoop_record_unreadable": "Some WHOOP records could not be read, so they were not saved.",
+					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
 					"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 				},
 				"streams": [
