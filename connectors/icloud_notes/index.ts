@@ -1360,8 +1360,8 @@ async function settleUnlisted(
 	const { dsid } = config;
 	if (sendsDeletes) {
 		for (const id of markedDeleted) {
-			if (cursor.shouldEmit(deletionOf(id)))
-				await ctx.emitRecord(stream, deletionOf(id));
+			const deletion = deletionOf(id);
+			if (cursor.shouldEmit(deletion)) await ctx.emitRecord(stream, deletion);
 		}
 	}
 	const sameAccount = (saved as { dsid?: unknown } | undefined)?.dsid === dsid;

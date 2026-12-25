@@ -4194,7 +4194,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/icloud_notes/index.ts",
 			line: 1364,
-			column: 5,
+			column: 37,
 			category: "ordered_protocol_emission",
 			note: "Deletions follow source order and precede the saved position.",
 		},
