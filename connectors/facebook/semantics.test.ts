@@ -18,9 +18,11 @@ import {
 } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import {
 	consentTimeFieldResolver,
+	type EmittedMessage,
 	makeEmitRecord,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import { establishSession } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import {
@@ -1123,6 +1125,67 @@ describe("review round 1", () => {
 		await collectFacebook(run.ctx, run.services);
 		assert.deepEqual(run.failures, []);
 		assert.deepEqual(delivered(run, "posts"), ids(25, 30));
+	});
+
+	it("over several runs: a pinned post on top does not hide the new posts below it", async () => {
+		const pinned = { id: postId(900), time: day(1) - 86_400 * 900 };
+		const newPost = (n: number) => ({ id: postId(1000 + n), time: day(1) + n });
+		// Newest first, three to a page. A cursor names the last post it covers.
+		const source =
+			(posts: readonly Item[]) =>
+			(variables: JsonRecord): JsonRecord => {
+				const start =
+					variables.cursor === null
+						? 0
+						: posts.findIndex((post) => post.id === variables.cursor) + 1;
+				const items = posts.slice(start, start + 3);
+				return timelinePage(items, {
+					end_cursor: items.at(-1)?.id ?? null,
+					has_next_page: start + 3 < posts.length,
+				});
+			};
+		const deliveredIds = new Set<string>();
+		let posts: Item[] = Array.from({ length: 30 }, (_, n) => newPost(30 - n));
+		let state: Record<string, unknown> = {};
+		for (let turn = 0; turn < 12; turn += 1) {
+			const rendered = source(posts)({ cursor: null });
+			const units = asRecord(
+				asRecord(asRecord(rendered.data)?.node)?.timeline_list_feed_units,
+			);
+			assert.ok(units && Array.isArray(units.edges));
+			const top = asRecord(
+				asRecord(asRecord(timelinePage([pinned], {}).data)?.node)
+					?.timeline_list_feed_units,
+			);
+			assert.ok(top && Array.isArray(top.edges));
+			units.edges.unshift(top.edges[0]);
+			const run = runOf({
+				scopes: { posts: {} },
+				pages: { [ME]: meSnapshot(rendered) },
+				sources: { [TIMELINE_QUERY]: source(posts) },
+				state,
+			});
+			await collectFacebook(run.ctx, run.services, undefined, 5);
+			assert.deepEqual(run.failures, []);
+			for (const id of delivered(run, "posts")) deliveredIds.add(id);
+			state = savedState("facebook", {
+				messages: run.emitted as unknown as EmittedMessage[],
+				prior: state,
+				requested: ["posts"],
+			});
+			// Five new posts, more than the first page shows, after the first run.
+			if (turn === 0)
+				posts = [
+					...Array.from({ length: 5 }, (_, n) => newPost(35 - n)),
+					...posts,
+				];
+			else if (Object.keys(asRecord(state.posts) ?? {}).length === 0) break;
+		}
+		assert.deepEqual(state, { posts: {} });
+		const missing = [pinned, ...posts].filter(
+			(post) => !deliveredIds.has(post.id),
+		);
+		assert.deepEqual(missing, []);
 	});
 
 	it("does not parse, or fail on, an unrequested entry before the requested one (P1)", async () => {

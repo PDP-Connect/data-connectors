@@ -3,6 +3,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import {
 	activityUrl,
 	type CollectorContext,
@@ -144,8 +146,10 @@ interface Harness {
 function harness(args: {
 	captured?: CapturedOperation[];
 	moduleDocIds?: Record<string, string>;
+	mode?: "full_refresh" | "incremental";
 	pages: Record<string, PageSnapshot>;
-	replies: PageGraphqlResult[];
+	/** Answers in order; an Error stands for a connection that broke off. */
+	replies: (PageGraphqlResult | Error)[];
 	state?: Record<string, unknown>;
 	streams: string[];
 }): Harness {
@@ -176,6 +180,7 @@ function harness(args: {
 			},
 			requested: new Map(args.streams.map((stream) => [stream, {} as never])),
 			state: args.state ?? {},
+			collectionMode: args.mode ?? "incremental",
 		},
 		services: {
 			open: async (url) => {
@@ -201,6 +206,7 @@ function harness(args: {
 				h.calls.push(call);
 				const reply = args.replies.shift();
 				if (!reply) throw new Error("no more replies");
+				if (reply instanceof Error) throw reply;
 				return reply;
 			},
 			sleep: async () => undefined,
@@ -2075,9 +2081,10 @@ describe("resumable list walks", () => {
 				: [],
 		);
 	const runFriends = async (args: {
-		budget: number;
+		budget?: number;
 		head?: JsonRecord;
-		replies: PageGraphqlResult[];
+		mode?: "full_refresh";
+		replies: (PageGraphqlResult | Error)[];
 		state?: Record<string, unknown>;
 	}): Promise<Harness> => {
 		const head =
@@ -2085,6 +2092,7 @@ describe("resumable list walks", () => {
 			friendsPage(0, { end_cursor: "cursor-1", has_next_page: true });
 		const h = harness({
 			streams: ["friends"],
+			...(args.mode ? { mode: args.mode } : {}),
 			state: args.state ?? {},
 			pages: {
 				[ME]: meSnapshot,
@@ -2099,6 +2107,120 @@ describe("resumable list walks", () => {
 		await collectFacebook(h.ctx, h.services, SHORT, args.budget);
 		return h;
 	};
+	/** What DataConnect hands to the next run. */
+	const saved = (h: Harness, prior: Record<string, unknown> = {}) =>
+		savedState("facebook", {
+			messages: h.emitted.map((entry) => entry.message as EmittedMessage),
+			prior,
+			requested: ["friends"],
+		});
+	const cursors = (h: Harness): unknown[] =>
+		h.calls.map((call) => JSON.parse(call.variables).cursor as unknown);
+	const page = (shift: number, next: string | null): PageGraphqlResult =>
+		response(
+			friendsPage(shift, { end_cursor: next, has_next_page: next !== null }),
+		);
+	const invalidCursor = () =>
+		response({ errors: [{ message: "Invalid cursor" }] });
+
+	it("reads a list of 60 pages in one run, as before the list could resume", async () => {
+		const replies = Array.from({ length: 59 }, (_, index) =>
+			page(1000 * (index + 1), index === 58 ? null : `cursor-${index + 2}`),
+		);
+		const h = await runFriends({ replies });
+		assert.deepEqual(h.failures, []);
+		assert.equal(h.records.length, 180);
+		assert.deepEqual(continuationsOf(h), []);
+		assert.deepEqual(saved(h), { friends: {} });
+	});
+
+	for (const [what, reply] of [
+		["a broken connection", () => new Error("fetch failed")],
+		["a timeout", () => new Error("facebook_page_timeout: no answer")],
+		["a cut-off answer", () => response('{"data":{"node":')],
+		["a server error", () => response({}, 503)],
+		[
+			"a failure on Facebook's side",
+			() => response({ errors: [{ message: "Something went wrong" }] }),
+		],
+		["an answer without the list", () => response({ data: { node: null } })],
+	] as const)
+		it(`over several runs: ${what} at the saved place does not lose it`, async () => {
+			const first = await runFriends({
+				budget: 2,
+				replies: [page(1000, "cursor-2")],
+			});
+			const place = saved(first);
+			const second = await runFriends({
+				budget: 2,
+				state: place,
+				replies: [reply()],
+			});
+			assert.equal(second.failures.length, 1);
+			assert.deepEqual(cursors(second), ["cursor-2"]);
+			assert.ok(!second.emitted.some(({ type }) => type === "STATE"));
+
+			const third = await runFriends({
+				budget: 2,
+				state: place,
+				replies: [page(2000, null)],
+			});
+			assert.deepEqual(third.failures, []);
+			assert.deepEqual(cursors(third), ["cursor-2"]);
+			assert.deepEqual(saved(third, place), { friends: {} });
+		});
+
+	it("over several runs: a place that Facebook refuses every time is not more to come", async () => {
+		const first = await runFriends({
+			budget: 3,
+			replies: [page(1000, "cursor-2"), page(2000, "cursor-3")],
+		});
+		const refused = (state: Record<string, unknown>, turn: string) =>
+			runFriends({
+				budget: 3,
+				state,
+				replies: [
+					invalidCursor(),
+					page(0, `again-1-${turn}`),
+					page(1000, `again-2-${turn}`),
+				],
+			});
+		// The first time the walk starts again from the top and saves a new place.
+		const second = await refused(saved(first), "b");
+		assert.deepEqual(second.failures, []);
+		assert.equal(continuationsOf(second)[0] !== undefined, true);
+		const place = saved(second, saved(first));
+		assert.notDeepEqual(place, saved(first));
+		// The second time the same pages were read again: no claim of progress.
+		const third = await refused(place, "c");
+		assert.deepEqual(continuationsOf(third), [undefined]);
+		assert.deepEqual(saved(third, place), place);
+		// Once a saved place works again, the list goes on from there.
+		const fourth = await runFriends({
+			budget: 3,
+			state: place,
+			replies: [page(2000, "cursor-3"), page(3000, "cursor-4")],
+		});
+		assert.equal(continuationsOf(fourth)[0] !== undefined, true);
+		assert.equal(cursorOf(fourth).restarted, undefined);
+	});
+
+	it("a full refresh reads from the top and not from the saved place", async () => {
+		const first = await runFriends({
+			budget: 2,
+			replies: [page(1000, "cursor-2")],
+		});
+		const second = await runFriends({
+			budget: 5,
+			mode: "full_refresh",
+			state: saved(first),
+			replies: [page(1000, "cursor-2"), page(2000, null)],
+		});
+		assert.deepEqual(second.failures, []);
+		assert.deepEqual(cursors(second), ["cursor-1", "cursor-2"]);
+		assert.equal(second.records.length, 9);
+	});
+
 	/** The usual first page with one new friend at its head. */
 	const headWithNew = (): JsonRecord => {
 		const page = friendsPage(0, {

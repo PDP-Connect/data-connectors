@@ -69,6 +69,13 @@ export interface NoAwaitInLoopsAllowlistEntry {
 export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[] =
 	[
 		{
+			path: "connectors/facebook/semantics.test.ts",
+			line: 1168,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "each run starts from the STATE the previous run saved",
+		},
+		{
 			path: "connectors/readwise/api.ts",
 			line: 450,
 			column: 18,
@@ -2296,42 +2303,42 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/facebook/collect.ts",
-			line: 305,
+			line: 314,
 			column: 3,
 			category: "ordered_browser_interaction",
 			note: "The page is scrolled one step at a time until it sends its own request for the list; whether to scroll again depends on what the previous step made the page ask.",
 		},
 		{
 			path: "connectors/facebook/collect.ts",
-			line: 685,
+			line: 736,
 			column: 3,
 			category: "dependent_pagination",
 			note: "Each query page needs the previous page's end_cursor, and one paced query at a time is the connector's politeness budget toward Facebook.",
 		},
 		{
 			path: "connectors/facebook/collect.ts",
-			line: 1000,
+			line: 1048,
 			column: 12,
 			category: "ordered_protocol_emission",
 			note: "Posts are emitted in timeline order before the stream's STATE, which is written only after the walk reached the source's end or the end of the grant's window.",
 		},
 		{
 			path: "connectors/facebook/collect.ts",
-			line: 1074,
+			line: 1119,
 			column: 11,
 			category: "ordered_protocol_emission",
 			note: "Friends and groups are emitted in list order before the stream's DETAIL_COVERAGE and STATE.",
 		},
 		{
 			path: "connectors/facebook/collect.ts",
-			line: 1133,
+			line: 1179,
 			column: 11,
 			category: "ordered_protocol_emission",
 			note: "Activity-log entries are emitted in log order before the stream's STATE, which is written only after the walk reached the source's end or the end of the grant's window.",
 		},
 		{
 			path: "connectors/facebook/collect.ts",
-			line: 1285,
+			line: 1332,
 			column: 4,
 			category: "ordered_browser_interaction",
 			note: "Streams run one at a time on the one shared page: each opens its own Facebook page, and a run-ending error must stop the streams after it.",

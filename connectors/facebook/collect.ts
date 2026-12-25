@@ -46,7 +46,10 @@ import {
 	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	ACTIVITY_CATEGORIES,
 	ACTIVITY_OPERATION,
@@ -110,7 +113,13 @@ export const SCROLL_ATTEMPTS = 4;
  * starting over. This is not a cap on the list: every run makes progress
  * and the list is reported incomplete until the source ends.
  */
-export const PAGES_PER_RUN = 40;
+export const PAGES_PER_RUN = {
+	posts: 600,
+	friends: 700,
+	groups: 200,
+	reactions: 400,
+	comments: 400,
+} as const;
 
 /** Slack added on each side of a time bound sent in the source's own date variables. */
 export const PUSHED_BOUND_SLACK_SECONDS = 86_400;
@@ -358,13 +367,22 @@ async function resolveOperation(
 interface Checkpoint {
 	nextCursor: string;
 	newestId: string | null;
+	/** Facebook refused the cursor before this one, and the walk began again. */
+	restarted: boolean;
 }
 
 interface WalkPlan {
 	/** Raw STATE cursor saved by an earlier run, if any. */
 	checkpoint?: unknown;
-	/** Pages this run may read; defaults to PAGES_PER_RUN. */
-	pagesPerRun?: number | undefined;
+	/** A full refresh reads the list from the top, whatever was saved. */
+	startOver: boolean;
+	/** Pages this run may read. */
+	pagesPerRun: number;
+	/**
+	 * The first page can open with a pinned post, however old. It is read, but
+	 * it neither names the newest item nor proves that the walk reached it.
+	 */
+	pinnedOnFirstPage?: boolean;
 	/** Identity of this walk's grant, binding a checkpoint to its scope. */
 	scopeKey: string;
 	/** Skip the server-rendered first page and start at the query's own first page. */
@@ -509,7 +527,7 @@ function samePagesMatcher(
 /** A saved checkpoint, only when it belongs to this account and scope. */
 function readCheckpoint(plan: WalkPlan): Checkpoint | null {
 	const raw = plan.checkpoint;
-	if (!raw || typeof raw !== "object") return null;
+	if (plan.startOver || !raw || typeof raw !== "object") return null;
 	const saved = raw as Record<string, unknown>;
 	if (
 		saved.v !== 1 ||
@@ -524,6 +542,7 @@ function readCheckpoint(plan: WalkPlan): Checkpoint | null {
 	return {
 		nextCursor: saved.next_cursor,
 		newestId: saved.newest_id as string | null,
+		restarted: saved.restarted === true,
 	};
 }
 
@@ -535,6 +554,24 @@ export interface WalkResult {
 	complete: boolean;
 	/** This invocation did not skip a prefix read in an earlier run. */
 	fullScan: boolean;
+	/** The checkpoint is a new place: the next run reads on, not the same again. */
+	moved: boolean;
+}
+
+/** Facebook's wording for a failure of its own, which says nothing about the cursor. */
+const TEMPORARY_MESSAGE_RE =
+	/try again|temporar|unavailable|internal|server error|time[d ]?-?out|something went wrong/i;
+
+/**
+ * Facebook read the request and refused it: an answer with errors and no
+ * list. A lost connection, a timeout, an unreadable answer or a failure on
+ * Facebook's side is no refusal, and the saved place stays good.
+ */
+function refusedCursor(payload: MergedPayload): boolean {
+	return (
+		payload.errors.length > 0 &&
+		!payload.errors.some((error) => TEMPORARY_MESSAGE_RE.test(error.message))
+	);
 }
 
 /**
@@ -548,7 +585,7 @@ export async function walkList(
 	services: FacebookServices,
 	plan: WalkPlan,
 ): Promise<WalkResult> {
-	const budget = plan.pagesPerRun ?? PAGES_PER_RUN;
+	const budget = plan.pagesPerRun;
 	const saved = readCheckpoint(plan);
 	const preloaded = plan.fromQuery
 		? null
@@ -583,6 +620,7 @@ export async function walkList(
 		next_cursor: nextCursor,
 		newest_id: newest,
 		incomplete: true,
+		...(phase === "restart" ? { restarted: true } : {}),
 	});
 	const incomplete = (nextCursor: string): WalkResult => {
 		// If the old head anchor is beyond this budget or gone, the newly
@@ -593,13 +631,22 @@ export async function walkList(
 			stream: plan.stream,
 			pages: pagesUsed,
 		});
-		return { edges: state.edges, complete: false, fullScan: false, cursor };
+		// Two refused cursors in a row: each run reads the same first pages.
+		const goesInCircles = phase === "restart" && saved?.restarted === true;
+		return {
+			edges: state.edges,
+			complete: false,
+			fullScan: false,
+			cursor,
+			moved: !goesInCircles && placeMoved(plan.checkpoint, cursor),
+		};
 	};
 	const complete = (): WalkResult => ({
 		edges: state.edges,
 		complete: true,
 		cursor: {},
 		fullScan: !skippedPriorPrefix,
+		moved: true,
 	});
 
 	/** Handle one page; returns a result when the walk ends on it. */
@@ -608,7 +655,8 @@ export async function walkList(
 		restartedFromTop: boolean,
 	): Promise<WalkResult | null> => {
 		pagesUsed += 1;
-		if (newestId === null && phase === "head") {
+		const ordered = !(plan.pinnedOnFirstPage && pagesUsed === 1);
+		if (newestId === null && phase === "head" && ordered) {
 			for (const edge of connection.edges) {
 				const key = plan.spec.itemKey(edge);
 				if (key !== null) {
@@ -625,8 +673,11 @@ export async function walkList(
 			phase === "head" &&
 			saved &&
 			!metSaved &&
+			ordered &&
 			saved.newestId !== null &&
-			state.seenKeys.has(saved.newestId)
+			connection.edges.some(
+				(edge) => plan.spec.itemKey(edge) === saved.newestId,
+			)
 		)
 			metSaved = true;
 		const next = nextCursor(plan, state, connection, added, restartedFromTop);
@@ -694,32 +745,22 @@ export async function walkList(
 			provided: operation.provided,
 			template: operation.template,
 		});
-		let payload: MergedPayload;
-		let connection: FoundConnection | null;
-		try {
-			payload = await requestPage(services, operation, variables);
-			connection = pickConnection(payload.data, match, plan.spec.prefer);
-			// An error-only reply to a saved cursor is a rejected cursor.
-			if (!connection && phase === "tail" && tailCursorPending)
-				throw missingConnectionError(payload, operation.friendlyName);
-		} catch (error) {
-			if (phase === "tail" && tailCursorPending && !isRunEndingError(error)) {
-				// Facebook rejected the saved cursor (it can expire between
-				// runs): restart the tail walk from the head within the
-				// remaining budget, keeping the newest id and everything
-				// already saved; records re-read on the way down are handled
-				// once by the caller's seen set.
-				phase = "restart";
-				tailCursorPending = false;
-				state.cursor = null;
-				state.seenCursors = new Set();
-				state.seenKeys = new Set();
-				connectorDiagnostic(SOURCE, "checkpoint_cursor_rejected", {
-					stream: plan.stream,
-				});
-				continue;
-			}
-			throw error;
+		const payload = await requestPage(services, operation, variables);
+		const connection = pickConnection(payload.data, match, plan.spec.prefer);
+		if (!connection && tailCursorPending && refusedCursor(payload)) {
+			// Facebook refused the saved cursor (it can expire between runs):
+			// restart the tail walk from the head within the remaining budget,
+			// keeping the newest id and everything already saved; records
+			// re-read on the way down are handled once by the caller's seen set.
+			phase = "restart";
+			tailCursorPending = false;
+			state.cursor = null;
+			state.seenCursors = new Set();
+			state.seenKeys = new Set();
+			connectorDiagnostic(SOURCE, "checkpoint_cursor_rejected", {
+				stream: plan.stream,
+			});
+			continue;
 		}
 		skippedPriorPrefix ||= tailCursorPending;
 		tailCursorPending = false;
@@ -738,7 +779,7 @@ export async function walkList(
 
 interface StreamRun {
 	ctx: CollectorContext;
-	pagesPerRun?: number | undefined;
+	pagesPerRun: number;
 	services: FacebookServices;
 	snapshot: PageSnapshot;
 	viewer: Viewer;
@@ -889,23 +930,32 @@ function rejectedError(stream: string, rejected: number): Error {
 async function emitListState(
 	ctx: CollectorContext,
 	stream: string,
-	cursor: Record<string, unknown>,
+	walked: Pick<WalkResult, "cursor" | "moved">,
 	saved: number,
 ): Promise<void> {
-	if (cursor.incomplete === true) {
+	if (walked.cursor.incomplete === true) {
 		await ctx.emit(
-			moreToCome({
-				stream,
-				reason: "facebook_list_deferred",
-				message:
-					"I saved part of this Facebook list and will pick up where I left off.",
-				boundary: "list items",
-				positionSaved: true,
-				read: saved,
-			}),
+			walked.moved
+				? moreToCome({
+						stream,
+						reason: "facebook_list_deferred",
+						message:
+							"I saved part of this Facebook list and will pick up where I left off.",
+						boundary: "list items",
+						positionSaved: true,
+						read: saved,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream,
+						reason: "facebook_list_not_advancing",
+						message:
+							"I saved part of this Facebook list, but Facebook did not let me read on from there.",
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					},
 		);
 	}
-	await ctx.emit({ type: "STATE", stream, cursor });
+	await ctx.emit({ type: "STATE", stream, cursor: walked.cursor });
 }
 
 async function collectProfile(run: StreamRun): Promise<void> {
@@ -962,16 +1012,14 @@ async function collectPosts(run: StreamRun): Promise<void> {
 	/** One attempt; its unreadable count is its own, so a discarded dated walk cannot fail the plain one. */
 	const walk = async (
 		dates: JsonRecord | null,
-	): Promise<{
-		cursor: Record<string, unknown>;
-		edges: number;
-		unreadable: number;
-	}> => {
+	): Promise<WalkResult & { unreadable: number }> => {
 		const stop = new GrantStop(grant, numericKey(postIdKey));
 		let unreadable = 0;
 		const walked = await walkList(run.services, {
 			checkpoint: run.ctx.state.posts,
+			startOver: run.ctx.collectionMode === "full_refresh",
 			pagesPerRun: run.pagesPerRun,
+			pinnedOnFirstPage: true,
 			scopeKey: scopeKey("posts", grant, dates ?? {}),
 			stream: "posts",
 			spec: POSTS_OPERATION,
@@ -1002,14 +1050,10 @@ async function collectPosts(run: StreamRun): Promise<void> {
 				}
 			},
 		});
-		return { cursor: walked.cursor, edges: walked.edges, unreadable };
+		return { ...walked, unreadable };
 	};
 	const dates = timelineDateVariables(grant);
-	let trusted: {
-		cursor: Record<string, unknown>;
-		edges: number;
-		unreadable: number;
-	} | null = null;
+	let trusted: (WalkResult & { unreadable: number }) | null = null;
 	if (dates) {
 		try {
 			trusted = await walk(dates);
@@ -1032,7 +1076,7 @@ async function collectPosts(run: StreamRun): Promise<void> {
 			`posts: ${unreadable} timeline item(s) could not be read`,
 		);
 	if (rejected > 0) throw rejectedError("posts", rejected);
-	await emitListState(run.ctx, "posts", trusted.cursor, handled.size);
+	await emitListState(run.ctx, "posts", trusted, handled.size);
 }
 
 async function collectInventory(
@@ -1050,6 +1094,7 @@ async function collectInventory(
 	let rejected = 0;
 	const walked = await walkList(run.services, {
 		checkpoint: run.ctx.state[stream],
+		startOver: run.ctx.collectionMode === "full_refresh",
 		pagesPerRun: run.pagesPerRun,
 		scopeKey: scopeKey(stream, grant, {}),
 		stream,
@@ -1086,7 +1131,7 @@ async function collectInventory(
 	// seen the whole list, so neither is a full inventory scan.
 	if (grant.resources === null && walked.complete && walked.fullScan)
 		await run.ctx.emit(buildFullScanCoverageMessage(stream, seen.size));
-	await emitListState(run.ctx, stream, walked.cursor, seen.size);
+	await emitListState(run.ctx, stream, walked, seen.size);
 }
 
 /**
@@ -1107,6 +1152,7 @@ async function collectActivity(
 	let rejected = 0;
 	const walked = await walkList(run.services, {
 		checkpoint: run.ctx.state[stream],
+		startOver: run.ctx.collectionMode === "full_refresh",
 		pagesPerRun: run.pagesPerRun,
 		scopeKey: scopeKey(stream, grant, {
 			category_key: ACTIVITY_CATEGORIES[kind],
@@ -1141,7 +1187,7 @@ async function collectActivity(
 			`${stream}: ${unreadable} entry(ies) could not be read`,
 		);
 	if (rejected > 0) throw rejectedError(stream, rejected);
-	await emitListState(run.ctx, stream, walked.cursor, seen.size);
+	await emitListState(run.ctx, stream, walked, seen.size);
 }
 
 // ─── Run ────────────────────────────────────────────────────────────────
@@ -1211,7 +1257,8 @@ async function runStream(
 	};
 	const run = (snapshot: PageSnapshot): StreamRun => ({
 		ctx,
-		pagesPerRun,
+		pagesPerRun:
+			pagesPerRun ?? (stream === "profile" ? 1 : PAGES_PER_RUN[stream]),
 		services,
 		snapshot,
 		viewer,
@@ -1259,7 +1306,7 @@ export async function collectFacebook(
 	ctx: CollectorContext,
 	rawServices: FacebookServices,
 	deadlines: PageDeadlines = PAGE_DEADLINES,
-	pagesPerRun: number = PAGES_PER_RUN,
+	pagesPerRun?: number,
 ): Promise<void> {
 	const streams = STREAM_ORDER.filter((stream) => ctx.requested.has(stream));
 	if (streams.length === 0) return;
