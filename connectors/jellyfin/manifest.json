@@ -104,7 +104,7 @@
 			"description": "Jellyfin media libraries (Movies, TV Shows, Music, Collections, etc.). One record per library the user can access.",
 			"display": {
 				"label": "Your Jellyfin libraries",
-				"detail": "Library names, types (Movies, Series, Music, etc.), and collection paths. Does not include individual items."
+				"detail": "Library names, types (Movies, Series, Music, etc.), and collection paths. What is in them comes under Your Jellyfin items."
 			},
 			"semantics": "mutable_state",
 			"schema": {
