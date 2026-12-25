@@ -51,9 +51,11 @@ async function importOnto(
 	files: Record<string, Buffer | string>,
 	{
 		env = {},
+		resources,
 		streams = ["chats", "messages", "attachments"],
 	}: {
 		env?: Record<string, string>;
+		resources?: string[];
 		streams?: string[];
 	} = {},
 ) {
@@ -77,7 +79,12 @@ async function importOnto(
 			},
 			start: {
 				type: "START",
-				scope: { streams: streams.map((name) => ({ name })) },
+				scope: {
+					streams: streams.map((name) => ({
+						name,
+						...(resources && { resources }),
+					})),
+				},
 				state: stored.state,
 			},
 		});
@@ -646,6 +653,42 @@ test("a long sentence before a colon is text, not a name that no record can hold
 		"2024-06-14T09:05 Ana: pity",
 	]);
 });
+
+for (const [stored, chosen, oldStays] of [
+	["neither message", [], true],
+	["only the first message", [0], true],
+	["only the second message", [1], true],
+	["both messages", [0, 1], false],
+] as const) {
+	test(`a record of two messages goes only when both are stored: ${stored}`, async () => {
+		const notice = "14/06/2024, 09:01 - Bob added Carl";
+		const lines = [
+			"14/06/2024, 09:00 - Ana: hi",
+			notice,
+			"14/06/2024, 09:05 - Ana: pity",
+		];
+		const file = { "chat.txt": text(lines) };
+		const fresh = await importFresh(file);
+		const ids = rowsOf(fresh.records, "messages").map((m) => String(m.id));
+		const { id, row } = storedByOldVersion(
+			String(rowsOf(fresh.records, "chats")[0]?.id),
+			`hi\n${notice}`,
+			"2024-06-14T09:00:00.000Z",
+		);
+		const limited = await importOnto(
+			{ records: { messages: { [id]: row } }, state: {} },
+			file,
+			{
+				resources: [id, ...chosen.map((n) => ids[n] ?? "")],
+				streams: ["messages"],
+			},
+		);
+		assert.equal(id in (limited.records.messages ?? {}), oldStays);
+		// The next whole sync stores both, and then the old record goes.
+		const whole = await importOnto(limited, file);
+		assert.deepEqual(transcript(whole.records), transcript(fresh.records));
+	});
+}
 
 // ─── An old and a new export of one chat side by side ──────────────────────
 

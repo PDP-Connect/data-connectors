@@ -56,6 +56,9 @@ export interface IcalState {
 	events?: {
 		/** Calendar name by file name (without a copy number) and title. */
 		calendars?: Record<string, string>;
+		/** Start and event of each record that an earlier version stored, by record
+		 *  id, while no sync has stored what takes its place. */
+		former?: Record<string, [start: string, whole: string]>;
 		latest_start?: string;
 		/** Record id and start of each event, by calendar, UID and occurrence. */
 		placed?: Record<string, [id: string, start: string]>;

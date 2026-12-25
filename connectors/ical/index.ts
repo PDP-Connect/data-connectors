@@ -322,6 +322,13 @@ runConnector({
 		// cannot save its position. An event that is only missing stays: a file or
 		// feed may hold just a part of the calendar.
 		const shared = sharedSlots(events);
+		const onlyChosen = Boolean(requested.get("events")?.resources?.length);
+		/** Nothing of this event is stored in this sync, and not because it moved
+		 *  out of the date limit. An earlier record of it is then all there is. */
+		const isHeldBack = (record: IcsEventOut): boolean =>
+			!validateRecord("events", { ...record }).ok ||
+			(isRecordSelected?.("events", { ...record }) === false &&
+				(onlyChosen || isLocalTime(record.start)));
 		const placed = { ...position?.placed };
 		const replaced = new Map<string, string>();
 		for (const { record, slot } of events) {
@@ -331,6 +338,7 @@ runConnector({
 				continue;
 			}
 			if (before) record.id = before[0];
+			if (before && isHeldBack(record)) continue;
 			// It moved out of the date limit, so its old time cannot be corrected.
 			if (before && isRecordSelected?.("events", { ...record }) === false)
 				replaced.set(...before);
@@ -340,19 +348,33 @@ runConnector({
 		// Re-read the entire input so a later-added older event is not skipped.
 		let latest = position?.latest_start;
 		for (const { record, whole } of events) {
-			if (!validateRecord("events", { ...record }).ok) withoutRecord.add(whole);
+			if (isHeldBack(record)) withoutRecord.add(whole);
 			latest = advanceCursor(latest, record.start);
 			await emitRecord("events", { ...record });
 		}
 
 		// Earlier versions stored an event of every download, some under a wrong
 		// id. Those records go once their event has its one place. When a record
-		// of the event was refused, the earlier one is all there is, so it stays.
+		// of the event was held back, the earlier one is all there is, so it stays
+		// until a sync stores the event.
+		const former = new Map(Object.entries(position?.former ?? {}));
 		if (!position?.placed) {
-			const current = new Set(events.map(({ record }) => record.id));
 			for (const { formerId, record, whole } of [...events, ...outdated])
-				if (!(current.has(formerId) || withoutRecord.has(whole)))
-					replaced.set(formerId, record.start);
+				former.set(formerId, [record.start, whole]);
+		}
+		const current = new Set(events.map(({ record }) => record.id));
+		const found = new Set(events.map(({ whole }) => whole));
+		for (const [id, [start, whole]] of former) {
+			if (current.has(id)) {
+				former.delete(id);
+			} else if (
+				found.has(whole) &&
+				!withoutRecord.has(whole) &&
+				isRecordSelected?.("events", { id, start }) !== false
+			) {
+				former.delete(id);
+				replaced.set(id, start);
+			}
 		}
 		for (const [id, start] of replaced)
 			await emitRecord("events", { id, start, replaced: true });
@@ -396,6 +418,7 @@ runConnector({
 				latest_start: latest,
 				placed,
 				calendars,
+				...(former.size > 0 && { former: Object.fromEntries(former) }),
 			},
 		});
 	},

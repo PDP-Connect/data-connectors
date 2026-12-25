@@ -965,6 +965,8 @@ interface RawWhatsAppMessage {
 	/** What its id is made from: this message as version 0.2.40 read it. */
 	name: MessageName;
 	time: string;
+	/** Version 0.2.40 also began a message here. */
+	startsStored: boolean;
 }
 
 /**
@@ -1256,7 +1258,14 @@ class RawWhatsAppLineReader {
 		}
 		if (head.author !== null) this.participants.add(head.author);
 		const { author, content, date, time } = head;
-		this.current = { author, content, date, name: { ...name }, time };
+		this.current = {
+			author,
+			content,
+			date,
+			name: { ...name },
+			startsStored: hadName,
+			time,
+		};
 		this.currentHadName = hadName;
 		this.currentSentAt = sentAt;
 		return completed;
@@ -1544,7 +1553,12 @@ export async function scanWhatsAppChatIdentityStream(
  *  `inLastMessage`: it is a part of the file's last message, which another export
  *  may show to be more than one message; then the part was right. */
 export type WhatsAppChatStep =
-	| { kind: "message"; message: ParsedWhatsAppMessage }
+	| {
+			kind: "message";
+			message: ParsedWhatsAppMessage;
+			/** No record of an earlier import holds this message and one above it. */
+			startsStored: boolean;
+	  }
 	| {
 			kind: "replaced";
 			message: { id: string; sent_at: string };
@@ -1591,7 +1605,11 @@ class ChatMessageSteps {
 				});
 			}
 			if (message) {
-				steps.push({ kind: "message", message: this.finishMessage(message) });
+				steps.push({
+					kind: "message",
+					message: this.finishMessage(message),
+					startsStored: message.startsStored,
+				});
 			}
 			return steps;
 		});

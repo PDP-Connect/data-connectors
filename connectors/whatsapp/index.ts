@@ -227,21 +227,50 @@ class ReplacedRecords {
 	private readonly replaced = new Map<string, string>();
 	private readonly partsOfLastMessages = new Map<string, string>();
 	private readonly replacedByThisFile = new Map<string, string>();
+	/** The records that the messages since the last `startsStored` replace. They
+	 *  go only when each of those messages has a record: a stored message may
+	 *  hold the text of all of them. */
+	private readonly replacedByThese = new Map<string, string>();
+	private readonly partsOfThisLastMessage = new Map<string, string>();
+	private allOfTheseStored = true;
 
-	/** A file can have a message again that it replaced further up. */
-	keep(id: string): void {
+	/** `stored`: the record is usable and this sync may send it. */
+	message(id: string, startsStored: boolean, stored: boolean): void {
+		if (startsStored) this.settleThese();
+		this.allOfTheseStored &&= stored;
+		// A file can have a message again that it replaced further up.
 		this.kept.add(id);
 		this.replacedByThisFile.delete(id);
+		this.replacedByThese.delete(id);
 	}
 
 	replace(id: string, sentAt: string, inLastMessage: boolean): void {
 		const ids = inLastMessage
-			? this.partsOfLastMessages
-			: this.replacedByThisFile;
+			? this.partsOfThisLastMessage
+			: this.replacedByThese;
 		ids.set(id, sentAt);
 	}
 
+	private settleThese(): void {
+		if (this.allOfTheseStored) {
+			for (const [id, sentAt] of this.replacedByThese) {
+				this.replacedByThisFile.set(id, sentAt);
+			}
+		}
+		this.replacedByThese.clear();
+		this.allOfTheseStored = true;
+	}
+
 	endFile(): void {
+		// The last message of the file is one of these.
+		const lastStored = this.allOfTheseStored;
+		this.settleThese();
+		if (lastStored) {
+			for (const [id, sentAt] of this.partsOfThisLastMessage) {
+				this.partsOfLastMessages.set(id, sentAt);
+			}
+		}
+		this.partsOfThisLastMessage.clear();
 		for (const [id, sentAt] of this.replacedByThisFile) {
 			this.replaced.set(id, sentAt);
 		}
@@ -335,6 +364,7 @@ async function emitMessageRecords(
 	requestMessages: boolean,
 	messagesCursor: FingerprintCursor,
 	replacedRecords: ReplacedRecords,
+	isRecordSelected: CollectContext["isRecordSelected"],
 	emitRecord: EmitRecord,
 	progress: EmitProgress,
 	exportOrdinal: number,
@@ -360,7 +390,6 @@ async function emitMessageRecords(
 			const carriesFile = attachmentLinkIndex.observe(m);
 			processed += 1;
 			if (requestMessages) {
-				replacedRecords.keep(m.id);
 				const record = {
 					id: m.id,
 					chat_id: chatId,
@@ -369,6 +398,12 @@ async function emitMessageRecords(
 					has_attachment: carriesFile || !!m.has_attachment,
 					sent_at: m.sent_at,
 				};
+				replacedRecords.message(
+					m.id,
+					step.startsStored,
+					validateRecord("messages", record).ok &&
+						(isRecordSelected?.("messages", record) ?? true),
+				);
 				if (messagesCursor.shouldEmit(record)) {
 					await emitRecord("messages", record);
 					emitted += 1;
@@ -1535,6 +1570,7 @@ async function emitParsedExport(
 	requested: RequestedStreams,
 	cursors: WhatsAppCursors,
 	replacedRecords: ReplacedRecords,
+	isRecordSelected: CollectContext["isRecordSelected"],
 	emit: EmitEvent,
 	emitRecord: EmitRecord,
 	progress: EmitProgress,
@@ -1562,6 +1598,7 @@ async function emitParsedExport(
 			requested.has("messages"),
 			cursors.messages,
 			replacedRecords,
+			isRecordSelected,
 			emitRecord,
 			progress,
 			exportOrdinal,
@@ -1835,6 +1872,7 @@ runConnector({
 					requested,
 					cursors,
 					replacedRecords,
+					isRecordSelected,
 					emitForExport,
 					emitRecord,
 					progress,

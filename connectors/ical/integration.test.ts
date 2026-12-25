@@ -31,6 +31,7 @@ function sync(
 	state: Record<string, unknown> = {},
 	time_range?: { since: string },
 	subscription = "",
+	resources?: string[],
 ) {
 	return runConnectorProtocolSubprocess({
 		cwd: packageRoot,
@@ -39,7 +40,13 @@ function sync(
 		start: {
 			type: "START",
 			scope: {
-				streams: [{ name: "events", ...(time_range && { time_range }) }],
+				streams: [
+					{
+						name: "events",
+						...(time_range && { time_range }),
+						...(resources && { resources }),
+					},
+				],
 			},
 			state,
 		},
@@ -364,6 +371,63 @@ test("an event that moves out of the date limit does not stay at its old time", 
 	await put("work.ics", calendar(event("A", "20261205T150000Z")));
 	const second = await sync(dir, savedAfter(first.messages), limit);
 	assert.deepEqual(starts(store(first.messages, second.messages)), []);
+});
+
+test("a moved event stays when its new time cannot be compared with the date limit", async (t) => {
+	const { dir, put } = await importFolder(t);
+	const limit = { since: "2027-01-01T00:00:00Z" };
+	const runs: Messages[] = [];
+	let state: Record<string, unknown> = {};
+	const next = async (start: string, range?: typeof limit) => {
+		await put("work.ics", calendar(event("A", start)));
+		const { messages } = await sync(dir, state, range);
+		runs.push(messages);
+		state = savedAfter(messages, state);
+		return starts(store(...runs));
+	};
+	const stored = ["2027-01-05T15:00:00Z"];
+	assert.deepEqual(await next("20270105T150000Z", limit), stored);
+	assert.deepEqual(await next("20270106T150000", limit), stored);
+	// It is the same event still: it leaves the limit, or is stored in place.
+	const [before, saved] = [runs.length, state];
+	assert.deepEqual(await next("20261205T150000Z", limit), []);
+	runs.length = before;
+	state = saved;
+	assert.deepEqual(await next("20270106T150000"), ["2027-01-06T15:00:00"]);
+});
+
+test("a sync limited to chosen events deletes none that it does not replace", async (t) => {
+	const { dir, put } = await importFolder(t);
+	const reminded = event("A", "20270105T150000Z").replace(
+		"END:VEVENT",
+		"BEGIN:VALARM\r\nUID:alarm-1\r\nEND:VALARM\r\nEND:VEVENT",
+	);
+	await put("basic.ics", titled("Home", reminded));
+	const id = formerId("basic", "alarm-1", "2027-01-05T15:00:00Z");
+	const earlier: Messages = [
+		{
+			type: "RECORD",
+			stream: "events",
+			key: id,
+			data: { id, start: "2027-01-05T15:00:00Z" },
+			emitted_at: "2026-12-01T00:00:00Z",
+		},
+	];
+	const limited = await sync(
+		dir,
+		{ events: { latest_start: "2027-01-05T15:00:00Z" } },
+		undefined,
+		"",
+		[id],
+	);
+	assert.ok(store(earlier, limited.messages).has(id));
+	// The next whole sync stores the event, and then the earlier copy goes.
+	const whole = await sync(dir, savedAfter(limited.messages));
+	const stored = store(earlier, limited.messages, whole.messages);
+	assert.deepEqual(starts(stored), ["2027-01-05T15:00:00Z"]);
+	assert.equal(stored.has(id), false);
+	const position = savedAfter(whole.messages).events as { former?: unknown };
+	assert.equal(position.former, undefined);
 });
 
 test("the newest download wins, whatever number its file name has", async (t) => {
