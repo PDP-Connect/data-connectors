@@ -157,6 +157,9 @@ function fakeRequest(budgets: readonly BudgetFixture[]): {
 			options?.knowledge,
 		]);
 
+		if (path === "/user") {
+			return Promise.resolve({ data: { user: { id: "user-1" } } } as T);
+		}
 		if (path === "/budgets") {
 			return Promise.resolve({
 				data: { budgets: budgets.map((b) => budgetSummary(b.id)) },
@@ -1046,13 +1049,12 @@ test("ynabCollect: a run on an established (many-runs-old) connection still prov
 // call is a full walk, an id genuinely missing this run MUST be dropped from
 // `newState.accounts[budgetId].fingerprints`, or a future re-creation of the
 // same id would silently no-op against the stale fingerprint instead of
-// re-emitting. `collectAccounts` calls `entityCursor.dropUnseenIds()` right
-// before serializing `fingerprints` into STATE — this test proves that call
-// is load-bearing by asserting the deleted account's fingerprint is actually
-// gone from the second run's committed cursor, not just that the record
-// wasn't re-emitted.
+// re-emitting. One list can be wrong, so `settleMissing` prunes it only once it
+// was missing for 7 days and in three saved runs — this test asserts the
+// deleted account's fingerprint is then actually gone from the committed
+// cursor, not just that the record wasn't re-emitted.
 
-test("ynabCollect: an account present in run 1 and absent from run 2's full list is pruned from committed accounts STATE", async () => {
+test("ynabCollect: an account missing for 7 days and three runs is pruned from committed accounts STATE", async () => {
 	const runOneFixtures: BudgetFixture[] = [
 		{ id: BUDGET_A, accounts: [account(ACCOUNT_1), account(ACCOUNT_2)] },
 	];
@@ -1109,8 +1111,36 @@ test("ynabCollect: an account present in run 1 and absent from run 2's full list
 		"ACCOUNT_1 is still present this run, so its fingerprint must survive into committed STATE",
 	);
 	assert.ok(
-		!(ACCOUNT_2 in secondFingerprints),
-		"ACCOUNT_2 was absent from run 2's full list — dropUnseenIds must remove its fingerprint from committed STATE, or a future re-creation of ACCOUNT_2 would silently no-op against the stale entry",
+		ACCOUNT_2 in secondFingerprints,
+		"one list without ACCOUNT_2 is not proof of deletion, so run 2 keeps its fingerprint",
+	);
+
+	const { request: requestThree } = fakeRequest(runTwoFixtures);
+	// The position after three runs without ACCOUNT_2, the first one long ago.
+	const third = makeCtx(["accounts"], {
+		accounts: {
+			[BUDGET_A]: {
+				...secondCursor[BUDGET_A],
+				missed: { [ACCOUNT_2]: ["2026-08-01", "2026-08-03", "2026-08-05"] },
+			},
+		},
+	});
+	await ynabCollect(third.ctx, requestThree);
+	const thirdStateMsg = third.messages.find(
+		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+			m.type === "STATE" && m.stream === "accounts",
+	);
+	assert.ok(thirdStateMsg, "the last run commits an accounts STATE cursor");
+	const thirdFingerprints =
+		(
+			thirdStateMsg.cursor as Record<
+				string,
+				{ fingerprints?: Record<string, string> }
+			>
+		)[BUDGET_A]?.fingerprints ?? {};
+	assert.ok(
+		!(ACCOUNT_2 in thirdFingerprints),
+		"the list after that wait removes ACCOUNT_2's fingerprint, or a re-created ACCOUNT_2 would silently no-op against the stale entry",
 	);
 
 	const secondCov = coverageFor(second.messages, "accounts");
@@ -1562,6 +1592,47 @@ test("YNAB keeps failed and malformed detail rows queued and counts them as unco
 	const coverage = coverageFor(run.messages, "transactions");
 	assert.equal(coverage?.considered, 3);
 	assert.equal(coverage?.covered, 1);
+});
+
+test("YNAB: a transaction that stays unreadable is asked for in each sync while the position moves on", async () => {
+	let readable = false;
+	const windows: unknown[] = [];
+	const request = txnRequest(
+		(options) => {
+			windows.push(options);
+			return options.knowledge === undefined
+				? txnWindow([{ ...pair(), amount: 1.25 }, txn(ORDINARY_TXN)], 50)
+				: txnWindow([], options.knowledge === 1 ? 60 : options.knowledge + 10);
+		},
+		(id) => ({
+			data: { transaction: txn(id, readable ? {} : { amount: 1.25 }) },
+		}),
+	);
+	let state: Record<string, unknown> = {};
+	const sync = async () => {
+		const run = makeCtx(["transactions"], state);
+		await ynabCollect(run.ctx, request);
+		assert.equal(
+			run.messages.some((message) => message.type === "SKIP_RESULT"),
+			false,
+			"the server drops the position of a list with a skip",
+		);
+		state = { transactions: { [BUDGET_A]: txnCursor(run) } };
+		return {
+			ids: run.emitted.map(({ data }) => data.id),
+			pending: txnCursor(run).pending_hidden_check,
+		};
+	};
+	assert.deepEqual(await sync(), { ids: [ORDINARY_TXN], pending: [H] });
+	assert.deepEqual(await sync(), { ids: [], pending: [H] });
+	readable = true;
+	assert.deepEqual(await sync(), { ids: [H], pending: undefined });
+	assert.deepEqual(windows, [
+		{ sinceDate: F },
+		{ knowledge: 50 },
+		{ knowledge: 1 },
+		{ knowledge: 60 },
+	]);
 });
 
 test("YNAB emits a valid detail row, and an own-id 404 needs no surviving partner", async () => {
