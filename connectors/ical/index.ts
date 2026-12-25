@@ -187,7 +187,7 @@ function sketch(sources: readonly CalendarSource[]): CalendarSketch {
 	return { digests: [...values].sort().slice(0, 200), truncated: values.size > 200, missed: 0 };
 }
 
-type Match = { name: string; count: number; denominator: number };
+type Match = { name: string; count: number; priorCount: number };
 
 function compareSketch(name: string, a: CalendarSketch, b: CalendarSketch): Match | undefined {
 	let aa = a.digests;
@@ -203,12 +203,8 @@ function compareSketch(name: string, a: CalendarSketch, b: CalendarSketch): Matc
 	const count = aa.filter((id) => other.has(id)).length;
 	if (denominator === 0 || count * 2 < denominator) return;
 	if (count < 3 && !(count === denominator && aa.length === bb.length)) return;
-	return { name, count, denominator };
+	return { name, count, priorCount: bb.length };
 }
-
-const shareOrder = (a: Match, b: Match) =>
-	b.count * a.denominator - a.count * b.denominator;
-const ranked = (a: Match, b: Match) => shareOrder(a, b) || b.count - a.count;
 
 /** Match renamed local calendars once, before placing events. A known or
  * currently occupied canonical label cannot be claimed by a new alias. */
@@ -227,28 +223,37 @@ function matchCalendars(
 		members.push(source);
 		groups.set(source.calendar, members);
 	}
-	const candidates = new Map<string, { current: string; match: Match; file: string }[]>();
-	for (const [current, members] of groups) {
+	const todaySketches = new Map([...groups].map(([name, members]) => [name, sketch(members)]));
+	const candidates = new Map<string, string[]>();
+	for (const [current, today] of todaySketches) {
 		if (known.has(current) || remoteNames.has(current)) continue;
-		const today = sketch(members);
+		// A shared set of events is not an identity when another calendar also
+		// matches. Look at both the saved sketches and the other files here.
 		const matches = [...known].flatMap((old) => {
 			const previous = prior[hashId(old)];
-			if (!previous || groups.has(old) || remoteNames.has(old)) return [];
+			if (!previous) return [];
 			const match = compareSketch(old, today, previous);
 			return match ? [match] : [];
-		}).sort(ranked);
-		const best = matches[0];
-		if (!best || (matches[1] && ranked(best, matches[1]) === 0)) continue;
+		});
+		for (const [name, other] of todaySketches) {
+			if (name === current || matches.some((match) => match.name === name)) continue;
+			const match = compareSketch(name, today, other);
+			if (match) matches.push(match);
+		}
+		const [best] = matches;
+		if (matches.length !== 1 || !best || !known.has(best.name) ||
+			groups.has(best.name) || remoteNames.has(best.name) ||
+			best.count * 5 < best.priorCount * 4) continue;
 		const list = candidates.get(best.name) ?? [];
-		list.push({ current, match: best, file: members.map((m) => m.name).sort()[0] ?? "" });
+		list.push(current);
 		candidates.set(best.name, list);
 	}
 	for (const [old, list] of candidates) {
-		list.sort((a, b) => shareOrder(a.match, b.match) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+		// Two aliases competing for one absent name are also ambiguous.
 		const [winner] = list;
-		if (!winner) continue;
-		const members = groups.get(winner.current) ?? [];
-		groups.delete(winner.current);
+		if (list.length !== 1 || winner === undefined) continue;
+		const members = groups.get(winner) ?? [];
+		groups.delete(winner);
 		for (const member of members) {
 			member.calendar = old;
 			if (member.identityKey) calendars[member.identityKey] = old;
