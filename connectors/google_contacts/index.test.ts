@@ -379,7 +379,7 @@ test("a page cap with a continuation token discloses truncation instead of claim
 	// The ceiling is hit while the provider still advertises another page. The
 	// run keeps the prefix it enumerated but must disclose the shortfall rather
 	// than let a truncated walk read as a complete one.
-	await collectGoogleContacts(ctx, {
+	await collectGoogleContacts({ ...ctx, collectionMode: "incremental" }, {
 		clientFactory: () => fakeClient,
 		env: ENV,
 		maxPages: 1,
@@ -888,7 +888,7 @@ test("a person the shape check rejects is considered but NOT covered", async () 
 	});
 	const { ctx, messages } = makeContext({ streams: [{ name: "people" }] });
 
-	await collectGoogleContacts(ctx, {
+	await collectGoogleContacts({ ...ctx, collectionMode: "incremental" }, {
 		clientFactory: () => fakeClient,
 		env: ENV,
 		now: () => FIXED_NOW,

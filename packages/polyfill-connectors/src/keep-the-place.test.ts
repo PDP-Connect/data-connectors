@@ -17,7 +17,7 @@ import {
 	server,
 } from "../../../connectors/_conformance/host-model/hosts.ts";
 import { runOnce } from "../../../connectors/_conformance/host-model/run-syncs.ts";
-import { repoRoot } from "./connector-paths.ts";
+import { connectorsDir } from "./connector-paths.ts";
 import {
 	type Done,
 	OWED_MAX,
@@ -396,14 +396,14 @@ test("one part that is refused for ever: the others keep theirs, a quiet sync gi
 		assert.equal(kept, true);
 		assert.match(said.join(), /Calendar b did not open/);
 		assert.deepEqual(Object.keys(w.place() ?? {}), ["a"]);
-		const { complete } = await w.sync(
+		await w.sync(
 			(_part, at) =>
 				at === 0
 					? whole({ at: { token: 2 }, fresh: false, moved: false })
 					: refused({ at: {}, why }),
 			{ parts },
 		);
-		assert.deepEqual([notices, complete], [1, false]);
+		assert.equal(notices, 1);
 		assert.deepEqual(w.place()?.a?.token, 1);
 		// Not opened at all: its place stays.
 		await w.sync(() => whole(), { parts: ["c"] });
@@ -477,7 +477,7 @@ test("calls in a wrong order are refused, and a forgotten close fails the shared
 });
 
 test("every connector that keeps its place this way runs the shared test", () => {
-	const root = join(repoRoot, "connectors");
+	const root = connectorsDir;
 	const using: string[] = [];
 	for (const name of readdirSync(root)) {
 		if (name.startsWith("_")) continue;

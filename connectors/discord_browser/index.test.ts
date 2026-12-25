@@ -576,8 +576,30 @@ test("a run reads the four streams with the client's own headers", async () => {
 				until_ms: null,
 			},
 		},
+		place: { limits: { items: null, since: null, until: null } },
 	});
 	assertUserFacingProgress(h.messages);
+});
+
+test("the version before this one goes on from the new place", async () => {
+	const listing = messagesBy(OWNER, 70);
+	const servers = { [SERVER_A]: listing, [SERVER_B]: [] };
+	const h = harness(fakeDiscord({ respond: discordApi(servers) }), ["messages"]);
+	await collectDiscordBrowser(h.ctx, fast([], { maxMessages: 40 }));
+	// It reads these three fields and no other; their form did not change.
+	const { place, ...older } = h.cursor("messages") as Record<string, unknown>;
+	assert.ok(place);
+	assert.deepEqual(Object.keys(older).sort(), ["owner_id", "queue", "servers"]);
+	const next = harness(
+		fakeDiscord({ respond: discordApi(servers) }),
+		["messages"],
+		{ messages: older },
+	);
+	await collectDiscordBrowser(next.ctx, fast());
+	assert.deepEqual(
+		[...h.of("messages"), ...next.of("messages")].map((row) => row.id).sort(),
+		listing.map((message) => message.id).sort(),
+	);
 });
 
 test("the client's headers never leave the page", async () => {
@@ -830,10 +852,17 @@ test("a captcha on a server search ends the run too", async () => {
 	const h = harness(fake);
 	await collectDiscordBrowser(h.ctx, fast());
 	assert.equal(searches(fake).length, 1);
+	// The place is kept, so that server B comes first next time. The phone keeps
+	// it only beside such a reason; the message still says what to do.
 	assert.deepEqual(
 		h.skips().map((skip) => skip.reason),
-		["discord_verification_required"],
+		["discord_run_limit_deferred"],
 	);
+	assert.match(h.skips()[0]?.message ?? "", /captcha.*Open Discord/);
+	assert.deepEqual((h.cursor("messages") as { queue: string[] }).queue, [
+		SERVER_B,
+		SERVER_A,
+	]);
 });
 
 test("one short 429 is waited out once; a second ends the run", async () => {
@@ -1032,7 +1061,13 @@ test("a server that refuses the search is skipped; three in a row end the run", 
 	assert.equal(searches(all).length, 3);
 	assert.deepEqual(
 		second.skips().map((skip) => skip.reason),
-		["discord_verification_required"],
+		["discord_run_limit_deferred"],
+	);
+	assert.match(second.skips()[0]?.message ?? "", /captcha.*Open Discord/);
+	assert.equal(
+		(second.cursor("messages") as { queue: string[] }).queue[0],
+		ids[3],
+		"the server that was not reached comes first",
 	);
 });
 
@@ -1793,6 +1828,10 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 				resume: [{ after_id: null, max_id: bucketEnd(listing[40]) }],
 			},
 		},
+		place: {
+			limits: { items: null, since: null, until: null },
+			reading: true,
+		},
 	});
 
 	// A later healthy run reads server B and resumes server A at its gap,
@@ -2196,8 +2235,8 @@ test("a known complete server that does not answer keeps a phone run incomplete 
 	assert.equal(first.of("messages").length, 2);
 
 	// Server A is known and complete, but its search index is not ready; B
-	// answers and has nothing new. The run must still end deferred, with
-	// STATE kept and A's prior cursor preserved, not complete.
+	// answers and has nothing new. The run must still end deferred, not
+	// complete. It got no further, so it sends no place and A's stays.
 	const secondFake = fakeDiscord({
 		respond: discordApi(
 			{ [SERVER_A]: [...fresh, ...oldA], [SERVER_B]: oldB },
@@ -2222,15 +2261,7 @@ test("a known complete server that does not answer keeps a phone run incomplete 
 		],
 	);
 	assert.match(second.skips()[0]?.message ?? "", /could not be searched/);
-	assert.ok(second.cursor("messages"));
-	assert.deepEqual(
-		(second.cursor("messages") as { servers: Record<string, unknown> }).servers[
-			SERVER_A
-		],
-		(first.cursor("messages") as { servers: Record<string, unknown> }).servers[
-			SERVER_A
-		],
-	);
+	assert.equal(second.cursor("messages"), undefined);
 	assertUserFacingProgress(second.messages);
 
 	const thirdFake = fakeDiscord({
@@ -2240,7 +2271,7 @@ test("a known complete server that does not answer keeps a phone run incomplete 
 		}),
 	});
 	const third = harness(thirdFake, ["messages"], {
-		messages: second.cursor("messages"),
+		messages: first.cursor("messages"),
 	});
 	await collectDiscordBrowser(third.ctx, phone);
 	assert.deepEqual(

@@ -233,7 +233,8 @@ test("fixed-seed contact histories converge across actual host decisions", async
 function change(s: ReturnType<typeof source>, id: string, day: number, change: Partial<Person>) {
 	s.revision++;
 	const row = s.rows.find((r) => r.person.resourceName === `people/${id}`)!;
-	row.person = { ...row.person, ...change, updated: stamp(day) };
+	// Google names a deleted contact without its data.
+	row.person = { ...row.person, ...(change.deleted ? { biography: null } : {}), ...change, updated: stamp(day) };
 	row.revision = s.revision;
 }
 const DAY = 86400000;
@@ -285,6 +286,21 @@ test("a token from an older version reports its deletions, then one full read br
 		assert.deepEqual(ids(kept), ["c0", "c1", "c2", "c3", "c4", "c6"].map((id) => `people/${id}`));
 		await sync(host, s, kept, {});
 		assert.equal(s.fullReads, 2);
+	}
+}));
+test("the version before this one reads the new place with one full read", async (t) => withClock(t, async () => {
+	for (const host of HOSTS) {
+		const s = source();
+		const kept = keptState();
+		await sync(host, s, kept, { scope: { since: stamp(2) } });
+		const place = kept.positions.people as Record<string, unknown>;
+		// It takes these three fields as they are. Its own note of the limits is
+		// `read_under`; without one it asks the token for deletions and then reads
+		// every contact again. It does not look at `place`.
+		assert.deepEqual(Object.keys(place).sort(), ["fingerprints", "place", "sync_token", "synced_at"]);
+		assert.equal(typeof place.sync_token, "string");
+		assert.ok(!Number.isNaN(Date.parse(String(place.synced_at))));
+		for (const hash of Object.values(place.fingerprints as object)) assert.equal(typeof hash, "string");
 	}
 }));
 test("a contact deleted before the six-day full read goes away", async (t) => withClock(t, async () => {

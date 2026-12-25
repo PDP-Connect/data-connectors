@@ -542,7 +542,11 @@ for (const mode of ["incremental", "phone"] as const) {
 			retryable: true,
 		});
 		assert.deepEqual(first.failures, []);
-		assert.deepEqual(first.coverage, {});
+		// All of what it read is stored. That more follows is said above.
+		assert.deepEqual(first.coverage, {
+			books: [1600, 1600],
+			usage_summary: [0, 0],
+		});
 
 		const second = await readGoodreads(requested, {
 			...invent(MANY),
@@ -663,6 +667,20 @@ test("a saved position is continued only for the same selection", async () => {
 	);
 	assert.equal(wider.records("books").length, 2);
 	assert.equal(wider.records("usage_summary")[0].books_total, 5);
+});
+
+test("the version before this one starts the library again from a paused place", async () => {
+	const { state } = await readGoodreads({ books: {} }, { requests: 4 });
+	// It knows the account and what was sent, and goes on only from a place that
+	// names its own `selection`. So it reads from page 1 and deletes nothing.
+	assert.deepEqual(Object.keys(state.books).sort(), [
+		"fingerprints",
+		"place",
+		"resume",
+		"user_id",
+	]);
+	assert.deepEqual(Object.keys(state.books.resume).sort(), ["at", "fields"]);
+	assert.equal(Object.keys(state.books.fingerprints).length, 3);
 });
 
 test("a read that Goodreads interrupts keeps its place", async () => {

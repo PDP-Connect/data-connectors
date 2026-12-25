@@ -1653,11 +1653,16 @@ export async function collectMessageInventory(
 		leftOut: true,
 		// The servers that were not reached come first next time, so also a sync
 		// in which the first ones all refused gets further. After a lost sign-in
-		// no other server would answer either.
+		// no other server would answer either. A new order alone is a move after a
+		// slow-down: else the next sync would stop at the same request again, and
+		// the server that was cut off would never have its turn.
 		moved:
 			saved > 0 ||
 			JSON.stringify(cursors) !== cursorsBefore ||
-			(unreached.length > 0 && stop !== "sign_in_required"),
+			(unreached.length > 0 && stop !== "sign_in_required") ||
+			(stop !== null &&
+				placeStays(stop) &&
+				nextQueue.join() !== stored.queue.join()),
 	};
 	const endEarly = (message: string, notice: () => Promise<void>): void =>
 		// Not "limit": the app would start the next sync at once, and the limits
