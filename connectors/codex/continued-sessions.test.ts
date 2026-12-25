@@ -6,7 +6,7 @@
  * second file. Up to 0.3.28 both files used the session's line numbers as
  * message keys, so their messages replaced each other. Nobody can tell from a
  * saved position whose text such a row holds now, so the repair only adds rows.
- * Only a file whose lines were rewritten can still replace a row; see #910.
+ * Only a rewritten file can still replace a row, one of its own; see #910.
  */
 
 import assert from "node:assert/strict";
@@ -238,8 +238,6 @@ interface Overlap {
 	gone?: string[];
 	/** Files that disappeared before it: only their path is still known. */
 	goneBefore?: string[];
-	/** Rows by line that a rewritten file replaces with other text (#910). */
-	replaced?: Record<number, string>;
 }
 const OVERLAPS: Record<string, Overlap> = {
 	"the later file is longer": {
@@ -277,13 +275,19 @@ const OVERLAPS: Record<string, Overlap> = {
 	"the first file is replaced just before the update": {
 		old: [{ [FIRST]: ALL, [LATER]: CONTINUED }],
 		now: { [FIRST]: ["y1", "y2", "y3", "y4", "y5"], [LATER]: CONTINUED },
-		replaced: { 6: "y5" },
 	},
 	"the later file was rewritten": {
 		old: [
 			{ [FIRST]: ALL, [LATER]: CONTINUED },
 			{ [FIRST]: ALL, [LATER]: [null, "c2", null, null] },
 		],
+	},
+	"the later file was shortened, and then the first file grew": {
+		old: [
+			{ [FIRST]: ["f1"], [LATER]: CONTINUED },
+			{ [FIRST]: ["f1"], [LATER]: ["a1"] },
+		],
+		now: { [FIRST]: ["f1", "f2", "f3", "f4"], [LATER]: ["a1"] },
 	},
 	"both files grew just before the update": {
 		old: [{ [FIRST]: ["f1"], [LATER]: CONTINUED }],
@@ -314,10 +318,9 @@ const OVERLAPS: Record<string, Overlap> = {
 	},
 };
 
-for (const [
-	name,
-	{ old, now, gone = [], goneBefore = [], replaced = {} },
-] of Object.entries(OVERLAPS)) {
+for (const [name, { old, now, gone = [], goneBefore = [] }] of Object.entries(
+	OVERLAPS,
+)) {
 	/** Disk, stored rows and saved position just before the first new sync. */
 	const setUp = async () => {
 		const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
@@ -333,7 +336,6 @@ for (const [
 		for (const file of goneBefore) delete state.file_cursors[join(home, file)];
 		const held = storedByOldVersion(old);
 		const before = new Map(held);
-		for (const number of Object.keys(replaced)) before.delete(`${A}:${number}`);
 		return { before, files: now ?? last, held, home, state };
 	};
 	const assertWhole = (
@@ -355,8 +357,6 @@ for (const [
 		const run = await collect(start.home, start.state);
 		receive(start.held, run);
 		assertWhole(start.held, start);
-		for (const [number, text] of Object.entries(replaced))
-			assert.equal(start.held.get(`${A}:${number}`), text);
 		// Then the session is settled, also when its files are touched.
 		const next = await collect(start.home, run.state);
 		assert.deepEqual([next.sent, next.deleted], [[], []]);
@@ -427,15 +427,27 @@ for (const [name, forget] of Object.entries({
 	});
 }
 
-test("a session repaired by 0.3.29 or 0.3.30 is not sent again", async () => {
-	const home = await splitSession();
-	const { state } = await collect(home);
+test("a session that 0.3.30 repaired keeps what only the server has when the first file grows", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
+	const files: Files = { [FIRST]: ["f1"], [LATER]: ["a1"] };
+	await put(home, FIRST, fileText(["f1"]));
+	await put(home, LATER, fileText(["a1"]));
+	const { sent, state } = await collect(home);
+	// 0.3.28 saw the later file become shorter. 0.3.30 then sent both files again
+	// under separate keys, and could not know of the lines that were gone.
+	const held = storedByOldVersion([{ ...files, [LATER]: CONTINUED }, files]);
+	receive(held, { deleted: [], sent });
 	for (const [key, cursor] of Object.entries(state.file_cursors)) {
 		delete cursor.shared_lines;
 		if (key === B) cursor.old_keys = "moved";
 	}
+	const before = new Map(held);
+	await put(home, FIRST, fileText(["f1", "f2", "f3", "f4"]));
 	const run = await collect(home, state);
-	assert.deepEqual([run.sent, run.deleted], [[], []]);
+	receive(held, run);
+	for (const [id, text] of before) assert.equal(held.get(id), text, id);
+	const all = new Set(held.values());
+	for (const text of ["f1", "f2", "f3", "f4", "a1"]) assert.ok(all.has(text));
 	assert.deepEqual((await collect(home, run.state)).sent, []);
 });
 

@@ -2371,7 +2371,10 @@ function sharedLinesOf(
 ): number {
 	const identity = rolloutFilenameIdentity(file);
 	if (identity?.continuationId)
-		return cursor ? (cursor.shared_lines ?? cursor.line_count) : 0;
+		// An older position gives today's length. If the file was longer once, its
+		// messages are still stored under the first file's keys, also after 0.3.29
+		// or 0.3.30 moved what was left of it: count all lines.
+		return cursor ? (cursor.shared_lines ?? Number.MAX_SAFE_INTEGER) : 0;
 	const sessionId = cursor?.session_id ?? identity?.sessionId ?? "";
 	return Math.max(bySession.get(sessionId) ?? 0, cursor?.shared_lines ?? 0);
 }
@@ -2667,7 +2670,7 @@ async function processRolloutEntry(
 	let sharedLines = messagesRequested ? shared : cursor?.shared_lines;
 	if (isLaterFile && !cursor) {
 		if (neverSent) sharedLines = 0;
-		else if (messagesRequested) sharedLines = result.lineCount;
+		else if (messagesRequested) sharedLines = Number.MAX_SAFE_INTEGER;
 	}
 	const oldKeys: "kept" | "moved" | undefined =
 		isLaterFile && sharedLines !== undefined
@@ -3445,8 +3448,6 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 		...(openCalls.length > 0
 			? { open_calls: Object.fromEntries(openCalls) }
 			: {}),
-		// 0.3.29 and 0.3.30 repaired some sessions already.
-		...(v.old_keys === "moved" ? { shared_lines: 0 } : {}),
 		...(sharedLines !== null ? { shared_lines: sharedLines } : {}),
 		...(v.rewritten === true || v.old_keys === "kept"
 			? { rewritten: true as const }

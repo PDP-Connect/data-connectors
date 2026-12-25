@@ -12,6 +12,8 @@ import { collectGitHubBrowser } from "./collector.ts";
 import type { BrowserServices } from "./types.ts";
 
 const ALL = ["profile", "repositories", "starred", "events", "contributions", "history"];
+/** Events and contributions are moving windows: older items leave the source or the read. */
+const WHOLE = ALL.filter(stream => stream !== "events" && stream !== "contributions").sort();
 const LIMIT_REFUSAL = { status: 403, rateLimit: { remaining: 0, resetEpochSeconds: null, retryAfterSeconds: 3600 } };
 
 const { resolveFixture } = await import(new URL("../../scripts/pageshim/fixtures/github_browser.mjs", import.meta.url).href);
@@ -31,9 +33,10 @@ const fixtureApi: Api = async url => {
 async function coverage(streams: string[], fetchPublicJson: Api = fixtureApi, openPage?: BrowserServices["openPage"]) {
 	const observer = new StreamCoverageObserver(new Map(streams.map(name => [name, { name }])));
 	const saved: string[] = [];
+	const messages: Array<Record<string, unknown>> = [];
 	const state: Record<string, unknown> = {};
 	await collectGitHubBrowser({
-		emit: async message => { observer.observe(message); },
+		emit: async message => { messages.push(message as Record<string, unknown>); observer.observe(message); },
 		emitRecord: async (stream, data) => {
 			saved.push(stream);
 			observer.observe({ type: "RECORD", stream, key: data.id, data } as { type: string });
@@ -43,25 +46,42 @@ async function coverage(streams: string[], fetchPublicJson: Api = fixtureApi, op
 		openPage: openPage ?? (async url => ({ requestedUrl: url, currentUrl: url, html: resolveFixture(url).body })),
 		fetchPublicJson, now: () => new Date(), sleep: async () => {},
 	});
-	return { covered: observer.finish().covered.sort(), saved: saved.sort(), state };
+	const { covered, wholeStreamEvidence } = observer.finish();
+	return { covered: covered.sort(), wholeStreamEvidence, messages, saved: saved.sort(), state };
 }
 
-test("a full read covers every stream", async () => {
+/** Equal plain counts, which a host needs to say nothing was missed, and no proof it could delete by. */
+function assertWindow(run: Awaited<ReturnType<typeof coverage>>, stream: string) {
+	const [report, ...others] = run.messages.filter(message => message.type === "DETAIL_COVERAGE" && message.stream === stream);
+	assert.deepEqual(others, []);
+	assert.deepEqual([report?.considered, report?.covered], [1, 1]);
+	assert.ok(!("whole_stream" in report!));
+	assert.ok(!run.messages.some(message => message.type === "SKIP_RESULT"));
+	assert.deepEqual(run.covered, []);
+	assert.deepEqual(run.wholeStreamEvidence ?? {}, {});
+}
+
+test("a full read covers every stream except the moving windows", async () => {
 	const run = await coverage(ALL);
 	assert.deepEqual(run.saved, [...ALL].sort());
-	assert.deepEqual(run.covered, [...ALL].sort());
+	assert.deepEqual(run.covered, WHOLE);
 });
 
-for (const [pages, covered] of [[1, true], [2, true], [3, false]] as const) {
-	test(`events that end on page ${pages} are saved and ${covered ? "" : "not "}covered`, async () => {
+for (const pages of [1, 2, 3]) {
+	test(`events that end on page ${pages} are saved and counted, with no whole-stream claim`, async () => {
 		const event = await item("events.json");
 		const run = await coverage(["events"], async url =>
-			// A short last page does not separate the end of the list from GitHub's cap.
 			reply(url, githubLink(url, pages), [{ ...event, id: new URL(url).searchParams.get("page") }]));
 		assert.deepEqual(run.saved, ["events"]);
-		assert.deepEqual(run.covered, covered ? ["events"] : []);
+		assertWindow(run, "events");
 	});
 }
+
+test("contributions are saved and counted, with no whole-stream claim", async () => {
+	const run = await coverage(["contributions"]);
+	assert.deepEqual(run.saved, ["contributions"]);
+	assertWindow(run, "contributions");
+});
 
 for (const [total, covered] of [[1000, true], [1001, false]] as const) {
 	test(`history with ${total} issues is saved and ${covered ? "" : "not "}covered`, async () => {
@@ -80,7 +100,7 @@ for (const [total, covered] of [[1000, true], [1001, false]] as const) {
 
 test("rate-limited streams are neither saved nor covered, and the others stay covered", async () => {
 	const run = await coverage(ALL, async () => { throw Object.assign(new Error("github_browser_http_403"), LIMIT_REFUSAL); });
-	const read = ["contributions", "profile", "repositories"];
+	const read = ["profile", "repositories"];
 	assert.deepEqual(run.covered.filter(stream => stream !== "starred"), read);
 	assert.ok(!run.saved.includes("events") && !run.saved.includes("history"));
 });
@@ -90,10 +110,10 @@ test("a failed page leaves only its stream uncovered", async () => {
 		if (url.includes("tab=repositories")) throw new Error("navigation failed");
 		return { requestedUrl: url, currentUrl: url, html: resolveFixture(url).body };
 	});
-	assert.deepEqual(run.covered, ALL.filter(stream => stream !== "repositories").sort());
+	assert.deepEqual(run.covered, WHOLE.filter(stream => stream !== "repositories"));
 });
 
-test("the real runtime names every fully read stream in DONE.covered", async () => {
+test("the real runtime names every whole stream in DONE.covered", async () => {
 	const streams = ["profile", "repositories", "events", "history"];
 	const result = await runConnectorProtocolSubprocess({
 		cwd: fileURLToPath(new URL("../../packages/polyfill-connectors/", import.meta.url)),
@@ -103,5 +123,5 @@ test("the real runtime names every fully read stream in DONE.covered", async () 
 	const done = result.messages.at(-1) as unknown as { type: string; status: string; covered: string[] };
 	assert.equal(done.type, "DONE");
 	assert.equal(done.status, "succeeded");
-	assert.deepEqual([...done.covered].sort(), [...streams].sort());
+	assert.deepEqual([...done.covered].sort(), WHOLE.filter(stream => streams.includes(stream)));
 });
