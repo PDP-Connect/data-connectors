@@ -205,16 +205,6 @@ async function oura<T>(
 	return JSON.parse(raw.body) as OuraListResponse<T>;
 }
 
-/** A page without a usable identity/date cannot account for that row.
- * A missing key is silently withheld by the runtime, so don't advance
- * a page position past it. Report the stream's retryable read failure. */
-function hasRowIdentity(value: unknown): boolean {
-	if (!value || typeof value !== "object") return false;
-	const { id, day } = value as Record<string, unknown>;
-	return typeof id === "string" && id.trim().length > 0 &&
-		typeof day === "string" && dayBefore(day) === day;
-}
-
 /**
  * Page one Oura collection, starting either at the newest page or at a
  * saved `initialNextToken` from an earlier run that stopped at its page
@@ -253,11 +243,6 @@ async function fetchAll<T>(
 			if (!Array.isArray(json?.data)) {
 				throw new Error(
 					`oura_invalid_page: ${endpoint} response must contain a data array`,
-				);
-			}
-			if (json.data.some((row) => !hasRowIdentity(row))) {
-				throw new Error(
-					`oura_invalid_page: ${endpoint} response contains a row without a usable identity or day`,
 				);
 			}
 			all.push(...json.data);

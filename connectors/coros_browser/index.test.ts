@@ -396,7 +396,7 @@ test("planDays: first runs, resumed runs with overlap, grants that move", () => 
 test("readCursor keeps only a cursor of its own shape", () => {
 	// A version 1 cursor migrates: what it delivered starts at its floor.
 	assert.deepEqual(
-		readCursor({ v: 1, floor: "2026-01-01", next_day: "2026-02-01" }),
+		readCursor({ v: 1, floor: "2026-01-01", next_day: "2026-02-01" }, "activities"),
 		{
 			v: 2,
 			floor: "2026-01-01",
@@ -410,7 +410,7 @@ test("readCursor keeps only a cursor of its own shape", () => {
 			floor: "2016-01-01",
 			history_from: "2026-01-01",
 			next_day: "2026-02-01",
-		}),
+		}, "activities"),
 		{
 			v: 2,
 			floor: "2016-01-01",
@@ -424,22 +424,45 @@ test("readCursor keeps only a cursor of its own shape", () => {
 			floor: "2026-01-01",
 			history_from: "2025-01-01",
 			next_day: "2026-02-01",
-		}),
+		}, "activities"),
 		null,
 	);
 	assert.equal(
-		readCursor({ v: 3, floor: "2026-01-01", next_day: "2026-02-01" }),
+		readCursor({ v: 3, floor: "2026-01-01", next_day: "2026-02-01" }, "activities"),
 		null,
 	);
 	assert.equal(
-		readCursor({ v: 1, floor: "2026-03-01", next_day: "2026-02-01" }),
+		readCursor({ v: 1, floor: "2026-03-01", next_day: "2026-02-01" }, "activities"),
 		null,
 	);
 	assert.equal(
-		readCursor({ v: 1, floor: "2026-02-30", next_day: "2026-03-01" }),
+		readCursor({ v: 1, floor: "2026-02-30", next_day: "2026-03-01" }, "activities"),
 		null,
 	);
-	assert.equal(readCursor("x"), null);
+	assert.equal(readCursor("x", "activities"), null);
+	// The day before an old start date was read and refused: it is not delivered, nor owed.
+	assert.deepEqual(
+		readCursor(
+			{
+				v: 2,
+				floor: "2026-09-30",
+				history_from: "2026-10-20",
+				next_day: "2026-11-12",
+				history_debt: [
+					{ from: "2026-09-30", to: "2026-09-30" },
+					{ from: "2026-09-30", to: "2026-10-04" },
+				],
+			},
+			"daily_metrics",
+		),
+		{
+			v: 3,
+			floor: "2026-10-01",
+			history_from: "2026-10-20",
+			next_day: "2026-11-12",
+			history_debt: [{ from: "2026-10-01", to: "2026-10-04" }],
+		},
+	);
 });
 
 test("windowsOf covers the days once, oldest first", () => {
@@ -1783,7 +1806,7 @@ test("collect: budget cuts and recent rereads do not retire debt", async () => {
 
 test("collect: v1 migration starts without debt and can add an owed history window", async () => {
 	const v1 = { v: 1, floor: "2026-09-17", next_day: "2026-11-12" };
-	assert.equal(readCursor(v1)?.history_debt, undefined);
+	assert.equal(readCursor(v1, "daily_metrics")?.history_debt, undefined);
 	const { page } = fakePage(corosApi(oldWindowWithBadRow()));
 	const first = context(
 		page,

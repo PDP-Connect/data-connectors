@@ -557,7 +557,7 @@ const utcDay = (value: string | undefined): string | undefined => {
  */
 export function readCursor(
 	value: unknown,
-	stream: DayStream = "activities",
+	stream: DayStream,
 ): DayCursor | null {
 	// Up to version 2, a date stream's cursor also counted the day before the grant's start.
 	const migrate = (cursor: DayCursor): DayCursor => {
@@ -570,6 +570,11 @@ export function readCursor(
 			v: DATE_CURSOR_VERSION,
 			floor,
 			history_from: cursor.history_from < floor ? floor : cursor.history_from,
+			...(cursor.history_debt && {
+				history_debt: cursor.history_debt.flatMap(({ from, to }) =>
+					to < floor ? [] : [{ from: from < floor ? floor : from, to }],
+				),
+			}),
 		};
 	};
 	if (typeof value !== "object" || value === null) return null;

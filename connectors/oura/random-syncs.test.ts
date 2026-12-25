@@ -263,20 +263,6 @@ test("200 seeded Oura multi-sync journeys preserve the newest values on server, 
 	}
 });
 
-test("an unreadable identity holds only that stream's old position", async () => {
-	const a = account(server);
-	await a.sync({ pages: 1 });
-	const prior = structuredClone(a.kept.positions.activity);
-	const { run, decision } = await a.sync({ pages: 100, fault: "row", endpoint: "daily_activity" });
-	assert.ok(run.messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "activity" && m.reason === "stream_collection_failed"));
-	assert.ok(!run.messages.some((m) => m.type === "STATE" && m.stream === "activity"));
-	assert.deepEqual(a.kept.positions.activity, prior);
-	assert.ok(decision.positions.includes("readiness"), "healthy sibling makes progress");
-	await a.sync(clean());
-	await a.sync(clean());
-	a.assertNewest();
-});
-
 test("a corrected fresh value wins over an older overlapping tail snapshot", async () => {
 	const a = account(server);
 	await a.sync({ pages: 1 });

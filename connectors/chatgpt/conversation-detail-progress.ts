@@ -325,12 +325,6 @@ export function planDetailReads(
 			(row) => row.t === null || (watermark !== null && row.t >= watermark),
 		)
 		.sort(compareAscending);
-	// Undated rows have no ordered frontier. Bound them by the existing history
-	// allowance without letting the overflow become new list-only output.
-	const undated = new Set(
-		fresh.filter((row) => row.t === null).slice(0, Math.max(0, backfillLimit)),
-	);
-	const freshToRead = fresh.filter((row) => row.t !== null || undated.has(row));
 	const freshSet = new Set(fresh);
 	const behind = owed.filter((row) => !freshSet.has(row));
 	const retries = behind
@@ -342,11 +336,10 @@ export function planDetailReads(
 		.slice(0, historyPending(progress, floorMs) ? backfillLimit : 0);
 	const unemitted = owed.filter(
 		(row) =>
-			(row.t !== null || undated.has(row)) &&
-			(prior.watermark === null || freshSet.has(row) || newToStream.has(row.id)),
+			prior.watermark === null || freshSet.has(row) || newToStream.has(row.id),
 	);
 	return {
-		toRead: [...freshToRead, ...retries, ...history].map((row) => row.c),
+		toRead: [...fresh, ...retries, ...history].map((row) => row.c),
 		listOnly: unemitted.map((row) => row.c),
 	};
 }

@@ -521,23 +521,3 @@ test("countRowsRead: rows waiting on a retry are not counted as read", () => {
 	});
 	assert.equal(countRowsRead(rows, progress, new Set(["ok"])), 1);
 });
-
-test("undated detail candidates share a bounded allowance and overflow stays owed", () => {
-	const rows: ConversationListItem[] = [
-		{ id: "u3" }, { id: "u1" }, { id: "u2" }, row("dated", at(3)),
-	];
-	const first = planDetailReads(rows, EMPTY_DETAIL_PROGRESS, {
-		floorMs: ms(1), backfillLimit: 2, taken: NONE, newToStream: NONE,
-	});
-	assert.deepEqual(ids(first.toRead), ["u1", "u2", "dated"]);
-	assert.deepEqual(ids(first.listOnly).sort(), ["dated", "u1", "u2"]);
-	const { progress } = advanceDetailProgress({
-		prior: EMPTY_DETAIL_PROGRESS, rows,
-		settled: new Set(["u1", "u2", "dated"]), failed: NONE,
-		listComplete: true, floorMs: ms(1),
-	});
-	const second = planDetailReads(rows, readDetailProgress(encodeDetailProgress(progress)), {
-		floorMs: ms(1), backfillLimit: 2, taken: NONE, newToStream: NONE,
-	});
-	assert.deepEqual(ids(second.toRead), ["u3"]);
-});
