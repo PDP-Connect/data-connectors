@@ -265,6 +265,7 @@
 				"range_filters": {
 					"start": ["gte", "gt", "lte", "lt"],
 					"end": ["gte", "gt", "lte", "lt"],
+					"original_start": ["gte", "gt", "lte", "lt"],
 					"updated": ["gte", "gt", "lte", "lt"]
 				},
 				"aggregations": {
