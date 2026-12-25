@@ -617,7 +617,6 @@ export interface StreamCtx {
 			| Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }>,
 	) => Promise<void>;
 	emitRecord: (stream: string, data: Record<string, unknown>) => Promise<void>;
-	isRecordSelected?: CollectContext["isRecordSelected"];
 	httpGovernor: ConnectorHttpGovernor;
 	isRecordSelected?: CollectContext["isRecordSelected"];
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
@@ -1675,7 +1674,7 @@ async function emitPullRequestItem(
 	const latest = laterIso(latestIn, it.updated_at);
 	// The record that was sent before has its details. One without them would
 	// replace it.
-	if (missing === "refused" && wasSentBefore(ctx, it.created_at)) {
+	if (missing !== null && wasSentBefore(ctx, it.created_at)) {
 		return { emitted: false, missing, latest };
 	}
 	// Streaming is intentional: a later fatal detail/page failure retains this
@@ -1890,17 +1889,14 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		pageIndex = result.pageIndexEnd;
 	}
 
-	// Stream-level evidence that some PR records are degraded: the search summary
-	// was emitted but the per-PR detail fetch failed (merged_at, commit/diff
-	// stats, reviewers are absent on those records). One bounded summary per run
-	// (count only — no repo/PR identifiers). Records are NOT dropped, so this is
-	// a coverage-degradation marker, not a terminal skip of the items.
+	// Hold the saved position for a temporary detail failure. A new summary
+	// can be saved, but an earlier detailed record stays. Report only counts.
 	if (detailFailedTotal > 0) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: "pull_requests",
 			reason: "pr_detail_fetch_failed",
-			message: `${String(detailFailedTotal)} of ${String(emittedCount)} pull request record(s) emitted without detail fields (per-PR detail fetch failed)`,
+			message: `Could not read the details of ${String(detailFailedTotal)} pull request(s). Existing detailed records are kept; the next sync will try again.`,
 			diagnostics: {
 				detail_failed: detailFailedTotal,
 				total_emitted: emittedCount,
@@ -1949,15 +1945,14 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	// honestly rather than under-reporting a denominator that looks complete.
 	// `evaluatedTotal` (not `fetchedTotal`) excludes any page tail past a `since`
 	// stop match that the loop never visited (see `emitPullRequestPage`); every
-	// evaluated PR was either emitted (possibly detail-degraded, but not dropped)
-	// or is the stop match confirming the rest is already known. `covered` leaves
-	// out the ones GitHub did not let us open.
+	// evaluated PR counts toward the read boundary, not necessarily detail
+	// coverage. `covered` leaves out failed and refused detail reads.
 	if (capTruncatedWindows === 0) {
 		await declareListConsidered(
 			ctx,
 			"pull_requests",
 			evaluatedTotal,
-			evaluatedTotal - refusedTotal,
+			evaluatedTotal - refusedTotal - detailFailedTotal,
 		);
 	}
 	await ctx.emit({

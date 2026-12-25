@@ -322,6 +322,46 @@ export function parseCollectionResume(
 		collection,
 	);
 }
+interface CollectionPosition extends TikTokResumePosition {
+	ids: string[];
+	previousIds: string[] | null;
+	attempt: number;
+	total: number | null;
+	complete: boolean;
+}
+
+function parseCollectionPosition(
+	state: Record<string, unknown>,
+	account: string,
+	collection: string,
+): CollectionPosition | null {
+	const position = parseCollectionResume(state, account, collection);
+	if (!position) return null;
+	const entry = (state[COLLECTION_ITEMS] as {
+		resume: { collections: Record<string, unknown> };
+	}).resume.collections[collection] as Partial<CollectionPosition>;
+	if (
+		!isIdList(entry.ids) ||
+		!(entry.previousIds === null || isIdList(entry.previousIds)) ||
+		!Number.isInteger(entry.attempt) ||
+		(entry.attempt ?? 0) < 1 ||
+		(entry.attempt ?? 0) > 3 ||
+		!(entry.total === null || (typeof entry.total === "number" && Number.isSafeInteger(entry.total) && entry.total >= 0)) ||
+		typeof entry.complete !== "boolean"
+	) return null;
+	const ids = new Set(entry.ids);
+	const previous = entry.previousIds === null ? null : new Set(entry.previousIds);
+	if (ids.size !== entry.ids.length || (previous && previous.size !== entry.previousIds?.length))
+		return null;
+	if (entry.complete && (
+		position.cursor !== "0" || position.headIds.some((id) => !ids.has(id)) ||
+		(ids.size > position.headIds.length && (!previous || previous.size !== ids.size ||
+			entry.ids.some((id) => !previous.has(id))))
+	)) return null;
+	if (!entry.complete && position.cursor === "0" && (!previous || ids.size !== 0)) return null;
+	if (position.cursor !== "0" && position.headIds.some((id) => !ids.has(id))) return null;
+	return { ...position, ids: [...entry.ids], previousIds: entry.previousIds === null ? null : [...entry.previousIds], attempt: entry.attempt!, total: entry.total, complete: entry.complete };
+}
 
 /**
  * The deferred outcome for a list stopped by the page cap or the run request
@@ -1746,6 +1786,7 @@ export async function collectTikTok(
 	const ITEM_STOPS: ReadonlySet<StopClass> = new Set([
 		"unreadable",
 		"status_error",
+		"server_error",
 		"incomplete",
 	]);
 
@@ -1766,27 +1807,55 @@ export async function collectTikTok(
 	 * MAX_STABLE_READS. A single page is one consistent answer, unless TikTok
 	 * counts more videos than it listed: then it too must read the same twice.
 	 */
-	const readCollectionItems = async (
-		collection: Collection,
-	): Promise<{
+	interface CollectionRead {
 		confirmed: boolean;
 		entries: number;
 		items: Item[];
 		total: number | null;
-	}> => {
+		position?: CollectionPosition;
+		partial?: boolean;
+		reused?: boolean;
+	}
+	const collectionPosition = (
+		collection: Collection,
+		cursor: string,
+		headIds: string[],
+		boundaryIds: string[],
+		ids: string[],
+		previousIds: string[] | null,
+		attempt: number,
+		total: number | null,
+		complete = false,
+	): CollectionPosition => ({
+		v: 1, account: account.id, list: COLLECTION_ITEMS, collection: collection.collectionId,
+		cursor, headIds, boundaryIds, ids, previousIds, attempt, total, complete,
+	});
+	const readCollectionItems = async (
+		collection: Collection,
+		resumable = false,
+	): Promise<CollectionRead> => {
 		let total = collectionItemCount(collection);
 		let previous: string[] | null = null;
 		for (let attempt = 0; attempt < MAX_STABLE_READS; attempt += 1) {
 			const items: Item[] = [];
-			const walk = await walkItemList(
-				api,
-				"/api/collection/item_list/",
-				{ collectionId: collection.collectionId },
-				maxPages,
-				async (item) => {
-					items.push(item);
-				},
-			);
+			let walk: WalkResult;
+			try {
+				walk = await walkItemList(
+					api, "/api/collection/item_list/", { collectionId: collection.collectionId },
+					maxPages, async (item) => { items.push(item); }, undefined,
+					resumable ? {} : undefined,
+				);
+			} catch (error) {
+				if (!(error instanceof ListDeferred)) throw error;
+				assertComplete(COLLECTION_ITEMS, { ...error, total: null });
+				if (error.pages === 0) throw new TikTokStop("request_limit", "No collection page could be read in this run");
+				if (error.total !== null) total = Math.max(total ?? 0, error.total);
+				return {
+					confirmed: false, entries: error.read, items, total: null, partial: true,
+					position: collectionPosition(collection, error.nextCursor, error.headIds, error.boundaryIds,
+						items.map((item) => item.id), previous, attempt + 1, total),
+				};
+			}
 			// Validate shape and stability before retaining partial records. Totals
 			// are reconciled after safe records are emitted, before hydration.
 			assertComplete(COLLECTION_ITEMS, { ...walk, total: null });
@@ -1795,9 +1864,11 @@ export async function collectTikTok(
 			const short = total !== null && items.length < total;
 			const entries = walk.entries;
 			if (walk.pages <= 1 && !short)
-				return { confirmed: false, entries, items, total };
+				return { confirmed: false, entries, items, total, position: collectionPosition(collection, "0",
+					walk.headIds ?? [], walk.boundaryIds ?? [], ids, null, attempt + 1, total, true) };
 			if (previous !== null && sameIds(previous, ids))
-				return { confirmed: true, entries, items, total };
+				return { confirmed: true, entries, items, total, position: collectionPosition(collection, "0",
+					walk.headIds ?? [], walk.boundaryIds ?? [], ids, previous, attempt + 1, total, true) };
 			previous = ids;
 		}
 		throw new TikTokStop(
@@ -1805,14 +1876,92 @@ export async function collectTikTok(
 			`the videos of collection ${collection.collectionId} changed on every read, so the list could not be read consistently`,
 		);
 	};
+	// A saved offset alone cannot prove a mutable list is whole. Finish a
+	// second pass with the same ids before closing a long collection.
+	const resumeCollectionItems = async (
+		collection: Collection,
+		prior: CollectionPosition,
+	): Promise<CollectionRead> => {
+		const items: Item[] = [];
+		const head = await walkItemList(api, "/api/collection/item_list/", { collectionId: collection.collectionId },
+			1, async (item) => { items.push(item); }, () => true);
+		assertComplete(COLLECTION_ITEMS, { ...head, total: null });
+		const headIds = items.map((item) => item.id);
+		const reported = collectionItemCount(collection);
+		const total = head.total === null ? reported : Math.max(reported ?? 0, head.total);
+		const sameHead = prior.headIds.length === headIds.length && prior.headIds.every((id, index) => id === headIds[index]);
+		const sameTotal = total === prior.total;
+		if (prior.complete && head.stopped && sameHead && sameTotal && !pendingGaps.has(collection.collectionId)) {
+			return { confirmed: false, entries: head.entries, items, total: null, position: prior, reused: true };
+		}
+		const carry = head.stopped && !prior.complete && prior.cursor !== "0" && sameHead && sameTotal;
+		const nextPass = !prior.complete && prior.cursor === "0" && sameHead && sameTotal;
+		const ids = new Set(carry ? prior.ids : headIds);
+		const previousIds = carry || nextPass ? prior.previousIds : null;
+		const attempt = carry || nextPass ? prior.attempt : 1;
+		let cursor = carry ? prior.cursor : head.nextCursor;
+		let boundaryIds = carry ? prior.boundaryIds : (head.boundaryIds ?? []);
+		let count = total;
+		let ended = !head.stopped;
+		const remaining = maxPages - 1;
+		if (!ended && (!cursor || cursor === "0"))
+			throw new TikTokStop("incomplete", "The collection did not give the next page");
+		if (!ended && remaining > 0 && api.remaining() > 0) {
+			try {
+				const deep = await walkItemList(api, "/api/collection/item_list/", { collectionId: collection.collectionId },
+					remaining, async (item) => { items.push(item); }, undefined, { startCursor: cursor!, seenIds: ids });
+				assertComplete(COLLECTION_ITEMS, { ...deep, total: null });
+				if (deep.total !== null) count = Math.max(count ?? 0, deep.total);
+				boundaryIds = deep.boundaryIds ?? boundaryIds;
+				ended = !deep.stopped;
+			} catch (error) {
+				if (!(error instanceof ListDeferred)) throw error;
+				assertComplete(COLLECTION_ITEMS, { ...error, total: null });
+				if (error.total !== null) count = Math.max(count ?? 0, error.total);
+				cursor = error.nextCursor;
+				if (error.boundaryIds.length > 0) boundaryIds = error.boundaryIds;
+			}
+		}
+		if (!ended) {
+			if (carry && cursor === prior.cursor && ids.size === prior.ids.length)
+				throw new TikTokStop("incomplete", "This collection could not get past its saved page");
+			return { confirmed: false, entries: items.length, items, total: null, partial: true,
+				position: collectionPosition(collection, cursor!, headIds, boundaryIds, [...ids], previousIds, attempt, count) };
+		}
+		// A split read cannot justify accepting a source count above the ids
+		// it returned. Only the existing whole-list check can do that.
+		if (count !== null && ids.size < count)
+			throw new TikTokStop("incomplete", "The collection counted more videos than the saved pages accounted for");
+		if ((!head.stopped && !carry) || (previousIds !== null && sameIds(previousIds, [...ids]))) {
+			return { confirmed: false, entries: items.length, items, total: null,
+				position: collectionPosition(collection, "0", headIds, boundaryIds, [...ids], previousIds, attempt, count, true) };
+		}
+		if (attempt >= MAX_STABLE_READS)
+			throw new TikTokStop("incomplete", "The collection changed on every complete read");
+		return { confirmed: false, entries: items.length, items, total: null, partial: true,
+			position: collectionPosition(collection, "0", headIds, boundaryIds, [], [...ids], attempt + 1, count) };
+	};
+	const canResumeCollections =
+		ctx.recoveryOnly !== true && ctx.collectionMode !== "full_refresh" &&
+		!resourceTracker(FAVORITE_COLLECTIONS) && !resourceTracker(COLLECTION_ITEMS) &&
+		!ctx.requested.get(FAVORITE_COLLECTIONS)?.time_range &&
+		!ctx.requested.get(COLLECTION_ITEMS)?.time_range;
 
 	/**
 	 * Read, validate, then emit one collection's videos: nothing is emitted for
 	 * a collection whose list is unreadable or carries unsafe text.
 	 */
-	const hydrateCollection = async (collection: Collection): Promise<number> => {
-		const { confirmed, entries, items, total } =
-			await readCollectionItems(collection);
+	const hydrateCollection = async (collection: Collection): Promise<{
+		count: number;
+		position?: CollectionPosition | undefined;
+		partial?: boolean | undefined;
+		reused?: boolean | undefined;
+	}> => {
+		const prior = canResumeCollections
+			? parseCollectionPosition(ctx.state, account.id, collection.collectionId) : null;
+		const { confirmed, entries, items, total, position, partial, reused } = prior
+			? await resumeCollectionItems(collection, prior)
+			: await readCollectionItems(collection, canResumeCollections);
 		const before = notes.replaced;
 		const records = items.map((item) =>
 			buildCollectionItemRecord(collection.collectionId, item, notes),
@@ -1822,6 +1971,11 @@ export async function collectTikTok(
 				"unreadable",
 				`${notes.replaced - before} text values in collection ${collection.collectionId} are not safe text`,
 			);
+		}
+		if (canResumeCollections && ctx.isRecordSelected &&
+			records.some((record) => !ctx.isRecordSelected!(COLLECTION_ITEMS, record))) {
+			throw new TikTokStop("unreadable",
+				"Some collection videos were not selected, so its saved position did not move");
 		}
 		for (const record of records)
 			await ctx.emitRecord(COLLECTION_ITEMS, record);
@@ -1833,7 +1987,7 @@ export async function collectTikTok(
 			read: items.length,
 			total,
 		});
-		return items.length;
+		return { count: items.length, position, partial, reused };
 	};
 
 	interface CollectionsOutcome {
@@ -1954,6 +2108,9 @@ export async function collectTikTok(
 		const gapKeys: string[] = [];
 		const failures: TikTokStop[] = [];
 		let items = 0;
+		const positions: Record<string, CollectionPosition> = {};
+		const paused: string[] = [];
+		const reused = new Set<string>();
 		if (
 			targets.length > 0 &&
 			!(await ensureCollectionSource(targets, inventory))
@@ -1998,9 +2155,18 @@ export async function collectTikTok(
 				return;
 			}
 			try {
-				items += await hydrateCollection(collection);
+				const hydrated = await hydrateCollection(collection);
+				items += hydrated.count;
+				if (hydrated.position) positions[collection.collectionId] = hydrated.position;
+				if (hydrated.partial) {
+					// A planned slice is not a hydrated parent or a repair gap.
+					requiredKeys.pop();
+					paused.push(collection.collectionId);
+					return;
+				}
 				hydratedKeys.push(collection.collectionId);
-				await recoverGaps(collection.collectionId);
+				if (hydrated.reused) reused.add(collection.collectionId);
+				else await recoverGaps(collection.collectionId);
 			} catch (error) {
 				if (!(error instanceof TikTokStop) || !ITEM_STOPS.has(error.stop)) {
 					throw error;
@@ -2013,6 +2179,14 @@ export async function collectTikTok(
 		/** Settle the pending gaps of one collection, as far as this run can. */
 		const settle = async (id: string): Promise<void> => {
 			if (hydratedKeys.includes(id)) {
+				if (reused.has(id)) {
+					// A prior complete read cannot close a gap reported later.
+					hydratedKeys.splice(hydratedKeys.indexOf(id), 1);
+					delete positions[id];
+					const collection = inventory.find((entry) => entry.collectionId === id);
+					if (collection) await gap(collection, new TikTokStop("incomplete", "The collection needs a fresh complete read"));
+					return;
+				}
 				await recoverGaps(id);
 				return;
 			}
@@ -2022,7 +2196,7 @@ export async function collectTikTok(
 				await recoverGaps(id);
 				return;
 			}
-			if (requiredKeys.includes(id) || !extraTarget) return;
+			if (requiredKeys.includes(id) || paused.includes(id) || !extraTarget) return;
 			const collection = await extraTarget(id);
 			if (collection instanceof TikTokStop) {
 				requiredKeys.push(id);
@@ -2036,12 +2210,16 @@ export async function collectTikTok(
 			for (const id of page.fresh) await settle(id);
 			page = await nextGapPage();
 		}
+		const bounded = paused.length > 0 && failures.length === 0 && gapKeys.length === 0 &&
+			!paused.some((id) => pendingGaps.has(id));
+		const considered = requiredKeys.length + paused.length;
 		await emitDetailCoverage(ctx, {
 			stream: COLLECTION_ITEMS,
 			stateStream: FAVORITE_COLLECTIONS,
 			requiredKeys,
 			hydratedKeys,
 			gapKeys,
+			...(bounded ? { considered, covered: considered } : {}),
 		});
 		const [first] = failures;
 		if (first) {
@@ -2057,8 +2235,16 @@ export async function collectTikTok(
 		await ctx.emit({
 			type: "STATE",
 			stream: COLLECTION_ITEMS,
-			cursor: { collections: hydratedKeys.length, items },
+			cursor: { collections: hydratedKeys.length, items,
+				...(paused.length > 0 ? { resume: { collections: positions } } : {}) },
 		});
+		if (paused.length > 0) {
+			await ctx.emit(bounded ? moreToCome({
+				stream: COLLECTION_ITEMS, reason: TIKTOK_LIST_DEFERRED.reason,
+				message: TIKTOK_LIST_DEFERRED.message, boundary: COLLECTION_ITEMS,
+				positionSaved: true, read: considered,
+			}) : { type: "SKIP_RESULT", stream: COLLECTION_ITEMS, reason: "tiktok_collection_incomplete", message: "Some collection contents are still incomplete.", recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint });
+		}
 		return null;
 	};
 

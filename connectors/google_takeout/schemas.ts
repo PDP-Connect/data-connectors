@@ -21,8 +21,9 @@
  *     float in practice), so they are validated as `number().nullable()`.
  *
  * Free-form text fields (query, titles, channel/product names) use
- * `pdppSafeText`; structural strings (ids, ISO timestamps, urls) use
- * regex / url validation.
+ * `pdppSafeText` with no length limit: a long text Google exported must
+ * not cost the whole record. Structural strings (ids, ISO timestamps,
+ * urls) use regex / url validation.
  */
 
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
@@ -57,7 +58,7 @@ export const locationHistorySchema = z.object({
 	latitude: latitudeSchema,
 	longitude: longitudeSchema,
 	accuracy_meters: sensorNumberSchema,
-	activity_type: pdppSafeText.max(80).nullable(),
+	activity_type: pdppSafeText.nullable(),
 	velocity_mps: sensorNumberSchema,
 	altitude_m: sensorNumberSchema,
 });
@@ -70,8 +71,8 @@ export const youtubeWatchHistorySchema = z.object({
 	id: recordIdSchema,
 	watched_at: isoTimestampSchema,
 	video_url: z.url().max(4096).nullable(),
-	video_title: pdppSafeText.max(2000).nullable(),
-	channel_name: pdppSafeText.max(500).nullable(),
+	video_title: pdppSafeText.nullable(),
+	channel_name: pdppSafeText.nullable(),
 	channel_url: z.url().max(4096).nullable(),
 });
 
@@ -84,8 +85,8 @@ export const youtubeWatchHistorySchema = z.object({
 export const searchHistorySchema = z.object({
 	id: recordIdSchema,
 	timestamp: isoTimestampSchema,
-	query: pdppSafeText.max(4000),
-	product: pdppSafeText.max(200).nullable(),
+	query: pdppSafeText,
+	product: pdppSafeText.nullable(),
 });
 
 /**
@@ -107,10 +108,10 @@ const blobRefSchema = z.object({
 const HYDRATION_STATUS_RE = /^(failed|hydrated|skipped_too_large|unavailable)$/;
 export const photosSchema = z.object({
 	id: recordIdSchema,
-	filename: z.string().max(4096),
+	filename: z.string(),
 	event_time: isoTimestampSchema,
-	title: pdppSafeText.max(2000).nullable(),
-	description: pdppSafeText.max(4000).nullable(),
+	title: pdppSafeText.nullable(),
+	description: pdppSafeText.nullable(),
 	latitude: latitudeSchema,
 	longitude: longitudeSchema,
 	altitude: sensorNumberSchema,
