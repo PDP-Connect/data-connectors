@@ -114,6 +114,8 @@ type ProtobufMessage = "note_body" | "note_document" | "rich_text";
  *  only these fields are read: everything else is formatting or attachment
  *  metadata and never contributes text. */
 interface MessageShape {
+	/** Scalar version metadata; never proves there is a text document. */
+	versionField?: number;
 	/** Field holding a UTF-8 text run. */
 	textField?: number;
 	/** Field holding a nested message that may carry text. */
@@ -124,7 +126,7 @@ interface MessageShape {
 }
 
 const MESSAGE_SHAPES: Record<ProtobufMessage, MessageShape> = {
-	note_body: { textField: 1, childField: 2, child: "note_document" },
+	note_body: { versionField: 1, childField: 2, child: "note_document" },
 	note_document: { childField: 3, child: "rich_text" },
 	rich_text: { textField: 2, metadataFields: [3] },
 };
@@ -231,6 +233,12 @@ function walkMessage(bytes: Uint8Array, message: ProtobufMessage): MessageWalk {
 	const runs: string[] = [];
 	let recognized = false;
 	for (const field of fields) {
+		if (field.fieldNumber === shape.versionField) {
+			if (field.wireType !== 0) {
+				return { kind: "UNDECODABLE", cause: "body_structure_unrecognized" };
+			}
+			continue;
+		}
 		if (field.fieldNumber === shape.textField) {
 			if (field.wireType !== 2 || !field.value) {
 				return { kind: "UNDECODABLE", cause: "body_text_wrong_wire_type" };
@@ -668,9 +676,11 @@ export interface FolderRecord {
 	name: string | null;
 }
 
-/** Read deletion state without collapsing an unavailable control flag to live. */
-export function readDeletedNote(record: CloudKitRecord): FieldRead<boolean> {
-	return deletedField(record.fields);
+/** Read deletion state without collapsing an unavailable control flag to live.
+ *  CloudKit says a record is gone in two ways: a marker without type or fields
+ *  (`deleted: true`), or the Notes app's own `Deleted` field. */
+export function readDeleted(record: CloudKitRecord): FieldRead<boolean> {
+	return record.deleted === true ? read(true) : deletedField(record.fields);
 }
 
 /** Build a `notes` stream record from a raw CloudKit `Note` record. Per the
@@ -738,13 +748,11 @@ export async function readNoteRecord(
 			folderName = read(resolved);
 		} else if (options.unavailableFolderIds?.has(folderId.value)) {
 			folderName = unavailable("folder_name_unavailable", folderId.value);
+		} else if (options.folderScanComplete === true) {
+			// iCloud lists no such folder. The note is whole without the name.
+			folderName = explicitEmpty(null);
 		} else {
-			folderName = unavailable(
-				options.folderScanComplete === true
-					? "folder_name_unresolved"
-					: "folder_projection_incomplete",
-				folderId.value,
-			);
+			folderName = unavailable("folder_projection_incomplete", folderId.value);
 		}
 	}
 

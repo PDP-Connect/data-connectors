@@ -26,14 +26,21 @@ import type {
 	EnsureSessionArgs,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { collectAllStreams, ensureICloudNotesSession } from "./index.ts";
+import {
+	collectAllStreams,
+	ensureICloudNotesSession,
+	isICloudNotesTombstone,
+} from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 const EMITTED_AT = "2026-09-22T12:00:00.000Z";
 const VALIDATE_URL = "https://setup.icloud.com/setup/ws/1/validate";
 const CK_BASE = "https://p00-ckdatabasews.icloud.com:443";
 const DSID = "12345";
-const QUERY_URL = `${CK_BASE}/database/1/com.apple.notes/production/private/records/query?dsid=${DSID}`;
+const PRIVATE_DATABASE = `${CK_BASE}/database/1/com.apple.notes/production/private`;
+const QUERY_URL = `${PRIVATE_DATABASE}/records/query?dsid=${DSID}`;
+const CHANGES_URL = `${PRIVATE_DATABASE}/changes/zone?dsid=${DSID}`;
+const LOOKUP_URL = `${PRIVATE_DATABASE}/records/lookup?dsid=${DSID}`;
 
 function b64(s: string): string {
 	return Buffer.from(s, "utf-8").toString("base64");
@@ -94,11 +101,37 @@ function noteQueryResponse(overrides: { continuationMarker?: string } = {}) {
 	};
 }
 
+/** Folder pages are scripted as `{ records, continuationMarker? }`, like note
+ *  pages. This wraps one in the zone change feed's own envelope. */
+function asZoneChanges(json: unknown): unknown {
+	if (
+		typeof json !== "object" ||
+		json === null ||
+		!Array.isArray((json as { records?: unknown }).records)
+	)
+		return json;
+	const { records, continuationMarker } = json as {
+		records: unknown[];
+		continuationMarker?: string;
+	};
+	return {
+		zones: [
+			{
+				zoneID: { zoneName: "Notes" },
+				records,
+				moreComing: continuationMarker !== undefined,
+				syncToken: continuationMarker ?? "end-of-feed",
+			},
+		],
+	};
+}
+
 /** Build a fake Playwright Page whose `evaluate` dispatches on the target
  *  URL embedded in the call args, mirroring how the real connector's
  *  `page.evaluate(fn, { evalUrl, evalBody })` / `page.evaluate(fn, url)`
  *  calls are shaped. `queryResponses` is consumed in order for calls to
- *  QUERY_URL, letting a test script pagination. */
+ *  QUERY_URL and CHANGES_URL, letting a test script pagination. A lookup by
+ *  name answers "not found" unless the test scripts `onLookup`. */
 function makeFakePage(
 	queryResponses: unknown[],
 	onQuery?: () => void,
@@ -113,6 +146,7 @@ function makeFakePage(
 		reloadReadyState?: string;
 		reloadUrl?: string;
 		onReload?: () => void;
+		onLookup?: (ids: string[]) => { status: number; json: unknown };
 	} = {},
 ): Page {
 	const streams: Record<string, unknown[]> = { folders: [], notes: [] };
@@ -184,37 +218,80 @@ function makeFakePage(
 			return Promise.resolve({ status: 200, json: VALIDATE_RESPONSE });
 		}
 		const { evalUrl } = (arg ?? {}) as { evalUrl?: string };
-		if (evalUrl === QUERY_URL) {
-			const body = (arg ?? {}) as {
-				evalBody?: {
-					query?: {
-						recordType?: string;
-						filterBy?: Array<{
-							fieldName?: string;
-							fieldValue?: { value?: string; type?: string };
-						}>;
-						sortBy?: Array<{ fieldName?: string; ascending?: boolean }>;
-					};
-					zoneID?: { zoneName?: string };
-					resultsLimit?: number;
-					continuationMarker?: string;
+		if (evalUrl === LOOKUP_URL) {
+			const { evalBody } = arg as {
+				evalBody: {
+					records: { recordName: string }[];
+					zoneID: { zoneName: string };
 				};
 			};
-			const evalBody = body.evalBody;
-			assert.equal(evalBody?.query?.recordType, "SearchIndexes");
-			assert.equal(evalBody?.query?.filterBy?.[0]?.fieldName, "indexName");
-			assert.equal(evalBody?.query?.filterBy?.[0]?.fieldValue?.type, "STRING");
-			assert.equal(evalBody?.zoneID?.zoneName, "Notes");
-			assert.equal(evalBody?.resultsLimit, 200);
-			const indexName = evalBody?.query?.filterBy?.[0]?.fieldValue?.value;
-			const stream = indexName === "parentless" ? "folders" : "notes";
-			assert.equal(indexName, stream === "folders" ? "parentless" : "recents");
-			assert.deepEqual(
-				evalBody?.query?.sortBy,
-				stream === "notes"
-					? [{ fieldName: "modTime", ascending: false }]
-					: undefined,
+			assert.equal(evalBody.zoneID.zoneName, "Notes");
+			const ids = evalBody.records.map(({ recordName }) => recordName);
+			assert.ok(ids.length > 0 && ids.length <= 200);
+			return Promise.resolve(
+				readiness.onLookup?.(ids) ?? {
+					status: 200,
+					json: {
+						records: ids.map((recordName) => ({
+							recordName,
+							serverErrorCode: "NOT_FOUND",
+							reason: "Record not found",
+						})),
+					},
+				},
 			);
+		}
+		if (evalUrl === QUERY_URL || evalUrl === CHANGES_URL) {
+			const stream = evalUrl === CHANGES_URL ? "folders" : "notes";
+			let requestedMarker: string | undefined;
+			if (stream === "folders") {
+				const { evalBody } = arg as {
+					evalBody: {
+						zones: {
+							zoneID: { zoneName: string };
+							desiredRecordTypes: string[];
+							desiredKeys: string[];
+							syncToken?: string;
+						}[];
+						resultsLimit: number;
+					};
+				};
+				assert.equal(evalBody.resultsLimit, 200);
+				assert.equal(evalBody.zones.length, 1);
+				const zone = evalBody.zones[0];
+				assert.equal(zone?.zoneID.zoneName, "Notes");
+				assert.deepEqual(zone?.desiredRecordTypes, ["Folder"]);
+				assert.deepEqual(zone?.desiredKeys, ["TitleEncrypted", "Deleted"]);
+				requestedMarker = zone?.syncToken;
+			} else {
+				const { evalBody } = arg as {
+					evalBody: {
+						query: {
+							recordType: string;
+							filterBy: {
+								fieldName: string;
+								fieldValue: { value: string; type: string };
+							}[];
+							sortBy: { fieldName: string; ascending: boolean }[];
+						};
+						zoneID: { zoneName: string };
+						resultsLimit: number;
+						continuationMarker?: string;
+					};
+				};
+				assert.equal(evalBody.query.recordType, "SearchIndexes");
+				assert.equal(evalBody.query.filterBy[0]?.fieldName, "indexName");
+				assert.deepEqual(evalBody.query.filterBy[0]?.fieldValue, {
+					value: "recents",
+					type: "STRING",
+				});
+				assert.equal(evalBody.zoneID.zoneName, "Notes");
+				assert.equal(evalBody.resultsLimit, 200);
+				assert.deepEqual(evalBody.query.sortBy, [
+					{ fieldName: "modTime", ascending: false },
+				]);
+				requestedMarker = evalBody.continuationMarker;
+			}
 			const streamResponses = streams[stream] ?? [];
 			const index = queryCallIndex[stream] ?? 0;
 			assert.ok(
@@ -235,7 +312,7 @@ function makeFakePage(
 				"continuationMarker" in priorJson
 					? (priorJson as { continuationMarker?: unknown }).continuationMarker
 					: undefined;
-			assert.equal(evalBody?.continuationMarker, expectedMarker);
+			assert.equal(requestedMarker, expectedMarker);
 			queryCallIndex[stream] = index + 1;
 			onQuery?.();
 			if (
@@ -244,9 +321,17 @@ function makeFakePage(
 				"status" in response &&
 				"json" in response
 			) {
-				return Promise.resolve(response as { status: number; json: unknown });
+				const scripted = response as { status: number; json: unknown };
+				return Promise.resolve(
+					stream === "folders"
+						? { ...scripted, json: asZoneChanges(scripted.json) }
+						: scripted,
+				);
 			}
-			return Promise.resolve({ status: 200, json: response });
+			return Promise.resolve({
+				status: 200,
+				json: stream === "folders" ? asZoneChanges(response) : response,
+			});
 		}
 		return Promise.resolve({ status: 0, json: null });
 	};
@@ -1848,12 +1933,10 @@ test("iCloud sign-in keeps one Patchright tab and collection reuses the authenti
 			const hasSession = Boolean(
 				request.headers().cookie?.includes("icloud-fixture-session=live"),
 			);
-			const indexName = (
-				JSON.parse(request.postData() ?? "{}") as {
-					query?: { filterBy?: { fieldValue?: { value?: string } }[] };
-				}
-			).query?.filterBy?.[0]?.fieldValue?.value;
-			cloudKitQueries.push(`${indexName}:${hasSession ? "session" : "none"}`);
+			const isFolderFeed = request.url().includes("/changes/zone?");
+			cloudKitQueries.push(
+				`${isFolderFeed ? "folders" : "notes"}:${hasSession ? "session" : "none"}`,
+			);
 			return route.fulfill({
 				status: hasSession ? 200 : 401,
 				headers: {
@@ -1862,8 +1945,8 @@ test("iCloud sign-in keeps one Patchright tab and collection reuses the authenti
 				},
 				contentType: "application/json",
 				body: JSON.stringify(
-					indexName === "parentless"
-						? folderQueryResponse()
+					isFolderFeed
+						? asZoneChanges(folderQueryResponse())
 						: noteQueryResponse(),
 				),
 			});
@@ -1877,7 +1960,7 @@ test("iCloud sign-in keeps one Patchright tab and collection reuses the authenti
 		);
 		assert.deepEqual(
 			cloudKitQueries,
-			["parentless:session", "recents:session"],
+			["folders:session", "notes:session"],
 			"both CloudKit queries carry the session cookie set during sign-in",
 		);
 		assert.deepEqual(
@@ -2590,8 +2673,11 @@ test("collectAllStreams: a query that resolves after its timeout changes nothing
 		const evalBody = (arg as { evalBody?: { query?: unknown } } | undefined)
 			?.evalBody;
 		if (evalBody === undefined) return evaluate(fn as never, arg);
-		if (!JSON.stringify(evalBody.query).includes('"recents"')) {
-			return Promise.resolve({ status: 200, json: folderQueryResponse() });
+		if (evalBody.query === undefined) {
+			return Promise.resolve({
+				status: 200,
+				json: asZoneChanges(folderQueryResponse()),
+			});
 		}
 		notesQueries += 1;
 		if (notesQueries === 1) {
@@ -2898,4 +2984,428 @@ for (const fixture of [
 			assert.ok(repaired.protocolMessages.some((message) => message.type === "STATE" && message.stream === "notes"));
 		});
 	}
+}
+
+// ─── Folders inside folders, and deletions ───────────────────────────────
+
+/** As `validateRecord`, but keeps a deletion as the runtime does. The runtime
+ *  sends it as `op: "delete"` with the id only. */
+const acceptDeletions: typeof validateRecord = (stream, data) =>
+	isICloudNotesTombstone(stream, data)
+		? { ok: true, data }
+		: validateRecord(stream, data);
+
+const listedNote = (recordName: string, fields: Record<string, unknown> = {}) => ({
+	recordName,
+	recordType: "Note",
+	fields: readableEmptyNoteFields(fields),
+});
+const listedFolder = (recordName: string, title: string) => ({
+	recordName,
+	recordType: "Folder",
+	fields: { TitleEncrypted: { value: b64(title) } },
+});
+
+async function syncOnce(
+	folders: unknown[],
+	notes: unknown[],
+	state: Record<string, unknown> = {},
+	options: {
+		onLookup?: (ids: string[]) => { status: number; json: unknown };
+		sendsDeletes?: boolean;
+	} = {},
+) {
+	const harness = makeRecordingEmit(acceptDeletions);
+	const page = makeFakePage(
+		[
+			...folders.map((response) => ({ stream: "folders", response })),
+			...notes.map((response) => ({ stream: "notes", response })),
+		],
+		undefined,
+		options.onLookup === undefined ? {} : { onLookup: options.onLookup },
+	);
+	await collectAllStreams(
+		makeCtx(page, harness, ["folders", "notes"], state),
+		options.sendsDeletes === undefined
+			? {}
+			: { sendsDeletes: options.sendsDeletes },
+	);
+	assert.deepEqual(harness.skipped, []);
+	const nextState: Record<string, unknown> = {};
+	for (const message of harness.protocolMessages) {
+		if (message.type === "STATE") nextState[message.stream] = message.cursor;
+	}
+	return {
+		sent: harness.emitted.map(
+			({ stream, data }): Record<string, unknown> => ({ ...data, stream }),
+		),
+		deleted: harness.emitted
+			.filter(({ data }) => data.deleted === true)
+			.map(({ stream, data }) => `${stream}/${String(data.id)}`),
+		skips: harness.protocolMessages.filter(
+			(message) => message.type === "SKIP_RESULT",
+		),
+		state: nextState,
+	};
+}
+
+test("a note in a folder inside another folder arrives with that folder's name", async () => {
+	const run = await syncOnce(
+		[
+			{
+				records: [listedFolder("folder-clients", "Clients")],
+				continuationMarker: "feed-2",
+			},
+			// The feed filters by type after it cuts a page, so a page can be empty.
+			{ records: [], continuationMarker: "feed-3" },
+			{ records: [listedFolder("folder-work", "Work")] },
+		],
+		[
+			{
+				records: [
+					listedNote("note-nested", {
+						Folder: { value: { recordName: "folder-clients" } },
+					}),
+				],
+			},
+		],
+	);
+	const note = run.sent.find(({ stream }) => stream === "notes");
+	assert.equal(note?.id, "note-nested");
+	assert.equal(note?.folder_name, "Clients");
+	assert.deepEqual(run.skips, []);
+	assert.deepEqual(Object.keys(run.state).sort(), ["folders", "notes"]);
+});
+
+test("a note whose folder iCloud does not list arrives without a folder name", async () => {
+	const run = await syncOnce(
+		[{ records: [listedFolder("folder-work", "Work")] }],
+		[
+			{
+				records: [
+					listedNote("note-1", {
+						Folder: { value: { recordName: "folder-unlisted" } },
+					}),
+				],
+			},
+		],
+	);
+	const note = run.sent.find(({ stream }) => stream === "notes");
+	assert.equal(note?.folder_id, "folder-unlisted");
+	assert.equal(note?.folder_name, null);
+	assert.deepEqual(run.skips, []);
+	assert.ok(run.state.notes, "the notes position is saved");
+});
+
+for (const [name, row] of [
+	["marked deleted", listedNote("note-2", { Deleted: { value: 1 } })],
+	["a deletion marker without a type", { recordName: "note-2", deleted: true }],
+] as const) {
+	test(`a stored note that iCloud lists as ${name} is deleted once`, async () => {
+		const folders = [{ records: [listedFolder("folder-work", "Work")] }];
+		const first = await syncOnce(folders, [
+			{ records: [listedNote("note-1"), listedNote("note-2")] },
+		]);
+		const after = [{ records: [listedNote("note-1"), row] }];
+		const second = await syncOnce(folders, after, first.state);
+		assert.deepEqual(second.deleted, ["notes/note-2"]);
+		assert.equal(second.sent.length, 1);
+		const third = await syncOnce(folders, after, second.state);
+		assert.deepEqual(third.sent, [], "the deletion is not repeated");
+		const restored = await syncOnce(
+			folders,
+			[{ records: [listedNote("note-1"), listedNote("note-2")] }],
+			third.state,
+		);
+		assert.deepEqual(
+			restored.sent.map(({ id }) => id),
+			["note-2"],
+			"a restored note is sent again",
+		);
+	});
+}
+
+test("a note deleted before this version is deleted at the next sync", async () => {
+	// The earlier version dropped a deleted note's id from the saved position.
+	const run = await syncOnce(
+		[{ records: [] }],
+		[{ records: [listedNote("note-old", { Deleted: { value: 1 } })] }],
+		{ notes: { fingerprints: {} } },
+	);
+	assert.deepEqual(run.deleted, ["notes/note-old"]);
+});
+
+test("a stored note or folder that is no longer listed is deleted only when iCloud confirms it", async () => {
+	const first = await syncOnce(
+		[{ records: [listedFolder("folder-a", "A"), listedFolder("folder-b", "B")] }],
+		[
+			{
+				records: [
+					listedNote("note-kept"),
+					listedNote("note-gone"),
+					listedNote("note-marked"),
+					listedNote("note-unlisted"),
+				],
+			},
+		],
+	);
+	const folders = [{ records: [listedFolder("folder-a", "A")] }];
+	const notes = [{ records: [listedNote("note-kept")] }];
+	const asked: string[][] = [];
+	const answers: Record<string, unknown> = {
+		"folder-b": { recordName: "folder-b", deleted: true },
+		"note-gone": { recordName: "note-gone", serverErrorCode: "NOT_FOUND" },
+		"note-marked": listedNote("note-marked", { Deleted: { value: 1 } }),
+		"note-unlisted": listedNote("note-unlisted"),
+	};
+	const second = await syncOnce(folders, notes, first.state, {
+		onLookup: (ids) => {
+			asked.push(ids);
+			return { status: 200, json: { records: ids.map((id) => answers[id]) } };
+		},
+	});
+	assert.deepEqual(asked, [
+		["folder-b"],
+		["note-gone", "note-marked", "note-unlisted"],
+	]);
+	assert.deepEqual(second.deleted, [
+		"folders/folder-b",
+		"notes/note-gone",
+		"notes/note-marked",
+	]);
+	assert.equal(second.sent.length, 3, "nothing else is sent");
+
+	const failed = await syncOnce(folders, notes, first.state, {
+		onLookup: () => ({ status: 503, json: null }),
+	});
+	assert.deepEqual(failed.deleted, [], "no answer deletes nothing");
+	assert.ok(failed.state.notes, "and does not hold back the position");
+	const retried = await syncOnce(folders, notes, failed.state);
+	assert.deepEqual(retried.deleted.sort(), [
+		"folders/folder-b",
+		"notes/note-gone",
+		"notes/note-marked",
+		"notes/note-unlisted",
+	]);
+});
+
+for (const [name, savedBy] of [
+	["another Apple account", "67890"],
+	["an earlier version, which did not note the account", undefined],
+] as const) {
+	test(`nothing is deleted for being missing when the position was saved by ${name}`, async () => {
+		const first = await syncOnce(
+			[{ records: [listedFolder("folder-a", "A")] }],
+			[{ records: [listedNote("note-1"), listedNote("note-2")] }],
+		);
+		const saved = Object.fromEntries(
+			Object.entries(first.state).map(([stream, cursor]) => [
+				stream,
+				{ ...(cursor as object), dsid: savedBy },
+			]),
+		);
+		// CloudKit answers NOT_FOUND for the rows of any other account.
+		const notFound = {
+			onLookup: (ids: string[]) => ({
+				status: 200,
+				json: {
+					records: ids.map((recordName) => ({
+						recordName,
+						serverErrorCode: "NOT_FOUND",
+					})),
+				},
+			}),
+		};
+		const folders = [{ records: [listedFolder("folder-x", "X")] }];
+		const second = await syncOnce(
+			folders,
+			[{ records: [listedNote("note-3"), listedNote("note-4")] }],
+			saved,
+			notFound,
+		);
+		assert.deepEqual(second.deleted, []);
+		assert.equal(second.sent.length, 3, "this account's rows arrive");
+		const third = await syncOnce(
+			folders,
+			[{ records: [listedNote("note-3")] }],
+			second.state,
+			notFound,
+		);
+		assert.deepEqual(
+			third.deleted,
+			["notes/note-4"],
+			"only a row that this account listed before is deleted",
+		);
+	});
+}
+
+test("a partial notes listing deletes nothing that is only missing", async () => {
+	const lookups: string[][] = [];
+	const first = await syncOnce(
+		[{ records: [] }],
+		[{ records: [listedNote("note-1"), listedNote("note-2")] }],
+	);
+	const run = await syncOnce(
+		[{ records: [] }],
+		[
+			{ records: [listedNote("note-1")], continuationMarker: "page-2" },
+			{ status: 503, json: null },
+		],
+		first.state,
+		{
+			onLookup: (ids) => {
+				lookups.push(ids);
+				return {
+					status: 200,
+					json: {
+						records: ids.map((recordName) => ({
+							recordName,
+							serverErrorCode: "NOT_FOUND",
+						})),
+					},
+				};
+			},
+		},
+	);
+	assert.deepEqual(lookups, [], "a partial listing asks for no lookup");
+	assert.deepEqual(run.deleted, []);
+	assert.equal(run.state.notes, undefined);
+});
+
+for (const [name, notes] of [
+	[
+		"the next page fails",
+		(row: unknown) => [
+			{ records: [listedNote("note-1"), row], continuationMarker: "page-2" },
+			{ status: 503, json: null },
+		],
+	],
+	[
+		"another note cannot be read",
+		(row: unknown) => [
+			{ records: [listedNote("note-1"), row, listedNote("note-3", { TitleEncrypted: { value: "/w==" } })] },
+		],
+	],
+] as const) {
+	test(`a note deleted while ${name} is deleted later, and returns when it is restored`, async () => {
+		const folders = [{ records: [] }];
+		const both = [{ records: [listedNote("note-1"), listedNote("note-2")] }];
+		const gone = listedNote("note-2", { Deleted: { value: 1 } });
+		const stored = new Set<string>();
+		let state: Record<string, unknown> = {};
+		const sync = async (page: unknown[]) => {
+			const run = await syncOnce(folders, page, state);
+			for (const row of run.sent)
+				if (row.stream === "notes") {
+					if (row.deleted === true) stored.delete(String(row.id));
+					else stored.add(String(row.id));
+				}
+			// As DataConnect: a stream without a new position keeps the old one.
+			state = { ...state, ...run.state };
+		};
+		await sync(both);
+		await sync(notes(gone));
+		await sync(both);
+		assert.deepEqual([...stored].sort(), ["note-1", "note-2"], "restored");
+		await sync(notes(gone));
+		await sync([{ records: [listedNote("note-1"), gone] }]);
+		assert.deepEqual([...stored], ["note-1"], "deleted");
+		await sync(both);
+		assert.deepEqual([...stored].sort(), ["note-1", "note-2"], "returned");
+	});
+}
+
+test("a folder deleted while another cannot be read returns when it is restored", async () => {
+	const work = listedFolder("folder-work", "Work");
+	const gone = { ...work, fields: { ...work.fields, Deleted: { value: 1 } } };
+	const broken = { recordName: "folder-x", recordType: "Folder", fields: { TitleEncrypted: { value: "/w==" } } };
+	const first = await syncOnce([{ records: [work] }], [{ records: [] }]);
+	const second = await syncOnce(
+		[{ records: [gone, broken] }],
+		[{ records: [] }],
+		first.state,
+	);
+	assert.deepEqual(second.deleted, [], "no delete without a saved position");
+	assert.equal(second.state.folders, undefined);
+	const third = await syncOnce(
+		[{ records: [gone] }],
+		[{ records: [] }],
+		first.state,
+	);
+	assert.deepEqual(third.deleted, ["folders/folder-work"]);
+	const restored = await syncOnce(
+		[{ records: [work] }],
+		[{ records: [] }],
+		third.state,
+	);
+	assert.deepEqual(
+		restored.sent.map(({ id }) => id),
+		["folder-work"],
+	);
+});
+
+test("a deletion marker without a type deletes only a folder that was stored", async () => {
+	const first = await syncOnce(
+		[{ records: [listedFolder("folder-a", "A"), listedFolder("folder-b", "B")] }],
+		[{ records: [] }],
+	);
+	const run = await syncOnce(
+		[
+			{
+				records: [
+					listedFolder("folder-a", "A"),
+					{ recordName: "folder-b", deleted: true },
+					{ recordName: "note-9", deleted: true },
+				],
+			},
+		],
+		[{ records: [] }],
+		first.state,
+	);
+	assert.deepEqual(run.deleted, ["folders/folder-b"]);
+	assert.deepEqual(run.skips, []);
+	assert.ok(run.state.folders);
+});
+
+test("a host that cannot take deletions keeps the ids for later", async () => {
+	const folders = [{ records: [listedFolder("folder-work", "Work")] }];
+	const first = await syncOnce(folders, [
+		{ records: [listedNote("note-1"), listedNote("note-2"), listedNote("note-3")] },
+	]);
+	const after = [
+		{ records: [listedNote("note-1"), listedNote("note-2", { Deleted: { value: 1 } })] },
+	];
+	const phone = await syncOnce(folders, after, first.state, {
+		sendsDeletes: false,
+		onLookup: () => assert.fail("no lookup without deletions"),
+	});
+	assert.deepEqual(phone.sent, []);
+	assert.deepEqual(phone.state.notes, first.state.notes);
+	const desktop = await syncOnce(folders, after, phone.state);
+	assert.deepEqual(desktop.deleted, ["notes/note-2", "notes/note-3"]);
+});
+
+for (const [code, sourceReason] of [
+	["THROTTLED", "icloud_rate_limited"],
+	["TRY_AGAIN_LATER", "icloud_http_error"],
+	["ZONE_NOT_FOUND", "icloud_http_error"],
+] as const) {
+	test(`a folder feed that answers ${code} inside HTTP 200 is not an empty folder list`, async () => {
+		const run = await syncOnce(
+			[
+				{
+					zones: [
+						{ zoneID: { zoneName: "Notes" }, serverErrorCode: code, reason: "x" },
+					],
+				},
+			],
+			[{ records: [] }],
+			{ folders: { fingerprints: { "folder-work": "prior" } } },
+		);
+		assert.equal(run.state.folders, undefined);
+		assert.deepEqual(run.deleted, []);
+		const skip = run.skips.find(({ stream }) => stream === "folders");
+		assert.ok(skip);
+		assert.equal(diagnosticField(skip, "source_reason"), sourceReason);
+	});
 }

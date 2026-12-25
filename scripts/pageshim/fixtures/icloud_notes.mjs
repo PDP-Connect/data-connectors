@@ -32,11 +32,14 @@ export function resolveFixture(raw, request) {
 	if (url.hostname === "p00-ckdatabasews.icloud.com") {
 		if (!loggedIn) return json({ error: "unauthorized" }, 401);
 		const body = JSON.parse(typeof request?.postData === "function" ? request.postData() : request?.postData ?? "{}");
-		const index = body.query?.filterBy?.[0]?.fieldValue?.value;
-		return json({ records: index === "parentless" ? [{
-			recordName: "folder-1", recordType: "Folder",
-			fields: { TitleEncrypted: { value: Buffer.from("Work").toString("base64") } },
-		}] : notes });
+		if (url.pathname.endsWith("/changes/zone")) return json({ zones: [{
+			zoneID: body.zones[0].zoneID, moreComing: false, syncToken: "end-of-feed",
+			records: [{
+				recordName: "folder-1", recordType: "Folder",
+				fields: { TitleEncrypted: { value: Buffer.from("Work").toString("base64") } },
+			}],
+		}] });
+		return json({ records: notes });
 	}
 	return { status: 200, contentType: "text/html", body: "<!doctype html><html><body>Notes</body></html>" };
 }

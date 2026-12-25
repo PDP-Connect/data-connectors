@@ -4036,7 +4036,7 @@ test("icloud_notes: overlap outcomes and recovery survive the built collector ho
 			let noteCalls = 0;
 			const fixtures = { ...c.fixtures, resolve(url, request) {
 				const response = c.fixtures.resolve(url, request);
-				if (!url.includes("/records/query") || JSON.parse(request.postData).query.filterBy[0].fieldValue.value !== "recents") return response;
+				if (!url.includes("/records/query")) return response;
 				const rows = JSON.parse(response.body).records;
 				const overlap = structuredClone(rows[0]);
 				if (mode === "conflicting") overlap.fields.TitleEncrypted.value = Buffer.from("New revision").toString("base64");
@@ -4075,8 +4075,6 @@ test("icloud_notes: failed continuation preserves readable rows and never checkp
 	const fixtures = { ...c.fixtures, resolve(url, request) {
 		const response = c.fixtures.resolve(url, request);
 		if (!url.includes("/records/query")) return response;
-		const body = JSON.parse(request.postData);
-		if (body.query.filterBy[0].fieldValue.value !== "recents") return response;
 		noteCalls++;
 		return noteCalls === 1
 			? { ...response, body: JSON.stringify({ ...JSON.parse(response.body), continuationMarker: "next" }) }
@@ -4103,10 +4101,8 @@ test("icloud_notes: incomplete inventories retain recovery hints without checkpo
 		for (const resultStreaming of [false, true]) {
 			const fixtures = { ...c.fixtures, resolve(url, request) {
 				const response = c.fixtures.resolve(url, request);
-				if (!url.includes("/records/query")) return response;
-				const query = JSON.parse(request.postData);
-				if (query.query.filterBy[0].fieldValue.value !== "parentless") return response;
-				return { ...response, status, body: JSON.stringify(status === 200 ? { records: [{ recordType: "Folder" }] } : { error: "synthetic failure" }) };
+				if (!url.includes("/changes/zone")) return response;
+				return { ...response, status, body: JSON.stringify(status === 200 ? { zones: [{ records: [{ recordType: "Folder" }], moreComing: false }] } : { error: "synthetic failure" }) };
 			} };
 			const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes,
 				gotoDelayMs: 0, loginWaitMs: 1000, resultStreaming,
