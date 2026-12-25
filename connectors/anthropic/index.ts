@@ -1660,7 +1660,8 @@ export async function collectAnthropic({
 			exportRequestSaved &&
 				message.type === "SKIP_RESULT" &&
 				message.stream === CONVERSATIONS_STREAM &&
-				message.recovery_hint?.retryable === true
+				typeof message.recovery_hint === "object" &&
+				message.recovery_hint.retryable === true
 				? {
 						...message,
 						continuation: {
