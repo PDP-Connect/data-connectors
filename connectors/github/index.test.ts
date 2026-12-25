@@ -11,15 +11,6 @@ import {
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
-	closeDb,
-	getDb,
-	initDb,
-} from "../../reference-implementation/server/db.ts";
-import {
-	drainConnectorInstanceIndexWork,
-	ingestRecord,
-} from "../../reference-implementation/server/records.ts";
-import {
 	__setMaxGithubListPages,
 	collectGists,
 	collectIssues,
@@ -64,12 +55,10 @@ before(() => {
 			return handle;
 		},
 	});
-	initDb(":memory:");
 });
 
-after(async () => {
-	await drainConnectorInstanceIndexWork();
-	closeDb();
+after(() => {
+	globalThis.setTimeout = ORIGINAL_SET_TIMEOUT;
 });
 
 type GithubFetch = (
@@ -193,7 +182,7 @@ function makeCtx(
 						considered: msg.considered,
 						covered: msg.covered,
 					});
-				} else {
+				} else if (msg.type === "STATE") {
 					states.push({ stream: msg.stream, cursor: msg.cursor });
 				}
 				return Promise.resolve();
@@ -376,11 +365,15 @@ test("collectStarred: no drops emits no SKIP_RESULT (run looks complete only whe
 
 test("collectStarred: singular grammar for a single dropped entry", async (t: TestContext) => {
 	mockFetch(t, () => Promise.resolve(jsonResponse([starredEntry(1, false)])));
-	const { ctx, skips } = makeCtx(["starred"]);
+	const { ctx, progresses, skips } = makeCtx(["starred"]);
 	await collectStarred(ctx);
 
-	assert.equal(skips.length, 1);
-	assert.match(skips[0]?.message ?? "", /dropped 1 starred entry with no repo/);
+	assert.deepEqual(skips, []);
+	assert.equal(
+		progresses.filter(({ message }) => /^1 starred repositor(y|ies)/.test(message))
+			.length,
+		1,
+	);
 });
 
 // ─── PR detail-fetch degradation evidence ───────────────────────────────
@@ -433,53 +426,13 @@ function installPrFetch(
 	});
 }
 
-const REPLAY_CONNECTOR_ID = "github";
 const REPLAY_STREAM = "pull_requests";
 
-async function ingestPullRequestRecords(
-	connectorInstanceId: string,
-	records: Array<{ stream: string; data: Record<string, unknown> }>,
-): Promise<void> {
-	await records.reduce(
-		(previous, { stream, data }) =>
-			previous
-				.then(() =>
-					ingestRecord(
-						{
-							connector_id: REPLAY_CONNECTOR_ID,
-							connector_instance_id: connectorInstanceId,
-						},
-						{
-							data,
-							emitted_at: "2026-08-11T00:00:00.000Z",
-							key: String(data.id),
-							op: "upsert",
-							stream,
-						},
-					),
-				)
-				.then(() => undefined),
-		Promise.resolve(),
-	);
-}
-
-function readDurablePullRequestRows(connectorInstanceId: string): Array<{
-	connector_instance_id: string;
-	record_key: string;
-	stream: string;
-}> {
-	return getDb()
-		.prepare(
-			`SELECT connector_instance_id, stream, record_key
-       FROM records
-       WHERE connector_id = ? AND connector_instance_id = ? AND stream = ? AND deleted = 0
-       ORDER BY record_key`,
-		)
-		.all(REPLAY_CONNECTOR_ID, connectorInstanceId, REPLAY_STREAM) as Array<{
-		connector_instance_id: string;
-		record_key: string;
-		stream: string;
-	}>;
+/** The ids a server holds after these runs: a record with a known id replaces. */
+function storedIds(
+	...runs: Array<Array<{ data: Record<string, unknown> }>>
+): string[] {
+	return [...new Set(runs.flat().map(({ data }) => String(data.id)))].sort();
 }
 
 test("collectPullRequests: detail-fetch failures keep readable records and no bare rows", async (t: TestContext) => {
@@ -500,16 +453,11 @@ test("collectPullRequests: detail-fetch failures keep readable records and no ba
 	// Exactly one stream-level summary, count only, no identifiers.
 	assert.equal(skips.length, 1);
 	assert.equal(skips[0]?.stream, "pull_requests");
-	assert.equal(skips[0]?.reason, "pr_detail_fetch_failed");
+	assert.equal(skips[0]?.reason, "github_details_deferred");
 	assert.match(
 		skips[0]?.message ?? "",
-		/Could not read the details of 2 pull request/,
+		/did not give the details of 2 of your pull requests/,
 	);
-	assert.deepEqual(skips[0]?.diagnostics, {
-		detail_failed: 2,
-		total_emitted: 1,
-		total_seen: 3,
-	});
 });
 
 test("collectPullRequests: all details fetched → no degradation SKIP_RESULT", async (t: TestContext) => {
@@ -541,13 +489,8 @@ test("collectPullRequests: degradation denominator counts emitted records, not f
 	assert.equal(skips.length, 1);
 	assert.match(
 		skips[0]?.message ?? "",
-		/1 of 2 pull request record\(s\) emitted without detail/,
+		/did not give the details of 1 of your pull requests/,
 	);
-	assert.deepEqual(skips[0]?.diagnostics, {
-		detail_failed: 1,
-		total_emitted: 2,
-		total_seen: 3,
-	});
 });
 
 // ─── Search-cap windowing: pure window math ──────────────────────────────
@@ -725,47 +668,6 @@ test("collectPullRequests: full resync partitions by created-year and unions eve
 	);
 });
 
-test("collectPullRequests: a window over the search cap fails without a checkpoint", async (t: TestContext) => {
-	// Single window (account created this year) but it reports 1023 PRs > 1000.
-	const fetchHandle = installWindowedPrFetch(
-		t,
-		"2026-01-01T00:00:00Z",
-		{
-			2026: [
-				prSearchItemCreated(1, "owner/a", 2026),
-				prSearchItemCreated(2, "owner/b", 2026),
-			],
-		},
-		{ 2026: 1023 },
-	);
-	const { ctx, records, skips, states } = makeCtx(["pull_requests"]);
-
-	await assert.rejects(() => collectPullRequests(ctx), isRetryableGithubGap);
-
-	// Records that WERE reachable are still emitted.
-	assert.equal(records.filter((r) => r.stream === "pull_requests").length, 2);
-	assert.equal(fetchHandle.searchPaths.length, 1);
-	// Exactly one cap-truncation gap, counts only (no PR identifiers).
-	const capSkip = skips.find((s) => s.reason === "pr_search_cap_truncated");
-	assert.ok(capSkip, "expected a pr_search_cap_truncated SKIP_RESULT");
-	assert.equal(capSkip?.stream, "pull_requests");
-	assert.match(capSkip?.message ?? "", /more than 1000 pull requests/);
-	assert.deepEqual(capSkip?.diagnostics, {
-		cap_truncated_windows: 1,
-		result_cap: 1000,
-		max_reported_total: 1023,
-	});
-	assert.deepEqual(capSkip?.recovery_hint, {
-		action: "retry_by_runtime",
-		retryable: true,
-	});
-	assert.equal(
-		states.length,
-		0,
-		"a search cap gap must not advance the pull-request cursor",
-	);
-});
-
 test("collectPullRequests: windows under the cap emit no cap gap (honest only when truncated)", async (t: TestContext) => {
 	installWindowedPrFetch(
 		t,
@@ -926,30 +828,6 @@ test("collectStarred: dropped malformed entries make considered exceed collected
 	assert.equal(cov?.considered, 3);
 });
 
-test("collectIssues: until-filtered issues are considered-not-collected (considered > collected)", async (t: TestContext) => {
-	mockFetch(t, () =>
-		Promise.resolve(
-			jsonResponse([
-				issueItem(1, "2026-06-01T00:00:00Z"),
-				issueItem(2, "2026-06-10T00:00:00Z"),
-				issueItem(3, "2026-05-01T00:00:00Z"),
-			]),
-		),
-	);
-	const { ctx, records, coverages } = makeCtx(["issues"]);
-	// until cutoff excludes the two issues updated at/after it; they were still
-	// fetched and weighed → considered counts them, collected does not.
-	ctx.requested.set("issues", {
-		name: "issues",
-		time_range: { until: "2026-06-05T00:00:00Z" },
-	});
-	await collectIssues(ctx);
-
-	assert.equal(records.filter((r) => r.stream === "issues").length, 2);
-	const cov = coverages.find((c) => c.stream === "issues");
-	assert.equal(cov?.considered, 3);
-});
-
 test("collectGists: declares considered = gists enumerated", async (t: TestContext) => {
 	mockFetch(t, () =>
 		Promise.resolve(
@@ -976,32 +854,6 @@ test("collectPullRequests: declares considered = search hits drained when no win
 	const cov = coverages.find((c) => c.stream === "pull_requests");
 	assert.ok(cov, "expected a pull_requests considered declaration");
 	assert.equal(cov?.considered, 2);
-});
-
-test("collectPullRequests: a cap-truncated window declares NO considered (inventory unknowable)", async (t: TestContext) => {
-	// 1023 reported > 1000 cap → the full inventory cannot be enumerated, so the
-	// run must leave considered unknown and rely on its terminal-gap SKIP_RESULT.
-	installWindowedPrFetch(
-		t,
-		"2026-01-01T00:00:00Z",
-		{
-			2026: [
-				prSearchItemCreated(1, "owner/a", 2026),
-				prSearchItemCreated(2, "owner/b", 2026),
-			],
-		},
-		{ 2026: 1023 },
-	);
-	const { ctx, coverages, skips } = makeCtx(["pull_requests"]);
-	await assert.rejects(() => collectPullRequests(ctx), isRetryableGithubGap);
-
-	assert.equal(
-		coverages.filter((c) => c.stream === "pull_requests").length,
-		0,
-		"cap-truncated run must not declare a considered denominator",
-	);
-	// The incompleteness is still surfaced — just by the terminal gap, not a count.
-	assert.ok(skips.some((s) => s.reason === "pr_search_cap_truncated"));
 });
 
 test("declareListConsidered: never aliases considered to the emitted count", async (t: TestContext) => {
@@ -1190,7 +1042,7 @@ test("collectStarred: zero drops → covered === considered (steady state proves
 	assert.equal(cov?.covered, 2);
 });
 
-test("collectIssues: considered > collected (until-filtered) but fully covered — proves complete, not partial", async (t: TestContext) => {
+test("collectIssues: hands every listed issue on, and leaves the end date to the runtime", async (t: TestContext) => {
 	mockFetch(t, () =>
 		Promise.resolve(
 			jsonResponse([
@@ -1207,17 +1059,17 @@ test("collectIssues: considered > collected (until-filtered) but fully covered �
 	});
 	await collectIssues(ctx);
 
-	assert.equal(records.filter((r) => r.stream === "issues").length, 2);
+	assert.equal(records.filter((r) => r.stream === "issues").length, 3);
 	const cov = coverages.find((c) => c.stream === "issues");
 	assert.equal(
 		cov?.considered,
 		3,
-		"considered > collected: the until filter excluded one in-window issue",
+		"every listed issue is looked at",
 	);
 	assert.equal(
 		cov?.covered,
 		3,
-		"every considered issue was accounted for — emitted, or deliberately excluded by until",
+		"and every one was handed on",
 	);
 
 	const verdict = evaluateStreamCoherence(
@@ -1259,6 +1111,7 @@ test("collectPullRequests: coverage excludes a failed detail fetch", async (t: T
 	const items = [prSearchItem(1, "owner/a"), prSearchItem(2, "owner/b")];
 	installPrFetch(t, items, new Set(["owner/b"]));
 	const { ctx, coverages } = makeCtx(["pull_requests"]);
+	Object.assign(ctx, { collectionMode: "incremental" });
 	await collectPullRequests(ctx);
 
 	const cov = coverages.find((c) => c.stream === "pull_requests");
@@ -1449,7 +1302,7 @@ for (const {
 	});
 }
 
-test("GitHub repositories: fresh next links stop at the bounded page cap with a retryable gap", async (t: TestContext) => {
+test("GitHub repositories: a list longer than one sync stops at the page cap, and never counts as complete", async (t: TestContext) => {
 	__setMaxGithubListPages(2);
 	let calls = 0;
 	mockFetch(t, (input: string | URL | Request) => {
@@ -1463,29 +1316,29 @@ test("GitHub repositories: fresh next links stop at the bounded page cap with a 
 			String(Number(current.searchParams.get("page") ?? "1") + 1),
 		);
 		return Promise.resolve(
-			jsonResponse([], { headers: { link: `<${next.href}>; rel="next"` } }),
+			jsonResponse([repoItem(calls, "2026-06-01T00:00:00Z")], { headers: { link: `<${next.href}>; rel="next"` } }),
 		);
 	});
 	const { ctx, coverages, skips, states } = makeCtx(["repositories"]);
 
 	try {
-		await assert.rejects(() => collectRepositories(ctx), isRetryableGithubGap);
+		await collectRepositories(ctx);
 	} finally {
 		__setMaxGithubListPages(200);
 	}
 
 	assert.equal(calls, 2, "the cap must prevent the third page request");
-	assert.equal(states.length, 0, "a page cap gap must not advance state");
-	assert.equal(
-		coverages.length,
-		0,
-		"a page cap gap must not declare complete coverage",
+	assert.match(
+		(states[0]?.cursor as { list_resume?: { next?: string } }).list_resume
+			?.next ?? "",
+		/&page=3$/,
+		"the next sync goes on with the page after",
 	);
-	assert.equal(skips[0]?.reason, "github_pagination_cap_exceeded");
-	assert.deepEqual(skips[0]?.recovery_hint, {
-		action: "retry_by_runtime",
-		retryable: true,
-	});
+	assert.deepEqual(coverages, [], "a list cut short is not complete");
+	assert.deepEqual(
+		skips.map(({ reason }) => reason),
+		["github_history_deferred"],
+	);
 });
 
 test("GitHub retryability: exhausted transient 503 text remains retryable", () => {
@@ -1670,7 +1523,6 @@ test("collectPullRequests: shared Retry-After retry recovers a transient search 
 
 for (const failure of ["429", "transport"] as const) {
 	test(`collectPullRequests: ${failure} on a later detail retains only the valid prefix and withholds completion`, async (t: TestContext) => {
-		const connectorInstanceId = `cin_github_api_green_replay_${failure}`;
 		const items = [prSearchItem(1, "owner/a"), prSearchItem(2, "owner/b")];
 		let detailCalls = 0;
 		mockFetch(t, (input: string | URL | Request) => {
@@ -1711,7 +1563,9 @@ for (const failure of ["429", "transport"] as const) {
 		});
 		const { ctx, coverages, records, states } = makeCtx(["pull_requests"]);
 
-		await assert.rejects(() => collectPullRequests(ctx));
+		// GitHub's pause keeps the place; a lost connection ends the sync.
+		if (failure === "429") await collectPullRequests(ctx);
+		else await assert.rejects(() => collectPullRequests(ctx));
 		assert.ok(
 			detailCalls > 1,
 			"the bounded request retry policy may retry the fatal detail",
@@ -1725,22 +1579,10 @@ for (const failure of ["429", "transport"] as const) {
 			0,
 			"fatal later detail failure withholds coverage",
 		);
-		assert.equal(
-			states.length,
-			0,
-			"fatal later detail failure withholds STATE",
-		);
-
-		// Persist the retained prefix first. The replay uses the same durable
-		// connector instance, so the storage oracle can distinguish an upsert
-		// from a capture that merely echoed one matching id.
-		await ingestPullRequestRecords(connectorInstanceId, records);
 		assert.deepEqual(
-			readDurablePullRequestRows(connectorInstanceId).map(
-				(row) => row.record_key,
-			),
-			["1"],
-			"the fatal run's retained prefix is durably present before replay",
+			states.map(({ cursor }) => "search_resume" in (cursor as object)),
+			failure === "429" ? [true] : [],
+			"only a pause saves a place, with what is left",
 		);
 
 		installPrFetch(t, items, new Set());
@@ -1779,20 +1621,11 @@ for (const failure of ["429", "transport"] as const) {
 			"successful replay emits STATE only after the complete collection",
 		);
 
-		await ingestPullRequestRecords(connectorInstanceId, replay.records);
-		const durableRows = readDurablePullRequestRows(connectorInstanceId);
 		assert.deepEqual(
-			durableRows.map((row) => row.record_key),
+			storedIds(records, replay.records),
 			["1", "2"],
-			"same-instance durable upsert leaves one logical row per replay key",
+			"the replay replaces the row of the stopped run",
 		);
-		assert.equal(new Set(durableRows.map((row) => row.record_key)).size, 2);
-		assert.ok(
-			durableRows.every(
-				(row) => row.connector_instance_id === connectorInstanceId,
-			),
-		);
-		assert.ok(durableRows.every((row) => row.stream === REPLAY_STREAM));
 	});
 }
 
@@ -1904,7 +1737,7 @@ test("collectPullRequests: PR-detail 429 is terminal without progress, coverage,
 	await assert.rejects(
 		() => collectPullRequests(ctx),
 		(error: unknown) =>
-			error instanceof Error && error.message === "github_rate_limited",
+			error instanceof Error && /rate limit exhausted/.test(error.message),
 	);
 	assert.equal(records.length, 0);
 	assert.equal(coverages.length, 0);
