@@ -9,6 +9,7 @@ import type {
 	DMConversation,
 	DMOut,
 	DMShape,
+	NoteTweetShape,
 	TweetOut,
 	TweetShape,
 } from "./types.ts";
@@ -59,6 +60,11 @@ function unwrapObject<T>(raw: unknown, key: string): T | null {
 		: null;
 }
 
+/** The text X archived for a post, which writes `&`, `<` and `>` as codes. */
+export function archivedText(t: TweetShape | null): string | null {
+	return t?.full_text ?? t?.text ?? null;
+}
+
 /**
  * Build a single `tweets`-stream record from an unwrapped TweetShape.
  * Returns null when the row or its creation timestamp is unreadable.
@@ -70,7 +76,11 @@ export function buildTweetRecord(t: TweetShape | null): TweetOut | null {
 	}
 	return {
 		id: t.id_str || t.id || null,
-		text: t.full_text ?? t.text ?? null,
+		text:
+			archivedText(t)
+				?.replaceAll("&lt;", "<")
+				.replaceAll("&gt;", ">")
+				.replaceAll("&amp;", "&") ?? null,
 		created_at: createdAt,
 		favorite_count: toIntOrNull(t.favorite_count),
 		retweet_count: toIntOrNull(t.retweet_count),
@@ -84,6 +94,117 @@ export function buildTweetRecord(t: TweetShape | null): TweetOut | null {
 				: 0,
 		url_count: Array.isArray(t.entities?.urls) ? t.entities.urls.length : 0,
 	};
+}
+
+// ─── Long posts ────────────────────────────────────────────────────────
+
+// The end of a cut post: an ellipsis, then any links X added after it.
+const CUT_POST_RE = /^([\s\S]*\S)\s*…(?:\s+https?:\/\/\S+)*\s*$/;
+// X cuts at 280 characters and counts some, such as Chinese ones, as two. A
+// shorter text that ends in an ellipsis was written that way.
+const MIN_CUT_LENGTH = 100;
+const REPLY_NAMES_RE = /^(?:@\w+ )+/;
+const SHORT_LINK_RE = /https?:\/\/t\.co\/[A-Za-z0-9]+/g;
+
+/** Replace each short link by its target; the two files shorten separately. */
+function expandLinks(
+	text: string,
+	links: readonly (readonly [unknown, unknown])[],
+): string {
+	const targets = new Map(links);
+	return text.replace(SHORT_LINK_RE, (link) => {
+		const target = targets.get(link);
+		return typeof target === "string" ? target : link;
+	});
+}
+
+interface LongText {
+	/** The full text as archived. */
+	readonly text: string;
+	/** The same text with its links expanded, for comparison. */
+	readonly comparable: string;
+	readonly tweetIds: Set<string>;
+}
+
+/**
+ * Finds the post each long text belongs to. The archive cuts a long post in
+ * `tweets.js` and keeps its full text in `note-tweet.js` with no shared id, so
+ * a pair counts only when both were made in the same second, the cut text
+ * opens the full one, and neither fits anything else.
+ */
+export class LongTextMatcher {
+	readonly #bySecond = new Map<string, LongText[]>();
+	readonly #matches = new Map<string, { names: string; long: LongText }[]>();
+
+	addNote(raw: unknown): void {
+		const note = unwrapObject<NoteTweetShape>(raw, "noteTweet");
+		const second = toIsoOrNull(note?.createdAt)?.slice(0, 19);
+		const text = note?.core?.text;
+		if (!second || typeof text !== "string" || !text) {
+			return;
+		}
+		const urls = Array.isArray(note.core?.urls) ? note.core.urls : [];
+		const sameSecond = this.#bySecond.get(second) ?? [];
+		if (sameSecond.some((long) => long.text === text)) {
+			return;
+		}
+		sameSecond.push({
+			text,
+			comparable: expandLinks(
+				text,
+				urls.map((url) => [url?.shortUrl, url?.expandedUrl]),
+			),
+			tweetIds: new Set(),
+		});
+		this.#bySecond.set(second, sameSecond);
+	}
+
+	addTweet(tweet: TweetShape | null): void {
+		const record = buildTweetRecord(tweet);
+		const cut = CUT_POST_RE.exec(record?.text ?? "")?.[1];
+		if (!record?.id || !cut || cut.startsWith("RT @")) {
+			return;
+		}
+		// The full text of a reply leaves out the names it answers.
+		const names = record.in_reply_to_status_id
+			? (REPLY_NAMES_RE.exec(cut)?.[0] ?? "")
+			: "";
+		const body = cut.slice(names.length);
+		if (body.length < MIN_CUT_LENGTH) {
+			return;
+		}
+		const urls = (
+			Array.isArray(tweet?.entities?.urls) ? tweet.entities.urls : []
+		) as ({ expanded_url?: unknown; url?: unknown } | null)[];
+		const opening = expandLinks(
+			body,
+			urls.map((url) => [url?.url, url?.expanded_url]),
+		);
+		const second = record.created_at.slice(0, 19);
+		const fits = (this.#bySecond.get(second) ?? []).filter(
+			(long) =>
+				long.comparable.length > opening.length &&
+				long.comparable.startsWith(opening),
+		);
+		for (const long of fits) {
+			long.tweetIds.add(record.id);
+		}
+		this.#matches.set(
+			record.id,
+			fits.map((long) => ({ names, long })),
+		);
+	}
+
+	/** Full text by post id, for the certain pairs only. */
+	fullTexts(): Map<string, string> {
+		const texts = new Map<string, string>();
+		for (const [id, [match, ...others]] of this.#matches) {
+			if (match && others.length === 0 && match.long.tweetIds.size === 1) {
+				texts.set(id, match.names + match.long.text);
+			}
+		}
+		return texts;
+	}
 }
 
 // ─── DM unwrapping + record building ───────────────────────────────────

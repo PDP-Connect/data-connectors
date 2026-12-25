@@ -2402,7 +2402,8 @@ test("round 6: a provider-dated tombstone crosses the stable since gate", async 
 	);
 	assert.deepEqual(
 		deletes(next).map(({ key, data }) => [key, data]),
-		[[H, { id: H }]],
+		// The date is what the server's time limit reads.
+		[[H, { id: H, date: "2026-04-10" }]],
 	);
 	assert.equal(txnCursor(next).server_knowledge, 50);
 });
