@@ -35,7 +35,6 @@ const shown = (
 ): object[] => new RequestedStreamsOnly(asked, parents).shown(message);
 
 for (const message of [
-	{ type: "STATE", stream: "messages", cursor: {} },
 	{ type: "PROGRESS", stream: "messages", message: "Reading" },
 	{ type: "PROGRESS", message: "Reading" },
 	{ type: "SKIP_RESULT", reason: "x" },
@@ -186,10 +185,94 @@ test("a second report for one list and place is a notice when something is missi
 	assert.equal(notice?.type, "SKIP_RESULT");
 });
 
+test("the place of a list whose parent was not asked for waits for the end", () => {
+	const place = { type: "STATE", stream: "messages", cursor: { at: 2 } };
+	const done = { type: "DONE", status: "succeeded" };
+	const after = (asked: string[], ...sent: { type: string }[]) => {
+		const view = new RequestedStreamsOnly(asked, PARENTS);
+		return sent.flatMap((message) => view.shown(message));
+	};
+	const older = { ...place, cursor: { at: 1 } };
+	assert.deepEqual(after(["messages"], older, place, done), [place, done]);
+	assert.deepEqual(after(["messages", "chats"], older, place, done), [
+		older,
+		place,
+		done,
+	]);
+	for (const missing of [
+		{ ...NOTICE, stream: "chats" },
+		{ ...NOTICE, stream: "messages" },
+		GAP,
+		{ ...report("messages", "chats"), considered: 5, covered: 3 },
+	])
+		for (const sent of [
+			[missing, place],
+			[place, missing],
+		])
+			assert.ok(!after(["messages"], ...sent, done).includes(place));
+});
+
 test("a failed list is reported for the lists it touches", () => {
 	const only = new RequestedStreamsOnly(["messages", "contacts"], PARENTS);
 	assert.deepEqual(only.touchedBy("messages"), ["messages"]);
 	assert.deepEqual(only.touchedBy("chats"), ["messages"]);
 	assert.deepEqual(only.touchedBy("attachments"), []);
 	assert.deepEqual(only.touchedBy("calls"), ["messages", "contacts"]);
+});
+
+test("the collector on the computer gets every place at once, as sent", () => {
+	const chats = { type: "STATE", stream: "chats", cursor: {} };
+	const messages = { ...chats, stream: "messages" };
+	const seen = (isServer: boolean) => {
+		const view = new RequestedStreamsOnly(["messages"], PARENTS, isServer);
+		return [chats, messages].map((place) => view.shown(place));
+	};
+	assert.deepEqual(seen(true), [[], []]);
+	assert.deepEqual(seen(false), [[chats], [messages]]);
+});
+
+test("a place still goes out beside a notice that does not hold it, and only once", () => {
+	const place = { type: "STATE", stream: "messages", cursor: {} };
+	const mine = { ...NOTICE, stream: "messages" };
+	for (const kind of [
+		{ continuation: { boundary: "page" } },
+		{ reason: "page_limit_deferred" },
+		{ reason: "shape_check_unmodeled_value" },
+	]) {
+		const view = new RequestedStreamsOnly(["messages"], PARENTS);
+		view.shown({ ...mine, ...kind });
+		view.shown(place);
+		assert.deepEqual(view.heldPlaces(), [place]);
+		assert.deepEqual(view.heldPlaces(), []);
+	}
+});
+
+test("counts speak without keys", () => {
+	const counts = (considered: number, covered: number) => ({
+		...report("chats", "chats"),
+		required_keys: [],
+		hydrated_keys: [],
+		gap_keys: [],
+		considered,
+		covered,
+	});
+	// No manifest names a parent here, so the asked list may be whole.
+	assert.deepEqual(
+		shown(counts(5, 3), ["messages"], {}).map(
+			(one) => (one as { type: string }).type,
+		),
+		["PROGRESS"],
+	);
+	const view = new RequestedStreamsOnly(["chats"], PARENTS);
+	view.shown(counts(5, 5));
+	assert.deepEqual(
+		view.shown(counts(5, 3)).map((one) => one.type),
+		["SKIP_RESULT"],
+	);
+	const [more] = shown(
+		{ ...counts(3, 5), state_stream: "other" },
+		["chats"],
+		{},
+	);
+	assert.equal((more as { covered: number }).covered, 3);
 });

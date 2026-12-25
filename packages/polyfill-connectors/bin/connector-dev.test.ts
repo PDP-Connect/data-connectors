@@ -340,7 +340,7 @@ test("connector-dev CLI: prints and persists sanitized SKIP_RESULT diagnostics w
 				),
 			),
 			{
-				stream: "notes",
+				stream: "items",
 				reason: "icloud_omitted_rows",
 				diagnostics: {
 					omitted_rows: 1,
@@ -374,7 +374,7 @@ test("connector-dev CLI: prints and persists sanitized SKIP_RESULT diagnostics w
 		const summary = JSON.parse(readFileSync(summaryPath, "utf8")) as RunSummary;
 		assert.deepEqual(summary.skip_results, [
 			{
-				stream: "notes",
+				stream: "items",
 				reason: "icloud_omitted_rows",
 				diagnostics: {
 					omitted_rows: 1,

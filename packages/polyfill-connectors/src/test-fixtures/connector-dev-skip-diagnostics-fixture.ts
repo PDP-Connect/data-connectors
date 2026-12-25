@@ -15,7 +15,7 @@ runConnector({
 	async collect({ emit }) {
 		await emit({
 			type: "SKIP_RESULT",
-			stream: "notes",
+			stream: "items",
 			reason: "icloud_omitted_rows",
 			message: "one row withheld",
 			diagnostics: {

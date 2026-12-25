@@ -253,6 +253,7 @@ export async function runOnce(
 			streamFailed && itemNotRead ? "stream_collection_failed" : ownCode;
 		done = { status: "failed", threw: true, ...(code ? { code } : {}) };
 	}
+	messages.push(...requestedOnly.heldPlaces<EmittedMessage>().map(saved));
 	return {
 		messages,
 		done,

@@ -11,6 +11,7 @@
  */
 
 import { noteReportFault } from "./report-faults.ts";
+import { isCollectionSkip } from "./stream-coverage.ts";
 
 type Message = { readonly type: string };
 type Fields = Record<string, unknown>;
@@ -48,28 +49,32 @@ function countsOf(report: Fields): { considered: number; covered: number } {
 	};
 }
 
-/** Says that items are missing, and keeps the place, so that they come again. */
-const shortNotice = (stream: string, message: string): object => ({
-	type: "SKIP_RESULT",
-	stream,
-	reason: "some_items_not_read",
-	message,
-	recovery_hint: { action: "retry_by_runtime", retryable: true },
-});
-
 export class RequestedStreamsOnly {
 	private readonly requested: ReadonlySet<string>;
 	private readonly parents: Readonly<Record<string, readonly string[]>>;
 	private readonly reported = new Set<string>();
 	private readonly told = new Set<string>();
+	/** Asked lists of which something was not read. */
+	private readonly short = new Set<string>();
+	/** See `heldPlaces`. */
+	private readonly places = new Map<string, Message>();
 
-	/** `parents`: the lists that each list hangs on, as the manifest says. */
+	private readonly isServer: boolean;
+
+	/**
+	 * `parents`: the lists that each list hangs on, as the manifest says.
+	 * `isServer`: false for the collector on the person's computer. It does not
+	 * end at the place of a list that was not asked for, and it saves a place
+	 * beside a notice. So there every place goes out as sent.
+	 */
 	constructor(
 		requested: Iterable<string>,
 		parents: Readonly<Record<string, readonly string[]>> = {},
+		isServer = true,
 	) {
 		this.requested = new Set(requested);
 		this.parents = parents;
+		this.isServer = isServer;
 	}
 
 	/**
@@ -88,17 +93,59 @@ export class RequestedStreamsOnly {
 	shown<T extends Message>(sent: T): T[] {
 		const message = sent as unknown as Fields;
 		const { stream, type } = message;
+		if (type === "DONE") return [...this.heldPlaces<T>(), sent];
 		if (typeof stream !== "string") return [sent];
 		if (type === "DETAIL_COVERAGE")
 			return this.report(sent, message, stream) as unknown as T[];
-		if (this.requested.has(stream)) return [sent];
+		if (this.requested.has(stream)) {
+			if (
+				type === "SKIP_RESULT" &&
+				isCollectionSkip({ ...message, type }) &&
+				!message.continuation &&
+				!String(message.reason).endsWith("_deferred")
+			)
+				this.short.add(stream);
+			const isAlone = this.parents[stream]?.some(
+				(parent) => !this.requested.has(parent),
+			);
+			if (type !== "STATE" || !isAlone || !this.isServer) return [sent];
+			this.places.set(stream, sent);
+			return [];
+		}
 		const { stream: _unasked, ...rest } = message;
 		// A connector may name any list in a line for the person.
 		if (SPEAKS.has(sent.type)) return [rest as unknown as T];
 		const isNotice = type === "SKIP_RESULT" || type === "DETAIL_GAP";
 		if (!(isNotice || ONLY_ITS_OWN.has(sent.type))) return [sent];
+		if (type === "STATE" && !this.isServer) return [sent];
 		noteReportFault(`${sent.type} about ${stream}, not asked for`);
 		return (isNotice ? this.notice(message, stream) : []) as unknown as T[];
+	}
+
+	/**
+	 * The places of asked lists that hang on one that was not asked for. The
+	 * server holds the place of the parent when the list is short, and here there
+	 * is none. So such a place waits for the end of the sync, and goes out only
+	 * when nothing was missing.
+	 */
+	heldPlaces<T extends Message>(): T[] {
+		const places = [...this.places]
+			.filter(([stream]) => !this.short.has(stream))
+			.map(([, place]) => place);
+		this.places.clear();
+		return places as T[];
+	}
+
+	/** Says that items are missing, and keeps the place, so that they come again. */
+	private shortNotice(stream: string, message: string): object {
+		this.short.add(stream);
+		return {
+			type: "SKIP_RESULT",
+			stream,
+			reason: "some_items_not_read",
+			message,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		};
 	}
 
 	private report(sent: Message, message: Fields, stream: string): object[] {
@@ -113,7 +160,7 @@ export class RequestedStreamsOnly {
 			// Nobody asked for these items, but what hangs on them is missing too.
 			const touched = this.touchedBy(stream);
 			if (isLost && touched.every((one) => this.hangsOn(one, stream)))
-				return touched.map((one) => shortNotice(one, line));
+				return touched.map((one) => this.shortNotice(one, line));
 			return isShort && touched.length > 0
 				? [{ type: "PROGRESS", message: line }]
 				: [];
@@ -124,7 +171,7 @@ export class RequestedStreamsOnly {
 			noteReportFault(`DETAIL_COVERAGE of ${stream} under ${parent}`);
 		// The server takes the counts of such a list only under its parent.
 		if (!isParentAsked && this.parents[stream]) {
-			if (isLost) return [shortNotice(stream, line)];
+			if (isLost) return [this.shortNotice(stream, line)];
 			return isShort ? [{ type: "PROGRESS", stream, message: line }] : [];
 		}
 		const report = isParentAsked
@@ -146,7 +193,7 @@ export class RequestedStreamsOnly {
 		}
 		// The server takes one report for each list and place, and has it already.
 		noteReportFault(`DETAIL_COVERAGE of ${stream} twice`);
-		return isShort ? [shortNotice(stream, line)] : [];
+		return isShort ? [this.shortNotice(stream, line)] : [];
 	}
 
 	/** The same notice for each asked list that the fault touches. */
@@ -179,7 +226,9 @@ export class RequestedStreamsOnly {
 			if (this.told.has(key)) return [];
 			this.told.add(key);
 		}
-		return this.touchedBy(unasked).map((stream) => ({
+		const touched = this.touchedBy(unasked);
+		for (const stream of touched) this.short.add(stream);
+		return touched.map((stream) => ({
 			...notice,
 			stream,
 			// The phone moves the place on beside a reason with this ending. But the

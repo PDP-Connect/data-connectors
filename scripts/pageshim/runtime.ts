@@ -1083,7 +1083,10 @@ async function runOnPageShim(
 			: {},
 	);
 	const emit = async (sent: Msg): Promise<void> => {
-		await Promise.all(requestedOnly.shown(sent).map(emitShown));
+		const shown = requestedOnly.shown(sent);
+		// A second report is not kept, but it still contradicts the first one.
+		if (shown.length === 0) coverage.observe(sent);
+		await Promise.all(shown.map(emitShown));
 	};
 	const emitShown = (msg: Msg): Promise<void> => {
 		const pending = emitMessage(msg);
@@ -1204,6 +1207,7 @@ async function runOnPageShim(
 				}),
 			state,
 		});
+		await Promise.all(requestedOnly.heldPlaces<Msg>().map(emitShown));
 		// Some connectors emit STATE without awaiting the returned promise. Drain
 		// those host acknowledgements before committing the streamed result.
 		await settleStateWrites();

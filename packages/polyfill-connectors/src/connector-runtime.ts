@@ -1061,7 +1061,10 @@ export function runConnector(config: RunConnectorConfig): void {
 		return writeUntilDone(msg);
 	};
 	const emit = async (sent: EmittedMessage): Promise<void> => {
-		await Promise.all((requestedOnly?.shown(sent) ?? [sent]).map(emitShown));
+		const shown = requestedOnly?.shown(sent) ?? [sent];
+		// A second report is not sent, but it still contradicts the first one.
+		if (shown.length === 0) streamCoverage?.observe(sent);
+		await Promise.all(shown.map(emitShown));
 	};
 
 	if (capture) {
@@ -1446,6 +1449,8 @@ export function runConnector(config: RunConnectorConfig): void {
 		requestedOnly = new RequestedStreamsOnly(
 			scopeRequested.keys(),
 			streamParentsOf(name),
+			// Each server names the run. The collector on the computer does not.
+			typeof (startMsg as { run_id?: unknown }).run_id === "string",
 		);
 		// §5.1: a bounded stream with no timestamp consent field cannot apply
 		// the bound. Report it and withhold it from collection rather than
