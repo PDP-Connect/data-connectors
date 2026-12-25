@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.50",
+				"version": "0.2.51",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -466,7 +466,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.92",
+				"version": "0.2.93",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1957,7 +1957,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -2364,7 +2364,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.20",
+				"version": "0.2.21",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -4009,7 +4009,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -8674,7 +8674,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.19",
+				"version": "0.1.20",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9196,7 +9196,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9655,7 +9655,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.46",
+				"version": "0.2.47",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -13188,7 +13188,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.47",
+				"version": "0.2.48",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13868,7 +13868,7 @@
 				},
 				"connector_key": "goodreads",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
-				"version": "0.1.1",
+				"version": "0.1.2",
 				"display_name": "Goodreads (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14886,7 +14886,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -15173,7 +15173,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -15419,7 +15419,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -16101,7 +16101,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -17525,7 +17525,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -17686,7 +17686,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.61",
+				"version": "0.1.62",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -18156,7 +18156,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.25",
+				"version": "0.1.26",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -19070,7 +19070,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -19977,7 +19977,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.59",
+				"version": "0.4.60",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20752,7 +20752,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -21545,7 +21545,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -21769,7 +21769,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -22444,7 +22444,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -23647,7 +23647,7 @@
 				},
 				"connector_key": "readwise",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-				"version": "0.1.7",
+				"version": "0.1.8",
 				"display_name": "Readwise",
 				"brand": {
 					"icon": "icon.svg",
@@ -24769,7 +24769,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.53",
+				"version": "0.2.54",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -28960,7 +28960,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.48",
+				"version": "1.0.49",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29167,7 +29167,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.69",
+				"version": "0.1.70",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29369,7 +29369,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.29",
+				"version": "0.3.30",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30120,7 +30120,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -30307,7 +30307,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.49",
+				"version": "1.0.50",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -31620,7 +31620,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.43",
+				"version": "0.2.44",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31950,7 +31950,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32429,7 +32429,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.64",
+				"version": "0.3.65",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -33713,7 +33713,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -34413,7 +34413,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.48",
+				"version": "0.3.49",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -35952,7 +35952,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.73",
+				"version": "0.2.74",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",
