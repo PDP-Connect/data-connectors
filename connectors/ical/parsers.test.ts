@@ -82,17 +82,13 @@ test("an event with no start date is counted as unreadable", async () => {
 					.length,
 				1,
 			);
-			const skip = messages.findIndex(
-				(m) => m.type === "SKIP_RESULT" && m.stream === "events",
+			assert.ok(messages.every((m) => m.type !== "SKIP_RESULT"));
+			assert.equal(messages.filter((m) => m.type === "STATE").length, 1);
+			assert.equal(
+				messages.filter((m) => /^Left out 1 calendar event/.test(m.message))
+					.length,
+				mixed ? 1 : 0,
 			);
-			if (mixed) {
-				assert.ok(skip >= 0);
-				assert.ok(messages.every((m) => m.type !== "STATE"));
-				assert.equal(messages[skip].reason, "invalid_record");
-				assert.match(messages[skip].message, /1 unreadable calendar event/);
-			} else {
-				assert.equal(skip, -1);
-			}
 		}
 	} finally {
 		await rm(dir, { force: true, recursive: true });
