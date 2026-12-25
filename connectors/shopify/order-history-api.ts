@@ -13,9 +13,13 @@
 // into the Apollo-cache form `parsers.ts` already reads, so field parsing,
 // canonical identities and end-of-list proof stay in one place.
 //
-// Completeness comes only from Shop's reply: the cursor chain from the first
-// page must end at a page whose `pageInfo.hasNextPage` is `false`. Page height,
-// scroll position and card counts never decide it.
+// Shop keeps archived orders in a second list. Its "all orders" screen asks for
+// `archived: false` and its "archived" screen for `archived: true`, so one list
+// never holds the whole history and both are read.
+//
+// Completeness comes only from Shop's reply: in each list, the cursor chain from
+// the first page must end at a page whose `pageInfo.hasNextPage` is `false`.
+// Page height, scroll position and card counts never decide it.
 
 import type { ApolloCache } from "./types.ts";
 
@@ -50,6 +54,7 @@ export function sameOrderHistoryPage(
 
 export interface OrderHistoryApiRequest {
 	after: string | null;
+	archived: boolean;
 	pageSize: number;
 	identity?: Readonly<OrderHistoryPageIdentity>;
 }
@@ -81,7 +86,7 @@ export async function fetchOrderHistoryPageInPage(
 	};
 	const params: Record<string, string> = {
 		pageSize: String(request.pageSize),
-		archived: "false",
+		archived: String(request.archived),
 		locale: (document.documentElement.lang || "en").split("-")[0] ?? "en",
 	};
 	if (request.after !== null) params.after = request.after;
@@ -280,6 +285,7 @@ function writeOrder(
 
 export interface OrderHistoryApiPage {
 	after: string | null;
+	archived: boolean;
 	identity?: Readonly<OrderHistoryPageIdentity>;
 	connection: OrderHistoryConnection;
 }
@@ -300,6 +306,7 @@ export function orderHistoryPagesToCache(
 		const args: Record<string, unknown> = {
 			first: ORDER_HISTORY_API_PAGE_SIZE,
 		};
+		if (page.archived) args.archived = true;
 		if (page.after !== null) args.after = page.after;
 		const nodes = page.connection.nodes.map((node) => {
 			const order = orderOf(node);
@@ -323,16 +330,42 @@ function isTransientOrderHistoryStatus(status: number): boolean {
 	return status === 0 || status === 429 || status >= 500;
 }
 
+/** Where the reader stands in one of Shop's two order lists. */
+interface OrderListWalk {
+	readonly archived: boolean;
+	readonly pages: OrderHistoryApiPage[];
+	readonly seenOrderIds: Set<string>;
+	readonly cursors: Set<string>;
+	nextAfter: string | null;
+	ended: boolean;
+	consecutiveFailures: number;
+	consecutiveOverlapPages: number;
+}
+
+function startOrderList(archived: boolean): OrderListWalk {
+	return {
+		archived,
+		pages: [],
+		seenOrderIds: new Set(),
+		cursors: new Set(),
+		nextAfter: null,
+		ended: false,
+		consecutiveFailures: 0,
+		consecutiveOverlapPages: 0,
+	};
+}
+
 export interface OrderHistoryApiReader {
 	/** Fetches further pages within a small time box and returns the cache read so far. */
 	read(): Promise<ApolloCache | null>;
-	/** True only when Shop's first page is an empty, terminal list that states no other total. */
+	/** True only when the first page of both lists is empty, terminal and states no other total. */
 	provesEmptyHistory(): Promise<boolean>;
 }
 
 /**
- * Pages through Shop's order-history endpoint in cursor order. Each `read()`
- * fetches pages until the chain ends, the time box is spent or the page
+ * Pages through Shop's order-history endpoint in cursor order, first the
+ * current orders, then the archived ones. Each `read()`
+ * fetches pages until both chains end, the time box is spent or the page
  * ceiling is reached, and returns every page read so far, so a caller that
  * re-reads after each step sees the history grow and then stop growing.
  * Returns `null` until a first usable page exists.
@@ -351,13 +384,15 @@ export function createOrderHistoryApiReader({
 	readBudgetMs?: number;
 	now?: () => number;
 }): OrderHistoryApiReader {
-	const pages: OrderHistoryApiPage[] = [];
-	const seenOrderIds = new Set<string>();
-	const cursors = new Set<string>();
-	let nextAfter: string | null = null;
-	let ended = false;
-	let consecutiveFailures = 0;
-	let consecutiveOverlapPages = 0;
+	const current = startOrderList(false);
+	const archived = startOrderList(true);
+	const nextList = (): OrderListWalk | undefined =>
+		[current, archived].find(
+			(list) =>
+				!list.ended &&
+				list.consecutiveFailures < MAX_CONSECUTIVE_PAGE_FAILURES &&
+				(list === current || current.pages.length > 0),
+		);
 	let identity: Readonly<OrderHistoryPageIdentity> | null = null;
 	let invalidated = false;
 	const ownsPage = async (): Promise<boolean> => {
@@ -382,14 +417,13 @@ export function createOrderHistoryApiReader({
 		async read() {
 			if (!(await ownsPage())) return null;
 			const deadline = now() + readBudgetMs;
-			while (
-				!ended &&
-				pages.length < maxPages &&
-				consecutiveFailures < MAX_CONSECUTIVE_PAGE_FAILURES
-			) {
+			while (current.pages.length + archived.pages.length < maxPages) {
+				const list = nextList();
+				if (!list) break;
 				if (!(await ownsPage())) return null;
 				const reply = await fetchPage({
-					after: nextAfter,
+					after: list.nextAfter,
+					archived: list.archived,
 					pageSize: ORDER_HISTORY_API_PAGE_SIZE,
 					...(identity === null ? {} : { identity }),
 				});
@@ -398,7 +432,7 @@ export function createOrderHistoryApiReader({
 				if (!connection) {
 					// Temporary failures leave the cursor and give-up counter unchanged.
 					if (!isTransientOrderHistoryStatus(reply.status))
-						consecutiveFailures += 1;
+						list.consecutiveFailures += 1;
 					break;
 				}
 				const pageOrderIds = connection.nodes.flatMap((node) => {
@@ -410,8 +444,10 @@ export function createOrderHistoryApiReader({
 					connection.pageInfo.hasNextPage &&
 					typeof cursor === "string" &&
 					cursor.length > 0 &&
-					!cursors.has(cursor);
-				const hasNewOrders = pageOrderIds.some((id) => !seenOrderIds.has(id));
+					!list.cursors.has(cursor);
+				const hasNewOrders = pageOrderIds.some(
+					(id) => !list.seenOrderIds.has(id),
+				);
 				if (
 					(connection.nodes.length > 0 || connection.pageInfo.hasNextPage) &&
 					!hasNewOrders
@@ -424,49 +460,64 @@ export function createOrderHistoryApiReader({
 						pageOrderIds.length !== connection.nodes.length ||
 						pageOrderIds.length === 0
 					) {
-						consecutiveFailures += 1;
+						list.consecutiveFailures += 1;
 						break;
 					}
-					consecutiveOverlapPages += 1;
+					list.consecutiveOverlapPages += 1;
 				} else {
-					consecutiveOverlapPages = 0;
+					list.consecutiveOverlapPages = 0;
 				}
-				for (const id of pageOrderIds) seenOrderIds.add(id);
-				consecutiveFailures = 0;
-				pages.push({
-					after: nextAfter,
+				for (const id of pageOrderIds) list.seenOrderIds.add(id);
+				list.consecutiveFailures = 0;
+				list.pages.push({
+					after: list.nextAfter,
+					archived: list.archived,
 					connection,
 					...(identity === null ? {} : { identity }),
 				});
 				if (
 					!canAdvance ||
-					consecutiveOverlapPages >= MAX_CONSECUTIVE_OVERLAP_PAGES
+					list.consecutiveOverlapPages >= MAX_CONSECUTIVE_OVERLAP_PAGES
 				) {
 					// Without a fresh continuation, or after too much overlap, stop
 					// unproven. An advertised next page is absent from the cache.
-					ended = true;
+					list.ended = true;
 				} else {
-					cursors.add(cursor);
-					nextAfter = cursor;
+					list.cursors.add(cursor);
+					list.nextAfter = cursor;
 				}
 				if (now() >= deadline) break;
 			}
-			if (!(await ownsPage()) || pages.length === 0) return null;
-			const cache = orderHistoryPagesToCache(pages);
+			if (!(await ownsPage()) || current.pages.length === 0) return null;
+			const cache = orderHistoryPagesToCache([
+				...current.pages,
+				// Until its first page is read, the archived list counts as more to read.
+				...(archived.pages.length > 0
+					? archived.pages
+					: [
+							{
+								after: null,
+								archived: true,
+								connection: { nodes: [], pageInfo: { hasNextPage: true } },
+							},
+						]),
+			]);
 			if (identity !== null) cacheIdentities.set(cache, identity);
 			return cache;
 		},
 		async provesEmptyHistory() {
 			if (!(await ownsPage())) return false;
-			const [first] = pages;
-			return (
-				pages.length === 1 &&
-				first !== undefined &&
-				first.connection.nodes.length === 0 &&
-				!first.connection.pageInfo.hasNextPage &&
-				(first.connection.totalCount === undefined ||
-					Number(first.connection.totalCount) === 0)
-			);
+			return [current, archived].every(({ pages }) => {
+				const [first] = pages;
+				return (
+					pages.length === 1 &&
+					first !== undefined &&
+					first.connection.nodes.length === 0 &&
+					!first.connection.pageInfo.hasNextPage &&
+					(first.connection.totalCount === undefined ||
+						Number(first.connection.totalCount) === 0)
+				);
+			});
 		},
 	};
 }

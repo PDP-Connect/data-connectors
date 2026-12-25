@@ -333,6 +333,23 @@
 		}
 	},
 	{
+		"file": "goodreads.json",
+		"manifest": {
+			"connector_key": "goodreads",
+			"reason_display_messages": {
+				"bot_challenge": "Goodreads wants to check that a person is there. Open Goodreads in the connector's browser, pass the check, then run collection again.",
+				"collection_interrupted": "Goodreads stopped answering, or your account changed while it was being read. Run collection again.",
+				"goodreads_read_deferred": "There was more to read than one run has time for. The next run continues where this one stopped.",
+				"goodreads_session_missing": "Goodreads is not signed in. Run collection again and sign in, with Keep me signed in ticked.",
+				"highlights_book_unreadable": "The highlights and notes of one book could not be read. Those of the other books were saved. The next run tries this book again.",
+				"listing_incomplete": "Your reading summary was not saved, because your whole library could not be read. Run collection again.",
+				"shelf_list_incomplete": "Your shelves were not saved, because Goodreads gave only part of the list. Run collection again.",
+				"sign_in_required": "Goodreads needs you to sign in again.",
+				"source_unreadable": "Goodreads answered with a page this connector does not know. Goodreads may have changed its site. Running again will not help; please report it."
+			}
+		}
+	},
+	{
 		"file": "google_calendar.json",
 		"manifest": {
 			"connector_key": "google-calendar",
@@ -677,7 +694,8 @@
 		"manifest": {
 			"connector_key": "oura",
 			"reason_display_messages": {
-				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+				"oura_history_deferred": "Some of your older Oura history is still being collected and will continue on the next sync.",
+				"older_pages_deferred_page_budget": "Some of your older Oura history is still being collected and will continue on the next sync.",
 				"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 			}
 		}
@@ -895,6 +913,7 @@
 		"manifest": {
 			"connector_key": "tiktok",
 			"reason_display_messages": {
+				"tiktok_list_deferred": "TikTok did not finish this list in one sync, so the rest will be read next time.",
 				"tiktok_auth_failed": "TikTok needs you to sign in again before this can continue.",
 				"tiktok_bot_check": "TikTok showed a check or refused a request, so collection stopped without retrying. Open TikTok yourself and make sure your account works normally before running this again.",
 				"tiktok_request_unsigned": "TikTok's page did not sign a request the way it signs its own, so nothing more could be read safely. TikTok may have changed its site; please report this if it keeps happening.",
@@ -916,6 +935,7 @@
 		"manifest": {
 			"connector_key": "twitter-archive",
 			"reason_display_messages": {
+				"archive_incomplete": "Some files of the export archive are missing",
 				"archive_malformed": "The export archive could not be read",
 				"archive_unreadable_rows": "Some export entries could not be read",
 				"archive_not_found": "We couldn't find an export archive to read",
@@ -973,7 +993,7 @@
 		"manifest": {
 			"connector_key": "venmo",
 			"reason_display_messages": {
-				"friends_deferred_page_budget": "We stopped after reading 200 pages of your Venmo friends. Older friends may remain uncollected because each run reads the same capped window",
+				"friends_deferred": "Some of your Venmo friends are still being collected and will continue on the next sync.",
 				"transactions_deferred_page_budget": "Some Venmo transaction history is still pending. Saved positions let later runs resume it while refreshing recent activity. A large volume of new activity may delay completion",
 				"transactions_schema_blocked": "A Venmo transaction could not be validated. The unread history after that record will be retried"
 			}
@@ -1019,7 +1039,9 @@
 		"manifest": {
 			"connector_key": "whoop",
 			"reason_display_messages": {
-				"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
+				"whoop_account_unreadable": "WHOOP did not share your account details this time, so they were not updated.",
+				"whoop_history_deferred": "More WHOOP history remains and will be copied on the next sync.",
+				"whoop_record_unreadable": "Some WHOOP records could not be read, so they were not saved.",
 				"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 			}
 		}

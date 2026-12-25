@@ -14,6 +14,10 @@ import {
 	TWEET_NO_DATE,
 	TWEET_REPLY,
 } from "./__fixtures__/archive-samples.ts";
+import {
+	type EmittedMessage,
+	itemNotRead,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { streamJsArchive } from "./archive-stream.ts";
 import { runDirectMessagesStream, runTweetsStream } from "./index.ts";
 import {
@@ -365,7 +369,68 @@ test("tweet archive keeps a newly added same-second tweet and reports unreadable
 		);
 		assert.equal(
 			messages.some((msg) => msg.type === "STATE"),
-			false,
+			true,
+		);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("unreadable rows are one stored item, and a complete export takes it back", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-stored-gap-"));
+	const run = async (
+		rows: readonly unknown[],
+		detailGaps: Parameters<typeof runTweetsStream>[0]["detailGaps"],
+	): Promise<EmittedMessage[]> => {
+		const messages: EmittedMessage[] = [];
+		const emit = async (msg: EmittedMessage) => {
+			messages.push(msg);
+		};
+		await writeFile(
+			join(dir, "data", "tweets.js"),
+			`window.YTD.tweets.part0 = ${JSON.stringify(rows)}`,
+		);
+		await runTweetsStream({
+			detailGaps,
+			emit,
+			emitRecord: async () => undefined,
+			importDir: dir,
+			// A host that stores an item that can never be read.
+			itemNotRead: (item) =>
+				emit(itemNotRead(item, new Set(["source_unrepresentable"]))),
+			state: undefined,
+		});
+		return messages;
+	};
+	const tweet = {
+		tweet: {
+			id_str: "1",
+			created_at: "Wed Jan 01 00:00:00 +0000 2025",
+			full_text: "made up",
+		},
+	};
+	try {
+		await mkdir(join(dir, "data"));
+		const damaged = await run([tweet, null], []);
+		assert.ok(!damaged.some((msg) => msg.type === "SKIP_RESULT"));
+		assert.ok(damaged.some((msg) => msg.type === "STATE"));
+		const gap = damaged.find((msg) => msg.type === "DETAIL_GAP");
+		assert.ok(gap?.type === "DETAIL_GAP");
+		const whole = await run(
+			[tweet],
+			[
+				{
+					gap_id: "gap-1",
+					record_key: gap.record_key,
+					stream: "tweets",
+				} as never,
+			],
+		);
+		assert.deepEqual(
+			whole.flatMap((msg) =>
+				msg.type === "DETAIL_GAP_RECOVERED" ? [msg.gap_id] : [],
+			),
+			["gap-1"],
 		);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
@@ -418,7 +483,7 @@ test("malformed conversation and DM elements do not hide valid same-second messa
 		);
 		assert.equal(
 			messages.some((msg) => msg.type === "STATE"),
-			false,
+			true,
 		);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
@@ -476,12 +541,15 @@ test("a repaired DM between the old and proposed cursors is replayed", async () 
 		const second = await run(repaired, firstCursor?.last_created_at ?? since);
 		assert.deepEqual(first.ids, ["newer"]);
 		assert.deepEqual(second.ids, ["older", "newer"]);
-		assert.equal(first.checkpoint, undefined);
+		assert.ok(first.checkpoint);
 		assert.equal(first.skips.length, 1);
 		assert.equal(first.skips[0]?.reason, "archive_unreadable_rows");
 		assert.match(first.skips[0]?.message ?? "", /Skipped 1 Twitter archive/);
 		assert.deepEqual(second.skips, []);
-		assert.deepEqual(second.checkpoint?.cursor, { last_created_at: latest });
+		assert.deepEqual(second.checkpoint?.cursor, {
+			last_created_at: latest,
+			seen_ids: ["older", "newer"],
+		});
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
@@ -499,6 +567,164 @@ test("archive streams a valid assignment with leading whitespace across chunks",
 		const rows: unknown[] = [];
 		for await (const value of streamJsArchive(path)) rows.push(value);
 		assert.deepEqual(rows, [row]);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("replacement archive imports older and later unique tweets, skips a seen equal-timestamp tweet, and replays nothing", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-replacement-"));
+	const file = join(dir, "data", "tweets.js");
+	const rows = [
+		{ tweet: { id_str: "older", created_at: "2024-06-04T13:00:00.000Z" } },
+		{ tweet: { id_str: "equal", created_at: "2024-06-05T13:00:00.000Z" } },
+		{ tweet: { id_str: "later", created_at: "2024-06-06T13:00:00.000Z" } },
+	];
+	const run = async (state: {
+		last_created_at: string;
+		seen_ids: string[];
+	}) => {
+		const records: string[] = [];
+		const messages: Array<
+			Parameters<Parameters<typeof runTweetsStream>[0]["emit"]>[0]
+		> = [];
+		await runTweetsStream({
+			importDir: dir,
+			state,
+			emit: async (msg) => {
+				messages.push(msg);
+			},
+			emitRecord: async (_stream, row) => {
+				records.push(String(row.id));
+			},
+		});
+		const checkpoint = messages.find((msg) => msg.type === "STATE");
+		return {
+			records,
+			cursor: checkpoint?.cursor as {
+				last_created_at: string;
+				seen_ids: string[];
+			},
+		};
+	};
+	try {
+		await mkdir(join(dir, "data"));
+		await writeFile(file, `window.YTD.tweets.part0 = ${JSON.stringify(rows)};`);
+		const first = await run({
+			last_created_at: "2024-06-05T13:00:00.000Z",
+			seen_ids: ["equal"],
+		});
+		assert.deepEqual(first.records, ["older", "later"]);
+		const replay = await run(first.cursor);
+		assert.deepEqual(replay.records, []);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("malformed middle tweet is reported and does not stop or repeat the rest", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-malformed-middle-"));
+	const file = join(dir, "data", "tweets.js");
+	const records: string[] = [];
+	const messages: Array<
+		Parameters<Parameters<typeof runTweetsStream>[0]["emit"]>[0]
+	> = [];
+	try {
+		await mkdir(join(dir, "data"));
+		await writeFile(
+			file,
+			"window.YTD.tweets.part0 = " +
+				JSON.stringify([
+					{
+						tweet: { id_str: "before", created_at: "2024-06-05T13:00:00.000Z" },
+					},
+					{ tweet: { id_str: "broken", created_at: "not a date" } },
+					{
+						tweet: { id_str: "after", created_at: "2024-06-04T13:00:00.000Z" },
+					},
+				]),
+		);
+		await runTweetsStream({
+			importDir: dir,
+			state: {
+				last_created_at: "2024-06-05T13:00:00.000Z",
+				seen_ids: ["before"],
+			},
+			emit: async (msg) => {
+				messages.push(msg);
+			},
+			emitRecord: async (_stream, row) => {
+				records.push(String(row.id));
+			},
+		});
+		assert.deepEqual(records, ["after"]);
+		assert.ok(
+			messages.some(
+				(msg) =>
+					msg.type === "SKIP_RESULT" &&
+					msg.reason === "archive_unreadable_rows",
+			),
+		);
+		const checkpoint = messages.find((msg) => msg.type === "STATE");
+		assert.deepEqual(
+			(checkpoint as { cursor: { seen_ids: string[] } }).cursor.seen_ids,
+			["before", "after"],
+		);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("grant time bounds are exact and out-of-range tweets are not marked seen", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-grant-bounds-"));
+	const file = join(dir, "data", "tweets.js");
+	const records: string[] = [];
+	const messages: Array<
+		Parameters<Parameters<typeof runTweetsStream>[0]["emit"]>[0]
+	> = [];
+	try {
+		await mkdir(join(dir, "data"));
+		await writeFile(
+			file,
+			"window.YTD.tweets.part0 = " +
+				JSON.stringify([
+					{
+						tweet: { id_str: "before", created_at: "2024-06-04T13:00:00.000Z" },
+					},
+					{
+						tweet: {
+							id_str: "at-since",
+							created_at: "2024-06-05T13:00:00.000Z",
+						},
+					},
+					{
+						tweet: {
+							id_str: "at-until",
+							created_at: "2024-06-06T13:00:00.000Z",
+						},
+					},
+				]),
+		);
+		await runTweetsStream({
+			importDir: dir,
+			state: undefined,
+			timeRange: {
+				since: "2024-06-05T13:00:00.000Z",
+				until: "2024-06-06T13:00:00.000Z",
+			},
+			emit: async (msg) => {
+				messages.push(msg);
+			},
+			emitRecord: async (_stream, row) => {
+				records.push(String(row.id));
+			},
+		});
+		assert.deepEqual(records, ["at-since"]);
+		const checkpoint = messages.find((msg) => msg.type === "STATE");
+		assert.deepEqual(
+			(checkpoint as { cursor: { seen_ids: string[] } }).cursor.seen_ids,
+			["at-since"],
+		);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}

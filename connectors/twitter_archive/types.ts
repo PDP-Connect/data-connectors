@@ -10,6 +10,15 @@ export interface TweetEntities {
 	urls?: unknown[];
 }
 
+/** One entry of `note-tweet.js`: the full text of a post over 280 characters. */
+export interface NoteTweetShape {
+	core?: {
+		text?: string | null;
+		urls?: { expandedUrl?: string; shortUrl?: string }[];
+	};
+	createdAt?: string;
+}
+
 export interface TweetShape {
 	created_at?: string;
 	entities?: TweetEntities;
@@ -54,7 +63,12 @@ export interface DMEntry {
 }
 
 export interface StreamState {
+	/** Tweets already sent with X's codes for `&`, `<` and `>` decoded. */
+	decoded_ids?: string[];
+	/** Tweets already sent with the full text of a long post. */
+	full_text_ids?: string[];
 	last_created_at?: string;
+	seen_ids?: string[];
 }
 
 /** Shape emitted on the `tweets` stream. */

@@ -244,6 +244,8 @@ export class CollectionOutcome {
 			errorClass:
 				deferred ||
 				uncovered ||
+				// Set by the phone's itemNotRead: the rest of the list was read.
+				skip.partial === true ||
 				skip.reason === "stream_collection_failed" ||
 				/(^|_)(partial|bounded|incomplete|truncated|deferred|unconfirmed)(_|$)/.test(
 					String(skip.reason),

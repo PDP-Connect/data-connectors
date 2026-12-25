@@ -20,8 +20,11 @@
 // unknown after retries is never read as absent. R3 (an unpublished version
 // already on the base) needs a build of the base and is not checked here.
 //
-// The CLI is advisory: it writes a JSON report and a `::warning::` per flagged
-// connector, and exits 0 whatever it finds.
+// The CLI writes a JSON report and a `::warning::` per flagged connector, and
+// exits 0. With --fail-on-differs (a push to main), a published version with
+// other content is an `::error::` and exit 1: the publisher skips a version that
+// exists, so that content would never be published. The other flagged verdicts
+// stay warnings, because they are not proof of a lost change.
 
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -399,6 +402,11 @@ export async function checkArtifact({ artifactDir, esbuildVersion, client, owner
   }
 }
 
+/** The results that are certain to leave a change on main unpublished. */
+export function unpublishedChanges(results) {
+  return results.filter((result) => result.verdict === "present-differs");
+}
+
 function summaryLine(result) {
   const name = result.connector_key ? `${result.connector_key}@${result.version}` : result.artifact;
   const detail = result.differences?.length ? ` (${result.differences.join(", ")})` : "";
@@ -409,11 +417,13 @@ async function main() {
   const args = process.argv.slice(2);
   const artifacts = [];
   let reportPath = null;
+  const failOnDiffers = args.includes("--fail-on-differs");
+  if (failOnDiffers) args.splice(args.indexOf("--fail-on-differs"), 1);
   for (let i = 0; i < args.length; i += 2) {
     if (args[i] === "--artifact" && args[i + 1]) artifacts.push(args[i + 1]);
     else if (args[i] === "--report" && args[i + 1]) reportPath = args[i + 1];
     else {
-      console.error("usage: node scripts/published-state.mjs --artifact <dir> [--artifact <dir> ...] [--report <file>]");
+      console.error("usage: node scripts/published-state.mjs --artifact <dir> [--artifact <dir> ...] [--report <file>] [--fail-on-differs]");
       process.exit(2);
     }
   }
@@ -439,8 +449,10 @@ async function main() {
     const result = await checkArtifact({ artifactDir, esbuildVersion, client, owner });
     results.push(result);
     console.log(summaryLine(result));
-    if (result.flagged) console.log(`::warning::advisory content check: ${summaryLine(result)}`);
+    const level = failOnDiffers && unpublishedChanges([result]).length > 0 ? "error" : "warning";
+    if (result.flagged) console.log(`::${level}::content check: ${summaryLine(result)}`);
   }
+  if (failOnDiffers && unpublishedChanges(results).length > 0) process.exitCode = 1;
 
   const counts = {};
   for (const { verdict } of results) counts[verdict] = (counts[verdict] ?? 0) + 1;
@@ -458,14 +470,14 @@ async function main() {
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(
       process.env.GITHUB_STEP_SUMMARY,
-      `### Advisory content check\n\n${results.map((result) => `- ${summaryLine(result)}`).join("\n")}\n\n`,
+      `### Content check\n\n${results.map((result) => `- ${summaryLine(result)}`).join("\n")}\n\n`,
     );
   }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   main().catch((error) => {
-    // Advisory: report and exit 0.
-    console.log(`::warning::advisory content check did not complete: ${error.message}`);
+    // Not proof of a lost change: report and exit 0.
+    console.log(`::warning::content check did not complete: ${error.message}`);
   });
 }

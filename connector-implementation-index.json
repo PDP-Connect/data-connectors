@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.45",
+				"version": "0.2.46",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -467,7 +467,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.90",
+				"version": "0.2.91",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1188,7 +1188,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.8",
+				"version": "0.4.9",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -1955,7 +1955,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -2365,7 +2365,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.18",
+				"version": "0.2.19",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -4010,7 +4010,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -4175,7 +4175,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.22",
+				"version": "0.1.23",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4450,7 +4450,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -5067,7 +5067,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.40",
+				"version": "0.3.41",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6693,7 +6693,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.47",
+				"version": "0.3.48",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7793,7 +7793,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.33",
+				"version": "0.3.34",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -8670,7 +8670,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.15",
+				"version": "0.1.16",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9191,7 +9191,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9650,7 +9650,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.41",
+				"version": "0.2.42",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9871,7 +9871,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.25",
+				"version": "0.1.26",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -10306,7 +10306,7 @@
 				},
 				"connector_key": "fitbit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/fitbit",
-				"version": "0.1.17",
+				"version": "0.1.18",
 				"display_name": "Fitbit",
 				"brand": {
 					"icon": "icon.svg",
@@ -10669,7 +10669,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.20",
+				"version": "0.1.21",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -12432,7 +12432,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.38",
+				"version": "0.3.39",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -13155,7 +13155,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.40",
+				"version": "0.2.41",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13820,6 +13820,1024 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/goodreads/icon.svg",
+			"connectorId": "https://registry.pdpp.dev/connectors/goodreads",
+			"entry": "./connectors/goodreads/index.ts",
+			"manifest": {
+				"protocol_version": "0.1.0",
+				"connector_id": "https://registry.pdpp.dev/connectors/goodreads",
+				"source": {
+					"id": "https://registry.pdpp.dev/sources/goodreads",
+					"display": {
+						"name": "Goodreads"
+					}
+				},
+				"connector_key": "goodreads",
+				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
+				"version": "0.1.0",
+				"display_name": "Goodreads (Browser Sign-In)",
+				"brand": {
+					"icon": "icon.svg",
+					"background_color": "#372213"
+				},
+				"runtime_requirements": {
+					"bindings": {
+						"network": {
+							"required": true,
+							"features": ["same_origin_page_fetch"]
+						},
+						"browser": {
+							"required": true,
+							"features": ["page_navigation", "page_script_evaluation"]
+						}
+					}
+				},
+				"setup": {
+					"modality": "static_secret",
+					"credential_capture": {
+						"required": false,
+						"kind": "username_password",
+						"label": "Optional Goodreads sign-in details",
+						"description": "Optional. If you sign in to Goodreads with an email and password, save both and the connector signs in for you. It may still ask you for a verification code. If you sign in another way, leave both blank and sign in in the secure browser. The details are used only for this connection.",
+						"submit_label": "Save optional details and start collection",
+						"fields": [
+							{
+								"name": "username",
+								"label": "Goodreads email",
+								"type": "text",
+								"required": false,
+								"secret": true,
+								"autocomplete": "username",
+								"env": ["GOODREADS_USERNAME"]
+							},
+							{
+								"name": "password",
+								"label": "Goodreads password",
+								"type": "password",
+								"required": false,
+								"secret": true,
+								"autocomplete": "current-password",
+								"env": ["GOODREADS_PASSWORD"]
+							}
+						]
+					}
+				},
+				"capabilities": {
+					"human_interaction": ["manual_action", "otp"],
+					"refresh_policy": {
+						"recommended_mode": "manual",
+						"recommended_interval_seconds": 86400,
+						"minimum_interval_seconds": 3600,
+						"maximum_staleness_seconds": 2592000,
+						"interaction_posture": "otp_likely",
+						"rate_limit_sensitivity": "medium",
+						"bot_detection_sensitivity": "medium",
+						"background_safe": false,
+						"rationale": "Reading needs a signed-in Goodreads session. While the session lasts, a run needs nobody. The first run, and a run after the session ends, needs a person to sign in or to enter a verification code. Requests go out one at a time and slow down when Goodreads asks. A library changes slowly, so one run a day is enough."
+					},
+					"public_listing": {
+						"tier": "development"
+					}
+				},
+				"streams": [
+					{
+						"name": "books",
+						"required": false,
+						"description": "Every book on your Goodreads shelves, one record a book, saved only when Goodreads' library list and its book data name the same books. A run sends new and changed books, and deletes a book you took off your shelves.",
+						"display": {
+							"label": "Your Goodreads books",
+							"detail": "Every book on your shelves: title, authors, edition details, genres and series, your rating, shelves, reading dates, when you added it, its format and whether you own it. Your reviews and private notes are included unless you leave them out. Other members' reviews are not collected."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"description": "Goodreads' id for this book's place in your library. It stays the same while the book is on any shelf. It is not the book's own id."
+								},
+								"book_id": {
+									"type": "string",
+									"description": "Goodreads' id for the edition on your shelf: the number in /book/show/<id>."
+								},
+								"book_url": {
+									"type": ["string", "null"],
+									"format": "uri",
+									"description": "The book's page on goodreads.com. Null when the list has no link."
+								},
+								"title": {
+									"type": ["string", "null"],
+									"description": "The title as your library list prints it, with any subtitle or series.",
+									"x_pdpp_role": "primary-title"
+								},
+								"author": {
+									"type": ["string", "null"],
+									"description": "The first author, as printed (Last, First). Null when none is printed. All of them are in authors.",
+									"x_pdpp_role": "secondary"
+								},
+								"authors": {
+									"type": "array",
+									"description": "Every author the list prints, in order. Empty when there are none.",
+									"items": {
+										"type": "object",
+										"additionalProperties": false,
+										"properties": {
+											"name": {
+												"type": "string",
+												"description": "The name as printed (Last, First)."
+											},
+											"author_id": {
+												"type": ["string", "null"],
+												"description": "Goodreads' id for the author. Null when the list has no link."
+											},
+											"is_goodreads_author": {
+												"type": "boolean",
+												"description": "Whether the author has a Goodreads author profile of their own."
+											}
+										},
+										"required": ["name", "author_id", "is_goodreads_author"]
+									}
+								},
+								"isbn": {
+									"type": ["string", "null"],
+									"description": "ISBN-10 of the edition. Null when it has none."
+								},
+								"isbn13": {
+									"type": ["string", "null"],
+									"description": "ISBN-13 of the edition. Null when it has none."
+								},
+								"asin": {
+									"type": ["string", "null"],
+									"description": "ASIN of the edition, common for ebooks. Null when it has none."
+								},
+								"num_pages": {
+									"type": ["integer", "null"],
+									"description": "Pages in the edition. Null when Goodreads does not know; never zero."
+								},
+								"average_rating": {
+									"type": ["number", "null"],
+									"description": "The average rating from all Goodreads members, 0 to 5. Not your rating."
+								},
+								"ratings_count": {
+									"type": ["integer", "null"],
+									"description": "How many Goodreads members have rated the book."
+								},
+								"original_publication_date": {
+									"type": ["string", "null"],
+									"description": "When the work was first published: YYYY, YYYY-MM or YYYY-MM-DD. Null when unknown."
+								},
+								"edition_publication_date": {
+									"type": ["string", "null"],
+									"description": "When this edition was published: YYYY, YYYY-MM or YYYY-MM-DD. Null when unknown."
+								},
+								"cover_url": {
+									"type": ["string", "null"],
+									"description": "The cover image shown in the list. Null when there is none."
+								},
+								"rating": {
+									"type": ["integer", "null"],
+									"minimum": 1,
+									"maximum": 5,
+									"description": "Your rating, 1 to 5 stars. Null when you have not rated the book; never 0."
+								},
+								"exclusive_shelf": {
+									"type": ["string", "null"],
+									"description": "The main shelf the book is on: to-read, currently-reading, read, or an exclusive shelf you made. Matches shelves.id. Null when none is printed."
+								},
+								"shelves": {
+									"type": "array",
+									"items": {
+										"type": "string"
+									},
+									"description": "Every shelf and tag the book is on, main shelf first. Each matches shelves.id."
+								},
+								"review_text": {
+									"type": ["string", "null"],
+									"description": "Your review in full, with line breaks kept and formatting removed. Null when you wrote none."
+								},
+								"has_review": {
+									"type": "boolean",
+									"description": "Whether you wrote a review. Kept apart from review_text, so it is known when the text is left out."
+								},
+								"private_notes": {
+									"type": ["string", "null"],
+									"description": "Your private notes in full. Null when there are none. On Goodreads only you can see them."
+								},
+								"comments_count": {
+									"type": ["integer", "null"],
+									"description": "Comments on your review."
+								},
+								"likes_count": {
+									"type": ["integer", "null"],
+									"description": "Likes on your review."
+								},
+								"read_count": {
+									"type": ["integer", "null"],
+									"description": "How many times you marked the book read."
+								},
+								"reading_sessions": {
+									"type": "array",
+									"description": "Each time you read the book, in the order Goodreads lists them. One with neither a start nor a finish date is left out.",
+									"items": {
+										"type": "object",
+										"additionalProperties": false,
+										"properties": {
+											"session_id": {
+												"type": ["string", "null"],
+												"description": "Goodreads' id for this reading. Null when it has none."
+											},
+											"started_on": {
+												"type": ["string", "null"],
+												"description": "YYYY, YYYY-MM or YYYY-MM-DD. Null when not set."
+											},
+											"finished_on": {
+												"type": ["string", "null"],
+												"description": "YYYY, YYYY-MM or YYYY-MM-DD. Null when not set."
+											}
+										},
+										"required": ["session_id", "started_on", "finished_on"]
+									}
+								},
+								"started_on": {
+									"type": ["string", "null"],
+									"description": "When you last started the book: YYYY, YYYY-MM or YYYY-MM-DD. Null when no start is set."
+								},
+								"started_date": {
+									"type": ["string", "null"],
+									"format": "date",
+									"description": "started_on when it is a whole day. Null otherwise. Filter and group by this field."
+								},
+								"finished_on": {
+									"type": ["string", "null"],
+									"description": "When you last finished the book: YYYY, YYYY-MM or YYYY-MM-DD. Null when no finish is set."
+								},
+								"finished_date": {
+									"type": ["string", "null"],
+									"format": "date",
+									"description": "finished_on when it is a whole day. Null otherwise. Filter and group by this field."
+								},
+								"added_on": {
+									"type": ["string", "null"],
+									"format": "date",
+									"description": "The day you added the book, as Goodreads prints it in your time zone. Null when no date can be read. It can differ by a day from added_at, which is in UTC."
+								},
+								"owned": {
+									"type": ["boolean", "null"],
+									"description": "Whether you marked a copy as owned. Null when the list does not say."
+								},
+								"format": {
+									"type": ["string", "null"],
+									"description": "The format of your copy, for example Paperback. Null when none is set."
+								},
+								"position": {
+									"type": ["integer", "null"],
+									"description": "The place you gave the book on its shelf. Null when you set none."
+								},
+								"added_at": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "The moment you added the book, in UTC. Date ranges use this field.",
+									"x_pdpp_role": "event-time"
+								},
+								"updated_at": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "The moment you last changed the book's shelf, tags, rating or dates, in UTC. Null when Goodreads gives none."
+								},
+								"review_created_at": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "The moment you first rated or reviewed the book, in UTC. Null when you did neither."
+								},
+								"review_updated_at": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "The moment you last changed your rating or review, in UTC. Null when there is none."
+								},
+								"review_has_spoilers": {
+									"type": ["boolean", "null"],
+									"description": "Whether you marked your review as having spoilers. Null when there is no rating or review."
+								},
+								"publisher": {
+									"type": ["string", "null"],
+									"description": "Publisher of the edition. Null when Goodreads does not know."
+								},
+								"language": {
+									"type": ["string", "null"],
+									"description": "Language of the edition, for example English. Null when Goodreads does not know."
+								},
+								"genres": {
+									"type": "array",
+									"items": {
+										"type": "string"
+									},
+									"description": "Genres Goodreads gives the book, in its order. Empty when it gives none."
+								},
+								"series": {
+									"type": "array",
+									"description": "Each series the book is in. Empty when it is in none.",
+									"items": {
+										"type": "object",
+										"additionalProperties": false,
+										"properties": {
+											"title": {
+												"type": "string",
+												"description": "The series title."
+											},
+											"placement": {
+												"type": ["string", "null"],
+												"description": "The book's place in the series as Goodreads writes it, for example 2 or 1.5. Null when it gives none."
+											}
+										},
+										"required": ["title", "placement"]
+									}
+								}
+							},
+							"required": ["id", "book_id"]
+						},
+						"primary_key": ["id"],
+						"cursor_field": "added_at",
+						"consent_time_field": "added_at",
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": true,
+						"query": {
+							"search": {
+								"lexical_fields": ["title", "author", "publisher"],
+								"semantic_fields": ["title"]
+							},
+							"range_filters": {
+								"added_on": ["gte", "gt", "lte", "lt"],
+								"rating": ["gte", "gt", "lte", "lt"],
+								"num_pages": ["gte", "gt", "lte", "lt"],
+								"average_rating": ["gte", "gt", "lte", "lt"],
+								"finished_date": ["gte", "gt", "lte", "lt"],
+								"started_date": ["gte", "gt", "lte", "lt"],
+								"ratings_count": ["gte", "gt", "lte", "lt"],
+								"read_count": ["gte", "gt", "lte", "lt"],
+								"added_at": ["gte", "gt", "lte", "lt"],
+								"updated_at": ["gte", "gt", "lte", "lt"],
+								"review_created_at": ["gte", "gt", "lte", "lt"],
+								"review_updated_at": ["gte", "gt", "lte", "lt"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by_time": [
+									"added_at",
+									"added_on",
+									"finished_date",
+									"started_date",
+									"updated_at"
+								],
+								"group_by": [
+									"exclusive_shelf",
+									"rating",
+									"format",
+									"author",
+									"owned",
+									"has_review",
+									"language",
+									"publisher"
+								],
+								"count_distinct": ["author", "book_id"],
+								"sum": ["num_pages"],
+								"min": [
+									"added_at",
+									"added_on",
+									"finished_date",
+									"started_date",
+									"num_pages",
+									"rating",
+									"average_rating",
+									"updated_at"
+								],
+								"max": [
+									"added_at",
+									"added_on",
+									"finished_date",
+									"started_date",
+									"num_pages",
+									"rating",
+									"average_rating",
+									"updated_at"
+								]
+							}
+						},
+						"coverage_strategy": "full_inventory",
+						"freshness_strategy": "scheduled_window",
+						"views": [
+							{
+								"id": "reading_log",
+								"label": "What you read, when, and how you rated it",
+								"fields": [
+									"id",
+									"book_id",
+									"title",
+									"author",
+									"exclusive_shelf",
+									"shelves",
+									"rating",
+									"read_count",
+									"reading_sessions",
+									"started_on",
+									"started_date",
+									"finished_on",
+									"finished_date",
+									"added_on",
+									"added_at",
+									"updated_at",
+									"review_created_at"
+								]
+							},
+							{
+								"id": "catalogue",
+								"label": "Which books are in your library, without your ratings or dates",
+								"fields": [
+									"id",
+									"book_id",
+									"title",
+									"author",
+									"authors",
+									"isbn",
+									"isbn13",
+									"asin",
+									"num_pages",
+									"format",
+									"original_publication_date",
+									"edition_publication_date",
+									"average_rating",
+									"ratings_count",
+									"book_url",
+									"cover_url",
+									"publisher",
+									"language",
+									"genres",
+									"series"
+								]
+							},
+							{
+								"id": "without_private_text",
+								"label": "Everything except your review text and private notes",
+								"fields": [
+									"id",
+									"book_id",
+									"book_url",
+									"title",
+									"author",
+									"authors",
+									"isbn",
+									"isbn13",
+									"asin",
+									"num_pages",
+									"average_rating",
+									"ratings_count",
+									"original_publication_date",
+									"edition_publication_date",
+									"cover_url",
+									"rating",
+									"exclusive_shelf",
+									"shelves",
+									"has_review",
+									"comments_count",
+									"likes_count",
+									"read_count",
+									"reading_sessions",
+									"started_on",
+									"started_date",
+									"finished_on",
+									"finished_date",
+									"added_on",
+									"owned",
+									"format",
+									"position",
+									"added_at",
+									"updated_at",
+									"review_created_at",
+									"review_updated_at",
+									"review_has_spoilers",
+									"publisher",
+									"language",
+									"genres",
+									"series"
+								]
+							}
+						]
+					},
+					{
+						"name": "shelves",
+						"required": false,
+						"description": "Your Goodreads shelves and tags, with the number of books on each. A book is on one exclusive shelf at most, and can have many tags. Saved only when Goodreads gives the whole list. A run sends new and changed shelves, and deletes a shelf you deleted.",
+						"display": {
+							"label": "Your Goodreads shelves",
+							"detail": "The names of your shelves and tags, and how many books are on each."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"description": "The shelf's name as Goodreads stores it, for example to-read. It changes only if you rename the shelf. books.exclusive_shelf and books.shelves use it."
+								},
+								"name": {
+									"type": "string",
+									"description": "The name Goodreads shows, for example Want to Read.",
+									"x_pdpp_role": "primary-title"
+								},
+								"exclusive": {
+									"type": "boolean",
+									"description": "True for a shelf that a book cannot share with another exclusive shelf, such as to-read or read. False for a tag. Only an exclusive shelf expands to its books; for a tag, look in books.shelves."
+								},
+								"book_count": {
+									"type": "integer",
+									"description": "How many of your books are on the shelf, counted from your whole library."
+								},
+								"url": {
+									"type": ["string", "null"],
+									"format": "uri",
+									"description": "The shelf's page on goodreads.com. Null when Goodreads gives none."
+								}
+							},
+							"required": ["id", "name", "exclusive"]
+						},
+						"primary_key": ["id"],
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": true,
+						"query": {
+							"search": {
+								"lexical_fields": ["name"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by": ["exclusive"],
+								"sum": ["book_count"],
+								"min": ["book_count"],
+								"max": ["book_count"]
+							},
+							"range_filters": {
+								"book_count": ["gte", "gt", "lte", "lt"]
+							},
+							"expand": [
+								{
+									"name": "exclusive_shelf_books",
+									"default_limit": 25,
+									"max_limit": 200
+								}
+							]
+						},
+						"coverage_strategy": "full_inventory",
+						"freshness_strategy": "scheduled_window",
+						"relationships": [
+							{
+								"name": "exclusive_shelf_books",
+								"stream": "books",
+								"foreign_key": "exclusive_shelf",
+								"cardinality": "has_many"
+							}
+						]
+					},
+					{
+						"name": "highlights",
+						"required": false,
+						"description": "Your highlights and notes from ebooks, as your Goodreads notes pages show them: one record for each highlight, with its note if it has one, and one for each note on its own. Goodreads has them only if you linked your reading account and synced your notes. A run sends new and changed ones, and deletes those that are gone.",
+						"display": {
+							"label": "Your Goodreads highlights and notes",
+							"detail": "Each passage you highlighted and each note you wrote in an ebook, the book it is from, where in the book it is, and whether you shared it or marked it as a spoiler. Other readers' notes are not collected."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"description": "The book's id and the highlight's id, joined by a colon; for a note on its own, the note's id. Adding a note to a highlight does not change it."
+								},
+								"book_id": {
+									"type": "string",
+									"description": "Goodreads' id for the ebook edition the item is in. It can differ from the edition on your shelves, so it may match no books.book_id."
+								},
+								"book_title": {
+									"type": ["string", "null"],
+									"description": "The book's title. Null when the page prints none.",
+									"x_pdpp_role": "secondary"
+								},
+								"author": {
+									"type": ["string", "null"],
+									"description": "The book's author. Null when the page prints none."
+								},
+								"asin": {
+									"type": ["string", "null"],
+									"description": "ASIN of the ebook. Null when Goodreads gives none."
+								},
+								"highlight_id": {
+									"type": ["string", "null"],
+									"description": "The highlight's id. Null for a note on its own."
+								},
+								"highlight_text": {
+									"type": ["string", "null"],
+									"description": "The passage you highlighted, with its line breaks. Null for a note on its own, and when Goodreads does not show the text.",
+									"x_pdpp_role": "primary-title"
+								},
+								"note_id": {
+									"type": ["string", "null"],
+									"description": "The note's id. Null when there is no note."
+								},
+								"note_text": {
+									"type": ["string", "null"],
+									"description": "The note you wrote, with its line breaks. Null when there is no note."
+								},
+								"location": {
+									"type": ["string", "null"],
+									"description": "Where the item is in the book, as Goodreads prints it, for example 37%. Null when it prints nothing."
+								},
+								"location_percent": {
+									"type": ["integer", "null"],
+									"description": "location as a number from 0 to 100. Null when it is not a percentage."
+								},
+								"position": {
+									"type": "integer",
+									"description": "The item's place on the book's notes page, from 1."
+								},
+								"spoiler": {
+									"type": ["boolean", "null"],
+									"description": "Whether you marked the item as a spoiler. Null when the page does not say."
+								},
+								"shared": {
+									"type": ["boolean", "null"],
+									"description": "Whether other Goodreads members can see the item. Null when the page does not say."
+								},
+								"notes_url": {
+									"type": "string",
+									"format": "uri",
+									"description": "The book's notes page on goodreads.com."
+								}
+							},
+							"required": ["id", "book_id"]
+						},
+						"primary_key": ["id"],
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": true,
+						"query": {
+							"search": {
+								"lexical_fields": [
+									"highlight_text",
+									"note_text",
+									"book_title",
+									"author",
+									"location"
+								],
+								"semantic_fields": ["highlight_text", "note_text"]
+							},
+							"range_filters": {
+								"location_percent": ["gte", "gt", "lte", "lt"],
+								"position": ["gte", "gt", "lte", "lt"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by": [
+									"book_id",
+									"book_title",
+									"author",
+									"spoiler",
+									"shared"
+								],
+								"count_distinct": ["book_id"],
+								"min": ["location_percent"],
+								"max": ["location_percent"]
+							}
+						},
+						"coverage_strategy": "full_inventory",
+						"freshness_strategy": "scheduled_window",
+						"views": [
+							{
+								"id": "highlights_only",
+								"label": "The passages you highlighted, without your own notes",
+								"fields": [
+									"id",
+									"book_id",
+									"book_title",
+									"author",
+									"asin",
+									"highlight_id",
+									"highlight_text",
+									"location",
+									"location_percent",
+									"position",
+									"spoiler",
+									"shared",
+									"notes_url"
+								]
+							}
+						]
+					},
+					{
+						"name": "account_profile",
+						"required": false,
+						"description": "One record about your Goodreads account, without who you are: when you joined, the counts on your profile, and your settings. It is read from two pages, and saved only when both could be read.",
+						"compaction_fingerprint": {
+							"exclude_keys": []
+						},
+						"display": {
+							"label": "Your Goodreads account",
+							"detail": "When you joined, how many ratings, reviews, friends, books and shelves your profile shows, your country, language and favourite genres, your privacy settings, and which kinds of account you can sign in with. Your name, username, email, gender, location, about-me text, photo and friends' names are not collected."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"const": "account_profile",
+									"description": "Always account_profile. There is one record."
+								},
+								"joined_on": {
+									"type": ["string", "null"],
+									"description": "The month you joined, YYYY-MM. Null when the profile does not say."
+								},
+								"tenure_months": {
+									"type": ["integer", "null"],
+									"description": "Whole months from joined_on to the month of this run. Null when joined_on is null."
+								},
+								"last_active": {
+									"type": ["string", "null"],
+									"description": "When you were last active, in Goodreads' own words, for example this month. Null when the profile does not say."
+								},
+								"ratings_count": {
+									"type": ["integer", "null"],
+									"description": "Ratings on your profile."
+								},
+								"average_rating": {
+									"type": ["number", "null"],
+									"description": "Your average rating, as your profile prints it."
+								},
+								"reviews_count": {
+									"type": ["integer", "null"],
+									"description": "Reviews on your profile."
+								},
+								"friends_count": {
+									"type": ["integer", "null"],
+									"description": "How many friends you have. Only the number is read."
+								},
+								"books_count": {
+									"type": ["integer", "null"],
+									"description": "Books on your exclusive shelves, added up from the counts on your profile."
+								},
+								"shelves_count": {
+									"type": ["integer", "null"],
+									"description": "Shelves and tags on your profile."
+								},
+								"country": {
+									"type": ["string", "null"],
+									"description": "Your country setting, as a two-letter ISO 3166-1 code. Null when none is set.",
+									"x_pdpp_role": "secondary"
+								},
+								"locale": {
+									"type": ["string", "null"],
+									"description": "Your language setting, as Goodreads' code for it. Null when the page does not say."
+								},
+								"profile_visibility": {
+									"type": ["string", "null"],
+									"enum": ["everyone", "members", "friends", null],
+									"description": "Who can see your profile: everyone, Goodreads members, or friends. Null when the page does not say."
+								},
+								"allow_followers": {
+									"type": ["boolean", "null"],
+									"description": "Whether people who are not friends can follow your reviews. Null when the page does not say."
+								},
+								"allow_nonfriend_review_comments": {
+									"type": ["boolean", "null"],
+									"description": "Whether people who are not friends can comment on your reviews. Null when the page does not say."
+								},
+								"searchable_by_email": {
+									"type": ["boolean", "null"],
+									"description": "Whether members can find you by email address. Null when the page does not say."
+								},
+								"linked_sign_in": {
+									"type": ["object", "null"],
+									"additionalProperties": false,
+									"description": "Which outside accounts you can sign in to Goodreads with. Null when the page does not say.",
+									"properties": {
+										"amazon": {
+											"type": ["boolean", "null"],
+											"description": "Whether an account of this kind is linked. Null when the page does not say."
+										},
+										"google": {
+											"type": ["boolean", "null"],
+											"description": "Whether an account of this kind is linked. Null when the page does not say."
+										},
+										"apple": {
+											"type": ["boolean", "null"],
+											"description": "Whether an account of this kind is linked. Null when the page does not say."
+										}
+									}
+								},
+								"favorite_genres": {
+									"type": ["array", "null"],
+									"items": {
+										"type": "string"
+									},
+									"description": "Your favourite genres. Empty when you chose none."
+								}
+							},
+							"required": ["id"]
+						},
+						"primary_key": ["id"],
+						"selection": {
+							"fields": true,
+							"resources": false
+						},
+						"incremental": true,
+						"query": {
+							"aggregations": {
+								"count": true
+							}
+						},
+						"coverage_strategy": "singleton_presence",
+						"freshness_strategy": "scheduled_window"
+					},
+					{
+						"name": "usage_summary",
+						"required": false,
+						"description": "One record of totals over your whole library, with no titles or text. Saved only when the whole library was read.",
+						"compaction_fingerprint": {
+							"exclude_keys": []
+						},
+						"display": {
+							"label": "Your Goodreads reading summary",
+							"detail": "How many books you have in all and on each shelf, your ratings, the books and pages you finished in each year, when you added your first and latest book, the books you reread, your formats, and how many you own. No titles, authors or text."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"const": "usage_summary",
+									"description": "Always usage_summary. There is one record."
+								},
+								"books_total": {
+									"type": "integer",
+									"description": "Books in your library."
+								},
+								"by_exclusive_shelf": {
+									"type": "object",
+									"additionalProperties": {
+										"type": "integer"
+									},
+									"description": "Books on each exclusive shelf, by shelf id. A book on none is counted under none."
+								},
+								"rated_count": {
+									"type": "integer",
+									"description": "Books you rated."
+								},
+								"reviewed_count": {
+									"type": "integer",
+									"description": "Books you reviewed."
+								},
+								"average_rating_given": {
+									"type": ["number", "null"],
+									"description": "Your average rating, to two decimals. Null when you rated nothing."
+								},
+								"rating_histogram": {
+									"type": "object",
+									"additionalProperties": false,
+									"description": "Books you gave each number of stars.",
+									"properties": {
+										"1": {
+											"type": "integer",
+											"description": "Books you gave 1 star."
+										},
+										"2": {
+											"type": "integer",
+											"description": "Books you gave 2 stars."
+										},
+										"3": {
+											"type": "integer",
+											"description": "Books you gave 3 stars."
+										},
+										"4": {
+											"type": "integer",
+											"description": "Books you gave 4 stars."
+										},
+										"5": {
+											"type": "integer",
+											"description": "Books you gave 5 stars."
+										}
+									},
+									"required": ["1", "2", "3", "4", "5"]
+								},
+								"books_finished_by_year": {
+									"type": "object",
+									"additionalProperties": {
+										"type": "integer"
+									},
+									"description": "Books by the year you last finished them. A book with no finish date is not counted."
+								},
+								"pages_finished_by_year": {
+									"type": "object",
+									"additionalProperties": {
+										"type": "integer"
+									},
+									"description": "Pages of those books. A book with no page count adds nothing."
+								},
+								"books_added_by_year": {
+									"type": "object",
+									"additionalProperties": {
+										"type": "integer"
+									},
+									"description": "Books by the year you added them."
+								},
+								"first_added_on": {
+									"type": ["string", "null"],
+									"description": "The day you added your first book, YYYY-MM-DD. Null for an empty library."
+								},
+								"last_added_on": {
+									"type": ["string", "null"],
+									"description": "The day you added your latest book, YYYY-MM-DD. Null for an empty library.",
+									"x_pdpp_role": "event-time"
+								},
+								"first_finished_on": {
+									"type": ["string", "null"],
+									"description": "Your earliest finish date: YYYY, YYYY-MM or YYYY-MM-DD. Null when there is none."
+								},
+								"last_finished_on": {
+									"type": ["string", "null"],
+									"description": "Your latest finish date: YYYY, YYYY-MM or YYYY-MM-DD. Null when there is none."
+								},
+								"reread_books": {
+									"type": "integer",
+									"description": "Books you marked read more than once."
+								},
+								"formats": {
+									"type": "object",
+									"additionalProperties": {
+										"type": "integer"
+									},
+									"description": "Books in each format. A book with no format is not counted."
+								},
+								"owned_count": {
+									"type": "integer",
+									"description": "Books you marked as owned."
+								},
+								"books_with_finish_date": {
+									"type": "integer",
+									"description": "Books with at least one finish date."
+								}
+							},
+							"required": ["id"]
+						},
+						"primary_key": ["id"],
+						"selection": {
+							"fields": true,
+							"resources": false
+						},
+						"incremental": true,
+						"query": {
+							"aggregations": {
+								"count": true
+							}
+						},
+						"coverage_strategy": "singleton_presence",
+						"freshness_strategy": "scheduled_window"
+					}
+				],
+				"reason_display_messages": {
+					"bot_challenge": "Goodreads wants to check that a person is there. Open Goodreads in the connector's browser, pass the check, then run collection again.",
+					"collection_interrupted": "Goodreads stopped answering, or your account changed while it was being read. Run collection again.",
+					"goodreads_read_deferred": "There was more to read than one run has time for. The next run continues where this one stopped.",
+					"goodreads_session_missing": "Goodreads is not signed in. Run collection again and sign in, with Keep me signed in ticked.",
+					"highlights_book_unreadable": "The highlights and notes of one book could not be read. Those of the other books were saved. The next run tries this book again.",
+					"listing_incomplete": "Your reading summary was not saved, because your whole library could not be read. Run collection again.",
+					"shelf_list_incomplete": "Your shelves were not saved, because Goodreads gave only part of the list. Run collection again.",
+					"sign_in_required": "Goodreads needs you to sign in again.",
+					"source_unreadable": "Goodreads answered with a page this connector does not know. Goodreads may have changed its site. Running again will not help; please report it."
+				},
+				"mobile": {
+					"pageshim": {
+						"scope_prefix": "goodreads",
+						"login_url": "https://www.goodreads.com/user/sign_in",
+						"login_message": "Sign in to Goodreads (any method), tick Keep me signed in, then return here.",
+						"collect_export": "collect",
+						"probe_export": "probeGoodreadsPage",
+						"summary": {
+							"stream": "books",
+							"singular": "book",
+							"plural": "books",
+							"details": ["books", "shelves"]
+						}
+					}
+				}
+			}
+		},
+		{
 			"brandIcon": "./connectors/google_calendar/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/google-calendar",
 			"entry": "./connectors/google_calendar/index.ts",
@@ -13834,7 +14852,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -14117,7 +15135,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -14360,7 +15378,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -15035,7 +16053,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -15377,7 +16395,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15838,7 +16856,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.43",
+				"version": "0.6.44",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -16443,7 +17461,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16586,7 +17604,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.57",
+				"version": "0.1.58",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -16810,7 +17828,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -17057,7 +18075,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.22",
+				"version": "0.1.23",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -17971,7 +18989,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.34",
+				"version": "0.2.35",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18248,7 +19266,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.57",
+				"version": "0.3.58",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -18878,7 +19896,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.56",
+				"version": "0.4.57",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19238,7 +20256,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.13",
+				"version": "0.1.14",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -19663,7 +20681,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20280,7 +21298,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Netflix Export",
 				"brand": {
 					"icon": "icon.svg",
@@ -20455,7 +21473,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -20674,7 +21692,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.37",
+				"version": "0.1.40",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -20692,7 +21710,7 @@
 					"credential_capture": {
 						"kind": "personal_access_token",
 						"label": "Oura personal access token",
-						"description": "Use an Oura Ring personal access token for the account this connection should collect.",
+						"description": "Oura stopped issuing personal access tokens in December 2025. Use this connection only if you still have a token that works. Otherwise add the Oura connection that signs in with your browser.",
 						"submit_label": "Create Oura connection and start first sync",
 						"fields": [
 							{
@@ -20702,8 +21720,7 @@
 								"required": true,
 								"secret": true,
 								"autocomplete": "off",
-								"help_url": "https://cloud.ouraring.com/personal-access-tokens",
-								"help_text": "Create a personal access token in your Oura account developer settings, then paste it here.",
+								"help_text": "Paste a personal access token you already have. New ones can no longer be created.",
 								"env": ["OURA_PERSONAL_ACCESS_TOKEN"]
 							}
 						]
@@ -20992,7 +22009,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+					"oura_history_deferred": "Some of your older Oura history is still being collected and will continue on the next sync.",
+					"older_pages_deferred_page_budget": "Some of your older Oura history is still being collected and will continue on the next sync.",
 					"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 				}
 			}
@@ -21012,7 +22030,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.66",
+				"version": "0.1.69",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -21347,7 +22365,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.22",
+				"version": "0.1.23",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -21748,7 +22766,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.14",
+				"version": "0.1.15",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -22547,7 +23565,7 @@
 				},
 				"connector_key": "readwise",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-				"version": "0.1.6",
+				"version": "0.1.7",
 				"display_name": "Readwise",
 				"brand": {
 					"icon": "icon.svg",
@@ -22869,7 +23887,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.24",
+				"version": "0.4.25",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -23666,7 +24684,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.51",
+				"version": "0.2.52",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -25716,7 +26734,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -26912,7 +27930,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.75",
+				"version": "0.1.76",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -27417,7 +28435,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -27842,7 +28860,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.43",
+				"version": "1.0.44",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -28049,7 +29067,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.64",
+				"version": "0.1.65",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -28249,7 +29267,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.27",
+				"version": "0.3.28",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -28954,6 +29972,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"tiktok_list_deferred": "TikTok did not finish this list in one sync, so the rest will be read next time.",
 					"tiktok_auth_failed": "TikTok needs you to sign in again before this can continue.",
 					"tiktok_bot_check": "TikTok showed a check or refused a request, so collection stopped without retrying. Open TikTok yourself and make sure your account works normally before running this again.",
 					"tiktok_request_unsigned": "TikTok's page did not sign a request the way it signs its own, so nothing more could be read safely. TikTok may have changed its site; please report this if it keeps happening.",
@@ -28998,7 +30017,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.35",
+				"version": "0.1.37",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -29162,6 +30181,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"archive_incomplete": "Some files of the export archive are missing",
 					"archive_malformed": "The export archive could not be read",
 					"archive_unreadable_rows": "Some export entries could not be read",
 					"archive_not_found": "We couldn't find an export archive to read",
@@ -29184,7 +30204,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.43",
+				"version": "1.0.44",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -29403,7 +30423,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -30078,7 +31098,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.42",
+				"version": "0.2.43",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -30467,7 +31487,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"friends_deferred_page_budget": "We stopped after reading 200 pages of your Venmo friends. Older friends may remain uncollected because each run reads the same capped window",
+					"friends_deferred": "Some of your Venmo friends are still being collected and will continue on the next sync.",
 					"transactions_deferred_page_budget": "Some Venmo transaction history is still pending. Saved positions let later runs resume it while refreshing recent activity. A large volume of new activity may delay completion",
 					"transactions_schema_blocked": "A Venmo transaction could not be validated. The unread history after that record will be retried"
 				}
@@ -30488,7 +31508,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.39",
+				"version": "0.2.40",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30815,7 +31835,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.23",
+				"version": "0.1.24",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31294,7 +32314,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.58",
+				"version": "0.3.59",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -31658,7 +32678,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.39",
+				"version": "0.1.42",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31694,7 +32714,9 @@
 					}
 				},
 				"reason_display_messages": {
-					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
+					"whoop_account_unreadable": "WHOOP did not share your account details this time, so they were not updated.",
+					"whoop_history_deferred": "More WHOOP history remains and will be copied on the next sync.",
+					"whoop_record_unreadable": "Some WHOOP records could not be read, so they were not saved.",
 					"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 				},
 				"streams": [
@@ -32156,7 +33178,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.14",
+				"version": "0.1.15",
 				"display_name": "WHOOP (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32576,7 +33598,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -33276,7 +34298,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.43",
+				"version": "0.3.44",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -34699,7 +35721,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.69",
+				"version": "0.2.70",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",

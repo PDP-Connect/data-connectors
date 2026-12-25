@@ -84,6 +84,7 @@ import {
 	type CaptureSession,
 	createCaptureSession,
 } from "./fixture-capture.ts";
+import { storedGapReasons } from "./gap-reasons.ts";
 import {
 	CONSENT_BOUND_CONNECTOR,
 	CONSENT_TIME_FIELDS,
@@ -94,6 +95,7 @@ import {
 	observationBasisOf,
 	setObservationSink,
 } from "./observation.ts";
+import { recordRefused } from "./refused-record.ts";
 import { trackRunOwnedPages } from "./run-owned-pages.ts";
 import {
 	DEFAULT_RETRYABLE_PATTERN,
@@ -211,6 +213,9 @@ export function createConnectorFailure(
 
 type Credentials = Record<string, string>;
 
+/** The code a failed run carries once any stream failure was reported. */
+const STREAM_COLLECTION_FAILED = "stream_collection_failed";
+
 interface StreamFailureRecord {
 	/** The first message reported for the stream. */
 	message: string;
@@ -301,6 +306,8 @@ interface BaseCollectContext {
 	 * optional so connectors that do not implement recovery-only ignore it.
 	 */
 	recoveryOnly?: boolean;
+	/** Report one item that this run did not read. See `itemNotRead`. */
+	itemNotRead?: (item: ItemNotRead) => Promise<void>;
 	/**
 	 * Report a stream-level collection failure while allowing independent
 	 * streams to finish. The runtime emits bounded failure evidence immediately
@@ -612,47 +619,69 @@ export function withholdsBoundedProgress(
 	);
 }
 
-/** Build a SKIP_RESULT for a shape-check failure. */
-function makeShapeCheckSkip(
+/**
+ * The message for a row the shape check refused. The plain skip carries the
+ * row in its diagnostics; the stored gap never does.
+ */
+function refusedRow(
 	stream: string,
+	recordKey: string,
 	data: RecordData,
 	issues: ReadonlyArray<{ path: string; message: string }>,
-): Extract<EmittedMessage, { type: "SKIP_RESULT" }> {
-	const message = `${String(data.id)}: ${issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`;
-	return {
-		type: "SKIP_RESULT",
-		stream,
-		reason: "shape_check_failed",
-		message,
-		diagnostics: { id: data.id, issues, record: data },
-	};
+	storedGaps: ReadonlySet<string>,
+): EmittedMessage {
+	return itemNotRead(
+		{
+			stream,
+			recordKey,
+			reason: "connector_transform_failed",
+			message: `${String(data.id)}: ${issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
+			otherwise: {
+				reason: "shape_check_failed",
+				diagnostics: { id: data.id, issues, record: data },
+			},
+		},
+		storedGaps,
+	);
 }
 
+const ANOMALY_VALUE_MAX = 80;
+const ANOMALY_REPORTS_PER_STREAM = 20;
+
 /**
- * Build the SKIP_RESULT-shaped diagnostic for a record that was RETAINED
- * despite carrying a value the schema does not model (see `makeValidateRecord`).
+ * Report a record that was RETAINED despite carrying a value the schema does
+ * not model (see `makeValidateRecord`), once per new path and value.
  *
- * This is a report, not a skip: the record emits normally and this rides
- * alongside it. It reuses the SKIP_RESULT envelope because that is the existing
- * per-record diagnostic channel the console already surfaces, and carries a
- * distinct `reason` so a reader can tell "we kept this and here is the drift"
- * from "we dropped this". Values are reported verbatim so the operator can see
- * what the vendor actually sent and widen the schema against real data.
+ * This is PROGRESS and never SKIP_RESULT: a host keeps the old position of a
+ * stream that sent a skip, so one unknown value in a record that was copied
+ * would stop the stream from ever moving on. The value is shown so a reader
+ * can widen the schema against real data; it is cut, because a host can show
+ * the text to the person, and capped per stream, because a new value of a
+ * common field can be in every record.
  */
-function makeShapeAnomalyReport(
+function makeShapeAnomalyReporter(): (
 	stream: string,
-	data: RecordData,
 	anomalies: readonly ShapeAnomaly[],
-): Extract<EmittedMessage, { type: "SKIP_RESULT" }> {
-	const detail = anomalies
-		.map((a) => `${a.path}: unmodeled value ${JSON.stringify(a.value)}`)
-		.join("; ");
-	return {
-		type: "SKIP_RESULT",
-		stream,
-		reason: "shape_check_unmodeled_value",
-		message: `${String(data.id)}: retained with ${detail}`,
-		diagnostics: { id: data.id, anomalies, retained: true },
+) => Extract<EmittedMessage, { type: "PROGRESS" }> | null {
+	const reported = new Map<string, Set<string>>();
+	return (stream, anomalies) => {
+		const seen = reported.get(stream) ?? new Set<string>();
+		reported.set(stream, seen);
+		const fresh: string[] = [];
+		for (const { path, value } of anomalies) {
+			const text = JSON.stringify(value) ?? "undefined";
+			const shown = `${path} = ${text.length > ANOMALY_VALUE_MAX ? `${text.slice(0, ANOMALY_VALUE_MAX)}…` : text}`;
+			if (seen.size >= ANOMALY_REPORTS_PER_STREAM || seen.has(shown)) continue;
+			seen.add(shown);
+			fresh.push(shown);
+		}
+		return fresh.length === 0
+			? null
+			: {
+					type: "PROGRESS",
+					stream,
+					message: `Copied an item with a value this connector does not know yet: ${fresh.join("; ")}`,
+				};
 	};
 }
 
@@ -855,17 +884,46 @@ export interface DetailGapParams {
 }
 
 /**
- * Build a recoverable `DETAIL_GAP` message. Pure: the caller owns when/whether to
- * emit. The fixed reference-only shape (`status: "pending"`, `retryable: true`,
- * `reference_only: true`) is centralized here so a connector states only what
- * varies. Optional protocol fields (`parent_stream`, `list_cursor`, `detail`,
- * `last_error`) are omitted from the wire message when their input is absent, so
- * a minimal gap carries no empty blocks. When `error` is supplied, the `detail`
+ * Gap reasons that some hosts refuse, and end the run for. A message with one
+ * of them is not an `EmittedMessage`, so a connector cannot send it directly:
+ * `itemNotRead` sends it, and only to a host that stores it.
+ * `source_unrepresentable` is for an item the source can never give in full.
+ * `connector_transform_failed` is for an item this connector cannot read yet.
+ */
+export type HostDependentGapReason =
+	| "connector_transform_failed"
+	| "source_unrepresentable";
+
+type HostDependentGapParams = Omit<DetailGapParams, "reason"> & {
+	reason: DetailGapMessage["reason"] | HostDependentGapReason;
+};
+
+export type HostDependentGapMessage = Omit<
+	DetailGapMessage,
+	"reason" | "retryable"
+> & {
+	reason: DetailGapMessage["reason"] | HostDependentGapReason;
+	retryable: boolean;
+};
+
+/**
+ * Build a `DETAIL_GAP` message. Pure: the caller owns when/whether to
+ * emit. The fixed reference-only shape (`status: "pending"`,
+ * `reference_only: true`, and `retryable`, which follows from the reason) is
+ * centralized here so a connector states only what varies. Optional protocol
+ * fields (`parent_stream`, `list_cursor`, `detail`, `last_error`) are omitted
+ * from the wire message when their input is absent, so a minimal gap carries no empty blocks. When `error` is supplied, the `detail`
  * and `last_error` blocks share the same class / http_status / network_pressure;
  * `error.message` (if any) is added to `last_error` only, since the protocol's
  * `detail` block has no `message` field.
  */
-export function buildDetailGap(params: DetailGapParams): DetailGapMessage {
+export function buildDetailGap(params: DetailGapParams): DetailGapMessage;
+export function buildDetailGap(
+	params: HostDependentGapParams,
+): HostDependentGapMessage;
+export function buildDetailGap(
+	params: HostDependentGapParams,
+): HostDependentGapMessage {
 	const {
 		stream,
 		recordKey,
@@ -901,7 +959,7 @@ export function buildDetailGap(params: DetailGapParams): DetailGapMessage {
 		reason,
 		detail_locator: locator,
 		...(listCursor === undefined ? {} : { list_cursor: listCursor }),
-		retryable: true,
+		retryable: reason !== "source_unrepresentable",
 		reference_only: true,
 		...errorBlocks,
 	};
@@ -917,6 +975,67 @@ export function emitDetailGap(
 	params: DetailGapParams,
 ): Promise<void> {
 	return ctx.emit(buildDetailGap(params));
+}
+
+const NOT_READ_MESSAGE_MAX = 500;
+
+/** One item (a record, a file, a conversation) that this run did not read. */
+export interface ItemNotRead {
+	/** Where the item is. Never the item's own content. */
+	locator?: DetailGapMessage["detail_locator"];
+	/** What went wrong, without the item's content. */
+	message: string;
+	/**
+	 * The plain skip for a host that does not store this gap. That host keeps
+	 * the old position of the stream.
+	 */
+	otherwise: {
+		diagnostics?: Record<string, unknown>;
+		reason: string;
+		recovery_hint?: { action: string; retryable?: boolean };
+	};
+	parentStream?: string;
+	reason: HostDependentGapParams["reason"];
+	recordKey: string | number;
+	stream: string;
+}
+
+/**
+ * The message for "this one item was not read; the rest was". A host that
+ * stores the gap remembers the item, so the position can move past it. Any
+ * other host gets the plain skip, which holds the position.
+ *
+ * Use `moreToCome` for a planned stop, `progress` when nothing was lost, and
+ * `reportStreamFailure` for a list that could not be read. A stored gap is read
+ * again only by a connector that asks for its gaps.
+ */
+export function itemNotRead(
+	item: ItemNotRead,
+	stored: ReadonlySet<string>,
+): EmittedMessage {
+	if (!stored.has(item.reason)) {
+		return {
+			type: "SKIP_RESULT",
+			stream: item.stream,
+			message: item.message,
+			...item.otherwise,
+		};
+	}
+	const gap = buildDetailGap({
+		stream: item.stream,
+		recordKey: item.recordKey,
+		reason: item.reason,
+		locator: item.locator ?? { kind: "record" },
+		...(item.parentStream === undefined
+			? {}
+			: { parentStream: item.parentStream }),
+		error: {
+			class: item.otherwise.reason,
+			message: item.message.slice(0, NOT_READ_MESSAGE_MAX),
+		},
+	});
+	// The pinned protocol package does not type every reason a host can list.
+	return gap as DetailGapMessage;
 }
 
 export const nowIso = (): string => new Date().toISOString();
@@ -1032,6 +1151,19 @@ export function runConnector(config: RunConnectorConfig): void {
 	// stdin reader for START + INTERACTION_RESPONSE.
 	const rl = createInterface({ input: process.stdin, terminal: false });
 
+	// A host fails the run on any message after DONE, and the real result is
+	// then lost. Work that is still running when the run ends can send one.
+	let doneSent = false;
+	const writeUntilDone = (msg: { type: string }): Promise<void> => {
+		if (doneSent) {
+			connectorDiagnostic("runtime", "message_after_done_dropped", {
+				type: msg.type,
+			});
+			return Promise.resolve();
+		}
+		doneSent = msg.type === "DONE";
+		return emitToStdout(msg);
+	};
 	// Wraps stdout write with backpressure. RECORD messages auto-captured.
 	const emit = (sent: EmittedMessage): Promise<void> => {
 		const msg = streamCoverage?.withoutBoundedClaim(sent) ?? sent;
@@ -1039,7 +1171,7 @@ export function runConnector(config: RunConnectorConfig): void {
 		if (capture && msg.type === "RECORD") {
 			capture.recordRecord(msg);
 		}
-		return emitToStdout(msg);
+		return writeUntilDone(msg);
 	};
 
 	if (capture) {
@@ -1097,7 +1229,11 @@ export function runConnector(config: RunConnectorConfig): void {
 	const observationsDeclared =
 		config.protocolCapabilities?.includes(OBSERVATION_CAPABILITY) ?? false;
 	if (observationsDeclared) {
-		setObservationSink(createWireObservationSink());
+		setObservationSink(
+			createWireObservationSink((message) => {
+				writeUntilDone(message).catch((): undefined => undefined);
+			}),
+		);
 	}
 
 	const emitFailed = (
@@ -1112,13 +1248,21 @@ export function runConnector(config: RunConnectorConfig): void {
 		// the natural exit path before emitting DONE so it cannot contradict the
 		// failed terminal status if Node exits before the explicit callback.
 		process.exitCode = 1;
-		const normalized = composeNormalizedTerminalError({
+		const composed = composeNormalizedTerminalError({
 			message,
 			retryable,
 			code,
 			recoveryHint,
 			normalizeTerminalError,
 		});
+		// A host accepts only this code after a stream failure was reported, also
+		// when an account-wide error ended the run later. Any other code makes the
+		// run a broken connector and drops the positions of the lists that were
+		// read. The message and the hint still carry the later error.
+		const normalized =
+			reportedStreamFailures.size > 0
+				? { ...composed, code: STREAM_COLLECTION_FAILED }
+				: composed;
 		// `DONE.error.basis` cites the OBSERVATION ids the failure rests on
 		// (Section 5.8). It is a connector claim, distinct from a diagnosis
 		// cause's basis; the runtime decides scope on its own records.
@@ -1361,7 +1505,7 @@ export function runConnector(config: RunConnectorConfig): void {
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
-			reason: "stream_collection_failed",
+			reason: STREAM_COLLECTION_FAILED,
 			message: normalizedMessage,
 			recovery_hint: options.recoveryHint ?? {
 				action: "retry_by_runtime",
@@ -1467,7 +1611,9 @@ export function runConnector(config: RunConnectorConfig): void {
 			capture?.registerSecrets(Object.values(credentials));
 		}
 
+		const storedGaps = storedGapReasons(startMsg);
 		const emitRecord = makeEmitRecord({
+			storedGaps,
 			requested: scopeRequested,
 			emit,
 			emittedAt: nowIso(),
@@ -1520,6 +1666,7 @@ export function runConnector(config: RunConnectorConfig): void {
 			completeAssistance,
 			progress,
 			reportStreamFailure,
+			itemNotRead: (item) => emit(itemNotRead(item, storedGaps)),
 			capture,
 			sendInteraction,
 			emittedAt,
@@ -1577,7 +1724,7 @@ export function runConnector(config: RunConnectorConfig): void {
 				streamFailure.message,
 				streamFailure.retryable,
 				emitRecord.counters.totalEmitted,
-				"stream_collection_failed",
+				STREAM_COLLECTION_FAILED,
 			);
 			return;
 		}
@@ -1757,6 +1904,8 @@ export function makeEmitRecord(deps: {
 	isTombstone: ((stream: string, data: RecordData) => boolean) | undefined;
 	timeRangeFieldFor: (stream: string) => ConsentTimeField | null;
 	recordKeyFields?: Readonly<Record<string, readonly string[]>> | undefined;
+	/** Gap reasons this host stores. Absent: none, so a refused row is a skip. */
+	storedGaps?: ReadonlySet<string>;
 }): {
 	emit: (
 		stream: string,
@@ -1783,7 +1932,9 @@ export function makeEmitRecord(deps: {
 		isTombstone,
 		timeRangeFieldFor,
 		recordKeyFields,
+		storedGaps = new Set<string>(),
 	} = deps;
+	const reportAnomalies = makeShapeAnomalyReporter();
 	for (const [stream, fields] of Object.entries(recordKeyFields ?? {})) {
 		if (
 			fields.length === 0 ||
@@ -1892,7 +2043,12 @@ export function makeEmitRecord(deps: {
 		if (selection === "skip") return Promise.resolve();
 		if (selection === "tombstone") {
 			counters.totalEmitted += 1;
-			const fields = keyFieldsFor(stream) ?? ["id"];
+			const fields = [...(keyFieldsFor(stream) ?? ["id"])];
+			// DataConnect holds a delete to the time limit too, and ends the run
+			// when the delete does not carry the time that admits it.
+			const consent = timeRangeFieldFor(stream);
+			if (requested.get(stream)?.time_range && consent)
+				fields.push(consent.field);
 			return emit({
 				type: "RECORD",
 				stream,
@@ -1906,7 +2062,18 @@ export function makeEmitRecord(deps: {
 		const validation = validateRecord?.(stream, data);
 		if (validation && !validation.ok) {
 			counters.totalSkipped += 1;
-			return emit(makeShapeCheckSkip(stream, data, validation.issues));
+			// A cursor that noted this row before it was refused must not count it
+			// as delivered, or no later sync sends it.
+			recordRefused(data);
+			return emit(
+				refusedRow(
+					stream,
+					identity.canonical,
+					data,
+					validation.issues,
+					storedGaps,
+				),
+			);
 		}
 		// Present only when the record was RETAINED despite carrying a value the
 		// schema does not model (see makeValidateRecord in schema-registry.ts).
@@ -1925,11 +2092,14 @@ export function makeEmitRecord(deps: {
 		// caveat attached to it.
 		if (anomalies?.length) {
 			counters.totalAnomalous += 1;
-			return emit(makeShapeAnomalyReport(stream, data, anomalies)).then(() =>
-				options.beforeEmit
-					? options.beforeEmit().then(() => emit(record))
-					: emit(record),
-			);
+			const report = reportAnomalies(stream, anomalies);
+			if (report) {
+				return emit(report).then(() =>
+					options.beforeEmit
+						? options.beforeEmit().then(() => emit(record))
+						: emit(record),
+				);
+			}
 		}
 		return options.beforeEmit
 			? options.beforeEmit().then(() => emit(record))
@@ -2763,7 +2933,7 @@ async function finalizeRun(
 	// Retained-with-drift records are emitted, so they are absent from the skip
 	// line above; logging the count keeps schema drift from going unnoticed
 	// simply because nothing was lost to it. Nothing was lost, so the owner
-	// sees no message; each record also has its own SKIP_RESULT.
+	// sees no summary; each new value also has its own PROGRESS.
 	if (counters.totalAnomalous) {
 		connectorDiagnostic("runtime", "shape_check_retained_unmodeled", {
 			records: counters.totalAnomalous,
