@@ -18,6 +18,7 @@ import {
 import {
 	type ConnectorSubprocessResult,
 	runConnectorProtocolSubprocess,
+	savedPosition,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { TIME_RANGE_FIELD } from "./index.ts";
 import { STREAMS, type Stream, validateRecord } from "./schemas.ts";
@@ -102,7 +103,11 @@ const full = (): Promise<ConnectorSubprocessResult> => {
 const recordsOf = (run: ConnectorSubprocessResult): RecordMessage[] =>
 	run.messages.filter((m): m is RecordMessage => m.type === "RECORD");
 const statesOf = (run: ConnectorSubprocessResult): StateMessage[] =>
-	run.messages.filter((m): m is StateMessage => m.type === "STATE");
+	// Those the app keeps for the next run.
+	run.messages.filter(
+		(m): m is StateMessage =>
+			m.type === "STATE" && savedPosition(run.messages, m.stream) === m.cursor,
+	);
 const idsIn = (run: ConnectorSubprocessResult, stream: Stream): string[] =>
 	recordsOf(run)
 		.filter((m) => m.stream === stream)
@@ -185,12 +190,12 @@ test(
 				(m as { reason?: string }).reason,
 			]),
 			[
-				["SKIP_RESULT", "daily_summaries", "source_limit_reached"],
-				["SKIP_RESULT", "sleep", "source_limit_reached"],
-				["SKIP_RESULT", "hrv", "source_limit_reached"],
-				["SKIP_RESULT", "training_status", "source_limit_reached"],
-				["SKIP_RESULT", "activities", "source_limit_reached"],
-				["SKIP_RESULT", "heart_rate", "source_limit_reached"],
+				["SKIP_RESULT", "daily_summaries", "garmin_browser_history_deferred"],
+				["SKIP_RESULT", "sleep", "garmin_browser_history_deferred"],
+				["SKIP_RESULT", "hrv", "garmin_browser_history_deferred"],
+				["SKIP_RESULT", "training_status", "garmin_browser_history_deferred"],
+				["SKIP_RESULT", "activities", "garmin_browser_history_deferred"],
+				["SKIP_RESULT", "heart_rate", "garmin_browser_history_deferred"],
 			],
 		);
 	},
@@ -264,8 +269,8 @@ test(
 				(m as { reason?: string }).reason,
 			]),
 			[
-				["SKIP_RESULT", "daily_summaries", "source_limit_reached"],
-				["SKIP_RESULT", "training_status", "source_limit_reached"],
+				["SKIP_RESULT", "daily_summaries", "garmin_browser_history_deferred"],
+				["SKIP_RESULT", "training_status", "garmin_browser_history_deferred"],
 			],
 		);
 		// Each cursor covers only what its grant let it read; sleep and activities read a day early and
@@ -330,7 +335,7 @@ test(
 );
 
 test(
-	"garmin_browser: a run seeded with the first run's STATE succeeds, re-reads a week of each daily stream and each range stream from four weeks before the last run's day, and keeps the cursor",
+	"garmin_browser: a run seeded with the first run's STATE succeeds, re-reads fifteen days of each daily stream and each range stream from four weeks before the last run's day, and keeps the cursor",
 	SUBPROCESS,
 	async () => {
 		const first = await full();
@@ -348,7 +353,7 @@ test(
 		};
 		const run = await start(everyStream(), { state });
 		assertSucceeded(run);
-		// The daily streams re-read from the 15th, the range streams from 24 August: between them they
+		// The daily streams re-read from the 7th, the range streams from 24 August: between them they
 		// hold every fixture record again.
 		assert.deepEqual(countsOf(run), {
 			daily_summaries: 1,
@@ -358,7 +363,7 @@ test(
 			activities: 2,
 			heart_rate: 1,
 		});
-		// Day streams spend 7 overlap days plus 83 history days: two empty 28-day chunks land
+		// Day streams spend 15 overlap days plus 75 history days: two empty 28-day chunks land
 		// (floor 29 April) and the third is deferred; range streams keep their exhausted cursor.
 		assertCursors(
 			run,
@@ -370,8 +375,8 @@ test(
 						: {
 								next_day: "2026-09-22",
 								floor: "2026-04-29",
-								// The third chunk was read to its second-to-last day when the cap hit.
-								history: { to: "2026-04-28", next: "2026-04-28" },
+								// The third chunk had its last nine days to read when the cap hit.
+								history: { to: "2026-04-28", next: "2026-04-20" },
 							},
 				]),
 			),
@@ -385,7 +390,7 @@ test(
 	async () => {
 		// The 14th lies inside the four weeks hrv and activities re-read: the overlap reads it once and
 		// lets it go. August lies outside hrv's grant, so it is kept unread. daily_summaries reads its
-		// kept days after its week, empty and so clean, from where the saved run stopped until the
+		// kept days after its overlap, empty and so clean, from where the saved run stopped until the
 		// run's ninety days are spent, and saves where it stopped.
 		const run = await start(
 			[
@@ -422,15 +427,15 @@ test(
 		assert.deepEqual(idsIn(run, "activities"), ["41000102", "41000101"]);
 		assert.deepEqual(noiseOf(run), []);
 		assertCursors(run, {
-			// After the overlap week, 83 kept days: 1 March to 22 May, each read cleanly and let go.
+			// After the overlap, 75 kept days: 1 March to 14 May, each read cleanly and let go.
 			daily_summaries: {
 				...FULL,
 				history_exhausted: true,
 				retry: [
 					{ from: "2026-01-01", to: "2026-02-28" },
-					{ from: "2026-05-23", to: "2026-06-01" },
+					{ from: "2026-05-15", to: "2026-06-01" },
 				],
-				retry_next: "2026-05-23",
+				retry_next: "2026-05-15",
 			},
 			// Its start cut the re-read from 24 August: those days are owed a read.
 			hrv: {
@@ -606,10 +611,12 @@ test("garmin_browser: every reason the connector can emit has its own copy, and 
 	assert.deepEqual(reasons.toSorted(), [
 		"collection_interrupted",
 		"sign_in_required",
-		"source_limit_reached",
 		"source_unreadable",
 	]);
-	// SKIP_RESULT is emitted once, through the table, so the table is the whole vocabulary.
+	// The one reason outside the table: a run that stopped at its own limit.
+	assert.equal(source.match(/moreToCome\(\{/gu)?.length, 1);
+	reasons.push("garmin_browser_history_deferred");
+	// SKIP_RESULT is emitted once, through the table, so these are the whole vocabulary.
 	assert.equal(source.match(/type: "SKIP_RESULT"/gu)?.length, 1);
 	assert.match(source, /reason: SKIP_REASON\[reason\]/u);
 	assert.match(source, /recovery_hint: hintFor\(reason\)/u);
