@@ -87,7 +87,7 @@ import {
 	type CaptureSession,
 	createCaptureSession,
 } from "./fixture-capture.ts";
-import { storedGapReasons } from "./gap-reasons.ts";
+import { appliesConditionalRecords, storedGapReasons } from "./gap-reasons.ts";
 import {
 	CONSENT_BOUND_CONNECTOR,
 	CONSENT_TIME_FIELDS,
@@ -263,6 +263,14 @@ export interface StreamFailureOptions {
 
 interface EmitRecordOptions {
 	skipResourceFilter?: boolean;
+	/**
+	 * This copy lacks something a whole one has, for example because one request
+	 * failed. A host that can (`appliesConditionalRecords`) stores it only where it
+	 * has no record with this key. Every other host replaces what it has, as always.
+	 */
+	incomplete?: boolean;
+	/** On a delete: the ids that take its place. A host that can checks that it stored them. */
+	replacedBy?: readonly string[];
 	/** Runs after all record gates and immediately before a retained RECORD. */
 	beforeEmit?: () => Promise<void>;
 }
@@ -1518,6 +1526,7 @@ export function runConnector(config: RunConnectorConfig): void {
 			startMsg.collection_mode === "full_refresh" && storedGaps.size === 0;
 		const emitRecord = makeEmitRecord({
 			storedGaps,
+			conditionalRecords: appliesConditionalRecords(startMsg),
 			requested: scopeRequested,
 			emit,
 			emittedAt: nowIso(),
@@ -1904,6 +1913,8 @@ export function makeEmitRecord(deps: {
 	recordKeyFields?: Readonly<Record<string, readonly string[]>> | undefined;
 	/** Gap reasons this host stores. Absent: none, so a refused row is a skip. */
 	storedGaps?: ReadonlySet<string>;
+	/** See `appliesConditionalRecords`. Absent: no. */
+	conditionalRecords?: boolean;
 }): {
 	emit: (
 		stream: string,
@@ -1931,6 +1942,7 @@ export function makeEmitRecord(deps: {
 		timeRangeFieldFor,
 		recordKeyFields,
 		storedGaps = new Set<string>(),
+		conditionalRecords = false,
 	} = deps;
 	const reportAnomalies = makeShapeAnomalyReporter();
 	for (const [stream, fields] of Object.entries(recordKeyFields ?? {})) {
@@ -2059,6 +2071,8 @@ export function makeEmitRecord(deps: {
 				data: Object.fromEntries(fields.map((field) => [field, data[field]])),
 				emitted_at: emittedAt,
 				op: "delete",
+				...(conditionalRecords &&
+					options.replacedBy && { replaced_by: options.replacedBy }),
 			});
 		}
 
@@ -2082,6 +2096,7 @@ export function makeEmitRecord(deps: {
 			key: identity.key,
 			data,
 			emitted_at: emittedAt,
+			...(conditionalRecords && options.incomplete && { only_if_absent: true }),
 		};
 		// A retained-with-drift record still emits; its diagnostic rides alongside
 		// so the unmodeled value is visible rather than silently tolerated. Reported
