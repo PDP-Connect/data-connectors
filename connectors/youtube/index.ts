@@ -340,13 +340,17 @@ function localDate(date: Date): string {
 }
 
 function normalizeWatchedHeading(value: string, locale: string): string {
-	return value.normalize("NFKC")
+	const text = value.normalize("NFKC")
 		.replace(/[\u061c\u200e\u200f]/g, "")
 		// Keep numeric runs apart, so 1.12 and 11.2 cannot become the same text.
 		.replace(/[.,]/g, " ")
 		.trim()
 		.replace(/\s+/g, " ")
 		.toLocaleLowerCase(locale);
+	// Spanish shortens September in two ways, by country and browser version.
+	return new Intl.Locale(locale).language === "es"
+		? text.replace(/\bsept\b/, "sep")
+		: text;
 }
 
 const watchedDateTables = new Map<string, Map<string, string>>();

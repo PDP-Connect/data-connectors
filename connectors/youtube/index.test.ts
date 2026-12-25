@@ -3684,6 +3684,28 @@ test("after a complete run, history that runs out of time keeps its rows and is 
 	}
 });
 
+test("a place saved under an older date reading does not stop a history longer than one sync", async (t) => {
+	// The version before marked its places with `true`. The heading they name has
+	// a date now, so a walk that looks for them runs out of time in every sync.
+	for (const mark of [undefined, true]) {
+		let now = 0;
+		const clock = t.mock.method(performance, "now", () => now);
+		const page = growingHistoryPage(historyVideos(400), { loaded: 50, perScroll: 50 });
+		const base = page.evaluate.bind(page);
+		page.evaluate = async (fn: Function, arg?: unknown) => {
+			if (arg === "yt-lockup-view-model") now += 50_000;
+			return base(fn, arg);
+		};
+		const { states } = await runHistory(page, { watch_history: {
+			...completeHistoryCursor(3), complete: false,
+			backfill_anchor_id: "video100|unresolved:12 sept",
+			...(mark ? { stable_date_keys: mark } : {}),
+		} });
+		assert.equal(states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video199"), `mark ${mark}`);
+		clock.mock.restore();
+	}
+});
+
 test("resuming after a deleted history anchor keeps new rows above and between existing rows", async () => {
 	const original = historyVideos(350);
 	const first = await runHistory(
@@ -3855,6 +3877,13 @@ test("localized relative watch dates and weekdays use the page locale", () => {
 		historyIdentity({ ...VIDEO, watched_date_label: "Heute", watched_date_locale: "de" }, now),
 		historyIdentity({ ...VIDEO, watched_date_label: "Gestern", watched_date_locale: "de" }, new Date(2026, 8, 24, 12)),
 	);
+});
+
+test("September in Spanish is read in both of its short forms", () => {
+	const now = new Date(2026, 9, 1, 12);
+	for (const locale of ["es", "es-ES", "es-419", "es-MX", "es-US"])
+		for (const label of ["12 sep", "12 sept", "12 sept.", "12 de sep.", "12 sept 2026", "12 de septiembre"])
+			assert.equal(resolveWatchedDate(label, now, locale), "2026-09-12", `${locale}: ${label}`);
 });
 
 test("a history first read in another language is stored once more, then each entry keeps its id", async () => {
