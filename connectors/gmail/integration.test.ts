@@ -6723,6 +6723,70 @@ test("recoverServedAttachmentGaps: a rejected emission re-defers its served gap 
 	assert.equal(coverage.localEmitRejected, false);
 });
 
+test("recoverServedAttachmentGaps: a file from before the start date is not sent, and its old row is not deleted", async () => {
+	for (const [since, sent] of [
+		["2025-01-01T00:00:00.000Z", 0],
+		["2019-01-01T00:00:00.000Z", 1],
+	] as const) {
+		const message = {
+			...makeServedRecoveryMsg({
+				attachments: [16],
+				emailId: "abc789",
+				uid: 6002,
+			}),
+			internalDate: new Date("2020-03-01T10:00:00.000Z"),
+		};
+		const harness = makeRecordingEmit();
+		const deleted: string[] = [];
+		let read = 0;
+		const summary = await recoverServedAttachmentGaps(
+			{
+				search: mock.fn(() => Promise.resolve([6002])),
+				fetchOne: mock.fn(() => Promise.resolve(message)),
+			},
+			{
+				detailGaps: [
+					makeServedRecoveryGap({
+						gapId: "gap-old",
+						leaseId: "lease-old",
+						messageId: "abc789",
+						partIndex: 1,
+					}),
+				],
+				emitProtocol: harness.emit,
+				emitDelete: async (_stream, data) => {
+					deleted.push(String(data.id));
+					return true;
+				},
+				emitRecord: harness.emitRecord as never,
+				hydrateAttachment: async (_message, attachment) => {
+					read += 1;
+					return hydratedResult({
+						...attachment,
+						hydration_status: "hydrated",
+						hydration_error: null,
+					});
+				},
+				requested: new Map([
+					["attachments", { name: "attachments", time_range: { since } }],
+				]),
+			},
+		);
+		assert.deepEqual([harness.emitted.length, read], [sent, sent], since);
+		if (sent === 0) {
+			assert.deepEqual(deleted, []);
+			assert.equal(summary.recovered, 0);
+			const gap = harness.protocolMessages.find((m) => m.type === "DETAIL_GAP");
+			assert.ok(gap?.type === "DETAIL_GAP");
+			assert.deepEqual([gap.gap_id, gap.lease_id], ["gap-old", "lease-old"]);
+			assert.equal(
+				gap.last_error?.class,
+				"attachment_outside_requested_time_range",
+			);
+		}
+	}
+});
+
 function coverageRecord(
 	status: AttachmentRecord["hydration_status"],
 ): AttachmentRecord {
