@@ -52,7 +52,7 @@ test("parseCsv keeps the final row after CR-only line endings", () => {
 	]);
 });
 
-test("parseExportTable trims reordered headers and leaves an absent cell empty", () => {
+test("parseExportTable trims reordered headers and gives a row cut before a required column no value", () => {
 	assert.deepEqual(
 		parseExportTable(" Label , Quantity \nAlpha,2\nBeta", [
 			"Quantity",
@@ -60,10 +60,7 @@ test("parseExportTable trims reordered headers and leaves an absent cell empty",
 		]),
 		{
 			ok: true,
-			rows: [
-				{ Label: "Alpha", Quantity: "2" },
-				{ Label: "Beta", Quantity: "" },
-			],
+			rows: [{ Label: "Alpha", Quantity: "2" }, {}],
 		},
 	);
 });
@@ -402,6 +399,22 @@ test("parseProfilePage refuses another user's page and a page without the name b
 		"999000000001",
 	);
 	assert.equal(blank.ok, false);
+});
+
+test("parseProfilePage reads no count from a shortened or a two-number text", () => {
+	const count = (text: string) => {
+		const parsed = parseProfilePage(
+			fixture("profile.html").replace("View All 7", text),
+			PROFILE_URL,
+			"999000000001",
+		);
+		assert.ok(parsed.ok);
+		return parsed.record.tick_count;
+	};
+	for (const text of ["View All 1.2K", "View All 12K", "Last 5 of 10", "99+"])
+		assert.equal(count(text), null, text);
+	assert.equal(count("View All 1,204"), 1204);
+	assert.equal(count("View All (7)"), 7);
 });
 
 test("parseProfilePage leaves counts null when the profile shows none", () => {

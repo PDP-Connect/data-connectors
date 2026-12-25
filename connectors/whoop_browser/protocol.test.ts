@@ -18,6 +18,7 @@ import {
 import {
 	type ConnectorSubprocessResult,
 	runConnectorProtocolSubprocess,
+	savedPosition,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { STREAMS, type Stream, validateRecord } from "./schemas.ts";
 
@@ -86,7 +87,11 @@ const full = (): Promise<ConnectorSubprocessResult> =>
 const recordsOf = (run: ConnectorSubprocessResult): RecordMessage[] =>
 	run.messages.filter((m): m is RecordMessage => m.type === "RECORD");
 const statesOf = (run: ConnectorSubprocessResult): StateMessage[] =>
-	run.messages.filter((m): m is StateMessage => m.type === "STATE");
+	// Those the app keeps for the next run.
+	run.messages.filter(
+		(m): m is StateMessage =>
+			m.type === "STATE" && savedPosition(run.messages, m.stream) === m.cursor,
+	);
 const idsIn = (run: ConnectorSubprocessResult, stream: Stream): string[] =>
 	recordsOf(run)
 		.filter((m) => m.stream === stream)
@@ -620,10 +625,12 @@ test("whoop_browser: every reason the connector can emit has its own copy, and n
 	assert.deepEqual(reasons.toSorted(), [
 		"collection_interrupted",
 		"sign_in_required",
-		"source_limit_reached",
 		"source_unreadable",
 	]);
-	// SKIP_RESULT is emitted once, through the table, so the table is the whole vocabulary.
+	// The one reason outside the table: a run that stopped at its own limit.
+	assert.equal(source.match(/moreToCome\(\{/gu)?.length, 1);
+	reasons.push("whoop_browser_history_deferred");
+	// SKIP_RESULT is emitted once, through the table, so these are the whole vocabulary.
 	assert.equal(source.match(/type: "SKIP_RESULT"/gu)?.length, 1);
 	assert.match(source, /reason: SKIP_REASON\[reason\]/u);
 	for (const [, literal] of source.matchAll(/\breason: "([^"]+)"/gu))

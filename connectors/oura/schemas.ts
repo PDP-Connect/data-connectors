@@ -136,13 +136,28 @@ export const activitySchema = z.object({
 	contributors: z.record(z.string(), z.number().nullable()),
 });
 
+// The three schemas above are shared with `oura_browser`, which adds its own
+// fields in the same way.
+const savedSleepSchema = sleepSchema.extend({
+	record_type: z.literal("sleep_session"),
+	awake_time: metricSchema,
+	daily_sleep_id: ouraIdSchema.nullable(),
+	daily_sleep_timestamp: isoDateTimeNullable,
+});
+const savedReadinessSchema = readinessSchema.extend({
+	timestamp: isoDateTimeNullable,
+});
+const savedActivitySchema = activitySchema.extend({
+	timestamp: isoDateTimeNullable,
+});
+
 /**
  * Stream → schema registry. Single source of truth for emitted streams.
  */
 export const SCHEMAS: Record<string, z.ZodTypeAny> = {
-	sleep: sleepSchema,
-	readiness: readinessSchema,
-	activity: activitySchema,
+	sleep: savedSleepSchema,
+	readiness: savedReadinessSchema,
+	activity: savedActivitySchema,
 };
 
 export const validateRecord = makeValidateRecord(SCHEMAS);

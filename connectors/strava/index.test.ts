@@ -18,7 +18,10 @@ import {
 	connectorEntrypoint,
 	packageRoot as PACKAGE_ROOT,
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
-import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import {
+	runConnectorProtocolSubprocess,
+	savedPosition,
+} from "../../packages/polyfill-connectors/src/test-harness.ts";
 
 const ENTRYPOINT = connectorEntrypoint("strava");
 
@@ -40,7 +43,7 @@ const ROW_RIDE =
 	"35:00,9.3,,,,activities/2.fit.gz,,9.1,2100,2000,14967.0,,31.0,";
 
 function makeStoredZip(
-	entries: readonly { name: string; data: Buffer }[],
+	entries: readonly { name: string; data: Buffer; madeAt?: string }[],
 ): Buffer {
 	const localParts: Buffer[] = [];
 	const centralParts: Buffer[] = [];
@@ -63,6 +66,13 @@ function makeStoredZip(
 		central.writeUInt16LE(20, 6);
 		central.writeUInt16LE(0, 8);
 		central.writeUInt16LE(0, 10);
+		if (entry.madeAt) {
+			const [y = 0, m = 0, d = 0, hour = 0, min = 0] = entry.madeAt
+				.split(/\D/)
+				.map(Number);
+			central.writeUInt16LE((hour << 11) | (min << 5), 12);
+			central.writeUInt16LE(((y - 1980) << 9) | (m << 5) | d, 14);
+		}
 		central.writeUInt32LE(entry.data.length, 20);
 		central.writeUInt32LE(entry.data.length, 24);
 		central.writeUInt16LE(name.length, 28);
@@ -309,7 +319,7 @@ test("a scoped import reports rows with no local day instead of completing", asy
 				[
 					[
 						"stream_collection_failed",
-						"2 row(s) in activities.csv have no local start day, so they cannot be placed in the requested time range and were not saved.",
+						"2 activities in your Strava export do not say your local date, so they cannot be matched to your date range and were not saved. Choose all dates and import again.",
 					],
 				],
 			);
@@ -386,18 +396,25 @@ test("a second run resumes from the cursor rather than re-reading everything", a
 			// An activity at the cursor's own instant is read again by id, since a
 			// later export may add a different activity with the same start time.
 			const second = await run(dir, {
-				activities: { last_start_time: "2024-06-01T06:00:00Z" },
+				activities: state?.cursor as Record<string, unknown>,
 			});
-			const again = recordsOf(second, "activities");
-			assert.equal(
-				again.length,
-				1,
-				"only the boundary-instant activity repeats",
-			);
-			assert.equal(again[0]?.start_time, "2024-06-01T06:00:00Z");
+			assert.equal(recordsOf(second, "activities").length, 0);
 		},
 	);
 });
+
+/** What a first import of `csv` saves for the next one. */
+async function savedState(csv: string): Promise<Record<string, unknown>> {
+	let cursor: Record<string, unknown> = {};
+	await withImportDir({ "activities.csv": csv }, async (dir) => {
+		const state = messagesOf(await run(dir), "STATE").at(-1) as
+			| { cursor?: Record<string, unknown> }
+			| undefined;
+		assert.ok(state?.cursor);
+		cursor = state.cursor;
+	});
+	return cursor;
+}
 
 test("incremental import keeps offset siblings and newly added same-instant activities", async () => {
 	const boundary = ROW_RIDE.replace("11385479491", "11385479492").replace(
@@ -408,11 +425,15 @@ test("incremental import keeps offset siblings and newly added same-instant acti
 		"2024-06-01T06:00:00Z",
 		"2024-06-01T02:00:00Z",
 	);
+	const saved = await savedState(`${HEADER}\n${ROW_RUN}\n`);
 	await withImportDir(
 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${boundary}\n${later}\n` },
 		async (dir) => {
 			const result = await run(dir, {
-				activities: { last_start_time: "2024-06-01T06:00:00+05:00" },
+				activities: {
+					...saved,
+					last_start_time: "2024-06-01T06:00:00+05:00",
+				},
 			});
 			const rows = recordsOf(result, "activities");
 			assert.equal(rows.length, 2);
@@ -465,16 +486,17 @@ test("a repaired older activity is imported after an unreadable row holds the cu
 				action: "manual_action_required",
 				retryable: false,
 			});
-			const state = messagesOf(first, "STATE").at(-1) as
-				| { cursor?: typeof previous }
-				| undefined;
-			const resume = state?.cursor ?? previous;
-			assert.deepEqual(resume, previous);
+			const resume = savedPosition(
+				first.messages,
+				"activities",
+				previous,
+			) as typeof previous;
+			assert.equal(resume.last_start_time, previous.last_start_time);
 			await withImportDir(
 				{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
 				async (repaired) => {
 					const retried = await run(repaired, { activities: resume });
-					assert.equal(recordsOf(retried, "activities").length, 2);
+					assert.equal(recordsOf(retried, "activities").length, 1);
 					assert.equal(messagesOf(retried, "SKIP_RESULT").length, 0);
 				},
 			);
@@ -500,16 +522,15 @@ test("a truncated file DOES hold its cursor, because a remainder exists beyond i
 	);
 });
 
-test("a full refresh ignores the cursor, so edits at source can propagate", async () => {
+test("a full refresh reads every activity again, changed or not", async () => {
+	const saved = await savedState(`${HEADER}\n${ROW_RUN}\n`);
 	await withImportDir(
 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
 		async (dir) => {
-			const state = { activities: { last_start_time: "2024-06-01T06:00:00Z" } };
-			// Incremental: only the activity at the cursor's own instant is read again.
+			const state = { activities: saved };
+			// Incremental: only the activity that is not saved yet.
 			assert.equal(recordsOf(await run(dir, state), "activities").length, 1);
-			// Full refresh: the owner is asking for the archive re-read whole,
-			// which is the only way a renamed or re-typed activity ever reaches a
-			// reader — an edit does not move the activity in time.
+			// Full refresh: the owner is asking for the archive re-read whole.
 			const refreshed = await runFullRefresh(dir, state);
 			assert.equal(recordsOf(refreshed, "activities").length, 2);
 		},
@@ -533,4 +554,245 @@ test("an empty import directory asks for the archive instead of reporting succes
 		const skips = messagesOf(result, "SKIP_RESULT");
 		assert.equal(skips[0]?.reason, "strava_export_not_recognised");
 	});
+});
+
+test("a replacement export imports an older unique activity and replaying it imports nothing new", async () => {
+	const saved = await savedState(`${HEADER}\n${ROW_RIDE}\n`);
+	await withImportDir(
+		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
+		async (dir) => {
+			const first = await run(dir, { activities: saved });
+			assert.deepEqual(
+				recordsOf(first, "activities").map((r) => String(r.id)),
+				["11385479490"],
+			);
+			const state = messagesOf(first, "STATE").at(-1) as
+				| { cursor?: Record<string, unknown> }
+				| undefined;
+			const replay = await run(dir, { activities: state?.cursor });
+			assert.equal(recordsOf(replay, "activities").length, 0);
+		},
+	);
+});
+
+const typesOf = (result: Awaited<ReturnType<typeof run>>) =>
+	recordsOf(result, "activities").map((row) => [row.id, row.activity_type]);
+const keptOf = (result: Awaited<ReturnType<typeof run>>) => {
+	assertUserFacingProgress(messagesOf(result, "PROGRESS"));
+	return messagesOf(result, "PROGRESS")
+		.map((m) => String(m.message))
+		.filter((text) => text.startsWith("Kept "));
+};
+/** The position the app keeps after an import, for the next one. */
+const stateOf = (
+	result: Awaited<ReturnType<typeof run>>,
+	before?: Record<string, unknown>,
+) =>
+	savedPosition(result.messages, "activities", before) as Record<
+		string,
+		unknown
+	>;
+
+/** Import each file after the other into the same connection, each from its own folder. */
+async function imports(
+	files: ReadonlyArray<string | { csv: string; madeAt: string }>,
+	state?: Record<string, unknown>,
+) {
+	const results: Array<Awaited<ReturnType<typeof run>>> = [];
+	let cursor = state;
+	for (const file of files) {
+		const content: Record<string, string | Buffer> =
+			typeof file === "string"
+				? { "activities.csv": file }
+				: {
+						"export.zip": makeStoredZip([
+							{
+								data: Buffer.from(file.csv, "utf8"),
+								madeAt: file.madeAt,
+								name: "activities.csv",
+							},
+						]),
+					};
+		await withImportDir(content, async (dir) => {
+			const result = await run(
+				dir,
+				cursor ? { activities: cursor } : undefined,
+			);
+			results.push(result);
+			cursor = stateOf(result, cursor);
+		});
+	}
+	return results as [
+		(typeof results)[0],
+		(typeof results)[0],
+		(typeof results)[0],
+	];
+}
+const csvOf = (...rows: string[]) => `${[HEADER, ...rows].join("\n")}\n`;
+const HIKE = ROW_RUN.replace(",Run,", ",Hike,");
+const WALK = ROW_RUN.replace(",Run,", ",Walk,");
+const ROW_SWIM =
+	'11385479495,"2024-07-01T06:00:00Z","Lake",Swim,,' +
+	"30:00,1.0,,,,activities/3.fit.gz,,,1800,1800,1600.0,,,300";
+
+test("a newer export corrects an older activity and leaves the others alone", async () => {
+	// With a later activity, and by the date in the ZIP when there is none.
+	const [, byActivity] = await imports([
+		csvOf(ROW_RUN, ROW_RIDE),
+		csvOf(HIKE, ROW_RIDE, ROW_SWIM),
+	]);
+	assert.deepEqual(typesOf(byActivity), [
+		["11385479490", "Hike"],
+		["11385479495", "Swim"],
+	]);
+	const [, byDate, older] = await imports([
+		{ csv: csvOf(ROW_RUN, ROW_RIDE), madeAt: "2024-06-10T10:00" },
+		{ csv: csvOf(HIKE, ROW_RIDE), madeAt: "2024-06-10T10:01" },
+		{ csv: csvOf(WALK, ROW_RIDE), madeAt: "2024-06-09T10:00" },
+	]);
+	assert.deepEqual(typesOf(byDate), [["11385479490", "Hike"]]);
+	assert.deepEqual(typesOf(older), []);
+	assert.deepEqual(keptOf(older), [
+		"Kept 1 saved Strava activity as before: this export is older than the last one you imported.",
+	]);
+});
+
+test("an older export adds the activities it alone has and overwrites none", async () => {
+	const extra = ROW_RUN.replace("11385479490", "11385479400");
+	const [, older, again] = await imports([
+		csvOf(HIKE, ROW_RIDE, ROW_SWIM),
+		csvOf(extra, ROW_RUN, ROW_RIDE),
+		csvOf(HIKE, ROW_RIDE, ROW_SWIM),
+	]);
+	assert.deepEqual(typesOf(older), [["11385479400", "Run"]]);
+	assert.equal(keptOf(older).length, 1);
+	assert.deepEqual(typesOf(again), []);
+	assert.deepEqual(keptOf(again), []);
+});
+
+test("an older export overwrites nothing after a newer one with a row that cannot be read", async () => {
+	const noId = ROW_RUN.replace("11385479490", "");
+	const [newer, older, corrected] = await imports([
+		csvOf(HIKE, noId, ROW_RIDE, ROW_SWIM),
+		csvOf(ROW_RUN, ROW_RIDE),
+		csvOf(
+			HIKE,
+			ROW_RUN.replace("11385479490", "11385479480"),
+			ROW_RIDE,
+			ROW_SWIM,
+		),
+	]);
+	assert.equal(
+		messagesOf(newer, "SKIP_RESULT")[0]?.reason,
+		"records_unreadable",
+	);
+	assert.deepEqual(typesOf(older), []);
+	assert.equal(keptOf(older).length, 1);
+	// A corrected export brings the activity that could not be read.
+	assert.deepEqual(typesOf(corrected), [["11385479480", "Run"]]);
+});
+
+test("a full refresh from an older export overwrites nothing either", async () => {
+	const [first] = await imports([csvOf(HIKE, ROW_RIDE, ROW_SWIM)]);
+	await withImportDir(
+		{ "activities.csv": csvOf(ROW_RUN, ROW_RIDE) },
+		async (dir) => {
+			const refreshed = await runFullRefresh(dir, {
+				activities: stateOf(first),
+			});
+			assert.deepEqual(typesOf(refreshed), [["11385479491", "Ride"]]);
+		},
+	);
+});
+
+test("an export that does not show whether it is newer keeps what is saved and says how to go on", async () => {
+	// Neither has a date inside, or the date is older than the newest activity and so not real.
+	for (const make of [
+		(csv: string) => csv,
+		(csv: string) => ({ csv, madeAt: "2009-01-01T00:00" }),
+	]) {
+		const [, undecided] = await imports([
+			make(csvOf(HIKE, ROW_RIDE)),
+			make(csvOf(ROW_RUN, ROW_RIDE)),
+		]);
+		assert.deepEqual(typesOf(undecided), []);
+		assert.deepEqual(keptOf(undecided), [
+			"Kept 1 saved Strava activity as before: this file does not show whether it is newer than the last export you imported. Import the ZIP Strava emailed you, or an export made after your next activity.",
+		]);
+	}
+});
+
+test("a position saved before exports were told apart: its own file corrects, an older one does not", async () => {
+	const before = { last_start_time: "2024-06-01T06:00:00Z" };
+	const [same] = await imports([csvOf(HIKE, ROW_RIDE)], before);
+	assert.deepEqual(typesOf(same), [
+		["11385479490", "Hike"],
+		["11385479491", "Ride"],
+	]);
+	const [older] = await imports([csvOf(ROW_RUN)], before);
+	assert.deepEqual(typesOf(older), []);
+	assert.equal(keptOf(older).length, 1);
+});
+
+test("after the update, an older export overwrites nothing on any later import, until a newer one comes", async () => {
+	const before = { last_start_time: "2024-06-01T06:00:00Z" };
+	const old = csvOf(ROW_RUN);
+	const runs = await imports([old, old, csvOf(HIKE, ROW_RIDE), old], before);
+	assert.deepEqual(runs.map(typesOf), [
+		[],
+		[],
+		[
+			["11385479490", "Hike"],
+			["11385479491", "Ride"],
+		],
+		[],
+	]);
+	// An activity the newer export cannot give may still be saved from before the update.
+	const [, lost] = await imports(
+		[csvOf(HIKE.replace(/^\d+/, ""), ROW_RIDE), old],
+		before,
+	);
+	assert.deepEqual(typesOf(lost), []);
+});
+
+test("an export without a column does not empty the values saved from it", async () => {
+	const thin = (row: string) => row.slice(0, row.lastIndexOf(","));
+	const thinCsv = csvOf(ROW_RUN, ROW_RIDE, ROW_SWIM)
+		.trimEnd()
+		.split("\n")
+		.map(thin)
+		.join("\n");
+	const [, second, third] = await imports([
+		csvOf(ROW_RUN, ROW_RIDE),
+		thinCsv,
+		csvOf(HIKE, ROW_RIDE, ROW_SWIM.replace("07-01", "07-02")),
+	]);
+	assert.deepEqual(typesOf(second), [["11385479495", "Swim"]]);
+	assert.deepEqual(keptOf(second), [
+		"Kept 1 saved Strava activity as before: this export has no calories.",
+	]);
+	// A later export with the column corrects them again.
+	assert.deepEqual(typesOf(third), [
+		["11385479490", "Hike"],
+		["11385479495", "Swim"],
+	]);
+	// A position from before the columns were noted may hold any of them.
+	const [legacy] = await imports([thinCsv], {
+		last_start_time: "2024-06-01T06:00:00Z",
+	});
+	assert.deepEqual(typesOf(legacy), [["11385479495", "Swim"]]);
+});
+
+test("a file cut inside its last row does not save that row and says it was cut", async () => {
+	const cut = `${HEADER}\n${ROW_RIDE}\n${ROW_RUN.slice(0, ROW_RUN.indexOf("64.2") + 1)}`;
+	const [first, whole] = await imports([cut, csvOf(ROW_RIDE, ROW_RUN)]);
+	assert.deepEqual(typesOf(first), [["11385479491", "Ride"]]);
+	assert.match(
+		String(messagesOf(first, "SKIP_RESULT")[0]?.message),
+		/ended mid-row/,
+	);
+	assert.deepEqual(
+		recordsOf(whole, "activities").map((row) => row.total_elevation_gain_m),
+		[64.2],
+	);
 });

@@ -25,12 +25,17 @@
 import { spawn } from "node:child_process";
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { stringifyForJsonl } from "@pdpp/connector-protocol";
+import { validateRuntimeContinuationFact } from "@pdpp/connector-protocol/connector-runtime-protocol";
 import type {
 	DetailGapStartEntry,
 	EmittedMessage,
 	RecordData,
 	ValidateRecord,
 } from "./connector-runtime.ts";
+import {
+	isUnprovenEnumerationSkip,
+	PORTABLE_ENUMERATION_FAILURE_REASON,
+} from "./unproven-enumeration.ts";
 
 const VM_RSS_STATUS_RE = /VmRSS:\s*(\d+)\s*kB/;
 
@@ -265,6 +270,37 @@ export function makeRecordingEmit(
 	};
 
 	return { emit, emitRecord, emitted, events, skipped, protocolMessages };
+}
+
+/**
+ * The saved position a stream's next run starts from, by the host's rule: a
+ * run's STATE replaces the position from `before` only when no SKIP_RESULT of
+ * that run left rows out without saying the position still holds them. Such a
+ * skip names the stream, or none, and has no `continuation`; a stream that
+ * failed never moves. A test that feeds a run's STATE to the next run without
+ * this rule passes for a connector that never gets any further.
+ */
+export function savedPosition(
+	messages: Iterable<object>,
+	stream: string,
+	before?: unknown,
+): unknown {
+	let position = before;
+	let held = false;
+	for (const message of messages as Iterable<Record<string, unknown>>) {
+		if (message.type === "STATE" && message.stream === stream) {
+			position = message.cursor;
+		}
+		if (message.type !== "SKIP_RESULT") continue;
+		const { continuation = null } = message;
+		if (continuation !== null) validateRuntimeContinuationFact(continuation);
+		if ((message.stream ?? stream) !== stream) continue;
+		held ||=
+			continuation === null ||
+			message.reason === PORTABLE_ENUMERATION_FAILURE_REASON ||
+			isUnprovenEnumerationSkip({ ...message, type: message.type });
+	}
+	return held ? before : position;
 }
 
 /**

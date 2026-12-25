@@ -55,6 +55,7 @@ export interface DMEntry {
 
 export interface StreamState {
 	last_created_at?: string;
+	seen_ids?: string[];
 }
 
 /** Shape emitted on the `tweets` stream. */
