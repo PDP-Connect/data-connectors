@@ -13,8 +13,9 @@
  * - the connector stopped at its own limit: `moreToCome`
  * - the source stopped the sync part way: `endedEarly`
  * - one item was not read: `itemNotRead`
- * - one item cannot be stored: check the shape before `emitRecord`, count it as
- *   not covered, and note it with `owedItems` if a later sync would not see it
+ * - one item cannot be stored: `openPlace` (keep-the-place.ts) notes it and lets
+ *   the place move. Without it, check the shape before `emitRecord` and count
+ *   the item as not covered
  * - the list was not read: send no STATE for it, or call `reportStreamFailure`
  *
  * Today's cases are in held-positions.json. A case that is not there fails, and
