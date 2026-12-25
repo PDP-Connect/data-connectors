@@ -7406,13 +7406,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 347,
-			column: 20,
-			category: "dependent_file_cursor",
-			note: "collectPlaylists(): read one playlist file before emitting its rows.",
-		},
-		{
-			path: "connectors/youtube_takeout/index.ts",
 			line: 348,
 			column: 20,
 			category: "dependent_file_cursor",

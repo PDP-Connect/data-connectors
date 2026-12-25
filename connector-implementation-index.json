@@ -7796,7 +7796,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.35",
+				"version": "0.3.37",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -8673,7 +8673,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.17",
+				"version": "0.1.18",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -10695,7 +10695,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20728,7 +20728,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -21066,7 +21066,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.69",
+				"version": "0.1.70",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -21805,7 +21805,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -28126,7 +28126,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.66",
+				"version": "0.1.67",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -31749,7 +31749,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -32249,7 +32249,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.16",
+				"version": "0.1.17",
 				"display_name": "WHOOP (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
