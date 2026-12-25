@@ -491,6 +491,7 @@ function gapErrorOf(error: unknown): { class: string; httpStatus?: number } {
 }
 
 interface RunStreamArgs {
+	detailGaps: CollectContext["detailGaps"] | undefined;
 	io: NotionIO;
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: Record<string, unknown>) => Promise<void>;
@@ -512,6 +513,7 @@ const isRateLimit = (error: unknown): boolean =>
 /** Returns "paused" when Notion's rate limit ended it after some progress. */
 async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 	const {
+		detailGaps,
 		io,
 		streamName,
 		filter,
@@ -575,6 +577,21 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 	// it was enumerated. Tallied from the same `validateRecord` verdict the
 	// runtime's emitRecord applies.
 	let covered = 0;
+	// An item that an earlier sync noted as missing stays so in the app until
+	// it is told that the item came.
+	const foundAgain = async (id: string): Promise<void> => {
+		for (const gap of detailGaps ?? []) {
+			if (gap.stream !== streamName || String(gap.record_key) !== id) continue;
+			await emit({
+				type: "DETAIL_GAP_RECOVERED",
+				reference_only: true,
+				gap_id: gap.gap_id,
+				...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+				record_key: id,
+				stream: streamName,
+			});
+		}
+	};
 	try {
 		for (const listed of items) {
 			let item = listed;
@@ -674,7 +691,8 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				continue;
 			}
 			visited.add(item.id);
-			if (validateRecord(streamName, record).ok) {
+			const valid = validateRecord(streamName, record).ok;
+			if (valid) {
 				covered += 1;
 				// Tally the edit time before the unchanged early exit: a page
 				// delivered earlier still moves the diagnostic watermark once an
@@ -684,6 +702,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				}
 				if (unchanged && stamp) {
 					nextDelivered.set(item.id, stamp);
+					await foundAgain(item.id);
 					continue;
 				}
 				if (selected && stamp) {
@@ -697,6 +716,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				earliestRejected = item.last_edited_time;
 			}
 			await emitRecord(streamName, record);
+			if (valid && selected) await foundAgain(item.id);
 		}
 	} catch (error) {
 		if (!isRateLimit(error) || settled === 0) throw error;
@@ -783,6 +803,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 }
 
 export async function collectNotion({
+	detailGaps,
 	state,
 	requested,
 	credentials,
@@ -800,6 +821,7 @@ export async function collectNotion({
 	let pages: "done" | "paused" = "done";
 	if (requested.has("pages")) {
 		pages = await runStream({
+			detailGaps,
 			io,
 			streamName: "pages",
 			filter: { property: "object", value: "page" },
@@ -824,6 +846,7 @@ export async function collectNotion({
 		});
 	} else if (requested.has("databases")) {
 		await runStream({
+			detailGaps,
 			io,
 			streamName: "databases",
 			filter: { property: "object", value: "data_source" },

@@ -145,6 +145,7 @@ async function journey(host: Host, stream: Stream, steps: readonly Step[]) {
 			for (const row of source) assert.equal(stored.get(id(row.id))?.title, row.value, "latest observed title in moving list");
 		}
 	}
+	if (host.storedGapReasons.size) assert.deepEqual([...kept.gaps.keys()], [], "nothing that came is still noted as missing");
 	assert.equal(stored.size, source.length);
 	for (const row of source) {
 		const saved = stored.get(id(row.id));
