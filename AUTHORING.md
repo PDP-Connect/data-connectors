@@ -2,7 +2,7 @@
 
 This page takes you from an empty directory to a connector PR that a maintainer can review. A connector lives in `connectors/<key>/` with its code, `manifest.json`, icon, tests and fixtures.
 
-The maintainer who reviews your PR does not have your account and cannot run your connector. So the PR carries two kinds of evidence. The first is a replay claim, a small file that says your code replayed a run recorded from your own account and produced the same output. The second is a `conformance` report with no open failures.
+The maintainer who reviews your PR does not have your account and cannot run your connector. So the PR carries two kinds of evidence. The first is a replay claim, a small file that says your code replayed a run recorded from your own account and produced the same output. The second is a `conformance` report with every required check passing, except for inherited gaps accepted under the maintenance review below.
 
 The rules behind each step are in the [connector authoring guide](packages/polyfill-connectors/docs/connector-authoring-guide.md). The contract for manifests and messages is the [Collection Profile](docs/spec/collection-profile.md).
 
@@ -121,7 +121,7 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
    node --import tsx packages/polyfill-connectors/bin/scenario-record.ts <key>
    ```
 
-   It prints the path of the scenario file, under `packages/polyfill-connectors/runs/<key>/`. The scenario holds your account data and stays on your machine. It also stores the tuning settings the run used, such as `PDPP_CHATGPT_MAX_DETAIL_FETCHES_PER_RUN=40`: variables named `PDPP_<KEY>_*` or listed in the manifest's `runtime_requirements.environment_variables`, with a number or boolean value and no credential, location or endpoint word in the name. Step 6 replays with those values and stops if your shell sets a different one. The command names, without values, any other such variable it did not store. For a browser connector, add `--record-har`. It also saves the HTTP archive (HAR) and the browser's storage state, and without them a browser scenario cannot replay.
+   It prints the path of the scenario file, under `packages/polyfill-connectors/runs/<key>/`. The scenario holds your account data and stays on your machine. It also stores the tuning settings the run used, such as `PDPP_CHATGPT_MAX_DETAIL_FETCHES_PER_RUN=40`: variables named `PDPP_<KEY>_*` or listed in the manifest's `runtime_requirements.environment_variables`, with a number, boolean or comma-separated list of integers (up to 64 characters) and no credential, location or endpoint word in the name. Step 6 replays with those values and stops if your shell sets a different one. The command names, without values, any other such variable it did not store. For a browser connector, add `--record-har`. It also saves the HTTP archive (HAR) and the browser's storage state, and without them a browser scenario cannot replay.
 
 6. Replay the scenario against your code.
 
@@ -166,7 +166,7 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
    full-conformance pass. An advisory checker can be required at a particular
    tier; `required_for_review`, not its label or glyph alone, decides this.
 
-   The report has one line per check, and each check line starts with a mark.
+   Omit `--json` for the human-readable report. Each check line starts with a mark.
 
    | Mark | Meaning | What you do |
    |---|---|---|
@@ -191,9 +191,9 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
    9. Raise the manifest count by one in the "every shipped manifest declares exactly one typed public lifecycle tier" test in `packages/polyfill-connectors/src/public-listing-manifest-honesty.test.ts`.
    10. If `(cd packages/polyfill-connectors && npm run check:noAwaitInLoops-conformance)` reports a new finding, remove the sequential await or add a reviewed allowlist entry with the reason.
 
-   Then run `npm test`. It fails until each of these is done, and each failing test names the file to change.
+   Run `npm run connector-conformance-index:generate` and commit `connector-conformance-index.json`. Then run `npm test`. It fails until each of these is done, and each failing test names the file to change.
 
-10. Open the PR. Keep the version at `0.1.0` and choose the tier in `capabilities.public_listing.tier`.
+10. Open the PR. Keep the version at `0.1.0` and choose the tier in `capabilities.public_listing.tier`. If you change the tier after recording the claim, repeat steps 5 to 8 and regenerate the conformance index before the final commit.
 
     | Tier | Who sees the connector in the app | When to use it |
     |---|---|---|
@@ -213,7 +213,7 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
 
 ## Change an existing connector
 
-Make the change, then do steps 4 to 8 for that connector. A change to the code or the manifest needs a higher version in `manifest.json`, and a new `connector-implementation-index.json`; [docs/publishing.md](docs/publishing.md) gives the rule.
+Make the change and raise the version in `manifest.json` before doing steps 4 to 8 for that connector. Regenerate the implementation index and conformance index as in step 9 and commit the updated files; [docs/publishing.md](docs/publishing.md) gives the version rule.
 
 ### Review an existing connector with inherited gaps
 
