@@ -18878,7 +18878,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.56",
+				"version": "0.4.57",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
