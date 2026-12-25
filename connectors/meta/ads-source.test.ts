@@ -79,12 +79,14 @@ test("preloaded answers are read from the document, but not unfinished ones", ()
 const URL_GRAPHQL = "https://accountscenter.instagram.com/api/graphql/";
 /** A page whose dialog read runs while Instagram answers with `payload`. */
 async function check(
-	surface: "ad_topics" | "advertisers", payload: unknown, read: string[], reached = false, behind?: unknown,
+	surface: "ad_topics" | "advertisers", payload: unknown, read: string[], reached = false, behind?: unknown, lostClicks = 0,
 ) {
+	let clicks = 0;
+	let opened = (): void => undefined;
 	const listeners = new Set<(response: unknown) => void>();
 	const response = (value: unknown) => ({ url: () => URL_GRAPHQL, text: async () => JSON.stringify(value) });
 	const send = (value: unknown) => { for (const listener of listeners) listener(response(value)); };
-	const button = { click: async () => send(behind), filter: () => button, first: () => button };
+	const button = { click: async () => { clicks += 1; if (clicks > lostClicks) { send(behind); opened(); } }, filter: () => button, first: () => button, isVisible: async () => clicks <= lostClicks, waitFor: async () => undefined };
 	const page = {
 		evaluate: async () => undefined,
 		goto: async () => null,
@@ -92,6 +94,7 @@ async function check(
 		off: (_: string, listener: (response: unknown) => void) => listeners.delete(listener),
 		on: (_: string, listener: (response: unknown) => void) => listeners.add(listener),
 		waitForResponse: async (predicate: (value: unknown) => Promise<boolean>) => {
+			if (lostClicks > 0) await new Promise<void>((resolve, reject) => { opened = resolve; setTimeout(() => reject(new Error("timeout")), 5_000); });
 			if (!(await predicate(response(behind)))) throw new Error("timeout");
 		},
 	} as unknown as Page;
@@ -128,6 +131,12 @@ test("a long ad-topics list is read from the screen behind its button", async ()
 	assert.equal((await check("ad_topics", home, ["A", "B", "C"], false, homeTopics([]))).reached, false);
 });
 
+test("the full ad-topics list opens when the first click on its button is lost", async () => {
+	const home = homeTopics(["A", "B", "C"]);
+	const result = await check("ad_topics", home, ["A", "B", "C"], false, allTopics(["A", "B", "C", "D"]), 1);
+	assert.deepEqual(result.items, ["A", "B", "C", "D"]);
+});
+
 test("a categories dialog with no list is empty only when Instagram says so", async () => {
 	const collect = (body: string) => {
 		const { document, window } = parseHTML(`<html><body><div role="tab">Manage info</div><div role="tabpanel"><a>Categories used to reach you</a></div><section role="dialog">${body}</section></body></html>`);
@@ -136,7 +145,7 @@ test("a categories dialog with no list is empty only when Instagram says so", as
 		let now = 0;
 		return scrapeTargetingCategories({
 			evaluate, goto: async () => null,
-			waitForFunction: async (fn: unknown) => { if (!(await evaluate(fn))) throw new Error("not ready"); },
+			waitForFunction: async (fn: unknown, arg?: unknown) => { if (!(await evaluate(fn, arg))) throw new Error("not ready"); },
 		} as unknown as Page, { now: () => now, sleep: async (ms) => { now += ms; } });
 	};
 	const heading = "<h2>Categories associated with you</h2>";

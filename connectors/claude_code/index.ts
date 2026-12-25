@@ -7,6 +7,8 @@
  *
  * Parses ~/.claude/projects/<encoded-project-path>/*.jsonl — Claude Code's
  * on-disk session transcripts. No auth required; runs against local files.
+ * A transcript can also be stored compressed, as `.jsonl.zst`; it is the same
+ * transcript, so it keeps the path, position and keys of the plain file.
  *
  * Streams:
  *   sessions        — one record per session (derived from grouping jsonl lines by sessionId)
@@ -28,9 +30,9 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream, type Dirent, type Stats, statSync } from "node:fs";
-import { lstat, open, readdir, readlink, stat } from "node:fs/promises";
+import { lstat, readdir, readlink, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface as createFileReader } from "node:readline";
 import { canonicalJson } from "@pdpp/collector-runtime";
 import { isMainModule } from "@pdpp/connector-protocol";
@@ -63,11 +65,19 @@ import {
 } from "../../packages/polyfill-connectors/src/local-collection-coverage.ts";
 import {
 	isLocalJsonlPhysicalCursorV1,
+	type LocalJsonlPhysicalCursorV1,
 	type LocalJsonlScanResult,
 	LocalJsonlSourceReadError,
 	LocalJsonlUnstableSourceError,
 	scanLocalJsonl,
 } from "../../packages/polyfill-connectors/src/local-jsonl-cursor.ts";
+import {
+	openLocalJsonl,
+	plainJsonlBytes,
+	plainJsonlName,
+	selectJsonlFiles,
+	statStoredJsonl,
+} from "../../packages/polyfill-connectors/src/local-jsonl-file.ts";
 import {
 	buildLocalSourceInventory,
 	type KnownLocalStore,
@@ -75,7 +85,9 @@ import {
 	openInventoryFingerprintCursor,
 	reportLocalInventory,
 } from "../../packages/polyfill-connectors/src/local-source-inventory.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
+import { ZSTD_UNAVAILABLE } from "../../packages/polyfill-connectors/src/zstd-file.ts";
 import {
 	ATTACHMENT_PREVIEW_CHARS,
 	applyProjectDirScope,
@@ -92,6 +104,7 @@ import {
 	mergeSessionObservations,
 	parseCsvEnv,
 	parseFrontmatter,
+	queuedUserMessage,
 	SESSION_DIR_PREFIX_RE,
 	TOOL_RESULT_PREVIEW_CHARS,
 	textPreview,
@@ -99,6 +112,11 @@ import {
 	widenSessionTimeRange,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
+import {
+	type SessionGroup,
+	sessionGroups,
+	sessionIdsOf,
+} from "./session-groups.ts";
 import type {
 	ClaudeChildFileCursorV1,
 	ClaudeChildStream,
@@ -303,6 +321,14 @@ function updateSessionAccumulatorFromCurrentLine(
 		lastTimestamp: obj.timestamp ?? null,
 		messageCount: messageCountDelta,
 	});
+	// A name the person gave with `/rename` replaces any title; the last wins. It
+	// is not kept in `obs`, which goes on to the other sessions of the file.
+	const session = sessionAccumulators.get(
+		obs.subagentSessionId ?? obs.sessionId,
+	);
+	if (session && obj.type === "custom-title" && obj.customTitle) {
+		session.title = obj.customTitle;
+	}
 }
 
 // ─── Type predicates ────────────────────────────────────────────────────
@@ -315,10 +341,37 @@ function updateSessionAccumulatorFromCurrentLine(
  * none). A version 2 cursor cannot say: a run that requested one stream
  * advanced the shared offset past lines the other never emitted. Its files
  * are replayed once for each requested stream (see `readChildFileCursors`).
- * The sessions cursor keeps its own version 1.
+ * 4 = first format whose messages include those typed while Claude works. It
+ * made every version 3 file owe all its messages once more.
+ * 5 = first format where a file can owe the typed messages alone. Two files can
+ * hold the same message under two sessions, so sending one again can move it to
+ * another conversation (see `readChildFileCursors`).
  */
-export const MESSAGES_CURSOR_VERSION = 3 as const;
+export const MESSAGES_CURSOR_VERSION = 5 as const;
+const WHOLE_REPLAY_MESSAGES_CURSOR_VERSION = 4 as const;
+const UNQUEUED_MESSAGES_CURSOR_VERSION = 3 as const;
 const AMBIGUOUS_MESSAGES_CURSOR_VERSION = 2 as const;
+/** Formats whose offsets a run that syncs messages can go on from. */
+const MESSAGES_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
+	AMBIGUOUS_MESSAGES_CURSOR_VERSION,
+	UNQUEUED_MESSAGES_CURSOR_VERSION,
+	WHOLE_REPLAY_MESSAGES_CURSOR_VERSION,
+	MESSAGES_CURSOR_VERSION,
+]);
+
+/**
+ * Sessions cursor format. 2 = first format that read given names and counted
+ * the messages typed while Claude works, but a given name could also reach
+ * another session of the same file; 3 = first format without that fault. Older
+ * sessions are built from their files once more, and only the changed ones are
+ * sent.
+ */
+const SESSIONS_CURSOR_VERSION = 3 as const;
+const SESSIONS_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
+	1,
+	2,
+	SESSIONS_CURSOR_VERSION,
+]);
 
 export function isMessageType(type: string | undefined): boolean {
 	return type === "user" || type === "assistant";
@@ -515,7 +568,9 @@ export interface ProcessJsonlLineArgs {
  * Invariants:
  *   - No session id yet (malformed rollout order) → no emits.
  *   - message types ("user", "assistant") → bump `obs.messageCount`
- *     unconditionally, emit only if the `messages` stream is requested.
+ *     unconditionally, emit only if the `messages` stream is requested. An
+ *     attachment line that holds a message typed while Claude works counts
+ *     as a user message too (see `queuedUserMessage`).
  *   - attachment types (attachment, file-history-snapshot,
  *     permission-mode, last-prompt) → emit only if the `attachments`
  *     stream is requested.
@@ -540,16 +595,17 @@ export async function processJsonlLine({
 	}
 	const { uuid, type } = obj;
 	const isMessage = isMessageType(type);
-	if (isMessage) {
+	const message = isMessage ? obj : queuedUserMessage(obj);
+	if (message) {
 		obs.messageCount += 1;
 	}
 	if (buildOnly || !uuid) {
 		return false;
 	}
-	if (isMessage && deps.requested.has("messages")) {
+	if (message && deps.requested.has("messages")) {
 		await deps.emitRecord(
 			"messages",
-			buildMessageRecord(obj, sessionId, uuid, obs.subagentSessionId),
+			buildMessageRecord(message, sessionId, uuid, obs.subagentSessionId),
 		);
 	}
 	if (!deps.requested.has("attachments")) {
@@ -1093,6 +1149,10 @@ interface EmitUsageArgs {
  * rather than an incremental cursor — see §6 "per-record fingerprint
  * cursors" in the authoring guide (this is the single-record case of that
  * pattern: one record, gated on the one file's content).
+ *
+ * That one record holds all totals, so it is sent only from a file that was
+ * read whole. Without a file there is nothing to send. Anything else that is
+ * wrong with it throws, and the caller reports it and keeps the old position.
  */
 async function emitUsage({
 	coverage,
@@ -1104,20 +1164,15 @@ async function emitUsage({
 }: EmitUsageArgs): Promise<void> {
 	if (!requested.has("usage")) return;
 	const statsPath = join(claudeHome, "stats-cache.json");
-	const raw = await readBoundedUtf8(statsPath);
-	let parsed: unknown = null;
-	if (raw !== null) {
-		try {
-			parsed = JSON.parse(raw);
-		} catch {
-			coverage?.incomplete("usage");
-			return;
-		}
+	let raw = "";
+	try {
+		for await (const chunk of createReadStream(statsPath, "utf8")) raw += chunk;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+		throw error;
 	}
-	const record = buildUsageRecord(parsed);
-	if (
-		markFileContentAndShouldSkip(fileMtimes, newMtimes, statsPath, raw ?? "")
-	) {
+	const record = buildUsageRecord(JSON.parse(raw));
+	if (markFileContentAndShouldSkip(fileMtimes, newMtimes, statsPath, raw)) {
 		coverage?.unchanged("usage", record);
 		return;
 	}
@@ -1387,6 +1442,8 @@ export interface ScanProjectDirsArgs {
 	sessionAccumulators: Map<string, SessionAccumulator>;
 	/** Use the established memory/tool-result walkers without re-reading JSONL. */
 	skipJsonl?: boolean;
+	/** Transcripts left for a later run; their tool results wait with them. */
+	deferredTranscripts?: ReadonlySet<string>;
 }
 
 const JSONL_SUFFIX_RE = /\.jsonl$/;
@@ -1466,18 +1523,44 @@ async function processTopLevelJsonl(
 	}
 }
 
+/**
+ * A workflow run writes its steps to `subagents/workflows/<run>/journal.jsonl`,
+ * beside the transcripts of its agents. It holds no conversation. Positions and
+ * gaps saved for one by an earlier version are dropped where they are read.
+ */
+function isWorkflowJournal(path: string): boolean {
+	return basename(path) === "journal.jsonl";
+}
+
+/** A link that stands for a transcript, plain or compressed, or for its folder. */
+function isTranscriptLink(entry: Dirent): boolean {
+	return (
+		entry.isSymbolicLink() &&
+		(plainJsonlName(entry.name) !== undefined ||
+			SESSION_DIR_PREFIX_RE.test(entry.name))
+	);
+}
+
 async function readSubagentFiles(
 	subagentsDir: string,
 	onDirectoryError?: DirectoryReadFailure,
 	onSymlink?: SymlinkSkipped,
 ): Promise<string[]> {
+	const links = new Set<string>();
 	const files = await readFilesRecursively(
 		subagentsDir,
-		(ent) => ent.isFile() && ent.name.endsWith(".jsonl"),
+		(ent) => ent.isFile() && plainJsonlName(ent.name) !== undefined,
 		onDirectoryError,
-		onSymlink ?? (async () => {}),
+		async (path) => {
+			links.add(relative(subagentsDir, path));
+			await onSymlink?.(path);
+		},
 	);
-	return files.map((file) => file.relPath);
+	// A transcript stored in both forms is one; one beside a link is the link's.
+	const plain = files.map(({ relPath }) => plainJsonlName(relPath) as string);
+	return [...new Set(plain)].filter(
+		(relPath) => !(links.has(relPath) || isWorkflowJournal(relPath)),
+	);
 }
 
 async function processSessionDir(
@@ -1535,10 +1618,7 @@ async function scanProjectDir(
 		return;
 	}
 	for (const entry of entries)
-		if (
-			entry.isSymbolicLink() &&
-			(entry.name.endsWith(".jsonl") || SESSION_DIR_PREFIX_RE.test(entry.name))
-		)
+		if (isTranscriptLink(entry))
 			await args.onSymlink?.(join(projectPath, entry.name));
 	if (
 		args.requested.has("memory_notes") &&
@@ -1562,6 +1642,8 @@ async function scanProjectDir(
 		(e) => e.isDirectory() && SESSION_DIR_PREFIX_RE.test(e.name),
 	);
 	for (const sessEnt of sessionDirs) {
+		const transcript = join(projectPath, `${sessEnt.name}.jsonl`);
+		if (args.deferredTranscripts?.has(transcript)) continue;
 		await processSessionDir(sessEnt, projectPath, projectDir, args);
 	}
 }
@@ -1838,10 +1920,35 @@ function readUnemittedStreams(
 	return known.length === value.length ? known : [...CHILD_STREAMS];
 }
 
-/** `trustCoverage` is false for a cursor format that never recorded it. */
+/**
+ * What a file still owes `messages`, by the format that saved its position.
+ *
+ * A version 3 file whose messages were sent lacks only the typed ones. Version 4
+ * made such a file owe all of them, and that debt stayed where the file could
+ * not be read. A file that the last run did read can owe messages that no run
+ * has ever sent (a sync of attachments alone), so there the whole debt stands.
+ */
+function readMessagesDebt(input: {
+	messagesOwed: boolean;
+	readByLastRun: boolean;
+	typedOwed: boolean;
+	version: unknown;
+}): "all" | "typed" | "none" {
+	const { messagesOwed, readByLastRun, typedOwed, version } = input;
+	if (version === UNQUEUED_MESSAGES_CURSOR_VERSION)
+		return messagesOwed ? "all" : "typed";
+	if (messagesOwed)
+		return version === WHOLE_REPLAY_MESSAGES_CURSOR_VERSION && !readByLastRun
+			? "typed"
+			: "all";
+	return typedOwed ? "typed" : "none";
+}
+
+/** `readPaths` holds the files that the run which saved `value` has read. */
 function readChildFileCursors(
 	value: unknown,
-	trustCoverage: boolean,
+	version: unknown,
+	readPaths: Record<string, number>,
 ): Record<string, ClaudeChildFileCursorV1> {
 	if (!isRecord(value)) {
 		return {};
@@ -1849,6 +1956,7 @@ function readChildFileCursors(
 	const out: Record<string, ClaudeChildFileCursorV1> = {};
 	for (const [path, cursor] of Object.entries(value)) {
 		if (
+			!isWorkflowJournal(path) &&
 			isRecord(cursor) &&
 			isLocalJsonlPhysicalCursorV1(cursor) &&
 			hasValidJsonlGaps(cursor) &&
@@ -1856,16 +1964,31 @@ function readChildFileCursors(
 		) {
 			const {
 				attachments_owed_from_bytes: owedFrom,
+				typed_messages_owed: typedOwed,
 				unemitted_streams: unemitted,
 				...physical
 			} = cursor;
+			// Version 2 never recorded which streams its offsets cover.
+			const owed = readUnemittedStreams(
+				unemitted,
+				version !== AMBIGUOUS_MESSAGES_CURSOR_VERSION,
+			);
+			const messagesDebt = readMessagesDebt({
+				messagesOwed: owed.includes("messages"),
+				readByLastRun: readPaths[path] !== undefined,
+				typedOwed: typedOwed === true,
+				version,
+			});
 			out[path] = {
 				...physical,
 				current_session_id: cursor.current_session_id as string | null,
 				...(isOwedOffset(owedFrom, cursor.committed_offset_bytes)
 					? { attachments_owed_from_bytes: owedFrom }
 					: {}),
-				unemitted_streams: readUnemittedStreams(unemitted, trustCoverage),
+				...(messagesDebt === "typed" ? { typed_messages_owed: true } : {}),
+				unemitted_streams: owed.filter(
+					(stream) => stream !== "messages" || messagesDebt === "all",
+				),
 			};
 		}
 	}
@@ -1881,6 +2004,7 @@ function readSessionFileCursors(value: unknown): {
 	}
 	const out: Record<string, ClaudeSessionFileCursorV1> = {};
 	for (const [path, cursor] of Object.entries(value)) {
+		if (isWorkflowJournal(path)) continue;
 		const observation = isRecord(cursor)
 			? readJsonlObservations(cursor.observation)
 			: undefined;
@@ -1900,6 +2024,22 @@ function readSessionFileCursors(value: unknown): {
 		out[path] = { ...cursor, observation };
 	}
 	return { cursors: out, valid: true };
+}
+
+/**
+ * Sessions whose summary must be made again; `null` when it can be any. A
+ * position without the list is from a version whose summaries of sessions in
+ * several files depend on which file grew last (see `foldSessions`).
+ */
+function readStaleSessionIds(
+	saved: ClaudeCodeState["sessions"],
+): readonly string[] | null {
+	const ids: unknown = saved?.stale_session_ids;
+	return saved?.local_jsonl_cursor_version === SESSIONS_CURSOR_VERSION &&
+		Array.isArray(ids) &&
+		ids.every((id) => typeof id === "string")
+		? ids
+		: null;
 }
 
 function readSessionAggregates(value: unknown): {
@@ -1946,6 +2086,7 @@ async function scanClaudeJsonl(input: {
 	const result = await scanLocalJsonl({
 		path: input.path,
 		prior: input.prior,
+		trustFileIdentity: true,
 		onLine: async (line, byteOffset, lineNumber) => {
 			const text = line.toString("utf8");
 			if (!text.trim()) return;
@@ -2138,20 +2279,16 @@ export async function discoverClaudeJsonlSources(
 			continue;
 		}
 		for (const entry of entries)
-			if (
-				entry.isSymbolicLink() &&
-				(entry.name.endsWith(".jsonl") ||
-					SESSION_DIR_PREFIX_RE.test(entry.name))
-			) {
+			if (isTranscriptLink(entry)) {
 				directoryFailed = true;
 				await reportSkippedSymlink?.(join(projectPath, entry.name));
 			}
-		for (const entry of entries
-			.filter((item) => item.isFile() && item.name.endsWith(".jsonl"))
-			.sort((a, b) => a.name.localeCompare(b.name))) {
+		for (const name of selectJsonlFiles(entries).sort((a, b) =>
+			a.localeCompare(b),
+		)) {
 			sources.push({
 				forcedSessionId: null,
-				path: join(projectPath, entry.name),
+				path: join(projectPath, name),
 				projectDir,
 			});
 		}
@@ -2208,6 +2345,7 @@ function readSourceGaps(value: unknown): Record<string, ClaudeSourceGap> {
 	const gaps: Record<string, ClaudeSourceGap> = {};
 	for (const [path, gap] of Object.entries(value)) {
 		if (
+			!isWorkflowJournal(path) &&
 			isRecord(gap) &&
 			gap.path === path &&
 			gap.reason === "source_read_error" &&
@@ -2312,9 +2450,14 @@ async function scanSessionSource(input: {
 			}
 		},
 	});
-	// A failed snapshot must not leave partial counts in the shared fold.
-	for (const [id, aggregate] of pendingAggregates)
-		input.sessionAccumulators.set(id, aggregate);
+	const rebuilt = Boolean(input.cursor && result.decision.kind === "rebuild");
+	// A failed snapshot must not leave partial counts in the shared fold. Nor
+	// may a rewritten file, whose old lines are still in the totals: the caller
+	// makes those sessions again.
+	if (!rebuilt) {
+		for (const [id, aggregate] of pendingAggregates)
+			input.sessionAccumulators.set(id, aggregate);
+	}
 	observeLocalJsonlScan(input.telemetry, result);
 	return {
 		cursor: {
@@ -2322,22 +2465,357 @@ async function scanSessionSource(input: {
 			observation,
 			session_ids: [
 				...new Set([
-					...(result.decision.kind === "rebuild"
-						? []
-						: (input.cursor?.session_ids ??
-							(() => {
-								const priorId =
-									input.cursor?.observation.subagentSessionId ??
-									input.cursor?.observation.sessionId;
-								return priorId ? [priorId] : [];
-							})())),
+					...(input.cursor && result.decision.kind !== "rebuild"
+						? sessionIdsOf(input.cursor)
+						: []),
 					...sessionIds,
 				]),
 			],
 		},
-		rebuilt: Boolean(input.cursor && result.decision.kind === "rebuild"),
+		rebuilt,
 		sessionIds,
 	};
+}
+
+async function hasInode(
+	path: string,
+	inode: number | undefined,
+): Promise<boolean> {
+	try {
+		return inode !== undefined && (await statStoredJsonl(path)).ino === inode;
+	} catch {
+		return false;
+	}
+}
+
+async function startsWithLinesOf(
+	path: string,
+	cursor: LocalJsonlPhysicalCursorV1,
+): Promise<boolean> {
+	const end = cursor.committed_offset_bytes;
+	const hash = createHash("sha256");
+	const buffer = Buffer.allocUnsafe(REPLAY_READ_CHUNK_BYTES);
+	try {
+		const file = await openLocalJsonl(path);
+		try {
+			for (let position = 0; position < end; ) {
+				const length = Math.min(buffer.length, end - position);
+				const { bytesRead } = await file.read(buffer, 0, length, position);
+				if (bytesRead === 0) return false;
+				hash.update(buffer.subarray(0, bytesRead));
+				position += bytesRead;
+			}
+		} finally {
+			await file.close();
+		}
+	} catch {
+		return false;
+	}
+	return hash.digest("hex") === cursor.committed_prefix_sha256;
+}
+
+/**
+ * True when a file that is gone is here under another path: a file without a
+ * position, with its name or inode, that starts with the lines read from it.
+ * A position without an inode, as older versions saved, leaves only the lines
+ * to go by. Its lines would otherwise be counted at both paths.
+ */
+async function wasMoved(
+	path: string,
+	cursor: ClaudeSessionFileCursorV1,
+	sources: readonly ClaudeJsonlSource[],
+	cursors: Readonly<Record<string, ClaudeSessionFileCursorV1>>,
+): Promise<boolean> {
+	if (cursor.committed_offset_bytes === 0) return false;
+	const name = basename(path);
+	for (const source of sources) {
+		if (cursors[source.path]) continue;
+		if (
+			(cursor.observed_ino === undefined ||
+				basename(source.path) === name ||
+				(await hasInode(source.path, cursor.observed_ino))) &&
+			(await startsWithLinesOf(source.path, cursor))
+		)
+			return true;
+	}
+	return false;
+}
+
+/**
+ * How much one run reads for the first time before it stops and saves its
+ * position. A run that is stopped from outside loses all it did, so this bounds
+ * the loss. The limit on records counts all streams, and stays under the million
+ * at which the local collector ends a scan without taking its position.
+ *
+ * The parts keep the order of the files, and a run that stops at one file leaves
+ * all later ones. Two files can hold the same message under two sessions, and
+ * the one sent last keeps it, so another order would move messages.
+ */
+const RUN_LIMIT_BYTES =
+	Number(process.env.PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES) || 2_000_000_000;
+const RUN_LIMIT_RECORDS =
+	Number(process.env.PDPP_CLAUDE_CODE_RUN_LIMIT_RECORDS) || 500_000;
+
+/** Plain bytes. A file that cannot be looked at is left out; its scan reports why. */
+async function readFileSizes(
+	sources: readonly ClaudeJsonlSource[],
+	savedPosition: (path: string) => LocalJsonlPhysicalCursorV1 | undefined,
+): Promise<Map<string, number>> {
+	const sizes = new Map<string, number>();
+	for (const { path } of sources) {
+		try {
+			sizes.set(path, await plainJsonlBytes(path, savedPosition(path)));
+		} catch {
+			// Reported by the scan of this file.
+		}
+	}
+	return sizes;
+}
+
+/** What is left to read of a file; all of it when it is now shorter. */
+function unreadBytes(
+	size: number,
+	cursor: LocalJsonlPhysicalCursorV1 | undefined,
+): number {
+	const read = cursor?.committed_offset_bytes ?? 0;
+	return size >= read ? size - read : size;
+}
+
+/**
+ * How much closer a run got to the end of a file. Only this counts for the
+ * limit: what every run reads again, such as an unfinished last line, would
+ * otherwise keep the files after it waiting for ever.
+ */
+function bytesGained(
+	size: number,
+	unreadBefore: number,
+	cursor: LocalJsonlPhysicalCursorV1,
+): number {
+	// The file can have grown since its size was taken.
+	const left = Math.max(0, size - cursor.committed_offset_bytes);
+	return Math.max(0, unreadBefore - left);
+}
+
+/**
+ * The summary of a session names the folder and version of its last file, and
+ * the title of its first one. New lines in a file that is not the last must not
+ * change that. Gives the summary as a full read would make it, or `undefined`
+ * when only a full read can tell.
+ */
+function summaryAfterEarlierFile(
+	id: string,
+	before: SessionAccumulator | undefined,
+	after: SessionAccumulator | undefined,
+	prior: ClaudeSessionFileCursorV1 | undefined,
+	next: ClaudeSessionFileCursorV1,
+): SessionAccumulator | undefined {
+	if (!(before && after && prior && sessionIdsOf(prior).includes(id))) return;
+	const [was, is] = [prior.observation, next.observation];
+	const saysTheSame =
+		before.title === after.title &&
+		was.title === is.title &&
+		was.cwd === is.cwd &&
+		was.entrypoint === is.entrypoint &&
+		was.gitBranch === is.gitBranch &&
+		was.userType === is.userType &&
+		was.version === is.version;
+	if (!saysTheSame) return;
+	return {
+		...after,
+		cwd: before.cwd,
+		entrypoint: before.entrypoint,
+		git_branch: before.git_branch,
+		user_type: before.user_type,
+		version: before.version,
+	};
+}
+
+/**
+ * Bring the session totals up to date with the files. `aggregates`, `cursors`
+ * and `staleIds` are changed in place. A session leaves `staleIds` only when its
+ * total was made again from all of its files. One that could not be, because of
+ * the limit or of an unreadable file, keeps its total and its place there.
+ * `stalePaths` are files to read again from the start, or to forget.
+ *
+ * Every other session has the summary that one read of all files gives, however
+ * its files grew.
+ */
+async function foldSessions(input: {
+	aggregates: Map<string, SessionAccumulator>;
+	cursors: Record<string, ClaudeSessionFileCursorV1>;
+	isRemoved: (path: string) => boolean;
+	limitBytes: number;
+	sizes: ReadonlyMap<string, number>;
+	onScanned: (path: string, mtimeMs: number, ids: Set<string>) => void;
+	sourceGaps: Record<string, ClaudeSourceGap>;
+	sources: readonly ClaudeJsonlSource[];
+	staleIds: Set<string>;
+	stalePaths: Set<string>;
+	telemetry: LocalJsonlTelemetry;
+}): Promise<{ deferredPaths: Set<string>; groupsDeferred: boolean }> {
+	const { aggregates, cursors, sources, staleIds, stalePaths, telemetry } =
+		input;
+	const startBytes = telemetry.tailBytesParsed;
+	const atLimit = (): boolean =>
+		telemetry.tailBytesParsed - startBytes >= input.limitBytes;
+	const scan = (
+		source: ClaudeJsonlSource,
+		cursor: ClaudeSessionFileCursorV1 | undefined,
+		sessionAccumulators: Map<string, SessionAccumulator>,
+	) =>
+		tryScanTranscript(source.path, input.sourceGaps, async () => {
+			const scanned = await scanSessionSource({
+				cursor,
+				projectDir: source.projectDir,
+				sessionAccumulators,
+				source,
+				telemetry,
+			});
+			input.onScanned(
+				source.path,
+				scanned.cursor.observed_mtime_ms,
+				scanned.sessionIds,
+			);
+			return scanned;
+		});
+
+	const sourceOrder = new Map(sources.map((source, i) => [source.path, i]));
+	const blockedIds = new Set<string>();
+	const block = (path: string): void => {
+		const cursor = cursors[path];
+		for (const id of cursor ? sessionIdsOf(cursor) : []) blockedIds.add(id);
+	};
+	for (const path of Object.keys(cursors)) {
+		if (!(sourceOrder.has(path) || input.isRemoved(path))) block(path);
+	}
+	const groupsOf = (ids: Iterable<string>, paths: Iterable<string>) =>
+		sessionGroups({ blockedIds, cursors, ids, paths });
+
+	const madeAgain = new Set(
+		groupsOf(staleIds, stalePaths).flatMap((group) => [...group.paths]),
+	);
+	/** The place of the last file with lines of each session. */
+	const lastFile = new Map<string, number>();
+	const noteFile = (path: string, ids: Iterable<string>): void => {
+		const index = sourceOrder.get(path) ?? -1;
+		for (const id of ids)
+			lastFile.set(id, Math.max(index, lastFile.get(id) ?? -1));
+	};
+	for (const [path, cursor] of Object.entries(cursors))
+		noteFile(path, sessionIdsOf(cursor));
+
+	const deferredPaths = new Set<string>();
+	let gained = 0;
+	for (const [index, source] of sources.entries()) {
+		const { path } = source;
+		if (madeAgain.has(path)) continue;
+		const size = input.sizes.get(path) ?? 0;
+		const prior = cursors[path];
+		const unread = unreadBytes(size, prior);
+		if (deferredPaths.size > 0 || (unread > 0 && gained >= input.limitBytes)) {
+			deferredPaths.add(path);
+			continue;
+		}
+		const before = new Map(
+			(prior ? sessionIdsOf(prior) : []).map((id) => [id, aggregates.get(id)]),
+		);
+		const scanned = await scan(source, prior, aggregates);
+		if (!scanned) {
+			block(path);
+			continue;
+		}
+		if (scanned.rebuilt && prior) {
+			for (const id of sessionIdsOf(prior)) staleIds.add(id);
+			stalePaths.add(path);
+			continue;
+		}
+		const { cursor } = scanned;
+		cursors[path] = cursor;
+		gained += bytesGained(size, unread, cursor);
+		for (const id of scanned.sessionIds) {
+			if ((lastFile.get(id) ?? -1) <= index) continue;
+			const summary = summaryAfterEarlierFile(
+				id,
+				before.get(id),
+				aggregates.get(id),
+				prior,
+				cursor,
+			);
+			if (summary) aggregates.set(id, summary);
+			else staleIds.add(id);
+		}
+		noteFile(path, scanned.sessionIds);
+	}
+
+	const unreadablePaths = new Set<string>();
+	/** False when a file could not be read; its sessions are then blocked. */
+	const rebuildGroup = async (group: SessionGroup): Promise<boolean> => {
+		const members = [...group.paths]
+			.flatMap((path) => sourceOrder.get(path) ?? [])
+			.sort((a, b) => a - b)
+			.flatMap((index) => sources[index] ?? []);
+		const fresh = new Map<string, SessionAccumulator>();
+		const freshCursors: Record<string, ClaudeSessionFileCursorV1> = {};
+		for (const source of members) {
+			const scanned = await scan(source, undefined, fresh);
+			if (!scanned) {
+				unreadablePaths.add(source.path);
+				block(source.path);
+				return false;
+			}
+			freshCursors[source.path] = scanned.cursor;
+		}
+		// A rewritten file can hold lines of a session outside the group, whose
+		// other files then belong to it as well.
+		const joined = [...fresh.keys()].filter(
+			(id) => !(group.ids.has(id) || blockedIds.has(id)) && aggregates.has(id),
+		);
+		if (joined.length > 0) {
+			for (const id of joined) staleIds.add(id);
+			const parts = [group, ...groupsOf(joined, [])];
+			return rebuildGroup({
+				ids: new Set(parts.flatMap((part) => [...part.ids])),
+				paths: new Set(parts.flatMap((part) => [...part.paths])),
+			});
+		}
+		for (const path of group.paths) {
+			const prior = cursors[path];
+			for (const id of prior ? sessionIdsOf(prior) : []) {
+				if (blockedIds.has(id)) staleIds.add(id);
+			}
+			delete cursors[path];
+			stalePaths.delete(path);
+		}
+		for (const id of group.ids) {
+			aggregates.delete(id);
+			staleIds.delete(id);
+		}
+		for (const [id, aggregate] of fresh) {
+			if (blockedIds.has(id)) staleIds.add(id);
+			else aggregates.set(id, aggregate);
+		}
+		Object.assign(cursors, freshCursors);
+		return true;
+	};
+	const waiting = groupsOf(staleIds, stalePaths);
+	let made = 0;
+	for (const group of waiting) {
+		const ids = [...group.ids].filter((id) => staleIds.has(id));
+		const paths = [...group.paths].filter((path) => stalePaths.has(path));
+		// An earlier group can have taken this one in.
+		if (ids.length === 0 && paths.length === 0) continue;
+		// One is always made: finding a rewritten file can use up the limit, and
+		// the next run would find it again.
+		if (made > 0 && atLimit()) return { deferredPaths, groupsDeferred: true };
+		if (await rebuildGroup(group)) {
+			made += 1;
+			continue;
+		}
+		// What is left of the group without the file that could not be read.
+		const readable = paths.filter((path) => !unreadablePaths.has(path));
+		waiting.push(...groupsOf(ids, readable));
+	}
+	return { deferredPaths, groupsDeferred: false };
 }
 
 const REPLAY_READ_CHUNK_BYTES = 64 * 1024;
@@ -2377,7 +2855,8 @@ async function replayCommittedPrefix(input: {
 	attachmentsFrom: number | undefined;
 	cursor: ClaudeChildFileCursorV1;
 	deps: LineEmitDeps;
-	messages: boolean;
+	/** `typed` sends only the messages typed while Claude works. */
+	messages: "all" | "typed" | "none";
 	source: ClaudeJsonlSource;
 	subagentSessionId: string | null;
 	telemetry: LocalJsonlTelemetry;
@@ -2398,11 +2877,12 @@ async function replayCommittedPrefix(input: {
 			),
 		),
 	});
-	const messagesDeps = input.messages ? only(["messages"]) : undefined;
+	const messagesDeps =
+		input.messages === "none" ? undefined : only(["messages"]);
 	const attachmentsDeps =
 		input.attachmentsFrom === undefined ? undefined : only(["attachments"]);
 	const bothDeps =
-		input.messages && input.attachmentsFrom !== undefined
+		messagesDeps && input.attachmentsFrom !== undefined
 			? only(["messages", "attachments"])
 			: undefined;
 	const observation = makeJsonlObservations(
@@ -2422,7 +2902,10 @@ async function replayCommittedPrefix(input: {
 		const attachments =
 			input.attachmentsFrom !== undefined &&
 			byteOffset >= input.attachmentsFrom;
-		const deps = input.messages
+		const messages =
+			input.messages === "all" ||
+			(input.messages === "typed" && queuedUserMessage(obj) !== null);
+		const deps = messages
 			? attachments
 				? bothDeps
 				: messagesDeps
@@ -2435,7 +2918,7 @@ async function replayCommittedPrefix(input: {
 	};
 
 	const handle = await readSource(source.path, "open", () =>
-		open(source.path, "r"),
+		openLocalJsonl(source.path),
 	);
 	let failed = false;
 	try {
@@ -2493,7 +2976,7 @@ async function replayCommittedPrefix(input: {
 			handle.stat(),
 		);
 		const afterPath = await readSource(source.path, "stat", () =>
-			stat(source.path),
+			handle.statPath(),
 		);
 		if (
 			replayed !== cursor.committed_prefix_sha256 ||
@@ -2571,10 +3054,18 @@ export async function scanChildSource(input: {
 		: emitAttachments
 			? priorOwedFrom
 			: undefined;
-	const replayMessages = lateStreams.includes("messages");
+	const typedMessagesOwed = input.cursor?.typed_messages_owed === true;
+	const replayMessages = lateStreams.includes("messages")
+		? "all"
+		: typedMessagesOwed && input.requested.has("messages")
+			? "typed"
+			: "none";
 	let replayOwedFrom: number | undefined;
 	let replaySkipped = false;
-	if (input.cursor && (replayMessages || attachmentsFrom !== undefined)) {
+	if (
+		input.cursor &&
+		(replayMessages !== "none" || attachmentsFrom !== undefined)
+	) {
 		const replay = await replayCommittedPrefix({
 			attachmentsFrom,
 			cursor: input.cursor,
@@ -2632,8 +3123,16 @@ export async function scanChildSource(input: {
 			? debtsKept && lateStreams.includes(stream)
 			: advanced || input.cursor?.unemitted_streams?.includes(stream),
 	);
+	// The typed messages are settled by their replay, by a rebuild, or by the
+	// whole replay that the file owes instead.
+	const typedStillOwed =
+		typedMessagesOwed &&
+		!rebuilt &&
+		!unemittedStreams.includes("messages") &&
+		(debtsKept || !input.requested.has("messages"));
 	const {
 		attachments_owed_from_bytes: _settled,
+		typed_messages_owed: _typed,
 		unemitted_streams: _covered,
 		...physical
 	} = result.cursor as ClaudeChildFileCursorV1;
@@ -2644,6 +3143,7 @@ export async function scanChildSource(input: {
 			...(owedFrom === undefined
 				? {}
 				: { attachments_owed_from_bytes: owedFrom }),
+			...(typedStillOwed ? { typed_messages_owed: true } : {}),
 			unemitted_streams: unemittedStreams,
 		},
 	};
@@ -3033,10 +3533,15 @@ if (isMainModule(import.meta.url)) {
 			state,
 			requested,
 			emit: rawEmit,
-			emitRecord,
+			emitRecord: rawEmitRecord,
 			isRecordSelected,
 		}) {
 			isSelected = isRecordSelected;
+			let recordsSent = 0;
+			const emitRecord: CollectContext["emitRecord"] = async (...record) => {
+				recordsSent += 1;
+				await rawEmitRecord(...record);
+			};
 			const emit: CollectContext["emit"] = async (message) => {
 				if (message.type === "SKIP_RESULT") coverage.incomplete(message.stream);
 				await rawEmit(message);
@@ -3076,7 +3581,9 @@ if (isMainModule(import.meta.url)) {
 								stream,
 								reason: "source_read_error",
 								message:
-									"Claude Code could not read a transcript; its prior cursor is retained for retry",
+									gap.error_code === ZSTD_UNAVAILABLE
+										? "A compressed Claude Code session was not read, because that needs Node.js 22.15 or newer; other sessions continue"
+										: "Claude Code could not read a transcript; its prior cursor is retained for retry",
 								diagnostics: { ...gap },
 							});
 					}
@@ -3233,7 +3740,11 @@ if (isMainModule(import.meta.url)) {
 					}
 					if (requested.has("messages") || requested.has("attachments")) {
 						for (const cursor of Object.values(
-							readChildFileCursors(typedState.messages?.file_cursors, true),
+							readChildFileCursors(
+								typedState.messages?.file_cursors,
+								MESSAGES_CURSOR_VERSION,
+								{},
+							),
 						))
 							await reportGaps(cursor.jsonl_gaps);
 					}
@@ -3348,11 +3859,12 @@ if (isMainModule(import.meta.url)) {
 					// mtimes must not baseline (suppress) that re-read.
 					const messageUsesLegacyJsonlMtimes =
 						messageRaw?.local_jsonl_cursor_version !== 1 &&
-						messageRaw?.local_jsonl_cursor_version !==
-							AMBIGUOUS_MESSAGES_CURSOR_VERSION &&
-						messageRaw?.local_jsonl_cursor_version !== MESSAGES_CURSOR_VERSION;
-					const sessionsUsesLegacyJsonlMtimes =
-						sessionsRaw?.local_jsonl_cursor_version !== 1;
+						!MESSAGES_CURSOR_VERSIONS.has(
+							messageRaw?.local_jsonl_cursor_version,
+						);
+					const sessionsUsesLegacyJsonlMtimes = !SESSIONS_CURSOR_VERSIONS.has(
+						sessionsRaw?.local_jsonl_cursor_version,
+					);
 					const messageLegacyJsonlMtimes = readLegacyJsonlMtimes(
 						messageUsesLegacyJsonlMtimes
 							? (messageRaw?.file_mtimes ?? typedState.file_mtimes)
@@ -3366,33 +3878,30 @@ if (isMainModule(import.meta.url)) {
 					// A v1 cursor stays usable (incremental) for a run that does not
 					// sync messages; only a messages run ignores its offsets. A v2
 					// cursor never recorded which streams its offsets cover, so its
-					// files owe every requested stream one replay; v1 and v3 files
-					// are believed only where they state their coverage.
+					// files owe every requested stream one replay; files of the other
+					// versions are believed only where they state their coverage.
 					const messageCursorVersion = messageRaw?.local_jsonl_cursor_version;
 					const priorChildCursors =
 						!childrenWidened &&
-						(messageCursorVersion === MESSAGES_CURSOR_VERSION ||
-							messageCursorVersion === AMBIGUOUS_MESSAGES_CURSOR_VERSION ||
+						(MESSAGES_CURSOR_VERSIONS.has(messageCursorVersion) ||
 							(messageCursorVersion === 1 && !requested.has("messages")))
 							? readChildFileCursors(
 									messageRaw?.file_cursors,
-									messageCursorVersion !== AMBIGUOUS_MESSAGES_CURSOR_VERSION,
+									messageCursorVersion,
+									messageFileMtimes,
 								)
 							: {};
-					const decodedSessionCursors =
-						sessionsRaw?.local_jsonl_cursor_version === 1
-							? readSessionFileCursors(sessionsRaw.file_cursors)
-							: { cursors: {}, valid: false };
-					const decodedSessionAggregates =
-						sessionsRaw?.local_jsonl_cursor_version === 1
-							? readSessionAggregates(sessionsRaw.session_aggregates)
-							: { aggregates: {}, valid: false };
+					const decodedSessionCursors = sessionsUsesLegacyJsonlMtimes
+						? { cursors: {}, valid: false }
+						: readSessionFileCursors(sessionsRaw?.file_cursors);
+					const decodedSessionAggregates = sessionsUsesLegacyJsonlMtimes
+						? { aggregates: {}, valid: false }
+						: readSessionAggregates(sessionsRaw?.session_aggregates);
 					const priorSessionCursors = decodedSessionCursors.cursors;
 					const priorSessionAggregates = decodedSessionAggregates.aggregates;
 					const sessionSnapshotIsValid =
-						sessionsRaw?.local_jsonl_cursor_version === 1 &&
-						decodedSessionCursors.valid &&
-						decodedSessionAggregates.valid;
+						decodedSessionCursors.valid && decodedSessionAggregates.valid;
+					const knownGaps = [sessionSourceGaps, childSourceGaps];
 					const sources = await discoverClaudeJsonlSources(
 						baseDir,
 						emit,
@@ -3404,6 +3913,17 @@ if (isMainModule(import.meta.url)) {
 						return;
 					}
 					const enumeratedPaths = new Set(sources.map((source) => source.path));
+					// A file deleted between the listing and the read was reported once.
+					// It can never be read, so it must not stay "to be read again".
+					for (const gaps of knownGaps) {
+						for (const path of Object.keys(gaps)) {
+							if (
+								!(enumeratedPaths.has(path) || isUnavailablePath(path)) &&
+								(await isAbsent(path))
+							)
+								delete gaps[path];
+						}
+					}
 					const sourcePaths = new Set(enumeratedPaths);
 					const unavailableSessionCursors: Record<
 						string,
@@ -3411,10 +3931,19 @@ if (isMainModule(import.meta.url)) {
 					> = {};
 					retainUnavailable(priorSessionCursors, unavailableSessionCursors);
 					// Absence cannot prove a saved parse gap repaired. Keep the original
-					// boundary and evidence until this file can actually be read again.
+					// boundary and evidence until this file can actually be read again,
+					// here or where it was moved to.
 					for (const [path, cursor] of Object.entries(priorSessionCursors)) {
-						if (!enumeratedPaths.has(path) && cursor.jsonl_gaps?.length)
-							unavailableSessionCursors[path] = cursor;
+						if (enumeratedPaths.has(path) || !cursor.jsonl_gaps?.length)
+							continue;
+						// In a folder that cannot be read now, so it need not be gone.
+						if (unavailableSessionCursors[path]) continue;
+						// Without its gaps, the old position is that of any deleted file,
+						// also in later runs, where the new path has a position too. What
+						// the file still owes is in the position of the messages.
+						if (await wasMoved(path, cursor, sources, priorSessionCursors))
+							priorSessionCursors[path] = { ...cursor, jsonl_gaps: [] };
+						else unavailableSessionCursors[path] = cursor;
 					}
 					for (const path of Object.keys(unavailableSessionCursors))
 						sourcePaths.add(path);
@@ -3441,125 +3970,110 @@ if (isMainModule(import.meta.url)) {
 								file_cursors: Record<string, ClaudeSessionFileCursorV1>;
 								file_mtimes: Record<string, number>;
 								fetched_at: string;
-								local_jsonl_cursor_version: 1;
+								local_jsonl_cursor_version: typeof SESSIONS_CURSOR_VERSION;
 								session_aggregates: Record<string, SessionAccumulator>;
 								read_since?: string;
 								source_gaps: Record<string, ClaudeSourceGap>;
 								session_rebuild_required: boolean;
+								stale_session_ids: string[];
 						  }
 						| undefined;
 
+					const fileSizes = await readFileSizes(
+						sources,
+						(path) => priorSessionCursors[path] ?? priorChildCursors[path],
+					);
+					let sessionsDeferred = false;
+					// New files whose session is not summarised in this run: their
+					// records wait too, so that a session comes before its messages.
+					const unsummarisedPaths = new Set<string>();
 					if (requested.has("sessions")) {
 						const missingRichCursorForKnownFile = sources.some(
 							(source) =>
 								sessionFileMtimes[source.path] !== undefined &&
 								!priorSessionCursors[source.path],
 						);
-						let rebuildAll =
-							sessionsRaw?.session_rebuild_required === true ||
-							!sessionSnapshotIsValid ||
-							missingRichCursorForKnownFile ||
-							Object.keys(priorSessionCursors).some(
-								(path) => !sourcePaths.has(path),
-							);
-						let sessionAccumulators = new Map<string, SessionAccumulator>(
-							Object.entries(rebuildAll ? {} : priorSessionAggregates).map(
+						// Without a sound saved snapshot there are no totals to add to.
+						const startOver =
+							!sessionSnapshotIsValid || missingRichCursorForKnownFile;
+						const sessionAccumulators = new Map<string, SessionAccumulator>(
+							Object.entries(startOver ? {} : priorSessionAggregates).map(
 								([id, aggregate]) => [id, { ...aggregate }],
 							),
 						);
+						const staleSessionIds = new Set<string>();
+						const stalePaths = new Set<string>();
+						if (!startOver) {
+							nextSessionCursors = { ...priorSessionCursors };
+							const savedStaleIds = readStaleSessionIds(sessionsRaw);
+							for (const id of savedStaleIds ??
+								Object.keys(priorSessionAggregates))
+								staleSessionIds.add(id);
+							for (const [path, cursor] of Object.entries(
+								priorSessionCursors,
+							)) {
+								const removed = !sourcePaths.has(path);
+								if (!removed && savedStaleIds) continue;
+								if (unavailableSessionCursors[path]) continue;
+								stalePaths.add(path);
+								for (const id of sessionIdsOf(cursor)) staleSessionIds.add(id);
+							}
+						}
 						const changedLegacySessionIds = new Set<string>();
+						const folded = await foldSessions({
+							aggregates: sessionAccumulators,
+							cursors: nextSessionCursors,
+							isRemoved: (path) => !sourcePaths.has(path),
+							limitBytes:
+								sessionLegacyJsonlMtimes.size > 0
+									? Number.POSITIVE_INFINITY
+									: RUN_LIMIT_BYTES,
+							onScanned: (path, mtimeMs, ids) => {
+								if (
+									sessionsUsesLegacyJsonlMtimes &&
+									!matchesLegacyJsonlMtime(
+										sessionLegacyJsonlMtimes,
+										path,
+										mtimeMs,
+									)
+								) {
+									for (const id of ids) changedLegacySessionIds.add(id);
+								}
+							},
+							sizes: fileSizes,
+							sourceGaps: sessionSourceGaps,
+							sources,
+							staleIds: staleSessionIds,
+							stalePaths,
+							telemetry,
+						});
+						sessionsDeferred =
+							folded.deferredPaths.size > 0 || folded.groupsDeferred;
 						for (const source of sources) {
-							const scanned = await tryScanTranscript(
-								source.path,
-								sessionSourceGaps,
-								() =>
-									scanSessionSource({
-										cursor: rebuildAll
-											? undefined
-											: priorSessionCursors[source.path],
-										projectDir: source.projectDir,
-										sessionAccumulators,
-										source,
-										telemetry,
-									}),
-							);
-							if (!scanned) {
-								const prior = priorSessionCursors[source.path];
-								if (prior) nextSessionCursors[source.path] = prior;
-								delete newSessionFileMtimes[source.path];
-								continue;
+							const cursor = nextSessionCursors[source.path];
+							if (cursor && !sessionSourceGaps[source.path]) {
+								newSessionFileMtimes[source.path] = cursor.observed_mtime_ms;
 							}
-
-							await reportGaps(scanned.cursor.jsonl_gaps);
-							nextSessionCursors[source.path] = scanned.cursor;
-							newSessionFileMtimes[source.path] =
-								scanned.cursor.observed_mtime_ms;
-							rebuildAll ||= scanned.rebuilt;
-							if (
-								sessionsUsesLegacyJsonlMtimes &&
-								!matchesLegacyJsonlMtime(
-									sessionLegacyJsonlMtimes,
-									source.path,
-									scanned.cursor.observed_mtime_ms,
-								)
-							) {
-								for (const sessionId of scanned.sessionIds) {
-									changedLegacySessionIds.add(sessionId);
-								}
+							if (!cursor && folded.deferredPaths.has(source.path)) {
+								unsummarisedPaths.add(source.path);
 							}
 						}
-						if (rebuildAll && sessionSnapshotIsValid) {
-							sessionAccumulators = new Map();
-							nextSessionCursors = { ...unavailableSessionCursors };
-							for (const source of sources) {
-								const scanned = await tryScanTranscript(
-									source.path,
-									sessionSourceGaps,
-									() =>
-										scanSessionSource({
-											cursor: undefined,
-											projectDir: source.projectDir,
-											sessionAccumulators,
-											source,
-											telemetry,
-										}),
-								);
-								if (!scanned) {
-									const prior = priorSessionCursors[source.path];
-									if (prior) nextSessionCursors[source.path] = prior;
-									delete newSessionFileMtimes[source.path];
-									continue;
-								}
-
-								await reportGaps(scanned.cursor.jsonl_gaps);
-								nextSessionCursors[source.path] = scanned.cursor;
-								newSessionFileMtimes[source.path] =
-									scanned.cursor.observed_mtime_ms;
-							}
-						}
-						if (rebuildAll) {
+						if (startOver) {
 							telemetry.sessionRebuildAll += 1;
-						}
-						if (
-							rebuildAll &&
-							(Object.keys(sessionSourceGaps).length > 0 ||
-								Object.keys(unavailableSessionCursors).length > 0)
-						) {
-							// Preserve summaries only where an unreadable prior contributor
-							// makes the rebuilt fold incomplete. Unrelated sessions can advance.
+							// Keep the saved summary where an unreadable file makes the new
+							// one incomplete. Unrelated sessions can advance.
 							for (const path of new Set([
 								...Object.keys(sessionSourceGaps),
 								...Object.keys(unavailableSessionCursors),
 							])) {
 								const prior = priorSessionCursors[path];
-								const ids =
-									prior?.session_ids ??
-									(prior?.observation.sessionId
-										? [prior.observation.sessionId]
-										: []);
-								for (const id of ids) {
+								if (!prior) continue;
+								nextSessionCursors[path] = prior;
+								for (const id of sessionIdsOf(prior)) {
 									const aggregate = priorSessionAggregates[id];
-									if (aggregate) sessionAccumulators.set(id, { ...aggregate });
+									if (!aggregate) continue;
+									sessionAccumulators.set(id, { ...aggregate });
+									staleSessionIds.add(id);
 								}
 							}
 						}
@@ -3604,14 +4118,12 @@ if (isMainModule(import.meta.url)) {
 							file_cursors: nextSessionCursors,
 							file_mtimes: newSessionFileMtimes,
 							fetched_at: nowIso(),
-							local_jsonl_cursor_version: 1 as const,
+							local_jsonl_cursor_version: SESSIONS_CURSOR_VERSION,
 							session_aggregates: sessionAggregates,
 							...(sessionsSince ? { read_since: sessionsSince } : {}),
 							source_gaps: sessionSourceGaps,
-							session_rebuild_required:
-								rebuildAll &&
-								(Object.keys(sessionSourceGaps).length > 0 ||
-									Object.keys(unavailableSessionCursors).length > 0),
+							session_rebuild_required: staleSessionIds.size > 0,
+							stale_session_ids: [...staleSessionIds],
 						};
 					}
 
@@ -3644,6 +4156,7 @@ if (isMainModule(import.meta.url)) {
 							requested,
 							sessionAccumulators: new Map(),
 							skipJsonl: true,
+							deferredTranscripts: unsummarisedPaths,
 							onDirectoryError: reportDirectoryError,
 							onSymlink: reportSymlink,
 							scope: enumerationScope,
@@ -3679,8 +4192,42 @@ if (isMainModule(import.meta.url)) {
 						}
 					}
 
+					let childrenDeferred = false;
 					if (requested.has("messages") || requested.has("attachments")) {
+						/** Records of lines read before are due: the file is read again. */
+						const owesRecords = (cursor: ClaudeChildFileCursorV1): boolean =>
+							cursor.unemitted_streams?.some((stream) =>
+								requested.has(stream),
+							) ||
+							(cursor.typed_messages_owed === true &&
+								requested.has("messages")) ||
+							(cursor.attachments_owed_from_bytes !== undefined &&
+								requested.has("attachments"));
+						let gained = 0;
 						for (const source of sources) {
+							const prior = priorChildCursors[source.path];
+							const size = fileSizes.get(source.path) ?? 0;
+							const unread = unreadBytes(
+								size,
+								prior && owesRecords(prior) ? undefined : prior,
+							);
+							const atLimit =
+								messageLegacyJsonlMtimes.size === 0 &&
+								unread > 0 &&
+								(gained >= RUN_LIMIT_BYTES ||
+									(gained > 0 && recordsSent >= RUN_LIMIT_RECORDS));
+							if (
+								childrenDeferred ||
+								atLimit ||
+								unsummarisedPaths.has(source.path)
+							) {
+								childrenDeferred = true;
+								if (prior) {
+									nextChildCursors[source.path] = prior;
+									newMessageFileMtimes[source.path] = prior.observed_mtime_ms;
+								}
+								continue;
+							}
 							const candidateLegacyBaseline =
 								messageUsesLegacyJsonlMtimes &&
 								messageLegacyJsonlMtimes.has(source.path);
@@ -3691,7 +4238,7 @@ if (isMainModule(import.meta.url)) {
 									scanChildSource({
 										captureContext,
 										captureLedger,
-										cursor: priorChildCursors[source.path],
+										cursor: prior,
 										emitRecord,
 										emitRecords: !candidateLegacyBaseline,
 										requested,
@@ -3700,7 +4247,6 @@ if (isMainModule(import.meta.url)) {
 									}),
 							);
 							if (!scanned) {
-								const prior = priorChildCursors[source.path];
 								if (prior) nextChildCursors[source.path] = prior;
 								delete newMessageFileMtimes[source.path];
 								continue;
@@ -3733,7 +4279,6 @@ if (isMainModule(import.meta.url)) {
 										}),
 								);
 								if (!scanned) {
-									const prior = priorChildCursors[source.path];
 									if (prior) nextChildCursors[source.path] = prior;
 									delete newMessageFileMtimes[source.path];
 									continue;
@@ -3741,6 +4286,8 @@ if (isMainModule(import.meta.url)) {
 							}
 							await reportGaps(scanned.cursor.jsonl_gaps);
 							nextChildCursors[source.path] = scanned.cursor;
+							if (!owesRecords(scanned.cursor))
+								gained += bytesGained(size, unread, scanned.cursor);
 							newMessageFileMtimes[source.path] =
 								scanned.cursor.observed_mtime_ms;
 						}
@@ -3786,6 +4333,28 @@ if (isMainModule(import.meta.url)) {
 							"utf8",
 						);
 						await emit({ type: "STATE", stream: "messages", cursor });
+					}
+					const partMessage =
+						"Part of your Claude Code history is not copied yet, and the rest will come on the next syncs.";
+					// The local collector shows a person only this message.
+					if (sessionsDeferred || childrenDeferred)
+						await emit({ type: "PROGRESS", message: partMessage });
+					for (const stream of ["sessions", "messages", "attachments"]) {
+						const deferred =
+							stream === "sessions" ? sessionsDeferred : childrenDeferred;
+						if (!(deferred && requested.has(stream))) continue;
+						await emit(
+							moreToCome({
+								stream,
+								reason: "transcript_budget_deferred",
+								message: partMessage,
+								boundary: "transcript_files",
+								positionSaved: true,
+								read: Object.keys(
+									stream === "sessions" ? nextSessionCursors : nextChildCursors,
+								).length,
+							}),
+						);
 					}
 					await emitLocalJsonlTelemetry(emit, telemetry);
 				};

@@ -11,11 +11,20 @@ export interface JsonlObject {
 	agentId?: string | null;
 	aiTitle?: string | null;
 	attachment?: {
+		/** `queued_command` lines: how the prompt entered the queue. */
+		commandMode?: string | null;
 		hookName?: string | null;
+		imagePasteIds?: unknown;
+		isMeta?: boolean | null;
+		origin?: { kind?: string | null } | null;
+		/** `queued_command` lines: text, or a list of content blocks. */
+		prompt?: unknown;
+		type?: string | null;
 		toolUseID?: string | null;
 		content?: unknown;
 		toolUseResult?: unknown;
 	};
+	customTitle?: string | null;
 	cwd?: string;
 	entrypoint?: string;
 	gitBranch?: string;
@@ -113,6 +122,11 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	 * and earlier): coverage is unknown, so both streams are owed.
 	 */
 	unemitted_streams?: ClaudeChildStream[];
+	/**
+	 * Every message of the committed lines was sent, except those typed while
+	 * Claude works. The next run that requests messages sends these alone.
+	 */
+	typed_messages_owed?: true;
 }
 
 /** The streams whose records come from the lines one child cursor walks. */
@@ -137,20 +151,29 @@ export interface ClaudeMessagesCursorV1 {
 	file_mtimes: Record<string, number>;
 	/**
 	 * 2 once messages were emitted with `prose` (a stored 1 is the old format);
-	 * 3 once every file cursor states which streams it covers.
+	 * 3 once every file cursor states which streams it covers;
+	 * 4 once messages typed while Claude works were sent;
+	 * 5 once a file can owe those alone (`typed_messages_owed`).
 	 */
-	local_jsonl_cursor_version: 1 | 2 | 3;
+	local_jsonl_cursor_version: 1 | 2 | 3 | 4 | 5;
 	/** Start date the runtime applied, per stream, to what these positions passed. */
 	read_since?: { attachments?: string; messages?: string };
 }
 
 export interface ClaudeSessionsCursorV1 {
 	source_gaps?: Record<string, ClaudeSourceGap>;
+	/** True while `stale_session_ids` is not empty, for versions without it. */
 	session_rebuild_required?: boolean;
+	/** Sessions whose saved summary must be made again from all their files. */
+	stale_session_ids?: string[];
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeSessionFileCursorV1>;
 	file_mtimes: Record<string, number>;
-	local_jsonl_cursor_version: 1;
+	/**
+	 * 2 once given names, and messages typed while Claude works, were read;
+	 * 3 once a given name stayed with its own session.
+	 */
+	local_jsonl_cursor_version: 1 | 2 | 3;
 	/** Start date the runtime applied to the sessions sent so far. */
 	read_since?: string;
 	session_aggregates: Record<string, SessionAccumulator>;

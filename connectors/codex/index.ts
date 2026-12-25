@@ -65,14 +65,12 @@ import {
 	type Stats,
 	statSync,
 } from "node:fs";
-import { lstat, readdir, readlink, stat } from "node:fs/promises";
+import { lstat, open, readdir, readlink, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { pipeline } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import * as zlib from "node:zlib";
 import {
 	type EmittedMessage,
 	isMainModule,
@@ -114,6 +112,10 @@ import {
 	reportLocalInventory,
 } from "../../packages/polyfill-connectors/src/local-source-inventory.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	readZstdPlain,
+	ZSTD_UNAVAILABLE,
+} from "../../packages/polyfill-connectors/src/zstd-file.ts";
 import { CodexArtifactLedger } from "./artifact-ledger.ts";
 import {
 	buildPromptRecord,
@@ -124,6 +126,7 @@ import {
 	extendTimestampRange,
 	extractMessageText,
 	extractRolloutUuidFromFilename,
+	hasControlChars,
 	isCompressedRolloutFile,
 	isSkippableRulesLine,
 	parseFrontmatter,
@@ -358,35 +361,17 @@ class RolloutSourceError extends Error {
 	}
 }
 
-const ZSTD_UNAVAILABLE = "ERR_ZSTD_UNAVAILABLE";
-
 /** Bytes `start`..`end` (inclusive) of a compressed rollout's plain content. */
 async function* readCompressedChunks(
 	path: string,
 	start: number,
-	end = Number.POSITIVE_INFINITY,
+	end?: number,
 ): AsyncGenerator<Buffer> {
-	// Node added zstd in 22.15; the collector still accepts 22.14.
-	if (typeof zlib.createZstdDecompress !== "function") {
-		throw Object.assign(
-			new Error("This Node.js version cannot read zstd files"),
-			{ code: ZSTD_UNAVAILABLE },
-		);
-	}
-	const plain = pipeline(
-		createReadStream(path),
-		zlib.createZstdDecompress(),
-		() => {
-			// The error also reaches the loop below, which reports it.
-		},
-	);
-	let position = 0;
-	for await (const chunk of plain) {
-		const from = Math.max(0, start - position);
-		const to = Math.min(chunk.length, end + 1 - position);
-		if (to > from) yield chunk.subarray(from, to);
-		position += chunk.length;
-		if (position > end) return;
+	const handle = await open(path, "r");
+	try {
+		yield* readZstdPlain(handle, start, end);
+	} finally {
+		await handle.close();
 	}
 }
 
@@ -1002,6 +987,7 @@ export interface RolloutParseState {
 	continuationId?: string | undefined;
 	/** See `ParseRolloutFileArgs`. */
 	messagesSentThroughLine?: number;
+	resendEmptied?: boolean;
 	resendThroughLine?: number;
 	sharedLines?: ReadonlyMap<string, number>;
 	/** Calls without an output so far, and those of them an earlier run sent. */
@@ -1209,12 +1195,35 @@ function lineKey(state: RolloutParseState): string {
 	return `${sessionId}${own ? `:${own}` : ""}:${lineCount}`;
 }
 
-/** Whether this line of a forked session is a copy of the original's history. */
-function isCopiedLine(state: RolloutParseState, ordinal?: number): boolean {
+/** When a session or a turn began: Codex gives them IDs that start with it. */
+function idTime(id: string | null | undefined): number | null {
+	const hex = /^([0-9a-f]{8})-([0-9a-f]{4})-7/.exec(id ?? "");
+	return hex ? Number.parseInt(`${hex[1]}${hex[2]}`, 16) : null;
+}
+
+/** Copied lines are written when the fork is made, well within this time. */
+const COPY_WRITTEN_WITHIN_MS = 5000;
+
+/** Whether this call of a forked session is a copy from the original. If the
+ *  fork does not say where its own part starts, a call is its own only if its
+ *  turn began no earlier than the fork and its line was written after the copied
+ *  ones. Without that proof it is a copy: one taken for the fork's own would take
+ *  the place of the original call, the other mistake only stores a call twice. */
+function isCopiedCall(
+	state: RolloutParseState,
+	payload: RolloutPayload,
+	ts: string | null,
+	ordinal: number | undefined,
+): boolean {
 	const meta = state.sessionMeta;
 	if (!meta?.forked_from_id || meta.history_base) return false;
 	const firstOwn = meta.subagent_history_start_ordinal ?? null;
-	return firstOwn === null || ordinal === undefined || ordinal < firstOwn;
+	if (firstOwn !== null) return ordinal === undefined || ordinal < firstOwn;
+	const turn = payload.internal_chat_message_metadata_passthrough?.turn_id;
+	const forkedAt = idTime(state.sessionId);
+	const turnAt = idTime(turn);
+	if (forkedAt === null || turnAt === null || turnAt < forkedAt) return true;
+	return !(Date.parse(ts ?? "") > forkedAt + COPY_WRITTEN_WITHIN_MS);
 }
 
 function emitMessageRecord(
@@ -1237,6 +1246,48 @@ function emitMessageRecord(
 	});
 }
 
+const CALL_NAMES: Readonly<Record<string, string>> = {
+	local_shell_call: "local_shell",
+	tool_search_call: "tool_search",
+	web_search_call: "web_search",
+};
+
+/** The tool that a call used and what it was given. Searches and shell calls
+ *  have no name in the file, and are given JSON that is not text yet. */
+function askedOf(
+	payload: RolloutPayload,
+): Pick<PendingCall, "arguments" | "name"> {
+	const given = payload.arguments || payload.input || payload.action || null;
+	return {
+		name: payload.name || CALL_NAMES[payload.type ?? ""] || null,
+		// Complete arguments, not a preview: output_preview is the labelled
+		// display column, arguments is the content a person reads.
+		arguments:
+			given && typeof given !== "string" ? JSON.stringify(given) : given,
+	};
+}
+
+/** A web search has no ID and never gets an output, so nothing waits for it. */
+function emitWebSearch(
+	state: RolloutParseState,
+	payload: RolloutPayload,
+	ts: string | null,
+	emitRecord: (stream: string, data: RecordData) => void,
+): void {
+	const { sessionId } = state;
+	if (!sessionId) {
+		return;
+	}
+	emitRecord("function_calls", {
+		id: lineKey(state),
+		session_id: sessionId,
+		call_id: null,
+		...askedOf(payload),
+		output_preview: null,
+		timestamp: ts,
+	});
+}
+
 function registerFunctionCall(
 	state: RolloutParseState,
 	payload: RolloutPayload,
@@ -1254,7 +1305,9 @@ function registerFunctionCall(
 	// A fork's copy must not take the place of the original call.
 	const id =
 		sentId ??
-		(isCopiedLine(state, ordinal) ? `${sessionId}:${callId}` : callId);
+		(isCopiedCall(state, payload, ts, ordinal)
+			? `${sessionId}:${callId}`
+			: callId);
 	if (payload.call_id) {
 		state.openCalls.set(callId, { id, offset: state.lineOffset });
 		if (sentId === undefined) state.sentOpenCalls.delete(callId);
@@ -1266,10 +1319,7 @@ function registerFunctionCall(
 		id,
 		session_id: sessionId,
 		call_id: callId,
-		name: payload.name || null,
-		// Complete arguments, not a preview: output_preview is the labelled
-		// display column, arguments is the content a person reads.
-		arguments: payload.arguments || payload.input || null,
+		...askedOf(payload),
 		output_preview: null,
 		timestamp: ts,
 	});
@@ -1287,7 +1337,9 @@ function applyFunctionCallOutput(
 	}
 	const callId = payload.call_id;
 	const existing = callId ? state.pendingCalls.get(callId) : null;
-	const previewResult = payloadOutputPreview(payload.output);
+	const previewResult = payloadOutputPreview(
+		payload.tools ? JSON.stringify(payload.tools) : payload.output,
+	);
 	if (existing) {
 		// Emit the merged call+output record NOW and drop the pending entry, rather
 		// than mutating it in place and waiting for the EOF flush. Holding every
@@ -1331,21 +1383,25 @@ export interface ProcessResponseItemArgs {
 }
 
 // Codex writes most commands as custom tool calls: the same as a function call,
-// but with free text in `input` instead of JSON in `arguments`.
+// but with free text in `input` instead of JSON in `arguments`. The output of a
+// shell call is a `function_call_output`.
 const CALL_TYPES: ReadonlySet<unknown> = new Set([
 	"function_call",
 	"custom_tool_call",
+	"local_shell_call",
+	"tool_search_call",
 ]);
 const CALL_OUTPUT_TYPES: ReadonlySet<unknown> = new Set([
 	"function_call_output",
 	"custom_tool_call_output",
+	"tool_search_output",
 ]);
 
 /**
  * Dispatch one response_item payload. Each branch is gated by the matching
  * stream in `requested.has(...)`: a message payload only emits when
- * `messages` is requested; a function_call / function_call_output payload
- * only emits when `function_calls` is requested. `reasoning` payloads are
+ * `messages` is requested; a call, a search or an output only emits when
+ * `function_calls` is requested. `reasoning` payloads are
  * silently dropped — encrypted_content is opaque.
  *
  * Side effect on state: the messageCount / functionCallCount counters
@@ -1364,9 +1420,17 @@ export function processResponseItem({
 		if (
 			deps.requested.has("messages") &&
 			(state.lineCount > (state.messagesSentThroughLine ?? 0) ||
-				state.lineCount <= (state.resendThroughLine ?? 0))
+				state.lineCount <= (state.resendThroughLine ?? 0) ||
+				(state.resendEmptied && hasControlChars(payload)))
 		) {
 			emitMessageRecord(state, payload, ts, deps.emitRecord);
+		}
+		return;
+	}
+	if (payload.type === "web_search_call") {
+		state.functionCallCount += 1;
+		if (deps.requested.has("function_calls")) {
+			emitWebSearch(state, payload, ts, deps.emitRecord);
 		}
 		return;
 	}
@@ -1845,6 +1909,9 @@ interface ParseRolloutFileArgs {
 	messagesSentThroughLine: number;
 	/** Except those up to this line, which have to be sent under other keys. */
 	resendThroughLine: number;
+	/** And those that an earlier version stored empty; see
+	 *  `RolloutFileCursor.messages_complete`. */
+	resendEmptied: boolean;
 	/** Send calls without an output under keys of their own; see
 	 *  `RolloutFileCursor.rewritten`. */
 	unansweredApart: boolean;
@@ -1929,6 +1996,7 @@ async function parseRolloutFile(
 	state.continuationId = identity?.continuationId;
 	state.messagesSentThroughLine = args.messagesSentThroughLine;
 	state.resendThroughLine = args.resendThroughLine;
+	state.resendEmptied = args.resendEmptied;
 	state.sharedLines = args.sharedLines;
 	if (args.priorCursor) {
 		const callsRequested = args.requested.has("function_calls");
@@ -2450,16 +2518,23 @@ async function processRolloutEntry(
 
 	let action = await resolveRolloutAction(entry.path, st, cursor);
 	if (gapPaths.length > 0 && action.kind === "skip") action = { kind: "full" };
-	// Earlier versions got some tool calls wrong, and mixed up the messages of a
-	// session's files. Read such a file once more, without sending again what is
-	// right.
-	const callsComplete = !cursor || cursor.calls_complete === true;
+	// Earlier versions got some tool calls wrong, stored some messages empty, and
+	// mixed up the messages of a session's files. Read such a file once more,
+	// without sending again the messages that are right.
+	const callsComplete = !cursor || cursor.calls_complete === 2;
+	const messagesComplete = !cursor || cursor.messages_complete === true;
+	const resendEmptied = messagesRequested && !messagesComplete;
 	const resendThroughLine =
 		cursor && messagesRequested && shared > (cursor.shared_lines ?? 0)
 			? shared
 			: 0;
 	let messagesSentThroughLine = 0;
-	if (cursor && ((callsRequested && !callsComplete) || resendThroughLine > 0)) {
+	if (
+		cursor &&
+		((callsRequested && !callsComplete) ||
+			resendEmptied ||
+			resendThroughLine > 0)
+	) {
 		if (action.kind === "skip" || action.kind === "append")
 			messagesSentThroughLine = cursor.line_count;
 		if (action.kind !== "unsafe_full") action = { kind: "full" };
@@ -2563,6 +2638,7 @@ async function processRolloutEntry(
 	const result = await parseRolloutFile({
 		messagesSentThroughLine,
 		resendThroughLine,
+		resendEmptied,
 		unansweredApart: rewritten,
 		sharedLines: args.sharedLines,
 		priorCursor: isAppend ? cursor : undefined,
@@ -2612,7 +2688,10 @@ async function processRolloutEntry(
 	args.newFileCursors[cursorKey] = {
 		...builtCursor,
 		...(callsRequested && (!isAppend || callsComplete)
-			? { calls_complete: true as const }
+			? { calls_complete: 2 as const }
+			: {}),
+		...(messagesRequested && (!isAppend || messagesComplete)
+			? { messages_complete: true as const }
 			: {}),
 		...(sharedLines === undefined ? {} : { shared_lines: sharedLines }),
 		...(rewritten ? { rewritten } : {}),
@@ -3208,6 +3287,7 @@ function resolveCodexDirs(): CodexDirs {
 /** The position in a file whose messages were never sent, only its calls. */
 const fromTheStart = (cursor: RolloutFileCursor): RolloutFileCursor => ({
 	...cursor,
+	messages_complete: true,
 	offset_bytes: 0,
 	size_bytes: 0,
 	compressed_bytes: undefined,
@@ -3370,7 +3450,10 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 		sourceLines >= 0
 			? { source_line_count: sourceLines }
 			: {}),
-		...(v.calls_complete === true ? { calls_complete: true as const } : {}),
+		...(v.calls_complete === 2 ? { calls_complete: 2 as const } : {}),
+		...(v.messages_complete === true
+			? { messages_complete: true as const }
+			: {}),
 		...(openCalls.length > 0
 			? { open_calls: Object.fromEntries(openCalls) }
 			: {}),

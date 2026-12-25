@@ -49,10 +49,14 @@ export interface ThreadFingerprint {
  * the file was truncated/replaced and the offset is no longer trustworthy.
  */
 export interface RolloutFileCursor {
-	/** This file's tool calls were read whole by 0.3.32 or newer. Earlier
-	 *  versions dropped some, saved a late output apart from its call, and let a
-	 *  forked session take the place of the original's calls. */
-	calls_complete?: true;
+	/** This file's tool calls were read whole by 0.3.33 or newer. 0.3.32 saved
+	 *  `true` here and dropped searches and shell calls. Earlier versions dropped
+	 *  more, saved a late output apart from its call, and let a forked session take
+	 *  the place of the original's calls. */
+	calls_complete?: 2;
+	/** This file's messages were read whole by 0.3.33 or newer. Earlier versions
+	 *  stored a message with a control character empty. */
+	messages_complete?: true;
 	/** Calls without an output so far: the ID of the call's record and where in
 	 *  the file the call is, by `call_id`. */
 	open_calls?: Record<string, OpenCall>;
@@ -154,7 +158,10 @@ export interface RolloutObject {
 }
 
 export interface RolloutPayload {
-	arguments?: string | null;
+	/** What a shell call or a web search was asked to do. */
+	action?: object | null;
+	/** JSON as text; in a tool search the JSON itself. */
+	arguments?: string | object | null;
 	call_id?: string;
 	cli_version?: string;
 	// Each content part carries a `type` discriminator on disk
@@ -176,6 +183,8 @@ export interface RolloutPayload {
 	id?: string;
 	/** What a custom tool call was given, as free text. */
 	input?: string;
+	/** In a tool call, the turn that made it. A copied call keeps its turn. */
+	internal_chat_message_metadata_passthrough?: { turn_id?: string } | null;
 	model_provider?: string;
 	name?: string;
 	originator?: string;
@@ -184,6 +193,8 @@ export interface RolloutPayload {
 	/** In a fork, the `ordinal` of the first line that is not a copy. */
 	subagent_history_start_ordinal?: number | null;
 	timestamp?: string;
+	/** What a tool search found. */
+	tools?: object[];
 	type?: string;
 }
 
