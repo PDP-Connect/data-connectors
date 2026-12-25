@@ -2002,14 +2002,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 681,
+			line: 772,
 			column: 3,
 			category: "bounded_retry_polling",
 			note: "waitForClient(): polls the page until the web app has made a request of its own, up to the client wait (prepareReader runs it at most twice, around one profile-page open).",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 772,
+			line: 681,
 			column: 3,
 			category: "bounded_retry_polling",
 			note: "readSessionCheck(): waits, without navigating, for the page's own first request so a just-loaded page is not read as signed out; bounded by the probe client wait.",
@@ -2023,10 +2023,24 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/tiktok/index.ts",
+			line: 1117,
+			column: 11,
+			category: "dependent_pagination",
+			note: "walkItemList(): each item-list page needs the cursor the previous page returned.",
+		},
+		{
+			path: "connectors/tiktok/index.ts",
 			line: 1170,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "walkItemList(): items are handed on in list order before the stream's STATE.",
+		},
+		{
+			path: "connectors/tiktok/index.ts",
+			line: 1258,
+			column: 11,
+			category: "dependent_pagination",
+			note: "walkUserList(): each /api/user/list/ page needs the minCursor the previous page returned.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
@@ -2100,6 +2114,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/tiktok/index.ts",
+			line: 2095,
+			column: 12,
+			category: "dependent_pagination",
+			note: "listCollectionsOnce(): each collection_list page needs the cursor the previous page returned.",
+		},
+		{
+			path: "connectors/tiktok/index.ts",
 			line: 2226,
 			column: 17,
 			category: "bounded_retry_polling",
@@ -2135,10 +2156,24 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/tiktok/index.ts",
+			line: 2680,
+			column: 19,
+			category: "bounded_retry_polling",
+			note: "walkSaved(): a likes or favorites list that TikTok counts above what it listed is read again until two consecutive reads agree, at most MAX_STABLE_READS times.",
+		},
+		{
+			path: "connectors/tiktok/index.ts",
 			line: 3067,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectTikTok(): streams run one at a time so requests stay paced and each STATE follows its records.",
+		},
+		{
+			path: "connectors/tiktok/index.ts",
+			line: 3087,
+			column: 13,
+			category: "ordered_protocol_emission",
+			note: "collectTikTok(): when the request budget ends the run, each unfinished list is deferred or failed one at a time, in stream order, each emitting its own STATE and skip.",
 		},
 		{
 			path: "connectors/tiktok/parsers.test.ts",
@@ -3990,6 +4025,20 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/muse/index.ts",
+			line: 672,
+			column: 3,
+			category: "ordered_protocol_emission",
+			note: "emit(): Collection Profile protocol emission requiring in-order delivery",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 1349,
+			column: 3,
+			category: "ordered_protocol_emission",
+			note: "deferStreams(): one deferral SKIP_RESULT per stream, emitted in order.",
+		},
+		{
+			path: "connectors/muse/index.ts",
 			line: 392,
 			column: 7,
 			category: "bounded_retry_polling",
@@ -4025,6 +4074,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/muse/index.ts",
+			line: 973,
+			column: 22,
+			category: "bounded_retry_polling",
+			note: "listSessions(): read (active, archived) chat list pairs until two consecutive pairs agree, bounded by MAX_INVENTORY_PAIRS.",
+		},
+		{
+			path: "connectors/muse/index.ts",
 			line: 1115,
 			column: 10,
 			category: "dependent_pagination",
@@ -4036,13 +4092,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "hydrateChat(): emit one chat's messages in order before its gap/coverage accounting.",
-		},
-		{
-			path: "connectors/muse/index.ts",
-			line: 1349,
-			column: 3,
-			category: "ordered_protocol_emission",
-			note: "resolvePendingGaps(): DETAIL_GAP_RECOVERED for each served gap of the chat, in order.",
 		},
 		{
 			path: "connectors/muse/index.ts",
@@ -4081,14 +4130,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/muse/index.ts",
-			line: 2064,
+			line: 2082,
 			column: 5,
 			category: "dependent_pagination",
 			note: "runActivities(): next activity.list page uses before derived from the prior page's oldest timestamp.",
 		},
 		{
 			path: "connectors/muse/index.ts",
-			line: 2082,
+			line: 2064,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "runActivities(): emit a page's activities in order before its STATE.",
@@ -4127,6 +4176,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 4,
 			category: "dependent_pagination",
 			note: "walkLibrary(): next fs.library page uses the offset after the prior page.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 2513,
+			column: 17,
+			category: "bounded_retry_polling",
+			note: "runFiles(): repeat complete library walks until two agree, bounded by LIBRARY_WALKS.",
 		},
 		{
 			path: "connectors/muse/index.ts",
@@ -5334,6 +5390,20 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/venmo/index.ts",
+			line: 498,
+			column: 4,
+			category: "dependent_pagination",
+			note: "walkInterval(): each friends page's offset and stop decision depend on the prior page",
+		},
+		{
+			path: "connectors/venmo/index.ts",
+			line: 650,
+			column: 19,
+			category: "dependent_pagination",
+			note: "fetchAllFriends(): the next saved interval's start and remaining page budget depend on the prior interval's result",
+		},
+		{
+			path: "connectors/venmo/index.ts",
 			line: 756,
 			column: 4,
 			category: "ordered_protocol_emission",
@@ -5372,14 +5442,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			line: 2048,
 			column: 3,
 			category: "test_assertion_sequencing",
-			note: "collectAllStreams(): the second burst starts from the first burst's emitted STATE cursor",
-		},
-		{
-			path: "connectors/venmo/integration.test.ts",
-			line: 2145,
-			column: 3,
-			category: "test_assertion_sequencing",
-			note: "collectAllStreams(): the second burst starts from the first burst's emitted STATE cursor",
+			note: "collectAllStreams(): each missing-field case runs against its own context and asserts before the next",
 		},
 		{
 			path: "connectors/venmo/integration.test.ts",
@@ -5387,6 +5450,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "collectAllStreams(): each stream's missing-field case runs against its own context and asserts before the next",
+		},
+		{
+			path: "connectors/venmo/integration.test.ts",
+			line: 2145,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "collectAllStreams(): each stream runs against its own context and asserts before the next",
 		},
 		{
 			path: "connectors/whatsapp/chat-identity-reconciliation.test.ts",
