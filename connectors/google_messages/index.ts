@@ -239,17 +239,17 @@ function asNullableString(value: unknown): string | null {
 // A zero/negative timestamp_ms is gmcli reporting "no timestamp", not the
 // epoch — null keeps 1970-01-01 off `sent_at` (the semantic-time source).
 function isoFromEpochMs(value: unknown): string | null {
-	return typeof value === "number" && Number.isFinite(value) && value > 0
-		? new Date(value).toISOString()
-		: null;
+	const ms = nullableEpochMs(value);
+	return ms === null ? null : new Date(ms).toISOString();
 }
 
+// The last time that a Date can hold; a larger one makes toISOString throw.
+const MAX_EPOCH_MS = 8_640_000_000_000_000;
+
 // Same "zero/negative/missing means no timestamp" rule as isoFromEpochMs,
-// but returns the raw epoch-ms number (not an ISO string) — this value is
-// only ever used for chat recency sorting (see sortChatsByRecency), never
-// emitted as a record field.
+// but returns the raw epoch-ms number (not an ISO string).
 function nullableEpochMs(value: unknown): number | null {
-	return typeof value === "number" && Number.isFinite(value) && value > 0
+	return typeof value === "number" && value > 0 && value <= MAX_EPOCH_MS
 		? value
 		: null;
 }
@@ -301,20 +301,13 @@ export function parseGmcliChatsJson(stdout: string): ParsedGmcliChat[] {
 }
 
 /**
- * Convert one raw Message JSON row into a ParsedGmcliMessage, or throw a
- * typed GmcliError when a required field is absent/wrong-typed.
+ * Convert one raw Message JSON row into a ParsedGmcliMessage, or null when a
+ * required field is absent/wrong-typed.
  */
 function parseGmcliMessageRow(
-	raw: unknown,
+	row: Record<string, unknown>,
 	chatName: string | null,
-): ParsedGmcliMessage {
-	if (typeof raw !== "object" || raw === null) {
-		throw new GmcliError(
-			"gmcli messages output contained a non-object entry",
-			"query_failed",
-		);
-	}
-	const row = raw as Record<string, unknown>;
+): ParsedGmcliMessage | null {
 	const id = typeof row.message_id === "string" ? row.message_id : null;
 	const chatId =
 		typeof row.conversation_id === "string" ? row.conversation_id : null;
@@ -330,10 +323,7 @@ function parseGmcliMessageRow(
 		!(id && chatId && body !== null && isFromMe !== null) ||
 		typeof row.timestamp_ms !== "number"
 	) {
-		throw new GmcliError(
-			"gmcli Message entry is missing a required field (message_id, conversation_id, body, timestamp_ms, is_from_me) — schema drift from what this connector expects",
-			"query_failed",
-		);
+		return null;
 	}
 	return {
 		id,
@@ -348,14 +338,24 @@ function parseGmcliMessageRow(
 	};
 }
 
+interface ParsedGmcliMessages {
+	readonly messages: ParsedGmcliMessage[];
+	/** The oldest date of any row, readable or not. */
+	readonly oldestMs: number;
+	readonly rows: number;
+	/** One key for each row that lacks a required field. */
+	readonly unreadable: string[];
+}
+
 /**
  * Parse `gmcli messages list --conv <id> --json --full` output (Message
- * rows) for one conversation into ParsedGmcliMessage records.
+ * rows) for one conversation. A row that can't be read is listed, not thrown,
+ * so it does not hide the rest of its conversation.
  */
 export function parseGmcliMessagesJson(
 	stdout: string,
 	chatName: string | null = null,
-): ParsedGmcliMessage[] {
+): ParsedGmcliMessages {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(stdout);
@@ -372,11 +372,31 @@ export function parseGmcliMessagesJson(
 			"query_failed",
 		);
 	}
-	return parsed.map((row) => parseGmcliMessageRow(row, chatName));
+	const messages: ParsedGmcliMessage[] = [];
+	const unreadable: string[] = [];
+	let oldestMs = Number.POSITIVE_INFINITY;
+	for (const raw of parsed) {
+		const row = (typeof raw === "object" && raw !== null ? raw : {}) as Record<
+			string,
+			unknown
+		>;
+		oldestMs = Math.min(
+			oldestMs,
+			nullableEpochMs(row.timestamp_ms) ?? Number.POSITIVE_INFINITY,
+		);
+		const message = parseGmcliMessageRow(row, chatName);
+		if (message) messages.push(message);
+		else
+			unreadable.push(asNullableString(row.message_id) ?? JSON.stringify(raw));
+	}
+	return { messages, oldestMs, rows: parsed.length, unreadable };
 }
 
 // Page size, not a history or run bound.
 const MESSAGE_PAGE_SIZE = 500;
+// A conversation that fails can take the whole helper-tool timeout (2 minutes).
+// This many failures in a row mean that the helper tool itself has a problem.
+const MAX_FAILED_CHATS_IN_A_ROW = 5;
 const INITIAL_CHAT_PROBE = 200;
 
 function growLimit(limit: number): number {
@@ -419,6 +439,8 @@ interface GmcliFetchOutcome {
 	readonly message?: string;
 	readonly parsed?: ParsedGmcliMessage[];
 	readonly reason?: string;
+	/** Conversations that could not be read, while others were. */
+	readonly unreadChats?: number;
 }
 
 interface ArchiveScope {
@@ -452,7 +474,7 @@ async function messagePage(
 	since: number | undefined,
 	until: number | undefined,
 	limit: number,
-): Promise<ParsedGmcliMessage[]> {
+): Promise<ParsedGmcliMessages> {
 	const args = [
 		"messages",
 		"list",
@@ -469,31 +491,38 @@ async function messagePage(
 		args.push("--since", new Date(Math.max(since, 1)).toISOString());
 	if (until !== undefined) args.push("--until", new Date(until).toISOString());
 	const result = await invoke(args);
-	const messages = parseGmcliMessagesJson(result.stdout, chat.name);
-	for (const row of messages) {
-		const at = row.sent_at === null ? 0 : Date.parse(row.sent_at);
+	const page = parseGmcliMessagesJson(result.stdout, chat.name);
+	for (const row of page.messages) {
+		// A message without a usable date is never copied, so it has no range.
+		const at = row.sent_at === null ? null : Date.parse(row.sent_at);
 		if (
 			row.chat_id !== chat.id ||
-			(since !== undefined && at < since) ||
-			(until !== undefined && at > until)
+			(at !== null &&
+				((since !== undefined && at < since) ||
+					(until !== undefined && at > until)))
 		) {
 			throw new Error(
 				"The local archive did not honor the requested conversation and time range",
 			);
 		}
 	}
-	return messages;
+	return page;
 }
 
 async function fetchChatMessages(
 	invoke: GmcliInvoker,
 	chat: ParsedGmcliChat,
 	range: ArchiveScope,
-): Promise<ParsedGmcliMessage[]> {
+): Promise<{ messages: ParsedGmcliMessage[]; unreadable: number }> {
 	const since = range.since;
 	// gmcli's bounds are inclusive; the grant's end is exclusive.
 	let until = range.until === undefined ? undefined : range.until - 1;
 	const messages = new Map<string, ParsedGmcliMessage>();
+	const unreadable = new Set<string>();
+	const keep = (page: ParsedGmcliMessages) => {
+		for (const row of page.messages) messages.set(row.id, row);
+		for (const key of page.unreadable) unreadable.add(key);
+	};
 	while (until === undefined || until >= (since ?? 1)) {
 		const page = await messagePage(
 			invoke,
@@ -502,25 +531,21 @@ async function fetchChatMessages(
 			until,
 			MESSAGE_PAGE_SIZE,
 		);
-		for (const row of page) {
-			messages.set(row.id, row);
-		}
-		if (page.length < MESSAGE_PAGE_SIZE) break;
-		let boundary = Number.POSITIVE_INFINITY;
-		for (const { sent_at } of page)
-			if (sent_at !== null) boundary = Math.min(boundary, Date.parse(sent_at));
+		keep(page);
+		if (page.rows < MESSAGE_PAGE_SIZE) break;
+		const boundary = page.oldestMs;
 		// Messages without a date sort last, so only such messages are left.
 		if (boundary === Number.POSITIVE_INFINITY) break;
 		// SQLite does not promise a stable secondary order at the same ms.
 		// Prove that the entire boundary bucket was read before moving past it.
 		for (let limit = MESSAGE_PAGE_SIZE; ; limit = growLimit(limit)) {
 			const tied = await messagePage(invoke, chat, boundary, boundary, limit);
-			for (const row of tied) messages.set(row.id, row);
-			if (tied.length < limit) break;
+			keep(tied);
+			if (tied.rows < limit) break;
 		}
 		until = boundary - 1;
 	}
-	return [...messages.values()];
+	return { messages: [...messages.values()], unreadable: unreadable.size };
 }
 
 /**
@@ -529,8 +554,10 @@ async function fetchChatMessages(
  * peak memory is bounded by the largest single conversation rather than
  * the whole archive. A conversation is fetched in full before the
  * callback runs: if its query fails, no records or state for that
- * conversation have been emitted, while earlier conversations' emissions
- * stand. Errors from the callback itself propagate to the caller.
+ * conversation have been emitted, and it is counted in `unreadChats` while
+ * the others are read. The outcome has a `reason` only when the helper tool
+ * can't be used or not one conversation could be read. Errors from the
+ * callback itself propagate to the caller.
  */
 export async function streamGmcliConversations(
 	invoke: GmcliInvoker,
@@ -538,6 +565,7 @@ export async function streamGmcliConversations(
 	onConversation: (
 		chat: ParsedGmcliChat,
 		messages: ParsedGmcliMessage[],
+		unreadable: number,
 	) => Promise<void>,
 ): Promise<GmcliFetchOutcome> {
 	let chats: ParsedGmcliChat[] = [];
@@ -566,19 +594,32 @@ export async function streamGmcliConversations(
 		if (chats.length < limit) break;
 	}
 
+	let read = 0;
+	let failedInARow = 0;
 	for (const chat of sortChatsByRecency(chats)) {
-		let messages: ParsedGmcliMessage[];
+		let found: Awaited<ReturnType<typeof fetchChatMessages>>;
 		try {
-			messages = await fetchChatMessages(invoke, chat, range);
+			found = await fetchChatMessages(invoke, chat, range);
 		} catch (err) {
-			return {
-				reason: "gmcli_query_failed",
-				message: err instanceof Error ? err.message : String(err),
-			};
+			const failure = classifyGmcliFetchError(err);
+			const unusable =
+				failure.reason === "gmcli_not_installed" ||
+				failure.reason === "gmcli_not_paired";
+			failedInARow += 1;
+			connectorDiagnostic("google_messages", "conversation_unread", {
+				message: failure.message?.replaceAll(chat.id, "[conversation]"),
+			});
+			const last =
+				failedInARow === Math.min(MAX_FAILED_CHATS_IN_A_ROW, chats.length);
+			if (unusable || (last && read === 0)) return failure;
+			if (last) break;
+			continue;
 		}
-		await onConversation(chat, messages);
+		read += 1;
+		failedInARow = 0;
+		await onConversation(chat, found.messages, found.unreadable);
 	}
-	return {};
+	return { unreadChats: chats.length - read };
 }
 
 /** Fetch all local archive conversations, then read each message range. */
@@ -595,7 +636,7 @@ export async function fetchAndParseGmcliMessages(
 		},
 	);
 	if (outcome.reason) return outcome;
-	return { parsed };
+	return { ...outcome, parsed };
 }
 
 // ─── Connector ─────────────────────────────────────────────────────────
@@ -663,9 +704,9 @@ export async function collect(
 	// seeded from the prior STATE and grows during the run (carry-forward;
 	// pruning happens only at the end of a full scan), so each per-conversation STATE is a superset of the last
 	// and the runtime's last-wins projection keeps the furthest progress.
-	// If conversation N fails, conversations before N keep their records
-	// and saved progress, N emits nothing, and the next run resumes by
-	// re-reading the archive with those fingerprints already saved.
+	// If conversation N fails, the others keep their records and saved
+	// progress, N emits nothing, and the next run re-reads the archive with
+	// those fingerprints already saved.
 	const cursor = openFingerprintCursor(sentFingerprints(state.messages));
 	// Prior fingerprints of records the runtime will withhold this run.
 	// They are merged back after the full-scan prune below so a withheld
@@ -678,8 +719,8 @@ export async function collect(
 	const outcome = await streamGmcliConversations(
 		invoke,
 		scope,
-		async (_chat, messages) => {
-			considered += messages.length;
+		async (_chat, messages, unreadableRows) => {
+			considered += messages.length + unreadableRows;
 			let chatEmitted = 0;
 			for (const message of messages) {
 				const record = { ...message };
@@ -744,15 +785,18 @@ export async function collect(
 	}
 
 	const unreadable = considered - covered;
-	if (unreadable > 0) {
+	if (unreadable > 0 && covered === 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "messages",
-			reason: "gmcli_messages_unreadable",
-			message: `${String(unreadable)} ${unreadable === 1 ? "message" : "messages"} from Google Messages could not be copied, because the helper tool gave no date or gave details we can't read. All other messages were read.`,
+			reason: "gmcli_query_failed",
+			message:
+				"Not one message could be copied, because the helper tool gave no dates or gave details we can't read.",
 			diagnostics: { unreadable_messages: unreadable },
 		});
+		return;
 	}
+	const unreadChats = outcome.unreadChats ?? 0;
 
 	const parsed = { length: considered };
 
@@ -779,6 +823,18 @@ export async function collect(
 			? "No new or changed Google Messages to save"
 			: `Saved ${String(emitted)} new or changed ${emitted === 1 ? "message" : "messages"} from Google Messages`,
 	);
+	// Progress and the coverage below, not a SKIP_RESULT: a skip makes the
+	// server drop the saved position, so every sync would send everything again.
+	if (unreadable > 0) {
+		await progress(
+			`${String(unreadable)} ${unreadable === 1 ? "message" : "messages"} could not be copied, because the helper tool gave no date or gave details we can't read`,
+		);
+	}
+	if (unreadChats > 0) {
+		await progress(
+			`${String(unreadChats)} ${unreadChats === 1 ? "conversation" : "conversations"} could not be read. The next sync tries again`,
+		);
+	}
 
 	// STATE is written only after every fetched message has passed
 	// through the cursor and any resulting RECORD has been handed to
@@ -794,7 +850,8 @@ export async function collect(
 	if (
 		selection.time_range?.since == null &&
 		selection.time_range?.until == null &&
-		covered === considered
+		covered === considered &&
+		unreadChats === 0
 	) {
 		cursor.dropUnseenIds();
 	}
@@ -819,6 +876,8 @@ export async function collect(
 	// (its prior emission already durably queued it), but one the shape
 	// check rejects does not, because the runtime drops it. Counting both
 	// from `parsed.length` made a shortfall unreportable by construction.
+	// How many messages an unread conversation has is not known; it counts as
+	// one that is missing.
 	await emitDetailCoverage(
 		{ emit },
 		{
@@ -826,7 +885,7 @@ export async function collect(
 			stateStream: "messages",
 			requiredKeys: [],
 			hydratedKeys: [],
-			considered: parsed.length,
+			considered: parsed.length + unreadChats,
 			covered,
 		},
 	);

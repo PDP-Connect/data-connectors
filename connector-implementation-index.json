@@ -15011,7 +15011,6 @@
 					"gmcli_not_installed": "The Google Messages helper tool isn't installed on this device",
 					"gmcli_not_paired": "Your Android device isn't paired with the Google Messages helper tool",
 					"gmcli_query_failed": "We couldn't read your Google Messages data from the helper tool",
-					"gmcli_messages_unreadable": "Some messages have no date or have details we can't read, so they weren't copied. All your other messages were read",
 					"gmcli_schema_drift": "The Google Messages helper tool returned data in a format we didn't expect"
 				},
 				"options_schema": {
