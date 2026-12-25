@@ -35,9 +35,13 @@ import type {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	createConnectorFailure,
+	emitDetailCoverage,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	activityGearId,
@@ -760,8 +764,9 @@ export async function collectStravaBrowser(
 				? storedPendingIds
 				: [...storedPendingIds].reverse();
 	const debt = new Set(priorPendingIds);
+	// A full refresh tries the details an earlier run gave up on again.
 	const unavailable = new Set(
-		Array.isArray(stored.unavailable_detail_ids)
+		!fullRefresh && Array.isArray(stored.unavailable_detail_ids)
 			? stored.unavailable_detail_ids.filter((id) => typeof id === "string")
 			: [],
 	);
@@ -993,6 +998,8 @@ export async function collectStravaBrowser(
 		? chooseDetails(orderedBacklog, fresh, maxDetails)
 		: [];
 	const completedDetails = new Set<string>();
+	// Owed activities that are no longer in Strava's list: deleted, not late.
+	const goneIds = new Set<string>();
 	let newlyUnavailable = 0;
 	const defer = (id: string) => {
 		detailsDeferred += 1;
@@ -1010,7 +1017,12 @@ export async function collectStravaBrowser(
 			const model = modelsById.get(id);
 			if (model === undefined) {
 				// A bounded inventory may have excluded this model by date.
-				if (listComplete && !timeRange && !sourceIds.has(id)) defer(id);
+				// Without a date limit the list was read to its end to look for it.
+				if (listComplete && !timeRange && !sourceIds.has(id)) {
+					goneIds.add(id);
+					retryCounts.delete(id);
+					knownIds.delete(id);
+				}
 				continue;
 			}
 			if (detailAttempts > 0) await delay(activityDelayMs);
@@ -1051,10 +1063,34 @@ export async function collectStravaBrowser(
 	}
 	// Keep cursor order for old readers; attempts let healthy debt go first.
 	pendingIds = pendingIds.filter(
-		(id) => !completedDetails.has(id) && !unavailable.has(id),
+		(id) =>
+			!completedDetails.has(id) && !unavailable.has(id) && !goneIds.has(id),
 	);
 
-	if (failure || unreadable > 0) {
+	// An incomplete widening has not earned the new coverage boundary.
+	const requestedSince =
+		rangeExpanded && !listComplete
+			? (stored.requested_since ?? null)
+			: rangeSince;
+	const cursor: ActivitiesState = {
+		known_ids: [...knownIds],
+		pending_detail_ids: pendingIds,
+		pending_detail_order: "oldest_first",
+		...(retryCounts.size > 0 ? { detail_attempts: [...retryCounts] } : {}),
+		...(unavailable.size > 0
+			? { unavailable_detail_ids: [...unavailable] }
+			: {}),
+		list_complete: listComplete,
+		requested_since: requestedSince,
+	};
+	// Every listed activity is stored, and the cursor holds each detail that is
+	// still owed with its failed attempts. It must be saved also after a detail
+	// failed: otherwise the attempts never add up, and the same details fail on
+	// every run.
+	const moved = listComplete && placeMoved(stored, cursor);
+	const detailReadCut = failure?.reason === "collection_interrupted" && moved;
+
+	if ((failure && !detailReadCut) || unreadable > 0) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: ACTIVITIES_STREAM,
@@ -1085,15 +1121,10 @@ export async function collectStravaBrowser(
 					: {}),
 			},
 		});
-	} else if (
-		maxDetails > 0 &&
-		(pendingIds.length > 0 || unavailable.size > 0)
-	) {
+	} else if (maxDetails > 0 && pendingIds.length > 0) {
 		// Owed details that a later run will fetch are a deferred skip: the phone
 		// host keeps a skipped stream's cursor only for a `_deferred` reason with a
-		// retry-by-runtime hint and no uncovered counts. Details given up on after
-		// MAX_DETAIL_ATTEMPTS, with nothing left to fetch, are not a later run's work.
-		const deferred = pendingIds.length > 0;
+		// retry-by-runtime hint and no uncovered counts.
 		const pendingMessage =
 			"Some Strava activity details still need to be collected.";
 		const diagnostics = {
@@ -1103,14 +1134,8 @@ export async function collectStravaBrowser(
 				? { details_newly_unavailable: newlyUnavailable }
 				: {}),
 		};
-		// Only this run's own detail limit left work: every listed activity is
-		// stored, no detail read failed, and the saved queue is shorter or new.
-		const stoppedAtOwnLimit =
-			listComplete &&
-			detailsDeferred === 0 &&
-			(completedDetails.size > 0 || summaryRecords.length > 0);
 		await ctx.emit(
-			deferred && stoppedAtOwnLimit
+			moved
 				? moreToCome({
 						stream: ACTIVITIES_STREAM,
 						reason: "strava_browser_details_deferred",
@@ -1123,23 +1148,24 @@ export async function collectStravaBrowser(
 				: {
 						type: "SKIP_RESULT",
 						stream: ACTIVITIES_STREAM,
-						reason: deferred
-							? "strava_browser_details_deferred"
-							: "records_unreadable",
-						...(deferred
-							? {
-									recovery_hint: {
-										action: "retry_by_runtime",
-										retryable: true,
-									},
-								}
-							: {}),
-						message: deferred
-							? pendingMessage
-							: "Some Strava activity details could not be collected.",
+						reason: "strava_browser_details_deferred",
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+						message: pendingMessage,
 						diagnostics,
 					},
 		);
+	} else if (listComplete && unavailable.size > 0) {
+		// Nothing is left to fetch, but some details were given up on after
+		// MAX_DETAIL_ATTEMPTS. The counts say so. A skip would hold the cursor
+		// back, and every run would read the last details again.
+		await emitDetailCoverage(ctx, {
+			stream: ACTIVITIES_STREAM,
+			stateStream: ACTIVITIES_STREAM,
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered: knownIds.size,
+			covered: [...knownIds].filter((id) => !unavailable.has(id)).length,
+		});
 	}
 
 	if (unplaced > 0) {
@@ -1155,22 +1181,6 @@ export async function collectStravaBrowser(
 		Boolean(failure) ||
 		pendingIds.length > 0 ||
 		unavailable.size > 0;
-	// An incomplete widening has not earned the new coverage boundary.
-	const requestedSince =
-		rangeExpanded && !listComplete
-			? (stored.requested_since ?? null)
-			: rangeSince;
-	const cursor: ActivitiesState = {
-		known_ids: [...knownIds],
-		pending_detail_ids: pendingIds,
-		pending_detail_order: "oldest_first",
-		...(retryCounts.size > 0 ? { detail_attempts: [...retryCounts] } : {}),
-		...(unavailable.size > 0
-			? { unavailable_detail_ids: [...unavailable] }
-			: {}),
-		list_complete: listComplete,
-		requested_since: requestedSince,
-	};
 	const requestedFrom = timeRange?.since ?? "none";
 	const requestedTo = timeRange?.until ?? "none";
 	const coverageStatus = coveragePartial

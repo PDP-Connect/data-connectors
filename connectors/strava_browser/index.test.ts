@@ -13,6 +13,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	collectStravaBrowser,
@@ -526,7 +527,7 @@ for (const phase of ["detail evaluate", "gear navigation"] as const) {
 				.skips()
 				.some(
 					(skip) =>
-						skip.reason === "collection_interrupted" &&
+						skip.reason === "strava_browser_details_deferred" &&
 						typeof skip.recovery_hint === "object" &&
 						skip.recovery_hint.retryable === true,
 				),
@@ -722,6 +723,119 @@ test("a host that collects summaries only reports no skip for details it never f
 	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
 });
 
+/** The state DataConnect saves after a run that started from `activities`. */
+const saved = (h: ReturnType<typeof harness>, activities: unknown) =>
+	savedState("strava_browser", {
+		messages: h.messages,
+		prior: { activities },
+		requested: BOTH,
+	});
+
+const activityId = (n: number) => String(91000000000 + n);
+const owed = (ids: string[]) => ({
+	known_ids: [...ids].reverse(),
+	pending_detail_ids: ids,
+	pending_detail_order: "oldest_first",
+	list_complete: true,
+	requested_since: null,
+});
+
+/** Runs from the saved state each time; returns the detail pages asked for per run. */
+async function detailRuns(
+	runs: number,
+	listLength: number,
+	start: unknown,
+	detailStatus: (id: string) => number,
+) {
+	let state: unknown = start;
+	const asked: string[][] = [];
+	const last: { h?: ReturnType<typeof harness> } = {};
+	for (let run = 0; run < runs; run += 1) {
+		const h = harness(BOTH, { activities: state });
+		const pages: string[] = [];
+		await withStrava(
+			listFetcher(syntheticActivityPages(listLength)),
+			() => collectStravaBrowser(h.ctx, FAST),
+			ORIGIN,
+			GEAR_BIKES,
+			(key) => {
+				pages.push(key);
+				return detailStatus(key);
+			},
+		);
+		asked.push(pages);
+		last.h = h;
+		state = saved(h, state).activities;
+	}
+	assert.ok(last.h);
+	return { asked, last: last.h, state: state as Record<string, unknown> };
+}
+
+test("over several runs: a detail that breaks off every run does not hold back the others", async () => {
+	const ids = [1, 2, 3, 4, 5].map(activityId);
+	const { state } = await detailRuns(6, 5, owed(ids), (key) =>
+		key === activityId(1) ? 500 : 200,
+	);
+	assert.deepEqual(state.pending_detail_ids, []);
+	assert.deepEqual(state.unavailable_detail_ids, [activityId(1)]);
+});
+
+test("over several runs: an owed activity that was deleted leaves the queue", async () => {
+	// The list holds activities 1 to 5; 99 was deleted.
+	const ids = [99, 1, 2, 3, 4, 5].map(activityId);
+	const { asked, last, state } = await detailRuns(2, 5, owed(ids), () => 200);
+	assert.deepEqual(state.pending_detail_ids, []);
+	assert.equal(state.unavailable_detail_ids, undefined);
+	assert.ok(!(state.known_ids as string[]).includes(activityId(99)));
+	assert.equal(asked[0]?.length, 5);
+	assert.deepEqual(asked[1], []);
+	assert.deepEqual(last.skips(), []);
+});
+
+test("over several runs: the last details are read once, also when others were given up on", async () => {
+	const ids = [1, 2, 3, 4, 5].map(activityId);
+	const { asked, last, state } = await detailRuns(5, 5, owed(ids), (key) =>
+		key === activityId(1) ? 404 : 200,
+	);
+	assert.equal(asked.flat().filter((key) => key === activityId(5)).length, 1);
+	assert.deepEqual(asked.at(-1), []);
+	assert.deepEqual(state.unavailable_detail_ids, [activityId(1)]);
+	// The one missing detail stays visible without holding the position back.
+	assert.deepEqual(last.skips(), []);
+	const coverage = last.messages.find((m) => m.type === "DETAIL_COVERAGE") as
+		| { considered?: number; covered?: number }
+		| undefined;
+	assert.deepEqual([coverage?.considered, coverage?.covered], [5, 4]);
+});
+
+test("a full refresh tries the details again that an earlier run gave up on", async () => {
+	const ids = [1, 2, 3, 4, 5].map(activityId);
+	const h = harness(
+		BOTH,
+		{
+			activities: {
+				...owed(ids),
+				pending_detail_ids: [],
+				unavailable_detail_ids: ids,
+			},
+		},
+		undefined,
+		"full_refresh",
+	);
+	const asked: string[] = [];
+	await withStrava(
+		listFetcher(syntheticActivityPages(5)),
+		() => collectStravaBrowser(h.ctx, FAST),
+		ORIGIN,
+		GEAR_BIKES,
+		(key) => {
+			asked.push(key);
+			return 200;
+		},
+	);
+	assert.deepEqual([...asked].sort(), ids);
+});
+
 test("detail attempts advance past permanent failures and eventually stop retrying them", async () => {
 	const id = (n: number) => String(91000000000 + n);
 	const ids = Array.from({ length: 101 }, (_, i) => id(i + 1));
@@ -746,7 +860,7 @@ test("detail attempts advance past permanent failures and eventually stop retryi
 			},
 		);
 		savedTail ||= h.of("activities").some((row) => row.id === id(101));
-		state = h.cursor();
+		state = saved(h, state).activities;
 	}
 	assert.equal(savedTail, true);
 	assert.equal(attempts.get(id(1)), 3);
@@ -991,7 +1105,12 @@ test("an interrupted detail run checkpoints pending work for the next run", asyn
 		() => 500,
 	);
 	assert.equal(interrupted.of("activities").length, 0);
-	assert.deepEqual(interrupted.skips()[0]?.reason, "collection_interrupted");
+	// The queue, with the failed attempt counted, is what the next run needs.
+	assert.deepEqual(
+		interrupted.skips()[0]?.reason,
+		"strava_browser_details_deferred",
+	);
+	assert.equal(continuations(interrupted).length, 1);
 	assert.deepEqual(
 		(interrupted.cursor() as { pending_detail_ids: string[] })
 			.pending_detail_ids,
