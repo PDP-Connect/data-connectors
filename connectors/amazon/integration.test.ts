@@ -413,7 +413,7 @@ test("runYear reports non-PII granular progress across list pages and order proc
 	const src = readFileSync(AMAZON_INDEX_PATH, "utf8");
 	const progressMessages = [
 		/Amazon year \$\{year\}: scanning page \$\{pageNumber\}/,
-		/Amazon year \$\{year\}: no more orders after \$\{yearOrderCount\} seen/,
+		/Amazon year \$\{year\}: no more orders after \$\{position\.orders_seen\} seen/,
 		/Amazon year \$\{year\}: page \$\{pageNumber\} found \$\{orders\.length\} orders/,
 		/Amazon year \$\{year\}: processing order \$\{index \+ 1\}\/\$\{orders\.length\} on page \$\{pageNumber\}/,
 	];
@@ -774,24 +774,48 @@ test("the walk stops at its list-page budget, whatever the clock says, and keeps
 
 /** A fake Your Orders history: `pages[year]` list pages of two orders each,
  *  then an empty page. Serves whatever `startIndex` the walk asks for. The
- *  order with the id `undatedId` shows a date that cannot be read. */
+ *  orders in `bad.undated` show a date that cannot be read, those in
+ *  `bad.withoutId` no order number, and reading the page `bad.failedRead`
+ *  ("2023@10") takes too long. */
 function makeOrderHistoryPage(
 	pages: Record<number, number>,
-	undatedId?: string,
+	bad: { undated?: string[]; withoutId?: string[]; failedRead?: string } = {},
+): {
+	page: Page;
+	fetched: string[];
+} {
+	return makeOrderListPage(
+		(year, pageNo) =>
+			pageNo < (pages[year] ?? 0)
+				? [orderIdFor(year, pageNo, 1), orderIdFor(year, pageNo, 2)]
+				: [],
+		bad,
+	);
+}
+
+/** Amazon's order list, with the order numbers that each page shows now. */
+function makeOrderListPage(
+	idsOn: (year: number, pageNo: number) => string[],
+	bad: { undated?: string[]; withoutId?: string[]; failedRead?: string } = {},
 ): {
 	page: Page;
 	fetched: string[];
 } {
 	const fetched: string[] = [];
 	let html = "";
-	const card = (year: number, pageNo: number, i: number): string =>
+	const card = (id: string, year: number, pageNo: number): string =>
 		`<div class="order-card js-order-card"><ul>` +
-		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>${orderIdFor(year, pageNo, i) === undatedId ? "sometime" : `March ${String(pageNo + 1)}, ${String(year)}`}</span></li>` +
+		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>${bad.undated?.includes(id) ? "sometime" : `March ${String((pageNo % 28) + 1)}, ${String(year)}`}</span></li>` +
 		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Total</span><span>$10.00</span></li>` +
-		`<li><div class="yohtmlc-order-id"><span class="a-text-caps">Order #</span><span>${orderIdFor(year, pageNo, i)}</span></div></li>` +
+		(bad.withoutId?.includes(id)
+			? ""
+			: `<li><div class="yohtmlc-order-id"><span class="a-text-caps">Order #</span><span>${id}</span></div></li>`) +
 		`</ul></div>`;
 	const page = Object.assign({} as Page, {
-		content: (): Promise<string> => Promise.resolve(html),
+		content: (): Promise<string> =>
+			fetched.at(-1) === bad.failedRead
+				? Promise.reject(new Error("page_content_timeout after 10000ms"))
+				: Promise.resolve(html),
 		evaluate: (): Promise<ListPageDiagnostics> =>
 			Promise.resolve(
 				makeEmptyPageDiagnostics({
@@ -807,10 +831,9 @@ function makeOrderHistoryPage(
 			const startIndex = Number(params.get("startIndex"));
 			fetched.push(`${String(year)}@${String(startIndex)}`);
 			const pageNo = startIndex / 10;
-			html =
-				pageNo < (pages[year] ?? 0)
-					? `<html><body><div id="ordersContainer">${card(year, pageNo, 1)}${card(year, pageNo, 2)}</div></body></html>`
-					: '<html><body><div id="ordersContainer"></div></body></html>';
+			html = `<html><body><div id="ordersContainer">${idsOn(year, pageNo)
+				.map((id) => card(id, year, pageNo))
+				.join("")}</div></body></html>`;
 			return Promise.resolve(null);
 		},
 		locator: (): { first: () => { waitFor: () => Promise<null> } } => ({
@@ -831,6 +854,7 @@ async function runOrdersWalk(
 	maxListPages: number,
 	overrides: Partial<EmitDeps> = {},
 ): Promise<{
+	messages: EmittedMessage[];
 	orderIds: string[];
 	skips: Extract<EmittedMessage, { type: "SKIP_RESULT" }>[];
 	state: OrdersStateShape | undefined;
@@ -861,6 +885,7 @@ async function runOrdersWalk(
 	const states = protocolMessages.filter((m) => m.type === "STATE");
 	const last = states.at(-1) as { cursor?: OrdersStateShape } | undefined;
 	return {
+		messages: protocolMessages,
 		orderIds: emitted
 			.filter((r) => r.stream === "orders")
 			.map((r) => String(r.data.id)),
@@ -884,7 +909,7 @@ for (const [startDate, sent] of [
 		const stored = new Set<string>();
 		let sentBefore = new Map<string, string>();
 		let state: OrdersStateShape = {};
-		for (let run = 0; run < 10; run += 1) {
+		for (let run = 0; run < 12; run += 1) {
 			const ordersFingerprintCursor = openFingerprintCursor(undefined, {
 				excludeFromFingerprint: ["fetched_at"],
 				priorFingerprints: sentBefore,
@@ -965,7 +990,7 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 	const seen = new Set<string>();
 	let state: OrdersStateShape = {};
 	const statesByRun: OrdersStateShape[] = [];
-	for (let run = 0; run < 10; run += 1) {
+	for (let run = 0; run < 12; run += 1) {
 		const result = await runOrdersWalk(page, state, 4);
 		const resumeOf = (from: OrdersStateShape) => JSON.stringify(from.resume);
 		for (const skip of result.skips) {
@@ -998,7 +1023,7 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 	assert.equal(
 		[...everyOrder].filter((id) => !seen.has(id)).length,
 		0,
-		`every order is read within 10 runs; list pages opened: ${fetched.join(" ")}`,
+		`every order is read within 12 runs; list pages opened: ${fetched.join(" ")}`,
 	);
 	// The first run stopped inside 2025: 2025 is not marked read to the end.
 	assert.equal(statesByRun[0]?.years?.["2025"], undefined);
@@ -1018,35 +1043,164 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 	assert.deepEqual(again.fetched, fetched);
 });
 
+// The list pages go by position. What a person archives (or takes back out of
+// the archive) between two syncs moves every order after it.
+test("orders that move between two syncs of a long year are all read", {
+	concurrency: true,
+}, async (t) => {
+	const inYear = (year: number, n: number): string[] =>
+		Array.from({ length: n }, (_, i) =>
+			orderIdFor(year, Math.floor(i / 10), i % 10),
+		);
+	const later = orderIdFor(2023, 900, 1);
+	const cases: {
+		name: string;
+		change: (year: string[]) => void;
+		/** An order whose card shows no order number. */
+		withoutId?: string;
+	}[] = [
+		{ name: "nothing moved", change: () => undefined },
+		{ name: "one order archived", change: (year) => year.splice(2, 1) },
+		{
+			name: "the last order that was read archived",
+			change: (year) => year.splice(29, 1),
+		},
+		{
+			name: "more than a page of orders archived",
+			change: (year) => year.splice(5, 13),
+		},
+		{
+			name: "one order back from the archive",
+			change: (year) => year.splice(5, 0, later),
+		},
+		{
+			name: "an order without a number moves to a page that was read",
+			change: (year) => year.splice(2, 1),
+			withoutId: orderIdFor(2023, 3, 0),
+		},
+	];
+	await Promise.all(
+		cases.map(({ name, change, withoutId }) =>
+			t.test(name, async () => {
+				const lists: Record<number, string[]> = {
+					2026: inYear(2026, 3),
+					2025: inYear(2025, 3),
+					2024: inYear(2024, 3),
+					2023: inYear(2023, 65),
+				};
+				const { page } = makeOrderListPage(
+					(year, pageNo) =>
+						(lists[year] ?? []).slice(pageNo * 10, pageNo * 10 + 10),
+					withoutId ? { withoutId: [withoutId] } : {},
+				);
+				const stored = new Set<string>();
+				let state: OrdersStateShape = {};
+				let changed = false;
+				for (let run = 0; run < 8; run += 1) {
+					const result = await runOrdersWalk(page, state, 9);
+					for (const id of result.orderIds) stored.add(id);
+					// DataConnect saves the position only when every skip of the
+					// stream carries a continuation.
+					if (result.skips.every((skip) => skip.continuation !== undefined)) {
+						state = result.state ?? state;
+					}
+					if (!changed && state.resume?.["2023"]) {
+						// Three full pages of 2023 were read.
+						assert.equal(state.resume["2023"].start_index, 30);
+						change(lists[2023] ?? []);
+						changed = true;
+					}
+				}
+				assert.ok(changed);
+				assert.deepEqual(
+					Object.values(lists)
+						.flat()
+						.filter((id) => !stored.has(id)),
+					withoutId ? [withoutId] : [],
+				);
+				if (withoutId) {
+					// The person is told, and the year is read again.
+					assert.equal(state.years?.["2023"]?.last_scraped, "");
+				} else {
+					assert.deepEqual(state.resume ?? {}, {});
+					assert.ok(state.years?.["2023"]?.last_scraped);
+				}
+			}),
+		),
+	);
+});
+
+test("new orders do not make the first read of a long current year start over", async () => {
+	const orderId = (year: number, i: number): string =>
+		orderIdFor(year, Math.floor(i / 10), i % 10);
+	const lists: Record<number, string[]> = {
+		2026: Array.from({ length: 155 }, (_, i) => orderId(2026, i)),
+		2025: [orderId(2025, 0)],
+		2024: [orderId(2024, 0)],
+		2023: [orderId(2023, 0)],
+	};
+	const { page } = makeOrderListPage((year, pageNo) =>
+		(lists[year] ?? []).slice(pageNo * 10, pageNo * 10 + 10),
+	);
+	const stored = new Set<string>();
+	let state: OrdersStateShape = {};
+	for (let run = 0; run < 5; run += 1) {
+		const result = await runOrdersWalk(page, state, 7);
+		for (const id of result.orderIds) stored.add(id);
+		if (result.skips.every((skip) => skip.continuation !== undefined)) {
+			state = result.state ?? state;
+		}
+		if (run < 4) lists[2026]?.unshift(orderId(2026, 900 + run));
+	}
+	assert.deepEqual(
+		Object.values(lists)
+			.flat()
+			.filter((id) => !stored.has(id)),
+		[],
+	);
+});
+
 // Side by side, because each walk waits between list pages.
-test("one order with an unreadable date does not stop the older years", {
+test("one order that cannot be read does not stop the older years", {
 	concurrency: true,
 }, async (t) => {
 	const cases = [
 		{
 			name: "in a year shorter than one run",
 			pages: { 2026: 2, 2025: 6, 2024: 2, 2023: 1 },
-			undated: orderIdFor(2026, 0, 1),
+			bad: "undated",
+			unread: orderIdFor(2026, 0, 1),
 			year: "2026",
 		},
 		{
 			// Three pages and the empty page after them are the whole budget.
 			name: "in a year that takes a whole run",
 			pages: { 2026: 3, 2025: 3, 2024: 2, 2023: 1 },
-			undated: orderIdFor(2026, 2, 2),
+			bad: "undated",
+			unread: orderIdFor(2026, 2, 2),
 			year: "2026",
 		},
 		{
 			name: "in an older year longer than one run",
 			pages: { 2026: 1, 2025: 1, 2024: 6, 2023: 2 },
-			undated: orderIdFor(2024, 1, 1),
+			bad: "undated",
+			unread: orderIdFor(2024, 1, 1),
+			year: "2024",
+		},
+		{
+			name: "without an order number, in an older year longer than one run",
+			pages: { 2026: 1, 2025: 1, 2024: 6, 2023: 2 },
+			bad: "withoutId",
+			unread: orderIdFor(2024, 1, 1),
 			year: "2024",
 		},
 	];
 	await Promise.all(
-		cases.map(({ name, pages, undated, year }) =>
+		cases.map(({ name, pages, bad, unread, year }) =>
 			t.test(name, async () => {
-				const { page, fetched } = makeOrderHistoryPage(pages, undated);
+				const { page, fetched } = makeOrderHistoryPage(pages, {
+					[bad]: [unread],
+				});
 				const expected = Object.entries(pages).flatMap(([y, n]) =>
 					Array.from({ length: n }, (_, p) => [
 						orderIdFor(Number(y), p, 1),
@@ -1069,7 +1223,7 @@ test("one order with an unreadable date does not stop the older years", {
 				}
 				assert.deepEqual(
 					expected.filter((id) => !stored.has(id)),
-					[undated],
+					[unread],
 					`list pages opened: ${fetched.join(" ")}`,
 				);
 				// The year is not complete, so a later parser can read the order.
@@ -1078,15 +1232,221 @@ test("one order with an unreadable date does not stop the older years", {
 						2 * (Object.entries(pages).find(([y]) => y === year)?.[1] ?? 0),
 					frozen: false,
 					last_scraped: "",
+					tried_at: "2026-06-01T12:00:00.000Z",
 					undated_rows: 1,
 				});
 				await run(makeOrderHistoryPage(pages).page, 20);
-				assert.ok(stored.has(undated));
+				assert.ok(stored.has(unread));
 				assert.ok(state.years?.[year]?.last_scraped);
 				assert.equal(state.years?.[year]?.undated_rows, undefined);
 			}),
 		),
 	);
+});
+
+/** Runs the walk like DataConnect: a run's position is saved only when every
+ *  skip of the stream carries a continuation. */
+function makeOrdersSync(): {
+	run: (
+		page: Page,
+		maxListPages: number,
+		emittedAt?: string,
+	) => ReturnType<typeof runOrdersWalk>;
+	stored: Set<string>;
+	state: () => OrdersStateShape;
+} {
+	const stored = new Set<string>();
+	let state: OrdersStateShape = {};
+	return {
+		run: async (page, maxListPages, emittedAt) => {
+			const result = await runOrdersWalk(
+				page,
+				state,
+				maxListPages,
+				emittedAt ? { emittedAt } : {},
+			);
+			for (const id of result.orderIds) stored.add(id);
+			if (result.skips.every((skip) => skip.continuation !== undefined)) {
+				state = result.state ?? state;
+			}
+			return result;
+		},
+		stored,
+		state: () => state,
+	};
+}
+
+// Side by side, because each walk waits between list pages.
+test("walks over orders and pages that cannot be read", {
+	concurrency: true,
+}, async (t) => {
+	const cases: Promise<void>[] = [];
+	cases.push(
+		t.test(
+			"an order page that cannot be read does not end its year",
+			async () => {
+				const pages = { 2026: 1, 2025: 1, 2024: 1, 2023: 3 };
+				const sync = makeOrdersSync();
+				const { skips } = await sync.run(
+					makeOrderHistoryPage(pages, { failedRead: "2023@10" }).page,
+					20,
+				);
+				assert.deepEqual(
+					skips.map((skip) => skip.reason),
+					["list_page_read_failed", "amazon_stopped_early"],
+				);
+				// The next sync, with the page readable again, gets the rest of the year.
+				await sync.run(makeOrderHistoryPage(pages).page, 20);
+				assert.ok(sync.stored.has(orderIdFor(2023, 2, 2)));
+				assert.equal(sync.state().years?.["2023"]?.order_count, 6);
+			},
+		),
+	);
+
+	cases.push(
+		t.test(
+			"a later page whose orders cannot be read is not the end of its year",
+			async () => {
+				const pages = { 2026: 1, 2025: 1, 2024: 1, 2023: 3 };
+				const sync = makeOrdersSync();
+				await sync.run(
+					makeOrderHistoryPage(pages, {
+						withoutId: [orderIdFor(2023, 1, 1), orderIdFor(2023, 1, 2)],
+					}).page,
+					20,
+				);
+				assert.ok(sync.stored.has(orderIdFor(2023, 2, 2)), "the page after it");
+				assert.equal(sync.state().years?.["2023"]?.last_scraped, "");
+				assert.equal(sync.state().years?.["2023"]?.undated_rows, 2);
+				await sync.run(makeOrderHistoryPage(pages).page, 20);
+				assert.equal(sync.stored.size, 12);
+				assert.ok(sync.state().years?.["2023"]?.last_scraped);
+			},
+		),
+	);
+
+	cases.push(
+		t.test(
+			"a first page full of orders and none readable stops as a changed page",
+			async () => {
+				const card = `<div class="order-card js-order-card" data-csa-c-slot-id="amzn1.yourorders.order-card.x"></div>`;
+				const page = makeListPageStub(
+					`<html><body><div id="ordersContainer">${card.repeat(10)}</div></body></html>`,
+				);
+				await assert.rejects(
+					runOrdersWalk(page, {}, 20),
+					/amazon_empty_list_page_selector_drift/,
+				);
+			},
+		),
+	);
+
+	for (const bad of ["undated", "withoutId"] as const) {
+		cases.push(
+			t.test(
+				`every old year with an order that cannot be read (${bad}) is tried again in the end`,
+				async () => {
+					// 2026 and 2025 alone use half of each run's 4 pages, and 2024 and
+					// 2023 each take more than the other half.
+					const pages = { 2026: 3, 2025: 3, 2024: 3, 2023: 3 };
+					const both = [orderIdFor(2024, 0, 1), orderIdFor(2023, 2, 1)];
+					const sync = makeOrdersSync();
+					const broken = makeOrderHistoryPage(pages, { [bad]: both });
+					for (let i = 0; i < 12 && sync.stored.size < 22; i += 1) {
+						await sync.run(broken.page, 4);
+					}
+					assert.equal(sync.stored.size, 22, "every readable order is stored");
+					// The order in 2023 can be read from now on; the one in 2024 never.
+					const { page, fetched } = makeOrderHistoryPage(pages, {
+						[bad]: [both[0] ?? ""],
+					});
+					for (let i = 0; i < 8; i += 1) {
+						const { skips } = await sync.run(page, 4);
+						assert.deepEqual(skips, [], "a retry leaves nothing to report");
+					}
+					assert.ok(
+						sync.stored.has(both[1] ?? ""),
+						`list pages opened: ${fetched.join(" ")}`,
+					);
+					assert.ok(sync.state().years?.["2023"]?.last_scraped);
+					assert.equal(sync.state().years?.["2024"]?.undated_rows, 1);
+				},
+			),
+		);
+	}
+
+	cases.push(
+		t.test(
+			"an order that cannot be read, in a year that was complete, is still tried when the year is old",
+			async () => {
+				const pages = { 2026: 1, 2025: 1, 2024: 1, 2023: 1 };
+				const sync = makeOrdersSync();
+				await sync.run(makeOrderHistoryPage(pages).page, 20);
+				assert.ok(sync.state().years?.["2026"]?.last_scraped);
+				const late = orderIdFor(2026, 0, 1);
+				await sync.run(
+					makeOrderHistoryPage(pages, { undated: [late] }).page,
+					20,
+				);
+				sync.stored.delete(late);
+				// Two years later 2026 is an old year.
+				await sync.run(
+					makeOrderHistoryPage({ ...pages, 2028: 1, 2027: 1 }).page,
+					20,
+					"2028-06-01T12:00:00.000Z",
+				);
+				assert.ok(sync.stored.has(late));
+			},
+		),
+	);
+
+	// More pages than runYear opens for one year in one run (PAGE_LIMIT). The
+	// page budget of a run is smaller, and it saves the place inside the year.
+	for (const long of [2026, 2024]) {
+		cases.push(
+			t.test(
+				`a year of 55 order pages (${long}) is read to its end over several syncs`,
+				async () => {
+					const pages = { 2026: 1, 2025: 1, 2024: 1, 2023: 1, [long]: 55 };
+					const { page } = makeOrderHistoryPage(pages);
+					const sync = makeOrdersSync();
+					for (let i = 0; i < 4; i += 1) {
+						const { skips } = await sync.run(page, AMAZON_WALK_PAGE_BUDGET);
+						assert.ok(
+							skips.every((skip) => skip.continuation),
+							`sync ${i}`,
+						);
+					}
+					assert.equal(sync.stored.size, 2 * (55 + 3));
+					assert.equal(sync.state().years?.[String(long)]?.order_count, 110);
+					assert.deepEqual(sync.state().resume ?? {}, {});
+				},
+			),
+		);
+	}
+
+	cases.push(
+		t.test(
+			"a re-read of recent years cut by the page budget saves its state",
+			async () => {
+				const pages = { 2026: 6, 2025: 1, 2024: 1, 2023: 1 };
+				const sync = makeOrdersSync();
+				await sync.run(makeOrderHistoryPage(pages).page, 20);
+				const { skips, messages } = await sync.run(
+					makeOrderHistoryPage(pages).page,
+					4,
+				);
+				assert.deepEqual(
+					skips,
+					[],
+					"every order is stored: nothing is missing",
+				);
+				assert.ok(messages.some((message) => message.type === "STATE"));
+			},
+		),
+	);
+
+	await Promise.all(cases);
 });
 
 test("year state uses the run's clock: the run's own year is never frozen", async () => {
@@ -1273,20 +1633,18 @@ test("scrapeListPage accepts the signed-in current empty-orders shell without ca
 		evaluate: (): Promise<ListPageDiagnostics> =>
 			Promise.resolve(makeEmptyPageDiagnostics({ no_orders_text: "true" })),
 	});
-	const result = await scrapeListPage(page, null, 2024, 0, () =>
+	const { orders } = await scrapeListPage(page, null, 2024, 0, () =>
 		Promise.resolve(),
 	);
-	assert.deepEqual(result, []);
+	assert.deepEqual(orders, []);
 	assert.notEqual(readinessSelector, "");
 });
 
-test("scrapeListPage: a card with no parseable order id is dropped AND reported, alongside a card that survives", async () => {
-	// The "prove the drop happens today, is invisible today" half of the pair.
+test("scrapeListPage: a card with no parseable order id is counted beside a card that survives", async () => {
 	// One card has a normal `.yohtmlc-order-id`; the other (modeling a
 	// never-shipped/cancelled order rendering under a variant Amazon uses for
-	// that order type) has none. Before this fix, the second card vanished
-	// from `orders` with zero SKIP_RESULT anywhere — see
-	// `countOrderCardsWithoutOrderId` in parsers.ts for the mechanism.
+	// that order type) has none. The caller gets the count, and no plain
+	// SKIP_RESULT: that would hold back the saved position of a long history.
 	const html = readFileSync(
 		new URL(
 			"./__fixtures__/orders-list-one-card-missing-order-id.html",
@@ -1303,10 +1661,16 @@ test("scrapeListPage: a card with no parseable order id is dropped AND reported,
 		}),
 	});
 
-	const orders = await scrapeListPage(page, null, 2024, 0, (message) => {
-		messages.push(message);
-		return Promise.resolve();
-	});
+	const { orders, unreadableCards } = await scrapeListPage(
+		page,
+		null,
+		2024,
+		0,
+		(message) => {
+			messages.push(message);
+			return Promise.resolve();
+		},
+	);
 
 	assert.equal(
 		orders.length,
@@ -1315,10 +1679,8 @@ test("scrapeListPage: a card with no parseable order id is dropped AND reported,
 	);
 	assert.equal(orders[0]?.orderId, "111-2222222-3333333");
 
-	const skip = messages.find((message) => message.type === "SKIP_RESULT");
-	assert.ok(skip, "the drop must be reported, not silent");
-	assert.equal(skip?.reason, "list_page_order_id_not_found");
-	assert.deepEqual(skip?.diagnostics, { dropped_card_count: 1 });
+	assert.equal(unreadableCards, 1);
+	assert.deepEqual(messages, []);
 });
 
 test("scrapeListPage: a page-2 renderer diagnostic failure aborts without STATE or coverage", async () => {
@@ -1672,7 +2034,7 @@ test("scrapeListPage: the same empty-year page still succeeds as proven-empty fo
 	// no throw, no diagnostic. A first-ever run on a genuinely empty year is
 	// unaffected by the guard.
 	const messages: EmittedMessage[] = [];
-	const orders = await scrapeListPage(
+	const { orders } = await scrapeListPage(
 		makeEmptyYearPageStub(),
 		null,
 		2015,
@@ -2594,6 +2956,207 @@ test("processListOrder: wantsItems=false does not mark durable known-hydrated pr
 		0,
 		"a wantsItems=false run must never mark an order known-hydrated, regardless of whether detail was fetched",
 	);
+});
+
+// One detail page a run, spent before the walk reaches the order under test.
+const spentDetailBudget = (): RunFlags => ({
+	...makeRunFlags(),
+	changedOrderDetailPages: 5,
+	detailAttempts: 6,
+	maxDetailAttempts: 6,
+});
+
+test("processListOrder: a stored order whose page is not read this time is not sent again from its card", async () => {
+	const hydratedOrders = new Map<string, string>();
+	const page = makeDetailPageStub(makeDetailHtml());
+	const shipped = makeListOrder({ deliveryStatus: "Shipped" });
+	const delivered = makeListOrder({ deliveryStatus: "Delivered" });
+	await processListOrder(
+		page,
+		makeRecordingDeps({ hydratedOrders }).deps,
+		makeRunFlags(),
+		shipped,
+	);
+	const evidence = hydratedOrders.get(shipped.orderId);
+	assert.ok(evidence);
+
+	const coverage = newOrderItemsCoverage();
+	const ordersCoverage = newOrdersCoverage();
+	const later = makeRecordingDeps({
+		hydratedOrders,
+		orderItemsCoverage: coverage,
+		ordersCoverage,
+	});
+	assert.equal(
+		await processListOrder(
+			NEVER_CALLED_PAGE,
+			later.deps,
+			spentDetailBudget(),
+			delivered,
+		),
+		true,
+	);
+	assert.deepEqual(
+		later.emitted,
+		[],
+		"the card alone would blank the stored recipient, seller and prices",
+	);
+	assert.equal(hydratedOrders.get(shipped.orderId), evidence);
+	assert.deepEqual(coverage.gap, [shipped.orderId]);
+	assert.equal(findDetailGaps(later.protocolMessages).length, 1);
+	assert.deepEqual(ordersCoverage.covered, [shipped.orderId]);
+
+	// The page fails to load as an order: the same.
+	const failed = makeRecordingDeps({ hydratedOrders });
+	await processListOrder(
+		makeDetailPageStub(NO_DETAIL_HTML),
+		failed.deps,
+		makeRunFlags(),
+		delivered,
+	);
+	assert.deepEqual(failed.emitted, []);
+
+	// The run that reads the page saves the change with every detail.
+	const last = makeRecordingDeps({ hydratedOrders });
+	await processListOrder(page, last.deps, makeRunFlags(), delivered);
+	const order = last.emitted.find((r) => r.stream === "orders")?.data;
+	assert.equal(order?.delivery_status, "Delivered");
+	assert.equal(order?.recipient_name, "Fake Name");
+	assert.notEqual(hydratedOrders.get(shipped.orderId), evidence);
+});
+
+test("processListOrder: an orders-only sync does not blank or read again an order it saved", async () => {
+	const enrichedOrders = new Map<string, string>();
+	const scope = { enrichedOrders, wantsItems: false };
+	const page = makeDetailPageStub(makeDetailHtml());
+	const shipped = makeListOrder({ deliveryStatus: "Shipped" });
+	await processListOrder(
+		page,
+		makeRecordingDeps(scope).deps,
+		makeRunFlags(),
+		shipped,
+	);
+	const unchanged = makeRecordingDeps(scope);
+	await processListOrder(
+		NEVER_CALLED_PAGE,
+		unchanged.deps,
+		makeRunFlags(),
+		shipped,
+	);
+	assert.deepEqual(unchanged.emitted, []);
+	const changed = makeRecordingDeps(scope);
+	await processListOrder(
+		NEVER_CALLED_PAGE,
+		changed.deps,
+		spentDetailBudget(),
+		makeListOrder({ deliveryStatus: "Delivered" }),
+	);
+	assert.deepEqual(changed.emitted, []);
+});
+
+test("processListOrder: changed orders do not wait behind the one page for a new order", async () => {
+	const hydratedOrders = new Map<string, string>();
+	const page = makeDetailPageStub(makeDetailHtml());
+	const ids = Array.from(
+		{ length: 7 },
+		(_, i) => `111-0000000-000000${String(i)}`,
+	);
+	for (const orderId of ids) {
+		await processListOrder(
+			page,
+			makeRecordingDeps({ hydratedOrders }).deps,
+			makeRunFlags(),
+			makeListOrder({ orderId, deliveryStatus: "Shipped" }),
+		);
+	}
+	const flags: RunFlags = { ...makeRunFlags(), maxDetailAttempts: 1 };
+	const { deps, emitted } = makeRecordingDeps({ hydratedOrders });
+	const newOrder = makeListOrder({ orderId: "111-0000000-0000009" });
+	await processListOrder(page, deps, flags, newOrder);
+	for (const orderId of ids) {
+		await processListOrder(page, deps, flags, makeListOrder({ orderId }));
+	}
+	assert.deepEqual(
+		emitted.filter((r) => r.stream === "orders").map((r) => r.data.id),
+		[newOrder.orderId, ...ids.slice(0, 5)],
+	);
+	assert.equal(flags.detailAttempts, 6);
+});
+
+test("an order that lists one product twice is saved with the whole quantity, once", async () => {
+	const line = (asin: string, quantity: number, seller: string): string =>
+		`<div class="a-fixed-left-grid"><div data-component="purchasedItemsLeftGrid"><div class="od-item-view-qty"><span>${String(quantity)}</span></div></div>` +
+		`<div data-component="purchasedItemsRightGrid"><div data-component="itemTitle"><a href="/dp/${asin}">Widget ${asin}</a></div>` +
+		`<div data-component="orderedMerchant">Sold by: ${seller}</div><div data-component="unitPrice">$5.00 $5.00</div></div></div>`;
+	const html = `<html><body><div id="orderDetails">${line("B000000001", 1, "Shop A")}${line("B000000001", 2, "Shop B")}${line("B000000002", 1, "Shop A")}</div></body></html>`;
+	const hydratedOrders = new Map<string, string>();
+	const { deps, emitted, protocolMessages } = makeRecordingDeps({
+		hydratedOrders,
+	});
+	const listOrder = makeListOrder({ items: [] });
+	await processListOrder(
+		makeDetailPageStub(html),
+		deps,
+		makeRunFlags(),
+		listOrder,
+	);
+	const items = emitted.filter((r) => r.stream === "order_items");
+	assert.deepEqual(
+		items.map(({ data }) => [
+			data.asin,
+			data.quantity,
+			data.unit_price,
+			data.line_total,
+			data.line_total_cents,
+			data.seller,
+		]),
+		[
+			["B000000001", 3, "$5.00", "$15.00", 1500, null],
+			["B000000002", 1, "$5.00", "$5.00", 500, "Shop A"],
+		],
+	);
+	assert.equal(findItemCountShortfalls(protocolMessages).length, 0);
+	assert.ok(
+		hydratedOrders.has(listOrder.orderId),
+		"the order is finished, so the next run does not open it again",
+	);
+});
+
+test("a changed order page leaves no picture of itself behind", async () => {
+	const labels: string[] = [];
+	const page = Object.assign(
+		makeListPageStub(
+			'<html><body><div id="ordersContainer"></div></body></html>',
+		),
+		{
+			evaluate: (): Promise<ListPageDiagnostics> =>
+				Promise.resolve(makeEmptyPageDiagnostics({ any_order_header: 2 })),
+			screenshot: (): Promise<never> => {
+				labels.push("screenshot");
+				return Promise.reject(new Error("no screenshot"));
+			},
+		},
+	);
+	const messages: EmittedMessage[] = [];
+	const emit = (message: EmittedMessage): Promise<void> => {
+		messages.push(message);
+		return Promise.resolve();
+	};
+	await assert.rejects(
+		scrapeListPage(page, null, 2024, 10, emit),
+		/amazon_empty_list_page_selector_drift/,
+	);
+	assert.equal(labels.length, 0);
+	assert.doesNotMatch(JSON.stringify(messages), /\/tmp|Screenshot/);
+	// The opt-in fixture capture still keeps the page.
+	const capture = {
+		captureDom: (_page: Page, label: string): Promise<void> => {
+			labels.push(label);
+			return Promise.resolve();
+		},
+	} as unknown as NonNullable<EmitDeps["capture"]>;
+	await assert.rejects(scrapeListPage(page, capture, 2024, 10, emit));
+	assert.deepEqual(labels, ["orders-list-drift-2024-10"]);
 });
 
 test("processListOrder: the already-hydrated skip frees per-run detail budget for a genuinely new order (tail convergence)", async () => {
@@ -4184,7 +4747,7 @@ function makeListPageStub(html: string): Page {
 test("scrapeListPage: a current-year page with ten orders yields all ten, not a truncated subset", async () => {
 	const html = readFileSync(AMAZON_CURRENT_YEAR_TEN_ORDERS_FIXTURE, "utf8");
 	const messages: EmittedMessage[] = [];
-	const orders = await scrapeListPage(
+	const { orders } = await scrapeListPage(
 		makeListPageStub(html),
 		null,
 		2026,
@@ -4252,7 +4815,7 @@ test("scrapeListPage: the forward walk's natural stopping page (no more cards) i
 		}),
 	});
 
-	const orders = await scrapeListPage(
+	const { orders } = await scrapeListPage(
 		page,
 		null,
 		2026,
