@@ -16,8 +16,14 @@
  *   4. page with the source's cursor until `has_next_page` is false.
  *
  * A list is complete only on the source's own end signal. A missing end
- * signal, a repeated cursor, a page that adds nothing new, or the page cap
- * fails the stream and writes no STATE.
+ * signal, a repeated cursor, or a page that adds nothing new fails the stream
+ * and writes no STATE. An item that cannot be read is counted and named in one
+ * notice; it fails the stream only when no item could be read.
+ *
+ * Posts, reactions and comments may be longer than one run reads (MAX_PAGES).
+ * Such a run saves its place, and the next one reads what is new at the top
+ * and then goes on from there. `readPlacedList` holds every way such a list
+ * can end. Friends and groups keep no place: past the limit they fail.
  *
  * A bounded grant narrows the walk at the source:
  *   - `since`: the timeline and the activity log list newest first, so a walk
@@ -29,19 +35,22 @@
  *     fails, is not trusted: the plain walk runs instead;
  *   - `resources`: a walk ends once every requested id was read.
  * The runtime still drops every record outside the grant; these only stop
- * reading what it would drop. STATE is never read, so a narrow run never
- * shortens a later wide one.
+ * reading what it would drop. A bounded run neither uses nor makes a place, so
+ * it never shortens a later wide one.
  */
 
+import { z } from "zod";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	ACTIVITY_CATEGORIES,
 	ACTIVITY_OPERATION,
 	type ActivityKind,
+	asRecord,
 	assertHttpOk,
 	assertNoEnvelopeFailure,
 	assertReadOnlyOperation,
@@ -51,7 +60,7 @@ import {
 	type ConnectionMatcher,
 	ERROR_CLASSES,
 	edgeCreationSeconds,
-	erroredItemCount,
+	erroredItems,
 	extractPreloadedPayloads,
 	extractProfileIntro,
 	extractViewer,
@@ -83,7 +92,7 @@ import {
 	type TextCounter,
 	type Viewer,
 } from "./parsers.ts";
-import { validateRecord } from "./schemas.ts";
+import { SCHEMAS, validateRecord } from "./schemas.ts";
 
 // ─── Pacing and bounds ──────────────────────────────────────────────────
 
@@ -95,6 +104,7 @@ export const NAVIGATION_DELAY_MS: readonly [number, number] = [3000, 6000];
 export const SCROLL_WAIT_MS: readonly [number, number] = [2500, 4000];
 export const SCROLL_ATTEMPTS = 4;
 
+/** The most pages of each list that one run asks for. */
 export const MAX_PAGES: Readonly<Record<string, number>> = {
 	posts: 600,
 	friends: 700,
@@ -106,13 +116,29 @@ export const MAX_PAGES: Readonly<Record<string, number>> = {
 /**
  * A walk under `since` ends when this many items in a row, closing a page,
  * are older than `since`. More than one page of each list, so a single item
- * out of order (a pinned or back-dated post) cannot end it early.
+ * out of order (a pinned or back-dated post) cannot end it early. A saved
+ * place counts the same number twice: that many items at the top give its
+ * newest date, and that many older ones in a row show a continued run that it
+ * has read all that is new.
  */
 export const OLDER_ITEMS_TO_STOP: Readonly<Record<string, number>> = {
 	posts: 9,
 	reactions: 30,
 	comments: 30,
 };
+
+/**
+ * After a list was started again from the top, how long a run that reaches the
+ * limit may not promise "more to come". Without this wait, one item that can
+ * never be read would start the same reading again and again.
+ */
+export const RESTART_WAIT_MS = 20 * 60 * 60 * 1000;
+/**
+ * How long a place is used. While a page below it fails for good, no sync gets
+ * past it, and what is new between the top and the place is not seen. After
+ * this time the list is read from the top again.
+ */
+export const PLACE_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 
 /** Slack added on each side of a time bound sent in the source's own date variables. */
 export const PUSHED_BOUND_SLACK_SECONDS = 86_400;
@@ -244,6 +270,7 @@ export type CollectorContext = Pick<
 	| "collectionMode"
 	| "emit"
 	| "emitRecord"
+	| "emittedAt"
 	| "isRecordSelected"
 	| "progress"
 	| "reportStreamFailure"
@@ -269,11 +296,14 @@ interface ResolvedOperation {
 	template: JsonRecord | null;
 }
 
+type PageReply = Extract<PageGraphqlResult, { kind: "response" }>;
+
+/** Ask for one page. A timeout, an HTTP error or a sign-out throws here. */
 async function requestPage(
 	services: FacebookServices,
 	operation: ResolvedOperation,
 	variables: JsonRecord,
-): Promise<MergedPayload> {
+): Promise<PageReply> {
 	assertReadOnlyOperation(operation.friendlyName);
 	const result = await services.graphql({
 		friendlyName: operation.friendlyName,
@@ -284,9 +314,22 @@ async function requestPage(
 	if (result.kind === "signed_out")
 		throw facebookError(ERROR_CLASSES.auth, "the page is signed out");
 	assertHttpOk(result);
-	const payload = parseGraphqlText(result.text);
+	return result;
+}
+
+/** Find the list in an answer. An answer that refuses the query throws here. */
+function readReply(
+	reply: PageReply,
+	operation: ResolvedOperation,
+	match: ConnectionMatcher,
+	prefer: OperationSpec["prefer"],
+): { connection: FoundConnection; payload: MergedPayload } {
+	const payload = parseGraphqlText(reply.text);
 	assertNoEnvelopeFailure(payload, operation.friendlyName);
-	return payload;
+	const connection = pickConnection(payload.data, match, prefer);
+	if (!connection)
+		throw missingConnectionError(payload, operation.friendlyName);
+	return { connection, payload };
 }
 
 const PROVIDED_PREFIX = "__relay_internal__pv__";
@@ -357,6 +400,14 @@ async function resolveOperation(
 
 // ─── The list walk ──────────────────────────────────────────────────────
 
+/** Where a run that reached its page limit stopped. */
+interface Place {
+	/** The source's cursor for the next page. */
+	next_cursor: string;
+	/** The latest time at the top of the list (`NewestTime`), in epoch seconds: newer items are new. */
+	newest_time: number;
+}
+
 interface WalkPlan {
 	/** Skip the server-rendered first page and start at the query's own first page. */
 	fromQuery?: boolean;
@@ -365,12 +416,18 @@ interface WalkPlan {
 	maxPages: number;
 	/** Variables this stream always sets (for example the activity category). */
 	overrides: JsonRecord;
+	/** Read what is new at the top, then go on from here. */
+	place?: Place | null;
 	snapshot: PageSnapshot;
 	spec: OperationSpec;
 	stream: string;
 	viewerId: string;
 	/** Handle one page of edges. The walk itself decides when the list ended. */
-	onEdges: (edges: unknown[]) => Promise<void>;
+	onEdges: (
+		edges: unknown[],
+		/** Positions of the items Facebook reported an error on. */
+		errored: ReadonlySet<number>,
+	) => Promise<void>;
 	/** Asked after each page: true when the grant's window or resources are fully read. */
 	stopAfterPage?: () => boolean;
 	/** True for an edge the grant's resources leave out: it is not read, so its errors do not count. */
@@ -378,15 +435,123 @@ interface WalkPlan {
 }
 
 interface WalkState {
+	/** True once the walk went on from `plan.place`. */
+	continued: boolean;
 	cursor: string | null;
 	/** Edges the walk was given, on every page. */
 	edges: number;
+	/** Until the walk goes on from its place: whether the new items at the top were read. */
+	head: OlderRun | null;
+	newest: NewestTime;
 	ownerId: string | null;
 	seenCursors: Set<string>;
 	seenKeys: Set<string>;
 }
 
-/** New item ids on this page, by the id the record is emitted under. */
+interface Walked {
+	continued: boolean;
+	edges: number;
+	/**
+	 * - "end": the source's end signal, or the grant is fully read;
+	 * - "limit": `maxPages` were read and the list goes on;
+	 * - "refused": Facebook did not go on from `plan.place`.
+	 */
+	end: "end" | "limit" | "refused";
+	/** At the limit: where the next run can go on. */
+	place: Place | null;
+}
+
+/** The times of the items not met before, null for one without a readable time. */
+function newTimes(
+	edges: readonly unknown[],
+	keyOf: (edge: unknown) => string | null,
+	observed: Set<string>,
+): (number | null)[] {
+	const times: (number | null)[] = [];
+	for (const edge of edges) {
+		const key = keyOf(edge);
+		if (key !== null) {
+			if (observed.has(key)) continue;
+			observed.add(key);
+		}
+		times.push(edgeCreationSeconds(edge));
+	}
+	return times;
+}
+
+/**
+ * The latest time among the first `enough` items that have one. One item is
+ * not enough: a page can show nothing but a pinned old post.
+ */
+class NewestTime {
+	private readonly enough: number;
+	private readonly keyOf: (edge: unknown) => string | null;
+	private latest: number | null = null;
+	private readonly observed = new Set<string>();
+	private used = 0;
+
+	constructor(enough: number, keyOf: (edge: unknown) => string | null) {
+		this.enough = enough;
+		this.keyOf = keyOf;
+	}
+
+	observe(edges: readonly unknown[]): void {
+		if (this.used >= this.enough) return;
+		for (const seconds of newTimes(edges, this.keyOf, this.observed)) {
+			if (seconds === null) continue;
+			if (this.used >= this.enough) return;
+			this.used += 1;
+			this.latest = Math.max(this.latest ?? seconds, seconds);
+		}
+	}
+
+	value(): number | null {
+		return this.latest;
+	}
+}
+
+/**
+ * Counts the items in a row, up to the last one read, that are older than a
+ * time. An item met again does not count again.
+ */
+class OlderRun {
+	private readonly enough: number;
+	private readonly keyOf: (edge: unknown) => string | null;
+	private readonly observed = new Set<string>();
+	private readonly olderThan: number;
+	private run = 0;
+	private readonly undated: "breaks" | "ignored";
+
+	constructor(args: {
+		enough: number;
+		keyOf: (edge: unknown) => string | null;
+		olderThan: number;
+		/** What an item with no readable time does to the row. */
+		undated: "breaks" | "ignored";
+	}) {
+		this.enough = args.enough;
+		this.keyOf = args.keyOf;
+		this.olderThan = args.olderThan;
+		this.undated = args.undated;
+	}
+
+	observe(edges: readonly unknown[]): void {
+		for (const seconds of newTimes(edges, this.keyOf, this.observed)) {
+			if (seconds === null && this.undated === "ignored") continue;
+			this.run =
+				seconds !== null && seconds < this.olderThan ? this.run + 1 : 0;
+		}
+	}
+
+	reached(): boolean {
+		return this.run >= this.enough;
+	}
+}
+
+/**
+ * New items on this page, by the id the record is emitted under. An item
+ * without an id counts as new: it is no proof that the page was read before.
+ */
 function addKeys(
 	spec: OperationSpec,
 	state: WalkState,
@@ -395,10 +560,9 @@ function addKeys(
 	let added = 0;
 	for (const edge of edges) {
 		const key = spec.itemKey(edge);
-		if (key !== null && !state.seenKeys.has(key)) {
-			state.seenKeys.add(key);
-			added += 1;
-		}
+		if (key !== null && state.seenKeys.has(key)) continue;
+		if (key !== null) state.seenKeys.add(key);
+		added += 1;
 	}
 	return added;
 }
@@ -437,33 +601,52 @@ function nextCursor(
 			`${plan.stream}: a page said more follows but added nothing new`,
 		);
 	}
-	state.seenCursors.add(info.endCursor);
 	return info.endCursor;
 }
 
-/** Fails the walk when Facebook reported errors on fields the records are built from. */
-function assertItemsReadable(
+/** The items on this page with a Facebook error on a field the records are built from. */
+function erroredOnPage(
 	plan: WalkPlan,
 	payload: MergedPayload,
 	connection: FoundConnection,
-): void {
-	if (payload.errors.length === 0) return;
-	const errored = erroredItemCount(
+): ReadonlySet<number> {
+	if (payload.errors.length === 0) return new Set();
+	const errored = erroredItems(
 		payload.errors,
 		connection,
 		plan.spec.readPaths,
 		(index) => plan.skipsEdge?.(connection.edges[index]) ?? false,
 	);
-	if (errored > 0) {
-		throw facebookError(
-			ERROR_CLASSES.incomplete,
-			`${plan.stream}: Facebook reported errors on ${errored} item(s) of a page`,
-		);
-	}
 	connectorDiagnostic(SOURCE, "graphql_field_errors", {
 		stream: plan.stream,
 		count: payload.errors.length,
+		items: errored.size,
 	});
+	return errored;
+}
+
+/** Hand one page to the stream and note what the walk itself needs from it. */
+async function takePage(
+	plan: WalkPlan,
+	state: WalkState,
+	connection: FoundConnection,
+	errored: ReadonlySet<number>,
+): Promise<void> {
+	state.edges += connection.edges.length;
+	state.newest.observe(connection.edges);
+	state.head?.observe(connection.edges);
+	await plan.onEdges(connection.edges, errored);
+}
+
+/** Go to the next page, or to the saved place once all that is new at the top was read. */
+function moveTo(plan: WalkPlan, state: WalkState, next: string): void {
+	state.cursor = next;
+	if (plan.place && state.head?.reached()) {
+		state.cursor = plan.place.next_cursor;
+		state.continued = true;
+		state.head = null;
+	}
+	state.seenCursors.add(state.cursor);
 }
 
 /**
@@ -503,16 +686,11 @@ async function walkQueryPages(
 	plan: WalkPlan,
 	state: WalkState,
 	first: FoundConnection | null,
-): Promise<void> {
+): Promise<Walked["end"]> {
 	const operation = await resolveOperation(services, plan.spec, plan.stream);
 	const match = samePagesMatcher(plan, first);
-	for (let page = 0; ; page += 1) {
-		if (page >= plan.maxPages) {
-			throw facebookError(
-				ERROR_CLASSES.incomplete,
-				`${plan.stream}: stopped after ${plan.maxPages} pages`,
-			);
-		}
+	let provedPlace = false;
+	for (let page = 0; page < plan.maxPages; page += 1) {
 		await pause(services, REQUEST_DELAY_MS);
 		const variables = buildVariables({
 			cursor: state.cursor,
@@ -525,32 +703,48 @@ async function walkQueryPages(
 			provided: operation.provided,
 			template: operation.template,
 		});
-		const payload = await requestPage(services, operation, variables);
-		const connection = pickConnection(payload.data, match, plan.spec.prefer);
-		if (!connection)
-			throw missingConnectionError(payload, operation.friendlyName);
-		assertItemsReadable(plan, payload, connection);
+		const atPlace = state.continued && !provedPlace;
+		const reply = await requestPage(services, operation, variables);
 		const restartedFromTop =
 			page === 0 && state.cursor === null && state.seenKeys.size > 0;
-		const added = addKeys(plan.spec, state, connection.edges);
-		state.edges += connection.edges.length;
-		await plan.onEdges(connection.edges);
-		if (plan.stopAfterPage?.()) return;
+		let answer: ReturnType<typeof readReply>;
+		let added: number;
+		try {
+			answer = readReply(reply, operation, match, plan.spec.prefer);
+			added = addKeys(plan.spec, state, answer.connection.edges);
+			// A cursor Facebook no longer knows can also bring an empty last page
+			// or the top of the list again. Neither goes on from the place.
+			if (atPlace && added === 0) return "refused";
+			if (atPlace) nextCursor(plan, state, answer.connection, added, false);
+		} catch (error) {
+			if (atPlace && !isRunEndingError(error)) return "refused";
+			throw error;
+		}
+		provedPlace = state.continued;
+		const { connection, payload } = answer;
+		await takePage(
+			plan,
+			state,
+			connection,
+			erroredOnPage(plan, payload, connection),
+		);
+		if (plan.stopAfterPage?.()) return "end";
 		const next = nextCursor(plan, state, connection, added, restartedFromTop);
-		if (next === "end") return;
-		state.cursor = next;
+		if (next === "end") return "end";
+		moveTo(plan, state, next);
 	}
+	return "limit";
 }
 
 /**
- * Walk one list to the source's end signal, or until `stopAfterPage` says
- * the grant is fully read. Throws when neither was proven. Returns how many
- * edges the walk was given.
+ * Walk one list to the source's end signal, until `stopAfterPage` says the
+ * grant is fully read, or to the page limit. Throws when a page proves none
+ * of these.
  */
 export async function walkList(
 	services: FacebookServices,
 	plan: WalkPlan,
-): Promise<{ edges: number }> {
+): Promise<Walked> {
 	const preloaded = plan.fromQuery
 		? null
 		: pickPreloadedConnection(
@@ -559,31 +753,58 @@ export async function walkList(
 				plan.spec.prefer,
 			);
 	const first = preloaded?.connection ?? null;
+	const enough = OLDER_ITEMS_TO_STOP[plan.stream] ?? 30;
 	const state: WalkState = {
+		continued: false,
 		cursor: null,
 		edges: 0,
+		head: plan.place
+			? new OlderRun({
+					enough,
+					keyOf: plan.spec.itemKey,
+					// "As old or older" than the newest item of the last run.
+					olderThan: plan.place.newest_time + 1,
+					undated: "ignored",
+				})
+			: null,
+		newest: new NewestTime(enough, plan.spec.itemKey),
 		ownerId: first?.ownerId ?? null,
 		seenCursors: new Set(),
 		seenKeys: new Set(),
 	};
+	const walked = (end: Walked["end"]): Walked => {
+		const newest = state.newest.value();
+		return {
+			continued: state.continued,
+			edges: state.edges,
+			end,
+			place:
+				end === "limit" && state.cursor !== null && newest !== null
+					? { next_cursor: state.cursor, newest_time: newest }
+					: null,
+		};
+	};
 	if (preloaded && first) {
-		assertItemsReadable(plan, preloaded.payload, first);
 		addKeys(plan.spec, state, first.edges);
-		state.edges += first.edges.length;
-		await plan.onEdges(first.edges);
+		await takePage(
+			plan,
+			state,
+			first,
+			erroredOnPage(plan, preloaded.payload, first),
+		);
 		if (first.pageInfo?.hasNextPage === false || plan.stopAfterPage?.())
-			return { edges: state.edges };
-		state.cursor = first.pageInfo?.endCursor ?? null;
-		if (state.cursor) state.seenCursors.add(state.cursor);
+			return walked("end");
+		if (first.pageInfo?.endCursor)
+			moveTo(plan, state, first.pageInfo.endCursor);
 	}
-	await walkQueryPages(services, plan, state, first);
-	return { edges: state.edges };
+	return walked(await walkQueryPages(services, plan, state, first));
 }
 
 // ─── Streams ────────────────────────────────────────────────────────────
 
 interface StreamRun {
 	ctx: CollectorContext;
+	maxPages: Readonly<Record<string, number>>;
 	services: FacebookServices;
 	snapshot: PageSnapshot;
 	viewer: Viewer;
@@ -598,17 +819,11 @@ function reportText(stream: string, counter: TextCounter): void {
 	}
 }
 
-/** True the first time an item id is met in this walk; a re-read page or a repeated item is handled once. */
-function firstSeen(handled: Set<string>, key: string | null): boolean {
-	if (key === null) return true;
-	if (handled.has(key)) return false;
-	handled.add(key);
-	return true;
-}
-
 // ─── The grant's window and resources ───────────────────────────────────
 
 interface StreamGrant {
+	/** True when the run may leave out records or fields: it neither uses nor makes a place. */
+	limited: boolean;
 	/** Requested record ids, or null for every record. */
 	resources: ReadonlySet<string> | null;
 	sinceSeconds: number | null;
@@ -621,16 +836,32 @@ function boundSeconds(value: string | undefined): number | null {
 	return Number.isFinite(ms) ? ms / 1000 : null;
 }
 
+/** True when the scope names fields and leaves one of the stream's own out. */
+function leavesOutFields(stream: string, fields: unknown): boolean {
+	const schema = SCHEMAS[stream];
+	return (
+		Array.isArray(fields) &&
+		schema instanceof z.ZodObject &&
+		Object.keys(schema.shape).some((field) => !fields.includes(field))
+	);
+}
+
 function streamGrant(ctx: CollectorContext, stream: string): StreamGrant {
 	const scope = ctx.requested.get(stream);
-	const resources = scope?.resources;
+	const { since, until } = scope?.time_range ?? {};
+	const resources =
+		Array.isArray(scope?.resources) && scope.resources.length > 0
+			? new Set(scope.resources.map(String))
+			: null;
 	return {
-		resources:
-			Array.isArray(resources) && resources.length > 0
-				? new Set(resources.map(String))
-				: null,
-		sinceSeconds: boundSeconds(scope?.time_range?.since),
-		untilSeconds: boundSeconds(scope?.time_range?.until),
+		limited:
+			resources !== null ||
+			typeof since === "string" ||
+			typeof until === "string" ||
+			leavesOutFields(stream, scope?.fields),
+		resources,
+		sinceSeconds: boundSeconds(since),
+		untilSeconds: boundSeconds(until),
 	};
 }
 
@@ -640,11 +871,9 @@ function streamGrant(ctx: CollectorContext, stream: string): StreamGrant {
  * closed a page. An item with no readable time breaks the run.
  */
 class GrantStop {
-	private olderRun = 0;
 	private readonly grant: StreamGrant;
 	private readonly keyOf: (edge: unknown) => string | null;
-	private readonly observed = new Set<string>();
-	private readonly olderToStop: number;
+	private readonly older: OlderRun | null;
 	private readonly pending: Set<string> | null;
 
 	/** `keyOf` gives an edge's record id when the raw edge proves it, else null. */
@@ -655,24 +884,20 @@ class GrantStop {
 	) {
 		this.grant = grant;
 		this.keyOf = keyOf;
-		this.olderToStop = olderToStop;
+		this.older =
+			grant.sinceSeconds === null
+				? null
+				: new OlderRun({
+						enough: olderToStop,
+						keyOf,
+						olderThan: grant.sinceSeconds,
+						undated: "breaks",
+					});
 		this.pending = grant.resources ? new Set(grant.resources) : null;
 	}
 
-	/** Items met again (a re-read page, a restart from the top) do not add to the older run. */
 	observeEdges(edges: readonly unknown[]): void {
-		const since = this.grant.sinceSeconds;
-		if (since === null) return;
-		for (const edge of edges) {
-			const key = this.keyOf(edge);
-			if (key !== null) {
-				if (this.observed.has(key)) continue;
-				this.observed.add(key);
-			}
-			const seconds = edgeCreationSeconds(edge);
-			this.olderRun =
-				seconds !== null && seconds < since ? this.olderRun + 1 : 0;
-		}
+		this.older?.observe(edges);
 	}
 
 	/**
@@ -695,23 +920,18 @@ class GrantStop {
 	}
 
 	done(): boolean {
-		if (this.pending !== null && this.pending.size === 0) return true;
-		return (
-			this.grant.sinceSeconds !== null && this.olderRun >= this.olderToStop
-		);
+		return this.allMet() || (this.older?.reached() ?? false);
 	}
 }
 
-/** Counts records the runtime would drop for their shape: such a stream is not complete. */
-async function emitChecked(
+/** False for a record the runtime would drop for its shape. */
+function fitsSchema(
 	ctx: CollectorContext,
 	stream: string,
 	record: Record<string, unknown>,
-): Promise<boolean> {
+): boolean {
 	const selected = ctx.isRecordSelected?.(stream, record) ?? true;
-	const valid = !selected || validateRecord(stream, record).ok;
-	await ctx.emitRecord(stream, record);
-	return valid;
+	return !selected || validateRecord(stream, record).ok;
 }
 
 /** An item key that is a numeric id (the record id of posts, friends and groups), else null. */
@@ -724,11 +944,280 @@ function numericKey(
 	};
 }
 
-function rejectedError(stream: string, rejected: number): Error {
-	return facebookError(
-		ERROR_CLASSES.shape,
-		`${stream}: ${rejected} record(s) did not match the stream's schema and were not saved`,
+// ─── The items of a list ────────────────────────────────────────────────
+
+type ItemParse = { id: string } | "not_own" | null;
+
+/** Sends the items of one walk, and counts the ones that could not be read. */
+class ListReader {
+	private readonly ctx: CollectorContext;
+	private readonly itemKey: (edge: unknown) => string | null;
+	private readonly parse: (node: JsonRecord) => ItemParse;
+	private readAny = false;
+	private readonly sent: Set<string>;
+	private readonly stop: GrantStop;
+	private readonly stream: string;
+	private readonly unreadKeys = new Set<string>();
+	private unreadWithoutKey = 0;
+
+	constructor(args: {
+		ctx: CollectorContext;
+		itemKey: (edge: unknown) => string | null;
+		/** The record in a node, "not_own" for another person's item, null when it cannot be read. */
+		parse: (node: JsonRecord) => ItemParse;
+		/** Ids sent in this run, also by an earlier walk of it: each record goes out once. */
+		sent: Set<string>;
+		stop: GrantStop;
+		stream: string;
+	}) {
+		this.ctx = args.ctx;
+		this.itemKey = args.itemKey;
+		this.parse = args.parse;
+		this.sent = args.sent;
+		this.stop = args.stop;
+		this.stream = args.stream;
+	}
+
+	get unread(): number {
+		return this.unreadKeys.size + this.unreadWithoutKey;
+	}
+
+	async read(
+		edges: readonly unknown[],
+		errored: ReadonlySet<number>,
+	): Promise<void> {
+		this.stop.observeEdges(edges);
+		for (const [index, edge] of edges.entries()) {
+			if (this.stop.allMet()) return;
+			if (this.stop.skips(edge)) continue;
+			await this.readItem(edge, errored.has(index));
+		}
+		// An item Facebook left out of the page and only named in an error.
+		for (const index of errored)
+			if (index >= edges.length) this.unreadWithoutKey += 1;
+	}
+
+	private async readItem(edge: unknown, errored: boolean): Promise<void> {
+		const key = this.itemKey(edge);
+		const node = nodeOf(edge);
+		const parsed = node ? this.parseSafely(node) : null;
+		if (parsed === "not_own") {
+			this.readAny = true;
+			return;
+		}
+		if (parsed) this.stop.met(parsed.id);
+		if (
+			!parsed ||
+			errored ||
+			!fitsSchema(this.ctx, this.stream, { ...parsed })
+		) {
+			if (key === null) this.unreadWithoutKey += 1;
+			else if (!this.sent.has(key)) this.unreadKeys.add(key);
+			return;
+		}
+		this.readAny = true;
+		if (key !== null) this.unreadKeys.delete(key);
+		if (this.sent.has(parsed.id)) return;
+		this.sent.add(parsed.id);
+		await this.ctx.emitRecord(this.stream, { ...parsed });
+	}
+
+	/** Text that cannot be stored as text makes its own item unreadable, not the list. */
+	private parseSafely(node: JsonRecord): ItemParse {
+		try {
+			return this.parse(node);
+		} catch (error) {
+			if (
+				error instanceof Error &&
+				error.message.startsWith(ERROR_CLASSES.unsafeText)
+			)
+				return null;
+			throw error;
+		}
+	}
+
+	/** One unreadable item does not stop a list; a list of nothing else has changed shape. */
+	assertReadAny(): void {
+		if (!this.readAny && this.unread > 0)
+			throw facebookError(
+				ERROR_CLASSES.shape,
+				`${this.stream}: none of ${this.unread} item(s) could be read`,
+			);
+	}
+}
+
+type SkipResult = Extract<
+	Parameters<CollectorContext["emit"]>[0],
+	{ type: "SKIP_RESULT" }
+>;
+
+const RETRY_NEXT_RUN = {
+	action: "retry_by_runtime",
+	retryable: true,
+} as const;
+
+const countUnread = (unread: number): string =>
+	`${unread} item(s) in this Facebook list could not be read and were not saved.`;
+
+function unreadNotice(stream: string, unread: number): SkipResult {
+	return {
+		type: "SKIP_RESULT",
+		stream,
+		reason: "shape_check_failed",
+		message: countUnread(unread),
+		recovery_hint: RETRY_NEXT_RUN,
+	};
+}
+
+function limitNotice(stream: string, unread: number): SkipResult {
+	return {
+		type: "SKIP_RESULT",
+		stream,
+		reason: "facebook_page_limit_reached",
+		message: `This Facebook list is longer than one sync reads, so its older part was not read.${unread > 0 ? ` ${countUnread(unread)}` : ""}`,
+		recovery_hint: RETRY_NEXT_RUN,
+	};
+}
+
+// ─── The saved place ────────────────────────────────────────────────────
+
+/**
+ * What a list that is not finished keeps between two runs; `{}` when it is
+ * finished. It holds only for the account it was read from: another person's
+ * list has other dates, and a jump into it would leave out what is above.
+ */
+type SavedPlace = { account: string } & (
+	| (Place & {
+			/** When this place was reached. */
+			saved_at: string;
+			/** Items above the cursor that could not be read. */
+			unread: number;
+	  })
+	| {
+			/** The next run starts at the top. When this was decided. */
+			restart: string;
+	  }
+);
+
+/**
+ * The place in this state, or null when there is none for this account, or
+ * when it is too old or does not say when it was reached.
+ */
+function savedPlace(
+	state: unknown,
+	account: string,
+	now: string,
+): SavedPlace | null {
+	const saved = asRecord(state);
+	if (saved?.account !== account) return null;
+	const { newest_time, next_cursor, restart, saved_at, unread } = saved;
+	if (typeof restart === "string") return { account, restart };
+	return typeof next_cursor === "string" &&
+		next_cursor.length > 0 &&
+		typeof newest_time === "number" &&
+		typeof saved_at === "string" &&
+		isWithin(PLACE_MAX_AGE_MS, saved_at, now) &&
+		typeof unread === "number"
+		? { account, newest_time, next_cursor, saved_at, unread }
+		: null;
+}
+
+type PlacedStream = "comments" | "posts" | "reactions";
+
+interface ListRead {
+	reader: ListReader;
+	walked: Walked;
+}
+
+/**
+ * Read a list that may be longer than one run's limit, and end it with one
+ * message and one place.
+ */
+async function readPlacedList(
+	run: StreamRun,
+	stream: PlacedStream,
+	grant: StreamGrant,
+	sent: ReadonlySet<string>,
+	read: (place: Place | null) => Promise<ListRead>,
+): Promise<void> {
+	const { emit, emittedAt, state } = run.ctx;
+	const account = run.viewer.id;
+	const given = state[stream];
+	const saved = grant.limited ? null : savedPlace(given, account, emittedAt);
+	const from = saved && "next_cursor" in saved ? saved : null;
+	const first = await read(from);
+	const refused = first.walked.end === "refused";
+	if (refused) connectorDiagnostic(SOURCE, "saved_place_refused", { stream });
+	const { reader, walked } = refused ? await read(null) : first;
+	reader.assertReadAny();
+
+	const atLimit = walked.end === "limit";
+	const unread = reader.unread + (walked.continued ? (from?.unread ?? 0) : 0);
+	const save = (place: SavedPlace): Promise<void> =>
+		emit({ type: "STATE", stream, cursor: { ...place } });
+	const part = {
+		stream,
+		boundary: stream,
+		positionSaved: true,
+		read: sent.size,
+	} as const;
+
+	if (!atLimit && unread === 0) {
+		await emit({
+			type: "STATE",
+			stream,
+			cursor: grant.limited ? (given ?? {}) : {},
+		});
+		return;
+	}
+	if (grant.limited) {
+		// Without a STATE the host keeps the place it has.
+		await emit((atLimit ? limitNotice : unreadNotice)(stream, unread));
+		return;
+	}
+	if (refused || (walked.continued && !atLimit)) {
+		// What is missing may be anywhere above, so the next run starts at the top.
+		await emit(
+			moreToCome({
+				...part,
+				reason: "facebook_reread_deferred",
+				message:
+					"This sync could not read all of this Facebook list. The next one starts again at the top.",
+			}),
+		);
+		await save({ account, restart: emittedAt });
+		return;
+	}
+	if (!atLimit) {
+		await emit(unreadNotice(stream, unread));
+		return;
+	}
+	// Without the time of one item, a later run could not tell what is new.
+	if (!walked.place || (saved && restartedLately(saved, emittedAt))) {
+		await emit(limitNotice(stream, unread));
+		return;
+	}
+	await emit(
+		moreToCome({
+			...part,
+			reason: "facebook_list_deferred",
+			message:
+				"I saved part of this Facebook list. The next sync looks for more.",
+		}),
 	);
+	// A place that did not move keeps its time. A new one would look like
+	// progress to the server, which stops a list that stays where it is.
+	const moved = from?.next_cursor !== walked.place.next_cursor;
+	const saved_at = from && !moved ? from.saved_at : emittedAt;
+	await save({ account, ...walked.place, saved_at, unread });
+}
+
+function restartedLately(saved: SavedPlace, now: string): boolean {
+	return "restart" in saved && isWithin(RESTART_WAIT_MS, saved.restart, now);
+}
+
+function isWithin(span: number, time: string, now: string): boolean {
+	return Math.abs(Date.parse(now) - Date.parse(time)) < span;
 }
 
 async function collectProfile(run: StreamRun): Promise<void> {
@@ -751,9 +1240,14 @@ async function collectProfile(run: StreamRun): Promise<void> {
 		intro,
 		counter,
 	);
-	const valid = await emitChecked(run.ctx, "profile", { ...record });
+	const valid = fitsSchema(run.ctx, "profile", { ...record });
+	await run.ctx.emitRecord("profile", { ...record });
 	reportText("profile", counter);
-	if (!valid) throw rejectedError("profile", 1);
+	if (!valid)
+		throw facebookError(
+			ERROR_CLASSES.shape,
+			"profile: the record did not match the stream's schema and was not saved",
+		);
 }
 
 /** The timeline's own date variables for a grant with `until`, widened by a day each side. */
@@ -772,84 +1266,72 @@ function timelineDateVariables(grant: StreamGrant): JsonRecord | null {
 
 /**
  * Posts are mutable (text, audience), and an edit does not change a post's
- * creation time, so every run walks the whole timeline, or the whole of the
- * grant's window, to its end. STATE only marks the walk complete; it never
- * shortens the next walk.
+ * creation time, so a run after a finished one reads the whole timeline again.
  */
 async function collectPosts(run: StreamRun): Promise<void> {
 	const counter = newTextCounter();
 	const grant = streamGrant(run.ctx, "posts");
-	let rejected = 0;
-	const handled = new Set<string>();
+	const sent = new Set<string>();
 	/** One attempt; its unreadable count is its own, so a discarded dated walk cannot fail the plain one. */
 	const walk = async (
 		dates: JsonRecord | null,
-	): Promise<{ edges: number; unreadable: number }> => {
+		place: Place | null,
+	): Promise<ListRead> => {
 		const stop = new GrantStop(
 			grant,
 			OLDER_ITEMS_TO_STOP.posts ?? 9,
 			numericKey(postIdKey),
 		);
-		let unreadable = 0;
+		const reader = new ListReader({
+			ctx: run.ctx,
+			itemKey: postIdKey,
+			parse: (node) => {
+				const parsed = parsePostNode(node, run.viewer.id, counter);
+				if (parsed.kind === "not_own") return "not_own";
+				return parsed.kind === "post" ? parsed.record : null;
+			},
+			sent,
+			stop,
+			stream: "posts",
+		});
 		const walked = await walkList(run.services, {
 			stream: "posts",
 			spec: POSTS_OPERATION,
 			snapshot: run.snapshot,
 			viewerId: run.viewer.id,
 			overrides: {},
+			place,
 			// The plain walk clears the date variables: a template captured from
 			// the page may be this run's own dated request.
 			...(dates
 				? { fromQuery: true, ifDeclared: dates }
 				: { ifDeclared: { afterTime: null, beforeTime: null } }),
-			maxPages: MAX_PAGES.posts ?? 600,
+			maxPages: run.maxPages.posts ?? 600,
 			stopAfterPage: () => stop.done(),
 			skipsEdge: (edge) => stop.skips(edge),
-			onEdges: async (edges) => {
-				stop.observeEdges(edges);
-				for (const edge of edges) {
-					if (stop.allMet()) break;
-					if (stop.skips(edge)) continue;
-					const node = nodeOf(edge);
-					const parsed = node
-						? parsePostNode(node, run.viewer.id, counter)
-						: { kind: "unreadable" as const };
-					if (parsed.kind === "unreadable") unreadable += 1;
-					if (parsed.kind !== "post") continue;
-					stop.met(parsed.record.id);
-					if (!firstSeen(handled, parsed.record.id)) continue;
-					if (!(await emitChecked(run.ctx, "posts", { ...parsed.record })))
-						rejected += 1;
-				}
-			},
+			onEdges: (edges, errored) => reader.read(edges, errored),
 		});
-		return { edges: walked.edges, unreadable };
+		return { reader, walked };
 	};
 	const dates = timelineDateVariables(grant);
-	let trusted: { edges: number; unreadable: number } | null = null;
-	if (dates) {
-		try {
-			trusted = await walk(dates);
-		} catch (error) {
-			// A dated walk that failed at any page may be the date filter itself;
-			// the plain walk below is the proof instead. Posts it already
-			// delivered are not delivered twice (`handled`).
-			if (isRunEndingError(error)) throw error;
-			connectorDiagnostic(SOURCE, "date_filter_unused", { stream: "posts" });
+	await readPlacedList(run, "posts", grant, sent, async (place) => {
+		if (dates) {
+			try {
+				const dated = await walk(dates, null);
+				// No item under the source's date filter is not proof of an empty
+				// window: the filter may have been read differently.
+				if (dated.walked.edges > 0) return dated;
+			} catch (error) {
+				// A dated walk that failed at any page may be the date filter itself;
+				// the plain walk below is the proof instead. Posts it already
+				// delivered are not delivered twice (`sent`).
+				if (isRunEndingError(error)) throw error;
+				connectorDiagnostic(SOURCE, "date_filter_unused", { stream: "posts" });
+			}
 		}
-	}
-	// No item under the source's date filter is not proof of an empty window:
-	// the filter may have been read differently. Walk without it.
-	if (trusted === null || trusted.edges === 0) trusted = await walk(null);
-	const { unreadable } = trusted;
+		return walk(null, place);
+	});
 	reportText("posts", counter);
-	if (unreadable > 0)
-		throw facebookError(
-			ERROR_CLASSES.shape,
-			`posts: ${unreadable} timeline item(s) could not be read`,
-		);
-	if (rejected > 0) throw rejectedError("posts", rejected);
-	await run.ctx.emit({ type: "STATE", stream: "posts", cursor: {} });
 }
 
 async function collectInventory(
@@ -862,52 +1344,44 @@ async function collectInventory(
 	const counter = newTextCounter();
 	const grant = streamGrant(run.ctx, stream);
 	const stop = new GrantStop(grant, Number.POSITIVE_INFINITY, recordKey);
-	const seen = new Set<string>();
-	let unreadable = 0;
-	let rejected = 0;
-	await walkList(run.services, {
+	const sent = new Set<string>();
+	const maxPages = run.maxPages[stream] ?? 200;
+	const reader = new ListReader({
+		ctx: run.ctx,
+		itemKey: recordKey,
+		parse: (node) => parse(node, counter),
+		sent,
+		stop,
+		stream,
+	});
+	const walked = await walkList(run.services, {
 		stream,
 		spec,
 		snapshot: run.snapshot,
 		viewerId: run.viewer.id,
 		overrides: {},
-		maxPages: MAX_PAGES[stream] ?? 200,
+		maxPages,
 		stopAfterPage: () => stop.done(),
 		skipsEdge: (edge) => stop.skips(edge),
-		onEdges: async (edges) => {
-			for (const edge of edges) {
-				if (stop.allMet()) break;
-				if (stop.skips(edge)) continue;
-				const node = nodeOf(edge);
-				const record = node ? parse(node, counter) : null;
-				if (!record) {
-					unreadable += 1;
-					continue;
-				}
-				stop.met(record.id);
-				if (!firstSeen(seen, record.id)) continue;
-				if (!(await emitChecked(run.ctx, stream, { ...record }))) rejected += 1;
-			}
-		},
+		onEdges: (edges, errored) => reader.read(edges, errored),
 	});
 	reportText(stream, counter);
-	if (unreadable > 0)
+	if (walked.end === "limit")
 		throw facebookError(
-			ERROR_CLASSES.shape,
-			`${stream}: ${unreadable} item(s) could not be read`,
+			ERROR_CLASSES.incomplete,
+			`${stream}: stopped after ${maxPages} pages`,
 		);
-	if (rejected > 0) throw rejectedError(stream, rejected);
+	reader.assertReadAny();
+	if (reader.unread > 0) {
+		await run.ctx.emit(unreadNotice(stream, reader.unread));
+		return;
+	}
 	// A walk for chosen ids may end early, so it is no full inventory scan.
 	if (grant.resources === null)
-		await run.ctx.emit(buildFullScanCoverageMessage(stream, seen.size));
+		await run.ctx.emit(buildFullScanCoverageMessage(stream, sent.size));
 	await run.ctx.emit({ type: "STATE", stream, cursor: {} });
 }
 
-/**
- * The activity log is walked to its end every run, or to the end of the
- * grant's window: a saved time is never taken as proof that older entries
- * were read.
- */
 async function collectActivity(
 	run: StreamRun,
 	stream: "comments" | "reactions",
@@ -915,48 +1389,36 @@ async function collectActivity(
 ): Promise<void> {
 	const counter = newTextCounter();
 	const grant = streamGrant(run.ctx, stream);
-	const stop = new GrantStop(
-		grant,
-		OLDER_ITEMS_TO_STOP[stream] ?? 30,
-		ACTIVITY_OPERATION.itemKey,
-	);
-	const seen = new Set<string>();
-	let unreadable = 0;
-	let rejected = 0;
-	await walkList(run.services, {
-		stream,
-		spec: ACTIVITY_OPERATION,
-		snapshot: run.snapshot,
-		viewerId: run.viewer.id,
-		overrides: { category_key: ACTIVITY_CATEGORIES[kind] },
-		maxPages: MAX_PAGES[stream] ?? 400,
-		stopAfterPage: () => stop.done(),
-		skipsEdge: (edge) => stop.skips(edge),
-		onEdges: async (edges) => {
-			stop.observeEdges(edges);
-			for (const edge of edges) {
-				if (stop.allMet()) break;
-				if (stop.skips(edge)) continue;
-				const node = nodeOf(edge);
-				const record = node ? parseActivityNode(node, kind, counter) : null;
-				if (!record) {
-					unreadable += 1;
-					continue;
-				}
-				stop.met(record.id);
-				if (!firstSeen(seen, record.id)) continue;
-				if (!(await emitChecked(run.ctx, stream, { ...record }))) rejected += 1;
-			}
-		},
+	const sent = new Set<string>();
+	await readPlacedList(run, stream, grant, sent, async (place) => {
+		const stop = new GrantStop(
+			grant,
+			OLDER_ITEMS_TO_STOP[stream] ?? 30,
+			ACTIVITY_OPERATION.itemKey,
+		);
+		const reader = new ListReader({
+			ctx: run.ctx,
+			itemKey: ACTIVITY_OPERATION.itemKey,
+			parse: (node) => parseActivityNode(node, kind, counter),
+			sent,
+			stop,
+			stream,
+		});
+		const walked = await walkList(run.services, {
+			stream,
+			spec: ACTIVITY_OPERATION,
+			snapshot: run.snapshot,
+			viewerId: run.viewer.id,
+			overrides: { category_key: ACTIVITY_CATEGORIES[kind] },
+			place,
+			maxPages: run.maxPages[stream] ?? 400,
+			stopAfterPage: () => stop.done(),
+			skipsEdge: (edge) => stop.skips(edge),
+			onEdges: (edges, errored) => reader.read(edges, errored),
+		});
+		return { reader, walked };
 	});
 	reportText(stream, counter);
-	if (unreadable > 0)
-		throw facebookError(
-			ERROR_CLASSES.shape,
-			`${stream}: ${unreadable} entry(ies) could not be read`,
-		);
-	if (rejected > 0) throw rejectedError(stream, rejected);
-	await run.ctx.emit({ type: "STATE", stream, cursor: {} });
 }
 
 // ─── Run ────────────────────────────────────────────────────────────────
@@ -988,9 +1450,16 @@ async function failStream(
 	ctx: CollectorContext,
 	stream: string,
 	error: unknown,
+	account: string,
 ): Promise<void> {
-	const message = error instanceof Error ? error.message : String(error);
-	if (!ctx.reportStreamFailure) throw error;
+	const text = error instanceof Error ? error.message : String(error);
+	// The browser names the address it could not open, and the activity log's
+	// address holds the account id.
+	const message = text.replace(
+		new RegExp(`(?<!\\d)${account}(?!\\d)`, "g"),
+		"(account)",
+	);
+	if (!ctx.reportStreamFailure) throw new Error(message);
 	await ctx.reportStreamFailure(stream, message.slice(0, 500), {
 		recoveryHint: streamFailureHint(message),
 	});
@@ -1018,6 +1487,7 @@ async function runStream(
 	viewer: Viewer,
 	me: PageSnapshot,
 	stream: FacebookStream,
+	maxPages: Readonly<Record<string, number>>,
 ): Promise<void> {
 	const open = async (url: string): Promise<PageSnapshot> => {
 		await pause(services, NAVIGATION_DELAY_MS);
@@ -1025,6 +1495,7 @@ async function runStream(
 	};
 	const run = (snapshot: PageSnapshot): StreamRun => ({
 		ctx,
+		maxPages,
 		services,
 		snapshot,
 		viewer,
@@ -1072,6 +1543,7 @@ export async function collectFacebook(
 	ctx: CollectorContext,
 	rawServices: FacebookServices,
 	deadlines: PageDeadlines = PAGE_DEADLINES,
+	maxPages: Readonly<Record<string, number>> = MAX_PAGES,
 ): Promise<void> {
 	const streams = STREAM_ORDER.filter((stream) => ctx.requested.has(stream));
 	if (streams.length === 0) return;
@@ -1096,10 +1568,10 @@ export async function collectFacebook(
 		for (const stream of streams) {
 			await say(PROGRESS[stream]);
 			try {
-				await runStream(ctx, services, viewer, me, stream);
+				await runStream(ctx, services, viewer, me, stream, maxPages);
 			} catch (error) {
 				if (isRunEndingError(error, "stream")) throw error;
-				await failStream(ctx, stream, error);
+				await failStream(ctx, stream, error, viewer.id);
 			}
 		}
 	} finally {

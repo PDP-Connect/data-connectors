@@ -21,6 +21,7 @@ import {
 	makeEmitRecord,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { establishSession } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import {
@@ -325,9 +326,11 @@ function runOf(args: {
 			every: () => () => undefined,
 		},
 	};
+	const watch = watchConnectorRun();
 	const gate = makeEmitRecord({
 		requested,
 		emit: async (message) => {
+			watch(message);
 			run.emitted.push(message as unknown as JsonRecord);
 		},
 		emittedAt: "2026-10-26T00:00:00.000Z",
@@ -340,9 +343,11 @@ function runOf(args: {
 			// As the runtime does: no checkpoint after a record at or after `until` was withheld.
 			if (withholdsBoundedProgress(message, gate.withheldAtOrAfterUntil))
 				return;
+			watch(message);
 			run.emitted.push(message as unknown as JsonRecord);
 		},
 		emitRecord: gate.emit,
+		emittedAt: "2026-10-26T00:00:00.000Z",
 		isRecordSelected: gate.isSelected,
 		progress: async () => undefined,
 		reportStreamFailure: async (stream, message, options) => {
@@ -710,7 +715,7 @@ describe("stream failures", () => {
 		});
 	});
 
-	it("fails the stream when the runtime drops a record for its shape", async () => {
+	it("goes on past a record that does not fit the schema, and names it in one notice", async () => {
 		const items = daily(3, activityId);
 		const page = activityPage(items, {
 			end_cursor: null,
@@ -737,15 +742,17 @@ describe("stream failures", () => {
 			sources: {},
 		});
 		await collectFacebook(run.ctx, run.services);
-		assert.equal(
-			run.emitted.some((m) => m.type === "SKIP_RESULT"),
-			true,
+		assert.deepEqual(run.failures, []);
+		assert.deepEqual(delivered(run, "reactions"), [
+			activityId(2),
+			activityId(1),
+		]);
+		const notices = run.emitted.filter((m) => m.type === "SKIP_RESULT");
+		assert.deepEqual(
+			notices.map((m) => m.reason),
+			["shape_check_failed"],
 		);
-		assert.equal(run.failures.length, 1);
-		assert.match(
-			run.failures[0]?.message ?? "",
-			/did not match the stream's schema/,
-		);
+		assert.doesNotMatch(JSON.stringify(notices), /not-a-host/);
 		assert.equal(stateOf(run, "reactions"), undefined);
 	});
 });
@@ -775,12 +782,7 @@ const streamNamed = (name: string): ManifestStream => {
 };
 
 describe("manifest says what the code does", () => {
-	it("claims no incremental read: STATE is never read back", () => {
-		const source = readFileSync(
-			new URL("./collect.ts", import.meta.url),
-			"utf8",
-		);
-		assert.equal(/ctx\.state\b/.test(source), false);
+	it("claims no incremental read: a finished list is read whole again", () => {
 		for (const stream of manifest.streams) {
 			assert.equal(stream.incremental, false, stream.name);
 			assert.equal(stream.cursor_field, undefined, stream.name);
@@ -849,6 +851,9 @@ describe("manifest says what the code does", () => {
 			"stream_collection_failed",
 			"shape_check_failed",
 			"scope_not_supported",
+			"facebook_list_deferred",
+			"facebook_reread_deferred",
+			"facebook_page_limit_reached",
 		])
 			assert.ok(manifest.reason_display_messages[reason], reason);
 	});
