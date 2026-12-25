@@ -5,8 +5,8 @@
  * What is left in the store after a sync, for events on several calendars,
  * deleted events, cancelled dates of a series, and all-day events under a time
  * limit. `Store` follows DataConnect's ingest rules: a record replaces the row
- * with its key, only an explicit delete removes a row, and a record or delete
- * outside the time limit ends the run.
+ * with its key, only an explicit delete removes a row, a record outside the
+ * time limit ends the run, and a plain skip saves no position for its stream.
  */
 
 import assert from "node:assert/strict";
@@ -64,7 +64,12 @@ const cancelledDate = (series: string, dateTime: string): ApiEvent => ({
  * sync token brings what changed since, with deleted events as cancelled.
  */
 class FakeGoogle implements CalendarClientLike {
-	calendars: Record<string, { log: ApiEvent[]; timeZone?: string }> = {};
+	calendars: Record<
+		string,
+		{ log: ApiEvent[]; timeZone?: string; accessRole?: string }
+	> = {};
+	/** The account's own calendar. */
+	primary = "me";
 	hidden = new Set<string>();
 	missing = new Set<string>();
 	pageSize = 100;
@@ -102,7 +107,12 @@ class FakeGoogle implements CalendarClientLike {
 			return Response.json({
 				items: Object.entries(this.calendars)
 					.filter(([id]) => showHidden || !this.hidden.has(id))
-					.map(([id, { timeZone }]) => ({ id, timeZone })),
+					.map(([id, { timeZone, accessRole }]) => ({
+						id,
+						timeZone,
+						accessRole,
+						primary: id === this.primary,
+					})),
 			});
 		}
 		const id = decodeURIComponent(url.pathname.split("/")[2] ?? "");
@@ -142,7 +152,11 @@ class Store {
 	state: Record<string, unknown> = {};
 
 	/** One sync through the runtime's own record gate. */
-	async sync(time_range?: TimeRange, maxPagesPerCalendar = 200): Promise<void> {
+	async sync(
+		time_range?: TimeRange,
+		maxPagesPerCalendar = 200,
+		refusedRecords = 0,
+	): Promise<void> {
 		this.google.reads = [];
 		this.deletes = [];
 		const requested = new Map<string, StreamScope>([
@@ -150,10 +164,14 @@ class Store {
 			["events", { name: "events", ...(time_range ? { time_range } : {}) }],
 		]);
 		const saved = { ...this.state };
+		const skipped = new Set<string>();
 		const emit: CollectContext["emit"] = (message) => {
 			if (message.type === "STATE") saved[message.stream] = message.cursor;
+			if (message.type === "SKIP_RESULT" && !message.continuation)
+				skipped.add(message.stream);
 			if (message.type !== "RECORD") return Promise.resolve();
 			if (
+				message.op !== "delete" &&
 				message.stream === "events" &&
 				time_range &&
 				isOutsideTimeRange(time_range, message.data.start)
@@ -189,7 +207,8 @@ class Store {
 				maxPagesPerCalendar,
 			},
 		);
-		assert.equal(gate.counters.totalSkipped, 0, "every record is valid");
+		assert.equal(gate.counters.totalSkipped, refusedRecords);
+		for (const stream of skipped) saved[stream] = this.state[stream];
 		// The runtime saves no position for a stream with a record held back by
 		// the end of the range.
 		if (gate.withheldAtOrAfterUntil.has("events")) saved.events = undefined;
@@ -254,6 +273,57 @@ test("rows of earlier versions are replaced once, without a double or a loss", a
 	assert.deepEqual(store.google.reads, ["me:changes", "team:changes"]);
 	assert.deepEqual(store.deletes, []);
 	assert.deepEqual(store.copies(), expected);
+});
+
+test("rows of an earlier version that no saved position names are replaced, not doubled", async () => {
+	const store = new Store();
+	const ids = ["a", "b", "c"];
+	store.google.put("me", ...ids.map((id) => timed(id, JUNE)));
+	for (const id of ids)
+		store.rows.set(`events:${id}`, { id, calendar_id: "me" });
+	store.google.pageSize = 1;
+	for (const _run of ids) await store.sync(undefined, 1);
+	assert.deepEqual(store.copies(), ["me a", "me b", "me c"]);
+	assert.deepEqual(
+		store.events().map((e) => e.id),
+		["me/a", "me/b", "me/c"],
+	);
+});
+
+test("an event DataConnect cannot take keeps the row it has", async () => {
+	const store = new Store();
+	const long = { summary: "x".repeat(4001) };
+	store.google.put("me", timed("fine", JUNE), timed("long", JUNE, long));
+	store.earlierVersion({ me: ["fine", "long"] });
+	await store.sync(undefined, 200, 1);
+	assert.deepEqual(store.copies(), ["me fine", "me long"]);
+	assert.deepEqual(store.deletes, ["fine"]);
+
+	store.google.put("me", timed("long", JUNE));
+	await store.sync();
+	assert.deepEqual(store.copies(), ["me fine", "me long"]);
+	assert.ok(store.rows.has("events:me/long"));
+
+	store.google.put("me", timed("long", JUNE, long));
+	await store.sync(undefined, 200, 1);
+	assert.equal(store.rows.get("events:me/long")?.summary, "long");
+	store.google.put("me", timed("long", JUNE, { summary: "short" }));
+	await store.sync();
+	assert.equal(store.rows.get("events:me/long")?.summary, "short");
+});
+
+test("an event deleted before the move to new ids was saved leaves no row", async () => {
+	const store = new Store();
+	store.google.put("me", timed("abc", JUNE), timed("kept", JUNE));
+	store.google.put("team", timed("theirs", JUNE));
+	store.earlierVersion({ me: ["abc", "kept"], team: ["theirs"] });
+	// Google refuses one calendar, so DataConnect saves no position at all.
+	store.google.missing.add("team");
+	await store.sync();
+	assert.deepEqual(store.copies(), ["me abc", "me kept", "team theirs"]);
+	store.google.remove("me", "abc");
+	await store.sync();
+	assert.deepEqual(store.copies(), ["me kept", "team theirs"]);
 });
 
 test("a shared row of an earlier version stays until every calendar with it was read", async () => {
@@ -369,6 +439,37 @@ test("a calendar the person removed leaves with its events, and comes back whole
 	await store.sync();
 	assert.deepEqual(store.copies(), ["me mine", "team theirs"]);
 	assert.equal(store.rows.has("calendars:team"), true);
+});
+
+test("signing in with another account deletes nothing of the first one", async () => {
+	const store = new Store();
+	store.google.put("me", timed("mine", JUNE));
+	store.google.put("team", timed("theirs", JUNE));
+	await store.sync();
+	store.google.calendars = {};
+	store.google.primary = "someone-else";
+	store.google.put("someone-else", timed("new", JUNE));
+	for (let run = 0; run < 3; run += 1) {
+		await store.sync();
+		assert.deepEqual(store.copies(), [
+			"me mine",
+			"someone-else new",
+			"team theirs",
+		]);
+		assert.ok(store.rows.has("calendars:me"));
+		assert.ok(store.rows.has("calendars:team"));
+	}
+});
+
+test("a calendar that now shares only free or busy times keeps its events", async () => {
+	const store = new Store();
+	store.google.put("me", timed("mine", JUNE));
+	store.google.put("team", timed("theirs", JUNE));
+	await store.sync();
+	store.google.calendars.team = { log: [], accessRole: "freeBusyReader" };
+	store.google.tokensExpired = true;
+	await store.sync();
+	assert.deepEqual(store.copies(), ["me mine", "team theirs"]);
 });
 
 test("an empty calendar list is not proof that every calendar was removed", async () => {
