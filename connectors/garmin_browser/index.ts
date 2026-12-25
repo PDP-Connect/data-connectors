@@ -20,6 +20,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	isOutsideTimeRange,
 	parseIsoInstant,
@@ -354,13 +355,11 @@ export const ensureSession = makeEnsureSession();
 type Reason =
 	| "collection_interrupted"
 	| "sign_in_required"
-	| "source_limit_reached"
 	| "source_unreadable";
 /** A bare object literal, so the reason scan resolves SKIP_REASON[x]. */
 const SKIP_REASON: Record<Reason, string> = {
 	collection_interrupted: "collection_interrupted",
 	sign_in_required: "sign_in_required",
-	source_limit_reached: "source_limit_reached",
 	source_unreadable: "source_unreadable",
 };
 /** A `function`, so the recovery-hint scan reads its literals. */
@@ -1240,6 +1239,8 @@ interface Walk {
 	failure: Failure | null;
 	deferred: boolean;
 	progressed: number;
+	/** Of `progressed`, those with every record readable. */
+	clean: number;
 	retried: number;
 	unreadable: number;
 	days: number;
@@ -1249,6 +1250,7 @@ const walkFrom = (failure: Failure | null = null): Walk => ({
 	failure,
 	deferred: false,
 	progressed: 0,
+	clean: 0,
 	retried: 0,
 	unreadable: 0,
 	days: 0,
@@ -1277,6 +1279,7 @@ function spent(
 /** Counts a day or window read in full: one read again counts toward the retry cap only when it still does not read cleanly. */
 function tally(walk: Walk, segment: Segment, keep: boolean): void {
 	walk.progressed += 1;
+	if (!keep) walk.clean += 1;
 	if (segment.kind === "retry" && keep) walk.retried += 1;
 }
 
@@ -1726,23 +1729,45 @@ export async function collectGarminBrowser(
 				}),
 			);
 		}
-		const reason: Reason | null = walk.failure
-			? walk.failure.reason
-			: walk.deferred
-				? "source_limit_reached"
-				: null;
-		if (reason) {
+		const saved = walk.progressed > 0 || !walk.failure;
+		if (walk.failure) {
+			const { reason, message } = walk.failure;
 			await ctx.emit({
 				type: "SKIP_RESULT",
 				stream,
 				reason: SKIP_REASON[reason],
 				recovery_hint: hintFor(reason),
-				message:
-					walk.failure?.message ??
-					"Read as much as one run allows; the next run continues from the saved day.",
+				message,
+				// The saved cursor still names every day not read. Without this word the app would
+				// drop it, and read the same days again on every run.
+				...(saved
+					? {
+							continuation: {
+								boundary: "days",
+								considered: walk.clean + 1,
+								covered: walk.clean,
+								owner: "runtime" as const,
+								remaining: true as const,
+								slice_start: 0,
+								slice_end: walk.clean,
+							},
+						}
+					: {}),
 			});
+		} else if (walk.deferred) {
+			await ctx.emit(
+				moreToCome({
+					stream,
+					reason: "garmin_browser_history_deferred",
+					message:
+						"Read as much as one run allows; the next run continues from the saved day.",
+					boundary: "days",
+					positionSaved: true,
+					read: walk.clean,
+				}),
+			);
 		}
-		if (walk.progressed > 0 || !walk.failure) {
+		if (saved) {
 			await ctx.emit({ type: "STATE", stream, cursor: { ...plan.cursor } });
 		}
 		if (walk.failure?.reason === "sign_in_required") stop = walk.failure;

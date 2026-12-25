@@ -21,6 +21,7 @@ import type {
 import {
 	makeRecordingEmit,
 	type RecordingEmit,
+	savedPosition,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	fixtureData,
@@ -73,7 +74,7 @@ const FIRST_STATES = {
 	activities: FIRST_RANGE,
 	heart_rate: FIRST_DAY,
 };
-/** The day streams a first run defers (source_limit_reached) once its ninety days are read. */
+/** The day streams a first run defers (garmin_browser_history_deferred) once its ninety days are read. */
 const DEFERRED = ["daily_summaries", "training_status", "heart_rate"] as const;
 /** A first run's windows: 28 days each, the last cut at TODAY. */
 const WINDOWS = [
@@ -369,7 +370,10 @@ const everyStream = <T>(
 ): Record<string, T> =>
 	Object.fromEntries(streams.map((stream) => [stream, value]));
 
-/** Each stream's STATE cursor, asserting there is at most one per stream. */
+/**
+ * The cursor each stream's next run starts from, by the app's rule (savedPosition), asserting there
+ * is at most one STATE per stream.
+ */
 function statesOf(h: RecordingEmit): Record<string, unknown> {
 	const states: Record<string, unknown> = {};
 	for (const message of messagesOf(h, "STATE")) {
@@ -378,7 +382,8 @@ function statesOf(h: RecordingEmit): Record<string, unknown> {
 			false,
 			`${message.stream}: one STATE`,
 		);
-		states[message.stream] = message.cursor;
+		const kept = savedPosition(h.protocolMessages, message.stream);
+		if (kept !== undefined) states[message.stream] = kept;
 	}
 	return states;
 }
@@ -436,7 +441,7 @@ test("collect: a first run emits every fixture record once; range streams walk t
 	assert.deepEqual(countsOf(h), COUNTS);
 	for (const stream of STREAMS)
 		assert.deepEqual(idsOf(h, stream), IDS[stream], stream);
-	assertSkips(h, "source_limit_reached", RETRY, DEFERRED);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
 	assert.deepEqual(statesOf(h), FIRST_STATES);
 	assert.deepEqual(
@@ -741,7 +746,7 @@ test("collect: off the app, the settings read goes to the app once and reads aga
 	assert.deepEqual(fake.paths.slice(0, 2), [PROBE_PATH, PROBE_PATH]);
 	assert.deepEqual(fake.visits, [APP_URL]);
 	assert.deepEqual(countsOf(h), COUNTS);
-	assertSkips(h, "source_limit_reached", RETRY, DEFERRED);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
 });
 
 for (const [label, startsOn] of [
@@ -818,8 +823,8 @@ for (const failure of STREAM_FAILURES) {
 		// The failure, then the day streams deferring their history.
 		assert.deepEqual(skipPairs(h), [
 			["daily_summaries", failure.reason],
-			["training_status", "source_limit_reached"],
-			["heart_rate", "source_limit_reached"],
+			["training_status", "garmin_browser_history_deferred"],
+			["heart_rate", "garmin_browser_history_deferred"],
 		]);
 		assert.deepEqual(
 			idsOf(h, "daily_summaries"),
@@ -845,10 +850,10 @@ test("collect: a stream whose first read fails saves no cursor, and the next str
 	const fake = fakeGarmin(except(site(), isStream("hrv"), response(503)));
 	const h = await collect(fake);
 	assert.deepEqual(skipPairs(h), [
-		["daily_summaries", "source_limit_reached"],
+		["daily_summaries", "garmin_browser_history_deferred"],
 		["hrv", "collection_interrupted"],
-		["training_status", "source_limit_reached"],
-		["heart_rate", "source_limit_reached"],
+		["training_status", "garmin_browser_history_deferred"],
+		["heart_rate", "garmin_browser_history_deferred"],
 	]);
 	assert.equal(pathsOf(fake, "hrv").length, 1);
 	const states = statesOf(h);
@@ -863,7 +868,7 @@ test("collect: sign-in lost partway skips that stream and every later one with r
 	);
 	const h = await collect(fake);
 	assert.deepEqual(skipPairs(h), [
-		["daily_summaries", "source_limit_reached"],
+		["daily_summaries", "garmin_browser_history_deferred"],
 		["training_status", "sign_in_required"],
 		["activities", "sign_in_required"],
 		["heart_rate", "sign_in_required"],
@@ -893,7 +898,7 @@ test("collect: a range read that lands on Garmin's sign-in host skips it and eve
 	);
 	const h = await collect(fake);
 	assert.deepEqual(skipPairs(h), [
-		["daily_summaries", "source_limit_reached"],
+		["daily_summaries", "garmin_browser_history_deferred"],
 		["sleep", "sign_in_required"],
 		["hrv", "sign_in_required"],
 		["training_status", "sign_in_required"],
@@ -918,7 +923,7 @@ test("collect: a 403 reloads the app once and repeats the same read, which then 
 		2,
 		"the same read, repeated",
 	);
-	assertSkips(h, "source_limit_reached", RETRY, DEFERRED);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
 	assert.deepEqual(countsOf(h), COUNTS);
 	assert.deepEqual(statesOf(h), FIRST_STATES);
 	// The reload comes between the two reads of that day.
@@ -954,7 +959,7 @@ test("collect: the reload is spent once per run: a second 403 later asks for sig
 		"not repeated",
 	);
 	assert.deepEqual(skipPairs(h), [
-		["daily_summaries", "source_limit_reached"],
+		["daily_summaries", "garmin_browser_history_deferred"],
 		["hrv", "sign_in_required"],
 		["training_status", "sign_in_required"],
 		["activities", "sign_in_required"],
@@ -977,7 +982,7 @@ test("collect: a 429 that clears on retry costs one wait and no failure skip", a
 		sleepsOf(fake).filter((entry) => entry !== "sleep 0"),
 		["sleep 30000"],
 	);
-	assertSkips(h, "source_limit_reached", RETRY, DEFERRED);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
 	assert.deepEqual(countsOf(h), COUNTS);
 });
 
@@ -1028,8 +1033,8 @@ test("collect: a day still rate limited after two waits skips its stream, and th
 	);
 	assert.deepEqual(skipPairs(h), [
 		["daily_summaries", "collection_interrupted"],
-		["training_status", "source_limit_reached"],
-		["heart_rate", "source_limit_reached"],
+		["training_status", "garmin_browser_history_deferred"],
+		["heart_rate", "garmin_browser_history_deferred"],
 	]);
 	assert.deepEqual(idsOf(h, "sleep"), IDS.sleep);
 });
@@ -1044,7 +1049,7 @@ test("collect: a retyped metric costs that day alone, counted in PROGRESS; the c
 	const h = await collect(fake);
 	assert.deepEqual(progressOf(h), [{ stream: "daily_summaries", count: 1 }]);
 	assert.deepEqual(idsOf(h, "daily_summaries"), []);
-	assertSkips(h, "source_limit_reached", RETRY, DEFERRED);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
 	assert.deepEqual(statesOf(h), {
 		...FIRST_STATES,
 		daily_summaries: { ...FIRST_DAY, retry: [span("2026-09-16")] },
@@ -1083,7 +1088,7 @@ test("collect: a value outside its unit guard is counted unreadable and never re
 		}),
 	);
 	const h = await collect(fake);
-	assertSkips(h, "source_limit_reached", RETRY, DEFERRED);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
 	assert.deepEqual(progressOf(h), [
 		{ stream: "daily_summaries", count: 1 },
 		{ stream: "hrv", count: 1 },
@@ -1191,12 +1196,14 @@ for (const [stream, envelope] of [
 		);
 		const h = await collect(fake);
 		assert.deepEqual(
-			skipPairs(h).filter(([, reason]) => reason !== "source_limit_reached"),
+			skipPairs(h).filter(
+				([, reason]) => reason !== "garmin_browser_history_deferred",
+			),
 			[[stream, "source_unreadable"]],
 		);
 		assert.deepEqual(
 			skipPairs(h)
-				.filter(([, reason]) => reason === "source_limit_reached")
+				.filter(([, reason]) => reason === "garmin_browser_history_deferred")
 				.map(([name]) => name),
 			[...DEFERRED],
 		);
@@ -1998,7 +2005,7 @@ test("collect: full_refresh ignores the saved cursor, reads ninety days forward 
 		pathsOf(fake, "daily_summaries").map(dayOf),
 		daysFrom("2026-06-26", "2026-09-23"),
 	);
-	assertSkips(h, "source_limit_reached", RETRY, DEFERRED);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
 	assert.deepEqual(statesOf(h), {
 		daily_summaries: { next_day: "2026-09-24", floor: "2026-06-26" },
 		sleep: {
@@ -2081,7 +2088,9 @@ test("collect: history cut short by maxDaysPerRun keeps its place, and the next 
 		backfill: { since: "2026-05-01", next_day: "2026-05-14" },
 	};
 	assert.deepEqual(statesOf(first), { daily_summaries: cut });
-	assertSkips(first, "source_limit_reached", RETRY, ["daily_summaries"]);
+	assertSkips(first, "garmin_browser_history_deferred", RETRY, [
+		"daily_summaries",
+	]);
 	const fake = fakeGarmin();
 	const h = await collect(fake, {
 		state: { daily_summaries: cut },
@@ -2169,7 +2178,9 @@ test("collect: a daily stream past maxDaysPerRun stops there, defers the rest to
 		streams: ["daily_summaries"],
 		pacing: { maxDaysPerRun: 20 },
 	});
-	assertSkips(first, "source_limit_reached", RETRY, ["daily_summaries"]);
+	assertSkips(first, "garmin_browser_history_deferred", RETRY, [
+		"daily_summaries",
+	]);
 	assert.deepEqual(statesOf(first), {
 		daily_summaries: { next_day: "2026-07-14", floor: FLOOR },
 	});
@@ -2192,7 +2203,7 @@ test("collect: a range stream past maxWindowsPerRun stops after that many window
 		pacing: { maxWindowsPerRun: 2 },
 	});
 	assert.equal(pathsOf(fake, "sleep").length, 2);
-	assertSkips(h, "source_limit_reached", RETRY, ["sleep"]);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, ["sleep"]);
 	assert.deepEqual(statesOf(h), {
 		sleep: { next_day: "2026-08-19", floor: FLOOR },
 	});
@@ -2202,7 +2213,7 @@ test("collect: a run that fits the forward caps exactly still defers its history
 	const h = await collect(fakeGarmin(), {
 		pacing: { maxDaysPerRun: 90, maxWindowsPerRun: 4 },
 	});
-	assertSkips(h, "source_limit_reached", RETRY, STREAMS);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, STREAMS);
 	assert.deepEqual(statesOf(h), everyStream(FIRST_DAY));
 });
 
@@ -3172,7 +3183,7 @@ test("collect: a widening the run cannot reach keeps its floor raised, and the n
 		pacing: { maxWindowsPerRun: 2 },
 	});
 	assert.deepEqual(idsOf(short, "activities"), []);
-	assertSkips(short, "source_limit_reached", RETRY, ["activities"]);
+	assertSkips(short, "garmin_browser_history_deferred", RETRY, ["activities"]);
 	assert.deepEqual(statesOf(short), {
 		activities: {
 			next_day: "2026-11-02",
@@ -3423,7 +3434,9 @@ test("collect: a past day whose summary did not read is kept in STATE; the next 
 	assert.deepEqual(progressOf(first), [
 		{ stream: "daily_summaries", count: 1 },
 	]);
-	assertSkips(first, "source_limit_reached", RETRY, ["daily_summaries"]);
+	assertSkips(first, "garmin_browser_history_deferred", RETRY, [
+		"daily_summaries",
+	]);
 	assert.deepEqual(statesOf(first), {
 		daily_summaries: { ...FIRST_DAY, retry: [span(HISTORY)] },
 	});
@@ -3725,7 +3738,9 @@ test("collect: a run reads at most maxRetryDaysPerRun kept days again: with ever
 	assert.deepEqual(progressOf(first), [
 		{ stream: "daily_summaries", count: 90 },
 	]);
-	assertSkips(first, "source_limit_reached", RETRY, ["daily_summaries"]);
+	assertSkips(first, "garmin_browser_history_deferred", RETRY, [
+		"daily_summaries",
+	]);
 	assert.deepEqual(statesOf(first), {
 		daily_summaries: { ...FIRST_DAY, retry: [span(FLOOR, TODAY)] },
 	});
@@ -3900,7 +3915,7 @@ test("collect: a run whose history maxDaysPerRun cuts short defers as before, th
 		...daysFrom("2026-09-07", TODAY),
 		...daysFrom("2026-05-14", "2026-05-16"),
 	]);
-	assertSkips(h, "source_limit_reached", RETRY, ["daily_summaries"]);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, ["daily_summaries"]);
 	assert.deepEqual(statesOf(h), {
 		daily_summaries: {
 			...saved,
@@ -4112,7 +4127,9 @@ test("collect: full history reaches a record older than ninety days over looped 
 		shipped.push(...idsOf(h, "daily_summaries"));
 		state = statesOf(h);
 		if (messagesOf(h, "SKIP_RESULT").length === 0) break;
-		assertSkips(h, "source_limit_reached", RETRY, ["daily_summaries"]);
+		assertSkips(h, "garmin_browser_history_deferred", RETRY, [
+			"daily_summaries",
+		]);
 	}
 	assert.ok(runs > 1 && runs < 150, `looped ${runs + 1} runs`);
 	// The old record ships exactly once, however many runs the walk took.
@@ -4154,7 +4171,7 @@ test("collect: history walks past an 18-month gap to older records, and ends exa
 		windows.push(...pathsOf(fake, "sleep"));
 		state = statesOf(h);
 		if (messagesOf(h, "SKIP_RESULT").length === 0) break;
-		assertSkips(h, "source_limit_reached", RETRY, ["sleep"]);
+		assertSkips(h, "garmin_browser_history_deferred", RETRY, ["sleep"]);
 	}
 	assert.ok(runs > 1 && runs < 20, `looped ${runs + 1} runs`);
 	assert.equal(shipped.filter((id) => id === older).length, 1);
@@ -4473,7 +4490,7 @@ test("collect: a range dropped on a 403 leaves the run's one reload for the days
 		),
 	);
 	assert.deepEqual(fake.visits, [APP_URL]);
-	assertSkips(h, "source_limit_reached", RETRY, ["daily_summaries"]);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, ["daily_summaries"]);
 	assert.deepEqual(statesOf(h), { daily_summaries: FIRST_DAY });
 });
 
@@ -4751,7 +4768,7 @@ test("collect: a rate-limited range is dropped at once, without waiting its Retr
 	);
 	assert.equal(rangesOf(fake).length, 1);
 	assert.ok(!sleepsOf(fake).includes("sleep 30000"), "no Retry-After wait");
-	assertSkips(h, "source_limit_reached", RETRY, ["daily_summaries"]);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, ["daily_summaries"]);
 	assert.equal(new Set(pathsOf(fake, "daily_summaries")).size, 90);
 });
 
@@ -4932,7 +4949,7 @@ test("collect: a check read that fails keeps the check reads already made", asyn
 			1,
 		),
 	);
-	assertSkips(h, "source_limit_reached", RETRY, ["daily_summaries"]);
+	assertSkips(h, "garmin_browser_history_deferred", RETRY, ["daily_summaries"]);
 	// Four ranges, then the walk: every day once, the failed check's day twice.
 	assert.equal(rangesOf(fake).length, 4);
 	assert.equal(pathsOf(fake, "daily_summaries").length, 91);
