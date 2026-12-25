@@ -31,6 +31,7 @@ function fixtureGraphql(chats: Chat[], step: Step): InstinctGraphql {
 	let failed = false;
 	return async (query, vars = {}) => {
 		const op = /query Pdpp(\w+)/.exec(query)?.[1];
+		if (op === "InstinctSession") return { status: 200, json: { data: { authSession: { user: { id: "invented-user" } } } } };
 		if (op === "InstinctChats") return { status: 200, json: {
 			data: { chats: { cursor: null, chats: chats.map((c) => ({ id: c.id, title: `invented-${c.id}`, status: "active", source: "fixture" })) } },
 		} };

@@ -106,6 +106,13 @@ export interface ChatCheckpoint {
 	readonly covered_since: number | null;
 	readonly newest_created_at: number | null;
 	readonly newest_ids: readonly string[];
+	/** Instinct refused the place before this one: a second time is a gap. */
+	readonly refused?: true | undefined;
+	/**
+	 * Instinct's cursor for the events older than `covered_since`, when a run
+	 * stopped at its own limit before it had read them.
+	 */
+	readonly resume?: string | undefined;
 }
 
 /**
