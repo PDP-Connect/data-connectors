@@ -2848,11 +2848,17 @@ export async function recoverServedAccountTransactionGaps(
  * mirrors chase: the accounts cursor commit is gated on this stream's detail
  * coverage being honestly accounted for (hydrated or a same-run DETAIL_GAP),
  * never silently advanced past an unreached account.
+ *
+ * Without `accounts` in the sync there is no such cursor, and DataConnect ends a
+ * sync that names a stream it did not ask for. The counts then stand under
+ * `transactions` itself. They name no required keys: each account has its own
+ * position, so an account that failed must not hold back the others.
  */
 export async function emitTransactionsDetailCoverage(
 	deps: EmitDeps,
 	outcomes: readonly AccountTransactionOutcome[],
 	enumerationComplete: boolean,
+	wantsAccounts = true,
 ): Promise<void> {
 	// A partial sweep's `outcomes` (whatever accounts were reached before a
 	// session death) is never the true denominator, even when non-empty — so
@@ -2864,14 +2870,24 @@ export async function emitTransactionsDetailCoverage(
 	) {
 		return;
 	}
-	await deps.emit(
-		buildKnownDetailCoverage({
-			stream: "transactions",
-			stateStream: "accounts",
-			outcomes,
-			keyOf: (outcome) => outcome.accountId,
-		}),
-	);
+	const coverage = buildKnownDetailCoverage({
+		stream: "transactions",
+		stateStream: "accounts",
+		outcomes,
+		keyOf: (outcome) => outcome.accountId,
+	});
+	if (wantsAccounts) {
+		await deps.emit(coverage);
+		return;
+	}
+	await emitDetailCoverage(deps, {
+		stream: "transactions",
+		stateStream: "transactions",
+		requiredKeys: [],
+		hydratedKeys: [],
+		considered: outcomes.length,
+		covered: coverage.hydrated_keys.length,
+	});
 }
 
 export interface PendingExportWindow {
@@ -3187,6 +3203,7 @@ export async function runTransactionsStream(
 		deps,
 		outcomes,
 		!streamState.sessionDeadMidRun,
+		requested.has("accounts"),
 	);
 	return transactionsCursor;
 }
