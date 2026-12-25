@@ -867,6 +867,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "one import folder at a time, so a failed assertion names its case.",
 		},
 		{
+			path: "connectors/apple_health/index.test.ts",
+			line: 3976,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "each import is stored over the one before it.",
+		},
+		{
 			path: "connectors/apple_health/index.ts",
 			line: 478,
 			column: 4,

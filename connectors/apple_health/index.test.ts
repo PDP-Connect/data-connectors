@@ -3953,3 +3953,30 @@ test("an import that read nothing sends a notice for every list, so a full read 
 		assert.deepEqual(messagesOf(await run(dir), "SKIP_RESULT"), []);
 	});
 });
+
+test("nothing disappears when a cut-off export is imported between two full ones", async () => {
+	const stored = new Map<string, Set<string>>();
+	const total = () => [...stored.values()].reduce((n, ids) => n + ids.size, 0);
+	/** An app that replaces, on a full read, every list without a notice. */
+	const importAll = async (xml: string) => {
+		await withImportDir({ "export.xml": xml }, async (dir) => {
+			const result = await run(dir);
+			const noticed = messagesOf(result, "SKIP_RESULT").map((m) => m.stream);
+			for (const stream of DATA_STREAMS) {
+				const ids = noticed.includes(stream) ? stored.get(stream) : undefined;
+				stored.set(stream, new Set([...(ids ?? []), ...idsOf(result, stream)]));
+			}
+		});
+	};
+	await importAll(EXPORT_XML);
+	const full = new Map([...stored].map(([stream, ids]) => [stream, [...ids]]));
+	const count = total();
+	assert.ok(count > 0);
+	for (const xml of [TRUNCATED_XML, EXPORT_XML]) {
+		await importAll(xml);
+		for (const [stream, ids] of full) {
+			for (const id of ids) assert.ok(stored.get(stream)?.has(id), stream);
+		}
+	}
+	assert.equal(total(), count, "the last full export is stored as before");
+});

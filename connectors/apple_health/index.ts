@@ -1208,8 +1208,8 @@ runConnector({
 			reason,
 			status: "empty",
 		});
-		// An import that read nothing sends a notice for every requested list, not
-		// only for the first: an app that replaces a list on a full read keeps the
+		// An import that read nothing, or only the part of an export before a cut,
+		// sends a notice for every requested list, not only for the first: an app that replaces a list on a full read keeps the
 		// stored rows of a list with a notice. No position is lost by it, since
 		// this connector saves none. The receipts get no notice of their own.
 		const skipEveryList = async (
@@ -1353,6 +1353,12 @@ runConnector({
 		});
 
 		await reportGapSummary(gaps, truncated, progress);
+		if (truncated) {
+			await skipEveryList(
+				"collection_interrupted",
+				"Your Apple Health export ended earlier than expected, so only the part before the cut was read. Export again from the Health app and upload the new file.",
+			);
+		}
 		const newerTooLarge = resolved.newerTooLarge !== undefined;
 		await emitReceipts(
 			(lane) => outcomeOf(lane, truncated, newerTooLarge, passedOver > 0),
