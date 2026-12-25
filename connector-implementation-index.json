@@ -13912,7 +13912,8 @@
 					},
 					"public_listing": {
 						"tier": "development"
-					}
+					},
+					"handles_moved_start_date": true
 				},
 				"external_docs": [
 					{
