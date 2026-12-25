@@ -6,7 +6,20 @@
 // walker and subscription fetcher live in index.ts.
 
 import { createHash } from "node:crypto";
-import type { IcsAttendee, IcsEvent, IcsEventOut, IcsLine } from "./types.ts";
+import {
+	describedZone,
+	type Observance,
+	parseUtcOffset,
+	platformZone,
+	type Zone,
+} from "./timezones.ts";
+import type {
+	IcsAttendee,
+	IcsEvent,
+	IcsEventOut,
+	IcsLine,
+	IcsTime,
+} from "./types.ts";
 
 // ─── Constants ──────────────────────────────────────────────────────────
 
@@ -25,8 +38,15 @@ const ICAL_TEXT_ESCAPE_RE = /\\([nN,;\\])/g;
 export const ICS_EXT_RE = /\.ics$/i;
 export const RETRYABLE_FETCH_RE = /ECONN|fetch failed/i;
 export const ICAL_LINE_SPLIT_RE = /\r?\n/;
+const WEBCAL_RE = /^webcals?:/i;
 const ICAL_BEGIN_CALENDAR_RE = /^BEGIN:VCALENDAR$/i;
 const ICAL_END_CALENDAR_RE = /^END:VCALENDAR$/i;
+const ICAL_TITLE_RE = /^X-WR-CALNAME[;:]/i;
+const ICAL_BEGIN_RE = /^BEGIN:/i;
+const ICAL_END_RE = /^END:/i;
+const ICAL_DURATION_RE =
+	/^\+?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/;
+const HAS_OFFSET_RE = /(?:Z|[+-]\d{2}:\d{2})$/;
 
 // ─── Low-level helpers ─────────────────────────────────────────────────
 
@@ -35,6 +55,12 @@ export function hashId(s: string): string {
 		.update(s)
 		.digest("hex")
 		.slice(0, RECORD_ID_HASH_LENGTH);
+}
+
+/** Calendar apps write subscription addresses as `webcal://`, which means
+ *  "subscribe to this https address". */
+export function subscriptionAddress(url: string): string {
+	return url.replace(WEBCAL_RE, "https:");
 }
 
 /** RFC 5545 line folding: continuation lines start with space/tab. */
@@ -132,6 +158,65 @@ export function parseIcsLine(raw: string): IcsLine | null {
 	};
 }
 
+// ─── Local times → instants ────────────────────────────────────────────
+
+function wallMs(value: string): number {
+	return Date.parse(`${value}Z`);
+}
+
+function isoSeconds(ms: number): string {
+	return `${new Date(ms).toISOString().slice(0, 19)}Z`;
+}
+
+/** True for a local time: which instant it is depends on a zone. */
+export function isLocalTime(value: string): boolean {
+	return !HAS_OFFSET_RE.test(value);
+}
+
+/**
+ * The instant of a parsed time. A time without a zone, or with a zone that
+ * neither the platform nor the calendar describes, stays a local time.
+ */
+function toInstant(
+	value: string,
+	tzid: string | null | undefined,
+	zones: ReadonlyMap<string, Zone>,
+): string {
+	if (!(tzid && isLocalTime(value))) return value;
+	const wall = wallMs(value);
+	const offset = (platformZone(tzid) ?? zones.get(tzid))?.(wall) ?? null;
+	return offset === null ? value : isoSeconds(wall - offset);
+}
+
+/** The end of an event that gives a DURATION instead of a DTEND. Weeks and
+ *  days move the calendar date; hours, minutes and seconds are exact time. */
+function endFromDuration(
+	event: IcsEvent & { start: string },
+	zones: ReadonlyMap<string, Zone>,
+): string | null {
+	const match = ICAL_DURATION_RE.exec(event.duration ?? "");
+	if (!match) return null;
+	const [weeks, days, hours, minutes, seconds] = match
+		.slice(1)
+		.map((part) => Number(part ?? 0)) as [
+		number,
+		number,
+		number,
+		number,
+		number,
+	];
+	const local = isLocalTime(event.start);
+	const written = local ? wallMs(event.start) : Date.parse(event.start);
+	const dayMoved = isoSeconds(written + (weeks * 7 + days) * 86_400_000);
+	const base = local
+		? toInstant(dayMoved.slice(0, -1), event.start_tzid, zones)
+		: dayMoved;
+	const exact = ((hours * 60 + minutes) * 60 + seconds) * 1000;
+	return isLocalTime(base)
+		? isoSeconds(wallMs(base) + exact).slice(0, -1)
+		: isoSeconds(Date.parse(base) + exact);
+}
+
 // ─── Property → event mutations ────────────────────────────────────────
 
 function applyOrganizer(event: IcsEvent, value: string): void {
@@ -158,6 +243,24 @@ function applyAttendee(
 	event.attendees.push(attendee);
 }
 
+function tzidOf(line: IcsLine): string | null {
+	return line.isDateOnly || ICAL_DATETIME_UTC_RE.test(line.value)
+		? null
+		: line.params.TZID || null;
+}
+
+/** EXDATE and RDATE list several times in one line. An RDATE can be a period
+ *  (`start/end`); its start is the date of the occurrence. */
+function parseIcsTimes(line: IcsLine): IcsTime[] {
+	return line.value.split(",").flatMap((raw) => {
+		const written = raw.trim().split("/")[0];
+		const value = parseIcsDate(written, line.isDateOnly);
+		return value === null
+			? []
+			: [{ value, tzid: tzidOf({ ...line, value: written ?? "" }) }];
+	});
+}
+
 /**
  * Apply a single property line to the in-flight event. Keeping this as a
  * plain switch (one branch per property) keeps each branch cheap and
@@ -179,18 +282,30 @@ export function applyIcsProperty(event: IcsEvent, line: IcsLine): void {
 			return;
 		case "DTSTART":
 			event.start = parseIcsDate(line.value, line.isDateOnly);
-			event.start_tzid =
-				line.isDateOnly || ICAL_DATETIME_UTC_RE.test(line.value)
-					? null
-					: line.params.TZID || null;
+			event.start_tzid = tzidOf(line);
 			event.all_day = line.isDateOnly;
 			return;
 		case "DTEND":
 			event.end = parseIcsDate(line.value, line.isDateOnly);
-			event.end_tzid =
-				line.isDateOnly || ICAL_DATETIME_UTC_RE.test(line.value)
-					? null
-					: line.params.TZID || null;
+			event.end_tzid = tzidOf(line);
+			return;
+		case "DURATION":
+			event.duration = line.value;
+			return;
+		case "RECURRENCE-ID":
+			event.recurrence = parseIcsTimes(line)[0] ?? null;
+			return;
+		case "EXDATE":
+			event.excluded_dates = [
+				...(event.excluded_dates ?? []),
+				...parseIcsTimes(line),
+			];
+			return;
+		case "RDATE":
+			event.added_dates = [
+				...(event.added_dates ?? []),
+				...parseIcsTimes(line),
+			];
 			return;
 		case "ORGANIZER":
 			applyOrganizer(event, line.value);
@@ -203,6 +318,13 @@ export function applyIcsProperty(event: IcsEvent, line: IcsLine): void {
 			return;
 		case "RRULE":
 			event.rrule = line.value;
+			return;
+		case "SEQUENCE":
+			if (/^\d+$/.test(line.value)) event.sequence = Number(line.value);
+			return;
+		case "LAST-MODIFIED":
+			if (ICAL_DATETIME_UTC_RE.test(line.value))
+				event.last_modified = line.value;
 			return;
 		default:
 			return;
@@ -221,14 +343,74 @@ export function parseIcs(source: string, calendarName: string): IcsEvent[] {
 	return parseIcsWithStatus(source, calendarName).events;
 }
 
+export interface ParsedCalendar {
+	events: IcsEvent[];
+	incomplete: boolean;
+	/** The calendar's own name (X-WR-CALNAME), when it gives one. */
+	title: string | null;
+	/** Zones that the calendar describes, by TZID. */
+	zones: ReadonlyMap<string, Zone>;
+}
+
+/** Collects the VTIMEZONE blocks of a calendar. */
+function zoneCollector(): {
+	line: (trimmed: string) => void;
+	zones: ReadonlyMap<string, Zone>;
+} {
+	const zones = new Map<string, Zone>();
+	let tzid: string | null = null;
+	let observances: Observance[] = [];
+	const property = (line: IcsLine): void => {
+		const observance = observances.at(-1);
+		if (line.name === "TZID") tzid = line.value;
+		else if (!observance) return;
+		else if (line.name === "TZOFFSETFROM")
+			observance.from = parseUtcOffset(line.value);
+		else if (line.name === "TZOFFSETTO")
+			observance.to = parseUtcOffset(line.value);
+		else if (line.name === "RRULE") observance.rrule = line.value;
+		else if (line.name === "DTSTART")
+			observance.starts.unshift(
+				...parseIcsTimes(line).map(({ value }) => wallMs(value)),
+			);
+		else if (line.name === "RDATE")
+			observance.starts.push(
+				...parseIcsTimes(line).map(({ value }) => wallMs(value)),
+			);
+	};
+	return {
+		zones,
+		line(trimmed) {
+			if (trimmed === "BEGIN:VTIMEZONE") {
+				tzid = null;
+				observances = [];
+			} else if (trimmed === "END:VTIMEZONE") {
+				const zone = describedZone(observances);
+				if (tzid && zone) zones.set(tzid, zone);
+			} else if (ICAL_BEGIN_RE.test(trimmed)) {
+				observances.push({ from: null, rrule: null, starts: [], to: null });
+			} else {
+				const parsed = parseIcsLine(trimmed);
+				if (parsed) property(parsed);
+			}
+		},
+	};
+}
+
 export function parseIcsWithStatus(
 	source: string,
 	calendarName: string,
-): { events: IcsEvent[]; incomplete: boolean } {
+): ParsedCalendar {
 	const unfolded = unfoldIcal(source);
 	const lines = unfolded.split(ICAL_LINE_SPLIT_RE);
 	const events: IcsEvent[] = [];
+	const timezones = zoneCollector();
 	let cur: IcsEvent | null = null;
+	// Blocks inside the event, such as a reminder (VALARM). They repeat the
+	// event's property names, but describe something else.
+	let nested = 0;
+	let inTimezone = false;
+	let title: string | null = null;
 	let incomplete = false;
 	let sawCalendar = false;
 	let calendarOpen = false;
@@ -250,10 +432,12 @@ export function parseIcsWithStatus(
 		if (trimmed === "BEGIN:VEVENT") {
 			if (!calendarOpen || cur) incomplete = true;
 			cur = { calendar_name: calendarName, attendees: [] };
+			nested = 0;
 			continue;
 		}
 		if (trimmed === "END:VEVENT") {
 			if (cur) {
+				if (nested > 0) incomplete = true;
 				events.push(cur);
 			} else {
 				incomplete = true;
@@ -262,16 +446,32 @@ export function parseIcsWithStatus(
 			continue;
 		}
 		if (!cur) {
+			if (trimmed === "BEGIN:VTIMEZONE") inTimezone = true;
+			if (inTimezone) timezones.line(trimmed);
+			if (trimmed === "END:VTIMEZONE") inTimezone = false;
+			if (!inTimezone && ICAL_TITLE_RE.test(trimmed)) {
+				title = parseIcsLine(trimmed)?.value || null;
+			}
+			continue;
+		}
+		if (ICAL_BEGIN_RE.test(trimmed)) {
+			nested += 1;
+			continue;
+		}
+		if (ICAL_END_RE.test(trimmed)) {
+			nested = Math.max(0, nested - 1);
 			continue;
 		}
 		const parsed = parseIcsLine(trimmed);
-		if (parsed) {
-			applyIcsProperty(cur, parsed);
-		}
+		if (!parsed) continue;
+		if (parsed.name === "UID") cur.last_uid = parsed.value;
+		if (nested === 0) applyIcsProperty(cur, parsed);
 	}
 	return {
 		events,
 		incomplete: incomplete || !sawCalendar || calendarOpen || cur !== null,
+		title,
+		zones: timezones.zones,
 	};
 }
 
@@ -279,32 +479,54 @@ export function parseIcsWithStatus(
 
 /**
  * Build an emittable `events`-stream record from a parsed IcsEvent.
- * Returns null when UID or start is missing; the collector reports the
+ * Returns null when UID or start is missing, or when the event replaces an
+ * occurrence of a series that cannot be read; the collector reports the
  * incomplete input instead of certifying the rest as a complete scan.
+ *
+ * The id uses the start as written, so an event keeps its id when only its
+ * zone changes. A changed occurrence adds the date it replaces: at an
+ * unchanged time it would otherwise share the id of its series.
  */
 export function buildEventRecord(
 	event: IcsEvent,
 	calendarName: string,
+	zones: ReadonlyMap<string, Zone> = new Map(),
 ): IcsEventOut | null {
-	if (!(event.uid && event.start)) {
+	const { uid, start, recurrence } = event;
+	if (!(uid && start) || recurrence === null) {
 		return null;
 	}
+	const instant = ({ value, tzid }: IcsTime): string =>
+		toInstant(value, tzid, zones);
+	const recurrenceId = recurrence ? instant(recurrence) : null;
+	const end = event.end
+		? toInstant(event.end, event.end_tzid, zones)
+		: endFromDuration({ ...event, start }, zones);
 	return {
-		id: hashId(`${calendarName}|${event.uid}|${event.start}`),
+		id: hashId(
+			[calendarName, uid, start, ...(recurrenceId ? [recurrenceId] : [])].join(
+				"|",
+			),
+		),
 		calendar_name: calendarName,
 		summary: event.summary ?? null,
 		description: event.description ?? null,
 		location: event.location ?? null,
-		start: event.start,
+		start: toInstant(start, event.start_tzid, zones),
 		start_tzid: event.start_tzid ?? null,
-		end: event.end ?? null,
-		end_tzid: event.end_tzid ?? null,
+		end,
+		end_tzid:
+			event.end_tzid ??
+			(end && event.duration ? (event.start_tzid ?? null) : null),
 		all_day: !!event.all_day,
 		organizer_email: event.organizer_email ?? null,
 		attendees: event.attendees,
 		status: event.status ?? null,
 		rrule: event.rrule ?? null,
-		uid: event.uid,
+		recurrence_id: recurrenceId,
+		excluded_dates: (event.excluded_dates ?? []).map(instant),
+		added_dates: (event.added_dates ?? []).map(instant),
+		uid,
 	};
 }
 

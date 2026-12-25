@@ -44,7 +44,7 @@
 			"description": "Calendar events from .ics files.",
 			"display": {
 				"label": "Your calendar events",
-				"detail": "Event title, start/end time, location, attendees, organizer, description."
+				"detail": "Event title, start/end time, location, attendees, organizer, description. An event that you delete from your calendar stays in this copy, because a calendar file or feed may list only a part of the calendar."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -70,6 +70,7 @@
 					"start": {
 						"type": "string",
 						"format": "date-time",
+						"description": "Start as an instant in UTC. A local time without an offset when the calendar gives no time zone, or one that nothing describes.",
 						"x_pdpp_role": "event-time"
 					},
 					"start_tzid": {
@@ -95,6 +96,20 @@
 					},
 					"rrule": {
 						"type": ["string", "null"]
+					},
+					"recurrence_id": {
+						"type": ["string", "null"],
+						"description": "On a changed occurrence of a repeating event: the start that the occurrence had before the change. The repeating event has the same uid."
+					},
+					"excluded_dates": {
+						"type": "array",
+						"items": { "type": "string" },
+						"description": "Starts of the occurrences that were removed from a repeating event."
+					},
+					"added_dates": {
+						"type": "array",
+						"items": { "type": "string" },
+						"description": "Starts of extra occurrences that the repeat rule does not give."
 					},
 					"uid": {
 						"type": "string"
@@ -132,7 +147,6 @@
 		"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
 		"ics_fetch_failed": "We couldn't download the calendar feed",
 		"no_calendar_sources": "No calendars are configured to import from",
-		"source_incomplete": "Some calendar files could not be read; check access and sync again",
-		"invalid_record": "We skipped calendar events without a usable start time or UID"
+		"source_incomplete": "Some calendar files could not be read; check access and sync again"
 	}
 }
