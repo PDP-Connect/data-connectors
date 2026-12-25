@@ -233,9 +233,19 @@ test("twitter_archive end-to-end: streams readable rows without checkpointing in
 			["direct_messages", "archive_unreadable_rows"],
 		],
 	);
-	assert.equal(
-		result.messages.some((m) => m.type === "STATE"),
-		false,
+	// Readable rows are checkpointed by id; the unreadable ones are not in
+	// the saved ids, so a repaired export can still import them.
+	const states = result.messages.filter((m) => m.type === "STATE");
+	assert.deepEqual(
+		states.map((m) => m.stream),
+		["tweets", "direct_messages"],
+	);
+	assert.ok(
+		states.every(
+			(m) =>
+				m.type === "STATE" &&
+				Array.isArray((m.cursor as { seen_ids?: unknown }).seen_ids),
+		),
 	);
 });
 
@@ -272,7 +282,9 @@ for (const unreadable of [
 					},
 				])};\n`,
 			);
-		const prior = { last_created_at: "2026-05-01T00:00:00.000Z" };
+		let stored: Record<string, unknown> = {
+			last_created_at: "2026-05-01T00:00:00.000Z",
+		};
 		const run = () =>
 			runConnectorProtocolSubprocess({
 				cwd: PACKAGE_ROOT,
@@ -281,7 +293,7 @@ for (const unreadable of [
 				start: {
 					type: "START",
 					scope: { streams: [{ name: "direct_messages" }] },
-					state: { direct_messages: prior },
+					state: { direct_messages: stored },
 				},
 			});
 		if (unreadable !== "intact export") {
@@ -291,11 +303,16 @@ for (const unreadable of [
 				recordsFor(partial.messages, "direct_messages").map((row) => row.id),
 				[last.id],
 			);
-			assert.ok(
-				!partial.messages.some(
-					(m) => m.type === "STATE" && m.stream === "direct_messages",
-				),
+			// The readable row is checkpointed by id; the unreadable one is not.
+			const partialState = partial.messages.find(
+				(m) => m.type === "STATE" && m.stream === "direct_messages",
 			);
+			assert.ok(partialState?.type === "STATE");
+			assert.deepEqual(partialState.cursor, {
+				last_created_at: last.createdAt,
+				seen_ids: [last.id],
+			});
+			stored = partialState.cursor as Record<string, unknown>;
 			const skips = partial.messages.filter(
 				(m) => m.type === "SKIP_RESULT" && m.stream === "direct_messages",
 			);
@@ -307,19 +324,25 @@ for (const unreadable of [
 			assert.equal(skip.recovery_hint.retryable, true);
 		}
 
-		// The owner replaces the export; the stored cursor is still the prior one.
+		// The owner replaces the export. After a partial run only the repaired
+		// (older) row is new; an untouched legacy cursor re-reads both once.
 		write(first);
 		const repaired = await run();
 		assert.deepEqual(
 			recordsFor(repaired.messages, "direct_messages").map((row) => row.id),
-			[first.id, last.id],
+			unreadable === "intact export" ? [first.id, last.id] : [first.id],
 		);
 		assert.ok(!repaired.messages.some((m) => m.type === "SKIP_RESULT"));
 		const checkpoint = repaired.messages.find(
 			(m) => m.type === "STATE" && m.stream === "direct_messages",
 		);
 		assert.ok(checkpoint?.type === "STATE");
-		assert.deepEqual(checkpoint.cursor, { last_created_at: last.createdAt });
+		assert.deepEqual(
+			checkpoint.cursor,
+			unreadable === "intact export"
+				? { last_created_at: last.createdAt, seen_ids: [first.id, last.id] }
+				: { last_created_at: last.createdAt, seen_ids: [last.id, first.id] },
+		);
 		assert.ok(
 			repaired.messages.indexOf(checkpoint) >
 				repaired.messages.findLastIndex((m) => m.type === "RECORD"),
@@ -550,8 +573,8 @@ test("runTweetsStream reports a tweet with an unparseable created_at as skipped"
 			(m) => m.type === "STATE" && m.stream === "tweets",
 		);
 		assert.ok(
-			skip >= 0 && state === -1,
-			"one unreadable tweet must be reported without STATE",
+			skip >= 0 && state > skip,
+			"one unreadable tweet is reported, then the readable ones are checkpointed",
 		);
 		events.length = recorded.length = 0;
 		write([good]);
@@ -595,7 +618,7 @@ test("runTweetsStream reports a tweet with an unparseable created_at as skipped"
 		const dmState = events.findIndex(
 			(m) => m.type === "STATE" && m.stream === "direct_messages",
 		);
-		assert.ok(dmSkip >= 0 && dmState === -1);
+		assert.ok(dmSkip >= 0 && dmState > dmSkip);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

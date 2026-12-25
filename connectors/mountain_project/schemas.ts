@@ -20,19 +20,22 @@ const ROUTE_URL_RE =
 const PROFILE_URL_RE =
 	/^https:\/\/www\.mountainproject\.com\/user\/\d{1,12}\/[^\s/?#]+$/;
 
+// No length caps on provider text or lists: no platform or standard limit
+// forces one, and a capped record would fail validation and be lost.
+// The only maximum kept is the platform's own 0-5 star scale below.
 const stars = z.number().min(0).max(5).nullable();
 
 const routeFields = {
 	route_id: z.string().regex(ROUTE_ID_RE),
-	route_name: pdppSafeText.min(1).max(500),
+	route_name: pdppSafeText.min(1),
 	route_url: z.string().regex(ROUTE_URL_RE),
-	rating: pdppSafeText.max(200).nullable(),
+	rating: pdppSafeText.nullable(),
 	rating_code: z.number().int().nonnegative().nullable(),
-	location: z.array(pdppSafeText.min(1).max(500)).max(50),
+	location: z.array(pdppSafeText.min(1)),
 	avg_stars: stars,
 	your_stars: stars,
-	route_type: z.array(pdppSafeText.min(1).max(100)).max(20),
-	your_rating: pdppSafeText.max(200).nullable(),
+	route_type: z.array(pdppSafeText.min(1)),
+	your_rating: pdppSafeText.nullable(),
 	length_ft: z.number().int().nonnegative().nullable(),
 };
 
@@ -42,9 +45,9 @@ export const tickSchema = z
 		date: z.string().regex(DATE_RE),
 		...routeFields,
 		pitches: z.number().int().nonnegative().nullable(),
-		style: pdppSafeText.max(100).nullable(),
-		lead_style: pdppSafeText.max(100).nullable(),
-		notes: pdppSafeText.max(100_000).nullable(),
+		style: pdppSafeText.nullable(),
+		lead_style: pdppSafeText.nullable(),
+		notes: pdppSafeText.nullable(),
 	})
 	.strict();
 
@@ -62,10 +65,10 @@ export const savedRouteSchema = z
 export const profileSchema = z
 	.object({
 		id: z.string().regex(USER_ID_RE),
-		display_name: pdppSafeText.min(1).max(500),
+		display_name: pdppSafeText.min(1),
 		profile_url: z.string().regex(PROFILE_URL_RE),
 		avatar_url: z.string().url().startsWith("https://").nullable(),
-		location: pdppSafeText.max(500).nullable(),
+		location: pdppSafeText.nullable(),
 		member_since: z.string().regex(DATE_RE).nullable(),
 		tick_count: z.number().int().nonnegative().nullable(),
 		todo_count: z.number().int().nonnegative().nullable(),

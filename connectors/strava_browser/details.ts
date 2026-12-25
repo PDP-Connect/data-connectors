@@ -15,9 +15,10 @@ const finiteNumber = (value: unknown): number | null =>
  * text is read or retained.
  */
 export function parseActivityCalories(html: string): number | null {
-	const label = /<div\b[^>]*class=['"]spans5['"][^>]*>\s*Calories\s*<\/div>\s*<div\b[^>]*class=['"]spans3['"][^>]*>([\s\S]*?)<\/div>/i.exec(
-		html,
-	);
+	const label =
+		/<div\b[^>]*class=['"]spans5['"][^>]*>\s*Calories\s*<\/div>\s*<div\b[^>]*class=['"]spans3['"][^>]*>([\s\S]*?)<\/div>/i.exec(
+			html,
+		);
 	if (!label) return null;
 	const strong = /<strong\b[^>]*>([^<]*)<\/strong>/i.exec(label[1] ?? "");
 	const text = strong?.[1]?.replaceAll(",", "").trim();
