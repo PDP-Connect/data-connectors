@@ -238,7 +238,7 @@ function readBlockScalar(
 	let i = startIdx;
 	while (i < lines.length) {
 		const next = lines[i] ?? "";
-		if (CLAUDE_FM_INDENT_RE.test(next) || next === "") {
+		if (CLAUDE_FM_INDENT_RE.test(next) || next.trim() === "") {
 			collected.push(next.replace(CLAUDE_FM_LEADING_WS_RE, ""));
 			i += 1;
 		} else {
