@@ -56,6 +56,7 @@ import {
 	isUsablePhotoTime,
 	locationTimestampMs,
 	matchSidecarFilename,
+	PHOTO_EXTENSIONS_RE,
 	photoEventTimeMs,
 	readJsonIf,
 	searchQuery,
@@ -72,9 +73,6 @@ import type {
 	WatchHistoryEntry,
 } from "./types.ts";
 
-// Module-scoped regex (Biome useTopLevelRegex).
-const PHOTO_EXTENSIONS_RE =
-	/\.(jpg|jpeg|png|gif|bmp|webp|heic|heif|avif|tif|tiff|dng|mp4|mov|mts|m4v|3gp|3g2|wmv|avi|mkv|flv|webm|mpg|mpeg)$/i;
 // Types the shared media table doesn't name.
 const EXTRA_MEDIA_TYPES: Record<string, string> = {
 	avif: "image/avif",
@@ -84,6 +82,7 @@ const EXTRA_MEDIA_TYPES: Record<string, string> = {
 	tif: "image/tiff",
 	tiff: "image/tiff",
 };
+// Module-scoped regex (Biome useTopLevelRegex).
 const FILE_TYPE_RE = /\.([a-z0-9]{1,5})$/i;
 const SIDECAR_JSON_SUFFIX_RE = /\.json$/i;
 
@@ -709,6 +708,7 @@ async function emitPhotos(
 	mediaEntries: DiscoveredPhotoFile[],
 	sidecarsByDir: Map<string, FolderSidecars>,
 	savedLatest: string | undefined,
+	storedWithDetails: Set<string>,
 ): Promise<{
 	latest: string | undefined;
 	processedItems: number;
@@ -759,10 +759,20 @@ async function emitPhotos(
 		} else if (idsWithDetails.has(record.id)) {
 			continue;
 		}
-		if (result.detailsDamaged) damagedDetails += 1;
 		if (retryableUpload) retryableUploads += 1;
 		if (ownerActionUpload) ownerActionUploads += 1;
 		if (sizeRefused) sizeRefusedIds.push(record.id);
+		// A record is replaced whole, so this copy would take away the details an
+		// earlier import stored. Its file has been uploaded, or counted above.
+		if (!result.hasDetails && storedWithDetails.has(record.id)) continue;
+		if (result.detailsDamaged) damagedDetails += 1;
+		// A record outside the person's selection is not stored.
+		if (
+			result.hasDetails &&
+			ctx.isRecordSelected?.(stream, { ...record }) !== false
+		) {
+			storedWithDetails.add(record.id);
+		}
 		await emitRecord(stream, { ...record });
 
 		if (processedItems % 10_000 === 0) {
@@ -906,6 +916,7 @@ async function collectPhotos(
 	);
 	diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
+	const storedWithDetails = new Set(streamState?.ids_with_details);
 	const {
 		latest,
 		missingTimeCount,
@@ -914,7 +925,13 @@ async function collectPhotos(
 		sizeRefusedIds,
 		unreadableFiles,
 		damagedDetails,
-	} = await emitPhotos(ctx, mediaEntries, sidecarsByDir, savedLatest);
+	} = await emitPhotos(
+		ctx,
+		mediaEntries,
+		sidecarsByDir,
+		savedLatest,
+		storedWithDetails,
+	);
 	if (unsupportedCount > 0) {
 		const types = Object.entries(unsupportedTypes)
 			.sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
@@ -1025,6 +1042,9 @@ async function collectPhotos(
 			stream,
 			cursor: {
 				last_timestamp: latest,
+				...(storedWithDetails.size > 0
+					? { ids_with_details: [...storedWithDetails].sort() }
+					: {}),
 				...(pendingPhotoIds.length > 0
 					? { pending_photo_ids: pendingPhotoIds }
 					: {}),

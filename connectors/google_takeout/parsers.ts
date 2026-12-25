@@ -271,16 +271,24 @@ export function buildPhotoRecord(
 // `X(1).jpg` has its number at the end: `X.jpg(1).json`,
 // `X.jpg.supplemental-metadata(1).json`. An edited copy (`X-edited.jpg`, the
 // word is in the account's language) and the video half of a live photo have
-// no sidecar of their own and belong to the original's. A photo uploaded
-// without a file type has `X.json`. Photos whose names start with the same 46
-// characters get sidecars that differ only in a number, which then says
-// nothing about the photo: only the `title` inside, the photo's full name,
-// tells them apart. The photo's own name on disk can be cut too, at 51.
+// no sidecar of their own and belong to the original's, whatever its file
+// type. Any other photo needs a sidecar of its own type: `X.PNG` and `X.JPG`
+// are two photos. A photo uploaded without a file type has `X.json`. Photos
+// whose names start with the same 46 characters get sidecars that differ only
+// in a number, which then says nothing about the photo: only the `title`
+// inside, the photo's full name, tells them apart. The photo's own name on
+// disk can be cut too, at 51.
 const SIDECAR_JSON_RE = /\.json$/i;
 const COPY_NUMBER_RE = /\((\d+)\)$/;
 const EDITED_COPY_RE = /-\p{L}[\p{L}\p{M} ]*(?=(?:\(\d+\))?$)/u;
 const FILE_TYPE_RE = /\.[^.]*$/;
 const MEDIA_TYPE_RE = /\.[a-z0-9]{1,5}$/i;
+const VIDEO_TYPES = "mp4|mov|mts|m4v|3gp|3g2|wmv|avi|mkv|flv|webm|mpg|mpeg";
+const VIDEO_TYPE_RE = new RegExp(`\\.(${VIDEO_TYPES})$`, "i");
+export const PHOTO_EXTENSIONS_RE = new RegExp(
+	`\\.(jpg|jpeg|png|gif|bmp|webp|heic|heif|avif|tif|tiff|dng|${VIDEO_TYPES})$`,
+	"i",
+);
 const SUPPLEMENTAL_SUFFIX = "supplemental-metadata";
 const SIDECAR_NAME_LIMIT = 46;
 const MEDIA_NAME_LIMIT = 51;
@@ -331,11 +339,15 @@ function comparableName(name: string): string {
 	return name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}]/gu, "_");
 }
 
+/** Whether the photo a sidecar names, by its file name or title, can be of this file type. */
+type AllowsType = (sidecarPhotoName: string) => boolean;
+
 /** Among the sidecars with a cut name, the one whose title is this photo's name. */
 function matchByTitle(
 	photo: { copy: string; stem: string; type: string },
 	sidecars: readonly Sidecar[],
 	titles: ReadonlyMap<string, string | null>,
+	allowsType: AllowsType,
 ): Sidecar | undefined {
 	const name = photo.stem + photo.type;
 	const group = sidecars.filter(
@@ -346,13 +358,14 @@ function matchByTitle(
 	const wanted = comparableName(photo.stem);
 	const titleStem = (s: Sidecar) =>
 		comparableName((titles.get(s.file) ?? "").replace(MEDIA_TYPE_RE, ""));
-	let matches = group.filter((s) => titleStem(s) === wanted);
+	const ofType = group.filter((s) => allowsType(titles.get(s.file) ?? ""));
+	let matches = ofType.filter((s) => titleStem(s) === wanted);
 	if (
 		matches.length === 0 &&
 		Buffer.byteLength(photo.stem) >= SIDECAR_NAME_LIMIT &&
 		name.length <= MEDIA_NAME_LIMIT
 	) {
-		matches = group.filter((s) => titleStem(s).startsWith(wanted));
+		matches = ofType.filter((s) => titleStem(s).startsWith(wanted));
 	}
 	// The numbers count the photos of one name only when no other name shares
 	// the group.
@@ -384,20 +397,39 @@ export function matchSidecarFilename(
 	const original = splitCopyNumber(fullStem.replace(EDITED_COPY_RE, ""));
 	const whole = sidecars.filter((s) => s.cut === null);
 
+	const anyType: AllowsType = () => true;
+	const sameType: AllowsType = (name) => {
+		const other = PHOTO_EXTENSIONS_RE.exec(name)?.[0];
+		return !other || other.toLowerCase() === type.toLowerCase();
+	};
+	const find = (
+		photo: { copy: string; name: string },
+		allowsType: AllowsType,
+	): Sidecar | undefined =>
+		matchByTitle(
+			{ copy: photo.copy, stem: photo.name, type },
+			sidecars,
+			titles,
+			allowsType,
+		) ??
+		whole.find(
+			(s) =>
+				s.copy === photo.copy &&
+				s.stems.includes(photo.name) &&
+				allowsType(s.names.at(-1) ?? ""),
+		);
+
 	const match =
 		sidecars.find((s) => !s.copy && s.names[0] === fullName) ??
 		sidecars.find((s) => !s.copy && s.names.includes(fullName)) ??
 		sidecars.find((s) => s.copy === copy && s.names.includes(stem + type)) ??
-		matchByTitle({ copy, stem, type }, sidecars, titles) ??
-		whole.find((s) => s.copy === copy && s.stems.includes(stem)) ??
-		matchByTitle(
-			{ copy: original.copy, stem: original.name, type },
-			sidecars,
-			titles,
-		) ??
-		whole.find(
-			(s) => s.copy === original.copy && s.stems.includes(original.name),
-		) ??
+		find({ copy, name: stem }, sameType) ??
+		(VIDEO_TYPE_RE.test(type)
+			? find({ copy, name: stem }, anyType)
+			: undefined) ??
+		(EDITED_COPY_RE.test(fullStem)
+			? (find(original, sameType) ?? find(original, anyType))
+			: undefined) ??
 		// Damaged, so nobody can say whose it is; returned to be reported.
 		sidecars.find(
 			(s) =>

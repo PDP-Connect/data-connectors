@@ -38,6 +38,11 @@ export interface SearchHistoryEntry {
 }
 
 export interface StreamTimestampState {
+	/**
+	 * Photos only: ids of the records stored with their date, place and title.
+	 * A later export can hold just an album copy, without these details.
+	 */
+	ids_with_details?: string[];
 	last_timestamp?: string;
 	/** Photos only: record ids whose originals the service refused for size; retried next run. */
 	pending_photo_ids?: string[];

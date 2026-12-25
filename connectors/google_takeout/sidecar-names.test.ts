@@ -170,6 +170,48 @@ const cases: Array<{
 		expected: "IMG_4488.HEIC.supplemental-metadata(1).json",
 	},
 	{
+		name: "the video half of a live photo with a long name takes the photo's file",
+		media: `${TRIP} - 001.MP4`,
+		json: [`${TRIP46}.json`],
+		titles: { [`${TRIP46}.json`]: `${TRIP} - 001.HEIC` },
+		expected: `${TRIP46}.json`,
+	},
+	{
+		name: "a photo does not take the file of a photo with another file type",
+		media: "IMG_0001.PNG",
+		json: ["IMG_0001.JPG.json"],
+		expected: null,
+	},
+	{
+		name: "a photo with a long name does not take the file of one with another file type",
+		media: `${TRIP} - 001.png`,
+		json: [`${TRIP46}.json`],
+		titles: { [`${TRIP46}.json`]: `${TRIP} - 001.jpg` },
+		expected: null,
+	},
+	{
+		name: "two photos with one long name and two file types each take their own file",
+		media: `${TRIP} - 001.png`,
+		json: [`${TRIP46}.json`, `${TRIP46}(1).json`],
+		titles: {
+			[`${TRIP46}.json`]: `${TRIP} - 001.jpg`,
+			[`${TRIP46}(1).json`]: `${TRIP} - 001.png`,
+		},
+		expected: `${TRIP46}(1).json`,
+	},
+	{
+		name: "a file type written in capitals is the same file type",
+		media: "IMG_0001.jpg",
+		json: ["IMG_0001.JPG.json"],
+		expected: "IMG_0001.JPG.json",
+	},
+	{
+		name: "an edited copy prefers the original with its own file type",
+		media: "IMG_0001-edited.jpg",
+		json: ["IMG_0001.PNG.json", "IMG_0001.JPG.json"],
+		expected: "IMG_0001.JPG.json",
+	},
+	{
 		name: "a photo uploaded without a file type",
 		media: "20030616.jpg",
 		json: ["20030617.json", "20030616.json"],

@@ -683,6 +683,144 @@ test("an album copy without details does not replace the photo's record", async 
 	}
 });
 
+/** One photo's file in each folder, with its details file in those of `detailed`. */
+async function writePhoto(
+	importRoot: string,
+	folders: string[],
+	detailed: string[] = [],
+): Promise<void> {
+	await rm(join(importRoot, "Photos"), { force: true, recursive: true });
+	await Promise.all(
+		folders.map(async (folder) => {
+			const dir = join(importRoot, "Photos", folder);
+			await mkdir(dir, { recursive: true });
+			await writeFile(join(dir, "IMG_0042.jpg"), TINY_JPEG_A);
+			if (!detailed.includes(folder)) return;
+			await writeFile(
+				join(dir, "IMG_0042.jpg.json"),
+				JSON.stringify({
+					title: "IMG_0042.jpg",
+					description: "At the lake",
+					photoTakenTime: { timestamp: "1593590400" },
+				}),
+			);
+		}),
+	);
+}
+
+const photosCursor = (
+	messages: readonly EmittedMessage[],
+): Record<string, unknown> | undefined => {
+	const state = messages.findLast(
+		(message) => message.type === "STATE" && message.stream === "photos",
+	);
+	return state?.type === "STATE"
+		? (state.cursor as Record<string, unknown>)
+		: undefined;
+};
+
+test("a later export with only the album copy keeps the photo's date, place and title", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-album-only-"));
+	const run = async (state?: Record<string, unknown>) => {
+		const { messages } = await runTakeoutImport(
+			importRoot,
+			["photos"],
+			{},
+			state && { photos: state },
+		);
+		return {
+			photos: records(messages, "photos"),
+			state: photosCursor(messages),
+		};
+	};
+	try {
+		await writePhoto(importRoot, ["Photos from 2020"], ["Photos from 2020"]);
+		const first = await run();
+		assert.equal(first.photos[0]?.description, "At the lake");
+		assert.deepEqual(first.state?.ids_with_details, [first.photos[0]?.id]);
+
+		await writePhoto(importRoot, ["Trip"]);
+		const albumOnly = await run(first.state);
+		assert.deepEqual(albumOnly.photos, []);
+		// Still known, and the file's own date moved nothing.
+		assert.deepEqual(albumOnly.state, first.state);
+
+		// An export with the details is imported as ever.
+		await writePhoto(importRoot, ["Trip"], ["Trip"]);
+		const again = await run(albumOnly.state);
+		assert.equal(again.photos[0]?.description, "At the lake");
+
+		// Without a record of its details the copy is all there is.
+		await writePhoto(importRoot, ["Trip"]);
+		assert.equal((await run()).photos.length, 1);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("an album copy still uploads a file that was refused before", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-album-file-"));
+	const env = { PDPP_BLOB_UPLOAD_TOKEN: "test-token" };
+	const uploads: string[] = [];
+	const run = (accept: boolean, state?: Record<string, unknown>) =>
+		withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				if (!accept) return { body: { error: "too large" }, status: 413 };
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				uploads.push(sha256);
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						mime_type: "image/jpeg",
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const { messages } = await runTakeoutImport(
+					importRoot,
+					["photos"],
+					{ ...env, PDPP_RS_URL: baseUrl },
+					state && { photos: state },
+				);
+				return {
+					messages,
+					photos: records(messages, "photos"),
+					state: photosCursor(messages),
+				};
+			},
+		);
+	try {
+		await writePhoto(importRoot, ["Photos from 2020"], ["Photos from 2020"]);
+		const first = await run(false);
+		const id = first.photos[0]?.id;
+		assert.deepEqual(first.state?.pending_photo_ids, [id]);
+
+		await writePhoto(importRoot, ["Trip"]);
+		const refused = await run(false, first.state);
+		assert.deepEqual(refused.photos, []);
+		assert.deepEqual(refused.state, first.state);
+		assert.deepEqual(
+			skipResults(refused.messages).map((skip) => skip.reason),
+			["photo_blob_upload_too_large"],
+		);
+
+		const accepted = await run(true, refused.state);
+		assert.deepEqual(accepted.photos, []);
+		assert.deepEqual(uploads, [
+			createHash("sha256").update(TINY_JPEG_A).digest("hex"),
+		]);
+		assert.deepEqual(accepted.state?.ids_with_details, [id]);
+		assert.equal(accepted.state?.pending_photo_ids, undefined);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("photos stream keeps an original above the old local threshold instead of skipping it", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-oversized-"));
 	try {
