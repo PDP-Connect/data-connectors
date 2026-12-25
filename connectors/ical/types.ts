@@ -52,10 +52,18 @@ export interface IcsSource {
 	text: string;
 }
 
+export interface CalendarSketch {
+	digests: string[];
+	truncated: boolean;
+	missed: number;
+}
+
 export interface IcalState {
 	events?: {
 		/** Calendar name by file name (without a copy number) and title. */
 		calendars?: Record<string, string>;
+		/** Bounded local UID sketches, keyed by a digest of the canonical label. */
+		calendarDigests?: Record<string, CalendarSketch>;
 		latest_start?: string;
 		/** Record id and start of each event, by calendar, UID and occurrence. */
 		placed?: Record<string, [id: string, start: string]>;

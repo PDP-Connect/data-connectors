@@ -339,6 +339,47 @@ function localDate(date: Date): string {
 	return `${year}-${month}-${day}`;
 }
 
+function normalizeWatchedHeading(value: string, locale: string): string {
+	return value.normalize("NFKC")
+		.replace(/[\u061c\u200e\u200f]/g, "")
+		// Keep numeric runs apart, so 1.12 and 11.2 cannot become the same text.
+		.replace(/[.,]/g, " ")
+		.trim()
+		.replace(/\s+/g, " ")
+		.toLocaleLowerCase(locale);
+}
+
+const watchedDateTables = new Map<string, Map<string, string>>();
+let watchedDateTableDay = "";
+function watchedDateTable(now: Date, locale: string): Map<string, string> {
+	const today = localDate(now);
+	if (watchedDateTableDay !== today) {
+		watchedDateTables.clear();
+		watchedDateTableDay = today;
+	}
+	const cached = watchedDateTables.get(locale);
+	if (cached) return cached;
+	const forms: Intl.DateTimeFormatOptions[] = [
+		{ day: "numeric", month: "short" },
+		{ day: "numeric", month: "long" },
+		{ day: "numeric", month: "short", year: "numeric" },
+		{ day: "numeric", month: "long", year: "numeric" },
+		{ day: "numeric", month: "numeric", year: "numeric" },
+	];
+	const formats = forms.map((form) => new Intl.DateTimeFormat(locale, form));
+	const table = new Map<string, string>();
+	for (let delta = 0; delta < 400; delta += 1) {
+		const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta, 12);
+		for (const format of formats) {
+			const text = normalizeWatchedHeading(format.format(date), locale);
+			if (!table.has(text)) table.set(text, localDate(date));
+		}
+	}
+	if (watchedDateTables.size >= 32) watchedDateTables.delete(watchedDateTables.keys().next().value!);
+	watchedDateTables.set(locale, table);
+	return table;
+}
+
 function localizedWatchedDate(
 	label: string,
 	now: Date,
@@ -346,12 +387,7 @@ function localizedWatchedDate(
 ): string | null {
 	try {
 		if (!Intl.RelativeTimeFormat.supportedLocalesOf([locale]).length) return null;
-		const normalize = (value: string) =>
-			value
-				.normalize("NFKC")
-				.trim()
-				.replace(/\s+/g, " ")
-				.toLocaleLowerCase(locale);
+		const normalize = (value: string) => normalizeWatchedHeading(value, locale);
 		const text = normalize(label);
 		const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
 		for (const delta of [0, 1]) {
@@ -371,7 +407,8 @@ function localizedWatchedDate(
 			if (weekdays.some((format) => normalize(format.format(date)) === text))
 				matches.add(localDate(date));
 		}
-		return matches.size === 1 ? [...matches][0]! : null;
+		if (matches.size > 0) return matches.size === 1 ? [...matches][0]! : null;
+		return watchedDateTable(now, locale).get(text) ?? null;
 	} catch {
 		// An absent or invalid browser locale is not evidence of a date.
 		return null;
@@ -384,6 +421,17 @@ export function resolveWatchedDate(
 	locale?: string,
 ): string | null {
 	if (!label) return null;
+	// A known non-English locale decides the heading on its own. Do not
+	// interpret the same word in an unrelated language.
+	let knownLocale: string | undefined;
+	try {
+		if (locale && Intl.DateTimeFormat.supportedLocalesOf([locale]).length)
+			knownLocale = Intl.getCanonicalLocales(locale)[0];
+	} catch {
+		// Invalid or missing locales retain the English compatibility path.
+	}
+	if (knownLocale && new Intl.Locale(knownLocale).language !== "en")
+		return localizedWatchedDate(label, now, knownLocale);
 	const text = label.trim().toLowerCase();
 	if (text === "today") return localDate(now);
 	if (text === "yesterday")
@@ -406,16 +454,12 @@ export function resolveWatchedDate(
 			new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta),
 		);
 	}
-	if (locale) {
-		const localized = localizedWatchedDate(label, now, locale);
-		if (localized) return localized;
-	}
 	// "Dec 12, 2025", also written day first: "12 Dec 2025".
 	const match =
 		/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:(?:,\s*|\s+)(\d{4}))?$/.exec(
 			text.replace(/^(\d{1,2})\s+([a-z]+)/, "$2 $1"),
 		);
-	if (!match) return null;
+	if (!match) return localizedWatchedDate(label, now, knownLocale ?? "en");
 	const month = [
 		"jan",
 		"feb",
@@ -433,7 +477,7 @@ export function resolveWatchedDate(
 	const year = match[3] ? Number(match[3]) : now.getFullYear();
 	const date = new Date(year, month, Number(match[2]));
 	if (date.getMonth() !== month || date.getDate() !== Number(match[2]))
-		return null;
+		return localizedWatchedDate(label, now, knownLocale ?? "en");
 	if (!match[3] && date > now) date.setFullYear(year - 1);
 	return localDate(date);
 }

@@ -205,6 +205,16 @@ async function oura<T>(
 	return JSON.parse(raw.body) as OuraListResponse<T>;
 }
 
+/** A page without a usable identity/date cannot account for that row.
+ * A missing key is silently withheld by the runtime, so don't advance
+ * a page position past it. Report the stream's retryable read failure. */
+function hasRowIdentity(value: unknown): boolean {
+	if (!value || typeof value !== "object") return false;
+	const { id, day } = value as Record<string, unknown>;
+	return typeof id === "string" && id.trim().length > 0 &&
+		typeof day === "string" && dayBefore(day) === day;
+}
+
 /**
  * Page one Oura collection, starting either at the newest page or at a
  * saved `initialNextToken` from an earlier run that stopped at its page
@@ -243,6 +253,11 @@ async function fetchAll<T>(
 			if (!Array.isArray(json?.data)) {
 				throw new Error(
 					`oura_invalid_page: ${endpoint} response must contain a data array`,
+				);
+			}
+			if (json.data.some((row) => !hasRowIdentity(row))) {
+				throw new Error(
+					`oura_invalid_page: ${endpoint} response contains a row without a usable identity or day`,
 				);
 			}
 			all.push(...json.data);
@@ -450,6 +465,18 @@ async function walkEndpoint<T extends OuraRow>(args: {
 		args;
 	const rows: T[] = [];
 	const resume: OuraResumeEntry[] = [];
+	// Fresh results are the current observation. A saved token can
+	// represent an older view; don't let an overlapping tail overwrite a
+	// corrected value just fetched from the top. Daily sleep joins by day.
+	const seen = new Set<string>();
+	const addRows = (incoming: readonly T[]) => {
+		for (const row of incoming) {
+			const key = endpoint === "daily_sleep" ? row.day : row.id;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			rows.push(row);
+		}
+	};
 	let budget = maxPages;
 	let freshThrough: string | null | undefined;
 
@@ -463,7 +490,7 @@ async function walkEndpoint<T extends OuraRow>(args: {
 			startDate,
 			freshBudget,
 		);
-		rows.push(...fresh.rows);
+		addRows(fresh.rows);
 		budget -= fresh.pagesFetched;
 		if (fresh.truncated && fresh.nextToken) {
 			freshThrough = oldestDay(fresh.rows);
@@ -482,7 +509,7 @@ async function walkEndpoint<T extends OuraRow>(args: {
 		pending,
 		token,
 	});
-	rows.push(...resumed.rows);
+	addRows(resumed.rows);
 	resume.push(...resumed.resume);
 	return {
 		rows,

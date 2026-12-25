@@ -69,6 +69,7 @@ async function person(t: TestContext, earlier: Record<string, string> = {}) {
 		titles: () => new Set([...stored.values()].map(({ summary }) => summary)),
 		ids: () => [...stored.keys()],
 		has: (id: string) => stored.has(id),
+		position: () => position as { calendarDigests?: Record<string, { missed: number }> },
 		/** `never`: ids of which at least one must be there after each message. */
 		async sync(
 			{ resources, since }: Limit = {},
@@ -170,6 +171,22 @@ test("a series that shares its old record with its changed week stays when the n
 	assert.ok(me.has(seriesId), "the series lost its only record");
 });
 
+test("a changed week whose own date cannot be read keeps the old record that it shares with its series", async (t) => {
+	const sameTime = "20270107T150000Z";
+	const week = vevent("series", sameTime, "RECURRENCE-ID:unreadable");
+	// The second download has the calendar name of the first, so its ids change.
+	const old = formerId("home (1)", "series", "2027-01-07T15:00:00Z");
+	const me = await person(t, { [old]: "2027-01-07T15:00:00Z" });
+	await me.put("home.ics", titled(series));
+	await utimes(join(me.dir, "home.ics"), 1_800_000_000, 1_800_000_000);
+	await me.put("home (1).ics", titled(series, week));
+	await utimes(join(me.dir, "home (1).ics"), 1_800_001_000, 1_800_001_000);
+	await me.sync();
+	assert.ok(me.has(old), "the week lost its only record");
+	await me.sync();
+	assert.ok(me.has(old), "the week lost its only record");
+});
+
 test("a series that shares its old record with its changed week stays when its UID has a second event too", async (t) => {
 	const sameTime = "20270107T150000Z";
 	const week = vevent("series", sameTime, `RECURRENCE-ID:${sameTime}`);
@@ -204,7 +221,8 @@ test("random calendars: no old record goes before its own event is stored under 
 			const lines = next() < 0.3 ? reminder : [];
 			const made = [{ uid, title: `E${n}`, at: time(), lines }];
 			if (next() < 0.5) {
-				const week = [`RECURRENCE-ID:${time()}`, ...lines];
+				const date = next() < 0.2 ? "unreadable" : time();
+				const week = [`RECURRENCE-ID:${date}`, ...lines];
 				made.push({ uid, title: `E${n} week`, at: time(), lines: week });
 			}
 			// A second event with this UID. At the same time it would be the same one.
@@ -464,4 +482,135 @@ test("a file with a new name: no event is lost", async (t) => {
 		await me.sync();
 		assert.ok(id && me.has(id));
 	}
+});
+
+const numbered = (prefix: string, first: number, count: number) =>
+	Array.from({ length: count }, (_, i) =>
+		vevent(`${prefix}-${first + i}`, "20270106T150000Z"),
+	);
+
+for (const [name, first, second, total] of [
+	["same events", numbered("A", 0, 5), numbered("A", 0, 5), 5],
+	["added and removed events", numbered("A", 0, 5), numbered("A", 1, 5), 6],
+	["one event", numbered("A", 0, 1), numbered("A", 0, 1), 1],
+	["large bounded sketches", numbered("A", 0, 250), numbered("A", 20, 250), 270],
+] as const) {
+	test(`rename preserves known event IDs: ${name}`, async (t) => {
+		const me = await person(t);
+		await me.put("home.ics", calendar(...first));
+		await me.sync();
+		const old = me.ids();
+		await rm(join(me.dir, "home.ics"));
+		await me.put("family.ics", calendar(...second));
+		await me.sync();
+		await me.sync();
+		assert.equal(me.ids().length, total);
+		for (const id of old) assert.ok(me.has(id));
+	});
+}
+
+test("two calendars with shared events keep their separate names when both present", async (t) => {
+	const me = await person(t);
+	const holidays = numbered("holiday", 0, 5);
+	await me.put("home.ics", calendar(...holidays, ...numbered("home", 0, 3)));
+	await me.sync();
+	await me.put("work.ics", calendar(...holidays, ...numbered("work", 0, 3)));
+	await me.sync();
+	await me.sync();
+	assert.equal(me.ids().length, 16);
+});
+
+test("an unrelated file does not take an absent calendar name", async (t) => {
+	const me = await person(t);
+	await me.put("home.ics", calendar(...numbered("A", 0, 4)));
+	await me.sync();
+	const before = me.ids();
+	await rm(join(me.dir, "home.ics"));
+	await me.put("family.ics", calendar(...numbered("B", 0, 4)));
+	await me.sync();
+	await me.sync();
+	assert.equal(me.ids().length, 8);
+	for (const id of before) assert.ok(me.has(id));
+});
+
+test("equal renamed copies choose one stable old name", async (t) => {
+	const me = await person(t);
+	const input = calendar(...numbered("A", 0, 4));
+	await me.put("home.ics", input);
+	await me.sync();
+	const old = me.ids();
+	await rm(join(me.dir, "home.ics"));
+	await me.put("zeta.ics", input);
+	await me.put("alpha.ics", input);
+	await me.sync();
+	await me.sync();
+	assert.equal(me.ids().length, 8);
+	for (const id of old) assert.ok(me.has(id));
+	for (const i of [0, 1, 2, 3])
+		assert.ok(me.has(formerId("zeta", `A-${i}`, "2027-01-06T15:00:00Z")));
+});
+
+test("unreadable event in another calendar does not prevent a rename", async (t) => {
+	const me = await person(t);
+	const input = calendar(...numbered("A", 0, 4));
+	await me.put("home.ics", input);
+	await me.sync();
+	const old = me.ids();
+	await rename(join(me.dir, "home.ics"), join(me.dir, "family.ics"));
+	await me.put("other.ics", calendar(vevent("unreadable", "not-a-date")));
+	await me.sync();
+	await me.sync();
+	assert.deepEqual(me.ids().sort(), old.sort());
+});
+
+test("legacy position cannot guess the name of a missing old file", async (t) => {
+	const old = formerId("home", "A-0", "2027-01-06T15:00:00Z");
+	const me = await person(t, { [old]: "2027-01-06T15:00:00Z" });
+	await me.put("family.ics", calendar(...numbered("A", 0, 1)));
+	await me.sync();
+	await me.sync();
+	await me.sync();
+	assert.equal(me.ids().length, 2);
+	assert.ok(me.has(old));
+});
+
+test("a renamed copy beside its old file does not claim the occupied name", async (t) => {
+	const me = await person(t);
+	const input = calendar(...numbered("A", 0, 4));
+	await me.put("home.ics", input);
+	await me.sync();
+	await me.put("family.ics", input);
+	await me.sync();
+	await me.sync();
+	assert.equal(me.ids().length, 8);
+});
+
+test("an absent local sketch ages only on completed scans; records stay", async (t) => {
+	const me = await person(t);
+	await me.put("home.ics", calendar(...numbered("A", 0, 4)));
+	await me.put("other.ics", calendar(...numbered("B", 0, 4)));
+	await me.sync();
+	const key = createHash("sha256").update("home").digest("hex").slice(0, 24);
+	assert.equal(me.position().calendarDigests?.[key]?.missed, 0);
+	await rm(join(me.dir, "home.ics"));
+	for (let i = 1; i <= 4; i++) {
+		await me.sync();
+		assert.equal(me.position().calendarDigests?.[key]?.missed, i);
+	}
+	await me.sync();
+	assert.equal(me.position().calendarDigests?.[key], undefined);
+	assert.equal(me.ids().length, 8);
+});
+
+test("a completed empty directory ages only sketches, not stored records", async (t) => {
+	const me = await person(t);
+	await me.put("home.ics", calendar(...numbered("A", 0, 4)));
+	await me.sync();
+	const old = me.ids();
+	await rm(join(me.dir, "home.ics"));
+	for (let i = 0; i < 5; i++) {
+		await me.sync();
+	}
+	assert.deepEqual(me.position().calendarDigests, {});
+	assert.deepEqual(me.ids().sort(), old.sort());
 });

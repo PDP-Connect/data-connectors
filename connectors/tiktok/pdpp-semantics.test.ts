@@ -15,9 +15,12 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
+import { HOSTS } from "../_conformance/host-model/hosts.ts";
+import { assertSyncs, runOnce, runSyncs, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	collectTikTok,
+	parseCollectionResume,
 	pageBeforeSince,
 	type TikTokCollectContext,
 	type TikTokPage,
@@ -1002,6 +1005,123 @@ test("review 1: likes that repeat a row are not settled below TikTok's count, ho
 	assert.match(h.failures[0]?.message ?? "", /^tiktok_list_incomplete/);
 	assert.equal(stateOf(h, "likes"), undefined);
 });
+
+/** Stable synthetic page tokens. This deliberately does not claim that a
+ * mutable live offset cursor has this property. */
+const modelManifest = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8")) as SyncPlan["manifest"];
+function growingList(stream: string) {
+	let rows = Array.from({ length: 330 }, (_, i) => 6000 - i);
+	const followers = stream === "following" || stream === "followers";
+	const path = followers ? "/api/user/list/" :
+		stream === "likes" ? "/api/favorite/item_list/" : "/api/user/collect/item_list/";
+	let count = 0;
+	const calls: string[] = [];
+	const page = fakePage((call) => {
+		if (call.path !== path) return standardAnswer(call);
+		count++;
+		const cursor = followers ? call.params.minCursor : call.params.cursor;
+		calls.push(cursor ?? "0");
+		const start = !cursor || cursor === "0" ? 0 : rows.indexOf(Number(cursor)) + 1;
+		assert.ok(!cursor || cursor === "0" || start > 0, "synthetic cursor must name a previous row");
+		const part = rows.slice(start, start + 30);
+		const more = start + part.length < rows.length;
+		const next = part.at(-1) ?? 0;
+		if (followers) {
+			const sample = asRecord((USERS.userList as Json[])[0]);
+			return ok({ ...USERS, total: rows.length, hasMore: more, minCursor: next,
+				userList: part.map((id) => ({ ...sample, user: { ...asRecord(sample.user), id: String(id) } })) });
+		}
+		const original = stream === "likes" ? LIKED : COLLECT;
+		// The recorded Favorites fixture is intentionally an empty list
+		// without itemList. Both saved-video streams share the row shape.
+		const sample = (LIKED.itemList as Json[])[0]!;
+		return ok({ ...original, total: rows.length, hasMore: more, cursor: String(next),
+			itemList: part.map((id) => ({ ...sample, id: String(id) })) });
+	}).page;
+	return {
+		page, calls, used: () => count,
+		ids: () => rows.map(String),
+		prepend(n = 30) { const newest = rows[0]!; rows = [...Array.from({ length: n }, (_, i) => newest + n - i), ...rows]; },
+	};
+}
+
+for (const stream of ["likes", "favorites", "following", "followers"]) {
+	for (const host of HOSTS) {
+		test(`${stream}: 30 new rows at each of 12 syncs, three pages, ${host.name}`, async () => {
+			const source = growingList(stream);
+			const report = await runSyncs({
+				host, manifest: modelManifest, streams: [stream], validateRecord,
+				rows: () => ({ [stream]: source.ids() }),
+				collect: ctx => collectTikTok({ ...ctx, page: source.page }, { ...noDelay, maxPages: 3 }),
+				changes: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 2, () => source.prepend()])),
+				maxSyncs: 35, work: { used: source.used, perSync: 3 },
+			});
+			// Desktop's actual documented host decision drops every deferred
+			// position. Do not fake a green result or remove its incomplete notice.
+			const known = host.name === "desktop" ? [{ check: "stuck" as const, stream,
+				why: "desktop discards deferred STATE (host-model/README.md)" }] : [];
+			assertSyncs(report, known);
+			if (host.name !== "desktop") assert.equal(report.syncs.at(-1)?.stored[stream], source.ids().length);
+			else assert.equal(report.syncs[0]?.positions[stream], undefined);
+		});
+	}
+}
+
+for (const host of HOSTS) {
+	test(`likes: capped head retains old tail and a named sync keeps the old place, ${host.name}`, async () => {
+		const source = growingList("likes");
+		const plan = { host, manifest: modelManifest, streams: ["likes"], validateRecord,
+			collect: (ctx: Parameters<SyncPlan["collect"]>[0]) =>
+				collectTikTok({ ...ctx, page: source.page }, { ...noDelay, maxPages: 3 }) };
+		const kept: Parameters<typeof runOnce>[1] = { positions: {}, gaps: new Map() };
+		const first = await runOnce(plan, kept);
+		const state = first.messages.find((m) => m.type === "STATE" && m.stream === "likes");
+		assert.ok(state?.type === "STATE");
+		// Even the desktop can receive an already-existing synthetic checkpoint.
+		// Its own decision will not store a new deferred one.
+		kept.positions.likes = state.cursor;
+		const previous = structuredClone(state.cursor);
+		const scoped = await runOnce({ ...plan, streams: [{ name: "likes", resources: [source.ids()[0]!] }] }, kept);
+		assert.ok(!scoped.messages.some((m) => m.type === "STATE" && m.stream === "likes"));
+		assert.ok(!host.decide(scoped).positions.includes("likes"));
+		assert.deepEqual(kept.positions.likes, previous);
+		source.prepend(90); // exceeds the reserved two head pages
+		const tail = String(asRecord(asRecord(previous).resume).cursor);
+		source.calls.length = 0;
+		const next = await runOnce(plan, kept);
+		assert.equal(source.calls.length, 3);
+		assert.equal(source.calls.at(-1), tail, "one page still goes to the old tail");
+		const saved = next.messages.find((m) => m.type === "STATE" && m.stream === "likes");
+		assert.ok(saved?.type === "STATE");
+		const resume = asRecord(asRecord(saved.cursor).resume);
+		assert.notEqual(resume.cursor, tail);
+		assert.deepEqual(resume.headIds, asRecord(asRecord(previous).resume).headIds);
+		assert.ok(resume.headResume);
+		assert.equal(host.decide(next).positions.includes("likes"), host.name !== "desktop");
+	});
+}
+
+test("collection resume parsing ignores independent long-list frontier fields", () => {
+	const parent = { v: 1 as const, account: "fixture", list: "collection_items", collection: COLLECTION_A,
+		cursor: "42", headIds: ["11"], boundaryIds: ["12"] };
+	const state = { collection_items: { resume: { collections: {
+		[COLLECTION_A]: { ...parent, headResume: "not a collection field", tailDone: false },
+	} } } };
+	assert.deepEqual(parseCollectionResume(state, "fixture", COLLECTION_A), parent);
+});
+
+for (const stream of ["following", "followers"]) {
+	test(`${stream}: a readable budget-deferred user list emits a continuation and place`, async () => {
+		const source = growingList(stream);
+		const run = await runOnce({
+			host: HOSTS[0]!, manifest: modelManifest, streams: [stream], validateRecord,
+			collect: ctx => collectTikTok({ ...ctx, page: source.page }, { ...noDelay, maxPages: 3 }),
+		}, { positions: {}, gaps: new Map() });
+		assert.ok(run.messages.some(m => m.type === "STATE" && m.stream === stream));
+		assert.ok(run.messages.some(m => m.type === "SKIP_RESULT" && m.stream === stream && m.continuation));
+		assert.ok(HOSTS[0]!.decide(run).positions.includes(stream));
+	});
+}
 
 // ─── review 2 ────────────────────────────────────────────────────────────
 

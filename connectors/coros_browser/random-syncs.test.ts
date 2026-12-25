@@ -8,7 +8,7 @@ import { collectCorosBrowser, planDays, readCursor, type CorosCollectContext } f
 import { dailyRecord } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 
-const STREAM = "daily_metrics";
+type DateStream = "daily_metrics" | "planned_workouts";
 const NOW = new Date("2016-02-29T12:00:00Z");
 const DAY = 86400000;
 const base = Date.parse("2016-01-01T00:00:00Z");
@@ -49,11 +49,14 @@ const inventedDay = (offset: number, value: number) => ({
 	...template, happenDay: dayNumber(offset), trainingLoad: value,
 });
 
-async function checkSeries(host: Host, seed: number) {
+async function checkSeries(host: Host, seed: number, STREAM: DateStream) {
 	const plan = series(seed);
 	const pick = rng(seed ^ 0x6c8d9);
 	const source = structuredClone(fixture);
 	source.days = [0, 7, 20, 38, 52].map((offset) => inventedDay(offset, offset + 10));
+	const entity = source.schedule.entities.at(-1) as Record<string, unknown>;
+	const planned = (offset: number) => ({ ...entity, happenDay: dayNumber(offset), idInPlan: offset + 100 });
+	source.schedule.entities = [0, 7, 20, 38, 52].map(planned);
 	const stored = new Map<string, unknown>();
 	const kept: Parameters<typeof runOnce>[1] = { positions: {}, gaps: new Map() };
 	for (const step of plan) {
@@ -64,6 +67,7 @@ async function checkSeries(host: Host, seed: number) {
 			// A late observation within the connector's promised recent overlap.
 			source.days.push(inventedDay(40 + pick(8), 77));
 			source.days.push(inventedDay(57, 88));
+			source.schedule.entities.push(planned(57));
 		}
 		const api = corosApi(source);
 		let fail = step.fail;
@@ -71,7 +75,7 @@ async function checkSeries(host: Host, seed: number) {
 			goto: async () => null,
 			evaluate: async (_fn: unknown, arg: { path: string }) => {
 				let answer: Answer = api(arg.path);
-				if (fail && arg.path.startsWith("/analyse/dayDetail/query")) {
+				if (fail && arg.path.startsWith(STREAM === "daily_metrics" ? "/analyse/dayDetail/query" : "/training/schedule/query")) {
 					fail = false;
 					answer = { ...answer, status: 503 };
 				}
@@ -109,6 +113,12 @@ async function checkSeries(host: Host, seed: number) {
 			}
 		}
 	}
+	if (STREAM === "planned_workouts") {
+		const expected = [0, 7, 20, 38, 52, 57].map((offset) => `${date(offset)}::${offset + 100}`);
+		assert.deepEqual([...stored.keys()].sort(), expected.sort(),
+			JSON.stringify({ host: host.name, seed, plan, STREAM }));
+		return;
+	}
 	const expected = new Map(source.days.map((row) => {
 		const record = dailyRecord(row);
 		assert.ok(record);
@@ -124,16 +134,46 @@ async function checkSeries(host: Host, seed: number) {
 
 test("widened daily date bounds reconcile the formerly withheld boundary", () => {
 	const legacy = readCursor({ v: 2, floor: "2016-01-15",
-		history_from: "2016-01-15", next_day: "2016-03-01" });
+		history_from: "2016-01-15", next_day: "2016-03-01" }, "daily_metrics");
 	assert.ok(legacy);
-	assert.equal(planDays(STREAM, null, { since: "2016-01-16" }, false, date(59)).floor,
+	assert.equal(planDays("daily_metrics", null, { since: "2016-01-16" }, false, date(59)).floor,
 		"2016-01-16");
-	const widened = planDays(STREAM, legacy, undefined, false, date(59));
+	const widened = planDays("daily_metrics", legacy, undefined, false, date(59));
 	assert.ok(widened.windows.some((w) => w.from <= "2016-01-15" && w.to >= "2016-01-15"));
 });
 
-test("fixed-seed daily-metrics histories converge across the actual host decisions", async () => {
+test("fixed-seed calendar histories converge across the actual host decisions", async () => {
 	for (let seed = 1; seed <= 200; seed++) {
-		for (const host of HOSTS) await checkSeries(host, seed);
+		for (const host of HOSTS) {
+			for (const stream of ["daily_metrics", "planned_workouts"] as const)
+				await checkSeries(host, seed, stream);
+		}
+	}
+});
+
+test("calendar cursor v3 migration and narrowed/widened windows are exact", () => {
+	for (const stream of ["daily_metrics", "planned_workouts"] as const) {
+		const old = readCursor({ v: 2, floor: "2016-01-15",
+			history_from: "2016-01-15", next_day: "2016-02-21" }, stream);
+		assert.ok(old);
+		assert.deepEqual(old, { v: 3, floor: "2016-01-16",
+			history_from: "2016-01-16", next_day: "2016-02-21" });
+		assert.deepEqual(readCursor(old, stream), old);
+		for (const range of [
+			{ since: "2016-01-16", until: "2016-02-18" },
+			{ since: "2016-01-15", until: "2016-02-19" },
+			{ until: "2016-02-19" },
+			{ since: "2016-01-15" },
+		]) {
+			const plan = planDays(stream, old, range, false, date(59));
+			assert.equal(plan.floor, range.since ?? "2016-01-01");
+			if (range.until) assert.ok(plan.to < range.until);
+			assert.ok(plan.history_from >= plan.floor);
+			if (plan.kept) assert.ok(plan.kept <= date((Date.parse(plan.to) - base) / DAY + 1));
+			assert.ok(plan.windows.every((w) => w.from >= plan.floor && w.to <= plan.to));
+		}
+		const unbounded = readCursor({ v: 2, floor: "2016-01-01", history_from: "2016-01-01",
+			next_day: "2016-02-21" }, stream);
+		assert.equal(unbounded?.floor, "2016-01-01");
 	}
 });

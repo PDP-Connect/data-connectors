@@ -3849,7 +3849,7 @@ test("localized relative watch dates and weekdays use the page locale", () => {
 	assert.equal(resolveWatchedDate("Montag", now, "de"), "2026-09-21");
 	assert.equal(resolveWatchedDate("miércoles", now, "es"), "2026-09-16");
 	assert.equal(resolveWatchedDate("今日", now, "ja"), "2026-09-23");
-	assert.equal(resolveWatchedDate("Yesterday", now, "de"), "2026-09-22");
+	assert.equal(resolveWatchedDate("Yesterday", now, "de"), null);
 	assert.equal(resolveWatchedDate("unknown", now, "not_a_locale"), null);
 	assert.equal(
 		historyIdentity({ ...VIDEO, watched_date_label: "Heute", watched_date_locale: "de" }, now),
@@ -3863,6 +3863,45 @@ test("day-first English dates resolve like month-first ones", () => {
 	assert.equal(resolveWatchedDate("Dec 12, 2025", now), "2025-12-12");
 	assert.equal(resolveWatchedDate("30 Dec", now), "2024-12-30");
 	assert.equal(resolveWatchedDate("31 Feb 2025", now), null);
+});
+
+test("locale calendar headings preserve their day across the year and leap day", () => {
+	const locales = ["de", "fr", "es", "pt-BR", "it", "nl", "fi", "hu", "pl", "tr", "ru", "uk", "ja", "ko", "zh-CN", "ar", "hi"];
+	const forms: Intl.DateTimeFormatOptions[] = [
+		{ day: "numeric", month: "short" }, { day: "numeric", month: "long" },
+		{ day: "numeric", month: "short", year: "numeric" },
+		{ day: "numeric", month: "long", year: "numeric" },
+		{ day: "numeric", month: "numeric", year: "numeric" },
+	];
+	const local = (d: Date) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+	for (const locale of locales) {
+		for (const now of [new Date(2026, 0, 3, 12), new Date(2024, 1, 29, 12)]) {
+			const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+			const dateAt = (delta: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate()-delta, 12);
+			for (const delta of [0, 1])
+				assert.equal(resolveWatchedDate(relative.format(-delta, "day"), now, locale), local(dateAt(delta)), locale);
+			for (const delta of [1, 2, 3])
+				assert.equal(resolveWatchedDate(new Intl.DateTimeFormat(locale, { weekday: "long" }).format(dateAt(delta)), now, locale), local(dateAt(delta)), locale);
+			for (const date of [dateAt(1), new Date(now.getFullYear()-1, 11, 25, 12)])
+				for (const form of forms)
+					assert.equal(resolveWatchedDate(new Intl.DateTimeFormat(locale, form).format(date), now, locale), local(date), `${locale} ${JSON.stringify(form)}`);
+			assert.equal(resolveWatchedDate("unknown heading xyz", now, locale), null);
+		}
+	}
+});
+
+test("the page locale decides an otherwise ambiguous heading", () => {
+	const now = new Date(2026, 8, 23, 12);
+	assert.equal(resolveWatchedDate("ma", now, "hu"), "2026-09-23");
+	assert.equal(resolveWatchedDate("ma", now, "nl"), "2026-09-21");
+	assert.equal(resolveWatchedDate("ma", now, "fi"), "2026-09-21");
+	assert.equal(resolveWatchedDate("Yesterday", now, "not_a_locale"), "2026-09-22");
+});
+
+test("a German watch keeps its identity when Heute becomes the calendar date", () => {
+	const first = new Date(2026, 11, 25, 12), later = new Date(2027, 0, 2, 12);
+	assert.equal(historyIdentity({ ...VIDEO, watched_date_label: "Heute", watched_date_locale: "de" }, first),
+		historyIdentity({ ...VIDEO, watched_date_label: "25. Dez.", watched_date_locale: "de" }, later));
 });
 
 const shortsShelf = (count: number) => ({

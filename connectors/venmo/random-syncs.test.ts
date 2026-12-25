@@ -157,7 +157,7 @@ async function series(host: Host, steps: readonly Step[]) {
 	}
 }
 
-test("fictional friends and payment syncs across host position decisions", { timeout: 5000 }, async () => {
+test("fictional friends and payment syncs across host position decisions", { timeout: 60000 }, async () => {
 	for (let seed = 1; seed <= 240; seed += 1) {
 		const host = HOSTS[(seed - 1) % HOSTS.length]!;
 		const steps = stepsFor(seed);

@@ -341,7 +341,7 @@ test("planDays: first runs, resumed runs with overlap, grants that move", () => 
 		planDays("activities", cursor, undefined, true, TODAY).from,
 		"2016-01-01",
 	);
-	// A grant start a day early for the time zone, and an end a day late.
+	// A date stream reads exactly the days that the grant allows.
 	const granted = planDays(
 		"daily_metrics",
 		null,
@@ -349,9 +349,9 @@ test("planDays: first runs, resumed runs with overlap, grants that move", () => 
 		false,
 		TODAY,
 	);
-	assert.equal(granted.floor, "2026-09-30");
+	assert.equal(granted.floor, "2026-10-01");
 	assert.equal(granted.to, "2026-10-14");
-	assert.equal(granted.windows.at(-1)?.from, "2026-09-30");
+	assert.equal(granted.windows.at(-1)?.from, "2026-10-01");
 	// An activity's grant end is an instant; the owner's local day may run a day past it.
 	assert.equal(
 		planDays(
@@ -388,9 +388,9 @@ test("planDays: first runs, resumed runs with overlap, grants that move", () => 
 		false,
 		TODAY,
 	);
-	assert.equal(latePlan.floor, "2026-08-31");
+	assert.equal(latePlan.floor, "2026-09-01");
 	assert.equal(latePlan.history_from, "2026-10-01");
-	assert.equal(latePlan.windows.at(-1)?.from, "2026-08-31");
+	assert.equal(latePlan.windows.at(-1)?.from, "2026-09-01");
 });
 
 test("readCursor keeps only a cursor of its own shape", () => {
@@ -504,14 +504,14 @@ test("collect: a first run delivers every stream and a cursor for each day strea
 			account: ACCOUNT,
 		},
 		daily_metrics: {
-			v: 2,
+			v: 3,
 			floor: "2016-01-01",
 			history_from: "2016-01-01",
 			next_day: "2026-11-12",
 			account: ACCOUNT,
 		},
 		planned_workouts: {
-			v: 2,
+			v: 3,
 			floor: "2016-01-01",
 			history_from: "2016-01-01",
 			next_day: "2026-12-09",
@@ -736,7 +736,7 @@ test("collect: a lost session stops every stream with sign_in_required and keeps
 test("collect: an outage partway keeps what was read and moves the cursor only over it", async () => {
 	const { page } = fakePage(
 		corosApi(fixtureData(), (_data, path) =>
-			path.includes("startDay=20261011")
+			path.includes("startDay=20261012")
 				? { status: 503, contentType: "text/html", body: "" }
 				: undefined,
 		),
@@ -746,7 +746,7 @@ test("collect: an outage partway keeps what was read and moves the cursor only o
 	});
 	await collectCorosBrowser(ctx, FAST, NOW);
 	// The newest window (15 October to 11 November) is read first; the history window
-	// below it (11 to 14 October) fails, so the walk resumes at 15 October.
+	// below it (12 to 14 October) fails, so the walk resumes at 15 October.
 	assert.deepEqual(idsOf(records, "daily_metrics"), [
 		"2026-11-07",
 		"2026-11-08",
@@ -761,8 +761,8 @@ test("collect: an outage partway keeps what was read and moves the cursor only o
 	]);
 	assert.deepEqual(statesOf(messages), {
 		daily_metrics: {
-			v: 2,
-			floor: "2026-10-11",
+			v: 3,
+			floor: "2026-10-12",
 			history_from: "2026-10-15",
 			next_day: "2026-11-12",
 			account: ACCOUNT,
@@ -1554,7 +1554,7 @@ test("collect: a cut daily-metrics history walk reads newest first, skips, and r
 		],
 	]);
 	assert.deepEqual(statesOf(first.messages).daily_metrics, {
-		v: 2,
+		v: 3,
 		floor: "2016-01-01",
 		history_from: "2026-08-20",
 		next_day: "2026-11-12",
@@ -1583,7 +1583,7 @@ test("collect: a cut daily-metrics history walk reads newest first, skips, and r
 	assert.ok(resumed.some((p) => p.includes("startDay=20160101")));
 	assert.deepEqual(skipsOf(second.messages), []);
 	assert.deepEqual(statesOf(second.messages).daily_metrics, {
-		v: 2,
+		v: 3,
 		floor: "2016-01-01",
 		history_from: "2016-01-01",
 		next_day: "2026-11-12",
@@ -1641,7 +1641,7 @@ test("collect: a failed history window resumes at its first unread day", async (
 		],
 	]);
 	assert.deepEqual(statesOf(first.messages).daily_metrics, {
-		v: 2,
+		v: 3,
 		floor: "2016-01-01",
 		history_from: "2026-09-17",
 		next_day: "2026-11-12",
@@ -1791,7 +1791,9 @@ test("collect: v1 migration starts without debt and can add an owed history wind
 		{ daily_metrics: v1 },
 	);
 	await collectCorosBrowser(first.ctx, FAST, NOW);
-	assert.deepEqual(savedDaily(first.messages).history_debt, [owedSeptember]);
+	assert.deepEqual(savedDaily(first.messages).history_debt, [
+		{ from: "2026-08-21", to: "2026-09-17" },
+	]);
 });
 
 test("collect: planned workouts walk the full past plan history", async () => {
@@ -1813,7 +1815,7 @@ test("collect: planned workouts walk the full past plan history", async () => {
 	]);
 	assert.deepEqual(skipsOf(messages), []);
 	assert.deepEqual(statesOf(messages).planned_workouts, {
-		v: 2,
+		v: 3,
 		floor: "2016-01-01",
 		history_from: "2016-01-01",
 		next_day: "2026-12-09",
@@ -1833,13 +1835,13 @@ test("collect: a version 1 daily-metrics cursor backfills below its old floor", 
 		paths.filter((p) => p.startsWith("/analyse/dayDetail/query")),
 		[
 			"/analyse/dayDetail/query?startDay=20261015&endDay=20261111",
-			"/analyse/dayDetail/query?startDay=20260416&endDay=20260513",
+			"/analyse/dayDetail/query?startDay=20260417&endDay=20260514",
 		],
 	);
 	assert.deepEqual(statesOf(messages).daily_metrics, {
-		v: 2,
+		v: 3,
 		floor: "2016-01-01",
-		history_from: "2026-04-16",
+		history_from: "2026-04-17",
 		next_day: "2026-11-12",
 		account: ACCOUNT,
 	});

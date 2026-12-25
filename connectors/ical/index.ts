@@ -35,7 +35,7 @@ import {
 	subscriptionAddress,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
-import type { IcalState, IcsEventOut, IcsSource } from "./types.ts";
+import type { CalendarSketch, IcalState, IcsEventOut, IcsSource } from "./types.ts";
 
 // A browser saves a second "basic.ics" as "basic (1).ics".
 const COPY_NUMBER_RE = / ?\((\d+)\)$/;
@@ -51,6 +51,8 @@ async function fetchIcs(url: string): Promise<string> {
 interface SourceRead {
 	sources: IcsSource[];
 	incomplete: boolean;
+	/** A local directory was actually listed, not merely missing. */
+	listed?: boolean;
 }
 
 async function loadLocalSources(
@@ -92,7 +94,7 @@ async function loadLocalSources(
 			});
 		}
 	}
-	return { sources, incomplete };
+	return { sources, incomplete, listed: true };
 }
 
 /**
@@ -133,6 +135,8 @@ function readSubscriptionUrls(): string[] {
 /** One file or subscription, with the calendar that it belongs to. */
 interface CalendarSource {
 	calendar: string;
+	/** Hashed local source alias, absent for subscriptions. */
+	identityKey?: string;
 	/** When the file was written; null for a subscription. */
 	modified: number | null;
 	name: string;
@@ -159,12 +163,106 @@ function assignCalendars(
 			parsed: parseIcsWithStatus(text, name),
 		}))
 		.map((source) => {
-			if (source.parsed.title === null)
-				return { ...source, calendar: source.name };
-			const key = `${source.name.replace(COPY_NUMBER_RE, "")}|${source.parsed.title}`;
-			calendars[key] ??= source.name;
-			return { ...source, calendar: calendars[key] };
+			const title = source.parsed.title;
+			const base = title === null ? source.name : source.name.replace(COPY_NUMBER_RE, "");
+			const legacy = `${base}|${title}`;
+			const identityKey = hashId(JSON.stringify([base, title]));
+			const former = title !== null && Object.hasOwn(calendars, legacy)
+				? calendars[legacy] : source.name;
+			const calendar = calendars[identityKey] ?? former ?? source.name;
+			calendars[identityKey] = calendar;
+			return { ...source, identityKey, calendar };
 		});
+}
+
+/** UID sketches intentionally exclude unusable events and contain no raw UID. */
+function sketch(sources: readonly CalendarSource[]): CalendarSketch {
+	const values = new Set<string>();
+	for (const { parsed, calendar } of sources) {
+		for (const event of parsed.events) {
+			if (event.uid && buildEventRecord(event, calendar, parsed.zones))
+				values.add(hashId(event.uid).slice(0, 12));
+		}
+	}
+	return { digests: [...values].sort().slice(0, 200), truncated: values.size > 200, missed: 0 };
+}
+
+type Match = { name: string; count: number; denominator: number };
+
+function compareSketch(name: string, a: CalendarSketch, b: CalendarSketch): Match | undefined {
+	let aa = a.digests;
+	let bb = b.digests;
+	if (a.truncated && b.truncated) {
+		// Both hold only their smallest digests: compare the range both cover.
+		const [ceiling = ""] = [aa.at(-1) ?? "", bb.at(-1) ?? ""].sort();
+		aa = aa.filter((id) => id <= ceiling);
+		bb = bb.filter((id) => id <= ceiling);
+	}
+	const denominator = Math.min(aa.length, bb.length);
+	const other = new Set(bb);
+	const count = aa.filter((id) => other.has(id)).length;
+	if (denominator === 0 || count * 2 < denominator) return;
+	if (count < 3 && !(count === denominator && aa.length === bb.length)) return;
+	return { name, count, denominator };
+}
+
+const shareOrder = (a: Match, b: Match) =>
+	b.count * a.denominator - a.count * b.denominator;
+const ranked = (a: Match, b: Match) => shareOrder(a, b) || b.count - a.count;
+
+/** Match renamed local calendars once, before placing events. A known or
+ * currently occupied canonical label cannot be claimed by a new alias. */
+function matchCalendars(
+	sources: CalendarSource[],
+	calendars: Record<string, string>,
+	position: IcalState["events"],
+	complete: boolean,
+	remoteNames: ReadonlySet<string>,
+): Record<string, CalendarSketch> {
+	const prior = position?.calendarDigests ?? {};
+	const known = new Set(Object.values(position?.calendars ?? {}));
+	const groups = new Map<string, CalendarSource[]>();
+	for (const source of sources) {
+		const members = groups.get(source.calendar) ?? [];
+		members.push(source);
+		groups.set(source.calendar, members);
+	}
+	const candidates = new Map<string, { current: string; match: Match; file: string }[]>();
+	for (const [current, members] of groups) {
+		if (known.has(current) || remoteNames.has(current)) continue;
+		const today = sketch(members);
+		const matches = [...known].flatMap((old) => {
+			const previous = prior[hashId(old)];
+			if (!previous || groups.has(old) || remoteNames.has(old)) return [];
+			const match = compareSketch(old, today, previous);
+			return match ? [match] : [];
+		}).sort(ranked);
+		const best = matches[0];
+		if (!best || (matches[1] && ranked(best, matches[1]) === 0)) continue;
+		const list = candidates.get(best.name) ?? [];
+		list.push({ current, match: best, file: members.map((m) => m.name).sort()[0] ?? "" });
+		candidates.set(best.name, list);
+	}
+	for (const [old, list] of candidates) {
+		list.sort((a, b) => shareOrder(a.match, b.match) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+		const [winner] = list;
+		if (!winner) continue;
+		const members = groups.get(winner.current) ?? [];
+		groups.delete(winner.current);
+		for (const member of members) {
+			member.calendar = old;
+			if (member.identityKey) calendars[member.identityKey] = old;
+		}
+		groups.set(old, members);
+	}
+	const next: Record<string, CalendarSketch> = {};
+	for (const [name, members] of groups) next[hashId(name)] = sketch(members);
+	for (const [key, before] of Object.entries(prior)) {
+		if (Object.hasOwn(next, key)) continue;
+		const missed = before.missed + Number(complete);
+		if (missed < 5) next[key] = { ...before, missed };
+	}
+	return next;
 }
 
 interface PlacedEvent {
@@ -203,10 +301,13 @@ function placeEvents(sources: readonly CalendarSource[]): {
 	events: PlacedEvent[];
 	/** Older copies of an event that a newer download also has. */
 	outdated: PlacedEvent[];
+	/** Former ids of events that have no record now. */
+	unread: string[];
 	unreadable: number;
 } {
 	const events: PlacedEvent[] = [];
 	const outdated: PlacedEvent[] = [];
+	const unread: string[] = [];
 	let unreadable = 0;
 	const newest = new Map<string, CalendarSource>();
 	for (const source of sources) {
@@ -224,8 +325,10 @@ function placeEvents(sources: readonly CalendarSource[]): {
 		const older: PlacedEvent[] = [];
 		for (const event of parsed.events) {
 			const record = buildEventRecord(event, calendar, parsed.zones);
+			const formerId = hashId(`${name}|${event.last_uid}|${event.start}`);
 			if (!record) {
 				unreadable += 1;
+				unread.push(formerId);
 				continue;
 			}
 			const isOutdated =
@@ -233,7 +336,7 @@ function placeEvents(sources: readonly CalendarSource[]): {
 				newest.get(JSON.stringify([calendar, event.uid])) !== source;
 			(isOutdated ? older : events).push({
 				record,
-				formerId: hashId(`${name}|${event.last_uid}|${event.start}`),
+				formerId,
 				slot: hashId(
 					JSON.stringify([calendar, record.uid, record.recurrence_id]),
 				),
@@ -247,7 +350,7 @@ function placeEvents(sources: readonly CalendarSource[]): {
 			),
 		);
 	}
-	return { events, outdated, unreadable };
+	return { events, outdated, unread, unreadable };
 }
 
 /** The slots that a calendar gives to several events. Such a UID does not
@@ -274,11 +377,12 @@ function sharedSlots(events: readonly PlacedEvent[]): ReadonlySet<string> {
 function formerRecords(
 	events: readonly PlacedEvent[],
 	outdated: readonly PlacedEvent[],
+	unread: readonly string[],
 	shared: ReadonlySet<string>,
 ): NonNullable<NonNullable<IcalState["events"]>["replacing"]> {
 	const newest = new Map(events.map(({ record, slot }) => [slot, record.id]));
 	const former = new Map<string, [start: string, by: string[]]>();
-	const stays = new Set<string>();
+	const stays = new Set<string>(unread);
 	const add = (id: string, start: string, by: string): void => {
 		const [, others] = former.get(id) ?? [start, []];
 		former.set(id, [start, [...new Set([...others, by])]]);
@@ -321,9 +425,26 @@ runConnector({
 		const localSources = await loadLocalSources(dir, emit);
 		const remoteSources = await loadSubscriptionSources(subscriptionUrls, emit);
 		const incomplete = localSources.incomplete || remoteSources.incomplete;
+		const position = (state as IcalState).events;
 
 		if (!(localSources.sources.length || remoteSources.sources.length)) {
 			if (incomplete) return;
+			if (localSources.listed && position?.calendarDigests) {
+				// A successfully listed empty directory is evidence about sketch
+				// retention only. It never removes a stored event or its placement.
+				const calendarDigests = matchCalendars(
+					[], { ...position.calendars }, position, true, new Set(),
+				);
+				await progress("No local calendar files found; stored events stay.", {
+					stream: "events",
+				});
+				await emit({
+					type: "STATE",
+					stream: "events",
+					cursor: { ...position, calendarDigests },
+				});
+				return;
+			}
 			await emit({
 				type: "SKIP_RESULT",
 				stream: "events",
@@ -333,7 +454,6 @@ runConnector({
 			return;
 		}
 
-		const position = (state as IcalState).events;
 		const isSelected = (data: { id: string; start: string }): boolean =>
 			isRecordSelected?.("events", data) ?? true;
 		const replacements = trackReplacements(
@@ -343,8 +463,14 @@ runConnector({
 		);
 		const calendars = { ...position?.calendars };
 		await progress("Reading calendars", { stream: "events" });
+		const localCalendars = assignCalendars(localSources.sources, calendars);
+		const calendarDigests = matchCalendars(
+			localCalendars, calendars, position,
+			localSources.listed === true && !incomplete && !localCalendars.some(({ parsed }) => parsed.incomplete),
+			new Set(remoteSources.sources.map(({ name }) => name)),
+		);
 		const sources = [
-			...assignCalendars(localSources.sources, calendars),
+			...localCalendars,
 			...remoteSources.sources.map((source) => ({
 				name: source.name,
 				modified: null,
@@ -352,7 +478,7 @@ runConnector({
 				parsed: parseIcsWithStatus(source.text, source.name),
 			})),
 		];
-		const { events, outdated, unreadable } = placeEvents(sources);
+		const { events, outdated, unread, unreadable } = placeEvents(sources);
 
 		// The id contains the start, but an event that moves keeps the id under
 		// which it is stored. Its record then changes in place, also in a run that
@@ -389,7 +515,7 @@ runConnector({
 		const current = new Set(events.map(({ record }) => record.id));
 		const replacing = position?.placed
 			? { ...position.replacing }
-			: formerRecords(events, outdated, shared);
+			: formerRecords(events, outdated, unread, shared);
 		for (const id of current) delete replacing[id];
 		const awaited = new Set(Object.values(replacing).flatMap(([, by]) => by));
 
@@ -461,6 +587,7 @@ runConnector({
 				latest_start: latest,
 				placed,
 				calendars,
+				calendarDigests,
 				...(Object.keys(replacing).length > 0 && { replacing }),
 			},
 		});

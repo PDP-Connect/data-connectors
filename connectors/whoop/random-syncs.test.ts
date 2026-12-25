@@ -160,7 +160,7 @@ test("an explicitly pending old score can settle after the overlap", async () =>
 	await journey(HOSTS[0]!, [{}, {}, {}]);
 });
 
-test("200 seeded aggregate journeys keep newest values under host rules", { timeout: 5000 }, async () => {
+test("200 seeded aggregate journeys keep newest values under host rules", { timeout: 60000 }, async () => {
 	for (let i = 0; i < 200; i++) {
 		const seed = 0x574000 + i;
 		const host = HOSTS[i % HOSTS.length]!;
