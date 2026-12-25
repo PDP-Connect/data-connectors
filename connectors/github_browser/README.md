@@ -7,7 +7,7 @@ All six streams keep their legacy aggregate envelopes and stable primary keys
 
 | Stream | Evidence for emitting the snapshot |
 | --- | --- |
-| profile | Validated profile identity, page navigation and readable nested collections establish singleton presence. Unreadable pinned repository, organization or achievement entries withhold the snapshot; no self inventory coverage or deletes. |
+| profile | Validated profile identity, page navigation and readable nested collections establish singleton presence. Unreadable pinned repository, organization or achievement entries withhold the snapshot. Its coverage report says the one record was read; it never authorizes deletes. |
 | repositories | Readable, unique entries across every page, plus an exact repository counter matching distinct rows or explicit pagination end without a conflicting counter. |
 | starred | Readable, unique entries across every page, plus an exact Stars counter matching distinct rows or explicit pagination end without a conflicting counter. |
 | events | Validated, distinct REST rows on every page of one walk, ending on a bound Link header without rel=next, or an empty first page. Window: up to 300 events from the past 90 days. |
@@ -81,6 +81,23 @@ without new identities remain failures even if a later page or counter looks com
 An empty first page can prove an empty inventory; an empty later page cannot repair
 an interrupted traversal. Events, history and contribution calendars retain their
 own documented source-window proofs.
+
+## Coverage reports
+
+A stream whose source was read in full sends one `DETAIL_COVERAGE` with
+`whole_stream: true`. Hosts count a stream as covered only with that mark. Each
+stream is one snapshot record, so the counts are 1 of 1.
+
+A host may use that mark to remove saved records the read did not return. So
+three snapshots are saved with plain counts and without the mark, because they
+are only a window of the source. Events is always one: GitHub serves at most 300
+events from the past 90 days. Contributions is always one: only the current and
+three earlier years are read. History is one when either type has more than 1,000
+results. These streams stay incomplete on hosts that need the mark.
+
+The mark does not decide what is inside a snapshot. Each stream is one record, so
+a new events or contributions snapshot replaces the older one, and events or
+years that left the window are not kept.
 
 ## Incomplete runs
 

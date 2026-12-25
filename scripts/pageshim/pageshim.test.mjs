@@ -1503,6 +1503,35 @@ test("chatgpt: HTTP 200 without a session token still prompts for login", {
 	}
 });
 
+test("github_browser: a full read exports every stream and claims only the whole ones on both streaming hosts", { timeout: 180_000 }, async () => {
+	const { pageshimCase: c } = await import("./fixtures/github_browser.mjs");
+	const built = await buildPageshim({ connector: "github_browser", outfile: join(out, "github_browser-covered.js") });
+	// GitHub drops old events and only four years of contributions are read, so
+	// neither may give a host the proof it removes saved records by.
+	const whole = c.scopes.filter((scope) => !["github.events", "github.contributions"].includes(scope)).sort();
+	for (const keepsUncoveredStreams of [false, true]) {
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures: c.fixtures,
+			scopes: c.scopes,
+			resultStreaming: true,
+			keepsUncoveredStreams,
+			resultSpoolDirectory: join(out, `github_browser-covered-${keepsUncoveredStreams}`),
+		});
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.deepEqual(r.streamDone.errors, []);
+		assert.equal(r.streamResult.scopeCount, 6);
+		// profile is singleton_presence, so no host gets replacement evidence for it.
+		assert.deepEqual(
+			Object.keys(r.streamDone.wholeStreamEvidence).sort(),
+			whole.filter((scope) => scope !== "github.profile"),
+		);
+		if (keepsUncoveredStreams) assert.deepEqual([...r.streamDone.covered].sort(), whole.map((scope) => scope.replace("github.", "")));
+		else assert.equal(Object.hasOwn(r.streamDone, "covered"), false);
+	}
+});
+
 test("github_browser: an incomplete stream is an omitted error", {
 	timeout: 180_000,
 }, async () => {

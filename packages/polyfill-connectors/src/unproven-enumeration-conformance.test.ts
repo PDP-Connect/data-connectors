@@ -34,7 +34,11 @@ type Done = Extract<EmittedMessage, { type: "DONE" }>;
 async function wire(
 	streams: readonly string[],
 	messages: readonly unknown[],
-): Promise<{ code: number | null; messages: EmittedMessage[] }> {
+): Promise<{
+	code: number | null;
+	messages: EmittedMessage[];
+	stderr: string;
+}> {
 	const result = await runConnectorProtocolSubprocess({
 		allowFailedDone: true,
 		cwd: fileURLToPath(new URL("../../..", import.meta.url)),
@@ -45,7 +49,11 @@ async function wire(
 			type: "START",
 		},
 	});
-	return { code: result.code, messages: result.messages };
+	return {
+		code: result.code,
+		messages: result.messages,
+		stderr: result.stderr,
+	};
 }
 
 const skips = (messages: readonly EmittedMessage[]): Skip[] =>
@@ -266,6 +274,47 @@ test("reportStreamFailure without a hint keeps the retry_by_runtime default", as
 		[{ action: "retry_by_runtime", retryable: true }],
 	);
 	assert.equal(doneOf(messages).error?.retryable, true);
+});
+
+test("a later account-wide error keeps its message and hint under the code the host requires", async () => {
+	const { code, messages } = await wire(
+		["notes", "profile"],
+		[
+			{ type: "STATE", stream: "profile", cursor: { done: true } },
+			{
+				type: "REPORT_STREAM_FAILURE",
+				stream: "notes",
+				message: "The page did not load.",
+				options: { retryable: true },
+			},
+			{ type: "TERMINAL_FAILURE", code: "source_auth_failed" },
+		],
+	);
+	const done = doneOf(messages);
+	assert.equal(done.status, "failed");
+	assert.equal(done.error?.code, "stream_collection_failed");
+	assert.match(done.error?.message ?? "", /Authentication rejected/);
+	assert.deepEqual(done.error?.recovery_hint, {
+		action: "manual_action_required",
+		retryable: false,
+	});
+	assert.equal(code, 1);
+});
+
+test("a message sent after DONE is dropped, so the host keeps the real result", async () => {
+	const { messages, stderr } = await wire(
+		["notes"],
+		[
+			{
+				type: "AFTER_DONE",
+				message: { type: "PROGRESS", stream: "notes", message: "late" },
+			},
+			{ type: "TERMINAL_FAILURE", code: "source_stopped" },
+		],
+	);
+	assert.equal(messages.at(-1)?.type, "DONE");
+	assert.equal(doneOf(messages).error?.code, "source_stopped");
+	assert.match(stderr, /message_after_done_dropped/);
 });
 
 // The runtime's browser cleanup must agree with the terminal result: a run that

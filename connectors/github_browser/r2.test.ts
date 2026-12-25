@@ -103,7 +103,7 @@ test("profile Loading counts are omitted from its singleton snapshot", async () 
  const result = await collect(["profile"], { openPage: async (url) => page(url, html) });
  assert.equal(result.records.length, 1);
  assert.equal("followers" in (result.records[0]?.data ?? {}), false);
- assert.equal(result.messages.some(({ type }) => type === "DETAIL_COVERAGE"), false);
+ assert.equal(result.messages.some(({ type }) => type === "DETAIL_COVERAGE"), true);
 });
 test("profile is read through the loader that waits for the late contribution heading", async () => {
  const shell = (await fixture("profile-current-github.html")).replace(/<h2 id="js-contribution-activity-description"[\s\S]*?<\/h2>/u, "");
@@ -206,7 +206,7 @@ test("PageShim fixtures prove all six snapshots without relaxing omitted-stream 
  assert.equal(result.messages.some(m => m.type === "SKIP_RESULT"), false);
  const contributions = result.records.find(r => r.stream === "contributions");
  assert.equal(contributions?.data.totalContributionsLastYear, pageshimCase.exportSummary.details.contributions);
- assert.equal(result.messages.filter(m => m.type === "DETAIL_COVERAGE").length, 5);
+ assert.equal(result.messages.filter(m => m.type === "DETAIL_COVERAGE").length, 6);
 });
 
 test("events retain legacy null details when a PushEvent omits its commits list", async () => {
@@ -238,7 +238,7 @@ test("profile absent optional details do not prevent a successful checkpoint", a
   assert.equal(field in (result.records[0]?.data ?? {}), false);
  }
  assert.ok(result.state.profile);
- assert.deepEqual(result.messages.map(message => message.type), ["STATE"]);
+ assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
 });
 
 test("recorded profile shape with pinned marker on list item publishes nested data", async () => {
@@ -253,7 +253,7 @@ test("recorded profile shape with pinned marker on list item publishes nested da
  assert.deepEqual(record?.pinnedRepositories, [{ fullName: "sample-owner/demo", url: "https://github.com/sample-owner/demo", description: "Synthetic pinned repository", language: "TypeScript", stars: 5, forks: 2 }]);
  assert.equal((record?.organizations as unknown[])?.length, 1);
  assert.equal((record?.achievements as unknown[])?.length, 1);
- assert.deepEqual(result.messages.map(message => message.type), ["STATE"]);
+ assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
 });
 
 test("recorded contribution overview and activity repository links are separate from pins", async () => {
@@ -281,7 +281,7 @@ test("profile README repository links do not veto readable pinned collections", 
  assert.equal(parsed.complete, true);
  assert.deepEqual(parsed.unreadableFields, []);
  assert.equal(parsed.rejectedEntries, 0);
- assert.deepEqual(result.messages.map(message => message.type), ["STATE"]);
+ assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
 });
 
 test("renamed pinned headings and containers still account for recognizable cards", async () => {
@@ -326,7 +326,7 @@ for (const heading of ["Pinned", "Popular repositories", "Organizations", "Achie
   assert.equal(parsed.row?.pinnedRepositories?.length, 1);
   assert.equal(parsed.row?.organizations?.length, 1);
   assert.equal(parsed.row?.achievements?.length, 1);
-  assert.deepEqual(result.messages.map(message => message.type), ["STATE"]);
+  assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
  });
 }
 
@@ -338,7 +338,7 @@ test("profile bio headings and repository links are prose rather than pinned ent
  assert.equal(parsed.rejectedEntries, 0);
  assert.equal(result.records.length, 1);
  assert.equal(parsed.row?.pinnedRepositories?.length, 1);
- assert.deepEqual(result.messages.map(message => message.type), ["STATE"]);
+ assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
 });
 
 for (const wrapped of [false, true]) {
@@ -351,6 +351,6 @@ for (const wrapped of [false, true]) {
   assert.equal(parsed.rejectedEntries, 0);
   assert.equal(parsed.row?.pinnedRepositories?.length, 1);
   assert.equal(result.records.length, 1);
-  assert.deepEqual(result.messages.map(message => message.type), ["STATE"]);
+  assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
  });
 }

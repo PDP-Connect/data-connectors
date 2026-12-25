@@ -50,7 +50,7 @@
  *     by Codex, with the same yyyy/mm/dd layout as the first root.
  * In each root a cold file can also be stored compressed, as `.jsonl.zst`.
  *
- * Rollout files are identified by the session UUID embedded in their filename
+ * Rollout files are identified by the last UUID in their filename
  * (see `extractRolloutUuidFromFilename` in parsers.ts), never by path, so a
  * file that is moved or compressed is recognized as the same file and is
  * neither reparsed from scratch nor double-emitted.
@@ -129,6 +129,7 @@ import {
 	payloadOutputPreview,
 	RULES_SUFFIX_RE,
 	rolloutFilenameDate,
+	rolloutFilenameIdentity,
 	type SessionCaptureState,
 	selectRolloutFiles,
 	splitRulesLines,
@@ -160,6 +161,15 @@ const JSONL_GAP_SKIP_REASON: Record<RolloutJsonlGap["reason"], string> = {
 
 const DEFAULT_ACTIVE_ROLLOUT_QUIET_MS = 120_000;
 const ACTIVE_ROLLOUT_QUIET_MS_ENV = "PDPP_CODEX_ACTIVE_ROLLOUT_QUIET_MS";
+
+// The position is saved only at the end of a run, and a local collector stops a
+// run at 10,000 batches of 100 records. A long history has more, so its first
+// sync would start over forever. After this many records a run starts no new
+// file, and the next run goes on from there. The default is about what the
+// collector sends in one pass. The file being read is always finished; the
+// largest one seen has 284,000 records.
+const DEFAULT_MAX_RECORDS_PER_RUN = 100_000;
+const MAX_RECORDS_PER_RUN_ENV = "PDPP_CODEX_MAX_RECORDS_PER_RUN";
 
 // Bytes of file prefix covered by the rollout cursor integrity guard. Rollout
 // files are append-only, so a changed first 64 KiB means the file was
@@ -963,6 +973,10 @@ export interface LineEmitDeps {
 // ─── Per-file parse state ───────────────────────────────────────────────
 
 export interface RolloutParseState {
+	/** Set for a file that continues a session; see `lineKey`. */
+	continuationId?: string | undefined;
+	/** See `ParseRolloutFileArgs`. */
+	messagesSentThroughLine?: number;
 	firstTimestamp: string | null;
 	functionCallCount: number;
 	lastTimestamp: string | null;
@@ -1150,6 +1164,13 @@ export class PendingCallStore {
 
 // ─── Per-payload record builders (stateful over RolloutParseState) ──────
 
+/** Record key of the current line. Lines are counted per file, so a file that
+ *  continues a session also needs its own ID in the key. */
+function lineKey(state: RolloutParseState): string {
+	const file = state.continuationId ? `:${state.continuationId}` : "";
+	return `${state.sessionId}${file}:${state.lineCount}`;
+}
+
 function emitMessageRecord(
 	state: RolloutParseState,
 	payload: RolloutPayload,
@@ -1160,9 +1181,8 @@ function emitMessageRecord(
 	if (!sessionId) {
 		return;
 	}
-	const id = `${sessionId}:${state.lineCount}`;
 	emitRecord("messages", {
-		id,
+		id: lineKey(state),
 		session_id: sessionId,
 		role: payload.role || null,
 		type: "message",
@@ -1180,7 +1200,7 @@ function registerFunctionCall(
 	if (!sessionId) {
 		return;
 	}
-	const callId = payload.call_id || `${sessionId}:${state.lineCount}`;
+	const callId = payload.call_id || lineKey(state);
 	// No eviction: PendingCallStore spills older unresolved calls to keyed
 	// on-disk storage, so a late output still pairs with its call.
 	state.pendingCalls.set(callId, {
@@ -1190,7 +1210,7 @@ function registerFunctionCall(
 		name: payload.name || null,
 		// Complete arguments, not a preview: output_preview is the labelled
 		// display column, arguments is the content a person reads.
-		arguments: payload.arguments || null,
+		arguments: payload.arguments || payload.input || null,
 		output_preview: null,
 		timestamp: ts,
 	});
@@ -1229,7 +1249,7 @@ function applyFunctionCallOutput(
 		return;
 	}
 	emitRecord("function_calls", {
-		id: `${sessionId}:${state.lineCount}:output`,
+		id: `${lineKey(state)}:output`,
 		session_id: sessionId,
 		call_id: callId || null,
 		name: null,
@@ -1248,6 +1268,17 @@ export interface ProcessResponseItemArgs {
 	state: RolloutParseState;
 	ts: string | null;
 }
+
+// Codex writes most commands as custom tool calls: the same as a function call,
+// but with free text in `input` instead of JSON in `arguments`.
+const CALL_TYPES: ReadonlySet<unknown> = new Set([
+	"function_call",
+	"custom_tool_call",
+]);
+const CALL_OUTPUT_TYPES: ReadonlySet<unknown> = new Set([
+	"function_call_output",
+	"custom_tool_call_output",
+]);
 
 /**
  * Dispatch one response_item payload. Each branch is gated by the matching
@@ -1268,12 +1299,15 @@ export function processResponseItem({
 }: ProcessResponseItemArgs): void {
 	if (payload.type === "message") {
 		state.messageCount += 1;
-		if (deps.requested.has("messages")) {
+		if (
+			deps.requested.has("messages") &&
+			state.lineCount > (state.messagesSentThroughLine ?? 0)
+		) {
 			emitMessageRecord(state, payload, ts, deps.emitRecord);
 		}
 		return;
 	}
-	if (payload.type === "function_call") {
+	if (CALL_TYPES.has(payload.type)) {
 		state.functionCallCount += 1;
 		if (deps.requested.has("function_calls")) {
 			registerFunctionCall(state, payload, ts);
@@ -1281,7 +1315,7 @@ export function processResponseItem({
 		return;
 	}
 	if (
-		payload.type === "function_call_output" &&
+		CALL_OUTPUT_TYPES.has(payload.type) &&
 		deps.requested.has("function_calls")
 	) {
 		applyFunctionCallOutput(state, payload, ts, deps.emitRecord);
@@ -1427,6 +1461,7 @@ export interface EmitSessionsFromMapsArgs {
 	 */
 	durableCapture?: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected?: (stream: string, record: RecordData) => boolean;
 	/** Sessions whose body reference changed without any count moving. */
 	forceReemit?: ReadonlySet<string>;
 	rolloutAggregates: Map<string, RolloutAggregate>;
@@ -1611,6 +1646,7 @@ export function emitSessionsFromMaps({
 	rolloutAggregates,
 	emitRecord,
 	cursor,
+	isSelected,
 	durableCapture,
 	forceReemit,
 }: EmitSessionsFromMapsArgs): void {
@@ -1620,11 +1656,10 @@ export function emitSessionsFromMaps({
 		const agg = rolloutAggregates.get(id);
 		const prior = cursor?.prior(id);
 		const durable = durableCapture?.(id);
+		const record = buildThreadSessionRecord(id, t, agg, prior, durable);
+		if (!(isSelected?.("sessions", record) ?? true)) continue;
 		if (shouldReemitThreadSession(t, agg, prior, forceReemit?.has(id))) {
-			emitRecord(
-				"sessions",
-				buildThreadSessionRecord(id, t, agg, prior, durable),
-			);
+			emitRecord("sessions", record);
 		}
 		cursor?.note(id, makeThreadFingerprint(t, agg, prior, durable));
 	}
@@ -1648,6 +1683,7 @@ interface EmitSessionsFromRowsArgs {
 	cursor: CarryForwardCursor<ThreadFingerprint>;
 	durableCapture: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected: (stream: string, record: RecordData) => boolean;
 	/** Sessions whose body reference changed without any count moving. */
 	forceReemit: ReadonlySet<string>;
 	rolloutAggregates: Map<string, RolloutAggregate>;
@@ -1659,6 +1695,7 @@ function emitSessionsFromRows({
 	threadsRows,
 	rolloutAggregates,
 	emitRecord,
+	isSelected,
 	cursor,
 	durableCapture,
 	forceReemit,
@@ -1668,16 +1705,12 @@ function emitSessionsFromRows({
 		rolloutAggregates.delete(t.id);
 		const prior = cursor.prior(t.id);
 		const durable = durableCapture(t.id);
+		const record = buildThreadSessionRecord(t.id, t, agg, prior, durable);
+		if (!isSelected("sessions", record)) continue;
 		if (shouldReemitThreadSession(t, agg, prior, forceReemit.has(t.id))) {
-			emitRecord(
-				"sessions",
-				buildThreadSessionRecord(t.id, t, agg, prior, durable),
-			);
+			emitRecord("sessions", record);
 		} else {
-			coverage.unchanged(
-				"sessions",
-				buildThreadSessionRecord(t.id, t, agg, prior, durable),
-			);
+			coverage.unchanged("sessions", record);
 		}
 		cursor.note(t.id, makeThreadFingerprint(t, agg, prior, durable));
 	}
@@ -1695,6 +1728,8 @@ function emitSessionsFromRows({
 // rolloutAggregates write-back.
 
 interface ParseRolloutFileArgs {
+	/** Messages up to this line are already sent; count them, no more. */
+	messagesSentThroughLine: number;
 	priorCursor: RolloutFileCursor | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
 	file: string;
@@ -1727,6 +1762,9 @@ async function parseRolloutFile(
 	args: ParseRolloutFileArgs,
 ): Promise<ParseRolloutFileResult> {
 	const state = makeRolloutParseState(args.seed);
+	const identity = rolloutFilenameIdentity(args.file);
+	state.continuationId = identity?.continuationId;
+	state.messagesSentThroughLine = args.messagesSentThroughLine;
 	const jsonlGaps = (args.priorCursor?.jsonl_gaps ?? []).filter(
 		(gap) => gap.byte_offset < args.startOffset,
 	);
@@ -1782,7 +1820,7 @@ async function parseRolloutFile(
 			obj.type !== "session_meta" &&
 			jsonlGaps.some((gap) => gap.reason !== "truncated_jsonl_tail")
 		) {
-			state.sessionId = extractRolloutUuidFromFilename(args.file);
+			state.sessionId = identity?.sessionId ?? null;
 		}
 		processRolloutLine({ obj, state, deps, file: args.file });
 		await waitForEmitDrain();
@@ -1894,6 +1932,10 @@ interface RolloutRoot {
 }
 
 interface ScanRolloutsArgs {
+	/** See `DEFAULT_MAX_RECORDS_PER_RUN`. */
+	maxRecordsPerRun?: number;
+	/** Messages and tool calls sent so far in this scan. */
+	recordsSent: () => number;
 	/** Paths in `sourceGaps` from earlier runs, by cursor key: a file can fail at
 	 *  one path and then be archived or compressed to another. */
 	priorGapPaths: ReadonlyMap<string, string[]>;
@@ -1903,6 +1945,7 @@ interface ScanRolloutsArgs {
 	captureContext?: ArtifactCaptureContext | null;
 	/** Bodies still owed, kept off the committed cursor so they retry. */
 	captureLedger?: CodexArtifactLedger | null;
+	deleteMessage: (id: string) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => void;
 	fileCursors: Record<string, RolloutFileCursor>;
 	fileMtimes: Record<string, number>;
@@ -2047,13 +2090,10 @@ async function resolveRolloutAction(
 	st: Stats,
 	cursor: RolloutFileCursor | undefined,
 ): Promise<RolloutAction> {
+	if (!cursor) return { kind: "full" };
 	const sizeBytes = await plainRolloutSize(path, st, cursor);
 	let guardMatches = false;
-	if (
-		cursor &&
-		sizeBytes > cursor.size_bytes &&
-		cursor.offset_bytes <= sizeBytes
-	) {
+	if (sizeBytes > cursor.size_bytes && cursor.offset_bytes <= sizeBytes) {
 		const head = await hashFilePrefix(path, cursor.guard_bytes);
 		guardMatches = head !== null && head === cursor.head_sha256;
 	}
@@ -2075,7 +2115,9 @@ async function processRolloutEntry(
 	},
 	args: ScanRolloutsArgs,
 	rolloutOrdinal: number,
-): Promise<"missing" | "parsed" | "skipped" | "duplicate" | "deferred"> {
+): Promise<
+	"missing" | "parsed" | "skipped" | "duplicate" | "deferred" | "postponed"
+> {
 	let st: Stats;
 	try {
 		st = statSync(entry.path);
@@ -2148,7 +2190,20 @@ async function processRolloutEntry(
 	}
 
 	let action = await resolveRolloutAction(entry.path, st, cursor);
+	const rewritten = action.kind === "unsafe_full";
 	if (gapPaths.length > 0 && action.kind === "skip") action = { kind: "full" };
+	// Earlier versions dropped most tool calls. Read each of their files once
+	// more for the calls, without sending its messages again.
+	const callsScope = args.requested.get("function_calls");
+	const callsRequested =
+		callsScope !== undefined && !callsScope.resources?.length;
+	const allCallsSent = !cursor || cursor.all_calls_sent === true;
+	let messagesSentThroughLine = 0;
+	if (cursor && callsRequested && !allCallsSent) {
+		if (action.kind === "skip" || action.kind === "append")
+			messagesSentThroughLine = cursor.line_count;
+		if (action.kind !== "unsafe_full") action = { kind: "full" };
+	}
 	if (action.kind === "skip") {
 		// An unchanged file is normally settled work. It is NOT settled when its
 		// body is still owed: the prior run parsed the lines but did not durably
@@ -2187,6 +2242,14 @@ async function processRolloutEntry(
 		if (cursor) args.newFileCursors[cursorKey] = { ...cursor, ...measured };
 		args.newMtimes[entry.path] = mtime;
 		return "skipped";
+	}
+
+	if (
+		args.recordsSent() >= (args.maxRecordsPerRun ?? DEFAULT_MAX_RECORDS_PER_RUN)
+	) {
+		// As below: keep the prior cursor and leave the mtime unstamped.
+		if (cursor) args.newFileCursors[cursorKey] = cursor;
+		return "postponed";
 	}
 
 	if (
@@ -2234,6 +2297,7 @@ async function processRolloutEntry(
 	await waitForEmitDrain();
 
 	const result = await parseRolloutFile({
+		messagesSentThroughLine,
 		priorCursor: isAppend ? cursor : undefined,
 		path: entry.path,
 		file: entry.file,
@@ -2264,14 +2328,144 @@ async function processRolloutEntry(
 		cursorKey,
 		captured ?? cursor?.captured_sha256,
 	);
+	const neverSent =
+		!cursor &&
+		gapPaths.length === 0 &&
+		args.fileMtimes[entry.path] === undefined;
+	const oldKeys =
+		cursor?.old_keys ??
+		(rewritten ? "kept" : undefined) ??
+		(neverSent && rolloutFilenameIdentity(entry.file)?.continuationId
+			? "moved"
+			: undefined);
 	args.newFileCursors[cursorKey] = {
 		...builtCursor,
+		...(callsRequested && (!isAppend || allCallsSent)
+			? { all_calls_sent: true as const }
+			: {}),
+		...(oldKeys ? { old_keys: oldKeys } : {}),
 		...measured,
 		...(await captureProof(entry.path, builtCursor.size_bytes, marker)),
 	};
 	args.newMtimes[entry.path] = mtime;
 	for (const path of gapPaths) delete args.sourceGaps[path];
 	return "parsed";
+}
+
+/**
+ * Up to 0.3.28 every file of a session used the session's line numbers as
+ * message keys, so its files replaced each other's messages. Send all of them
+ * again, each under its own key, and delete what is then left of the later
+ * files under the first file's keys.
+ *
+ * A key is deleted only if a later file has a message on that line and the
+ * first file has none, so its text was sent again just before. That holds only
+ * when every known file of the session is here and none was ever rewritten;
+ * otherwise the stored messages stay as they are. Returns how many sessions
+ * wait for the next run because this one has sent enough.
+ */
+async function moveOldMessageKeys(
+	args: ScanRolloutsArgs,
+	knownPaths: Iterable<string>,
+	settled: ReadonlyMap<string, { file: string; path: string }>,
+): Promise<number> {
+	const scope = args.requested.get("messages");
+	if (!scope || scope.resources?.length) return 0;
+	const sessions = new Map<string, Set<string>>();
+	for (const path of knownPaths) {
+		const file = basename(path);
+		const id = rolloutFilenameIdentity(file)?.sessionId;
+		if (!id) continue;
+		const keys = sessions.get(id) ?? new Set();
+		sessions.set(id, keys.add(cursorKeyForEntry({ path, file })));
+	}
+	let postponed = 0;
+	for (const [sessionId, keys] of sessions) {
+		const later = [...keys].filter((key) => key !== sessionId);
+		if (later.every((key) => args.newFileCursors[key]?.old_keys === "moved"))
+			continue;
+		const files = [...later, sessionId].flatMap((key) => {
+			const entry = settled.get(key);
+			const cursor = args.newFileCursors[key];
+			const sentBefore = args.fileCursors[key] || cursor?.old_keys === "moved";
+			const usable =
+				sentBefore &&
+				cursor?.session_id === sessionId &&
+				cursor?.old_keys !== "kept" &&
+				!cursor?.jsonl_gaps?.length;
+			return entry && cursor && usable ? [{ cursor, entry, key }] : [];
+		});
+		if (files.length < later.length + 1) continue;
+		if (
+			args.recordsSent() >=
+			(args.maxRecordsPerRun ?? DEFAULT_MAX_RECORDS_PER_RUN)
+		) {
+			postponed += 1;
+			continue;
+		}
+		const aggregates = new Map<string, RolloutAggregate>();
+		const lines = { first: new Set<string>(), later: new Set<string>() };
+		try {
+			for (const { entry, key } of files) {
+				const sent = key === sessionId ? lines.first : lines.later;
+				await parseRolloutFile({
+					file: entry.file,
+					path: entry.path,
+					emitRecord: (stream, data) => {
+						sent.add(String(data.id).slice(String(data.id).lastIndexOf(":")));
+						args.emitRecord(stream, data);
+					},
+					requested: new Map([["messages", scope]]),
+					rolloutAggregates: aggregates,
+					messagesSentThroughLine: 0,
+					priorCursor: undefined,
+					seed: undefined,
+					startOffset: 0,
+				});
+			}
+		} catch (error) {
+			// The next run tries again: no saved position has changed.
+			if (error instanceof RolloutSourceError) continue;
+			throw error;
+		}
+		const unchanged = files.every(({ cursor, entry }) =>
+			fileStillAtRolloutBoundary(entry.path, {
+				size: cursor.compressed_bytes ?? cursor.size_bytes,
+				mtimeMs: cursor.mtime_ms,
+			}),
+		);
+		if (!unchanged) continue;
+		for (const line of lines.later) {
+			if (!lines.first.has(line)) await args.deleteMessage(sessionId + line);
+		}
+		for (const { cursor, key } of files) {
+			if (key !== sessionId) cursor.old_keys = "moved";
+		}
+		const total = aggregates.get(sessionId);
+		if (total && !args.rolloutAggregates.has(sessionId))
+			args.rolloutAggregates.set(sessionId, total);
+	}
+	return postponed;
+}
+
+/** Each parse reports one file. Give a session the total of all its files,
+ *  including those this run did not have to read. */
+function addUpSessionFiles(args: ScanRolloutsArgs): void {
+	const counted = new Set<string>();
+	for (const cursor of Object.values(args.newFileCursors)) {
+		const id = cursor.session_id;
+		const total = id ? args.rolloutAggregates.get(id) : undefined;
+		if (!id || !total) continue;
+		if (!counted.has(id)) {
+			counted.add(id);
+			total.messageCount = 0;
+			total.functionCallCount = 0;
+		}
+		total.messageCount += cursor.message_count;
+		total.functionCallCount += cursor.function_call_count;
+		extendTimestampRange(total, cursor.first_ts);
+		extendTimestampRange(total, cursor.last_ts);
+	}
 }
 
 /**
@@ -2371,14 +2565,20 @@ async function rootExists(
  * turn and folds the counts together.
  */
 export async function scanRollouts(
-	input: Omit<ScanRolloutsArgs, "priorGapPaths">,
+	input: Omit<ScanRolloutsArgs, "priorGapPaths" | "recordsSent">,
 ): Promise<ScanRolloutsResult> {
 	const priorGapPaths = new Map<string, string[]>();
 	for (const path of Object.keys(input.sourceGaps)) {
 		const key = cursorKeyForEntry({ path, file: basename(path) });
 		priorGapPaths.set(key, [...(priorGapPaths.get(key) ?? []), path]);
 	}
-	const args: ScanRolloutsArgs = { ...input, priorGapPaths };
+	let messagesEmitted = 0;
+	let functionCallsEmitted = 0;
+	const args: ScanRolloutsArgs = {
+		...input,
+		priorGapPaths,
+		recordsSent: () => messagesEmitted + functionCallsEmitted,
+	};
 	const reportedCursorKeys = new Set<string>();
 	const priorPaths = new Set([
 		...Object.keys(args.fileMtimes),
@@ -2486,8 +2686,6 @@ export async function scanRollouts(
 
 	// Local wrapper to track emissions without mutating args
 	const originalEmit = args.emitRecord;
-	let messagesEmitted = 0;
-	let functionCallsEmitted = 0;
 	const countingEmit = (stream: string, data: RecordData): void => {
 		if (stream === "messages") {
 			messagesEmitted += 1;
@@ -2498,9 +2696,11 @@ export async function scanRollouts(
 		originalEmit(stream, data);
 	};
 
+	const settled = new Map<string, { file: string; path: string }>();
 	let totalRollouts = 0;
 	let parsedRollouts = 0;
 	let deferredFiles = 0;
+	let postponedFiles = 0;
 	let scanOutcome: "complete" | "unreadable" | "parse_error" = anyUnreadable
 		? "unreadable"
 		: "complete";
@@ -2526,9 +2726,12 @@ export async function scanRollouts(
 						totalRollouts,
 					);
 					if (result === "deferred") deferredFiles += 1;
+					if (result === "postponed") postponedFiles += 1;
 					if (result === "parsed") {
 						parsedRollouts += 1;
 					}
+					if (result === "parsed" || result === "skipped")
+						settled.set(cursorKeyForEntry(entry), entry);
 					// A "parsed" file was just examined; a "skipped" file may still carry
 					// examined counts forward from a prior run's cursor — either way, the
 					// cursor at this key (fresh or carried-forward) is the source of truth.
@@ -2538,13 +2741,14 @@ export async function scanRollouts(
 					if (
 						result === "parsed" ||
 						result === "skipped" ||
-						result === "deferred"
+						result === "deferred" ||
+						result === "postponed"
 					) {
 						const gaps =
 							args.newFileCursors[cursorKeyForEntry(entry)]?.jsonl_gaps ?? [];
 						if (gaps.length > 0) {
 							scanOutcome = "parse_error";
-							if (result === "skipped" || result === "deferred") {
+							if (result !== "parsed") {
 								for (const gap of gaps)
 									await reportMalformedRolloutGap(args.requested, gap);
 							}
@@ -2593,6 +2797,15 @@ export async function scanRollouts(
 		scanOutcome = "unreadable";
 		await reportRolloutSourceGap(args.requested, gap);
 	}
+	postponedFiles += await moveOldMessageKeys(
+		{ ...args, emitRecord: countingEmit },
+		[...priorPaths, ...Object.keys(args.newMtimes)],
+		settled,
+	);
+	addUpSessionFiles(args);
+	if (postponedFiles > 0) {
+		await reportPostponedRollouts(args.requested, postponedFiles);
+	}
 	connectorDiagnostic("codex", "rollout_scan_summary", {
 		parsed_items: parsedRollouts,
 		total_items: totalRollouts,
@@ -2604,7 +2817,7 @@ export async function scanRollouts(
 	await waitForEmitDrain();
 
 	return {
-		deferredFiles,
+		deferredFiles: deferredFiles + postponedFiles,
 		parsedFiles: parsedRollouts,
 		messagesEmitted,
 		messagesExamined,
@@ -2643,6 +2856,23 @@ async function reportRolloutSourceGap(
 	await waitForEmitDrain();
 }
 
+async function reportPostponedRollouts(
+	requested: Map<string, StreamScope>,
+	sessions: number,
+): Promise<void> {
+	for (const stream of ["sessions", "messages", "function_calls"] as const) {
+		if (!requested.has(stream)) continue;
+		emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "run_cap_deferred",
+			message: `Your Codex history is too long for one sync. The next syncs read the other ${sessions} sessions.`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
+	await waitForEmitDrain();
+}
+
 async function reportMalformedRolloutGap(
 	requested: Map<string, StreamScope>,
 	gap: RolloutJsonlGap,
@@ -2671,6 +2901,7 @@ interface EmitSessionsArgs {
 	cursor: CarryForwardCursor<ThreadFingerprint>;
 	durableCapture: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected: (stream: string, record: RecordData) => boolean;
 	forceReemit: ReadonlySet<string>;
 	rolloutAggregates: Map<string, RolloutAggregate>;
 	stateDbPath: string;
@@ -2681,6 +2912,7 @@ function emitSessions({
 	stateDbPath,
 	rolloutAggregates,
 	emitRecord,
+	isSelected,
 	cursor,
 	durableCapture,
 	forceReemit,
@@ -2706,6 +2938,7 @@ function emitSessions({
 			threadsRows: queryThreadsRows(db, coverage),
 			rolloutAggregates,
 			emitRecord,
+			isSelected,
 			cursor,
 			durableCapture,
 			forceReemit,
@@ -2876,6 +3109,10 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 		sourceLines >= 0
 			? { source_line_count: sourceLines }
 			: {}),
+		...(v.all_calls_sent === true ? { all_calls_sent: true as const } : {}),
+		...(v.old_keys === "moved" || v.old_keys === "kept"
+			? { old_keys: v.old_keys }
+			: {}),
 		...(capturedSha !== null ? { captured_sha256: capturedSha } : {}),
 		...(v.jsonl_gaps !== undefined ? { jsonl_gaps: gaps } : {}),
 		...(compressedBytes !== null ? { compressed_bytes: compressedBytes } : {}),
@@ -2938,6 +3175,13 @@ function resolveActiveRolloutQuietMs(
 	return Number.isFinite(parsed) && parsed >= 0
 		? parsed
 		: DEFAULT_ACTIVE_ROLLOUT_QUIET_MS;
+}
+
+function resolveMaxRecordsPerRun(): number {
+	const parsed = Number(process.env[MAX_RECORDS_PER_RUN_ENV]);
+	return Number.isInteger(parsed) && parsed > 0
+		? parsed
+		: DEFAULT_MAX_RECORDS_PER_RUN;
 }
 
 function buildRequestedMap(startMsg: StartMessage): Map<string, StreamScope> {
@@ -3174,13 +3418,21 @@ function fileMtimeMs(path: string): number {
 async function emitGatedInventoryStream(input: {
 	coverage: LocalCollectionCoverage;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected: (stream: string, record: RecordData) => boolean;
 	nowIso: () => string;
 	priorState: unknown;
 	records: readonly RecordData[];
 	stream: string;
 }): Promise<void> {
 	const cursor = openInventoryFingerprintCursor(input.priorState);
+	const retained = new Map<string, string>();
 	for (const record of input.records) {
+		if (!input.isSelected(input.stream, record)) {
+			const id = String(record.id);
+			const previous = cursor.priorFingerprint(id);
+			if (previous !== undefined) retained.set(id, previous);
+			continue;
+		}
 		if (cursor.shouldEmit(record)) {
 			input.emitRecord(input.stream, record);
 			await waitForEmitDrain();
@@ -3192,9 +3444,9 @@ async function emitGatedInventoryStream(input: {
 	const inventoryCursor: Record<string, unknown> = {
 		fetched_at: input.nowIso(),
 	};
-	if (cursor.size() > 0) {
-		inventoryCursor.fingerprints = cursor.toState();
-	}
+	const fingerprints = { ...Object.fromEntries(retained), ...cursor.toState() };
+	if (Object.keys(fingerprints).length > 0)
+		inventoryCursor.fingerprints = fingerprints;
 	emit({ type: "STATE", stream: input.stream, cursor: inventoryCursor });
 	await waitForEmitDrain();
 }
@@ -3237,6 +3489,7 @@ async function emitLocalInventoryStreams(input: {
 	coverage: LocalCollectionCoverage;
 	codexHome: string;
 	emitRecord: (stream: string, data: RecordData) => void;
+	isSelected: (stream: string, record: RecordData) => boolean;
 	inventory: Awaited<ReturnType<typeof buildLocalSourceInventory>>;
 	nowIso: () => string;
 	requested: Map<string, StreamScope>;
@@ -3257,6 +3510,7 @@ async function emitLocalInventoryStreams(input: {
 		await emitGatedInventoryStream({
 			coverage: input.coverage,
 			emitRecord: input.emitRecord,
+			isSelected: input.isSelected,
 			nowIso: input.nowIso,
 			priorState: input.state[stream],
 			records,
@@ -3272,6 +3526,7 @@ function makeCodexEmitRecord(deps: {
 	resFilters: ReadonlyMap<string, ReadonlySet<string> | null>;
 }): {
 	counters: { total: number };
+	deleteMessage: (id: string) => Promise<void>;
 	emitRecord: (s: string, d: RecordData) => void;
 } {
 	const { emittedAt, resFilters } = deps;
@@ -3304,7 +3559,19 @@ function makeCodexEmitRecord(deps: {
 		});
 		counters.total += 1;
 	};
-	return { counters, emitRecord };
+	const deleteMessage = async (id: string): Promise<void> => {
+		emit({
+			type: "RECORD",
+			stream: "messages",
+			key: id,
+			data: { id },
+			emitted_at: emittedAt,
+			op: "delete",
+		});
+		counters.total += 1;
+		await waitForEmitDrain();
+	};
+	return { counters, deleteMessage, emitRecord };
 }
 
 // ─── main ───────────────────────────────────────────────────────────────
@@ -3349,6 +3616,10 @@ async function collect({
 	startMsg,
 }: CollectArgs): Promise<void> {
 	const resFilters = buildResourceFilters(requested);
+	const isSelected = (stream: string, data: RecordData): boolean => {
+		const resources = resFilters.get(stream);
+		return data.id != null && (!resources || resources.has(String(data.id)));
+	};
 	const captureContext = openedCapture?.context ?? null;
 	const captureLedger = new CodexArtifactLedger({
 		enabled: captureContext !== null,
@@ -3367,7 +3638,7 @@ async function collect({
 
 	const nowIso = (): string => new Date().toISOString();
 	const emittedAt = nowIso();
-	const { counters, emitRecord } = makeCodexEmitRecord({
+	const { counters, deleteMessage, emitRecord } = makeCodexEmitRecord({
 		coverage,
 		emittedAt,
 		resFilters,
@@ -3441,6 +3712,7 @@ async function collect({
 		coverage,
 		codexHome: dirs.codexHome,
 		emitRecord,
+		isSelected,
 		inventory,
 		nowIso,
 		requested,
@@ -3459,6 +3731,7 @@ async function collect({
 		rolloutScan = await scanRollouts({
 			sourceGaps,
 			activeQuietMs: resolveActiveRolloutQuietMs(),
+			maxRecordsPerRun: resolveMaxRecordsPerRun(),
 			captureContext,
 			captureLedger,
 			roots: [
@@ -3471,6 +3744,7 @@ async function collect({
 			newFileCursors,
 			newMtimes,
 			requested,
+			deleteMessage,
 			emitRecord,
 			rolloutAggregates,
 			scanStartedAtMs,
@@ -3490,6 +3764,7 @@ async function collect({
 			stateDbPath: dirs.stateDbPath,
 			rolloutAggregates,
 			emitRecord,
+			isSelected,
 			cursor: threadFingerprints,
 			durableCapture: durableCaptureLookup({
 				fileCursors,
