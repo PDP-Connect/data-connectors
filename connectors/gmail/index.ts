@@ -86,6 +86,7 @@ import {
 	isInTimeRange,
 	joinBodyParts,
 	labelParentName,
+	misnumberedAttachmentIds,
 	SNIPPET_MAX_CHARS,
 	sanitizeForJsonl,
 	selectBodyParts,
@@ -94,6 +95,7 @@ import {
 	toFlagsArray,
 	toLabelsArray,
 	updateThreadAggregate,
+	withoutControlChars,
 } from "./parsers.ts";
 import {
 	GmailProgressLedger,
@@ -1129,8 +1131,9 @@ async function emitRejectedAttachmentGap(
  * Emit this message's attachment records. Returns the reason an attachment
  * is still owed, or null when every one has a creditable outcome: hydrated,
  * or a DETAIL_GAP. An accepted too_large or deferred record has neither, and
- * a rejected emission without a retry locator has neither; both stay owed as
- * retry debt so no later run can claim the inventory complete over them.
+ * a rejected emission without a retry locator has neither; both stay owed so
+ * no later run can claim the inventory complete over them. The reason is
+ * "attachment_too_large" only when the size limit is all that is in the way.
  */
 async function emitAttachmentRecords(
 	deps: PerMessageDeps,
@@ -1139,6 +1142,16 @@ async function emitAttachmentRecords(
 ): Promise<string | null> {
 	if (!deps.requested.has("attachments") || attachments.length === 0) {
 		return null;
+	}
+	// Rows an earlier version stored with another part's content.
+	for (const id of misnumberedAttachmentIds(
+		msg.bodyStructure,
+		String(msg.emailId),
+	).keys()) {
+		await deps.emitDelete?.("attachments", {
+			id,
+			message_received_at: attachments[0]?.message_received_at,
+		});
 	}
 	let owed: string | null = null;
 	const recoveredAttachmentGapIds =
@@ -1164,8 +1177,10 @@ async function emitAttachmentRecords(
 					hydration.failure,
 				);
 			}
-			if (hydrated.hydration_status !== "failed") {
-				owed ??= "attachment_unhydrated";
+			if (hydrated.hydration_status === "too_large") {
+				owed ??= "attachment_too_large";
+			} else if (hydrated.hydration_status !== "failed") {
+				owed = "attachment_unhydrated";
 			}
 			continue;
 		}
@@ -1248,6 +1263,8 @@ export interface PerMessageDeps {
 	emitProgress: ProgressEmitter;
 	emitProtocol: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: EmitRecordFn;
+	/** Removes a stored row. Without it, no row is removed. */
+	emitDelete?: EmitRecordFn | undefined;
 	/** False once the shared IMAP connection can no longer run commands. */
 	connectionUsable?: () => boolean;
 	fetchBodies: FetchBodiesFn;
@@ -1710,8 +1727,10 @@ export async function processMessage(
 		outcome.attachments = { kind: "failed", failure: attachmentsUnavailable };
 	} else if (deps.requested.has("attachments")) {
 		const owed = await emitAttachmentRecords(deps, msg, attachments);
-		outcome.attachments =
-			owed === null ? { kind: "covered" } : { kind: "failed", failure: owed };
+		if (owed === null) outcome.attachments = { kind: "covered" };
+		else if (owed === "attachment_too_large") {
+			outcome.attachments = { kind: "too_large" };
+		} else outcome.attachments = { kind: "failed", failure: owed };
 	}
 	return outcome;
 }
@@ -2088,17 +2107,22 @@ export async function emitLabelsStream(
 	// `labels` is always a full scan, so a label sent before and not listed now
 	// was deleted, renamed or hidden from IMAP. Gmail always lists INBOX: an
 	// empty list is a failed read, not an empty account.
+	const undeleted: Record<string, string> = {};
 	if (mailboxes.length > 0) {
 		const listed = new Set(mailboxes.map((mb) => mb.path));
-		for (const name of priorFingerprints.keys()) {
-			if (!listed.has(name)) await emitDelete("labels", { name }, "name");
+		for (const [name, fingerprint] of priorFingerprints) {
+			if (listed.has(name)) continue;
+			const sent = await emitDelete("labels", { name }, "name");
+			// A deletion outside this run's resources stays owed to a later run.
+			if (sent === false) undeleted[name] = fingerprint;
 		}
 		// A label that comes back is sent again.
 		cursor.dropUnseenIds();
 	}
 	const labelsCursor: Record<string, unknown> = { fetched_at: nowIso() };
-	if (cursor.size() > 0) {
-		labelsCursor.fingerprints = cursor.toState();
+	const fingerprints = { ...cursor.toState(), ...undeleted };
+	if (Object.keys(fingerprints).length > 0) {
+		labelsCursor.fingerprints = fingerprints;
 	}
 	await emit({
 		type: "STATE",
@@ -2718,6 +2742,13 @@ export const ATTACHMENT_BACKFILL_PAGE_MAX_BYTES = 4 * 1024 * 1024;
 // reserves time for ordinary sync work in mixed runs.
 export const ATTACHMENT_RECOVERY_PAGE_DEFAULT_BYTES =
 	ATTACHMENT_BACKFILL_PAGE_MAX_BYTES;
+/**
+ * The limit of an attachments page that shares its UIDs with another stream.
+ * Such a page keeps the UID window, so attachments advance with the messages,
+ * but it must end: Gmail blocks IMAP after 2,500 MB of downloads in a day, and
+ * a run that is cut off saves nothing. Half of that lets any page finish.
+ */
+export const ATTACHMENT_SHARED_PAGE_MAX_BYTES = 1_250_000_000;
 /**
  * Fixed conservative per-UID cost used only when BODYSTRUCTURE reported no
  * usable attachment size. Not learned or updated — a single documented
@@ -3343,11 +3374,15 @@ async function settleServedAttachmentRecoveryAttempt(
 	}
 	if (emitFailure && !gapEmitted) throw emitFailure.error;
 	if (emitted && hydrated.hydration_status === "hydrated") {
-		const recoveredGaps = findRecoveredAttachmentDetailGaps(
-			deps.detailGaps,
-			hydrated,
-			state.recoveredAttachmentGapIds,
-		);
+		// `gap` itself does not match the record when it holds an old part number.
+		const recoveredGaps = new Set([
+			...findRecoveredAttachmentDetailGaps(
+				deps.detailGaps,
+				hydrated,
+				state.recoveredAttachmentGapIds,
+			),
+			gap,
+		]);
 		for (const recoveredGap of recoveredGaps) {
 			state.recoveredAttachmentGapIds.add(recoveredGap.gap_id);
 			await deps.emitProtocol({
@@ -3355,7 +3390,7 @@ async function settleServedAttachmentRecoveryAttempt(
 				reference_only: true,
 				gap_id: recoveredGap.gap_id,
 				...(recoveredGap.lease_id ? { lease_id: recoveredGap.lease_id } : {}),
-				record_key: hydrated.id,
+				record_key: recoveredGap.record_key ?? hydrated.id,
 				stream: "attachments",
 			});
 			state.recovered += 1;
@@ -3500,8 +3535,14 @@ async function processServedAttachmentRecoveryGap(
 		messageKey,
 		receivedAt,
 	);
-	const attachment = attachments.find((candidate) =>
-		attachmentDetailGapMatches(gap, candidate, normalizedAttachmentKey),
+	const renumbered = misnumberedAttachmentIds(
+		loadedMessage.bodyStructure,
+		messageKey,
+	).get(normalizedAttachmentKey);
+	const attachment = attachments.find(
+		(candidate) =>
+			candidate.id === renumbered ||
+			attachmentDetailGapMatches(gap, candidate, normalizedAttachmentKey),
 	);
 	if (!attachment) {
 		state.lookupMiss += 1;
@@ -3691,9 +3732,10 @@ function planAttachmentBackfillPage(
 	fallbackEndUid: number,
 ): { backfillMetas: FetchMessageObject[]; backfillWindowEndUid: number } {
 	const sortedMetas = probeMetas.slice().sort((a, b) => a.uid - b.uid);
+	const maxAttachmentBytes = resolveMaxAttachmentBytes();
 	const candidates: AttachmentBackfillCandidate[] = sortedMetas.map((meta) => ({
 		uid: meta.uid,
-		attachmentBytes: attachmentBackfillCandidateCost(meta),
+		attachmentBytes: attachmentBackfillCandidateCost(meta, maxAttachmentBytes),
 	}));
 	const { admittedCount } = trimAttachmentBackfillPageToByteBudget(
 		candidates,
@@ -3715,22 +3757,26 @@ function planAttachmentBackfillPage(
  * down to a handful per page). A UID with one or more attachments sums each
  * attachment's known size, substituting the fixed fallback per attachment
  * whose size is unavailable, so a mix of known and unknown sizes is not
- * underestimated by silently dropping the unknown ones.
+ * underestimated by silently dropping the unknown ones. A file over the size
+ * limit is never downloaded, so it costs nothing either.
  */
-function attachmentBackfillCandidateCost(meta: FetchMessageObject): number {
+function attachmentBackfillCandidateCost(
+	meta: FetchMessageObject,
+	maxAttachmentBytes: number,
+): number {
 	const attachments = decodeBodystructureForAttachments(
 		meta.bodyStructure,
 		String(meta.emailId ?? meta.uid),
 		perMessageInternalDateToIso(meta.internalDate, nowIso),
 	);
-	return attachments.reduce(
-		(sum, a) =>
-			sum +
-			(typeof a.size_bytes === "number"
-				? a.size_bytes
-				: ATTACHMENT_BACKFILL_UNKNOWN_SIZE_FALLBACK_BYTES),
-		0,
-	);
+	return attachments.reduce((sum, a) => {
+		if (typeof a.size_bytes !== "number") {
+			return sum + ATTACHMENT_BACKFILL_UNKNOWN_SIZE_FALLBACK_BYTES;
+		}
+		const refused =
+			minDecodedBytes(a.size_bytes, a.encoding) > maxAttachmentBytes;
+		return refused ? sum : sum + a.size_bytes;
+	}, 0);
 }
 
 function boundedHydrationError(err: unknown): string {
@@ -4821,11 +4867,23 @@ const THREAD_MEMBER_QUERY: ExtendedFetchQuery = {
 	bodyStructure: true,
 };
 
-type ThreadSeed = Pick<FetchMessageObject, "uid" | "threadId">;
+type ThreadSeed = Pick<FetchMessageObject, "uid" | "threadId" | "internalDate">;
+
+/** True when `msg` has a date and that date is outside `range`. */
+function datedOutside(
+	msg: Pick<FetchMessageObject, "internalDate">,
+	range: TimeBand,
+): boolean {
+	return (
+		fetchItemAvailable(msg as FetchMessageObject, "internalDate") &&
+		!isInTimeRange(internalDateToIso(msg.internalDate), range)
+	);
+}
 
 /**
- * Rebuild each named thread from its complete X-GM-THRID membership and emit
- * the rows whose fingerprint moved.
+ * Rebuild at most `THREAD_SEARCH_BATCH` threads from their complete
+ * X-GM-THRID membership. Members outside `range` do not count: the row says
+ * nothing about mail the run may not collect, and its last date is in range.
  *
  * A bounded UID page only says WHICH threads to rebuild. It never supplies a
  * thread's members: a thread that spans pages has a fragment on each one, and
@@ -4847,17 +4905,10 @@ export async function rebuildThreads(
 	client: Pick<ImapFlow, "fetch" | "search">,
 	/** The messages whose threads to rebuild; each is a known member. */
 	seeds: readonly ThreadSeed[],
+	range: TimeBand,
 ): Promise<{ aggregates: ThreadAggregate[]; failed: Map<string, string> }> {
 	const failed = new Map<string, string>();
-	const ids = [
-		...new Set(seeds.map((m) => String(m.threadId ?? "")).filter(Boolean)),
-	];
-	if (ids.length === 0) return { aggregates: [], failed };
-	await emit({
-		type: "PROGRESS",
-		stream: "threads",
-		message: "Deriving threads from All Mail",
-	});
+	const ids = [...new Set(seeds.map((m) => String(m.threadId)))];
 	// The seeds are members we already hold; SEARCH adds the members outside
 	// this page. A seed is never dropped because SEARCH did not echo it.
 	// `namedBy` keeps which threads named each member UID.
@@ -4867,24 +4918,19 @@ export async function rebuildThreads(
 		for (const tid of tids) known.add(tid);
 		namedBy.set(uid, known);
 	};
-	for (const m of seeds) {
-		if (m.threadId) name(m.uid, [String(m.threadId)]);
-	}
-	for (let i = 0; i < ids.length; i += THREAD_SEARCH_BATCH) {
-		const batch = ids.slice(i, i + THREAD_SEARCH_BATCH);
-		const query =
-			batch.length === 1
-				? { threadId: batch[0] }
-				: { or: batch.map((threadId) => ({ threadId })) };
-		const uids = await client.search(query, { uid: true });
-		for (const uid of uids || []) name(uid, batch);
-	}
+	for (const m of seeds) name(m.uid, [String(m.threadId)]);
+	const query =
+		ids.length === 1
+			? { threadId: ids[0] }
+			: { or: ids.map((threadId) => ({ threadId })) };
+	const uids = await client.search(query, { uid: true });
+	for (const uid of uids || []) name(uid, ids);
 	const wanted = new Set(ids);
 	const aggregates = new Map<string, ThreadAggregate>();
 	const sorted = [...namedBy.keys()].sort((a, b) => a - b);
 	for (let i = 0; i < sorted.length; i += THREAD_MEMBER_FETCH_BATCH) {
-		const range = sorted.slice(i, i + THREAD_MEMBER_FETCH_BATCH).join(",");
-		for await (const msg of client.fetch(range, THREAD_MEMBER_QUERY, {
+		const members = sorted.slice(i, i + THREAD_MEMBER_FETCH_BATCH).join(",");
+		for await (const msg of client.fetch(members, THREAD_MEMBER_QUERY, {
 			uid: true,
 		})) {
 			const tid = String(msg.threadId ?? "");
@@ -4895,7 +4941,7 @@ export async function rebuildThreads(
 				}
 				continue;
 			}
-			if (!wanted.has(tid)) continue;
+			if (!wanted.has(tid) || datedOutside(msg, range)) continue;
 			if (unavailable) {
 				failed.set(tid, unavailable);
 				continue;
@@ -4957,6 +5003,8 @@ export async function emitChangedThreads(
 /**
  * Rebuild the conversations `seeds` belong to and emit the rows that changed.
  * Returns the failure class of each seed UID whose conversation was not read.
+ * Each batch of conversations is read, published and forgotten on its own, so
+ * a failed read costs that batch only.
  *
  * Only provider reads are reported as failures. Publication runs outside the
  * catch: a RECORD write that throws fails the run before STATE, so the
@@ -4966,28 +5014,48 @@ async function refreshThreads(
 	client: Pick<ImapFlow, "fetch" | "search"> &
 		Partial<Pick<ImapFlow, "usable">>,
 	seeds: readonly ThreadSeed[],
+	range: TimeBand,
 	cursor: FingerprintCursor,
 	emitRecord: EmitRecordFn,
 ): Promise<Map<number, string>> {
-	let readFailure: string | null = null;
-	let failedThreads = new Map<string, string>();
-	let aggregates: ThreadAggregate[] = [];
-	try {
-		({ aggregates, failed: failedThreads } = await rebuildThreads(
-			client,
-			seeds,
-		));
-	} catch (error) {
-		if (client.usable === false) throw error;
-		readFailure = messageFailureClass(error);
-	}
-	await emitChangedThreads(aggregates, cursor, emitRecord);
 	const failures = new Map<number, string>();
+	const byThread = new Map<string, ThreadSeed[]>();
 	for (const m of seeds) {
-		const failure = m.threadId
-			? (readFailure ?? failedThreads.get(String(m.threadId)))
-			: "threadid_unavailable";
-		if (failure) failures.set(m.uid, failure);
+		if (!m.threadId) {
+			failures.set(m.uid, "threadid_unavailable");
+			continue;
+		}
+		const id = String(m.threadId);
+		byThread.set(id, [...(byThread.get(id) ?? []), m]);
+	}
+	const threads = [...byThread.values()];
+	if (threads.length > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream: "threads",
+			message: "Deriving threads from All Mail",
+		});
+	}
+	for (let i = 0; i < threads.length; i += THREAD_SEARCH_BATCH) {
+		const batch = threads.slice(i, i + THREAD_SEARCH_BATCH).flat();
+		let readFailure: string | null = null;
+		let failedThreads = new Map<string, string>();
+		let aggregates: ThreadAggregate[] = [];
+		try {
+			({ aggregates, failed: failedThreads } = await rebuildThreads(
+				client,
+				batch,
+				range,
+			));
+		} catch (error) {
+			if (client.usable === false) throw error;
+			readFailure = messageFailureClass(error);
+		}
+		await emitChangedThreads(aggregates, cursor, emitRecord);
+		for (const m of batch) {
+			const failure = readFailure ?? failedThreads.get(String(m.threadId));
+			if (failure) failures.set(m.uid, failure);
+		}
 	}
 	return failures;
 }
@@ -5043,6 +5111,8 @@ export function readPriorThreadFingerprints(
 interface AllMailDeps {
 	detailGaps?: readonly DetailGapStartEntry[] | undefined;
 	emitRecord: EmitRecordFn;
+	/** Removes a stored row. Without it, no row is removed. */
+	emitDelete?: EmitRecordFn;
 	emittedAt: string;
 	recoveryOnly?: boolean;
 	requested: Map<string, StreamRequest>;
@@ -5094,10 +5164,16 @@ function openProgressLedger(
 		requested: requestedLedgerStreams(requested),
 		windowUids: resolveMessagesBackfillWindowUids(),
 		timeRanges,
+		attachmentLimit: resolveMaxAttachmentBytes(),
 	});
 }
 
 const DAY_MS = 86_400_000;
+
+/** The IMAP date of the UTC day `days` after the one that holds `iso`. */
+function imapDay(iso: string, days: number): string | null {
+	return isoToImapDate(new Date(Date.parse(iso) + days * DAY_MS).toISOString());
+}
 
 /**
  * IMAP SEARCH for a catch-up band. SINCE/BEFORE are day-granular and use the
@@ -5108,10 +5184,8 @@ function catchupSearchQuery(owed: TimeBand): {
 	since?: string;
 	before?: string;
 } {
-	const shift = (iso: string, days: number) =>
-		isoToImapDate(new Date(Date.parse(iso) + days * DAY_MS).toISOString());
-	const since = owed.since ? shift(owed.since, -1) : null;
-	const before = owed.until ? shift(owed.until, 2) : null;
+	const since = owed.since ? imapDay(owed.since, -1) : null;
+	const before = owed.until ? imapDay(owed.until, 2) : null;
 	return {
 		...(since ? { since } : {}),
 		...(before ? { before } : {}),
@@ -5158,24 +5232,21 @@ export async function runAllMailPasses(
 		return;
 	}
 
-	// Each stream applies its own time_range. Threads apply none: a thread row
-	// is rebuilt from every member.
+	// Each stream applies its own time_range. A thread row is built from its
+	// members inside the range.
 	const ledgerStreams = [...requestedLedgerStreams(deps.requested)];
 	const timeRanges = Object.fromEntries(
-		ledgerStreams.map((s) => [
-			s,
-			s === "threads" ? undefined : deps.requested.get(s)?.time_range,
-		]),
+		ledgerStreams.map((s) => [s, deps.requested.get(s)?.time_range]),
 	) as Partial<Record<LedgerStream, TimeBand | undefined>>;
 	// The metadata pre-filter keeps every UID any requested stream may want:
-	// the IMAP-date form of the loosest `since` for the day-granular SEARCH,
-	// and the exact ISO for the post-filter. Each stream's own bound is
+	// the IMAP-date form of the loosest `since` for the day-granular SEARCH, a
+	// day early because the server uses its own day (see `imapDay`), and the exact ISO for the post-filter. Each stream's own bound is
 	// applied per message (`ledger.timeRangeFor`).
 	const prefilterSince =
 		ledgerStreams.length === 0
 			? undefined
 			: loosestSince(ledgerStreams.map((s) => timeRanges[s] ?? {}));
-	const sinceDate = prefilterSince ? isoToImapDate(prefilterSince) : null;
+	const sinceDate = prefilterSince ? imapDay(prefilterSince, -1) : null;
 	const sinceIso = prefilterSince ?? null;
 	const servedAttachmentRecoveryRequested =
 		servedAttachmentDetailGaps(deps.detailGaps).length > 0;
@@ -5268,9 +5339,17 @@ export async function runAllMailPasses(
 	if (ledger.resetReason) {
 		gmailDiagnostic("progress_ledger_reset", { reason: ledger.resetReason });
 	}
+	const { tooLargeUids } = ledger;
+	if (tooLargeUids.length > 0) {
+		const existing = await client.search(
+			{ uid: tooLargeUids.join(",") },
+			{ uid: true },
+		);
+		if (existing) ledger.keepTooLarge(new Set(existing));
+	}
 	// Each unfinished stream has its own history page; fetch their union.
 	const historicalRanges = ledger.historicalRanges;
-	let historicalMetas = await collectLaneMetadata(
+	const historicalMetas = await collectLaneMetadata(
 		client,
 		historicalRanges.length > 0
 			? historicalRanges.map((r) => `${r.start}:${r.end}`).join(",")
@@ -5279,10 +5358,11 @@ export async function runAllMailPasses(
 		sinceIso,
 	);
 	// An attachments page that no other stream's page overlaps is sized by
-	// attachment bytes, not UIDs; an overlapped page keeps the UID window.
-	// Served recovery shares this run's attachment bytes: the page gets half
-	// its budget while gaps are served, and still admits at least one UID, so
-	// recovery can never starve it.
+	// attachment bytes, not UIDs; an overlapped page keeps the UID window up to
+	// `ATTACHMENT_SHARED_PAGE_MAX_BYTES`. Only the attachments page is cut: the
+	// other streams keep their own. Served recovery shares this run's attachment
+	// bytes: a page on its own gets half its budget while gaps are served, and
+	// still admits at least one UID, so recovery can never starve it.
 	const attachmentsPage = ledger.historicalPage("attachments");
 	const attachmentsPageAlone =
 		attachmentsPage !== null &&
@@ -5295,23 +5375,22 @@ export async function runAllMailPasses(
 				other.start > attachmentsPage.end
 			);
 		});
-	if (attachmentsPage && attachmentsPageAlone) {
-		const inPage = (m: FetchMessageObject) =>
-			m.uid >= attachmentsPage.start && m.uid <= attachmentsPage.end;
-		const pageMetas = historicalMetas.filter(inPage);
+	if (attachmentsPage) {
+		const pageMetas = historicalMetas.filter(
+			(m) => m.uid >= attachmentsPage.start && m.uid <= attachmentsPage.end,
+		);
 		const budget = resolveAttachmentBackfillPageByteBudget();
+		const aloneBudget = servedAttachmentRecoveryRequested
+			? Math.max(1, Math.floor(budget / 2))
+			: budget;
 		const plan = planAttachmentBackfillPage(
 			pageMetas,
-			servedAttachmentRecoveryRequested
-				? Math.max(1, Math.floor(budget / 2))
-				: budget,
+			attachmentsPageAlone ? aloneBudget : ATTACHMENT_SHARED_PAGE_MAX_BYTES,
 			attachmentsPage.end,
 		);
+		// The ledger expects nothing for attachments past the new end.
 		if (plan.backfillMetas.length < pageMetas.length) {
 			ledger.limitHistorical("attachments", plan.backfillWindowEndUid);
-			historicalMetas = historicalMetas.filter(
-				(m) => !inPage(m) || m.uid <= plan.backfillWindowEndUid,
-			);
 		}
 	}
 	const forward = ledger.forward;
@@ -5392,14 +5471,20 @@ export async function runAllMailPasses(
 				priorFingerprints: readPriorThreadFingerprints(state),
 			})
 		: null;
+	const threadRange = timeRanges.threads ?? {};
 	const rebuiltThreads = new Set<string>();
 	if (threadCursor) {
-		const threadMetas = metas.filter((m) =>
-			ledger.expect(m.uid).includes("threads"),
-		);
+		const threadMetas: FetchMessageObject[] = [];
+		for (const m of metas) {
+			if (!ledger.expect(m.uid).includes("threads")) continue;
+			if (datedOutside(m, ledger.timeRangeFor(m.uid, "threads"))) {
+				ledger.record(m.uid, ["threads"], { kind: "out_of_scope" });
+			} else threadMetas.push(m);
+		}
 		const failures = await refreshThreads(
 			client,
 			threadMetas,
+			threadRange,
 			threadCursor,
 			deps.emitRecord,
 		);
@@ -5424,6 +5509,7 @@ export async function runAllMailPasses(
 		emitProtocol: emit,
 		emitProgress: (m) => emit(m),
 		emitRecord: deps.emitRecord,
+		emitDelete: deps.emitDelete,
 		fetchBodies: fetchBodiesBound,
 		hydrateAttachment,
 		recoveredAttachmentGapIds,
@@ -5564,7 +5650,8 @@ export async function runAllMailPasses(
 		deps.emittedAt,
 		fetchBodiesBound,
 		(uid, failure) => ledger.oweChange(uid, "messages", failure),
-		({ uid, threadId }) => changedMembers.push({ uid, threadId }),
+		({ uid, threadId, internalDate }) =>
+			changedMembers.push({ uid, threadId, internalDate }),
 	);
 	// A flag or label change on one message changes its conversation's row. A
 	// thread rebuilt above was read after this run's cursor was taken, so it
@@ -5572,16 +5659,25 @@ export async function runAllMailPasses(
 	let threadChangeSkipped = false;
 	if (threadCursor) {
 		const seeds = changedMembers.filter(
-			(m) => !rebuiltThreads.has(String(m.threadId)),
+			(m) =>
+				!rebuiltThreads.has(String(m.threadId)) &&
+				!datedOutside(m, threadRange),
 		);
 		if (seeds.length > 0) {
 			const failures = await refreshThreads(
 				client,
 				seeds,
+				threadRange,
 				threadCursor,
 				deps.emitRecord,
 			);
-			for (const [uid, failure] of failures) {
+			// One message is enough to read its whole conversation again.
+			const owed = new Set<string>();
+			for (const { uid, threadId } of seeds) {
+				const failure = failures.get(uid);
+				const conversation = String(threadId ?? uid);
+				if (!failure || owed.has(conversation)) continue;
+				owed.add(conversation);
 				threadChangeSkipped = true;
 				ledger.oweChange(uid, "threads", failure);
 			}
@@ -5711,9 +5807,10 @@ export function makeEmitRecord(
 ): EmitRecordFn {
 	return async (
 		stream: string,
-		data: Record<string, unknown>,
+		raw: Record<string, unknown>,
 		keyField: "id" | "name" = "id",
 	): Promise<boolean> => {
+		const data = withoutControlChars(raw);
 		const keyCandidate = data[keyField] ?? data.name;
 		if (keyCandidate == null) {
 			return false;
@@ -5756,7 +5853,8 @@ export function makeEmitDelete(
 	incTotal: () => void,
 	write: (msg: EmittedMessage) => Promise<void> = emit,
 ): EmitRecordFn {
-	return async (stream, data, keyField = "id"): Promise<boolean> => {
+	return async (stream, raw, keyField = "id"): Promise<boolean> => {
+		const data = withoutControlChars(raw);
 		const key = String(data[keyField]);
 		const resSet = resFilters.get(stream);
 		if (resSet && !resSet.has(key)) return false;
@@ -5821,9 +5919,11 @@ async function main(): Promise<void> {
 	const state: Record<string, unknown> = startMsg.state ?? {};
 	const emittedAt = nowIso();
 	let totalEmitted = 0;
-	const emitRecord = makeEmitRecord(resFilters, emittedAt, () => {
+	const countRecord = () => {
 		totalEmitted += 1;
-	});
+	};
+	const emitRecord = makeEmitRecord(resFilters, emittedAt, countRecord);
+	const emitDelete = makeEmitDelete(resFilters, emittedAt, countRecord);
 
 	const client = new ImapFlow({
 		host: "imap.gmail.com",
@@ -5842,14 +5942,7 @@ async function main(): Promise<void> {
 		});
 
 		if (requested.has("labels") && !recoveryOnly) {
-			await emitLabelsStream(
-				client,
-				emitRecord,
-				makeEmitDelete(resFilters, emittedAt, () => {
-					totalEmitted += 1;
-				}),
-				state,
-			);
+			await emitLabelsStream(client, emitRecord, emitDelete, state);
 		}
 
 		const allMail = await findAllMailbox(client);
@@ -5862,6 +5955,7 @@ async function main(): Promise<void> {
 		try {
 			await runAllMailPasses(client, allMail, state, {
 				emitRecord,
+				emitDelete,
 				emittedAt,
 				detailGaps: startMsg.detail_gaps,
 				recoveryOnly,

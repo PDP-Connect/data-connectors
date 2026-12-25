@@ -168,23 +168,41 @@ export function toLabelsArray(
  *   clean JSONL line.
  */
 export function sanitizeForJsonl(v: unknown): unknown {
-	if (v === null || v === undefined) {
-		return v;
-	}
+	return mapStrings(v, (s) =>
+		s.replace(LONE_SURROGATE_RE, "\uFFFD").replace(CONTROL_CHAR_RE, " "),
+	);
+}
+
+function mapStrings(v: unknown, change: (s: string) => string): unknown {
 	if (typeof v === "string") {
-		return v.replace(LONE_SURROGATE_RE, "\uFFFD").replace(CONTROL_CHAR_RE, " ");
+		return change(v);
 	}
 	if (Array.isArray(v)) {
-		return v.map(sanitizeForJsonl);
+		return v.map((item) => mapStrings(item, change));
 	}
-	if (typeof v === "object") {
+	if (v !== null && typeof v === "object") {
 		const out: Record<string, unknown> = {};
 		for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-			out[k] = sanitizeForJsonl(val);
+			out[k] = mapStrings(val, change);
 		}
 		return out;
 	}
 	return v;
+}
+
+/**
+ * A record without the control characters its schema refuses. A subject, name,
+ * id, label or file name can decode to one. It has no meaning there, and one
+ * refused record keeps the saved position of every mail stream where it was.
+ * A message body never loses one here: a body that holds any is a blob.
+ */
+export function withoutControlChars(
+	record: Record<string, unknown>,
+): Record<string, unknown> {
+	return mapStrings(record, stripForbiddenControlChars) as Record<
+		string,
+		unknown
+	>;
 }
 
 // ─── BODYSTRUCTURE walking ──────────────────────────────────────────────
@@ -219,12 +237,15 @@ function isAttachmentLikeBodystructureLeaf(
  * whose disposition is attachment/inline or which carries a filename
  * parameter. Part index follows IMAP's dotted-path convention (1, 1.2,
  * 2.1.1...) so callers can fetch the part later by its exact path.
+ *
+ * `countForwarded` counts a forwarded message as one more level, which is
+ * wrong; only `misnumberedAttachmentIds` asks for it.
  */
 export function decodeBodystructureForAttachments(
 	structure: MessageStructureObject | undefined,
 	msgId: string,
 	receivedAt: string,
-	path = "",
+	countForwarded = false,
 ): AttachmentRecord[] {
 	const items: AttachmentRecord[] = [];
 	if (!structure) {
@@ -239,6 +260,14 @@ export function decodeBodystructureForAttachments(
 			return;
 		}
 		if (Array.isArray(node.childNodes) && node.childNodes.length > 0) {
+			if (node.type === "message/rfc822" && !countForwarded) {
+				// RFC 3501 section 6.4.5: the parts of a forwarded multipart count on
+				// from the forwarded message's own number; any other content is ".1".
+				const own = p || "1";
+				const [inner] = node.childNodes;
+				walk(inner, inner?.type?.startsWith("multipart/") ? own : `${own}.1`);
+				return;
+			}
 			node.childNodes.forEach((child, i) => {
 				walk(child, p ? `${p}.${i + 1}` : String(i + 1));
 			});
@@ -288,8 +317,29 @@ export function decodeBodystructureForAttachments(
 			hydration_error: null,
 		});
 	};
-	walk(structure, path);
+	walk(structure, "");
 	return items;
+}
+
+/**
+ * The files of a message that were once stored under a wrong part number, and
+ * so with another part's content: old record id → right record id. Earlier
+ * versions counted a forwarded message as one level more than IMAP does.
+ */
+export function misnumberedAttachmentIds(
+	structure: MessageStructureObject | undefined,
+	msgId: string,
+): Map<string, string> {
+	const right = decodeBodystructureForAttachments(structure, msgId, "");
+	const wrong = decodeBodystructureForAttachments(structure, msgId, "", true);
+	const rightIds = new Set(right.map((a) => a.id));
+	// Both walks visit the same leaves in the same order.
+	return new Map(
+		wrong.flatMap((a, i): [string, string][] => {
+			const id = right[i]?.id;
+			return id && !rightIds.has(a.id) ? [[a.id, id]] : [];
+		}),
+	);
 }
 
 // ─── Body decoding helpers ──────────────────────────────────────────────
