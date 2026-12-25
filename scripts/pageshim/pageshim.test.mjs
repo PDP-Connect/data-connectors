@@ -405,7 +405,7 @@ test("chatgpt: complete bounded walk is not marked partial just because STATE wa
 	}
 });
 
-test("chatgpt: the phone defers a capped usage listing without retaining its old offsets", {
+test("chatgpt: a list of shared links over the limit does not hold back the usage summary on the phone", {
 	timeout: 180_000,
 }, async () => {
 	const fx = await import("./fixtures/chatgpt.mjs");
@@ -426,14 +426,12 @@ test("chatgpt: the phone defers a capped usage listing without retaining its old
 		const first = await run({});
 		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
 		assertCleanRun(first);
-		assert.equal(first.result["chatgpt.usage_summary"], undefined, "no summary from a partial list");
+		const [partial] = first.result["chatgpt.usage_summary"].records;
+		assert.equal(partial.coverage.listing_complete, false, "the summary says that a list is missing");
 		const saved = first.states["chatgpt.usage_summary"];
-		assert.ok(saved, "the deferral keeps a checkpoint on the phone host");
+		assert.ok(saved, "the phone host keeps a checkpoint");
 		assert.equal(saved.usage_resume, undefined);
-		assert.ok(
-			first.result.errors.some((error) => error.errorClass === "partial"),
-			"the stream reports incomplete until the list is done",
-		);
+		assert.deepEqual(first.result.errors, []);
 
 		// A smaller current list is read in full on the next run.
 		fx.useSharedCount(4_901);
