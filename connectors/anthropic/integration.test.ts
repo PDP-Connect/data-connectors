@@ -5179,6 +5179,36 @@ for (const mode of ["buffered", "streaming", "manifest"] as const) {
 		assert.equal(run.proofFor("project_documents").length, 0);
 		assertSelfMapped(run, "projects", 1);
 	});
+	test(`full completion ${mode}: project documents that cannot be read are told, and the others are kept`, async () => {
+		const run = await runFullCompletion(mode, {
+			projects: [
+				{ ...FULL_PROJECT, docs: [{ uuid: "doc-1" }, { name: "x" }] },
+				{ ...FULL_PROJECT, uuid: "project-2", docs: null },
+			],
+		});
+		assert.equal(run.recordsOf("project_documents").length, 1);
+		assert.deepEqual(
+			run.protocolMessages.flatMap((message) =>
+				message.type === "PROGRESS" && /document/.test(message.message)
+					? message.message
+					: [],
+			),
+			[
+				"1 project document in the export could not be read and was not imported",
+				"The documents of 1 project in the export could not be read and were not imported",
+			],
+		);
+		assert.ok(
+			skipsOf(run.protocolMessages).every(
+				(skip) => skip.stream !== "project_documents",
+			),
+		);
+		assert.ok(
+			statesOf(run.protocolMessages).some(
+				(state) => state.stream === "project_documents",
+			),
+		);
+	});
 	test(`full completion ${mode}: duplicate document identities give no documents proof`, async () => {
 		const run = await runFullCompletion(mode, {
 			projects: [{ ...FULL_PROJECT, docs: [{ uuid: "d" }, { uuid: "d" }] }],

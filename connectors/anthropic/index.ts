@@ -193,10 +193,9 @@ import {
 } from "./oversize-conversation.ts";
 import {
 	buildAccountPlanRecord,
-	hasReadablePlanOrganizationInventory,
-	usablePlanOrganizations,
 	classifyManifestPartEntries,
 	createPipelinedJsonEntryReader,
+	hasReadablePlanOrganizationInventory,
 	InvalidJsonEntryReadError,
 	JSON_ENTRY_READ_CHUNK_UNITS,
 	type ManifestPartFile,
@@ -215,6 +214,7 @@ import {
 	type RawOrganization,
 	resolveExportedProfile,
 	type SourceRecordEnvelope,
+	usablePlanOrganizations,
 } from "./parsers.ts";
 import { encodePdppSafeText } from "./safe-escape.ts";
 import { validateRecord } from "./schemas.ts";
@@ -1869,6 +1869,8 @@ export async function collectAnthropic({
 	let conversationsExact = true;
 	let projectsExact = true;
 	let documentsExact = true;
+	/** What the export holds of project documents and this run could not read. */
+	const unreadDocuments = { documents: 0, lists: 0 };
 	let projectsExplicitEmpty = false;
 	let ambiguousClassification = false;
 	const rawCoverageConversationIds = new Set<string>();
@@ -1939,6 +1941,7 @@ export async function collectAnthropic({
 		// A missing, null or malformed child list is unknown, never empty.
 		if (!Array.isArray(raw.docs)) {
 			documentsExact = false;
+			if (raw.docs !== undefined) unreadDocuments.lists += 1;
 			return;
 		}
 		for (const rawDocument of raw.docs) {
@@ -1947,6 +1950,7 @@ export async function collectAnthropic({
 				: null;
 			if (!document || rawDocumentIds.has(document.id)) {
 				documentsExact = false;
+				if (!document) unreadDocuments.documents += 1;
 				continue;
 			}
 			rawDocumentIds.add(document.id);
@@ -2575,6 +2579,26 @@ export async function collectAnthropic({
 					},
 				});
 			}
+		}
+		// Only told, no SKIP_RESULT: that would hold back the list's saved time
+		// for as long as the export holds one such document.
+		for (const [count, one, many] of [
+			[
+				unreadDocuments.documents,
+				"1 project document in the export could not be read and was not imported",
+				"project documents in the export could not be read and were not imported",
+			],
+			[
+				unreadDocuments.lists,
+				"The documents of 1 project in the export could not be read and were not imported",
+				"projects in the export have documents that could not be read and were not imported",
+			],
+		] as const) {
+			if (!wantsDocuments || count === 0) continue;
+			await progress(count === 1 ? one : `${count} ${many}`, {
+				stream: PROJECT_DOCUMENTS_STREAM,
+				count,
+			});
 		}
 		for (const [streams, count] of dropGroups) {
 			if (count === 0) {
