@@ -37,7 +37,7 @@ const FARE_LINE_ITEM_RE =
 	/data-testid="fare_line_item_label_([a-z0-9_]+)"[^>]*>([^<]+)<[\s\S]*?data-testid="fare_line_item_amount_\1"[^>]*>([^<]+)</g;
 const CURRENCY_CODE_RE = /(?<![A-Z])[A-Z]{3}(?![A-Z$])/;
 const CURRENCY_CODES = new Set(Intl.supportedValuesOf("currency"));
-const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|[€£¥₹₩]/;
+const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|CN¥|(?<![A-Z])[€£¥₹₩]/;
 const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	US$: "USD",
 	CA$: "CAD",
@@ -48,6 +48,7 @@ const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	"€": "EUR",
 	"£": "GBP",
 	"¥": "JPY",
+	"CN¥": "CNY",
 	NT$: "TWD",
 	"₹": "INR",
 	"₩": "KRW",
@@ -104,8 +105,10 @@ export function parseCurrencyCents(
 	const code = parseCurrencyCode(text);
 	const decimals = CURRENCY_DECIMALS[code ?? ""] ?? 2;
 	const fraction =
-		number.match(decimals === 3 ? /[.,](\d{1,3})$/ : /[.,](\d{1,2})$/)?.[1] ??
-		"";
+		number.match(
+			// The Iraqi dinar is written in whole dinars: "IQD 5,000" is 5000.
+			decimals === 3 && code !== "IQD" ? /[.,](\d{1,3})$/ : /[.,](\d{1,2})$/,
+		)?.[1] ?? "";
 	const whole = fraction ? number.slice(0, -fraction.length - 1) : number;
 	if (!(AMOUNT_GROUPED_RE.test(whole) && (code || fraction))) {
 		return null;
@@ -250,6 +253,7 @@ export function tripRecord(
 		driver_name: trip.driver || null,
 		fare_total: trip.fare ?? null,
 		fare_total_cents: parseCurrencyCents(trip.fare),
+		currency: parseCurrencyCode(trip.fare),
 		distance_meters: parseDistanceMeters(
 			receiptSummary?.distance,
 			receiptSummary?.distanceLabel,
@@ -298,6 +302,24 @@ export function parseFareBreakdown(
 }
 
 /**
+ * The total of a receipt that shows none: the sum of its lines. Empty when the
+ * lines name more than one currency or none, or when one has no amount.
+ */
+function sumOfLines(
+	lines: { amount_cents: number | null; currency: string | null }[],
+): { cents: number | null; currency: string | null } {
+	const currency = lines[0]?.currency ?? null;
+	let cents = 0;
+	for (const line of lines) {
+		if (!currency || line.currency !== currency || line.amount_cents === null) {
+			return { cents: null, currency: null };
+		}
+		cents += line.amount_cents;
+	}
+	return { cents, currency };
+}
+
+/**
  * 1:1 `receipts` record per trip, built entirely from the fare-breakdown
  * lines parsed out of `GetReceipt`'s HTML blob (fare_breakdown, currency,
  * and the receipt's headline total) — see capability-map.json's
@@ -314,7 +336,18 @@ export function receiptRecord(
 	}
 	const totalLine = fareBreakdown.find((l) => l.slug === "fare_total");
 	const breakdownLines = fareBreakdown.filter((l) => l.slug !== "fare_total");
+	const lines = breakdownLines.map((l) => ({
+		label: l.label,
+		amount_cents: parseCurrencyCents(l.amountRaw),
+		currency: parseCurrencyCode(l.amountRaw),
+	}));
 	const fareRaw = totalLine?.amountRaw ?? null;
+	const total = totalLine
+		? {
+				cents: parseCurrencyCents(fareRaw),
+				currency: parseCurrencyCode(fareRaw),
+			}
+		: sumOfLines(lines);
 	return {
 		// The runtime's emit gate requires a literal `id` field regardless of
 		// the manifest's declared `primary_key` (see connector-runtime.ts's
@@ -324,13 +357,10 @@ export function receiptRecord(
 		// receipts RECORD was silently dropped because this field was missing.
 		id: tripId,
 		trip_id: tripId,
-		currency: parseCurrencyCode(fareRaw),
+		currency: total.currency,
 		fare_total: fareRaw,
-		fare_total_cents: parseCurrencyCents(fareRaw),
-		fare_breakdown: breakdownLines.map((l) => ({
-			label: l.label,
-			amount_cents: parseCurrencyCents(l.amountRaw),
-		})),
+		fare_total_cents: total.cents,
+		fare_breakdown: lines,
 	};
 }
 
