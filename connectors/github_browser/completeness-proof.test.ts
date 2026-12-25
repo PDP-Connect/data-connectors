@@ -352,6 +352,23 @@ test("starred collects every page of a cursor-paginated list and ends on a disab
 	assert.deepEqual(requests.filter(url => url !== "https://github.com/"), [starsUrl, cursorUrl("c1"), cursorUrl("c2")]);
 });
 
+test("starred reads a list of more than 60 pages to its end in one sync", async () => {
+	const count = 70;
+	const { pageFor } = stars(...Array.from({ length: count }, (_, i) => ({
+		ids: ids(i * 30), control: i === count - 1 ? disabledControl("Next") : cursorNext(cursorUrl(`c${i + 1}`)),
+	})));
+	const all = ids(0, count * 30);
+	const result = await collect("starred", url => url === "https://github.com/" ? owner : pageFor(url), url => {
+		const page = Number(new URL(url).searchParams.get("page"));
+		const link = (to: number, rel: string) => `<${url.replace(/&page=\d+$/u, `&page=${to}`)}>; rel="${rel}"`;
+		const last = Math.ceil(all.length / 100);
+		return { ...restList(all.slice((page - 1) * 100, page * 100))(),
+			link: page < last ? `${link(page + 1, "next")}, ${link(last, "last")}` : `${link(page - 1, "prev")}, ${link(1, "first")}` };
+	});
+	assert.equal((result.records[0] as { starred: unknown[] }).starred.length, all.length);
+	assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
+});
+
 test("starred single page with no further Next ends with proof", async () => {
 	const { pageFor } = stars({ ids: ids(0, 3), control: disabledControl("Next") });
 	const result = await collect("starred", url => url === "https://github.com/" ? owner : pageFor(url), restList(ids(0, 3)));
