@@ -7791,7 +7791,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/test-harness.test.ts",
-			line: 416,
+			line: 422,
 			column: 18,
 			category: "bounded_retry_polling",
 			note: "runConnectorProtocolSubprocess grandchild test: poll the grandchild's /proc stat until it exits or the deadline passes; each probe must observe the state the previous one left",
@@ -11410,7 +11410,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/test-harness.test.ts",
-			line: 110,
+			line: 116,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "Records or syncs go one after the other, as in real use.",
