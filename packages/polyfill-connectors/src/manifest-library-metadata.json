@@ -1057,7 +1057,8 @@
 		"manifest": {
 			"connector_key": "ynab",
 			"reason_display_messages": {
-				"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
+				"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish",
+				"shape_check_failed": "YNAB sent an item this connector could not read, so it was not saved. Earlier saved data is kept"
 			}
 		}
 	},
