@@ -189,12 +189,12 @@ function mailbox(rows: Row[]) {
 		},
 		async fetchOne(
 			uid: string,
-			query: { bodyParts: { key: string; maxLength?: number }[] },
+			query: { bodyParts?: { key: string; maxLength?: number }[] },
 		) {
 			const row = rows.find((r) => r.uid === Number(uid));
 			if (!row) return false;
 			const bodyParts = new Map<string, Buffer | null>();
-			for (const { key, maxLength } of query.bodyParts) {
+			for (const { key, maxLength } of query.bodyParts ?? []) {
 				const text = row.parts[key];
 				bodyParts.set(
 					key,
