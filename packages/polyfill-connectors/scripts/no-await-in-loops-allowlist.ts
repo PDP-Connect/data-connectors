@@ -5264,14 +5264,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/venmo/index.ts",
-			line: 803,
+			line: 816,
 			column: 4,
 			category: "dependent_pagination",
 			note: "walkPagesWithCeiling(): the next gap's start and remaining page budget depend on the prior gap's result",
 		},
 		{
 			path: "connectors/venmo/index.ts",
-			line: 1000,
+			line: 1013,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",

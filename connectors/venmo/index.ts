@@ -641,22 +641,33 @@ export async function collectTransactions(
 		if (fetched.length === 0) {
 			return null;
 		}
+		// Venmo pages by entry id, and an entry of a kind that is not copied can
+		// come without one. So the next page starts after the last entry that has
+		// an id, and the entries behind it come again there.
+		const lastIdIndex = fetched.findLastIndex((story) => Boolean(story?.id));
+		const lastStoryId = fetched[lastIdIndex]?.id ?? "";
+		// An entry that should be copied and has no id stops the walk here.
+		const missingSupportedId = fetched
+			.slice(lastIdIndex + 1)
+			.some(
+				(story) => parseTransactionStory(story, ownerId).kind === "ambiguous",
+			);
+		const readable =
+			lastStoryId && !missingSupportedId
+				? fetched.slice(0, lastIdIndex + 1)
+				: fetched;
 		const stopIndex = stopAtId
-			? fetched.findIndex((story) => story.id === stopAtId)
+			? readable.findIndex((story) => story?.id === stopAtId)
 			: -1;
 		const reachedStop = stopIndex >= 0;
 		const stories =
-			reachedStop && !refreshPastStop ? fetched.slice(0, stopIndex) : fetched;
-		const lastStoryId = fetched.at(-1)?.id ?? "";
-		const finalStory = fetched.at(-1);
-		const finalOutcome = finalStory
-			? parseTransactionStory(finalStory, ownerId)
-			: null;
-		const missingSupportedId =
-			!lastStoryId && finalOutcome?.kind === "ambiguous";
+			reachedStop && !refreshPastStop ? readable.slice(0, stopIndex) : readable;
 		if (
 			!reachedStop &&
-			((!lastStoryId && !missingSupportedId) || seenBeforeIds.has(lastStoryId))
+			((!lastStoryId &&
+				!missingSupportedId &&
+				fetched.length >= TRANSACTIONS_PAGE_SIZE) ||
+				seenBeforeIds.has(lastStoryId))
 		) {
 			throw new Error(
 				"venmo_pagination_stalled [endpoint /stories/target-or-actor/{id}]",
@@ -700,6 +711,8 @@ export async function collectTransactions(
 			cursor_present: !reachedStop && fetched.length === TRANSACTIONS_PAGE_SIZE,
 		});
 		await delay(PAGE_DELAY_MS);
+		// A last page of entries without an id: there is nothing to page on from.
+		if (!lastStoryId && page.firstRejectedIndex === null) return null;
 		return { ...page, stories, lastStoryId, reachedStop };
 	};
 

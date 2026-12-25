@@ -2407,3 +2407,62 @@ test("a long history with new payments and a stopped run in between ends complet
 		"nothing skipped",
 	);
 });
+
+/** An entry of a kind that is not copied. Venmo sent it without an id. */
+const ENTRY_WITHOUT_ID = { type: "transfer" } as unknown as ReturnType<
+	typeof story
+>;
+const payments = (newest: number, count: number) =>
+	Array.from({ length: count }, (_, index) =>
+		story(String(newest - index), "2026-07-01T00:00:00Z"),
+	);
+
+async function copyHistory(history: ReturnType<typeof story>[]) {
+	const { fetchPath, calls } = makeStatefulVenmoFetch(history);
+	const run = makeCtx({}, ["transactions"]);
+	const result = await collectTransactions(
+		run.ctx,
+		fetchPath,
+		OWNER_ID,
+		NO_DELAY,
+	);
+	return { calls, ids: run.emitted.map((row) => row.data.id), result };
+}
+
+test("a page that ends with an entry without an id is read on from the last id", async () => {
+	const newer = payments(9000, 49);
+	const older = payments(8000, 4);
+	const { ids, result } = await copyHistory([
+		...newer,
+		ENTRY_WITHOUT_ID,
+		...older,
+	]);
+	assert.deepEqual(
+		ids,
+		[...newer, ...older].map((entry) => entry.id),
+	);
+	assert.equal(result.notCopied, 1, "it comes twice and counts once");
+	assert.equal(result.covered + result.notCopied, result.considered);
+	assert.equal(result.truncated, false);
+});
+
+test("a history whose oldest entries have no id is read to its end", async () => {
+	const { ids, result } = await copyHistory([
+		...payments(9000, 3),
+		ENTRY_WITHOUT_ID,
+	]);
+	assert.equal(ids.length, 3);
+	assert.equal(result.notCopied, 1);
+	assert.equal(result.truncated, false);
+});
+
+test("a full page of entries without an id still stops the walk", async () => {
+	await assert.rejects(
+		copyHistory([
+			...payments(9000, 50),
+			...Array(50).fill(ENTRY_WITHOUT_ID),
+			...payments(8000, 1),
+		]),
+		/venmo_pagination_stalled/,
+	);
+});
