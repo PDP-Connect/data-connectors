@@ -274,6 +274,21 @@ for (const host of PLACE_HOSTS) {
 		assert.ok(!run.messages.some((message) => message.type === "DETAIL_GAP"));
 	});
 
+	test(`a place that did not move stays word for word the same, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("posts", 90);
+		const memory = new HostMemory(host);
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		const before = memory.positions.posts;
+		facebook.now += 3_600_000;
+		// The limit ends this sync when it has just come back to the place.
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 2 });
+		assert.deepEqual(memory.positions.posts, before);
+		facebook.now += 3_600_000;
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		assert.notDeepEqual(memory.positions.posts, before);
+	});
+
 	test(`a pinned post does not hide new posts or the place, ${host.name}`, async () => {
 		const facebook = new FakeFacebook();
 		facebook.fill("posts", 90);

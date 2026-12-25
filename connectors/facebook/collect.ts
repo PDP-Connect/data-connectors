@@ -1205,7 +1205,11 @@ async function readPlacedList(
 				"I saved part of this Facebook list. The next sync looks for more.",
 		}),
 	);
-	await save({ account, ...walked.place, saved_at: emittedAt, unread });
+	// A place that did not move keeps its time. A new one would look like
+	// progress to the server, which stops a list that stays where it is.
+	const moved = from?.next_cursor !== walked.place.next_cursor;
+	const saved_at = from && !moved ? from.saved_at : emittedAt;
+	await save({ account, ...walked.place, saved_at, unread });
 }
 
 function restartedLately(saved: SavedPlace, now: string): boolean {
