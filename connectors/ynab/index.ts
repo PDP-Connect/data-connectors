@@ -651,6 +651,9 @@ function scopedKnowledgeWindow(ctx: BudgetCtx, streams: readonly string[]) {
 			);
 		}
 	}
+	// A stream without a position shares this read with one that has a position.
+	// A plain read shows no deletions, so read the whole list of changes instead.
+	if (fresh && knowledge !== undefined) replay = true;
 	return {
 		knowledge: replay ? 1 : fresh ? undefined : knowledge,
 		fresh: replay || fresh || knowledge === undefined,
@@ -802,11 +805,16 @@ function currencyFields(currencyIsoCode: string | undefined): {
 		: { currency_iso_code: currencyIsoCode };
 }
 
+/**
+ * The parts a split has now. A list of changes also names the parts that were
+ * removed; every later sync reads such a list, so they are dropped here.
+ */
 function subtransactionRecords(
 	items: YnabSubtransaction[] | undefined,
 	currencyIsoCode: string | undefined,
 ): YnabSubtransaction[] {
-	return (items ?? []).map((item) => {
+	const current = (items ?? []).filter((item) => item?.deleted !== true);
+	return current.map((item) => {
 		if (!item || typeof item !== "object" || Array.isArray(item)) return item;
 		// The budget's currency is the only source: drop any currency the provider put on the split.
 		const { currency_iso_code: _providerCurrency, ...rest } =
@@ -990,6 +998,10 @@ function transactionRecord(
 	accountTypeById: Map<string, string>,
 	currencyIsoCode?: string,
 ): RecordData {
+	const subtransactions = subtransactionRecords(
+		t.subtransactions,
+		currencyIsoCode,
+	);
 	return {
 		id: t.id,
 		budget_id: budgetId,
@@ -1015,8 +1027,8 @@ function transactionRecord(
 		import_payee_name: t.import_payee_name ?? null,
 		import_payee_name_original: t.import_payee_name_original ?? null,
 		debt_transaction_type: t.debt_transaction_type ?? null,
-		is_split: Array.isArray(t.subtransactions) && t.subtransactions.length > 0,
-		subtransactions: subtransactionRecords(t.subtransactions, currencyIsoCode),
+		is_split: subtransactions.length > 0,
+		subtransactions,
 		deleted: t.deleted,
 	};
 }
@@ -1573,7 +1585,12 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 				cursor_present: false,
 			},
 		);
+		// Only the list of changes names a deleted group; keep it.
+		const deletedGroups = parsed.categoryGroups.filter(
+			(group) => group.deleted === true,
+		);
 		parsed = parseCategoriesResponse(res);
+		parsed.categoryGroups = [...deletedGroups, ...parsed.categoryGroups];
 		enumeratedFresh = true;
 	}
 	const { categoryCount, categoryGroups } = parsed;
@@ -1985,13 +2002,15 @@ export async function collectTransactions(
 			if (stopTransactionDetails(error)) transactionDetails.remaining = 0;
 		}
 	}
+	// YNAB leaves out rows older than a year unless `since_date` is sent, also
+	// from a list of changes, while its position moves on: always send it.
 	// Rewind through changes (including deletes), not a live-only inventory.
 	const window = await readWindow(
 		scopeChanged
 			? { knowledge: 1, sinceDate: TRANSACTION_HISTORY_FLOOR }
 			: knowledge === undefined
 				? { sinceDate }
-				: { knowledge },
+				: { knowledge, sinceDate },
 		priorKnowledge,
 	);
 	const cursor = window.server_knowledge;
@@ -2046,7 +2065,10 @@ export async function collectTransactions(
 			const replay =
 				knowledge === 1
 					? window
-					: await readWindow({ knowledge: 1 }, knowledge);
+					: await readWindow(
+							{ knowledge: 1, sinceDate: TRANSACTION_HISTORY_FLOOR },
+							knowledge,
+						);
 			for (const row of replay.transactions) {
 				if (!validTransactionId(row?.id) || !matchedImport(row)) continue;
 				const newer = current.get(row.id);

@@ -1371,7 +1371,10 @@ test("YNAB existing cursor fills old history once, with delta taking precedence"
 		return { data: { transactions: rows, server_knowledge: 50 } };
 	});
 	await ynabCollect(run.ctx, request);
-	assert.deepEqual(calls, [{ sinceDate: "1900-01-01" }, { knowledge: 40 }]);
+	assert.deepEqual(calls, [
+		{ sinceDate: "1900-01-01" },
+		{ knowledge: 40, sinceDate: F },
+	]);
 	assert.deepEqual(
 		run.emitted.map(({ data }) => [data.id, data.amount]),
 		[
@@ -1392,7 +1395,7 @@ test("YNAB existing cursor fills old history once, with delta taking precedence"
 			.ctx,
 		request,
 	);
-	assert.deepEqual(calls, [{ knowledge: 50 }]);
+	assert.deepEqual(calls, [{ knowledge: 50, sinceDate: F }]);
 });
 
 test("YNAB failed history backfill leaves its marker unset without blocking the delta", async () => {
@@ -1464,9 +1467,9 @@ test("YNAB confirms both rows by detail when the candidate queue is small", asyn
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate, knowledge }) => {
-				calls.push(sinceDate ?? knowledge);
-				return sinceDate
+			({ knowledge, sinceDate }) => {
+				calls.push(knowledge ?? sinceDate);
+				return knowledge === undefined
 					? txnWindow([{ ...pair(S, H), amount: -1234 }], 51)
 					: txnWindow([pair(), pair(S, H)]);
 			},
@@ -1509,8 +1512,8 @@ test("YNAB drains 62 hidden current rows across two syncs without holding the cu
 	);
 	const reads: string[] = [];
 	const req = txnRequest(
-		({ sinceDate, knowledge }) =>
-			sinceDate
+		({ knowledge }) =>
+			knowledge === undefined
 				? txnWindow([], 61)
 				: knowledge === 40
 					? txnWindow(ids.map((id) => pair(id)))
@@ -1543,8 +1546,8 @@ test("YNAB keeps failed and malformed detail rows queued and counts them as unco
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate }) =>
-				sinceDate
+			({ knowledge }) =>
+				knowledge === undefined
 					? txnWindow([])
 					: txnWindow([pair(), pair(S, H), txn(ORDINARY_TXN)]),
 			(id) => {
@@ -1566,8 +1569,10 @@ test("YNAB emits a valid detail row, and an own-id 404 needs no surviving partne
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate }) =>
-				sinceDate ? txnWindow([]) : txnWindow([pair(), pair(S, H)]),
+			({ knowledge }) =>
+				knowledge === undefined
+					? txnWindow([])
+					: txnWindow([pair(), pair(S, H)]),
 			(id) => {
 				if (id === H) throw missingMatch();
 				return { data: { transaction: txn(id, { deleted: true }) } };
@@ -1584,7 +1589,8 @@ test("YNAB emits a valid detail row, and an own-id 404 needs no surviving partne
 	await ynabCollect(
 		live.ctx,
 		txnRequest(
-			({ sinceDate }) => (sinceDate ? txnWindow([]) : txnWindow([pair()])),
+			({ knowledge }) =>
+				knowledge === undefined ? txnWindow([]) : txnWindow([pair()]),
 			(id) => ({ data: { transaction: txn(id, { amount: -6700 }) } }),
 		),
 	);
@@ -1601,8 +1607,9 @@ test("YNAB failed list and nonconfirming details leave candidates pending withou
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate }) => {
-				if (sinceDate) throw new YnabHttpError(503, "fixture list unavailable");
+			({ knowledge }) => {
+				if (knowledge === undefined)
+					throw new YnabHttpError(503, "fixture list unavailable");
 				return txnWindow([pair(), pair(S, H)]);
 			},
 			() => {
@@ -1621,9 +1628,9 @@ test("YNAB replay feeds the pending list and marks only successful unscoped enum
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate, knowledge }) => {
-				calls.push(sinceDate ?? knowledge);
-				if (sinceDate) return txnWindow([]);
+			({ knowledge, sinceDate }) => {
+				calls.push(knowledge ?? sinceDate);
+				if (knowledge === undefined) return txnWindow([]);
 				return txnWindow(
 					knowledge === 1 ? [pair(), txn(HISTORICAL_TXN)] : [txn(ORDINARY_TXN)],
 				);
@@ -1648,7 +1655,7 @@ test("YNAB with no candidates or pending work does not read a confirmation list"
 		run.ctx,
 		txnRequest(
 			(options) => {
-				assert.deepEqual(options, { knowledge: 40 });
+				assert.deepEqual(options, { knowledge: 40, sinceDate: F });
 				return txnWindow([txn(ORDINARY_TXN)]);
 			},
 			() => assert.fail("ordinary transaction must not use detail"),
@@ -1711,8 +1718,8 @@ test("YNAB moves a failing detail behind untried work and honors explicit deleti
 	assert.ok(failing);
 	const seen: string[] = [];
 	const req = txnRequest(
-		({ sinceDate, knowledge }) =>
-			sinceDate
+		({ knowledge }) =>
+			knowledge === undefined
 				? txnWindow([], 60)
 				: knowledge === 40
 					? txnWindow(ids.map((id) => pair(id)))
@@ -1760,7 +1767,7 @@ test("scope fix: widening a dated sync restores the history floor", async () => 
 	const floors: string[] = [];
 	await ynabCollect(
 		next.ctx,
-		txnRequest(({ sinceDate, knowledge }) => {
+		txnRequest(({ knowledge, sinceDate }) => {
 			if (sinceDate) floors.push(sinceDate);
 			return txnWindow(
 				knowledge === 1 ? [txn(HISTORICAL_TXN, { date: "2008-01-01" })] : [],
@@ -1810,8 +1817,8 @@ test("scope fix: a live detail outside the current time range stays pending unti
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate }) =>
-				sinceDate
+			({ knowledge }) =>
+				knowledge === undefined
 					? txnWindow([txn(H, { date: "2019-01-01" })])
 					: txnWindow([pair()]),
 			(id) => {
@@ -1901,7 +1908,10 @@ test("scope fix: a failed required replay cannot turn a full list into a fresh e
 	assert.equal(coverageFor(run.messages, "transactions"), undefined);
 	assert.deepEqual(
 		queries,
-		[{ knowledge: 40 }, { knowledge: 1 }],
+		[
+			{ knowledge: 40, sinceDate: F },
+			{ knowledge: 1, sinceDate: F },
+		],
 		"a quiet checkpoint needs no redundant full-list fallback",
 	);
 });
@@ -1958,8 +1968,10 @@ test("scope fix: stale backfill rows cannot resurrect an already deleted row", a
 	});
 	await ynabCollect(
 		run.ctx,
-		txnRequest(({ sinceDate }) =>
-			sinceDate ? txnWindow([txn(S)], 90) : txnWindow([txn(ORDINARY_TXN)], 101),
+		txnRequest(({ knowledge }) =>
+			knowledge === undefined
+				? txnWindow([txn(S)], 90)
+				: txnWindow([txn(ORDINARY_TXN)], 101),
 		),
 	);
 	assert.deepEqual(
@@ -1999,8 +2011,8 @@ test("scope fix: a backfill and replay at the prior cursor combine with the fres
 	});
 	await ynabCollect(
 		run.ctx,
-		txnRequest(({ sinceDate, knowledge }) =>
-			sinceDate
+		txnRequest(({ knowledge }) =>
+			knowledge === undefined
 				? txnWindow([txn(S)], 100)
 				: knowledge === 1
 					? txnWindow([], 100)
@@ -2061,10 +2073,10 @@ test("scope fix: a large positive list after replay failure salvages survivors, 
 	await ynabCollect(
 		run.ctx,
 		txnRequest(
-			({ sinceDate, knowledge }) => {
-				calls.push(sinceDate ?? knowledge);
+			({ knowledge, sinceDate }) => {
+				calls.push(knowledge ?? sinceDate);
 				if (knowledge === 1) throw new YnabHttpError(500, "replay unavailable");
-				if (sinceDate)
+				if (knowledge === undefined)
 					return txnWindow([{ id: "bad-row" }, ...ids.map((id) => txn(id))]);
 				return txnWindow([]);
 			},
@@ -2120,7 +2132,7 @@ test("scope fix: the detail cap is shared across budgets without starving the se
 			throw missingMatch();
 		}
 		return (
-			options?.sinceDate
+			options?.knowledge === undefined
 				? txnWindow([])
 				: txnWindow(ids.map((key) => pair(key)))
 		) as T;
@@ -2252,7 +2264,10 @@ test("scope checkpoint: a repeated until-bounded sync keeps reading from the sav
 	await ynabCollect(again.ctx, request);
 	assert.deepEqual(first.ids(), [S]);
 	assert.deepEqual(again.ids(), [S]);
-	assert.deepEqual(queries, [{ knowledge: 40 }, { knowledge: 40 }]);
+	assert.deepEqual(queries, [
+		{ knowledge: 40, sinceDate: F },
+		{ knowledge: 40, sinceDate: F },
+	]);
 });
 
 test("scope checkpoint: an unchanged unscoped run keeps the existing delta requests", async () => {
@@ -2271,7 +2286,10 @@ test("scope checkpoint: an unchanged unscoped run keeps the existing delta reque
 	};
 	const first = await check(txnWire({ server_knowledge: 40 }), 50);
 	await check(txnWire(first), 51);
-	assert.deepEqual(queries, [{ knowledge: 40 }, { knowledge: 50 }]);
+	assert.deepEqual(queries, [
+		{ knowledge: 40, sinceDate: F },
+		{ knowledge: 50, sinceDate: F },
+	]);
 });
 
 test("scope checkpoint: scope change retires an inherited pending row only after selected output", async () => {
@@ -2289,7 +2307,10 @@ test("scope checkpoint: scope change retires an inherited pending row only after
 	assert.equal(txnCursor(first).pending_hidden_check, undefined);
 	const reordered = txnWire(txnCursor(first), { resources: [S, H, S] });
 	await ynabCollect(reordered.ctx, request);
-	assert.deepEqual(q, [{ knowledge: 1, sinceDate: F }, { knowledge: 50 }]);
+	assert.deepEqual(q, [
+		{ knowledge: 1, sinceDate: F },
+		{ knowledge: 50, sinceDate: F },
+	]);
 	assert.deepEqual(reordered.ids(), []);
 	assert.equal(txnCursor(reordered).pending_hidden_check, undefined);
 });
@@ -2379,8 +2400,8 @@ test("round 6: reached pending IDs rotate even when their records cannot be emit
 	const cursor = { ...txnCursor(first), pending_hidden_check: [...older, H] };
 	const checked: string[] = [];
 	const fake = txnRequest(
-		({ sinceDate }) =>
-			txnWindow(sinceDate ? older.map((id) => txn(id)) : [], 50),
+		({ knowledge }) =>
+			txnWindow(knowledge === undefined ? older.map((id) => txn(id)) : [], 50),
 		(id) => {
 			checked.push(id);
 			if (id === H) throw missingMatch();
@@ -2440,7 +2461,7 @@ test("round 6: scoped deltas do not keep backfilling; changing scope preserves e
 			return txnWindow([], 50);
 		}),
 	);
-	assert.deepEqual(queries, [{ knowledge: 40 }]);
+	assert.deepEqual(queries, [{ knowledge: 40, sinceDate: F }]);
 	const prior = txnWire({});
 	await ynabCollect(
 		prior.ctx,
