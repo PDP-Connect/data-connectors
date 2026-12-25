@@ -201,8 +201,6 @@ interface ListPass {
 	items: UsageListItem[];
 	pages: number;
 	outcome: ListOutcome;
-	/** First page not read contiguously; the resume point when incomplete. */
-	nextPage: number;
 }
 
 /**
@@ -218,15 +216,11 @@ export async function walkConversationList(
 	opts: {
 		archived: boolean;
 		workers?: number | undefined;
-		startPage?: number;
-		maxPages?: number;
 	},
 ): Promise<ListPass> {
-	const startPage = opts.startPage ?? 0;
-	const pageLimit = startPage + (opts.maxPages ?? LIST_MAX_PAGES);
 	const pages = new Map<number, ConversationListPage>();
 	const failures = new Map<number, ListOutcome>();
-	let next = startPage;
+	let next = 0;
 	let endAt = Number.POSITIVE_INFINITY;
 	let wallClockStop = false;
 	const firstFailure = (): number =>
@@ -234,7 +228,7 @@ export async function walkConversationList(
 	const worker = async (): Promise<void> => {
 		for (;;) {
 			const i = next;
-			if (i > endAt || i >= firstFailure() || i >= pageLimit) return;
+			if (i > endAt || i >= firstFailure() || i >= LIST_MAX_PAGES) return;
 			if (deps.runBudget?.reason() === "max_wall_clock") {
 				wallClockStop = true;
 				return;
@@ -248,7 +242,7 @@ export async function walkConversationList(
 			if (!page) {
 				failures.set(
 					i,
-					i === 0 && startPage === 0 && isUnavailable(r)
+					i === 0 && isUnavailable(r)
 						? "not_available"
 						: r.kind === "error" && r.cls === "deferred"
 							? "deferred"
@@ -267,11 +261,7 @@ export async function walkConversationList(
 	);
 	const failedAt = firstFailure();
 	const ordered: ConversationListPage[] = [];
-	for (
-		let i = startPage;
-		i <= Math.min(endAt, failedAt - 1, pageLimit - 1);
-		i++
-	) {
+	for (let i = 0; i <= Math.min(endAt, failedAt - 1, LIST_MAX_PAGES - 1); i++) {
 		const page = pages.get(i);
 		if (!page) break;
 		ordered.push(page);
@@ -295,12 +285,7 @@ export async function walkConversationList(
 				: wallClockStop
 					? "deferred"
 					: "capped";
-	return {
-		items,
-		pages: pages.size,
-		outcome,
-		nextPage: startPage + ordered.length,
-	};
+	return { items, pages: pages.size, outcome };
 }
 
 interface ProjectPass {
@@ -440,20 +425,15 @@ interface SharedPass {
 	/** Null only when the listing is not served, so the count is unknown. */
 	ids: Set<string> | null;
 	outcome: SharedOutcome;
-	/** First page not read; the resume point when incomplete. */
-	nextPage: number;
 }
 
 async function readSharedIds(
 	deps: StreamDeps,
 	hooks: UsageStreamHooks,
 	limit: Limiter,
-	opts: { startPage?: number; maxPages?: number } = {},
 ): Promise<SharedPass> {
-	const startPage = opts.startPage ?? 0;
-	const pageLimit = startPage + (opts.maxPages ?? SHARED_MAX_PAGES);
 	const ids = new Set<string>();
-	for (let page = startPage; page < pageLimit; page += 1) {
+	for (let page = 0; page < SHARED_MAX_PAGES; page += 1) {
 		const r = await limit(() =>
 			fetchProjected(
 				deps,
@@ -462,12 +442,12 @@ async function readSharedIds(
 				"shared_conversation_ids",
 			),
 		);
-		if (page === 0 && startPage === 0 && isUnavailable(r))
-			return { ids: null, outcome: "not_available", nextPage: page };
-		if (r.kind !== "ok") return { ids, outcome: "failed", nextPage: page };
+		if (page === 0 && isUnavailable(r))
+			return { ids: null, outcome: "not_available" };
+		if (r.kind !== "ok") return { ids, outcome: "failed" };
 		const j = r.json as { items?: unknown; total?: unknown } | null;
 		const items = Array.isArray(j?.items) ? j.items : null;
-		if (!items) return { ids, outcome: "failed", nextPage: page };
+		if (!items) return { ids, outcome: "failed" };
 		for (const item of items) {
 			const id = (item as { conversation_id?: unknown } | null)
 				?.conversation_id;
@@ -478,11 +458,9 @@ async function readSharedIds(
 			items.length < SHARED_PAGE_LIMIT ||
 			(total !== null && (page + 1) * SHARED_PAGE_LIMIT >= total)
 		)
-			return { ids, outcome: "complete", nextPage: page + 1 };
+			return { ids, outcome: "complete" };
 	}
-	// Past this run's page limit the rest is not dropped: the caller persists
-	// these ids and the next page, and the next run continues from there.
-	return { ids, outcome: "capped", nextPage: pageLimit };
+	return { ids, outcome: "capped" };
 }
 
 // ─── Detail ───────────────────────────────────────────────────────────
@@ -893,24 +871,18 @@ async function runUsageSummary(
 	const archivedDone = archivedRead || archived.outcome === "not_available";
 	const sharedDone =
 		shared.outcome === "complete" || shared.outcome === "not_available";
-	// Never publish an account summary from an incomplete required listing.
-	if (!mainDone || !archivedDone || !sharedDone) {
+	// Never publish an account summary from an incomplete conversation listing.
+	// Shared links only add one count, which stays unknown when they can't be read.
+	if (!mainDone || !archivedDone) {
 		if (!stateless) await preserveUsageState(deps, state);
-		const stoppedListOutcome: ListOutcome = !mainDone
-			? main.outcome
-			: !archivedDone
-				? archived.outcome
-				: "failed";
-		// The phone host can preserve trusted fingerprints behind a retryable
-		// deferral; the untrusted ordinal prefix is not carried forward.
+		const stoppedListOutcome = mainDone ? archived.outcome : main.outcome;
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "usage_summary",
 			// One literal per branch, so every emitted reason code is a plain
 			// string the display-message check can resolve.
-			reason: !stateless
-				? "usage_list_deferred"
-				: stoppedListOutcome === "capped"
+			reason:
+				stoppedListOutcome === "capped"
 					? "pagination_cap_truncated"
 					: stoppedListOutcome === "parse_error"
 						? "parse_error"
@@ -923,7 +895,7 @@ async function runUsageSummary(
 		});
 		return;
 	}
-	const sharedIds = shared.ids;
+	const sharedIds = sharedDone ? shared.ids : null;
 	// Listings overlap; merge copies of one conversation field by field.
 	const byId = new Map<string, UsageListItem>();
 	for (const c of [...main.items, ...archived.items]) {
@@ -993,10 +965,17 @@ async function runUsageSummary(
 		),
 	});
 	if (!listingComplete) {
-		// Keep the partial observation, but do not checkpoint or certify a full
-		// scan or preserve any legacy offset resume.
-		if (!stateless) await preserveUsageState(deps, state);
+		// Keep the partial observation, but do not certify a full scan. It replaces
+		// the stored summary, so the next full one is sent even if nothing changed
+		// since the last full one.
 		await deps.emitRecord("usage_summary", summary);
+		if (!stateless) {
+			await deps.emit({
+				type: "STATE",
+				stream: "usage_summary",
+				cursor: { fingerprints: openFingerprintCursor(undefined).toState() },
+			});
+		}
 		return;
 	}
 	await emitGated(deps, state, "usage_summary", stateless, [summary]);

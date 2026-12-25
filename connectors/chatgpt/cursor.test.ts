@@ -757,7 +757,12 @@ test("runConversationsAndMessagesStreams: both streams skip a conversation whose
 			);
 			const coverage = messagesCoverage(protocolMessages);
 			assert.ok(coverage, `http ${status}: messages DETAIL_COVERAGE emitted`);
-			assert.deepEqual(coverage.optional_skip_keys, ["conv-B"]);
+			// Not required, or the server would save no position; it shows as a
+			// shortfall instead.
+			assert.deepEqual([...coverage.required_keys].sort(), [
+				"conv-A",
+				"conv-C",
+			]);
 			assert.deepEqual([...coverage.hydrated_keys].sort(), [
 				"conv-A",
 				"conv-C",
@@ -795,29 +800,10 @@ test("runConversationsAndMessagesStreams: messages alone skips a 404 detail inst
 		],
 		["conv-B"],
 	);
-	assert.deepEqual(messagesCoverage(protocolMessages)?.optional_skip_keys, [
-		"conv-A",
-	]);
-});
-
-test("runConversationsAndMessagesStreams: messages still fail the run on another per-conversation 4xx detail", async () => {
-	await Promise.all(
-		[400, 422].map(async (status) => {
-			const list = [makeListItem("conv-A", "2026-04-22T09:00:00Z")];
-			const { api } = makeDetailLoggingApi(
-				list,
-				detailFailingFor("conv-A", status),
-			);
-			const { deps } = makeDeps(api, ["conversations", "messages"]);
-
-			await assert.rejects(
-				runStreams(deps, {}, { detailPacing: NO_DETAIL_WAITS }),
-				new RegExp(
-					`required conversation detail conv-A failed with http ${status}`,
-				),
-			);
-		}),
-	);
+	const coverage = messagesCoverage(protocolMessages);
+	assert.deepEqual(coverage?.required_keys, ["conv-B"]);
+	assert.equal(coverage?.considered, 2);
+	assert.equal(coverage?.covered, 1);
 });
 
 test("runConversationsAndMessagesStreams: conversations alone still fails the run when a detail answers with an auth status", async () => {

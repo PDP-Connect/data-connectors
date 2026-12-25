@@ -150,7 +150,7 @@
 			"reason_display_messages": {
 				"branch_tip_missing": "A conversation points at a message we couldn't find, so part of it is missing",
 				"branch_truncated": "A conversation is missing earlier messages from its current thread",
-				"conversation_list_deferred": "There are more ChatGPT conversations than one sync lists; the next sync goes on with them",
+				"conversation_list_deferred": "This sync did not get through your whole ChatGPT conversation list, and the next one goes on with it",
 				"conversation_list_unstable": "ChatGPT's conversation list changed between checks, so try again",
 				"empty_detail": "We opened this conversation but found no messages to import",
 				"http_error": "We hit a network problem talking to the service",
@@ -160,8 +160,7 @@
 				"parse_error": "ChatGPT sent back a response we couldn't read",
 				"shape_check_failed": "The data didn't look like we expected",
 				"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links, so it will try again",
-				"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again",
-				"usage_list_deferred": "Your ChatGPT conversation list is not fully read yet, so this summary will finish on a later sync"
+				"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 			}
 		}
 	},

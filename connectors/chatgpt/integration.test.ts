@@ -7322,7 +7322,7 @@ test("runConversationsAndMessagesStreams: a genuine empty /conversations page re
 	);
 });
 
-test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mid-backlog does NOT advance the cursor past the un-listed older tail (data-loss regression)", async () => {
+test("runConversationsAndMessagesStreams: hitting the list limit mid-backlog does NOT advance the cursor past the un-listed older tail (data-loss regression)", async () => {
 	// The review's Finding 1 worst case: 168 full (30-item) pages, all newer
 	// than priorCursor, so the safety cap fires while there is genuinely more,
 	// OLDER backlog still to list. Before this fix, `listConversationsSinceCursor`
@@ -7360,6 +7360,7 @@ test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mi
 		emitRecord: harness.emitRecord,
 		progress: (): Promise<void> => Promise.resolve(),
 		requested: new Map(["conversations"].map((name) => [name, { name }])),
+		conversationListLimit: 5_000,
 	};
 	const priorCursor = "2000-01-01T00:00:00.000Z"; // old enough that every generated item is "newer"
 
@@ -7471,6 +7472,7 @@ test("conversation search slices resume past 5000 while a truncated head still l
 				sleep: () => Promise.resolve(),
 				progress: () => Promise.resolve(),
 				requested: new Map([["conversations", { name: "conversations" }]]),
+				conversationListLimit: 5_000,
 			},
 			{
 				conversations: {
@@ -9099,8 +9101,7 @@ test("runConversationsAndMessagesStreams: a pending gap whose conversation answe
 		false,
 	);
 	const coverage = messagesCoverageOf(harness);
-	assert.deepEqual(coverage?.required_keys, ["convo-gone"]);
-	assert.deepEqual(coverage?.optional_skip_keys, ["convo-gone"]);
+	assert.deepEqual(coverage?.required_keys, []);
 	assert.deepEqual(coverage?.hydrated_keys, []);
 	assert.equal(coverage?.considered, 1);
 	assert.equal(coverage?.covered, 0);
@@ -9119,8 +9120,7 @@ test("runConversationsAndMessagesStreams: a recovery-only run whose pending gap 
 		false,
 	);
 	const coverage = messagesCoverageOf(harness);
-	assert.deepEqual(coverage?.required_keys, ["convo-gone"]);
-	assert.deepEqual(coverage?.optional_skip_keys, ["convo-gone"]);
+	assert.deepEqual(coverage?.required_keys, []);
 	assert.deepEqual(coverage?.hydrated_keys, []);
 	const messagesState = harness.protocolMessages.findLast(
 		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
@@ -10099,9 +10099,9 @@ test("runMessagesAndConversationsWithDetail: batch hydration ETA counts conversa
 	);
 });
 
-test("runConversationsAndMessagesStreams: terminal detail http failure remains fail-closed", async () => {
+test("runConversationsAndMessagesStreams: a detail refused for the whole account fails the run", async () => {
 	const harness = makeRecordingEmit(validateRecord);
-	const listItem = makeConvo({ id: "convo-terminal-400" });
+	const listItem = makeConvo({ id: "convo-refused" });
 	const api: ChatGptApi = {
 		auth: (): Promise<never> =>
 			Promise.reject(new Error("fakeApi.auth() unused in this test")),
@@ -10116,9 +10116,8 @@ test("runConversationsAndMessagesStreams: terminal detail http failure remains f
 					},
 				});
 			}
-			// A 400 is a per-conversation failure that does not prove the
-			// conversation is gone (404/410 do, and are skipped).
-			return Promise.resolve({ status: 400, json: null });
+			// 403 speaks for the account, not for this conversation.
+			return Promise.resolve({ status: 403, json: null });
 		},
 	};
 	const deps: StreamDeps = {
@@ -10133,20 +10132,20 @@ test("runConversationsAndMessagesStreams: terminal detail http failure remains f
 
 	await assert.rejects(
 		runConversationsAndMessagesStreams(deps, {}),
-		/required conversation detail convo-terminal-400 failed with http 400/,
+		/required conversation detail convo-refused failed with http 403/,
 	);
 
 	assert.equal(
 		harness.protocolMessages.some((m) => m.type === "DETAIL_GAP"),
 		false,
-		"terminal detail failures must not be converted to recoverable gaps",
+		"an account failure is not a gap of one conversation",
 	);
 	assert.equal(
 		harness.protocolMessages.some(
 			(m) => m.type === "STATE" && m.stream === "conversations",
 		),
 		false,
-		"terminal detail failures must not advance conversations STATE",
+		"an account failure must not advance conversations STATE",
 	);
 });
 

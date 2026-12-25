@@ -1252,7 +1252,7 @@ test("a failed list page withholds the summary and marks it partial", async () =
 			(m as { stream?: string }).stream,
 			(m as { reason?: string }).reason,
 		]),
-		[["usage_summary", "usage_list_deferred"]],
+		[["usage_summary", "conversation_list_unstable"]],
 	);
 	// A retry preserves the last trusted state, not a partial ordinal prefix.
 	assert.equal(usageStateCursor(harness).usage_resume, undefined);
@@ -1283,7 +1283,7 @@ test("a capped usage list remains incomplete until a fresh walk covers it", asyn
 	);
 	assert.deepEqual(
 		skips.map((m) => (m as { reason?: string }).reason),
-		["usage_list_deferred"],
+		["pagination_cap_truncated"],
 	);
 	assert.equal(
 		first.harness.protocolMessages.filter((m) => m.type === "DETAIL_COVERAGE")
@@ -1348,9 +1348,12 @@ test("a capped shared list remains incomplete until it fits a fresh walk", async
 		site: { conversations: many(5_100), shared },
 	});
 	await first.run();
-	// Incomplete and uncertified while shares remain unread: no summary
-	// claiming a full scan with the shared count unknown.
-	assert.equal(records(first.harness, "usage_summary").length, 0);
+	// The other counts still arrive. The shared count is unknown, and nothing
+	// claims a full scan.
+	const [partial] = records(first.harness, "usage_summary");
+	assert.equal(sub(partial, "totals").conversations, 5_100);
+	assert.equal(sub(partial, "totals").shared, null);
+	assert.equal(sub(partial, "coverage").listing_complete, false);
 	assert.equal(
 		first.harness.protocolMessages.filter((m) => m.type === "DETAIL_COVERAGE")
 			.length,
@@ -1373,6 +1376,30 @@ test("a capped shared list remains incomplete until it fits a fresh walk", async
 	assert.equal(sub(summary, "totals").shared, 4_901);
 	assert.equal(sub(summary, "coverage").listing_complete, true);
 	assert.equal(usageStateCursor(second.harness).usage_resume, undefined);
+});
+
+test("a full summary replaces a partial one, also when it equals the last full one", async () => {
+	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
+	const conversations = many(3);
+	let state: Record<string, unknown> = {};
+	const summaries: Array<[number, unknown]> = [];
+	for (const failed of [false, true, false, false]) {
+		const { run, harness } = runHarness(["usage_summary"], {
+			site: { conversations, shared: [rawConvId(0)] },
+			...(failed ? { throwing: { "/shared_conversations": "other" } } : {}),
+			state,
+		});
+		await run();
+		const sent = records(harness, "usage_summary");
+		summaries.push([sent.length, sent[0] && sub(sent[0], "totals").shared]);
+		state = { usage_summary: usageStateCursor(harness) };
+	}
+	assert.deepEqual(summaries, [
+		[1, 1],
+		[1, null],
+		[1, 1],
+		[0, undefined],
+	]);
 });
 
 test("an unserved batch endpoint falls back to single reads", async () => {

@@ -118,7 +118,6 @@ import {
 import { validateRecord as validateRecordRaw } from "./schemas.ts";
 import {
 	isSourceUnrepresentable,
-	optionalSkipKeysFor,
 	SOURCE_UNREPRESENTABLE_OUTCOME,
 	type SourceUnrepresentableOutcome,
 } from "./source-unrepresentable.ts";
@@ -2497,6 +2496,8 @@ export interface StreamDeps {
 	preDetailPressure?: ChatGptPreDetailPressure;
 	/** Search pages pipelined on a full list walk. Unset or 1 walks strictly in order. */
 	conversationSearchPrefetchPages?: number;
+	/** Replaces CONVERSATION_LIST_LIMIT in a test of a list that never ends. */
+	conversationListLimit?: number;
 	/** One pressure envelope across forward cursors, verification, and backlog re-list. */
 	searchRecovery?: ReturnType<typeof conversationSearchRecovery>;
 	progress: CollectContext["progress"];
@@ -3168,7 +3169,7 @@ export async function processConversationDetail(
 	const emitMessages = deps.conversationDetailOnly !== true;
 	// Messages the source cannot represent: the unknown-shape fallback cut (see
 	// source-unrepresentable.ts).
-	// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands; then remove optional_skip_keys.
+	// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands.
 	let unrepresentableMessages = 0;
 	let currentNodeFilteredReason:
 		| "selection"
@@ -3404,15 +3405,20 @@ export async function processConversationDetail(
 		return { complete: false, reason: incompleteReason };
 	}
 	if (unrepresentableMessages > 0) {
-		// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands; then remove optional_skip_keys.
+		// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands.
 		return SOURCE_UNREPRESENTABLE_OUTCOME;
 	}
 	return { complete: true };
 }
 
-const PAGINATION_SAFETY_LIMIT = 5000;
-// Bound each search walk for scheduling; a saved boundary resumes the older history next run.
-const CONVERSATION_SEARCH_SLICE = 5000;
+/**
+ * Conversations one walk of a list may read. It only stops a list that never
+ * ends. Reading a list is cheap (up to 100 conversations per request) next to
+ * reading each conversation, which has no such limit. So a real account is
+ * always listed to its end in one run: a run that stops before the end has to
+ * read the listed conversations again.
+ */
+const CONVERSATION_LIST_LIMIT = 100_000;
 
 /**
  * A 200 whose body failed to parse arrives as `res.json === null` (the api
@@ -4006,9 +4012,10 @@ async function listPrimaryConversations(
 							boundary_ids: [],
 						}),
 	});
+	const listLimit = deps.conversationListLimit ?? CONVERSATION_LIST_LIMIT;
 	let emptyReads = 0;
 	let pages = 0;
-	while (pages * PRIMARY_CONVERSATION_PAGE_SIZE < PAGINATION_SAFETY_LIMIT) {
+	while (pages * PRIMARY_CONVERSATION_PAGE_SIZE < listLimit) {
 		let response: ChatGptFetchResult;
 		try {
 			response = await recovery.fetch(offset);
@@ -4016,7 +4023,12 @@ async function listPrimaryConversations(
 			if (!isConversationSearchDeferred(error)) {
 				throw error;
 			}
-			await emitConversationSearchDeferred(deps, error, offset);
+			await emitConversationSearchDeferred(
+				deps,
+				error,
+				offset,
+				boundarySeen ? rows.size : 0,
+			);
 			return incomplete();
 		}
 		const classified = classifyChatGptListPage<unknown>(response, {
@@ -4067,11 +4079,11 @@ async function listPrimaryConversations(
 				continue;
 			}
 			if (!boundarySeen) {
-				emitConversationListUnstable(
-					deps,
-					"ChatGPT primary list did not re-observe its backfill boundary",
-					{ offset },
-				);
+				// The saved place is gone, so the next run lists from the top.
+				emitConversationListDeferred(deps, rows.size, {
+					offset,
+					boundary_lost: true,
+				});
 				return {
 					...incomplete(),
 					backfill: {
@@ -4093,11 +4105,15 @@ async function listPrimaryConversations(
 		offset += pageRows.length;
 		pages += 1;
 	}
-	emitConversationListUnstable(
-		deps,
-		"ChatGPT primary list reached the per-run pagination cap",
-		{ offset },
-	);
+	if (boundarySeen) {
+		emitConversationListDeferred(deps, rows.size, { offset });
+	} else {
+		emitConversationListUnstable(
+			deps,
+			"ChatGPT primary list reached the per-run pagination cap before its backfill boundary",
+			{ offset },
+		);
+	}
 	return incomplete();
 }
 
@@ -4369,12 +4385,16 @@ async function walkConversationSearch(
 		: startCursor;
 	const resumeStartCursor = cursor;
 	const pageSize = CONVERSATION_PAGE_SIZE;
+	const listLimit = deps.conversationListLimit ?? CONVERSATION_LIST_LIMIT;
 	const requestedSince =
 		deps.requested.get("conversations")?.time_range?.since ??
 		deps.requested.get("messages")?.time_range?.since;
 	// Every next cursor must be the expected successor of the one before it.
 	// A jump leaves the rows between unread, so the walk cannot claim the end.
 	let contiguous = true;
+	/** The next run can go on from the last row of this walk. */
+	const placeIsGood = (): boolean =>
+		contiguous && (!resumeBackfill || resumeBoundarySeen);
 	const complete = (): ConversationListResult => {
 		if (!contiguous) {
 			emitConversationListUnstable(
@@ -4390,11 +4410,12 @@ async function walkConversationSearch(
 			};
 		}
 		if (resumeBackfill && !resumeBoundarySeen) {
-			emitConversationListUnstable(
-				deps,
-				"ChatGPT conversation search did not re-observe the saved backfill boundary",
-				{ cursor, boundary_ids: resumeBackfill.boundary_ids },
-			);
+			// The saved place is gone, so the next run lists from the top. A plain
+			// skip would keep the lost place, and each sync would look for it again.
+			emitConversationListDeferred(deps, conversationsById.size, {
+				cursor,
+				boundary_lost: true,
+			});
 			const observedBackfill =
 				conversationsById.size === 0
 					? {
@@ -4462,7 +4483,12 @@ async function walkConversationSearch(
 			return await pages.fetch(cursor, attempt);
 		} catch (error) {
 			if (!isConversationSearchDeferred(error)) throw error;
-			await emitConversationSearchDeferred(deps, error, cursor);
+			await emitConversationSearchDeferred(
+				deps,
+				error,
+				cursor,
+				placeIsGood() ? conversationsById.size : 0,
+			);
 			return null;
 		}
 	};
@@ -4709,40 +4735,22 @@ async function walkConversationSearch(
 			contiguous = false;
 		}
 		cursor = nextCursor;
-		if (cursor - resumeStartCursor >= CONVERSATION_SEARCH_SLICE) {
-			const positionSaved =
-				contiguous && (!resumeBackfill || resumeBoundarySeen);
+		if (cursor - resumeStartCursor >= listLimit) {
+			const positionSaved = placeIsGood();
 			const slice = {
 				cursor,
 				start_cursor: resumeStartCursor,
 				collected: conversationsById.size,
 			};
-			// A plain SKIP_RESULT stops the server from saving the position, and the
-			// next sync would list the same conversations again.
-			deps.emit(
-				positionSaved
-					? moreToCome({
-							stream: "conversations",
-							reason: "conversation_list_deferred",
-							message:
-								"There are more ChatGPT conversations than one sync lists; the next sync goes on with them",
-							boundary: "conversations",
-							positionSaved,
-							read: conversationsById.size,
-							diagnostics: slice,
-						})
-					: {
-							type: "SKIP_RESULT",
-							stream: "conversations",
-							reason: "pagination_cap_truncated",
-							message: `conversations search reached its ${CONVERSATION_SEARCH_SLICE}-position slice with more items remaining`,
-							recovery_hint: {
-								action: "retry_by_runtime",
-								retryable: true,
-							},
-							diagnostics: slice,
-						},
-			);
+			if (positionSaved) {
+				emitConversationListDeferred(deps, conversationsById.size, slice);
+			} else {
+				emitConversationListUnstable(
+					deps,
+					`conversations search reached its ${listLimit}-position slice without a place to go on from`,
+					slice,
+				);
+			}
 			return {
 				items: [...conversationsById.values()],
 				truncated: true,
@@ -4798,13 +4806,53 @@ function isConversationSearchRetryError(error: unknown): boolean {
 	);
 }
 
+/**
+ * The list walk stopped with a place to go on from. A plain SKIP_RESULT stops
+ * the server from saving that place, and the next sync would list the same
+ * conversations again.
+ */
+function emitConversationListDeferred(
+	deps: StreamDeps,
+	read: number,
+	diagnostics: Record<string, unknown>,
+): void {
+	for (const stream of ["conversations", "messages"]) {
+		if (!deps.requested.has(stream)) continue;
+		deps.emit(
+			moreToCome({
+				stream,
+				reason: "conversation_list_deferred",
+				message:
+					"This sync did not get through your whole ChatGPT conversation list, and the next one goes on with it",
+				boundary: "conversations",
+				positionSaved: true,
+				read,
+				diagnostics,
+			}),
+		);
+	}
+}
+
+/** `read` is how many rows the next run can go on after; 0 when it can't. */
 async function emitConversationSearchDeferred(
 	deps: StreamDeps,
 	error:
 		| ChatGptPlannedProviderBudgetDeferredError
 		| ChatGptRecoverableRetryExhaustedError,
 	cursor: number,
+	read: number,
 ): Promise<void> {
+	const diagnostics = {
+		cursor,
+		reason:
+			error instanceof ChatGptPlannedProviderBudgetDeferredError
+				? error.reason
+				: error.class,
+	};
+	if (read > 0) {
+		emitConversationListDeferred(deps, read, diagnostics);
+		return;
+	}
 	await Promise.all(
 		["conversations", "messages"]
 			.filter((stream) => deps.requested.has(stream))
@@ -4815,13 +4863,7 @@ async function emitConversationSearchDeferred(
 					reason: "upstream_pressure",
 					message: "Conversation listing is deferred until the next run",
 					recovery_hint: { action: "retry_by_runtime", retryable: true },
-					diagnostics: {
-						cursor,
-						reason:
-							error instanceof ChatGptPlannedProviderBudgetDeferredError
-								? error.reason
-								: error.class,
-					},
+					diagnostics,
 				}),
 			),
 	);
@@ -5170,7 +5212,8 @@ function prefetchingConversationSearchPages(
 					const next = cursor + ahead * CONVERSATION_PAGE_SIZE;
 					if (
 						outstanding >= limit ||
-						next - startCursor >= CONVERSATION_SEARCH_SLICE
+						next - startCursor >=
+							(deps.conversationListLimit ?? CONVERSATION_LIST_LIMIT)
 					) {
 						break;
 					}
@@ -5984,7 +6027,7 @@ interface ConversationDetailCoverage {
 	// Conversations the source cannot represent (source-unrepresentable.ts). A
 	// refetch cannot undo it, so these are neither hydrated nor gapped but
 	// explicitly skipped.
-	// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands; then remove optional_skip_keys.
+	// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands.
 	sourceUnrepresentableKeys: Array<string | number>;
 	// Listed conversations whose detail answered 404/410 this run (see
 	// `skipNotFoundConversation`), and the ones the messages cursor still owes.
@@ -6362,17 +6405,20 @@ function makeConversationDetailCoverage(
 	requiredKeys: Array<string | number>,
 	coverage: ConversationDetailCoverage,
 ): DetailCoverageMessage {
+	// The server saves no `conversations` position while a required key is not
+	// read. A conversation that is gone or can't be stored stays that way, so it
+	// is not required: it shows as `considered` above `covered`.
+	const unreadable = new Set(
+		[...coverage.sourceUnrepresentableKeys, ...coverage.notFoundKeys].map(
+			String,
+		),
+	);
 	return buildDetailCoverageMessage({
 		stream: "messages",
 		stateStream: "conversations",
-		requiredKeys,
+		requiredKeys: requiredKeys.filter((key) => !unreadable.has(String(key))),
 		hydratedKeys: coverage.hydratedKeys,
 		gapKeys: coverage.gapKeys,
-		// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands; then remove optional_skip_keys.
-		optionalSkipKeys: [
-			...optionalSkipKeysFor(coverage.sourceUnrepresentableKeys),
-			...coverage.notFoundKeys,
-		],
 		considered: requiredKeys.length,
 		covered: coverage.hydratedKeys.length,
 	});
@@ -6380,7 +6426,7 @@ function makeConversationDetailCoverage(
 
 /**
  * A scoped receipt for a run with no forward coverage to report: the owed
- * conversations, required and skipped, with no messages this run.
+ * conversations, counted but not covered, with no messages this run.
  */
 function makeOwedOnlyCoverage(owed: readonly string[]): DetailCoverageMessage {
 	return makeConversationDetailCoverage([...owed], {
@@ -6456,7 +6502,7 @@ export async function runMessagesAndConversationsWithDetail(
 		deferred: false,
 		gapKeys: [],
 		hydratedKeys: [],
-		// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands; then remove optional_skip_keys.
+		// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands.
 		sourceUnrepresentableKeys: [],
 		notFoundKeys: [],
 	};
@@ -7451,19 +7497,17 @@ export async function runMessagesAndConversationsWithDetail(
 				// fields. One conversation's own failure (a 404 for a conversation
 				// deleted mid-run) leaves that record list-only (null fields); it
 				// does not fail the run. The messages path skips a conversation the
-				// source says is gone (404/410) and records it as skipped; any other
-				// failure still throws, since a missing detail there would silently
-				// lose message records.
-				const degradesToListOnly =
-					deps.conversationDetailOnly === true &&
-					isPerConversationDetailFailure(detail.status);
+				// source says is gone (404/410) and records it as skipped, and leaves a
+				// DETAIL_GAP for one it cannot read for another reason (400, 422), so
+				// that chat is asked for again and the others are still collected.
+				const isOwnFailure = isPerConversationDetailFailure(detail.status);
 				const conversationGone =
 					deps.conversationDetailOnly !== true &&
 					isDeletedConversationStatus(detail.status);
 				if (deps.conversationDetailOnly !== true) {
 					deps.detailNotFound?.recordDetail(c.id, detail.status);
 				}
-				if (detail.status !== 200 && !degradesToListOnly && !conversationGone) {
+				if (detail.status !== 200 && !isOwnFailure) {
 					providerBudget?.recordFailure();
 					await emitChatGptProviderBudgetTransitions({
 						emit: deps.emit,
@@ -7521,7 +7565,7 @@ export async function runMessagesAndConversationsWithDetail(
 					coverage.hydratedKeys.push(c.id);
 					deps.detailNotFound?.recordRead(c.id);
 				} else if (isSourceUnrepresentable(detailOutcome)) {
-					// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands; then remove optional_skip_keys.
+					// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands.
 					coverage.sourceUnrepresentableKeys.push(c.id);
 					deps.detailNotFound?.recordRead(c.id);
 				} else if (isConversationNotFound(detailOutcome)) {
@@ -7807,7 +7851,7 @@ async function recoverPendingConversationDetailGapPage(
 		const hydrated = new Set(coverage.hydratedKeys.map(String));
 		// A source-unrepresentable body cannot change on refetch, so its stale
 		// retryable gap is settled, not owed.
-		// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands; then remove optional_skip_keys.
+		// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands.
 		const settled = new Set([
 			...hydrated,
 			...coverage.sourceUnrepresentableKeys.map(String),
@@ -7950,14 +7994,19 @@ function notFoundCursorFields(table: NotFoundTable | null | undefined): {
 /**
  * Close this run's 404 obligations (detail-not-found.ts) once every messages
  * detail pass is done: the table for the cursor, and the owed ids to report
- * skipped. Throws, before any messages STATE, on a session failure or more
- * owed conversations than the cursor keeps.
+ * skipped. Throws, before any messages STATE, on a session failure.
  */
-function finishDetailNotFound(tracker: DetailNotFoundTracker): {
-	table: NotFoundTable;
-	missing: string[];
-} {
-	const table = tracker.finish();
+async function finishDetailNotFound(
+	deps: StreamDeps,
+	tracker: DetailNotFoundTracker,
+): Promise<{ table: NotFoundTable; missing: string[] }> {
+	const { table, dropped } = tracker.finish();
+	if (dropped > 0) {
+		await deps.progress(
+			`${dropped} ${dropped === 1 ? "chat" : "chats"} that ChatGPT lists but can't open will not be tried again`,
+			{ stream: "messages" },
+		);
+	}
 	const missing = [...table];
 	if (missing.length > 0) {
 		chatGptDiagnostic(
@@ -8041,18 +8090,66 @@ function withoutListPosition(saved: object): Record<string, unknown> {
 }
 
 /**
- * The start date the messages are read under. The conversation list follows
- * the conversations' start date and the runtime drops messages by their own,
- * so with two different dates the later one says what was left out.
+ * Two start dates can leave messages out: the runtime drops messages by their
+ * own, and the conversation list follows the conversations' date when there is
+ * one. `list_read_since` is saved only when it is not the same as `read_since`.
  */
-function messagesStartDate(
+interface MessagesReadSince extends ReadSince {
+	list_read_since?: string | null;
+}
+
+function planMessagesRead(
+	saved: MessagesReadSince | undefined,
 	requested: StreamDeps["requested"],
-): string | undefined {
-	const list = requested.get("conversations")?.time_range?.since;
+): {
+	readAgain: string | null;
+	finished: MessagesReadSince;
+	unfinished: MessagesReadSince;
+} {
 	const own = requested.get("messages")?.time_range?.since;
-	return list && (!own || isOutsideTimeRange({ since: list }, own))
-		? list
-		: own;
+	const list = requested.get("conversations")?.time_range?.since ?? own;
+	const savedList =
+		saved?.list_read_since === undefined
+			? saved?.read_since
+			: saved.list_read_since;
+	const ownPlan = planRead(saved, own);
+	const listPlan = planRead(
+		saved && savedList !== undefined ? { read_since: savedList } : saved,
+		list,
+	);
+	const finished: MessagesReadSince = {
+		...ownPlan.finished,
+		...(list === own ? {} : { list_read_since: list ?? null }),
+	};
+	return {
+		readAgain: ownPlan.readAgain ?? listPlan.readAgain,
+		finished,
+		unfinished: saved
+			? {
+					...(saved.read_since === undefined
+						? {}
+						: { read_since: saved.read_since }),
+					...(saved.list_read_since === undefined
+						? {}
+						: { list_read_since: saved.list_read_since }),
+				}
+			: finished,
+	};
+}
+
+/**
+ * The saved positions a full refresh starts from: none, so everything is read
+ * and sent again. What the connector learned about ChatGPT stays: the request
+ * pace, the chats it could not open and the start dates.
+ */
+export function stateForFullRefresh(
+	state: CollectContext["state"],
+): CollectContext["state"] {
+	if (!isChatGptJsonObject(state.messages)) return {};
+	const { last_update_time: _position, ...messages } = withoutListPosition(
+		state.messages,
+	);
+	return { messages };
 }
 
 async function walkConversationsAndMessages(
@@ -8064,22 +8161,17 @@ async function walkConversationsAndMessages(
 		detailBackfillLimit?: number;
 	} = {},
 ): Promise<void> {
-	const savedMessages: ReadSince | undefined = isChatGptJsonObject(
+	const savedMessages: MessagesReadSince | undefined = isChatGptJsonObject(
 		savedState.messages,
 	)
 		? savedState.messages
 		: undefined;
-	const plan = planRead(savedMessages, messagesStartDate(inputDeps.requested));
+	const plan = planMessagesRead(savedMessages, inputDeps.requested);
 	const readAgain = inputDeps.requested.has("messages") ? plan.readAgain : null;
 	const state =
 		readAgain && savedMessages
 			? { ...savedState, messages: withoutListPosition(savedMessages) }
 			: savedState;
-	/** `read_since` as it was, or none when the saved position has none. */
-	const unfinished: ReadSince =
-		plan.unfinished.read_since === undefined
-			? {}
-			: { read_since: plan.unfinished.read_since };
 	let primaryList: ConversationListResult | null = null;
 	const deps: StreamDeps = {
 		...inputDeps,
@@ -8107,7 +8199,7 @@ async function walkConversationsAndMessages(
 						...(savedPrimary === null
 							? {}
 							: { primary_backfill: savedPrimary }),
-						...(message.stream === "messages" ? unfinished : {}),
+						...(message.stream === "messages" ? plan.unfinished : {}),
 					},
 				});
 			}
@@ -8136,7 +8228,7 @@ async function walkConversationsAndMessages(
 					...(message.stream === "messages"
 						? migrationStarted
 							? plan.finished
-							: unfinished
+							: plan.unfinished
 						: {}),
 				},
 			});
@@ -8321,7 +8413,7 @@ async function walkConversationsAndMessages(
 		// next run. (See shouldSuppressForwardWalkAfterRecovery for the two cases.)
 		let notFoundTable: NotFoundTable | null = null;
 		if (detailNotFound) {
-			const settlement = finishDetailNotFound(detailNotFound);
+			const settlement = await finishDetailNotFound(deps, detailNotFound);
 			if (settlement.missing.length > 0) {
 				await deps.emit(makeOwedOnlyCoverage(settlement.missing));
 			}
@@ -8541,7 +8633,7 @@ async function readOwedNotFoundConversations(
 		coverage.deferred ||= owedCoverage.deferred;
 		extraRequiredKeys.push(...owed.map((c) => c.id));
 	}
-	const settlement = finishDetailNotFound(tracker);
+	const settlement = await finishDetailNotFound(runDeps, tracker);
 	extraRequiredKeys.push(
 		...addMissingNotFoundKeys(
 			coverage,
@@ -8732,7 +8824,7 @@ async function emitMessagesCoverageAndState(
 			? [
 					...coverage.hydratedKeys,
 					...coverage.gapKeys,
-					// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands; then remove optional_skip_keys.
+					// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands.
 					...coverage.sourceUnrepresentableKeys,
 					...coverage.notFoundKeys,
 					coverage.backlogGapKey,
@@ -8858,13 +8950,16 @@ export async function collectChatGpt(
 	ctx: CollectContext | BrowserCollectContext,
 ): Promise<void> {
 	const {
-		state,
 		requested,
 		emit,
 		emitRecord: baseEmitRecord,
 		progress,
 		capture,
 	} = ctx;
+	const state =
+		ctx.collectionMode === "full_refresh"
+			? stateForFullRefresh(ctx.state)
+			: ctx.state;
 	const { page } = ctx as BrowserCollectContext;
 	const messageResources = requested.get("messages")?.resources;
 	if (
