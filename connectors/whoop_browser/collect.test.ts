@@ -812,6 +812,61 @@ test("collect: a first window that fails saves no cursor", async () => {
 	assert.deepEqual(messagesOf(h, "STATE"), []);
 });
 
+test("collect: a read a navigation dropped is made again after a pause, with no skip", async () => {
+	// A saved sign-in: WHOOP renews the session as the app loads, and the first reads land mid-navigation.
+	let dropped = 0;
+	const fake = fakeWhoop((path, before) => {
+		if (isCycles(path) && dropped < 2) {
+			dropped += 1;
+			return {
+				kind: "network_error",
+				message: dropped === 1 ? "evaluate_failed" : "no_result",
+			};
+		}
+		return fixtures()(path, before);
+	});
+	const h = await collect(fake);
+	assert.equal(dropped, 2);
+	assert.deepEqual(
+		sleepsOf(fake).filter((entry) => entry !== "sleep 0"),
+		["sleep 1500", "sleep 1500"],
+	);
+	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
+	assert.deepEqual(countsOf(h), {
+		cycles: 3,
+		recoveries: 1,
+		sleeps: 3,
+		workouts: 1,
+	});
+});
+
+test("collect: a read dropped by every retry is an interruption after three pauses", async () => {
+	const fake = fakeWhoop((path, before) =>
+		isCycles(path)
+			? { kind: "network_error", message: "evaluate_failed" }
+			: fixtures()(path, before),
+	);
+	const h = await collect(fake);
+	assert.equal(cyclesRequests(fake).length, 4, "the first read and three more");
+	assert.deepEqual(
+		sleepsOf(fake).filter((entry) => entry !== "sleep 0"),
+		["sleep 1500", "sleep 1500", "sleep 1500"],
+	);
+	assertSkips(h, "collection_interrupted", RETRY);
+	assert.deepEqual(messagesOf(h, "STATE"), []);
+});
+
+test("collect: a fetch the page made and lost (a CORS or header failure) is not made again", async () => {
+	const fake = fakeWhoop((path, before) =>
+		isCycles(path)
+			? { kind: "network_error", message: "TypeError" }
+			: fixtures()(path, before),
+	);
+	const h = await collect(fake);
+	assert.equal(cyclesRequests(fake).length, 1);
+	assertSkips(h, "collection_interrupted", RETRY);
+});
+
 test("collect: a 429 that clears on retry costs one 60 s wait and no skip", async () => {
 	const fake = fakeWhoop((path, before) =>
 		isCycles(path) && before === 0 ? response(429) : fixtures()(path, before),
