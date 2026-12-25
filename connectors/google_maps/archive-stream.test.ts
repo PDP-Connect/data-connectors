@@ -628,3 +628,153 @@ test("an element consumer rejection propagates and stops later callbacks", async
 		rmSync(dir, { force: true, recursive: true });
 	}
 });
+
+test("event mode skips one oversized element and still emits its siblings", async () => {
+	const content = JSON.stringify({
+		locations: [
+			{ timestampMs: "1717595122000" },
+			{ note: "x".repeat(8192), timestampMs: "1717596000000" },
+			{ timestampMs: "1717598722000" },
+		],
+	});
+	const { dir, path } = writeTmpFile(content);
+	try {
+		const elements: unknown[] = [];
+		let oversized = 0;
+		await streamGoogleMapsExport(
+			path,
+			(event) => {
+				if (event.kind === "element") {
+					elements.push(event.value);
+				} else if (event.kind === "oversized") {
+					oversized += 1;
+					assert.equal(event.format, "legacy_records");
+				}
+			},
+			{ maxSingleElementBytes: 1024, oversizedElement: "event" },
+		);
+		assert.equal(oversized, 1, "the oversized element is named once");
+		const timestamps = elements
+			.map((value) => (value as { timestampMs?: string }).timestampMs)
+			.filter((value) => value !== undefined);
+		assert.deepEqual(
+			timestamps,
+			["1717595122000", "1717598722000"],
+			"both siblings import and the oversized element does not",
+		);
+	} finally {
+		rmSync(dir, { force: true, recursive: true });
+	}
+});
+
+test("event mode streams a large path of small points and skips an oversized sibling segment", async () => {
+	const pathPoints = Array.from({ length: 200 }, (_, index) => ({
+		point: `geo:37.${String(index).padStart(6, "0")},-122.0840575`,
+		time: `2024-06-05T13:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z`,
+	}));
+	const content = JSON.stringify({
+		semanticSegments: [
+			{
+				duration: { startTimestamp: "2024-06-05T13:45:22.000Z" },
+				timelinePath: pathPoints,
+			},
+			{
+				startTime: "2024-06-05T15:00:00Z",
+				providerExtension: "x".repeat(8192),
+			},
+			{
+				activity: { activityType: "WALKING" },
+				duration: { startTimestamp: "2024-06-05T16:00:00.000Z" },
+			},
+		],
+	});
+	assert.ok(
+		Buffer.byteLength(content, "utf8") > 4096,
+		"the path of small points alone exceeds the per-element bound",
+	);
+	const { dir, path } = writeTmpFile(content);
+	try {
+		const elements: unknown[] = [];
+		let oversized = 0;
+		await streamGoogleMapsExport(
+			path,
+			(event) => {
+				if (event.kind === "element" && event.format === "semantic_segments") {
+					elements.push(event.value);
+				} else if (event.kind === "oversized") {
+					oversized += 1;
+					assert.equal(event.format, "semantic_segments");
+				}
+			},
+			{ maxSingleElementBytes: 4096, oversizedElement: "event" },
+		);
+		assert.equal(oversized, 1);
+		const pointElements = elements.filter((value) =>
+			Array.isArray((value as { timelinePath?: unknown }).timelinePath),
+		);
+		assert.equal(
+			pointElements.length,
+			pathPoints.length,
+			"every small path point streams despite the path's total size",
+		);
+		assert.ok(
+			elements.some(
+				(value) =>
+					(value as { activity?: { activityType?: string } }).activity
+						?.activityType === "WALKING",
+			),
+			"the small segment after the oversized one still streams",
+		);
+	} finally {
+		rmSync(dir, { force: true, recursive: true });
+	}
+});
+
+test("event mode skips one oversized path point and streams the rest of the path", async () => {
+	const content = JSON.stringify({
+		semanticSegments: [
+			{
+				duration: { startTimestamp: "2024-06-05T13:45:22.000Z" },
+				timelinePath: [
+					{
+						point: "geo:37.4219999,-122.0840575",
+						time: "2024-06-05T13:45:22Z",
+					},
+					{
+						point: "geo:37.4220000,-122.0840575",
+						time: "2024-06-05T13:46:22Z",
+						note: "x".repeat(8192),
+					},
+					{
+						point: "geo:37.4221000,-122.0840575",
+						time: "2024-06-05T13:47:22Z",
+					},
+				],
+			},
+		],
+	});
+	const { dir, path } = writeTmpFile(content);
+	try {
+		let pointElements = 0;
+		let oversized = 0;
+		await streamGoogleMapsExport(
+			path,
+			(event) => {
+				if (event.kind === "element" && event.format === "semantic_segments") {
+					pointElements += 1;
+				} else if (event.kind === "oversized") {
+					oversized += 1;
+				}
+			},
+			{ maxSingleElementBytes: 4096, oversizedElement: "event" },
+		);
+		assert.equal(oversized, 1, "the oversized path point is named once");
+		assert.equal(
+			pointElements,
+			2,
+			"the small points around the oversized point still stream",
+		);
+	} finally {
+		rmSync(dir, { force: true, recursive: true });
+	}
+});

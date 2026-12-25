@@ -60,6 +60,7 @@ export const timelineSegmentSchema = z.object({
 	place_id: pdppSafeText.max(256).nullable(),
 	semantic_type: pdppSafeText.max(160).nullable(),
 	activity_type: pdppSafeText.max(120).nullable(),
+	distance_meters: nullableSensorNumberSchema,
 	probability: z.number().min(0).max(1).nullable(),
 	unrecognized_kind: pdppSafeText.max(200).nullable(),
 });

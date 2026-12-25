@@ -56,6 +56,12 @@ function asNumber(value: unknown): number | null {
 	return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/** A number, or the text form of one: the iPhone export quotes every number. */
+function asNumberOrText(value: unknown): number | null {
+	const text = asString(value);
+	return asNumber(text === null ? value : Number(text));
+}
+
 function isValidLatLon(latitude: number, longitude: number): boolean {
 	return (
 		latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180
@@ -151,7 +157,7 @@ function parseLatLon(value: unknown): LatLon | null {
 }
 
 function safeProbability(value: unknown): number | null {
-	const n = asNumber(value);
+	const n = asNumberOrText(value);
 	return n === null || n < 0 || n > 1 ? null : n;
 }
 
@@ -205,6 +211,7 @@ function buildPoint(input: {
 
 function buildSegment(input: {
 	activityType?: string | null;
+	distanceMeters?: number | null;
 	endTime?: string | null;
 	latitude?: number | null;
 	longitude?: number | null;
@@ -216,6 +223,14 @@ function buildSegment(input: {
 	startTime: string;
 	unrecognizedKind?: string | null;
 }): TimelineSegmentRecord {
+	// A semantic trip's id has never included its start place, because the place
+	// was not read. Keeping it out lets a new import correct a stored trip
+	// instead of adding a second one.
+	const idPlace =
+		input.sourceFormat === "semantic_segments" &&
+		input.segmentKind === "activity"
+			? null
+			: input;
 	return {
 		id: hashId(
 			[
@@ -226,8 +241,8 @@ function buildSegment(input: {
 				input.endTime ?? "",
 				input.placeId ?? "",
 				input.activityType ?? "",
-				input.latitude?.toFixed(7) ?? "",
-				input.longitude?.toFixed(7) ?? "",
+				idPlace?.latitude?.toFixed(7) ?? "",
+				idPlace?.longitude?.toFixed(7) ?? "",
 				// Only extend the hash input when this is actually an unrecognized
 				// segment, so ids for the three understood kinds stay byte-identical
 				// to those already collected (re-import must dedupe, not duplicate).
@@ -243,6 +258,7 @@ function buildSegment(input: {
 		place_id: input.placeId ?? null,
 		semantic_type: input.semanticType ?? null,
 		activity_type: input.activityType ?? null,
+		distance_meters: input.distanceMeters ?? null,
 		probability: input.probability ?? null,
 		unrecognized_kind: input.unrecognizedKind ?? null,
 	};
@@ -313,6 +329,18 @@ function segmentTimes(segment: Record<string, unknown>): {
 	};
 }
 
+/** iPhone path points carry minutes since the segment's start, not a time. */
+function pathPointOffsetTime(
+	point: Record<string, unknown> | null,
+	startTime: string | null,
+): string | null {
+	const minutes = asNumberOrText(point?.durationMinutesOffsetFromStartTime);
+	if (minutes === null || startTime === null) {
+		return null;
+	}
+	return parseTimestampMs(Date.parse(startTime) + Math.round(minutes * 60_000));
+}
+
 function parseTimelinePathPoint(
 	value: unknown,
 	segmentId: string | null,
@@ -321,7 +349,10 @@ function parseTimelinePathPoint(
 ): TimelinePointRecord | null {
 	const obj = asObject(value);
 	const timestamp =
-		parseTimestamp(obj?.time) ?? parseTimestamp(obj?.timestamp) ?? fallbackTime;
+		parseTimestamp(obj?.time) ??
+		parseTimestamp(obj?.timestamp) ??
+		pathPointOffsetTime(obj, fallbackTime) ??
+		fallbackTime;
 	const latLon = parseLatLon(obj?.point ?? obj?.location ?? value);
 	if (!(timestamp && latLon)) {
 		return null;
@@ -375,6 +406,41 @@ function unrecognizedSegmentKey(segment: Record<string, unknown>): string {
 	return keys.length > 0 ? keys.sort().join(",") : "(no payload key)";
 }
 
+/** The two ends of a trip, as points that belong to its segment. */
+function tripEndPoints(
+	segment: TimelineSegmentRecord,
+	startLocation: LatLon | null,
+	endLocation: LatLon | null,
+): TimelinePointRecord[] {
+	const points: TimelinePointRecord[] = [];
+	const shared = {
+		segmentId: segment.id,
+		sourceFormat: segment.source_format,
+		activityType: segment.activity_type,
+	};
+	if (startLocation) {
+		points.push(
+			buildPoint({
+				...shared,
+				...startLocation,
+				timestamp: segment.start_time,
+				sourceKind: "activity_start",
+			}),
+		);
+	}
+	if (endLocation && segment.end_time) {
+		points.push(
+			buildPoint({
+				...shared,
+				...endLocation,
+				timestamp: segment.end_time,
+				sourceKind: "activity_end",
+			}),
+		);
+	}
+	return points;
+}
+
 function parseSemanticSegment(segment: Record<string, unknown>): ParseResult {
 	const { startTime, endTime } = segmentTimes(segment);
 	const visit = asObject(segment.visit);
@@ -391,6 +457,8 @@ function parseSemanticSegment(segment: Record<string, unknown>): ParseResult {
 			visit?.placeLocation ??
 			visit?.location,
 	);
+	const tripStart = parseLatLon(activity?.start);
+	const segmentLocation = visit ? visitLocation : tripStart;
 	const segmentKind = semanticSegmentKind(
 		visit,
 		activity,
@@ -420,17 +488,19 @@ function parseSemanticSegment(segment: Record<string, unknown>): ParseResult {
 			endTime,
 			segmentKind,
 			sourceFormat: "semantic_segments",
-			latitude: visitLocation?.latitude ?? null,
-			longitude: visitLocation?.longitude ?? null,
+			latitude: segmentLocation?.latitude ?? null,
+			longitude: segmentLocation?.longitude ?? null,
 			placeId,
 			semanticType,
 			activityType,
+			distanceMeters: asNumberOrText(activity?.distanceMeters),
 			probability,
 			unrecognizedKind:
 				segmentKind === "unrecognized" ? unrecognizedSegmentKey(segment) : null,
 		});
 		segmentId = seg.id;
 		segments.push(seg);
+		points.push(...tripEndPoints(seg, tripStart, parseLatLon(activity?.end)));
 	}
 
 	if (visitLocation && startTime) {
@@ -513,35 +583,12 @@ function parseActivitySegmentObject(
 		latitude: startLocation?.latitude ?? null,
 		longitude: startLocation?.longitude ?? null,
 		activityType: asString(activitySegment.activityType),
+		distanceMeters: asNumberOrText(activitySegment.distance),
 	});
-	const points: TimelinePointRecord[] = [];
-	if (startLocation) {
-		points.push(
-			buildPoint({
-				timestamp: startTime,
-				latitude: startLocation.latitude,
-				longitude: startLocation.longitude,
-				segmentId: seg.id,
-				sourceFormat: "timeline_objects",
-				sourceKind: "activity_start",
-				activityType: seg.activity_type,
-			}),
-		);
-	}
-	if (endLocation && endTime) {
-		points.push(
-			buildPoint({
-				timestamp: endTime,
-				latitude: endLocation.latitude,
-				longitude: endLocation.longitude,
-				segmentId: seg.id,
-				sourceFormat: "timeline_objects",
-				sourceKind: "activity_end",
-				activityType: seg.activity_type,
-			}),
-		);
-	}
-	return { points, segments: [seg] };
+	return {
+		points: tripEndPoints(seg, startLocation, endLocation),
+		segments: [seg],
+	};
 }
 
 function parseTimelineObject(value: unknown): ParseResult {
@@ -557,6 +604,11 @@ function parseTimelineObject(value: unknown): ParseResult {
 	}
 	if (activitySegment) {
 		results.push(parseActivitySegmentObject(activitySegment));
+	}
+	if (!(placeVisit || activitySegment)) {
+		// The iPhone export is a bare list of the entries Android puts under
+		// `semanticSegments`.
+		results.push(parseSemanticSegment(obj));
 	}
 	return mergeResults(results);
 }

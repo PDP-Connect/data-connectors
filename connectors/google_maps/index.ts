@@ -10,8 +10,9 @@
  * GOOGLE_MAPS_TIMELINE_DIR (defaults to ~/.pdpp/imports/google_maps/).
  */
 
-import { type Dirent, existsSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
+import { opendir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
@@ -35,8 +36,6 @@ import type {
 	TimelineSegmentRecord,
 } from "./types.ts";
 
-const MAX_DISCOVERY_DEPTH = 5;
-const MAX_DISCOVERY_ENTRIES = 2000;
 const POINT_PROGRESS_INTERVAL = 10_000;
 const SEGMENT_PROGRESS_INTERVAL = 1000;
 const SUPPORTED_FILE_NAMES = new Set([
@@ -44,11 +43,7 @@ const SUPPORTED_FILE_NAMES = new Set([
 	"timeline.json",
 	"records.json",
 ]);
-type DiscoveryIncompleteReason =
-	| "entry_limit"
-	| "missing"
-	| "read_error"
-	| "depth_limit";
+type DiscoveryIncompleteReason = "missing" | "read_error";
 
 interface TimelineDiscovery {
 	readonly complete: boolean;
@@ -75,7 +70,6 @@ function isLikelyTimelineJson(path: string): boolean {
 interface DiscoveryState {
 	found: string[];
 	incompleteReason: DiscoveryIncompleteReason | undefined;
-	visited: number;
 }
 
 function markDiscoveryIncomplete(
@@ -85,63 +79,43 @@ function markDiscoveryIncomplete(
 	state.incompleteReason ??= reason;
 }
 
-async function readDiscoveryDirectory(
-	dir: string,
-	state: DiscoveryState,
-): Promise<Dirent[] | null> {
-	try {
-		return await readdir(dir, { withFileTypes: true });
-	} catch {
-		markDiscoveryIncomplete(state, "read_error");
-		return null;
-	}
-}
-
-async function inspectDiscoveryEntry(
-	entry: Dirent,
-	path: string,
-	depth: number,
-	state: DiscoveryState,
-): Promise<void> {
-	if (entry.isDirectory()) {
-		if (depth >= MAX_DISCOVERY_DEPTH) {
-			markDiscoveryIncomplete(state, "depth_limit");
-			return;
-		}
-		await walkDiscoveryDirectory(path, depth + 1, state);
-		return;
-	}
-	if (entry.isFile() && isLikelyTimelineJson(path)) {
-		state.found.push(path);
-	}
-}
-
+/**
+ * Walk the whole import tree with an explicit stack and streamed directory
+ * entries, so neither nesting depth nor entry count can silently drop a
+ * genuine export. Memory stays bounded by the pending-directory stack plus
+ * the timeline files found. Symlinked directories are not followed
+ * (`Dirent.isDirectory()` is false for a symlink), so link cycles cannot
+ * make the walk diverge; a directory that cannot be read still fails
+ * closed as `read_error`.
+ */
 async function walkDiscoveryDirectory(
-	dir: string,
-	depth: number,
+	root: string,
 	state: DiscoveryState,
 ): Promise<void> {
-	if (depth > MAX_DISCOVERY_DEPTH) {
-		markDiscoveryIncomplete(state, "depth_limit");
-		return;
-	}
-	if (state.visited >= MAX_DISCOVERY_ENTRIES) {
-		markDiscoveryIncomplete(state, "entry_limit");
-		return;
-	}
-	const entries = await readDiscoveryDirectory(dir, state);
-	if (!entries) {
-		return;
-	}
-	for (const entry of entries) {
-		if (state.visited >= MAX_DISCOVERY_ENTRIES) {
-			markDiscoveryIncomplete(state, "entry_limit");
-			return;
+	const pending: string[] = [root];
+	while (pending.length > 0) {
+		const dir = pending.pop();
+		if (dir === undefined) {
+			break;
 		}
-		state.visited += 1;
-		await inspectDiscoveryEntry(entry, join(dir, entry.name), depth, state);
-		if (state.incompleteReason === "entry_limit") {
-			return;
+		let handle: Awaited<ReturnType<typeof opendir>>;
+		try {
+			handle = await opendir(dir);
+		} catch {
+			markDiscoveryIncomplete(state, "read_error");
+			continue;
+		}
+		try {
+			for await (const entry of handle) {
+				const path = join(dir, entry.name);
+				if (entry.isDirectory()) {
+					pending.push(path);
+				} else if (entry.isFile() && isLikelyTimelineJson(path)) {
+					state.found.push(path);
+				}
+			}
+		} catch {
+			markDiscoveryIncomplete(state, "read_error");
 		}
 	}
 }
@@ -155,9 +129,8 @@ async function discoverTimelineFiles(
 	const state: DiscoveryState = {
 		found: [],
 		incompleteReason: undefined,
-		visited: 0,
 	};
-	await walkDiscoveryDirectory(importDir, 0, state);
+	await walkDiscoveryDirectory(importDir, state);
 	return {
 		complete: state.incompleteReason === undefined,
 		files: [...new Set(state.found)].sort(),
@@ -198,6 +171,11 @@ interface LoadSummary {
 	segmentsUnaccounted: number;
 	unrecognizedCount: number;
 	unrecognizedKinds: Set<string>;
+	/** Content hashes of every export file read this run. */
+	fileHashes: string[];
+	/** Oversized elements skipped this run; each one keeps the run incomplete. */
+	oversizedCount: number;
+	oversizedReported: boolean;
 }
 
 const GOOGLE_MAPS_EMISSION_ERROR = Symbol("google_maps_emission_error");
@@ -272,12 +250,12 @@ async function emitProgressSafely(
 
 interface StreamLoadContext {
 	readonly ctx: CollectContext;
-	readonly pointSince: string | undefined;
+	pointSince: string | undefined;
 	readonly requestedPoints: boolean;
 	readonly requestedSegments: boolean;
 	readonly seenPointIds: Set<string>;
 	readonly seenSegmentIds: Set<string>;
-	readonly segmentSince: string | undefined;
+	segmentSince: string | undefined;
 	readonly summary: LoadSummary;
 }
 
@@ -414,6 +392,28 @@ async function processStreamEvent(
 	if (event.kind === "shape") {
 		return;
 	}
+	if (event.kind === "oversized") {
+		// One element was too large to process safely and was skipped so the
+		// rest of the file could still import. The run must not report
+		// complete or advance STATE: the file is retried next run. Legacy and
+		// timeline-object elements are blanked to an empty element that the
+		// element branch below already counts as unaccounted; a semantic
+		// segment or path point produces no element, so count it here.
+		load.summary.complete = false;
+		load.summary.oversizedCount += 1;
+		if (event.format === "semantic_segments") {
+			load.summary.segmentsUnaccounted += 1;
+		}
+		if (!load.summary.oversizedReported) {
+			load.summary.oversizedReported = true;
+			await emitRequestedSkip(
+				load.ctx,
+				"record_too_large",
+				"A Google Maps Timeline export contains a record that is too large to process safely",
+			);
+		}
+		return;
+	}
 	const parsed = parseGoogleMapsExportElement(event.format, event.value);
 	// THE ARTIFACT BOUNDARY. One `element` event is exactly one element the
 	// uploaded file contained, counted here — before the parser's verdict — so
@@ -442,8 +442,10 @@ async function streamTimelineFile(
 	load: StreamLoadContext,
 	file: string,
 ): Promise<void> {
-	await streamGoogleMapsExport(file, (event) =>
-		processStreamEvent(load, event),
+	await streamGoogleMapsExport(
+		file,
+		(event) => processStreamEvent(load, event),
+		{ oversizedElement: "event" },
 	);
 }
 
@@ -474,10 +476,6 @@ function discoveryFailureMessage(reason: DiscoveryIncompleteReason): string {
 			return "The configured Google Maps Timeline import directory is missing, so the source boundary was not observed";
 		case "read_error":
 			return "The Google Maps Timeline import directory could not be fully read, so the source boundary was not observed";
-		case "depth_limit":
-			return "The Google Maps Timeline import tree is deeper than the safe discovery limit, so coverage is incomplete";
-		case "entry_limit":
-			return "The Google Maps Timeline import tree exceeds the safe discovery limit, so coverage is incomplete";
 		default:
 			return "The Google Maps Timeline import tree could not be fully observed, so coverage is incomplete";
 	}
@@ -499,6 +497,39 @@ function normalizePersistedCursor(value: unknown): string | undefined {
 		: undefined;
 }
 
+function normalizeFileHashes(value: unknown): string[] {
+	if (!Array.isArray(value)) {
+		return [];
+	}
+	return [
+		...new Set(
+			value.filter(
+				(entry): entry is string =>
+					typeof entry === "string" && /^[0-9a-f]{64}$/.test(entry),
+			),
+		),
+	];
+}
+
+/**
+ * Raise this when the parser starts to read more from a file, so files that
+ * are already imported are read again once. Record ids are stable, so that
+ * read corrects stored records and adds the missing ones.
+ */
+const PARSER_REVISION = "2";
+
+/**
+ * Identify an export file by its content and by the parser that reads it,
+ * streamed so a large export is never held in memory.
+ */
+async function hashTimelineFile(file: string): Promise<string> {
+	const hash = createHash("sha256").update(PARSER_REVISION);
+	for await (const chunk of createReadStream(file)) {
+		hash.update(chunk);
+	}
+	return hash.digest("hex");
+}
+
 async function loadExports(
 	ctx: CollectContext,
 	importDir: string,
@@ -514,6 +545,12 @@ async function loadExports(
 	const segmentSince = normalizePersistedCursor(
 		state.timeline_segments?.last_start_time,
 	);
+	const pointFileHashes = normalizeFileHashes(
+		state.timeline_points?.file_hashes,
+	);
+	const segmentFileHashes = normalizeFileHashes(
+		state.timeline_segments?.file_hashes,
+	);
 	const summary: LoadSummary = {
 		complete: discovery.complete,
 		latestPoint: pointSince,
@@ -526,6 +563,9 @@ async function loadExports(
 		segmentsUnaccounted: 0,
 		unrecognizedCount: 0,
 		unrecognizedKinds: new Set(),
+		fileHashes: [],
+		oversizedCount: 0,
+		oversizedReported: false,
 	};
 	const load: StreamLoadContext = {
 		ctx,
@@ -583,6 +623,27 @@ async function loadExports(
 			source_file: `${fileOrdinal}/${files.length}`,
 		});
 		await ctx.progress(`Reading file ${fileOrdinal} of ${files.length}`);
+		let fileHash: string;
+		try {
+			fileHash = await hashTimelineFile(file);
+		} catch (error) {
+			summary.complete = false;
+			await reportSourceFailure(ctx, error);
+			continue;
+		}
+		summary.fileHashes.push(fileHash);
+		// A file whose content hash a previous complete run already recorded
+		// keeps the timestamp cursor. A newly added file is identified by its
+		// hash, not its timestamps, so an older export uploaded after a newer
+		// one still emits its unique entries (stable record ids dedupe any
+		// overlap). A position with no recorded hashes cannot say which files it
+		// covered, so every file is read in full.
+		load.pointSince = pointFileHashes.includes(fileHash)
+			? pointSince
+			: undefined;
+		load.segmentSince = segmentFileHashes.includes(fileHash)
+			? segmentSince
+			: undefined;
 		try {
 			await streamTimelineFile(load, file);
 		} catch (error) {
@@ -607,7 +668,10 @@ async function finishPoints(
 	await ctx.emit({
 		type: "STATE",
 		stream: "timeline_points",
-		cursor: { last_timestamp: summary.latestPoint },
+		cursor: {
+			last_timestamp: summary.latestPoint,
+			file_hashes: [...new Set(summary.fileHashes)].sort(),
+		},
 	});
 	// Artifact reconciliation, NOT an account-completeness claim. The denominator
 	// is every point element the parser produced from the uploaded file —
@@ -668,7 +732,10 @@ async function finishSegments(
 	await ctx.emit({
 		type: "STATE",
 		stream: "timeline_segments",
-		cursor: { last_start_time: summary.latestSegment },
+		cursor: {
+			last_start_time: summary.latestSegment,
+			file_hashes: [...new Set(summary.fileHashes)].sort(),
+		},
 	});
 	// Same artifact reconciliation as `finishPoints`. `buildFullScanCoverageMessage`
 	// is deliberately NOT used when an element went unaccounted: it forces

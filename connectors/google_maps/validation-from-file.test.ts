@@ -151,6 +151,30 @@ test("validateGoogleMapsTimelineArtifactFromFile: bare top-level array (timeline
 	assert.deepEqual(streamed.date_range, buffered.date_range);
 });
 
+test("validateGoogleMapsTimelineArtifactFromFile: accepts the bare list an iPhone exports", async () => {
+	const content = JSON.stringify([
+		{
+			startTime: "2024-06-05T09:00:00.000-07:00",
+			endTime: "2024-06-05T11:00:00.000-07:00",
+			timelinePath: [
+				{
+					point: "geo:37.775000,-122.419000",
+					durationMinutesOffsetFromStartTime: "31",
+				},
+			],
+		},
+	]);
+	const streamed = await validateFile(content);
+	const buffered = validateGoogleMapsTimelineArtifact(content);
+	assert.equal(streamed.status, "valid");
+	assert.equal(streamed.estimated_points, 1);
+	assert.equal(streamed.estimated_segments, 1);
+	assert.deepEqual(
+		{ ...streamed, file_sha256: null },
+		{ ...buffered, file_sha256: null },
+	);
+});
+
 test("validateGoogleMapsTimelineArtifactFromFile: identifies empty recognized Timeline files", async () => {
 	const streamed = await validateFile(JSON.stringify({ timelineObjects: [] }));
 	assert.equal(streamed.status, "empty");
