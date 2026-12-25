@@ -21,6 +21,7 @@ A PR into `main` runs these workflows in `.github/workflows/`. A PR into any oth
 3. `connector-artifact-gate.yml` runs six connector build shards.
 4. `contract-guardrails.yml` runs the root npm scripts and plain `node --test` steps.
 5. `cross-repo-integrity.yml` runs the cross-repo checks.
+6. `host-rules.yml` runs when the host model in `connectors/_conformance/host-model` changes, and daily.
 
 The `Test shard` jobs run their lanes in the sandbox, and so do the root npm scripts of Contract Guardrails. The `verify` job, the PageShim shards and cross-repo integrity run without it.
 
