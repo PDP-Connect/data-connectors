@@ -2821,3 +2821,147 @@ test("a replay that cannot finish keeps the owed streams owed", async () => {
 	]);
 	assert.deepEqual(result.cursor.unemitted_streams, []);
 });
+
+// ── Messages typed while Claude works, names and workflow journals ──────
+
+const JOURNAL_LINE = JSON.stringify({ type: "started", key: "step-1" });
+
+/** One session with a queued message, a rename and a workflow journal. */
+async function makeRenamedSource() {
+	const source = await makeSource();
+	const titleLine = (type: string, field: string, title: string) =>
+		JSON.stringify({ type, [field]: title, sessionId: SESSION_ID });
+	await writeFile(
+		source.top,
+		`${[
+			transcriptLine("top-1", "2026-07-21T00:00:00Z"),
+			titleLine("ai-title", "aiTitle", "Automatic title"),
+			transcriptLine("top-2", "2026-07-21T00:00:30Z", {
+				type: "attachment",
+				message: undefined,
+				attachment: {
+					type: "queued_command",
+					prompt: "stop",
+					commandMode: "prompt",
+				},
+			}),
+			titleLine("custom-title", "customTitle", "My name"),
+			titleLine("ai-title", "aiTitle", "Later automatic title"),
+		].join("\n")}\n`,
+	);
+	const journal = join(
+		dirname(source.subagent),
+		"workflows",
+		"wf_1",
+		"journal.jsonl",
+	);
+	await mkdir(dirname(journal), { recursive: true });
+	await writeFile(journal, `${JOURNAL_LINE}\nnot json\n${JOURNAL_LINE}\n`);
+	return { ...source, journal, titleLine };
+}
+
+function sessionRow(
+	records: Awaited<ReturnType<typeof run>>["records"],
+	id: string,
+) {
+	const rows = records.filter(
+		(record) => record.stream === "sessions" && record.data.id === id,
+	);
+	assert.ok(rows.length <= 1, `session ${id} is sent once`);
+	return rows[0]?.data;
+}
+
+test("a session has its queued message and given name, and a workflow journal is no session", async () => {
+	const source = await makeRenamedSource();
+	const first = await run(source);
+	assert.deepEqual(
+		recordIds(first.records, "messages").sort(),
+		[IDS["top-1"], IDS["top-2"], IDS["sub-1"]].sort(),
+	);
+	const row = sessionRow(first.records, SESSION_ID);
+	assert.equal(row?.title, "My name");
+	assert.equal(row?.message_count, 2);
+	assert.equal(sessionRow(first.records, "journal"), undefined);
+
+	// Renamed again after the first sync, then an automatic title.
+	await appendText(
+		source.top,
+		`${source.titleLine("custom-title", "customTitle", "My second name")}\n${source.titleLine("ai-title", "aiTitle", "Last automatic title")}\n`,
+	);
+	const second = await run({ ...source, state: first.states });
+	assert.equal(sessionRow(second.records, SESSION_ID)?.title, "My second name");
+	assert.equal(recordIds(second.records, "messages").length, 0);
+});
+
+test("files that 0.3.46 has read are read once more for queued messages and names", async () => {
+	const source = await makeRenamedSource();
+	const current = await run(source);
+	const messages = structuredClone(current.states.messages) as {
+		file_cursors: Record<string, Record<string, unknown>>;
+		local_jsonl_cursor_version: number;
+	};
+	const sessions = structuredClone(current.states.sessions) as {
+		file_cursors: Record<
+			string,
+			{ observation: Record<string, unknown> } & Record<string, unknown>
+		>;
+		local_jsonl_cursor_version: number;
+		session_aggregates: Record<string, Record<string, unknown>>;
+	};
+	// What 0.3.46 saves for the same files: the automatic title, one message,
+	// the journal as a session, and the journal's unreadable line.
+	messages.local_jsonl_cursor_version = 3;
+	sessions.local_jsonl_cursor_version = 1;
+	const topCursor = sessions.file_cursors[source.top];
+	const childCursor = messages.file_cursors[source.top];
+	const aggregate = sessions.session_aggregates[SESSION_ID];
+	assert.ok(topCursor && childCursor && aggregate);
+	topCursor.observation.title = "Automatic title";
+	topCursor.observation.messageCount = 1;
+	aggregate.title = "Automatic title";
+	aggregate.message_count = 1;
+	const journalGaps = {
+		jsonl_gaps: [
+			{
+				path: source.journal,
+				line_number: 2,
+				byte_offset: JOURNAL_LINE.length + 1,
+				reason: "malformed_jsonl_line",
+			},
+		],
+	};
+	messages.file_cursors[source.journal] = { ...childCursor, ...journalGaps };
+	sessions.file_cursors[source.journal] = { ...topCursor, ...journalGaps };
+	sessions.session_aggregates.journal = { ...aggregate, id: "journal" };
+	const oldState = { messages, sessions };
+
+	const all = [IDS["top-1"], IDS["top-2"], IDS["sub-1"]].sort();
+	const after = await run({ ...source, state: oldState });
+	assert.deepEqual(
+		recordIds(after.records, "messages").sort(),
+		all,
+		"every message is sent once more, under the key it had",
+	);
+	const row = sessionRow(after.records, SESSION_ID);
+	assert.equal(row?.title, "My name");
+	assert.equal(row?.message_count, 2);
+	assert.equal(sessionRow(after.records, "journal"), undefined);
+	assert.ok(
+		!JSON.stringify(after.messages).includes("malformed_jsonl_line"),
+		"an unreadable line of a journal is no longer reported as missing",
+	);
+	const steady = await run({ ...source, state: after.states });
+	assert.equal(steady.records.length, 0, "the files are read again only once");
+
+	// A sync without messages in between does not lose the queued message.
+	const attachmentsOnly = await run({
+		...source,
+		state: oldState,
+		streams: ["attachments"],
+	});
+	const later = await run({
+		...source,
+		state: { ...oldState, messages: attachmentsOnly.states.messages },
+	});
+	assert.deepEqual(recordIds(later.records, "messages").sort(), all);
+});
