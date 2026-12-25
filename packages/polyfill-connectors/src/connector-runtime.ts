@@ -1788,6 +1788,7 @@ export async function resolveCredentials(
 export function awaitDetailGapPage(
 	rl: Pick<NodeJS.EventEmitter, "off" | "on" | "once">,
 	stdin: Pick<NodeJS.EventEmitter, "off" | "once"> & {
+		readonly destroyed: boolean;
 		readonly readableEnded: boolean;
 	},
 	request_id: string,
@@ -1846,7 +1847,7 @@ export function awaitDetailGapPage(
 		stdin.once("end", onClose);
 		stdin.once("error", onError);
 		// "end" does not come a second time when the host left before this call.
-		if (stdin.readableEnded) {
+		if (stdin.readableEnded || stdin.destroyed) {
 			onClose();
 			return;
 		}
