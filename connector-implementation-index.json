@@ -29351,7 +29351,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.29",
+				"version": "0.3.30",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30056,8 +30056,6 @@
 					}
 				],
 				"reason_display_messages": {
-					"tiktok_collection_incomplete": "Some videos in your TikTok collections are still missing. The next sync tries again.",
-					"tiktok_list_deferred": "TikTok did not finish this list in one sync, so the rest will be read next time.",
 					"tiktok_auth_failed": "TikTok needs you to sign in again before this can continue.",
 					"tiktok_bot_check": "TikTok showed a check or refused a request, so collection stopped without retrying. Open TikTok yourself and make sure your account works normally before running this again.",
 					"tiktok_request_unsigned": "TikTok's page did not sign a request the way it signs its own, so nothing more could be read safely. TikTok may have changed its site; please report this if it keeps happening.",

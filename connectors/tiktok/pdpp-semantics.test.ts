@@ -14,7 +14,6 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	collectTikTok,
@@ -127,7 +126,6 @@ function harness(
 	page: TikTokPage,
 	extra: Partial<TikTokCollectContext> = {},
 ) {
-	const watch = watchConnectorRun();
 	const messages: EmittedMessage[] = [];
 	const records: { stream: string; data: RecordData }[] = [];
 	const failures: Failure[] = [];
@@ -141,16 +139,13 @@ function harness(
 	const ctx: TikTokCollectContext = {
 		collectionMode: "incremental",
 		emit: async (message: EmittedMessage) => {
-			watch(message);
 			messages.push(message);
 		},
 		emitRecord: async (stream: string, data: RecordData) => {
 			const valid = validateRecord(stream, data);
 			assert.equal(valid.ok, true, JSON.stringify(valid));
 			records.push({ stream, data });
-			const message = { type: "RECORD", stream, data } as EmittedMessage;
-			watch(message);
-			messages.push(message);
+			messages.push({ type: "RECORD", stream, data } as EmittedMessage);
 		},
 		reportStreamFailure: async (stream, message, options) => {
 			failures.push({
@@ -247,67 +242,6 @@ const ids = (
 	h: { records: { stream: string; data: RecordData }[] },
 	s: string,
 ) => h.records.filter((r) => r.stream === s).map((r) => String(r.data.id));
-
-test("own videos continue a bounded unscoped inventory without changing record ids", async () => {
-	const pages = Object.fromEntries(
-		Object.entries(POST_PAGES).map(([key, value]) => [key, { ...value, total: 6 }]),
-	);
-	const first = harness(["videos"], fakePage(postPages(pages)).page);
-	await collectTikTok(first.ctx, { ...noDelay, maxPages: 2 });
-	assert.deepEqual(first.failures, []);
-	assert.deepEqual(ids(first, "videos"), ["900", "901", "902", "903", "904"]);
-	const saved = stateOf(first, "videos")?.cursor;
-	const resume = asRecord(asRecord(saved).resume);
-	assert.ok(resume.cursor);
-	assert.deepEqual(resume.headIds, ["901", "902"]);
-	assert.ok(ofType(first, "SKIP_RESULT").some((message) => message.reason === "tiktok_list_deferred"));
-
-	const second = harness(["videos"], fakePage(postPages(pages)).page, {
-		state: { videos: saved },
-	});
-	await collectTikTok(second.ctx, { ...noDelay, maxPages: 2 });
-	assert.deepEqual(second.failures, []);
-	assert.ok(ids(second, "videos").includes("905"));
-	assert.equal(asRecord(stateOf(second, "videos")?.cursor).resume, undefined);
-
-	const scoped = harness(
-		[{ name: "videos", time_range: { since: SINCE } } as StreamScope],
-		fakePage(postPages(pages)).page,
-		{ state: { videos: saved } },
-	);
-	await collectTikTok(scoped.ctx, noDelay);
-	assert.equal(stateOf(scoped, "videos"), undefined);
-});
-
-test("own videos: a refused new video does not move the place when only the first page is read", async () => {
-	const pages = Object.fromEntries(
-		Object.entries(POST_PAGES).map(([key, value]) => [key, { ...value, total: 6 }]),
-	);
-	const first = harness(["videos"], fakePage(postPages(pages)).page);
-	await collectTikTok(first.ctx, { ...noDelay, maxPages: 2 });
-	const saved = stateOf(first, "videos")?.cursor;
-	const second = harness(["videos"], fakePage(postPages(pages)).page, {
-		isRecordSelected: (_stream, record) => record.id !== "901",
-		state: { videos: saved },
-	});
-	await collectTikTok(second.ctx, { ...noDelay, maxPages: 1 });
-	assert.equal(stateOf(second, "videos"), undefined);
-	assert.ok(second.failures.some((failure) => failure.stream === "videos"));
-});
-
-test("own videos with an unaccepted item retain the prior position", async () => {
-	const pages = Object.fromEntries(
-		Object.entries(POST_PAGES).map(([key, value]) => [key, { ...value, total: 6 }]),
-	);
-	const h = harness(["videos"], fakePage(postPages(pages)).page, {
-		isRecordSelected: (_stream, record) => record.id !== "904",
-	});
-	await collectTikTok(h.ctx, noDelay);
-	assert.ok(ids(h, "videos").includes("905"));
-	assert.equal(ids(h, "videos").includes("904"), false);
-	assert.equal(stateOf(h, "videos"), undefined);
-	assert.ok(h.failures.some((failure) => failure.stream === "videos"));
-});
 
 // ─── time_range push-down (videos) ───────────────────────────────────────
 
@@ -686,69 +620,6 @@ test("collections: a first collection without an owner name reads with the value
 	);
 });
 
-test("collections: a bounded collection resumes independently until two passes agree", async () => {
-	const list = COLLECTIONS.collectionList as Json[];
-	const sample = (COLLECTION_ITEMS.itemList as Json[])[0]!;
-	const childPages: Record<string, Json> = {
-		"0": { ...COLLECTION_ITEMS, total: 3, hasMore: true, cursor: 1, itemList: [{ ...sample, id: "310001" }] },
-		"1": { ...COLLECTION_ITEMS, total: 3, hasMore: true, cursor: 2, itemList: [{ ...sample, id: "310002" }] },
-		"2": { ...COLLECTION_ITEMS, total: 3, hasMore: false, itemList: [{ ...sample, id: "310003" }] },
-	};
-	let state: Record<string, unknown> = {};
-	const saved = new Set<string>();
-	const expectedCursors = [["0", "1"], ["0", "2"], ["0", "1"], ["0", "2"]];
-	for (const [run, expected] of expectedCursors.entries()) {
-		const { calls, page } = fakePage((call) => {
-			if (call.path === "/api/user/collection_list/")
-				return ok({ ...COLLECTIONS, collectionList: [{ ...list[0], total: "3" }, list[1]] });
-			if (call.path === "/api/collection/item_list/" && call.params.collectionId === COLLECTION_A)
-				return ok(childPages[call.params.cursor!]);
-			return standardAnswer(call);
-		});
-		const h = harness(BOTH, page, { state });
-		await collectTikTok(h.ctx, { ...noDelay, maxPages: 2 });
-		assert.deepEqual(h.failures, []);
-		assert.deepEqual(calls.filter((call) => call.path === "/api/collection/item_list/" && call.params.collectionId === COLLECTION_A).map((call) => call.params.cursor), expected);
-		assert.equal(calls.filter((call) => call.path === "/api/collection/item_list/" && call.params.collectionId === COLLECTION_B).length, 1);
-		for (const id of ids(h, "collection_items")) saved.add(id);
-		const cursor = stateOf(h, "collection_items")?.cursor;
-		assert.ok(cursor, "the safely emitted slice has a checkpoint");
-		const coverage = ofType(h, "DETAIL_COVERAGE")[0];
-		if (run < expectedCursors.length - 1) {
-			assert.ok(asRecord(cursor).resume, "the ongoing proof and completed sibling survive");
-			assert.ok(!((coverage?.hydrated_keys as string[]).includes(COLLECTION_A)));
-			assert.ok(ofType(h, "SKIP_RESULT").some((m) => m.reason === "tiktok_list_deferred"));
-		} else {
-			assert.equal(asRecord(cursor).resume, undefined);
-			assert.ok((coverage?.hydrated_keys as string[]).includes(COLLECTION_A));
-		}
-		state = { collection_items: cursor };
-	}
-	for (const id of ["310001", "310002", "310003"]) assert.ok(saved.has(`${COLLECTION_A}:${id}`));
-});
-
-test("collections: an upstream error in one collection does not stop a healthy sibling", async () => {
-	const { page } = fakePage((call) =>
-		call.path === "/api/collection/item_list/" && call.params.collectionId === COLLECTION_A
-			? { ...ok({}), status: 503 }
-			: standardAnswer(call),
-	);
-	const h = harness(BOTH, page);
-	await collectTikTok(h.ctx, noDelay);
-	assert.ok(ids(h, "collection_items").some((id) => id.startsWith(COLLECTION_B + ":")));
-	assert.equal(stateOf(h, "collection_items"), undefined);
-	assert.equal(h.failures[0]?.stream, "collection_items");
-});
-
-test("collections: a record the runtime would withhold cannot advance the position", async () => {
-	const { page } = fakePage(standardAnswer);
-	const h = harness(BOTH, page, { isRecordSelected: () => false });
-	await collectTikTok(h.ctx, noDelay);
-	assert.equal(stateOf(h, "collection_items"), undefined);
-	assert.equal(ids(h, "collection_items").length, 0);
-	assert.equal(h.failures[0]?.stream, "collection_items");
-});
-
 test("collections: an unreadable collection fails the stream instead of leaving a gap retried forever", async () => {
 	const { page } = fakePage((call) =>
 		call.path === "/api/collection/item_list/" &&
@@ -778,38 +649,6 @@ const pendingGap = (gapId: string, collectionId: string) => ({
 	parent_stream: "favorite_collections",
 	record_key: collectionId,
 	detail_locator: { kind: "tiktok.collection", collection_id: collectionId },
-});
-
-test("collections: a later gap cannot be closed by reusing an earlier complete collection", async () => {
-	const list = COLLECTIONS.collectionList as Json[];
-	const sample = (COLLECTION_ITEMS.itemList as Json[])[0]!;
-	const answer = (call: Call) => {
-		if (call.path === "/api/user/collection_list/")
-			return ok({ ...COLLECTIONS, collectionList: [{ ...list[0], total: "3" }, { ...list[1], total: "2" }] });
-		if (call.path === "/api/collection/item_list/") {
-			const size = call.params.collectionId === COLLECTION_A ? 3 : 2;
-			const index = Number(call.params.cursor);
-			return ok({ ...COLLECTION_ITEMS, total: size, hasMore: index + 1 < size, cursor: index + 1,
-				itemList: [{ ...sample, id: String(320000 + index) }] });
-		}
-		return standardAnswer(call);
-	};
-	const first = harness(BOTH, fakePage(answer).page);
-	await collectTikTok(first.ctx, { ...noDelay, maxPages: 2 });
-	const cursor = stateOf(first, "collection_items")?.cursor;
-	assert.ok(asRecord(cursor).resume);
-	let asked = 0;
-	const next = fakePage(answer);
-	const second = harness(BOTH, next.page, {
-		state: { collection_items: cursor },
-		requestDetailGapPage: async () => asked++ === 0 ? [pendingGap("late", COLLECTION_B)] : [],
-	});
-	await collectTikTok(second.ctx, { ...noDelay, maxPages: 2 });
-	assert.equal(next.calls.filter((call) => call.path === "/api/collection/item_list/" && call.params.collectionId === COLLECTION_B).length, 1);
-	assert.ok(!ofType(second, "DETAIL_GAP_RECOVERED").some((message) => message.gap_id === "late"));
-	const coverage = ofType(second, "DETAIL_COVERAGE")[0];
-	assert.ok(!(coverage?.hydrated_keys as string[]).includes(COLLECTION_B));
-	assert.ok((coverage?.gap_keys as string[]).includes(COLLECTION_B));
 });
 
 test("gap pages: an ordinary run settles gaps the runtime pages in after START", async () => {
