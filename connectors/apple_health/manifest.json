@@ -11,10 +11,6 @@
 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
 	"version": "0.2.22",
 	"display_name": "Apple Health",
-	"brand": {
-		"icon": "icon.svg",
-		"background_color": "#FF2D55"
-	},
 	"runtime_requirements": {
 		"bindings": {
 			"filesystem": {

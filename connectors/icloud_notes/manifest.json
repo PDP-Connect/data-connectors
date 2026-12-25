@@ -13,7 +13,7 @@
 	"display_name": "iCloud Notes",
 	"brand": {
 		"icon": "icon.svg",
-		"background_color": "#FFD426"
+		"background_color": "#3693F3"
 	},
 	"runtime_requirements": {
 		"bindings": {

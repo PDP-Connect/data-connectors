@@ -11,10 +11,6 @@
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
 	"version": "0.1.37",
 	"display_name": "Calendar (iCal)",
-	"brand": {
-		"icon": "icon.svg",
-		"background_color": "#FF3B30"
-	},
 	"runtime_requirements": {
 		"bindings": {
 			"filesystem": {
