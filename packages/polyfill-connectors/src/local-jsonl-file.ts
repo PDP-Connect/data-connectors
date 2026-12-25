@@ -178,8 +178,11 @@ class CompressedJsonlFile implements LocalJsonlFile {
 	}
 
 	async close(): Promise<void> {
-		await this.#stopReading();
-		await this.#handle.close();
+		try {
+			await this.#stopReading();
+		} finally {
+			await this.#handle.close();
+		}
 	}
 }
 

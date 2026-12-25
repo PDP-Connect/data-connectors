@@ -537,9 +537,16 @@ test("without zstd in Node.js the notice says so, and plain files are read", asy
 	const history = await makeHistory("claude-old-node-");
 	t.after(() => rm(history.home, { recursive: true, force: true }));
 	await compress(history.files.quiet);
-	const withoutZstd = encodeURIComponent(
-		'import zlib from "node:zlib"; import { syncBuiltinESMExports } from "node:module"; zlib.createZstdDecompress = undefined; syncBuiltinESMExports();',
-	);
+	// The reader of compressed files gets a `node:zlib` with nothing in it.
+	const withoutZstd = encodeURIComponent(`
+		import { registerHooks } from "node:module";
+		registerHooks({
+			resolve: (name, context, next) =>
+				name === "node:zlib" && context.parentURL?.includes("/zstd-file.ts")
+					? { shortCircuit: true, url: "data:text/javascript,export{}" }
+					: next(name, context),
+		});
+	`);
 	const old = await run(
 		history,
 		undefined,
