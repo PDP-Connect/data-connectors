@@ -2233,7 +2233,7 @@ test("a forward gap records the list's entry count in its locator", async () => 
 	});
 });
 
-test("an answer that cannot be read is reported once for a connector upgrade, not gapped; messages still checkpoint", async () => {
+test("an answer that cannot be read is counted as missing, not gapped; messages still checkpoint", async () => {
 	// Thread 1 has two entries: one readable, one whose answer is not text.
 	const library = scriptedLibrary({
 		listPage: (offset) =>
@@ -2253,23 +2253,18 @@ test("an answer that cannot be read is reported once for a connector upgrade, no
 	});
 	await withBrowser(library.serve, async () => {
 		const h = harness(ALL_STREAMS, page());
+		Object.assign(h.ctx, { collectionMode: "incremental" });
 		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
 		assert.deepEqual(h.failures, []);
 		const coverage = detailCoverage(h.messages, "messages");
 		assert.equal(coverage.gap_keys, undefined);
-		assert.deepEqual(coverage.optional_skip_keys, [threadId(1)]);
+		assert.ok(!(coverage.required_keys as string[] | undefined)?.includes(threadId(1)));
 		assert.deepEqual(coverage.hydrated_keys, [threadId(2)]);
 		assert.equal(h.messages.filter((m) => m.type === "DETAIL_GAP").length, 0);
-		const skips = h.messages.filter(isUnreadableSkip) as Array<{
-			stream: string;
-			recovery_hint?: unknown;
-		}>;
-		assert.equal(skips.length, 1);
-		assert.equal(skips[0]?.stream, "messages");
-		assert.deepEqual(skips[0]?.recovery_hint, {
-			action: "retry_on_connector_upgrade",
-			retryable: false,
-		});
+		// A notice would cost the position of the whole library.
+		assert.equal(h.messages.filter((m) => m.type === "SKIP_RESULT").length, 0);
+		assert.equal(coverage.considered, 2);
+		assert.equal(coverage.covered, 1);
 		// The readable entry of the thread is kept.
 		assert.ok(h.records.some((r) => r.data.id === `${entryId(200)}:assistant`));
 		// Remembered with the parser revision, so only an upgrade re-reads it.
@@ -2283,23 +2278,29 @@ test("an answer that cannot be read is reported once for a connector upgrade, no
 
 		const before = library.requests.length;
 		const again = harness(ALL_STREAMS, page(), { messages: messagesState });
+		Object.assign(again.ctx, { collectionMode: "incremental" });
 		await collectPerplexity(again.ctx, { threadDelayMs: 0 });
 		assert.equal(
 			threadReads(library.requests.slice(before)).length,
 			0,
 			"an unchanged thread is not re-read by the same parser",
 		);
-		assert.equal(again.messages.filter(isUnreadableSkip).length, 0);
+		assert.equal(
+			detailCoverage(again.messages, "messages").covered,
+			1,
+			"the answer is still missing, and the next sync still says so",
+		);
 	});
 });
 
-test("a thread the list gives no slug is reported unreadable once and its pending gap stays pending", async () => {
+test("a thread the list gives no slug is counted as missing and its pending gap stays pending", async () => {
 	const library = scriptedLibrary({
 		listPage: (offset) =>
 			offset === 0 ? [{ ...threadItem(1, false), slug: null }] : [],
 	});
 	await withBrowser(library.serve, async () => {
 		const h = harness(ALL_STREAMS, page());
+		Object.assign(h.ctx, { collectionMode: "incremental" });
 		Object.assign(h.ctx, {
 			detailGaps: [
 				{
@@ -2313,7 +2314,7 @@ test("a thread the list gives no slug is reported unreadable once and its pendin
 		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
 		assert.deepEqual(h.failures, []);
 		assert.equal(threadReads(library.requests).length, 0);
-		assert.equal(h.messages.filter(isUnreadableSkip).length, 1);
+		assert.equal(h.messages.filter((m) => m.type === "SKIP_RESULT").length, 0);
 		assert.equal(h.messages.filter((m) => m.type === "DETAIL_GAP").length, 0);
 		assert.equal(
 			h.messages.filter((m) => m.type === "DETAIL_GAP_RECOVERED").length,
@@ -2321,7 +2322,7 @@ test("a thread the list gives no slug is reported unreadable once and its pendin
 			"closing the gap would claim messages that were never read",
 		);
 		const coverage = detailCoverage(h.messages, "messages");
-		assert.deepEqual(coverage.optional_skip_keys, [threadId(1)]);
+		assert.ok(!(coverage.required_keys as string[] | undefined)?.includes(threadId(1)));
 		assert.equal(coverage.covered, 0);
 	});
 });

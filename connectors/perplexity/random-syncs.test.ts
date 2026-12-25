@@ -16,7 +16,7 @@ import { validateRecord } from "./schemas.ts";
 const MANIFEST = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8")) as SyncPlan["manifest"];
 const STREAMS = ["conversations", "messages"] as const;
 const stamp = (n: number) => new Date(Date.UTC(2026, 0, 1, n)).toISOString();
-type Entry = { id: string; at: number; updated: number; answer: string };
+type Entry = { id: string; at: number; updated: number; answer: string; bad?: boolean };
 type Thread = { id: string; entries: Entry[] };
 type Step = { scope?: { since?: string; until?: string } | undefined; mutate?: number; fault?: "list" | "detail" | "stop"; listBudget?: number; threadBudget?: number };
 
@@ -33,8 +33,10 @@ const listItem = (t: Thread, hasNext: boolean) => ({
 const payloadEntry = (e: Entry) => ({
 	uuid: e.id, status: "COMPLETED", query_str: `question-${e.id}`,
 	entry_created_datetime: stamp(e.at), entry_updated_datetime: stamp(e.updated),
-	blocks: [{ intended_usage: "ask_text", markdown_block: { answer: e.answer } }],
+	blocks: [{ intended_usage: "ask_text", markdown_block: { answer: e.bad ? 42 : e.answer } }],
 });
+
+let detailReads = 0;
 
 /** Return invented data without invoking the browser callback or any fetch. */
 function fakePage(source: Thread[], step: Step): BrowserCollectContext["page"] {
@@ -60,6 +62,7 @@ function fakePage(source: Thread[], step: Step): BrowserCollectContext["page"] {
 				failed = true;
 				throw new Error("perplexity_internal_api_503");
 			}
+			detailReads += 1;
 			const offset = Number(url.searchParams.get("offset") ?? 0);
 			const size = Number(url.searchParams.get("limit") ?? 10);
 			return JSON.stringify({
@@ -121,6 +124,7 @@ async function sync(host: Host, source: Thread[], kept: Snapshot, step: Step) {
 			kept.gaps.set(key, { ...message, gap_id: key } as DetailGapStartEntry);
 		}
 	}
+	return { decision, messages: run.messages };
 }
 
 function verify(source: Thread[], kept: Snapshot) {
@@ -219,3 +223,38 @@ test("a scoped partial thread cannot establish an unscoped complete prefix", asy
 		}
 	}
 });
+
+for (const host of HOSTS) {
+	test(`one answer that can never be read does not make each sync read the library again, ${host.name}`, async () => {
+		const source = [thread("damaged", 0, 2), thread("whole", 50, 2)];
+		source[0]!.entries[0]!.bad = true;
+		const kept = snapshot();
+		for (let n = 0; n < 3; n += 1) {
+			detailReads = 0;
+			const { decision, messages } = await sync(host, source, kept, {});
+			assert.equal(detailReads, n === 0 ? 2 : 0, `sync ${n + 1}`);
+			assert.ok(kept.positions.messages, "the position is kept");
+			// Counts or a notice still say that something is missing.
+			assert.ok(messages.some((message) =>
+				message.stream === "messages" &&
+				(message.type === "SKIP_RESULT" || message.type === "PROGRESS") &&
+				/could not be read/.test(message.message ?? "")));
+			if (host.name !== "desktop") assert.ok(!decision.complete.includes("messages"));
+		}
+		assert.equal(kept.stored.get("messages")!.size, 6);
+	});
+
+	// The phone keeps no position beside a thread that goes on in the next sync.
+	if (host.name === "phone") continue;
+	test(`a long thread with an answer that cannot be read is still read to its end, ${host.name}`, async () => {
+		const source = [thread("long", 0, 45)];
+		source[0]!.entries[2]!.bad = true;
+		const kept = snapshot();
+		for (let n = 0; n < 6; n += 1) await sync(host, source, kept, { threadBudget: 1 });
+		assert.equal(kept.stored.get("messages")!.size, 88);
+		detailReads = 0;
+		const { decision } = await sync(host, source, kept, { threadBudget: 1 });
+		assert.equal(detailReads, 0);
+		if (host.name !== "desktop") assert.ok(!decision.complete.includes("messages"));
+	});
+}
