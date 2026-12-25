@@ -9,7 +9,7 @@
 	},
 	"connector_key": "reddit",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-	"version": "0.4.24",
+	"version": "0.4.26",
 	"display_name": "Reddit",
 	"brand": {
 		"icon": "icon.svg",
@@ -90,10 +90,10 @@
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
-			"description": "Posts submitted by the user.",
+			"description": "Posts submitted by the user. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 			"display": {
 				"label": "Your Reddit posts",
-				"detail": "Subreddit, title, permalink, selftext, created time. Score and comment count are in your Reddit post stats."
+				"detail": "Subreddit, title, permalink, selftext, created time. Score and comment count are in your Reddit post stats. Reddit lists only about your newest 1,000."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -223,10 +223,10 @@
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
-			"description": "Comments by the user.",
+			"description": "Comments by the user. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 			"display": {
 				"label": "Your Reddit comments",
-				"detail": "Subreddit, comment body, parent post ID, created time. Score is in your Reddit comment stats."
+				"detail": "Subreddit, comment body, parent post ID, created time. Score is in your Reddit comment stats. Reddit lists only about your newest 1,000."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -343,10 +343,10 @@
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
-			"description": "Items the user has saved.",
+			"description": "Items the user has saved. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them. A date range applies to the date of the post or comment itself, because Reddit does not say when the user saved it.",
 			"display": {
 				"label": "Your saved Reddit items",
-				"detail": "Posts and comments you've saved; mix of link posts and comments."
+				"detail": "Posts and comments you've saved; mix of link posts and comments. Reddit lists only about your newest 1,000."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -418,10 +418,10 @@
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
-			"description": "Posts and comments the user has upvoted.",
+			"description": "Posts and comments the user has upvoted. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them. A date range applies to the date of the post or comment itself, because Reddit does not say when the user voted on it.",
 			"display": {
 				"label": "Your upvoted Reddit items",
-				"detail": "Posts and comments you've upvoted; owner-only preference signal."
+				"detail": "Posts and comments you've upvoted; owner-only preference signal. Reddit lists only about your newest 1,000."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -490,7 +490,7 @@
 		},
 		{
 			"name": "upvoted_stats",
-			"description": "Current source-reported metrics for the items in upvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field.",
+			"description": "Current source-reported metrics for the items in upvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field. A date range applies to the date of the post or comment itself, because Reddit does not say when the user voted on it.",
 			"display": {
 				"label": "Your upvoted Reddit item stats",
 				"detail": "Score and comment count for each item."
@@ -542,10 +542,10 @@
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
-			"description": "Posts and comments the user has downvoted.",
+			"description": "Posts and comments the user has downvoted. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them. A date range applies to the date of the post or comment itself, because Reddit does not say when the user voted on it.",
 			"display": {
 				"label": "Your downvoted Reddit items",
-				"detail": "Posts and comments you've downvoted; owner-only preference signal."
+				"detail": "Posts and comments you've downvoted; owner-only preference signal. Reddit lists only about your newest 1,000."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -614,7 +614,7 @@
 		},
 		{
 			"name": "downvoted_stats",
-			"description": "Current source-reported metrics for the items in downvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field.",
+			"description": "Current source-reported metrics for the items in downvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field. A date range applies to the date of the post or comment itself, because Reddit does not say when the user voted on it.",
 			"display": {
 				"label": "Your downvoted Reddit item stats",
 				"detail": "Score and comment count for each item."
@@ -666,10 +666,10 @@
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
-			"description": "Posts and comments the user has hidden.",
+			"description": "Posts and comments the user has hidden. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them. A date range applies to the date of the post or comment itself, because Reddit does not say when the user hid it.",
 			"display": {
 				"label": "Your hidden Reddit items",
-				"detail": "Posts and comments you've hidden; owner-only preference signal."
+				"detail": "Posts and comments you've hidden; owner-only preference signal. Reddit lists only about your newest 1,000."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -738,7 +738,7 @@
 		},
 		{
 			"name": "hidden_stats",
-			"description": "Current source-reported metrics for the items in hidden, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field.",
+			"description": "Current source-reported metrics for the items in hidden, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field. A date range applies to the date of the post or comment itself, because Reddit does not say when the user hid it.",
 			"display": {
 				"label": "Your hidden Reddit item stats",
 				"detail": "Score and comment count for each item."
@@ -785,5 +785,8 @@
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "manual_as_of"
 		}
-	]
+	],
+	"reason_display_messages": {
+		"outside_requested_dates": "Some saved, voted or hidden items were left out, because the post or comment itself was written outside the dates you chose."
+	}
 }

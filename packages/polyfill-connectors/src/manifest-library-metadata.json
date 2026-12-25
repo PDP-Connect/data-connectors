@@ -730,6 +730,15 @@
 		}
 	},
 	{
+		"file": "reddit.json",
+		"manifest": {
+			"connector_key": "reddit",
+			"reason_display_messages": {
+				"outside_requested_dates": "Some saved, voted or hidden items were left out, because the post or comment itself was written outside the dates you chose."
+			}
+		}
+	},
+	{
 		"file": "shopify.json",
 		"manifest": {
 			"connector_key": "shopify",

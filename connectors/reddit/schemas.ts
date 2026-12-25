@@ -16,7 +16,6 @@
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
 import { z } from "zod";
 import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schema-registry.ts";
-import { TEXT_MAX_CHARS } from "./parsers.ts";
 
 // Text-field classification (docs/reference/binary-content-invariant-design-brief.md §4.4):
 //   - selftext/body/title/url/domain → pdppSafeText
@@ -26,7 +25,10 @@ import { TEXT_MAX_CHARS } from "./parsers.ts";
 const FULLNAME_POST_RE = /^t3_[a-z0-9]+$/;
 const FULLNAME_COMMENT_RE = /^t1_[a-z0-9]+$/;
 const FULLNAME_POST_OR_COMMENT_RE = /^t[13]_[a-z0-9]+$/;
-const SUBREDDIT_RE = /^(?:[A-Za-z0-9_]{1,21}|reddit\.com)$/;
+// A post on a person's own profile has the subreddit `u_<username>`. Usernames
+// have 3 to 20 characters and may contain "-", which community names may not.
+const SUBREDDIT_RE =
+	/^(?:[A-Za-z0-9_]{1,21}|u_[A-Za-z0-9_-]{3,20}|reddit\.com)$/;
 const PERMALINK_RE = /^https:\/\/reddit\.com\/(r|user)\//;
 const PARENT_ID_RE = /^t[1-6]_[a-z0-9]+$/;
 const ISO_Z_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -43,7 +45,7 @@ const permalinkSchema = z
 	.string()
 	.regex(PERMALINK_RE, "permalink must be a reddit.com URL")
 	.nullable();
-const bodyTextSchema = pdppSafeText.max(TEXT_MAX_CHARS).nullable();
+const bodyTextSchema = pdppSafeText.nullable();
 const textLenSchema = z.number().int().min(0).nullable();
 const scoreSchema = z.number().int().nullable();
 const upvoteRatioSchema = z.number().min(0).max(1).nullable();
