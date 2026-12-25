@@ -17,6 +17,7 @@ import type {
 import {
 	makeRecordingEmit,
 	type RecordingEmit,
+	savedPosition,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	API_BASE,
@@ -354,7 +355,10 @@ const everyStream = <T>(
 ): Record<string, T> =>
 	Object.fromEntries(streams.map((stream) => [stream, value]));
 
-/** Each stream's STATE cursor, asserting there is at most one per stream. */
+/**
+ * The cursor each stream's next run starts from, by the app's rule (savedPosition), asserting there
+ * is at most one STATE per stream.
+ */
 function statesOf(h: RecordingEmit): Record<string, unknown> {
 	const states: Record<string, unknown> = {};
 	for (const message of messagesOf(h, "STATE")) {
@@ -363,7 +367,8 @@ function statesOf(h: RecordingEmit): Record<string, unknown> {
 			false,
 			`${message.stream}: one STATE`,
 		);
-		states[message.stream] = message.cursor;
+		const kept = savedPosition(h.protocolMessages, message.stream);
+		if (kept !== undefined) states[message.stream] = kept;
 	}
 	return states;
 }
@@ -2691,7 +2696,7 @@ test("collect: a walk past maxWindowsPerRun stops after that many windows, and t
 		cyclesRequests(fake).map((request) => request.start),
 		[LONG_FLOOR - DAY, LONG_FLOOR + WINDOW_DAYS * DAY - DAY],
 	);
-	assertSkips(h, "source_limit_reached", RETRY);
+	assertSkips(h, "whoop_browser_history_deferred", RETRY);
 	assert.deepEqual(cursorsOf(h), everyStream(cursorAt(LONG_FLOOR, through)));
 	assertStateLast(h);
 
@@ -2704,7 +2709,7 @@ test("collect: a walk past maxWindowsPerRun stops after that many windows, and t
 		cyclesRequests(next).map((request) => request.start),
 		[resume - DAY, resume - WINDOW_DAYS * DAY - DAY],
 	);
-	assertSkips(h2, "source_limit_reached", RETRY);
+	assertSkips(h2, "whoop_browser_history_deferred", RETRY);
 	assert.deepEqual(
 		cursorsOf(h2),
 		everyStream(cursorAt(LONG_FLOOR, resume + WINDOW_DAYS * DAY)),
@@ -2747,7 +2752,7 @@ test("collect: a step back is not cut short by maxWindowsPerRun: the run deliver
 		[start - DAY, start - WINDOW_DAYS * DAY - DAY],
 	);
 	assert.deepEqual(idsOf(h, "workouts"), [uuid(956)]);
-	assertSkips(h, "source_limit_reached", RETRY, streams);
+	assertSkips(h, "whoop_browser_history_deferred", RETRY, streams);
 	assert.deepEqual(cursorsOf(h), {
 		workouts: cursorAt(since, start + WINDOW_DAYS * DAY),
 	});
@@ -2801,7 +2806,7 @@ test("collect: a since widened back further than one run's windows is delivered 
 		through = Date.parse(cursor.through);
 		state = statesOf(h);
 		if (messagesOf(h, "SKIP_RESULT").length === 0) break;
-		assertSkips(h, "source_limit_reached", RETRY, streams);
+		assertSkips(h, "whoop_browser_history_deferred", RETRY, streams);
 	}
 	assert.equal(through, LATER.getTime());
 	assert.deepEqual([...delivered], SLEEP_IDS);

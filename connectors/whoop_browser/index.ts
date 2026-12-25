@@ -18,6 +18,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	bootstrapFacts,
 	type Cycle,
@@ -289,13 +290,11 @@ export const ensureSession = makeEnsureSession();
 type Reason =
 	| "collection_interrupted"
 	| "sign_in_required"
-	| "source_limit_reached"
 	| "source_unreadable";
 /** A bare object literal, so the reason scan resolves SKIP_REASON[x]. */
 const SKIP_REASON: Record<Reason, string> = {
 	collection_interrupted: "collection_interrupted",
 	sign_in_required: "sign_in_required",
-	source_limit_reached: "source_limit_reached",
 	source_unreadable: "source_unreadable",
 };
 /** A `function`, so the recovery-hint scan reads its literals. */
@@ -1056,13 +1055,13 @@ export async function collectWhoopBrowser(
 				message: `${count} record(s) unreadable.`,
 			});
 		}
+		const plan = plans.get(stream);
+		const saved = plan !== undefined && (windows > 0 || !failure);
 		const reason: Reason | null = failure
 			? failure.reason
 			: held.has(stream)
 				? "source_unreadable"
-				: deferred
-					? "source_limit_reached"
-					: null;
+				: null;
 		if (reason) {
 			await ctx.emit({
 				type: "SKIP_RESULT",
@@ -1071,14 +1070,36 @@ export async function collectWhoopBrowser(
 				recovery_hint: hintFor(reason),
 				message:
 					failure?.message ??
-					(held.has(stream)
-						? "WHOOP returned an unreadable record in this stream. Its window remains pending."
-						: null) ??
-					`Read ${windows} windows; the next run continues from the saved point.`,
+					"WHOOP returned an unreadable record in this stream. Its window remains pending.",
+				// The saved cursor stops where the unread days begin. Without this word the app would
+				// drop it, and read the same days again on every run.
+				...(saved
+					? {
+							continuation: {
+								boundary: "windows",
+								considered: windows + 1,
+								covered: windows,
+								owner: "runtime" as const,
+								remaining: true as const,
+								slice_start: 0,
+								slice_end: windows,
+							},
+						}
+					: {}),
 			});
+		} else if (deferred) {
+			await ctx.emit(
+				moreToCome({
+					stream,
+					reason: "whoop_browser_history_deferred",
+					message: `Read ${windows} windows; the next run continues from the saved point.`,
+					boundary: "windows",
+					positionSaved: true,
+					read: windows,
+				}),
+			);
 		}
-		const plan = plans.get(stream);
-		if (plan && (windows > 0 || !failure)) {
+		if (saved) {
 			await ctx.emit({ type: "STATE", stream, cursor: { ...plan.cursor } });
 		}
 	}
