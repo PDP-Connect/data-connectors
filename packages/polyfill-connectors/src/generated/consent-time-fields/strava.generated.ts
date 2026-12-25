@@ -19,3 +19,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		activities: { field: "start_date_local", format: "date" },
 	},
 };
+
+export const STREAM_PARENTS: Readonly<
+	Record<string, Readonly<Record<string, readonly string[]>>>
+> = {};

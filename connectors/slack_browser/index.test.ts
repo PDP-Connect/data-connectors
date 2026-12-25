@@ -303,10 +303,11 @@ test("a first run reads the window, active threads, and the directory, then chec
 		.coverage()
 		.find((c) => c.stream === "messages" && c.state_stream === "messages");
 	// C0555555555 answers not_in_channel: Slack refuses it to this session,
-	// so it is reported but not required, and the checkpoint can commit.
+	// so it is not required, and the checkpoint can commit. The server takes no
+	// skipped key that is not required; the progress line has the number.
 	assert.equal(coverage?.considered, 4);
 	assert.equal(coverage?.covered, 4);
-	assert.deepEqual(coverage?.optional_skip_keys, ["C0555555555"]);
+	assert.equal(coverage?.optional_skip_keys, undefined);
 	assert.equal(coverage?.gap_keys, undefined);
 	assert.deepEqual(coverage?.required_keys, [
 		"C0123456789",
@@ -641,7 +642,7 @@ test("a later run re-reads every conversation from a week before its cursor", as
 	const coverage = second
 		.coverage()
 		.find((c) => c.stream === "messages" && c.state_stream === "messages");
-	assert.deepEqual(coverage?.optional_skip_keys, ["C0555555555"]);
+	assert.equal(coverage?.optional_skip_keys, undefined);
 	assert.equal(coverage?.covered, 4, "every readable conversation is covered");
 	assert.deepEqual(coverage?.gap_keys, undefined);
 	assert.ok(

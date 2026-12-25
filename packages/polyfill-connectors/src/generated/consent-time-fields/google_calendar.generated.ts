@@ -20,3 +20,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		events: { field: "start", format: "date-time" },
 	},
 };
+
+export const STREAM_PARENTS: Readonly<
+	Record<string, Readonly<Record<string, readonly string[]>>>
+> = {};

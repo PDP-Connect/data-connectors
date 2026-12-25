@@ -563,7 +563,9 @@ test("an unchanged thread is not re-read, but its conversation stays whole", asy
 		assert.equal(skipped?.create_time, instant(1));
 		const coverage = detailCoverage(second.messages, "messages");
 		assert.equal(coverage.covered, 2);
-		assert.equal((coverage.optional_skip_keys as string[]).length, 2);
+		// The server saves the position only when every required key is hydrated.
+		assert.deepEqual(coverage.hydrated_keys, coverage.required_keys);
+		assert.equal((coverage.hydrated_keys as string[]).length, 2);
 	});
 });
 
@@ -2558,9 +2560,9 @@ test("since: the newest-first walk stops two old pages past it, and threads that
 			31,
 		);
 		const coverage = detailCoverage(h.messages, "messages");
-		assert.equal((coverage.hydrated_keys as string[]).length, 55);
-		// Listed but not read: threads 21-65.
-		assert.equal((coverage.optional_skip_keys as string[]).length, 45);
+		// 55 read, and threads 21-65, which are listed and lie before the range.
+		assert.equal((coverage.hydrated_keys as string[]).length, 100);
+		assert.equal(coverage.optional_skip_keys, undefined);
 		// A thread whose messages were all before since remembers that window.
 		const synced = syncedOf(h.messages);
 		assert.deepEqual(synced[threadId(70)]?.window, { since: stamp(90) });
@@ -2724,8 +2726,8 @@ test("until: a remembered thread first created at or after it is not read in dep
 			assert.deepEqual(deliveredThreads(bounded.records), [2]);
 			const coverage = detailCoverage(bounded.messages, "messages");
 			assert.deepEqual(
-				(coverage.optional_skip_keys as string[]).sort(),
-				[threadId(1), threadId(3), threadId(4), threadId(5)].sort(),
+				(coverage.hydrated_keys as string[]).sort(),
+				[1, 2, 3, 4, 5].map(threadId).sort(),
 			);
 		});
 	});

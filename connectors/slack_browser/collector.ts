@@ -2050,8 +2050,8 @@ async function collectMessages(
 		{ count: run.messagesEmitted, stream: "messages" },
 	);
 	// A conversation Slack refuses to this session (not_in_channel and the
-	// like) is outside the inventory the owner can read: it is reported in
-	// optional_skip_keys and left out of the required keys, so one refused
+	// like) is outside the inventory the owner can read: the progress line above
+	// counts it, and it is left out of the required keys, so one refused
 	// conversation cannot hold the messages checkpoint back on every run. Any
 	// other lasting failure — an answer this connector cannot parse among
 	// them — never becomes an optional skip either: it is a fault on data the

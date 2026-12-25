@@ -188,6 +188,7 @@ for (const host of HOSTS) {
 		}, { positions: {}, gaps: new Map<string, DetailGapStartEntry>() });
 		const nutrition = run.messages.flatMap(m => m.type === "RECORD" && m.stream === "nutrition" ? [m.key] : []);
 		assert.deepEqual(nutrition, [product]);
+		assert.ok(host.decide(run).positions.includes("nutrition"), "the position is saved");
 		assert.equal(host.decide(run).rows, true);
 	});
 }

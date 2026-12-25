@@ -1906,9 +1906,6 @@ export async function collectWith(
 				requiredKeys,
 				hydratedKeys,
 				gapKeys,
-				optionalSkipKeys: [...outcomes]
-					.filter(([, outcome]) => outcome === "unselected")
-					.map(([id]) => id),
 			});
 		}
 	}

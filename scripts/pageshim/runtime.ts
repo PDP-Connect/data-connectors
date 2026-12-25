@@ -21,8 +21,10 @@ import {
 	itemNotRead,
 	makeEmitRecord,
 	type StreamScope,
+	streamParentsOf,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RequestedStreamsOnly } from "../../packages/polyfill-connectors/src/requested-streams-only.ts";
 import {
 	isBoundedStreamScope,
 	normalizeRequestedScopes,
@@ -1074,7 +1076,19 @@ async function runOnPageShim(
 	};
 	const pendingStateWrites = new Set<Promise<void>>();
 	let stateWriteFailure: Error | null = null;
-	const emit = (msg: Msg): Promise<void> => {
+	const requestedOnly = new RequestedStreamsOnly(
+		requested.keys(),
+		typeof PAGESHIM_CONNECTOR_MANIFEST === "string"
+			? streamParentsOf(PAGESHIM_CONNECTOR_MANIFEST)
+			: {},
+	);
+	const emit = async (sent: Msg): Promise<void> => {
+		const shown = requestedOnly.shown(sent);
+		// A second report is not kept, but it still contradicts the first one.
+		if (shown.length === 0) coverage.observe(sent);
+		await Promise.all(shown.map(emitShown));
+	};
+	const emitShown = (msg: Msg): Promise<void> => {
 		const pending = emitMessage(msg);
 		if (msg.type === "STATE") {
 			const settled = pending.then(
@@ -1193,6 +1207,7 @@ async function runOnPageShim(
 				}),
 			state,
 		});
+		await Promise.all(requestedOnly.heldPlaces<Msg>().map(emitShown));
 		// Some connectors emit STATE without awaiting the returned promise. Drain
 		// those host acknowledgements before committing the streamed result.
 		await settleStateWrites();

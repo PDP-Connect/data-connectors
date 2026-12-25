@@ -21,3 +21,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		participants: null,
 	},
 };
+
+export const STREAM_PARENTS: Readonly<
+	Record<string, Readonly<Record<string, readonly string[]>>>
+> = {};

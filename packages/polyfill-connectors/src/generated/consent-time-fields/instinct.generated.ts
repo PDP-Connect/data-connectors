@@ -26,3 +26,11 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		vault_entries: null,
 	},
 };
+
+export const STREAM_PARENTS: Readonly<
+	Record<string, Readonly<Record<string, readonly string[]>>>
+> = {
+	instinct: {
+		chat_events: ["chats"],
+	},
+};
