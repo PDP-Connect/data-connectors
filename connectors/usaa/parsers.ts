@@ -40,6 +40,8 @@ const ORIGINAL_HEADER_RE = /original/i;
 const CATEGORY_HEADER_RE = /category/i;
 const AMOUNT_HEADER_RE = /amount/i;
 const BALANCE_HEADER_RE = /balance/i;
+const STATUS_HEADER_RE = /^\s*status\s*$/i;
+const PENDING_STATUS_RE = /^\s*pending\s*$/i;
 
 const SLUG_SAFE_RE = /^[A-Za-z0-9_-]+$/;
 const CREDIT_CARD_CLOSING_RE =
@@ -110,7 +112,10 @@ const BACKFILL_DAYS_2Y = 2 * 365 * MS_PER_DAY;
 const BACKFILL_DAYS_1Y = 365 * MS_PER_DAY;
 const BACKFILL_DAYS_3MO = 90 * MS_PER_DAY;
 export const BACKFILL_17MO = 17 * DAYS_PER_MONTH * MS_PER_DAY;
-export const INCREMENTAL_OVERLAP_MS = 5 * MS_PER_DAY;
+/** USAA can add a transaction to the export weeks after its date. */
+export const INCREMENTAL_OVERLAP_MS = 45 * MS_PER_DAY;
+/** How far apart the export and a statement can date the same transaction. */
+const PAIR_MAX_DAYS = 5;
 
 // ─── Hash + URL helpers ──────────────────────────────────────────────────
 
@@ -546,6 +551,27 @@ export function rowsToTransactions(
 	return out;
 }
 
+/**
+ * Split an export's rows, header first in both, by whether the Status column
+ * says Pending. An export without that column has no pending rows.
+ */
+export function splitPendingRows(rows: string[][]): {
+	pending: string[][];
+	posted: string[][];
+} {
+	const [header, ...data] = rows;
+	if (!header) {
+		return { pending: [], posted: [] };
+	}
+	const status = header.findIndex((h) => STATUS_HEADER_RE.test(h));
+	const isPending = (row: string[]): boolean =>
+		PENDING_STATUS_RE.test(row[status] ?? "");
+	return {
+		pending: [header, ...data.filter(isPending)],
+		posted: [header, ...data.filter((row) => !isPending(row))],
+	};
+}
+
 // ─── Statement-PDF transaction parsers ───────────────────────────────────
 
 interface EraParseArgs {
@@ -736,10 +762,13 @@ function parseCreditTxnLine(
 		return null;
 	}
 	const description = descRaw.replace(WS_RUN_2PLUS_RE, " ").trim();
-	const amount = currencyToCentsFromStatement(amountRaw);
-	if (amount === null) {
+	const owed = currencyToCentsFromStatement(amountRaw);
+	if (owed === null) {
 		return null;
 	}
+	// A card statement lists what the owner owes: a purchase has no sign and a
+	// payment has a minus. Money out is negative in `transactions`.
+	const amount = owed === 0 ? 0 : -owed;
 	const tupleKey = `${iso}|${amount}|${description}`;
 	const ord = tupleOrd.get(tupleKey) || 0;
 	tupleOrd.set(tupleKey, ord + 1);
@@ -749,7 +778,8 @@ function parseCreditTxnLine(
 /**
  * Era C parser for credit-card statements. Credit-card tables surface
  * "Trans Date | Post Date | Description | Amount" with "MM/DD" dates and
- * amounts (trailing minus = credit) in the rightmost column.
+ * amounts (trailing minus = credit) in the rightmost column. The result has
+ * the sign of `transactions`: a purchase is negative.
  */
 export function parseCreditCardEra(
 	text: string,
@@ -788,6 +818,74 @@ export function parseCreditCardEra(
 	}
 	return Object.defineProperty(txns, "rejected", { value: rejected }) as
 		ParsedStatementTxn[] & { readonly rejected: number };
+}
+
+/**
+ * Find the statement rows of one account that the export has too. USAA words
+ * and dates the same transaction differently in the two, so a row pairs with an
+ * export row of the same amount at most `PAIR_MAX_DAYS` away, one to one,
+ * nearest dates first.
+ *
+ * On a bank account the sign must be the same too: a purchase only a statement
+ * has is not the refund only the export has. No card export was seen, so the
+ * sign it gives a purchase is not known. Rows of a card pair with either sign,
+ * those with the same sign first.
+ *
+ * `contested` rows also have an export row in reach, but it is or can be the
+ * one of another statement row. Another statement can change which one pairs.
+ */
+export function pairWithExport<
+	T extends { amount: number; date: string; id: string },
+>(
+	statementRows: readonly T[],
+	exportRows: Iterable<readonly [date: string, amount: number]>,
+	isCard: boolean,
+): { contested: Set<T>; paired: Set<T> } {
+	const byAmount = new Map<number, { amount: number; date: string }[]>();
+	for (const [date, amount] of exportRows) {
+		const size = Math.abs(amount);
+		byAmount.set(size, [...(byAmount.get(size) ?? []), { amount, date }]);
+	}
+	const candidates = statementRows.flatMap((row) =>
+		(byAmount.get(Math.abs(row.amount)) ?? [])
+			.map((other) => ({
+				days:
+					Math.abs(Date.parse(row.date) - Date.parse(other.date)) / MS_PER_DAY,
+				other,
+				otherSign: row.amount === other.amount ? 0 : 1,
+				row,
+			}))
+			.filter(
+				({ days, otherSign }) =>
+					days <= PAIR_MAX_DAYS && (isCard || otherSign === 0),
+			),
+	);
+	candidates.sort(
+		(a, b) =>
+			a.otherSign - b.otherSign ||
+			a.days - b.days ||
+			a.row.date.localeCompare(b.row.date) ||
+			a.other.date.localeCompare(b.other.date) ||
+			a.row.id.localeCompare(b.row.id),
+	);
+	const paired = new Set<T>();
+	const taken = new Set<object>();
+	const reach = new Map<object, number>();
+	for (const { other } of candidates) {
+		reach.set(other, (reach.get(other) ?? 0) + 1);
+	}
+	for (const { other, row } of candidates) {
+		if (!(paired.has(row) || taken.has(other))) {
+			paired.add(row);
+			taken.add(other);
+		}
+	}
+	const contested = new Set(
+		candidates
+			.filter(({ other }) => (reach.get(other) ?? 0) > 1)
+			.map(({ row }) => row),
+	);
+	return { contested, paired };
 }
 
 // ─── Check-number extraction (shared) ────────────────────────────────────
@@ -885,6 +983,24 @@ export function creditCardId(a: DashboardAccount): string {
 	return a.account_id_raw || a.last_four || hashId(a.raw_text);
 }
 
+const BILLING_LABELS = [
+	"Account Nickname",
+	"Nickname",
+	"Credit Limit",
+	"Annual Percent Rate",
+	"Cash Advance APR",
+	"Card Holders",
+	"Current Balance",
+	"Available Credit",
+	"Cash Rewards",
+	"Billing Information",
+];
+
+/** Whether the page a card's details were read from showed any of them. */
+export function hasBillingDetails(billing: BillingKv): boolean {
+	return BILLING_LABELS.some((label) => billing[label]);
+}
+
 export function buildCreditCardBillingRecord(
 	a: DashboardAccount,
 	billing: BillingKv,
@@ -917,6 +1033,7 @@ export function buildCreditCardBillingStatsRecord(
 	observedOn: string,
 ): CreditCardBillingStatsRecord {
 	const id = creditCardId(a);
+	const status = billing["Billing Information"] || null;
 	return {
 		id: `${id}:${observedOn}`,
 		card_id: id,
@@ -927,10 +1044,11 @@ export function buildCreditCardBillingStatsRecord(
 			billing["Available Credit"] ?? null,
 		),
 		cash_rewards_cents: currencyToCents(billing["Cash Rewards"] ?? null),
-		billing_status: billing["Billing Information"] ?? null,
+		billing_status: status,
 		minimum_payment_met:
-			!NOT_MET_RE.test(billing["Billing Information"] ?? "") &&
-			MET_RE.test(billing["Billing Information"] ?? ""),
+			status === null
+				? null
+				: !NOT_MET_RE.test(status) && MET_RE.test(status),
 	};
 }
 

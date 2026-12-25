@@ -29405,7 +29405,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.38",
+				"version": "0.2.41",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -29585,7 +29585,7 @@
 					{
 						"name": "transactions",
 						"required": true,
-						"description": "USAA transactions. Primary key is a stable synthetic hash of (account_id, date, amount, original_description, ordinal-within-tuple) because USAA's CSV export does not expose transaction IDs. Amounts are in cents (integer, signed). Transactions come from two provenances: the 18-month CSV export (`source: 'csv_export'`) and parsed statement PDFs for older history (`source: 'pdf_statement_<YYYY-MM>'`). Because the id-hash input is identical across both paths, a CSV and a PDF record of the same logical transaction collapse to the same id on ingest.",
+						"description": "USAA transactions. Primary key is a stable synthetic hash of (account_id, date, amount, original_description, ordinal-within-tuple) because USAA's CSV export does not expose transaction IDs. Amounts are in cents (integer, signed): money out is negative. Transactions come from two provenances: the 18-month CSV export (`source: 'csv_export'`) and parsed statement PDFs for older history (`source: 'pdf_statement_<YYYY-MM>'`). A statement row is stored only when the export has no row with the same amount within five days, so a transaction that is in both is stored once. A pending transaction is stored when it posts.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
@@ -30037,10 +30037,12 @@
 					}
 				],
 				"reason_display_messages": {
+					"stream_collection_failed": "USAA listed different statements with the same details, so some statements were not saved.",
 					"credit_card_export_unverified": "We couldn't confirm the credit card export",
 					"csv_no_data_rows": "The transactions file had no rows to import",
 					"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
 					"csv_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
+					"dashboard_not_shown": "USAA didn't show your accounts page, so we couldn't read this",
 					"export_affordance_missing": "We couldn't find the export controls on this page",
 					"export_error": "The export couldn't be downloaded",
 					"export_no_download": "The export didn't produce a downloadable file",

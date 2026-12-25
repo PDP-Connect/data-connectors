@@ -27,16 +27,12 @@
  *      a stable id) emits.
  *   4. NO prune: a transaction omitted from a narrower window keeps its
  *      fingerprint — the partial-scan invariant.
- *   5. CSV and PDF paths share one cursor: a transaction already emitted from
- *      the CSV path is suppressed when the same logical transaction is
- *      re-parsed from a PDF (same id, body identical modulo source/fetched_at
- *      — see the cross-source note).
- *   6. The transactions STATE round-trips the `fingerprints` map alongside
+ *   5. The transactions STATE round-trips the `fingerprints` map alongside
  *      the per-account watermarks (`withTransactionFingerprints` /
  *      `readPriorTransactionFingerprints`), excluding `fetched_at`.
- *   7. `readPriorTransactionFingerprints` tolerates missing / legacy /
+ *   6. `readPriorTransactionFingerprints` tolerates missing / legacy /
  *      malformed state.
- *   8. Connector fingerprint (excludes fetched_at) == compaction fingerprint
+ *   7. Connector fingerprint (excludes fetched_at) == compaction fingerprint
  *      over the stored body with excludeKeys ['fetched_at'].
  */
 
@@ -223,44 +219,6 @@ test("transactions: NO prune — a transaction omitted from a narrower window ke
 		run3.length,
 		0,
 		"re-downloaded first row stays suppressed because it was never pruned",
-	);
-});
-
-test("transactions: a transaction seen last run (from either path) is suppressed this run", () => {
-	// The CSV and PDF paths share ONE cursor for the whole stream and hash the
-	// same logical transaction to the same id (buildStatementRecords mirrors
-	// the CSV id shape). The cursor dedupes ACROSS runs: a transaction whose
-	// fingerprint was carried forward in the prior STATE is suppressed this
-	// run regardless of which path re-surfaces it. (Within a single run the
-	// cursor does not dedupe — the rare CSV∩PDF overlap is a pre-existing,
-	// bounded 2-version case the storage byte-equivalence backstop covers, not
-	// the unbounded run-clock churn this gate removes.)
-	const cursor1 = openFingerprintCursor(undefined, {
-		excludeFromFingerprint: ["fetched_at"],
-	});
-	const fromCsv = emitThrough(
-		cursor1,
-		csvTxns(RUN1_AT, [["2026-04-10", "COFFEE SHOP", "-$45.99"]]),
-	);
-	assert.equal(
-		fromCsv.length,
-		1,
-		"CSV path emits the transaction once on the first run",
-	);
-
-	// Next run: the PDF path re-parses the SAME logical transaction (same id,
-	// body identical modulo fetched_at). Seeded from the prior STATE, the
-	// shared cursor suppresses it.
-	const priorState = { transactions: { fingerprints: cursor1.toState() } };
-	const cursor2 = openTxnCursor(priorState);
-	const fromPdf = emitThrough(
-		cursor2,
-		csvTxns(RUN2_AT, [["2026-04-10", "COFFEE SHOP", "-$45.99"]]),
-	);
-	assert.equal(
-		fromPdf.length,
-		0,
-		"the same logical transaction is suppressed across runs on the shared cursor",
 	);
 });
 

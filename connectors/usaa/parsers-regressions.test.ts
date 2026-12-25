@@ -9,6 +9,7 @@ import {
 	parseCreditCardEra,
 	rowsToTransactions,
 } from "./parsers.ts";
+import { validateRecord } from "./schemas.ts";
 
 test("a card statement table counts an unreadable dated transaction line", () => {
 	const closing = { closingYear: 2026, closingMonth: 8 };
@@ -23,7 +24,7 @@ test("a card statement table counts an unreadable dated transaction line", () =>
 	const rejected = (rows: ReturnType<typeof parseCreditCardEra>) =>
 		(rows as typeof rows & { rejected?: number }).rejected;
 	assert.equal(mixed.length, 1);
-	assert.equal(mixed[0]?.amount, 1234);
+	assert.equal(mixed[0]?.amount, -1234);
 	assert.equal(rejected(mixed), 1);
 	const headings = parseCreditCardEra(lines.filter((_, i) => i < 2 || i === 4).join("\n"), { closing });
 	assert.equal(headings.length, 0);
@@ -80,8 +81,8 @@ test("billing does not label unmet or absent minimum payment evidence as met", (
 		["Minimum payment met", true],
 		["Minimum payment not met", false],
 		["Minimum payment unmet", false],
-		["", false],
-		[undefined, false],
+		["", null],
+		[undefined, null],
 	] as const) {
 		const billing = {
 			"Current Balance": "$-123.45",
@@ -98,6 +99,35 @@ test("billing does not label unmet or absent minimum payment evidence as met", (
 		assert.equal(result.current_balance_cents, -12345);
 		assert.equal(result.available_credit_cents, -350);
 		assert.equal(result.cash_rewards_cents, -110);
+	}
+});
+
+test("only a text that is a placeholder as a whole is refused", () => {
+	const isStored = (preview: string) =>
+		validateRecord("inbox_messages", {
+			id: "message-1",
+			date_received: "2026-08-05",
+			status: "unread",
+			subject: preview,
+			preview,
+		}).ok;
+	for (const preview of [
+		"Thanks for uploading your document",
+		"Card reloading is on",
+		"Please wait two days before you call",
+		"The Loading Dock",
+	]) {
+		assert.equal(isStored(preview), true, preview);
+	}
+	for (const preview of [
+		"Loading",
+		"Loading...",
+		" loading\u2026 ",
+		"Please wait...",
+		"undefined",
+		"Your [object Object] is ready",
+	]) {
+		assert.equal(isStored(preview), false, preview);
 	}
 });
 
