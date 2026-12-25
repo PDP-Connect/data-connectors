@@ -79,8 +79,6 @@ import { isMainModule } from "@pdpp/connector-protocol";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
-	type EmittedMessage,
-	emitDetailCoverage,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -493,13 +491,11 @@ function queryAttachmentRows(
 }
 
 async function emitMessageRows({
-	emit,
 	emitRecord,
 	latest,
 	progress,
 	rows,
 }: {
-	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
 	latest: bigint;
@@ -540,9 +536,12 @@ async function emitMessageRows({
 			has_attachments: Boolean(r.cache_has_attachments),
 		});
 		emitted += 1;
+		// A date in the future (a wrong clock) is no position: until then no edit
+		// of a recent message would be noticed.
 		if (
 			appleDate !== null &&
-			appleDateInNanos(appleDate) > appleDateInNanos(latestApple)
+			appleDateInNanos(appleDate) > appleDateInNanos(latestApple) &&
+			Date.parse(isoDate) <= Date.now()
 		) {
 			latestApple = appleDate;
 		}
@@ -562,9 +561,9 @@ async function emitMessageRows({
 	if (itemOrdinal > 0 && lastProgress !== emitted) {
 		await progress(`Imported ${emitted} messages`, { stream: "messages" });
 	}
-	// Not a SKIP_RESULT: the server would drop the position, and every run would
-	// read the whole history again. Undated rows are not lost: every run reads
-	// all of them, wherever it starts.
+	// Only progress. For a SKIP_RESULT the server would drop the position, and
+	// every run would read the whole history again; for a DETAIL_COVERAGE the
+	// local collector stops the run.
 	const undated = skippedNullDate.size;
 	const noText = unreadableText.size;
 	if (noText > 0) {
@@ -581,20 +580,28 @@ async function emitMessageRows({
 			{ stream: "messages" },
 		);
 	}
-	if (undated + noText > 0) {
-		await emitDetailCoverage(
-			{ emit },
-			{
-				stream: "messages",
-				stateStream: "messages",
-				requiredKeys: [],
-				hydratedKeys: [],
-				considered: emitted + undated,
-				covered: emitted - noText,
-			},
-		);
-	}
 	return latestApple;
+}
+
+/**
+ * Which messages the rows up to `rowid` are, for the saved position. Another
+ * database can have more rows than the one that the position came from, so the
+ * number alone does not say that its rows were read: the guid must match too.
+ * A changed count means that an undated message got its date (or is gone).
+ */
+function knownRows(
+	db: DatabaseSync,
+	rowid: bigint,
+): { last_guid: string | null; undated: number } {
+	const last = db
+		.prepare("SELECT guid FROM message WHERE ROWID = ?")
+		.get(rowid) as { guid: string | null } | undefined;
+	const { undated } = db
+		.prepare(
+			"SELECT COUNT(*) AS undated FROM message WHERE (date IS NULL OR date <= 0) AND +ROWID <= ?",
+		)
+		.get(rowid) as { undated: number };
+	return { last_guid: last?.guid ?? null, undated };
 }
 
 async function emitParticipantRows({
@@ -966,7 +973,9 @@ if (isMainModule(import.meta.url)) {
 			if (requested.has("messages")) {
 				const messagesState = (state.messages ?? {}) as {
 					last_apple_date?: string | number;
+					last_guid?: string | null;
 					last_rowid?: string;
+					undated?: number;
 				};
 				const latest = parseAppleInteger(messagesState.last_apple_date);
 				const lastRowid = parseAppleInteger(messagesState.last_rowid);
@@ -985,6 +994,7 @@ if (isMainModule(import.meta.url)) {
 				// failure to `imessage_db_query_failed` (and leaves STATE unemitted).
 				let latestApple: bigint;
 				let newestRowid: bigint;
+				let known: ReturnType<typeof knownRows>;
 				try {
 					// Read before the rows: a row that is added meanwhile stays new.
 					newestRowid =
@@ -995,10 +1005,16 @@ if (isMainModule(import.meta.url)) {
 								)
 								.get()?.newest,
 						) ?? 0n;
-					// Without a full position, or in a database that was built anew,
-					// read everything again; the ids are stable.
+					known = knownRows(db, newestRowid);
+					// Without a full position, in another database, or when an undated
+					// message got its date, read everything again; the ids are stable.
+					const before = lastRowid !== null && knownRows(db, lastRowid);
 					const resume =
-						latest !== null && lastRowid !== null && lastRowid <= newestRowid;
+						latest !== null &&
+						lastRowid !== null &&
+						before &&
+						before.last_guid === messagesState.last_guid &&
+						before.undated === messagesState.undated;
 					const rows = resume
 						? queryMessageRows(
 								db,
@@ -1017,7 +1033,6 @@ if (isMainModule(import.meta.url)) {
 						stream: "messages",
 					});
 					latestApple = await emitMessageRows({
-						emit,
 						emitRecord,
 						progress,
 						rows,
@@ -1037,6 +1052,7 @@ if (isMainModule(import.meta.url)) {
 						cursor: {
 							last_apple_date: latestApple.toString(),
 							last_rowid: newestRowid.toString(),
+							...known,
 						},
 					});
 				}

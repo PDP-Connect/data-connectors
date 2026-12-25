@@ -356,6 +356,8 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 		assert.deepEqual(firstState.cursor, {
 			last_apple_date: String(t0 + 120),
 			last_rowid: "2",
+			last_guid: "MSG-2",
+			undated: 0,
 		});
 
 		const second = await runImessage(
@@ -1801,6 +1803,8 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 		assert.deepEqual(states(messages).at(-1)?.cursor, {
 			last_apple_date: "800000001",
 			last_rowid: "4",
+			last_guid: "message-3",
+			undated: 1,
 		});
 	} finally {
 		await rm(dir, { force: true, recursive: true });
@@ -1881,9 +1885,14 @@ async function syncMessages(
 			position ? { messages: position } : {},
 		);
 		assertUserFacingProgress(run.messages);
-		const coverage = run.messages.find((m) => m.type === "DETAIL_COVERAGE");
+		// The local collector stops a run that sends one of these.
+		assert.ok(
+			!run.messages.some(
+				(m) => m.type === "DETAIL_COVERAGE" || m.type === "DETAIL_GAP",
+			),
+			"the local collector refuses detail messages",
+		);
 		return {
-			covered: coverage && [coverage.covered, coverage.considered],
 			notices: messageNotices(run.messages),
 			skipped: skips(run.messages),
 			position: states(run.messages)[0]?.cursor as
@@ -1896,6 +1905,14 @@ async function syncMessages(
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
+}
+
+/** The position that DataConnect holds after a run: a skip withholds it. */
+function savedAfter(
+	run: Awaited<ReturnType<typeof syncMessages>>,
+	before?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+	return run.skipped.length === 0 ? run.position : before;
 }
 
 test("a message whose text is only in attributedBody arrives with its text", async () => {
@@ -1926,7 +1943,6 @@ test("a message whose text cannot be read is saved and reported", async () => {
 	assert.deepEqual(run.notices, [
 		"Saved 1 message without its text, because the text could not be read",
 	]);
-	assert.deepEqual(run.covered, [0, 1]);
 });
 
 for (const [name, odd] of [
@@ -1942,15 +1958,11 @@ for (const [name, odd] of [
 			message(2, "old", 40),
 			message(3, "newest", 0),
 		];
-		// The server keeps a position only from a run without a SKIP_RESULT.
-		const keep = (run: Awaited<ReturnType<typeof syncMessages>>) =>
-			run.skipped.length === 0 ? run.position : undefined;
 		const saved = { last_apple_date: String(NOON) };
 		const first = await syncMessages(messages, saved);
-		const second = await syncMessages(messages, keep(first) ?? saved);
+		const second = await syncMessages(messages, savedAfter(first, saved));
 		assert.deepEqual(second.texts, { newest: "newest" });
 		assert.equal(first.notices.length, 1);
-		assert.deepEqual(first.covered, [2, 3]);
 	});
 }
 
@@ -1963,7 +1975,9 @@ test("messages that arrive late or change later are collected; old known ones ar
 	const first = await syncMessages(before);
 	assert.deepEqual(first.position, {
 		last_apple_date: String(NOON),
+		last_guid: "newest",
 		last_rowid: "3",
+		undated: 0,
 	});
 	const second = await syncMessages(
 		[
@@ -1981,8 +1995,54 @@ test("messages that arrive late or change later are collected; old known ones ar
 	});
 	assert.deepEqual(second.position, {
 		last_apple_date: String(NOON),
+		last_guid: "late",
 		last_rowid: "4",
+		undated: 0,
 	});
+});
+
+test("an undated message arrives when it gets its date; later syncs read little again", async () => {
+	const messages = (late: number) => [
+		message(1, "late", 40, { dateAppleSec: late }),
+		message(2, "old", 30),
+		message(3, "newest", 0),
+	];
+	const first = await syncMessages(messages(0));
+	const second = await syncMessages(messages(0), savedAfter(first));
+	assert.deepEqual(second.texts, { newest: "newest" });
+	const dated = messages(NOON - 40 * DAY_SEC);
+	const third = await syncMessages(dated, savedAfter(second));
+	assert.equal(third.texts.late, "late");
+	const fourth = await syncMessages(dated, savedAfter(third));
+	assert.deepEqual(fourth.texts, { newest: "newest" });
+});
+
+test("another Mac's database is read whole, also when it has more rows", async () => {
+	const first = await syncMessages([
+		message(1, "a", 40),
+		message(2, "newest", 0),
+	]);
+	const moved = [
+		message(1, "never-read", 60),
+		message(2, "a", 40),
+		message(3, "newest", 0),
+	];
+	const second = await syncMessages(moved, savedAfter(first));
+	assert.equal(second.texts["never-read"], "never-read");
+	const third = await syncMessages(moved, savedAfter(second));
+	assert.deepEqual(third.texts, { newest: "newest" });
+});
+
+test("a message dated in the future does not hide later edits", async () => {
+	const messages = (text: string) => [
+		message(1, "edited", 2, { text }),
+		message(2, "newest", 0),
+		message(3, "future", -20 * 365),
+	];
+	const first = await syncMessages(messages("draft"));
+	const second = await syncMessages(messages("corrected"), savedAfter(first));
+	assert.equal(second.texts.edited, "corrected");
+	assert.equal(second.texts.future, "future");
 });
 
 test("a position of an earlier version, or of a larger database, reads everything once", async () => {
