@@ -2073,6 +2073,7 @@ describe("resumable list walks", () => {
 		head?: JsonRecord;
 		replies: PageGraphqlResult[];
 		state?: Record<string, unknown>;
+		itemDebts?: boolean;
 	}): Promise<Harness> => {
 		const head =
 			args.head ??
@@ -2090,6 +2091,10 @@ describe("resumable list walks", () => {
 			captured: [FRIENDS_OP],
 			replies: args.replies,
 		});
+		if (args.itemDebts) h.ctx.itemNotRead = async (item) => {
+			h.emitted.push({ type: "ITEM_NOT_READ", message: item });
+		};
+
 		await collectFacebook(h.ctx, h.services, SHORT, args.budget);
 		return h;
 	};
@@ -2110,6 +2115,49 @@ describe("resumable list walks", () => {
 		edges.unshift(fresh);
 		return page;
 	};
+
+	for (const stable of [false, true]) {
+		it(`copies 179 of 180 friends across 60 pages with one unread item (stable=${stable})`, async () => {
+			const pages = Array.from({ length: 60 }, (_, i) =>
+				friendsPage(i * 1000, { end_cursor: i === 59 ? null : `page-${i + 1}`, has_next_page: i !== 59 }));
+			const second = pages[1] as JsonRecord;
+			const items = ((second.data as JsonRecord).node as JsonRecord).pageItems as JsonRecord;
+			const edges = items.edges as JsonRecord[];
+			const node = edges[1]?.node as JsonRecord;
+			if (stable) {
+				delete node.title;
+				delete node.actions_renderer;
+			} else {
+				edges[1] = { node: { id: "unreadable-card" } };
+			}
+			const first = await runFriends({
+				budget: 40, head: pages[0], itemDebts: true,
+				replies: pages.slice(1, 40).map((page) => response(page)),
+			});
+			assert.deepEqual(first.failures, []);
+			assert.equal(first.records.length, 119);
+			assert.equal(cursorOf(first).next_cursor, "page-40");
+			assert.equal(cursorOf(first).unread_in_walk, 1);
+			assert.equal(first.emitted.filter((entry) => entry.type === "ITEM_NOT_READ").length, stable ? 1 : 0);
+			const last = await runFriends({
+				budget: 40, head: pages[0], itemDebts: true,
+				state: { friends: cursorOf(first) },
+				replies: pages.slice(40).map((page) => response(page)),
+			});
+			assert.deepEqual(last.failures, []);
+			assert.equal(new Set([...first.records, ...last.records].map((record) => record.data.id)).size, 179);
+			assert.deepEqual(cursorOf(last), { unread_in_walk: 1 });
+			assert.ok(!last.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
+			assert.ok(last.progress.some((message) => message.includes("could not be read")));
+			const next = await runFriends({
+				budget: 2, head: pages[0], itemDebts: true,
+				state: { friends: cursorOf(last) },
+				replies: [response(pages[1])],
+			});
+			assert.equal(JSON.parse(next.calls[0]?.variables ?? "{}").cursor, "page-1");
+			assert.equal(cursorOf(next).next_cursor, "page-2");
+		});
+	}
 
 	it("drains a long list across budget-limited runs, reading a new head item first", async () => {
 		const first = await runFriends({

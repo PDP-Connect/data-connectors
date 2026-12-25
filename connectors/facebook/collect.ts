@@ -243,6 +243,7 @@ export type CollectorContext = Pick<
 	| "emit"
 	| "emitRecord"
 	| "isRecordSelected"
+	| "itemNotRead"
 	| "progress"
 	| "reportStreamFailure"
 	| "requested"
@@ -358,6 +359,7 @@ async function resolveOperation(
 interface Checkpoint {
 	nextCursor: string;
 	newestId: string | null;
+	unread: number;
 }
 
 interface WalkPlan {
@@ -378,7 +380,7 @@ interface WalkPlan {
 	stream: string;
 	viewerId: string;
 	/** Handle one page of edges. The walk itself decides when the list ended. */
-	onEdges: (edges: unknown[]) => Promise<void>;
+	onEdges: (edges: unknown[]) => Promise<number | void>;
 	/** Asked after each page: true when the grant's window or resources are fully read. */
 	stopAfterPage?: () => boolean;
 	/** True for an edge the grant's resources leave out: it is not read, so its errors do not count. */
@@ -518,12 +520,16 @@ function readCheckpoint(plan: WalkPlan): Checkpoint | null {
 		saved.scope !== plan.scopeKey ||
 		typeof saved.next_cursor !== "string" ||
 		saved.next_cursor.length === 0 ||
+		(saved.unread_in_walk !== undefined &&
+			(typeof saved.unread_in_walk !== "number" ||
+				!Number.isSafeInteger(saved.unread_in_walk) || saved.unread_in_walk < 0)) ||
 		(saved.newest_id !== null && typeof saved.newest_id !== "string")
 	)
 		return null;
 	return {
 		nextCursor: saved.next_cursor,
 		newestId: saved.newest_id as string | null,
+		unread: typeof saved.unread_in_walk === "number" && Number.isSafeInteger(saved.unread_in_walk) && saved.unread_in_walk >= 0 ? saved.unread_in_walk : 0,
 	};
 }
 
@@ -569,6 +575,7 @@ export async function walkList(
 	};
 	let pagesUsed = 0;
 	let newestId: string | null = null;
+	let unread = 0;
 	// With no checkpoint there is no tail to resume: the head is the walk.
 	let metSaved = saved === null;
 	let phase = "head" as "head" | "tail" | "restart";
@@ -585,6 +592,7 @@ export async function walkList(
 		next_cursor: nextCursor,
 		newest_id: newest,
 		incomplete: true,
+		...(unread > 0 ? { unread_in_walk: unread } : {}),
 	});
 	const incomplete = (nextCursor: string): WalkResult => {
 		// If the old head anchor is beyond this budget or gone, the newly
@@ -605,9 +613,9 @@ export async function walkList(
 	};
 	const complete = (): WalkResult => ({
 		edges: state.edges,
-		complete: true,
-		cursor: {},
-		fullScan: !skippedPriorPrefix,
+		complete: unread === 0,
+		cursor: unread > 0 ? { unread_in_walk: unread } : {},
+		fullScan: unread === 0 && !skippedPriorPrefix,
 	});
 
 	/** Handle one page; returns a result when the walk ends on it. */
@@ -627,7 +635,7 @@ export async function walkList(
 		}
 		const added = addKeys(plan.spec, state, connection.edges);
 		state.edges += connection.edges.length;
-		await plan.onEdges(connection.edges);
+		unread += (await plan.onEdges(connection.edges)) ?? 0;
 		if (plan.stopAfterPage?.()) return complete();
 		if (
 			phase === "head" &&
@@ -643,6 +651,8 @@ export async function walkList(
 			// The head is caught up; continue the tail from the saved cursor
 			// rather than re-reading everything between here and there.
 			phase = "tail";
+			// The head was read again; do not add its unread items twice.
+			unread = Math.max(unread, saved.unread);
 			tailCursorPending = true;
 			state.cursor = saved.nextCursor;
 			state.seenCursors = new Set([saved.nextCursor]);
@@ -662,7 +672,7 @@ export async function walkList(
 			pagesUsed += 1;
 			addKeys(plan.spec, state, first.edges);
 			state.edges += first.edges.length;
-			await plan.onEdges(first.edges);
+			unread += (await plan.onEdges(first.edges)) ?? 0;
 			return complete();
 		}
 		const done = await handlePage(first, false).catch((error: unknown) => {
@@ -722,6 +732,7 @@ export async function walkList(
 				state.cursor = null;
 				state.seenCursors = new Set();
 				state.seenKeys = new Set();
+				unread = 0;
 				connectorDiagnostic(SOURCE, "checkpoint_cursor_rejected", {
 					stream: plan.stream,
 				});
@@ -908,7 +919,7 @@ async function emitListState(
 						message,
 						boundary: stream,
 						positionSaved: true,
-						read: edges,
+						read: Math.max(0, edges - (typeof cursor.unread_in_walk === "number" ? cursor.unread_in_walk : 0)),
 					})
 				: {
 						type: "SKIP_RESULT",
@@ -918,6 +929,8 @@ async function emitListState(
 						recovery_hint: { action: "retry_by_runtime", retryable: true },
 					},
 		);
+	} else if (typeof cursor.unread_in_walk === "number" && cursor.unread_in_walk > 0) {
+		await ctx.progress(`At least ${cursor.unread_in_walk} items in this Facebook list could not be read. The next full round starts at the top.`, { stream });
 	}
 	await ctx.emit({ type: "STATE", stream, cursor });
 }
@@ -1063,7 +1076,6 @@ async function collectInventory(
 	const stop = new GrantStop(grant, recordKey);
 	const seen = new Set<string>();
 	let unreadable = 0;
-	let rejected = 0;
 	const walked = await walkList(run.services, {
 		checkpoint: run.ctx.state[stream],
 		pagesPerRun: run.pagesPerRun,
@@ -1076,19 +1088,39 @@ async function collectInventory(
 		stopAfterPage: () => stop.done(),
 		skipsEdge: (edge) => stop.skips(edge),
 		onEdges: async (edges) => {
+			let pageUnread = 0;
 			for (const edge of edges) {
 				if (stop.allMet()) break;
 				if (stop.skips(edge)) continue;
 				const node = nodeOf(edge);
 				const record = node ? parse(node, counter) : null;
-				if (!record) {
-					unreadable += 1;
+				if (record && run.ctx.isRecordSelected?.(stream, record) === false) {
+					stop.met(record.id);
+					continue;
+				}
+				const key = record?.id ?? recordKey(edge);
+				if (key !== null && !firstSeen(seen, key)) continue;
+				if (!record || !validateRecord(stream, record).ok) {
+					if (!run.ctx.itemNotRead) {
+						unreadable += 1;
+						continue;
+					}
+					pageUnread += 1;
+					if (key !== null && (record || (grant.sinceSeconds === null && grant.untilSeconds === null))) {
+						await run.ctx.itemNotRead({
+							stream,
+							recordKey: key,
+							reason: "connector_transform_failed",
+							message: "A Facebook list item could not be stored.",
+							otherwise: { reason: "shape_check_failed", recovery_hint: { action: "retry_by_runtime", retryable: true } },
+						});
+					}
 					continue;
 				}
 				stop.met(record.id);
-				if (!firstSeen(seen, record.id)) continue;
-				if (!(await emitChecked(run.ctx, stream, { ...record }))) rejected += 1;
+				await run.ctx.emitRecord(stream, { ...record });
 			}
+			return pageUnread;
 		},
 	});
 	reportText(stream, counter);
@@ -1097,10 +1129,10 @@ async function collectInventory(
 			ERROR_CLASSES.shape,
 			`${stream}: ${unreadable} item(s) could not be read`,
 		);
-	if (rejected > 0) throw rejectedError(stream, rejected);
+
 	// A walk for chosen ids may end early, and a budget-stopped walk has not
 	// seen the whole list, so neither is a full inventory scan.
-	if (grant.resources === null && walked.complete && walked.fullScan)
+	if (grant.resources === null && grant.sinceSeconds === null && grant.untilSeconds === null && walked.complete && walked.fullScan)
 		await run.ctx.emit(buildFullScanCoverageMessage(stream, seen.size));
 	await emitListState(run.ctx, stream, walked);
 }
