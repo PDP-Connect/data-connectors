@@ -805,7 +805,7 @@ function makeOrderListPage(
 	let html = "";
 	const card = (id: string, year: number, pageNo: number): string =>
 		`<div class="order-card js-order-card"><ul>` +
-		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>${bad.undated?.includes(id) ? "sometime" : `March ${String(pageNo + 1)}, ${String(year)}`}</span></li>` +
+		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>${bad.undated?.includes(id) ? "sometime" : `March ${String((pageNo % 28) + 1)}, ${String(year)}`}</span></li>` +
 		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Total</span><span>$10.00</span></li>` +
 		(bad.withoutId?.includes(id)
 			? ""
@@ -1391,7 +1391,7 @@ test("walks over orders and pages that cannot be read", {
 				sync.stored.delete(late);
 				// Two years later 2026 is an old year.
 				await sync.run(
-					makeOrderHistoryPage(pages).page,
+					makeOrderHistoryPage({ ...pages, 2028: 1, 2027: 1 }).page,
 					20,
 					"2028-06-01T12:00:00.000Z",
 				);
@@ -1399,6 +1399,31 @@ test("walks over orders and pages that cannot be read", {
 			},
 		),
 	);
+
+	// More pages than runYear opens for one year in one run (PAGE_LIMIT). The
+	// page budget of a run is smaller, and it saves the place inside the year.
+	for (const long of [2026, 2024]) {
+		cases.push(
+			t.test(
+				`a year of 55 order pages (${long}) is read to its end over several syncs`,
+				async () => {
+					const pages = { 2026: 1, 2025: 1, 2024: 1, 2023: 1, [long]: 55 };
+					const { page } = makeOrderHistoryPage(pages);
+					const sync = makeOrdersSync();
+					for (let i = 0; i < 4; i += 1) {
+						const { skips } = await sync.run(page, AMAZON_WALK_PAGE_BUDGET);
+						assert.ok(
+							skips.every((skip) => skip.continuation),
+							`sync ${i}`,
+						);
+					}
+					assert.equal(sync.stored.size, 2 * (55 + 3));
+					assert.equal(sync.state().years?.[String(long)]?.order_count, 110);
+					assert.deepEqual(sync.state().resume ?? {}, {});
+				},
+			),
+		);
+	}
 
 	cases.push(
 		t.test(

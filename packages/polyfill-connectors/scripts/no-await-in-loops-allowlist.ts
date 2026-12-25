@@ -350,14 +350,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/amazon/integration.test.ts",
-			line: 3040,
+			line: 1414,
+			column: 25,
+			category: "test_assertion_sequencing",
+			note: "each sync starts from the position that the sync before it saved.",
+		},
+		{
+			path: "connectors/amazon/integration.test.ts",
+			line: 3065,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "changed orders do not wait behind the one page for a new order: the orders share one run budget in list order",
 		},
 		{
 			path: "connectors/amazon/integration.test.ts",
-			line: 3052,
+			line: 3077,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "changed orders do not wait behind the one page for a new order: the orders share one run budget in list order",
