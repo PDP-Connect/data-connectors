@@ -11366,4 +11366,11 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
 		},
+		{
+			path: "connectors/google_contacts/random-syncs.test.ts",
+			line: 295,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
 	];
