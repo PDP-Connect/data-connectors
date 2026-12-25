@@ -417,6 +417,22 @@ test("a full text that cannot be saved leaves the post as it was", async (t) => 
 	);
 });
 
+test("a long-post entry without a readable text costs only itself", async (t) => {
+	const dir = await writeArchive(t, {
+		"tweets.js": [tweet("1", SHORT), tweet("2")],
+		"note-tweet.js": [
+			{ noteTweet: { createdAt: NOTED, core: { text: 42 } } },
+			note(LONG),
+		],
+	});
+	const { rows, skips } = await sync(runTweetsStream, dir);
+	assert.deepEqual(
+		rows.map((row) => row.text),
+		[LONG, "post 2"],
+	);
+	assert.deepEqual(skips, []);
+});
+
 test("the codes X writes for & < and > are decoded once", async (t) => {
 	const dir = await writeArchive(t, {
 		"tweets.js": [tweet("1", "Salt &amp; pepper &lt;3 &gt; &amp;amp; &#39;")],

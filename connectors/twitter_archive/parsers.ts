@@ -140,7 +140,7 @@ export class LongTextMatcher {
 		const note = unwrapObject<NoteTweetShape>(raw, "noteTweet");
 		const second = toIsoOrNull(note?.createdAt)?.slice(0, 19);
 		const text = note?.core?.text;
-		if (!second || !text) {
+		if (!second || typeof text !== "string" || !text) {
 			return;
 		}
 		const urls = Array.isArray(note.core?.urls) ? note.core.urls : [];
