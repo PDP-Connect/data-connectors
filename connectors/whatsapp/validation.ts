@@ -13,6 +13,7 @@ import {
 	scanWhatsAppChatIdentityStream,
 	type WhatsAppChatSummary,
 	WhatsAppMessageLimitExceededError,
+	WhatsAppSeveralChatsError,
 	WhatsAppZipPolicyRejection,
 	ZIP_EXT_RE,
 } from "./parsers.ts";
@@ -125,6 +126,14 @@ function baseValidation(
 		warnings: [] as const,
 		source_identity: null,
 	};
+}
+
+/** The file is a chat export, so the general advice for `unsupported` is wrong. */
+function severalChatsValidation(
+	base: ReturnType<typeof baseValidation>,
+	{ message }: WhatsAppSeveralChatsError,
+): WhatsAppChatExportValidation {
+	return { ...base, remediation: message, status: "unsupported" };
 }
 
 /**
@@ -243,6 +252,9 @@ export function validateWhatsAppChatExportArtifact(
 				status: "too_large",
 			};
 		}
+		if (err instanceof WhatsAppSeveralChatsError) {
+			return severalChatsValidation(base, err);
+		}
 		throw err;
 	}
 	if (!artifact) {
@@ -327,8 +339,11 @@ export async function validateWhatsAppChatExportArtifactFromFile(
 
 	const displayFileName = options.fileName ?? fileName;
 	const summary = ZIP_EXT_RE.test(fileName)
-		? parseZipArtifactSummary(fd, fileSize)
+		? parseZipArtifactSummary(displayFileName, fd, fileSize)
 		: await parseTextArtifactSummary(fileName, displayFileName);
+	if (summary instanceof WhatsAppSeveralChatsError) {
+		return severalChatsValidation(base, summary);
+	}
 	if (summary === "too_large") {
 		return {
 			...base,
@@ -352,13 +367,21 @@ export async function validateWhatsAppChatExportArtifactFromFile(
 }
 
 function parseZipArtifactSummary(
+	displayFileName: string,
 	fd: number,
 	fileSize: number,
-): ParsedArtifactSummary | "too_large" | null {
+): ParsedArtifactSummary | WhatsAppSeveralChatsError | "too_large" | null {
 	let artifact: ReturnType<typeof extractWhatsAppChatArtifactFromFile>;
 	try {
-		artifact = extractWhatsAppChatArtifactFromFile(fd, fileSize);
+		artifact = extractWhatsAppChatArtifactFromFile(
+			displayFileName,
+			fd,
+			fileSize,
+		);
 	} catch (err) {
+		if (err instanceof WhatsAppSeveralChatsError) {
+			return err;
+		}
 		if (err instanceof WhatsAppZipPolicyRejection) {
 			return "too_large";
 		}

@@ -43,6 +43,18 @@ test("validateWhatsAppChatExportArtifact reports messages, participants, media, 
 	assert.match(validation.warnings[0] ?? "", /media files are not included/i);
 });
 
+test("the upload check says what is wrong with a zip that holds two chats", () => {
+	const validation = validateWhatsAppChatExportArtifact(
+		makeStoredZip([
+			{ name: "WhatsApp Chat - Alice.txt", data: VALID_EXPORT },
+			{ name: "WhatsApp Chat - Casey.txt", data: VALID_EXPORT },
+		]),
+		{ fileName: "chats.zip" },
+	);
+	assert.equal(validation.status, "unsupported");
+	assert.match(validation.remediation ?? "", /one chat per ZIP/i);
+});
+
 test("validateWhatsAppChatExportArtifact accepts zip exports with media present", () => {
 	const zip = makeStoredZip([
 		{ name: "WhatsApp Chat - Alice.txt", data: VALID_EXPORT },

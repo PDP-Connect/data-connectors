@@ -23,7 +23,11 @@ import {
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { CHATS } from "./__fixtures__/chats.ts";
-import { messageContentFingerprint } from "./parsers.ts";
+import {
+	deriveChatIdentityKey,
+	messageContentFingerprint,
+	mintChatId,
+} from "./parsers.ts";
 import { makeStoredZip } from "./test-support.ts";
 import { validateWhatsAppChatExportArtifact } from "./validation.ts";
 
@@ -306,6 +310,14 @@ const NOT_IMPORTED = {
 	},
 	"a file that is no chat": { "notes.txt": "shopping\nmilk\n" },
 	"an empty file": { "empty.txt": "" },
+	"a ZIP with two chats": {
+		"two.zip": makeStoredZip(
+			["Dan", "Eve"].map((name) => ({
+				name: `WhatsApp Chat with ${name}.txt`,
+				data: `14/01/2024, 10:00 - ${name}: hi`,
+			})),
+		),
+	},
 };
 const day = (d: number, minute: number, words: string) =>
 	`${d}/01/2024, 10:0${minute} - ${words}`;
@@ -776,6 +788,34 @@ test("media files are linked to their message in any language", async () => {
 			.map((m) => String(m.sent_at).slice(11, 16))
 			.sort(),
 		["15:03", "15:04", "15:05", "15:06"],
+	);
+});
+
+test("an iPhone chat with a dated text file has the ZIP's name, and the text file as an attachment", async () => {
+	const { records } = await importFresh({
+		"WhatsApp Chat - Mom.zip": makeStoredZip([
+			{ name: "notes.txt", data: "Invoice 01/05/2024 - total: 30" },
+			{
+				name: "_chat.txt",
+				data: text([
+					"[14/01/2024, 10:00:00] Mom: hello",
+					"[14/01/2024, 10:01:00] Ana: \u200e<attached: notes.txt>",
+				]),
+			},
+		]),
+	});
+	assert.deepEqual(
+		rowsOf(records, "chats").map((c) => [c.title, c.id, c.message_count]),
+		// The id is made from the people alone, so the new title keeps it.
+		[["Mom", mintChatId(deriveChatIdentityKey(["Mom", "Ana"]), ""), 2]],
+	);
+	const [notes, ...others] = rowsOf(records, "attachments");
+	assert.deepEqual(others, []);
+	assert.equal(notes?.filename, "notes.txt");
+	assert.equal(notes?.content_type, "text/plain");
+	assert.match(
+		String(records.messages?.[String(notes?.message_id)]?.content),
+		/notes\.txt/,
 	);
 });
 

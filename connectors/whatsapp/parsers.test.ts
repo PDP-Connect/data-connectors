@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import {
+	extractWhatsAppChatArtifact,
 	messageContentFingerprint,
 	type ParsedWhatsAppMessage,
 	parseWhatsAppDateTime,
@@ -21,6 +22,7 @@ import {
 	streamWhatsAppChatMessagesAsync,
 	type WhatsAppChatSummary,
 } from "./parsers.ts";
+import { makeStoredZip } from "./test-support.ts";
 
 process.env.TZ = "America/Chicago";
 
@@ -675,4 +677,54 @@ test("a date that has not come yet shows the date order", (t) => {
 	assert.equal(orderOf("01/02/2026"), null);
 	// The phone's clock was wrong: both readings are still to come.
 	assert.equal(orderOf("01/02/2028"), null);
+});
+
+for (const [chatName, title] of [
+	["_chat.txt", "Ana"],
+	["WhatsApp Chat with Ana.txt", "WhatsApp Chat with Ana"],
+	["Chat de WhatsApp con Ana.txt", "Chat de WhatsApp con Ana"],
+] as const) {
+	test(`${chatName} is the chat of a ZIP, whatever other text files look like`, () => {
+		const sent = {
+			// Another chat, exported and sent in this one.
+			"00000012-WhatsApp Chat with Ben.txt": "[1/14/24, 3:04:05 PM] Ben: hi",
+			"notes.txt": "Invoice 01/05/2024 - total: 30",
+		};
+		const artifact = extractWhatsAppChatArtifact(
+			"WhatsApp Chat - Ana.zip",
+			makeStoredZip([
+				...Object.entries(sent).map(([name, data]) => ({ data, name })),
+				{ data: "[1/14/24, 3:04:05 PM] Ana: hello", name: chatName },
+				{ data: "", name: "__MACOSX/._chat.txt" },
+			]),
+		);
+		assert.ok(artifact);
+		assert.deepEqual(
+			[...artifact.chatLines()],
+			["[1/14/24, 3:04:05 PM] Ana: hello"],
+		);
+		assert.deepEqual(
+			artifact.mediaFiles.map((file) => file.filename),
+			Object.keys(sent),
+		);
+		assert.equal(
+			scanWhatsAppChatIdentity(artifact.chatFileName, artifact.chatLines).title,
+			title,
+		);
+	});
+}
+
+test("a ZIP without a file named like a chat still imports the text that is one", () => {
+	const artifact = extractWhatsAppChatArtifact(
+		"export.zip",
+		makeStoredZip([
+			{ data: "milk\nbread", name: "list.txt" },
+			{ data: "[1/14/24, 3:04:05 PM] Ana: hello", name: "Family.txt" },
+		]),
+	);
+	assert.equal(artifact?.chatFileName, "Family.txt");
+	assert.deepEqual(
+		artifact?.mediaFiles.map((file) => file.filename),
+		["list.txt"],
+	);
 });

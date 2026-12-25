@@ -225,6 +225,11 @@ const INVISIBLE_MARKS_RE = /[\u200e\u200f]/g;
 const MERIDIEM_LETTER_RE = /[ap](?=\.?\s?m)/i;
 const NUMBER_RE = /\d+/g;
 const TXT_EXT_RE = /\.txt$/i;
+// An iPhone calls the chat `_chat.txt`. An Android phone calls it "WhatsApp Chat
+// with Ana.txt" in its own language, "Chat de WhatsApp con Ana.txt". Names that
+// start with a number are files that somebody sent.
+const IPHONE_CHAT_FILE_RE = /^_chat\.txt$/i;
+const ANDROID_CHAT_FILE_RE = /^\D*WhatsApp\b.*\.txt$/i;
 export const ZIP_EXT_RE = /\.zip$/i;
 const WHATSAPP_TITLE_PREFIX_RE = /^WhatsApp Chat - /;
 const WHATSAPP_LINE_SPLIT_RE = /\r?\n/;
@@ -723,7 +728,10 @@ export function* streamWhatsAppChatLinesFromBytes(
 }
 
 export function whatsappChatTitleFromFilename(filename: string): string {
-	return filename.replace(TXT_EXT_RE, "").replace(WHATSAPP_TITLE_PREFIX_RE, "");
+	return filename
+		.replace(TXT_EXT_RE, "")
+		.replace(ZIP_EXT_RE, "")
+		.replace(WHATSAPP_TITLE_PREFIX_RE, "");
 }
 
 export function looksLikeWhatsAppChatExport(text: string): boolean {
@@ -735,6 +743,7 @@ export type WhatsAppChatArtifactFormat =
 	| "whatsapp_chat_export_zip";
 
 export interface ExtractedWhatsAppChatArtifact {
+	/** The file whose name says which chat this is: of an iPhone ZIP, the ZIP. */
 	chatFileName: string;
 	format: WhatsAppChatArtifactFormat;
 	mediaFileCount: number;
@@ -753,17 +762,15 @@ export interface ExtractedWhatsAppChatArtifact {
 	chatLines: () => Iterable<string>;
 }
 
-function isProbablyMediaEntry(name: string): boolean {
+/** Not a folder, nor what macOS adds to a ZIP. */
+function isExportedFile({ name }: ZipEntry): boolean {
 	const clean = name.replaceAll("\\", "/");
-	if (
+	return !(
 		!clean ||
 		clean.endsWith("/") ||
 		clean.startsWith("__MACOSX/") ||
 		clean.includes("/__MACOSX/")
-	) {
-		return false;
-	}
-	return !TXT_EXT_RE.test(clean);
+	);
 }
 
 /**
@@ -785,6 +792,14 @@ export class WhatsAppZipPolicyRejection extends Error {
 	}
 }
 
+/** A ZIP with two chats. Which one was meant, only the person knows. */
+export class WhatsAppSeveralChatsError extends Error {
+	constructor() {
+		super("This ZIP holds more than one chat. Import one chat per ZIP.");
+		this.name = "WhatsAppSeveralChatsError";
+	}
+}
+
 /**
  * Builds the lazy media-attachment list from zip entries WITHOUT calling
  * `data()` on any of them. Whether a "media" entry is actually extractable
@@ -796,21 +811,32 @@ export class WhatsAppZipPolicyRejection extends Error {
 function lazyMediaFiles(
 	entries: readonly ZipEntry[],
 ): ParsedWhatsAppAttachment[] {
-	return entries
-		.filter((e) => isProbablyMediaEntry(e.name))
-		.map((entry) => ({
-			data: entry.data,
-			filename: basename(entry.name),
-		}));
+	return entries.map((entry) => ({
+		data: entry.data,
+		filename: basename(entry.name),
+	}));
 }
 
+/** The text files that can be the chat: those named as WhatsApp names one. Only
+ *  a ZIP without such a name leaves it to what is in the files. */
+function chatCandidates(files: readonly ZipEntry[]): ZipEntry[] {
+	const texts = files.filter(({ name }) => TXT_EXT_RE.test(name));
+	const named = texts.filter(({ name }) => {
+		const file = basename(name);
+		return IPHONE_CHAT_FILE_RE.test(file) || ANDROID_CHAT_FILE_RE.test(file);
+	});
+	return named.length > 0 ? named : texts;
+}
+
+/** Everything in the ZIP except the chat is a file somebody sent, a text file
+ *  too. */
 function findChatTextEntry(
+	zipFileName: string,
 	entries: readonly ZipEntry[],
-	mediaFiles: ParsedWhatsAppAttachment[],
 ): ExtractedWhatsAppChatArtifact | null {
-	const textEntries = entries.filter((entry) => TXT_EXT_RE.test(entry.name));
-	let chat: { bytes: Buffer; name: string } | null = null;
-	for (const entry of textEntries) {
+	const files = entries.filter(isExportedFile);
+	let chat: { bytes: Buffer; entry: ZipEntry } | null = null;
+	for (const entry of chatCandidates(files)) {
 		// No chat-text size gate: an entry of any size the zip safety policy
 		// admitted is decoded line by line below. An entry past that policy
 		// never reaches here -- readZipEntries* throws, converted to the
@@ -831,17 +857,15 @@ function findChatTextEntry(
 			}
 		}
 		if (!recognized) continue;
-		if (chat) {
-			throw new Error(
-				"Unsupported WhatsApp export layout: upload one chat per ZIP.",
-			);
-		}
-		chat = { bytes, name: basename(entry.name) };
+		if (chat) throw new WhatsAppSeveralChatsError();
+		chat = { bytes, entry };
 	}
 	if (!chat) return null;
-	const { bytes, name } = chat;
+	const { bytes, entry: chatEntry } = chat;
+	const name = basename(chatEntry.name);
+	const mediaFiles = lazyMediaFiles(files.filter((file) => file !== chatEntry));
 	return {
-		chatFileName: name,
+		chatFileName: IPHONE_CHAT_FILE_RE.test(name) ? basename(zipFileName) : name,
 		format: "whatsapp_chat_export_zip",
 		mediaFileCount: mediaFiles.length,
 		mediaFiles,
@@ -869,11 +893,14 @@ function extractEntriesOrNull(
 	}
 }
 
-function extractFromZip(bytes: Buffer): ExtractedWhatsAppChatArtifact | null {
+function extractFromZip(
+	fileName: string,
+	bytes: Buffer,
+): ExtractedWhatsAppChatArtifact | null {
 	const entries = extractEntriesOrNull(() =>
 		readZipEntries(bytes, whatsappZipPolicy()),
 	);
-	return entries ? findChatTextEntry(entries, lazyMediaFiles(entries)) : null;
+	return entries ? findChatTextEntry(fileName, entries) : null;
 }
 
 /**
@@ -884,13 +911,14 @@ function extractFromZip(bytes: Buffer): ExtractedWhatsAppChatArtifact | null {
  * no reason to also hold it as a Buffer.
  */
 export function extractWhatsAppChatArtifactFromFile(
+	fileName: string,
 	fd: number,
 	fileSize: number,
 ): ExtractedWhatsAppChatArtifact | null {
 	const entries = extractEntriesOrNull(() =>
 		readZipEntriesFromFile(fd, fileSize, whatsappZipPolicy()),
 	);
-	return entries ? findChatTextEntry(entries, lazyMediaFiles(entries)) : null;
+	return entries ? findChatTextEntry(fileName, entries) : null;
 }
 
 export function extractWhatsAppChatArtifact(
@@ -900,7 +928,7 @@ export function extractWhatsAppChatArtifact(
 	const bytes =
 		typeof input === "string" ? Buffer.from(input, "utf8") : Buffer.from(input);
 	if (ZIP_EXT_RE.test(filename) || hasZipLocalFileSignature(bytes)) {
-		return extractFromZip(bytes);
+		return extractFromZip(filename, bytes);
 	}
 	for (const line of streamWhatsAppChatLinesFromBytes(bytes)) {
 		if (looksLikeWhatsAppChatExport(line)) {

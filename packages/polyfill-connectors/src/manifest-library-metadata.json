@@ -989,6 +989,7 @@
 				"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
 				"media_exceeds_bounded_read_policy": "Some media files in that WhatsApp export were too large to safely import",
 				"no_exports_found": "We couldn't find any exports yet",
+				"several_chats_in_export": "That WhatsApp ZIP holds more than one chat, so we did not import it. Import one chat per ZIP",
 				"unsupported_export": "We could not read that WhatsApp export format yet"
 			}
 		}

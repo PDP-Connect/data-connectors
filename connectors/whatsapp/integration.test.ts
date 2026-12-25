@@ -773,58 +773,73 @@ test("WhatsApp keeps distinct saturated-alias transcripts separate and stable on
 	}
 });
 
-test("a zip with two chat exports is rejected, not imported first-wins", async () => {
+const importAll = (importRoot: string) =>
+	runConnectorProtocolSubprocess({
+		cwd: PACKAGE_ROOT,
+		entrypoint: WHATSAPP_ENTRYPOINT,
+		env: {
+			PDPP_BLOB_UPLOAD_TOKEN: "",
+			PDPP_RS_URL: "",
+			RS_URL: "",
+			WHATSAPP_EXPORT_DIR: importRoot,
+		},
+		start: {
+			scope: { streams: [{ name: "chats" }, { name: "messages" }] },
+			type: "START",
+		},
+	});
+
+test("a zip with two chat exports is skipped, not imported first-wins, and the files after it are imported", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-zip-layout-"));
 	try {
-		const stagedDir = join(importRoot, "artifact_123");
-		await mkdir(stagedDir, { recursive: true });
-		const zipPath = join(stagedDir, "chat export.zip");
-		const first = { name: "WhatsApp Chat - Alice.txt", data: VALID_EXPORT };
-		const run = () =>
-			runConnectorProtocolSubprocess({
-				allowFailedDone: true,
-				cwd: PACKAGE_ROOT,
-				entrypoint: WHATSAPP_ENTRYPOINT,
-				env: {
-					PDPP_BLOB_UPLOAD_TOKEN: "",
-					PDPP_RS_URL: "",
-					RS_URL: "",
-					WHATSAPP_EXPORT_DIR: importRoot,
-				},
-				start: {
-					scope: { streams: [{ name: "chats" }, { name: "messages" }] },
-					type: "START",
-				},
-			});
+		const chatOf = (name: string) => ({
+			name: `WhatsApp Chat - ${name}.txt`,
+			data: VALID_EXPORT.replaceAll("Alice", name),
+		});
 		await writeFile(
-			zipPath,
-			makeStoredZip([
-				first,
-				{
-					name: "WhatsApp Chat - Casey.txt",
-					data: VALID_EXPORT.replaceAll("Alice", "Casey"),
-				},
-			]),
+			join(importRoot, "a-bad.zip"),
+			makeStoredZip([chatOf("Casey"), chatOf("Drew")]),
 		);
-		const refused = await run();
-		assert.equal(records(refused.messages, "chats").length, 0);
-		assert.equal(records(refused.messages, "messages").length, 0);
-		const done = refused.messages.at(-1);
-		assert.ok(done?.type === "DONE" && done.status === "failed");
-		assert.match(JSON.stringify(done), /upload one chat per ZIP/i);
+		await writeFile(
+			join(importRoot, "b-good.zip"),
+			makeStoredZip([chatOf("Alice")]),
+		);
+		const { messages } = await importAll(importRoot);
+		assert.deepEqual(
+			records(messages, "chats").map((chat) => chat.title),
+			["Alice"],
+		);
+		assert.equal(records(messages, "messages").length, 2);
+		const skips = messages.filter((m) => m.type === "SKIP_RESULT");
+		assert.deepEqual(
+			skips.map((skip) => [skip.stream, skip.reason]),
+			[["chats", "several_chats_in_export"]],
+		);
+		assert.match(skips[0]?.message ?? "", /1 of 2.*one chat per ZIP/i);
+		const [chats] = detailCoverage(messages);
+		assert.deepEqual([chats?.considered, chats?.covered], [2, 1]);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
 
-		await writeFile(
-			zipPath,
-			makeStoredZip([
-				first,
-				{ name: "notes.txt", data: "These are unrelated notes." },
-			]),
+test("a file that may not be opened does not stop the files after it", {
+	skip: process.getuid?.() === 0 && "root may open every file",
+}, async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-locked-"));
+	try {
+		await writeFile(join(importRoot, "a-locked.txt"), VALID_EXPORT, {
+			mode: 0o000,
+		});
+		await writeFile(join(importRoot, "b-good.txt"), VALID_EXPORT);
+		const { messages } = await importAll(importRoot);
+		assert.equal(records(messages, "chats").length, 1);
+		assert.equal(records(messages, "messages").length, 2);
+		const skips = messages.filter((m) => m.type === "SKIP_RESULT");
+		assert.deepEqual(
+			skips.map((skip) => skip.stream),
+			["chats"],
 		);
-		const normal = await run();
-		assert.equal(records(normal.messages, "chats").length, 1);
-		assert.equal(records(normal.messages, "messages").length, 2);
-		const success = normal.messages.at(-1);
-		assert.ok(success?.type === "DONE" && success.status === "succeeded");
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}

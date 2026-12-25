@@ -63,6 +63,7 @@ import {
 	streamWhatsAppChatMessagesAsync,
 	type WhatsAppChatSummary,
 	WhatsAppMessageLimitExceededError,
+	WhatsAppSeveralChatsError,
 	WhatsAppZipPolicyRejection,
 	ZIP_EXT_RE,
 } from "./parsers.ts";
@@ -128,6 +129,9 @@ function contentTypeForFileName(fileName: string): string {
 	}
 	if (lower.endsWith(".pdf")) {
 		return "application/pdf";
+	}
+	if (lower.endsWith(".txt")) {
+		return "text/plain";
 	}
 	return "application/octet-stream";
 }
@@ -453,8 +457,18 @@ async function parseZipExportFile(
 	const closeSource = () => closeSync(fd);
 	let artifact: ReturnType<typeof extractWhatsAppChatArtifactFromFile>;
 	try {
-		artifact = extractWhatsAppChatArtifactFromFile(fd, fileSize);
+		artifact = extractWhatsAppChatArtifactFromFile(fileName, fd, fileSize);
 	} catch (err) {
+		if (err instanceof WhatsAppSeveralChatsError) {
+			closeSource();
+			await emit({
+				message: `Skipped WhatsApp export ${exportOrdinal} of ${exportTotal}: ${err.message}`,
+				reason: "several_chats_in_export",
+				stream: skipStream,
+				type: "SKIP_RESULT",
+			});
+			return { closeSource: () => undefined, source: null };
+		}
 		if (err instanceof WhatsAppZipPolicyRejection) {
 			closeSource();
 			await emit({
@@ -863,7 +877,8 @@ async function parseExportFile(
 					savedChats,
 				);
 	} catch (err) {
-		if ((err as { code?: string })?.code === "ENOENT") {
+		// The system refused to read this one file; the others may be fine.
+		if ((err as NodeJS.ErrnoException)?.syscall) {
 			return skipParseExport(
 				emit,
 				`Skipped WhatsApp export ${exportOrdinal} of ${exportTotal}: the file is empty or unreadable.`,
@@ -1629,6 +1644,7 @@ async function emitRequestedState(
 const NEEDS_ANOTHER_EXPORT: ReadonlySet<string> = new Set([
 	"date_order_unknown",
 	"media_exceeds_bounded_read_policy",
+	"several_chats_in_export",
 ]);
 
 /**
@@ -1642,16 +1658,15 @@ function namedOnChats(
 	requested: RequestedStreams,
 ): EmittedMessage {
 	if (event.type !== "SKIP_RESULT") return event;
-	const { message, reason } = event;
-	if (!requested.has("chats")) return { message, type: "PROGRESS" };
+	if (!requested.has("chats")) {
+		return { message: event.message, type: "PROGRESS" };
+	}
 	return {
-		message,
-		reason,
-		recovery_hint: NEEDS_ANOTHER_EXPORT.has(reason)
+		...event,
+		recovery_hint: NEEDS_ANOTHER_EXPORT.has(event.reason)
 			? { action: "manual_action_required", retryable: false }
 			: { action: "retry_by_runtime", retryable: true },
 		stream: "chats",
-		type: "SKIP_RESULT",
 	};
 }
 
