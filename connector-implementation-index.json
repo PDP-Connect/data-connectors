@@ -21605,7 +21605,7 @@
 					}
 				},
 				"reason_display_messages": {
-					"notion_database_columns_unproven": "The columns of one Notion database could not be read in full. The columns saved before stay, and the next sync tries again."
+					"notion_database_columns_unproven": "The columns of one Notion database could not be read in full, so the columns saved before stay and the next sync tries again."
 				},
 				"streams": [
 					{
@@ -34479,8 +34479,8 @@
 					}
 				},
 				"reason_display_messages": {
-					"ynab_budget_transaction_window_unavailable": "The transactions of one YNAB budget could not be read. The next sync tries them again.",
-					"ynab_transaction_unrepresentable": "YNAB sent a transaction this connector cannot read, also after several tries. It was not saved.",
+					"ynab_budget_transaction_window_unavailable": "The transactions of one YNAB budget could not be read, so the next sync tries them again.",
+					"ynab_transaction_unrepresentable": "YNAB sent a transaction this connector cannot read, also after several tries, so it was not saved.",
 					"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 				},
 				"streams": [

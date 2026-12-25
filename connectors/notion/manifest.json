@@ -66,7 +66,7 @@
 		}
 	},
 	"reason_display_messages": {
-		"notion_database_columns_unproven": "The columns of one Notion database could not be read in full. The columns saved before stay, and the next sync tries again."
+		"notion_database_columns_unproven": "The columns of one Notion database could not be read in full, so the columns saved before stay and the next sync tries again."
 	},
 	"streams": [
 		{
