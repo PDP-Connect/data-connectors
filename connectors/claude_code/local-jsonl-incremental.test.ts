@@ -604,7 +604,7 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 		};
 		assert.equal(
 			cursor.local_jsonl_cursor_version,
-			stream === "messages" ? 5 : 3,
+			stream === "messages" ? 5 : 4,
 			`${stream} writes its current cursor version`,
 		);
 		assert.equal(
@@ -1366,7 +1366,7 @@ test("M24: Claude mtime touch queues no transcript records while advancing its d
 		assert.equal(
 			(persistedState.sessions as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			3,
+			4,
 			"first migration commits the current session cursor",
 		);
 		assert.ok(
@@ -3258,7 +3258,26 @@ test("an automatic title stays with its own session of a file", async () => {
 			transcriptLine("other-1", "2026-07-21T00:01:00Z", { sessionId: other }),
 		].join("\n")}\n`,
 	);
-	const { records } = await run(source);
+	const { records, states } = await run(source);
 	assert.equal(sessionRow(records, SESSION_ID)?.title, "First title");
 	assert.equal(sessionRow(records, other)?.title, null);
+
+	// An older version saved the title for both. The files did not change.
+	const old = structuredClone(states) as {
+		sessions: {
+			fingerprints?: Record<string, string>;
+			local_jsonl_cursor_version: number;
+			session_aggregates: Record<string, Record<string, unknown>>;
+		};
+	};
+	old.sessions.local_jsonl_cursor_version = 3;
+	const wrong = old.sessions.session_aggregates[other];
+	assert.ok(wrong);
+	wrong.title = "First title";
+	if (old.sessions.fingerprints) old.sessions.fingerprints[other] = "older";
+	const after = await run({ ...source, state: old });
+	assert.equal(sessionRow(after.records, other)?.title, null);
+	assert.equal(recordIds(after.records, "messages").length, 0);
+	const steady = await run({ ...source, state: after.states });
+	assert.deepEqual(steady.records, []);
 });

@@ -353,14 +353,15 @@ const MESSAGES_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
 /**
  * Sessions cursor format. 2 = first format that read given names and counted
  * the messages typed while Claude works, but a given name could also reach
- * another session of the same file; 3 = first format without that fault. Older
- * sessions are built from their files once more, and only the changed ones are
- * sent.
+ * another session of the same file; 3 = the same for an automatic title; 4 =
+ * first format without that fault. Older sessions are built from their files
+ * once more, and only the changed ones are sent.
  */
-const SESSIONS_CURSOR_VERSION = 3 as const;
+const SESSIONS_CURSOR_VERSION = 4 as const;
 const SESSIONS_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
 	1,
 	2,
+	3,
 	SESSIONS_CURSOR_VERSION,
 ]);
 

@@ -173,7 +173,7 @@ export interface ClaudeSessionsCursorV1 {
 	 * 2 once given names, and messages typed while Claude works, were read;
 	 * 3 once a given name stayed with its own session.
 	 */
-	local_jsonl_cursor_version: 1 | 2 | 3;
+	local_jsonl_cursor_version: 1 | 2 | 3 | 4;
 	/** Start date the runtime applied to the sessions sent so far. */
 	read_since?: string;
 	session_aggregates: Record<string, SessionAccumulator>;
