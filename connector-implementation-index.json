@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.44",
+				"version": "0.2.45",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -446,8 +446,8 @@
 					"renderer_diagnostics_failed": "We couldn't inspect an empty orders page, so we stopped before advancing",
 					"selector_drift": "The page layout changed and we couldn't find what we needed",
 					"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
-					"unparseable_order_date": "We skipped some orders because their dates couldn't be read",
 					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+					"order_history_deferred": "Your Amazon order history is too long for one sync, so the next syncs read the rest",
 					"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 				}
 			}
@@ -1190,7 +1190,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.7",
+				"version": "0.4.8",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -12432,7 +12432,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.37",
+				"version": "0.3.38",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14102,7 +14102,7 @@
 					"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
 					"calendar_list_malformed_page": "The list of Google calendars could not be read",
 					"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+					"page_budget_deferred": "Part of your calendar history is not copied yet, and the rest will come on the next syncs"
 				}
 			}
 		},
@@ -24161,7 +24161,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.5",
+				"version": "0.7.8",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -24750,6 +24750,7 @@
 					},
 					{
 						"name": "messages",
+						"required": true,
 						"description": "All messages across visible channels. Thread structure preserved via thread_ts. Slack marks deletions with subtype='tombstone' so messages stream is effectively mutable despite the append-only semantic class.",
 						"display": {
 							"label": "Your Slack messages",
@@ -24815,6 +24816,12 @@
 								"text": {
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
+								},
+								"display_text": {
+									"type": ["string", "null"],
+									"maxLength": 4000,
+									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
+									"x_pdpp_role": "secondary"
 								},
 								"edited_ts": {
 									"type": ["string", "null"]
@@ -24891,8 +24898,13 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["text", "subtype", "metadata_event_type"],
-								"semantic_fields": ["text"]
+								"lexical_fields": [
+									"text",
+									"display_text",
+									"subtype",
+									"metadata_event_type"
+								],
+								"semantic_fields": ["text", "display_text"]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"],
@@ -25687,11 +25699,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"channel_history_never_requested": "Some channels you're in have never been collected at all, because the archive stopped before reaching them",
-					"channel_history_not_finalized": "Some channels you're in have unproven history, so their messages may be incomplete",
-					"channel_history_out_of_member_scope": "Some public channels weren't collected because you're not a member of them. Set the Slack option MEMBER_ONLY to false to collect every channel your workspace lists, including ones you've left and ones that are archived",
-					"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it",
-					"source_partition_missing": "Some previously seen Slack channels are missing from this export, so message coverage is incomplete"
+					"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it"
 				},
 				"options_schema": {
 					"type": "object",
@@ -25759,7 +25767,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.21",
+				"version": "0.1.25",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -25795,7 +25803,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection calls the Slack Web API from the owner's own signed-in app.slack.com session, the way the web client does. A live session refreshes without a prompt; the first run and an expired session need the owner to sign in through the browser handoff. Calls are paced and retried on Slack's rate-limit answers. A conversation's first read covers the lookback window; a later read starts from its own checkpoint without a default catch-up limit (SLACK_MAX_BACKFILL_DAYS=0). An owner may choose a positive max-backfill window; workspace retention limits what Slack can serve."
+						"rationale": "Collection reads Slack through the owner's own signed-in browser session, the way the Slack web client does."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -25879,7 +25887,7 @@
 						"compaction_class_note": "num_members is a point-in-time sample carried on this record; retained history is never compactable.",
 						"display": {
 							"label": "Your Slack channels",
-							"detail": "Channel name, type flags (is_im/is_mpim/is_private/is_shared/is_archived), creator, topic and purpose (with last-set time), created-at. Only conversations you are a member of."
+							"detail": "The channels and direct messages you belong to, with their names, topics and who created them."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -26173,7 +26181,7 @@
 					},
 					{
 						"name": "messages",
-						"description": "Messages in the conversations you belong to, read from the same Web API the Slack web client uses: the lookback window on a conversation's first read, then everything since its checkpoint. Thread replies are read for every thread that got a reply in that time, including replies to older parents. Thread structure preserved via thread_ts.",
+						"description": "Messages in the conversations you belong to, read from the same Web API the Slack web client uses: its full history on a conversation's first read, as far back as Slack serves it, then everything since its checkpoint. Thread replies are read for every thread that got a reply in that time, including replies to older parents. Thread structure preserved via thread_ts.",
 						"display": {
 							"label": "Your Slack messages",
 							"detail": "Channel, author, timestamp, text, thread parent, reply count + reply_user_ids (who replied), edited-at, client_msg_id (dedup), subtype (joins/leaves/bot/tombstone), pinned status, block-kit metadata."
@@ -26238,6 +26246,12 @@
 								"text": {
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
+								},
+								"display_text": {
+									"type": ["string", "null"],
+									"maxLength": 4000,
+									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
+									"x_pdpp_role": "secondary"
 								},
 								"edited_ts": {
 									"type": ["string", "null"]
@@ -26314,8 +26328,13 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["text", "subtype", "metadata_event_type"],
-								"semantic_fields": ["text"]
+								"lexical_fields": [
+									"text",
+									"display_text",
+									"subtype",
+									"metadata_event_type"
+								],
+								"semantic_fields": ["text", "display_text"]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"],
@@ -30861,7 +30880,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.23",
+				"version": "0.1.25",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31041,7 +31060,7 @@
 								},
 								"text": {
 									"type": ["string", "null"],
-									"description": "The message's body for a chat message, or its caption for media."
+									"description": "The message's body for a chat message, or its caption for media. A message with neither has the names of the contacts it shares, its event's name, its place or its title."
 								},
 								"sent_at": {
 									"type": ["string", "null"],

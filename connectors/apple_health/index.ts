@@ -115,6 +115,21 @@ const PROGRESS_INTERVAL_EVENTS = 10_000;
 const MAX_REMEMBERED_RECORD_IDS = 400_000;
 const MAX_REMEMBERED_WORKOUT_IDS = 100_000;
 
+/** Why an import read nothing, or only a part: the reasons of its notices. */
+type ImportSkipReason = Extract<
+	AppleHealthCoverageReason,
+	| "awaiting_upload"
+	| "collection_interrupted"
+	| "export_extraction_failed"
+	| "source_unreadable"
+>;
+const IMPORT_SKIP_REASON: Record<ImportSkipReason, string> = {
+	awaiting_upload: "awaiting_upload",
+	collection_interrupted: "collection_interrupted",
+	export_extraction_failed: "export_extraction_failed",
+	source_unreadable: "source_unreadable",
+};
+
 /** Every data stream, in the order the manifest declares them; each gets its own receipt. */
 const DATA_STREAMS = [...HEALTH_AREA_STREAMS, "workouts"] as const;
 const COVERAGE_STREAM = "coverage_diagnostics";
@@ -1213,14 +1228,19 @@ runConnector({
 		// stored rows of a list with a notice. No position is lost by it, since
 		// this connector saves none. The receipts get no notice of their own.
 		const skipEveryList = async (
-			reason: AppleHealthCoverageReason,
+			reason: ImportSkipReason,
 			message: string,
 		): Promise<void> => {
 			const streams = DATA_STREAMS.filter((stream) => requested.has(stream));
 			for (const stream of streams.length > 0
 				? streams
 				: DATA_STREAMS.slice(0, 1)) {
-				await emit({ type: "SKIP_RESULT", stream, reason, message });
+				await emit({
+					type: "SKIP_RESULT",
+					stream,
+					reason: IMPORT_SKIP_REASON[reason],
+					message,
+				});
 			}
 		};
 

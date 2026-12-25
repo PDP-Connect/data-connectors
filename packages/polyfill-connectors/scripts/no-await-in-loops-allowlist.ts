@@ -952,24 +952,17 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_health/index.ts",
-			line: 478,
+			line: 493,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "handleTagMatch(): Collection Profile protocol emission requiring in-order delivery (document-order Record/Workout scan)",
 		},
 		{
 			path: "connectors/apple_health/index.ts",
-			line: 1195,
+			line: 1210,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "emitReceipts(): one coverage_diagnostics receipt per requested data stream, each with that stream's own outcome, emitted in order after the records they account for, on every exit path",
-		},
-		{
-			path: "connectors/apple_health/index.ts",
-			line: 1223,
-			column: 5,
-			category: "ordered_protocol_emission",
-			note: "skipEveryList(): one notice for each requested list, in manifest order.",
 		},
 		{
 			path: "connectors/apple_health/uploads.ts",

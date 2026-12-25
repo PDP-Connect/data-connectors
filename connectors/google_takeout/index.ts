@@ -872,11 +872,10 @@ async function emitPhotos(
 		}
 	}
 	// After the new records, so that a run cut short leaves one too many, not none.
-	await Promise.all(
-		formerRecords.map(({ event_time, id }) =>
-			emitRecord(stream, { deleted: true, event_time, id }),
-		),
+	const removals = formerRecords.map(({ event_time, id }) =>
+		emitRecord(stream, { deleted: true, event_time, id }),
 	);
+	await Promise.all(removals);
 
 	if (missingTimeCount > 0) {
 		await emit({
