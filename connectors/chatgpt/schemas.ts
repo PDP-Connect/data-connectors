@@ -326,6 +326,7 @@ const perConversation = z
 export const usageSummarySchema = z
 	.object({
 		id: z.literal("usage_summary"),
+		title: z.string().min(1).max(200),
 		timezone: z
 			.string()
 			.regex(/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/)

@@ -13,7 +13,6 @@ const CONNECTORS = ["chatgpt", "claude_code"];
 const NO_ACTIVITY_TIME = {
   "chatgpt/account_plan": "Plan lifecycle is not a discrete recorded conversation activity.",
   "chatgpt/account_profile": "Account creation dates describe the profile, not an action represented by this row.",
-  "chatgpt/usage_summary": "First and last activity summarize many activities, not this row's creation action.",
   "claude_code/skills": "An inventory of skill definitions does not date skill use.",
   "claude_code/memory_notes": "Note-file inventory does not date an action within a session.",
   "claude_code/slash_commands": "Command definitions do not date command invocation.",
