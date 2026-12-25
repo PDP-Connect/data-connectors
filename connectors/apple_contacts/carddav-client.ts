@@ -64,7 +64,6 @@ export interface SyncCollectionResult {
 	resources: VCardResource[];
 	supportsSyncCollection: boolean;
 	syncToken?: string;
-	truncated: boolean;
 }
 
 const MAX_REDIRECT_HOPS = 5;
@@ -439,6 +438,10 @@ export async function listAddressBooks(args: {
 			`carddav_list_addressbooks_failed: status=${String(res.status)}`,
 		);
 	}
+	// A web page with status 200 is not a list without address books.
+	if (!/<(?:[A-Za-z_][\w.-]*:)?multistatus[\s>/]/.test(res.text)) {
+		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+	}
 	const books: AddressBookInfo[] = [];
 	for (const block of extractAllHrefBlocks(res.text)) {
 		const resourcetype = extractTag(block, "resourcetype") ?? "";
@@ -527,6 +530,58 @@ const MULTIGET_BODY = (
 ${hrefs.map((href) => `  <D:href>${xmlEscapeText(hrefPathOnly(href))}</D:href>`).join("\n")}
 </C:addressbook-multiget>`;
 
+type SyncCollectionArgs = Parameters<typeof syncCollectionPage>[0];
+
+/**
+ * Read all pages of a sync-collection. A server may stop early: it then names
+ * the collection itself with status 507 and gives a token to go on from (RFC
+ * 6578 §3.6).
+ */
+export async function syncCollectionReport(
+	args: SyncCollectionArgs,
+): Promise<SyncCollectionResult> {
+	let { nextToken, ...all } = await syncCollectionPage(args);
+	const asked = new Set([args.priorSyncToken]);
+	while (nextToken !== undefined) {
+		const page = asked.has(nextToken)
+			? null
+			: await syncCollectionPage({ ...args, priorSyncToken: nextToken });
+		if (!page?.supportsSyncCollection || page.syncToken === "") {
+			throw new Error("carddav_sync_collection_failed: status=507");
+		}
+		asked.add(nextToken);
+		// A contact can change between two pages. The later page is right.
+		const updated = new Set([
+			...page.resources.map(({ href }) => href),
+			...page.deletedHrefs,
+			...page.hrefsMissingBodies,
+		]);
+		const isLatest = (href: string): boolean => !updated.has(href);
+		const gaps = [...all.gaps, ...page.gaps];
+		all = {
+			resources: [
+				...all.resources.filter(({ href }) => isLatest(href)),
+				...page.resources,
+			],
+			deletedHrefs: [
+				...all.deletedHrefs.filter(isLatest),
+				...page.deletedHrefs,
+			],
+			hrefsMissingBodies: [
+				...all.hrefsMissingBodies.filter(isLatest),
+				...page.hrefsMissingBodies,
+			],
+			gaps,
+			supportsSyncCollection: true,
+			...(gaps.length === 0 && page.syncToken
+				? { syncToken: page.syncToken }
+				: {}),
+		};
+		nextToken = page.nextToken;
+	}
+	return all;
+}
+
 /**
  * Attempt RFC 6578 `sync-collection` REPORT. `priorSyncToken` empty string
  * means "initial sync" per RFC 6578 §3.2. Returns
@@ -534,13 +589,13 @@ ${hrefs.map((href) => `  <D:href>${xmlEscapeText(hrefPathOnly(href))}</D:href>`)
  * server responds 405/501/415 or omits a `sync-token` in the multistatus —
  * the caller falls back to a full `addressbook-query` snapshot.
  */
-export async function syncCollectionReport(args: {
+async function syncCollectionPage(args: {
 	authHeader: string;
 	bookUrl: string;
 	fetchImpl: DiscoveryFetch;
 	priorSyncToken: string;
 	trustedOrigins: string[];
-}): Promise<SyncCollectionResult> {
+}): Promise<SyncCollectionResult & { nextToken?: string }> {
 	const { authHeader, bookUrl, fetchImpl, priorSyncToken, trustedOrigins } =
 		args;
 	const res = await davRequestRaw(
@@ -560,7 +615,6 @@ export async function syncCollectionReport(args: {
 			hrefsMissingBodies: [],
 			gaps: [],
 			supportsSyncCollection: false,
-			truncated: false,
 		};
 	}
 	const failed = res.status < 200 || res.status >= 300;
@@ -577,7 +631,6 @@ export async function syncCollectionReport(args: {
 			hrefsMissingBodies: [],
 			gaps: [],
 			supportsSyncCollection: priorSyncToken !== "",
-			truncated: false,
 			...(priorSyncToken ? { syncToken: "" } : {}),
 		};
 	}
@@ -591,6 +644,7 @@ export async function syncCollectionReport(args: {
 	const deletedHrefs: string[] = [];
 	const hrefsMissingBodies: string[] = [];
 	const gaps: ContactGap[] = [];
+	let hasMore = false;
 	// Streamed: each member is processed as its block completes, so an
 	// enumeration larger than the old whole-body cap still delivers every
 	// readable contact.
@@ -617,6 +671,10 @@ export async function syncCollectionReport(args: {
 			return;
 		}
 		const { status, vcardText, etag } = contactResponseOf(block);
+		if (status === 507 && isSameCollection(absoluteHref, res.finalUrl)) {
+			hasMore = true;
+			return;
+		}
 		if (status === 404) {
 			deletedHrefs.push(absoluteHref);
 			return;
@@ -657,7 +715,6 @@ export async function syncCollectionReport(args: {
 			hrefsMissingBodies: [],
 			gaps: [],
 			supportsSyncCollection: false,
-			truncated: false,
 		};
 	}
 	return {
@@ -669,7 +726,7 @@ export async function syncCollectionReport(args: {
 		// With a gap outstanding the replacement token would mark the
 		// unread contact done; withholding it keeps the prior checkpoint.
 		...(gaps.length === 0 ? { syncToken: newSyncToken } : {}),
-		truncated: false,
+		...(hasMore ? { nextToken: newSyncToken } : {}),
 	};
 }
 

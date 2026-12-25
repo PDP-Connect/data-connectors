@@ -159,6 +159,7 @@ for (const prior of [undefined, "stale-token"]) {
 							fingerprints: {},
 							sync_token: prior,
 							initial_sync_completed: true,
+							forgets_deleted: true,
 						},
 					},
 				}

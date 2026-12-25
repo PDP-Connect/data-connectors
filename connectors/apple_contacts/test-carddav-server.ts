@@ -40,6 +40,8 @@ export interface FakeServerOptions {
 	 * mistaken for an empty INVENTORY.
 	 */
 	enforceRfc6578IncrementalSemantics?: boolean;
+	/** Answers the request for the list of address books with this body. */
+	bookListBody?: () => string | undefined;
 	/** Leaves a contact out of every list, while it can still be fetched by its
 	 *  address: a list that is missing something. */
 	omitFromListing?: (href: string) => boolean;
@@ -47,6 +49,10 @@ export interface FakeServerOptions {
 	/** Answers a sync-collection REPORT that carries a token with the
 	 *  `valid-sync-token` error (RFC 6578 §3.2). */
 	rejectSyncToken?: () => boolean;
+	/** The most members one sync-collection answer holds. When there are more,
+	 *  the answer names the collection with status 507 and gives a token to go
+	 *  on from (RFC 6578 §3.6). */
+	syncPageSize?: number;
 	/** When true, `addressbook-multiget` answers 404 for every requested href.
 	 *  Models a member the server enumerated but whose body it will not hand
 	 *  over, so the client must report considered-but-not-covered rather than a
@@ -172,9 +178,11 @@ export async function startFakeCardDavServer(
 		syncReportRedirectsToUnsafeOrigin = false,
 		syncCollectionOmitsAddressData = false,
 		multigetReturnsNoBodies = false,
+		bookListBody,
 		omitFromListing,
 		omitMultigetBody,
 		rejectSyncToken,
+		syncPageSize = Number.POSITIVE_INFINITY,
 	} = options;
 	const contacts = new Map<string, FakeContact>();
 	const deletedHrefs = new Set<string>();
@@ -230,7 +238,7 @@ export async function startFakeCardDavServer(
 	};
 
 	const respondAddressbookList = (res: ServerResponse): void => {
-		const responseBody = multistatus(
+		const responseBody = bookListBody?.() ?? multistatus(
 			`<D:response><D:href>${BOOK_PATH}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/><C:addressbook/></D:resourcetype><D:displayname>Contacts</D:displayname><CS:getctag>"ctag-${String(changeCounter)}"</CS:getctag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`,
 		);
 		res.writeHead(207, { "Content-Type": "application/xml" });
@@ -240,8 +248,9 @@ export async function startFakeCardDavServer(
 	const listedContacts = (): FakeContact[] =>
 		[...contacts.values()].filter((c) => !omitFromListing?.(c.href));
 
-	const contactResponseBlocks = (): string =>
+	const contactResponseBlocks = (from = 0, to?: number): string =>
 		listedContacts()
+			.slice(from, to)
 			.map(
 				(c) =>
 					`<D:response><D:href>${c.href}</D:href><D:propstat><D:prop><D:getetag>"${c.uid}-${String(changeCounter)}"</D:getetag><C:address-data>${xmlEscape(c.vcard)}</C:address-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`,
@@ -323,6 +332,17 @@ export async function startFakeCardDavServer(
 			);
 			return;
 		}
+		const from = Number(/^page-(\d+)$/.exec(requestedSyncToken)?.[1] ?? 0);
+		const to = from + syncPageSize;
+		if (to < listedContacts().length) {
+			res.writeHead(207, { "Content-Type": "application/xml" });
+			res.end(
+				multistatus(
+					`<D:response><D:href>${BOOK_PATH}</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status><D:error><D:number-of-matches-within-limits/></D:error></D:response>${contactResponseBlocks(from, to)}<D:sync-token>page-${String(to)}</D:sync-token>`,
+				),
+			);
+			return;
+		}
 		const newToken = `sync-token-${String(changeCounter)}`;
 		const deleted = [...deletedHrefs]
 			.map(
@@ -334,10 +354,12 @@ export async function startFakeCardDavServer(
 		// that token. Nothing has changed in this fixture, so the change feed is
 		// empty — while the collection itself still holds every contact.
 		const quiet =
-			enforceRfc6578IncrementalSemantics && requestedSyncToken.length > 0;
+			enforceRfc6578IncrementalSemantics &&
+			requestedSyncToken.length > 0 &&
+			from === 0;
 		const populatedMembers = syncCollectionOmitsAddressData
 			? etagOnlyResponseBlocks()
-			: contactResponseBlocks();
+			: contactResponseBlocks(from);
 		const members = quiet ? "" : populatedMembers;
 		// iCloud reports the collection's own href (without a trailing slash)
 		// beside its members. A client must not mistake it for a contact.

@@ -1459,15 +1459,22 @@ async function startSyncedBook(
 				vcard: buildVCard({ uid, fn: uid, ...fields }),
 			});
 		},
+		putRaw(uid: string, vcard: string) {
+			server.contacts.set(uid, { uid, href: `${CARD}${uid}.vcf`, vcard });
+		},
 		remove(uid: string) {
 			server.contacts.delete(uid);
 		},
-		async sync(collectionMode?: "full_refresh") {
+		async sync(
+			collectionMode?: "full_refresh",
+			streams = startMessage().scope.streams.map(({ name }) => name),
+		) {
 			const { messages } = await runConnectorProtocolSubprocess({
 				cwd: CWD,
 				entrypoint: ENTRYPOINT,
 				start: {
 					...startMessage(state),
+					scope: { streams: streams.map((name) => ({ name })) },
 					...(collectionMode ? { collection_mode: collectionMode } : {}),
 				},
 				env: {
@@ -1478,8 +1485,24 @@ async function startSyncedBook(
 			});
 			const sent: string[] = [];
 			const deleted: string[] = [];
+			const positions: string[] = [];
+			const coverage: Record<string, string> = {};
+			// As DataConnect saves: a skip that does not say how it goes on drops
+			// the position of its stream.
+			const dropped = new Set(
+				messages.map((message) =>
+					message.type === "SKIP_RESULT" && !message.continuation
+						? message.stream
+						: undefined,
+				),
+			);
 			for (const message of messages) {
-				if (message.type === "STATE") state[message.stream] = message.cursor;
+				if (message.type === "STATE") positions.push(message.stream);
+				if (message.type === "STATE" && !dropped.has(message.stream))
+					state[message.stream] = message.cursor;
+				if (message.type === "DETAIL_COVERAGE")
+					coverage[message.stream] =
+						`${String(message.covered)} of ${String(message.considered)}`;
 				if (message.type !== "RECORD" || message.stream === "address_books")
 					continue;
 				const name = String(message.key).split(/::(?:group::)?/)[1] ?? "";
@@ -1490,9 +1513,12 @@ async function startSyncedBook(
 			const done = messages.findLast((m) => m.type === "DONE");
 			assert.ok(done?.type === "DONE");
 			return {
+				coverage,
 				deleted: deleted.sort(),
+				positions: [...new Set(positions)].sort(),
 				sent: sent.sort(),
 				status: done.status,
+				told: messages.flatMap((m) => (m.type === "PROGRESS" ? m.message : [])),
 			};
 		},
 	};
@@ -1652,6 +1678,151 @@ test("a sync token that the server rejects is replaced by a full read", async ()
 		assert.equal(run.status, "succeeded");
 		assert.deepEqual(run.sent, ["contacts/carol.vcf"]);
 		assert.deepEqual(run.deleted, ["contacts/bob.vcf"]);
+	} finally {
+		await book.close();
+	}
+});
+
+for (const [name, options] of [
+	["a change feed", {}],
+	["full lists only", { disableSyncCollection: true }],
+] as const) {
+	test(`one unreadable contact does not send the others again or lose a restored one, on a server with ${name}`, async () => {
+		const book = await startSyncedBook(options);
+		try {
+			book.put("alice");
+			book.put("bob");
+			book.putRaw("broken", "not a vCard");
+			const first = await book.sync();
+			assert.deepEqual(first.sent, ["contacts/alice.vcf", "contacts/bob.vcf"]);
+			assert.equal(first.coverage.contacts, "2 of 3");
+			assert.ok(
+				first.told.includes("Some contacts could not be read and were skipped"),
+			);
+			assert.deepEqual((await book.sync()).sent, [], "nothing is sent again");
+
+			book.remove("bob");
+			assert.deepEqual((await book.sync()).deleted, ["contacts/bob.vcf"]);
+			book.put("bob");
+			assert.deepEqual((await book.sync()).sent, ["contacts/bob.vcf"]);
+
+			book.put("broken");
+			assert.deepEqual(
+				(await book.sync()).sent,
+				["contacts/broken.vcf"],
+				"it arrives as soon as it can be read",
+			);
+		} finally {
+			await book.close();
+		}
+	});
+}
+
+test("a group that cannot be saved does not hold back the position of the others", async () => {
+	const book = await startSyncedBook();
+	try {
+		book.put("alice");
+		book.put("club", { groupMemberUids: ["alice"] });
+		book.put("nameless", { fn: "", groupMemberUids: ["alice"] });
+		const first = await book.sync();
+		assert.equal(first.coverage.contact_groups, "1 of 2");
+		assert.ok(first.told.includes("Some contact groups could not be saved"));
+		book.remove("club");
+		assert.deepEqual((await book.sync()).deleted, ["contact_groups/uid:club"]);
+	} finally {
+		await book.close();
+	}
+});
+
+test("a server that answers in pages is read to the end", async () => {
+	const book = await startSyncedBook({ syncPageSize: 2 });
+	try {
+		const all = ["a", "b", "c", "d", "e"];
+		for (const uid of all) book.put(uid);
+		const first = await book.sync();
+		assert.deepEqual(
+			first.sent,
+			all.map((uid) => `contacts/${uid}.vcf`),
+		);
+		assert.equal(first.coverage.contacts, "5 of 5");
+		assert.deepEqual((await book.sync("full_refresh")).sent, []);
+	} finally {
+		await book.close();
+	}
+});
+
+test("a list of address books that is empty or a web page is not an empty copy", async () => {
+	let body: string | undefined;
+	const book = await startSyncedBook({ bookListBody: () => body });
+	try {
+		book.put("alice");
+		await book.sync();
+		const saved = structuredClone(book.state);
+
+		body = `<D:multistatus xmlns:D="DAV:"></D:multistatus>`;
+		const empty = await book.sync();
+		assert.deepEqual(empty.coverage, {}, "nothing is called complete");
+		assert.deepEqual(empty.positions, []);
+		assert.ok(empty.told.some((text) => /listed no address book/.test(text)));
+
+		body = "<html><body>Back soon</body></html>";
+		await assert.rejects(
+			book.sync(),
+			/carddav_invalid_addressbook_multistatus/,
+			"the sync says that it failed",
+		);
+		assert.deepEqual(book.state, saved);
+
+		body = undefined;
+		assert.deepEqual((await book.sync()).sent, []);
+	} finally {
+		await book.close();
+	}
+});
+
+test("an account that never had an address book is copied as empty", async () => {
+	const book = await startSyncedBook({
+		bookListBody: () => `<D:multistatus xmlns:D="DAV:"></D:multistatus>`,
+	});
+	try {
+		const run = await book.sync();
+		assert.equal(run.status, "succeeded");
+		assert.equal(run.coverage.address_books, "0 of 0");
+	} finally {
+		await book.close();
+	}
+});
+
+test("a sync of groups alone saves no position for contacts", async () => {
+	const book = await startSyncedBook();
+	try {
+		book.put("alice", { categories: ["Family"] });
+		const run = await book.sync(undefined, ["contact_groups"]);
+		assert.deepEqual(run.sent, ["contact_groups/Family"]);
+		assert.deepEqual(run.positions, ["contact_groups"]);
+		assert.deepEqual((await book.sync()).sent, [
+			"contact_groups/Family",
+			"contacts/alice.vcf",
+		]);
+	} finally {
+		await book.close();
+	}
+});
+
+test("a contact deleted under an earlier version returns when it is restored", async () => {
+	const book = await startSyncedBook();
+	try {
+		book.put("alice");
+		book.put("bob");
+		await book.sync();
+		// The earlier version kept bob, who was deleted, as "already sent".
+		for (const saved of Object.values(book.state.contacts as object))
+			delete saved.forgets_deleted;
+		assert.deepEqual((await book.sync()).sent, [
+			"contacts/alice.vcf",
+			"contacts/bob.vcf",
+		]);
+		assert.deepEqual((await book.sync()).sent, [], "only once");
 	} finally {
 		await book.close();
 	}

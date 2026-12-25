@@ -707,9 +707,9 @@ export async function collectAddressBook(
 	contactsBoundaryEstablished: boolean;
 	contactsConsidered: number;
 	contactsCovered: number;
-	/** Contacts this run enumerated but could not read, named so the caller
-	 *  can report each as a durable, retryable gap. The checkpoint already
-	 *  stayed behind them (see safeSyncToken / initialSyncCompleted). */
+	/** Contacts this run enumerated but could not read. The checkpoint already
+	 *  stayed behind them (see safeSyncToken / initialSyncCompleted), so the
+	 *  next sync tries them again. */
 	contactGaps: ContactGap[];
 	covered: boolean;
 	groupAnchor: GroupAnchor;
@@ -736,19 +736,24 @@ export async function collectAddressBook(
 		state.contacts as Record<
 			string,
 			{
+				forgets_deleted?: boolean;
 				initial_sync_completed?: boolean;
 				sync_token?: string;
 				fingerprints?: Record<string, string>;
 			}
 		>
 	)?.[bookKey];
+	// Earlier versions kept a deleted contact in the position as "already
+	// sent", so it did not return when it was restored. The position does not
+	// say which ones: read the book once in full and send every contact.
+	const sendsAll = priorSync !== undefined && !priorSync.forgets_deleted;
 
 	// See `resolveResumableSyncToken`: a full_refresh run withholds the stored
 	// token so this book re-establishes its enumeration boundary.
 	const priorSyncToken = await resolveResumableSyncToken(
 		collectionMode,
 		priorSync?.sync_token,
-		priorSync?.initial_sync_completed === true,
+		priorSync?.initial_sync_completed === true && !sendsAll,
 		progress,
 	);
 
@@ -852,7 +857,7 @@ export async function collectAddressBook(
 		if (
 			!isGroup &&
 			requested.has("contacts") &&
-			entityCursor.shouldEmit(record)
+			(entityCursor.shouldEmit(record) || sendsAll)
 		) {
 			await emitRecord("contacts", record);
 		}
@@ -1020,6 +1025,7 @@ export async function collectAddressBook(
 		(newState.contacts as Record<
 			string,
 			{
+				forgets_deleted?: boolean;
 				initial_sync_completed?: boolean;
 				sync_token?: string;
 				fingerprints?: Record<string, string>;
@@ -1036,11 +1042,18 @@ export async function collectAddressBook(
 				([id]) => !deletedIds.has(id),
 			),
 		),
+		forgets_deleted: true,
 		initial_sync_completed: initialSyncCompleted,
 		...(supportsSync && safeSyncToken ? { sync_token: safeSyncToken } : {}),
 	};
 	newState.contacts = contactsState;
-	await emit({ type: "STATE", stream: "contacts", cursor: newState.contacts });
+	if (requested.has("contacts")) {
+		await emit({
+			type: "STATE",
+			stream: "contacts",
+			cursor: newState.contacts,
+		});
+	}
 
 	// `contactsConsidered` counts every resource the server actually
 	// enumerated (resourcesEnumerated), NOT the successfully-parsed subset —
@@ -1204,9 +1217,26 @@ if (isMainModule(import.meta.url)) {
 				fingerprints: priorBookState.fingerprints,
 			});
 
+			if (
+				books.length === 0 &&
+				Object.keys({
+					...priorBookState.fingerprints,
+					...(state.contacts as Record<string, unknown> | undefined),
+				}).length > 0
+			) {
+				// There were address books before. An empty list does not prove that
+				// they are gone, so it is not reported as a complete, empty copy.
+				await progress(
+					"Your contacts service listed no address book this time. The contacts you have stay as they are.",
+					{ stream: "address_books" },
+				);
+				return;
+			}
+
 			let considered = 0;
 			let covered = 0;
 			let groupsConsidered = 0;
+			let groupsMissing = 0;
 			let groupsBoundaryEstablished = true;
 			let contactsConsidered = 0;
 			let contactsCovered = 0;
@@ -1242,36 +1272,26 @@ if (isMainModule(import.meta.url)) {
 				if (bookCovered) {
 					covered += 1;
 				}
-				// Every contact that could not be read is named as a
-				// retryable gap; the book's checkpoint stayed behind it, so
-				// the next sync tries it again instead of marking it done.
+				// Not a SKIP_RESULT: for one, DataConnect drops the position of the
+				// whole stream, and a contact can stay unreadable for ever. The
+				// book's own checkpoint already stayed behind it, and the progress
+				// and the coverage below tell how many there are.
 				for (const gap of contactGaps) {
-					await emit({
-						type: "SKIP_RESULT",
-						stream: "contacts",
-						reason: "contact_unreadable",
-						message:
-							"One contact could not be read and will be tried again on the next sync.",
-						diagnostics: { href: gap.href, gap_reason: gap.reason },
-						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					connectorDiagnostic("apple_contacts", "contact_unreadable", {
+						gap_reason: gap.reason,
 					});
 				}
 				// The completeness anchor for this book's groups. `short` is the
 				// case the connector was previously blind to: the server enumerated
-				// group vCards that never became records. It is reported as a
-				// SKIP_RESULT here, where the full `emit` is in scope.
+				// group vCards that never became records. For the same reason this
+				// is no SKIP_RESULT.
 				const groupVerdict = groupAnchorVerdict(groupAnchor);
 				if (groupVerdict.status === "short") {
-					await emit({
-						type: "SKIP_RESULT",
+					groupsMissing += groupVerdict.missing;
+					await progress("Some contact groups could not be saved", {
 						stream: "contact_groups",
-						reason: "group_inventory_short",
-						message: "The address book holds groups this run did not record",
-						diagnostics: {
-							considered: groupVerdict.considered,
-							covered: groupVerdict.covered,
-							missing: groupVerdict.missing,
-						},
+						count: groupVerdict.covered,
+						total: groupVerdict.considered,
 					});
 				}
 				// deriveGroups has no drop/filter path: every derived group is
@@ -1348,9 +1368,13 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			if (requested.has("contact_groups") && groupsBoundaryEstablished) {
-				await emit(
-					buildFullScanCoverageMessage("contact_groups", groupsConsidered),
-				);
+				await emit({
+					...buildFullScanCoverageMessage(
+						"contact_groups",
+						groupsConsidered + groupsMissing,
+					),
+					covered: groupsConsidered,
+				});
 			}
 
 			if (requested.has("address_books")) {
