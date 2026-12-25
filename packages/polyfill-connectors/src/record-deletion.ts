@@ -8,20 +8,26 @@
  * short, renamed, empty, cut off, or from another account. So a connector does
  * not subtract lists and has no call that deletes an id. It hands over what it
  * read, and this module decides, sends the deletions and says what it held.
+ * An id goes only after seven days and three saved runs without it, unless the
+ * source itself says that the record is gone.
  *
  *     runConnector({ isTombstone: isRecordDeletion, ... })
  *
  *     const deletions = openDeletions({ ...ctx, validateRecord });
- *     await deletions.emitRecord("likes", record);     // or noteUnchanged()
+ *     await deletions.emitRecord("likes", record);     // every listed row
  *     const { position, held } = await deletions.settleList(
  *       "likes", savedPosition, { owner, listed, unreadable, mayOmit, end });
  *
  * `isRecordDeletion` is true only for rows made here, so a row that a
  * connector marks itself is never sent as a deletion.
  *
- * Send the records of a stream first, then its deletions, then its STATE.
+ * Send the records of a stream first, then its deletions, then its STATE. Send
+ * every listed row in every run, also an unchanged one. A run can stop after a
+ * deletion and before its STATE. If the item is then added again, a connector
+ * that skips it as unchanged never brings the record back.
  */
 
+import { resourceSet } from "@pdpp/connector-protocol";
 import type {
 	CollectContext,
 	RecordData,
@@ -29,11 +35,9 @@ import type {
 } from "./connector-runtime.ts";
 import type { ListEnd } from "./list-end.ts";
 
-/** More missing ids than this, and more than half, is a sudden drop. */
-const SUDDEN_DROP = 5;
-
-/** How long a doubtful id must stay away before it is deleted. */
+/** How long, and in how many saved runs, an id must be missing before it goes. */
 const WAIT_MS = 7 * 86_400_000;
+const MISSED_RUNS = 3;
 
 /**
  * What each proof of a list's end is worth for a deletion. A read that joined
@@ -62,24 +66,12 @@ export interface ListRead {
 	confirmGone?: (
 		ids: readonly string[],
 	) => ReadonlySet<string> | Promise<ReadonlySet<string>>;
-	/** For a list read in parts, such as days: whether this read shows the id. */
-	covers?: (id: string) => boolean;
+	/** How the list ended. Only a proven end can show that an id is missing. */
+	end: ListEnd;
 	/**
-	 * How the list ended. `one_answer` is a list that is never paged and has no
-	 * total: there is no end to prove, and it can still be cut short. So every
-	 * id that it lacks is doubtful.
-	 */
-	end: ListEnd | "one_answer";
-	/**
-	 * Fields that the runtime needs to place an id in the requested dates, so
-	 * the consent time field. Without them, a request with dates deletes nothing.
-	 * One with an end date never does.
-	 */
-	fieldsOf?: (id: string) => RecordData;
-	/**
-	 * The ids of all rows the source listed. Pass each of them to `emitRecord`
-	 * or `noteUnchanged` too: one that was in neither was lost on the way, and
-	 * then nothing is deleted.
+	 * The ids of all rows the source listed. Pass each row to `emitRecord` too:
+	 * one that was not handed over was lost on the way, and then nothing is
+	 * deleted.
 	 */
 	listed: ReadonlySet<string>;
 	/**
@@ -104,17 +96,20 @@ export type HeldReason =
 	/** `confirmGone` did not say that they are gone. */
 	| "not_confirmed"
 	| "not_read_whole"
+	/** The request has dates or ids, so a listed row can be outside it. */
+	| "request_is_limited"
 	/** Or a row was listed and is not stored. */
 	| "rows_unreadable"
 	/** The phone, or a connector without `isTombstone: isRecordDeletion`. */
 	| "runtime_takes_no_deletions"
 	| "source_may_omit"
-	/** Doubtful, and not away for seven days yet. */
+	/** Not missing for seven days and three saved runs yet. */
 	| "waiting";
 
 export interface ListOutcome {
 	deleted: readonly string[];
 	held: HeldReason | null;
+	/** How many saved ids this read did not show and were kept. */
 	heldCount: number;
 	/** To save in the stream's STATE. It has one list per owner. */
 	position: SavedLists;
@@ -123,8 +118,8 @@ export interface ListOutcome {
 interface SavedList {
 	/** The ids of this list that are stored. */
 	ids: string[];
-	/** Those of them that are doubtful, and when they were first missed. */
-	missed?: Record<string, string>;
+	/** Those of them that are missing, and the first runs that missed them. */
+	missed?: Record<string, readonly string[]>;
 }
 
 export type SavedLists = Record<string, SavedList>;
@@ -148,8 +143,6 @@ export interface Deletions {
 		record: RecordData & { id: string },
 		mark: SourceMark,
 	): Promise<boolean>;
-	/** Remembers an id that was read again and not sent, being unchanged. */
-	noteUnchanged(stream: string, id: string): void;
 	/**
 	 * Deletes `old`, now stored under `newId`. Call it after the new record: if
 	 * that one is not stored, because it was rejected or is outside the request,
@@ -182,7 +175,7 @@ export function isRecordDeletion(_stream: string, data: RecordData): boolean {
 	return true;
 }
 
-type Fate = "stored" | "deleted" | "outside_request";
+type Fate = "stored" | "deleted";
 
 export function openDeletions(
 	ctx: Pick<
@@ -192,7 +185,7 @@ export function openDeletions(
 		validateRecord: ValidateRecord;
 	},
 ): Deletions {
-	/** What this run did with a row. One that it could not store has none. */
+	/** What this run did with a row. One that it did not store has none. */
 	const fates = new Map<string, Map<string, Fate>>();
 	const fate = (stream: string, id: string): Fate | undefined =>
 		fates.get(stream)?.get(id);
@@ -229,13 +222,11 @@ export function openDeletions(
 			const id = String(data.id);
 			if (!ctx.validateRecord(stream, data).ok) rejected.add(stream);
 			else if (isSelected(stream, data)) setFate(stream, id, "stored");
-			else setFate(stream, id, "outside_request");
 		},
 		markedBySource: async (stream, record, { field, row, value }) =>
 			Object.hasOwn(row, field) &&
 			row[field] === value &&
 			(await send(stream, record)),
-		noteUnchanged: (stream, id) => setFate(stream, id, "stored"),
 		replaced: async (stream, old, newId, storedBefore) =>
 			old.id !== newId &&
 			// A record that was read in this run exists, whatever replaced it.
@@ -265,37 +256,31 @@ export function openDeletions(
 					([id]) => known.has(id) && !isSeen(id),
 				),
 			);
-			// The runtime takes a deletion only inside the request. So an id outside
-			// it was not asked for, and that it is missing says nothing. With an end
-			// date, asking the runtime about a later record already makes it withhold
-			// every position of the run, so nothing is judged then.
-			const hasEndDate =
-				ctx.requested.get(stream)?.time_range?.until !== undefined;
-			const missing = [...known].filter(
-				(id) =>
-					!hasEndDate &&
-					!isSeen(id) &&
-					(read.covers?.(id) ?? true) &&
-					isSelected(stream, { ...read.fieldsOf?.(id), id }),
-			);
-			const present = [...known].filter(isSeen).length;
+			const missing = [...known].filter((id) => !isSeen(id));
 			const stored = [...read.listed].filter((id) => isStored(stream, id));
 			// A missing record can be one of these under a new id.
 			const isRowLost =
 				rejected.has(stream) ||
 				[...read.listed].some((id) => fate(stream, id) === undefined);
 
+			// A listed row outside the request is not stored. It can be a missing
+			// record under a new id, such as one that has another date now.
+			const scope = ctx.requested.get(stream);
+			const isLimited =
+				scope?.time_range !== undefined || resourceSet(scope) !== null;
+
 			let gone: readonly string[] = [];
 			let held: HeldReason | null = null;
 			if (missing.length > 0) {
-				held = doubtAbout(read) ?? (isRowLost ? "rows_unreadable" : null);
+				held = isLimited ? "request_is_limited" : doubtAbout(read);
+				if (isRowLost) held ??= "rows_unreadable";
 				if (held === null) {
 					const [witness] = stored;
 					const lookUp = witness === undefined ? undefined : read.confirmGone;
 					gone =
 						lookUp && witness !== undefined
 							? await confirm(lookUp, missing, witness, missed)
-							: settle(read, missing, present, missed, ctx.emittedAt);
+							: settle(missing, missed, ctx.emittedAt);
 					if (gone.length < missing.length) {
 						held = lookUp ? "not_confirmed" : "waiting";
 					}
@@ -313,7 +298,7 @@ export function openDeletions(
 			let left = 0;
 			for (const id of gone) {
 				if (!elsewhere.has(id)) {
-					if (!(await send(stream, { ...read.fieldsOf?.(id), id }))) {
+					if (!(await send(stream, { id }))) {
 						held = "runtime_takes_no_deletions";
 						continue;
 					}
@@ -325,7 +310,7 @@ export function openDeletions(
 			}
 			lists[read.owner] = {
 				// Only stored ids. A listed row that was rejected, or is outside the
-				// request, is no copy that could stand in for another.
+				// request, is not a record that can go missing.
 				ids: [...new Set([...known, ...stored])].sort(),
 				...(missed.size > 0 ? { missed: Object.fromEntries(missed) } : {}),
 			};
@@ -348,7 +333,7 @@ async function confirm(
 	confirmGone: NonNullable<ListRead["confirmGone"]>,
 	missing: readonly string[],
 	witness: string,
-	missed: Map<string, string>,
+	missed: Map<string, readonly string[]>,
 ): Promise<readonly string[]> {
 	const answer = await confirmGone([...missing, witness]);
 	if (answer.has(witness)) return [];
@@ -357,28 +342,23 @@ async function confirm(
 }
 
 /**
- * The missing ids that a whole read shows to be gone. In a sudden drop, and in
- * a list whose end cannot be proven, the newly missing ids are doubtful. They
- * are kept apart in `missed`, so they do not count in later checks, and are gone
- * when whole reads still lack them after seven days.
+ * The ids that whole reads have missed for long enough. Every other one is
+ * noted with this run's date. The dates count the runs, because one wrong
+ * clock can make seven days pass at once.
  */
 function settle(
-	read: ListRead,
 	missing: readonly string[],
-	present: number,
-	missed: Map<string, string>,
+	missed: Map<string, readonly string[]>,
 	now: string,
 ): readonly string[] {
-	const fresh = missing.filter((id) => !missed.has(id));
-	const isDoubtful =
-		read.end === "one_answer" ||
-		(fresh.length > SUDDEN_DROP && fresh.length > present);
-	if (isDoubtful) for (const id of fresh) missed.set(id, now);
 	return missing.filter((id) => {
-		const since = missed.get(id);
-		return (
-			since === undefined || Date.parse(now) - Date.parse(since) >= WAIT_MS
-		);
+		const dates = missed.get(id) ?? [];
+		if (dates.includes(now)) return false;
+		if (dates.length < MISSED_RUNS) {
+			missed.set(id, [...dates, now]);
+			return false;
+		}
+		return Date.parse(now) - Date.parse(String(dates[0])) >= WAIT_MS;
 	});
 }
 
@@ -386,12 +366,8 @@ function settle(
 function doubtAbout(read: ListRead): HeldReason | null {
 	// Compared with the safe value, so a missing answer holds as well.
 	if (read.mayOmit !== false) return "source_may_omit";
-	const proof =
-		read.end !== "one_answer" && read.end.kind === "proven"
-			? PROOFS[read.end.proof]
-			: null;
-	const isWhole = read.end === "one_answer" || proof?.readWhole === true;
-	if (!isWhole || (read.listed.size === 0 && !proof?.saysEmpty)) {
+	const proof = read.end.kind === "proven" ? PROOFS[read.end.proof] : null;
+	if (!proof?.readWhole || (read.listed.size === 0 && !proof.saysEmpty)) {
 		return "not_read_whole";
 	}
 	return read.unreadable === 0 ? null : "rows_unreadable";
@@ -405,7 +381,9 @@ function readLists(position: unknown): SavedLists {
 		const { ids, missed } = (value ?? {}) as Record<string, unknown>;
 		if (!Array.isArray(ids)) continue;
 		const dates = Object.entries(missed ?? {}).filter(
-			(entry): entry is [string, string] => typeof entry[1] === "string",
+			(entry): entry is [string, string[]] =>
+				Array.isArray(entry[1]) &&
+				entry[1].every((date) => typeof date === "string"),
 		);
 		lists[owner] = {
 			ids: ids.filter((id): id is string => typeof id === "string"),
