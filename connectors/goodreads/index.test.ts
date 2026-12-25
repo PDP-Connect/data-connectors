@@ -8,7 +8,10 @@ import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { assertUserFacingProgress } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { RUNTIME_GENERIC_REASON_CODES } from "../../packages/polyfill-connectors/src/reference-implementation-stand-in/runtime/recovery-reason-codes.ts";
-import { skipPoliteDelays } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import {
+	makeRecordingEmit,
+	skipPoliteDelays,
+} from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	ALL_STREAMS,
 	type Answer,
@@ -130,6 +133,20 @@ test("on a phone, another account does not replace what the first one saved", as
 	// The desktop knows the account, and there a whole read still says so.
 	const desktop = await readGoodreads(ALL_STREAMS);
 	assert.deepEqual(desktop.whole.sort(), Object.keys(ALL_STREAMS).sort());
+});
+
+test("a run cut short and the one after it never save a position they also hold back", async () => {
+	// The recorder fails this test for a position and a plain skip of one list.
+	const first = await readGoodreads(
+		{ books: {}, highlights: {} },
+		{ record: makeRecordingEmit().emit, requests: 1 },
+	);
+	assert.ok(first.skips.length > 0);
+	const second = await readGoodreads(
+		{ books: {}, highlights: {} },
+		{ record: makeRecordingEmit().emit, state: first.state },
+	);
+	assert.deepEqual(second.skips, []);
 });
 
 test("a run asks only for what its streams need", async () => {

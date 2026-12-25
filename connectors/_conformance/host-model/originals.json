@@ -1,6 +1,6 @@
 {
 	"repository": "https://github.com/PDP-Connect/data-connect",
-	"commit": "40962c9db994af793fe9c4fdd2c8d1bec02cf861",
+	"commit": "974ea849c6d6cdd0dae1addbbd50ab3e0a65df00",
 	"originals": [
 		{
 			"host": "server",
@@ -63,7 +63,7 @@
 			"file": "reference-implementation/runtime/controller.ts",
 			"first": "  function deriveCollectionState(",
 			"last": "  }",
-			"sha256": "c91ba109d4235560dfcde17b7be07c3783b8935c4261a5022de222bdfcef511f"
+			"sha256": "33d0aa5060a449547c7480d95c2ee0d09de74125bce90a544a670c9852e19689"
 		},
 		{
 			"host": "server",

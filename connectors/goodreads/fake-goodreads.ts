@@ -262,6 +262,8 @@ export interface ReadOptions {
 	/** Called when the browser opens a page. */
 	onVisit?: (url: string) => void;
 	pages?: Partial<Pages>;
+	/** Also gets every message, for example a recorder of the test harness. */
+	record?: (message: EmittedMessage) => Promise<void>;
 	/** The requests this run has time for. */
 	requests?: number;
 	/** Replaces the whole website. */
@@ -337,6 +339,7 @@ export async function readGoodreads(
 		mode = "incremental",
 		onVisit,
 		pages = {},
+		record,
 		requests = Number.POSITIVE_INFINITY,
 		site,
 		state = {},
@@ -381,6 +384,7 @@ export async function readGoodreads(
 	const emit = async (message: EmittedMessage): Promise<void> => {
 		// A copy, as the wire makes: the connector may go on changing its own.
 		messages.push(structuredClone(message));
+		await record?.(message);
 	};
 	const scopes = new Map(
 		Object.entries(requested).map(([name, scope]) => [

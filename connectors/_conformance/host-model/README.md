@@ -67,7 +67,6 @@ node connectors/_conformance/host-model/check-originals.mjs <data-connect checko
 - What the fake source does not do. A source that never reorders or fails proves nothing about reordering or failures.
 - A host refusing a record or a message, other than a `DETAIL_GAP`: scope, field and time-range checks are not modelled.
 - The server's full judgment of "complete". The model asks for the least the server needs.
-- A first sync that the server's schedule starts. It is told `incremental`, with an empty position; the model always uses `full_refresh`, as when the owner starts it.
 - The server waiting with a remembered gap, or giving up on it. The model hands every open gap to every sync.
 - Vana's desktop app, a fourth host with rules of its own. "Desktop app" here is DataConnect's.
 - The local collector, which has a rule of its own (Codex, Claude Code, iMessage and others).
