@@ -455,7 +455,7 @@ test("a control character in a text or a name does not cost the post", () => {
 	});
 	assert.equal(post.text, "beforeafter end");
 	assert.equal(post.author_name, "Sample Name");
-	assert.ok(validateRecord("likes", post).ok);
+	assert.ok(validateRecord("likes", { ...post }).ok);
 });
 
 test("a repost of a long post keeps its whole text, tags, names and links", () => {
