@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { zstdCompressSync } from "node:zlib";
+import { constants, zstdCompressSync } from "node:zlib";
 import {
 	LocalJsonlSourceReadError,
 	LocalJsonlUnstableSourceError,
@@ -168,5 +168,17 @@ test("a missing log is reported by its plain name, and a cut-off one as an error
 	await putCompressed(path, numbered(0, 5_000));
 	const whole = await readFile(`${path}.zst`);
 	await writeFile(`${path}.zst`, whole.subarray(0, whole.length / 2));
+	await assert.rejects(scan(path), LocalJsonlSourceReadError);
+});
+
+test("a log whose bytes do not match the checksum behind them is an error", async (t) => {
+	const path = await newPath(t);
+	const bytes = zstdCompressSync(numbered(0, 5_000), {
+		params: { [constants.ZSTD_c_checksumFlag]: 1 },
+	});
+	await writeFile(`${path}.zst`, bytes);
+	assert.equal((await scan(path)).text, numbered(0, 5_000));
+	bytes.writeUInt8(bytes.readUInt8(bytes.length - 1) ^ 1, bytes.length - 1);
+	await writeFile(`${path}.zst`, bytes);
 	await assert.rejects(scan(path), LocalJsonlSourceReadError);
 });

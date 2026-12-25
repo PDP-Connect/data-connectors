@@ -160,6 +160,8 @@ class CompressedJsonlFile implements LocalJsonlFile {
 			position += copied;
 			bytesRead += copied;
 		}
+		// The checksum is compared at the end, after the last byte was given.
+		if (this.#position === this.#plainBytes) await this.#chunks.next();
 		return { bytesRead };
 	}
 
