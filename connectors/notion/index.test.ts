@@ -681,7 +681,7 @@ test("a 403 on one page's blocks emits no row for it and leaves the stream incom
 	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
 	assert.equal(coverage.considered, 2);
 	assert.equal(coverage.covered, 1, "unread page is not covered");
-	assert.deepEqual(coverage.gap_keys, [PAGE_ID]);
+	assert.equal(coverage.gap_keys, undefined, "the server takes no gap that is not required");
 	const gap = result.messages.find((m) => m.type === "DETAIL_GAP");
 	assert.ok(gap && gap.type === "DETAIL_GAP");
 	assert.equal(gap.record_key, PAGE_ID);

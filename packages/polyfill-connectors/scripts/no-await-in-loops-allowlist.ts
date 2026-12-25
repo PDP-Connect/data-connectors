@@ -3808,14 +3808,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_maps_data_portability/index.test.ts",
-			line: 720,
+			line: 718,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each export state is collected before asserting its coverage, so the COMPLETE case cannot mask an incomplete state.",
 		},
 		{
 			path: "connectors/google_maps_data_portability/index.test.ts",
-			line: 830,
+			line: 828,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each closed-export status is collected and asserted on its own, so one status cannot mask the other.",
@@ -8827,7 +8827,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_maps_data_portability/index.ts",
-			line: 402,
+			line: 401,
 			column: 18,
 			category: "dependent_pagination",
 			note: "collectResourceGroup(): next request depends on the prior page's cursor/offset/response",
@@ -9898,7 +9898,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/notion/collect.ts",
-			line: 571,
+			line: 570,
 			column: 23,
 			category: "dependent_pagination",
 			note: "Each step follows from the previous answer.",
