@@ -190,7 +190,9 @@ function stubGroupWalk(opts: {
 } {
 	const original = globalThis.fetch;
 	let messageFetchCount = 0;
-	globalThis.fetch = answerRereadEmpty(((input: RequestInfo | URL): Promise<Response> => {
+	globalThis.fetch = answerRereadEmpty(((
+		input: RequestInfo | URL,
+	): Promise<Response> => {
 		const url = new URL(typeof input === "string" ? input : input.toString());
 		if (url.pathname === "/v3/groups") {
 			return Promise.resolve(
@@ -554,7 +556,9 @@ function stubGroupWalkPastOldCap(
 	const totalPages = OLD_CAP + pageCountBeyondCap;
 	let messageFetchCount = 0;
 	const original = globalThis.fetch;
-	globalThis.fetch = answerRereadEmpty(((input: RequestInfo | URL): Promise<Response> => {
+	globalThis.fetch = answerRereadEmpty(((
+		input: RequestInfo | URL,
+	): Promise<Response> => {
 		const url = new URL(typeof input === "string" ? input : input.toString());
 		if (url.pathname === "/v3/groups") {
 			return Promise.resolve(
@@ -786,7 +790,9 @@ function stubFirstFetchStatus(
 	const original = globalThis.fetch;
 	const responseInit =
 		firstFetchStatus === 429 ? { headers: { "retry-after": "0" } } : {};
-	globalThis.fetch = answerRereadEmpty(((input: RequestInfo | URL): Promise<Response> => {
+	globalThis.fetch = answerRereadEmpty(((
+		input: RequestInfo | URL,
+	): Promise<Response> => {
 		const url = new URL(typeof input === "string" ? input : input.toString());
 		if (url.pathname === "/v3/groups") {
 			return Promise.resolve(
@@ -1433,21 +1439,40 @@ test("forward malformed null preserves valid-prefix emission before failed outco
 	// Pins EXISTING partial-emission behavior; this is not an endorsement.
 	const walk = stubGroupWalk({
 		groupsListBody: [group({ id: "group-1" })],
-		messagePages: [{
-			body: { response: { count: 2, messages: [
-				groupMessage({ id: "m1", created_at: 1_700_000_001, attachments: [] }),
-				null,
-			] } },
-		}],
+		messagePages: [
+			{
+				body: {
+					response: {
+						count: 2,
+						messages: [
+							groupMessage({
+								id: "m1",
+								created_at: 1_700_000_001,
+								attachments: [],
+							}),
+							null,
+						],
+					},
+				},
+			},
+		],
 	});
 	try {
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
-			TOKEN, openFingerprintCursor(new Map()), undefined, undefined,
-			noopProgress, emitRecord, null, { "group-1": "m0" }, "incremental",
+			TOKEN,
+			openFingerprintCursor(new Map()),
+			undefined,
+			undefined,
+			noopProgress,
+			emitRecord,
+			null,
+			{ "group-1": "m0" },
+			"incremental",
 		);
 		assert.deepEqual(
-			emitted.filter((r) => r.stream === "group_messages")
+			emitted
+				.filter((r) => r.stream === "group_messages")
 				.map((r) => (r.data as { id: string }).id),
 			["m1"],
 			"existing partial-emission behavior preserves exactly the valid prefix",
@@ -1511,6 +1536,8 @@ async function syncOnce(
 	state: Record<string, unknown>,
 	options: {
 		since?: string;
+		said?: string[];
+		streams?: string[];
 		uploader?: (url: string) => Promise<{
 			blob_id: string;
 			mime_type: string;
@@ -1521,14 +1548,15 @@ async function syncOnce(
 ): Promise<{
 	attachments: RecordData[];
 	messages: RecordData[];
+	sent: (stream: string) => RecordData[];
 	state: Record<string, unknown>;
 }> {
 	const harness = makeRecordingEmit(validateRecord);
 	const streams: StreamScope[] = [
-		{
-			name: "group_messages",
+		...(options.streams ?? ["group_messages"]).map((name) => ({
+			name,
 			...(options.since ? { time_range: { since: options.since } } : {}),
-		},
+		})),
 		{ name: "attachments" },
 	];
 	await collect(
@@ -1541,7 +1569,10 @@ async function syncOnce(
 			emit: harness.emit,
 			emitRecord: harness.emitRecord,
 			emittedAt: "2026-08-09T00:00:00.000Z",
-			progress: () => Promise.resolve(),
+			progress: (message: string) => {
+				options.said?.push(message);
+				return Promise.resolve();
+			},
 			requestDetailGapPage: () => Promise.resolve([]),
 			requested: new Map(streams.map((s) => [s.name, s])),
 			scope: { streams },
@@ -1568,6 +1599,7 @@ async function syncOnce(
 	return {
 		attachments: sent("attachments"),
 		messages: sent("group_messages"),
+		sent,
 		state: next,
 	};
 }
@@ -1687,7 +1719,11 @@ test("a stored picture message whose saved picture is not known is left as it is
 	try {
 		// State as an earlier version saved it: a position, no picture ids.
 		const run = await syncOnce({
-			group_messages: { cursors: { "group-1": "m-1" }, fingerprints: {} },
+			group_messages: {
+				cursors: { "group-1": "m-1" },
+				fingerprints: { "m-0": "as sent before", "m-1": "as sent before" },
+				read_since: null,
+			},
 		});
 		assert.deepEqual(
 			run.messages.map((m) => m.id),
@@ -1785,7 +1821,13 @@ test("the re-read stays inside a requested start date", async () => {
 	const server = stubLiveGroup(messages);
 	try {
 		const run = await syncOnce(
-			{ group_messages: { cursors: { "group-1": "m-1" }, fingerprints: {} } },
+			{
+				group_messages: {
+					cursors: { "group-1": "m-1" },
+					fingerprints: { "m-0": "as sent before", "m-1": "as sent before" },
+					read_since: null,
+				},
+			},
 			{ since: new Date(1_700_000_050_000).toISOString() },
 		);
 		assert.deepEqual(
@@ -1794,5 +1836,117 @@ test("the re-read stays inside a requested start date", async () => {
 		);
 	} finally {
 		server.restore();
+	}
+});
+
+test("after an earlier or removed start date, only the older messages are sent, once", async () => {
+	const picture = (name: string) => ({
+		attachments: [{ type: "image", url: `https://i.groupme.com/${name}` }],
+	});
+	const messages = [
+		groupMessage({ id: "m-0", created_at: 1_700_000_000, ...picture("a.jpg") }),
+		groupMessage({ id: "m-1", created_at: 1_700_000_100, ...picture("b.jpg") }),
+	];
+	const downloads: string[] = [];
+	const uploader = (url: string) => {
+		downloads.push(url);
+		return Promise.resolve({
+			blob_id: `blob-of-${url}`,
+			mime_type: "image/jpeg",
+			sha256: "a".repeat(64),
+			size_bytes: 4,
+		});
+	};
+	const said: string[] = [];
+	const readAgain = () =>
+		said.filter((text) => text.startsWith("Reading everything")).length;
+	const server = stubLiveGroup(messages);
+	try {
+		const since = new Date(1_700_000_050_000).toISOString();
+		const first = await syncOnce({}, { since, uploader, said });
+		assert.deepEqual(
+			[first.messages.map((m) => m.id), readAgain()],
+			[["m-1"], 0],
+		);
+
+		downloads.length = 0;
+		const second = await syncOnce(first.state, { uploader, said });
+		assert.deepEqual(
+			[second.messages.map((m) => m.id), readAgain()],
+			[["m-0"], 1],
+		);
+		assert.deepEqual(
+			downloads,
+			["https://i.groupme.com/a.jpg"],
+			"the stored message is not sent again, and its picture not downloaded",
+		);
+
+		// The stored picture message is still known: a like on it arrives.
+		messages[1] = { ...messages[1], favorited_by: ["u1"] };
+		const third = await syncOnce(second.state, { uploader, said });
+		assert.deepEqual(
+			[third.messages.map((m) => m.id), readAgain()],
+			[["m-1"], 1],
+		);
+		assert.equal(downloads.length, 1);
+	} finally {
+		server.restore();
+	}
+});
+
+test("new messages held back by a later start date are not remembered as sent", async () => {
+	const messages = [groupMessage({ id: "m-0", created_at: 1_700_000_000 })];
+	const server = stubLiveGroup(messages);
+	try {
+		const first = await syncOnce({});
+		messages.push(groupMessage({ id: "m-1", created_at: 1_700_000_100 }));
+		const later = await syncOnce(first.state, {
+			since: new Date(1_700_000_200_000).toISOString(),
+		});
+		assert.deepEqual(later.messages, []);
+		const back = await syncOnce(later.state);
+		assert.deepEqual(
+			back.messages.map((m) => m.id),
+			["m-1"],
+		);
+	} finally {
+		server.restore();
+	}
+});
+
+test("a group or direct chat the start date had held back arrives when it is earlier", async () => {
+	const original = globalThis.fetch;
+	globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+		const url = new URL(typeof input === "string" ? input : input.toString());
+		const chat = {
+			last_message: "hi",
+			last_message_at: 1_700_000_000,
+			other_user: { id: "user-2", name: "Bob" },
+		};
+		const rows = url.pathname === "/v3/chats" ? [chat] : [group()];
+		return Promise.resolve(
+			new Response(
+				JSON.stringify({
+					response: Number(url.searchParams.get("page") ?? 1) > 1 ? [] : rows,
+				}),
+				{ status: 200 },
+			),
+		);
+	}) as typeof globalThis.fetch;
+	const streams = ["groups", "direct_messages"];
+	const ids = (run: Awaited<ReturnType<typeof syncOnce>>) =>
+		streams.map((stream) => run.sent(stream).map((r) => r.id));
+	try {
+		// The connector sends both and the runtime holds them back.
+		const first = await syncOnce(
+			{},
+			{ since: new Date(1_800_000_000_000).toISOString(), streams },
+		);
+		const second = await syncOnce(first.state, { streams });
+		assert.deepEqual(ids(second), [["group-1"], ["user-2"]]);
+		const third = await syncOnce(second.state, { streams });
+		assert.deepEqual(ids(third), [[], []]);
+	} finally {
+		globalThis.fetch = original;
 	}
 });
