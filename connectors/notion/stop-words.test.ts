@@ -58,6 +58,17 @@ const CASES: readonly Case[] = [
 		retryable: true,
 	},
 	{
+		name: "an exhausted temporary server response tells the person the next sync will retry",
+		failure: {
+			message: "notion_http_503: Service unavailable",
+			retryable: true,
+		},
+		hint: "retry_by_runtime",
+		sentence: "Notion did not respond, and the next sync will try again.",
+		retryable: true,
+		logged: "notion_http_503",
+	},
+	{
 		name: "a contradictory page list needs a connector update",
 		failure: {
 			message: "notion_pagination_contradiction",

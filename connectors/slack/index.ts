@@ -3132,43 +3132,68 @@ export const FINGERPRINT_EXCLUDE: Record<
  * suppression is the load-bearing line for the workspace/users/files
  * churn fix.
  *
- * Records without an id pass through unconditionally (they cannot be
- * fingerprinted; the cursor leaves its state alone).
+ * A record without an id is not handed on: the server cannot store it without
+ * its key. The caller must not count it as covered.
  */
 export async function emitWithFingerprint(
 	deps: StreamDeps,
 	stream: FingerprintedStream,
 	record: RecordData,
-): Promise<boolean> {
-	const cursor = deps.fingerprintCursors.get(stream);
-	if (!cursor) {
-		// Programmer error: the collect() bootstrap opens a cursor for every
-		// fingerprinted stream regardless of whether it was requested, so this
-		// branch shouldn't fire. Fall back to a raw emit rather than throw.
-		await deps.emitRecord(stream, record);
-		return true;
+): Promise<FingerprintOutcome> {
+	if (!isRecordKey(record.id)) {
+		return "cannot_be_stored";
 	}
-	if (!cursor.shouldEmit(record)) {
-		// Suppressed because the record was unchanged since the prior run. The item
-		// is still COVERED — the run accounted for it and confirmed it needs no new
-		// version — so the caller counts it toward the `covered` numerator even
-		// though no RECORD was emitted. This is the line that lets a steady-state
-		// full-sync run read `complete` instead of a false `partial`.
-		return false;
+	const cursor = deps.fingerprintCursors.get(stream);
+	// Programmer error if there is no cursor: the collect() bootstrap opens one
+	// for every fingerprinted stream regardless of whether it was requested.
+	// Send the record rather than throw.
+	if (cursor && !cursor.shouldEmit(record)) {
+		return "unchanged";
 	}
 	await deps.emitRecord(stream, record);
-	return true;
+	return "sent";
 }
+
+/** What became of one row. "sent" and "unchanged" are covered, "cannot_be_stored" is not. */
+export type FingerprintOutcome = "sent" | "unchanged" | "cannot_be_stored";
+
+const isRecordKey = (id: unknown): boolean =>
+	id !== null && id !== undefined && String(id).length > 0;
+
+/** Tells the person how many items of a list have no id, and nothing else about them. */
+async function reportWithoutId(
+	deps: StreamDeps,
+	stream: FingerprintedStream,
+	count: number,
+): Promise<void> {
+	if (count === 0) {
+		return;
+	}
+	const [one, many] = ITEM_NOUNS[stream];
+	await deps.progress(
+		count === 1
+			? `1 ${one} has no id and could not be saved`
+			: `${String(count)} ${many} have no id and could not be saved`,
+		{ stream },
+	);
+}
+
+const ITEM_NOUNS: Record<FingerprintedStream, readonly [string, string]> = {
+	workspace: ["workspace", "workspaces"],
+	users: ["person", "people"],
+	files: ["file", "files"],
+	channel_memberships: ["channel membership", "channel memberships"],
+	channels: ["channel", "channels"],
+};
 
 /**
  * Run a fingerprinted full-sync stream over `rows`, building one record per row
  * and routing it through {@link emitWithFingerprint}. Returns the objective
  * coverage counts the Collection Report needs: `considered` is the enumerated row
  * count (the full source boundary the run weighed) and `covered` is the number of
- * rows the run accounted for — emitted plus suppressed-because-unchanged. They are
- * counted independently: a row dropped before reaching the emit helper (a future
- * malformed-row `continue`) raises `considered` without raising `covered`, so the
- * shortfall reads an honest `partial` rather than being assumed complete.
+ * rows the run accounted for — emitted plus suppressed-because-unchanged. A row
+ * without an id raises `considered` without raising `covered`, so the shortfall
+ * reads an honest `partial` rather than being assumed complete.
  */
 async function runFingerprintedFullSync<Row>(
 	deps: StreamDeps,
@@ -3178,11 +3203,12 @@ async function runFingerprintedFullSync<Row>(
 ): Promise<{ considered: number; covered: number }> {
 	let covered = 0;
 	for (const r of rows) {
-		// Every row that reaches the emit helper is covered (emitted or
-		// suppressed-unchanged); `emitWithFingerprint` never drops an enumerated row.
-		await emitWithFingerprint(deps, stream, buildRecord(r));
-		covered += 1;
+		const outcome = await emitWithFingerprint(deps, stream, buildRecord(r));
+		if (outcome !== "cannot_be_stored") {
+			covered += 1;
+		}
 	}
+	await reportWithoutId(deps, stream, rows.length - covered);
 	return { considered: rows.length, covered };
 }
 
@@ -3248,11 +3274,12 @@ export async function runChannelsStream(deps: StreamDeps): Promise<void> {
 		};
 		if (wantsChannels) {
 			// Entity record: fingerprinted so unchanged structural fields don't re-emit.
-			// Every enumerated channel row is accounted for (emitted or
-			// suppressed-unchanged), so it counts toward the `covered` numerator.
+			// Both count toward the `covered` numerator; a channel without an id does not.
 			const entityRec = buildChannelRecord(r);
-			await emitWithFingerprint(deps, "channels", entityRec);
-			channelsCovered += 1;
+			const outcome = await emitWithFingerprint(deps, "channels", entityRec);
+			if (outcome !== "cannot_be_stored") {
+				channelsCovered += 1;
+			}
 		}
 		// Stats record: append-keyed observation (one per channel per day).
 		if (deps.requested.has("channel_stats")) {
@@ -3270,6 +3297,11 @@ export async function runChannelsStream(deps: StreamDeps): Promise<void> {
 	// declares no denominator. The denominators are measured at the query site,
 	// never aliased to the emitted count.
 	if (wantsChannels) {
+		await reportWithoutId(
+			deps,
+			"channels",
+			channelsConsidered - channelsCovered,
+		);
 		await declareListConsidered(
 			deps,
 			"channels",

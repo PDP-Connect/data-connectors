@@ -46,6 +46,7 @@ import {
 	FINGERPRINT_EXCLUDE,
 	FINGERPRINTED_STREAMS,
 	runChannelsStream,
+	runFilesStream,
 	runUsersStream,
 	type StreamDeps,
 } from "./index.ts";
@@ -315,10 +316,8 @@ test("channels: NOT requested → no considered/covered declaration (no denomina
 
 test("emitWithFingerprint: reports emit vs suppress so covered counts both, never aliasing rows.length", async () => {
 	// Directly pin the emit/suppress signal the covered count is built from: a
-	// changed (or new) record returns true (emitted), an unchanged one returns
-	// false (suppressed) — but BOTH are covered. A row that never reaches this
-	// helper (a future malformed-row drop) is in neither count, so covered would
-	// fall below considered and read an honest partial.
+	// changed (or new) record is "sent", an unchanged one is "unchanged", and BOTH
+	// are covered. One without an id is "cannot_be_stored" and is not.
 	const cursors1 = makeCursors();
 	const deps1 = makeDeps(
 		new DatabaseSync(":memory:"),
@@ -330,7 +329,7 @@ test("emitWithFingerprint: reports emit vs suppress so covered counts both, neve
 	const firstEmit = await emitWithFingerprint(deps1, "users", rec);
 	assert.equal(
 		firstEmit,
-		true,
+		"sent",
 		"first sight of a record emits (covered via emit)",
 	);
 
@@ -344,7 +343,7 @@ test("emitWithFingerprint: reports emit vs suppress so covered counts both, neve
 	const suppressed = await emitWithFingerprint(deps2, "users", rec);
 	assert.equal(
 		suppressed,
-		false,
+		"unchanged",
 		"an unchanged record is suppressed (covered via suppression, NOT a drop)",
 	);
 
@@ -352,5 +351,48 @@ test("emitWithFingerprint: reports emit vs suppress so covered counts both, neve
 		...rec,
 		updated: 200,
 	});
-	assert.equal(changed, true, "a changed record re-emits (covered via emit)");
+	assert.equal(changed, "sent", "a changed record re-emits (covered via emit)");
+});
+
+test("a file without an id is counted as missing, and the others are sent", async () => {
+	const db = new DatabaseSync(":memory:");
+	try {
+		db.exec(
+			"CREATE TABLE FILE (ID TEXT, FILENAME TEXT, URL TEXT, MODE TEXT, DATA TEXT, CHUNK_ID INTEGER)",
+		);
+		const ins = db.prepare(
+			"INSERT INTO FILE (ID, FILENAME, URL, MODE, DATA, CHUNK_ID) VALUES (?, ?, NULL, 'hosted', '{}', 1)",
+		);
+		ins.run("F1", "one.txt");
+		ins.run("", "secret-name.txt");
+		ins.run("F2", "two.txt");
+		const harness = makeRecordingEmit();
+		const said: string[] = [];
+		const cursors = makeCursors();
+		const deps = {
+			...makeDeps(db, harness, cursors, ["files"]),
+			progress: (message: string) => {
+				said.push(message);
+				return Promise.resolve();
+			},
+		};
+		await runFilesStream(deps);
+
+		assert.deepEqual(
+			harness.emitted.map((r) => r.data.id),
+			["F1", "F2"],
+		);
+		const coverage = coverageFor(harness, "files");
+		assert.equal(coverage?.considered, 3);
+		assert.equal(coverage?.covered, 2);
+		assert.deepEqual(said, ["1 file has no id and could not be saved"]);
+		// The place in the list is kept, so the next sync does not start over.
+		assert.equal(deps.failedStreams.size, 0);
+		assert.deepEqual(Object.keys(cursors.get("files")?.toState() ?? {}), [
+			"F1",
+			"F2",
+		]);
+	} finally {
+		db.close();
+	}
 });

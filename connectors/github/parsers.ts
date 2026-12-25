@@ -5,6 +5,7 @@
 // they can be unit-tested in isolation (see parsers.test.ts). The HTTP
 // client and pagination loops live in index.ts.
 
+import { stripForbiddenControlChars } from "@pdpp/connector-protocol/safe-text-preview";
 import { parseHTML } from "linkedom";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import type {
@@ -40,6 +41,15 @@ export function parseNextLink(link: string | null): string | null {
 
 // ─── Small field helpers ────────────────────────────────────────────────
 
+/**
+ * Free text that a person wrote, without the control characters that the
+ * schema's check refuses. One such character would refuse the whole record.
+ * Never for ids and addresses.
+ */
+export function withoutRefusedChars<T extends string | null>(text: T): T {
+	return (text === null ? null : stripForbiddenControlChars(text)) as T;
+}
+
 export function labelNames(
 	labels: Array<string | GitHubLabelObj> | undefined,
 ): string[] {
@@ -49,9 +59,9 @@ export function labelNames(
 	const out: string[] = [];
 	for (const l of labels) {
 		if (typeof l === "string") {
-			out.push(l);
+			out.push(withoutRefusedChars(l));
 		} else if (l?.name) {
-			out.push(l.name);
+			out.push(withoutRefusedChars(l.name));
 		}
 	}
 	return out;
@@ -93,7 +103,7 @@ export function repoFullFromUrl(url: string | null | undefined): string | null {
 }
 
 export function truncateBody(body: string | null | undefined): string | null {
-	return typeof body === "string" ? body : null;
+	return typeof body === "string" ? withoutRefusedChars(body) : null;
 }
 
 // ─── Record builders ────────────────────────────────────────────────────
@@ -108,11 +118,11 @@ export function userRecord(u: GitHubUser): Record<string, unknown> {
 	return {
 		id: String(u.id),
 		login: u.login,
-		name: u.name ?? null,
+		name: withoutRefusedChars(u.name ?? null),
 		email: u.email ?? null,
-		bio: u.bio ?? null,
-		company: u.company ?? null,
-		location: u.location ?? null,
+		bio: withoutRefusedChars(u.bio ?? null),
+		company: withoutRefusedChars(u.company ?? null),
+		location: withoutRefusedChars(u.location ?? null),
 		blog: u.blog ?? null,
 		twitter_username: u.twitter_username ?? null,
 		created_at: u.created_at ?? null,
@@ -140,7 +150,9 @@ export function parseAchievementsHtml(html: string): GitHubAchievement[] {
 	const out: GitHubAchievement[] = [];
 	for (const img of images) {
 		const alt = img.getAttribute("alt") ?? "";
-		const name = alt.replace(ACHIEVEMENT_ALT_PREFIX_RE, "").trim();
+		const name = withoutRefusedChars(
+			alt.replace(ACHIEVEMENT_ALT_PREFIX_RE, ""),
+		).trim();
 		if (!name || seen.has(name)) {
 			continue;
 		}
@@ -176,7 +188,7 @@ export function repoRecord(r: GitHubRepo): Record<string, unknown> {
 		name: r.name,
 		full_name: r.full_name,
 		owner_login: r.owner?.login ?? null,
-		description: r.description ?? null,
+		description: withoutRefusedChars(r.description ?? null),
 		private: r.private,
 		fork: r.fork,
 		archived: r.archived,
@@ -208,7 +220,7 @@ export function starredRecord(
 	return {
 		id: String(repo.id),
 		full_name: repo.full_name,
-		description: repo.description ?? null,
+		description: withoutRefusedChars(repo.description ?? null),
 		language: repo.language ?? null,
 		stargazers_count: repo.stargazers_count ?? null,
 		html_url: repo.html_url ?? null,
@@ -220,7 +232,7 @@ export function issueRecord(it: GitHubIssue): Record<string, unknown> {
 	return {
 		id: String(it.id),
 		number: it.number ?? null,
-		title: it.title ?? null,
+		title: withoutRefusedChars(it.title ?? null),
 		body: truncateBody(it.body),
 		state: it.state ?? null,
 		state_reason: it.state_reason ?? null,
@@ -228,7 +240,7 @@ export function issueRecord(it: GitHubIssue): Record<string, unknown> {
 		user_id: it.user?.id === undefined ? null : String(it.user.id),
 		assignees: assigneeNames(it.assignees),
 		labels: labelNames(it.labels),
-		milestone_title: it.milestone?.title ?? null,
+		milestone_title: withoutRefusedChars(it.milestone?.title ?? null),
 		repository_full_name:
 			it.repository?.full_name ?? repoFullFromUrl(it.repository_url),
 		repository_id:
@@ -253,7 +265,7 @@ function pullRequestCoreFields(it: GitHubIssue): Record<string, unknown> {
 	return {
 		id: String(it.id),
 		number: it.number ?? null,
-		title: it.title ?? null,
+		title: withoutRefusedChars(it.title ?? null),
 		body: truncateBody(it.body),
 		state: it.state ?? null,
 		state_reason: it.state_reason ?? null,
@@ -261,7 +273,7 @@ function pullRequestCoreFields(it: GitHubIssue): Record<string, unknown> {
 		user_id: it.user?.id === undefined ? null : String(it.user.id),
 		assignees: assigneeNames(it.assignees),
 		labels: labelNames(it.labels),
-		milestone_title: it.milestone?.title ?? null,
+		milestone_title: withoutRefusedChars(it.milestone?.title ?? null),
 		html_url: it.html_url ?? null,
 		comments: it.comments ?? null,
 		reactions_total_count: it.reactions?.total_count ?? null,
@@ -311,7 +323,7 @@ export function gistRecord(g: GitHubGist): Record<string, unknown> {
 	const fileEntries =
 		g.files && typeof g.files === "object" ? Object.values(g.files) : [];
 	const files = fileEntries.map((f) => ({
-		filename: f.filename ?? null,
+		filename: withoutRefusedChars(f.filename ?? null),
 		language: f.language ?? null,
 		size: typeof f.size === "number" ? f.size : null,
 		raw_url: f.raw_url ?? null,
@@ -320,7 +332,7 @@ export function gistRecord(g: GitHubGist): Record<string, unknown> {
 	}));
 	return {
 		id: String(g.id),
-		description: g.description ?? null,
+		description: withoutRefusedChars(g.description ?? null),
 		public: Boolean(g.public),
 		html_url: g.html_url ?? null,
 		files,
@@ -429,7 +441,7 @@ export function pinnedRepositoryRecord(
 		id: node.nameWithOwner,
 		full_name: node.nameWithOwner,
 		name: node.name ?? null,
-		description: node.description ?? null,
+		description: withoutRefusedChars(node.description ?? null),
 		html_url: node.url ?? null,
 		languages,
 		stargazers_count: node.stargazerCount ?? null,
@@ -455,7 +467,7 @@ export function organizationRecord(
 	return {
 		id: String(org.id),
 		login: org.login,
-		description: org.description ?? null,
+		description: withoutRefusedChars(org.description ?? null),
 		avatar_url: org.avatar_url ?? null,
 	};
 }
