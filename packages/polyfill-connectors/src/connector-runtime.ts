@@ -886,6 +886,12 @@ export interface ItemNotRead {
 		reason: string;
 		recovery_hint?: { action: string; retryable?: boolean };
 	};
+	/**
+	 * Set when this run's STATE names the item, and a later run asks for it
+	 * without reading the rest again. Then the position may move on every host.
+	 * The value is the reason of the phone's notice (see `notedMissing`).
+	 */
+	noted?: `${string}_deferred`;
 	parentStream?: string;
 	reason: HostDependentGapParams["reason"];
 	recordKey: string | number;
@@ -895,7 +901,8 @@ export interface ItemNotRead {
 /**
  * The message for "this one item was not read; the rest was". A host that
  * stores the gap remembers the item, so the position can move past it. Any
- * other host gets the plain skip, which holds the position.
+ * other host gets the plain skip, which holds the position, unless the position
+ * itself names the item (`noted`).
  *
  * Use `moreToCome` for a planned stop, `progress` when nothing was lost, and
  * `reportStreamFailure` for a list that could not be read. A stored gap is read
@@ -904,7 +911,19 @@ export interface ItemNotRead {
 export function itemNotRead(
 	item: ItemNotRead,
 	stored: ReadonlySet<string>,
+	host: { collectionMode?: string | undefined; replacesLists?: boolean } = {},
 ): EmittedMessage {
+	if (!stored.has(item.reason) && item.noted && !host.replacesLists) {
+		return host.collectionMode === undefined
+			? {
+					type: "SKIP_RESULT",
+					stream: item.stream,
+					reason: item.noted,
+					message: item.message,
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+				}
+			: { type: "PROGRESS", stream: item.stream, message: item.message };
+	}
 	if (!stored.has(item.reason)) {
 		return {
 			type: "SKIP_RESULT",
@@ -1495,6 +1514,8 @@ export function runConnector(config: RunConnectorConfig): void {
 		}
 
 		const storedGaps = storedGapReasons(startMsg);
+		const replacesLists =
+			startMsg.collection_mode === "full_refresh" && storedGaps.size === 0;
 		const emitRecord = makeEmitRecord({
 			storedGaps,
 			requested: scopeRequested,
@@ -1549,9 +1570,14 @@ export function runConnector(config: RunConnectorConfig): void {
 			completeAssistance,
 			progress,
 			reportStreamFailure,
-			itemNotRead: (item) => emit(itemNotRead(item, storedGaps)),
-			replacesLists:
-				startMsg.collection_mode === "full_refresh" && storedGaps.size === 0,
+			itemNotRead: (item) =>
+				emit(
+					itemNotRead(item, storedGaps, {
+						collectionMode: startMsg.collection_mode ?? "incremental",
+						replacesLists,
+					}),
+				),
+			replacesLists,
 			capture,
 			sendInteraction,
 			emittedAt,
