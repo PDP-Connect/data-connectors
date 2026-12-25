@@ -487,6 +487,77 @@ describe("collectFacebook", () => {
 		});
 	});
 
+	it("continues a mixed own-post page and reports only the unread own id", async () => {
+		const page = loadFixture(TIMELINE);
+		const units = ((page.data as JsonRecord).node as JsonRecord).timeline_list_feed_units as JsonRecord;
+		const edges = units.edges as JsonRecord[];
+		edges.push({ node: { id: "fixture-unit", post_id: "100099", actors: [{ id: TIMELINE_VIEWER }], creation_time: null } });
+		units.page_info = { end_cursor: null, has_next_page: false };
+		const h = harness({
+			streams: ["posts"], pages: { [ME]: meSnapshot },
+			moduleDocIds: { ProfileCometTimelineFeedRefetchQuery: "9876543210123" },
+			replies: [response(page)],
+		});
+		const debts: string[] = [];
+		h.ctx.itemNotRead = async item => { debts.push(String(item.recordKey)); };
+		await collectFacebook(h.ctx, h.services);
+		assert.deepEqual(h.failures, []);
+		assert.deepEqual(h.records.map(record => record.data.id), ["100011"]);
+		assert.deepEqual(debts, ["100099"]);
+		assert.deepEqual(stateFor(h, "posts"), {
+			type: "STATE", stream: "posts",
+			cursor: { incomplete: true, round_ended: true, unread_in_walk: 1 },
+		});
+	});
+
+	for (const kind of ["comment", "reaction"] as const) {
+		it(`continues a mixed ${kind} page with one unread item`, async () => {
+			const page = loadFixture(ACTIVITY);
+			const connection = ((page.data as JsonRecord).node as JsonRecord).activity_log_stories as JsonRecord;
+			const edges = connection.edges as JsonRecord[];
+			for (const [i, edge] of edges.entries()) (edge.node as JsonRecord).id = `fixture-activity-${i}`;
+			(edges[0]?.node as JsonRecord).creation_time = null;
+			connection.page_info = { end_cursor: null, has_next_page: false };
+			const url = activityUrl(TIMELINE_VIEWER, kind);
+			const stream = kind === "comment" ? "comments" : "reactions";
+			const h = harness({
+				streams: [stream], pages: { [ME]: meSnapshot, [url]: { landedUrl: url, scripts: [] } },
+				moduleDocIds: { CometActivityLogStoriesListPaginationQuery: "5555555555" },
+				replies: [response(page)],
+			});
+			const debts: string[] = [];
+			h.ctx.itemNotRead = async item => { debts.push(String(item.recordKey)); };
+			await collectFacebook(h.ctx, h.services);
+			assert.deepEqual(h.failures, []);
+			assert.equal(h.records.length, 2);
+			assert.deepEqual(debts, ["fixture-activity-0"]);
+			assert.deepEqual(stateFor(h, stream), {
+				type: "STATE", stream, cursor: { incomplete: true, round_ended: true, unread_in_walk: 1 },
+			});
+		});
+	}
+
+	it("holds the position when the whole first activity page is unreadable", async () => {
+		const page = loadFixture(ACTIVITY);
+		const connection = ((page.data as JsonRecord).node as JsonRecord).activity_log_stories as JsonRecord;
+		for (const edge of connection.edges as JsonRecord[]) {
+			(edge.node as JsonRecord).creation_time = null;
+		}
+		connection.page_info = { end_cursor: "next", has_next_page: true };
+		const url = activityUrl(TIMELINE_VIEWER, "reaction");
+		const h = harness({
+			streams: ["reactions"], pages: { [ME]: meSnapshot, [url]: { landedUrl: url, scripts: [] } },
+			moduleDocIds: { CometActivityLogStoriesListPaginationQuery: "5555555555" },
+			replies: [response(page)],
+		});
+		const debts: string[] = [];
+		h.ctx.itemNotRead = async item => { debts.push(String(item.recordKey)); };
+		await collectFacebook(h.ctx, h.services);
+		assert.equal(h.failures.length, 1);
+		assert.deepEqual(debts, []);
+		assert.equal(stateFor(h, "reactions"), undefined);
+	});
+
 	it("re-reads old posts every run, so an edit to an old post is collected (finding 2)", async () => {
 		const newer = loadFixture(TIMELINE);
 		const newerUnits = ((newer.data as JsonRecord).node as JsonRecord)
@@ -1215,7 +1286,7 @@ describe("review round 2", () => {
 		);
 	});
 
-	it("fails the stream when a listed group is not a membership (finding 1)", async () => {
+	it("does not claim complete inventory when a listed group is not a membership (finding 1)", async () => {
 		const scripts = [
 			groupsPage([joinedGroup(1), joinedGroup(2, "CAN_REQUEST")], {
 				end_cursor: null,
@@ -1231,11 +1302,13 @@ describe("review round 2", () => {
 			replies: [],
 		});
 		await collectFacebook(h.ctx, h.services);
-		assert.match(
-			h.failures[0]?.message ?? "",
-			/groups: 1 item\(s\) could not be read/,
-		);
-		assert.equal(stateFor(h, "groups"), undefined);
+		assert.deepEqual(h.failures, []);
+		assert.equal(h.records.length, 1);
+		assert.ok(!h.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
+		assert.deepEqual(stateFor(h, "groups"), {
+			type: "STATE", stream: "groups",
+			cursor: { incomplete: true, round_ended: true, unread_in_walk: 1 },
+		});
 	});
 
 	it("completes an account with no joined groups (finding 2)", async () => {
@@ -2070,7 +2143,7 @@ describe("resumable list walks", () => {
 		(stateFor(h, "friends") as { cursor: Record<string, unknown> }).cursor;
 	const runFriends = async (args: {
 		budget: number;
-		head?: JsonRecord;
+		head?: JsonRecord | undefined;
 		replies: PageGraphqlResult[];
 		state?: Record<string, unknown>;
 		itemDebts?: boolean;
@@ -2146,7 +2219,7 @@ describe("resumable list walks", () => {
 			});
 			assert.deepEqual(last.failures, []);
 			assert.equal(new Set([...first.records, ...last.records].map((record) => record.data.id)).size, 179);
-			assert.deepEqual(cursorOf(last), { unread_in_walk: 1 });
+			assert.deepEqual(cursorOf(last), { incomplete: true, round_ended: true, unread_in_walk: 1 });
 			assert.ok(!last.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
 			assert.ok(last.progress.some((message) => message.includes("could not be read")));
 			const next = await runFriends({
@@ -2158,6 +2231,31 @@ describe("resumable list walks", () => {
 			assert.equal(cursorOf(next).next_cursor, "page-2");
 		});
 	}
+
+	it("adds the new unread head before the saved anchor, without recounting the old prefix", async () => {
+		const bad = friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true });
+		const pageItems = ((bad.data as JsonRecord).node as JsonRecord).pageItems as JsonRecord;
+		const oldEdges = pageItems.edges as JsonRecord[];
+		oldEdges[1] = { node: { id: "old-unread" } };
+		const first = await runFriends({
+			budget: 2, itemDebts: true, replies: [response(bad)],
+		});
+		assert.equal(cursorOf(first).unread_in_walk, 1);
+		const head = headWithNew();
+		const headItems = ((head.data as JsonRecord).node as JsonRecord).pageItems as JsonRecord;
+		const firstNode = (headItems.edges as JsonRecord[])[0]?.node as JsonRecord;
+		// No name, but still a confirmed friend, so the page is known as the friends list.
+		delete firstNode.title;
+		delete (((firstNode.actions_renderer as JsonRecord).action as JsonRecord).profile_owner as JsonRecord).name;
+		const last = await runFriends({
+			budget: 2, head, itemDebts: true, state: { friends: cursorOf(first) },
+			replies: [response(friendsPage(2000, { end_cursor: null, has_next_page: false }))],
+		});
+		assert.deepEqual(last.failures, []);
+		assert.deepEqual(cursorOf(last), { incomplete: true, round_ended: true, unread_in_walk: 2 });
+		assert.equal(last.records.length, 6);
+		assert.ok(!last.emitted.some(entry => entry.type === "DETAIL_COVERAGE"));
+	});
 
 	it("drains a long list across budget-limited runs, reading a new head item first", async () => {
 		const first = await runFriends({

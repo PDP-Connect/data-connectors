@@ -932,7 +932,7 @@ describe("stream failures", () => {
 		});
 	});
 
-	it("fails the stream when the runtime drops a record for its shape", async () => {
+	it("goes on past a record that does not fit the stream, and does not call the list complete", async () => {
 		const items = daily(3, activityId);
 		const page = activityPage(items, {
 			end_cursor: null,
@@ -959,16 +959,19 @@ describe("stream failures", () => {
 			sources: {},
 		});
 		await collectFacebook(run.ctx, run.services);
+		assert.deepEqual(run.failures, []);
+		const skipped = run.emitted.filter((m) => m.type === "SKIP_RESULT");
+		assert.equal(skipped.length, 1);
+		assert.ok(!JSON.stringify(skipped).includes("not-a-host"));
 		assert.equal(
-			run.emitted.some((m) => m.type === "SKIP_RESULT"),
-			true,
+			run.emitted.filter((m) => m.type === "RECORD").length,
+			2,
 		);
-		assert.equal(run.failures.length, 1);
-		assert.match(
-			run.failures[0]?.message ?? "",
-			/did not match the stream's schema/,
-		);
-		assert.equal(stateOf(run, "reactions"), undefined);
+		assert.deepEqual(stateOf(run, "reactions")?.cursor, {
+			incomplete: true,
+			round_ended: true,
+			unread_in_walk: 1,
+		});
 	});
 });
 

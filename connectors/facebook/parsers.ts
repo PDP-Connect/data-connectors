@@ -1131,12 +1131,18 @@ function postPrivacy(
 	};
 }
 
-function postAuthorId(node: JsonRecord): string | null {
+export function postAuthorId(node: JsonRecord): string | null {
 	const actors =
 		asArray(node.actors) ??
 		asArray(getPath(node, ["comet_sections", "content", "story", "actors"])) ??
 		[];
 	const id = asRecord(actors[0])?.id;
+	return isNumericId(id) ? id : null;
+}
+
+/** A post record id, never the timeline wrapper id. */
+export function postRecordKey(node: JsonRecord): string | null {
+	const id = isNumericId(node.post_id) ? node.post_id : getPath(node, ["comet_sections", "content", "story", "post_id"]);
 	return isNumericId(id) ? id : null;
 }
 

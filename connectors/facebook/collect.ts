@@ -45,6 +45,8 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import {
 	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
+	itemNotRead,
+	type ItemNotRead,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
@@ -68,6 +70,7 @@ import {
 	FRIENDS_OPERATION,
 	facebookError,
 	friendRecordKey,
+	friendshipStatus,
 	GROUPS_OPERATION,
 	groupRecordKey,
 	isNumericId,
@@ -88,6 +91,8 @@ import {
 	pickConnection,
 	pickPreloadedConnection,
 	postIdKey,
+	postAuthorId,
+	postRecordKey,
 	type TextCounter,
 	type Viewer,
 } from "./parsers.ts";
@@ -360,6 +365,7 @@ interface Checkpoint {
 	nextCursor: string;
 	newestId: string | null;
 	unread: number;
+	headUnread: number;
 }
 
 interface WalkPlan {
@@ -380,11 +386,16 @@ interface WalkPlan {
 	stream: string;
 	viewerId: string;
 	/** Handle one page of edges. The walk itself decides when the list ended. */
-	onEdges: (edges: unknown[]) => Promise<number | void>;
+	onEdges: (edges: unknown[]) => Promise<PageRead>;
 	/** Asked after each page: true when the grant's window or resources are fully read. */
 	stopAfterPage?: () => boolean;
 	/** True for an edge the grant's resources leave out: it is not read, so its errors do not count. */
 	skipsEdge?: (edge: unknown) => boolean;
+}
+interface PageRead {
+	read: number;
+	unread: number[];
+	faults: number;
 }
 
 interface WalkState {
@@ -530,6 +541,7 @@ function readCheckpoint(plan: WalkPlan): Checkpoint | null {
 		nextCursor: saved.next_cursor,
 		newestId: saved.newest_id as string | null,
 		unread: typeof saved.unread_in_walk === "number" && Number.isSafeInteger(saved.unread_in_walk) && saved.unread_in_walk >= 0 ? saved.unread_in_walk : 0,
+		headUnread: typeof saved.head_unread === "number" && Number.isSafeInteger(saved.head_unread) && saved.head_unread >= 0 ? saved.head_unread : (typeof saved.unread_in_walk === "number" ? saved.unread_in_walk : 0),
 	};
 }
 
@@ -537,6 +549,7 @@ export interface WalkResult {
 	/** STATE cursor to emit: `{}` when complete, else the checkpoint. */
 	cursor: Record<string, unknown>;
 	edges: number;
+	read: number;
 	/** True only on the source's end signal or a fully read grant. */
 	complete: boolean;
 	/** This invocation did not skip a prefix read in an earlier run. */
@@ -576,6 +589,8 @@ export async function walkList(
 	let pagesUsed = 0;
 	let newestId: string | null = null;
 	let unread = 0;
+	let observedUnread = 0, read = 0, headUnread = 0, newPrefixUnread = 0;
+	const unreadByCursor = new Map<string | null, number>();
 	// With no checkpoint there is no tail to resume: the head is the walk.
 	let metSaved = saved === null;
 	let phase = "head" as "head" | "tail" | "restart";
@@ -593,6 +608,7 @@ export async function walkList(
 		newest_id: newest,
 		incomplete: true,
 		...(unread > 0 ? { unread_in_walk: unread } : {}),
+		...(unread > 0 ? { head_unread: headUnread } : {}),
 	});
 	const incomplete = (nextCursor: string): WalkResult => {
 		// If the old head anchor is beyond this budget or gone, the newly
@@ -605,6 +621,7 @@ export async function walkList(
 		});
 		return {
 			edges: state.edges,
+			read,
 			complete: false,
 			fullScan: false,
 			cursor,
@@ -613,10 +630,31 @@ export async function walkList(
 	};
 	const complete = (): WalkResult => ({
 		edges: state.edges,
+		read,
 		complete: unread === 0,
-		cursor: unread > 0 ? { unread_in_walk: unread } : {},
+		cursor: unread > 0 ? { incomplete: true, round_ended: true, unread_in_walk: unread } : {},
 		fullScan: unread === 0 && !skippedPriorPrefix,
 	});
+	/** Count only records stored in this run; keep unread observations from a repeated page once. */
+	const countPage = async (edges: unknown[]): Promise<void> => {
+		const result = await plan.onEdges(edges);
+		if (pagesUsed === 1 && edges.length > 0 && result.faults === edges.length)
+			throw facebookError(ERROR_CLASSES.shape, `${plan.stream}: the first page could not be read`);
+		read += result.read;
+		const old = unreadByCursor.get(state.cursor) ?? 0;
+		const added = Math.max(0, result.unread.length - old);
+		unreadByCursor.set(state.cursor, Math.max(old, result.unread.length));
+		observedUnread += added;
+		unread += added;
+		if (phase === "head" && pagesUsed === 1) {
+			const firstKey = edges.findIndex(edge => plan.spec.itemKey(edge) !== null);
+			headUnread = result.unread.filter(index => firstKey < 0 || index < firstKey).length;
+		}
+		if (phase === "head" && saved && !metSaved) {
+			const anchor = edges.findIndex(edge => plan.spec.itemKey(edge) === saved.newestId);
+			newPrefixUnread += result.unread.filter(index => anchor < 0 || index < anchor).length;
+		}
+	};
 
 	/** Handle one page; returns a result when the walk ends on it. */
 	const handlePage = async (
@@ -635,7 +673,7 @@ export async function walkList(
 		}
 		const added = addKeys(plan.spec, state, connection.edges);
 		state.edges += connection.edges.length;
-		unread += (await plan.onEdges(connection.edges)) ?? 0;
+		await countPage(connection.edges);
 		if (plan.stopAfterPage?.()) return complete();
 		if (
 			phase === "head" &&
@@ -651,8 +689,8 @@ export async function walkList(
 			// The head is caught up; continue the tail from the saved cursor
 			// rather than re-reading everything between here and there.
 			phase = "tail";
-			// The head was read again; do not add its unread items twice.
-			unread = Math.max(unread, saved.unread);
+			// The prefix before the previous head is new, except its prior unnamed leading items.
+			unread = Math.max(unread, saved.unread + Math.max(0, newPrefixUnread - saved.headUnread));
 			tailCursorPending = true;
 			state.cursor = saved.nextCursor;
 			state.seenCursors = new Set([saved.nextCursor]);
@@ -672,7 +710,7 @@ export async function walkList(
 			pagesUsed += 1;
 			addKeys(plan.spec, state, first.edges);
 			state.edges += first.edges.length;
-			unread += (await plan.onEdges(first.edges)) ?? 0;
+			await countPage(first.edges);
 			return complete();
 		}
 		const done = await handlePage(first, false).catch((error: unknown) => {
@@ -732,7 +770,7 @@ export async function walkList(
 				state.cursor = null;
 				state.seenCursors = new Set();
 				state.seenKeys = new Set();
-				unread = 0;
+				unread = observedUnread;
 				connectorDiagnostic(SOURCE, "checkpoint_cursor_rejected", {
 					stream: plan.stream,
 				});
@@ -899,13 +937,55 @@ function rejectedError(stream: string, rejected: number): Error {
 	);
 }
 
+/** One reader for all lists. Invalid items are debt, never emitted records. */
+function listReader(ctx: CollectorContext, stream: string, emitted = new Set<string>()) {
+	const seen = new Set<string>();
+	const debts = new Map<string, ItemNotRead>();
+	const refused = new Set<string>();
+	return {
+		seen,
+		async item(record: { id: string } | null, key: string | null, stop: GrantStop): Promise<"read" | "unread" | "ignored" | "duplicate_unread"> {
+			if (record && ctx.isRecordSelected?.(stream, { ...record }) === false) {
+				stop.met(record.id);
+				return "ignored";
+			}
+			const id = record?.id ?? key;
+			if (!record || !validateRecord(stream, { ...record }).ok) {
+				if (id !== null) {
+					if (seen.has(id)) return "ignored";
+					if (refused.has(id)) return "duplicate_unread";
+					refused.add(id);
+					debts.set(id, {
+						stream, recordKey: id, reason: "connector_transform_failed",
+						message: record ? "A Facebook list item could not be stored." : "A Facebook list item could not be read; its date may be unknown.",
+						otherwise: { reason: "shape_check_failed", recovery_hint: { action: "retry_by_runtime", retryable: true } },
+					});
+				}
+				return "unread";
+			}
+			stop.met(record.id);
+			if (!firstSeen(seen, record.id)) return "ignored";
+			debts.delete(record.id);
+			if (!firstSeen(emitted, record.id)) return "ignored";
+			await ctx.emitRecord(stream, { ...record });
+			return "read";
+		},
+		async report() {
+			for (const debt of debts.values()) {
+				if (ctx.itemNotRead) await ctx.itemNotRead(debt);
+				else await ctx.emit(itemNotRead(debt, new Set()));
+			}
+		},
+	};
+}
+
 /** A bounded page walk remains incomplete while the next cursor is usable. */
 async function emitListState(
 	ctx: CollectorContext,
 	stream: string,
-	{ cursor, edges, moved }: Pick<WalkResult, "cursor" | "edges" | "moved">,
+	{ cursor, read, moved }: Pick<WalkResult, "cursor" | "read" | "moved">,
 ): Promise<void> {
-	if (cursor.incomplete === true) {
+	if (cursor.incomplete === true && cursor.round_ended !== true) {
 		const reason = "facebook_list_deferred";
 		const message =
 			"I saved part of this Facebook list and will pick up where I left off.";
@@ -919,7 +999,7 @@ async function emitListState(
 						message,
 						boundary: stream,
 						positionSaved: true,
-						read: Math.max(0, edges - (typeof cursor.unread_in_walk === "number" ? cursor.unread_in_walk : 0)),
+						read,
 					})
 				: {
 						type: "SKIP_RESULT",
@@ -984,19 +1064,11 @@ function timelineDateVariables(grant: StreamGrant): JsonRecord | null {
 async function collectPosts(run: StreamRun): Promise<void> {
 	const counter = newTextCounter();
 	const grant = streamGrant(run.ctx, "posts");
-	let rejected = 0;
 	const handled = new Set<string>();
-	/** One attempt; its unreadable count is its own, so a discarded dated walk cannot fail the plain one. */
-	const walk = async (
-		dates: JsonRecord | null,
-	): Promise<{
-		cursor: Record<string, unknown>;
-		edges: number;
-		moved?: boolean;
-		unreadable: number;
-	}> => {
+	/** Keep each attempt's debt separate until the source walk is trusted. */
+	const walk = async (dates: JsonRecord | null) => {
 		const stop = new GrantStop(grant, numericKey(postIdKey));
-		let unreadable = 0;
+		const reader = listReader(run.ctx, "posts", handled);
 		const walked = await walkList(run.services, {
 			checkpoint: run.ctx.state.posts,
 			pagesPerRun: run.pagesPerRun,
@@ -1014,31 +1086,26 @@ async function collectPosts(run: StreamRun): Promise<void> {
 			stopAfterPage: () => stop.done(),
 			skipsEdge: (edge) => stop.skips(edge),
 			onEdges: async (edges) => {
-				for (const edge of edges) {
+				const outcome: PageRead = { read: 0, unread: [], faults: 0 };
+				for (const [index, edge] of edges.entries()) {
 					if (stop.allMet()) break;
 					if (stop.skips(edge)) continue;
 					const node = nodeOf(edge);
-					const parsed = node
-						? parsePostNode(node, run.viewer.id, counter)
-						: { kind: "unreadable" as const };
-					if (parsed.kind === "unreadable") unreadable += 1;
-					if (parsed.kind !== "post") continue;
-					stop.met(parsed.record.id);
-					if (!firstSeen(handled, parsed.record.id)) continue;
-					if (!(await emitChecked(run.ctx, "posts", { ...parsed.record })))
-						rejected += 1;
+					const parsed = node ? parsePostNode(node, run.viewer.id, counter) : { kind: "unreadable" as const };
+					if (parsed.kind === "not_own") continue;
+					const key = node && postAuthorId(node) === run.viewer.id ? postRecordKey(node) : null;
+					const status = await reader.item(parsed.kind === "post" ? parsed.record : null, key, stop);
+					if (status === "read") outcome.read++;
+					if (status === "unread") outcome.unread.push(index);
+					if (status === "unread" || status === "duplicate_unread") outcome.faults++;
 				}
+				return outcome;
 			},
 		});
-		return { ...walked, unreadable };
+		return { ...walked, reader };
 	};
 	const dates = timelineDateVariables(grant);
-	let trusted: {
-		cursor: Record<string, unknown>;
-		edges: number;
-		moved?: boolean;
-		unreadable: number;
-	} | null = null;
+	let trusted: Awaited<ReturnType<typeof walk>> | null = null;
 	if (dates) {
 		try {
 			trusted = await walk(dates);
@@ -1053,15 +1120,9 @@ async function collectPosts(run: StreamRun): Promise<void> {
 	// No item under the source's date filter is not proof of an empty window:
 	// the filter may have been read differently. Walk without it.
 	if (trusted === null || trusted.edges === 0) trusted = await walk(null);
-	const { unreadable } = trusted;
 	reportText("posts", counter);
-	if (unreadable > 0)
-		throw facebookError(
-			ERROR_CLASSES.shape,
-			`posts: ${unreadable} timeline item(s) could not be read`,
-		);
-	if (rejected > 0) throw rejectedError("posts", rejected);
-	await emitListState(run.ctx, "posts", trusted);
+	await trusted.reader.report();
+	await emitListState(run.ctx, "posts", { ...trusted, read: handled.size });
 }
 
 async function collectInventory(
@@ -1074,8 +1135,7 @@ async function collectInventory(
 	const counter = newTextCounter();
 	const grant = streamGrant(run.ctx, stream);
 	const stop = new GrantStop(grant, recordKey);
-	const seen = new Set<string>();
-	let unreadable = 0;
+	const reader = listReader(run.ctx, stream);
 	const walked = await walkList(run.services, {
 		checkpoint: run.ctx.state[stream],
 		pagesPerRun: run.pagesPerRun,
@@ -1088,52 +1148,30 @@ async function collectInventory(
 		stopAfterPage: () => stop.done(),
 		skipsEdge: (edge) => stop.skips(edge),
 		onEdges: async (edges) => {
-			let pageUnread = 0;
-			for (const edge of edges) {
+			const outcome: PageRead = { read: 0, unread: [], faults: 0 };
+			for (const [index, edge] of edges.entries()) {
 				if (stop.allMet()) break;
 				if (stop.skips(edge)) continue;
 				const node = nodeOf(edge);
 				const record = node ? parse(node, counter) : null;
-				if (record && run.ctx.isRecordSelected?.(stream, record) === false) {
-					stop.met(record.id);
-					continue;
-				}
-				const key = record?.id ?? recordKey(edge);
-				if (key !== null && !firstSeen(seen, key)) continue;
-				if (!record || !validateRecord(stream, record).ok) {
-					if (!run.ctx.itemNotRead) {
-						unreadable += 1;
-						continue;
-					}
-					pageUnread += 1;
-					if (key !== null && (record || (grant.sinceSeconds === null && grant.untilSeconds === null))) {
-						await run.ctx.itemNotRead({
-							stream,
-							recordKey: key,
-							reason: "connector_transform_failed",
-							message: "A Facebook list item could not be stored.",
-							otherwise: { reason: "shape_check_failed", recovery_hint: { action: "retry_by_runtime", retryable: true } },
-						});
-					}
-					continue;
-				}
-				stop.met(record.id);
-				await run.ctx.emitRecord(stream, { ...record });
+				const friendship = stream === "friends" && node ? friendshipStatus(node) : null;
+				const otherMembership = stream === "groups" && typeof node?.viewer_join_state === "string" && node.viewer_join_state !== "MEMBER";
+				const key = otherMembership || (friendship !== null && friendship !== "ARE_FRIENDS") ? null : recordKey(edge);
+				const status = await reader.item(record, key, stop);
+				if (status === "read") outcome.read++;
+				if (status === "unread") outcome.unread.push(index);
+				if (status === "unread" || status === "duplicate_unread") outcome.faults++;
 			}
-			return pageUnread;
+			return outcome;
 		},
 	});
 	reportText(stream, counter);
-	if (unreadable > 0)
-		throw facebookError(
-			ERROR_CLASSES.shape,
-			`${stream}: ${unreadable} item(s) could not be read`,
-		);
+	await reader.report();
 
 	// A walk for chosen ids may end early, and a budget-stopped walk has not
 	// seen the whole list, so neither is a full inventory scan.
 	if (grant.resources === null && grant.sinceSeconds === null && grant.untilSeconds === null && walked.complete && walked.fullScan)
-		await run.ctx.emit(buildFullScanCoverageMessage(stream, seen.size));
+		await run.ctx.emit(buildFullScanCoverageMessage(stream, reader.seen.size));
 	await emitListState(run.ctx, stream, walked);
 }
 
@@ -1150,9 +1188,7 @@ async function collectActivity(
 	const counter = newTextCounter();
 	const grant = streamGrant(run.ctx, stream);
 	const stop = new GrantStop(grant, ACTIVITY_OPERATION.itemKey);
-	const seen = new Set<string>();
-	let unreadable = 0;
-	let rejected = 0;
+	const reader = listReader(run.ctx, stream);
 	const walked = await walkList(run.services, {
 		checkpoint: run.ctx.state[stream],
 		pagesPerRun: run.pagesPerRun,
@@ -1167,28 +1203,24 @@ async function collectActivity(
 		stopAfterPage: () => stop.done(),
 		skipsEdge: (edge) => stop.skips(edge),
 		onEdges: async (edges) => {
-			for (const edge of edges) {
+			const outcome: PageRead = { read: 0, unread: [], faults: 0 };
+			for (const [index, edge] of edges.entries()) {
 				if (stop.allMet()) break;
 				if (stop.skips(edge)) continue;
 				const node = nodeOf(edge);
 				const record = node ? parseActivityNode(node, kind, counter) : null;
-				if (!record) {
-					unreadable += 1;
-					continue;
-				}
-				stop.met(record.id);
-				if (!firstSeen(seen, record.id)) continue;
-				if (!(await emitChecked(run.ctx, stream, { ...record }))) rejected += 1;
+				const rawKey = ACTIVITY_OPERATION.itemKey(edge);
+				const key = rawKey !== null && /^[\x21-\x7E]{1,400}$/.test(rawKey) ? rawKey : null;
+				const status = await reader.item(record, key, stop);
+				if (status === "read") outcome.read++;
+				if (status === "unread") outcome.unread.push(index);
+				if (status === "unread" || status === "duplicate_unread") outcome.faults++;
 			}
+			return outcome;
 		},
 	});
 	reportText(stream, counter);
-	if (unreadable > 0)
-		throw facebookError(
-			ERROR_CLASSES.shape,
-			`${stream}: ${unreadable} entry(ies) could not be read`,
-		);
-	if (rejected > 0) throw rejectedError(stream, rejected);
+	await reader.report();
 	await emitListState(run.ctx, stream, walked);
 }
 
