@@ -127,6 +127,12 @@ import type {
 const LINKEDIN_FEED_URL = "https://www.linkedin.com/feed/";
 const LINKEDIN_LOGIN_URL = "https://www.linkedin.com/login";
 const SESSION_COOKIE = /li_at|JSESSIONID/;
+/** Where LinkedIn sends a browser it does not accept: sign-in, sign-up wall
+ *  or security check. */
+const SIGN_IN_PATH = /^\/(?:login|uas|authwall|checkpoint)(?:\/|$)/u;
+/** Failures of the sign-in step that a later run can get past by itself. */
+export const LINKEDIN_RETRYABLE_PATTERN =
+	/linkedin_unavailable|linkedin_login_page_unreachable|ECONN|ETIMEDOUT|timeout/i;
 const CONNECTIONS_PAGE_SIZE = 40;
 // LinkedIn caps first-degree connections at 30,000; still read the empty boundary.
 const CONNECTIONS_MAX = 30_000;
@@ -261,9 +267,8 @@ function hasRecognizedProfileField(profile: Record<string, unknown>): boolean {
 	].some((key) => Object.hasOwn(profile, key));
 }
 
-/** Session liveness: an authenticated `/voyager/api/me` call succeeds. Used
- *  both as the runtime's `probeSession` and as collect()'s own pre-flight —
- *  a session can die between probe and collect on a long-running host. */
+/** Session liveness while the owner signs in: an authenticated
+ *  `/voyager/api/me` call succeeds. */
 async function checkApiAuth(
 	page: Page,
 	capture?: CaptureSession | null,
@@ -275,6 +280,44 @@ async function checkApiAuth(
 		"me",
 	);
 	return !isFetchError(result);
+}
+
+type SavedSession =
+	| { state: "live"; me: VoyagerMeResponse }
+	| { state: "signed_out" }
+	| { state: "unavailable"; cause: VoyagerReadCause };
+
+/** Whether the saved sign-in still works. It is over only when LinkedIn says
+ *  so: 401, 403, a redirect to a sign-in page, or a redirect loop. A rate
+ *  limit, a server error or a lost connection says nothing about it. */
+async function readSavedSession(
+	page: Page,
+	capture?: CaptureSession | null,
+): Promise<SavedSession> {
+	let redirectLoop = false;
+	await page
+		.goto(LINKEDIN_FEED_URL, {
+			timeout: 30_000,
+			waitUntil: "domcontentloaded",
+		})
+		.catch((err: unknown): undefined => {
+			redirectLoop = String(err).includes("ERR_TOO_MANY_REDIRECTS");
+		});
+	await politeDelay(1500);
+	const me = await voyagerFetch<VoyagerMeResponse>(
+		page,
+		"/voyager/api/me",
+		capture,
+		"me",
+	);
+	if (!isFetchError(me)) return { state: "live", me };
+	if (redirectLoop || isRejectedSession(me._error)) return { state: "signed_out" };
+	const path = await page
+		.evaluate(() => location.pathname)
+		.catch((): string => "");
+	return SIGN_IN_PATH.test(path)
+		? { state: "signed_out" }
+		: { state: "unavailable", cause: me._error };
 }
 
 /** Fetch the full dash profile, trying each known decoration id in turn.
@@ -755,15 +798,10 @@ export async function ensureLinkedInSession(
 	timeoutSeconds = 1800,
 ): Promise<void> {
 	if (await hasLinkedInSessionCookie(context)) {
-		await page
-			.goto(LINKEDIN_FEED_URL, {
-				timeout: 30_000,
-				waitUntil: "domcontentloaded",
-			})
-			.catch((): undefined => undefined);
-		if (await checkApiAuth(page, capture)) {
-			return;
-		}
+		const session = await readSavedSession(page, capture);
+		if (session.state === "live") return;
+		// A bare code: the runtime keeps it as the error code of this step.
+		if (session.state === "unavailable") throw new Error("linkedin_unavailable");
 	}
 
 	try {
@@ -820,16 +858,14 @@ export async function collectLinkedIn(
 ): Promise<void> {
 	const { capture, emit, emitRecord, page, progress, requested } = ctx;
 
-	await page
-		.goto(LINKEDIN_FEED_URL, {
-			timeout: 30_000,
-			waitUntil: "domcontentloaded",
-		})
-		.catch((): undefined => undefined);
-	await politeDelay(1500);
-
-	const isAuthenticated = await checkApiAuth(page, capture);
-	if (!isAuthenticated) {
+	const session = await readSavedSession(page, capture);
+	if (session.state === "unavailable") {
+		throw createConnectorFailure("linkedin_unavailable",
+			`linkedin_unavailable: LinkedIn did not answer the first request (${session.cause}); try again later`,
+			{ retryable: true, recoveryHint: { action: "retry_by_runtime", retryable: true } },
+		);
+	}
+	if (session.state === "signed_out") {
 		throw createConnectorFailure("linkedin_session_dead",
 			"linkedin_session_dead: no live Voyager session (li_at/JSESSIONID cookie missing or expired); manual login required in the connector's browser profile",
 			{ retryable: false, recoveryHint: { action: "manual_action_required", retryable: false } },
@@ -837,15 +873,7 @@ export async function collectLinkedIn(
 	}
 
 	await progress("Fetching LinkedIn profile", { stream: "profile" });
-	const meResult = await voyagerFetch<VoyagerMeResponse>(
-		page,
-		"/voyager/api/me",
-		capture,
-		"me",
-	);
-	if (isFetchError(meResult)) {
-		throw new Error(`linkedin_profile_fetch_failed: ${meResult._error}`);
-	}
+	const meResult = session.me;
 	const publicIdentifier = firstOf(
 		[
 			textAt(meResult, ["miniProfile", "publicIdentifier"]),
@@ -1274,6 +1302,7 @@ if (isMainModule(import.meta.url)) {
 			return hasLinkedInSessionCookie(context);
 		},
 		validateRecord,
+		retryablePattern: LINKEDIN_RETRYABLE_PATTERN,
 		async collect(ctx: BrowserCollectContext): Promise<void> {
 			await collectLinkedIn(ctx);
 		},

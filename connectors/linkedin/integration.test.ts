@@ -32,9 +32,10 @@ import {
 	skipPoliteDelays,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { makeEmitRecord } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { buildSessionEstablishTerminalError } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import { partialDate } from "./field-read.ts";
-import { collectLinkedIn, collectLinkedInPageShim, ensureLinkedInSession } from "./index.ts";
+import { collectLinkedIn, collectLinkedInPageShim, ensureLinkedInSession, LINKEDIN_RETRYABLE_PATTERN } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 test("LinkedIn partial dates retain year-only precision and zero-pad reported months", () => {
@@ -2463,6 +2464,136 @@ test("collectLinkedIn: no live session (me endpoint fails) throws a non-retryabl
 	);
 	assert.equal(recording.emitted.length, 0);
 });
+
+// ─── Which failures of the first request mean "sign in" ──────────────────
+
+type FirstRequest = {
+	/** Status of `/voyager/api/me`, a page of HTML, or no answer at all. */
+	me: number | "html" | "no_answer";
+	/** Where the browser ended up after opening the feed. */
+	landedOn?: string;
+	feedError?: string;
+};
+
+/** A browser that has a saved sign-in and gets one kind of answer. */
+function firstRequestPage({ me, landedOn = "/feed/", feedError }: FirstRequest) {
+	const opened: string[] = [];
+	const respond = () => {
+		if (me === "no_answer") return Promise.reject(new TypeError("Failed to fetch"));
+		return Promise.resolve({
+			json: () => Promise.reject(new SyntaxError("Unexpected token '<'")),
+			ok: me === "html",
+			status: me === "html" ? 200 : me,
+		});
+	};
+	const context = {
+		cookies: async () => [{ name: "li_at", value: "synthetic" }],
+	} as unknown as BrowserContext;
+	const page = {
+		context: () => context,
+		evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
+			const g = globalThis as Record<string, unknown>;
+			const prior = { document: g.document, fetch: g.fetch, location: g.location };
+			g.document = { cookie: 'JSESSIONID="ajax:1234567890"' };
+			g.fetch = respond;
+			g.location = { pathname: landedOn };
+			try {
+				return await fn(arg);
+			} finally {
+				Object.assign(g, prior);
+			}
+		},
+		goto: async (url: string) => {
+			opened.push(url);
+			if (feedError && url.endsWith("/feed/")) throw new Error(feedError);
+			return null;
+		},
+	} as unknown as Page;
+	return { context, opened, page };
+}
+
+const TRY_LATER: [string, FirstRequest][] = [
+	["429", { me: 429 }],
+	["503", { me: 503 }],
+	["LinkedIn's 999", { me: 999 }],
+	["no answer", { me: "no_answer", feedError: "page.goto: net::ERR_INTERNET_DISCONNECTED" }],
+	["an unreadable answer", { me: "html" }],
+];
+const SIGN_IN: [string, FirstRequest][] = [
+	["401", { me: 401 }],
+	["403", { me: 403 }],
+	["an answer that is the sign-in page", { me: "html", landedOn: "/login" }],
+	["a feed that is a sign-up wall", { me: 999, landedOn: "/authwall" }],
+	["a feed that is a security check", { me: 429, landedOn: "/checkpoint/challenge/1" }],
+	["a redirect loop", { me: "no_answer", feedError: "page.goto: net::ERR_TOO_MANY_REDIRECTS" }],
+];
+
+async function firstRequestFailure(input: FirstRequest): Promise<TerminalError> {
+	const recording = makeRecordingEmit(validateRecord);
+	const { page } = firstRequestPage(input);
+	const error = await collectLinkedIn({ ...buildCtx(["profile"], recording), page })
+		.then(() => undefined, (err: unknown) => err);
+	assert.ok(error instanceof TerminalError, String(error));
+	assert.equal(recording.emitted.length, 0);
+	return error;
+}
+
+/** Runs the desktop sign-in step. `asked`: the person was asked to sign in. */
+async function runSignInStep(input: FirstRequest) {
+	const { context, opened, page } = firstRequestPage(input);
+	let asked = false;
+	const error = await ensureLinkedInSession({
+		assist: async () => {
+			asked = true;
+			throw new Error("stop here");
+		},
+		capture: null,
+		completeAssistance: async () => undefined,
+		context,
+		page,
+		sendInteraction: async (): Promise<never> => {
+			asked = true;
+			throw new Error("stop here");
+		},
+	}, 1).then(() => undefined, (err: unknown) => err as Error);
+	return { asked, error, opened };
+}
+
+for (const [name, input] of TRY_LATER) {
+	test(`collectLinkedIn: ${name} on the first request means try again later`, async () => {
+		const error = await firstRequestFailure(input);
+		assert.equal(error.code, "linkedin_unavailable");
+		assert.equal(error.retryable, true);
+		assert.deepEqual(error.recoveryHint, { action: "retry_by_runtime", retryable: true });
+		// The phone app files a message with these words under a rejected sign-in.
+		assert.doesNotMatch(error.message, /auth|login|credential/iu);
+	});
+
+	test(`ensureLinkedInSession: ${name} does not ask for a new sign-in`, async () => {
+		const { asked, error, opened } = await runSignInStep(input);
+		assert.equal(asked, false);
+		assert.deepEqual(opened, ["https://www.linkedin.com/feed/"]);
+		assert.equal(error?.message, "linkedin_unavailable");
+		assert.equal(
+			buildSessionEstablishTerminalError("linkedin", "linkedin_unavailable", LINKEDIN_RETRYABLE_PATTERN).retryable,
+			true,
+		);
+	});
+}
+
+for (const [name, input] of SIGN_IN) {
+	test(`collectLinkedIn: ${name} on the first request means sign in`, async () => {
+		const error = await firstRequestFailure(input);
+		assert.equal(error.code, "linkedin_session_dead");
+		assert.equal(error.retryable, false);
+	});
+
+	test(`ensureLinkedInSession: ${name} asks for a new sign-in`, async () => {
+		const { asked, opened } = await runSignInStep(input);
+		assert.equal(asked, true);
+		assert.equal(opened.at(-1), "https://www.linkedin.com/login");
+	});
+}
 
 const ALL_STREAMS = [
 	"profile", "experience", "education", "skills", "languages", "connections",
