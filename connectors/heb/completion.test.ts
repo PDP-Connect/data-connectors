@@ -566,7 +566,7 @@ test("collect: nutrition remains partial when the last advertised page is also o
 			listHtmlForPage: (pageNum) => pagedOrdersList(pageNum, 2, dateForPage),
 		}),
 		// The checkpoint a previous healthy run of this account emitted.
-		{ state: { orders: { checkpoint: "2026-07-01" } } },
+		{ state: { orders: { checkpoint: "2026-07-01", read_to_end: true } } },
 	);
 
 	await hebConnector.collect(ctx);
@@ -583,7 +583,7 @@ test("collect: nutrition still fails when the resume boundary stops the walk bef
 			listHtml: "",
 			listHtmlForPage: (pageNum) => pagedOrdersList(pageNum, 3, dateForPage),
 		}),
-		{ state: { orders: { checkpoint: "2026-07-01" } } },
+		{ state: { orders: { checkpoint: "2026-07-01", read_to_end: true } } },
 	);
 
 	await hebConnector.collect(ctx);
@@ -608,7 +608,7 @@ test("collect: a full refresh ignores the resume boundary and reads the whole or
 			}),
 			{
 				collectionMode: "full_refresh",
-				state: { orders: { checkpoint: "2026-07-01" } },
+				state: { orders: { checkpoint: "2026-07-01", read_to_end: true } },
 			},
 		);
 
@@ -729,10 +729,24 @@ async function collectOverBacklog(count: number): Promise<{
 	};
 }
 
+/** The list named its last page, so the orders are complete; the items of the
+ *  orders are not. */
+function assertOnlyOrdersComplete(ctx: TestContext): void {
+	assert.deepEqual(
+		findMessages(ctx.protocolMessages, "STATE").map((m) => m.stream),
+		["orders"],
+	);
+	const unproven = findMessages(ctx.protocolMessages, "SKIP_RESULT")
+		.filter((s) => s.reason === "inventory_not_proven_complete")
+		.map((s) => s.stream);
+	assert.deepEqual([...new Set(unproven)], ["order_items"]);
+	assert.equal(ctx.reportedStreamFailures.length, 0);
+}
+
 test("collect: a backlog of unprovable order_items gaps does not starve the scan for new orders", async () => {
 	const { ctx, fetchedBacklog, fetchedListed } = await collectOverBacklog(100);
 
-	assertPartial(ctx);
+	assertOnlyOrdersComplete(ctx);
 	assert.ok(
 		ctx.emitted.some((record) => record.stream === "orders"),
 		"the order list was scanned for new orders",
@@ -744,7 +758,7 @@ test("collect: a backlog of unprovable order_items gaps does not starve the scan
 test("collect: a backlog within the old-gap share is retried in full alongside the scan", async () => {
 	const { ctx, fetchedBacklog, fetchedListed } = await collectOverBacklog(50);
 
-	assertPartial(ctx);
+	assertOnlyOrdersComplete(ctx);
 	assert.ok(ctx.emitted.some((record) => record.stream === "orders"));
 	assert.deepEqual([...fetchedListed].sort(), LISTED_ORDER_IDS);
 	assert.equal(fetchedBacklog, 50);
@@ -847,8 +861,8 @@ test("recorded source shape: recent prior orders prevent empty-history completio
 	assertPartial(ctx);
 });
 
-/** Two syncs of one account. The first lists orders; the host then holds back
- *  the `orders` position, because the list's end was not proven, and keeps each
+/** Two syncs of one account. The first lists orders without page numbers, so
+ *  no `orders` position is saved, and the host keeps each
  *  order's unfinished items. The second gets H-E-B's empty page. `orderDate`
  *  replaces the fixture's fixed dates so the test does not age. */
 async function collectEmptyPageAfterListedOrders(
@@ -859,7 +873,7 @@ async function collectEmptyPageAfterListedOrders(
 		streams,
 		makeCollectPage({
 			detailHtml: WIDGET_DETAIL_HTML,
-			listHtml: singleItemOrdersList(),
+			listHtml: singleItemOrdersList().replace(/<nav[\s\S]*?<\/nav>/, ""),
 		}),
 	);
 	const restoreTimers = collapseTimers();

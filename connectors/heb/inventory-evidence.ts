@@ -11,8 +11,8 @@ export type InventoryEntity =
 
 /** Evidence belongs to one authenticated owner and one coherent source response.
  * Counts of units, max page links and layout observations are not list signals.
- * Current retained H-E-B captures expose no verified owner-bound list signal;
- * callers must leave those fields null rather than manufacture one.
+ * Callers must leave those fields null rather than manufacture one. Whether the
+ * order list was read to its end is decided in `runForwardScan`, not here.
  */
 export interface InventoryEvidence {
 	entity: InventoryEntity;
