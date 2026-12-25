@@ -520,7 +520,7 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 		people: {
 			sync_token: "sync-expired",
 			synced_at: "2026-08-06T00:00:00Z",
-			fingerprints: { stale: "abc" },
+			fingerprints: { "people/c-full": "earlier", stale: "abc" },
 			updated: {},
 		},
 	};

@@ -5,8 +5,8 @@
  * What is left in the store after a sync, for deleted contacts and labels and
  * for the birthday, events, web addresses and chat names of a contact. `Store`
  * follows DataConnect's ingest rules: a record replaces the row with its key,
- * only an explicit delete removes a row, and a record outside the time limit
- * ends the run.
+ * only an explicit delete removes a row, a record outside the time limit ends
+ * the run, and a stream that reports a skip keeps the position it had.
  */
 
 import assert from "node:assert/strict";
@@ -121,6 +121,9 @@ class Store {
 	readonly rows = new Map<string, RecordData>();
 	deletes: string[] = [];
 	sent = 0;
+	notes: string[] = [];
+	/** Per stream, how many of the rows Google showed were not kept. */
+	missing: Record<string, number> = {};
 	state: Record<string, unknown> = {};
 
 	/** One sync through the runtime's own record gate. */
@@ -128,13 +131,26 @@ class Store {
 		this.google.reads = [];
 		this.deletes = [];
 		this.sent = 0;
+		this.notes = [];
+		this.missing = {};
 		const requested = new Map<string, StreamScope>([
 			["contact_groups", { name: "contact_groups" }],
 			["people", { name: "people", ...(time_range ? { time_range } : {}) }],
 		]);
 		const saved = { ...this.state };
+		const skipped = new Set<string>();
 		const emit: CollectContext["emit"] = (message) => {
 			if (message.type === "STATE") saved[message.stream] = message.cursor;
+			// The tests of a paused list are about how it goes on, so the report of
+			// the pages left for the next sync does not count here.
+			if (
+				message.type === "SKIP_RESULT" &&
+				message.reason !== "older_pages_deferred_page_budget"
+			)
+				skipped.add(message.stream);
+			if (message.type === "DETAIL_COVERAGE")
+				this.missing[message.stream] =
+					(message.considered ?? 0) - (message.covered ?? 0);
 			if (message.type !== "RECORD") return Promise.resolve();
 			if (
 				message.op !== "delete" &&
@@ -164,7 +180,10 @@ class Store {
 				emit,
 				emitRecord: gate.emit,
 				isRecordSelected: gate.isSelected,
-				progress: () => Promise.resolve(),
+				progress: (note: string) => {
+					this.notes.push(note);
+					return Promise.resolve();
+				},
 				requested,
 				state: this.state,
 			} as unknown as CollectContext,
@@ -180,7 +199,7 @@ class Store {
 				maxPages,
 			},
 		);
-		assert.equal(gate.counters.totalSkipped, 0, "every record is valid");
+		for (const stream of skipped) saved[stream] = this.state[stream];
 		this.state = JSON.parse(JSON.stringify(saved));
 	}
 
@@ -267,6 +286,80 @@ test("a contact the time limit left out is sent once the limit admits it", async
 	store.google.expiredAnswer = () => new Response("", { status: 410 });
 	await store.sync();
 	assert.deepEqual(store.ids(), ["new", "old"]);
+});
+
+test("a contact the start date left out is sent when the date moves back, also in a normal sync", async () => {
+	const store = new Store();
+	store.google.log.push(person("old", IN_2020), person("new"), person("gone"));
+	await store.sync(SINCE_2026);
+	await store.sync(SINCE_2026);
+	assert.deepEqual(store.google.reads, ["changes"]);
+
+	store.google.remove("gone");
+	await store.sync({ since: "2020-01-01T00:00:00Z" });
+	assert.deepEqual(store.google.reads, ["full"]);
+	assert.deepEqual(store.ids(), ["new", "old"]);
+	await store.sync();
+	assert.deepEqual(store.google.reads, ["full"]);
+
+	// A later start date, or the same one, needs no full read.
+	await store.sync();
+	assert.deepEqual(store.google.reads, ["changes"]);
+	await store.sync(SINCE_2026);
+	assert.deepEqual(store.google.reads, ["changes"]);
+	assert.deepEqual(store.ids(), ["new", "old"]);
+});
+
+test("the start date moves back while a long list is paused", async () => {
+	const store = new Store();
+	store.google.log.push(person("old", IN_2020), person("b"), person("c"));
+	store.google.pageSize = 1;
+	await store.sync(SINCE_2026, 2);
+	assert.deepEqual(store.ids(), ["b"]);
+	// The pages already read left the old contact out, so the list starts again.
+	await store.sync(undefined, 2);
+	await store.sync(undefined, 2);
+	assert.deepEqual(store.ids(), ["b", "c", "old"]);
+});
+
+test("one contact DataConnect cannot take holds back no deletion and is tried again", async () => {
+	const store = new Store();
+	const bad = person("bad", IN_2026, {
+		names: [{ displayName: "x".repeat(5000) }],
+	});
+	store.google.log.push(person("a"), person("gone"), person("changed"), bad);
+	await store.sync();
+	assert.equal(store.missing.people, 1);
+	assert.ok(store.notes.some((note) => note.startsWith("1 contact could not")));
+
+	store.google.remove("gone");
+	// A stored contact keeps its row when its new form cannot be taken.
+	store.google.log.push({ ...bad, resourceName: "people/changed" });
+	await store.sync();
+	assert.deepEqual(store.ids(), ["a", "changed"]);
+	assert.deepEqual(store.deletes, ["people/gone"]);
+	assert.equal(store.missing.people, 2);
+	await store.sync();
+	assert.equal(store.sent, 0, "nothing is sent twice");
+
+	// The next sync brings them as soon as they can be taken.
+	store.google.log = [person("a"), person("changed"), person("bad")];
+	await store.sync();
+	assert.deepEqual(store.ids(), ["a", "bad", "changed"]);
+	assert.equal(store.missing.people, 0);
+	await store.sync();
+	assert.deepEqual(store.google.reads, ["changes"]);
+});
+
+test("one label DataConnect cannot take holds back no deletion of a label", async () => {
+	const store = new Store();
+	const bad = { ...label("bad"), name: "x".repeat(5000) };
+	store.google.groups = [label("climbing"), label("family"), bad];
+	await store.sync();
+	assert.equal(store.missing.contact_groups, 1);
+	store.google.groups = [label("family"), bad];
+	await store.sync();
+	assert.deepEqual(store.ids("contactGroups/"), ["family"]);
 });
 
 test("a contact deleted while a long list was paused is deleted when the list ends", async () => {

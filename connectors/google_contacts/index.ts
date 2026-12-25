@@ -26,13 +26,18 @@
  *
  * State shape:
  *   {
- *     people: { sync_token?: string, synced_at?: string, fingerprints: { [resourceName]: sha1 }, updated: { [resourceName]: time } },
+ *     people: { sync_token?: string, synced_at?: string, synced_since?: string, fingerprints: { [resourceName]: sha1 }, updated: { [resourceName]: time } },
  *     contact_groups: { fingerprints: { [resourceName]: sha1 } }
  *   }
  *
  * Google does not name what was deleted while a sync token was expired, and
  * never names a deleted contact group. The server keeps a row until it gets a
  * delete, so a complete listing deletes every stored row it does not show.
+ *
+ * A sync token brings only what changed, so contacts that an earlier limit
+ * (`synced_since`) left out would never be listed again once the start date
+ * moves back, nor would a contact DataConnect could not take. Both lead to a
+ * complete listing.
  *
  * Auth: GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET (shared Google app
  * registration) + GOOGLE_CONTACTS_REFRESH_TOKEN (this connector's own consent
@@ -58,6 +63,7 @@ import {
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import {
 	CONNECTIONS_REQUEST_IDENTITY,
@@ -145,6 +151,8 @@ export interface PeopleState {
 	readonly updated?: Record<string, string>;
 	readonly sync_token?: string;
 	readonly synced_at?: string;
+	/** The start date this position was read under; absent without one. */
+	readonly synced_since?: string;
 	readonly walk_resume?: PeopleWalkResume;
 }
 
@@ -251,7 +259,9 @@ interface StoredRows {
 		readonly listed: ReadonlySet<string>;
 		readonly own?: readonly string[];
 	}) => Promise<void>;
-	readonly take: (record: RecordData & { id: string }) => Promise<void>;
+	/** Send a record that is new or changed. False when DataConnect cannot take
+	 *  it: the row stored before stays, and the caller counts it as missing. */
+	readonly take: (record: RecordData & { id: string }) => Promise<boolean>;
 	readonly toState: () => Required<
 		Pick<PeopleState, "fingerprints" | "updated">
 	>;
@@ -301,23 +311,62 @@ function openStoredRows(
 				// fingerprint it, or a later sync that includes it would skip it as
 				// already sent.
 				await ctx.emitRecord(stream, record);
-				return;
+				return true;
+			}
+			// Not handed over: the skip the runtime would report makes the server
+			// drop the position, and with it the rows later deletions are found by.
+			const check = validateRecord(stream, record);
+			if (!check.ok) {
+				connectorDiagnostic("google_contacts", "record_refused", {
+					stream,
+					fields: check.issues.map((issue) => issue.path).join(","),
+				});
+				return false;
 			}
 			const fingerprint = recordFingerprint(record, PERSON_FINGERPRINT_EXCLUDE);
 			if (fingerprints.get(id) === fingerprint) {
-				return;
+				return true;
 			}
 			await ctx.emitRecord(stream, record);
 			fingerprints.set(id, fingerprint);
 			if (typeof record.updated === "string") {
 				updated.set(id, record.updated);
 			}
+			return true;
 		},
 		toState: () => ({
 			fingerprints: Object.fromEntries(fingerprints),
 			updated: Object.fromEntries(updated),
 		}),
 	};
+}
+
+/** Say how many rows of a stream were refused: a note and the coverage, not a
+ *  skip, which would make the server drop the position. */
+async function noteRefused(
+	ctx: CollectContext,
+	stream: "contact_groups" | "people",
+	count: number,
+): Promise<void> {
+	if (count === 0) {
+		return;
+	}
+	const noun = stream === "people" ? "contact" : "label";
+	await ctx.progress(
+		`${String(count)} ${count === 1 ? noun : `${noun}s`} could not be copied, because DataConnect can't take their details. The next sync tries again`,
+		{ stream },
+	);
+}
+
+/** True when this sync's `since` admits contacts the saved position's did not. */
+function startsEarlier(
+	since: string | undefined,
+	syncedSince: string | undefined,
+): boolean {
+	return (
+		syncedSince !== undefined &&
+		(since === undefined || isOutsideTimeRange({ since: syncedSince }, since))
+	);
 }
 
 function syncTokenIsStale(
@@ -348,9 +397,11 @@ interface SyncPeopleResult {
 	readonly considered: number;
 	/** The subset of `considered` this run accounted for: emitted, or
 	 *  deliberately suppressed as unchanged. A person whose record the shape
-	 *  check would reject is NOT counted, so a schema drift that silently
+	 *  check rejects is NOT counted, so a schema drift that silently
 	 *  drops contacts reads as a shortfall instead of a full green run. */
 	readonly covered: number;
+	/** People whose record the shape check rejected. */
+	readonly refused: number;
 	readonly nextSyncToken: string | null;
 	readonly truncated: boolean;
 	/** The page token to resume from when the walk was truncated. */
@@ -371,7 +422,7 @@ async function syncPeoplePages(args: {
 	let pageToken: string | undefined;
 	let nextSyncToken: string | null = null;
 	let considered = 0;
-	let covered = 0;
+	let refused = 0;
 	pageToken = resume?.page_token;
 	const seenIds = new Set<string>(resume?.seen_ids ?? []);
 	const walk = await walkPagesWithCeiling({
@@ -396,15 +447,11 @@ async function syncPeoplePages(args: {
 				seenIds.add(person.resourceName);
 				const record = personRecord(person);
 				considered += 1;
-				// The runtime drops a record that fails its shape check (it emits a
-				// SKIP_RESULT instead of a RECORD), so asking the same validator here
-				// is what separates "accounted for" from "weighed and dropped".
-				// Without this the two counts could never diverge and the stream would
-				// report 100% coverage even while every contact was being rejected.
-				if (validateRecord("people", record).ok) {
-					covered += 1;
+				if (person.deleted) {
+					await stored.remove(record.id);
+				} else if (!(await stored.take(record))) {
+					refused += 1;
 				}
-				await (person.deleted ? stored.remove(record.id) : stored.take(record));
 			}
 			pageToken = page.value.nextPageToken ?? undefined;
 			nextSyncToken = page.value.nextSyncToken ?? nextSyncToken;
@@ -422,7 +469,8 @@ async function syncPeoplePages(args: {
 	return {
 		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
 		considered: considered + (walk.truncated ? 1 : 0),
-		covered,
+		covered: considered - refused,
+		refused,
 		truncated: walk.truncated,
 		resumePageToken: walk.truncated ? (pageToken ?? null) : null,
 		seenIds: [...seenIds],
@@ -438,7 +486,20 @@ async function syncPeopleWithFallback(args: {
 	readonly now: () => number;
 }): Promise<SyncPeopleResult> {
 	const { client, ctx, maxPages, now, stored } = args;
-	const priorState = args.priorState?.updated ? args.priorState : undefined;
+	const savedState = args.priorState?.updated ? args.priorState : undefined;
+	const widened = startsEarlier(
+		ctx.requested.get("people")?.time_range?.since,
+		savedState?.synced_since,
+	);
+	if (widened) {
+		await ctx.progress(
+			"Reading all Google Contacts again (the start date moved back)",
+			{ stream: "people" },
+		);
+	}
+	// Neither the saved position nor a paused list has the contacts that the
+	// later start date left out.
+	const priorState = widened ? undefined : savedState;
 	const tokenIsStale = syncTokenIsStale(priorState, now);
 	const syncToken = tokenIsStale ? undefined : priorState?.sync_token;
 	if (tokenIsStale) {
@@ -616,8 +677,11 @@ export async function collectGoogleContacts(
 	}
 	if (groups !== undefined) {
 		const stored = openStoredRows(ctx, "contact_groups", state.contact_groups);
+		let refused = 0;
 		for (const group of groups) {
-			await stored.take(contactGroupRecord(group));
+			if (!(await stored.take(contactGroupRecord(group)))) {
+				refused += 1;
+			}
 		}
 		await stored.removeUnlisted({
 			complete: true,
@@ -630,6 +694,17 @@ export async function collectGoogleContacts(
 			stream: "contact_groups",
 			cursor: { fingerprints: stored.toState().fingerprints },
 		});
+		await noteRefused(ctx, "contact_groups", refused);
+		if (refused > 0) {
+			await emitDetailCoverage(ctx, {
+				stream: "contact_groups",
+				stateStream: "contact_groups",
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered: groups.length,
+				covered: groups.length - refused,
+			});
+		}
 	}
 
 	if (!wantsPeople) {
@@ -658,8 +733,11 @@ export async function collectGoogleContacts(
 			diagnostics: { page_limit: maxPages, unread_pages: 1 },
 		});
 	}
+	const since = ctx.requested.get("people")?.time_range?.since;
 	const nextPeopleState: PeopleState = {
-		...(result.nextSyncToken
+		...(since === undefined ? {} : { synced_since: since }),
+		// Without a token the next sync lists everything, a refused contact too.
+		...(result.nextSyncToken && (result.truncated || result.refused === 0)
 			? {
 					sync_token: result.nextSyncToken,
 					// A capped walk retained the input token; its age has not changed.
@@ -688,11 +766,12 @@ export async function collectGoogleContacts(
 			: {}),
 	};
 	await ctx.emit({ type: "STATE", stream: "people", cursor: nextPeopleState });
+	await noteRefused(ctx, "people", result.refused);
 
 	// Counted at the page loop, not from the stored rows: on a syncToken delta
 	// run those include every contact this run never even looked at, and using
 	// them for both counts made coverage report 100% by construction.
-	// `covered` omits any person the shape check would reject, so a drop shows
+	// `covered` omits any person the shape check rejects, so a drop shows
 	// up as a shortfall rather than a silent green.
 	await emitDetailCoverage(ctx, {
 		stream: "people",
