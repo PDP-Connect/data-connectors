@@ -3211,6 +3211,17 @@ test("resume: a list longer than the budget drains over two runs with a new thre
 			boundary_id: threadId(40),
 			scope: WHOLE_LIST_SCOPE,
 		});
+		const narrower = harness(ALL_STREAMS, page(), { messages: cursor }, { until: stamp(100) });
+		await collectPerplexity(narrower.ctx, {
+			threadDelayMs: 0,
+			listPageBudget: 2,
+		});
+		const narrowerIds = narrower.records
+			.filter((r) => r.stream === "conversations")
+			.map((r) => r.data.id);
+		assert.ok(narrowerIds.includes(threadId(45)));
+		assert.equal(new Set([...firstIds, ...narrowerIds]).size, 45);
+		assert.equal(stateCursor(narrower.messages, "messages").list_resume, undefined);
 		ids = [999, ...ids];
 		const second = harness(ALL_STREAMS, page(), { messages: cursor });
 		await collectPerplexity(second.ctx, {
@@ -3310,6 +3321,20 @@ test("resume: a thread with more entries than the budget completes over two runs
 		const done = stateCursor(second.messages, "messages");
 		assert.equal(done.thread_resume, undefined);
 		assert.ok((done.synced as Record<string, unknown>)[threadId(1)]);
+
+		// A narrower selection still covers the unread tail of the same thread.
+		const narrower = harness(ALL_STREAMS, page(), { messages: cursor }, { until: stamp(100) });
+		await collectPerplexity(narrower.ctx, {
+			threadDelayMs: 0,
+			threadPageBudget: 2,
+		});
+		const narrowerMsgs = narrower.records
+			.filter((r) => r.stream === "messages")
+			.map((r) => r.data.id);
+		assert.equal(narrowerMsgs.length, 12);
+		assert.equal(new Set([...firstMsgs, ...narrowerMsgs]).size, 50);
+		const narrowerDone = stateCursor(narrower.messages, "messages");
+		assert.equal(narrowerDone.thread_resume, undefined);
 	});
 });
 

@@ -1125,6 +1125,42 @@ function requestedListScope(ctx: BrowserCollectContext): ListScope {
 	return scope;
 }
 
+/** Only reuse a position when the earlier selection covered the new one. */
+function resumeWindowContains(previous: unknown, current: unknown): boolean {
+	if (!isPlainObject(previous) || !isPlainObject(current)) return false;
+	for (const window of [previous, current]) {
+		if (Object.keys(window).some((key) => !["since", "until", "resources"].includes(key))) return false;
+		for (const key of ["since", "until"] as const) {
+			if (window[key] !== undefined && (typeof window[key] !== "string" || normalizeInstant(window[key]) === null)) return false;
+		}
+		if (window.resources !== undefined && typeof window.resources !== "string") return false;
+	}
+	const oldSince = normalizeInstant(previous.since as string | undefined);
+	const oldUntil = normalizeInstant(previous.until as string | undefined);
+	const since = normalizeInstant(current.since as string | undefined);
+	const until = normalizeInstant(current.until as string | undefined);
+	return (oldSince === null || (since !== null && since >= oldSince)) &&
+		(oldUntil === null || (until !== null && until <= oldUntil)) &&
+		(previous.resources === undefined || previous.resources === current.resources);
+}
+
+function listScopeContains(previous: string | undefined, current: string): boolean {
+	if (previous === undefined) return false;
+	try {
+		const old = JSON.parse(previous), next = JSON.parse(current);
+		if (!Array.isArray(old) || !Array.isArray(next) || old.length !== 4 || next.length !== 4 ||
+			old[0] !== next[0]) return false;
+		const window = (value: unknown[]) => ({
+			since: value[1] === null ? undefined : value[1],
+			until: value[2] === null ? undefined : value[2],
+			resources: value[3] === null ? undefined : value[3],
+		});
+		return resumeWindowContains(window(old), window(next));
+	} catch {
+		return false;
+	}
+}
+
 function readListResume(value: unknown): ListResume | undefined {
 	if (!isPlainObject(value)) return undefined;
 	const scope: ListScope = {};
@@ -1184,7 +1220,7 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 	const listResume =
 		candidate !== undefined &&
 		Object.entries(requestedScope).every(
-			([stream, scope]) => candidate.scope?.[stream as ListStream] === scope,
+			([stream, scope]) => listScopeContains(candidate.scope?.[stream as ListStream], scope),
 		)
 			? candidate
 			: undefined;
@@ -1266,7 +1302,7 @@ function messagesSelection(ctx: BrowserCollectContext): MessagesSelection {
 	};
 }
 
-/** A partial prefix can only establish progress for this exact selection. */
+/** A partial prefix establishes progress only for covered selections. */
 function selectionWindow(selection: MessagesSelection): SyncWindow {
 	return {
 		...(selection.range?.since === undefined ? {} : { since: selection.range.since }),
@@ -1277,6 +1313,15 @@ function selectionWindow(selection: MessagesSelection): SyncWindow {
 
 function resumeSelectionKey(selection: MessagesSelection): string {
 	return JSON.stringify(selectionWindow(selection));
+}
+
+function threadSelectionContains(previous: string | undefined, selection: MessagesSelection): boolean {
+	if (previous === undefined) return false;
+	try {
+		return resumeWindowContains(JSON.parse(previous), selectionWindow(selection));
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -1984,7 +2029,7 @@ export async function collectPerplexity(
 			const startOffset =
 				saved !== undefined &&
 				ctx.collectionMode !== "full_refresh" &&
-				saved.selection_key === resumeSelectionKey(selection) &&
+				threadSelectionContains(saved.selection_key, selection) &&
 				saved.boundary_entry_id !== null &&
 				saved.update_time === thread.updateTime &&
 				saved.entry_count === thread.entryCount
