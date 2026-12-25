@@ -852,7 +852,7 @@ async function runOrdersWalk(
 	page: Page,
 	prior: OrdersStateShape,
 	maxListPages: number,
-	emittedAt = "2026-06-01T12:00:00.000Z",
+	overrides: Partial<EmitDeps> = {},
 ): Promise<{
 	messages: EmittedMessage[];
 	orderIds: string[];
@@ -860,14 +860,16 @@ async function runOrdersWalk(
 	state: OrdersStateShape | undefined;
 }> {
 	const { deps, emitted, protocolMessages } = makeRecordingDeps({
-		emittedAt,
+		emittedAt: "2026-06-01T12:00:00.000Z",
 		skipDetail: true,
 		wantsItems: false,
+		...overrides,
 	});
+	const currentYear = calendarYearOf(deps.emittedAt);
 	const years = planIncrementalYears(
-		[2026, 2025, 2024, 2023],
+		[0, 1, 2, 3].map((ago) => currentYear - ago),
 		prior.years ?? {},
-		2026,
+		currentYear,
 	).planned;
 	await walkOrderYears(
 		page,
@@ -892,6 +894,86 @@ async function runOrdersWalk(
 	};
 }
 
+for (const [startDate, sent] of [
+	["2026-03-01", 4],
+	["2026-05-01", 0],
+] as const) {
+	test(`a long history is read to its end when the start date ${startDate} leaves ${sent} orders to send`, async () => {
+		// The older orders are read and not sent. A run that sends nothing new
+		// must still save how far it read, and not fail.
+		const pages = { 2026: 2, 2025: 6, 2024: 2, 2023: 1 };
+		const { page, fetched } = makeOrderHistoryPage(pages);
+		const everyPage = Object.entries(pages).flatMap(([year, n]) =>
+			Array.from({ length: n }, (_, pageNo) => `${year}@${pageNo * 10}`),
+		);
+		const stored = new Set<string>();
+		let sentBefore = new Map<string, string>();
+		let state: OrdersStateShape = {};
+		for (let run = 0; run < 12; run += 1) {
+			const ordersFingerprintCursor = openFingerprintCursor(undefined, {
+				excludeFromFingerprint: ["fetched_at"],
+				priorFingerprints: sentBefore,
+			});
+			const result = await runOrdersWalk(page, state, 4, {
+				isRecordSelected: (_stream, record) =>
+					String(record.order_date) >= startDate,
+				ordersFingerprintCursor,
+			});
+			for (const id of result.orderIds) stored.add(id);
+			sentBefore = new Map(Object.entries(ordersFingerprintCursor.toState()));
+			assert.ok(
+				run === 0 || result.orderIds.length === 0,
+				"after the first run there is nothing new",
+			);
+			// DataConnect saves the position only when every skip of the stream
+			// carries a continuation.
+			if (result.skips.every((skip) => skip.continuation !== undefined)) {
+				state = result.state ?? state;
+			}
+		}
+		assert.equal(stored.size, sent);
+		assert.deepEqual(
+			everyPage.filter((listed) => !fetched.includes(listed)),
+			[],
+		);
+		assert.deepEqual(state.resume ?? {}, {});
+		for (const year of Object.keys(pages)) {
+			assert.ok(state.years?.[year]?.last_scraped, year);
+		}
+	});
+}
+
+for (const frozen of [false, true]) {
+	test(`last year's orders are read again at every sync in January${frozen ? ", also when an earlier version froze the year" : ""}`, async () => {
+		const { page, fetched } = makeOrderHistoryPage({ 2027: 1, 2026: 2 });
+		const read = {
+			frozen: false,
+			last_scraped: "2026-12-20T12:00:00.000Z",
+			order_count: 0,
+		};
+		let state: OrdersStateShape = {
+			years: {
+				"2026": { ...read, frozen, order_count: 4 },
+				"2025": { ...read, frozen: true },
+				"2024": { ...read, frozen: true },
+			},
+		};
+		for (const day of ["2027-01-02", "2027-01-09", "2027-01-16"]) {
+			fetched.length = 0;
+			const { orderIds, state: saved } = await runOrdersWalk(page, state, 20, {
+				emittedAt: `${day}T12:00:00.000Z`,
+			});
+			assert.ok(orderIds.includes(orderIdFor(2026, 1, 2)), day);
+			assert.ok(
+				!fetched.some((listed) => /^202[45]@/.test(listed)),
+				"the years before last year stay closed",
+			);
+			state = saved ?? state;
+			assert.equal(state.years?.["2026"]?.frozen, false, day);
+		}
+	});
+}
+
 test("a walk cut short by the page budget resumes next run and reaches every older year", async () => {
 	// 2026 and 2025 together need more list pages than one run may open. Every
 	// run re-reads the current and previous year, so without saved progress
@@ -908,7 +990,7 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 	const seen = new Set<string>();
 	let state: OrdersStateShape = {};
 	const statesByRun: OrdersStateShape[] = [];
-	for (let run = 0; run < 10; run += 1) {
+	for (let run = 0; run < 12; run += 1) {
 		const result = await runOrdersWalk(page, state, 4);
 		const resumeOf = (from: OrdersStateShape) => JSON.stringify(from.resume);
 		for (const skip of result.skips) {
@@ -941,7 +1023,7 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 	assert.equal(
 		[...everyOrder].filter((id) => !seen.has(id)).length,
 		0,
-		`every order is read within 10 runs; list pages opened: ${fetched.join(" ")}`,
+		`every order is read within 12 runs; list pages opened: ${fetched.join(" ")}`,
 	);
 	// The first run stopped inside 2025: 2025 is not marked read to the end.
 	assert.equal(statesByRun[0]?.years?.["2025"], undefined);
@@ -1036,11 +1118,11 @@ test("orders that move between two syncs of a long year are all read", {
 						.filter((id) => !stored.has(id)),
 					withoutId ? [withoutId] : [],
 				);
-				assert.deepEqual(state.resume ?? {}, {});
 				if (withoutId) {
 					// The person is told, and the year is read again.
 					assert.equal(state.years?.["2023"]?.last_scraped, "");
 				} else {
+					assert.deepEqual(state.resume ?? {}, {});
 					assert.ok(state.years?.["2023"]?.last_scraped);
 				}
 			}),
@@ -1054,6 +1136,8 @@ test("new orders do not make the first read of a long current year start over", 
 	const lists: Record<number, string[]> = {
 		2026: Array.from({ length: 155 }, (_, i) => orderId(2026, i)),
 		2025: [orderId(2025, 0)],
+		2024: [orderId(2024, 0)],
+		2023: [orderId(2023, 0)],
 	};
 	const { page } = makeOrderListPage((year, pageNo) =>
 		(lists[year] ?? []).slice(pageNo * 10, pageNo * 10 + 10),
@@ -1175,7 +1259,12 @@ function makeOrdersSync(): {
 	let state: OrdersStateShape = {};
 	return {
 		run: async (page, maxListPages, emittedAt) => {
-			const result = await runOrdersWalk(page, state, maxListPages, emittedAt);
+			const result = await runOrdersWalk(
+				page,
+				state,
+				maxListPages,
+				emittedAt ? { emittedAt } : {},
+			);
 			for (const id of result.orderIds) stored.add(id);
 			if (result.skips.every((skip) => skip.continuation !== undefined)) {
 				state = result.state ?? state;
@@ -2068,10 +2157,8 @@ test("planIncrementalYears: legacy state shape (flat years object) treated as pr
 
 // ─── Trailing orders STATE persistence when the year loop emits nothing ─────
 //
-// `planIncrementalYears` always plans the current AND previous year — and
-// the previous year CAN already be frozen — so a run can have `years.length
-// > 0` while every iteration `continue`s before reaching a STATE emit. A
-// guard keyed on `years.length === 0` misses this case; `collect()` tracks
+// A run asked for particular years can get only frozen ones, so it can have
+// `years.length > 0` and reach no STATE emit. A guard keyed on `years.length === 0` misses this case; `collect()` tracks
 // whether the loop actually emitted STATE instead (`ordersStateEmitted`),
 // which `shouldEmitTrailingOrdersState` decides on.
 

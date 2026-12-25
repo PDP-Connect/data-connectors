@@ -773,12 +773,12 @@ export interface RunFlags {
 	walkPosition?: { resume: YearResume; year: number };
 	/** List pages this run may open; absent: no limit. */
 	maxListPages?: number | undefined;
+	/** Orders this run read from list pages, whether or not they were sent. */
+	ordersRead?: number;
 	/** Detail pages this run may open; absent: MAX_DETAIL_ATTEMPTS_PER_RUN. */
 	maxDetailAttempts?: number;
 	/** Orders read before that brought a detail page of their own this run. */
 	changedOrderDetailPages?: number;
-	/** Orders this run read from list pages, whether or not they changed. */
-	ordersRead?: number;
 	detailCaptured: boolean;
 	failedDetailCaptured: boolean;
 	/** One-shot budget: at most one mid-run automated session-repair attempt
@@ -2340,6 +2340,14 @@ interface YearCompletionArgs {
 	yearOrderCount: number;
 }
 
+/**
+ * Whether a year is old enough to be left alone once it was read. Last year is
+ * not: an order of December is delivered, returned or refunded in January.
+ */
+function isYearClosed(year: number, emittedAt: string): boolean {
+	return year < calendarYearOf(emittedAt) - 1;
+}
+
 export async function applyYearCompletionState({
 	emittedAt,
 	newYearsState,
@@ -2381,7 +2389,7 @@ export async function applyYearCompletionState({
 			prior !== undefined && prior.order_count === yearOrderCount;
 		newYearsState[String(year)] = {
 			order_count: yearOrderCount,
-			frozen: year < calendarYearOf(emittedAt) && stableCount,
+			frozen: isYearClosed(year, emittedAt) && stableCount,
 			last_scraped: emittedAt,
 		};
 	} else {
@@ -2445,12 +2453,11 @@ function buildAmazonOrdersStateCursor(
  * Decide whether `collect()` must emit a trailing `orders` STATE after the
  * year loop, to persist durable progress the loop itself never reached a
  * STATE emit for. `ordersStateEmitted` (NOT `years.length === 0`) is the
- * right signal: `planIncrementalYears` always plans the current and
- * previous year and the previous year CAN be frozen, so the loop runs with
- * `years.length > 0` while every iteration `continue`s before its STATE
- * emit. Exported for direct unit coverage of this decision, independent of
- * a full `collect()` drive (which needs a browser context this repo's other
- * connector test suites also don't build).
+ * right signal: a run asked for particular years (`PDPP_AMAZON_YEARS`) can
+ * get only frozen ones, so `years.length > 0` while no year is walked.
+ * Exported for direct unit coverage of this decision, independent of a full
+ * `collect()` drive (which needs a browser context this repo's other connector
+ * test suites also don't build).
  */
 export function shouldEmitTrailingOrdersState(
 	ordersStateEmitted: boolean,
@@ -2547,7 +2554,7 @@ export async function runYear(
 				findPlace = false;
 				const readBefore = new Set(position.last_order_ids);
 				const lastRead = orders.findLastIndex((o) => readBefore.has(o.orderId));
-				if (year >= calendarYearOf(deps.emittedAt) - 1) {
+				if (!isYearClosed(year, deps.emittedAt)) {
 					// New orders move this year's list on. Later runs read it from the
 					// top again (walkOrderYears), so it never has to start over here.
 					if (lastRead < 0) return true;
@@ -2695,15 +2702,15 @@ export async function walkOrderYears(
 	// Tracks whether the loop below has emitted STATE at least once, so
 	// the trailing fallback emit (below the loop) fires exactly when the
 	// loop emitted nothing — including "every planned year is frozen",
-	// which `years.length === 0` does not cover: `planIncrementalYears`
-	// always plans the current and previous year, and the previous year
-	// CAN be frozen, so `years.length > 0` while every iteration
-	// `continue`s before reaching the STATE emit.
+	// which `years.length === 0` does not cover.
 	let ordersStateEmitted = false;
 	let ordersSeen = 0;
 
+	// An earlier version also froze last year: such a mark counts for nothing.
+	const isFrozen = (year: number): boolean =>
+		isYearClosed(year, emittedAt) && yearsState[String(year)]?.frozen === true;
 	for (const year of years) {
-		if (yearsState[String(year)]?.frozen) {
+		if (isFrozen(year)) {
 			connectorDiagnostic("amazon", "year_skipped_frozen", { year });
 			await progress(`Skipping year ${year} (already complete)`);
 		}
@@ -2720,15 +2727,14 @@ export async function walkOrderYears(
 	//     Their other orders are stored, so they come last. One cut by the
 	//     budget continues next run, and the one tried longest ago is next, so
 	//     every one is read to its end again in time, however many there are.
-	const walkable = years.filter((year) => !yearsState[String(year)]?.frozen);
+	const walkable = years.filter((year) => !isFrozen(year));
 	const readToTheEnd = (year: number): boolean =>
 		Boolean(
 			yearsState[String(year)]?.last_scraped ||
 				yearsState[String(year)]?.undated_rows,
 		);
-	const previousYear = calendarYearOf(emittedAt) - 1;
 	const reReads = walkable.filter(
-		(year) => readToTheEnd(year) && year >= previousYear,
+		(year) => readToTheEnd(year) && !isYearClosed(year, emittedAt),
 	);
 	const unread = walkable.filter((year) => !readToTheEnd(year));
 	const triedAt = (year: number): string =>
@@ -2736,7 +2742,7 @@ export async function walkOrderYears(
 			? ""
 			: (yearsState[String(year)]?.tried_at ?? "");
 	const retries = walkable
-		.filter((year) => readToTheEnd(year) && year < previousYear)
+		.filter((year) => readToTheEnd(year) && isYearClosed(year, emittedAt))
 		.sort((a, b) => triedAt(a).localeCompare(triedAt(b)));
 	const reReadPageLimit =
 		unread.length + retries.length > 0 && flags.maxListPages !== undefined
@@ -2793,7 +2799,9 @@ export async function walkOrderYears(
 			flags.maxListPages = pageBudget;
 			// When Amazon stops the walk part way (sign-in again, a challenge, a
 			// page that will not load), the orders already read are kept and the
-			// run ends with them, rather than failing and losing every one.
+			// run ends with them, rather than failing and losing every one. Count
+			// orders read, not sent: a run with a start date, or with nothing
+			// new, can read many pages and send none.
 			const ordersRead = flags.ordersRead ?? 0;
 			if (ordersRead === 0 || !AMAZON_MID_WALK_STOP_RE.test(code)) {
 				throw error;
