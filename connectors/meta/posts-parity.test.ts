@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "playwright";
-import { collectAllStreams, fetchAllPosts, parseResumeCursor } from "./index.ts";
+import { collectAllStreams, fetchAllPosts, parsePagesRead, parseResumeCursor } from "./index.ts";
 
 const NO_DELAY = (): Promise<void> => Promise.resolve();
 const FAST_POSTS_CLOCK = { sleep: async (): Promise<void> => undefined };
@@ -1263,8 +1263,8 @@ test("fetchAllPosts: cap+1 posts arrive over two runs with a new post between th
 		),
 		status: 200,
 	});
-	// Run 1 reads the 100-page budget of a 101-page history and saves the
-	// frontier cursor instead of re-walking the same pages next sync.
+	// Run 1 reads the 100-page budget of a 101-page history and reports how
+	// far down it came.
 	const run1 = await fetchAllPosts(
 		makePostsPage({
 			postsScript: Array.from({ length: 100 }, (_, i) =>
@@ -1275,9 +1275,9 @@ test("fetchAllPosts: cap+1 posts arrive over two runs with a new post between th
 	assert.equal(run1.edges.length, 100);
 	assert.equal(run1.truncated, true);
 	assert.equal(run1.sourceEnd, false);
-	assert.equal(run1.nextCursor, "c100");
-	// A new post lands at the head between runs. Run 2 re-reads the head,
-	// re-scrolls to the saved frontier, and reaches the 101st post.
+	assert.equal(run1.stoppedAfterPages, 100);
+	// A new post lands at the head between runs. Run 2 reads the same pages
+	// again plus up to 100 more, and reaches the 101st post.
 	const run2 = await fetchAllPosts(
 		makePostsPage({
 			postsScript: [
@@ -1288,14 +1288,20 @@ test("fetchAllPosts: cap+1 posts arrive over two runs with a new post between th
 			],
 		}),
 		"testuser", null, async () => undefined, NO_DELAY, FAST_POSTS_CLOCK, "u1",
-		run1.nextCursor,
+		run1.stoppedAfterPages ?? 0,
 	);
-	assert.equal(run2.resumed, true);
 	assert.equal(run2.sourceEnd, true);
 	assert.equal(run2.truncated, false);
-	assert.equal(run2.nextCursor, null);
+	assert.equal(run2.stoppedAfterPages, null);
+	assert.equal(run2.pagesRead, 102);
 	assert.equal(run2.edges[0]?.node.id, "p0");
 	assert.ok(run2.edges.some((edge) => edge.node.id === "p101"));
+});
+
+test("parsePagesRead: anything but a page count starts from the first page budget", () => {
+	for (const state of [undefined, null, {}, { resume_cursor: "c100" }, { pages_read: "100" }, { pages_read: -1 }, { pages_read: 1.5 }])
+		assert.equal(parsePagesRead(state), 0);
+	assert.equal(parsePagesRead({ pages_read: 200 }), 200);
 });
 
 test("parseResumeCursor: an old saved state still works as no resume", () => {

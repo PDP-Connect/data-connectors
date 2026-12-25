@@ -673,7 +673,7 @@ function nonterminalPostsResponse(
 	} as unknown as Response;
 }
 
-test("completion rule: a capped posts walk defers posts with a saved position and fails post_likes", async () => {
+test("completion rule: a capped posts walk defers posts with a saved position, and post_likes with it", async () => {
 	const { ctx, emitNavigation, emitRequest, failures, harness } = setup([
 		"posts",
 		"post_likes",
@@ -715,22 +715,22 @@ test("completion rule: a capped posts walk defers posts with a saved position an
 		FAST_ADS_CLOCK,
 		FAST_PROFILE_CLOCK,
 	);
-	// The walk stops at its page budget: posts is deferred with a saved
-	// position, post_likes (which has no resume position) is a plain failure.
-	assert.deepEqual(failures, ["post_likes"]);
+	// The walk stops at its page budget. The likes are read with their posts,
+	// so a plain skip on them would drop the position saved for posts.
+	assert.deepEqual(failures, []);
 	assert.deepEqual(
 		harness.protocolMessages
 			.filter((message) => message.type === "SKIP_RESULT")
 			.map((message) => `${message.stream}:${message.reason}`)
 			.sort(),
-		["post_likes:inventory_not_proven_complete", "posts:inventory_resume_deferred"],
+		["post_likes:inventory_resume_deferred", "posts:inventory_resume_deferred"],
 	);
 	const states = harness.protocolMessages.filter((message) => message.type === "STATE");
 	assert.deepEqual(
 		states.map((message) => message.stream),
 		["posts"],
 	);
-	assert.equal(typeof (states[0]?.cursor as { resume_cursor?: unknown }).resume_cursor, "string");
+	assert.deepEqual(states[0]?.cursor, { pages_read: 100 });
 });
 
 test("completion rule: a capped posts walk keeps emitted records and defers only requested streams", async () => {
@@ -783,7 +783,7 @@ test("completion rule: a capped posts walk keeps emitted records and defers only
 	assert.equal(skip?.reason, "inventory_resume_deferred");
 	assert.deepEqual(skip?.recovery_hint, { action: "retry_by_runtime", retryable: true });
 	const state = harness.protocolMessages.find((message) => message.type === "STATE");
-	assert.equal(typeof (state?.cursor as { resume_cursor?: unknown }).resume_cursor, "string");
+	assert.deepEqual(state?.cursor, { pages_read: 100 });
 });
 
 test("completion rule: a capped following walk keeps its users and defers following with a saved position", async () => {
