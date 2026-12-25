@@ -1,7 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// The advisory content check, end to end against an in-memory GHCR.
+// The content check, end to end against an in-memory GHCR.
 //
 // Each fixture is a built-artifact directory (the builder's output shape) and a
 // registry that holds what a publish would have pushed. The registry enforces
@@ -23,7 +23,7 @@ import {
   CONTENT_DIGEST_ANNOTATION,
   digestArtifact,
 } from "./connector-content-digest.mjs";
-import { checkArtifact, compareSemver, createRegistryClient } from "./published-state.mjs";
+import { checkArtifact, compareSemver, createRegistryClient, unpublishedChanges } from "./published-state.mjs";
 
 const ESBUILD = "0.28.2";
 const OWNER = "pdp-connect";
@@ -232,6 +232,32 @@ for (const [name, change, expected] of [
     assert.deepEqual(result.differences, expected);
   });
 }
+
+test("only a version published with other content is certain to stay unpublished", async () => {
+  const registry = fakeRegistry();
+  registry.publish(makeArtifact());
+  const changed = await check(makeArtifact({ code: "export const collect = 2;\n" }), registry);
+  const same = await check(makeArtifact(), registry);
+  const next = await check(makeArtifact({ version: "0.1.3" }), registry);
+  const older = await check(makeArtifact({ version: "0.1.1" }), registry);
+  const silent = await check(makeArtifact(), fakeRegistry({ failWith: () => new Response("busy", { status: 503 }) }));
+  assert.deepEqual(unpublishedChanges([changed, same, next, older, silent]), [changed]);
+});
+
+test("the gate compares the publisher's build, and a difference fails a push to main only", () => {
+  const read = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+  const gate = read("connector-artifact-gate.yml");
+  const step = gate.slice(gate.indexOf("- name: Content check against GHCR"), gate.indexOf("- name: Upload the content report"));
+  // Each script that shapes the published bytes must shape the compared ones,
+  // or every connector that it changes looks different from the registry.
+  const publisher = read("publish-polyfill-connectors.yml");
+  for (const script of ["scripts/build-connector-oci-artifact.mjs", "scripts/pageshim/attach-to-artifact.mjs"]) {
+    assert.ok(publisher.includes(`node ${script}`), `the publisher runs ${script}`);
+    assert.ok(step.includes(`node ${script}`), `the content check runs ${script}`);
+  }
+  assert.match(step, /continue-on-error: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+  assert.match(step, /"\$GITHUB_EVENT_NAME" = push \]; then args\+=\(--fail-on-differs\)/);
+});
 
 test("a registry that keeps failing is unknown after three attempts", async () => {
   const registry = fakeRegistry({ failWith: () => new Response("busy", { status: 503 }) });
