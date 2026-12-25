@@ -130,7 +130,7 @@ jobs:
     # pull request: a push to main has no PR base/head to diff.
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -157,6 +157,27 @@ jobs:
           MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
           echo "merge-base: $MERGE_BASE"
           BEFORE_SHA="$MERGE_BASE" AFTER_SHA="$HEAD_SHA" node scripts/check-publish-version-bumps.mjs
+
+      # Another pull request can take the same new version first. Git shows no
+      # conflict then, but the publisher refuses the merge. So apply the rule
+      # to the result of merging into main as it is now. A pull request that
+      # was checked before main moved needs a new run to see the clash.
+      - name: Run the publish-selection refusal rule against the merge with current main
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GIT_AUTHOR_NAME: version-check
+          GIT_AUTHOR_EMAIL: version-check@localhost
+          GIT_COMMITTER_NAME: version-check
+          GIT_COMMITTER_EMAIL: version-check@localhost
+        run: |
+          git fetch --quiet origin main
+          MAIN_SHA="$(git rev-parse FETCH_HEAD)"
+          if ! TREE="$(git merge-tree --write-tree "$MAIN_SHA" "$HEAD_SHA")"; then
+            echo "::notice::conflicts with main $MAIN_SHA, so there is no merge result to check yet"
+            exit 0
+          fi
+          MERGED_SHA="$(git commit-tree "$TREE" -p "$MAIN_SHA" -p "$HEAD_SHA" -m "version check")"
+          BEFORE_SHA="$MAIN_SHA" AFTER_SHA="$MERGED_SHA" node scripts/check-publish-version-bumps.mjs
 
   artifact-contract:
     # Preserve the existing required check as the aggregate for all new shards.
