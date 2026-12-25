@@ -16,7 +16,8 @@
  *     `pdppSafeText` rather than a bare string — it can carry arbitrary user
  *     calendar content and is required.
  *   - `start` / `end` come from `parseIcsDate`, which emits THREE shapes: UTC
- *     (`...Z`), local-without-offset (`...T13:00:00`, no trailing Z), and the
+ *     (`...Z`), local-without-offset (`...T13:00:00`, no trailing Z, for a time
+ *     that names no zone or one that nothing describes), and the
  *     `Date.prototype.toISOString()` fallback (`...T13:00:00.000Z`). The schema
  *     accepts all three via a date-prefix regex that does NOT force a trailing
  *     `Z` — forcing `Z` would reject the legitimate local-time form.
@@ -83,6 +84,9 @@ export const eventsSchema = z.object({
 	attendees: z.array(attendeeSchema),
 	status: z.string().min(1).max(64).nullable(),
 	rrule: z.string().min(1).max(2000).nullable(),
+	recurrence_id: icalDateSchema.nullable(),
+	excluded_dates: z.array(icalDateSchema),
+	added_dates: z.array(icalDateSchema),
 	uid: pdppSafeText.max(2000),
 });
 
