@@ -316,3 +316,17 @@ test("a later Takeout archive yields entries at or before the saved cursor", asy
 		await rm(root, { force: true, recursive: true });
 	}
 });
+
+test("the same history is imported from the parent or the Takeout folder itself", async () => {
+	const root = await mkdtemp(join(tmpdir(), "takeout-history-parent-"));
+	try {
+		const takeout = join(root, "Takeout");
+		await writeExport(takeout, FIRST_EXPORT);
+		const child = await runImport(takeout, {});
+		const parent = await runImport(root, {});
+		assert.equal(ids(child).size, 6);
+		assert.deepEqual(ids(parent), ids(child));
+	} finally {
+		await rm(root, { force: true, recursive: true });
+	}
+});

@@ -676,3 +676,13 @@ test("a cut-off watch history is reported as damaged, not as missing", async () 
 		},
 	);
 });
+
+test("watch history is found from the parent or the Takeout folder itself", async () => {
+	await withExportDir({ [`${YT}/history/watch-history.json`]: WATCH_HISTORY_JSON }, async (dir) => {
+		const child = await run(join(dir, "Takeout"), ["watch_history"]);
+		const parent = await run(dir, ["watch_history"]);
+		const fromChild = recordsOf(child, "watch_history");
+		assert.equal(fromChild.length, 1);
+		assert.deepEqual(recordsOf(parent, "watch_history"), fromChild);
+	});
+});

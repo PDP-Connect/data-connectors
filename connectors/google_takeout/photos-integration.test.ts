@@ -1798,3 +1798,19 @@ test("a size refusal and a photo without a date are both told, and the checkpoin
 		await rm(root, { force: true, recursive: true });
 	}
 });
+
+test("every listed photo and video type is imported and an unlisted type is reported", async () => {
+	const root = await mkdtemp(join(tmpdir(), "takeout-all-media-types-"));
+	try {
+		const folder = join(root, "Google Photos", "Album");
+		await mkdir(folder, { recursive: true });
+		const extensions = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "avif", "tif", "tiff", "dng", "mp4", "mov", "mts", "m4v", "3gp", "3g2", "wmv", "avi", "mkv", "flv", "webm", "mpg", "mpeg"];
+		const names = extensions.map((ext, i) => `media-${i}.${ext}`);
+		await Promise.all([...names, "unlisted.xyz"].map((name) => writeFile(join(folder, name), name)));
+		const { messages, photos } = await runPhotosImport(root);
+		assert.deepEqual(photos.map(({ filename }) => filename).sort(), names.sort());
+		assert.ok(progressMessages(messages, "photos").some((message) => message.includes("1 file") && message.includes("not imported") && message.includes("xyz")));
+	} finally {
+		await rm(root, { force: true, recursive: true });
+	}
+});
