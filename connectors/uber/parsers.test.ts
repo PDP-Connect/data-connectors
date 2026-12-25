@@ -91,6 +91,11 @@ for (const [shown, cents, currency] of [
 	["€-6.44", -644, "EUR"],
 	["−6,44 €", -644, "EUR"],
 	["(€6.44)", -644, "EUR"],
+	["6,44- €", -644, "EUR"],
+	["6,44 €-", -644, "EUR"],
+	["–6,44 €", -644, "EUR"],
+	["6.44- CHF", -644, "CHF"],
+	["$–6.44", -644, "USD"],
 	["€1.23.4", null, "EUR"],
 ] as const) {
 	test(`the shown amount ${JSON.stringify(shown)} is ${String(cents)} ${String(currency)}`, () => {
@@ -180,7 +185,7 @@ test("receiptRecord preserves a fare label when its amount is unavailable", () =
 	]);
 	assert.equal(record?.fare_total_cents, 1100);
 	assert.deepEqual(record?.fare_breakdown, [
-		{ label: "Example fee", amount_cents: null },
+		{ label: "Example fee", amount_cents: null, currency: null },
 	]);
 });
 
@@ -289,7 +294,7 @@ test("tripRecord: builds a full trips record from GetTrip's trip + receipt", () 
 	assert.equal(record.is_surge, false);
 	// Detail-only fields that belong to receipts must never appear here (D3).
 	assert.ok(!("fare_breakdown" in record));
-	assert.ok(!("currency" in record));
+	assert.equal(record.currency, "EUR");
 });
 
 test("tripRecord: falls back to vehicleDisplayName when receipt carries no vehicleType", () => {
@@ -486,11 +491,8 @@ for (const [why, amounts] of [
 	["no known currency", ["E£40.95", "E£2.00"]],
 	["a line without an amount", ["€40.95", "€"]],
 ] as const) {
-	test(`a receipt without a total line and with ${why} has no total`, () => {
-		const record = receiptRecord("trip-2", fareLines(...amounts));
-		assert.ok(record);
-		assert.equal(record.fare_total_cents, null);
-		assert.equal(record.currency, null);
+	test(`a receipt without a total line and with ${why} is unread`, () => {
+		assert.equal(receiptRecord("trip-2", fareLines(...amounts)), null);
 	});
 }
 

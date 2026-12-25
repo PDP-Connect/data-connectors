@@ -30,7 +30,8 @@ import type {
 // Digits with separators: "1,234.50", "1.234,50", "1’234.50", "1 234,50".
 const AMOUNT_NUMBER_RE = /\d+(?:[.,'’\s]\d+)*/;
 const AMOUNT_GROUPED_RE = /^\d{1,3}(?:[.,'’\s]\d{2,3})*[.,'’\s]\d{3}$|^\d+$/;
-const AMOUNT_NEGATIVE_RE = /^[^\d]*[-−]|^\(.*\)$/;
+/** "-€6.44", "–6,44 €" (long dash), "6,44- €", "6,44 €-" or "(€6.44)". */
+const AMOUNT_NEGATIVE_RE = /^\D*[-−–]|\d\s*[-−–]\D{0,4}$|[-−–]$|^\(.*\)$/;
 const NON_DIGIT_RE = /\D/g;
 const TRIP_URL_UUID_RE = /\/trips\/([a-f0-9-]+)/i;
 const FARE_LINE_ITEM_RE =
@@ -52,7 +53,7 @@ const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 };
 /** A bare "$" before a number written the United States way ("$1,234.50"). */
 const US_DOLLAR_RE =
-	/(?<![A-Z])\$\s*[-−]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?(?![\d.,])/;
+	/(?<![A-Z])\$\s*[-−–]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?(?![\d.,])/;
 /** The currencies with three decimals in ISO 4217 (list of 2026-09-17), but
  *  not the Iraqi dinar: it is written in whole dinars, so "IQD 5,000" is 5000. */
 const THREE_DECIMAL_CURRENCIES = new Set([
@@ -283,21 +284,22 @@ export function parseFareBreakdown(
 }
 
 /**
- * The total of a receipt that shows none: the sum of its lines. Empty when the
- * lines name more than one currency or none, or when one has no amount.
+ * The total of a receipt that shows none: the sum of its lines, which is the
+ * fare Uber shows for the trip. Null when the lines name more than one currency
+ * or none, or when one has no amount.
  */
 function sumOfLines(
 	lines: { amount_cents: number | null; currency: string | null }[],
-): { cents: number | null; currency: string | null } {
+): { cents: number; currency: string } | null {
 	const currency = lines[0]?.currency ?? null;
 	let cents = 0;
 	for (const line of lines) {
 		if (!currency || line.currency !== currency || line.amount_cents === null) {
-			return { cents: null, currency: null };
+			return null;
 		}
 		cents += line.amount_cents;
 	}
-	return { cents, currency };
+	return currency ? { cents, currency } : null;
 }
 
 /**
@@ -306,7 +308,8 @@ function sumOfLines(
  * and the receipt's headline total) — see capability-map.json's
  * `uber.receipts` field_map. Returns null when `GetReceipt` produced no
  * fare-breakdown evidence at all (neither a total line nor any itemized
- * line) — an honest "not hydrated" signal, not a record of all nulls.
+ * line), or no total line and no sum either: an honest "not hydrated" signal,
+ * not an empty total in place of a good one stored earlier.
  */
 export function receiptRecord(
 	tripId: string,
@@ -329,6 +332,9 @@ export function receiptRecord(
 				currency: parseCurrencyCode(fareRaw),
 			}
 		: sumOfLines(lines);
+	if (!total) {
+		return null;
+	}
 	return {
 		// The runtime's emit gate requires a literal `id` field regardless of
 		// the manifest's declared `primary_key` (see connector-runtime.ts's

@@ -29259,6 +29259,9 @@
 								"fare_total_cents": {
 									"type": ["integer", "null"]
 								},
+								"currency": {
+									"type": ["string", "null"]
+								},
 								"distance_meters": {
 									"type": ["number", "null"]
 								},
@@ -29345,6 +29348,9 @@
 											},
 											"amount_cents": {
 												"type": ["integer", "null"]
+											},
+											"currency": {
+												"type": ["string", "null"]
 											}
 										},
 										"required": ["label"]
