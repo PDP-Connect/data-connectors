@@ -1720,6 +1720,37 @@ test("a session sent whole beside an unreadable one is not emptied by the next r
 	assert.deepEqual(second.rows, []);
 });
 
+test("a workout 50 days old that could not be read once arrives with the next sync, also without a summary", async () => {
+	const old = {
+		...fixtureData().training[0],
+		id: 8360000002,
+		startDate: "2026-09-16 08:00:00.000",
+		hrAvg: 0,
+	};
+	const once = (row: Record<string, unknown>) => {
+		const data = fixtureData();
+		data.training = [row];
+		data.summaries = {};
+		data.details = {};
+		return site({ data });
+	};
+	const first = await training(
+		once({ ...old, id: null }),
+		undefined,
+		NOW.toISOString(),
+	);
+	assert.deepEqual(first.rows, []);
+	const second = await training(
+		once(old),
+		first.position,
+		"2026-11-06T12:00:00Z",
+	);
+	assert.deepEqual(
+		second.rows.map((row) => row.id),
+		[String(old.id)],
+	);
+});
+
 test("a saved session the heart-rate time did not reach keeps its samples when the next read fails", async () => {
 	const first = await training(site(), readOnce, "2026-11-10T12:00:00Z", {
 		heartRateBudgetMs: 0,
