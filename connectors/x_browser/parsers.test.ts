@@ -407,3 +407,108 @@ test("a repost is kind repost and names the reposted post", () => {
 		assert.equal(parsed.items[0]?.post.reposted_post_id, "1980000000000000302");
 	}
 });
+
+/** The first liked post, after `change` edits what X sent for it. */
+// biome-ignore lint/suspicious/noExplicitAny: a parsed provider body
+function likedPost(change: (result: any, other: any) => void) {
+	const body = JSON.parse(fixture("likes-page-1.json"));
+	const [first, second] =
+		body.data.user.result.timeline.timeline.instructions[0].entries.map(
+			// biome-ignore lint/suspicious/noExplicitAny: a parsed provider body
+			(entry: any) => entry.content.itemContent?.tweet_results?.result,
+		);
+	change(first, structuredClone(second));
+	const parsed = parseTimelineBody("Likes", JSON.stringify(body));
+	assert.ok(parsed.ok);
+	const post = parsed.items[0]?.post;
+	assert.ok(post);
+	return post;
+}
+
+const longNote = {
+	note_tweet_results: {
+		result: {
+			text: "The whole post, to its last word #end",
+			entity_set: {
+				hashtags: [{ text: "start" }, { text: "end" }],
+				user_mentions: [{ screen_name: "sample_gardener" }],
+				urls: [{ expanded_url: "https://example.invalid/last" }],
+			},
+		},
+	},
+};
+
+test("a repost keeps the whole text of the original after its RT opening", () => {
+	const text = `${"word ".repeat(50)}and the last word`;
+	const post = likedPost((result, original) => {
+		original.legacy.full_text = text;
+		result.legacy.full_text = `RT @example_writer: ${text.slice(0, 118)}…`;
+		result.legacy.retweeted_status_result = { result: original };
+	});
+	assert.equal(post.text, `RT @example_writer: ${text}`);
+});
+
+test("a repost of a long post keeps its whole text, tags, names and links", () => {
+	const post = likedPost((result, original) => {
+		original.legacy.full_text = "The whole post, to…";
+		original.legacy.entities = { hashtags: [{ text: "start" }] };
+		original.note_tweet = longNote;
+		result.legacy.full_text = "RT @example_writer: The whole post…";
+		result.legacy.entities = {
+			user_mentions: [{ screen_name: "example_writer" }],
+		};
+		result.legacy.retweeted_status_result = {
+			result: { __typename: "TweetWithVisibilityResults", tweet: original },
+		};
+	});
+	assert.equal(
+		post.text,
+		"RT @example_writer: The whole post, to its last word #end",
+	);
+	assert.deepEqual(post.hashtags, ["start", "end"]);
+	assert.deepEqual(post.mention_handles, ["example_writer", "sample_gardener"]);
+	assert.deepEqual(post.urls, ["https://example.invalid/last"]);
+});
+
+test("a long post keeps the tags, names and links after its cut", () => {
+	const post = likedPost((result) => {
+		result.legacy.full_text = "The whole post, to…";
+		result.legacy.entities = { hashtags: [{ text: "start" }] };
+		result.note_tweet = longNote;
+	});
+	assert.deepEqual(post.hashtags, ["start", "end"]);
+	assert.deepEqual(post.mention_handles, ["sample_gardener"]);
+	assert.deepEqual(post.urls, ["https://example.invalid/last"]);
+});
+
+test("a repost whose original X withholds keeps the text X sent", () => {
+	const post = likedPost((result) => {
+		result.legacy.full_text = "RT @example_writer: Only this…";
+		result.legacy.retweeted_status_result = {
+			result: { __typename: "TweetTombstone" },
+		};
+	});
+	assert.equal(post.text, "RT @example_writer: Only this…");
+});
+
+test("the characters X escapes in a text are restored, once", () => {
+	const post = likedPost((result) => {
+		result.legacy.full_text =
+			"Salt &amp; pepper &lt;3 &gt; how to write &amp;lt;";
+	});
+	assert.equal(post.text, "Salt & pepper <3 > how to write &lt;");
+});
+
+test("a post longer than the old text cap is not cut", () => {
+	const body = JSON.parse(fixture("likes-page-1.json"));
+	const entries =
+		body.data.user.result.timeline.timeline.instructions[0].entries;
+	const longText = "x".repeat(31_000);
+	entries[0].content.itemContent.tweet_results.result.legacy.full_text =
+		longText;
+	const parsed = parseTimelineBody("Likes", JSON.stringify(body));
+	assert.equal(parsed.ok, true);
+	if (parsed.ok) {
+		assert.equal(parsed.items[0]?.post.text, longText);
+	}
+});
