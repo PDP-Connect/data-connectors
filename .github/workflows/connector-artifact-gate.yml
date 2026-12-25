@@ -184,7 +184,10 @@ jobs:
           fi
           MERGED_SHA="$(git commit-tree "$TREE" -p "$MAIN_SHA" -p "$HEAD_SHA" -m "version check")"
           # Apply the rule and the connector list that main would have after the merge.
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
           git checkout --quiet --detach "$MERGED_SHA"
+          # Main can have changed the tools since this run began.
+          git diff --quiet "$CHECKED_OUT_SHA" "$MERGED_SHA" -- package-lock.json || npm ci --ignore-scripts
           BEFORE_SHA="$MAIN_SHA" AFTER_SHA="$MERGED_SHA" node scripts/check-publish-version-bumps.mjs
 
   artifact-contract:
