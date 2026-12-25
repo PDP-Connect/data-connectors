@@ -1545,11 +1545,8 @@ test("github_browser: a full read exports every stream and claims only the whole
 		assertCleanRun(r);
 		assert.deepEqual(r.streamDone.errors, []);
 		assert.equal(r.streamResult.scopeCount, 6);
-		// profile is singleton_presence, so no host gets replacement evidence for it.
-		assert.deepEqual(
-			Object.keys(r.streamDone.wholeStreamEvidence).sort(),
-			whole.filter((scope) => scope !== "github.profile"),
-		);
+		// Every list here has entries, so no host gets a proof to replace with.
+		assert.deepEqual(r.streamDone.wholeStreamEvidence, {});
 		if (keepsUncoveredStreams) assert.deepEqual([...r.streamDone.covered].sort(), whole.map((scope) => scope.replace("github.", "")));
 		else assert.equal(Object.hasOwn(r.streamDone, "covered"), false);
 	}
@@ -2274,21 +2271,8 @@ test("anthropic: host-merged eight-part export", {
 						run.streamDone.covered.toSorted(),
 						c.scopes.map((scope) => scope.slice("claude.".length)).toSorted(),
 					);
-					assert.deepEqual(
-						run.streamDone.wholeStreamEvidence,
-						Object.fromEntries(
-							c.scopes.map((scope, i) => [
-								scope,
-								{
-									state_stream: scope.slice("claude.".length),
-									considered: counts[i],
-									covered: counts[i],
-									required_keys: [],
-									hydrated_keys: [],
-								},
-							]),
-						),
-					);
+					// The populated streams stay covered, without wire proofs.
+					assert.deepEqual(run.streamDone.wholeStreamEvidence, {});
 				}
 				assert.deepEqual(errors, []);
 				assert.match(run.data.status, /^Complete!/);
@@ -4700,15 +4684,13 @@ test("spotify: seven mobile streams read to their end export clean and checkpoin
 		if (host.resultStreaming) {
 			assert.equal(r.streamResult.completed, true);
 			assert.equal(r.streamResult.scopeCount, 7);
-			// Only full_inventory streams emit wire wholeStreamEvidence (singleton_presence
-			// streams like profile are stripped on the wire so older cores do not hold them),
-			// while hosts that keep uncovered streams still receive profile in result:done.covered.
-			assert.deepEqual(
-				Object.keys(r.streamDone.wholeStreamEvidence).sort(),
-				c.scopes.filter((scope) => fullInventoryScopes.has(scope)).sort(),
-			);
+			// All full_inventory fixtures contain records, so no wire proof is sent.
+			assert.deepEqual(r.streamDone.wholeStreamEvidence, {});
 			if (host.keepsUncoveredStreams) {
 				assert.ok(r.streamDone.covered.includes("profile"));
+				for (const scope of fullInventoryScopes) {
+					assert.ok(r.streamDone.covered.includes(scope.slice("spotify.".length)));
+				}
 			}
 		}
 	}

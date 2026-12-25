@@ -1225,7 +1225,10 @@ async function runOnPageShim(
 		const wholeStreamEvidence: Record<string, WholeStreamEvidence> =
 			Object.fromEntries(
 				Object.entries(evidence)
-					.filter(([stream]) => fullInventoryStreams === null || fullInventoryStreams.has(stream))
+					// Withhold populated inventory proof until a run names the account
+					// it read. Verified empty inventories still need their proof saved.
+					.filter(([stream, proof]) => proof.considered === 0 &&
+						(fullInventoryStreams === null || fullInventoryStreams.has(stream)))
 					.map(([stream, proof]) => [`${prefix}${stream}`, proof]),
 			);
 		const sendDone = (
