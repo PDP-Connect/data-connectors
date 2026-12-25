@@ -199,3 +199,40 @@ for (const host of HOSTS) for (const stream of ["pages", "databases"] as const) 
 		await journey(host, stream, [{ mutation: 1, moving: true }, {}, {}]);
 	});
 }
+
+for (const stream of ["pages", "databases"] as const) {
+	for (const host of HOSTS.filter(({ name }) => name !== "desktop")) {
+		test(`a rate limit after every two ${stream} still brings them all over the syncs on ${host.name}`, async () => {
+			const source: Model[] = Array.from({ length: 9 }, (_, i) => ({ id: i + 1, day: i + 1, edit: i + 1, value: `text ${i}` }));
+			const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+			const stored = new Set<string>();
+			let syncs = 0;
+			for (let done = false; !done; syncs += 1) {
+				assert.ok(syncs < 8, "every sync must get further");
+				const io = fakeIO(source, stream, {});
+				let reads = 0;
+				const run = await runOnce({
+					host, manifest: MANIFEST, streams: [{ name: "pages" }, { name: "databases" }].filter(({ name }) => name === stream || stream === "pages"),
+					validateRecord,
+					collect: (ctx) => collectNotion({ ...ctx, credentials: { NOTION_API_TOKEN: "fictional-fixture" } }, {
+						...io,
+						read: async (path, ...rest) => {
+							if (path === "/search" && rest[1].body?.filter?.value === "data_source" && stream === "pages")
+								return { results: [], has_more: false, next_cursor: null };
+							if (path !== "/search" && ++reads > 2) throw new Error("notion_rate_limited");
+							return io.read(path, ...rest);
+						},
+					} as NotionIO),
+				}, kept);
+				const decision = host.decide(run);
+				for (const message of run.messages) {
+					if (message.type === "RECORD" && decision.rows) stored.add(String(message.key));
+					if (message.type === "STATE" && decision.positions.includes(message.stream)) kept.positions[message.stream] = message.cursor;
+				}
+				done = stored.size === source.length;
+				if (!done) assert.ok(!decision.complete.includes(stream), "an unfinished list is not complete");
+			}
+			assert.ok(syncs <= 5);
+		});
+	}
+}
