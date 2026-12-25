@@ -62,10 +62,11 @@
  * Session errors are bare codes (`character_ai_auth_failed`,
  * `character_ai_interrupted`).
  *
- * Each run re-reads every chat in scope (the list carries no last-activity
- * time to skip unchanged chats safely), so neither stream is incremental and
- * no STATE is read back; a wider window later reads what a narrow one left
- * out. `messages` is mutable state keyed by turn id: a re-read replaces a
+ * Every chat in scope is read again and again (the list carries no
+ * last-activity time to skip unchanged chats safely), so neither stream is
+ * incremental; a wider window later reads what a narrow one left out. A run
+ * that reaches its time limit saves the last chat it read (see Resume), and
+ * the next run goes on after it. `messages` is mutable state keyed by turn id: a re-read replaces a
  * turn whose selected candidate was swiped. Deleted chats and turns are not
  * reported as deletions.
  *
@@ -75,6 +76,7 @@
  */
 
 import { isMainModule, resourceSet } from "@pdpp/connector-protocol";
+import { z } from "zod";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type {
@@ -91,6 +93,9 @@ import {
 	runConnector,
 	type StreamFailureOptions,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	buildChatRecord,
@@ -768,6 +773,9 @@ function fetchChats(page: PageHandle): Promise<WalkResult<ChatRow>> {
 	});
 }
 
+/** The run's time ended inside a chat. Nothing of that chat was sent. */
+class OutOfTime extends Error {}
+
 type GapReason = "temporary_unavailable" | "retry_exhausted";
 
 interface GapOutcome {
@@ -804,11 +812,14 @@ function gapOutcome(
 async function fetchTurns(
 	page: PageHandle,
 	chatId: string,
+	outOfTime: () => boolean,
 ): Promise<TurnsOutcome> {
 	let walk: WalkResult<ApiTurn>;
 	try {
 		walk = await walkTokenPages<ApiTurn>({
 			fetchPage: async (token): Promise<Page<ApiTurn>> => {
+				// The first page is always read, so each run gets somewhere.
+				if (token && outOfTime()) throw new OutOfTime();
 				await politeDelay(PAGE_DELAY_MS);
 				const query: Record<string, string> = token
 					? { next_token: token }
@@ -1125,6 +1136,7 @@ async function recoverGaps(
 }
 
 interface RunDeps {
+	budget: Pick<RunBudget, "shouldStop">;
 	pending: Map<string, PendingGap[]>;
 	scope: RunScope;
 	/** Chats left out of the run's scope without being read. */
@@ -1173,7 +1185,9 @@ async function processChat(
 		deps.excluded.push(chat.chat_id);
 		return { status: "excluded", recordInScope, recordEmitted: false };
 	}
-	const outcome = await fetchTurns(ctx.page, chat.chat_id);
+	const outcome = await fetchTurns(ctx.page, chat.chat_id, () =>
+		deps.budget.shouldStop(),
+	);
 	if (!outcome.ok) {
 		connectorDiagnostic("character_ai", "chat_withheld", {
 			class: outcome.errorClass,
@@ -1320,6 +1334,8 @@ async function finishMessages(
 	requiredKeys: string[],
 	deps: RunDeps,
 	listed: number,
+	/** Chats that earlier runs of this pass could not copy in full. */
+	gapsBefore = 0,
 ) {
 	const { tally } = deps;
 	if (
@@ -1342,7 +1358,7 @@ async function finishMessages(
 		requiredKeys,
 		hydratedKeys: tally.hydratedKeys,
 		gapKeys: tally.gapKeys,
-		considered: requiredKeys.length,
+		considered: requiredKeys.length + gapsBefore,
 		covered: tally.hydratedKeys.length,
 	});
 	if (tally.gapKeys.length > 0) {
@@ -1378,9 +1394,13 @@ async function recoverOnly(
 				}
 				continue;
 			}
+			// A gap that this run has no time for stays pending.
+			if (deps.budget.shouldStop()) return;
 			keys.push(chatId);
 			deps.pending.set(chatId, gaps);
-			await processChatByDetail(ctx, chatId, deps);
+			await readOrGap(ctx, chatId, deps, () =>
+				processChatByDetail(ctx, chatId, deps),
+			);
 		}
 	};
 	await handle(pendingGapsByChat(first));
@@ -1419,6 +1439,8 @@ async function laterGaps(
 		new Set(firstGaps.map((gap) => gap.gap_id)),
 		async (fresh) => {
 			for (const [chatId, gaps] of gapsInScope(fresh, deps.scope)) {
+				// A gap that this run has no time for stays pending.
+				if (deps.budget.shouldStop()) return;
 				if (deps.tally.hydratedKeys.includes(chatId)) {
 					if (!messagesBounded(deps.scope)) {
 						await recoverGaps(ctx, chatId, gaps);
@@ -1434,7 +1456,9 @@ async function laterGaps(
 				) {
 					extra.push(chatId);
 					deps.pending.set(chatId, gaps);
-					await processChatByDetail(ctx, chatId, deps);
+					await readOrGap(ctx, chatId, deps, () =>
+						processChatByDetail(ctx, chatId, deps),
+					);
 				}
 			}
 		},
@@ -1459,47 +1483,286 @@ function countChat(
 	}
 }
 
+/**
+ * Where a run that reached its time limit stopped: which chats this pass over
+ * the list has read. Not a position in the list, because the list puts the
+ * chat used last on top. So a new chat is read first, and none is passed over.
+ */
+const resumeSchema = z.object({
+	/** The chats that were read, see chatMark. */
+	done: z.array(z.string()).min(1),
+	/** The chats counted so far in this pass, see countChat. */
+	considered: z.number().int().nonnegative(),
+	covered: z.number().int().nonnegative(),
+	/** Chats of this pass whose messages are not all copied. */
+	gaps: z.number().int().nonnegative(),
+	/** Turns read so far in this pass. */
+	turns_read: z.number().int().nonnegative(),
+	/** The dates and items of the run that began this pass. */
+	scope: z.string(),
+	/** A full refresh began this pass. */
+	refresh: z.boolean(),
+});
+type Resume = z.infer<typeof resumeSchema>;
+
+/** 64 bits of the chat id: enough to tell chats apart, and half the size. */
+const chatMark = (chatId: string): string =>
+	chatId.replaceAll("-", "").slice(0, 16);
+
+/** The limits that decide which records a pass sends. */
+const scopeKey = ({
+	chatIds,
+	chatsRange,
+	messageIds,
+	messagesRange,
+	wantMessages,
+}: RunScope): string =>
+	JSON.stringify([
+		chatIds,
+		chatsRange,
+		messageIds === null ? null : [...messageIds].sort(),
+		messagesRange,
+		wantMessages,
+	]);
+
+/**
+ * The saved place, or null to read every chat. One of the chats read must
+ * still be in `ids`: chat ids are unique, so the list of another account
+ * holds none of them, and that list is then read from the start. The chats
+ * of the earlier account stay as they are; this connector deletes nothing.
+ */
+function savedResume(
+	ctx: BrowserCollectContext,
+	ids: readonly string[],
+): Resume | null {
+	const cursor = ctx.state?.chats as { resume?: unknown } | undefined;
+	const { data } = resumeSchema.safeParse(cursor?.resume);
+	if (!data) return null;
+	const done = new Set(data.done);
+	if (!ids.some((id) => done.has(chatMark(id)))) return null;
+	return ctx.collectionMode === "full_refresh" && !data.refresh ? null : data;
+}
+
+/** One chat to read. */
+interface ChatToRead {
+	id: string;
+	read: () => Promise<ChatOutcome>;
+}
+
+/** What a pass has read, with the runs before this one. */
+interface Pass {
+	/** Whether the time ended before the list did. */
+	stopped: boolean;
+	before: Resume | null;
+	considered: number;
+	covered: number;
+	/** The chats that this run read. */
+	keys: string[];
+	scope: string;
+}
+
+/**
+ * Read `read`, and when the run's time ends inside this one chat, leave the
+ * chat as a gap, so that the next run does not spend all its time on it again.
+ */
+async function readOrGap(
+	ctx: BrowserCollectContext,
+	chatId: string,
+	deps: RunDeps,
+	read: () => Promise<ChatOutcome>,
+): Promise<ChatOutcome> {
+	try {
+		return await read();
+	} catch (error) {
+		if (!(error instanceof OutOfTime)) throw error;
+		if (deps.scope.wantMessages) {
+			await recordGap(
+				ctx,
+				chatId,
+				gapOutcome(
+					"temporary_unavailable",
+					"chat_too_long_for_one_run",
+					"this chat is longer than one sync can read",
+				),
+				deps,
+			);
+		}
+		return { status: "withheld", recordInScope: true, recordEmitted: false };
+	}
+}
+
+/** Read the chats that this pass has not read, until the list or the time ends. */
+async function readChats(
+	ctx: BrowserCollectContext,
+	chats: readonly ChatToRead[],
+	deps: RunDeps,
+): Promise<Pass> {
+	const before = savedResume(
+		ctx,
+		chats.map(({ id }) => id),
+	);
+	const done = new Set(before?.done);
+	const left = chats.filter(({ id }) => !done.has(chatMark(id)));
+	const tally = {
+		considered: before?.considered ?? 0,
+		covered: before?.covered ?? 0,
+	};
+	deps.tally.turnsRead += before?.turns_read ?? 0;
+	const keys: string[] = [];
+	let stopped = false;
+	for (const { id, read } of left) {
+		if (keys.length > 0 && deps.budget.shouldStop()) {
+			stopped = true;
+			break;
+		}
+		await ctx.progress(
+			`Reading Character.AI chat ${chats.length - left.length + keys.length + 1} of ${chats.length}`,
+			{ stream: "messages" },
+		);
+		let outcome: ChatOutcome;
+		if (keys.length === 0) {
+			outcome = await readOrGap(ctx, id, deps, read);
+		} else {
+			try {
+				outcome = await read();
+			} catch (error) {
+				if (!(error instanceof OutOfTime)) throw error;
+				// The next run reads this chat again, from its first page.
+				stopped = true;
+				break;
+			}
+		}
+		keys.push(id);
+		countChat(tally, outcome);
+	}
+	return {
+		...tally,
+		before,
+		keys,
+		scope: before?.scope ?? scopeKey(deps.scope),
+		stopped,
+	};
+}
+
+/**
+ * The end of a run that has more chats to read. Its counts name only what it
+ * read: a chat it could not read has its gap, and counts as missing when the
+ * pass ends. A shortfall here would make a host drop the place.
+ */
+async function pauseRun(
+	ctx: BrowserCollectContext,
+	deps: RunDeps,
+	pass: Pass,
+	resume: Resume | null,
+	keys: string[],
+): Promise<void> {
+	if (deps.scope.wantMessages) await finishMessages(ctx, keys, deps, 0);
+	await ctx.emit({ type: "STATE", stream: "chats", cursor: { resume } });
+	const read = {
+		chats: pass.covered - (pass.before?.covered ?? 0),
+		messages: deps.tally.hydratedKeys.length,
+	};
+	for (const stream of ["chats", "messages"] as const) {
+		if (!ctx.requested.has(stream)) continue;
+		await ctx.emit(
+			moreToCome({
+				boundary: "chats",
+				message:
+					"Part of your Character.AI chats is copied. The next sync goes on with the rest.",
+				positionSaved: true,
+				read: read[stream],
+				reason: "character_ai_chats_deferred",
+				stream,
+			}),
+		);
+	}
+}
+
 /** The chats coverage, the messages coverage and the checkpoint of a run whose inventory is whole. */
 async function finishRun(
 	ctx: BrowserCollectContext,
 	deps: RunDeps,
-	inventory: { considered: number; covered: number; keys: string[] },
+	pass: Pass,
+	extra: readonly string[],
 ): Promise<void> {
-	await emitDetailCoverage(ctx, {
-		stream: "chats",
-		stateStream: "chats",
-		requiredKeys: [],
-		hydratedKeys: [],
-		considered: inventory.considered,
-		covered: inventory.covered,
-	});
-	if (inventory.covered < inventory.considered) {
+	const keys = [...pass.keys, ...extra].filter(
+		(chatId) =>
+			!(
+				deps.unread.includes(chatId) ||
+				deps.absent.includes(chatId) ||
+				deps.excluded.includes(chatId)
+			),
+	);
+	if (pass.stopped) {
+		await pauseRun(
+			ctx,
+			deps,
+			pass,
+			{
+				done: [...(pass.before?.done ?? []), ...pass.keys.map(chatMark)],
+				considered: pass.considered,
+				covered: pass.covered,
+				gaps: (pass.before?.gaps ?? 0) + deps.tally.gapKeys.length,
+				refresh:
+					pass.before?.refresh ?? ctx.collectionMode === "full_refresh",
+				scope: pass.scope,
+				turns_read: deps.tally.turnsRead,
+			},
+			keys,
+		);
+		return;
+	}
+	if (pass.scope !== scopeKey(deps.scope)) {
+		// The first part of this pass was read under other dates or items.
+		await pauseRun(ctx, deps, pass, null, keys);
+		return;
+	}
+	// A phone keeps no place beside a shortfall. Without this, it would read the
+	// last part of a long list again at every sync and never begin a new pass.
+	const phoneShort =
+		ctx.collectionMode === undefined &&
+		pass.before !== null &&
+		pass.covered < pass.considered;
+	if (phoneShort) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "chats",
+			reason: "character_ai_chats_deferred",
+			message:
+				"Some Character.AI chats could not be read and were not copied. A later sync tries them again.",
+			recovery_hint: RETRY_BY_RUNTIME,
+		});
+	} else {
+		await emitDetailCoverage(ctx, {
+			stream: "chats",
+			stateStream: "chats",
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered: pass.considered,
+			covered: pass.covered,
+		});
+	}
+	if (pass.covered < pass.considered) {
 		await ctx.progress(
-			`${String(inventory.considered - inventory.covered)} Character.AI chat(s) could not be read this run and were left as previously stored`,
+			`${String(pass.considered - pass.covered)} Character.AI chat(s) could not be read this run and were left as previously stored`,
 			{ stream: "chats" },
 		);
 	}
 	if (deps.scope.wantMessages) {
 		await finishMessages(
 			ctx,
-			inventory.keys.filter(
-				(chatId) =>
-					!(
-						deps.unread.includes(chatId) ||
-						deps.absent.includes(chatId) ||
-						deps.excluded.includes(chatId)
-					),
-			),
+			keys,
 			deps,
-			inventory.considered,
+			pass.considered,
+			pass.before?.gaps,
 		);
 	}
-	// Not read back by any run (the streams are not incremental): every run
-	// reads every chat in scope again. It marks the inventory as whole.
+	// No place: the next run reads every chat in scope again. The count marks
+	// the inventory as whole.
 	await ctx.emit({
 		type: "STATE",
 		stream: "chats",
-		cursor: { chat_count: inventory.considered },
+		cursor: { chat_count: pass.considered },
 	});
 }
 
@@ -1513,24 +1776,24 @@ async function collectNamedChats(
 	firstGaps: readonly GapEntry[],
 	deps: RunDeps,
 ): Promise<void> {
-	const tally = { considered: 0, covered: 0 };
-	let index = 0;
-	for (const chatId of chatIds) {
-		index += 1;
-		await ctx.progress(
-			`Reading Character.AI chat ${index} of ${chatIds.length}`,
-			{ stream: "messages" },
-		);
-		countChat(tally, await processChatByDetail(ctx, chatId, deps));
-	}
-	const extra = deps.scope.wantMessages
-		? await laterGaps(ctx, firstGaps, deps)
-		: [];
-	await finishRun(ctx, deps, { ...tally, keys: [...chatIds, ...extra] });
+	const pass = await readChats(
+		ctx,
+		chatIds.map((id) => ({
+			id,
+			read: () => processChatByDetail(ctx, id, deps),
+		})),
+		deps,
+	);
+	const extra =
+		deps.scope.wantMessages && !pass.stopped
+			? await laterGaps(ctx, firstGaps, deps)
+			: [];
+	await finishRun(ctx, deps, pass, extra);
 }
 
 export async function collectCharacterAi(
 	ctx: BrowserCollectContext,
+	budget: Pick<RunBudget, "shouldStop"> = startRunWallClockBudget(),
 ): Promise<void> {
 	const scope = runScopeOf(ctx);
 	if (!ctx.requested.has("chats")) {
@@ -1551,6 +1814,7 @@ export async function collectCharacterAi(
 	await landOnCharacterAi(ctx.page);
 	const firstGaps = scope.wantMessages ? startGaps(ctx) : [];
 	const deps: RunDeps = {
+		budget,
 		pending: gapsInScope(pendingGapsByChat(firstGaps), scope),
 		scope,
 		excluded: [],
@@ -1604,38 +1868,39 @@ export async function collectCharacterAi(
 	const unlisted = [...deps.pending.keys()].filter(
 		(chatId) => !listedIds.has(chatId),
 	);
-	const tally = { considered: 0, covered: 0 };
-	let index = 0;
-	for (const row of rows) {
-		index += 1;
-		await ctx.progress(`Reading Character.AI chat ${index} of ${rows.length}`, {
-			stream: "messages",
-		});
-		if (row.chat === null) {
-			// This row's fields cannot be stored as a chat record: the chat is
-			// read from its own endpoint instead. If that fails too, only this
-			// chat is left out (chats coverage reads partial); the rest is not.
-			connectorDiagnostic("character_ai", "chat_row_unreadable", {
-				detail: row.detail,
-			});
+	const pass = await readChats(
+		ctx,
+		rows.map((row) => ({
+			id: row.chatId,
+			read: () => {
+				if (row.chat !== null) return processChat(ctx, row.chat, deps);
+				// This row's fields cannot be stored as a chat record: the chat is
+				// read from its own endpoint instead. If that fails too, only this
+				// chat is left out (chats coverage reads partial); the rest is not.
+				connectorDiagnostic("character_ai", "chat_row_unreadable", {
+					detail: row.detail,
+				});
+				return processChatByDetail(ctx, row.chatId, deps);
+			},
+		})),
+		deps,
+	);
+	const extra: string[] = [];
+	if (!pass.stopped) {
+		for (const chatId of unlisted) {
+			if (deps.budget.shouldStop()) break;
+			await readOrGap(ctx, chatId, deps, () =>
+				processChatByDetail(ctx, chatId, deps),
+			);
+			extra.push(chatId);
 		}
-		const outcome =
-			row.chat === null
-				? await processChatByDetail(ctx, row.chatId, deps)
-				: await processChat(ctx, row.chat, deps);
-		countChat(tally, outcome);
+		if (scope.wantMessages)
+			extra.push(...(await laterGaps(ctx, firstGaps, deps)));
 	}
-	for (const chatId of unlisted) {
-		await processChatByDetail(ctx, chatId, deps);
-	}
-	const extra = scope.wantMessages ? await laterGaps(ctx, firstGaps, deps) : [];
 	if (!inventoryWhole) {
 		return;
 	}
-	await finishRun(ctx, deps, {
-		...tally,
-		keys: [...rows.map((row) => row.chatId), ...unlisted, ...extra],
-	});
+	await finishRun(ctx, deps, pass, extra);
 }
 
 /**
@@ -1712,6 +1977,6 @@ if (isMainModule(import.meta.url)) {
 		ensureSession: ensureCharacterAiSession,
 		probeSession: ({ page }) => hasCharacterAiSession(page),
 		probeSessionIsAuthoritative: true,
-		collect: collectCharacterAi,
+		collect: (ctx: BrowserCollectContext) => collectCharacterAi(ctx),
 	});
 }
