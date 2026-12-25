@@ -820,6 +820,7 @@ export async function retryRefusedEvents(
 			);
 	const { getEvent } = client;
 	if (!getEvent || limit === 0) return used;
+	const askAgain = getEvent.bind(client);
 	const byId = new Map(calendars.map((calendar) => [calendar.id, calendar]));
 	const mayAsk = (id: string): boolean => (used.get(id) ?? 0) < limit;
 	const inTurn = <T>(items: readonly T[]): T[] =>
@@ -838,7 +839,7 @@ export async function retryRefusedEvents(
 		used.set(calendar.id, (used.get(calendar.id) ?? 0) + 1);
 		try {
 			const event = await requestCalendar(() =>
-				getEvent.call(client, calendar.id, eventId),
+				askAgain(calendar.id, eventId),
 			);
 			return (
 				event.id === eventId &&
