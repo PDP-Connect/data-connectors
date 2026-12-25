@@ -113,7 +113,7 @@ for (const missingDetail of [true, false]) {
 						"github_pagination_gap",
 					);
 					assert.equal(skips(emitted, "pr_search_cap_truncated").length, 1);
-					assert.equal(records.length, 2);
+					assert.equal(records.length, missingDetail ? 1 : 2);
 					assert.equal(
 						emitted.some((event) => event.type === "STATE"),
 						false,
@@ -127,7 +127,7 @@ for (const missingDetail of [true, false]) {
 					if (missingDetail) {
 						assert.deepEqual(detail[0]?.diagnostics, {
 							detail_failed: 1,
-							total_emitted: 2,
+							total_emitted: 1,
 							total_seen: 2,
 						});
 						assert.doesNotMatch(detail[0]?.message ?? "", /owner\/[ab]/);

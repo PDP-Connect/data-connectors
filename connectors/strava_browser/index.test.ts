@@ -1218,8 +1218,7 @@ test("101 activities finish their details across two runs, oldest owed first, wi
 	assert.equal(firstCoverage.status, "partial");
 	assert.equal(firstCoverage.details_pending, 1);
 
-	// A new activity arrives at the top before the next run: its summary is
-	// read, but it does not jump ahead of the activity already owed.
+	// New details get a turn first, then the oldest still owed.
 	const second = harness(BOTH, { activities: first.cursor() });
 	const secondLines = await captureDiagnostics(() =>
 		withStrava(listFetcher(syntheticActivityPages(102)), () =>
@@ -1228,7 +1227,7 @@ test("101 activities finish their details across two runs, oldest owed first, wi
 	);
 	assert.deepEqual(
 		second.of("activities").map((record) => record.id),
-		[id(102), id(101), id(102)],
+		[id(102), id(102), id(101)],
 	);
 	assert.deepEqual(
 		(second.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
@@ -1519,6 +1518,34 @@ test("time bounds compare local calendar days, the start_date_local consent fiel
 		"until is exclusive: the local 16 September activity is dropped",
 	);
 	assert.ok(ids(until).includes("90000000002"));
+});
+
+test("a narrow detail run spends its turn only on an activity in range", async () => {
+	const initial = harness(BOTH);
+	await withStrava(listFetcher(), () => collectStravaBrowser(initial.ctx, FAST));
+	const state = { ...(initial.cursor() as Record<string, unknown>), pending_detail_ids: ["90000000002", "90000000003"], pending_detail_order: "oldest_first" };
+	const narrow = harness(BOTH, { activities: state }, { since: "2026-09-16", until: "2026-09-17" });
+	const turns: string[] = [];
+	await withStrava(listFetcher(), () => collectStravaBrowser(narrow.ctx, { ...FAST, maxDetails: 1 }), ORIGIN, GEAR_BIKES, (id) => { turns.push(id); return 200; });
+	assert.deepEqual(turns, ["90000000003"]);
+	assert.deepEqual((narrow.cursor() as { pending_detail_ids: string[] }).pending_detail_ids, ["90000000002"]);
+});
+
+test("an old unavailable detail uses only a spare turn after its retry interval", async () => {
+	const initial = harness(BOTH);
+	await withStrava(listFetcher(), () => collectStravaBrowser(initial.ctx, FAST));
+	const state = { ...(initial.cursor() as Record<string, unknown>), pending_detail_ids: ["90000000002"], pending_detail_order: "oldest_first", unavailable_detail_ids: ["90000000003"], unavailable_retried_at: [["90000000003", new Date(Date.now() - 31 * 86_400_000).toISOString()]] };
+	const turns: string[] = [];
+	const run = async (state: unknown) => {
+		const h = harness(BOTH, { activities: state });
+		await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, { ...FAST, maxDetails: 1 }), ORIGIN, GEAR_BIKES, (id) => { turns.push(id); return 200; });
+		return h.cursor();
+	};
+	const first = await run(state);
+	assert.deepEqual(turns, ["90000000002"]);
+	const second = await run(first);
+	assert.deepEqual(turns, ["90000000002", "90000000003"]);
+	assert.ok(!((second as { unavailable_detail_ids?: string[] }).unavailable_detail_ids ?? []).includes("90000000003"));
 });
 
 test("a bounded run reports activities with no local day instead of completing", async () => {

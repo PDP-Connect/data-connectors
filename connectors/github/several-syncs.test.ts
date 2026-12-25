@@ -402,6 +402,21 @@ test("a pull request that GitHub never opened is saved without its details", asy
 	assert.deepEqual(ids(open.records), ["1"], "the start date had left it out");
 });
 
+test("a held earlier run cannot replace a newly saved detailed pull request", async (t) => {
+	const pulls = [row(1, 100), row(2, 120)];
+	const account: Account = { pulls, fails: new Set([2]) };
+	const first = await sync(t, account, ["pull_requests"]);
+	assert.equal(first.records.find(({ id }) => id === "1")?.commits_count, 7);
+	assert.ok(!ids(first.records).includes("2"));
+	assert.ok(first.skips.includes("pr_detail_fetch_failed"));
+	account.fails = new Set([1]);
+	pulls[0] = row(1, 100, 140);
+	const second = await sync(t, account, ["pull_requests"], first.state);
+	assert.ok(!ids(second.records).includes("1"));
+	assert.equal(second.records.find(({ id }) => id === "2")?.commits_count, 7);
+	assert.ok(second.skips.includes("pr_detail_fetch_failed"));
+});
+
 // ─── Late events ─────────────────────────────────────────────────────────
 
 test("events: one that GitHub publishes late arrives", async (t) => {

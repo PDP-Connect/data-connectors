@@ -1559,7 +1559,9 @@ async function fetchPullDetail(
 			ctx,
 			`/repos/${repoFull}/pulls/${String(number)}`,
 		);
-		return { detail: r.data, missing: null };
+		return r.data && typeof r.data === "object" && !Array.isArray(r.data)
+			? { detail: r.data, missing: null }
+			: { detail: null, missing: "failed" };
 	} catch (e) {
 		// Non-fatal: emit what we have from search. Rate-limit errors
 		// bubble up from gh() and abort the whole run (retryable).
@@ -1631,7 +1633,7 @@ export function isoYear(iso: string | null | undefined): number | null {
 }
 
 interface PrPageResult {
-	/** PRs emitted with degraded detail because the per-PR detail fetch failed. */
+	/** PRs left unread because the detail fetch failed. */
 	detailFailed: number;
 	/** PRs GitHub lists but does not let this token open. */
 	refused: number;
@@ -1677,9 +1679,14 @@ async function emitPullRequestItem(
 	// Fetch PR detail for fields not in search summary.
 	const { detail, missing } = await fetchPullDetail(ctx, repoFull, it.number);
 	const latest = laterIso(latestIn, it.updated_at);
-	// The record that was sent before has its details. One without them would
-	// replace it.
-	if (missing !== null && wasSentBefore(ctx, it.created_at)) {
+	// A record without details would replace a fuller one. After a temporary
+	// failure the position is held, so the next sync reads it again: send
+	// nothing. After a refusal only the title can ever be had: send it, unless
+	// an earlier sync read this pull request.
+	if (
+		missing === "failed" ||
+		(missing !== null && wasSentBefore(ctx, it.created_at))
+	) {
 		return { emitted: false, missing, latest };
 	}
 	// Streaming is intentional: a later fatal detail/page failure retains this
@@ -1899,8 +1906,8 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		pageIndex = result.pageIndexEnd;
 	}
 
-	// Hold the saved position for a temporary detail failure. A new summary
-	// can be saved, but an earlier detailed record stays. Report only counts.
+	// Hold the saved position for a temporary detail failure. No bare record
+	// replaces an earlier detailed record. Report only counts.
 	if (detailFailedTotal > 0) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -1983,7 +1990,9 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	await ctx.emit({
 		type: "STATE",
 		stream: "pull_requests",
-		cursor: { last_updated_at: latestUpdated || null, ...plan.finished },
+		cursor: detailFailedTotal > 0
+			? ((ctx.savedBefore ?? ctx.state).pull_requests ?? { last_updated_at: null, ...plan.finished })
+			: { last_updated_at: latestUpdated || null, ...plan.finished },
 	});
 }
 

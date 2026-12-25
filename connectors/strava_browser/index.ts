@@ -122,6 +122,7 @@ export interface StravaCollectContext {
 	collectionMode?: BrowserCollectContext["collectionMode"];
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	page: Pick<Page, "context" | "evaluate" | "goto">;
 	requested: BrowserCollectContext["requested"];
 	/** Both runtimes supply it; only hand-built test contexts omit it. */
@@ -165,7 +166,7 @@ function chooseDetails(
 	fresh: string[],
 	limit: number,
 ): string[] {
-	if (owed.length + fresh.length <= limit) return [...owed, ...fresh];
+	if (owed.length + fresh.length <= limit) return [...fresh, ...owed];
 	// Reserve room for new activities when old debt could fill the run.
 	const newCount = Math.min(fresh.length, Math.ceil(limit / 2));
 	const oldCount = Math.min(owed.length, limit - newCount);
@@ -186,6 +187,8 @@ interface ActivitiesState {
 	pending_detail_order?: "oldest_first";
 	detail_attempts?: Array<[string, number]>;
 	unavailable_detail_ids?: string[];
+	/** Last attempt of an unavailable detail. */
+	unavailable_retried_at?: Array<[string, string]>;
 	/** Set after a complete initial inventory; detail work starts next run. */
 	list_complete?: boolean;
 	/** Strava's own count when the list was last known whole. Absent while a row in it is unreadable, so every run reads the whole list until it is not. */
@@ -809,6 +812,12 @@ export async function collectStravaBrowser(
 			? stored.unavailable_detail_ids.filter((id) => typeof id === "string")
 			: [],
 	);
+	const unavailableRetriedAt = new Map<string, string>();
+	for (const entry of Array.isArray(stored.unavailable_retried_at) ? stored.unavailable_retried_at : []) {
+		if (Array.isArray(entry) && typeof entry[0] === "string" && unavailable.has(entry[0]) && typeof entry[1] === "string" && Number.isFinite(Date.parse(entry[1]))) {
+			unavailableRetriedAt.set(entry[0], entry[1]);
+		}
+	}
 	const retryCounts = new Map<string, number>();
 	for (const entry of Array.isArray(stored.detail_attempts)
 		? stored.detail_attempts
@@ -975,6 +984,9 @@ export async function collectStravaBrowser(
 				if (!inRequestedRange) {
 					continue;
 				}
+				if (ctx.isRecordSelected?.(ACTIVITIES_STREAM, { ...record }) === false) {
+					continue;
+				}
 				modelsById.set(record.id, model);
 				listed.push({ model, record });
 				const rowChanged = rows.shouldEmit({
@@ -1034,9 +1046,11 @@ export async function collectStravaBrowser(
 		() =>
 			knownReached &&
 			(!wasInventoryComplete ||
-				chooseDetails(orderedBacklog, freshIds(toDetail), maxDetails).every(
-					(id) => modelsById.has(id),
-				)),
+				chooseDetails(
+					orderedBacklog.filter((id) => !sourceIds.has(id) || modelsById.has(id)),
+					freshIds(toDetail),
+					maxDetails,
+				).every((id) => modelsById.has(id))),
 	);
 	const listFailed = failure !== null;
 	if (interrupted?.reason === "sign_in_required") failure = interrupted;
@@ -1091,12 +1105,17 @@ export async function collectStravaBrowser(
 	let newlyUnavailable = 0;
 	const defer = (id: string) => {
 		detailsDeferred += 1;
+		if (unavailable.has(id)) {
+			unavailableRetriedAt.set(id, startedAt);
+			return;
+		}
 		const attempts = (retryCounts.get(id) ?? 0) + 1;
 		if (attempts < MAX_DETAIL_ATTEMPTS) {
 			retryCounts.set(id, attempts);
 		} else {
 			retryCounts.delete(id);
 			unavailable.add(id);
+			unavailableRetriedAt.set(id, startedAt);
 			newlyUnavailable += 1;
 		}
 	};
@@ -1145,6 +1164,8 @@ export async function collectStravaBrowser(
 			} else {
 				completedDetails.add(id);
 				retryCounts.delete(id);
+				unavailable.delete(id);
+				unavailableRetriedAt.delete(id);
 			}
 			detailsUpdated += 1;
 			emitted += 1;
@@ -1159,11 +1180,8 @@ export async function collectStravaBrowser(
 	if (canBackfill && !failure) {
 		await saveDetails(
 			chooseDetails(
-				// Behind a page Strava refuses, owed details must not take the turn
-				// of those within reach.
-				interrupted
-					? orderedBacklog.filter((id) => modelsById.has(id))
-					: orderedBacklog,
+				// Only records seen in the requested range get a detail turn.
+				orderedBacklog.filter((id) => modelsById.has(id)),
 				freshIds(fullRefresh ? listed : toDetail),
 				maxDetails,
 			),
@@ -1192,6 +1210,20 @@ export async function collectStravaBrowser(
 			}
 		} else if (stop.reason === "sign_in_required") {
 			failure = stop;
+		}
+	}
+	// Retry one old refusal only when ordinary work left room and its current
+	// list row is in scope. Legacy refusals wait a full interval first.
+	if (canBackfill && !failure && detailAttempts < maxDetails) {
+		for (const id of unavailable) {
+			if (modelsById.has(id) && !unavailableRetriedAt.has(id)) unavailableRetriedAt.set(id, startedAt);
+		}
+		const due = [...unavailable]
+			.filter((id) => modelsById.has(id) && !isRecentWalk(unavailableRetriedAt.get(id)))
+			.sort((a, b) => (unavailableRetriedAt.get(a) ?? "").localeCompare(unavailableRetriedAt.get(b) ?? ""))[0];
+		if (due !== undefined) {
+			unavailableRetriedAt.set(due, startedAt);
+			await saveDetails([due]);
 		}
 	}
 	// The saved position is right as far as it goes when every row on the pages
@@ -1224,6 +1256,10 @@ export async function collectStravaBrowser(
 		...backlog.filter((id) => debt.has(id)),
 		...freshIds(fullRefresh ? listed : toDetail),
 	].filter((id) => !completedDetails.has(id) && !unavailable.has(id));
+	// Keep other ranges' debt in state, but do not count it as work in this run.
+	const mightBeInRange = (id: string) => modelsById.has(id) || !sourceIds.has(id);
+	const pendingInRange = pendingIds.filter(mightBeInRange);
+	const unavailableInRange = [...unavailable].filter(mightBeInRange);
 
 	const unreadableMessage = `${unreadable} ${unreadable === 1 ? "activity" : "activities"} in the Strava list had no usable id, start time or local start day.`;
 	// The position sent below still lists what is owed here. Without this, the app
@@ -1243,7 +1279,7 @@ export async function collectStravaBrowser(
 		: {};
 	// Details a later run will fetch come first: only that skip keeps the saved
 	// position on every host. A host that reads no details leaves none to one.
-	const deferred = maxDetails > 0 && (pendingIds.length > 0 || walkOwed);
+	const deferred = maxDetails > 0 && (pendingInRange.length > 0 || walkOwed);
 	if (failure || (unreadable > 0 && !deferred)) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -1257,8 +1293,8 @@ export async function collectStravaBrowser(
 				pages_read: pagesRead,
 				unreadable,
 				details_updated: detailsUpdated,
-				details_pending: pendingIds.length,
-				details_unavailable: unavailable.size,
+				details_pending: pendingInRange.length,
+				details_unavailable: unavailableInRange.length,
 				...(newlyUnavailable > 0
 					? { details_newly_unavailable: newlyUnavailable }
 					: {}),
@@ -1280,7 +1316,7 @@ export async function collectStravaBrowser(
 		// retry-by-runtime hint and no uncovered counts. Details given up on after
 		// MAX_DETAIL_ATTEMPTS, with nothing left to fetch, are not a later run's work.
 		const owedMessages = [
-			...(pendingIds.length > 0
+			...(pendingInRange.length > 0
 				? ["Some Strava activity details still need to be collected."]
 				: []),
 			...(walkOwed
@@ -1291,13 +1327,13 @@ export async function collectStravaBrowser(
 			...(unreadable > 0 ? [unreadableMessage] : []),
 		];
 		const owedReason =
-			pendingIds.length > 0
+			pendingInRange.length > 0
 				? "strava_browser_details_deferred"
 				: "strava_browser_list_deferred";
 		const diagnostics = {
 			...(unreadable > 0 ? { unreadable } : {}),
-			details_pending: pendingIds.length,
-			details_unavailable: unavailable.size,
+			details_pending: pendingInRange.length,
+			details_unavailable: unavailableInRange.length,
 			...(newlyUnavailable > 0
 				? { details_newly_unavailable: newlyUnavailable }
 				: {}),
@@ -1308,7 +1344,7 @@ export async function collectStravaBrowser(
 			!interrupted &&
 			unreadable === 0 &&
 			detailsDeferred === 0 &&
-			unavailable.size === 0;
+			unavailableInRange.length === 0;
 		await ctx.emit(
 			stoppedAtOwnLimit
 				? moreToCome({
@@ -1330,7 +1366,7 @@ export async function collectStravaBrowser(
 						...stillListed,
 					},
 		);
-	} else if (maxDetails > 0 && unavailable.size > 0) {
+	} else if (maxDetails > 0 && unavailableInRange.length > 0) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: ACTIVITIES_STREAM,
@@ -1338,7 +1374,7 @@ export async function collectStravaBrowser(
 			message: "Some Strava activity details could not be collected.",
 			diagnostics: {
 				details_pending: 0,
-				details_unavailable: unavailable.size,
+				details_unavailable: unavailableInRange.length,
 				...(newlyUnavailable > 0
 					? { details_newly_unavailable: newlyUnavailable }
 					: {}),
@@ -1359,8 +1395,8 @@ export async function collectStravaBrowser(
 		!listComplete ||
 		unreadable > 0 ||
 		Boolean(failure) ||
-		pendingIds.length > 0 ||
-		unavailable.size > 0;
+		pendingInRange.length > 0 ||
+		unavailableInRange.length > 0;
 	// An incomplete widening has not earned the new coverage boundary.
 	const requestedSince =
 		rangeExpanded && !listComplete
@@ -1372,7 +1408,7 @@ export async function collectStravaBrowser(
 		pending_detail_order: "oldest_first",
 		...(retryCounts.size > 0 ? { detail_attempts: [...retryCounts] } : {}),
 		...(unavailable.size > 0
-			? { unavailable_detail_ids: [...unavailable] }
+			? { unavailable_detail_ids: [...unavailable], unavailable_retried_at: [...unavailableRetriedAt].filter(([id]) => unavailable.has(id)) }
 			: {}),
 		list_complete: true,
 		...(unreadable > 0
@@ -1426,7 +1462,7 @@ export async function collectStravaBrowser(
 		summary_records: summaryRecords,
 		details_updated: detailsUpdated,
 		details_deferred: detailsDeferred,
-		details_pending: pendingIds.length,
+		details_pending: pendingInRange.length,
 		window_requested_from: requestedFrom,
 		window_requested_to: requestedTo,
 		window_covered_from: earliest ?? "none",
@@ -1445,9 +1481,9 @@ export async function collectStravaBrowser(
 		stream: ACTIVITIES_STREAM,
 		count: emitted,
 		message:
-			pendingIds.length > 0
+			pendingInRange.length > 0
 				? `Finished reading Strava activities: ${emitted} saved. Some activity details still need to be collected.`
-				: unavailable.size > 0
+				: unavailableInRange.length > 0
 					? `Finished reading Strava activities: ${emitted} saved. Some activity details could not be collected.`
 					: walkOwed
 						? `Finished reading Strava activities: ${emitted} saved. The older part of the list still has to be checked for changes.`
