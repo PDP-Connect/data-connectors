@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { type Answer, coded, corosApi, fixtureData } from "./fake-coros.ts";
 import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { type Answer, coded, corosApi, fixtureData } from "./fake-coros.ts";
 import {
 	activitiesPath,
 	addDays,
@@ -919,7 +919,7 @@ test("collect: a planned workout moved to another day, or taken off the calendar
 	assert.deepEqual(deletes(second), [], "one read may have been cut short");
 	assert.ok(
 		progressOf(second).includes(
-			"COROS no longer lists 2 planned workout(s) saved before. They stay until the next sync does not find them either.",
+			"COROS no longer lists 2 planned workout(s) saved before. They stay until a sync on a later day does not find them either.",
 		),
 	);
 	const third = context(
@@ -927,7 +927,7 @@ test("collect: a planned workout moved to another day, or taken off the calendar
 		{ planned_workouts: undefined },
 		statesOf(second.messages),
 	);
-	await collectCorosBrowser(third.ctx, FAST, NOW);
+	await collectCorosBrowser(third.ctx, FAST, onDay(addDays(TODAY, 1)));
 	assert.deepEqual(deletes(third), [
 		{ id: "2026-11-08::3", date: "2026-11-08", deleted: true },
 		{ id: "2026-11-12::4", date: "2026-11-12", deleted: true },
@@ -937,7 +937,7 @@ test("collect: a planned workout moved to another day, or taken off the calendar
 		{ planned_workouts: undefined },
 		statesOf(third.messages),
 	);
-	await collectCorosBrowser(fourth.ctx, FAST, NOW);
+	await collectCorosBrowser(fourth.ctx, FAST, onDay(addDays(TODAY, 2)));
 	assert.deepEqual(deletes(fourth), []);
 });
 
@@ -1000,11 +1000,15 @@ async function plannedRuns(
 	);
 	const runs: Array<ReturnType<typeof context>> = [];
 	let state: Record<string, unknown> = {};
-	for (const step of [{}, ...steps] as typeof steps) {
+	for (const [n, step] of ([{}, ...steps] as typeof steps).entries()) {
 		step.change?.(data);
 		answer = step.answer ?? (() => undefined);
 		const run = context(page, PLANNED, state);
-		await collectCorosBrowser(run.ctx, FAST, onDay(step.day ?? TODAY));
+		await collectCorosBrowser(
+			run.ctx,
+			FAST,
+			onDay(step.day ?? addDays(TODAY, n)),
+		);
 		state = { ...state, ...statesOf(run.messages) };
 		runs.push(run);
 	}
@@ -1071,8 +1075,12 @@ test("collect: a calendar cut to fewer rows deletes nothing unless the next read
 test("collect: a planned workout found again by a sync that did not finish counts as found", async () => {
 	const full = fixtureData().schedule.entities;
 	const { runs } = await plannedRuns([
-		{ change: (data) => void data.schedule.entities.splice(1) },
 		{
+			day: TODAY,
+			change: (data) => void data.schedule.entities.splice(1),
+		},
+		{
+			day: TODAY,
 			change: (data) => void data.schedule.entities.push(...full.slice(1)),
 			answer: (path) =>
 				path.includes("startDate=20261201")
@@ -1142,6 +1150,75 @@ test("collect: another COROS account neither deletes the first one's planned wor
 	});
 });
 
+test("collect: a planned workout that another COROS account still has is not deleted", async () => {
+	const first = fixtureData().account as Record<string, unknown>;
+	const full = fixtureData().schedule.entities;
+	const as =
+		(user: "first" | "second", rows: unknown[]) =>
+		(data: ReturnType<typeof fixtureData>) => {
+			data.account =
+				user === "first" ? first : { ...first, userId: "472000000000000999" };
+			data.schedule.entities = [...rows] as typeof full;
+		};
+	const later = plannedOn(fixtureData(), "2027-01-02", 9);
+	const { runs } = await plannedRuns([
+		{ change: as("second", full) },
+		// Long enough for the second account's sync to read other days only.
+		{ day: "2026-12-30", change: as("second", [later]) },
+		{ day: "2026-12-31", change: as("second", [later]) },
+		{ day: "2027-01-01", change: as("first", [full[0], later]) },
+		{ day: "2027-01-02" },
+		{ day: "2027-01-03" },
+	]);
+	// The second account's read on 30 December no longer listed it, nor did the next one.
+	assert.deepEqual(runs.map(deletedIds), [[], [], [], [], [], [], []]);
+
+	const near = await plannedRuns([
+		{ change: as("second", full) },
+		{ change: as("first", full.slice(0, 1)) },
+		{},
+		{ change: as("second", full.slice(0, 1)) },
+		{},
+	]);
+	// Deleted only when the last account that had it no longer lists it either.
+	assert.deepEqual(near.runs.map(deletedIds), [
+		[],
+		[],
+		[],
+		[],
+		[],
+		["2026-11-12::4"],
+	]);
+});
+
+test("collect: two syncs on one day do not delete a planned workout", async () => {
+	const { runs } = await plannedRuns([
+		{ change: (data) => void data.schedule.entities.splice(1) },
+		{ day: addDays(TODAY, 1) },
+		{ day: addDays(TODAY, 2) },
+	]);
+	assert.deepEqual(runs.map(deletedIds), [[], [], [], ["2026-11-12::4"]]);
+});
+
+test("collect: a planned workout just before a narrower grant is deleted once the grant covers it", async () => {
+	const data = fixtureData();
+	const { page } = fakePage(corosApi(data));
+	let state: Record<string, unknown> = {};
+	const sync = async (n: number, scope?: Scope) => {
+		const run = context(page, { planned_workouts: scope }, state);
+		await collectCorosBrowser(run.ctx, FAST, onDay(addDays(TODAY, n)));
+		state = { ...state, ...statesOf(run.messages) };
+		return deletedIds(run);
+	};
+	await sync(0);
+	data.schedule.entities.shift();
+	const narrow = { since: "2026-11-09" };
+	assert.deepEqual(await sync(1, narrow), []);
+	assert.deepEqual(await sync(2, narrow), []);
+	assert.deepEqual(await sync(3), []);
+	assert.deepEqual(await sync(4), ["2026-11-08::3"]);
+});
+
 for (const pause of [1, 7, 8, 12, 20, 35, 90]) {
 	test(`collect: planned workouts moved or added during ${pause} days without a sync are found`, async () => {
 		const { runs } = await plannedRuns([
@@ -1207,6 +1284,7 @@ test("collect: a moved workout keeps its old day until the days it moved to are 
 	};
 	const { runs } = await plannedRuns([
 		{
+			day: TODAY,
 			change: move,
 			// The second of the two newest windows, 1 to 8 December, does not load.
 			answer: (path) =>

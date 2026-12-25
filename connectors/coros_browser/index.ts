@@ -25,6 +25,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	accountId,
 	activityPage,
@@ -522,11 +523,11 @@ export interface DayCursor {
 	account?: string;
 	/**
 	 * Planned workouts only: per COROS user, the ids saved from the days the next run reads again,
-	 * and older ones no run could check yet.
+	 * and older ones no run could check yet, or another user's list still holds.
 	 */
 	planned?: Record<string, string[]>;
-	/** Of the last account's `planned`: the ids the last whole read no longer listed. */
-	planned_missing?: string[];
+	/** Of the last account's `planned`: the ids the last whole read no longer listed, and since what day. */
+	planned_missing?: Record<string, string>;
 }
 type HistoryDebt = { from: string; to: string };
 type Range = { since?: string; until?: string };
@@ -595,10 +596,12 @@ export function readCursor(value: unknown): DayCursor | null {
 					),
 				}
 			: {}),
-		...(Array.isArray(planned_missing)
+		...(planned_missing &&
+		typeof planned_missing === "object" &&
+		!Array.isArray(planned_missing)
 			? {
-					planned_missing: planned_missing.filter(
-						(id) => typeof id === "string",
+					planned_missing: Object.fromEntries(
+						Object.entries(planned_missing).filter(([, day]) => isDay(day)),
 					),
 				}
 			: {}),
@@ -1025,6 +1028,12 @@ async function collectDays(
 			? stored?.planned?.[account]
 			: [],
 	);
+	// Two COROS users can have a workout under the same id, which is one record here.
+	const othersHold = new Set(
+		Object.entries(stored?.planned ?? {}).flatMap(([user, ids]) =>
+			user === account ? [] : ids,
+		),
+	);
 	const holds = (w: HistoryDebt, id: string): boolean =>
 		id.slice(0, 10) >= w.from && id.slice(0, 10) <= w.to;
 	const owed = [...debt.values()].filter(
@@ -1035,6 +1044,7 @@ async function collectDays(
 		.filter(
 			(id) =>
 				holds({ from: plan.floor, to: plan.to }, id) &&
+				!othersHold.has(id) &&
 				!plan.windows.some((w) => holds(w, id)) &&
 				!owed.some((w) => holds(w, id)),
 		)
@@ -1135,24 +1145,32 @@ async function collectDays(
 	// An id COROS no longer lists is deleted only once every newer day, where a moved workout would
 	// be, was read whole, and only if the calendar listed anything: COROS leaves the lists out of an
 	// empty calendar's answer, so a changed answer looks just like one. COROS gives no total either,
-	// so one read may be cut short: the id must be missing from two whole reads in a row.
+	// so one read may be cut short: the id must be missing from whole reads on two days, with none
+	// between that lists it. The app takes no delete dated outside the range asked for.
 	const oldest = [...saved].sort()[0]?.slice(0, 10) ?? "";
 	const provable =
 		seen.size > 0 && windows.every((w) => whole.has(w) || w.to < oldest);
 	const checked = (id: string): boolean =>
-		provable && [...whole].some((w) => holds(w, id));
-	const missedBefore = new Set(
-		stored?.account === account ? stored?.planned_missing : [],
-	);
+		provable &&
+		[...whole].some((w) => holds(w, id)) &&
+		!(range && isOutsideTimeRange(range, id.slice(0, 10), "date"));
+	const missedBefore =
+		(stored?.account === account ? stored?.planned_missing : undefined) ?? {};
 	const missing = [...saved].filter((id) => checked(id) && !seen.has(id));
-	const gone = missing.filter((id) => missedBefore.has(id));
-	const missingOnce = [...saved].filter(
-		(id) =>
-			!seen.has(id) &&
-			!gone.includes(id) &&
-			(missing.includes(id) || (missedBefore.has(id) && !checked(id))),
+	const gone = missing.filter((id) => (missedBefore[id] ?? today) < today);
+	const missingOnce = Object.fromEntries(
+		[...saved]
+			.filter(
+				(id) =>
+					!seen.has(id) &&
+					!gone.includes(id) &&
+					(missing.includes(id) || missedBefore[id] !== undefined),
+			)
+			.map((id) => [id, missedBefore[id] ?? today]),
 	);
 	for (const id of gone) {
+		// The record is the other user's as well: only this one's claim to it ends.
+		if (othersHold.has(id)) continue;
 		await ctx.emitRecord(stream, { id, date: id.slice(0, 10), deleted: true });
 	}
 	if (missing.length > gone.length) {
@@ -1160,7 +1178,7 @@ async function collectDays(
 			type: "PROGRESS",
 			stream,
 			count: missing.length - gone.length,
-			message: `COROS no longer lists ${missing.length - gone.length} planned workout(s) saved before. They stay until the next sync does not find them either.`,
+			message: `COROS no longer lists ${missing.length - gone.length} planned workout(s) saved before. They stay until a sync on a later day does not find them either.`,
 		});
 	}
 	if (saved.size > 0 && seen.size === 0 && failure === null) {
@@ -1182,7 +1200,8 @@ async function collectDays(
 				(id) =>
 					!gone.includes(id) &&
 					(id >= rereadFrom ||
-						missingOnce.includes(id) ||
+						missingOnce[id] !== undefined ||
+						othersHold.has(id) ||
 						(saved.has(id) && !checked(id))),
 			);
 			cursor = {
@@ -1195,7 +1214,7 @@ async function collectDays(
 				...(stream === "planned_workouts" && account !== null
 					? {
 							planned: { ...stored?.planned, [account]: planned },
-							...(missingOnce.length > 0
+							...(Object.keys(missingOnce).length > 0
 								? { planned_missing: missingOnce }
 								: {}),
 						}
