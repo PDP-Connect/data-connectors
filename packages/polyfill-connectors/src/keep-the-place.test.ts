@@ -443,6 +443,36 @@ test("one part that is refused for ever: the others keep theirs, a quiet sync gi
 	}
 });
 
+test("an entry without an id is missing, once, and not left out", async () => {
+	const w = syncs(server);
+	const limits = { resources: ["a"], time_range: { since: day(2) } };
+	const nameless = [undefined, null, ""].map((id, at) => ({
+		id,
+		on: day(3),
+		text: `${at}`,
+	}));
+	const read = async (part: PlacePart) => {
+		const taken = [];
+		for (const entry of [note("a", 3), ...nameless, { on: day(1) }])
+			taken.push(await part.take(entry as RecordData));
+		part.page(5);
+		assert.deepEqual(taken.slice(1), ["owed", "owed", "owed", "left out"]);
+		return whole({ fresh: part.needsFullRead });
+	};
+	const first = await w.sync(read, { limits });
+	assert.deepEqual([first.sent, first.counts], [["a"], [[4, 1]]]);
+	assert.equal(first.kept, true);
+	const again = await w.sync(read, { limits });
+	assert.deepEqual(again.counts, [[4, 1]], "the same three, not six");
+	const deleted = syncs(server);
+	const { sent, counts } = await deleted.sync(async (part) => {
+		part.remove({ deleted: true });
+		part.page(1);
+		return whole();
+	});
+	assert.deepEqual([sent, counts], [[], [[1, 0]]]);
+});
+
 test("a part that was not opened: its missing entries are not counted, and no whole list is claimed", async () => {
 	const w = syncs(server);
 	const read = async (part: PlacePart) => {

@@ -26,6 +26,7 @@ import {
 	buildFullScanCoverageMessage,
 	type CollectContext,
 } from "./connector-runtime.ts";
+import { recordFingerprint } from "./fingerprint-cursor.ts";
 import {
 	decidePlace,
 	type Limits,
@@ -125,6 +126,14 @@ const objectOf = (value: unknown): At =>
 	typeof value === "object" && value !== null && !Array.isArray(value)
 		? (value as At)
 		: {};
+/**
+ * The runtime drops an entry without an id and says nothing, so it is missing.
+ * What it holds stands for the id, or each sync would count it once more.
+ */
+const hasId = ({ id }: RecordData): boolean =>
+	id !== null && id !== undefined && id !== "";
+const idOf = (record: RecordData): string =>
+	hasId(record) ? String(record.id) : `no id ${recordFingerprint(record)}`;
 const textsOf = (value: unknown): string[] =>
 	Array.isArray(value)
 		? value.filter((id): id is string => typeof id === "string")
@@ -237,14 +246,15 @@ export class PlacePart {
 		isNew: (record: RecordData) => boolean = () => true,
 	): Promise<"known" | "left out" | "owed" | "sent"> {
 		this.open();
-		const id = String(record.id);
+		const id = idOf(record);
 		this.handled += 1;
 		if (!this.fits(record)) {
 			this.leftOut = true;
 			this.settle(id);
 			return "left out";
 		}
-		if (!this.options.validate(this.options.stream, record).ok) {
+		const { stream, validate } = this.options;
+		if (!(hasId(record) && validate(stream, record).ok)) {
 			this.owe(id);
 			return "owed";
 		}
@@ -252,7 +262,7 @@ export class PlacePart {
 		this.present.add(id);
 		if (!isNew(record) && (!this.again || this.sent.has(id))) return "known";
 		this.sent.add(id);
-		await this.ctx.emitRecord(this.options.stream, record);
+		await this.ctx.emitRecord(stream, record);
 		return "sent";
 	}
 
@@ -262,8 +272,12 @@ export class PlacePart {
 	 */
 	remove(record: RecordData): void {
 		this.open();
-		const id = String(record.id);
+		const id = idOf(record);
 		this.handled += 1;
+		if (!hasId(record)) {
+			this.owe(id);
+			return;
+		}
 		this.settle(id);
 		this.present.delete(id);
 		if (this.fits(record)) this.held.set(id, record);
@@ -378,6 +392,8 @@ export class PlacePart {
 			isOutsideTimeRange(range, record[timeField.field], timeField.format)
 		)
 			return false;
+		// Nobody can say whether it was chosen.
+		if (!hasId(record)) return true;
 		const { items } = this.asked;
 		if (items !== null && !items.includes(String(record.id))) return false;
 		return this.ctx.isRecordSelected?.(stream, record) ?? true;
