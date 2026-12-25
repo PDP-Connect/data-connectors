@@ -17,7 +17,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 > = {
 	whoop: {
 		body: null,
-		cycles: null,
+		cycles: { field: "start_date", format: "date" },
 		profile: null,
 		recoveries: { field: "created_at", format: "date-time" },
 		sleeps: { field: "start_at", format: "date-time" },
