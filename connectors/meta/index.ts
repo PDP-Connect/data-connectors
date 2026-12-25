@@ -172,6 +172,7 @@ import {
 	profileRecord,
 	profileSourceFieldsAreReadable,
 } from "./parsers.ts";
+import { readWithRetry } from "./retry.ts";
 import { buildAdRecordsWebCrypto, fetchMobileProfileUser } from "./mobile.ts";
 import { adsSchema, followingSchema, postLikesSchema, postsSchema, profileSchema, validateRecord } from "./schemas.ts";
 import type {
@@ -367,7 +368,7 @@ async function instagramFetch<T>(
 	page: Page,
 	path: string,
 	headers: Record<string, string> = {},
-): Promise<{ json: T | null; status: number }> {
+): Promise<{ json: T | null; retryAfter?: string | null; status: number }> {
 	if (!(await ensureInstagramOrigin(page))) {
 		return { json: { error: "instagram_origin_unavailable" } as T, status: 0 };
 	}
@@ -386,13 +387,13 @@ async function instagramFetch<T>(
 				} catch {
 					json = null;
 				}
-				return { json, status };
+				return { json, retryAfter: res.headers.get("retry-after"), status };
 			} catch (err) {
 				return { json: { error: String(err) }, status: 0 };
 			}
 		},
 		{ headers, origin: INSTAGRAM_ORIGIN, path },
-	)) as { json: T | null; status: number };
+	)) as { json: T | null; retryAfter?: string | null; status: number };
 }
 
 // ─── Profile (web_info) ───────────────────────────────────────────────────
@@ -412,21 +413,26 @@ async function instagramFetch<T>(
 export async function fetchWebInfoUser(
 	page: Page,
 	navigate = true,
+	delay: (ms: number) => Promise<void> = politeDelay,
 ): Promise<InstagramWebInfoUser | null> {
 	if (navigate && !(await ensureInstagramOrigin(page))) {
 		return null;
 	}
 	try {
-		return (await page.evaluate(async (origin) => {
+		const { user } = await readWithRetry(async () => {
+			const answer = (await page.evaluate(async (origin) => {
 		try {
 			if (location.origin !== origin) return null;
 			const response = await fetch(`${origin}/accounts/web_info/`, {
 				credentials: "include",
 				signal: AbortSignal.timeout(20_000),
 				headers: { "X-Requested-With": "XMLHttpRequest" },
-			});
-			if (!response.ok) {
-				return null;
+			}).catch(() => null);
+			if (!response?.ok) {
+				return {
+					unread_status: response?.status ?? 0,
+					retry_after: response?.headers.get("retry-after") ?? null,
+				};
 			}
 			const html = await response.text();
 			const parser = new DOMParser();
@@ -478,7 +484,12 @@ export async function fetchWebInfoUser(
 		} catch {
 			return null;
 		}
-		}, INSTAGRAM_ORIGIN)) as InstagramWebInfoUser | null;
+			}, INSTAGRAM_ORIGIN)) as InstagramWebInfoUser | { retry_after: string | null; unread_status: number } | null;
+			return answer && "unread_status" in answer
+				? { retryAfter: answer.retry_after, status: answer.unread_status, user: null }
+				: { status: 200, user: answer };
+		}, delay);
+		return user;
 	} catch {
 		return null;
 	}
@@ -589,9 +600,8 @@ type ValidatedOwner = { id: string; username: string };
 type AuthenticationEvidence = { blocked: boolean };
 const authenticationEvidence = new WeakMap<Page, AuthenticationEvidence>();
 
-function observeAuthentication(page: Page, body: unknown, status = 200, url = ""): void {
-	const evidence = authenticationEvidence.get(page);
-	if (!evidence) return;
+/** Whether an answer says that the sign-in is over or must be confirmed. */
+function authenticationRejected(body: unknown, status = 200, url = ""): boolean {
 	const stack: unknown[] = [body];
 	let blocked = status === 401 || status === 403 ||
 		/\/(?:accounts\/login|challenge|checkpoint)(?:\/|\?|$)/i.test(url);
@@ -606,7 +616,12 @@ function observeAuthentication(page: Page, body: unknown, status = 200, url = ""
 			if (child && typeof child === "object") stack.push(child);
 		}
 	}
-	evidence.blocked ||= blocked;
+	return blocked;
+}
+
+function observeAuthentication(page: Page, body: unknown, status = 200, url = ""): void {
+	const evidence = authenticationEvidence.get(page);
+	if (evidence) evidence.blocked ||= authenticationRejected(body, status, url);
 }
 
 /** Bind source evidence, not request intent or profile-page layout, to the owner. */
@@ -1520,10 +1535,14 @@ export async function fetchAllFollowing(
 			if (maxId) {
 				qs.set("max_id", maxId);
 			}
-			const { json, status } = await instagramFetch<InstagramFollowingPage>(
-				page,
-				`/api/v1/friendships/${userId}/following/?${qs.toString()}`,
-				{ "x-ig-app-id": "936619743392459" },
+			const { json, status } = await readWithRetry(
+				() => instagramFetch<InstagramFollowingPage>(
+					page,
+					`/api/v1/friendships/${userId}/following/?${qs.toString()}`,
+					{ "x-ig-app-id": "936619743392459" },
+				),
+				delay,
+				(answer) => authenticationRejected(answer.json, answer.status),
 			);
 			observeAuthentication(page, json, status);
 			ownerBound &&= inventoryResponseOwnerMatches(json, {id: userId, username});
@@ -2781,7 +2800,7 @@ export async function collectAllStreams(
 	const { capture, emitRecord, page, progress, requested } = ctx;
 	const authentication = {blocked: false};
 	authenticationEvidence.set(page, authentication);
-	const mobileOwner = mobile ? await fetchWebInfoUser(page) : null;
+	const mobileOwner = mobile ? await fetchWebInfoUser(page, true, delay) : null;
 	const pending: Array<{stream: string; read: number; complete: boolean; why?: string; failedRead?: string; deferredCursor?: string; deferredExtra?: Record<string, unknown>}> = [];
 	const checkAuthentication = async (): Promise<void> => {
 		const url = mobile ? await page.evaluate(() => location.href) : page.url();
@@ -2820,7 +2839,7 @@ export async function collectAllStreams(
 
 		const needsInstagramIdentity =
 			wantsProfile || wantsPosts || wantsPostLikes || wantsFollowing;
-		const user = needsInstagramIdentity ? await fetchWebInfoUser(page) : null;
+		const user = needsInstagramIdentity ? await fetchWebInfoUser(page, true, delay) : null;
 		const identity = user ? profileRecord(user) : null;
 		if (needsInstagramIdentity && !identity) {
 			const unavailable = ["profile", "posts", "post_likes", "following"].filter(
@@ -2837,7 +2856,7 @@ export async function collectAllStreams(
 		let observedFollowingCount: number | null = null;
 		if ((wantsProfile || wantsPosts || wantsPostLikes || wantsFollowing) && user && identity) {
 			await progress("Fetching Instagram profile counts");
-			const profileUser = mobile ? await fetchMobileProfileUser(page, identity.username, (body, status) => observeAuthentication(page, body, status)) : await fetchProfilePageUser(
+			const profileUser = mobile ? await fetchMobileProfileUser(page, identity.username, (body, status) => observeAuthentication(page, body, status), delay) : await fetchProfilePageUser(
 				page,
 				identity.username,
 				capture,
@@ -3009,7 +3028,7 @@ export async function collectAllStreams(
 		await Promise.all(responseReads);
 		await checkAuthentication();
 		if (mobile) {
-			const finalOwner = await fetchWebInfoUser(page);
+			const finalOwner = await fetchWebInfoUser(page, true, delay);
 			const before = mobileOwner ? profileRecord(mobileOwner) : null;
 			const after = finalOwner ? profileRecord(finalOwner) : null;
 			authentication.blocked ||= !before || !after ||
