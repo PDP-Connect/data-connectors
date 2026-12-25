@@ -3642,3 +3642,36 @@ test("a saved song whose recording code is not an ISRC is kept without the code"
 		{ considered: 4, covered: 4, whole: true },
 	]);
 });
+
+test("a changing total in saved songs or a playlist tells the person the next sync can retry", async () => {
+	const result = await collectSavedTracks(
+		(offset, _index, operation, variables) => {
+			if (operation === "libraryV3") return playlistLibraryResponse();
+			if (operation === "fetchLibraryTracks") {
+				return savedResponse([savedTrack(`song${offset}`)], offset === 0 ? 2 : 3, offset);
+			}
+			assert.equal(operation, "fetchPlaylist");
+			return playlistDetailResponse(String(variables?.uri), offset, [completePlaylistTrackItem()], {
+				content: { offset, totalCount: offset === 0 ? 2 : 3, items: [completePlaylistTrackItem()] },
+			});
+		},
+		{ requested: ["saved_tracks", "playlist_items"] },
+	);
+	const receipts = result.messages.filter(
+		(message) => message.type === "SKIP_RESULT" &&
+			["saved_tracks", "playlist_items"].includes(message.stream ?? ""),
+	);
+	assert.deepEqual(
+		receipts.map((message) => message.type === "SKIP_RESULT" && [message.stream, message.reason, message.recovery_hint]),
+		[
+			["playlist_items", "stream_collection_failed", { action: "retry_by_runtime", retryable: true }],
+			["saved_tracks", "stream_collection_failed", { action: "retry_by_runtime", retryable: true }],
+		],
+	);
+});
+
+test("a saved song with no added date or an epoch date with an offset shows no date", async () => {
+	const dates = [null, "1969-12-31T18:00:00-06:00", "2025-01-01T12:00:00Z"];
+	const result = await collectSavedTracks(() => savedResponse(dates.map((addedAt, index) => savedTrack(`example${index}`, { addedAt })), dates.length));
+	assert.deepEqual(result.emittedRecords.map(({ data }) => data.added_at), [null, null, dates[2]]);
+});

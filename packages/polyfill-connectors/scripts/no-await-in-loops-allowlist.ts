@@ -11283,13 +11283,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "The entries go out in the order of the list.",
 		},
 		{
-			path: "src/keep-the-place.test.ts",
-			line: 389,
-			column: 3,
-			category: "test_assertion_sequencing",
-			note: "Each sync must finish before the next one starts.",
-		},
-		{
 			path: "src/keep-the-place.ts",
 			line: 518,
 			column: 6,
@@ -11407,6 +11400,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
+		{
+			path: "src/keep-the-place.test.ts",
+			line: 389,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each sync must finish before the next one starts.",
 		},
 		{
 			path: "connectors/icloud_notes/index.ts",
