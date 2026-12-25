@@ -306,11 +306,14 @@ function makeFakePage(options: {
 			}),
 		waitForFunction: (
 			condition: unknown,
-			_arg?: unknown,
+			arg?: unknown,
 			waitOptions?: { timeout?: number },
 		): Promise<unknown> => {
 			const source = String(condition);
-			waitConditions.push(source);
+			const opensDialog = source.includes("__pdppAdsDialog");
+			const linkText = String((arg as { linkText?: string; text?: string } | undefined)?.[opensDialog ? "text" : "linkText"] ?? "");
+			if (linkText) activeAdsSurface = linkText.startsWith("Categories") ? "categories" : "advertisers";
+			waitConditions.push(`${source} ${linkText}`);
 			if (waitOptions?.timeout !== undefined) {
 				waitTimeouts.push(waitOptions.timeout);
 			}
@@ -333,7 +336,7 @@ function makeFakePage(options: {
 			if (source.includes("View all")) {
 				return readiness(true);
 			}
-			if (source.includes("advertiser")) {
+			if (source.includes("advertiser") && !opensDialog) {
 				return readiness(true);
 			}
 			if (
@@ -1948,7 +1951,7 @@ test("collectAllStreams: ads completes independently when profile web_info is un
 	const kinds = ads.map((a) => a.data.kind).sort();
 	assert.deepEqual(kinds, ["ad_category", "ad_topic", "advertiser"]);
 	assert.ok(
-		waitConditions.some((condition) => condition.includes("advertiser")),
+		waitConditions.some((condition) => condition.includes("Advertisers using your activity")),
 	);
 	assert.ok(
 		waitConditions.some((condition) => condition.includes("Manage info")),
@@ -2529,11 +2532,21 @@ async function withAccountsCenterPage<T>(
 const htmlPage = (...parts: string[]): string =>
 	`<html><body>${parts.join("")}</body></html>`;
 
-/** Advertisers button that opens `dialogHtml` (no single quotes) on click. */
-const advertisersControl = (dialogHtml: string): string => `
-	<div role="button" aria-label="Advertisers you saw ads from">Advertisers</div>
+/** Legacy advertisers button that opens `dialogHtml` (no single quotes) on click. */
+const legacyAdvertisersControl = (dialogHtml: string): string => `
+	<div role="button" aria-label="Advertisers">Advertisers</div>
 	<script>
 		document.querySelector('[role="button"][aria-label]').addEventListener('click', () => {
+			document.body.insertAdjacentHTML('beforeend', '${dialogHtml}');
+		});
+	</script>`;
+
+/** Manage info tab and advertisers link that opens `dialogHtml` (no single quotes). */
+const advertisersControl = (dialogHtml: string): string => `
+	<div role="tab">Manage info</div>
+	<div role="tabpanel"><a>Advertisers using your activity</a></div>
+	<script>
+		document.querySelector('[role="tabpanel"] a').addEventListener('click', () => {
 			document.body.insertAdjacentHTML('beforeend', '${dialogHtml}');
 		});
 	</script>`;
@@ -2634,7 +2647,7 @@ async function collectAdsInChromium(pages: {
 test("collectAllStreams: opens targeting categories before advertiser and topic pagination", async () => {
 	const requests: Array<{ cookie: string; path: string }> = [];
 	const ads = htmlPage(
-		`<button type="button" aria-label="Advertisers you saw ads from">Advertisers</button>
+		`<button type="button" aria-label="Advertisers">Advertisers</button>
 		<script>document.querySelector('button').addEventListener('click', () => {
 			document.cookie = 'advertiser=1; path=/';
 			document.body.insertAdjacentHTML('beforeend', '<section role="dialog"><div role="list" aria-setsize="0"></div><p>No advertisers</p></section>');
@@ -2814,7 +2827,7 @@ test("ads re-land: expanding one topics list does not prove a second list comple
 
 test("ads re-land: legacy advertisers expand without emitting the See more control", async () => {
 	const result = await withAccountsCenterPage(htmlPage(
-		advertisersControl('<div role="dialog"><div role="list"><div role="listitem"><button>Advertiser A</button></div><div role="listitem"><button id="legacy-more">See more</button></div></div></div>'),
+		legacyAdvertisersControl('<div role="dialog"><div role="list"><div role="listitem"><button>Advertiser A</button></div><div role="listitem"><button id="legacy-more">See more</button></div></div></div>'),
 		`<script>document.addEventListener('click', (event) => {
 			if (event.target.id !== 'legacy-more') return;
 			event.target.closest('[role="listitem"]').remove();
@@ -3975,9 +3988,178 @@ test("scrapeAdvertisers reports a missing advertisers link on the Manage info ta
 	assert.deepEqual(result, {
 		items: [],
 		reached: false,
-		step: "control_not_found",
+		step: "link_not_found",
 		surface: "advertisers",
 	});
+});
+
+/** An Ads page whose controls are on screen before they handle clicks. The tab
+ * and the link each ignore clicks for the given time; clicks are counted. */
+const lateAdsPage = (options: {
+	dialog: string; link: string; linkDeafMs?: number; list?: string; listAfterMs?: number; tabDeafMs?: number;
+}): string => htmlPage(`
+	<div role="tab" aria-selected="false">Manage info</div>
+	<div id="panel"></div>
+	<script>
+		const count = (name) => { document.body.dataset[name] = String(Number(document.body.dataset[name] ?? 0) + 1); };
+		const tab = document.querySelector('[role="tab"]');
+		const start = performance.now();
+		tab.addEventListener('click', () => {
+			count('tabClicks');
+			if (performance.now() - start < ${options.tabDeafMs ?? 0} || tab.getAttribute('aria-selected') === 'true') return;
+			tab.setAttribute('aria-selected', 'true');
+			document.querySelector('#panel').innerHTML = '<div role="tabpanel"><a>${options.link}</a></div>';
+			const shown = performance.now();
+			document.querySelector('#panel a')?.addEventListener('click', () => {
+				count('linkClicks');
+				if (performance.now() - shown < ${options.linkDeafMs ?? 0}) return;
+				document.body.insertAdjacentHTML('beforeend', '${options.dialog}');
+				setTimeout(() => {
+					document.querySelector('[role="dialog"]:last-of-type').innerHTML += '${options.list ?? ""}';
+				}, ${options.listAfterMs ?? 0});
+			});
+		});
+	</script>`);
+const adsClicks = (page: Page): Promise<{ dialogs: number; link: number; tab: number }> => page.evaluate(() => ({
+	dialogs: document.querySelectorAll('[role="dialog"]').length,
+	link: Number(document.body.dataset.linkClicks ?? 0),
+	tab: Number(document.body.dataset.tabClicks ?? 0),
+}));
+const CATEGORY_LIST = '<div role="list" aria-setsize="1"><div role="listitem"><span>Travel</span><button>Remove</button></div></div>';
+const ADVERTISER_LIST = '<div role="list" aria-setsize="1"><div role="listitem"><button>Acme Corp</button></div></div>';
+
+test("scrapeTargetingCategories opens Manage info when the page ignores clicks for the first second", async () => {
+	const { clicks, result } = await withAccountsCenterPage(
+		lateAdsPage({ dialog: '<div role="dialog"></div>', link: "Categories used to reach you", list: CATEGORY_LIST, tabDeafMs: 1_000 }),
+		async (page) => ({ result: await scrapeTargetingCategories(page, makeVirtualAdsClock()), clicks: await adsClicks(page) }),
+	);
+	assert.deepEqual(result, {
+		items: [{ description: null, name: "Travel" }], reached: true, step: null, surface: "targeting_categories",
+	});
+	assert.ok(clicks.tab >= 2 && clicks.tab <= 4, `tab clicks: ${clicks.tab}`);
+	assert.equal(clicks.link, 1);
+});
+
+test("scrapeAdvertisers clicks a section link again when its first click opened nothing", async () => {
+	const { clicks, result } = await withAccountsCenterPage(
+		lateAdsPage({ dialog: '<div role="dialog"></div>', link: "Advertisers using your activity", linkDeafMs: 1_000, list: ADVERTISER_LIST }),
+		async (page) => ({ result: await scrapeAdvertisers(page, makeVirtualAdsClock()), clicks: await adsClicks(page) }),
+	);
+	assert.deepEqual(result.items, ["Acme Corp"]);
+	assert.equal(result.reached, true);
+	assert.ok(clicks.link >= 2, `link clicks: ${clicks.link}`);
+	assert.equal(clicks.dialogs, 1);
+});
+
+test("an open dialog is never clicked behind while its list is still loading", async () => {
+	const { clicks, result } = await withAccountsCenterPage(
+		lateAdsPage({ dialog: '<div role="dialog"></div>', link: "Categories used to reach you", list: CATEGORY_LIST, listAfterMs: 3_000 }),
+		async (page) => ({ result: await scrapeTargetingCategories(page, makeVirtualAdsClock()), clicks: await adsClicks(page) }),
+	);
+	assert.equal(result.reached, true);
+	assert.deepEqual(clicks, { dialogs: 1, link: 1, tab: 1 });
+});
+
+test("the failed step names the control: tab, link or dialog", async () => {
+	const step = async (options: Parameters<typeof lateAdsPage>[0]) => (await withAccountsCenterPage(
+		lateAdsPage(options), (page) => scrapeTargetingCategories(page, makeVirtualAdsClock()),
+	)).step;
+	const link = "Categories used to reach you";
+	assert.deepEqual(await Promise.all([
+		step({ dialog: "", link, tabDeafMs: 60_000 }),
+		step({ dialog: "", link: "Something else" }),
+		step({ dialog: "", link, linkDeafMs: 60_000 }),
+	]), ["tab_not_opened", "link_not_found", "dialog_not_opened"]);
+});
+
+/** The two advertisers lists: "Customize ads" offers the ones whose ads were
+ * seen, and "Manage info" the ones using the owner's activity. */
+const twoAdvertiserLists = (tabAfterMs: number | null): string => {
+	const dialog = (name: string): string => `<div role="dialog"><div role="list" aria-setsize="1"><div role="listitem"><button>${name}</button></div></div></div>`;
+	return htmlPage(`
+	<div role="button" aria-label="See all advertisers you saw ads from">See all</div><div id="late"></div>
+	<script>
+		const count = (name) => { document.body.dataset[name] = String(Number(document.body.dataset[name] ?? 0) + 1); };
+		document.querySelector('[role="button"]').addEventListener('click', () => {
+			count('linkClicks');
+			document.body.insertAdjacentHTML('beforeend', '${dialog("Seen Corp")}');
+		});
+		const addTab = () => {
+			document.querySelector('#late').innerHTML = '<div role="tab" aria-selected="false">Manage info</div><div id="panel"></div>';
+			const tab = document.querySelector('[role="tab"]');
+			tab.addEventListener('click', () => {
+				tab.setAttribute('aria-selected', 'true');
+				document.querySelector('#panel').innerHTML = '<div role="tabpanel"><a>Advertisers using your activity</a></div>';
+				document.querySelector('#panel a').addEventListener('click', () =>
+					document.body.insertAdjacentHTML('beforeend', '${dialog("Acme Corp")}'));
+			});
+		};
+		${tabAfterMs === null ? "" : tabAfterMs === 0 ? "addTab();" : `setTimeout(addTab, ${tabAfterMs});`}
+	</script>`);
+};
+for (const [when, tabAfterMs] of [["together with", 0], ["before", 4_000]] as const) {
+	test(`scrapeAdvertisers uses Manage info when the seen-ads button is there ${when} the tab`, async () => {
+		const { clicks, result } = await withAccountsCenterPage(twoAdvertiserLists(tabAfterMs), async (page) => ({
+			result: await scrapeAdvertisers(page, makeVirtualAdsClock()), clicks: await adsClicks(page),
+		}));
+		assert.deepEqual(result, { items: ["Acme Corp"], reached: true, step: null, surface: "advertisers" });
+		assert.equal(clicks.link, 0);
+	});
+}
+
+test("scrapeAdvertisers never opens the seen-ads list, even when no tab comes", async () => {
+	const { clicks, result } = await withAccountsCenterPage(twoAdvertiserLists(null), async (page) => ({
+		result: await scrapeAdvertisers(page, makeVirtualAdsClock()), clicks: await adsClicks(page),
+	}));
+	assert.deepEqual(result, { items: [], reached: false, step: "control_not_found", surface: "advertisers" });
+	assert.equal(clicks.link, 0);
+});
+
+test("scrapeAdvertisers uses the legacy button, without the full wait, on a page with no tab", async () => {
+	const { ms, result } = await withAccountsCenterPage(
+		legacyAdvertisersControl(`<div role="dialog">${ADVERTISER_LIST}</div>`),
+		async (page) => {
+			const from = Date.now();
+			return { result: await scrapeAdvertisers(page, makeVirtualAdsClock()), ms: Date.now() - from };
+		},
+	);
+	assert.deepEqual(result, { items: ["Acme Corp"], reached: true, step: null, surface: "advertisers" });
+	assert.ok(ms < 7_000, `took ${ms} ms`);
+});
+
+test("scrapeAdvertisers uses a tab that comes after the legacy button", async () => {
+	const result = await withAccountsCenterPage(
+		twoAdvertiserLists(1_500).replace("See all advertisers you saw ads from", "Advertisers"),
+		(page) => scrapeAdvertisers(page, makeVirtualAdsClock()),
+	);
+	assert.deepEqual(result.items, ["Acme Corp"]);
+});
+
+test("a control that only mentions an advertiser is never clicked", async () => {
+	const { clicks, result } = await withAccountsCenterPage(
+		htmlPage(`<button aria-label="Hide this advertiser">Hide</button><script>
+			document.querySelector('button').addEventListener('click', () => {
+				document.body.dataset.linkClicks = String(Number(document.body.dataset.linkClicks ?? 0) + 1);
+			});</script>`),
+		async (page) => ({ result: await scrapeAdvertisers(page, makeVirtualAdsClock()), clicks: await adsClicks(page) }),
+	);
+	assert.equal(result.step, "control_not_found");
+	assert.equal(clicks.link, 0);
+});
+
+test("scrapeAdTopics clicks See more again when the page ignored the first click", async () => {
+	const result = await withAccountsCenterPage(
+		htmlPage(`<div role="dialog"><div role="list"><div role="listitem">Music</div></div><button>See more</button></div><script>
+			const start = performance.now();
+			const more = document.querySelector('button');
+			more.addEventListener('click', () => {
+				if (performance.now() - start < 1000) return;
+				document.querySelector('[role="list"]').insertAdjacentHTML('beforeend', '<div role="listitem">Travel</div>');
+				more.remove();
+			});</script>`),
+		(page) => scrapeAdTopics(page),
+	);
+	assert.deepEqual(result, { items: ["Music", "Travel"], reached: true, step: null, surface: "ad_topics" });
 });
 
 test("scrapeTargetingCategories completes the live View all screen: the earlier screen stays hidden and Removed categories is interface", async () => {
@@ -4002,6 +4184,29 @@ test("scrapeTargetingCategories completes the live View all screen: the earlier 
 		reached: true,
 		step: null,
 		surface: "targeting_categories",
+	});
+});
+
+test("scrapeTargetingCategories completes when the earlier screen stays visible for a moment after View all", async () => {
+	const row = (name: string): string => `<div role="listitem"><span>${name}</span><button>Remove</button></div>`;
+	const result = await withAccountsCenterPage(
+		htmlPage(
+			categoriesControl(`
+				${insertDialog(`<div role="dialog"><div id="first-screen" role="list">${row("Category A")}</div><button id="dialog-view-all">View all</button></div>`)}
+				document.querySelector('#dialog-view-all').addEventListener('click', () => {
+					document.querySelector('[role="dialog"]').insertAdjacentHTML('beforeend', '<div role="list">${row("Category A")}${row("Category B")}</div><div role="list"><div role="listitem"><div role="button">Removed categories</div></div></div>');
+					setTimeout(() => {
+						document.querySelector('#first-screen').style.display = 'none';
+						document.querySelector('#dialog-view-all').style.display = 'none';
+					}, 400);
+				});`),
+		),
+		// The page ends the overlap on its own timer, so this needs real time.
+		(page) => scrapeTargetingCategories(page),
+	);
+	assert.deepEqual(result, {
+		items: [{ description: null, name: "Category A" }, { description: null, name: "Category B" }],
+		reached: true, step: null, surface: "targeting_categories",
 	});
 });
 
