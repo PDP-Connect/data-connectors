@@ -1322,9 +1322,13 @@ async function confirmDeleted(
 	return gone;
 }
 
-/** The position to save after a complete listing. Stored rows that the listing
- *  lacks and that CloudKit confirms gone are deleted. The others stay in the
- *  position, so the next run asks again.
+/** The position to save after a complete listing. Rows that the listing marks
+ *  as deleted are deleted, and so are stored rows that it lacks and that
+ *  CloudKit confirms gone. The others stay in the position, so the next run
+ *  asks again.
+ *
+ *  Deletions are sent only here. Before a position that is not saved, a delete
+ *  would leave its row marked as sent, and a restored row would not return.
  *
  *  Both the listing and the confirmation speak only for the signed-in account:
  *  asked about another account's rows, CloudKit answers NOT_FOUND. So nothing
@@ -1337,16 +1341,23 @@ async function settleUnlisted(
 	cursor: FingerprintCursor,
 	saved: unknown,
 	listed: ReadonlySet<string>,
+	markedDeleted: ReadonlySet<string>,
 	sendsDeletes: boolean,
 ): Promise<{ dsid: string; fingerprints: Record<string, string> }> {
 	const { dsid } = config;
+	if (sendsDeletes) {
+		for (const id of markedDeleted) {
+			if (cursor.shouldEmit(deletionOf(id)))
+				await ctx.emitRecord(stream, deletionOf(id));
+		}
+	}
 	const sameAccount = (saved as { dsid?: unknown } | undefined)?.dsid === dsid;
 	if (!sameAccount) cursor.dropUnseenIds();
 	const fingerprints = cursor.toState();
 	if (!(sameAccount && sendsDeletes)) return { dsid, fingerprints };
 	const unlisted: string[] = [];
 	for (const [id, fingerprint] of Object.entries(fingerprints)) {
-		if (listed.has(id)) continue;
+		if (listed.has(id) || markedDeleted.has(id)) continue;
 		if (fingerprint === recordFingerprint(deletionOf(id))) {
 			delete fingerprints[id];
 		} else {
@@ -1436,12 +1447,20 @@ export async function collectAllStreams(
 		const fieldOmissions: FieldOmission[] = [];
 		const omittedRowDiagnostics: OmittedRowDiagnostic[] = [];
 		const liveFolders: CloudKitRecord[] = [];
-		const deletedFolderIds: string[] = [];
+		const deletedFolderIds = new Set<string>();
+		const savedFolderIds = Object.keys(
+			(state.folders as { fingerprints?: object } | undefined)?.fingerprints ??
+				{},
+		);
 		for (const record of folderWalk.records) {
 			const deletion = readDeleted(record);
 			const id = resolveCloudKitRecordId(record);
 			if (id !== null && deletion.kind !== "UNAVAILABLE" && deletion.value) {
-				deletedFolderIds.push(id);
+				// A marker can come without a type. It is a folder's only when a
+				// folder of that id was stored.
+				const type = readCloudKitRecordType(record);
+				if (type.kind !== "UNAVAILABLE" || savedFolderIds.includes(id))
+					deletedFolderIds.add(id);
 			} else {
 				liveFolders.push(record);
 			}
@@ -1518,14 +1537,7 @@ export async function collectAllStreams(
 				excludeFromFingerprint: [],
 			});
 			let covered = 0;
-			const listed = new Set(deletedFolderIds);
-			if (sendsDeletes) {
-				for (const id of deletedFolderIds) {
-					const deletion = deletionOf(id);
-					if (cursor.shouldEmit(deletion))
-						await emitRecord("folders", deletion);
-				}
-			}
+			const listed = new Set<string>();
 			for (const record of liveFolders) {
 				const recordType = readCloudKitRecordType(record);
 				if (recordType.kind === "UNAVAILABLE" || recordType.value !== "Folder")
@@ -1577,6 +1589,7 @@ export async function collectAllStreams(
 						cursor,
 						state.folders,
 						listed,
+						deletedFolderIds,
 						sendsDeletes,
 					),
 				});
@@ -1615,15 +1628,14 @@ export async function collectAllStreams(
 		const fieldOmissions: FieldOmission[] = [];
 		const omittedRowDiagnostics: OmittedRowDiagnostic[] = [];
 		const listed = new Set<string>();
+		const deletedNoteIds = new Set<string>();
 		for (const record of walk.records) {
 			const deletion = readDeleted(record);
 			const id = resolveCloudKitRecordId(record);
 			if (id !== null && deletion.kind !== "UNAVAILABLE" && deletion.value) {
 				noteRowsSeen += 1;
 				deletedNoteRows += 1;
-				listed.add(id);
-				if (sendsDeletes && cursor.shouldEmit(deletionOf(id)))
-					await emitRecord("notes", deletionOf(id));
+				deletedNoteIds.add(id);
 				continue;
 			}
 			const recordType = readCloudKitRecordType(record);
@@ -1777,6 +1789,7 @@ export async function collectAllStreams(
 					cursor,
 					state.notes,
 					listed,
+					deletedNoteIds,
 					sendsDeletes,
 				),
 			});

@@ -3240,6 +3240,7 @@ for (const [name, savedBy] of [
 }
 
 test("a partial notes listing deletes nothing that is only missing", async () => {
+	const lookups: string[][] = [];
 	const first = await syncOnce(
 		[{ records: [] }],
 		[{ records: [listedNote("note-1"), listedNote("note-2")] }],
@@ -3251,10 +3252,119 @@ test("a partial notes listing deletes nothing that is only missing", async () =>
 			{ status: 503, json: null },
 		],
 		first.state,
-		{ onLookup: () => assert.fail("a partial listing asks for no lookup") },
+		{
+			onLookup: (ids) => {
+				lookups.push(ids);
+				return {
+					status: 200,
+					json: {
+						records: ids.map((recordName) => ({
+							recordName,
+							serverErrorCode: "NOT_FOUND",
+						})),
+					},
+				};
+			},
+		},
 	);
+	assert.deepEqual(lookups, [], "a partial listing asks for no lookup");
 	assert.deepEqual(run.deleted, []);
 	assert.equal(run.state.notes, undefined);
+});
+
+for (const [name, notes] of [
+	[
+		"the next page fails",
+		(row: unknown) => [
+			{ records: [listedNote("note-1"), row], continuationMarker: "page-2" },
+			{ status: 503, json: null },
+		],
+	],
+	[
+		"another note cannot be read",
+		(row: unknown) => [
+			{ records: [listedNote("note-1"), row, listedNote("note-3", { TitleEncrypted: { value: "/w==" } })] },
+		],
+	],
+] as const) {
+	test(`a note deleted while ${name} is deleted later, and returns when it is restored`, async () => {
+		const folders = [{ records: [] }];
+		const both = [{ records: [listedNote("note-1"), listedNote("note-2")] }];
+		const gone = listedNote("note-2", { Deleted: { value: 1 } });
+		const stored = new Set<string>();
+		let state: Record<string, unknown> = {};
+		const sync = async (page: unknown[]) => {
+			const run = await syncOnce(folders, page, state);
+			for (const row of run.sent)
+				if (row.stream === "notes") {
+					if (row.deleted === true) stored.delete(String(row.id));
+					else stored.add(String(row.id));
+				}
+			// As DataConnect: a stream without a new position keeps the old one.
+			state = { ...state, ...run.state };
+		};
+		await sync(both);
+		await sync(notes(gone));
+		await sync(both);
+		assert.deepEqual([...stored].sort(), ["note-1", "note-2"], "restored");
+		await sync(notes(gone));
+		await sync([{ records: [listedNote("note-1"), gone] }]);
+		assert.deepEqual([...stored], ["note-1"], "deleted");
+		await sync(both);
+		assert.deepEqual([...stored].sort(), ["note-1", "note-2"], "returned");
+	});
+}
+
+test("a folder deleted while another cannot be read returns when it is restored", async () => {
+	const work = listedFolder("folder-work", "Work");
+	const gone = { ...work, fields: { ...work.fields, Deleted: { value: 1 } } };
+	const broken = { recordName: "folder-x", recordType: "Folder", fields: { TitleEncrypted: { value: "/w==" } } };
+	const first = await syncOnce([{ records: [work] }], [{ records: [] }]);
+	const second = await syncOnce(
+		[{ records: [gone, broken] }],
+		[{ records: [] }],
+		first.state,
+	);
+	assert.deepEqual(second.deleted, [], "no delete without a saved position");
+	assert.equal(second.state.folders, undefined);
+	const third = await syncOnce(
+		[{ records: [gone] }],
+		[{ records: [] }],
+		first.state,
+	);
+	assert.deepEqual(third.deleted, ["folders/folder-work"]);
+	const restored = await syncOnce(
+		[{ records: [work] }],
+		[{ records: [] }],
+		third.state,
+	);
+	assert.deepEqual(
+		restored.sent.map(({ id }) => id),
+		["folder-work"],
+	);
+});
+
+test("a deletion marker without a type deletes only a folder that was stored", async () => {
+	const first = await syncOnce(
+		[{ records: [listedFolder("folder-a", "A"), listedFolder("folder-b", "B")] }],
+		[{ records: [] }],
+	);
+	const run = await syncOnce(
+		[
+			{
+				records: [
+					listedFolder("folder-a", "A"),
+					{ recordName: "folder-b", deleted: true },
+					{ recordName: "note-9", deleted: true },
+				],
+			},
+		],
+		[{ records: [] }],
+		first.state,
+	);
+	assert.deepEqual(run.deleted, ["folders/folder-b"]);
+	assert.deepEqual(run.skips, []);
+	assert.ok(run.state.folders);
 });
 
 test("a host that cannot take deletions keeps the ids for later", async () => {
