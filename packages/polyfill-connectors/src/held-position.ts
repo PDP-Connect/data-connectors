@@ -36,8 +36,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
+import { ServerMessages } from "../../../connectors/_conformance/host-model/server-messages.ts";
 import { connectorDir, repoRoot } from "./connector-paths.ts";
-import { onReportFault } from "./report-faults.ts";
+import { noteReportFault, onReportFault } from "./report-faults.ts";
 
 export interface HeldPositionList {
 	/** Connector -> "<stream> <reason>" -> the test file that shows it. */
@@ -149,9 +150,10 @@ function connectorTest(): { connector: string; testFile: string } | null {
 let faults: Set<string> | undefined;
 
 /**
- * Fails a connector's test file when the shared code had to correct one of its
- * reports (`report-faults.ts`) and `known-report-faults.json` does not name it.
- * That list may only get shorter.
+ * Fails a connector's test file when the server would refuse one of its
+ * messages, or when the shared code had to correct one (`report-faults.ts`),
+ * and `known-report-faults.json` does not name it. That list may only get
+ * shorter.
  */
 export function watchReportFaults(): void {
 	const test = connectorTest();
@@ -181,6 +183,27 @@ export function watchReportFaults(): void {
 			);
 		}
 	});
+}
+
+/** Notes each message of one run that the server would refuse. */
+function watchServerRules(
+	connector: string,
+): (message: EmittedMessage) => void {
+	const { streams = [] } = JSON.parse(
+		readFileSync(join(connectorDir(connector), "manifest.json"), "utf8"),
+	) as { streams?: { name: string }[] };
+	// A list that was not asked for is the business of the shared code.
+	const server = new ServerMessages(
+		streams,
+		streams.map(({ name }) => name),
+	);
+	return (message) => {
+		try {
+			server.check(message);
+		} catch (error) {
+			noteReportFault((error as Error).message);
+		}
+	};
 }
 
 /**
@@ -232,5 +255,9 @@ export function watchConnectorRun(): (message: EmittedMessage) => void {
 	}
 	const run = watchHeldPositions();
 	watched.push(run);
-	return run.observe;
+	const obey = watchServerRules(test.connector);
+	return (message) => {
+		obey(message);
+		run.observe(message);
+	};
 }
