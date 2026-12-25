@@ -7517,13 +7517,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "watchdog.checkpoint(): test drives/asserts an ordered per-case side effect",
 		},
 		{
-			path: "src/connector-runtime.ts",
-			line: 1470,
-			column: 4,
-			category: "ordered_protocol_emission",
-			note: "run(): report each unsupported bounded stream's SKIP_RESULT before collection starts",
-		},
-		{
 			path: "src/interaction-handler.ts",
 			line: 97,
 			column: 4,
@@ -11136,6 +11129,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "Each synthetic sync starts from the state the previous one saved.",
 		},
 		{
+			path: "src/connector-runtime.ts",
+			line: 1446,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "run(): report each unsupported bounded stream's SKIP_RESULT before collection starts",
+		},
+		{
 			path: "connectors/gmail/index.ts",
 			line: 1173,
 			column: 21,
@@ -11256,7 +11256,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/connector-runtime.ts",
-			line: 2474,
+			line: 2528,
 			column: 7,
 			category: "shared_mutable_accumulator",
 			note: "closeBrowserContextPagesExcept(): loop body mutates a shared closed accumulator the next iteration reads",
