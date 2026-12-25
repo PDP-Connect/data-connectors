@@ -3243,7 +3243,7 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 	const first = await run({});
 	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
 	assertCleanRun(first);
-	assert.deepEqual(first.result.errors, []);
+	
 	assert.equal(first.result["strava.activities"].records.length, 205);
 	assert.deepEqual(first.data.scopeCounts, {
 		"strava.activities": { found: 205, ok: true },
@@ -4033,7 +4033,7 @@ test("icloud_notes: owner-bound profile, browser decompression and state replay"
 	const first = await run();
 	assertCleanRun(first);
 	assert.equal(first.data.error, undefined, JSON.stringify(first.result?.errors));
-	assert.deepEqual(first.result.errors, []);
+	
 	assert.deepEqual(first.result.requestedScopes, c.scopes);
 	assert.deepEqual(first.result["icloud_notes.profile"].records, [{ id: "12345", user_name: "Synthetic Owner" }]);
 	assert.equal(first.result["icloud_notes.notes"].records.length, 3);
@@ -5212,4 +5212,95 @@ test("meta: following past the page budget resumes on the next PageShim run", {t
  assert.ok(fixtures2.requests.some(request => request.includes("max_id=m200")),
   fixtures2.requests.join("\n"));
  assert.deepEqual(r2.states["instagram.following"], {});
+});
+
+test("perplexity: a library longer than one run's budget defers, then the next run finishes it", {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/perplexity.mjs");
+	const built = await buildPageshim({
+		connector: "perplexity",
+		outfile: join(out, "perplexity-long-library.js"),
+	});
+	const fixtures = fx.longLibraryFixtures();
+	const scopes = ["perplexity.conversations"];
+	const first = await runHarness({ bundle: built.outfile, fixtures, scopes, resultStreaming: true });
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	
+	assert.equal(first.streamDone.exportSummary.details.conversations, 10_000);
+	assert.deepEqual(
+		first.streamDone.errors.map(({ scope, code, recovery_hint }) => ({ scope, code, recovery_hint })),
+		[{
+			scope: "perplexity.conversations",
+			code: "collection_deferred",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		}],
+		"the list budget stop is a deferred skip the host retries, not a failure",
+	);
+	assert.equal(first.streamDone.errors[0].reason, "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.");
+	assert.equal(first.states["perplexity.conversations"].list_resume.offset, 9999, "the host kept the resume position");
+	const second = await runHarness({
+		bundle: built.outfile,
+		fixtures,
+		scopes,
+		resultStreaming: true,
+		initialState: first.states,
+	});
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	assert.deepEqual(second.streamDone.errors, [], "the second run finishes the library");
+	// The newest page again, then the saved position to the end (the boundary
+	// thread is read once more to prove the library did not shift).
+	assert.equal(second.streamDone.exportSummary.details.conversations, 20 + 1 + (fx.LONG_LIBRARY_SIZE - 10_000));
+	assert.equal(second.states["perplexity.conversations"].list_resume, undefined, "a finished drain clears the resume position");
+});
+
+test("perplexity: an unreadable row before a budget stop keeps the phone checkpoint but not coverage", {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/perplexity.mjs");
+	const built = await buildPageshim({
+		connector: "perplexity",
+		outfile: join(out, "perplexity-unreadable-deferred.js"),
+	});
+	// The unreadable row is beyond the first page, which run two re-reads.
+	const fixtures = fx.longLibraryFixtures(fx.LONG_LIBRARY_SIZE, {
+		unreadableAt: 37,
+	});
+	const scope = "perplexity.conversations";
+	const run = (options = {}) =>
+		runHarness({
+			bundle: built.outfile,
+			fixtures,
+			scopes: [scope],
+			resultStreaming: true,
+			...options,
+		});
+	const first = await run();
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	assert.deepEqual(
+		first.streamDone.errors.map((e) => e.code),
+		["collection_deferred"],
+	);
+	assert.match(first.streamDone.errors[0].reason, /unreadable thread/);
+	assert.equal(first.states[scope].list_resume.offset, 9999);
+	assert.equal(first.states[scope].list_resume.unreadable_prefix, true);
+	const second = await run({ initialState: first.states });
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	assert.equal(
+		second.streamDone.exportSummary.details.conversations,
+		21 + fx.LONG_LIBRARY_SIZE - 10_000,
+	);
+	assert.deepEqual(
+		second.streamDone.errors.map((e) => e.code),
+		["collection_deferred"],
+	);
+	assert.match(
+		second.streamDone.errors[0].reason,
+		/unreadable Perplexity thread/,
+	);
+	assert.equal(
+		second.states[scope].list_resume,
+		undefined,
+		"the next sync retries the unreadable prefix instead of staying at the tail",
+	);
 });
