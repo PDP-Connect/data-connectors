@@ -2454,6 +2454,36 @@ test("recordDetailOutcome: every recorded order joins required; outcome picks hy
 	assert.deepEqual(coverage.gap, ["ord-gap"]);
 });
 
+test("recordDetailOutcome: an order that Amazon lists twice counts once, with its best outcome", () => {
+	const coverage = newOrderItemsCoverage();
+	const listed = [
+		["saved-twice", "hydrated", "hydrated"],
+		["saved-then-failed", "hydrated", "gap"],
+		["saved-then-not-read", "hydrated", "unaccounted"],
+		["failed-then-saved", "gap", "hydrated"],
+		["failed-twice", "gap", "gap"],
+		["not-read-twice", "unaccounted", "unaccounted"],
+	] as const;
+	for (const [orderId, first] of listed) {
+		recordDetailOutcome(coverage, orderId, first);
+	}
+	for (const [orderId, , second] of listed) {
+		recordDetailOutcome(coverage, orderId, second);
+	}
+
+	assert.deepEqual(
+		coverage.required,
+		listed.map(([orderId]) => orderId),
+	);
+	assert.deepEqual(coverage.hydrated, [
+		"saved-twice",
+		"saved-then-failed",
+		"saved-then-not-read",
+		"failed-then-saved",
+	]);
+	assert.deepEqual(coverage.gap, ["failed-twice"]);
+});
+
 test("emitOrderItemsCoverage: a fully hydrated run emits required=hydrated, no gap_keys", async () => {
 	const { deps, protocolMessages } = makeRecordingDeps();
 	const coverage: OrderItemsCoverage = {

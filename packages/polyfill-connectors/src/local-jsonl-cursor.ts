@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createHash, type Hash } from "node:crypto";
-import type { FileHandle } from "node:fs/promises";
-import { open, stat } from "node:fs/promises";
+import {
+	type JsonlFileStat,
+	type LocalJsonlFile,
+	openLocalJsonl,
+	statStoredJsonl,
+} from "./local-jsonl-file.ts";
 
 const READ_CHUNK_BYTES = 64 * 1024;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -21,6 +25,11 @@ export interface LocalJsonlPhysicalCursorV1 {
 	 */
 	observed_ctime_ms?: number;
 	observed_ino?: number;
+	/**
+	 * Size on disk when the log was stored compressed. All other sizes and
+	 * offsets count plain bytes, so they stay right when its form changes.
+	 */
+	observed_compressed_bytes?: number;
 }
 
 export type LocalJsonlDecision =
@@ -142,14 +151,6 @@ function sameOpenFile(
 	return left.dev === right.dev && left.ino === right.ino;
 }
 
-interface FileStat {
-	ctimeMs: number;
-	dev: number;
-	ino: number;
-	mtimeMs: number;
-	size: number;
-}
-
 /**
  * Two writes within one tick of the file system clock leave the same change
  * time. A change time this much older than the look at the file cannot be
@@ -157,11 +158,14 @@ interface FileStat {
  */
 const SETTLED_AFTER_MS = 2000;
 
-function isSettled(file: FileStat, lookedAtMs: number): boolean {
+function isSettled(file: JsonlFileStat, lookedAtMs: number): boolean {
 	return Math.max(file.ctimeMs, file.mtimeMs) < lookedAtMs - SETTLED_AFTER_MS;
 }
 
-function isSameUnwrittenFile(left: FileStat, right: FileStat): boolean {
+function isSameUnwrittenFile(
+	left: JsonlFileStat,
+	right: JsonlFileStat,
+): boolean {
 	return (
 		sameOpenFile(left, right) &&
 		left.size === right.size &&
@@ -173,18 +177,19 @@ function isSameUnwrittenFile(left: FileStat, right: FileStat): boolean {
 /** `dev` is left out: some systems number their disks anew at each start. */
 function matchesSavedIdentity(
 	prior: LocalJsonlPhysicalCursorV1,
-	file: FileStat,
+	stored: JsonlFileStat,
 ): boolean {
 	return (
-		prior.observed_ctime_ms === file.ctimeMs &&
-		prior.observed_ino === file.ino &&
-		prior.observed_mtime_ms === file.mtimeMs &&
-		prior.observed_size_bytes === file.size
+		prior.observed_ctime_ms === stored.ctimeMs &&
+		prior.observed_ino === stored.ino &&
+		prior.observed_mtime_ms === stored.mtimeMs &&
+		(prior.observed_compressed_bytes ?? prior.observed_size_bytes) ===
+			stored.size
 	);
 }
 
 async function hashRange(
-	handle: FileHandle,
+	handle: LocalJsonlFile,
 	bytes: number,
 	path: string,
 ): Promise<string> {
@@ -193,7 +198,7 @@ async function hashRange(
 
 /** Read a prefix once and retain its hash state for a later continuation. */
 async function hashRangeState(
-	handle: FileHandle,
+	handle: LocalJsonlFile,
 	bytes: number,
 	path: string,
 ): Promise<Hash> {
@@ -219,12 +224,12 @@ async function hashRangeState(
 
 async function verifyStablePath(
 	path: string,
-	handle: FileHandle,
+	handle: LocalJsonlFile,
 	snapshot: { dev: number; ino: number; size: number; mtimeMs: number },
 ): Promise<void> {
 	const [afterHandle, afterPath] = await Promise.all([
 		sourceIo(path, "stat", () => handle.stat()),
-		sourceIo(path, "stat", () => stat(path)),
+		sourceIo(path, "stat", () => handle.statPath()),
 	]);
 	if (
 		!(sameOpenFile(snapshot, afterHandle) && sameOpenFile(snapshot, afterPath))
@@ -256,7 +261,7 @@ async function verifyStablePath(
  */
 async function proveCommittedPrefix(input: {
 	expectedSha256: string;
-	handle: FileHandle;
+	handle: LocalJsonlFile;
 	path: string;
 	snapshot: { dev: number; ino: number; size: number; mtimeMs: number };
 	bytes: number;
@@ -294,7 +299,10 @@ export async function scanLocalJsonl({
 		prior?.observed_ctime_ms !== undefined &&
 		isLocalJsonlPhysicalCursorV1(prior) &&
 		prior.committed_offset_bytes <= prior.observed_size_bytes &&
-		matchesSavedIdentity(prior, await sourceIo(path, "stat", () => stat(path)))
+		matchesSavedIdentity(
+			prior,
+			await sourceIo(path, "stat", () => statStoredJsonl(path)),
+		)
 	) {
 		return {
 			cursor: prior,
@@ -304,7 +312,7 @@ export async function scanLocalJsonl({
 			tail_bytes_parsed: 0,
 		};
 	}
-	const handle = await sourceIo(path, "open", () => open(path, "r"));
+	const handle = await sourceIo(path, "open", () => openLocalJsonl(path));
 	let scanFailed = false;
 	try {
 		const lookedAtMs = Date.now();
@@ -313,6 +321,10 @@ export async function scanLocalJsonl({
 		const identity = settled
 			? { observed_ctime_ms: snapshot.ctimeMs, observed_ino: snapshot.ino }
 			: {};
+		const stored =
+			handle.compressedBytes === undefined
+				? {}
+				: { observed_compressed_bytes: handle.compressedBytes };
 		let decision: LocalJsonlDecision;
 		let startOffset = 0;
 		let prefixBytesHashed = 0;
@@ -340,8 +352,9 @@ export async function scanLocalJsonl({
 					prior.observed_mtime_ms === snapshot.mtimeMs
 				) {
 					await verifyStablePath(path, handle, snapshot);
+					const { observed_compressed_bytes: _, ...same } = prior;
 					return {
-						cursor: { ...prior, ...identity },
+						cursor: { ...same, ...identity, ...stored },
 						decision: { kind: "fast_skip" },
 						lines_delivered: 0,
 						prefix_bytes_hashed: prefixBytesHashed,
@@ -425,7 +438,7 @@ export async function scanLocalJsonl({
 			) &&
 			isSameUnwrittenFile(
 				snapshot,
-				await sourceIo(path, "stat", () => stat(path)),
+				await sourceIo(path, "stat", () => handle.statPath()),
 			);
 		if (!unwritten) {
 			prefixBytesHashed += await proveCommittedPrefix({
@@ -443,6 +456,7 @@ export async function scanLocalJsonl({
 			observed_mtime_ms: snapshot.mtimeMs,
 			observed_size_bytes: snapshot.size,
 			...identity,
+			...stored,
 		};
 		return {
 			cursor,

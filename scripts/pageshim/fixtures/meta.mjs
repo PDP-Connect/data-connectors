@@ -45,10 +45,11 @@ export function createMetaFixtures(options = {}) {
    if (url.hostname === "accountscenter.instagram.com") {
     if (options.blankAds) return html();
     if (url.pathname === "/ads/ad_topics/") return html(dialog("topics"));
-    return html('<button aria-label="advertiser" onclick="document.body.insertAdjacentHTML(\'beforeend\', ' +
-      JSON.stringify(dialog("advertisers")).replaceAll('"', '&quot;') + ')">Advertisers</button>' +
+    return html('<button aria-label="See all advertisers you saw ads from" onclick="document.body.insertAdjacentHTML(\'beforeend\', ' +
+      JSON.stringify(dialog("wrong advertisers")).replaceAll('"', '&quot;') + ')">Advertisers</button>' +
       '<button role="tab" onclick="document.getElementById(\'panel\').hidden=false">Manage info</button>' +
       '<div role="tabpanel" id="panel" hidden><a onclick="document.body.insertAdjacentHTML(\'beforeend\', ' +
+      JSON.stringify(dialog("advertisers")).replaceAll('"', '&quot;') + ')">Advertisers using your activity</a><a onclick="document.body.insertAdjacentHTML(\'beforeend\', ' +
       JSON.stringify(dialog("categories")).replaceAll('"', '&quot;') + ')">Categories used to reach you</a></div>');
    }
    return html(loggedIn ? "" : '<form><input type="password"></form>');
