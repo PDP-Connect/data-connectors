@@ -14360,7 +14360,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -14617,7 +14617,6 @@
 					}
 				],
 				"reason_display_messages": {
-					"element_unaccounted": "Some Timeline entries had no usable time or ID, so we couldn't save them",
 					"invalid_json": "We couldn't read one of your Google Maps Timeline export files",
 					"record_too_large": "This Google Maps Timeline record is too large; re-export your Timeline and try again",
 					"timeline_points_not_found": "We couldn't find any location points to import",
