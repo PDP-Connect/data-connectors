@@ -785,5 +785,8 @@
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "manual_as_of"
 		}
-	]
+	],
+	"reason_display_messages": {
+		"outside_requested_dates": "Some saved, voted or hidden items were left out, because the post or comment itself was written outside the dates you chose."
+	}
 }
