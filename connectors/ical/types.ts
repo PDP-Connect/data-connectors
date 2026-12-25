@@ -59,6 +59,9 @@ export interface IcalState {
 		latest_start?: string;
 		/** Record id and start of each event, by calendar, UID and occurrence. */
 		placed?: Record<string, [id: string, start: string]>;
+		/** Records of an earlier version that wait for their new ones, by id: the
+		 *  start, and the ids of the records that take their place. */
+		replacing?: Record<string, [start: string, by: string[]]>;
 	};
 }
 

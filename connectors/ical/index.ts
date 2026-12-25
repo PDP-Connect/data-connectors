@@ -22,6 +22,7 @@ import {
 	type EmittedMessage,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { trackReplacements } from "../../packages/polyfill-connectors/src/replace-records.ts";
 import {
 	advanceCursor,
 	buildEventRecord,
@@ -256,6 +257,29 @@ function sharedSlots(events: readonly PlacedEvent[]): ReadonlySet<string> {
 	return shared;
 }
 
+/** The records of earlier versions, each with the records of its own event. An
+ *  older copy whose event the newest download lacks, or has more than once,
+ *  has no such record and stays. */
+function formerRecords(
+	events: readonly PlacedEvent[],
+	outdated: readonly PlacedEvent[],
+	shared: ReadonlySet<string>,
+): NonNullable<NonNullable<IcalState["events"]>["replacing"]> {
+	const newest = new Map(events.map(({ record, slot }) => [slot, record.id]));
+	const former = new Map<string, [start: string, by: string[]]>();
+	const add = (id: string, start: string, by: string): void => {
+		const [, others] = former.get(id) ?? [start, []];
+		former.set(id, [start, [...new Set([...others, by])]]);
+	};
+	for (const { formerId, record } of events)
+		add(formerId, record.start, record.id);
+	for (const { formerId, record, slot } of outdated) {
+		const id = newest.get(slot);
+		if (id && !shared.has(slot)) add(formerId, record.start, id);
+	}
+	return Object.fromEntries(former);
+}
+
 export function isIcalTombstone(
 	_stream: string,
 	data: Record<string, unknown>,
@@ -296,6 +320,13 @@ runConnector({
 		}
 
 		const position = (state as IcalState).events;
+		const isSelected = (data: { id: string; start: string }): boolean =>
+			isRecordSelected?.("events", data) ?? true;
+		const replacements = trackReplacements(
+			{ emitRecord, isRecordSelected },
+			validateRecord,
+			"events",
+		);
 		const calendars = { ...position?.calendars };
 		await progress("Reading calendars", { stream: "events" });
 		const sources = [
@@ -315,36 +346,67 @@ runConnector({
 		// feed may hold just a part of the calendar.
 		const shared = sharedSlots(events);
 		const placed = { ...position?.placed };
-		const replaced = new Map<string, string>();
+		let kept = 0;
 		for (const { record, slot } of events) {
 			const before = placed[slot];
 			if (shared.has(slot)) {
 				delete placed[slot];
 				continue;
 			}
-			if (before) record.id = before[0];
-			// It moved out of the date limit, so its old time cannot be corrected.
-			if (before && isRecordSelected?.("events", { ...record }) === false)
-				replaced.set(...before);
+			if (before) {
+				const [id, start] = before;
+				record.id = id;
+				// It moved to a time that this sync may not send. The record stays as
+				// it is, and the next sync without the limit corrects it.
+				if (
+					record.start !== start &&
+					isSelected({ id, start }) &&
+					!isSelected({ ...record })
+				) {
+					kept += 1;
+					continue;
+				}
+			}
 			placed[slot] = [record.id, record.start];
 		}
+
+		// Earlier versions stored an event of every download, some under a wrong
+		// id. Each of those records goes once its own event is sent under its one id.
+		const current = new Set(events.map(({ record }) => record.id));
+		const replacing = position?.placed
+			? { ...position.replacing }
+			: formerRecords(events, outdated, shared);
+		for (const id of current) delete replacing[id];
+		const awaited = new Set(Object.values(replacing).flatMap(([, by]) => by));
 
 		// Re-read the entire input so a later-added older event is not skipped.
 		let latest = position?.latest_start;
 		for (const { record } of events) {
 			latest = advanceCursor(latest, record.start);
-			await emitRecord("events", { ...record });
+			// Its old record stays, and the message below says so. The runtime would
+			// report it with a skip that holds the position, and with it the list of
+			// the records that wait. Without a position there may be no old record.
+			if (
+				position &&
+				awaited.has(record.id) &&
+				!validateRecord("events", { ...record }).ok
+			)
+				continue;
+			await replacements.emitRecord({ ...record });
 		}
 
-		// Earlier versions stored an event of every download, some under a wrong
-		// id. Those records go once their event has its one place.
-		if (!position?.placed) {
-			const current = new Set(events.map(({ record }) => record.id));
-			for (const { formerId, record } of [...events, ...outdated])
-				if (!current.has(formerId)) replaced.set(formerId, record.start);
+		for (const [id, [start, by]] of Object.entries(replacing)) {
+			if (await replacements.replace({ id, start, replaced: true }, by))
+				delete replacing[id];
+			else if (position && by.every((next) => current.has(next))) kept += 1;
 		}
-		for (const [id, start] of replaced)
-			await emitRecord("events", { id, start, replaced: true });
+		// Not a SKIP_RESULT: that would hold the position, which remembers them.
+		if (kept > 0) {
+			await progress(
+				`${kept} calendar event(s) keep their old entry until the new one can be stored.`,
+				{ stream: "events" },
+			);
+		}
 
 		const malformedEvents = sources.some(({ parsed }) => parsed.incomplete);
 		if (malformedEvents) {
@@ -385,6 +447,7 @@ runConnector({
 				latest_start: latest,
 				placed,
 				calendars,
+				...(Object.keys(replacing).length > 0 && { replacing }),
 			},
 		});
 	},

@@ -356,14 +356,22 @@ for (const [what, options] of [
 	});
 }
 
-test("an event that moves out of the date limit does not stay at its old time", async (t) => {
+test("an event that moves out of the date limit keeps its old entry until a sync without it", async (t) => {
 	const { dir, put } = await importFolder(t);
 	const limit = { since: "2027-01-01T00:00:00Z" };
 	await put("work.ics", calendar(event("A", "20270105T150000Z")));
 	const first = await sync(dir, {}, limit);
 	await put("work.ics", calendar(event("A", "20261205T150000Z")));
 	const second = await sync(dir, savedAfter(first.messages), limit);
-	assert.deepEqual(starts(store(first.messages, second.messages)), []);
+	assert.deepEqual(starts(store(first.messages, second.messages)), [
+		"2027-01-05T15:00:00Z",
+	]);
+	assert.match(progressOf(second.messages), /^1 calendar event\(s\) keep/m);
+	const third = await sync(dir, savedAfter(second.messages));
+	assert.deepEqual(
+		starts(store(first.messages, second.messages, third.messages)),
+		["2026-12-05T15:00:00Z"],
+	);
 });
 
 test("the newest download wins, whatever number its file name has", async (t) => {

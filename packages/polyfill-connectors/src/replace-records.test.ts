@@ -1,0 +1,190 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { EmittedMessage } from "@pdpp/connector-protocol";
+import { makeEmitRecord } from "./connector-runtime.ts";
+import { MAX_REPLACEMENT_BYTES, trackReplacements } from "./replace-records.ts";
+import { hostStore, storesAtEachStop } from "./replace-records-test-helper.ts";
+
+// One case has an id that is not text, as a careless connector could send it.
+type Row = Record<string, unknown> & { id: string };
+
+interface Case {
+	/** Ids of the new records that this run is given. Default: all. */
+	by?: readonly string[];
+	next: readonly Row[];
+	old: readonly Row[];
+	resources?: string[];
+	/** What the host refuses for good. */
+	refuses?: (data: Record<string, unknown>) => boolean;
+	since?: string;
+}
+
+const row = (id: string, more: Record<string, unknown> = {}): Row => ({
+	id,
+	at: "2026-06-01T00:00:00Z",
+	...more,
+});
+
+/** One run with the real runtime: the new records, then the replacement. */
+async function run({ by, next, old, resources, since }: Case) {
+	const messages: EmittedMessage[] = [];
+	const scope = {
+		name: "things",
+		...(resources && { resources }),
+		...(since && { time_range: { since } }),
+	};
+	const validateRecord = (_stream: string, data: Record<string, unknown>) =>
+		data.broken
+			? {
+					ok: false as const,
+					issues: [{ path: "broken", message: "not allowed" }],
+				}
+			: { ok: true as const, data };
+	const runtime = makeEmitRecord({
+		requested: new Map([["things", scope]]),
+		emit: (message) => {
+			messages.push(message);
+			return Promise.resolve();
+		},
+		emittedAt: "2026-12-25T00:00:00Z",
+		validateRecord,
+		isTombstone: (_stream, data) => data.replaced === true,
+		timeRangeFieldFor: () => ({ field: "at", format: "date-time" }),
+	});
+	const things = trackReplacements(
+		{ emitRecord: runtime.emit, isRecordSelected: runtime.isSelected },
+		validateRecord,
+		"things",
+	);
+	for (const record of next) await things.emitRecord(record);
+	const ids = by ?? next.map(({ id }) => String(id));
+	const replaced: boolean[] = [];
+	for (const { id, at } of old)
+		replaced.push(await things.replace({ id, at, replaced: true }, ids));
+	return { messages, replaced: replaced.every(Boolean) };
+}
+
+const tooLong = "x".repeat(MAX_REPLACEMENT_BYTES);
+
+for (const [what, given, expected] of [
+	["all is fine", { old: [row("old")], next: [row("new")] }, true],
+	[
+		"two new for one old",
+		{ old: [row("old")], next: [row("new"), row("new2")] },
+		true,
+	],
+	[
+		"two old for one new",
+		{ old: [row("old"), row("old2")], next: [row("new")] },
+		true,
+	],
+	[
+		"the new one fails the check",
+		{ old: [row("old")], next: [row("new", { broken: true })] },
+		false,
+	],
+	[
+		"one of two new ones fails the check",
+		{ old: [row("old")], next: [row("new"), row("new2", { broken: true })] },
+		false,
+	],
+	[
+		"the new one was not chosen",
+		{ old: [row("old")], next: [row("new")], resources: ["old"] },
+		false,
+	],
+	[
+		"the old one was not chosen",
+		{ old: [row("old")], next: [row("new")], resources: ["new"] },
+		false,
+	],
+	[
+		"the new one is from before the start date",
+		{
+			old: [row("old")],
+			next: [row("new", { at: "2024-06-01T00:00:00Z" })],
+			since: "2025-01-01T00:00:00Z",
+		},
+		false,
+	],
+	[
+		"the old one is from before the start date",
+		{
+			old: [row("old", { at: "2024-06-01T00:00:00Z" })],
+			next: [row("new")],
+			since: "2025-01-01T00:00:00Z",
+		},
+		false,
+	],
+	[
+		"the new one is too long for the host",
+		{
+			old: [row("old")],
+			next: [row("new", { text: tooLong })],
+			refuses: (data) => String(data.text).length > 100,
+		},
+		false,
+	],
+	[
+		"the key would differ from the id",
+		{
+			old: [row("old")],
+			next: [row(7 as unknown as string)],
+			refuses: (data) => typeof data.id !== "string",
+		},
+		false,
+	],
+	[
+		"the new one was never sent",
+		{ old: [row("old")], next: [], by: ["new"] },
+		false,
+	],
+	[
+		"nothing takes its place",
+		{ old: [row("old")], next: [row("new")], by: [] },
+		false,
+	],
+] as [string, Case, boolean][]) {
+	test(`a replacement keeps old or new at every stop: ${what}`, async () => {
+		const { messages, replaced } = await run(given);
+		assert.equal(replaced, expected);
+		const before = new Map(given.old.map((data) => [String(data.id), data]));
+		const oldIds = [...before.keys()];
+		const newIds = given.next.map(({ id }) => String(id));
+		const all = (ids: string[], stored: ReadonlyMap<string, unknown>) =>
+			ids.length > 0 && ids.every((id) => stored.has(id));
+		for (const stored of storesAtEachStop(messages, before, given.refuses))
+			assert.ok(
+				oldIds.every((id) => stored.has(id)) || all(newIds, stored),
+				`stored: ${[...stored.keys()].join(", ")}`,
+			);
+		const end = hostStore(messages, before, given.refuses);
+		assert.deepEqual(
+			oldIds.filter((id) => end.has(id)),
+			expected ? [] : oldIds,
+		);
+		// The next sync has no limit and good records: only the new ones are left.
+		const later = await run({
+			old: given.old,
+			next: newIds.map((id) => row(id)),
+			...(newIds.length === 0 && { next: [row("new")] }),
+		});
+		assert.equal(later.replaced, true);
+		assert.deepEqual(
+			oldIds.filter((id) => hostStore(later.messages, end).has(id)),
+			[],
+		);
+	});
+}
+
+test("an id that this run stores again is never deleted", async () => {
+	const { messages, replaced } = await run({
+		old: [row("same")],
+		next: [row("same"), row("new")],
+	});
+	assert.equal(replaced, true);
+	assert.deepEqual([...hostStore(messages).keys()], ["same", "new"]);
+});
