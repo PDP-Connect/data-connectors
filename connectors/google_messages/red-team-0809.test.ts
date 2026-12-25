@@ -205,8 +205,8 @@ test("an archive larger than either old cap is fully enumerated, including a tim
 	assert.ok(
 		scoped.parsed?.every(
 			(row) =>
-				Date.parse(row.sent_at) >= newest - 750 &&
-				Date.parse(row.sent_at) < newest,
+				Date.parse(row.sent_at ?? "") >= newest - 750 &&
+				Date.parse(row.sent_at ?? "") < newest,
 		),
 	);
 });
