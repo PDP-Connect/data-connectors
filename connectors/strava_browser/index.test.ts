@@ -1714,6 +1714,62 @@ test("an unreadable row marks the run summary partial", async () => {
 	assert.equal(coverage.unreadable, 1);
 });
 
+test("an owed activity whose row cannot be read is not waited for in every sync", async () => {
+	const pages = syntheticActivityPages(60);
+	const first = harness(["activities"]);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	const owed = "91000000059";
+	let state: unknown = {
+		...(first.cursor() as Record<string, unknown>),
+		pending_detail_ids: [owed],
+	};
+	const head = JSON.parse(pages["1"] as string) as {
+		models: Record<string, unknown>[];
+	};
+	for (const model of head.models)
+		if (String(model.id) === owed) delete model.start_time;
+	const damaged = { ...pages, "1": JSON.stringify(head) };
+	const pagesRead: number[] = [];
+	for (let sync = 0; sync < 4; sync += 1) {
+		const log: string[] = [];
+		const h = harness(["activities"], { activities: state });
+		await withStrava(listFetcher(damaged, log), () =>
+			collectStravaBrowser(h.ctx, FAST),
+		);
+		state = h.cursor();
+		pagesRead.push(log.length);
+	}
+	const last = state as {
+		pending_detail_ids: string[];
+		unavailable_detail_ids?: string[];
+	};
+	assert.deepEqual(last.pending_detail_ids, []);
+	assert.deepEqual(last.unavailable_detail_ids, [owed]);
+	assert.equal(pagesRead[0], 1, JSON.stringify(pagesRead));
+});
+
+test("a sync of chosen activities does not hide the others from the next sync", async () => {
+	const pages = syntheticActivityPages(60);
+	const head = new Set(
+		(JSON.parse(pages["1"] as string) as { models: { id: number }[] }).models.map(
+			({ id }) => String(id),
+		),
+	);
+	const narrow = harness(["activities"]);
+	narrow.ctx.isRecordSelected = (_stream, data) => head.has(String(data.id));
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(narrow.ctx, FAST),
+	);
+	const next = harness(["activities"], { activities: narrow.cursor() });
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(next.ctx, FAST),
+	);
+	const stored = new Set(next.of("activities").map((row) => String(row.id)));
+	assert.equal([...stored].filter((id) => !head.has(id)).length, 40);
+});
+
 test("off strava.com, collection navigates to the training page first", async () => {
 	const visits: string[] = [];
 	const h = harness(["activities"]);

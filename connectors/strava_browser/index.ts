@@ -874,6 +874,8 @@ export async function collectStravaBrowser(
 	let unreadable = 0;
 	let unidentified = 0;
 	let unplaced = 0;
+	/** The owner chose some activities, and a new one is not among them. */
+	let leftOut = false;
 	let earliest: string | null = null;
 	let latest: string | null = null;
 	let consecutiveNoProgress = 0;
@@ -985,6 +987,7 @@ export async function collectStravaBrowser(
 					continue;
 				}
 				if (ctx.isRecordSelected?.(ACTIVITIES_STREAM, { ...record }) === false) {
+					if (!priorKnownIds.has(record.id)) leftOut = true;
 					continue;
 				}
 				modelsById.set(record.id, model);
@@ -1050,7 +1053,7 @@ export async function collectStravaBrowser(
 					orderedBacklog.filter((id) => !sourceIds.has(id) || modelsById.has(id)),
 					freshIds(toDetail),
 					maxDetails,
-				).every((id) => modelsById.has(id))),
+				).every((id) => modelsById.has(id) || unreadableSourceIds.has(id))),
 	);
 	const listFailed = failure !== null;
 	if (interrupted?.reason === "sign_in_required") failure = interrupted;
@@ -1180,8 +1183,11 @@ export async function collectStravaBrowser(
 	if (canBackfill && !failure) {
 		await saveDetails(
 			chooseDetails(
-				// Only records seen in the requested range get a detail turn.
-				orderedBacklog.filter((id) => modelsById.has(id)),
+				// Only records seen in the requested range get a detail turn. One whose
+				// row cannot be read uses up its tries, so it is not waited for forever.
+				orderedBacklog.filter(
+					(id) => modelsById.has(id) || unreadableSourceIds.has(id),
+				),
 				freshIds(fullRefresh ? listed : toDetail),
 				maxDetails,
 			),
@@ -1411,7 +1417,8 @@ export async function collectStravaBrowser(
 			? { unavailable_detail_ids: [...unavailable], unavailable_retried_at: [...unavailableRetriedAt].filter(([id]) => unavailable.has(id)) }
 			: {}),
 		list_complete: true,
-		...(unreadable > 0
+		// Without a total, the next sync reads the whole list again.
+		...(unreadable > 0 || leftOut
 			? {}
 			: !walkOwed
 				? { list_total: advertisedTotal }
