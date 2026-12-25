@@ -5403,6 +5403,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "test runs collect() once per wrong or repeated page and asserts the failed read",
 		},
 		{
+			path: "connectors/wholefoods/list-end.test.ts",
+			line: 464,
+			column: 19,
+			category: "test_assertion_sequencing",
+			note: "test runs collect() once per endless list and asserts the failed read",
+		},
+		{
 			path: "connectors/heb/list-end.test.ts",
 			line: 297,
 			column: 23,
@@ -5422,6 +5429,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 19,
 			category: "test_assertion_sequencing",
 			note: "test runs collect() once per unreadable row and asserts the failed read",
+		},
+		{
+			path: "connectors/heb/list-end.test.ts",
+			line: 448,
+			column: 16,
+			category: "test_assertion_sequencing",
+			note: "Each start date is a separate sync; the runs replace the global timer, so they cannot overlap.",
 		},
 		{
 			path: "connectors/whatsapp_web/collect-fixes.test.ts",
@@ -5642,21 +5656,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/wholefoods/integration.test.ts",
-			line: 207,
+			line: 211,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "test drives/asserts order-before-items emission order via emitRecord()",
 		},
 		{
 			path: "connectors/wholefoods/integration.test.ts",
-			line: 353,
+			line: 357,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "test drives/asserts one nutrition record per source via emitRecord()",
 		},
 		{
 			path: "connectors/wholefoods/integration.test.ts",
-			line: 648,
+			line: 652,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "test drives/asserts an ordered per-case side effect via emitRecord()",

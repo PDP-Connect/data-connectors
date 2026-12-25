@@ -1536,6 +1536,16 @@ async function deliverPartialStubs(
 
 // ─── Main ────────────────────────────────────────────────────────────────
 
+async function collectRequested(ctx: BrowserCollectContext): Promise<void> {
+	const { emitRecord, page, reportStreamFailure, requested } = ctx;
+	if (requested.has("profile")) {
+		await collectProfile(page, emitRecord, reportStreamFailure);
+	}
+	if (ORDER_DERIVED_STREAMS.some((stream) => requested.has(stream))) {
+		await collectOrders({ ...ctx, reportStreamFailure });
+	}
+}
+
 // Guarded so `import "./index.ts"` in tests doesn't spin up the runtime and
 // block the Node event loop on stdin. Only fires when this module IS the
 // process entry point.
@@ -1585,38 +1595,7 @@ if (isMainModule(import.meta.url)) {
 			});
 		},
 		validateRecord,
-		async collect({
-			emit,
-			emitRecord,
-			page,
-			progress,
-			reportStreamFailure,
-			requested,
-			state,
-		}: BrowserCollectContext): Promise<void> {
-			const wantsProfile = requested.has("profile");
-			const wantsOrders = requested.has("orders");
-			const wantsItems = requested.has("order_items");
-			const wantsNutrition = requested.has("nutrition");
-
-			if (wantsProfile) {
-				await collectProfile(page, emitRecord, reportStreamFailure);
-			}
-
-			if (!(wantsOrders || wantsItems || wantsNutrition)) {
-				return;
-			}
-
-			await collectOrders({
-				emit,
-				emitRecord,
-				page,
-				progress,
-				reportStreamFailure,
-				requested,
-				state,
-			});
-		},
+		collect: collectRequested,
 	});
 }
 
@@ -1629,6 +1608,7 @@ export {
 	collectOrderStubs,
 	collectOrders,
 	collectProfile,
+	collectRequested,
 	discoverOrderStubs,
 	lookupNutritionForProduct,
 	orderDetailCountsMatch,

@@ -46,7 +46,10 @@ after(() => {
 });
 
 import type { Page } from "playwright";
-import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import type {
+	BrowserCollectContext,
+	EmittedMessage,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	buildNutritionRecord,
@@ -54,6 +57,7 @@ import {
 	buildOrderRecord,
 	collectOrders,
 	collectProfile,
+	collectRequested,
 	discoverOrderStubs,
 	lookupNutritionForProduct,
 	NUTRITION_UNREAD_REASON,
@@ -834,8 +838,8 @@ async function runCollectOrders(
 		message: string;
 		retryable: unknown;
 	}> = [];
-	await collectOrders({
-		emit: async (message) => {
+	await collectRequested({
+		emit: async (message: EmittedMessage) => {
 			await harness.emit(message);
 			if (
 				message.type === "SKIP_RESULT" &&
@@ -853,7 +857,7 @@ async function runCollectOrders(
 			}
 		},
 		// Like the runtime, a record outside the requested range is withheld.
-		emitRecord: async (stream, record) => {
+		emitRecord: async (stream: string, record: Record<string, unknown>) => {
 			if (isRecordSelected?.(stream) ?? true) {
 				await harness.emitRecord(stream, record);
 			}
@@ -861,7 +865,11 @@ async function runCollectOrders(
 		isRecordSelected,
 		page,
 		progress: noProgress,
-		reportStreamFailure: (stream, message, options) => {
+		reportStreamFailure: (
+			stream: string,
+			message: string,
+			options?: { retryable?: unknown },
+		) => {
 			// Genuine runtime failure reporting is distinct from inventory incompleteness.
 			assert.equal(options?.retryable, true);
 			failures.push({
@@ -874,7 +882,7 @@ async function runCollectOrders(
 		},
 		requested: new Map(requested.map((stream) => [stream, {}])) as never,
 		state,
-	});
+	} as unknown as BrowserCollectContext);
 	return { failures, harness };
 }
 
