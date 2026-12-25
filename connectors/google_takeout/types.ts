@@ -24,6 +24,7 @@ export interface LocationFile {
 }
 
 export interface WatchHistoryEntry {
+	details?: Array<{ name?: string }>;
 	subtitles?: Array<{ name?: string; url?: string }>;
 	time?: string;
 	title?: string;

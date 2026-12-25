@@ -15050,7 +15050,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -35279,7 +35279,7 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.4",
+				"version": "0.1.6",
 				"display_name": "YouTube Takeout",
 				"brand": {
 					"icon": "icon.svg",

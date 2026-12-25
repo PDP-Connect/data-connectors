@@ -49,6 +49,10 @@ import {
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import {
+	adsLeftOutMessage,
+	isAdEntry,
+} from "../../packages/polyfill-connectors/src/youtube-watch-history.ts";
+import {
 	buildLocationRecord,
 	buildPhotoRecord,
 	buildSearchRecord,
@@ -61,6 +65,7 @@ import {
 	matchSidecarFilename,
 	PHOTO_EXTENSIONS_RE,
 	photoEventTimeMs,
+	photoIdForContent,
 	readJsonIf,
 	type SidecarIndex,
 	searchQuery,
@@ -360,11 +365,15 @@ async function collectYoutubeWatchHistory(
 		return;
 	}
 	await emitCoverageProgress(emit, {
-		items: json.length,
+		items: json.filter((e) => !isAdEntry(e)).length,
 		reason: "collected",
 		status: "collected",
 		stream,
 	});
+	const adsLeftOut = adsLeftOutMessage(json);
+	if (adsLeftOut) {
+		await emit({ type: "PROGRESS", stream, message: adsLeftOut });
+	}
 	let latest: string | undefined = streamState?.last_timestamp;
 	diagnoseEmitStart(stream, json.length);
 	let itemOrdinal = 0;
@@ -620,7 +629,8 @@ async function hydratePhotoOriginal(args: {
 						mimeType:
 							EXTRA_MEDIA_TYPES[fileType(args.fileName)] ??
 							contentTypeForFileName(args.fileName),
-						recordKey: contentSha256,
+						// The server serves a file only through the record it belongs to.
+						recordKey: photoIdForContent(contentSha256),
 						stream: "photos",
 					})
 				: null;

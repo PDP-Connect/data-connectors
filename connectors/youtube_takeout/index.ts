@@ -43,7 +43,10 @@ import { join } from "node:path";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import type { WatchHistoryEntry } from "../../packages/polyfill-connectors/src/youtube-watch-history.ts";
+import {
+	adsLeftOutMessage,
+	type WatchHistoryEntry,
+} from "../../packages/polyfill-connectors/src/youtube-watch-history.ts";
 import {
 	buildPlaylistItemRecordFromCsvRow,
 	buildPlaylistRecordFromCsvRow,
@@ -527,6 +530,14 @@ async function collectWatchHistory(
 		stream: WATCH_HISTORY_STREAM,
 		message: `Reading ${json.length} YouTube watch history ${json.length === 1 ? "entry" : "entries"}`,
 	});
+	const adsLeftOut = adsLeftOutMessage(json);
+	if (adsLeftOut) {
+		await ctx.emit({
+			type: "PROGRESS",
+			stream: WATCH_HISTORY_STREAM,
+			message: adsLeftOut,
+		});
+	}
 	for (const entry of json) {
 		const record = buildWatchHistoryRecordFromEntry(entry);
 		if (!record) {

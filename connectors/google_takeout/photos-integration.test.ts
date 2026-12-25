@@ -1002,6 +1002,40 @@ test("an earlier export beside a later Takeout folder is read too, and other fol
 	}
 });
 
+test("ads in the watch history are left out and counted", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-ads-"));
+	const stream = "youtube_watch_history";
+	try {
+		const dir = join(importRoot, "YouTube and YouTube Music", "history");
+		await mkdir(dir, { recursive: true });
+		const time = "2026-01-15T12:00:00.000Z";
+		await writeFile(
+			join(dir, "watch-history.json"),
+			JSON.stringify([
+				{ time, title: "Watched an invented video" },
+				{
+					details: [{ name: "From Google Ads" }],
+					time,
+					title: "Watched an invented ad",
+				},
+			]),
+		);
+		const { messages } = await runTakeoutImport(importRoot, [stream]);
+		assert.deepEqual(
+			records(messages, stream).map((record) => record.video_title),
+			["Watched an invented video"],
+		);
+		assert.ok(
+			progressMessages(messages, stream).includes(
+				"Left out 1 ad that the watch history lists as watched",
+			),
+		);
+		assertUserFacingProgress(messages);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("a file over the old size limit replaces the record that an earlier import made of it", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-former-"));
 	try {
@@ -1253,6 +1287,7 @@ syncBuiltinESMExports();
 });
 
 test("photos stream hydrates bytes through the reference blob endpoint", async () => {
+	let uploadedFor: string | null = null;
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-hydrate-"));
 	try {
 		const photosDir = join(importRoot, "Photos", "Photos from 2024");
@@ -1265,6 +1300,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 				assert.equal(req.headers["content-type"], "application/octet-stream");
 				const url = new URL(req.url ?? "", "http://127.0.0.1");
 				assert.equal(url.searchParams.get("mime_type"), "image/jpeg");
+				uploadedFor = url.searchParams.get("record_key");
 				const body = await readRequestBody(req);
 				const sha256 = createHash("sha256").update(body).digest("hex");
 				return {
@@ -1284,6 +1320,8 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 					PDPP_RS_URL: baseUrl,
 				});
 				assert.equal(photos.length, 1);
+				// The server serves a file only through the record it was sent for.
+				assert.equal(uploadedFor, photos[0]?.id);
 				assert.equal(photos[0]?.hydration_status, "hydrated");
 				assert.equal(photos[0]?.hydration_error, null);
 				assert.deepEqual(photos[0]?.blob_ref, {

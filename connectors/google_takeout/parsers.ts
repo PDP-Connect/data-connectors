@@ -22,6 +22,7 @@ import type {
 
 // E7-scaled geo coords from Google's Android location schema: multiply by 1e-7.
 const GOOGLE_E7_DIVISOR = 1e7;
+const GOOGLE_E7_MAX = 180 * GOOGLE_E7_DIVISOR;
 // Length of sha256-derived record IDs — 24 hex chars = 96 bits of entropy.
 const RECORD_ID_HASH_LENGTH = 24;
 
@@ -79,8 +80,13 @@ export function locationTimestampMs(loc: LocationPoint): number | null {
 	return null;
 }
 
+/**
+ * Some exports hold a negative coordinate as an unsigned 32-bit number, which
+ * is above 180 degrees and so can't be a place.
+ */
 export function scaleE7(v: number | undefined): number | null {
-	return typeof v === "number" ? v / GOOGLE_E7_DIVISOR : null;
+	if (typeof v !== "number") return null;
+	return (v > GOOGLE_E7_MAX ? v - 2 ** 32 : v) / GOOGLE_E7_DIVISOR;
 }
 
 /**
@@ -213,6 +219,22 @@ export function photoEventTimeMs(meta: PhotoMetadataFile): number | null {
 	return sidecarTimeMs(meta.photoTakenTime) ?? sidecarTimeMs(meta.creationTime);
 }
 
+/** The id of a photo whose bytes were read; its file is uploaded under it. */
+export function photoIdForContent(contentSha256: string): string {
+	return hashId(`photo|${contentSha256}`);
+}
+
+/**
+ * Where the photo was taken: what the camera wrote, or else the place that
+ * Google Photos shows, which can be set by hand. Google writes "no place" as
+ * zero degrees for both.
+ */
+function photoPlace(meta: PhotoMetadataFile | null | undefined) {
+	return [meta?.geoDataExif, meta?.geoData].find(
+		(geo) => geo && !(geo.latitude === 0 && geo.longitude === 0),
+	);
+}
+
 /**
  * Google Takeout duplicates a photo's file + sidecar into every album folder
  * it belongs to (per-copy fields like creationTime/imageViews can differ
@@ -230,25 +252,13 @@ export function buildPhotoRecord(
 	PhotoRecord,
 	"blob_ref" | "hydration_error" | "hydration_status" | "size_bytes"
 > {
-	let lat: number | null = null;
-	let lon: number | null = null;
-	let alt: number | null = null;
-
-	if (metadata?.geoDataExif) {
-		lat = metadata.geoDataExif.latitude ?? null;
-		lon = metadata.geoDataExif.longitude ?? null;
-		alt = metadata.geoDataExif.altitude ?? null;
-	} else if (metadata?.geoData) {
-		lat = metadata.geoData.latitude ?? null;
-		lon = metadata.geoData.longitude ?? null;
-		alt = metadata.geoData.altitude ?? null;
-	}
+	const place = photoPlace(metadata);
 
 	// Fall back to a filename+event_time identity when content bytes are
 	// unavailable (e.g. the file could not be read) so the record can still
 	// be emitted rather than dropped.
 	const id = contentSha256
-		? hashId(`photo|${contentSha256}`)
+		? photoIdForContent(contentSha256)
 		: hashId(`photo|${iso}|${filename}`);
 
 	return {
@@ -257,9 +267,9 @@ export function buildPhotoRecord(
 		event_time: iso,
 		title: metadata?.title ?? null,
 		description: metadata?.description ?? null,
-		latitude: lat,
-		longitude: lon,
-		altitude: alt,
+		latitude: place?.latitude ?? null,
+		longitude: place?.longitude ?? null,
+		altitude: place?.altitude ?? null,
 		content_sha256: contentSha256,
 	};
 }
