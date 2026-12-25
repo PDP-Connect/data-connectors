@@ -318,7 +318,7 @@ export class GooglePeopleClient {
 				}
 				out.push(group);
 			}
-			if (body.nextPageToken !== undefined && typeof body.nextPageToken !== "string") {
+			if (body.nextPageToken != null && typeof body.nextPageToken !== "string") {
 				throw new SyntaxError("google_people_invalid_group_page");
 			}
 			pageToken = asString(body.nextPageToken) ?? undefined;
