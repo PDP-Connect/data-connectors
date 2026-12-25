@@ -1001,8 +1001,15 @@ async function collectLibraries(
  * from the later view; it still counts toward each library's
  * reported total.
  */
+type LibraryPageReader = (libraryId: string, startIndex: number, pageSize: number) => Promise<unknown>;
+
+async function readItemsPage(conn: JellyfinConn, libraryId: string, startIndex: number, pageSize: number): Promise<unknown> {
+	const itemsPath = `Users/${conn.userId}/Items?ParentId=${libraryId}&Recursive=true&Fields=ParentId,Genres,ProviderIds&StartIndex=${startIndex}&Limit=${pageSize}`;
+	return jellyfinRequest<{ Items: unknown[]; TotalRecordCount?: unknown }>(conn.baseUrl, itemsPath, conn.apiKey, conn.reauth);
+}
+
 async function collectItemsForLibrary(
-	conn: JellyfinConn,
+	readPage: LibraryPageReader,
 	libraryId: string,
 	ctx: Pick<CollectContext, "emitRecord" | "isRecordSelected">,
 	emittedItems: Map<string, RecordData | null>,
@@ -1011,6 +1018,7 @@ async function collectItemsForLibrary(
 	covered: number;
 	unreadablePlaybackTimes: number;
 	endedIncomplete: boolean;
+	readFailure?: Error;
 }> {
 	const { emitRecord, isRecordSelected } = ctx;
 	let startIndex = 0;
@@ -1030,13 +1038,23 @@ async function collectItemsForLibrary(
 	// cover two distinct positions in the source's inventory.
 	const coveredIds = new Set<string>();
 	let unreadablePlaybackTimes = 0;
+	let readFailure: Error | undefined;
 
 	while (hasMore) {
-		const itemsPath = `Users/${conn.userId}/Items?ParentId=${libraryId}&Recursive=true&Fields=ParentId,Genres,ProviderIds&StartIndex=${startIndex}&Limit=${pageSize}`;
-		const itemsResp = await jellyfinRequest<{
-			Items: unknown[];
-			TotalRecordCount?: unknown;
-		}>(conn.baseUrl, itemsPath, conn.apiKey, conn.reauth);
+		let itemsResp: unknown;
+		try {
+			itemsResp = await readPage(libraryId, startIndex, pageSize);
+		} catch (error) {
+			// Only an explicitly temporary source response is local to a
+			// listing. Unknown errors, stop and authorization failures still
+			// stop the run; the next library is not a recovery for those.
+			if (!(error instanceof Error) ||
+				!(/^(?:jellyfin_http_5\d\d|jellyfin_malformed_response:)/.test(error.message) ||
+					(error instanceof RetryExhaustedError && /retryable status 5\d\d\b/i.test(error.message)))) throw error;
+			readFailure = error;
+			endedIncomplete = true;
+			break;
+		}
 		const validatedItems = validateItemsResponse(itemsResp);
 
 		// Validate TotalRecordCount: must exist and be finite nonnegative integer
@@ -1155,25 +1173,27 @@ async function collectItemsForLibrary(
 		covered: Math.min(coveredIds.size, bound ?? 0),
 		unreadablePlaybackTimes,
 		endedIncomplete,
+		...(readFailure ? { readFailure } : {}),
 	};
 }
 
-async function collectItems(
-	conn: JellyfinConn,
+export async function collectItems(
+	readPage: LibraryPageReader,
 	views: readonly Record<string, unknown>[],
 	ctx: Pick<CollectContext, "emit" | "emitRecord" | "isRecordSelected" | "progress" | "state">,
 	now: string,
 ): Promise<void> {
 	const { state, emit, progress } = ctx;
 
-	if (!state.items || typeof state.items !== "object") {
-		state.items = {};
-	}
+	const priorItems = state.items && typeof state.items === "object" ? state.items : {};
+	const nextItems = { ...priorItems } as Record<string, Record<string, unknown>>;
 
 	let totalItemsCovered = 0;
 	let totalItemsConsidered = 0;
 	let unreadablePlaybackTimes = 0;
 	let anyEndedIncomplete = false;
+	let firstReadFailure: Error | undefined;
+	let readableLibraries = 0;
 	// Keep only the first accepted row's missing fields open to later views.
 	const emittedItems = new Map<string, RecordData | null>();
 
@@ -1192,7 +1212,7 @@ async function collectItems(
 
 		await progress("Fetching items from library", { stream: "items" });
 		const library = await collectItemsForLibrary(
-			conn,
+			readPage,
 			libraryId,
 			ctx,
 			emittedItems,
@@ -1203,11 +1223,17 @@ async function collectItems(
 		unreadablePlaybackTimes += library.unreadablePlaybackTimes;
 		anyEndedIncomplete ||= library.endedIncomplete;
 
-		(state.items as Record<string, Record<string, unknown>>)[libraryId] = {
-			last_fetched_at: now,
-		};
+		if (library.readFailure) {
+			firstReadFailure ??= library.readFailure;
+		} else {
+			readableLibraries++;
+			if (!library.endedIncomplete && library.covered === library.considered) {
+				nextItems[libraryId] = { last_fetched_at: now };
+			}
+		}
 	}
 
+	if (firstReadFailure && readableLibraries === 0) throw firstReadFailure;
 	if (unreadablePlaybackTimes > 0) {
 		await progress(
 			`Jellyfin reported ${unreadablePlaybackTimes} unreadable playback timestamp(s); saved those dates as unknown`,
@@ -1224,6 +1250,7 @@ async function collectItems(
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	} else {
+		state.items = nextItems;
 		await emit({ type: "STATE", stream: "items", cursor: state.items });
 	}
 	// The denominator is the sum of each library's source-reported
@@ -1233,7 +1260,9 @@ async function collectItems(
 	// distinct schema-valid IDs up to each library's reported total, so an item
 	// a second view returns again still covers that view's total. A short
 	// library keeps the stream partial.
-	await emit(
+	// A failed listing may have an unknown denominator. Do not assert
+	// aggregate coverage from only the libraries we could read.
+	if (!firstReadFailure) await emit(
 		buildDetailCoverageMessage({
 			stream: "items",
 			stateStream: "items",
@@ -1244,7 +1273,9 @@ async function collectItems(
 		}),
 	);
 	await progress(
-		`Accounted for ${totalItemsCovered} of ${totalItemsConsidered} reported items across all libraries`,
+		firstReadFailure
+			? `Accounted for ${totalItemsCovered} items in readable pages; some library totals remain unknown`
+			: `Accounted for ${totalItemsCovered} of ${totalItemsConsidered} reported items across all libraries`,
 		{
 			stream: "items",
 			count: totalItemsCovered,
@@ -1502,7 +1533,10 @@ async function collect(ctx: CollectContext): Promise<void> {
 			if (firstStream !== "items") {
 				await progress("Fetching Jellyfin items", { stream: "items" });
 			}
-			await collectItems(conn, views, ctx, now);
+			await collectItems(
+				(libraryId, startIndex, pageSize) => readItemsPage(conn, libraryId, startIndex, pageSize),
+				views, ctx, now,
+			);
 			remaining.delete("items");
 		}
 	} catch (error) {
@@ -1577,7 +1611,7 @@ function normalizeLastPlayedDate(raw: unknown): string | null {
 	return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
 
-export { collect };
+export { collect, collectLibraries };
 // Test-only exports (allow injection of config for testing without slow network calls)
 export const __setMaxJsonBytes = (n: number) => {
 	MAX_JSON_BYTES = n;

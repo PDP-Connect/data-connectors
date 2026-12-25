@@ -3477,6 +3477,7 @@ test("resume: goals budget stop checkpoints, next run re-reads head and drains",
 		["goal_new", "goal_b", "goal_t", "goal_done"],
 	);
 	assert.equal(second.states("goals")[0]?.resume, undefined);
+	assert.equal(second.of("DETAIL_COVERAGE", "goals").length, 0);
 });
 
 test("a capped library defers until a complete current walk can be verified", async () => {
@@ -3638,6 +3639,7 @@ test("resume: sessions budget stop checkpoints, next run re-reads head and drain
 		[fresh.session_id, SIDE_CHAT],
 	);
 	assert.equal(second.states("conversations")[0]?.resume, undefined);
+	assert.equal(second.of("DETAIL_COVERAGE", "conversations").length, 0);
 });
 
 test("resume: history budget stop checkpoints, next run re-reads head and drains", async () => {
@@ -3675,6 +3677,7 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 		boundary_id: "m-71",
 		head_id: "m-120",
 		head_seq: 120,
+		transcript_revision: 31,
 	});
 	// More than two pages arrive at the head between runs.
 	side = pagedHistory(240);

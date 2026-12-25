@@ -170,6 +170,8 @@ interface HistoryResumeCursor extends ResumeCursor {
 	/** First message of the contiguous prefix already copied. */
 	head_id?: string;
 	head_seq?: number;
+	/** A copied prefix is reusable only at its observed transcript revision. */
+	transcript_revision?: number;
 }
 
 function parseResumeCursor(value: unknown): ResumeCursor | null {
@@ -800,11 +802,15 @@ function parseConversationsCursor(value: unknown): ConversationsCursor | null {
 			if (parsed !== null && typeof parsed.cursor === "number") {
 				const head = (value as Record<string, unknown>).head_id;
 				const seq = (value as Record<string, unknown>).head_seq;
+				const revision = (value as Record<string, unknown>).transcript_revision;
 				historyResume[id] = {
 					...parsed,
 					...(typeof head === "string" && head !== "" &&
 						typeof seq === "number" && Number.isFinite(seq)
 						? { head_id: head, head_seq: seq }
+						: {}),
+					...(typeof revision === "number" && Number.isFinite(revision)
+						? { transcript_revision: revision }
 						: {}),
 				};
 			}
@@ -1093,7 +1099,8 @@ async function hydrateChat(
 	let cursor: number | null = null;
 	// Old checkpoints have no head anchor. Replay them instead of jumping
 	// across a range we cannot prove was copied.
-	let jumpToResume = resume?.head_id !== undefined && resume.head_seq !== undefined;
+	let jumpToResume = resume?.head_id !== undefined && resume.head_seq !== undefined &&
+		resume.transcript_revision !== undefined;
 	let headId: string | undefined;
 	let headSeq: number | undefined;
 	// Set when an event was left out; the chat is then a gap, never hydrated.
@@ -1155,8 +1162,13 @@ async function hydrateChat(
 		}
 		// Compare known revisions only: a continuation page that omits it says
 		// nothing about a change (a final probe below checks the chat then).
-		if (pageIndex === 0) revision = page.transcriptRevision;
-		else if (page.transcriptRevision === null) revisionUnseen = true;
+		if (pageIndex === 0) {
+			revision = page.transcriptRevision;
+			// A matching head alone cannot establish that older copied messages
+			// have not changed. Never jump over a prefix of unknown revision.
+			if (revision === null || revision !== resume?.transcript_revision)
+				jumpToResume = false;
+		} else if (page.transcriptRevision === null) revisionUnseen = true;
 		else if (revision !== null && page.transcriptRevision !== revision)
 			revisionMoved = true;
 		const fresh = uniqueEvents(page.events).filter(
@@ -1276,6 +1288,7 @@ async function hydrateChat(
 					...(headId !== undefined && headSeq !== undefined
 						? { head_id: headId, head_seq: headSeq }
 						: {}),
+					...(revision !== null && !revisionUnseen ? { transcript_revision: revision } : {}),
 				},
 			};
 		}
@@ -1449,7 +1462,8 @@ async function hydrateChats(
 	// clears a gap an earlier run left. (A message withheld at or after
 	// `until` already makes the runtime hold the recovery receipt.)
 	const partialScope = sinceMs !== null ||
-		requestedWindow(ctx, MESSAGES).until !== null || hasResources(ctx, MESSAGES);
+		requestedWindow(ctx, MESSAGES).until !== null || hasResources(ctx, MESSAGES) ||
+		ctx.requested.get(MESSAGES)?.fields !== undefined;
 	const hydrated: string[] = [];
 	const revisions = new Map<string, number | null>();
 	const gaps: string[] = [];
@@ -1847,7 +1861,8 @@ export async function runChatStreams(
 	// chat read, so no chat read this run gets a new mark: it keeps the mark
 	// it had, if any (a mark from an earlier read stays true of that read).
 	// Chats no longer listed drop out.
-	const markable = !hasResources(ctx, MESSAGES);
+	const markable = !hasResources(ctx, MESSAGES) &&
+		ctx.requested.get(MESSAGES)?.fields === undefined;
 	const marks: Record<string, ChatMark> = {};
 	for (const { session } of listed) {
 		const id = session.session_id;
@@ -1880,7 +1895,7 @@ export async function runChatStreams(
 	}
 	// A complete parent inventory is independent of a paused child walk.
 	// A resumed list is not a fresh whole-stream inventory.
-	if (historyDeferred.size === 0 || !stored?.resume) {
+	if (!stored?.resume) {
 		await ctx.emit(buildFullScanCoverageMessage(CONVERSATIONS, listed.length));
 	}
 	await ctx.emit({
@@ -2330,6 +2345,9 @@ export async function runGoals(
 	await ctx.progress("Reading goals", { stream: GOALS });
 	try {
 		const seen = new Set<string>();
+		const goalWindow = requestedWindow(ctx, GOALS);
+		const partial = goalWindow.since !== null || goalWindow.until !== null ||
+			hasResources(ctx, GOALS) || ctx.requested.get(GOALS)?.fields !== undefined;
 		const budget = pageBudget(budgets.goals, MAX_GOAL_PAGES);
 		let pagesUsed = 0;
 		let pendingResume: {
@@ -2338,7 +2356,7 @@ export async function runGoals(
 			boundary_id: string;
 		} | null = null;
 		const stored =
-			ctx.collectionMode === "full_refresh" ? null : ctx.state[GOALS];
+			ctx.collectionMode === "full_refresh" || partial ? null : ctx.state[GOALS];
 		const storedResume =
 			typeof stored === "object" && stored !== null
 				? (stored as Record<string, unknown>).resume
@@ -2449,6 +2467,16 @@ export async function runGoals(
 				cursor = page.nextCursor;
 			}
 		}
+		if (partial) {
+			// A selected window cannot attest a whole variant was durably read.
+			// Preserve the whole-list position instead of moving it past omitted rows.
+			if (unsafeTextCount(tally, GOALS) > 0) throw unsafeTextFailure(tally, GOALS);
+			if (pendingResume !== null)
+				await deferStreams(ctx, [GOALS], "This goals window was not fully read; no new position was saved.");
+			if (ctx.state[GOALS] !== undefined)
+				await ctx.emit({ type: "STATE", stream: GOALS, cursor: ctx.state[GOALS] });
+			return;
+		}
 		if (pendingResume !== null) {
 			if (unsafeTextCount(tally, GOALS) > 0)
 				throw unsafeTextFailure(tally, GOALS);
@@ -2465,7 +2493,12 @@ export async function runGoals(
 			);
 			return;
 		}
-		await closeFullInventory(ctx, tally, GOALS, seen.size);
+		if (resume !== null) {
+			// Earlier pages are not in this run, so do not assert a fresh
+			// full inventory. A later complete, unresumed read can prove it.
+			if (unsafeTextCount(tally, GOALS) > 0) throw unsafeTextFailure(tally, GOALS);
+			await ctx.emit({ type: "STATE", stream: GOALS, cursor: { version: CURSOR_VERSION } });
+		} else await closeFullInventory(ctx, tally, GOALS, seen.size);
 	} catch (error) {
 		await failStreams(ctx, [GOALS], error);
 	}

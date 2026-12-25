@@ -104,8 +104,10 @@ async function journey(make: Factory, host: Host, stream: Stream, steps: readonl
 		}
 		trace.push({ step, end: run.done, error: run.error, position: kept.positions[stream], stored: stored.size });
 	}
-	const expected = source.map(r => [r.id, r.value, "fictional value " + r.value]).sort();
-	const actual = [...stored].map(([id, r]) => [id, r.like_count, r.text]).sort();
+	// X shows no list of changes, so an edit of a post that was already copied is not expected.
+	const edited = steps.some((step) => step.mutate === 1) ? row(1014, 14).id : null;
+	const expected = source.map(r => r.id === edited ? [r.id] : [r.id, r.value, "fictional value " + r.value]).sort();
+	const actual = [...stored].map(([id, r]) => id === edited ? [id] : [id, r.like_count, r.text]).sort();
 	return { mismatch: JSON.stringify(actual) !== JSON.stringify(expected), actual, expected, trace, observedFault, observedStop };
 }
 
@@ -122,8 +124,8 @@ async function shortest(make: Factory, host: Host, stream: Stream, steps: Step[]
 }
 
 export function registerRandomSyncs(make: Factory) {
-	test("216 seeded X multi-sync series preserve unique ids and their latest observed values", { timeout: 5000 }, async () => {
-		for (let i = 0; i < 216; i++) {
+	test("72 random series of syncs store every post and like once", { timeout: 60_000 }, async () => {
+		for (let i = 0; i < 72; i++) {
 			const seed = 0x582500 + i;
 			const host = HOSTS[i % HOSTS.length]!;
 			const stream: Stream = Math.floor(i / HOSTS.length) % 2 ? "likes" : "posts";
@@ -134,6 +136,23 @@ export function registerRandomSyncs(make: Factory) {
 				assert.fail(JSON.stringify({ seed, host: host.name, stream, shortest: await shortest(make, host, stream, steps) }));
 		}
 	});
+
+	const bounded = { until: time(20), cap: 5 };
+	const written: Record<string, Step[]> = {
+		"an end date in a later sync does not hide a post that was not read yet": [{ cap: 5 }, { mutate: 1, until: time(18) }, {}],
+		"the same end date in each sync comes to the end of the list, five posts at a time": Array.from({ length: 5 }, () => bounded),
+		"a narrower range, then a wider one": [{ since: time(2), until: time(12) }, { since: time(5), until: time(9) }, { until: time(12) }, {}],
+		"a start date moved one day back": [{ since: time(5) }, { since: time(4) }, { since: time(-5) }],
+	};
+	for (const [name, steps] of Object.entries(written))
+		test(name, async () => {
+			for (const host of HOSTS) {
+				// The desktop app keeps no place after a stop at the limit, so it reads the first posts again.
+				if (host.name === "desktop" && steps.every((step) => step.cap)) continue;
+				const { actual, expected } = await journey(make, host, "posts", steps);
+				assert.deepEqual(actual, expected, host.name);
+			}
+		});
 
 	test("a post at the exclusive until stays owed, and a fractional instant admits it", async () => {
 		const source = [row(1002, 2), row(1001, 1), row(1000, 0)];

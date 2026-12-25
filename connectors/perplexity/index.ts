@@ -121,6 +121,8 @@ interface ThreadResume {
 	boundary_entry_id: string | null;
 	update_time: string | null;
 	entry_count: number | null;
+	selection_key?: string;
+	create_time?: string | null;
 }
 /** Extra list walks allowed to see the library hold still. */
 const MAX_LIST_WALKS = 3;
@@ -1162,6 +1164,8 @@ function readThreadResume(value: unknown): Record<string, ThreadResume> {
 					typeof v.boundary_entry_id === "string" ? v.boundary_entry_id : null,
 				update_time: typeof v.update_time === "string" ? v.update_time : null,
 				entry_count: typeof v.entry_count === "number" ? v.entry_count : null,
+				...(typeof v.selection_key === "string" ? { selection_key: v.selection_key } : {}),
+				create_time: normalizeInstant(v.create_time),
 			};
 		}
 	}
@@ -1260,6 +1264,19 @@ function messagesSelection(ctx: BrowserCollectContext): MessagesSelection {
 		resources,
 		resourcesKey: resources === null ? null : resourcesDigest(resources),
 	};
+}
+
+/** A partial prefix can only establish progress for this exact selection. */
+function selectionWindow(selection: MessagesSelection): SyncWindow {
+	return {
+		...(selection.range?.since === undefined ? {} : { since: selection.range.since }),
+		...(selection.range?.until === undefined ? {} : { until: selection.range.until }),
+		...(selection.resourcesKey === null ? {} : { resources: selection.resourcesKey }),
+	};
+}
+
+function resumeSelectionKey(selection: MessagesSelection): string {
+	return JSON.stringify(selectionWindow(selection));
 }
 
 /**
@@ -1961,14 +1978,19 @@ export async function collectPerplexity(
 		}
 
 		let read: ThreadRead | null = null;
+		let resumed: ThreadResume | undefined;
 		if (thread.slug !== null) {
 			const saved = threadResume[thread.id];
 			const startOffset =
 				saved !== undefined &&
+				ctx.collectionMode !== "full_refresh" &&
+				saved.selection_key === resumeSelectionKey(selection) &&
+				saved.boundary_entry_id !== null &&
 				saved.update_time === thread.updateTime &&
 				saved.entry_count === thread.entryCount
 					? saved.offset
 					: 0;
+			resumed = startOffset > 0 ? saved : undefined;
 			read = await readThread(
 				ctx.page,
 				thread.slug,
@@ -1981,7 +2003,10 @@ export async function collectPerplexity(
 			await politeDelay(threadDelayMs);
 		}
 		const createTime =
-			(read?.kind === "read" ? read.createTime : null) ?? createTimeKnown;
+			earlier(
+				resumed?.create_time ?? null,
+				read?.kind === "read" ? read.createTime : null,
+			) ?? createTimeKnown;
 		if (wantsConversations) {
 			await ctx.emitRecord("conversations", {
 				...conversationRecord(thread, createTime),
@@ -2033,10 +2058,12 @@ export async function collectPerplexity(
 			) {
 				synced[thread.id] = {
 					update_time: thread.updateTime,
-					create_time: read.createTime,
+					create_time: createTime,
 					entry_count: thread.entryCount,
 					complete: true,
-					...(delivery.window === undefined ? {} : { window: delivery.window }),
+					...(resumed !== undefined
+						? { window: selectionWindow(selection) }
+						: delivery.window === undefined ? {} : { window: delivery.window }),
 					...(read.unreadable > 0
 						? {
 								unreadable_entries: read.unreadable,
@@ -2085,12 +2112,16 @@ export async function collectPerplexity(
 		if (read.kind === "failed" && read.serviceError) {
 			hasThreadServiceError = true;
 		}
-		if (read.kind === "read" && read.resumeOffset !== undefined && delivery?.remember === true) {
+		const cleanPartial = read.kind === "read" && read.resumeOffset !== undefined
+			&& read.incomplete === 0 && read.unreadable === 0 && delivery?.remember === true;
+		if (cleanPartial && read.kind === "read" && read.resumeOffset !== undefined) {
 			threadResume[thread.id] = {
 				offset: read.resumeOffset,
 				boundary_entry_id: read.boundaryEntryId ?? null,
 				update_time: thread.updateTime,
 				entry_count: thread.entryCount,
+				selection_key: resumeSelectionKey(selection),
+				create_time: createTime,
 			};
 		}
 		const why =
@@ -2116,7 +2147,7 @@ export async function collectPerplexity(
 				kind: "perplexity.thread",
 				slug: thread.slug,
 				entry_count: thread.entryCount,
-				...(read.kind === "read" && read.resumeOffset !== undefined && delivery?.remember === true
+				...(cleanPartial && read.kind === "read" && read.resumeOffset !== undefined && selection.range === null && selection.resources === null
 					? {
 							entry_offset: read.resumeOffset,
 							boundary_entry_id: read.boundaryEntryId ?? null,

@@ -71,7 +71,6 @@ import type {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome, placeMoved } from "../../packages/polyfill-connectors/src/more-to-come.ts";
-import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	DRAWER_OPEN_SELECTORS,
 	drawerProfileSelector,
@@ -653,8 +652,6 @@ const cursorSchema = z.object({
 	owner_id: z.string(),
 	head_ids: z.array(z.string()).optional(),
 	reply_head_ids: z.array(z.string()).optional(),
-	// Hashes of accepted records whose ids remain in the bounded head.
-	fingerprints: z.record(z.string(), z.string()).optional(),
 	requested_since: z.string().nullable().optional(),
 	requested_until: z.string().nullable().optional(),
 	history: z.object({
@@ -860,10 +857,11 @@ interface StreamPlan {
 	/** Ids emitted for the stream in this run, across its views. */
 	readonly emitted: Set<string>;
 	readonly ownerId: string;
+	/** A selected-items request does not own the whole-list position. */
+	readonly selectedItems: boolean;
 	/** Nothing is collected yet, so read to the cap. */
 	readonly fullWalk: boolean;
 	readonly known: ReadonlySet<string>;
-	readonly fingerprints: Map<string, string>;
 	/** Ids saved in this run, by view, newest first in each view's order. */
 	readonly newIds: Map<ViewName, string[]>;
 	/** The stored head ids by view, so one view cannot evict another's. */
@@ -1531,7 +1529,6 @@ async function takeItem(
 		viewIds(plan, view.name).push(post.id);
 	}
 	await run.ctx.emitRecord(view.stream, data);
-	plan.fingerprints.set(post.id, recordFingerprint(data, ["sort_index"]));
 	outcome.saved += 1;
 	if (inPlace) {
 		outcome.lastSaved = { aboveId: previousPostId, id: post.id };
@@ -1549,31 +1546,6 @@ async function takeItem(
 		outcome.resumeAfterId = post.id;
 	}
 	return null;
-}
-
-/** Update an observed head record only with positive evidence of a changed
- * value. Older legacy positions lack a fingerprint and are not falsely
- * established as current merely because the id was seen. */
-async function refreshKnownItem(
-	run: Run, view: View, plan: StreamPlan, outcome: ViewOutcome, item: TimelineItem,
-): Promise<void> {
-	const post = item.post;
-	const previous = plan.fingerprints.get(post.id);
-	if (!previous || !plan.known.has(post.id) || plan.emitted.has(post.id) ||
-		!isOwnerItem(view, run, item) ||
-		(plan.since !== null && post.created_at < plan.since) ||
-		(plan.until !== null && post.created_at >= plan.until)) return;
-	const data = postData(post);
-	const hash = recordFingerprint(data, ["sort_index"]);
-	if (hash === previous || run.ctx.isRecordSelected?.(view.stream, data) === false) return;
-	if (!validateRecord(view.stream, data).ok) {
-		outcome.unreadable += 1;
-		return;
-	}
-	await run.ctx.emitRecord(view.stream, data);
-	plan.emitted.add(post.id);
-	plan.fingerprints.set(post.id, hash);
-	outcome.saved += 1;
 }
 
 /** Read one timeline response into the view's stream. */
@@ -1650,9 +1622,6 @@ async function takeTimelinePage(
 		}
 	}
 	for (const group of groupModules(parsed.items)) {
-		// A known head can end the walk; check its observed mutable values
-		// before stopping. This does not imply unseen history was refreshed.
-		for (const item of group) await refreshKnownItem(run, view, plan, outcome, item);
 		const module = group[0]?.module;
 		const scope: ItemScope =
 			module === undefined || module === null ? "entry" : "module";
@@ -2313,10 +2282,9 @@ function requestedRange(
 	return { since, until };
 }
 
-/** One saved view position; without one, or under a wider range, unfinished. */
+/** One saved view position; absent means unfinished. */
 function readHistory(
 	stored: z.infer<typeof historySchema> | undefined,
-	rangeExpanded: boolean,
 ): ViewHistory {
 	const postId = (id: string | null | undefined): string | null =>
 		typeof id === "string" && NUMERIC_ID_RE.test(id) ? id : null;
@@ -2327,7 +2295,7 @@ function readHistory(
 		backupAnchorId: backupAnchorId === resumeAfterId ? null : backupAnchorId,
 		bottomCursor: stored?.bottom_cursor ?? null,
 		knownWalkAfterId: postId(stored?.known_walk_after_id),
-		complete: stored?.complete === true && !rangeExpanded,
+		complete: stored?.complete === true,
 		below: null,
 	};
 }
@@ -2340,12 +2308,17 @@ function planStream(
 	ownerId: string,
 ): StreamPlan {
 	const stored = cursorSchema.safeParse(ctx.state[stream]);
+	const resources = ctx.requested.get(stream)?.resources;
+	const selectedItems = Array.isArray(resources);
 	// The position of another account, or one from before positions named their
 	// account, says nothing about these lists: they are read from the top. So
-	// does a full refresh. The posts keep their ids, so nothing is doubled.
+	// does a full refresh or a different request scope. The posts keep their ids.
 	const cursor: Partial<StreamCursor> =
 		stored.success &&
 		stored.data.owner_id === ownerId &&
+		!selectedItems &&
+		(stored.data.requested_since ?? null) === since &&
+		(stored.data.requested_until ?? null) === until &&
 		ctx.collectionMode !== "full_refresh"
 			? stored.data
 			: {};
@@ -2362,38 +2335,28 @@ function planStream(
 			storedIds(cursor.history?.[view]?.below?.head_ids),
 		),
 	]);
-	const storedSince =
-		typeof cursor.requested_since === "string" ? cursor.requested_since : null;
-	const storedUntil =
-		typeof cursor.requested_until === "string" ? cursor.requested_until : null;
-	// The stored head was collected under a narrower range than this run's,
-	// so posts outside it were never read and history is incomplete again.
-	const rangeExpanded =
-		(storedSince !== null && (since === null || since < storedSince)) ||
-		(storedUntil !== null && (until === null || until > storedUntil));
 	const history = new Map<ViewName, ViewHistory>();
 	for (const view of storedByView.keys()) {
 		const storedHistory = cursor.history?.[view];
 		const belowIds = storedIds(storedHistory?.below?.head_ids);
 		history.set(view, {
-			...readHistory(storedHistory, rangeExpanded),
+			...readHistory(storedHistory),
 			below:
 				storedHistory?.below === undefined || belowIds.length === 0
 					? null
 					: {
 							headIds: belowIds,
-							history: readHistory(storedHistory.below.history, rangeExpanded),
+							history: readHistory(storedHistory.below.history),
 						},
 		});
 	}
 	return {
 		emitted: new Set(),
 		ownerId,
+		selectedItems,
 		fullWalk: known.size === 0,
 		history,
 		known,
-		fingerprints: new Map(Object.entries(cursor.fingerprints ?? {}).filter(([id, hash]) =>
-			known.has(id) && /^[0-9a-f]{40}$/.test(hash))),
 		newIds: new Map(),
 		stored: storedByView,
 		since,
@@ -2619,16 +2582,14 @@ function nextCursor(
 		requested_until: plan.until,
 		history,
 	};
-	const head = headIds(plan, stream === POSTS_STREAM ? "originals" : stream, outcomes);
-	const replies = stream === POSTS_STREAM ? headIds(plan, "replies", outcomes) : [];
-	const kept = new Set([...head, ...replies, ...Object.values(history).flatMap((view) => view?.below?.head_ids ?? [])]);
-	const fingerprints = Object.fromEntries([...plan.fingerprints].filter(([id]) => kept.has(id)));
-	return {
-		...range,
-		head_ids: head,
-		...(stream === POSTS_STREAM ? { reply_head_ids: replies } : {}),
-		...(Object.keys(fingerprints).length ? { fingerprints } : {}),
-	};
+	if (stream === POSTS_STREAM) {
+		return {
+			...range,
+			head_ids: headIds(plan, "originals", outcomes),
+			reply_head_ids: headIds(plan, "replies", outcomes),
+		};
+	}
+	return { ...range, head_ids: headIds(plan, stream, outcomes) };
 }
 
 async function emitSkip(
@@ -2802,12 +2763,7 @@ async function finishStream(
 					storedWalk !== outcome.furthestKnownId
 				);
 			}));
-	const next = nextCursor(stream, plan, outcomes);
-	// Updated content alone is not proof of a change in the walk's position.
-	const withoutHashes = (value: unknown) => {
-		if (typeof value !== "object" || value === null) return value;
-		return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "fingerprints"));
-	};
+	const next = plan.selectedItems ? run.ctx.state[stream] : nextCursor(stream, plan, outcomes);
 	if (failure !== null) {
 		// Only a budget stop whose cursor moves on is "more to come". A view that
 		// failed beside it keeps the plain skip. A lost anchor is dropped from the
@@ -2815,7 +2771,7 @@ async function finishStream(
 		const moreIsSaved =
 			failure.reason === "run_budget_reached" &&
 			(resumableStop || checkpointAdvanced) &&
-			placeMoved(withoutHashes(run.ctx.state[stream]), withoutHashes(next)) &&
+			placeMoved(run.ctx.state[stream], next) &&
 			outcomes.every(
 				(outcome) =>
 					outcome.failure === null ||
@@ -2837,7 +2793,7 @@ async function finishStream(
 			await emitSkip(run.ctx, stream, failure, counts);
 		}
 	}
-	if (failure === null || resumableStop || checkpointAdvanced) {
+	if (next !== undefined && (failure === null || resumableStop || checkpointAdvanced)) {
 		await run.ctx.emit({
 			type: "STATE",
 			stream,

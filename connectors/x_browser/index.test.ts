@@ -16,7 +16,6 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
-import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { registerRandomSyncs } from "./random-syncs.test.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
@@ -1080,12 +1079,9 @@ test("a first run reads the profile, posts, bookmarks and likes the app loads", 
 	]);
 	assert.equal(app.scrolls, 5);
 
-	// STATE holds bounded ids and fingerprints, split by view for posts.
-	const hashes = (stream: string) => Object.fromEntries(h.records.filter((r) => r.stream === stream)
-		.map((r) => [String(r.data.id), recordFingerprint(r.data, ["sort_index"])]));
+	// STATE holds ids only, split by view for posts: the newest of each list.
 	assert.deepEqual(h.states(), {
 		posts: {
-			fingerprints: hashes("posts"),
 			head_ids: [
 				"1990000000000000105",
 				"1990000000000000104",
@@ -1111,7 +1107,6 @@ test("a first run reads the profile, posts, bookmarks and likes the app loads", 
 			},
 		},
 		bookmarks: {
-			fingerprints: hashes("bookmarks"),
 			head_ids: BOOKMARK_IDS,
 			requested_since: null,
 			requested_until: null,
@@ -1124,7 +1119,6 @@ test("a first run reads the profile, posts, bookmarks and likes the app loads", 
 			},
 		},
 		likes: {
-			fingerprints: hashes("likes"),
 			head_ids: LIKE_IDS,
 			requested_since: null,
 			requested_until: null,
@@ -2313,7 +2307,6 @@ test("a view stops at its cap and the stream stays partial with a resume anchor"
 	assert.deepEqual(h.skips(), { likes: "run_budget_deferred" });
 	assert.deepEqual(h.states(), {
 		likes: {
-			fingerprints: Object.fromEntries(h.records.map((r) => [String(r.data.id), recordFingerprint(r.data, ["sort_index"])])),
 			head_ids: LIKE_IDS.slice(0, 3),
 			requested_since: null,
 			requested_until: null,
@@ -2565,21 +2558,29 @@ test("a posts time range stops the walk at the first older post; likes and bookm
 		"2026-10-03T00:00:00.000Z",
 	);
 
-	// A later run with no range reads past the stored head: the pinned post and
-	// the older posts the range left out are collected now, and what the first run already
-	// saved is not read into the output again.
+	// A different range has its own walk. Previously sent stable ids may be
+	// sent again; the old narrower position cannot decide full coverage.
 	const wider = new FakeWebApp();
 	const h2 = harness(wider, ["posts"], { state: h.states() });
 	await collectXBrowser(h2.ctx, FAST);
-	assert.deepEqual(h2.ids("posts"), [
-		"1890000000000000090",
-		"1990000000000000102",
-		"1990000000000000204",
-	]);
+	assert.deepEqual([...h2.ids("posts")].sort(), [...POST_IDS].sort());
 	assert.deepEqual(
 		[...new Set([...h.ids("posts"), ...h2.ids("posts")])].sort(),
 		[...POST_IDS].sort(),
 	);
+});
+
+test("a selected-item request keeps the whole-list saved position", async () => {
+	const full = harness(new FakeWebApp(), ["posts"]);
+	await collectXBrowser(full.ctx, FAST);
+	const original = full.states();
+	const chosen = POST_IDS[0]!;
+	const one = harness(new FakeWebApp(), ["posts"], { state: original });
+	one.ctx.requested = new Map([["posts", { name: "posts", resources: [chosen] } as StreamScope]]);
+	one.ctx.isRecordSelected = (stream, data) => stream === "posts" && data.id === chosen;
+	await collectXBrowser(one.ctx, FAST);
+	assert.deepEqual(one.ids("posts"), [chosen]);
+	assert.deepEqual(one.states()["posts"], original["posts"]);
 });
 
 test("a pinned post newer than the range is collected when the range is removed", async () => {
@@ -3585,5 +3586,5 @@ test("posts older than a requested range are read when the range is removed", as
 				run === 0 ? { since: "2026-10-15T00:00:00Z" } : undefined,
 		},
 	);
-	assert.deepEqual(collected, [NEWEST, NEWER]);
+	assert.deepEqual([...new Set(collected)].sort(), [NEWEST, NEWER, OLD_POST].sort());
 });

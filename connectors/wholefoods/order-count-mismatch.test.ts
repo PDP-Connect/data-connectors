@@ -384,3 +384,22 @@ test("a signed-out order page still fails the run", async () => {
 		/blocked or signed out/,
 	);
 });
+
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+
+test("a legacy order proves an earlier status only by an exact full fingerprint", () => {
+	const current = {
+		id: A, order_date: "2026-12-01", order_url: stub(A, 3).orderUrl,
+		status: "Delivered", item_count: 3, total_cents: null,
+	};
+	const old = { ...current, status: "On its way", item_count: 5 };
+	const fingerprint = recordFingerprint(old);
+	assert.deepEqual(connector.legacyOrderObservation(current, fingerprint, 5), {
+		fingerprint, order_date: current.order_date, status: "On its way",
+		item_count: null, total_cents: null,
+	});
+	assert.equal(connector.legacyOrderObservation(current, fingerprint, 9), undefined,
+		"unknown legacy details must not be reconstructed from a non-matching hash");
+	assert.equal(connector.legacyOrderObservation({ ...current, order_date: "2026-12-02" }, fingerprint, 5), undefined);
+	assert.equal(validateRecord("orders", { ...current, item_count: null }).ok, true);
+});

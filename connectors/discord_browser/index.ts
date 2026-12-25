@@ -818,6 +818,12 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				outcome = await api.get(path);
 			}
 			if (outcome.kind === "stop") {
+				// The reader distinguished a local service failure from a
+				// session-wide stop. Keep this server's old position without
+				// withholding the healthy servers beside it.
+				if (outcome.endpointLocal && outcome.stop === "collection_interrupted") {
+					return { kind: "skipped", refused: false };
+				}
 				if (outcome.stop === "request_limit") {
 					const cursor = partial(repairing ? [] : [cutGap(), ...remaining]);
 					return {
@@ -1152,7 +1158,7 @@ function readMessagesState(
 }
 
 async function emitStop(
-	ctx: DiscordCollectContext,
+	ctx: Pick<DiscordCollectContext, "emit">,
 	stream: Stream,
 	stop: RunStop,
 	endpointLocal = false,
@@ -1237,7 +1243,7 @@ async function emitStop(
 
 /** Report work left for a later run that is not a failure of this one. */
 async function emitDeferred(
-	ctx: DiscordCollectContext,
+	ctx: Pick<DiscordCollectContext, "emit">,
 	deferredWork: DiscordCollectOptions["deferredWork"],
 	{
 		message,
@@ -1435,6 +1441,28 @@ export async function collectDiscordBrowser(
 		return;
 	}
 
+	await collectMessageInventory(ctx, {
+		api, options, ownerId, serverIds, serverNames,
+		captureStatus: capture.status,
+	});
+}
+
+/** The message inventory/state phase, after the signed-in owner and joined
+ * servers have been resolved. The API interface is an already established
+ * reader; this phase never establishes a session or opens any transport. */
+export async function collectMessageInventory(
+	ctx: Pick<DiscordCollectContext, "collectionMode" | "emit" | "emitRecord" | "requested" | "state">,
+	{
+		api, options, ownerId, serverIds, serverNames, captureStatus,
+	}: {
+		api: Api;
+		options: DiscordCollectOptions;
+		ownerId: string;
+		serverIds: readonly string[];
+		serverNames: ReadonlyMap<string, string | null>;
+		captureStatus?: CaptureStatus;
+	},
+): Promise<void> {
 	const fullRefresh = ctx.collectionMode === "full_refresh";
 	const stored = readMessagesState(
 		fullRefresh ? null : ctx.state[MESSAGES],
@@ -1552,7 +1580,8 @@ export async function collectDiscordBrowser(
 	).length;
 
 	if (stop) {
-		await stopRun(stop);
+		connectorDiagnostic("discord_browser", "run_stopped", { stop });
+		await emitStop(ctx, MESSAGES, stop);
 	} else if (limitReached || waiting > 0) {
 		const unattempted = queue.length - searched.length;
 		const indexingNote =
@@ -1583,8 +1612,8 @@ export async function collectDiscordBrowser(
 			: limitReached || skippedServers > 0 || waiting > 0
 				? "partial"
 				: "complete",
-		v: capture.status.version,
-		ct: capture.status.transport,
+		v: captureStatus?.version,
+		ct: captureStatus?.transport,
 		rq: api.requests(),
 		n: queue.length,
 		sc: searched.length,
