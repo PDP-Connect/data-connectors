@@ -27842,7 +27842,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.43",
+				"version": "1.0.46",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -28998,7 +28998,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",

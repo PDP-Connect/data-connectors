@@ -100,7 +100,7 @@ test("large synthetic activities.csv emits with bounded RSS", async () => {
 			retainRawStdout: false,
 			start: {
 				scope: {
-					streams: [{ name: "activities" }, ],
+					streams: [{ name: "activities" }],
 				},
 				type: "START",
 			},
