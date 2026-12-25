@@ -87,6 +87,10 @@ import {
 	type ReferenceBlobRef,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import {
+	planRead,
+	type ReadSince,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
 import { readAttributedBody } from "./attributed-body.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -987,14 +991,23 @@ if (isMainModule(import.meta.url)) {
 				(hasChatJoin ??= tableExists(db, "chat_message_join"));
 
 			if (requested.has("messages")) {
-				const messagesState = (state.messages ?? {}) as {
-					last_apple_date?: string | number;
-					last_guid?: string | null;
-					last_rowid?: string;
-					undated?: number;
-				};
-				const latest = parseAppleInteger(messagesState.last_apple_date);
-				const lastRowid = parseAppleInteger(messagesState.last_rowid);
+				const saved = state.messages as
+					| (ReadSince & {
+							last_apple_date?: string | number;
+							last_guid?: string | null;
+							last_rowid?: string;
+							undated?: number;
+					  })
+					| undefined;
+				const plan = planRead(
+					saved,
+					requested.get("messages")?.time_range?.since,
+				);
+				if (plan.readAgain) {
+					await progress(plan.readAgain, { stream: "messages" });
+				}
+				const latest = parseAppleInteger(plan.prior?.last_apple_date);
+				const lastRowid = parseAppleInteger(plan.prior?.last_rowid);
 				connectorDiagnostic("imessage", "stage_progress", {
 					phase: "index",
 					pass: "index",
@@ -1029,8 +1042,8 @@ if (isMainModule(import.meta.url)) {
 						latest !== null &&
 						lastRowid !== null &&
 						before &&
-						before.last_guid === messagesState.last_guid &&
-						before.undated === messagesState.undated;
+						before.last_guid === plan.prior?.last_guid &&
+						before.undated === plan.prior?.undated;
 					const rows = resume
 						? queryMessageRows(
 								db,
@@ -1069,6 +1082,7 @@ if (isMainModule(import.meta.url)) {
 							last_apple_date: latestApple.toString(),
 							last_rowid: newestRowid.toString(),
 							...known,
+							...plan.finished,
 						},
 					});
 				}

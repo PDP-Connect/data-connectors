@@ -194,6 +194,7 @@ function runImessage(
 	streams: string[],
 	env: Record<string, string> = {},
 	state: Record<string, unknown> = {},
+	since?: string,
 ) {
 	return runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -206,7 +207,12 @@ function runImessage(
 			...env,
 		},
 		start: {
-			scope: { streams: streams.map((name) => ({ name })) },
+			scope: {
+				streams: streams.map((name) => ({
+					name,
+					...(since ? { time_range: { since } } : {}),
+				})),
+			},
 			state,
 			type: "START",
 		},
@@ -345,7 +351,13 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: t0 - 1, last_rowid: "0" } },
+			{
+				messages: {
+					last_apple_date: t0 - 1,
+					last_rowid: "0",
+					read_since: null,
+				},
+			},
 		);
 		const firstMsgs = records(first.messages, "messages");
 		assert.equal(firstMsgs.length, 2);
@@ -358,13 +370,14 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			last_rowid: "2",
 			last_guid: "MSG-2",
 			undated: 0,
+			read_since: null,
 		});
 
 		const second = await runImessage(
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: t0, last_rowid: "1" } },
+			{ messages: { last_apple_date: t0, last_rowid: "1", read_since: null } },
 		);
 		const secondMsgs = records(second.messages, "messages");
 		// The message at the saved instant is replayed under its stable id so a
@@ -373,6 +386,89 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			secondMsgs.map((r) => r.id),
 			["MSG-1", "MSG-2"],
 		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("after an earlier or removed start date, iMessage reads the older messages once", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-start-date-"));
+	const dbPath = join(dir, "chat.db");
+	const message = (rowid: number, date: string | null) => ({
+		chatId: 1,
+		dateAppleSec: date === null ? 0 : appleSecFromUnixMs(Date.parse(date)),
+		guid: `MSG-${rowid}`,
+		handleRowid: 10,
+		isFromMe: false,
+		rowid,
+		text: "synthetic",
+	});
+	const build = (path: string, dates: Array<string | null>) =>
+		buildChatDbFixture(path, {
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: dates.map((date, index) => message(index + 1, date)),
+		});
+	async function sync(
+		path: string,
+		state: Record<string, unknown>,
+		since?: string,
+	) {
+		const { messages } = await runImessage(
+			path,
+			["messages"],
+			{},
+			state,
+			since,
+		);
+		const saved = states(messages).find((row) => row.stream === "messages");
+		return {
+			ids: records(messages, "messages").map((row) => row.id),
+			said: messages.flatMap((row) =>
+				row.type === "PROGRESS" && row.message.startsWith("Reading everything")
+					? [row.message]
+					: [],
+			),
+			state: saved ? { messages: saved.cursor } : state,
+		};
+	}
+	const dates = ["2024-01-05T13:00:00Z", "2024-06-05T13:00:00Z"];
+	try {
+		build(dbPath, dates);
+		const first = await sync(dbPath, {}, "2024-06-01T00:00:00Z");
+		assert.deepEqual([first.ids, first.said], [["MSG-2"], []]);
+		const second = await sync(dbPath, first.state);
+		assert.deepEqual(second.ids, ["MSG-1", "MSG-2"]);
+		assert.deepEqual(second.said, [
+			"Reading everything again once, because the start date is now earlier",
+		]);
+		const third = await sync(dbPath, second.state);
+		assert.deepEqual([third.ids, third.said], [["MSG-2"], []]);
+
+		// A position of an older version does not say which start date it had. A
+		// message without a usable date does not make the read repeat.
+		const undated = join(dir, "undated.db");
+		build(undated, [...dates, null]);
+		const position = {
+			last_apple_date: String(
+				appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00Z")),
+			),
+			last_rowid: "2",
+		};
+		const upgraded = await sync(undated, { messages: position });
+		assert.deepEqual(upgraded.ids, ["MSG-1", "MSG-2"]);
+		assert.equal(upgraded.said.length, 1);
+		assert.deepEqual(upgraded.state, {
+			messages: {
+				...position,
+				last_rowid: "3",
+				last_guid: "MSG-3",
+				undated: 1,
+				read_since: null,
+			},
+		});
+		const after = await sync(undated, upgraded.state);
+		assert.deepEqual([after.ids, after.said], [["MSG-2"], []]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -1795,7 +1891,7 @@ test("iMessage emits messages without the optional chat join table", async () =>
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: 0 } },
+			{ messages: { last_apple_date: 0, read_since: null } },
 		);
 		assert.deepEqual(
 			records(result.messages, "messages").map((row) => [row.id, row.chat_id]),
@@ -1842,6 +1938,7 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 				messages: {
 					last_apple_date: ADJACENT_APPLE_NANOS[0].toString(),
 					last_rowid: "4",
+					read_since: null,
 				},
 			},
 		);
@@ -1854,6 +1951,7 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 			last_rowid: "4",
 			last_guid: "message-3",
 			undated: 1,
+			read_since: null,
 		});
 	} finally {
 		await rm(dir, { force: true, recursive: true });
@@ -1882,7 +1980,7 @@ test("an undated message in two chats is counted once", async () => {
 			dbPath,
 			["messages"],
 			{},
-			{ messages: { last_apple_date: saved } },
+			{ messages: { last_apple_date: saved, read_since: null } },
 		);
 		assert.deepEqual(records(result.messages, "messages"), []);
 		assert.deepEqual(messageNotices(result.messages), [
@@ -2027,6 +2125,7 @@ test("messages that arrive late or change later are collected; old known ones ar
 		last_guid: "newest",
 		last_rowid: "3",
 		undated: 0,
+		read_since: null,
 	});
 	const second = await syncMessages(
 		[
@@ -2047,6 +2146,7 @@ test("messages that arrive late or change later are collected; old known ones ar
 		last_guid: "late",
 		last_rowid: "4",
 		undated: 0,
+		read_since: null,
 	});
 });
 
@@ -2097,8 +2197,8 @@ test("a message dated in the future does not hide later edits", async () => {
 test("a position of an earlier version, or of a larger database, reads everything once", async () => {
 	const messages = [message(1, "old", 40), message(2, "newest", 0)];
 	for (const position of [
-		{ last_apple_date: String(NOON) },
-		{ last_apple_date: String(NOON), last_rowid: "900" },
+		{ last_apple_date: String(NOON), read_since: null },
+		{ last_apple_date: String(NOON), last_rowid: "900", read_since: null },
 	]) {
 		const run = await syncMessages(messages, position);
 		assert.deepEqual(run.texts, { old: "old", newest: "newest" });
