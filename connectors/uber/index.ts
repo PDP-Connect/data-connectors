@@ -12,9 +12,11 @@
  *     driver, distance, duration, fare_total). The Activities list feed
  *     carries only a trip UUID — see parsers.ts's module doc. `trips` does
  *     its own hydration, so it is self-mapped, and it emits its own
- *     DETAIL_COVERAGE. Each run starts at the top, or resumes an unfinished
- *     walk from Uber's own page token. The token is cleared at the end of
- *     the walk so the next sync picks up new trips and changes to old ones.
+ *     DETAIL_COVERAGE. Uber lists the personal and the business profile's
+ *     trips separately, so each run walks both lists. It starts at the top,
+ *     or resumes an unfinished walk from the saved profile and Uber's own
+ *     page token. The position is cleared at the end of both lists so the
+ *     next sync picks up new trips and changes to old ones.
  *   - receipts: 1:1 per-trip detail (`fare_breakdown`, `currency`, receipt
  *     totals), fetched from GetReceipt only, in the same per-trip loop.
  *     A receipts-only sync saves its continuation under receipts, so a
@@ -78,6 +80,7 @@ import {
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
+	activityCostNothing,
 	activityTripId,
 	parseFareBreakdown,
 	receiptRecord,
@@ -340,8 +343,11 @@ function stopsDetailStream(error: unknown): boolean {
 	);
 }
 
+/** The two profiles a person pays for. Uber lists the trips of one at a time. */
+type UberProfile = "BUSINESS" | "PERSONAL";
+
 /**
- * Fetch the Activities GraphQL feed page by page via the real
+ * Fetch one profile's Activities GraphQL feed page by page via the real
  * `nextPageToken` cursor (live-verified 2026-09-22). Dedupes by trip id
  * across pages defensively; Uber's own feed has not been observed to repeat
  * an id across pages, but a same-run dedupe costs nothing and guards
@@ -357,6 +363,9 @@ export async function fetchAllActivities(
 			hasMorePages: boolean,
 		) => Promise<"continue" | "budget" | "stop">;
 		budget?: RunBudget;
+		/** Head-page trip ids already hydrated by an earlier sync in this cycle. */
+		skipHeadIds?: ReadonlySet<string>;
+		profile?: UberProfile;
 	} = {},
 ): Promise<{
 	activities: UberActivity[];
@@ -364,8 +373,16 @@ export async function fetchAllActivities(
 	incomplete: boolean;
 	identityless?: number;
 	resumeToken?: string;
+	/** Trip ids on the first (newest) page read this run. */
+	headIds: string[];
 }> {
-	const { startToken, visitPage, budget } = options;
+	const {
+		startToken,
+		visitPage,
+		budget,
+		skipHeadIds,
+		profile = "PERSONAL",
+	} = options;
 	const seenContinuations = new Set(startToken ? [startToken] : []);
 	let resumeToken: string | undefined;
 	let truncated = false;
@@ -374,11 +391,21 @@ export async function fetchAllActivities(
 	const seenIds = new Set<string>();
 	let rawItemsSeen = 0;
 	let identityless = 0;
-	let nextPageToken = startToken;
+	// Fresh trips first: with a saved backlog position, reserve one bounded
+	// head read (the newest page, no token) before continuing the backlog,
+	// so new trips never wait behind older receipt work. The head page's
+	// own continuation is kept only as the restart point if the saved
+	// backlog token turns out to be dead.
+	let headPending = startToken !== undefined;
+	let headNextToken: string | undefined;
+	let firstPage = true;
+	let headIds: string[] = [];
+	let nextPageToken = headPending ? undefined : startToken;
 	let savedTokenRestarted = false;
 	const stopForBudget = (): false => {
 		truncated = true;
-		resumeToken = nextPageToken;
+		// A budget stop during the head read must not lose the backlog.
+		resumeToken = headPending ? startToken : nextPageToken;
 		return false;
 	};
 	const fetchPage = async (): Promise<boolean> => {
@@ -390,7 +417,7 @@ export async function fetchAllActivities(
 				includeUpcoming: false,
 				limit: ACTIVITIES_PAGE_SIZE,
 				orderTypes: ["RIDES", "TRAVEL"],
-				profileType: "PERSONAL",
+				profileType: profile,
 				...(nextPageToken ? { nextPageToken } : {}),
 			});
 		} catch (error) {
@@ -416,8 +443,12 @@ export async function fetchAllActivities(
 			!savedTokenRestarted
 		) {
 			savedTokenRestarted = true;
-			nextPageToken = undefined;
+			// The head page was already read this run; continue from its
+			// verified continuation rather than re-reading it.
+			nextPageToken = headNextToken;
+			if (!nextPageToken) return false;
 			seenContinuations.clear();
+			seenContinuations.add(nextPageToken);
 			return true;
 		}
 		if (
@@ -496,6 +527,7 @@ export async function fetchAllActivities(
 		incomplete ||= hasErrors;
 		const page = past.activities ?? [];
 		const pageStart = all.length;
+		const pageIds: string[] = [];
 		for (const activity of page) {
 			rawItemsSeen += 1;
 			const id = activityTripId(activity);
@@ -505,12 +537,38 @@ export async function fetchAllActivities(
 			} else if (!seenIds.has(id)) {
 				seenIds.add(id);
 				all.push(activity);
+				pageIds.push(id);
 			}
 		}
-		const outcome = await visitPage?.(all.slice(pageStart), token != null);
+		if (firstPage) {
+			firstPage = false;
+			headIds = pageIds;
+		}
+		// Head trips hydrated by an earlier sync in this cycle are not
+		// hydrated again; that is what lets the backlog make progress even
+		// when a full head page would consume the whole run budget. They
+		// stay in seenIds, so a boundary shift cannot duplicate them.
+		const toVisit =
+			headPending && skipHeadIds
+				? all.slice(pageStart).filter((activity) => {
+						const id = activityTripId(activity);
+						return !id || !skipHeadIds.has(id);
+					})
+				: all.slice(pageStart);
+		const outcome = await visitPage?.(toVisit, token != null);
 		// Replay this page if its details were only partly hydrated.
 		if (outcome === "budget") return stopForBudget();
 		if (outcome === "stop") return false;
+		if (headPending) {
+			headPending = false;
+			// The whole list fit in the head page; the backlog is a subset.
+			if (token == null) return false;
+			headNextToken = token;
+			seenContinuations.add(token);
+			nextPageToken = startToken;
+			await delay(PAGE_DELAY_MS);
+			return true;
+		}
 		if (token == null) {
 			return false;
 		}
@@ -538,6 +596,7 @@ export async function fetchAllActivities(
 		activities: all,
 		truncated,
 		incomplete,
+		headIds,
 		...(resumeToken ? { resumeToken } : {}),
 		...(identityless > 0 ? { identityless } : {}),
 	};
@@ -602,12 +661,24 @@ export async function collectAllStreams(
 		typeof state === "object" && state !== null
 			? (state as Record<string, unknown>)
 			: undefined;
+	const resumes =
+		ctx.collectionMode !== "full_refresh" && cursor?.streams === streams;
 	const startToken =
-		ctx.collectionMode !== "full_refresh" &&
-		cursor?.streams === streams &&
-		typeof cursor.next_page_token === "string"
+		resumes && typeof cursor.next_page_token === "string"
 			? cursor.next_page_token
 			: undefined;
+	// A sync starts with the profile the last one stopped in, so that a time
+	// limit cannot keep it in the same profile every time.
+	const startProfile: UberProfile =
+		resumes && cursor.profile === "BUSINESS" ? "BUSINESS" : "PERSONAL";
+	const skipHeadIds = new Set<string>(
+		startToken && Array.isArray(cursor?.fresh_ids)
+			? cursor.fresh_ids.filter((id): id is string => typeof id === "string")
+			: [],
+	);
+	// Trip ids fully hydrated for every requested stream this run.
+	const completedIds = new Set<string>();
+	const visitedIds = new Set<string>();
 	const tripsRequired: string[] = [];
 	const tripsHydrated: string[] = [];
 	let tripsGap = false;
@@ -617,20 +688,33 @@ export async function collectAllStreams(
 	let saved = false;
 	let sessionExpired = false;
 	let failedReceipts = 0;
+	// Answered, but not readable. These do not hold the saved position: a new
+	// Uber layout would otherwise keep every sync on the same page. A walk that
+	// reached the end starts again at the newest trip and asks for them again.
+	let unreadableReceipts = 0;
 	let tripsUnattemptedForBudget = 0;
 	const hydratePage = async (
 		activities: UberActivity[],
 		hasMorePages: boolean,
 	): Promise<"continue" | "budget" | "stop"> => {
-		const tripIds = activities
-			.map(activityTripId)
-			.filter((id): id is string => Boolean(id));
+		const tripIds: string[] = [];
+		const freeIds = new Set<string>();
+		for (const activity of activities) {
+			const id = activityTripId(activity);
+			// A trip listed under both profiles is read once.
+			if (!id || visitedIds.has(id)) continue;
+			visitedIds.add(id);
+			tripIds.push(id);
+			if (activityCostNothing(activity)) freeIds.add(id);
+		}
 		if (wantTrips) tripsRequired.push(...tripIds);
 		for (const [index, tripId] of tripIds.entries()) {
 			if (budget.shouldStop()) {
 				if (wantTrips) tripsUnattemptedForBudget = tripIds.length - index;
 				return "budget";
 			}
+			let tripDone = !wantTrips;
+			let receiptDone = !wantReceipts;
 			let getTrip: UberGetTripResult | undefined;
 			if (wantTrips && !tripsPaused) {
 				try {
@@ -658,12 +742,13 @@ export async function collectAllStreams(
 				if (record) {
 					await emitRecord("trips", record);
 					tripsHydrated.push(tripId);
+					tripDone = true;
 					saved = true;
 				}
 			}
 
 			if (wantReceipts && !receiptsPaused) {
-				let fareBreakdown: ReturnType<typeof parseFareBreakdown> = [];
+				let fareBreakdown: ReturnType<typeof parseFareBreakdown> | undefined;
 				try {
 					fareBreakdown = await retryTripDetail(
 						() => fetchFareBreakdown(fetchPath, tripId),
@@ -685,12 +770,16 @@ export async function collectAllStreams(
 					receiptsGap ||= receiptsPaused;
 					if (!receiptsPaused) failedReceipts += 1;
 				}
-				const receipt = receiptRecord(tripId, fareBreakdown);
+				const receipt = fareBreakdown && receiptRecord(tripId, fareBreakdown);
+				// Uber answered, but with an error or without a fare we can read.
+				if (receipt === null && !freeIds.has(tripId)) unreadableReceipts += 1;
 				if (receipt) {
 					await emitRecord("receipts", receipt);
+					receiptDone = true;
 					saved = true;
 				}
 			}
+			if (tripDone && receiptDone) completedIds.add(tripId);
 
 			const isLast = index === tripIds.length - 1;
 			if (!(wantTrips && !tripsPaused) && !(wantReceipts && !receiptsPaused))
@@ -701,25 +790,64 @@ export async function collectAllStreams(
 		}
 		return sessionExpired ? "stop" : "continue";
 	};
-	const {
-		incomplete,
-		identityless = 0,
-		resumeToken,
-		truncated,
-	} = await fetchAllActivities(fetchPath, delay, {
-		...(startToken ? { startToken } : {}),
-		visitPage: hydratePage,
-		budget,
-	});
+	let incomplete = false;
+	let identityless = 0;
+	let businessUnread = false;
+	let stoppedAt:
+		| { headIds: string[]; profile: UberProfile; token?: string }
+		| undefined;
+	const profiles: UberProfile[] =
+		startProfile === "BUSINESS"
+			? ["BUSINESS", "PERSONAL"]
+			: ["PERSONAL", "BUSINESS"];
+	for (const profile of profiles) {
+		let walk: Awaited<ReturnType<typeof fetchAllActivities>>;
+		try {
+			walk = await fetchAllActivities(fetchPath, delay, {
+				...(startToken && profile === startProfile
+					? { startToken, skipHeadIds }
+					: {}),
+				visitPage: hydratePage,
+				budget,
+				profile,
+			});
+		} catch (error) {
+			// What Uber answers for an account without a business profile is not
+			// known, so its refusal must not cost the personal trips.
+			if (
+				profile === "PERSONAL" ||
+				!(
+					error instanceof Error &&
+					error.message.includes("[endpoint Activities]")
+				)
+			) {
+				throw error;
+			}
+			businessUnread = true;
+			continue;
+		}
+		identityless += walk.identityless ?? 0;
+		if (profile === "BUSINESS") businessUnread = walk.incomplete;
+		else incomplete = walk.incomplete;
+		if (walk.truncated) {
+			stoppedAt = {
+				headIds: walk.headIds,
+				profile,
+				...(walk.resumeToken ? { token: walk.resumeToken } : {}),
+			};
+		}
+		if (walk.truncated || sessionExpired) break;
+	}
+	const truncated = stoppedAt !== undefined;
 
-	if (failedReceipts > 0) {
+	if (failedReceipts + unreadableReceipts > 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "receipts",
 			reason: "receipt_hydration_failed",
 			message: "Some Uber receipts could not be read. Run again to retry them.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			diagnostics: { failed_count: failedReceipts },
+			diagnostics: { failed_count: failedReceipts + unreadableReceipts },
 		});
 	}
 
@@ -740,6 +868,16 @@ export async function collectAllStreams(
 				...(identityless > 0
 					? { diagnostics: { identityless_rows: identityless } }
 					: {}),
+			});
+		}
+		if (businessUnread) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream,
+				reason: "business_trips_unread",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message:
+					"Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
 			});
 		}
 		if (stream === "trips" ? tripsGap : receiptsGap) {
@@ -784,19 +922,44 @@ export async function collectAllStreams(
 		if (wantReceipts) await emitBudgetSkip("receipts");
 	}
 	// A budget stop has a verified boundary. Failed reads retry from the
-	// incoming position. An exhausted walk clears any previous position.
+	// incoming position. Reaching the end of both lists clears the position.
+	// fresh_ids carries only head trips proven hydrated (this run or an
+	// earlier one in the cycle); a gap anywhere above suppresses STATE
+	// entirely, so the incoming position and its fresh_ids are retried.
+	const hadPosition = Boolean(cursor?.next_page_token || cursor?.profile);
+	const moved = stoppedAt
+		? stoppedAt.token !== undefined || stoppedAt.profile !== startProfile
+		: hadPosition && !(businessUnread && startProfile === "BUSINESS");
 	if (
+		moved &&
 		!incomplete &&
 		!tripsGap &&
 		!receiptsGap &&
 		failedReceipts === 0 &&
-		tripsHydrated.length === tripsRequired.length - tripsUnattemptedForBudget &&
-		(resumeToken || (!truncated && cursor?.next_page_token))
+		tripsHydrated.length === tripsRequired.length - tripsUnattemptedForBudget
 	) {
 		await emit({
 			type: "STATE",
 			stream: checkpointStream,
-			cursor: resumeToken ? { next_page_token: resumeToken, streams } : {},
+			cursor:
+				stoppedAt && (stoppedAt.token || stoppedAt.profile === "BUSINESS")
+					? {
+							...(stoppedAt.profile === "BUSINESS"
+								? { profile: stoppedAt.profile }
+								: {}),
+							...(stoppedAt.token
+								? {
+										next_page_token: stoppedAt.token,
+										fresh_ids: stoppedAt.headIds.length
+											? stoppedAt.headIds.filter(
+													(id) => completedIds.has(id) || skipHeadIds.has(id),
+												)
+											: [...skipHeadIds],
+									}
+								: {}),
+							streams,
+						}
+					: {},
 		});
 	}
 }

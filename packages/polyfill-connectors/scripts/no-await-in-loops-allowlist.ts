@@ -4515,18 +4515,33 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/shopify/order-history-api.test.ts",
-			line: 622,
+			line: 645,
 			column: 17,
 			category: "test_assertion_sequencing",
 			note: "Run each navigation-change phase (during fetch, between pages, cached empty) in turn against a fresh reader before asserting it is rejected.",
 		},
 		{
 			path: "connectors/shopify/order-history-api.test.ts",
-			line: 665,
+			line: 688,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Read the cache on each attempt in turn to assert it never refetches or rebinds.",
 		},
+		{
+			path: "connectors/shopify/order-history-api.test.ts",
+			line: 867,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each case reads its own scripted pair of lists before asserting whether the account is empty.",
+		},
+		{
+			path: "connectors/shopify/order-history-api.test.ts",
+			line: 893,
+			column: 17,
+			category: "test_assertion_sequencing",
+			note: "Each case reads its own scripted pair of lists before asserting the stated total.",
+		},
+
 		{
 			path: "connectors/shopify/index.test.ts",
 			line: 1078,
@@ -4620,21 +4635,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/shopify/order-history-api.ts",
-			line: 112,
+			line: 117,
 			column: 21,
 			category: "bounded_retry_polling",
 			note: "fetchOrderHistoryPageInPage(): the GET form is tried only after the POST form gave no usable reply.",
 		},
 		{
 			path: "connectors/shopify/order-history-api.ts",
-			line: 390,
+			line: 423,
 			column: 11,
 			category: "dependent_pagination",
 			note: "read(): walk order-history pages in cursor order, checking before and after each request that the page still belongs to the bound navigation.",
 		},
 		{
 			path: "connectors/shopify/shop-com.test.ts",
-			line: 183,
+			line: 188,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "sign-in labels: each label replaces the shared test page content before it is classified.",
@@ -5152,25 +5167,33 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/uber/index.ts",
-			line: 318,
+			line: 321,
 			column: 11,
 			category: "provider_pacing_backpressure",
 			note: "retryTripDetail(): each rate-limited GetTrip or GetReceipt attempt waits for the previous result and a growing delay.",
 		},
 		{
 			path: "connectors/uber/index.ts",
-			line: 530,
+			line: 588,
 			column: 13,
 			category: "dependent_pagination",
 			note: "The Activities response supplies the token for the next request.",
 		},
 		{
 			path: "connectors/uber/index.ts",
-			line: 637,
+			line: 721,
 			column: 16,
 			category: "provider_pacing_backpressure",
 			note: "collectAllStreams(): trip and receipt detail requests share one politely paced loop, and records are emitted in trip order.",
 		},
+		{
+			path: "connectors/uber/index.ts",
+			line: 806,
+			column: 11,
+			category: "provider_pacing_backpressure",
+			note: "collectAllStreams(): the business list is read after the personal one, on one page and within one time limit.",
+		},
+
 		{
 			path: "connectors/usaa/credit-card-billing-stats.test.ts",
 			line: 256,
@@ -7350,11 +7373,19 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/uber/integration.test.ts",
-			line: 1402,
+			line: 1441,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each non-restart status (401, 403, 429) is driven through its own run before asserting the saved token is not retried.",
 		},
+		{
+			path: "connectors/uber/integration.test.ts",
+			line: 1727,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each time-limited sync starts from the position the previous one saved.",
+		},
+
 		{
 			path: "connectors/anthropic/index.ts",
 			line: 1485,

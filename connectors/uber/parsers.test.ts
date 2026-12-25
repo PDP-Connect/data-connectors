@@ -50,10 +50,61 @@ test("tripRecord preserves the sign of a padded refund fare", () => {
 });
 
 test("parseCurrencyCode: resolves a known currency symbol", () => {
-	assert.equal(parseCurrencyCode("$18.42"), "USD");
 	assert.equal(parseCurrencyCode("€40.95"), "EUR");
 	assert.equal(parseCurrencyCode("CHF21.31"), "CHF");
 });
+
+// Shown text -> [minor units, currency].
+for (const [shown, cents, currency] of [
+	// A bare "$" stays US dollars while the number is written that way.
+	["$18.42", 1842, "USD"],
+	["$1,234.50", 123_450, "USD"],
+	["$12", 1200, "USD"],
+	["-$5", -500, "USD"],
+	["$18.42 (USD)", 1842, "USD"],
+	["$1.234,50", 123_450, null],
+	["18.42 $", 1842, null],
+	["$3.500", null, null],
+	["US$18.42", 1842, "USD"],
+	["CA$18.42", 1842, "CAD"],
+	["18.42 CAD", 1842, "CAD"],
+	["40,95 €", 4095, "EUR"],
+	["R$ 21,50", 2150, "BRL"],
+	["1.234,50 €", 123_450, "EUR"],
+	["1\u202f234,50 €", 123_450, "EUR"],
+	["CHF1’234.50", 123_450, "CHF"],
+	["¥1,500", 1500, "JPY"],
+	["₩12,000", 12_000, "KRW"],
+	["CN¥12.50", 1250, "CNY"],
+	["E£50.00", 5000, null],
+	// Whole dinars are shown, although the standard gives three decimals.
+	["IQD 5,000", 5_000_000, "IQD"],
+	["HUF 3.450", 345_000, "HUF"],
+	["PKR 550.50", 55_050, "PKR"],
+	["COP 12500.50", 1_250_050, "COP"],
+	["KWD 1.250", 1250, "KWD"],
+	["JOD 3.50", 3500, "JOD"],
+	["₹250", 25_000, "INR"],
+	["NT$150", 15_000, "TWD"],
+	// No decimals shown and no known currency: the minor unit is unknown.
+	["₪250", null, null],
+	["€1,234", 123_400, "EUR"],
+	["-€6.44", -644, "EUR"],
+	["€-6.44", -644, "EUR"],
+	["−6,44 €", -644, "EUR"],
+	["(€6.44)", -644, "EUR"],
+	["6,44- €", -644, "EUR"],
+	["6,44 €-", -644, "EUR"],
+	["–6,44 €", -644, "EUR"],
+	["6.44- CHF", -644, "CHF"],
+	["$–6.44", -644, "USD"],
+	["€1.23.4", null, "EUR"],
+] as const) {
+	test(`the shown amount ${JSON.stringify(shown)} is ${String(cents)} ${String(currency)}`, () => {
+		assert.equal(parseCurrencyCents(shown), cents);
+		assert.equal(parseCurrencyCode(shown), currency);
+	});
+}
 
 test("parseCurrencyCode: returns null for an unrecognized or missing symbol", () => {
 	assert.equal(parseCurrencyCode("18.42"), null);
@@ -136,7 +187,7 @@ test("receiptRecord preserves a fare label when its amount is unavailable", () =
 	]);
 	assert.equal(record?.fare_total_cents, 1100);
 	assert.deepEqual(record?.fare_breakdown, [
-		{ label: "Example fee", amount_cents: null },
+		{ label: "Example fee", amount_cents: null, currency: null },
 	]);
 });
 
@@ -245,7 +296,7 @@ test("tripRecord: builds a full trips record from GetTrip's trip + receipt", () 
 	assert.equal(record.is_surge, false);
 	// Detail-only fields that belong to receipts must never appear here (D3).
 	assert.ok(!("fare_breakdown" in record));
-	assert.ok(!("currency" in record));
+	assert.equal(record.currency, "EUR");
 });
 
 test("tripRecord: falls back to vehicleDisplayName when receipt carries no vehicleType", () => {
@@ -365,6 +416,28 @@ test("parseFareBreakdown: does not combine labels and amounts with different ite
 	assert.deepEqual(parseFareBreakdown(html), []);
 });
 
+test("parseFareBreakdown: reads the text a browser shows, not its HTML codes", () => {
+	const html = ["1&nbsp;234,50 €", "CHF1&#39;234.50", "&euro;40.95"]
+		.map(
+			(amount, index) =>
+				`<span data-testid="fare_line_item_label_line_${index}">Taxes &amp; fees</span>` +
+				`<span data-testid="fare_line_item_amount_line_${index}">${amount}</span>`,
+		)
+		.join("");
+	assert.deepEqual(
+		parseFareBreakdown(html).map(({ amountRaw, label }) => [
+			label,
+			parseCurrencyCents(amountRaw),
+			parseCurrencyCode(amountRaw),
+		]),
+		[
+			["Taxes & fees", 123_450, "EUR"],
+			["Taxes & fees", 123_450, "CHF"],
+			["Taxes & fees", 4095, "EUR"],
+		],
+	);
+});
+
 test("receiptRecord: builds a full detail record from fare_breakdown lines", () => {
 	const fareBreakdown = [
 		{ amountRaw: "€40.95", label: "Trip fare", slug: "trip_fare" },
@@ -392,25 +465,47 @@ test("receiptRecord: builds a full detail record from fare_breakdown lines", () 
 	assert.equal(record.currency, "USD");
 	// fare_total's own line is excluded from the itemized breakdown (it IS the total).
 	assert.deepEqual(record.fare_breakdown, [
-		{ label: "Trip fare", amount_cents: 4095 },
-		{ label: "Booking Fee", amount_cents: 200 },
-		{ label: "Tip", amount_cents: 430 },
-		{ label: "Promotion", amount_cents: -644 },
-		{ label: "Currency conversion fee", amount_cents: 64 },
+		{ label: "Trip fare", amount_cents: 4095, currency: "EUR" },
+		{ label: "Booking Fee", amount_cents: 200, currency: "EUR" },
+		{ label: "Tip", amount_cents: 430, currency: "EUR" },
+		{ label: "Promotion", amount_cents: -644, currency: "EUR" },
+		{ label: "Currency conversion fee", amount_cents: 64, currency: "USD" },
 	]);
 });
 
-test("receiptRecord: falls back to null fare_total when no fare_total line exists", () => {
-	const record = receiptRecord("trip-2", [
-		{ amountRaw: "$2.00", label: "Booking Fee", slug: "booking_fee" },
-	]);
+const fareLines = (...amounts: string[]) =>
+	amounts.map((amountRaw, i) => ({
+		amountRaw,
+		label: `Line ${i}`,
+		slug: `line_${i}`,
+	}));
+
+test("a receipt without a total line has the sum of its lines", () => {
+	const record = receiptRecord("trip-2", fareLines("CHF21.31", "CHF2.00"));
 	assert.ok(record);
 	assert.equal(record.fare_total, null);
-	assert.equal(record.fare_total_cents, null);
-	assert.equal(record.currency, null);
-	assert.deepEqual(record.fare_breakdown, [
-		{ label: "Booking Fee", amount_cents: 200 },
-	]);
+	assert.equal(record.fare_total_cents, 2331);
+	assert.equal(record.currency, "CHF");
+});
+
+for (const [why, amounts] of [
+	["two currencies", ["€40.95", "$0.64"]],
+	["no known currency", ["E£40.95", "E£2.00"]],
+	["a line without an amount", ["€40.95", "€"]],
+] as const) {
+	test(`a receipt without a total line and with ${why} is unread`, () => {
+		assert.equal(receiptRecord("trip-2", fareLines(...amounts)), null);
+	});
+}
+
+test("tripRecord: the fare has its currency", () => {
+	for (const [fare, currency] of [
+		["CHF 23.31", "CHF"],
+		["€41.36", "EUR"],
+		["E£50.00", null],
+	] as const) {
+		assert.equal(tripRecord("trip-1", { fare }, undefined)?.currency, currency);
+	}
 });
 
 test("receiptRecord: returns null with no fare-breakdown evidence at all", () => {

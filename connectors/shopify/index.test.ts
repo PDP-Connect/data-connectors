@@ -1737,7 +1737,7 @@ test("a terminal API cache from readiness cannot rebind to the next navigation",
 		scroll: async () => undefined,
 	});
 	assert.equal(result.complete, false);
-	assert.equal(fetches, 1);
+	assert.equal(fetches, 2, "one request for each of Shop's two lists, none after the navigation");
 	const fallback = await walkOrdersCache({
 		initialCache, initialPageIdentity: identity(),
 		readCache: async () => structuredClone(initialCache),

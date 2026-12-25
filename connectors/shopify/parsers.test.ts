@@ -857,3 +857,23 @@ test("Shop DOM cards without their own order link are counted once and never emi
 	});
 	assert.deepEqual(parseDomOrderCards(html), []);
 });
+
+test("a total is kept in its own currency's minor unit", () => {
+	for (const [amount, currencyCode, minor] of [
+		["1500", "JPY", 1500],
+		["1500.0", "JPY", 1500],
+		["12.345", "KWD", 12_345],
+		["49.99", "USD", 4999],
+		["550.50", "PKR", 55_050],
+		["3450", "HUF", 345_000],
+	] as const) {
+		const cache = synthCache();
+		(cache["Order:1"] as Record<string, unknown>).effectiveTotalPrice = {
+			amount,
+			currencyCode,
+		};
+		const order = extractOrders(cache).find((found) => found.id.endsWith("/1"));
+		assert.equal(order?.totalCents, minor, `${amount} ${currencyCode}`);
+		assert.equal(order?.currency, currencyCode);
+	}
+});

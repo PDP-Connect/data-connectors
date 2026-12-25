@@ -810,6 +810,36 @@ test("real QFX: a transaction that states its own currency is labelled with it, 
 	);
 });
 
+// Input -> the balance and the transaction in the smallest unit of the currency.
+for (const [currency, shown, units] of [
+	["USD", "-50.00", -5000],
+	["JPY", "-5000", -5000],
+	["KWD", "-1.250", -1250],
+	["HUF", "-3450.00", -345_000],
+] as const) {
+	test(`real QFX: ${currency} ${shown} is ${units} in a transaction and in both balances`, async () => {
+		const stated = qfxRowWith(
+			"stated",
+			`<CURRENCY><CURRATE>1.0</CURRATE><CURSYM>${currency}</CURSYM></CURRENCY>`,
+		).replace("-50.00", shown);
+		const balance = `<BALAMT>${shown}</BALAMT><DTASOF>20260422120000</DTASOF>`;
+		const { emitted } = await runQfxFixture(stated, {
+			body: `<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>${currency}</CURDEF><BANKTRANLIST>${stated}</BANKTRANLIST><LEDGERBAL>${balance}</LEDGERBAL><AVAILBAL>${balance}</AVAILBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`,
+			wantsBalances: true,
+		});
+		assert.deepEqual(
+			emitted
+				.filter((m) => m.stream === "transactions" || m.stream === "balances")
+				.flatMap((m) =>
+					m.stream === "balances"
+						? [m.data.ledger_balance_cents, m.data.available_balance_cents]
+						: [m.data.amount],
+				),
+			[units, units, units],
+		);
+	});
+}
+
 test("real QFX: a transaction with an unreadable stated currency is a partial parse, not a statement-default amount", async () => {
 	const { deps, outcome, records, messages } = await runQfxFixture(
 		VALID_QFX_ROW +
