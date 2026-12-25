@@ -1962,8 +1962,17 @@ for (const [where, inPrimary] of [
 				{ detailPacing: NO_DETAIL_WAITS },
 			);
 			const next = { ...state };
+			// The server does not save the position of a stream that reported a
+			// SKIP_RESULT without a continuation.
+			const withheld = new Set(
+				protocolMessages.flatMap((m) =>
+					m.type === "SKIP_RESULT" && !m.continuation ? [m.stream] : [],
+				),
+			);
 			for (const m of protocolMessages) {
-				if (m.type === "STATE") next[m.stream] = m.cursor;
+				if (m.type === "STATE" && !withheld.has(m.stream)) {
+					next[m.stream] = m.cursor;
+				}
 			}
 			return {
 				messages: emitted

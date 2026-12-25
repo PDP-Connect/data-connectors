@@ -9,7 +9,7 @@
 	},
 	"connector_key": "chatgpt",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-	"version": "0.3.42",
+	"version": "0.3.43",
 	"protocol_capabilities": ["BLOB"],
 	"display_name": "ChatGPT",
 	"brand": {
@@ -1594,6 +1594,7 @@
 	"reason_display_messages": {
 		"branch_tip_missing": "A conversation points at a message we couldn't find, so part of it is missing",
 		"branch_truncated": "A conversation is missing earlier messages from its current thread",
+		"conversation_list_deferred": "There are more ChatGPT conversations than one sync lists; the next sync goes on with them",
 		"conversation_list_unstable": "ChatGPT's conversation list changed between checks, so try again",
 		"empty_detail": "We opened this conversation but found no messages to import",
 		"http_error": "We hit a network problem talking to the service",

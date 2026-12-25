@@ -61,6 +61,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { CaptureSession } from "../../packages/polyfill-connectors/src/fixture-capture.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import {
 	type ProviderBudgetCircuitTransition,
@@ -4709,28 +4710,45 @@ async function walkConversationSearch(
 		}
 		cursor = nextCursor;
 		if (cursor - resumeStartCursor >= CONVERSATION_SEARCH_SLICE) {
-			deps.emit({
-				type: "SKIP_RESULT",
-				stream: "conversations",
-				reason: "pagination_cap_truncated",
-				message: `conversations search reached its ${CONVERSATION_SEARCH_SLICE}-position slice with more items remaining`,
-				recovery_hint: {
-					action: "retry_by_runtime",
-					retryable: true,
-				},
-				diagnostics: {
-					cursor,
-					start_cursor: resumeStartCursor,
-					collected: conversationsById.size,
-				},
-			});
+			const positionSaved =
+				contiguous && (!resumeBackfill || resumeBoundarySeen);
+			const slice = {
+				cursor,
+				start_cursor: resumeStartCursor,
+				collected: conversationsById.size,
+			};
+			// A plain SKIP_RESULT stops the server from saving the position, and the
+			// next sync would list the same conversations again.
+			deps.emit(
+				positionSaved
+					? moreToCome({
+							stream: "conversations",
+							reason: "conversation_list_deferred",
+							message:
+								"There are more ChatGPT conversations than one sync lists; the next sync goes on with them",
+							boundary: "conversations",
+							positionSaved,
+							read: conversationsById.size,
+							diagnostics: slice,
+						})
+					: {
+							type: "SKIP_RESULT",
+							stream: "conversations",
+							reason: "pagination_cap_truncated",
+							message: `conversations search reached its ${CONVERSATION_SEARCH_SLICE}-position slice with more items remaining`,
+							recovery_hint: {
+								action: "retry_by_runtime",
+								retryable: true,
+							},
+							diagnostics: slice,
+						},
+			);
 			return {
 				items: [...conversationsById.values()],
 				truncated: true,
-				backfill:
-					contiguous && (!resumeBackfill || resumeBoundarySeen)
-						? conversationBackfillAt(conversationsById.values(), cursor)
-						: (resumeBackfill ?? conversationBackfillAt([], 0)),
+				backfill: positionSaved
+					? conversationBackfillAt(conversationsById.values(), cursor)
+					: (resumeBackfill ?? conversationBackfillAt([], 0)),
 				...(resumeBackfill && contiguous && resumeBoundarySeen
 					? {
 							verifiedSuffixProgress: conversationBackfillAt(

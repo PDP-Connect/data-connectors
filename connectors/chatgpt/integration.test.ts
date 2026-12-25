@@ -7407,7 +7407,11 @@ test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mi
 			m.type === "SKIP_RESULT",
 	);
 	assert.ok(skip);
-	assert.equal(skip.reason, "pagination_cap_truncated");
+	assert.equal(skip.reason, "conversation_list_deferred");
+	assert.ok(
+		skip.continuation,
+		"without a continuation the server would not save this position",
+	);
 	assert.deepEqual(skip.recovery_hint, {
 		action: "retry_by_runtime",
 		retryable: true,
@@ -7492,7 +7496,7 @@ test("conversation search slices resume past 5000 while a truncated head still l
 		assert.ok(
 			harness.protocolMessages.some(
 				(m) =>
-					m.type === "SKIP_RESULT" && m.reason === "pagination_cap_truncated",
+					m.type === "SKIP_RESULT" && m.reason === "conversation_list_deferred",
 			),
 			"head still truncates",
 		);
