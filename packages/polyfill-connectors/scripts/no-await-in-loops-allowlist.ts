@@ -6810,6 +6810,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "test fixture collect(): emit each stream's STATE after its records, in order",
 		},
 		{
+			path: "src/owed-days.ts",
+			line: 241,
+			column: 20,
+			category: "provider_pacing_backpressure",
+			note: "Owed days, one stretch at a time: a refusal decides which halves are asked for next, and enough of them end the reads.",
+		},
+		{
 			path: "src/test-fixtures/scenario-cli-multi-stream-stub-connector.ts",
 			line: 62,
 			column: 4,
