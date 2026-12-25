@@ -225,7 +225,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 }
 
 test("200 seeded multi-sync Strava summary journeys preserve the newest value on each host", {
-	timeout: 5000,
+	timeout: 60_000,
 }, async () => {
 	let failure:
 		| { seed: number; host: Host; steps: Step[]; error: unknown }

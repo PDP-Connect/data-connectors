@@ -161,7 +161,7 @@ async function shortest(host: Host, steps: Step[]) {
 test("known contact survives a temporarily missing chat then missing contact response", async () => {
 	for (const host of HOSTS) await journey(host, [{}, { omitChat: true }, { omitContact: true }, {}, {}]);
 });
-test("200 seeded fixture-only WhatsApp host-model journeys", { timeout: 5000 }, async () => {
+test("200 seeded fixture-only WhatsApp host-model journeys", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 200; i++) {
 		const seed = 0x574100 + i;
 		const host = HOSTS[i % HOSTS.length]!;

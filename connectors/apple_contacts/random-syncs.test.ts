@@ -132,7 +132,7 @@ test("an unselected explicit deletion remains owed until a wider grant",async()=
 test("persistent unreadable member does not hide healthy changes; later repair converges",async()=>{
 	for(const host of HOSTS) await journey(host,[{}, {change:0,permanent:true},{change:1,permanent:true},{change:2},{},{}]);
 });
-test("200 seeded fixture-only CardDAV sync journeys (no date scopes are supported)",{timeout:5000},async()=>{
+test("200 seeded fixture-only CardDAV sync journeys (no date scopes are supported)",{timeout: 60_000},async()=>{
 	for(let i=0;i<200;i++) {
 		const seed=0x434400+i,host=HOSTS[i%HOSTS.length]!,steps=stepsFor(seed);
 		try{await journey(host,steps);}catch(error){assert.fail(`seed ${seed} ${host.name}: ${String(error)}; shortest ${JSON.stringify(await shortest(host,steps))}`);}

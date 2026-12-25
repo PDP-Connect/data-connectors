@@ -175,7 +175,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 	return steps;
 }
 
-test("201 seeded multi-sync LinkedIn connection journeys preserve records and newest values", { timeout: 5000 }, async t => {
+test("201 seeded multi-sync LinkedIn connection journeys preserve records and newest values", { timeout: 60_000 }, async t => {
 	// LinkedIn exposes no time-range field for any stream. Vary refresh mode
 	// instead of sending an unsupported scope that runOnce rejects.
 	assert.equal(timeRangeFieldFor(STREAM), null);

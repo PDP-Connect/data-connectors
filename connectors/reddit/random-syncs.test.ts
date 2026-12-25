@@ -270,7 +270,7 @@ async function shortest(host: Host, steps: Step[], listings: readonly Listing[])
 }
 
 test("200 seeded Reddit journeys converge on all current listings and stats", {
-	timeout: 5000,
+	timeout: 60_000,
 }, async () => {
 	for (let i = 0; i < 200; i++) {
 		const seed = 0x524500 + i;

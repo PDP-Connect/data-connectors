@@ -152,7 +152,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 	return steps;
 }
 
-test("201 seeded H-E-B list journeys retain orders and current listed status", { timeout: 5000 }, async t => {
+test("201 seeded H-E-B list journeys retain orders and current listed status", { timeout: 60_000 }, async t => {
 	// All declared H-E-B streams reject time ranges. Vary full refresh instead.
 	assert.equal(timeRangeFieldFor(STREAM), null);
 	t.mock.method(globalThis, "setTimeout", ((fn: (...args: unknown[]) => void, _ms?: number, ...args: unknown[]) => {

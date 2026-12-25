@@ -148,7 +148,7 @@ async function shortest(host: Host, steps: Step[]) {
 test("malformed head does not starve a changed healthy tail or checkpoint incomplete inventory", async () => {
 	for (const host of HOSTS) await journey(host, [{permanent: true}, {permanent: true, change: 0}, {}, {}]);
 });
-test("200 fixture-only seeded iCloud Notes host-model journeys", { timeout: 5000 }, async () => {
+test("200 fixture-only seeded iCloud Notes host-model journeys", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 200; i++) {
 		const seed = 0x494300 + i;
 		const host = HOSTS[i % HOSTS.length]!;

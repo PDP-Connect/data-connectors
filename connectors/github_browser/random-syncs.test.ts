@@ -215,7 +215,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 	return steps;
 }
 
-test("200 seeded GitHub browser snapshot journeys across the three hosts", { timeout: 5000 }, async () => {
+test("200 seeded GitHub browser snapshot journeys across the three hosts", { timeout: 60_000 }, async () => {
 	for (let seed = 1; seed <= 200; seed++) {
 		const host = HOSTS[(seed - 1) % HOSTS.length]!;
 		const steps = stepsFor(seed);

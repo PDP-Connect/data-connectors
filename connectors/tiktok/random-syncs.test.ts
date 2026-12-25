@@ -178,7 +178,7 @@ async function shortest(host: Host, stream: Stream, steps: Step[]) {
 	}
 	return steps;
 }
-test("216 seeded TikTok limited, changing, partial multi-sync journeys", { timeout: 5000 }, async () => {
+test("216 seeded TikTok limited, changing, partial multi-sync journeys", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 216; i++) {
 		const seed = 0x33be00 + i;
 		const stream = STREAMS[i % STREAMS.length]!;

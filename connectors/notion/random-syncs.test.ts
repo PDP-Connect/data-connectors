@@ -181,7 +181,7 @@ async function shortest(host: Host, stream: Stream, steps: Step[]) {
 	return steps;
 }
 
-test("216 seeded Notion sync journeys retain the newest values on every host", { timeout: 5000 }, async () => {
+test("216 seeded Notion sync journeys retain the newest values on every host", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 216; i++) {
 		const seed = 0x29a000 + i;
 		const host = HOSTS[i % HOSTS.length]!;

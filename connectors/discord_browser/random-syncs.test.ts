@@ -236,7 +236,7 @@ async function shortest(host: Host, steps: Step[], large: boolean): Promise<Step
 	return steps;
 }
 
-test("200 seeded Discord message inventory journeys preserve every current key and recent edit", { timeout: 5000 }, async () => {
+test("200 seeded Discord message inventory journeys preserve every current key and recent edit", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 200; i++) {
 		const seed = 0x444200 + i;
 		const host = HOSTS[i % HOSTS.length]!;

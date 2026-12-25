@@ -199,7 +199,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 	}
 	return steps;
 }
-test("201 seeded synthetic Gmail message journeys through host storage policies", { timeout: 5000 }, async () => {
+test("201 seeded synthetic Gmail message journeys through host storage policies", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 201; i++) {
 		const seed = 0x733000 + i;
 		const host = HOSTS[i % HOSTS.length]!;

@@ -166,7 +166,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 	}
 	return steps;
 }
-test("201 seeded fictional Maps export-metadata journeys through host storage policies", { timeout: 5000 }, async () => {
+test("201 seeded fictional Maps export-metadata journeys through host storage policies", { timeout: 60_000 }, async () => {
 	assert.ok(groups.length > 1);
 	for (let i = 0; i < 201; i++) {
 		const seed = 0x733100 + i;

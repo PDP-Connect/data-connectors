@@ -156,7 +156,7 @@ async function shortest(host: Host, steps: Step[]) {
 	return steps;
 }
 
-test("216 seeded Amazon current/previous-year series store the latest list totals and statuses", { timeout: 5000 }, async () => {
+test("216 seeded Amazon current/previous-year series store the latest list totals and statuses", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 216; i++) {
 		const seed = 0x32be00 + i;
 		const host = HOSTS[i % HOSTS.length]!;

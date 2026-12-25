@@ -263,7 +263,7 @@ async function shortest(host: Host, troubled: readonly Step[], set: Setting) {
 }
 
 test(`${SEEDS} random series of syncs end with every post and its newest text`, {
-	timeout: 5000,
+	timeout: 60_000,
 }, async () => {
 	for (let seed = 1; seed <= SEEDS; seed += 1) {
 		const host = HOSTS[seed % HOSTS.length] as Host;

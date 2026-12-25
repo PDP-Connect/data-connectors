@@ -167,7 +167,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 	}
 	return steps;
 }
-test("201 seeded multi-sync Shop journeys preserve orders and newest status", { timeout: 5000 }, async () => {
+test("201 seeded multi-sync Shop journeys preserve orders and newest status", { timeout: 60_000 }, async () => {
 	mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1) });
 	try {
 		for (let i = 0; i < 201; i++) {

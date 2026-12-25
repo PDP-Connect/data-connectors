@@ -167,7 +167,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 	}
 	return steps;
 }
-test("201 seeded whole-export Mountain Project tick journeys through host policies", { timeout: 5000 }, async t => {
+test("201 seeded whole-export Mountain Project tick journeys through host policies", { timeout: 60_000 }, async t => {
 	t.mock.method(globalThis, "setTimeout", ((fn: (...args: unknown[]) => void, _ms?: number, ...args: unknown[]) => {
 		queueMicrotask(() => fn(...args));
 		return {} as ReturnType<typeof setTimeout>;

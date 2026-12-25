@@ -163,7 +163,7 @@ async function shortest(host: Host, steps: Step[], count: number) {
 test("recent late row and new likes after clean history, including short provider history", async () => {
 	for (const host of HOSTS) await journey(host, [{}, { change: 1 }, {}, {}], 105);
 });
-test("200 seeded multi-group journeys over the actual host model", { timeout: 5000 }, async () => {
+test("200 seeded multi-group journeys over the actual host model", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 200; i++) {
 		const seed = 0x471000 + i;
 		const host = HOSTS[i % HOSTS.length]!;

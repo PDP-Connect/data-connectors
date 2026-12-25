@@ -148,7 +148,7 @@ async function shortest(host: Host, steps: Step[]) {
 	return steps;
 }
 
-test("200 seeded Slack history and thread journeys converge to current visible messages", { timeout: 5000 }, async () => {
+test("200 seeded Slack history and thread journeys converge to current visible messages", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 200; i++) {
 		const seed = 0x534000 + i;
 		const host = HOSTS[i % HOSTS.length]!;

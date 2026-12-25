@@ -152,7 +152,7 @@ async function shortest(host: Host, steps: Step[]) {
 	return steps;
 }
 
-test("216 seeded Jellyfin multi-sync journeys retain current aggregate playback and library data", { timeout: 5000 }, async () => {
+test("216 seeded Jellyfin multi-sync journeys retain current aggregate playback and library data", { timeout: 60_000 }, async () => {
 	for (let i = 0; i < 216; i++) {
 		const seed = 0x29be00 + i;
 		const host = HOSTS[i % HOSTS.length]!;

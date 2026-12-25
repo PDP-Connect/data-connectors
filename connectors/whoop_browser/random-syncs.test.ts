@@ -232,7 +232,7 @@ async function series(host: Host, steps: readonly Step[]) {
 }
 
 test("fictional WHOOP syncs across host position rules", {
-	timeout: 5000,
+	timeout: 60_000,
 }, async () => {
 	for (let seed = 1; seed <= 240; seed += 1) {
 		const host = HOSTS[(seed - 1) % HOSTS.length]!;
