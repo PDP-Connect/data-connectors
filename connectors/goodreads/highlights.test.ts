@@ -17,6 +17,7 @@ import {
 	parameter,
 	readGoodreads,
 	type Site,
+	savedByServer,
 	USER_ID,
 } from "./fake-goodreads.ts";
 
@@ -279,6 +280,23 @@ for (const mode of ["incremental", "phone"] as const) {
 		assert.equal(second.state.highlights.resume, undefined);
 	});
 }
+
+test("DataConnect keeps the place of highlights that take three syncs", async () => {
+	const read: string[] = [];
+	let state: Record<string, Json> = {};
+	for (let sync = 0; sync < 3; sync += 1) {
+		const run = await readGoodreads(HIGHLIGHTS, {
+			pages: manyBooks(150),
+			requests: 62,
+			state,
+		});
+		read.push(...ids(run.records("highlights")));
+		state = savedByServer(state, run);
+	}
+	assert.equal(read.length, 300);
+	assert.equal(new Set(read).size, 300);
+	assert.equal(state.highlights.resume, undefined);
+});
 
 test("a rate limit after some books keeps their place for the next run", async () => {
 	const first = await readGoodreads(HIGHLIGHTS, {

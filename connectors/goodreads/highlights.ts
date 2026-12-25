@@ -43,7 +43,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	const saved = positionSchema.safeParse(writer.resume);
 	const position: Position = saved.success ? saved.data : { done: {} };
 	if (run.budget.shouldStop()) {
-		await writer.pause(position);
+		await writer.pause(position, 0);
 		return;
 	}
 
@@ -140,7 +140,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 			({ bookId }) => position.done[bookId] === undefined && !tried.has(bookId),
 		);
 		if (outOfTime && untried && !known) {
-			await writer.pause({ ...position, textless: [...tried] });
+			await writer.pause({ ...position, textless: [...tried] }, pagesRead);
 			return;
 		}
 		// The next run starts over, which also finds another book with text if
@@ -157,7 +157,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		return;
 	}
 	if ([...books.keys()].some((id) => position.done[id] === undefined)) {
-		await writer.pause(position);
+		await writer.pause(position, pagesRead);
 		return;
 	}
 	await writer.deleteSaved((id) => !books.has(id.slice(0, id.indexOf(":"))));

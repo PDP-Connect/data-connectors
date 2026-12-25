@@ -509,3 +509,26 @@ export async function inPage<T>(
 		}
 	}
 }
+
+/**
+ * The state DataConnect hands to the next run. It saves a stream's new
+ * position only when no notice in the run says that something is missing. A
+ * notice with a `continuation` does not say that: the rest comes next.
+ */
+export const savedByServer = (
+	before: Record<string, Json>,
+	run: Read,
+): Record<string, Json> => {
+	const held = new Set([
+		...run.failures.map((failure) => failure.stream),
+		...run.skips
+			.filter((skip) => skip.continuation === undefined)
+			.map((skip) => skip.stream),
+	]);
+	return Object.fromEntries(
+		Object.entries(run.state).flatMap(([stream, cursor]) => {
+			const kept = held.has(stream) ? before[stream] : cursor;
+			return kept === undefined ? [] : [[stream, kept]];
+		}),
+	);
+};

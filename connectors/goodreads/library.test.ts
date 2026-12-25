@@ -26,6 +26,7 @@ import {
 	type ReadOptions,
 	readGoodreads,
 	type Site,
+	savedByServer,
 	USER_ID,
 } from "./fake-goodreads.ts";
 import { FALLBACK_TOKEN_PAGE } from "./graphql.ts";
@@ -572,6 +573,25 @@ for (const mode of ["incremental", "phone"] as const) {
 		assert.equal(second.state.usage_summary.resume, undefined);
 	});
 }
+
+test("DataConnect keeps the place of a library that takes three syncs", async () => {
+	const requested = { books: {}, usage_summary: {} };
+	const read: string[] = [];
+	let state: Record<string, Json> = {};
+	for (const requests of [HALF - 5, HALF - 5, HALF]) {
+		const run = await readGoodreads(requested, {
+			...invent(MANY),
+			requests,
+			state,
+		});
+		read.push(...ids(run.records("books")));
+		state = savedByServer(state, run);
+	}
+	assert.equal(read.length, MANY.length);
+	assert.equal(new Set(read).size, MANY.length);
+	assert.equal(state.books.resume, undefined);
+	assert.equal(state.usage_summary.resume, undefined);
+});
 
 test("a library that changed between two runs is read again from the start", async () => {
 	const first = await readGoodreads(LIBRARY, {

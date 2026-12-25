@@ -85,7 +85,7 @@ export async function collectLibrary(
 	const writers = [books, shelves, summary].filter((w) => w !== null);
 	if (writers.length === 0) return;
 	if (run.budget.shouldStop()) {
-		for (const writer of writers) await writer.pause(writer.resume);
+		for (const writer of writers) await writer.pause(writer.resume, 0);
 		return;
 	}
 	const api = await readShelvings(run, homeHtml);
@@ -125,7 +125,7 @@ async function collectBooks(
 	let resumed = saved !== null;
 	let position = saved ?? firstPosition();
 	let unreadable = 0;
-	let readAPage = false;
+	let pagesRead = 0;
 	for (;;) {
 		const { page, read } = position;
 		const response = await run.get(
@@ -133,8 +133,8 @@ async function collectBooks(
 			`page ${page} of your library`,
 		);
 		if (!response.ok) {
-			if (response.reason === "rate_limited" && readAPage) {
-				for (const writer of writers) await writer.pause(position);
+			if (response.reason === "rate_limited" && pagesRead > 0) {
+				for (const writer of writers) await writer.pause(position, pagesRead);
 			} else {
 				await stopAll(response, isRetryable(response) ? position : undefined);
 			}
@@ -149,7 +149,7 @@ async function collectBooks(
 			);
 			return;
 		}
-		readAPage = true;
+		pagesRead += 1;
 		unreadable += listing.unreadableRows;
 
 		const fresh = listing.rows.filter((row) => !Object.hasOwn(read, row.id));
@@ -186,7 +186,7 @@ async function collectBooks(
 			unreadable = 0;
 		}
 		if (run.budget.shouldStop()) {
-			for (const writer of writers) await writer.pause(position);
+			for (const writer of writers) await writer.pause(position, pagesRead);
 			return;
 		}
 	}

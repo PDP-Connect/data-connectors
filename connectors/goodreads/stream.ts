@@ -14,6 +14,7 @@ import {
 	createConnectorFailure,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import type { FetchOutcome, FetchPage, GoodreadsHttp } from "./fetcher.ts";
 import { validateRecord } from "./schemas.ts";
@@ -276,20 +277,22 @@ export class StreamWriter {
 	}
 
 	/**
-	 * End this run's part of a long read; the next run continues at `at`. The
-	 * reason ends in `_deferred` and the hint asks the runtime to run again,
-	 * which is what makes every host keep the saved position.
+	 * End this run's part of a long read; the next run continues at `at`.
+	 * `pagesRead` is how many pages of the long read this run got through.
 	 */
-	async pause(at: unknown): Promise<void> {
+	async pause(at: unknown, pagesRead: number): Promise<void> {
 		await this.saveState(at);
-		await this.ctx.emit({
-			type: "SKIP_RESULT",
-			stream: this.stream,
-			reason: "goodreads_read_deferred",
-			message:
-				"This run ended before everything was read. The next run continues where it stopped.",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
+		await this.ctx.emit(
+			moreToCome({
+				stream: this.stream,
+				reason: "goodreads_read_deferred",
+				message:
+					"This run ended before everything was read. The next run continues where it stopped.",
+				boundary: "pages",
+				positionSaved: true,
+				read: pagesRead,
+			}),
+		);
 	}
 
 	/**
