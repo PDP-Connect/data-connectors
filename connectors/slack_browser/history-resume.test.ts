@@ -477,6 +477,27 @@ test("a catch-up head that hits the cap twice on a checkpointed channel does not
 	);
 });
 
+test("a dense week makes steady tail progress while new messages arrive", async () => {
+	const stamps = [1, 2, 3, 4, 5, 6].map((n) => stamp(M5 + n * 3600));
+	const rows = stamps.map((ts) => message(ts));
+	const arrival = stamp(M5 + 7 * 3600);
+	let state: Record<string, unknown> = {};
+	const seen = new Set<string>();
+	let finished = false;
+	for (let i = 0; i < 6; i += 1) {
+		const run = await runOnce(state, server(() => rows), { history: 2 });
+		for (const key of run.ids) seen.add(key);
+		if (i === 0) rows.push(message(arrival));
+		state = { messages: run.h.state("messages") };
+		if (run.coverage?.covered === 1) {
+			finished = true;
+			break;
+		}
+	}
+	assert.ok(finished, "the week settles within bounded runs");
+	assert.deepEqual(seen, new Set([...stamps, arrival].map(id)));
+});
+
 const channelState = (h: { state(stream: string): unknown }) =>
 	h.state("messages") as {
 		channel_last_ts?: Record<string, string>;

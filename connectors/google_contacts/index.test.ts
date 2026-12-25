@@ -272,6 +272,26 @@ for (const failure of [
 	});
 }
 
+test("unreadable groups-only response does not save a new position", async () => {
+	const { ctx, messages, records } = makeContext({
+		state: { contact_groups: { fingerprints: { "contactGroups/fixture": "prior" } } },
+		streams: [{ name: "contact_groups" }],
+	});
+	const client = new FakePeopleClient({});
+	await collectGoogleContacts(ctx, {
+		clientFactory: () => ({
+			listContactGroups: () => Promise.reject(new SyntaxError("google_people_invalid_contact_groups")),
+			listConnectionsPage: (options) => client.listConnectionsPage(options),
+		}),
+		now: () => FIXED_NOW,
+		...FAKE_TOKEN,
+	});
+	assert.deepEqual(records, []);
+	assert.equal(lastStateCursor(messages, "contact_groups"), undefined);
+	assert.ok(messages.some((message) => message.type === "SKIP_RESULT" &&
+		message.stream === "contact_groups" && message.reason === "contact_groups_fetch_incomplete"));
+});
+
 for (const [status, both] of [
 	[503, false],
 	[401, true],

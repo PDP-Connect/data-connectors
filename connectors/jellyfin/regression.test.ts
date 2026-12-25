@@ -614,15 +614,22 @@ test("pages that alternate between two item sets end incomplete and retryable", 
 	}
 });
 
-test("an item two libraries disagree on is saved the same whichever library the server lists first", async () => {
-	async function run(order: readonly string[]) {
+test("an item two libraries return fills missing genres without replacing known fields", async () => {
+	async function run(order: readonly string[], genresIn = "lib-b", withheldFirst = false) {
 		const server = await startPagedServer(
 			(_offset, libraryId) => ({
 				items: [
 					{
 						Id: "m1",
 						Name: "Movie",
+						Type: "Movie",
 						ParentId: libraryId === "lib-a" ? "folder-a" : "folder-b",
+						SeriesId: "series-1", SeasonId: "season-1", AlbumId: "album-1",
+						ProductionYear: 2026, PremiereDate: "2026-01-01T00:00:00Z",
+						ImageTags: { Primary: "fixture-tag" },
+						ProviderIds: { Fixture: "synthetic" },
+						UserData: { Played: true, PlayCount: 1, LastPlayedDate: "2026-01-02T00:00:00Z" },
+						...(libraryId === genresIn ? { Genres: ["Fixture genre"] } : {}),
 					},
 				],
 				total: 1,
@@ -637,6 +644,12 @@ test("an item two libraries disagree on is saved the same whichever library the 
 				},
 				streams: [{ name: "items" }],
 			});
+			if (withheldFirst) {
+				ctx.isRecordSelected = (_stream, data) => data.library_id !== "lib-a";
+				const emitRecord = ctx.emitRecord;
+				ctx.emitRecord = (stream, data, options) =>
+					ctx.isRecordSelected!(stream, data) ? emitRecord(stream, data, options) : Promise.resolve();
+			}
 			await collect(ctx);
 			return records.filter((r) => r.stream === "items").at(-1)?.data;
 		} finally {
@@ -647,6 +660,11 @@ test("an item two libraries disagree on is saved the same whichever library the 
 	const ba = await run(["lib-b", "lib-a"]);
 	assert.deepEqual(ab, ba);
 	assert.equal(ab?.parent_id, "folder-a");
+	assert.deepEqual(ab?.genres, ["Fixture genre"]);
+	assert.deepEqual(await run(["lib-a", "lib-b"], "lib-a"), ab, "known genres survive the later empty view");
+	const withheld = await run(["lib-a", "lib-b"], "lib-b", true);
+	assert.equal(withheld?.library_id, "lib-b", "a view outside the grant does not block a selected view");
+	assert.deepEqual(withheld?.genres, ["Fixture genre"]);
 });
 
 test("the item listing asks for ParentId, which a server only sends on request", async () => {

@@ -402,7 +402,7 @@ export async function collectGoogleContacts(
 				(cause instanceof PeopleApiError &&
 					cause.status >= 500 &&
 					cause.status < 600);
-			if (!wantsPeople || !endpointFailed) {
+			if (!endpointFailed || (!wantsPeople && !(cause instanceof SyntaxError))) {
 				throw error;
 			}
 			await ctx.emit({
@@ -410,7 +410,7 @@ export async function collectGoogleContacts(
 				stream: "contact_groups",
 				reason: "contact_groups_fetch_incomplete",
 				message:
-					"Google Contacts groups could not be read. Your contacts can still be collected.",
+					"Google Contacts groups could not be read. Saved groups stay unchanged.",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 			});
 		}

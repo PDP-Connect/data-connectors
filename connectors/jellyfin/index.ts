@@ -544,17 +544,21 @@ function validateTotalRecordCount(value: unknown): number {
 	return value;
 }
 
-function hasNullField(record: RecordData): boolean {
-	return Object.values(record).some((value) => value === null);
+function missingItemField(key: string, value: unknown): boolean {
+	return value === null || value === undefined ||
+		(key === "genres" && Array.isArray(value) && value.length === 0);
+}
+
+function hasMissingField(record: RecordData): boolean {
+	return Object.entries(record).some(([key, value]) => missingItemField(key, value));
 }
 
 /**
- * `kept` with each of its null fields taken from `later`, or undefined when
- * `later` fills none. A non-null value in `kept` is never replaced, so which
- * view came first still decides every field both views know.
- * `kept === null` means the kept record had no null field to fill.
+ * Fill unknown fields, including an empty genre list, from a later view.
+ * Keep the first known value when views disagree. A null kept row has nothing
+ * left to fill.
  */
-function fillNullFields(
+function fillMissingFields(
 	kept: RecordData | null,
 	later: RecordData,
 ): RecordData | undefined {
@@ -562,7 +566,7 @@ function fillNullFields(
 	let filled: RecordData | undefined;
 	for (const [key, value] of Object.entries(kept)) {
 		const candidate = later[key];
-		if (value === null && candidate !== null && candidate !== undefined) {
+		if (missingItemField(key, value) && !missingItemField(key, candidate)) {
 			filled ??= { ...kept };
 			filled[key] = candidate;
 		}
@@ -993,14 +997,14 @@ async function collectLibraries(
  * hide an unread item) also end incomplete. An empty nonfinal page and a
  * malformed total fail the run; an identical consecutive page ends incomplete.
  * `emittedItems` is shared across libraries so an item two libraries or views
- * both return keeps the first library's record, with any field that record left
- * null filled from the later view; it still counts toward each library's
+ * both return keeps the first accepted record, with missing fields filled
+ * from the later view; it still counts toward each library's
  * reported total.
  */
 async function collectItemsForLibrary(
 	conn: JellyfinConn,
 	libraryId: string,
-	ctx: Pick<CollectContext, "emitRecord">,
+	ctx: Pick<CollectContext, "emitRecord" | "isRecordSelected">,
 	emittedItems: Map<string, RecordData | null>,
 ): Promise<{
 	considered: number;
@@ -1008,7 +1012,7 @@ async function collectItemsForLibrary(
 	unreadablePlaybackTimes: number;
 	endedIncomplete: boolean;
 }> {
-	const { emitRecord } = ctx;
+	const { emitRecord, isRecordSelected } = ctx;
 	let startIndex = 0;
 	const pageSize = 500;
 	let hasMore = true;
@@ -1104,21 +1108,29 @@ async function collectItemsForLibrary(
 			) {
 				unreadablePlaybackTimes += 1;
 			}
-			if (typeof rec.id === "string" && validateRecord("items", rec).ok) {
-				coveredIds.add(rec.id);
-			}
-			if (typeof rec.id !== "string") {
+			// A refused row must not stop a usable later view from being saved.
+			if (typeof rec.id !== "string" || rec.id.length === 0 || !validateRecord("items", rec).ok) {
 				await emitRecord("items", rec);
-			} else if (alreadyEmitted) {
-				const filled = fillNullFields(emittedItems.get(rec.id) ?? null, rec);
-				if (filled) {
-					emittedItems.set(rec.id, filled);
+				continue;
+			}
+			if (isRecordSelected?.("items", rec) === false) {
+				// A grant may leave this view out but admit another view of the item.
+				await emitRecord("items", rec);
+				coveredIds.add(rec.id);
+				continue;
+			}
+			if (alreadyEmitted) {
+				const filled = fillMissingFields(emittedItems.get(rec.id) ?? null, rec);
+				if (filled && validateRecord("items", filled).ok &&
+					isRecordSelected?.("items", filled) !== false) {
 					await emitRecord("items", filled);
+					emittedItems.set(rec.id, hasMissingField(filled) ? filled : null);
 				}
 			} else {
-				emittedItems.set(rec.id, hasNullField(rec) ? rec : null);
 				await emitRecord("items", rec);
+				emittedItems.set(rec.id, hasMissingField(rec) ? rec : null);
 			}
+			coveredIds.add(rec.id);
 		}
 
 		lastPageFingerprint = currentPageFingerprint;
@@ -1149,7 +1161,7 @@ async function collectItemsForLibrary(
 async function collectItems(
 	conn: JellyfinConn,
 	views: readonly Record<string, unknown>[],
-	ctx: Pick<CollectContext, "emit" | "emitRecord" | "progress" | "state">,
+	ctx: Pick<CollectContext, "emit" | "emitRecord" | "isRecordSelected" | "progress" | "state">,
 	now: string,
 ): Promise<void> {
 	const { state, emit, progress } = ctx;
@@ -1162,7 +1174,7 @@ async function collectItems(
 	let totalItemsConsidered = 0;
 	let unreadablePlaybackTimes = 0;
 	let anyEndedIncomplete = false;
-	// One emission per item id across every library and view in this run.
+	// Keep only the first accepted row's missing fields open to later views.
 	const emittedItems = new Map<string, RecordData | null>();
 
 	// A fixed order, so an item two libraries disagree on is saved the same
