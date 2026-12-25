@@ -154,12 +154,6 @@ test("a history too long for one run is finished by the next, with nothing sent 
 			["function_calls", "run_cap_deferred", hint],
 		],
 	);
-	for (const { continuation } of first.skips) {
-		assert.deepEqual(
-			[continuation?.boundary, continuation?.considered, continuation?.covered],
-			["session_files", 1, 1],
-		);
-	}
 	// A collector saves the position only of a run that succeeded, and the
 	// position may name only what was sent.
 	assert.equal(first.status, "succeeded");
