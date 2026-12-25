@@ -278,10 +278,6 @@ export function observeJsonlFields(
 	if (obj.type === "ai-title" && obj.aiTitle && !obs.title) {
 		obs.title = obj.aiTitle;
 	}
-	// A name the person gave with `/rename` replaces any title; the last wins.
-	if (obj.type === "custom-title" && obj.customTitle) {
-		obs.title = obj.customTitle;
-	}
 	if (obj.timestamp) {
 		if (!obs.firstTimestamp || obj.timestamp < obs.firstTimestamp) {
 			obs.firstTimestamp = obj.timestamp;
@@ -308,6 +304,8 @@ function updateSessionAccumulatorFromCurrentLine(
 		lastTimestamp: obj.timestamp ?? null,
 		messageCount: messageCountDelta,
 	});
+	// A name the person gave with `/rename` replaces any title; the last wins. It
+	// is not kept in `obs`, which goes on to the other sessions of the file.
 	const session = sessionAccumulators.get(
 		obs.subagentSessionId ?? obs.sessionId,
 	);
@@ -326,19 +324,37 @@ function updateSessionAccumulatorFromCurrentLine(
  * none). A version 2 cursor cannot say: a run that requested one stream
  * advanced the shared offset past lines the other never emitted. Its files
  * are replayed once for each requested stream (see `readChildFileCursors`).
- * 4 = first format whose messages include those typed while Claude works. The
- * files of a version 3 cursor owe `messages` one replay.
+ * 4 = first format whose messages include those typed while Claude works. It
+ * made every version 3 file owe all its messages once more.
+ * 5 = first format where a file can owe the typed messages alone. Two files can
+ * hold the same message under two sessions, so sending one again can move it to
+ * another conversation (see `readChildFileCursors`).
  */
-export const MESSAGES_CURSOR_VERSION = 4 as const;
+export const MESSAGES_CURSOR_VERSION = 5 as const;
+const WHOLE_REPLAY_MESSAGES_CURSOR_VERSION = 4 as const;
 const UNQUEUED_MESSAGES_CURSOR_VERSION = 3 as const;
 const AMBIGUOUS_MESSAGES_CURSOR_VERSION = 2 as const;
+/** Formats whose offsets a run that syncs messages can go on from. */
+const MESSAGES_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
+	AMBIGUOUS_MESSAGES_CURSOR_VERSION,
+	UNQUEUED_MESSAGES_CURSOR_VERSION,
+	WHOLE_REPLAY_MESSAGES_CURSOR_VERSION,
+	MESSAGES_CURSOR_VERSION,
+]);
 
 /**
  * Sessions cursor format. 2 = first format that read given names and counted
- * the messages typed while Claude works; version 1 sessions are built from
- * their files once more, and only the changed ones are sent.
+ * the messages typed while Claude works, but a given name could also reach
+ * another session of the same file; 3 = first format without that fault. Older
+ * sessions are built from their files once more, and only the changed ones are
+ * sent.
  */
-const SESSIONS_CURSOR_VERSION = 2 as const;
+const SESSIONS_CURSOR_VERSION = 3 as const;
+const SESSIONS_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
+	1,
+	2,
+	SESSIONS_CURSOR_VERSION,
+]);
 
 export function isMessageType(type: string | undefined): boolean {
 	return type === "user" || type === "assistant";
@@ -1873,14 +1889,34 @@ function readUnemittedStreams(
 }
 
 /**
- * `trustCoverage` is false for a cursor format that never recorded it;
- * `messagesOwed` is true for one whose messages lack those typed while Claude
- * works.
+ * What a file still owes `messages`, by the format that saved its position.
+ *
+ * A version 3 file whose messages were sent lacks only the typed ones. Version 4
+ * made such a file owe all of them, and that debt stayed where the file could
+ * not be read. A file that the last run did read can owe messages that no run
+ * has ever sent (a sync of attachments alone), so there the whole debt stands.
  */
+function readMessagesDebt(input: {
+	messagesOwed: boolean;
+	readByLastRun: boolean;
+	typedOwed: boolean;
+	version: unknown;
+}): "all" | "typed" | "none" {
+	const { messagesOwed, readByLastRun, typedOwed, version } = input;
+	if (version === UNQUEUED_MESSAGES_CURSOR_VERSION)
+		return messagesOwed ? "all" : "typed";
+	if (messagesOwed)
+		return version === WHOLE_REPLAY_MESSAGES_CURSOR_VERSION && !readByLastRun
+			? "typed"
+			: "all";
+	return typedOwed ? "typed" : "none";
+}
+
+/** `readPaths` holds the files that the run which saved `value` has read. */
 function readChildFileCursors(
 	value: unknown,
-	trustCoverage: boolean,
-	messagesOwed: boolean,
+	version: unknown,
+	readPaths: Record<string, number>,
 ): Record<string, ClaudeChildFileCursorV1> {
 	if (!isRecord(value)) {
 		return {};
@@ -1896,21 +1932,31 @@ function readChildFileCursors(
 		) {
 			const {
 				attachments_owed_from_bytes: owedFrom,
+				typed_messages_owed: typedOwed,
 				unemitted_streams: unemitted,
 				...physical
 			} = cursor;
-			const owed = readUnemittedStreams(unemitted, trustCoverage);
+			// Version 2 never recorded which streams its offsets cover.
+			const owed = readUnemittedStreams(
+				unemitted,
+				version !== AMBIGUOUS_MESSAGES_CURSOR_VERSION,
+			);
+			const messagesDebt = readMessagesDebt({
+				messagesOwed: owed.includes("messages"),
+				readByLastRun: readPaths[path] !== undefined,
+				typedOwed: typedOwed === true,
+				version,
+			});
 			out[path] = {
 				...physical,
 				current_session_id: cursor.current_session_id as string | null,
 				...(isOwedOffset(owedFrom, cursor.committed_offset_bytes)
 					? { attachments_owed_from_bytes: owedFrom }
 					: {}),
-				unemitted_streams: messagesOwed
-					? CHILD_STREAMS.filter(
-							(stream) => stream === "messages" || owed.includes(stream),
-						)
-					: owed,
+				...(messagesDebt === "typed" ? { typed_messages_owed: true } : {}),
+				unemitted_streams: owed.filter(
+					(stream) => stream !== "messages" || messagesDebt === "all",
+				),
 			};
 		}
 	}
@@ -2424,7 +2470,8 @@ async function replayCommittedPrefix(input: {
 	attachmentsFrom: number | undefined;
 	cursor: ClaudeChildFileCursorV1;
 	deps: LineEmitDeps;
-	messages: boolean;
+	/** `typed` sends only the messages typed while Claude works. */
+	messages: "all" | "typed" | "none";
 	source: ClaudeJsonlSource;
 	subagentSessionId: string | null;
 	telemetry: LocalJsonlTelemetry;
@@ -2445,11 +2492,12 @@ async function replayCommittedPrefix(input: {
 			),
 		),
 	});
-	const messagesDeps = input.messages ? only(["messages"]) : undefined;
+	const messagesDeps =
+		input.messages === "none" ? undefined : only(["messages"]);
 	const attachmentsDeps =
 		input.attachmentsFrom === undefined ? undefined : only(["attachments"]);
 	const bothDeps =
-		input.messages && input.attachmentsFrom !== undefined
+		messagesDeps && input.attachmentsFrom !== undefined
 			? only(["messages", "attachments"])
 			: undefined;
 	const observation = makeJsonlObservations(
@@ -2469,7 +2517,10 @@ async function replayCommittedPrefix(input: {
 		const attachments =
 			input.attachmentsFrom !== undefined &&
 			byteOffset >= input.attachmentsFrom;
-		const deps = input.messages
+		const messages =
+			input.messages === "all" ||
+			(input.messages === "typed" && queuedUserMessage(obj) !== null);
+		const deps = messages
 			? attachments
 				? bothDeps
 				: messagesDeps
@@ -2618,10 +2669,18 @@ export async function scanChildSource(input: {
 		: emitAttachments
 			? priorOwedFrom
 			: undefined;
-	const replayMessages = lateStreams.includes("messages");
+	const typedMessagesOwed = input.cursor?.typed_messages_owed === true;
+	const replayMessages = lateStreams.includes("messages")
+		? "all"
+		: typedMessagesOwed && input.requested.has("messages")
+			? "typed"
+			: "none";
 	let replayOwedFrom: number | undefined;
 	let replaySkipped = false;
-	if (input.cursor && (replayMessages || attachmentsFrom !== undefined)) {
+	if (
+		input.cursor &&
+		(replayMessages !== "none" || attachmentsFrom !== undefined)
+	) {
 		const replay = await replayCommittedPrefix({
 			attachmentsFrom,
 			cursor: input.cursor,
@@ -2679,8 +2738,16 @@ export async function scanChildSource(input: {
 			? debtsKept && lateStreams.includes(stream)
 			: advanced || input.cursor?.unemitted_streams?.includes(stream),
 	);
+	// The typed messages are settled by their replay, by a rebuild, or by the
+	// whole replay that the file owes instead.
+	const typedStillOwed =
+		typedMessagesOwed &&
+		!rebuilt &&
+		!unemittedStreams.includes("messages") &&
+		(debtsKept || !input.requested.has("messages"));
 	const {
 		attachments_owed_from_bytes: _settled,
+		typed_messages_owed: _typed,
 		unemitted_streams: _covered,
 		...physical
 	} = result.cursor as ClaudeChildFileCursorV1;
@@ -2691,6 +2758,7 @@ export async function scanChildSource(input: {
 			...(owedFrom === undefined
 				? {}
 				: { attachments_owed_from_bytes: owedFrom }),
+			...(typedStillOwed ? { typed_messages_owed: true } : {}),
 			unemitted_streams: unemittedStreams,
 		},
 	};
@@ -3282,8 +3350,8 @@ if (isMainModule(import.meta.url)) {
 						for (const cursor of Object.values(
 							readChildFileCursors(
 								typedState.messages?.file_cursors,
-								true,
-								false,
+								MESSAGES_CURSOR_VERSION,
+								{},
 							),
 						))
 							await reportGaps(cursor.jsonl_gaps);
@@ -3399,14 +3467,12 @@ if (isMainModule(import.meta.url)) {
 					// mtimes must not baseline (suppress) that re-read.
 					const messageUsesLegacyJsonlMtimes =
 						messageRaw?.local_jsonl_cursor_version !== 1 &&
-						messageRaw?.local_jsonl_cursor_version !==
-							AMBIGUOUS_MESSAGES_CURSOR_VERSION &&
-						messageRaw?.local_jsonl_cursor_version !==
-							UNQUEUED_MESSAGES_CURSOR_VERSION &&
-						messageRaw?.local_jsonl_cursor_version !== MESSAGES_CURSOR_VERSION;
-					const sessionsUsesLegacyJsonlMtimes =
-						sessionsRaw?.local_jsonl_cursor_version !== 1 &&
-						sessionsRaw?.local_jsonl_cursor_version !== SESSIONS_CURSOR_VERSION;
+						!MESSAGES_CURSOR_VERSIONS.has(
+							messageRaw?.local_jsonl_cursor_version,
+						);
+					const sessionsUsesLegacyJsonlMtimes = !SESSIONS_CURSOR_VERSIONS.has(
+						sessionsRaw?.local_jsonl_cursor_version,
+					);
 					const messageLegacyJsonlMtimes = readLegacyJsonlMtimes(
 						messageUsesLegacyJsonlMtimes
 							? (messageRaw?.file_mtimes ?? typedState.file_mtimes)
@@ -3420,20 +3486,17 @@ if (isMainModule(import.meta.url)) {
 					// A v1 cursor stays usable (incremental) for a run that does not
 					// sync messages; only a messages run ignores its offsets. A v2
 					// cursor never recorded which streams its offsets cover, so its
-					// files owe every requested stream one replay; v1, v3 and v4 files
-					// are believed only where they state their coverage, and v3 files
-					// owe their messages once more.
+					// files owe every requested stream one replay; files of the other
+					// versions are believed only where they state their coverage.
 					const messageCursorVersion = messageRaw?.local_jsonl_cursor_version;
 					const priorChildCursors =
 						!childrenWidened &&
-						(messageCursorVersion === MESSAGES_CURSOR_VERSION ||
-							messageCursorVersion === UNQUEUED_MESSAGES_CURSOR_VERSION ||
-							messageCursorVersion === AMBIGUOUS_MESSAGES_CURSOR_VERSION ||
+						(MESSAGES_CURSOR_VERSIONS.has(messageCursorVersion) ||
 							(messageCursorVersion === 1 && !requested.has("messages")))
 							? readChildFileCursors(
 									messageRaw?.file_cursors,
-									messageCursorVersion !== AMBIGUOUS_MESSAGES_CURSOR_VERSION,
-									messageCursorVersion === UNQUEUED_MESSAGES_CURSOR_VERSION,
+									messageCursorVersion,
+									messageFileMtimes,
 								)
 							: {};
 					const decodedSessionCursors = sessionsUsesLegacyJsonlMtimes
@@ -3510,7 +3573,8 @@ if (isMainModule(import.meta.url)) {
 						);
 						let rebuildAll =
 							sessionsRaw?.session_rebuild_required === true ||
-							sessionsRaw?.local_jsonl_cursor_version === 1 ||
+							sessionsRaw?.local_jsonl_cursor_version !==
+								SESSIONS_CURSOR_VERSION ||
 							!sessionSnapshotIsValid ||
 							missingRichCursorForKnownFile ||
 							Object.keys(priorSessionCursors).some(
