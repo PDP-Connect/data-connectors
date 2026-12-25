@@ -159,6 +159,31 @@ test("the server refuses a second report or sums for the same list", () => {
 	);
 });
 
+test("every message about a list that was not asked for ends the sync", () => {
+	const row = { stream: "notes", key: "a", data: { id: "a" }, emitted_at: "" };
+	for (const [name, message] of Object.entries({
+		...GOOD,
+		"a row": { ...row, type: "RECORD" },
+		"a file": { ...row, type: "BLOB" },
+	})) {
+		const about = message as EmittedMessage & { stream?: string };
+		if (!about.stream) continue;
+		const manifest = [
+			{ name: "notes" },
+			{ name: "files", parent_streams: ["notes"] },
+			{ name: "marks", state_stream: "notes" },
+		];
+		const all = manifest.map((list) => list.name);
+		const others = all.filter((list) => list !== about.stream);
+		assert.doesNotThrow(() => new ServerMessages(manifest, all).check(about));
+		assert.throws(
+			() => new ServerMessages(manifest, others).check(about),
+			/The server refuses the sync/,
+			name,
+		);
+	}
+});
+
 test("a progress line has a text, and no count below zero", () => {
 	const line = (fields: object) => () =>
 		new ServerMessages([], []).check({

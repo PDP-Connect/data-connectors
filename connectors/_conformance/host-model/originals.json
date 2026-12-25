@@ -267,6 +267,22 @@
 			"first": "    if (entries.some((entry) => entry.stream === stream)) {",
 			"last": "    }",
 			"sha256": "2af639be59836f99d78d45b96b1af83cc534688555fb10b55603b89afe95e476"
+		},
+		{
+			"host": "server",
+			"rule": "no record of a list not asked for",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "      if (!streamScope) {",
+			"last": "      }",
+			"sha256": "518868b04c67209ef8164628f8a1709d509df72eea91a19ed0f3c4b438099968"
+		},
+		{
+			"host": "server",
+			"rule": "no file of a list not asked for",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "      if (!scopeByStream.has(msg.stream)) {",
+			"last": "      }",
+			"sha256": "b4842785f528b89c9d77e634591959566cea7ab15a203ba35a52ef8e0a708bcc"
 		}
 	]
 }

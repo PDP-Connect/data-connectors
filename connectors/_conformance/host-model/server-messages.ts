@@ -68,6 +68,14 @@ export class ServerMessages {
 
 	private validate(message: ConnectorMessage): void {
 		switch (message.type) {
+			// `handleRecordMessage` and `handleBlobMessage`.
+			case "RECORD":
+			case "BLOB":
+				if (!this.requested.has(message.stream as string))
+					throw new Error(
+						`Connector emitted ${message.type} for undeclared stream: ${message.stream}`,
+					);
+				return;
 			case "STATE":
 				validateStateMessage(message, this.requested);
 				return;

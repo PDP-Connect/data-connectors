@@ -80,6 +80,10 @@ export class RequestedStreamsOnly {
 	/**
 	 * The asked lists that a fault of `stream` touches. Where the manifest does
 	 * not say it, that is every asked list: the connector had a reason to read it.
+	 * So such a fault always shows, and the sync cannot look finished.
+	 *
+	 * None only when `stream` hangs on an asked list: the sync asked for the
+	 * chats, and what was read below them is not missed.
 	 */
 	touchedBy(stream: string): string[] {
 		if (this.requested.has(stream)) return [stream];
@@ -105,10 +109,8 @@ export class RequestedStreamsOnly {
 				!String(message.reason).endsWith("_deferred")
 			)
 				this.short.add(stream);
-			const isAlone = this.parents[stream]?.some(
-				(parent) => !this.requested.has(parent),
-			);
-			if (type !== "STATE" || !isAlone || !this.isServer) return [sent];
+			const waits = this.isServer && this.hangsOnUnasked(stream);
+			if (type !== "STATE" || !waits) return [sent];
 			this.places.set(stream, sent);
 			return [];
 		}
@@ -120,6 +122,13 @@ export class RequestedStreamsOnly {
 		if (type === "STATE" && !this.isServer) return [sent];
 		noteReportFault(`${sent.type} about ${stream}, not asked for`);
 		return (isNotice ? this.notice(message, stream) : []) as unknown as T[];
+	}
+
+	/** Also through a list between them. */
+	private hangsOnUnasked(stream: string): boolean {
+		return Object.values(this.parents)
+			.flat()
+			.some((one) => !this.requested.has(one) && this.hangsOn(stream, one));
 	}
 
 	/**

@@ -95,6 +95,37 @@ test("a notice about a parent stands under each asked list that hangs on it", ()
 	);
 });
 
+test("several lists that hang on one not asked for get one notice each, and no report", () => {
+	const asked = ["messages", "attachments"];
+	const each = (message: object) =>
+		asked.map((stream) => ({ ...message, stream }));
+	const view = new RequestedStreamsOnly(asked, PARENTS);
+	assert.deepEqual(
+		view.shown({ ...NOTICE, stream: "chats" }),
+		each(NOTICE),
+		"a notice",
+	);
+	const [first, second, ...more] = view.shown<{ type: string }>(GAP);
+	assert.deepEqual(
+		[first, second].map((one) => (one as unknown as typeof GAP).stream),
+		asked,
+		"one item",
+	);
+	assert.deepEqual([...more, ...view.shown(GAP)], [], "the next item");
+	const counts = { ...report("chats", "chats"), gap_keys: [] };
+	assert.deepEqual(
+		view.shown(counts).map((one) => {
+			const { stream, type } = one as unknown as typeof GAP;
+			return [type, stream];
+		}),
+		asked.map((stream) => ["SKIP_RESULT", stream]),
+		"counts",
+	);
+	const place = { type: "STATE", stream: "attachments", cursor: {} };
+	assert.ok(!view.shown(place).includes(place));
+	assert.deepEqual(view.heldPlaces(), []);
+});
+
 test("a notice that would move the place on loses what moves it", () => {
 	const [notice] = shown({
 		...NOTICE,
