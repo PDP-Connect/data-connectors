@@ -2401,21 +2401,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/discord_browser/index.test.ts",
-			line: 2433,
+			line: 2434,
 			column: 5,
 			category: "test_assertion_sequencing",
 			note: "Each run continues from the previous run's cursor, so the runs are sequential by design.",
 		},
 		{
 			path: "connectors/discord_browser/index.test.ts",
-			line: 2504,
+			line: 2505,
 			column: 6,
 			category: "test_assertion_sequencing",
 			note: "Each run continues from the previous run's cursor, so the runs are sequential by design.",
 		},
 		{
 			path: "connectors/discord_browser/index.test.ts",
-			line: 2698,
+			line: 2699,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each rate-limit body gets its own fake page and run, asserted before the next case.",
@@ -11319,7 +11319,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/discord_browser/index.test.ts",
-			line: 2130,
+			line: 2131,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
