@@ -7405,4 +7405,18 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			category: "test_assertion_sequencing",
 			note: "Run each roster against FakePage's process-global fetch and document shims before starting the next fixture.",
 		},
+		{
+			path: "connectors/_conformance/host-model/parity-connector.ts",
+			line: 72,
+			column: 3,
+			category: "ordered_protocol_emission",
+			note: "collect(): the test compares the order of every message with the real runtime's.",
+		},
+		{
+			path: "connectors/_conformance/host-model/run-syncs.ts",
+			line: 382,
+			column: 15,
+			category: "shared_mutable_accumulator",
+			note: "runSyncs(): each sync starts from what the host kept of the one before.",
+		},
 	];

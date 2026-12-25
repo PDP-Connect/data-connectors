@@ -1,0 +1,75 @@
+# Host model
+
+A connector's own tests look at what it sends. This looks at what is left after the host has decided what to keep. It runs a connector's real collect function several times against a made-up source that may change between syncs, keeps only what the host would keep, and compares the stored rows with the source.
+
+## Use it
+
+Put `host-syncs.test.ts` beside the connector and pass the fake source its tests already have:
+
+```ts
+for (const host of HOSTS)
+	test(`a long history, ${host.name}`, async () => {
+		assertSyncs(
+			await runSyncs({
+				host,
+				manifest,
+				streams: ["activities"],
+				validateRecord,
+				collect: (ctx) => collectExample(ctx, fakeSource),
+				rows: () => ({ activities: fakeSource.ids() }), // the truth, now
+				changes: { 2: () => fakeSource.add("late") }, // before sync 2
+				work: { used: () => fakeSource.requests, perSync: 100 },
+			}),
+		);
+	});
+```
+
+Make the source longer than one sync reads. Change it between syncs: a new row, a row dated before the last sync, a deletion, one failed page. `../../readwise/host-syncs.test.ts` is the shortest full example. Pass `isTombstone`, `recordKeyFields` and `timeRangeFieldFor` if the connector's `runConnector()` call or its streams' time ranges need them.
+
+| Check | What went wrong |
+|---|---|
+| `false_complete` | the host shows the stream as complete, but a source row is not stored |
+| `stuck` | rows are missing, or the stream is never complete, and syncs get no further |
+| `lost` | a row is missing and the host believes there is nothing left to read |
+| `invented` | a stored row the source never had, or one row under two keys |
+| `wrongly_deleted` | a stored row went away while the source still has it |
+| `deletion_ignored` | the source deleted the row and it is still stored (only with `reportsDeletions`) |
+| `too_much_work` | one sync used more than `work.perSync` |
+
+A fault that exists today is marked, with the reason: `assertSyncs(report, [{ check, stream, why }])`. The test fails when a marked fault stops happening, so a repair removes its mark.
+
+## The three hosts
+
+`hosts.ts` has one `decide` function per host.
+
+| | Server | Desktop app | Phone |
+|---|---|---|---|
+| A stream or the sync fails | rows stay; after a reported stream failure the other streams keep their positions, but only if the sync ends as that failure | nothing of the sync is stored, for any stream | rows stay |
+| Position sent beside a notice | dropped, unless the notice has a valid `continuation` | always dropped | dropped, unless the reason ends in `_deferred` and the notice asks for a retry |
+| A sync with no saved position | the connector is told `full_refresh` | told `incremental` | told nothing |
+| Full refresh | only adds; the saved position is still given | replaces every stream without a notice; no position given | replaces a full-inventory stream only when the whole list is proven read; no position given |
+| Deletions | applied | applied | never arrive |
+| `DETAIL_GAP` | remembered and handed back; unknown reasons fail the sync | forgotten, position kept; a permanent one fails the sync | forgotten, position dropped |
+
+## When a host changes
+
+The phone's rule is this repository's own code and is imported. The other two live in [data-connect](https://github.com/PDP-Connect/data-connect): the server's commit decision is copied unchanged into `data-connect/`, the rest is rewritten here from the lines named in `originals.json`. The Host rules workflow compares both with data-connect's `main` every day. When it fails, read the change, edit that host's function, then run:
+
+```sh
+node connectors/_conformance/host-model/check-originals.mjs <data-connect checkout> --accept
+```
+
+`runtime-parity.test.ts` compares the runner with the real connector runtime.
+
+## What it cannot see
+
+- Changed content: it compares record keys, not fields.
+- What the fake source does not do. A source that never reorders or fails proves nothing about reordering or failures.
+- A host refusing a record or a message, other than a `DETAIL_GAP`: scope, field and time-range checks are not modelled.
+- The server's full judgment of "complete". The model asks for the least the server needs.
+- A first sync that the server's schedule starts. It is told `incremental`, with an empty position; the model always uses `full_refresh`, as when the owner starts it.
+- The server waiting with a remembered gap, or giving up on it. The model hands every open gap to every sync.
+- Vana's desktop app, a fourth host with rules of its own. "Desktop app" here is DataConnect's.
+- The local collector, which has a rule of its own (Codex, Claude Code, iMessage and others).
+- `ctx.itemNotRead`, until the connector runtime has it. The model passes on the runtime's own function.
+- Sign-in, real pages, timeouts, two syncs at once, and gaps a connector asks for page by page.
