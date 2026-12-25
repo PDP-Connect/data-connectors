@@ -7035,7 +7035,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "scripts/run-tests.mjs",
-			line: 61,
+			line: 57,
 			column: 2,
 			category: "dependent_file_cursor",
 			note: "collectTestFiles(): sequential glob() per fixed test-directory pattern; trivial fixed-size loop over 5 patterns, no reason to parallelize",
@@ -9709,14 +9709,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/notion/random-syncs.test.ts",
-			line: 180,
+			line: 181,
 			column: 9,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
 		},
 		{
 			path: "connectors/notion/random-syncs.test.ts",
-			line: 191,
+			line: 192,
 			column: 9,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
@@ -11522,14 +11522,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/notion/collect.ts",
-			line: 586,
+			line: 603,
 			column: 24,
 			category: "dependent_pagination",
 			note: "Each step follows from the previous answer.",
 		},
 		{
 			path: "connectors/notion/random-syncs.test.ts",
-			line: 215,
+			line: 216,
 			column: 17,
 			category: "test_assertion_sequencing",
 			note: "Each step starts from what the previous one left.",
@@ -11610,5 +11610,12 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 16,
 			category: "test_assertion_sequencing",
 			note: "Each step starts from what the previous one left.",
+		},
+		{
+			path: "connectors/notion/collect.ts",
+			line: 585,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "Records and notices go out in order before the position that follows them.",
 		},
 	];
