@@ -1482,23 +1482,45 @@ async function walkConversation(
 			null,
 		);
 	}
-	if (headReadOldest > headOldest) {
-		await walkHistory(
-			run,
-			team,
-			conversation,
-			{
-				// Late replies are looked for by themselves.
-				activeSince: Infinity,
-				latest: (headReadOldest + 0.000002).toFixed(6),
-				oldest: headOldest,
-				threadsOnly: false,
-			},
-			fetchedThreads,
-			threadCaps,
-			REFRESH_PAGES,
-		);
-	}
+	// Edits and reactions of the last week, which the head left out. Read only
+	// after the place in the owed history is saved: a failure here must not hold
+	// that history back.
+	const refreshOverlap = async (): Promise<void> => {
+		if (headReadOldest <= headOldest) return;
+		try {
+			await walkHistory(
+				run,
+				team,
+				conversation,
+				{
+					// Late replies are looked for by themselves.
+					activeSince: Infinity,
+					latest: (headReadOldest + 0.000002).toFixed(6),
+					oldest: headOldest,
+					threadsOnly: false,
+				},
+				fetchedThreads,
+				threadCaps,
+				REFRESH_PAGES,
+			);
+		} catch (error) {
+			// An answer that cannot be read ends the sync, and with it the place.
+			// These messages are stored; the full overlap, read again once nothing
+			// is owed, reports it.
+			if (
+				!(error instanceof SlackApiError) ||
+				isHostFault(error) ||
+				error.retryable ||
+				error.refusedBySlack
+			) {
+				throw error;
+			}
+			await run.ctx.progress(
+				`Could not look for edits of the last week in ${conversationLabel(conversation)}`,
+				{ stream: "messages" },
+			);
+		}
+	};
 	// The head is read; the older history earlier runs left is read from where
 	// they stopped, each interval down to the floor it was walking to. Whatever
 	// stays unread is kept as its own interval, never folded into another.
@@ -1550,6 +1572,7 @@ async function walkConversation(
 				: owed,
 		);
 		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
+		await refreshOverlap();
 		throw new SlackApiError(
 			"conversations.history",
 			PAGE_CAP_REASON,
@@ -1622,6 +1645,7 @@ async function walkConversation(
 		plan.channelLastTs[conversation.id] = newest;
 	}
 	saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
+	await refreshOverlap();
 	if (threadCaps.size > 0) {
 		// The messages are read and the cursor moved; the long threads finish
 		// next run from where they stopped. Until then the conversation is partial.
