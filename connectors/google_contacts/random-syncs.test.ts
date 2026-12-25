@@ -287,6 +287,20 @@ test("a token from an older version reports its deletions, then one full read br
 		assert.equal(s.fullReads, 2);
 	}
 }));
+test("a contact deleted before the six-day full read goes away", async (t) => withClock(t, async () => {
+	for (const host of HOSTS) for (const refused of [false, true]) {
+		const s = source();
+		const kept = keptState();
+		await sync(host, s, kept, {});
+		change(s, "c3", 5, { deleted: true });
+		change(s, "c4", 5, { nickname: "new" });
+		await sync(host, s, kept, { now: NOW + 6 * DAY, ...(refused ? { fault: "expired" } : {}) });
+		assert.equal(s.fullReads, 2, "the full read still follows");
+		assert.equal(kept.stored.get("people")!.get("people/c4")?.nickname, "new");
+		// Google names a deleted contact only to a token that it still accepts.
+		assert.equal(ids(kept).includes("people/c3"), refused, `${host.name}: refused token ${refused}`);
+	}
+}));
 test("a refused contact and one before the start date do not cost the place", async (t) => withClock(t, async () => {
 	for (const host of KEEPS_OWED) {
 		const s = source();

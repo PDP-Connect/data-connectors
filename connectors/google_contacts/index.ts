@@ -327,7 +327,7 @@ async function syncPeopleWithFallback(args: {
 }): Promise<SyncPeopleResult> {
 	const { client, ctx, cursor, maxPages, priorState, refused, now } = args;
 	const tokenIsStale = syncTokenIsStale(priorState, now);
-	const syncToken = tokenIsStale ? undefined : priorState?.sync_token;
+	const syncToken = priorState?.sync_token;
 	if (tokenIsStale) {
 		connectorDiagnostic("google_contacts", "sync_token_stale", {
 			action: "full_resync",
@@ -342,11 +342,13 @@ async function syncPeopleWithFallback(args: {
 			},
 		);
 	}
-	// Under other limits than the token's, contacts it left out may be due now.
-	// Only a full read finds them, and only the token reports deletions.
-	const limitsChanged =
+	// A full read is due before the token expires, and also under other limits
+	// than the token's, because contacts it left out may be wanted now. A full
+	// read never names a deleted contact, so the token hands on those first.
+	const fullReadFollows =
 		syncToken !== undefined &&
-		!readUnder(priorState?.read_under, ctx.requested.get("people")).isGood;
+		(tokenIsStale ||
+			!readUnder(priorState?.read_under, ctx.requested.get("people")).isGood);
 	try {
 		const changes = await syncPeoplePages({
 			client,
@@ -355,9 +357,9 @@ async function syncPeopleWithFallback(args: {
 			maxPages,
 			refused,
 			syncToken,
-			deletionsOnly: limitsChanged,
+			deletionsOnly: fullReadFollows,
 		});
-		if (!limitsChanged || changes.truncated) return changes;
+		if (!fullReadFollows || changes.truncated) return changes;
 	} catch (error) {
 		if (!isSyncTokenExpired(error)) {
 			throw error;
