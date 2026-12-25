@@ -15,6 +15,7 @@
  */
 
 import type { EmittedMessage } from "@pdpp/connector-protocol";
+import { buildDetailCoverageMessage } from "./connector-runtime.ts";
 import { moreToCome } from "./more-to-come.ts";
 
 /** Dates in milliseconds, `until` not included. Null: no bound, all items. */
@@ -87,15 +88,21 @@ export interface PartResult {
 	/** Every page listed as many entries as were sent, known, owed or left out. */
 	readonly addsUp: boolean;
 	readonly asked: Limits;
-	/** What the part had when the sync began. */
-	readonly before: SavedPart | undefined;
 	readonly end: PartEnd;
-	/** A full read began in this sync. */
+	/**
+	 * A full read began in this sync: when it ends, everything within `asked` is
+	 * read. Only when `reached` lies in it, not while the changes behind the old
+	 * place are still being read. A list sorted by date can begin at the old end
+	 * date; then `leftOut` is true, because the rest was read before.
+	 */
 	readonly fresh: boolean;
 	/** Deletions that wait for the place. */
 	readonly heldDeletions: number;
 	readonly id: string;
-	/** An entry was left out because of `asked`, here or by the source. */
+	/**
+	 * Something was left out because of `asked`. Always true when the source was
+	 * asked for less, because then nobody saw what it left out.
+	 */
 	readonly leftOut: boolean;
 	/** New rows or more depth. A new token alone is not a move. */
 	readonly moved: boolean;
@@ -131,8 +138,6 @@ export interface PlaceDecision {
 	readonly place: Readonly<Record<string, SavedPart>> | null;
 	/** Parts whose held deletions go out, just before the place. */
 	readonly releaseDeletionsOf: readonly string[];
-	/** The ids of the parts that were read to their end: required and read. */
-	readonly requiredKeys: readonly string[];
 	readonly say: Say;
 	/** The part whose reason the person sees. */
 	readonly because: string | null;
@@ -145,21 +150,31 @@ const RANK: Record<PartEnd, number> = {
 	whole: 0,
 };
 
-/** A part that does not add up ends like one that was refused. */
-const endOf = (part: PartResult): PartEnd =>
-	part.addsUp || part.end === "stopped" ? part.end : "refused";
-
 /** Whether what this sync read of the part is worth a new place. */
-const hasMoved = (part: PartResult): boolean =>
+const hasMoved = (part: PartResult, before: SavedPart | undefined): boolean =>
 	part.addsUp &&
 	(part.moved ||
 		part.heldDeletions > 0 ||
-		(part.fresh && part.end === "whole"));
+		// The end of a full read is worth a place, also when it brought no new row.
+		((part.fresh || (before?.reading ?? false)) && part.end === "whole"));
 
-function savedPart(part: PartResult): SavedPart | undefined {
-	const { asked, before, end, fresh, leftOut, reached } = part;
-	const ended = endOf(part) === "whole";
-	if (!(hasMoved(part) || ended)) return before;
+/**
+ * A part that does not add up ends like one that was refused. So does one that
+ * reached our limit and got no further: the next sync would do the same again.
+ */
+function endOf(part: PartResult, before: SavedPart | undefined): PartEnd {
+	if (part.end === "stopped") return "stopped";
+	if (!part.addsUp) return "refused";
+	return part.end === "limit" && !hasMoved(part, before) ? "refused" : part.end;
+}
+
+function savedPart(
+	part: PartResult,
+	before: SavedPart | undefined,
+): SavedPart | undefined {
+	const { asked, end, fresh, leftOut, reached } = part;
+	if (!(hasMoved(part, before) || endOf(part, before) === "whole"))
+		return before;
 	const known = fresh ? NO_LIMITS : (before?.limits ?? null);
 	return {
 		at: reached,
@@ -168,47 +183,56 @@ function savedPart(part: PartResult): SavedPart | undefined {
 	};
 }
 
-export function decidePlace(
-	parts: readonly PartResult[],
-	lists: readonly ListCount[],
-	host: { readonly phone: boolean },
-): PlaceDecision {
-	const worst = parts.reduce<PartResult | undefined>(
-		(a, b) => (a && RANK[endOf(a)] >= RANK[endOf(b)] ? a : b),
+export interface SyncResult {
+	/** Parts that the source does not have any more. Their place goes away. */
+	readonly gone?: readonly string[];
+	readonly lists: readonly ListCount[];
+	/** The parts that this sync opened. All others keep their place. */
+	readonly parts: readonly PartResult[];
+	readonly phone: boolean;
+	/** The whole place from before this sync. Empty for a full refresh. */
+	readonly saved: Readonly<Record<string, SavedPart>>;
+}
+
+export function decidePlace({
+	gone = [],
+	lists,
+	parts,
+	phone,
+	saved,
+}: SyncResult): PlaceDecision {
+	const ends = parts.map((part) => ({
+		end: endOf(part, saved[part.id]),
+		id: part.id,
+	}));
+	const worst = ends.reduce<(typeof ends)[number] | undefined>(
+		(a, b) => (a && RANK[a.end] >= RANK[b.end] ? a : b),
 		undefined,
 	);
-	const end = worst ? endOf(worst) : "whole";
+	const end = worst?.end ?? "whole";
 	const because = worst && end !== "whole" ? worst.id : null;
-	if (end !== "whole" && !parts.some(hasMoved))
+	if (end !== "whole" && !parts.some((part) => hasMoved(part, saved[part.id])))
 		return {
 			because,
 			counts: [],
 			place: null,
 			releaseDeletionsOf: [],
-			requiredKeys: [],
 			say: "notice",
 		};
 
-	const place: Record<string, SavedPart> = {};
+	const place: Record<string, SavedPart> = { ...saved };
 	for (const part of parts) {
-		const saved = savedPart(part);
-		if (saved) place[part.id] = saved;
+		const next = savedPart(part, saved[part.id]);
+		if (next) place[part.id] = next;
 	}
+	for (const id of gone) delete place[id];
 	const cut = end === "stopped" || end === "refused";
-	const owes = lists.some((list) => list.owed > 0);
-	const say: Say =
-		end === "limit"
-			? "more"
-			: host.phone && (cut || owes)
-				? "deferred"
-				: cut
-					? "progress"
-					: "nothing";
+	const missing = cut || lists.some((list) => list.owed > 0);
 	// The phone drops the place beside short counts, so there the notice speaks.
-	const silent = host.phone && (cut || owes);
+	const byNotice = phone && missing;
 	return {
 		because,
-		counts: silent
+		counts: byNotice
 			? []
 			: lists.map(({ owed, read, stream }) => ({
 					considered: read + owed + (cut ? 1 : 0),
@@ -219,10 +243,14 @@ export function decidePlace(
 		releaseDeletionsOf: parts
 			.filter((part) => part.heldDeletions > 0 && part.addsUp)
 			.map((part) => part.id),
-		requiredKeys: parts
-			.filter((part) => endOf(part) === "whole")
-			.map((part) => part.id),
-		say,
+		say:
+			end === "limit"
+				? "more"
+				: byNotice
+					? "deferred"
+					: missing
+						? "progress"
+						: "nothing",
 	};
 }
 
@@ -247,12 +275,10 @@ export function placeMessages(
 	{ message, reason }: PlaceWords,
 ): EmittedMessage[] {
 	const [first] = lists;
-	const { counts, place, requiredKeys, say } = decision;
+	const { counts, place, say } = decision;
 	if (!(place && first)) return [];
 	const owner = first.stream;
-	const messages: EmittedMessage[] = [
-		{ type: "STATE", stream: owner, cursor } as EmittedMessage,
-	];
+	const messages: EmittedMessage[] = [{ type: "STATE", stream: owner, cursor }];
 	for (const { read, stream } of lists) {
 		if (say === "more")
 			messages.push(
@@ -277,14 +303,15 @@ export function placeMessages(
 			});
 	}
 	for (const { considered, covered, stream } of counts)
-		messages.push({
-			type: "DETAIL_COVERAGE",
-			stream,
-			state_stream: owner,
-			required_keys: [...requiredKeys],
-			hydrated_keys: [...requiredKeys],
-			considered,
-			covered,
-		} as EmittedMessage);
+		messages.push(
+			buildDetailCoverageMessage({
+				stream,
+				stateStream: owner,
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered,
+				covered,
+			}),
+		);
 	return messages;
 }

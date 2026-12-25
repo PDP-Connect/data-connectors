@@ -33,7 +33,6 @@ const OLD: SavedPart = { at: "old", limits: NO_LIMITS, reading: false };
 const part = (id: string, over: Partial<PartResult> = {}): PartResult => ({
 	addsUp: true,
 	asked: NO_LIMITS,
-	before: OLD,
 	end: "whole",
 	fresh: false,
 	heldDeletions: 0,
@@ -80,7 +79,7 @@ function keptBy(
 		knownGaps: [],
 		manifest: lists.map(({ stream }) => ({
 			name: stream,
-			...(stream === owner ? {} : { state_stream: owner }),
+			...(stream === owner ? {} : { parent_streams: [owner] }),
 		})),
 		requested: new Map(lists.map(({ stream }) => [stream, { name: stream }])),
 		withheldAtOrAfterUntil: new Set(),
@@ -91,7 +90,10 @@ const decide = (
 	host: Host,
 	parts: readonly PartResult[],
 	lists: readonly ListCount[],
-) => decidePlace(parts, lists, { phone: host === phone });
+	saved: Readonly<Record<string, SavedPart>> = Object.fromEntries(
+		parts.map(({ id }) => [id, OLD]),
+	),
+) => decidePlace({ lists, parts, phone: host === phone, saved });
 
 test("every pair of endings: the place is kept when something moved, and nothing false is called complete", () => {
 	let cases = 0;
@@ -174,14 +176,24 @@ test("every pair of endings: the place is kept when something moved, and nothing
 											heldDeletions > 0 && aAdds ? ["a"] : [],
 											name,
 										);
-										// Never "the next sync goes on by itself" beside a slow-down.
-										if (a === "stopped" || b === "stopped")
-											assert.notEqual(decision.say, "more", name);
+										// "The next sync goes on" only when our limit is the one reason
+										// and every part that reached it got further.
+										const ends = [aAdds ? a : "refused", b];
+										const onward =
+											ends.includes("limit") &&
+											!ends.includes("stopped") &&
+											!ends.includes("refused") &&
+											(a !== "limit" || aWent) &&
+											(b !== "limit" || bMoved);
+										assert.equal(decision.say === "more", onward, name);
+										// What is missing is always told, in words.
+										if (unfinished || owed > 0)
+											assert.notEqual(decision.say, "nothing", name);
 									}
 	assert.equal(cases, 3 * 4 * 4 * 2 ** 6);
 });
 
-test("one refused calendar at every sync: the others keep theirs, and no key is required that was not read", () => {
+test("one refused calendar at every sync: the others keep theirs", () => {
 	for (const host of [server, phone]) {
 		const parts = [
 			part("a"),
@@ -189,7 +201,6 @@ test("one refused calendar at every sync: the others keep theirs, and no key is 
 			part("c"),
 		];
 		const decision = decide(host, parts, [count("events")]);
-		assert.deepEqual(decision.requiredKeys, ["a", "c"]);
 		assert.equal(decision.because, "b");
 		assert.deepEqual(keptBy(host, decision, [count("events")]).positions, [
 			"events",
@@ -215,13 +226,65 @@ test("a sync that got nowhere says so, as a notice or a failed list, and another
 
 test("a part without a place gets none from a stop, and an old place is never dropped", () => {
 	const parts = [
-		part("new", { before: undefined, end: "refused", moved: false }),
+		part("new", { end: "refused", moved: false }),
 		part("known", { end: "stopped", moved: false }),
 		part("c"),
 	];
-	const { place } = decide(server, parts, [count("notes")]);
+	const { place } = decide(server, parts, [count("notes")], {
+		known: OLD,
+		c: OLD,
+	});
 	assert.deepEqual(Object.keys(place ?? {}), ["known", "c"]);
 	assert.deepEqual(place?.known, OLD);
+});
+
+test("a part that was not opened keeps its place, and one that is gone loses it", () => {
+	const saved = { a: OLD, b: OLD, c: OLD };
+	const sync = {
+		lists: [count("events")],
+		parts: [part("a", { end: "stopped" })],
+		phone: false,
+		saved,
+	};
+	const { place } = decidePlace(sync);
+	assert.deepEqual(Object.keys(place ?? {}), ["a", "b", "c"]);
+	assert.deepEqual([place?.a?.at, place?.b, place?.c], ["new", OLD, OLD]);
+	assert.deepEqual(
+		Object.keys(decidePlace({ ...sync, gone: ["b"] }).place ?? {}),
+		["a", "c"],
+	);
+});
+
+test("a long read that ends without a new row has ended, also beside a refused part", () => {
+	const parts = [
+		part("a", { moved: false }),
+		part("b", { end: "refused", moved: false }),
+	];
+	const { place } = decide(server, parts, [count("events")], {
+		a: { ...OLD, reading: true },
+		b: OLD,
+	});
+	assert.deepEqual(place?.a, { at: "new", limits: NO_LIMITS, reading: false });
+});
+
+test("a deletion alone is a move: it goes out although another part is always refused", () => {
+	const parts = [
+		part("a", { heldDeletions: 1, moved: false }),
+		part("b", { end: "refused", moved: false }),
+	];
+	const lists = [count("events")];
+	const decision = decide(server, parts, lists);
+	assert.deepEqual(decision.releaseDeletionsOf, ["a"]);
+	assert.equal(decision.place?.a?.at, "new");
+	assert.deepEqual(keptBy(server, decision, lists).positions, ["events"]);
+});
+
+test("a part that reached our limit and got no further does not promise more", () => {
+	const parts = [part("a", { end: "limit", moved: false }), part("b")];
+	const lists = [count("events")];
+	const decision = decide(server, parts, lists);
+	assert.deepEqual([decision.say, decision.because], ["progress", "a"]);
+	assert.deepEqual(keptBy(server, decision, lists).complete, []);
 });
 
 // ─── Limits ────────────────────────────────────────────────────────────────
@@ -282,6 +345,10 @@ function world(size: number) {
 	}));
 	const log: string[] = [];
 	const stored = new Map<string, number>();
+	const within = (entry: Entry, { items, since, until }: Limits) =>
+		(items === null || items.includes(entry.id)) &&
+		(since === null || entry.day >= since) &&
+		(until === null || entry.day < until);
 	let saved: SavedPart | undefined;
 	let fullReads = 0;
 
@@ -297,15 +364,12 @@ function world(size: number) {
 			} else entries.push({ day: 0, id: "", version: 1, ...next });
 			log.push(String(next.id));
 		}
-		const wanted = (entry: Entry) =>
-			(asked.since === null || entry.day >= asked.since) &&
-			(asked.until === null || entry.day < asked.until);
 		let leftOut = false;
 		let moved = false;
 		let read = 0;
 		let owed = 0;
 		const take = (entry: Entry) => {
-			if (!wanted(entry)) leftOut = true;
+			if (!within(entry, asked)) leftOut = true;
 			else if (entry.bad) owed++;
 			else {
 				read++;
@@ -349,7 +413,6 @@ function world(size: number) {
 		}
 		const result = part("", {
 			asked,
-			before,
 			end,
 			fresh,
 			leftOut,
@@ -357,7 +420,12 @@ function world(size: number) {
 			reached: { depth, token } satisfies At,
 		});
 		const lists = [{ owed, read, stream: "notes" }];
-		const decision = decide(host, [result], lists);
+		const decision = decide(
+			host,
+			[result],
+			lists,
+			before ? { "": before } : {},
+		);
 		if (keptBy(host, decision, lists).positions.includes("notes"))
 			saved = decision.place?.[""];
 		return decision;
@@ -365,11 +433,7 @@ function world(size: number) {
 	const missing = (asked: Limits) =>
 		entries
 			.filter(
-				(e) =>
-					!e.bad &&
-					stored.get(e.id) !== e.version &&
-					(asked.since === null || e.day >= asked.since) &&
-					(asked.until === null || e.day < asked.until),
+				(e) => !e.bad && stored.get(e.id) !== e.version && within(e, asked),
 			)
 			.map((e) => e.id);
 	return { fullReads: () => fullReads, missing, saved: () => saved, sync };
@@ -430,7 +494,14 @@ test("a source that stops after two pages of every sync is read to its end", () 
 });
 
 test("every series of three syncs under changing limits and stops loses nothing, whatever is asked next", () => {
-	const limits = [NO_LIMITS, from(6), from(null, 6), from(3, 9)];
+	const limits = [
+		NO_LIMITS,
+		from(6),
+		from(null, 6),
+		from(3, 9),
+		from(null, null, ["e0", "e2", "e6"]),
+		from(null, 6, ["e2", "e5", "n1"]),
+	];
 	const cuts: readonly Partial<Sync>[] = [
 		{},
 		{ pages: 2 },
@@ -464,5 +535,5 @@ test("every series of three syncs under changing limits and stops loses nothing,
 						assert.deepEqual(w.missing(last), [], name);
 						assert.equal(needsFullRead(w.saved(), last), false, name);
 					}
-	assert.equal(series, 2 * 16 ** 3 * limits.length);
+	assert.equal(series, 2 * steps.length ** 3 * limits.length);
 });
