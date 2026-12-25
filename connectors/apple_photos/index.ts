@@ -87,6 +87,7 @@ import {
 import {
 	advanceCursor,
 	buildPhotoRecord,
+	photoIdForContent,
 	SUPPORTED_EXTENSIONS,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -345,7 +346,8 @@ async function hydratePhotoOriginal(args: {
 							highWaterMark: 1024 * 1024,
 						}),
 						mimeType: contentTypeForFileName(args.fileName),
-						recordKey: contentSha256,
+						// The server serves a file only through the record it belongs to.
+						recordKey: photoIdForContent(contentSha256),
 						stream: "photos",
 					})
 				: null;
@@ -468,12 +470,21 @@ runConnector({
 			if (hydration.hydrationStatus === "unavailable") {
 				await reportBlobUploadGap();
 			}
-			const record = buildPhotoRecord(file, filename, hydration);
+			const { contentSha256 } = hydration;
+			if (contentSha256 === null) {
+				// The content gives a photo its id. A record under any other id would
+				// stay beside the photo's own one when a later run can read the file.
+				unreadableFiles += 1;
+				continue;
+			}
+			const record = buildPhotoRecord(file, filename, {
+				...hydration,
+				contentSha256,
+			});
 			if (hydration.sizeRefused) {
 				sizeRefusedIds.push(record.id);
 			} else if (hydration.hydrationStatus === "failed") {
-				if (hydration.contentSha256 === null) unreadableFiles += 1;
-				else if (hydration.retryable) retryableUploads += 1;
+				if (hydration.retryable) retryableUploads += 1;
 				else rejectedUploads += 1;
 			}
 			latest = advanceCursor(latest, file.mtimeIso);
