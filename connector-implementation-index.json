@@ -14814,6 +14814,7 @@
 					"collection_interrupted": "Goodreads stopped answering, or your account changed while it was being read. Run collection again.",
 					"goodreads_read_deferred": "There was more to read than one run has time for. The next run continues where this one stopped.",
 					"goodreads_session_missing": "Goodreads is not signed in. Run collection again and sign in, with Keep me signed in ticked.",
+					"highlights_book_unreadable": "The highlights and notes of one book could not be read. Those of the other books were saved. The next run tries this book again.",
 					"listing_incomplete": "Your reading summary was not saved, because your whole library could not be read. Run collection again.",
 					"shelf_list_incomplete": "Your shelves were not saved, because Goodreads gave only part of the list. Run collection again.",
 					"sign_in_required": "Goodreads needs you to sign in again.",

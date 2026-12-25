@@ -15,6 +15,7 @@ import {
 	PAGE,
 	type Pages,
 	parameter,
+	type Read,
 	readGoodreads,
 	type Site,
 	savedByServer,
@@ -24,6 +25,7 @@ import {
 after(skipPoliteDelays());
 
 const HIGHLIGHTS = { highlights: {} };
+const DEFERRED = "goodreads_read_deferred";
 const BOOK_1 = NOTES_PAGES["80000001"] as string;
 const BOOK_2 = NOTES_PAGES["80000099"] as string;
 const ids = (records: Json[]): string[] => records.map((record) => record.id);
@@ -160,29 +162,134 @@ test("a notes page that does not show every item it counts is not saved", async 
 		["a new design", "<html><body>redesigned</body></html>"],
 	];
 	for (const [label, page] of cases) {
-		// The first page: the others would fail the same way, so stop there.
-		const first = await readGoodreads(HIGHLIGHTS, {
+		const run = await readGoodreads(HIGHLIGHTS, {
 			pages: { notes: notesPage("80000001", page) },
 		});
+		assert.deepEqual(run.skipped, [], label);
 		assert.deepEqual(
-			first.skipped,
-			[["highlights", "source_unreadable"]],
+			run.gaps.map((gap) => gap.record_key),
+			["80000001"],
 			label,
 		);
-		assert.deepEqual(first.records("highlights"), [], label);
-		assert.equal(first.paths.length, 3, label);
+		// The other book is saved, and the list does not claim to be whole.
+		assert.equal(run.records("highlights").length, 2, label);
+		assert.deepEqual(run.coverage, { highlights: [3, 2] }, label);
+		assert.deepEqual(run.whole, [], label);
 		// The message names the book by its place, never by its title.
-		assert.match(first.failures[0]?.message ?? "", /book 1 of 2/, label);
-		assert.doesNotMatch(first.failures[0]?.message ?? "", /Lighthouse/, label);
+		const said = JSON.stringify(run.gaps);
+		assert.match(said, /book 1 of 2/, label);
+		assert.doesNotMatch(said, /Lighthouse/, label);
 	}
-	// A later page: the other books are saved, and the stream is not claimed.
-	const later = await readGoodreads(HIGHLIGHTS, {
-		pages: { notes: notesPage("80000099", "<html></html>") },
+});
+
+/** `site` with the notes page of invented book `n` broken. */
+const brokenBook = (site: Partial<Pages>, n: number): Partial<Pages> => ({
+	...site,
+	notes: (path, call) =>
+		notesBookOf(path) === String(81_000_000 + n)
+			? { body: "<html></html>" }
+			: (site.notes as Site)(path, call),
+});
+
+for (const [books, broken, mode] of [
+	[5, 0, "incremental"],
+	[150, 2, "incremental"],
+	[150, 2, "phone"],
+] as const) {
+	test(`book ${broken + 1} of ${books} has an unreadable page and the others are saved (${mode})`, async () => {
+		const pages = brokenBook(manyBooks(books), broken);
+		const read: string[] = [];
+		let state: Record<string, Json> = {};
+		let last: Read | undefined;
+		for (let sync = 0; sync < 6; sync += 1) {
+			last = await readGoodreads(HIGHLIGHTS, {
+				mode,
+				pages,
+				requests: 62,
+				state,
+			});
+			read.push(...ids(last.records("highlights")));
+			state = savedByServer(state, last);
+			const reports = [...last.gaps, ...last.skips].filter(
+				(message) => !("reason" in message && message.reason === DEFERRED),
+			);
+			if (reports.length > 0) break;
+		}
+		assert.equal(new Set(read).size, (books - 1) * 2);
+		assert.equal(read.length, (books - 1) * 2);
+		const place = new RegExp(`book ${broken + 1} of ${books}`);
+		assert.match(JSON.stringify([last?.gaps, last?.skips]), place);
+
+		// Once the page can be read, the next syncs save it and take the report back.
+		const again: string[] = [];
+		const recovered: unknown[] = [];
+		const gap = { gap_id: "g1", record_key: String(81_000_000 + broken) };
+		for (let sync = 0; sync < 6; sync += 1) {
+			const run = await readGoodreads(HIGHLIGHTS, {
+				detailGaps: [{ ...gap, status: "pending", stream: "highlights" }],
+				mode,
+				pages: manyBooks(books),
+				requests: 62,
+				state,
+			});
+			again.push(...ids(run.records("highlights")));
+			recovered.push(
+				...run.messages.filter((m) => m.type === "DETAIL_GAP_RECOVERED"),
+			);
+			state = savedByServer(state, run);
+			if (run.skipped.length === 0) break;
+		}
+		assert.ok(
+			again.some((id) => id.startsWith(`${81_000_000 + broken}:`)),
+			"the book is saved",
+		);
+		assert.equal(state.highlights.resume, undefined);
+		assert.equal(recovered.length, 1);
 	});
-	assert.deepEqual(later.skipped, [["highlights", "source_unreadable"]]);
-	assert.equal(later.records("highlights").length, 3);
-	assert.deepEqual(later.coverage, {});
-	assert.equal(later.state.highlights.resume, undefined);
+}
+
+test("an unreadable page deletes nothing that was saved from that book", async () => {
+	const first = await readGoodreads(HIGHLIGHTS);
+	const second = await readGoodreads(HIGHLIGHTS, {
+		pages: { notes: notesPage("80000001", "<html></html>") },
+		state: first.state,
+	});
+	assert.deepEqual(second.deleted("highlights"), []);
+	assert.deepEqual(second.skipped, []);
+	assert.equal(second.gaps.length, 1);
+	// The page comes back: its highlights were never forgotten.
+	const third = await readGoodreads(HIGHLIGHTS, { state: second.state });
+	assert.deepEqual(third.records("highlights"), []);
+	assert.deepEqual(third.coverage, { highlights: [5, 5] });
+});
+
+test("when no notes page can be read, the list fails", async () => {
+	const run = await readGoodreads(HIGHLIGHTS, {
+		pages: { notes: () => ({ body: "<html></html>" }) },
+	});
+	assert.deepEqual(run.skipped, [["highlights", "source_unreadable"]]);
+	assert.deepEqual(run.gaps, []);
+	assert.deepEqual(run.coverage, {});
+});
+
+test("an error on one book's page is that book's; on two in a row it is an outage", async () => {
+	const failing = (count: number): Partial<Pages> => {
+		const site = manyBooks(5);
+		return {
+			...site,
+			notes: (path, call) =>
+				Number(notesBookOf(path)) < 81_000_000 + count
+					? { body: "busy", status: 503 }
+					: (site.notes as Site)(path, call),
+		};
+	};
+	const one = await readGoodreads(HIGHLIGHTS, { pages: failing(1) });
+	assert.deepEqual(one.skipped, []);
+	assert.equal(one.gaps.length, 1);
+	assert.equal(one.records("highlights").length, 8);
+	const two = await readGoodreads(HIGHLIGHTS, { pages: failing(2) });
+	assert.deepEqual(two.skipped, [["highlights", "collection_interrupted"]]);
+	assert.deepEqual(two.gaps, []);
 });
 
 /** The notes page as if Goodreads had moved the highlights' text elsewhere. */

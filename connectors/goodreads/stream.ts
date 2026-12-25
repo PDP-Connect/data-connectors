@@ -36,8 +36,11 @@ export interface GoodreadsCollectContext {
 	 * there every record is sent every time and nothing is ever removed.
 	 */
 	collectionMode?: BrowserCollectContext["collectionMode"];
+	/** Items that earlier runs reported as not read. A phone stores none. */
+	detailGaps?: BrowserCollectContext["detailGaps"];
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
+	itemNotRead?: BrowserCollectContext["itemNotRead"];
 	page: FetchPage;
 	progress?: BrowserCollectContext["progress"];
 	reportStreamFailure?: BrowserCollectContext["reportStreamFailure"];
@@ -252,19 +255,65 @@ export class StreamWriter {
 	}
 
 	/**
-	 * The whole stream was read: `considered` records, sent or unchanged.
+	 * The whole stream was read but for the items in `notRead`, by key, with
+	 * what to tell the person. Reports those, takes back the report of each
+	 * item that an earlier run could not read and this one did, and finishes.
+	 */
+	async finishWithout(
+		considered: number,
+		notRead: ReadonlyMap<string, string>,
+	): Promise<void> {
+		for (const [recordKey, message] of notRead) {
+			if (!this.ctx.itemNotRead) {
+				throw createConnectorFailure(
+					"goodreads_item_failure_unreported",
+					`${this.stream}: ${message}`,
+				);
+			}
+			await this.ctx.itemNotRead({
+				stream: this.stream,
+				recordKey,
+				// The reason that every server stores; the next full read tries again.
+				reason: "temporary_unavailable",
+				message,
+				locator: { kind: "goodreads.notes_page", book_id: recordKey },
+				otherwise: {
+					reason: "highlights_book_unreadable",
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+				},
+			});
+		}
+		// A narrowed run may have left records of the item out.
+		for (const gap of this.narrowed ? [] : (this.ctx.detailGaps ?? [])) {
+			const key = String(gap.record_key);
+			if (gap.stream !== this.stream || notRead.has(key)) continue;
+			await this.ctx.emit({
+				type: "DETAIL_GAP_RECOVERED",
+				stream: this.stream,
+				record_key: key,
+				gap_id: gap.gap_id,
+				...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+				reference_only: true,
+			});
+		}
+		await this.finish(considered, notRead.size);
+	}
+
+	/**
+	 * The whole stream was read: `considered` records, sent or unchanged, and
+	 * `notRead` items that were reported as not read.
 	 *
 	 * A host may replace all it has with a stream sent whole. PageShim has no
 	 * saved account to compare with, so what it has may be another account's:
 	 * there the counts are reported without that claim.
 	 */
-	async finish(considered: number): Promise<void> {
+	async finish(considered: number, notRead = 0): Promise<void> {
 		if (!this.narrowed) {
 			await this.ctx.emit(
-				this.rejected === 0 && this.ctx.collectionMode !== undefined
+				this.rejected + notRead === 0 && this.ctx.collectionMode !== undefined
 					? buildFullScanCoverageMessage(this.stream, considered)
 					: buildDetailCoverageMessage({
-							considered,
+							considered: considered + notRead,
 							covered: considered - this.rejected,
 							hydratedKeys: [],
 							requiredKeys: [],

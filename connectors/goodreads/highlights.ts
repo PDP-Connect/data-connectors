@@ -8,6 +8,9 @@
  * A book's highlights are sent when its page holds as many items as the page
  * itself counts, so each book is complete on its own and a long read can stop
  * between two books. The saved position is the set of books already read.
+ *
+ * A book whose page cannot be read does not hold up the others: it is tried
+ * again after them, and reported by itself when the read is finished.
  */
 
 import { z } from "zod";
@@ -34,6 +37,8 @@ const positionSchema = z.object({
 	text_book: z.string().optional(),
 	/** Books read without any text while none was known; see `textSeen`. */
 	textless: z.array(z.string()).optional(),
+	/** Books whose page could not be read; tried again after the others. */
+	unread: z.array(z.string()).optional(),
 });
 type Position = z.infer<typeof positionSchema>;
 
@@ -54,6 +59,14 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		return;
 	}
 	const { books } = list;
+	// Why each book that could not be read was not; unknown for an earlier run.
+	const unread = new Map<string, Stop | null>(
+		position.unread?.filter((id) => books.has(id)).map((id) => [id, null]),
+	);
+	const place = (): Position => {
+		const { unread: _before, ...rest } = position;
+		return unread.size > 0 ? { ...rest, unread: [...unread.keys()] } : rest;
+	};
 	const save = async (bookId: string, records: HighlightRecord[]) => {
 		for (const record of records) await writer.write(record);
 		const ids = new Set(records.map((record) => record.id));
@@ -74,35 +87,54 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	const hasText = (records: HighlightRecord[]): boolean =>
 		records.some((note) => note.highlight_id && note.highlight_text);
 	const textless = new Map<string, HighlightRecord[]>();
-	let problem: Stop | null = null;
+	let interrupted = false;
 	let pagesRead = 0;
 	let outOfTime = false;
 	const waiting = new Set(position.textless);
+	const later = new Set([...waiting, ...unread.keys()]);
 	const inOrder = [...books.values()].sort(
-		(a, b) => Number(waiting.has(a.bookId)) - Number(waiting.has(b.bookId)),
+		(a, b) => Number(later.has(a.bookId)) - Number(later.has(b.bookId)),
+	);
+	const labels = new Map(
+		[...books.keys()].map((id, index) => [
+			id,
+			`the notes page of book ${index + 1} of ${books.size}`,
+		]),
 	);
 	for (const [index, book] of inOrder.entries()) {
 		if (position.done[book.bookId] !== undefined) continue;
 		if (outOfTime) break;
-		const label = `the notes page of book ${index + 1} of ${books.size}`;
+		const label = labels.get(book.bookId) as string;
 		const response = await run.get(book.notesPath, label);
 		if (!response.ok) {
 			if (response.reason === "rate_limited" && pagesRead > 0) {
 				outOfTime = true;
 				break;
 			}
-			await writer.stop(response, isRetryable(response) ? position : undefined);
-			return;
+			// One page with an error is that book's own trouble. Two in a row are
+			// an outage, and every other reason is about the whole site.
+			const thisBookOnly =
+				response.reason === "source_unreadable" ||
+				(response.reason === "collection_interrupted" && !interrupted);
+			if (!thisBookOnly) {
+				await writer.stop(
+					response,
+					isRetryable(response) ? place() : undefined,
+				);
+				return;
+			}
 		}
-		const notes = readNotesPage(response.body, book, label);
+		interrupted = !response.ok && response.reason === "collection_interrupted";
+		const notes = response.ok
+			? readNotesPage(response.body, book, label)
+			: { ok: false as const, stop: response };
+		pagesRead += 1;
+		outOfTime = run.budget.shouldStop();
 		if (!notes.ok) {
-			problem ??= notes.stop;
-			// One odd page does not hold back the other books, but when the
-			// first page cannot be read, the rest will not be either.
-			if (pagesRead === 0) break;
+			unread.set(book.bookId, notes.stop);
 			continue;
 		}
-		pagesRead += 1;
+		unread.delete(book.bookId);
 		const highlights = notes.records.filter((note) => note.highlight_id);
 		if (hasText(highlights)) {
 			textSeen = true;
@@ -118,15 +150,15 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 			`Read highlights and notes for ${index + 1} of ${books.size} books`,
 			{ count: index + 1, stream: HIGHLIGHTS, total: books.size },
 		);
-		outOfTime = run.budget.shouldStop();
 	}
+	const problem = [...unread.values()].find((stop) => stop !== null);
 
 	const known = books.get(position.text_book ?? "");
 	if (textless.size > 0 && !textSeen && known) {
 		const label = "a notes page read before";
 		const response = await run.get(known.notesPath, label);
 		if (!response.ok) {
-			await writer.stop(response, isRetryable(response) ? position : undefined);
+			await writer.stop(response, isRetryable(response) ? place() : undefined);
 			return;
 		}
 		const notes = readNotesPage(response.body, known, label);
@@ -137,10 +169,13 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	} else if (textless.size > 0) {
 		const tried = new Set([...waiting, ...textless.keys()]);
 		const untried = inOrder.some(
-			({ bookId }) => position.done[bookId] === undefined && !tried.has(bookId),
+			({ bookId }) =>
+				position.done[bookId] === undefined &&
+				!tried.has(bookId) &&
+				!unread.has(bookId),
 		);
 		if (outOfTime && untried && !known) {
-			await writer.pause({ ...position, textless: [...tried] }, pagesRead);
+			await writer.pause({ ...place(), textless: [...tried] }, pagesRead);
 			return;
 		}
 		// The next run starts over, which also finds another book with text if
@@ -150,14 +185,18 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		);
 		return;
 	}
-	if (problem) {
-		// With books still unread, the next run goes on to those. Otherwise it
-		// starts over, so one unreadable page does not hold back later changes.
-		await writer.stop(problem, outOfTime ? position : undefined);
+	if (
+		[...books.keys()].some(
+			(id) => position.done[id] === undefined && !unread.has(id),
+		)
+	) {
+		await writer.pause(place(), pagesRead);
 		return;
 	}
-	if ([...books.keys()].some((id) => position.done[id] === undefined)) {
-		await writer.pause(position, pagesRead);
+	if (books.size > 0 && unread.size === books.size) {
+		await writer.stop(
+			problem ?? siteChanged("Goodreads showed none of your notes pages."),
+		);
 		return;
 	}
 	await writer.deleteSaved((id) => !books.has(id.slice(0, id.indexOf(":"))));
@@ -165,7 +204,15 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		(sum, id) => sum + (position.done[id] ?? 0),
 		0,
 	);
-	await writer.finish(total);
+	await writer.finishWithout(
+		total,
+		new Map(
+			[...unread].map(([id, stop]) => [
+				id,
+				`${stop?.message ?? `Goodreads did not show ${labels.get(id)}.`} The highlights and notes of this book were not saved. Those of the other books were.`,
+			]),
+		),
+	);
 	await run.ctx.progress?.(
 		`Finished reading ${total} highlights and notes (${writer.emitted} new or changed)`,
 		{ count: total, stream: HIGHLIGHTS, total },

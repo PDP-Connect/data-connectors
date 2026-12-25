@@ -13,9 +13,11 @@ import { readFileSync } from "node:fs";
 import {
 	consentTimeFieldResolver,
 	type EmittedMessage,
+	itemNotRead,
 	makeEmitRecord,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { storedGapReasons } from "../../packages/polyfill-connectors/src/gap-reasons.ts";
 import type { GoodreadsHttp } from "./fetcher.ts";
 import { GRAPHQL_URL } from "./graphql.ts";
 import { CONNECTOR_CONFIG, collect, createGoodreadsHttp } from "./index.ts";
@@ -253,6 +255,8 @@ export interface ReadOptions {
 	api?: Api;
 	/** The `__NEXT_DATA__` text of a book page, or null for none. */
 	bookPage?: (visit: number) => string | null;
+	/** Items an earlier run did not read, as the server lists them. */
+	detailGaps?: GoodreadsCollectContext["detailGaps"];
 	/** What the desktop host sets; a phone sets no mode and takes no deletions. */
 	mode?: "full_refresh" | "incremental" | "phone";
 	/** Called when the browser opens a page. */
@@ -299,6 +303,8 @@ export interface Read {
 	deleted: (stream: string) => string[];
 	/** Streams reported as failed, with the message. */
 	failures: { message: string; stream: string }[];
+	/** Each DETAIL_GAP: one item that was not read, which the server stores. */
+	gaps: Of<"DETAIL_GAP">[];
 	http: GoodreadsHttp;
 	messages: EmittedMessage[];
 	/** API operations, in order. */
@@ -327,6 +333,7 @@ export async function readGoodreads(
 	{
 		api = fixtureApi(),
 		bookPage = () => NEXT_DATA,
+		detailGaps = [],
 		mode = "incremental",
 		onVisit,
 		pages = {},
@@ -384,7 +391,13 @@ export async function readGoodreads(
 	const phone = mode === "phone";
 	const ctx: GoodreadsCollectContext = {
 		...(phone ? {} : { collectionMode: mode }),
+		detailGaps,
 		emit,
+		// The server says which items it stores; a phone stores none.
+		itemNotRead: (item) =>
+			emit(
+				itemNotRead(item, storedGapReasons(phone ? {} : { detail_gaps: [] })),
+			),
 		emitRecord: makeEmitRecord({
 			emit,
 			emittedAt: "2030-01-01T00:00:00.000Z",
@@ -450,6 +463,7 @@ export async function readGoodreads(
 				.filter((m) => m.stream === stream && m.op === "delete")
 				.map((m) => String(m.key)),
 		failures,
+		gaps: of("DETAIL_GAP"),
 		http,
 		messages,
 		operations,
