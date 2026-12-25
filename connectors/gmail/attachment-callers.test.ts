@@ -252,6 +252,7 @@ const progressOf = (r: RunResult) =>
 			progress: {
 				streams: Record<string, Lane>;
 				debt: { uid: number; streams: string[]; attempts: number }[];
+				tooLarge?: { uid: number; limit: number }[];
 			};
 		}
 	).progress;
@@ -695,17 +696,15 @@ test("a retried attachment UID never overwrites a hydrated sibling with a failed
 	process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES = "20";
 	try {
 		// Part 1 (16 bytes) hydrates; part 2 (30 bytes) is over the cap, so the
-		// UID stays owed and is retried with both parts.
+		// UID is retried with both parts once the cap is raised.
 		const m = mailbox([attachmentMessage(10, "a", [16, 30])], 101);
 		const first = await run(m, {}, requested(["attachments"]));
 		const a1 = events(first, "RECORD").find((e) => e.key === "a:1") as
 			| { data: { hydration_status: string; blob_ref: unknown } }
 			| undefined;
 		assert.equal(a1?.data.hydration_status, "hydrated");
-		assert.deepEqual(
-			progressOf(first).debt.map((d) => d.uid),
-			[10],
-		);
+		assert.deepEqual(progressOf(first).tooLarge, [{ uid: 10, limit: 20 }]);
+		process.env.PDPP_GMAIL_MAX_ATTACHMENT_BYTES = "25";
 		// The retry's download of part 1 fails transiently.
 		(m.client as unknown as { download: () => Promise<never> }).download =
 			async () => {
