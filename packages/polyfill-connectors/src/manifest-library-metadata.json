@@ -264,6 +264,7 @@
 			"connector_key": "facebook",
 			"reason_display_messages": {
 				"facebook_list_deferred": "Facebook did not finish this list in one sync, so the rest will be read next time.",
+				"facebook_list_not_advancing": "Facebook did not let this list be read any further, so the rest is still missing. The next sync tries again.",
 				"stream_collection_failed": "Facebook did not show that this list was read in full, so it will be read again next time.",
 				"shape_check_failed": "Facebook sent an item this connector could not read, so it was not saved.",
 				"scope_not_supported": "Facebook does not date this list, so it cannot be limited to a time range. Choose it without a time range to import it.",
