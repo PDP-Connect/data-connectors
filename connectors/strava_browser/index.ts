@@ -463,6 +463,7 @@ function classifyActivityResponse(
 		return {
 			ok: false,
 			reason: "collection_interrupted",
+			rateLimited: response.status === 429,
 			message: `Strava answered ${label} with HTTP ${response.status}; the run stopped to respect the rate limit or server error.`,
 		};
 	}
@@ -489,8 +490,7 @@ async function fetchActivityHeartRate(
 	page: StravaCollectContext["page"],
 	activityId: string,
 ): Promise<
-	| { ok: true; average: number | null; maximum: number | null }
-	| { ok: false; reason: CoverageReason; message: string }
+	{ ok: true; average: number | null; maximum: number | null } | Unread
 > {
 	const query = new URLSearchParams();
 	query.append("stream_types[]", "heartrate");
@@ -538,12 +538,7 @@ async function fetchActivityRecordFields(
 				gear: string | null;
 			};
 	  }
-	| {
-			ok: false;
-			reason: CoverageReason;
-			message: string;
-			gearReason?: string;
-	  }
+	| (Unread & { gearReason?: string })
 > {
 	const gearId = activityGearId(model);
 	const gear = gearId ? await resolveGearName(gearId) : { name: null };
@@ -663,9 +658,15 @@ async function fetchGearNames(
 	return { ok: true, names };
 }
 
-type PageOutcome =
-	| { ok: true; body: string }
-	| { ok: false; reason: CoverageReason; message: string };
+/** `rateLimited`: Strava refused every request for now, not this one. */
+type Unread = {
+	ok: false;
+	reason: CoverageReason;
+	message: string;
+	rateLimited?: boolean;
+};
+
+type PageOutcome = { ok: true; body: string } | Unread;
 
 /** Classify one list response. Anything not plainly the JSON list fails. */
 function classify(response: ListResponse): PageOutcome {
@@ -1103,14 +1104,8 @@ export async function collectStravaBrowser(
 		for (const id of ids) {
 			const model = modelsById.get(id);
 			if (model === undefined) {
-				// A bounded inventory may have excluded this model by date.
-				if (
-					reachedEnd &&
-					unidentified === 0 &&
-					!timeRange &&
-					!sourceIds.has(id)
-				)
-					defer(id);
+				// Its row cannot be read, or lies outside the requested range.
+				if (unreadableSourceIds.has(id)) defer(id);
 				continue;
 			}
 			if (detailAttempts > 0) await delay(activityDelayMs);
@@ -1133,7 +1128,8 @@ export async function collectStravaBrowser(
 					failure = detail;
 					break;
 				}
-				defer(id);
+				// A rate limit says nothing about this activity: not a try.
+				if (!detail.rateLimited) defer(id);
 				if (detail.reason === "collection_interrupted") {
 					failure = detail;
 					break;
@@ -1214,9 +1210,18 @@ export async function collectStravaBrowser(
 		interrupted ? pageNumber : pageNumber + 1,
 		resume?.page ?? 0,
 	);
+	// Deleted in Strava since: its details will never come.
+	if (reachedEnd && !resumed && unidentified === 0) {
+		for (const id of [...debt, ...unavailable]) {
+			if (sourceIds.has(id) || unreadableSourceIds.has(id)) continue;
+			debt.delete(id);
+			unavailable.delete(id);
+			retryCounts.delete(id);
+		}
+	}
 	// Keep cursor order for old readers; attempts let healthy debt go first.
 	const pendingIds = [
-		...backlog,
+		...backlog.filter((id) => debt.has(id)),
 		...freshIds(fullRefresh ? listed : toDetail),
 	].filter((id) => !completedDetails.has(id) && !unavailable.has(id));
 
@@ -1237,8 +1242,9 @@ export async function collectStravaBrowser(
 			}
 		: {};
 	// Details a later run will fetch come first: only that skip keeps the saved
-	// position on every host.
-	if (failure || (unreadable > 0 && pendingIds.length === 0 && !walkOwed)) {
+	// position on every host. A host that reads no details leaves none to one.
+	const deferred = maxDetails > 0 && (pendingIds.length > 0 || walkOwed);
+	if (failure || (unreadable > 0 && !deferred)) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: ACTIVITIES_STREAM,
@@ -1268,15 +1274,11 @@ export async function collectStravaBrowser(
 			},
 			...stillListed,
 		});
-	} else if (
-		maxDetails > 0 &&
-		(pendingIds.length > 0 || unavailable.size > 0 || walkOwed)
-	) {
+	} else if (deferred) {
 		// Owed details that a later run will fetch are a deferred skip: the phone
 		// host keeps a skipped stream's cursor only for a `_deferred` reason with a
 		// retry-by-runtime hint and no uncovered counts. Details given up on after
 		// MAX_DETAIL_ATTEMPTS, with nothing left to fetch, are not a later run's work.
-		const deferred = pendingIds.length > 0 || walkOwed;
 		const owedMessages = [
 			...(pendingIds.length > 0
 				? ["Some Strava activity details still need to be collected."]
@@ -1302,7 +1304,6 @@ export async function collectStravaBrowser(
 		};
 		// Nothing failed: only this run's own page or detail limit left work.
 		const stoppedAtOwnLimit =
-			deferred &&
 			positionKnown &&
 			!interrupted &&
 			unreadable === 0 &&
@@ -1322,22 +1323,28 @@ export async function collectStravaBrowser(
 				: {
 						type: "SKIP_RESULT",
 						stream: ACTIVITIES_STREAM,
-						reason: deferred ? owedReason : "records_unreadable",
-						...(deferred
-							? {
-									recovery_hint: {
-										action: "retry_by_runtime",
-										retryable: true,
-									},
-								}
-							: {}),
-						message: deferred
-							? owedMessages.join(" ")
-							: "Some Strava activity details could not be collected.",
+						reason: owedReason,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+						message: owedMessages.join(" "),
 						diagnostics,
 						...stillListed,
 					},
 		);
+	} else if (maxDetails > 0 && unavailable.size > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: ACTIVITIES_STREAM,
+			reason: "records_unreadable",
+			message: "Some Strava activity details could not be collected.",
+			diagnostics: {
+				details_pending: 0,
+				details_unavailable: unavailable.size,
+				...(newlyUnavailable > 0
+					? { details_newly_unavailable: newlyUnavailable }
+					: {}),
+			},
+			...stillListed,
+		});
 	}
 
 	if (unplaced > 0) {

@@ -13,8 +13,8 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
+import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	collectStravaBrowser,
 	ensureStravaSession,
@@ -920,6 +920,65 @@ test("one activity without a start time does not hold back the details of the ot
 	assert.deepEqual(
 		[...new Set(healed.of("activities").map((record) => record.id))],
 		["91000000001"],
+	);
+});
+
+test("a host that collects summaries only still reports an activity it could not read", async () => {
+	const pages = editedPages(30, (models) => {
+		models[5] = { id: models[5]?.id, sport_type: "Run" };
+	});
+	const h = harness(BOTH);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(h.ctx, {
+			...FAST,
+			failRunOnIncompleteList: true,
+			maxDetails: 0,
+		}),
+	);
+	assert.equal(h.of("activities").length, 29);
+	assert.deepEqual(
+		h.skips().map((skip) => skip.reason),
+		["records_unreadable"],
+	);
+});
+
+test("syncs that Strava rate-limits do not use up an activity's tries", async () => {
+	const sync = async (state: unknown, status: number) => {
+		const h = harness(BOTH, state ? { activities: state } : {});
+		await withStrava(
+			listFetcher(syntheticActivityPages(1)),
+			() => collectStravaBrowser(h.ctx, FAST),
+			ORIGIN,
+			GEAR_BIKES,
+			() => status,
+		);
+		return h;
+	};
+	const first = await sync(undefined, 200);
+	const second = await sync(first.cursor(), 429);
+	const third = await sync(second.cursor(), 429);
+	const fourth = await sync(third.cursor(), 429);
+	assert.equal(fourth.skips()[0]?.reason, "collection_interrupted");
+	const last = await sync(fourth.cursor(), 200);
+	assert.equal(last.of("activities").length, 1);
+	assert.deepEqual(last.skips(), []);
+});
+
+test("an activity deleted while its details are owed is not waited for", async () => {
+	const first = harness(BOTH);
+	await withStrava(listFetcher(syntheticActivityPages(25)), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	const pages = editedPages(25, (models) => {
+		models.splice(3, 1);
+	});
+	const h = harness(BOTH, { activities: first.cursor() });
+	await withStrava(listFetcher(pages), () => collectStravaBrowser(h.ctx, FAST));
+	assert.equal(h.of("activities").length, 24);
+	assert.deepEqual(h.skips(), []);
+	assert.deepEqual(
+		(h.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
+		[],
 	);
 });
 
