@@ -379,6 +379,15 @@ export class GoogleCalendarClient {
 			nextSyncToken,
 		};
 	}
+	/** Read one previously reported event, without changing the list cursor. */
+	async getEvent(calendarId: string, eventId: string): Promise<CalendarEvent> {
+		const url = new URL(
+			`${this.baseUrl}/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
+		);
+		const event = toEvent(await this.request(url));
+		if (!event || event.id !== eventId) throw new CalendarEventsUnreadableError();
+		return event;
+	}
 
 	private async request(url: URL, blankBody?: unknown): Promise<unknown> {
 		const response = await this.fetchImpl(url.toString(), {

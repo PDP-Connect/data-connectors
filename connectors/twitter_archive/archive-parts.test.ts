@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { recordRefused } from "../../packages/polyfill-connectors/src/refused-record.ts";
 import { runDirectMessagesStream, runTweetsStream } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 import type { StreamState } from "./types.ts";
@@ -43,17 +44,29 @@ async function sync(
 	runStream: typeof runTweetsStream | typeof runDirectMessagesStream,
 	importDir: string,
 	state?: StreamState,
+	options?: {
+		isRecordSelected?: (stream: string, row: Record<string, unknown>) => boolean;
+		allowRefused?: boolean;
+		timeRange?: { since?: string; until?: string };
+	},
 ) {
 	const rows: Record<string, unknown>[] = [];
 	const messages: EmittedMessage[] = [];
 	await runStream({
 		importDir,
 		state,
+		...options,
 		emit: async (msg) => {
 			messages.push(msg);
 		},
 		emitRecord: async (stream, row) => {
-			assert.ok(validateRecord(stream, row).ok, JSON.stringify(row));
+			if (!(options?.isRecordSelected?.(stream, row) ?? true)) return;
+			const valid = validateRecord(stream, row).ok;
+			if (options?.allowRefused && !valid) {
+				recordRefused(row);
+				return;
+			}
+			assert.ok(valid, JSON.stringify(row));
 			rows.push(row);
 		},
 	});
@@ -108,6 +121,58 @@ const fileList = (dataTypes: Record<string, Record<string, string>>) =>
 	})}`;
 const chat = (conversationId: string, messages: unknown[]) => ({
 	dmConversation: { conversationId, messages },
+});
+
+test("tweets excluded by selection or refused remain eligible for a later sync", async (t) => {
+	const dir = await writeArchive(t, {
+		"tweets.js": [
+			tweet("1", "earlier", { created_at: "Tue Jun 04 13:45:22 +0000 2024" }),
+			tweet("2"),
+			tweet("3", "too much text".repeat(10_000)),
+		],
+	});
+	const first = await sync(runTweetsStream, dir, undefined, {
+		isRecordSelected: (_stream, row) =>
+			String(row.created_at) >= "2024-06-05T00:00:00.000Z",
+		allowRefused: true,
+	});
+	assert.deepEqual(first.ids, ["2"]);
+	assert.deepEqual(first.state?.seen_ids, ["2"]);
+	await addFiles(dir, {
+		"tweets.js": [
+			tweet("1", "earlier", { created_at: "Tue Jun 04 13:45:22 +0000 2024" }),
+			tweet("2"),
+			tweet("3", "repaired"),
+		],
+	});
+	const second = await sync(runTweetsStream, dir, first.state);
+	assert.deepEqual(second.ids, ["1", "3"]);
+});
+
+test("direct messages excluded by selection or refused remain eligible for a later sync", async (t) => {
+	const dir = await writeArchive(t, {
+		"direct-messages.js": [chat("11-12", [
+			message("1", { createdAt: "2024-06-04T13:45:22.000Z" }),
+			message("2"),
+			message("3", { text: "too much text".repeat(1000) }),
+		])],
+	});
+	const first = await sync(runDirectMessagesStream, dir, undefined, {
+		isRecordSelected: (_stream, row) =>
+			String(row.created_at) >= "2024-06-05T00:00:00.000Z",
+		allowRefused: true,
+	});
+	assert.deepEqual(first.ids, ["2"]);
+	assert.deepEqual(first.state?.seen_ids, ["2"]);
+	await addFiles(dir, {
+		"direct-messages.js": [chat("11-12", [
+			message("1", { createdAt: "2024-06-04T13:45:22.000Z" }),
+			message("2"),
+			message("3"),
+		])],
+	});
+	const second = await sync(runDirectMessagesStream, dir, first.state);
+	assert.deepEqual(second.ids, ["1", "3"]);
 });
 
 test("every tweets part file is read, in number order", async (t) => {

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
 	CalendarApiError,
+	CalendarEventsUnreadableError,
 	CalendarListUnreadableError,
 	CalendarSyncTokenExpiredError,
 	GoogleCalendarClient,
@@ -39,6 +40,21 @@ function makeFetch(responses: readonly Response[]): {
 		},
 	};
 }
+
+test("getEvent reads only the named event and does not treat absence as a cancellation", async () => {
+	const transport = makeFetch([
+		jsonResponse({ id: "event-1", summary: "Synthetic" }),
+		jsonResponse({ id: "another-event" }),
+		jsonResponse({}, { status: 404 }),
+	]);
+	const client = new GoogleCalendarClient({ accessToken: "synthetic-test-access", fetch: transport.fetch });
+	const event = await client.getEvent("calendar 1", "event-1");
+	assert.equal(event.id, "event-1");
+	assert.ok(new URL(transport.calls[0]!.url).pathname.endsWith("/calendars/calendar%201/events/event-1"));
+	await assert.rejects(() => client.getEvent("calendar 1", "event-1"), CalendarEventsUnreadableError);
+	await assert.rejects(() => client.getEvent("calendar 1", "event-1"),
+		(error: unknown) => error instanceof CalendarApiError && error.status === 404);
+});
 
 test("listCalendars pages through calendarList and sends a bearer token", async () => {
 	const transport = makeFetch([

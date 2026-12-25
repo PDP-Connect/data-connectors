@@ -56,6 +56,7 @@ import {
 	buildOrderItemRecord,
 	buildOrderRecord,
 	collectOrders,
+	openOrderStreamFingerprintCursor,
 	collectProfile,
 	collectRequested,
 	discoverOrderStubs,
@@ -98,6 +99,16 @@ function fakePage(html: string): Page {
 	};
 	return shape as Page;
 }
+
+test("orders and nutrition cursors do not remember records omitted by selection", () => {
+	for (const stream of ["orders", "nutrition"] as const) {
+		const record = { id: "fixture-record" };
+		const limited = openOrderStreamFingerprintCursor(stream, {}, () => false);
+		assert.equal(limited.shouldEmit(record), true);
+		const whole = openOrderStreamFingerprintCursor(stream, { fingerprints: limited.toState() }, () => true);
+		assert.equal(whole.shouldEmit(record), true);
+	}
+});
 
 test("collectProfile emits a profile record keyed by Amazon's stable customerId", async () => {
 	const harness = makeRecordingEmit(validateRecord);

@@ -59,9 +59,9 @@ const answer = (body) => new Response(JSON.stringify(body),
 globalThis.fetch = async (input, init) => {
   if (String(input).includes("/blocks/")) return reply([]);
   if (String(input).includes("/databases/")) {
-    const { id, last_edited_time } = items.find((i) => String(input).endsWith(i.id));
+    const { id, last_edited_time, in_trash = false } = items.find((i) => String(input).endsWith(i.id));
     return answer({
-      id, last_edited_time, object: "database", in_trash: false, title: [],
+      id, last_edited_time, object: "database", in_trash, title: [],
       parent: { type: "workspace", workspace: true },
       url: "https://www.notion.so/" + id,
       created_time: "2026-08-12T00:00:00.000Z",

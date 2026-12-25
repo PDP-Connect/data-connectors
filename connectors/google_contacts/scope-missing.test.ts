@@ -7,13 +7,18 @@ import {
 	type CollectContext,
 	describeUnexpectedFailure,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { GooglePeopleClient } from "./api.ts";
 import { collectGoogleContacts, normalizeGoogleContactsTerminalError } from "./index.ts";
 
 /** What the person sees when Google answers every request with `body`. */
 async function stopAfter403(body: unknown) {
+	const observe = watchConnectorRun();
 	const ctx = {
-		emit: () => Promise.resolve(),
+		emit: (message: Parameters<CollectContext["emit"]>[0]) => {
+			observe(message);
+			return Promise.resolve();
+		},
 		emitRecord: () => Promise.resolve(),
 		progress: () => Promise.resolve(),
 		requested: new Map(["people", "contact_groups"].map((name) => [name, { name }])),

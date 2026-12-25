@@ -360,6 +360,16 @@ test("history attaches a day label from the containing section", () => {
 	assert.equal(video?.video_title, "History title");
 });
 
+test("history cards carry the language of their document", () => {
+	const doc = dom(
+		'<ytd-item-section-renderer><ytd-item-section-header-renderer><div id="header"><div id="title">Heute</div></div></ytd-item-section-header-renderer><yt-lockup-view-model><a href="/watch?v=synthetic123"></a><h3>Fixture</h3></yt-lockup-view-model></ytd-item-section-renderer>',
+	);
+	doc.documentElement.setAttribute("lang", "de");
+	const [video] = readVideos("history", doc);
+	assert.equal(video?.watched_date_locale, "de");
+	assert.equal(video?.watched_date_label, "Heute");
+});
+
 test("switch-account view yields only the signed-in account header's email", async () => {
 	const doc = dom(`
 		<ytd-active-account-header-renderer><span id="email"></span></ytd-active-account-header-renderer>

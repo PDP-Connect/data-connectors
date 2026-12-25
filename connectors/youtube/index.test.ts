@@ -639,6 +639,109 @@ test("finding the history anchor does not start a second clock", async (t) => {
 	assert.equal(cursor.stop_reason, "time-budget");
 });
 
+test("a clean history budget yield retains a moved place without a plain failure", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const videos = [0, 1, 2].map((i) => ({
+		...VIDEO, video_id: `synthetic${i}`, video_url: `https://www.youtube.com/watch?v=synthetic${i}`,
+	}));
+	const messages: Record<string, unknown>[] = [];
+	const failures: string[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		emitRecord: async () => { now = 181_000; },
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async (_stream, message) => { failures.push(message); },
+		progress: async () => undefined,
+	});
+	assert.deepEqual(failures, []);
+	assert.ok(messages.some((m) => m.type === "STATE"));
+	const skip = messages.find((m) => m.type === "SKIP_RESULT");
+	assert.equal(skip?.reason, "watch_history_deferred");
+	assert.deepEqual(skip?.continuation, {
+		boundary: "watch_history", considered: 1, covered: 1, owner: "runtime",
+		remaining: true, slice_end: 1, slice_start: 0,
+	});
+});
+
+test("one refused history row does not fail the sync, and the position waits for it", async () => {
+	const videos = [0, 1, 2].map((i) => ({
+		...VIDEO,
+		video_id: `synthetic${i}`,
+		video_url: i === 1 ? "not an address" : `https://www.youtube.com/watch?v=synthetic${i}`,
+	}));
+	const messages: Record<string, unknown>[] = [];
+	const failures: string[] = [];
+	const offered: unknown[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		emitRecord: async (_stream, record) => { offered.push(record.video_id); },
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async (_stream, message) => { failures.push(message); },
+		progress: async () => undefined,
+	});
+	assert.deepEqual(offered, ["synthetic0", "synthetic1", "synthetic2"]);
+	assert.deepEqual(failures, []);
+	assert.ok(!messages.some((m) => m.type === "STATE"));
+});
+
+test("a history date in another language reaches the record", async () => {
+	const dates: unknown[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage([
+			{ ...VIDEO, watched_date_label: "Heute", watched_date_locale: "de" },
+		]) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		emitRecord: async (_stream, record) => { dates.push(record.watched_date); },
+		emit: async () => undefined,
+		reportStreamFailure: async () => undefined,
+		progress: async () => undefined,
+	});
+	assert.equal(dates.length, 1);
+	assert.match(String(dates[0]), /^\d{4}-\d{2}-\d{2}/);
+});
+
+test("a long history with a start date keeps its place, although older rows are not stored", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const videos = [0, 1].map((i) => ({ ...VIDEO, video_id: `synthetic${i}`,
+		video_url: `https://www.youtube.com/watch?v=synthetic${i}` }));
+	const messages: Record<string, unknown>[] = [];
+	const failures: string[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		isRecordSelected: () => false,
+		emitRecord: async () => { now = 181_000; },
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async (_stream, message) => { failures.push(message); },
+		progress: async () => undefined,
+	});
+	assert.deepEqual(failures, []);
+	assert.ok(messages.some((m) => m.type === "STATE"));
+	assert.ok(messages.some((m) => m.continuation));
+});
+
+test("a watch history read to its end with a start date is complete", async () => {
+	const videos = [0, 1].map((i) => ({ ...VIDEO, video_id: `synthetic${i}`,
+		video_url: `https://www.youtube.com/watch?v=synthetic${i}` }));
+	const messages: Record<string, unknown>[] = [];
+	const failures: string[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		isRecordSelected: (_stream, data) => data.video_id === "synthetic0",
+		emitRecord: async () => undefined,
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async (_stream, message) => { failures.push(message); },
+		progress: async () => undefined,
+	});
+	assert.deepEqual(failures, []);
+	assert.ok(messages.some((m) => m.type === "STATE"));
+});
+
 test("history checkpoints an accounted prefix but reports a pending continuation", async () => {
 	const videos = Array.from({ length: 41 }, (_, i) => ({
 		...VIDEO,
@@ -884,12 +987,6 @@ test("a real continuation permits a safe incomplete checkpoint", async () => {
 });
 
 test("a parsed suffix cannot checkpoint across a malformed history card", async () => {
-	const now = new Date();
-	const collectionDate = [
-		String(now.getFullYear()),
-		String(now.getMonth() + 1).padStart(2, "0"),
-		String(now.getDate()).padStart(2, "0"),
-	].join("-");
 	const rows = Array.from({ length: 10 }, (_, index) =>
 		index === 5
 			? `<yt-lockup-view-model><h3>hydrating</h3></yt-lockup-view-model>`
@@ -918,7 +1015,7 @@ test("a parsed suffix cannot checkpoint across a malformed history card", async 
 	);
 	assert.equal(
 		state?.backfill_anchor_id,
-		`v4|unresolved:${collectionDate}:unknown-section`,
+		"v4|unresolved:unknown-section",
 	);
 	assert.equal(
 		messages.some((message) => message.reason === "stream_collection_failed"),
@@ -1125,7 +1222,7 @@ test("unresolved localized history dates keep section rows distinct and incomple
 	);
 });
 
-test("unresolved relative history labels use the collection date in record identity", async () => {
+test("unresolved relative history labels keep the same record identity across days", async () => {
 	const collectId = async (browserDate: [number, number, number]) => {
 		const page = new FixturePage();
 		page.evaluate = async (fn: Function, arg?: unknown) => {
@@ -1184,7 +1281,7 @@ test("unresolved relative history labels use the collection date in record ident
 	const laterVisit = await collectId([2026, 8, 24]);
 	assert.ok(firstVisit);
 	assert.ok(laterVisit);
-	assert.notEqual(firstVisit, laterVisit);
+	assert.equal(firstVisit, laterVisit);
 });
 
 test("resolved history dates keep the same record identity across runs", async () => {
@@ -3568,7 +3665,7 @@ test("after a complete run, history that runs out of time keeps its rows and is 
 		const { records, states, failures } = await runHistory(page, { watch_history: completeHistoryCursor(3) });
 		// Rows read before the deadline: 200 of the 250 rendered.
 		assert.equal(records.length, 200);
-		assert.equal(failures.length, 1);
+		assert.equal(failures.length, 0);
 		assert.deepEqual(states, [{
 			version: 2,
 			scope: "watch_history",
@@ -3648,7 +3745,7 @@ test("history needing cap+1 scroll loads resumes across runs with a new watch be
 	const videos = historyVideos(403);
 	const first = await runHistory(growingHistoryPage(videos, { loaded: 1, perScroll: 1 }));
 	assert.equal(first.records.length, 401);
-	assert.equal(first.failures.length, 1);
+	assert.equal(first.failures.length, 0);
 	assert.equal(first.states.length, 1);
 	assert.equal(first.states[0]?.complete, false);
 	assert.equal(first.states[0]?.stop_reason, "scroll-budget");
@@ -3686,7 +3783,7 @@ test("an old bare last_seen_video_id cursor backfills older history across the s
 		{ watch_history: { last_seen_video_id: "video2" } },
 	);
 	// Two scrolls reach the old cursor's video; 400 more use the budget.
-	assert.equal(first.failures.length, 1);
+	assert.equal(first.failures.length, 0);
 	assert.equal(first.states[0]?.complete, false);
 	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
 	const second = await runHistory(
@@ -3740,6 +3837,21 @@ test("a dated label gives one id on every collection day, in any language", () =
 			{ ...VIDEO, watched_date_label: "13. Dez. 2025" },
 			new Date(2025, 11, 24, 12),
 		),
+	);
+});
+
+test("localized relative watch dates and weekdays use the page locale", () => {
+	const now = new Date(2026, 8, 23, 12);
+	assert.equal(resolveWatchedDate("Heute", now, "de"), "2026-09-23");
+	assert.equal(resolveWatchedDate("Gestern", now, "de"), "2026-09-22");
+	assert.equal(resolveWatchedDate("Montag", now, "de"), "2026-09-21");
+	assert.equal(resolveWatchedDate("miércoles", now, "es"), "2026-09-16");
+	assert.equal(resolveWatchedDate("今日", now, "ja"), "2026-09-23");
+	assert.equal(resolveWatchedDate("Yesterday", now, "de"), "2026-09-22");
+	assert.equal(resolveWatchedDate("unknown", now, "not_a_locale"), null);
+	assert.equal(
+		historyIdentity({ ...VIDEO, watched_date_label: "Heute", watched_date_locale: "de" }, now),
+		historyIdentity({ ...VIDEO, watched_date_label: "Gestern", watched_date_locale: "de" }, new Date(2026, 8, 24, 12)),
 	);
 });
 

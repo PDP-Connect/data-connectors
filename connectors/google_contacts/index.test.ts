@@ -14,6 +14,7 @@ import type {
 	StartMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import { PeopleApiError, PeopleSyncTokenExpiredError } from "./api.ts";
 import type { GoogleContactsState } from "./index.ts";
@@ -98,6 +99,7 @@ function makeContext({
 	readonly progressMessages: string[];
 	readonly records: Array<{ data: RecordData; stream: string }>;
 } {
+	const observe = watchConnectorRun();
 	const messages: EmittedMessage[] = [];
 	const progressMessages: string[] = [];
 	const records: Array<{ data: RecordData; stream: string }> = [];
@@ -120,6 +122,7 @@ function makeContext({
 			credentials: {},
 			detailGaps: [],
 			emit: (msg) => {
+				observe(msg);
 				messages.push(msg);
 				return Promise.resolve();
 			},
@@ -170,6 +173,30 @@ function lastStateCursor(
 		.find((msg) => msg.type === "STATE" && msg.stream === stream);
 	return found && found.type === "STATE" ? found.cursor : undefined;
 }
+
+test("a person omitted by selection comes on a later full read", async () => {
+	const run = async (state: GoogleContactsState, selected: boolean) => {
+		const { ctx, records, messages } = makeContext({ state, streams: [{ name: "people" }] });
+		const fakeClient = new FakePeopleClient({ connectionPages: [{
+			people: [makePerson({ resourceName: "people/fixture" })],
+			nextPageToken: null,
+			nextSyncToken: null,
+		}] });
+		await collectGoogleContacts({ ...ctx, isRecordSelected: () => selected,
+			emitRecord: selected ? ctx.emitRecord : () => Promise.resolve() }, {
+			clientFactory: () => fakeClient,
+			env: ENV,
+			now: () => FIXED_NOW,
+			...FAKE_TOKEN,
+		});
+		return { records, cursor: lastStateCursor(messages, "people") };
+	};
+	const limited = await run({}, false);
+	assert.equal(limited.records.length, 0);
+	assert.ok(limited.cursor);
+	const whole = await run({ people: limited.cursor } as GoogleContactsState, true);
+	assert.equal(whole.records.length, 1);
+});
 
 test("emits people and contact_groups, advancing the syncToken cursor", async () => {
 	const fakeClient = new FakePeopleClient({
@@ -247,6 +274,26 @@ for (const failure of [
 		);
 	});
 }
+
+test("unreadable groups-only response does not save a new position", async () => {
+	const { ctx, messages, records } = makeContext({
+		state: { contact_groups: { fingerprints: { "contactGroups/fixture": "prior" } } },
+		streams: [{ name: "contact_groups" }],
+	});
+	const client = new FakePeopleClient({});
+	await collectGoogleContacts(ctx, {
+		clientFactory: () => ({
+			listContactGroups: () => Promise.reject(new SyntaxError("google_people_invalid_contact_groups")),
+			listConnectionsPage: (options) => client.listConnectionsPage(options),
+		}),
+		now: () => FIXED_NOW,
+		...FAKE_TOKEN,
+	});
+	assert.deepEqual(records, []);
+	assert.equal(lastStateCursor(messages, "contact_groups"), undefined);
+	assert.ok(messages.some((message) => message.type === "SKIP_RESULT" &&
+		message.stream === "contact_groups" && message.reason === "contact_groups_fetch_incomplete"));
+});
 
 for (const [status, both] of [
 	[503, false],

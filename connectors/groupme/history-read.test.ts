@@ -23,6 +23,8 @@ import {
 	__resetHttpGovernorForTests,
 	__setZeroDelayHttpGovernorForTests,
 	collect,
+	decodeHistoryLeft,
+	openSavedAttachments,
 } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -60,6 +62,7 @@ const picturesOf = (record: RecordData | undefined) =>
 
 /** GroupMe with these groups. `fails` picks the message pages that answer 500. */
 const server = {
+	status: (_group: string, _query: URLSearchParams): number => 200,
 	chat: null as null | { count: number; messages: Message[] },
 	fails: (_group: string, _query: URLSearchParams): boolean => false,
 	groups: {} as Record<string, Message[]>,
@@ -101,6 +104,8 @@ function answer(url: URL): { body: unknown; status: number } {
 	const group = url.pathname.split("/")[3] ?? "";
 	const query = url.searchParams;
 	server.pages.push(group);
+	const status = server.status(group, query);
+	if (status !== 200) return { body: { error: "fixture" }, status };
 	if (server.fails(group, query)) {
 		return { body: { error: "x" }, status: 500 };
 	}
@@ -130,6 +135,7 @@ afterAll(() => {
 	__resetHttpGovernorForTests();
 });
 beforeEach(() => {
+	server.status = () => 200;
 	server.chat = null;
 	server.fails = () => false;
 	server.groups = {};
@@ -182,7 +188,12 @@ function withheldStreams(messages: EmittedMessage[]): Set<string | undefined> {
 
 async function sync(
 	before: { gaps?: Gap[]; state: State },
-	options: { since?: number; streams?: string[]; upload?: Upload } = {},
+	options: {
+		collectionMode?: "full_refresh" | "incremental";
+		since?: number;
+		streams?: string[];
+		upload?: Upload;
+	} = {},
 ) {
 	const harness = makeRecordingEmit(validateRecord);
 	const said: string[] = [];
@@ -199,6 +210,9 @@ async function sync(
 	const context: Partial<CollectContext> = {
 		credentials: { GROUPME_ACCESS_TOKEN: "test-access-token" },
 		detailGaps: before.gaps ?? [],
+		...(options.collectionMode
+			? { collectionMode: options.collectionMode }
+			: {}),
 		emit: harness.emit,
 		emitRecord: harness.emitRecord,
 		progress: (message: string) => {
@@ -251,6 +265,7 @@ async function sync(
 				m.state_stream === names[0],
 		) as { considered?: number; covered?: number } | undefined,
 		gaps: [...gaps.values()],
+		messages,
 		ids: sent(names[0] ?? "").map((r) => String(r.id)),
 		pages: [...server.pages],
 		readAgain: said.filter((t) => t.startsWith("Reading everything")).length,
@@ -459,6 +474,208 @@ test("a picture that GroupMe no longer has does not make every sync read everyth
 	assert.deepEqual([quiet.ids, quiet.pages.length], [[], 2]);
 });
 
+test("saved marks keep only valid values, including an explicit send_again", () => {
+	const marks = decodeHistoryLeft({
+		history_left: {
+			first: { before_id: "older", send_again: true },
+			second: { before_id: "older", send_again: false },
+			third: { before_id: 2, send_again: "true" },
+		},
+	});
+	assert.deepEqual(marks, {
+		first: { before_id: "older", send_again: true },
+		second: { before_id: "older" },
+		third: {},
+	});
+	assert.deepEqual(decodeHistoryLeft({ history_left: [] }), {});
+	const saved = openSavedAttachments({
+		saved_attachments: {
+			a: "blob-a",
+			b: null,
+			c: 17,
+			d: {},
+		},
+	});
+	assert.deepEqual(saved, { prior: { a: "blob-a", b: null }, next: {} });
+});
+
+test("full refresh reads all pages even when the fake clock exceeds one hour", async () => {
+	server.groups = { g1: messagesOf("g1", 450) };
+	let clock = realNow();
+	Date.now = () => clock;
+	server.fails = () => {
+		clock += 25 * 60 * 1000;
+		return false;
+	};
+	const run = await sync({ state: {} }, { collectionMode: "full_refresh" });
+	assert.equal(new Set(run.ids).size, 450);
+	assert.deepEqual(
+		run.coverage && [run.coverage.considered, run.coverage.covered],
+		[450, 450],
+	);
+});
+
+test("failed file retries retain only the intended debt until its exact recovery receipt", async () => {
+	const all = messagesOf("g1", 250);
+	all[120] = withPicture(all[120], "slow.jpg");
+	server.groups = { g1: all };
+	const upload: Upload = () =>
+		Promise.resolve({ kind: "failed", reason: "attachment_fetch_failed" });
+	const first = await sync({ state: {} }, { upload });
+	assert.equal(first.gaps.length, 1);
+	const gap = first.gaps[0] as Gap;
+	assert.deepEqual(gap.detail_locator, {
+		kind: "groupme.group_message_file",
+		group_id: "g1",
+		message_id: "g1-1120",
+		before_id: "g1-1121",
+	});
+	const owed = { ...gap, lease_id: "test-lease" };
+	// A failed read of that page does not recover the file.
+	server.fails = (_group, query) => query.get("before_id") === "g1-1121";
+	const second = await sync({ ...first, gaps: [owed] });
+	assert.equal(second.gaps.length, 1);
+	assert.equal(
+		second.messages.some((m) => m.type === "DETAIL_GAP_RECOVERED"),
+		false,
+	);
+	server.fails = () => false;
+	const third = await sync({ ...second, gaps: [owed] });
+	assert.deepEqual(third.ids, ["g1-1120"]);
+	assert.deepEqual(third.gaps, []);
+	const recovered = third.messages.filter(
+		(m) => m.type === "DETAIL_GAP_RECOVERED",
+	);
+	assert.deepEqual(recovered, [
+		{
+			type: "DETAIL_GAP_RECOVERED",
+			reference_only: true,
+			gap_id: gap.gap_id,
+			lease_id: "test-lease",
+			record_key: String(gap.record_key),
+			stream: "attachments",
+		},
+	]);
+});
+
+test("a file whose message is gone is never taken from another message", async () => {
+	const all = messagesOf("g1", 250);
+	all[120] = withPicture(all[120], "slow.jpg");
+	all[119] = withPicture(all[119], "other.jpg");
+	server.groups = { g1: all };
+	const first = await sync(
+		{ state: {} },
+		{
+			upload: (url) =>
+				url.endsWith("slow.jpg")
+					? Promise.resolve({
+							kind: "failed",
+							reason: "attachment_fetch_failed",
+						})
+					: stored(url),
+		},
+	);
+	assert.equal(first.gaps.length, 1);
+	server.groups = { g1: all.filter((m) => m.id !== "g1-1120") };
+	const second = await sync(first);
+	assert.deepEqual(second.ids, []);
+	assert.deepEqual(second.gaps, first.gaps);
+	assert.deepEqual(second.sent("attachments"), []);
+	assert.equal(
+		second.messages.some((m) => m.type === "DETAIL_GAP_RECOVERED"),
+		false,
+	);
+	assert.deepEqual((await sync(second)).gaps, first.gaps);
+});
+
+test("a note that is not about a group file asks GroupMe for nothing", async () => {
+	server.groups = { g1: messagesOf("g1", 3) };
+	const first = await sync({ state: {} });
+	const quiet = await sync(first);
+	const place = {
+		kind: "groupme.group_message_file",
+		group_id: "g1",
+		message_id: "g1-1001",
+	};
+	const note = (stream: string, detail_locator: object, key: string) =>
+		({
+			detail_locator,
+			gap_id: `gap-${key}`,
+			record_key: key,
+			status: "pending",
+			stream,
+		}) as Gap;
+	const other = await sync({
+		...first,
+		gaps: [
+			note("attachments", { ...place, kind: "groupme.other" }, "a"),
+			note("groups", place, "b"),
+			note("attachments", { ...place, group_id: 1 }, "c"),
+			note("attachments", { ...place, message_id: 1 }, "d"),
+		],
+	});
+	assert.deepEqual(other.pages, quiet.pages);
+	assert.deepEqual([other.ids, other.gaps.length], [[], 4]);
+});
+
+test("saved pictures stay known while older messages are still to be read", async () => {
+	const all = messagesOf("g1", 250);
+	all[5] = withPicture(all[5], "old.jpg");
+	server.groups = { g1: all };
+	const first = await sync({ state: {} });
+	const position = first.state.group_messages as Record<string, unknown>;
+	assert.equal(Object.keys(position.saved_attachments as object).length, 1);
+	server.fails = (_group, query) => query.get("before_id") === "g1-1100";
+	const second = await sync({
+		state: {
+			...first.state,
+			group_messages: {
+				...position,
+				history_left: { g1: { before_id: "g1-1100" } },
+			},
+		},
+	});
+	const kept = second.state.group_messages as Record<string, unknown>;
+	assert.deepEqual(kept.history_left, { g1: { before_id: "g1-1100" } });
+	assert.deepEqual(kept.saved_attachments, position.saved_attachments);
+});
+
+test("an invalid position restarts the walk without losing or inventing send_again", async () => {
+	server.groups = { g1: messagesOf("g1", 250) };
+	const first = await sync({ state: {} });
+	const position = first.state.group_messages as Record<string, unknown>;
+	for (const again of [true, false]) {
+		server.status = (_group, query) => (query.has("after_id") ? 400 : 200);
+		server.fails = (_group, query) => query.has("before_id");
+		const next = await sync({
+			state: {
+				...first.state,
+				group_messages: {
+					...position,
+					history_left: {
+						g1: {
+							before_id: "g1-1050",
+							...(again ? { send_again: true } : {}),
+						},
+					},
+				},
+			},
+		});
+		assert.deepEqual(
+			(next.state.group_messages as Record<string, unknown>).history_left,
+			{ g1: { before_id: "g1-1150", ...(again ? { send_again: true } : {}) } },
+		);
+		assert.equal(next.ids.length, again ? 100 : 0);
+	}
+});
+
+test("a sign-in refusal while reading older messages ends the run before the next group", async () => {
+	server.groups = { g1: messagesOf("g1", 250), g2: messagesOf("g2", 3) };
+	server.status = (_group, query) => (query.has("before_id") ? 401 : 200);
+	await assert.rejects(sync({ state: {} }), /groupme_auth_failed/);
+	assert.deepEqual(server.pages, ["g1", "g1"]);
+});
+
 test("a picture that could not be saved is tried again by itself", async () => {
 	for (const at of [0, 120, 249]) {
 		const messages = messagesOf("g1", 250);
@@ -468,6 +685,12 @@ test("a picture that could not be saved is tried again by itself", async () => {
 			Promise.resolve({ kind: "failed", reason: "attachment_fetch_failed" });
 		const first = await sync({ state: {} }, { upload });
 		assert.equal(first.gaps.length, 1);
+		assert.deepEqual(first.gaps[0]?.detail_locator, {
+			kind: "groupme.group_message_file",
+			group_id: "g1",
+			message_id: `g1-${String(1000 + at)}`,
+			...(at === 249 ? {} : { before_id: `g1-${String(1001 + at)}` }),
+		});
 
 		const second = await sync(first, { upload });
 		assert.deepEqual([second.ids, second.pages.length], [[], 3]);
@@ -506,8 +729,23 @@ test("a new message whose picture could not be saved does not hold back the posi
 			Promise.resolve({ kind: "failed", reason: "attachment_fetch_failed" }),
 	});
 	assert.deepEqual(second.ids, ["g1-new"]);
+	assert.deepEqual(second.gaps[0]?.detail_locator, {
+		kind: "groupme.group_message_file",
+		group_id: "g1",
+		message_id: "g1-new",
+		after_id: "g1-1001",
+	});
+	// By then it is no longer among the newest messages of the group.
+	messages.push(
+		...messagesOf("g1", 150).map((m, i) => ({
+			...m,
+			id: `g1-later-${String(1000 + i)}`,
+			created_at: T0 + 1000 + i,
+		})),
+	);
 	const third = await sync(second);
-	assert.deepEqual(third.ids, ["g1-new"]);
+	assert.equal(third.ids.length, 151);
+	assert.ok(third.ids.includes("g1-new"));
 	assert.deepEqual(third.gaps, []);
 });
 

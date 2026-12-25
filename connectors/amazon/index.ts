@@ -1191,6 +1191,7 @@ export interface AmazonDetailRecoveryDeps {
 	detailGaps: readonly BrowserCollectContext["detailGaps"][number][];
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	/** Test-only override for `attemptAutomatedSessionRepair`'s reauth call.
 	 *  Production callers omit it (falls back to the real `ensureAmazonSession`). */
 	reauthenticate?: AmazonReauthFn | undefined;
@@ -1211,6 +1212,9 @@ async function recoverPendingOrderItemDetailGapPage(
 	let recovered = 0;
 	let reDeferred = 0;
 	let skipped = 0;
+	// Sent after the loop: the server hands out the order that was tried longest
+	// ago first, so a refused order must be noted later than the ones postponed.
+	const refusedOrders: DetailGapMessage[] = [];
 	for (const gap of gaps) {
 		const locator = readRecoverableAmazonOrderDetailGap(gap);
 		if (!locator) {
@@ -1230,11 +1234,43 @@ async function recoverPendingOrderItemDetailGapPage(
 			deps.store,
 		);
 		if (result.status === "hydrated") {
+			let itemsAccepted = true;
 			for (const item of result.detail.items) {
-				await deps.emitRecord(
-					"order_items",
-					buildOrderItemRecord(locator.orderId, locator.orderDate, item),
+				const record = buildOrderItemRecord(
+					locator.orderId,
+					locator.orderDate,
+					item,
 				);
+				// First: an item that was not chosen is settled, whatever its shape.
+				if (deps.isRecordSelected?.("order_items", record) === false) continue;
+				if (
+					typeof record.id !== "string" ||
+					!record.id ||
+					!validateRecord("order_items", record).ok
+				) {
+					itemsAccepted = false;
+					continue;
+				}
+				let emitted = false;
+				await deps.emitRecord("order_items", record, {
+					beforeEmit: async () => {
+						emitted = true;
+					},
+				});
+				if (!emitted) itemsAccepted = false;
+			}
+			if (!itemsAccepted) {
+				// Keep the gap, and say so: the server counts the try.
+				refusedOrders.push(
+					buildOrderDetailGap(
+						locator.orderId,
+						"temporary_unavailable",
+						undefined,
+						locator.orderDate,
+					),
+				);
+				reDeferred += 1;
+				continue;
 			}
 			await deps.emit({
 				type: "DETAIL_GAP_RECOVERED",
@@ -1265,6 +1301,7 @@ async function recoverPendingOrderItemDetailGapPage(
 		);
 		reDeferred += 1;
 	}
+	for (const notice of refusedOrders) await deps.emit(notice);
 	return { recovered, reDeferred, skipped };
 }
 
@@ -3200,6 +3237,7 @@ if (isMainModule(import.meta.url)) {
 						detailGaps: ctx.recoveryOnly === true ? ctx.detailGaps : [],
 						emit,
 						emitRecord,
+						isRecordSelected: ctx.isRecordSelected,
 						requestDetailGapPage:
 							ctx.recoveryOnly === true ? ctx.requestDetailGapPage : undefined,
 						sendInteraction,

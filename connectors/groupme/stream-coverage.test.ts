@@ -40,6 +40,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	type EmittedRecord,
 	makeRecordingEmit,
@@ -1188,6 +1189,7 @@ test("collect(): an unproven direct-message history counts what is missing, with
 	]);
 	try {
 		const messages: EmittedMessage[] = [];
+		const observe = watchConnectorRun();
 		await collect({
 			state: {},
 			requested: new Map<string, StreamScope>([
@@ -1195,6 +1197,7 @@ test("collect(): an unproven direct-message history counts what is missing, with
 			]),
 			credentials: { GROUPME_ACCESS_TOKEN: TOKEN },
 			emit: (message: EmittedMessage) => {
+				observe(message);
 				messages.push(message);
 				return Promise.resolve();
 			},
@@ -1239,6 +1242,7 @@ test("a short non-empty direct-message page below the reported count stays unpro
 		]);
 		try {
 			const messages: EmittedMessage[] = [];
+			const observe = watchConnectorRun();
 			await collect({
 				state: {},
 				requested: new Map<string, StreamScope>([
@@ -1246,6 +1250,7 @@ test("a short non-empty direct-message page below the reported count stays unpro
 				]),
 				credentials: { GROUPME_ACCESS_TOKEN: TOKEN },
 				emit: (message: EmittedMessage) => {
+					observe(message);
 					messages.push(message);
 					return Promise.resolve();
 				},
@@ -1887,6 +1892,7 @@ test("collect(): successful message walks durably emit complete proof, including
 	]);
 	try {
 		const messages: EmittedMessage[] = [];
+		const observe = watchConnectorRun();
 		await collect({
 			state: {},
 			requested: new Map<string, StreamScope>([
@@ -1895,6 +1901,7 @@ test("collect(): successful message walks durably emit complete proof, including
 			]),
 			credentials: { GROUPME_ACCESS_TOKEN: TOKEN },
 			emit: (message: EmittedMessage) => {
+				observe(message);
 				messages.push(message);
 				return Promise.resolve();
 			},
@@ -1953,6 +1960,7 @@ test("collect(): failed direct_chat_messages reports failure while preserving su
 	]);
 	try {
 		const messages: EmittedMessage[] = [];
+		const observe = watchConnectorRun();
 		const failures: Array<{
 			message: string;
 			options?: { retryable?: boolean };
@@ -1966,6 +1974,7 @@ test("collect(): failed direct_chat_messages reports failure while preserving su
 			]),
 			credentials: { GROUPME_ACCESS_TOKEN: TOKEN },
 			emit: (message: EmittedMessage) => {
+				observe(message);
 				messages.push(message);
 				return Promise.resolve();
 			},
@@ -1983,6 +1992,7 @@ test("collect(): failed direct_chat_messages reports failure while preserving su
 					reason: "stream_collection_failed",
 					message,
 				});
+				observe(messages[messages.length - 1]!);
 				return Promise.resolve();
 			},
 			assist: async () => "",
@@ -2206,6 +2216,7 @@ test("collect(): an ambiguous empty page counts as missing, without a skip", asy
 	]);
 	try {
 		const messages: EmittedMessage[] = [];
+		const observe = watchConnectorRun();
 		await collect({
 			state: {},
 			requested: new Map<string, StreamScope>([
@@ -2213,6 +2224,7 @@ test("collect(): an ambiguous empty page counts as missing, without a skip", asy
 			]),
 			credentials: { GROUPME_ACCESS_TOKEN: TOKEN },
 			emit: (message: EmittedMessage) => {
+				observe(message);
 				messages.push(message);
 				return Promise.resolve();
 			},

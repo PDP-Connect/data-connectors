@@ -923,6 +923,10 @@ async function withAllReactions(
 			}),
 		);
 		const reactions = answer.message?.reactions;
+		// An empty detail list cannot settle a history list with a positive count.
+		if (reactions?.length === 0 && hasUnlistedReactions(message)) {
+			return message;
+		}
 		return reactions === undefined ? message : { ...message, reactions };
 	} catch (error) {
 		if (error instanceof SlackApiError && error.refusedBySlack) {
@@ -1423,6 +1427,16 @@ async function walkConversation(
 			preservedThreadDebts[parentTs] = mergeThreadDebts(remaining);
 		}
 	}
+	// While a tail is owed, only read new history at the head; repeating the
+	// full overlap can exhaust every page before the tail gets a turn.
+	// Keep the overlap for reply discovery and resume it after the tail settles.
+	const headReadOldest =
+		untilSec === null && debts.length > 0
+			? debts.reduce(
+					(oldest, debt) => Math.max(oldest, Number(oldestParam(slackTsSeconds(debt.top)))),
+					headOldest,
+				)
+			: headOldest;
 	const head = await walkHistory(
 		run,
 		team,
@@ -1430,7 +1444,7 @@ async function walkConversation(
 		{
 			activeSince: headOldest,
 			latest: capLatest(null, untilSec),
-			oldest: headOldest,
+			oldest: headReadOldest,
 			threadsOnly: false,
 		},
 		fetchedThreads,
@@ -1444,7 +1458,7 @@ async function walkConversation(
 		plan.historyContinuations[key] = mergeDebts([
 			{
 				latest: head.stoppedAt,
-				oldest: headOldest,
+				oldest: headReadOldest,
 				top: newestTs(head.newestTs, undefined),
 			},
 			...saved,
@@ -1500,7 +1514,13 @@ async function walkConversation(
 		}
 	}
 	if (tailCapped) {
-		plan.historyContinuations[key] = mergeDebts(owed);
+		// The head finished, so its newly read top can also be carried on the
+		// remaining tail. This keeps the next head bounded as arrivals continue.
+		plan.historyContinuations[key] = mergeDebts(
+			untilSec === null && newest !== null
+				? owed.map((debt) => ({ ...debt, top: newestTs(debt.top, newest ?? undefined) }))
+				: owed,
+		);
 		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
 		throw new SlackApiError(
 			"conversations.history",

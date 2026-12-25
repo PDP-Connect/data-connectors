@@ -1185,6 +1185,7 @@ test("e2e: an item two views return keeps the first view's values and fills only
 		ParentId: "folder-b",
 		SeriesId: "series-b",
 		Type: "Movie",
+		Genres: ["Fixture genre"],
 		UserData: {
 			LastPlayedDate: "2026-05-01T10:00:00Z",
 			PlayCount: 3,
@@ -1245,6 +1246,7 @@ test("e2e: an item two views return keeps the first view's values and fills only
 		assert.equal(saved.library_id, "lib-a", "the first view's library");
 		assert.equal(saved.parent_id, "folder-a", "a known value is not replaced");
 		assert.equal(saved.series_id, "series-b", "an empty link is filled");
+		assert.deepEqual(saved.genres, ["Fixture genre"]);
 		assert.equal(saved.played, true);
 		assert.equal(saved.play_count, 3);
 		assert.equal(saved.last_played_date, "2026-05-01T10:00:00.000Z");

@@ -2480,6 +2480,13 @@ export interface StreamDeps {
 	) => Promise<void>;
 	/** Mirrors the runtime's resource/time selection gate before metadata is built. */
 	isRecordSelected?: CollectContext["isRecordSelected"];
+	/** Chats this run set out to read and those it did read, over all its passes. */
+	chatReads?: { listed: Set<string>; read: Set<string> };
+	/** Rows a start date or the saved position kept out of the search list. */
+	leftOutBySearch?: {
+		old: Set<string>;
+		undated: Map<string, ConversationListItem>;
+	};
 	/** Message record ids (`messageRecordId`) already emitted by earlier detail work in this run. */
 	emittedMessageIdsThisRun?: Set<string>;
 	/** Run-scoped count of messages emitted without `content` (see OmittedMessageContentTally). */
@@ -4544,13 +4551,15 @@ async function walkConversationSearch(
 				const isOld =
 					updateIso !== null &&
 					((priorCursor !== null && updateIso <= priorCursor) || beforeSince);
-				if (!isOld) responseEntirelyOld = false;
+				if (isOld) deps.leftOutBySearch?.old.add(id);
+				else responseEntirelyOld = false;
 				if (priorCursor && updateIso && updateIso <= priorCursor) {
 					continue;
 				}
 				// The provider can return rows out of date order. Filter old rows from
 				// details, but keep walking every cursor so a later row is never lost.
 				if (requestedSince && updateIso === null) {
+					deps.leftOutBySearch?.undated.set(id, item);
 					continue;
 				}
 				if (beforeSince) {
@@ -6469,6 +6478,8 @@ export async function runMessagesAndConversationsWithDetail(
 ): Promise<ConversationDetailCoverage> {
 	const detailStartedAt = Date.now();
 	let completedDetails = 0;
+	const chatReads = deps.chatReads ?? { listed: new Set(), read: new Set() };
+	for (const c of convosToSync) chatReads.listed.add(c.id);
 	const detailDeps = deps.emittedMessageIdsThisRun
 		? deps
 		: {
@@ -7564,10 +7575,12 @@ export async function runMessagesAndConversationsWithDetail(
 					hydratedKeys.add(c.id);
 					coverage.hydratedKeys.push(c.id);
 					deps.detailNotFound?.recordRead(c.id);
+					chatReads.read.add(c.id);
 				} else if (isSourceUnrepresentable(detailOutcome)) {
 					// TODO(pdpp-runtime-permanent-gap): replace with DETAIL_GAP{retryable:false, reason:"source_unrepresentable"} + gap_keys once the build loop's runtime change lands.
 					coverage.sourceUnrepresentableKeys.push(c.id);
 					deps.detailNotFound?.recordRead(c.id);
+					chatReads.read.add(c.id);
 				} else if (isConversationNotFound(detailOutcome)) {
 					coverage.notFoundKeys.push(c.id);
 				} else {
@@ -7580,18 +7593,21 @@ export async function runMessagesAndConversationsWithDetail(
 				// next `reason()` check (this pass or the forward pass sharing the budget)
 				// sees the updated count.
 				runBudget.recordDetailFetch();
-				const synced = convosToSync.indexOf(c) + 1;
+				// A chat that is gone or could not be read is not a synced one, and a
+				// second pass goes on from the first one's count.
+				const synced = chatReads.read.size;
+				const total = chatReads.listed.size;
 				if (
-					synced === 1 ||
-					synced % CHATGPT_DETAIL_PROGRESS_EVERY === 0 ||
-					synced === convosToSync.length
+					completedDetails === 1 ||
+					completedDetails % CHATGPT_DETAIL_PROGRESS_EVERY === 0 ||
+					completedDetails === convosToSync.length
 				) {
 					const progressMsg = {
 						type: "PROGRESS",
 						stream: "messages",
-						message: `Synced ${synced} / ${convosToSync.length} conversations`,
+						message: `Synced ${synced} / ${total} conversations`,
 						count: synced,
-						total: convosToSync.length,
+						total,
 					} as const;
 					deps.emit(progressMsg);
 				}
@@ -8173,8 +8189,14 @@ async function walkConversationsAndMessages(
 			? { ...savedState, messages: withoutListPosition(savedMessages) }
 			: savedState;
 	let primaryList: ConversationListResult | null = null;
+	const leftOutBySearch = {
+		old: new Set<string>(),
+		undated: new Map<string, ConversationListItem>(),
+	};
 	const deps: StreamDeps = {
 		...inputDeps,
+		chatReads: { listed: new Set(), read: new Set() },
+		leftOutBySearch,
 		emit: (message) => {
 			if (
 				message.type !== "STATE" ||
@@ -8369,12 +8391,25 @@ async function walkConversationsAndMessages(
 				deps.requested.get("messages")?.time_range?.since;
 			const primaryItems = primaryList.items.filter((item) => {
 				const time = item.update_time ? tsToIso(item.update_time) : null;
-				if (since && (time === null || isOutsideTimeRange({ since }, time))) {
+				if (since && time === null) {
+					return !leftOutBySearch.old.has(item.id);
+				}
+				if (since && isOutsideTimeRange({ since }, time)) {
 					return false;
 				}
 				return primaryCatchup || conversationIsAfterCursor(item, cursor);
 			});
 			const merged = new Map(primaryItems.map((item) => [item.id, item]));
+			// Neither list dates this chat, so only the chat itself can say whether
+			// it is inside the start date. It is read, and the runtime's date check
+			// then keeps or drops each record. An unfinished main list may still
+			// date it; its position is held, so a later sync asks again.
+			if (!primaryList.truncated) {
+				const inPrimary = new Set(primaryList.items.map((item) => item.id));
+				for (const [id, item] of leftOutBySearch.undated) {
+					if (!inPrimary.has(id)) merged.set(id, item);
+				}
+			}
 			for (const item of search.items) {
 				merged.set(item.id, item);
 			}
@@ -8400,11 +8435,32 @@ async function walkConversationsAndMessages(
 		}
 		await deps.emitRecord("conversations", buildConversationRecord(c, detail));
 	};
+	// A row from the list alone has fewer fields than one with its details, and
+	// would replace it. So it is sent only for a conversation that no earlier
+	// sync can have stored: there was none, or it began after the last one.
+	const storedUpTo = [
+		conversationsCursor?.last_update_time,
+		messagesCursor?.last_update_time,
+	]
+		.filter((time): time is string => typeof time === "string")
+		.sort()
+		.at(-1);
+	const neverStored = (c: ConversationListItem): boolean => {
+		if (!(state.conversations || state.messages)) return true;
+		const began = c.create_time ? tsToIso(c.create_time) : null;
+		return storedUpTo !== undefined && began !== null && began > storedUpTo;
+	};
+	const emitDetailedConversation = async (
+		c: ConversationListItem,
+		detail: ConversationDetail | null,
+	): Promise<void> => {
+		if (detail !== null || neverStored(c)) await emitConversation(c, detail);
+	};
 
 	await recoverPendingMessageDetailGapsBeforeForwardRun(
 		runDeps,
 		wantsMessages,
-		emitConversation,
+		emitDetailedConversation,
 		options.detailPacing,
 	);
 	if (shouldSuppressForwardWalkAfterRecovery(deps)) {
@@ -8492,14 +8548,14 @@ async function walkConversationsAndMessages(
 		const coverage = await runMessagesAndConversationsWithDetail(
 			runDeps,
 			messageDetailConversations,
-			emitConversation,
+			emitDetailedConversation,
 			options.detailPacing,
 		);
 		const notFound = detailNotFound
 			? await readOwedNotFoundConversations(runDeps, detailNotFound, {
 					coverage,
 					forward: messageDetailConversations,
-					emitConversation,
+					emitConversation: emitDetailedConversation,
 					pacing: options.detailPacing,
 				})
 			: null;

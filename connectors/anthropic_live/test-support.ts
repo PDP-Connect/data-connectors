@@ -15,6 +15,7 @@ import {
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { CONSENT_TIME_FIELDS } from "../../packages/polyfill-connectors/src/generated/consent-time-fields.generated.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { validateRecord } from "./schemas.ts";
 
 process.env.PDPP_ANTHROPIC_LIVE_DETAIL_DELAY_MS = "1";
@@ -284,7 +285,9 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
 			},
 		]),
 	);
+	const observe = watchConnectorRun();
 	const push = async (message: EmittedMessage) => {
+		observe(message);
 		emitted.push(message);
 	};
 	const testEmitRecord = async (stream: string, data: RecordData) => {
@@ -301,7 +304,7 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
 				if (message.type === "RECORD") {
 					records.push({ stream: message.stream, data: message.data });
 				}
-				emitted.push(message);
+				return push(message);
 			},
 			emittedAt: "2026-10-13T00:00:00.000Z",
 			validateRecord,
@@ -315,7 +318,7 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
 				heldStates += 1;
 				return;
 			}
-			emitted.push(message);
+			return push(message);
 		};
 	}
 	const ctx = {

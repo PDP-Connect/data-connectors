@@ -13,8 +13,10 @@ import test from "node:test";
 import type { Page } from "playwright";
 import type {
 	BrowserCollectContext,
+	EmittedMessage,
 	EnsureSessionArgs,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { dayCount } from "../../packages/polyfill-connectors/src/owed-days.ts";
 import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { fixtureData, polarApi, type SiteData } from "./fake-polar.ts";
@@ -135,6 +137,7 @@ function context(
 	mode: "incremental" | "full_refresh" = "incremental",
 ): { ctx: PolarCollectContext; out: Emitted } {
 	const out: Emitted = { records: [], messages: [] };
+	const watch = watchConnectorRun();
 	const requested = new Map(
 		streams.map((name) => [
 			name,
@@ -147,6 +150,7 @@ function context(
 		state,
 		page: pageOn(s),
 		emit: async (msg: Record<string, unknown>) => {
+			watch(msg as unknown as EmittedMessage);
 			out.messages.push(msg);
 		},
 		emitRecord: async (stream: string, data: Record<string, unknown>) => {

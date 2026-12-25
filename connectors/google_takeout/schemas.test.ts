@@ -403,3 +403,62 @@ test("photoEventTimeMs ignores an out-of-range sidecar timestamp in favor of cre
 		1_700_000_000_000,
 	);
 });
+
+// Long exported texts must not cost the whole record: each text below is
+// just over its old limit, with letters outside ASCII too.
+const longText = (oldLimit: number) => "é".repeat(oldLimit + 1);
+
+test("location_history schema accepts an activity_type over the old limit", () => {
+	const rec = {
+		id: "a".repeat(24),
+		timestamp: "2024-06-05T13:45:22.000Z",
+		latitude: null,
+		longitude: null,
+		accuracy_meters: null,
+		activity_type: longText(80),
+		velocity_mps: null,
+		altitude_m: null,
+	};
+	assert.ok(locationHistorySchema.safeParse(rec).success);
+});
+
+test("youtube_watch_history schema accepts title and channel over the old limits", () => {
+	const rec = {
+		id: "a".repeat(24),
+		watched_at: "2024-06-05T13:45:22.000Z",
+		video_url: null,
+		video_title: longText(2000),
+		channel_name: longText(500),
+		channel_url: null,
+	};
+	assert.ok(youtubeWatchHistorySchema.safeParse(rec).success);
+});
+
+test("search_history schema accepts query and product over the old limits", () => {
+	const rec = {
+		id: "a".repeat(24),
+		timestamp: "2024-06-05T13:45:22.000Z",
+		query: longText(4000),
+		product: longText(200),
+	};
+	assert.ok(searchHistorySchema.safeParse(rec).success);
+});
+
+test("photos schema accepts filename, title and description over the old limits", () => {
+	const rec = {
+		id: "a".repeat(24),
+		filename: longText(4096),
+		event_time: "2024-06-05T12:00:00.000Z",
+		title: longText(2000),
+		description: longText(4000),
+		latitude: null,
+		longitude: null,
+		altitude: null,
+		blob_ref: null,
+		content_sha256: null,
+		size_bytes: null,
+		hydration_status: "unavailable",
+		hydration_error: null,
+	};
+	assert.ok(photosSchema.safeParse(rec).success);
+});

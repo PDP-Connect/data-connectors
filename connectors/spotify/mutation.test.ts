@@ -13,6 +13,7 @@ import type {
 	EmittedMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	createSpotifyCycleDetector,
 	hasSpotifySession,
@@ -352,6 +353,7 @@ function makeContext(
 		data: Record<string, unknown>;
 	}> = [];
 	const messages: EmittedMessage[] = [];
+	const observe = watchConnectorRun();
 	const visited: string[] = [];
 	const requested = new Map<string, StreamScope>(
 		requestedNames.map((name) => [name, { name }]),
@@ -362,6 +364,7 @@ function makeContext(
 		visited,
 		ctx: {
 			emit: (message) => {
+				observe(message);
 				messages.push(message);
 				return Promise.resolve();
 			},
@@ -584,6 +587,7 @@ test("spotify browser parser paginates library, skips undated saved tracks, and 
 		data: Record<string, unknown>;
 	}> = [];
 	const messages: EmittedMessage[] = [];
+	const observe = watchConnectorRun();
 	const progressMessages: string[] = [];
 	const diagnostics: string[] = [];
 	setConnectorDiagnosticSink((line) => diagnostics.push(line));
@@ -781,6 +785,7 @@ test("spotify browser parser paginates library, skips undated saved tracks, and 
 		]);
 		await spotifyCollect({
 			emit: (message) => {
+				observe(message);
 				messages.push(message);
 				return Promise.resolve();
 			},
@@ -919,6 +924,7 @@ async function collectWithInPageFetch(
 		data: Record<string, unknown>;
 	}> = [];
 	const messages: EmittedMessage[] = [];
+	const observe = watchConnectorRun();
 	try {
 		globalThis.fetch = async (input, init) => {
 			const url = String(input);
@@ -982,6 +988,7 @@ async function collectWithInPageFetch(
 		try {
 			await spotifyCollect({
 				emit: (message) => {
+					observe(message);
 					messages.push(message);
 					return Promise.resolve();
 				},

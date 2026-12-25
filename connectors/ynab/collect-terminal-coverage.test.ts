@@ -1652,7 +1652,7 @@ test("YNAB emits a valid detail row, and an own-id 404 needs no surviving partne
 	);
 	assert.deepEqual(
 		deletes(run).map((m) => m.key),
-		[H, S],
+		[S, H],
 	);
 	assert.equal(txnCursor(run).pending_hidden_check, undefined);
 
@@ -1816,8 +1816,8 @@ test("YNAB moves a failing detail behind untried work and honors explicit deleti
 	assert.deepEqual(
 		deletes(second).map(({ key, data }) => [key, data]),
 		[
-			[ids.at(-1), { id: ids.at(-1) }],
 			[S, { id: S }],
+			[ids.at(-1), { id: ids.at(-1) }],
 		],
 	);
 });

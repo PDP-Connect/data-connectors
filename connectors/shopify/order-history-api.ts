@@ -363,8 +363,8 @@ export interface OrderHistoryApiReader {
 }
 
 /**
- * Pages through Shop's order-history endpoint in cursor order, first the
- * current orders, then the archived ones. Each `read()`
+ * Pages through Shop's order-history endpoint in each list's cursor order.
+ * Once the current list has answered, give both lists alternating turns. Each `read()`
  * fetches pages until both chains end, the time box is spent or the page
  * ceiling is reached, and returns every page read so far, so a caller that
  * re-reads after each step sees the history grow and then stop growing.
@@ -386,8 +386,9 @@ export function createOrderHistoryApiReader({
 }): OrderHistoryApiReader {
 	const current = startOrderList(false);
 	const archived = startOrderList(true);
+	let preferArchived = false;
 	const nextList = (): OrderListWalk | undefined =>
-		[current, archived].find(
+		(preferArchived ? [archived, current] : [current, archived]).find(
 			(list) =>
 				!list.ended &&
 				list.consecutiveFailures < MAX_CONSECUTIVE_PAGE_FAILURES &&
@@ -420,6 +421,8 @@ export function createOrderHistoryApiReader({
 			while (current.pages.length + archived.pages.length < maxPages) {
 				const list = nextList();
 				if (!list) break;
+				// Carry the next turn across read time boxes, even if this page fails.
+				preferArchived = list === current;
 				if (!(await ownsPage())) return null;
 				const reply = await fetchPage({
 					after: list.nextAfter,

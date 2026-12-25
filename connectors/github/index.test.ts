@@ -9,6 +9,7 @@ import {
 	readPersistedPacingInterval,
 } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	closeDb,
 	getDb,
@@ -110,6 +111,19 @@ function installUserFetch(t: TestContext): void {
 	});
 }
 
+test("collectUser: an omitted record is still emitted when selected later", async (t) => {
+	installUserFetch(t);
+	const limited = makeCtx(["user"]);
+	limited.ctx.isRecordSelected = () => false;
+	limited.ctx.emitRecord = () => Promise.resolve();
+	await collectUser(limited.ctx);
+	const state = limited.states.find((entry) => entry.stream === "user")?.cursor;
+	assert.ok(state);
+	const whole = makeCtx(["user"], { user: state });
+	await collectUser(whole.ctx);
+	assert.equal(whole.records.filter((entry) => entry.stream === "user").length, 1);
+});
+
 interface CapturedSkip {
 	diagnostics?: unknown;
 	message: string;
@@ -148,6 +162,7 @@ function makeCtx(
 	states: Array<{ stream: string; cursor: unknown }>;
 	progresses: Array<{ message: string; extra?: { phase?: string } }>;
 } {
+	const observe = watchConnectorRun();
 	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
 	const states: Array<{ stream: string; cursor: unknown }> = [];
 	const skips: CapturedSkip[] = [];
@@ -160,6 +175,7 @@ function makeCtx(
 	return {
 		ctx: {
 			emit: (msg) => {
+				observe(msg);
 				if (msg.type === "SKIP_RESULT") {
 					skips.push({
 						stream: msg.stream,
@@ -466,7 +482,7 @@ function readDurablePullRequestRows(connectorInstanceId: string): Array<{
 	}>;
 }
 
-test("collectPullRequests: detail-fetch failures emit one bounded degradation SKIP_RESULT, records still emitted", async (t: TestContext) => {
+test("collectPullRequests: detail-fetch failures keep readable records and no bare rows", async (t: TestContext) => {
 	const items = [
 		prSearchItem(1, "owner/a"),
 		prSearchItem(2, "owner/b"),
@@ -476,24 +492,22 @@ test("collectPullRequests: detail-fetch failures emit one bounded degradation SK
 	const { ctx, records, skips } = makeCtx(["pull_requests"]);
 	await collectPullRequests(ctx);
 
-	// All three records are still emitted (degradation, not a drop).
-	assert.equal(records.filter((r) => r.stream === "pull_requests").length, 3);
-	// The two failed-detail records have null detail fields; the ok one is populated.
+	assert.equal(records.filter((r) => r.stream === "pull_requests").length, 1);
 	const byId = new Map(records.map((r) => [r.data.id, r.data]));
 	assert.equal(byId.get("1")?.commits_count, 3);
-	assert.equal(byId.get("2")?.commits_count, null);
-	assert.equal(byId.get("3")?.merged_at, null);
+	assert.equal(byId.has("2"), false);
+	assert.equal(byId.has("3"), false);
 	// Exactly one stream-level summary, count only, no identifiers.
 	assert.equal(skips.length, 1);
 	assert.equal(skips[0]?.stream, "pull_requests");
 	assert.equal(skips[0]?.reason, "pr_detail_fetch_failed");
 	assert.match(
 		skips[0]?.message ?? "",
-		/2 of 3 pull request record\(s\) emitted without detail/,
+		/Could not read the details of 2 pull request/,
 	);
 	assert.deepEqual(skips[0]?.diagnostics, {
 		detail_failed: 2,
-		total_emitted: 3,
+		total_emitted: 1,
 		total_seen: 3,
 	});
 });
@@ -1241,7 +1255,7 @@ test("collectGists: covered equals considered (every fetched gist is accounted f
 	assert.equal(cov?.covered, 2);
 });
 
-test("collectPullRequests: covered equals considered when no detail fetch fails (degraded records still count as accounted for)", async (t: TestContext) => {
+test("collectPullRequests: coverage excludes a failed detail fetch", async (t: TestContext) => {
 	const items = [prSearchItem(1, "owner/a"), prSearchItem(2, "owner/b")];
 	installPrFetch(t, items, new Set(["owner/b"]));
 	const { ctx, coverages } = makeCtx(["pull_requests"]);
@@ -1251,8 +1265,8 @@ test("collectPullRequests: covered equals considered when no detail fetch fails 
 	assert.equal(cov?.considered, 2);
 	assert.equal(
 		cov?.covered,
-		2,
-		"a detail-fetch failure degrades the record but the PR itself is still emitted and accounted for",
+		1,
+		"a failed detail read is not covered",
 	);
 });
 

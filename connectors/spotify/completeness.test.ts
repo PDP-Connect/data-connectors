@@ -9,6 +9,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { completeSourceFields } from "./__fixtures__/complete-source-fields.ts";
 import { hasSpotifyEndProof, hasSpotifyTerminalBoundary } from "./completion-evidence.ts";
 import { spotifyCollect } from "./index.ts";
@@ -102,6 +103,7 @@ async function collectSavedTracks(
 		data: Record<string, unknown>;
 	}> = [];
 	const messages: EmittedMessage[] = [];
+	const observe = watchConnectorRun();
 	let bundleRequests = 0;
 	const chunkRequests: string[] = [];
 	(globalThis as unknown as { window: unknown }).window = {
@@ -213,6 +215,7 @@ async function collectSavedTracks(
 		try {
 			await spotifyCollect({
 				emit: (message) => {
+					observe(message);
 					messages.push(message);
 					return Promise.resolve();
 				},

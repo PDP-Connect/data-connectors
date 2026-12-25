@@ -299,6 +299,7 @@ export class GooglePeopleClient {
 	 *  incremental; small collection, re-enumerated each run. */
 	async listContactGroups(): Promise<ContactGroup[]> {
 		const out: ContactGroup[] = [];
+		const seenPages = new Set<string>();
 		let pageToken: string | undefined;
 		do {
 			const url = new URL(`${this.baseUrl}/contactGroups`);
@@ -307,13 +308,26 @@ export class GooglePeopleClient {
 				url.searchParams.set("pageToken", pageToken);
 			}
 			const body = asObject(await this.request(url));
-			for (const item of asArray(body.contactGroups)) {
+			if (!Array.isArray(body.contactGroups)) {
+				throw new SyntaxError("google_people_invalid_contact_groups");
+			}
+			for (const item of body.contactGroups) {
 				const group = toContactGroup(item);
-				if (group) {
-					out.push(group);
+				if (!group) {
+					throw new SyntaxError("google_people_invalid_contact_group");
 				}
+				out.push(group);
+			}
+			if (body.nextPageToken != null && typeof body.nextPageToken !== "string") {
+				throw new SyntaxError("google_people_invalid_group_page");
 			}
 			pageToken = asString(body.nextPageToken) ?? undefined;
+			if (pageToken) {
+				if (seenPages.has(pageToken)) {
+					throw new SyntaxError("google_people_invalid_group_page");
+				}
+				seenPages.add(pageToken);
+			}
 		} while (pageToken);
 		return out;
 	}
