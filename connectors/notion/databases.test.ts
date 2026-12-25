@@ -115,7 +115,7 @@ globalThis.fetch = async (input, init) => {
     const own = sources.filter((s) => path.endsWith(s.database));
     if (own[0].database === ${JSON.stringify(unreadable ?? null)}) return reply({}, 500);
     return reply({
-      ...common({ ...own[0], id: own[0].database, in_trash: own.every((s) => s.in_trash) }),
+      ...common({ id: own[0].database, in_trash: own.every((s) => s.in_trash) }),
       object: "database", parent: home, title: titleOf(own[0]),
       data_sources: own.map((s) => ({ id: s.id, name: s.name })),
     });
