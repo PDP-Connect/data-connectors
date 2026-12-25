@@ -25,6 +25,11 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # Two merges a few minutes apart can give a connector the same version. The
+  # second push then runs before the first one is published, finds nothing to
+  # compare with and passes. A daily run finds the change that was left behind.
+  schedule:
+    - cron: "23 7 * * *"
 
 permissions:
   contents: read
@@ -105,7 +110,7 @@ jobs:
           out="${RUNNER_TEMP}/content-check"
           mkdir -p "$out"
           args=()
-          if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(--fail-on-differs); fi
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then args+=(--fail-on-differs); fi
           for manifest in $(jq -r '.[].manifest' <<<"$CONNECTORS"); do
             if node scripts/build-connector-oci-artifact.mjs --connector "$manifest" --out "$out/$manifest" >/dev/null &&
               node scripts/pageshim/attach-to-artifact.mjs --connector "$manifest" --artifact "$out/$manifest" >/dev/null; then

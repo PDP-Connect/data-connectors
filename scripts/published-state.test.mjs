@@ -244,7 +244,7 @@ test("only a version published with other content is certain to stay unpublished
   assert.deepEqual(unpublishedChanges([changed, same, next, older, silent]), [changed]);
 });
 
-test("the gate compares the publisher's build, and a difference fails a push to main only", () => {
+test("the gate compares the publisher's build, and a difference fails on main only", () => {
   const read = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
   const gate = read("connector-artifact-gate.yml");
   const step = gate.slice(gate.indexOf("- name: Content check against GHCR"), gate.indexOf("- name: Upload the content report"));
@@ -256,7 +256,9 @@ test("the gate compares the publisher's build, and a difference fails a push to 
     assert.ok(step.includes(`node ${script}`), `the content check runs ${script}`);
   }
   assert.match(step, /continue-on-error: \$\{\{ github\.event_name == 'pull_request' \}\}/);
-  assert.match(step, /"\$GITHUB_EVENT_NAME" = push \]; then args\+=\(--fail-on-differs\)/);
+  assert.match(step, /"\$GITHUB_EVENT_NAME" != pull_request \]; then args\+=\(--fail-on-differs\)/);
+  // A push that runs before the earlier change is published sees no difference.
+  assert.match(gate, /\n  schedule:\n    - cron:/);
 });
 
 test("a registry that keeps failing is unknown after three attempts", async () => {
