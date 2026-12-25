@@ -448,6 +448,16 @@ test("a repost keeps the whole text of the original after its RT opening", () =>
 	assert.equal(post.text, `RT @example_writer: ${text}`);
 });
 
+test("a control character in a text or a name does not cost the post", () => {
+	const post = likedPost((result) => {
+		result.legacy.full_text = "before\u0008after\u0085 end";
+		result.core.user_results.result.core.name = "Sample\u0001 Name";
+	});
+	assert.equal(post.text, "beforeafter end");
+	assert.equal(post.author_name, "Sample Name");
+	assert.ok(validateRecord("likes", post).ok);
+});
+
 test("a repost of a long post keeps its whole text, tags, names and links", () => {
 	const post = likedPost((result, original) => {
 		original.legacy.full_text = "The whole post, to…";

@@ -28,6 +28,8 @@
  * guesses.
  */
 
+import { stripForbiddenControlChars } from "@pdpp/connector-protocol/safe-text-preview";
+
 const REPOST_OPENING_RE = /^RT @\w+: /;
 const NUMERIC_ID_RE = /^\d{1,30}$/;
 const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
@@ -182,8 +184,11 @@ function handle(value: unknown): string | null {
 
 // No length cap: X's own limits (280 characters, 25,000 for long posts) are
 // the only bound, and cutting here would drop real content X already sent.
+// A control character goes, so that the record check does not refuse the post.
 function text(value: unknown): string | null {
-	return typeof value === "string" ? value : null;
+	return typeof value === "string"
+		? stripForbiddenControlChars(value) || null
+		: null;
 }
 
 function webUrl(value: unknown): string | null {
