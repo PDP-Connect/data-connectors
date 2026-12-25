@@ -1244,7 +1244,16 @@ async function recoverPendingOrderItemDetailGapPage(
 				if (!emitted) itemsAccepted = false;
 			}
 			if (!itemsAccepted) {
-				// Keep the existing gap pending when a selected row was refused.
+				// Keep the gap, and say so: the server counts the try, and the other
+				// waiting orders get their turn at the next sync.
+				await deps.emit(
+					buildOrderDetailGap(
+						locator.orderId,
+						"temporary_unavailable",
+						undefined,
+						locator.orderDate,
+					),
+				);
 				reDeferred += 1;
 				continue;
 			}

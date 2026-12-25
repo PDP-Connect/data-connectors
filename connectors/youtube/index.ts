@@ -1104,6 +1104,9 @@ function decodeHistoryVideoPage(value: unknown): HistoryVideoPage | null {
 			duration_text: stringOrNull(video.duration_text),
 			thumbnail_url: stringOrNull(video.thumbnail_url),
 			watched_date_label: stringOrNull(video.watched_date_label),
+			...(typeof video.watched_date_locale === "string"
+				? { watched_date_locale: video.watched_date_locale }
+				: {}),
 			views_text: stringOrNull(video.views_text),
 			description: stringOrNull(video.description),
 		});
@@ -2416,11 +2419,13 @@ export async function collectYoutubeBrowser(
 				(priorCursor?.backfill_anchor_id ?? priorCursor?.last_seen_video_id ?? null);
 			const moved = result.checkpointAnchor && result.checkpointAnchor !== priorAnchor &&
 				(!result.lastAccounted || videoIdentity(result.lastAccounted) !== priorAnchor);
-			const deferred = result.partialCheckpointAllowed && moved &&
-				refusedHistoryCount === 0 &&
+			const stoppedAtLimit = result.partialCheckpointAllowed && moved &&
 				(result.historyDiagnostics?.non2xxResponseCount ?? 0) === 0 &&
 				(result.historyDiagnostics?.unrecognizedResponseCount ?? 0) === 0;
-			if ((!result.exhausted && !deferred) || refusedHistoryCount > 0) {
+			// A refused row is told by itself and holds the position below. It does
+			// not fail the sync: the desktop app would then store no list at all.
+			const deferred = stoppedAtLimit && refusedHistoryCount === 0;
+			if (!result.exhausted && !stoppedAtLimit) {
 				await streams.fail("watch_history");
 			}
 			if (unresolvedDateCount > 0) {

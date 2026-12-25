@@ -421,6 +421,11 @@ test("three consecutive syncs recover an older order with one extra page, then s
 	assert.equal(second.cursor?.checkpoint, "2026-12-23");
 	assert.deepEqual(second.cursor?.order_list_debt, [{ id: B, page: 3, phase: "hint" }]);
 	assert.deepEqual(second.cursor?.read_to_end, {});
+	assert.equal(
+		second.skips.some((skip) => skip.continuation),
+		false,
+		"an order that stays damaged does not start the next sync",
+	);
 	const thirdOptions = { state: { orders: second.cursor }, itemNotRead: report, detailGaps: pending() };
 	// Stop after delivery but before the exact recovery notice and state.
 	const interruptedRecord = await run(pages("May 8, 2024", true), thirdOptions, ["orders"], undefined, `record:${B}`);

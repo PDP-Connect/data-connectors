@@ -5500,7 +5500,7 @@ test("perplexity: a library longer than one run's budget defers, then the next r
 		}],
 		"the list budget stop is a deferred skip the host retries, not a failure",
 	);
-	assert.equal(first.streamDone.errors[0].reason, "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.");
+	assert.equal(first.streamDone.errors[0].reason, "Your Perplexity library is very long. This sync read part of it; more remains for the next sync.");
 	assert.equal(first.states["perplexity.conversations"].list_resume.offset, 9999, "the host kept the resume position");
 	const second = await runHarness({
 		bundle: built.outfile,
@@ -5559,7 +5559,7 @@ test("perplexity: an unreadable row before a budget stop keeps the phone checkpo
 	);
 	assert.match(
 		second.streamDone.errors[0].reason,
-		/unreadable Perplexity thread/,
+		/unreadable thread/,
 	);
 	assert.equal(
 		second.states[scope].list_resume,

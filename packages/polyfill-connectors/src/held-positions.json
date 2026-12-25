@@ -4,22 +4,9 @@
 			"orders amazon_stopped_early": "integration.test.ts",
 			"orders list_page_read_failed": "integration.test.ts"
 		},
-		"anthropic": {
-			"conversations export_conversations_incomplete": "integration.test.ts",
-			"conversations export_conversations_missing": "integration.test.ts",
-			"conversations export_items_unparseable": "integration.test.ts",
-			"conversations export_layout_unrecognized": "integration.test.ts",
-			"conversations export_manifest_incomplete": "integration.test.ts",
-			"conversations export_oversized_conversation_incomplete": "integration.test.ts",
-			"conversations export_part_download_failed": "integration.test.ts",
-			"conversations export_pending": "integration.test.ts",
-			"conversations export_rate_limited": "integration.test.ts",
-			"conversations export_request_failed": "integration.test.ts",
-			"conversations export_response_unrecognized": "integration.test.ts",
-			"conversations export_verification_required": "integration.test.ts"
-		},
 		"apple_photos": {
 			"photos blob_upload_unavailable": "blob-hydration-integration.test.ts",
+			"photos photo_blob_upload_too_large": "blob-hydration-integration.test.ts",
 			"photos source_incomplete": "integration.test.ts"
 		},
 		"chase": {
@@ -95,10 +82,7 @@
 			"viewing_activity csv_parse_error": "integration.test.ts"
 		},
 		"signal": {
-			"attachments blob_upload_unavailable": "integration.test.ts",
-			"attachments no_attachments_exported": "integration.test.ts",
-			"messages backfill_check_unproven_legacy_cursor": "integration.test.ts",
-			"messages message_date_unusable": "integration.test.ts"
+			"attachments blob_upload_unavailable": "integration.test.ts"
 		},
 		"spotify": {
 			"playlist_items spotify_playlist_rows_unsupported": "mutation.test.ts"
@@ -116,13 +100,15 @@
 			"transactions transactions_deferred": "integration.test.ts"
 		},
 		"whatsapp": {
-			"attachments blob_upload_unavailable": "attachment-coverage-honesty.test.ts",
-			"attachments media_exceeds_bounded_read_policy": "attachment-coverage-honesty.test.ts"
+			"attachments blob_upload_unavailable": "attachment-coverage-honesty.test.ts"
 		},
 		"x_browser": {
+			"bookmarks collection_interrupted": "index.test.ts",
 			"likes list_end_unconfirmed": "index.test.ts",
-			"posts collection_interrupted": "index.test.ts",
-			"bookmarks collection_interrupted": "index.test.ts"
+			"posts collection_interrupted": "index.test.ts"
+		},
+		"youtube_takeout": {
+			"watch_history records_unreadable": "index.test.ts"
 		}
 	},
 	"unwatched": [

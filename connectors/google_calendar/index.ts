@@ -327,7 +327,7 @@ async function reportRefusedEvent(ctx: CollectContext, item: RefusedEvent): Prom
 			message, otherwise,
 		});
 	} else {
-		await ctx.emit({ type: "SKIP_RESULT", stream: "events", message, ...otherwise });
+		await ctx.emit({ type: "SKIP_RESULT", stream: "events", message, ...otherwise, reason: "shape_check_failed" });
 	}
 }
 

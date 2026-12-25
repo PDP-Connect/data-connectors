@@ -2240,7 +2240,7 @@ export async function collectTikTok(
 		});
 		if (paused.length > 0) {
 			await ctx.emit(bounded ? moreToCome({
-				stream: COLLECTION_ITEMS, reason: TIKTOK_LIST_DEFERRED.reason,
+				stream: COLLECTION_ITEMS, reason: "tiktok_list_deferred",
 				message: TIKTOK_LIST_DEFERRED.message, boundary: COLLECTION_ITEMS,
 				positionSaved: true, read: considered,
 			}) : { type: "SKIP_RESULT", stream: COLLECTION_ITEMS, reason: "tiktok_collection_incomplete", message: "Some collection contents are still incomplete.", recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint });

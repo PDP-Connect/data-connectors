@@ -665,6 +665,44 @@ test("a clean history budget yield retains a moved place without a plain failure
 	});
 });
 
+test("one refused history row does not fail the sync, and the position waits for it", async () => {
+	const videos = [0, 1, 2].map((i) => ({
+		...VIDEO,
+		video_id: `synthetic${i}`,
+		video_url: i === 1 ? "not an address" : `https://www.youtube.com/watch?v=synthetic${i}`,
+	}));
+	const messages: Record<string, unknown>[] = [];
+	const failures: string[] = [];
+	const offered: unknown[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		emitRecord: async (_stream, record) => { offered.push(record.video_id); },
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async (_stream, message) => { failures.push(message); },
+		progress: async () => undefined,
+	});
+	assert.deepEqual(offered, ["synthetic0", "synthetic1", "synthetic2"]);
+	assert.deepEqual(failures, []);
+	assert.ok(!messages.some((m) => m.type === "STATE"));
+});
+
+test("a history date in another language reaches the record", async () => {
+	const dates: unknown[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage([
+			{ ...VIDEO, watched_date_label: "Heute", watched_date_locale: "de" },
+		]) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		emitRecord: async (_stream, record) => { dates.push(record.watched_date); },
+		emit: async () => undefined,
+		reportStreamFailure: async () => undefined,
+		progress: async () => undefined,
+	});
+	assert.equal(dates.length, 1);
+	assert.match(String(dates[0]), /^\d{4}-\d{2}-\d{2}/);
+});
+
 test("a long history with a start date keeps its place, although older rows are not stored", async (t) => {
 	let now = 0;
 	t.mock.method(performance, "now", () => now);

@@ -3852,6 +3852,52 @@ for (const excluded of [true, false]) {
 	});
 }
 
+test("recovery: an order whose item is always refused does not keep the others from their turn", async () => {
+	const refused = "111-1234567-0000001";
+	const waiting = "111-1234567-0000002";
+	const attempts = new Map([[refused, 0], [waiting, 0]]);
+	const stored = new Set<string>();
+	// The server hands out one gap per sync here, the one with the fewest tries.
+	for (let sync = 0; sync < 3; sync += 1) {
+		const [orderId] = [...attempts].sort((a, b) => a[1] - b[1])[0] ?? [];
+		if (!orderId) break;
+		const { deps, protocolMessages } = makeRecordingDeps();
+		await recoverPendingOrderItemDetailGaps(
+			makeDetailPageStub(makeDetailHtml()),
+			{
+				capture: null,
+				detailGaps: [{
+					detail_locator: {
+						kind: "amazon.order_detail",
+						order_date: "2026-01-05",
+						order_id: orderId,
+					},
+					gap_id: `gap_${orderId}`,
+					record_key: orderId,
+					reference_only: true,
+					status: "pending",
+					stream: "order_items",
+				}],
+				emit: deps.emit,
+				emitRecord: async (_stream, record, options) => {
+					if (record.order_id === refused) return;
+					await options?.beforeEmit?.();
+					stored.add(String(record.order_id));
+				},
+			},
+			makeRunFlags(),
+		);
+		for (const message of protocolMessages) {
+			if (message.type === "DETAIL_GAP")
+				attempts.set(String(message.record_key), (attempts.get(String(message.record_key)) ?? 0) + 1);
+			if (message.type === "DETAIL_GAP_RECOVERED")
+				attempts.delete(String(message.record_key));
+		}
+	}
+	assert.deepEqual([...stored], [waiting]);
+	assert.deepEqual([...attempts.keys()], [refused], "the refused order stays owed");
+});
+
 test("recoverPendingOrderItemDetailGaps: a recovered gap does NOT mark durable known-hydrated proof (no list-surface data available)", async () => {
 	// The recovery path only has the gap locator's order id/date, not the
 	// full list-page row (delivery status, list total, list item count) that

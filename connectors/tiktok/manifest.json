@@ -706,6 +706,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"tiktok_collection_incomplete": "Some videos in your TikTok collections are still missing. The next sync tries again.",
 		"tiktok_list_deferred": "TikTok did not finish this list in one sync, so the rest will be read next time.",
 		"tiktok_auth_failed": "TikTok needs you to sign in again before this can continue.",
 		"tiktok_bot_check": "TikTok showed a check or refused a request, so collection stopped without retrying. Open TikTok yourself and make sure your account works normally before running this again.",

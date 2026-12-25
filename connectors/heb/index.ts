@@ -2941,6 +2941,12 @@ async function recoverOneOrderListPage(
 	const debt = first.page <= seenPrefix
 		? { ...first, page: seenPrefix + 1, phase: "sweep" as const }
 		: first;
+	// "More to come" is true only then. An order that stays damaged is looked for
+	// once in each sync; it must not start the next sync by itself.
+	const movedOn = () => {
+		const now = debts.get(first.id);
+		return now === undefined || now.exhausted === true || now.page > first.page;
+	};
 	const restart = () => debts.set(debt.id, { id: debt.id, page: 1, phase: "sweep" });
 	const movePastUnverified = () => {
 		if (debt.phase === "sweep" && debt.page < maxPageHint)
@@ -2966,7 +2972,7 @@ async function recoverOneOrderListPage(
 	if (result === "terminal") {
 		// The old page number may no longer exist. Start the sweep at page 1.
 		restart();
-		return true;
+		return movedOn();
 	}
 	if (result.readFailure !== null) {
 		movePastUnverified();
@@ -2977,9 +2983,9 @@ async function recoverOneOrderListPage(
 		// This path is only for orders; the ordinary scan still owns child streams.
 		await processListOrder(page, { ...deps, orderListPage: debt.page,
 			wantsItems: false }, flags, candidate);
-		return true;
+		return movedOn();
 	}
-	if (result.knownRejected?.some((row) => row.id === debt.id)) return true;
+	if (result.knownRejected?.some((row) => row.id === debt.id)) return movedOn();
 	if (debt.phase === "hint") {
 		restart();
 	} else if (result.evidence.responseSucceeded === true && (result.sourceReportedEmpty ||
@@ -2990,7 +2996,7 @@ async function recoverOneOrderListPage(
 	} else if (debt.page < result.maxPage) {
 		debts.set(debt.id, { ...debt, page: debt.page + 1 });
 	}
-	return true;
+	return movedOn();
 }
 
 export interface OrdersStateShape {
