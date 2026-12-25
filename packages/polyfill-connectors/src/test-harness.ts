@@ -32,11 +32,11 @@ import type {
 	RecordData,
 	ValidateRecord,
 } from "./connector-runtime.ts";
+import { watchConnectorRun } from "./held-position.ts";
 import {
 	isUnprovenEnumerationSkip,
 	PORTABLE_ENUMERATION_FAILURE_REASON,
 } from "./unproven-enumeration.ts";
-import { watchConnectorRun } from "./held-position.ts";
 
 const VM_RSS_STATUS_RE = /VmRSS:\s*(\d+)\s*kB/;
 
