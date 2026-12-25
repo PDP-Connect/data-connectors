@@ -103,7 +103,8 @@ import {
 	type BrowserCollectContext,
 	buildDetailCoverageMessage,
 	type EnsureSessionArgs,
-	emitDetailGap,
+	type ItemNotRead,
+	itemNotRead,
 	type ProbeSessionArgs,
 	politeDelay,
 	runConnector,
@@ -455,11 +456,11 @@ export async function collectAllStreams(
 		}
 	}
 
-	// Orders that could not be read are kept by the host as one gap per stream,
-	// and a later sync that reads them all closes it. A SKIP_RESULT would make
-	// Vana's app hold back every row of the stream, and progress alone would let
-	// it drop the stored ones. One gap, not one per order: an unread order can
-	// lack an ID, and a changed page would leave a gap for every order.
+	// Hosts that store gaps keep one per stream, closed by a later complete read.
+	// Hosts without gap storage need the plain skip: a desktop full refresh
+	// otherwise treats this stream as complete and replaces previously saved
+	// items with the readable subset. One gap per stream also handles orders
+	// with no ID, without inventing identities or treating absence as deletion.
 	const reportUnread = async (
 		stream: string,
 		cause: string,
@@ -469,13 +470,22 @@ export async function collectAllStreams(
 			stream,
 			reason: cause,
 		});
-		await emitDetailGap(ctx, {
+		const item: ItemNotRead = {
 			stream,
 			recordKey: UNREAD_ORDERS_KEY,
 			reason: "temporary_unavailable",
 			locator: { kind: "doordash.orders" },
-			error: { class: "doordash_order_unreadable", message },
-		});
+			message,
+			otherwise: {
+				reason: "doordash_order_unreadable",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			},
+		};
+		if (ctx.itemNotRead) {
+			await ctx.itemNotRead(item);
+		} else {
+			await emit(itemNotRead(item, new Set()));
+		}
 	};
 	const closeUnread = async (stream: string): Promise<void> => {
 		// Only the whole list proves that no order is unread.

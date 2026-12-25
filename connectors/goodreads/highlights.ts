@@ -14,6 +14,7 @@
  */
 
 import { z } from "zod";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	ORIGIN,
 	parseAnnotatedBooksPage,
@@ -33,6 +34,8 @@ import type { AnnotatedBook, HighlightRecord } from "./types.ts";
 const positionSchema = z.object({
 	/** Each book already read, with its number of highlights and notes. */
 	done: z.record(z.string(), z.number().int().min(0)),
+	/** Full-page hashes for unchanged books rechecked after an unfinished read. */
+	done_hashes: z.record(z.string(), z.string()).optional(),
 	/** One of these books that has a highlight with text; see `textSeen`. */
 	text_book: z.string().optional(),
 	/** Books read without any text while none was known; see `textSeen`. */
@@ -47,6 +50,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	const writer = new StreamWriter(run.ctx, HIGHLIGHTS, run.userId);
 	const saved = positionSchema.safeParse(writer.resume);
 	const position: Position = saved.success ? saved.data : { done: {} };
+	const previouslyDone = new Set(Object.keys(position.done));
 	if (run.budget.shouldStop()) {
 		await writer.pause(position, 0);
 		return;
@@ -68,12 +72,19 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		return unread.size > 0 ? { ...rest, unread: [...unread.keys()] } : rest;
 	};
 	const save = async (bookId: string, records: HighlightRecord[]) => {
-		for (const record of records) await writer.write(record);
-		const ids = new Set(records.map((record) => record.id));
-		await writer.deleteSaved(
-			(id) => id.startsWith(`${bookId}:`) && !ids.has(id),
-		);
+		const hash = recordFingerprint({ records });
+		// A finished book may be rechecked when another book stays unread
+		// and the host holds the old continuation. It need not send the
+		// same page again, including on hosts without finished fingerprints.
+		if (!previouslyDone.has(bookId) || position.done_hashes?.[bookId] !== hash) {
+			for (const record of records) await writer.write(record);
+			const ids = new Set(records.map((record) => record.id));
+			await writer.deleteSaved(
+				(id) => id.startsWith(`${bookId}:`) && !ids.has(id),
+			);
+		}
 		position.done[bookId] = records.length;
+		(position.done_hashes ??= {})[bookId] = hash;
 	};
 
 	// Goodreads shows some highlights without their text. That is normal for
@@ -93,7 +104,9 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	const waiting = new Set(position.textless);
 	const later = new Set([...waiting, ...unread.keys()]);
 	const inOrder = [...books.values()].sort(
-		(a, b) => Number(later.has(a.bookId)) - Number(later.has(b.bookId)),
+		(a, b) =>
+			(previouslyDone.has(a.bookId) ? 2 : Number(later.has(a.bookId))) -
+			(previouslyDone.has(b.bookId) ? 2 : Number(later.has(b.bookId))),
 	);
 	const labels = new Map(
 		[...books.keys()].map((id, index) => [
@@ -102,7 +115,10 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		]),
 	);
 	for (const [index, book] of inOrder.entries()) {
-		if (position.done[book.bookId] !== undefined) continue;
+		// A previous partial position may survive indefinitely on hosts
+		// that cannot store the unread-book gap. Recheck its earlier good
+		// books after the forward work, if the budget allows.
+		if (previouslyDone.has(book.bookId) && unread.size === 0) continue;
 		if (outOfTime) break;
 		const label = labels.get(book.bookId) as string;
 		const response = await run.get(book.notesPath, label);
@@ -132,6 +148,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		outOfTime = run.budget.shouldStop();
 		if (!notes.ok) {
 			unread.set(book.bookId, notes.stop);
+			delete position.done[book.bookId];
 			continue;
 		}
 		unread.delete(book.bookId);

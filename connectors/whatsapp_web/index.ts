@@ -2026,17 +2026,23 @@ export async function collectWith(
 			if (wantedContacts.has(contact.id) && !byId.has(contact.id))
 				byId.set(contact.id, contact);
 		}
-		const priorIds = (ctx.state?.[CONTACTS] as { ids?: unknown } | undefined)
-			?.ids;
-		const storedIds = new Set<string>(
-			Array.isArray(priorIds)
-				? priorIds.filter((id): id is string => typeof id === "string")
-				: [],
-		);
+		const prior = ctx.state?.[CONTACTS] as
+			| { ids?: unknown; known_ids?: unknown }
+			| undefined;
+		const stringIds = (value: unknown): string[] =>
+			Array.isArray(value)
+				? value.filter((id): id is string => typeof id === "string")
+				: [];
+		const priorIds = stringIds(prior?.ids);
+		// Inventory and name-protection are different facts. A contact whose
+		// chat temporarily disappeared can return before its name is loaded.
+		// Keep prior knowledge of delivered records without asserting that
+		// an absent contact belongs to this run's inventory.
+		const storedIds = new Set([...stringIds(prior?.known_ids), ...priorIds]);
 		// A limited read proves nothing about the other contacts.
 		const retainedIds = new Set<string>(
 			contactBounds.resources !== null || contactBounds.timeBounded
-				? storedIds
+				? priorIds
 				: [],
 		);
 		const keptIds: string[] = [];
@@ -2100,6 +2106,7 @@ export async function collectWith(
 						...retainedIds,
 						...keptIds.filter((id) => !retainedIds.has(id)),
 					],
+					known_ids: [...new Set([...storedIds, ...retainedIds, ...keptIds])],
 				},
 			});
 		}

@@ -213,10 +213,8 @@ test("Google Maps Data Portability connector initiates archive jobs for authoriz
 	});
 	const coverage = messages.find((msg) => msg.type === "DETAIL_COVERAGE");
 	assert.ok(coverage);
-	assert.deepEqual(coverage.required_keys, [
-		"maps.starred_places",
-		"myactivity.maps",
-	]);
+	// A required key without data would cost the server the id of the export.
+	assert.deepEqual(coverage.required_keys, []);
 	assert.deepEqual(coverage.hydrated_keys, []);
 	assert.deepEqual(coverage.gap_keys, [
 		"maps.starred_places",
@@ -411,10 +409,7 @@ test("Google Maps Data Portability leaves unauthorized resource groups unaccount
 	assert.equal(records.length, 1);
 	const coverage = messages.find((msg) => msg.type === "DETAIL_COVERAGE");
 	assert.ok(coverage);
-	assert.deepEqual(coverage.required_keys, [
-		"maps.starred_places",
-		"maps.photos_videos",
-	]);
+	assert.deepEqual(coverage.required_keys, []);
 	assert.deepEqual(coverage.hydrated_keys, []);
 	assert.deepEqual(coverage.gap_keys, ["maps.starred_places"]);
 	assert.deepEqual(coverage.optional_skip_keys ?? [], []);
@@ -745,9 +740,9 @@ test("an export still in progress is not reported covered", async () => {
 			assert.equal(coverage.covered, 0);
 		}
 		if (state === "FAILED") {
-			const skip = messages.find((msg) => msg.type === "SKIP_RESULT");
-			assert.ok(skip);
-			assert.equal(skip.reason, "archive_export_incomplete");
+			// A skip notice would cost the host the ids of all exports.
+			assert.ok(!messages.some((msg) => msg.type === "SKIP_RESULT"));
+			assert.ok(messages.some((msg) => msg.type === "STATE"));
 		}
 	}
 });

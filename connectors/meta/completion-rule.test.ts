@@ -728,9 +728,10 @@ test("completion rule: a capped posts walk defers posts with a saved position, a
 	const states = harness.protocolMessages.filter((message) => message.type === "STATE");
 	assert.deepEqual(
 		states.map((message) => message.stream),
-		["posts"],
+		["posts", "post_likes"],
 	);
-	assert.deepEqual(states[0]?.cursor, { pages_read: 100 });
+	// Each of the two streams keeps its own place, so one can be refused alone.
+	for (const state of states) assert.deepEqual(state.cursor, { pages_read: 100 });
 });
 
 test("completion rule: a capped posts walk keeps emitted records and defers only requested streams", async () => {

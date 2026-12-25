@@ -424,10 +424,15 @@ export async function collectGoogleContacts(
 		}
 	}
 	if (groups !== undefined) {
-		const groupsCursor = openFingerprintCursor(state.contact_groups);
+		const groupsCursor = openFingerprintCursor(state.contact_groups, {
+			isRecordSelected: (record) =>
+				ctx.isRecordSelected?.("contact_groups", record) ?? true,
+		});
 		for (const group of groups) {
 			const record = contactGroupRecord(group);
-			if (groupsCursor.shouldEmit(record)) {
+			// A refused group is not noted as sent, or it would never arrive once repaired.
+			const valid = validateRecord("contact_groups", record).ok;
+			if (!valid || groupsCursor.shouldEmit(record)) {
 				await ctx.emitRecord("contact_groups", record);
 			}
 		}
@@ -478,7 +483,10 @@ export async function collectGoogleContacts(
 	// runtime withheld. Retain the last usable token when any row was not
 	// eligible to be saved; a later unrestricted run can replay it.
 	const holdToken = result.truncated || !result.allSelected;
-	const checkpointToken = holdToken ? state.people?.sync_token : result.nextSyncToken;
+	// After a full read the older token was too old or refused: none is kept then.
+	const checkpointToken = !holdToken
+		? result.nextSyncToken
+		: result.fullResync ? undefined : state.people?.sync_token;
 	const tokenAge = !holdToken && result.fullResync
 		? new Date(now()).toISOString()
 		: state.people?.synced_at;

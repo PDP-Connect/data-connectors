@@ -264,6 +264,9 @@ export interface ReadOptions {
 	pages?: Partial<Pages>;
 	/** Also gets every message, for example a recorder of the test harness. */
 	record?: (message: EmittedMessage) => Promise<void>;
+	/** The host-model hooks and selection; uses the same fictional browser. */
+	collectContext?: Omit<GoodreadsCollectContext, "page">;
+
 	/** The requests this run has time for. */
 	requests?: number;
 	/** Replaces the whole website. */
@@ -340,6 +343,7 @@ export async function readGoodreads(
 		onVisit,
 		pages = {},
 		record,
+		collectContext,
 		requests = Number.POSITIVE_INFINITY,
 		site,
 		state = {},
@@ -450,6 +454,7 @@ export async function readGoodreads(
 		retrySleep: wait(retries),
 		sleep: wait(paces),
 	});
+	if (collectContext) Object.assign(ctx, collectContext, { page: ctx.page });
 	await collect(ctx, http, {
 		shouldStop: () =>
 			paths.length + operations.length + visits.length >= requests,

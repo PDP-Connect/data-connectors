@@ -243,6 +243,31 @@ export async function missingArchiveFiles(
 	});
 }
 
+/**
+ * When X made the archive, as its own manifest says. Undefined when that is
+ * missing or no full UTC time: the file's own date says nothing about it.
+ */
+export async function archiveGenerationTime(
+	importDir: string,
+): Promise<string | undefined> {
+	try {
+		for await (const value of streamAssignedJson(
+			join(importDir, "data", "manifest.js"),
+			"{",
+			"$.archiveInfo.generationDate",
+		)) {
+			const time =
+				typeof value === "string" && value.endsWith("Z")
+					? Date.parse(value)
+					: Number.NaN;
+			return Number.isFinite(time) ? new Date(time).toISOString() : undefined;
+		}
+	} catch {
+		// The archive check reports a manifest that cannot be read.
+	}
+	return undefined;
+}
+
 /** Every entry of several archive files, in file order. */
 export async function* streamArchiveFiles(
 	paths: readonly string[],

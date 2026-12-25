@@ -100,6 +100,7 @@ import type { Page } from "playwright";
 import { z } from "zod";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
@@ -777,6 +778,7 @@ export interface CollectInstinctArgs
 			BrowserCollectContext,
 			| "collectionMode"
 			| "detailGaps"
+			| "isRecordSelected"
 			| "recoveryOnly"
 			| "reportStreamFailure"
 			| "requestDetailGapPage"
@@ -785,6 +787,8 @@ export interface CollectInstinctArgs
 	readonly emit: (message: EmittedMessage) => Promise<void>;
 	readonly emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	readonly graphql: InstinctGraphql;
+	/** Synthetic test seam: can only lower the existing history limit. */
+	readonly historyPageBudget?: number;
 	/**
 	 * The run's clock, kept only in STATE cursors of the account-state
 	 * streams (Collection Profile 5.3). Never written into a record.
@@ -1442,6 +1446,26 @@ export function readChatCheckpoints(
 	return marks;
 }
 
+// A chat's newest messages can be edited after they were sent. The newest page
+// is read on every sync, so the text last delivered for each message on it is
+// kept as a fingerprint. An edit of an older message is not seen.
+const headFingerprintsSchema = z.record(z.string(), z.record(z.string(), z.string()));
+type HeadFingerprints = z.infer<typeof headFingerprintsSchema>;
+
+function readHeadFingerprints(state: Readonly<Record<string, unknown>> | undefined): HeadFingerprints {
+	const cursor = state?.chats;
+	if (typeof cursor !== "object" || cursor === null) return {};
+	const parsed = headFingerprintsSchema.safeParse((cursor as { head_fingerprints?: unknown }).head_fingerprints);
+	return parsed.success ? parsed.data : {};
+}
+
+function messageFingerprint(record: RecordData): string | null {
+	const { content, type } = record;
+	return type === "message" && typeof content === "string"
+		? recordFingerprint({ content })
+		: null;
+}
+
 /** The whole chat list, or a StreamIncomplete when its end was not observed. */
 async function readChatList(args: CollectInstinctArgs): Promise<Chat[]> {
 	const chats = new Map<string, Chat>();
@@ -1613,7 +1637,10 @@ async function readChatHistory(
 	let stopBelow = stopBelowSecond(prior, plan);
 	let cursor: string | null = null;
 	let stalledPages = 0;
-	for (let page = 0; mayReadOn(page, stalledPages); page += 1) {
+	const budget = Number.isSafeInteger(args.historyPageBudget) && (args.historyPageBudget ?? 0) > 0
+		? Math.min(MAX_PAGES, args.historyPageBudget!)
+		: MAX_PAGES;
+	for (let page = 0; page < budget && mayReadOn(page, stalledPages); page += 1) {
 		const window: HistoryWindow =
 			page === 0 && first !== undefined
 				? first
@@ -1789,6 +1816,7 @@ async function hydrateChats(
 	prior: Readonly<Record<string, ChatCheckpoint>>,
 	plan: ChatReadPlan,
 	firstWindows: ReadonlyMap<string, HistoryWindow>,
+	headFingerprints?: HeadFingerprints,
 ): Promise<Record<string, ChatCheckpoint>> {
 	const next: Record<string, ChatCheckpoint> = {};
 	const required: string[] = [];
@@ -1821,14 +1849,35 @@ async function hydrateChats(
 			return;
 		}
 		let withheldInChat = 0;
-		const records = outcome.events
-			.filter((event) => shouldEmitEvent(event, mark, plan))
-			.sort(byCreatedAt)
-			.map((event) =>
-				chatEventRecord(chatId, event, () => {
-					withheldInChat += 1;
-				}),
-			);
+		const head = firstWindows.get(chatId);
+		const headIds = new Set(head?.kind === "window" ? head.events.slice(-CHAT_HISTORY_PAGE_SIZE).map((event) => event.id) : []);
+		const oldHead = new Map(Object.entries(headFingerprints?.[chatId] ?? {}));
+		const refreshHead = headFingerprints !== undefined && head?.kind === "window"
+			&& deliveredAll(outcome.events, plan);
+		const newHead = new Map([...oldHead].filter(([id]) => headIds.has(id)));
+		const records: RecordData[] = [];
+		for (const event of outcome.events.sort(byCreatedAt)) {
+			const fresh = shouldEmitEvent(event, mark, plan);
+			const inHead =
+				refreshHead && headIds.has(event.id) && shouldEmitEvent(event, null, plan);
+			if (!fresh && !inHead) continue;
+			let withheld = 0;
+			const record = chatEventRecord(chatId, event, () => {
+				withheld += 1;
+			});
+			// Null: not a message, or a part of it was left out. Such a record is
+			// sent once and never replaces the one already delivered.
+			const fingerprint = withheld === 0 ? messageFingerprint(record) : null;
+			const selected = args.isRecordSelected?.("chat_events", record) ?? true;
+			// Without an earlier fingerprint (a position from before they were
+			// kept) the message is sent once more, under the same key.
+			const edited =
+				selected && fingerprint !== null && oldHead.get(event.id) !== fingerprint;
+			if (!fresh && !edited) continue;
+			records.push(record);
+			withheldInChat += withheld;
+			if (inHead && selected && fingerprint !== null) newHead.set(event.id, fingerprint);
+		}
 		const problems = schemaProblems("chat_events", records);
 		if (problems !== null) {
 			// Emitting the rest and advancing would leave the failed events
@@ -1845,6 +1894,9 @@ async function hydrateChats(
 		}
 		for (const record of records) {
 			await args.emitRecord("chat_events", record);
+		}
+		if (refreshHead && headFingerprints !== undefined) {
+			headFingerprints[chatId] = Object.fromEntries(newHead);
 		}
 		withheldFields += withheldInChat;
 		const advanced = nextCheckpoint(mark, outcome.events, plan, outcome.ended);
@@ -2004,6 +2056,8 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 		args.collectionMode === "full_refresh"
 			? {}
 			: readChatCheckpoints(args.state);
+	const savedHeads =
+		args.collectionMode === "full_refresh" ? {} : readHeadFingerprints(args.state);
 
 	if (args.recoveryOnly === true) {
 		// Recovery-only: re-read just the chats earlier runs left gaps for,
@@ -2046,6 +2100,13 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 		);
 		return;
 	}
+	// Only listed chats, so the position does not grow with deleted ones.
+	const heads: HeadFingerprints = Object.fromEntries(
+		chats.flatMap(({ id }) => {
+			const saved = savedHeads[id];
+			return saved === undefined ? [] : [[id, saved]];
+		}),
+	);
 	const windows = await readNewestWindows(args, chats, wantEvents);
 	const latest = new Map(
 		chats.map(
@@ -2102,6 +2163,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			prior,
 			plan,
 			windows,
+			heads,
 		);
 	} else {
 		for (const chat of chats) {
@@ -2112,7 +2174,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 		}
 	}
 	await args.emit({
-		cursor: { chats: marks },
+		cursor: { chats: marks, ...(Object.keys(heads).length > 0 ? { head_fingerprints: heads } : {}) },
 		stream: "chats",
 		type: "STATE",
 	});
@@ -2186,6 +2248,7 @@ export type InstinctPageCollectContext = Pick<
 			BrowserCollectContext,
 			| "collectionMode"
 			| "detailGaps"
+			| "isRecordSelected"
 			| "emittedAt"
 			| "recoveryOnly"
 			| "reportStreamFailure"
@@ -2203,6 +2266,7 @@ export async function collectInstinctOnPage(
 	await collectInstinct({
 		...(ctx.collectionMode ? { collectionMode: ctx.collectionMode } : {}),
 		...(ctx.detailGaps ? { detailGaps: ctx.detailGaps } : {}),
+		...(ctx.isRecordSelected ? { isRecordSelected: ctx.isRecordSelected } : {}),
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
 		graphql: makeInstinctGraphql(ctx.page),

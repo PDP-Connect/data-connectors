@@ -10,7 +10,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "playwright";
-import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	type BrowserCollectContext,
+	itemNotRead,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { collectAllStreams } from "./index.ts";
 import { parseOrdersResponse } from "./parsers.ts";
@@ -98,6 +101,9 @@ async function sync(pages: unknown[], detailGaps: OpenGap[] = []) {
 			detailGaps,
 			emit: harness.emit,
 			emitRecord: harness.emitRecord,
+			// This direct fixture models a host that remembers temporary gaps.
+			itemNotRead: (item: Parameters<typeof itemNotRead>[0]) =>
+				harness.emit(itemNotRead(item, new Set(["temporary_unavailable"]))),
 			page,
 			progress: async () => undefined,
 			requested: new Map(streams.map((name) => [name, { name }])),

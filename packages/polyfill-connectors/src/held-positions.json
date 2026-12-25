@@ -66,9 +66,6 @@
 		"google_maps": {
 			"timeline_points timeline_points_not_found": "coverage.test.ts"
 		},
-		"google_maps_data_portability": {
-			"archive_jobs archive_export_incomplete": "index.test.ts"
-		},
 		"google_takeout": {
 			"location_history location_records_malformed": "history-reimport.test.ts",
 			"photos blob_upload_unavailable": "photos-integration.test.ts"

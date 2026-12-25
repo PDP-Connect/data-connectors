@@ -433,27 +433,25 @@ export async function collectGoogleMapsDataPortability(
 			hydrated.push(resourceGroup);
 		} else {
 			gapKeys.push(resourceGroup);
-			if (record.state === "FAILED" || record.state === "CANCELLED") {
-				await ctx.emit({
-					type: "SKIP_RESULT",
-					stream: "archive_jobs",
-					reason: "archive_export_incomplete",
-					message: `Google Maps export for ${resourceGroup} ended ${record.state}; no Maps data arrived for this group`,
-					diagnostics: { resource_group: resourceGroup, state: record.state },
-				});
-			} else {
-				await ctx.progress(
-					`Google Maps export for ${resourceGroup} is still pending (${record.state ?? "unknown"}); not covered yet`,
-					{ stream: "archive_jobs" },
-				);
-			}
+			// Progress, not a skip notice: a notice makes the server and the
+			// desktop app drop the position, and with it the ids of all exports.
+			await ctx.progress(
+				record.state === "FAILED" || record.state === "CANCELLED"
+					? `Google Maps export for ${resourceGroup} ended ${record.state}; no Maps data arrived for this group, the next sync asks again`
+					: `Google Maps export for ${resourceGroup} is still pending (${record.state ?? "unknown"}); not covered yet`,
+				{ stream: "archive_jobs" },
+			);
 		}
 	}
 
+	// An export without its files leaves the stream partial (`considered` above
+	// `covered`). It is not a required key: a required key without data makes the
+	// server drop the position. The next sync would then ask Google for the same
+	// export again, which Google refuses, instead of looking if it is ready.
 	await emitDetailCoverage(ctx, {
 		stream: "archive_jobs",
 		stateStream: "archive_jobs",
-		requiredKeys: selected,
+		requiredKeys: hydrated,
 		hydratedKeys: hydrated,
 		gapKeys,
 		considered: selected.length,

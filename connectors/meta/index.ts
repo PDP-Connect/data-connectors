@@ -1027,12 +1027,21 @@ async function readTimelineConnection(response: {
  * Carries those records so the caller can emit them before it reports the
  * stream failure: the run still fails, but the prefix is not thrown away.
  */
-class PartialWalkFailure<T> extends Error {
+export class PartialWalkFailure<T> extends Error {
 	readonly partial: readonly T[];
-	constructor(cause: unknown, partial: readonly T[]) {
+	/** Set when the walk also stopped at its own page limit. */
+	readonly pageProgress:
+		| { stoppedAfterPages: number; pagesRead: number }
+		| undefined;
+	constructor(
+		cause: unknown,
+		partial: readonly T[],
+		pageProgress?: { stoppedAfterPages: number; pagesRead: number },
+	) {
 		super(cause instanceof Error ? cause.message : String(cause), { cause });
 		this.name = "PartialWalkFailure";
 		this.partial = partial;
+		this.pageProgress = pageProgress;
 	}
 }
 
@@ -1511,16 +1520,20 @@ export async function fetchAllPosts(
 		throw edges.length > 0 ? new PartialWalkFailure(error, edges) : error;
 	}
 	stopObserving();
+	// The scan still starts at the head next time. Only retain progress from
+	// an owner-bound, valid walk that hit its own page limit; never certify
+	// the unreadable rows or carry progress from a failed response.
+	const pageProgress = ownerBound && stoppedAfterPages !== null ? { stoppedAfterPages, pagesRead } : undefined;
 	if (conflictingVersions) {
 		throw new PartialWalkFailure(
 			new Error("meta_posts_timeline_contradictory: post versions changed or were unreadable"),
-			edges,
+			edges, pageProgress,
 		);
 	}
 	if (unrecordableSourceEdges > 0) {
 		throw new PartialWalkFailure(
 			new Error("meta_posts_unrecordable_edges: posts included unreadable ids"),
-			edges,
+			edges, pageProgress,
 		);
 	}
 	return { edges, sourceEdgeCount, sourceEnd: sawTerminalPage, truncated: walk.truncated || stoppedAfterPages !== null, ownerBound, stoppedAfterPages, pagesRead };
@@ -2837,7 +2850,7 @@ function fullInventoryCoverage(
 	})];
 }
 
-async function emitInventoryResult(
+export async function emitInventoryResult(
 	ctx: BrowserCollectContext, stream: string, read: number, outcome: InventoryOutcome,
 	why = "the source gave no exact total matching the items read and no end signal",
 	evidence?: InventoryEvidence,
@@ -2850,7 +2863,7 @@ async function emitInventoryResult(
 
 // ─── Collect ────────────────────────────────────────────────────────────
 
-async function reportCollectionFailure(
+export async function reportCollectionFailure(
 	ctx: BrowserCollectContext,
 	stream: string,
 	message: string,
@@ -2933,6 +2946,96 @@ async function emitFollowingRecords(
 		if (record) {
 			await ctx.emitRecord("following", record as RecordData);
 		}
+	}
+}
+
+/** Data-side timeline inventory. The caller still owns session and owner checks. */
+export async function collectPostInventory(
+	ctx: BrowserCollectContext,
+	readWalk: (pagesReadBefore: number) => ReturnType<typeof fetchAllPosts>,
+	observedPostCount: number | null,
+	queueInventoryResult: (ctx: BrowserCollectContext, stream: string, read: number, outcome: InventoryOutcome, why?: string, failedRead?: string | null, evidence?: InventoryEvidence, position?: Record<string, unknown>) => Promise<void>,
+	mobile = false,
+): Promise<void> {
+	const wantsPosts = ctx.requested.has("posts");
+	const wantsPostLikes = ctx.requested.has("post_likes");
+	let edges: InstagramTimelineEdge[] = [];
+	let sourceEnd = false;
+	let readable = true;
+	let ownerBound = false;
+	let postsFailedRead: string | null = null;
+	let postsUnprovenWalk: string | undefined;
+	let postsStoppedAfterPages: number | null = null;
+	let postsPagesRead = 0;
+	try {
+		if (mobile) throw new Error("PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available");
+		const result = await readWalk(Math.max(
+			wantsPosts ? parsePagesRead(ctx.state?.posts) : 0,
+			wantsPostLikes ? parsePagesRead(ctx.state?.post_likes) : 0,
+		));
+		edges = result.edges;
+		ownerBound = result.ownerBound;
+		sourceEnd = result.sourceEnd;
+		postsStoppedAfterPages = result.stoppedAfterPages;
+		postsPagesRead = result.pagesRead;
+	} catch (error) {
+		readable = false;
+		if (!mobile) {
+			postsFailedRead = failedWalkRead(error);
+			postsUnprovenWalk = unprovenWalkReason(error);
+		}
+		if (error instanceof PartialWalkFailure) {
+			edges = [...error.partial];
+			if (error.pageProgress) {
+				postsStoppedAfterPages = error.pageProgress.stoppedAfterPages;
+				postsPagesRead = error.pageProgress.pagesRead;
+			}
+		}
+	}
+	const emitted = await emitPostRecords(ctx, edges);
+	// Every run reads from the top, so its own count is the whole list's.
+	const postsComplete = readable && ownerBound && sourceInventoryComplete(edges.length, observedPostCount, sourceEnd);
+	// A row gap cannot prove completeness. But a proven page-limit stop
+	// still permits the next walk to grow its prefix and revisit that gap.
+	const postsDeferred = postsStoppedAfterPages !== null && postsFailedRead === null;
+	const postsWhy = mobile
+		? "PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available"
+		: postsDeferred && (!readable || !emitted.postsReadable || !emitted.likesReadable)
+			? "some rows were unreadable; the walk stopped at its page limit"
+			: readable ? undefined : "the posts read failed before the source's end";
+	// The owner-targeted request bound this timeline, a conflicting owner
+	// failed the walk, and Instagram showed its last page.
+	const postsReadToEnd = readable && sourceReadToEnd(edges.length, observedPostCount, sourceEnd);
+	const enumeration = {
+		...(observedPostCount === null ? {} : { source_total: observedPostCount }),
+		owner_named: ownerBound, posts_read: edges.length, source_end: sourceEnd,
+	};
+	const postsEvidence = (rowsReadable: boolean): InventoryEvidence => ({
+		source_reason: mobile ? "posts_capture_unavailable" : postsUnprovenWalk ??
+			(rowsReadable ? unprovenInventoryReason(edges.length, observedPostCount, sourceEnd) : "rows_unreadable"),
+		enumeration,
+	});
+	if (wantsPosts) {
+		await queueInventoryResult(ctx, "posts", emitted.posts,
+			postsDeferred ? "deferred" : !emitted.postsReadable ? "unproven" : postsComplete ? "proven" : postsReadToEnd ? "read_to_end" : "unproven",
+			postsWhy, postsFailedRead, postsEvidence(emitted.postsReadable),
+			// Kept after the end too: a list of more than one run's pages is read whole again.
+			postsPagesRead >= POSTS_MAX_PAGES ? { pages_read: postsPagesRead } : {});
+	}
+	if (wantsPostLikes) {
+		// The declared stream is Instagram's own bounded sample per post, so
+		// a sample below like_count is not a miss once every post was read.
+		// No sample row at all proves nothing, unless every post has 0 likes.
+		const likesProven = postsComplete && edges.every(postLikesAreComplete);
+		const samplesRead = (postsComplete || postsReadToEnd) && emitted.likes > 0;
+		// Likes may be the only selected stream; save their own place.
+		await queueInventoryResult(ctx, "post_likes", emitted.likes,
+			postsDeferred ? "deferred" : !emitted.likesReadable ? "unproven" : likesProven ? "proven" : samplesRead ? "read_to_end" : "unproven",
+			postsWhy, postsFailedRead,
+			emitted.likesReadable && (postsComplete || postsReadToEnd)
+				? { source_reason: "no_liker_sample", enumeration }
+				: postsEvidence(emitted.likesReadable),
+			postsPagesRead >= POSTS_MAX_PAGES ? { pages_read: postsPagesRead } : {});
 	}
 }
 
@@ -3044,73 +3147,9 @@ export async function collectAllStreams(
 
 		if ((wantsPosts || wantsPostLikes) && identity) {
 			await progress("Fetching Instagram posts");
-			let edges: InstagramTimelineEdge[] = [];
-			let sourceEnd = false;
-			let readable = true;
-			let ownerBound = false;
-			let postsFailedRead: string | null = null;
-			let postsUnprovenWalk: string | undefined;
-			let postsStoppedAfterPages: number | null = null;
-			let postsPagesRead = 0;
-			try {
-				if (mobile) throw new Error("PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available");
-				const result = await fetchAllPosts(page, identity.username, capture, progress, delay, postsClock, identity.id, parsePagesRead(ctx.state?.posts));
-				edges = result.edges;
-				ownerBound = result.ownerBound;
-				sourceEnd = result.sourceEnd;
-				postsStoppedAfterPages = result.stoppedAfterPages;
-				postsPagesRead = result.pagesRead;
-			} catch (error) {
-				readable = false;
-				if (!mobile) {
-					postsFailedRead = failedWalkRead(error);
-					postsUnprovenWalk = unprovenWalkReason(error);
-				}
-				if (error instanceof PartialWalkFailure) edges = [...error.partial];
-			}
-			const emitted = await emitPostRecords(ctx, edges);
-			// Every run reads from the top, so its own count is the whole list's.
-			const postsComplete = readable && ownerBound && sourceInventoryComplete(edges.length, observedPostCount, sourceEnd);
-			const postsDeferred = readable && emitted.postsReadable && postsStoppedAfterPages !== null;
-			const postsWhy = mobile
-				? "PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available"
-				: readable ? undefined : "the posts read failed before the source's end";
-			// The owner-targeted request bound this timeline, a conflicting owner
-			// failed the walk, and Instagram showed its last page.
-			const postsReadToEnd = readable && sourceReadToEnd(edges.length, observedPostCount, sourceEnd);
-			const enumeration = {
-				...(observedPostCount === null ? {} : { source_total: observedPostCount }),
-				owner_named: ownerBound, posts_read: edges.length, source_end: sourceEnd,
-			};
-			const postsEvidence = (rowsReadable: boolean): InventoryEvidence => ({
-				source_reason: mobile ? "posts_capture_unavailable" : postsUnprovenWalk ??
-					(rowsReadable ? unprovenInventoryReason(edges.length, observedPostCount, sourceEnd) : "rows_unreadable"),
-				enumeration,
-			});
-			if (wantsPosts) {
-				await queueInventoryResult(ctx, "posts", emitted.posts,
-					!emitted.postsReadable ? "unproven" : postsComplete ? "proven" : postsReadToEnd ? "read_to_end"
-						: postsDeferred ? "deferred" : "unproven",
-					postsWhy, postsFailedRead, postsEvidence(emitted.postsReadable),
-					// Kept after the end too: a list of more than one run's pages is read whole again.
-					postsPagesRead >= POSTS_MAX_PAGES ? { pages_read: postsPagesRead } : {});
-			}
-			if (wantsPostLikes) {
-				// The declared stream is Instagram's own bounded sample per post, so
-				// a sample below like_count is not a miss once every post was read.
-				// No sample row at all proves nothing, unless every post has 0 likes.
-				const likesProven = postsComplete && edges.every(postLikesAreComplete);
-				const samplesRead = (postsComplete || postsReadToEnd) && emitted.likes > 0;
-				// Likes are read with their posts and go on from the place saved for
-				// posts. Without posts in this run there is no such place.
-				const likesDeferred = wantsPosts && postsDeferred;
-				await queueInventoryResult(ctx, "post_likes", emitted.likes,
-					!emitted.likesReadable ? "unproven" : likesProven ? "proven" : samplesRead ? "read_to_end" : likesDeferred ? "deferred" : "unproven",
-					postsWhy, postsFailedRead,
-					emitted.likesReadable && (postsComplete || postsReadToEnd)
-						? { source_reason: "no_liker_sample", enumeration }
-						: postsEvidence(emitted.likesReadable));
-			}
+			await collectPostInventory(ctx,
+				pagesReadBefore => fetchAllPosts(page, identity.username, capture, progress, delay, postsClock, identity.id, pagesReadBefore),
+				observedPostCount, queueInventoryResult, mobile);
 		}
 
 		if (wantsFollowing && identity) {
