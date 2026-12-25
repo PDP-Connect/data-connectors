@@ -1654,6 +1654,7 @@ export async function collectAnthropic({
 	// stream. The position of a skipped `conversations` holds the export request
 	// only, never `synced_at`, so keeping it passes over no data. Without it
 	// every run would request another export, and each request emails the owner.
+	// A refused sign-in needs the owner, so that skip stays a plain one.
 	let exportRequestSaved = false;
 	const emit = (message: EmittedMessage): Promise<void> =>
 		hostEmit(
@@ -1661,7 +1662,7 @@ export async function collectAnthropic({
 				message.type === "SKIP_RESULT" &&
 				message.stream === CONVERSATIONS_STREAM &&
 				typeof message.recovery_hint === "object" &&
-				message.recovery_hint.retryable === true
+				message.recovery_hint.action !== "refresh_credentials"
 				? {
 						...message,
 						continuation: {
