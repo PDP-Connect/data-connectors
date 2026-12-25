@@ -193,47 +193,33 @@ test("Amazon product nutrition parser keeps Amazon-only facts and provenance", (
 	assert.equal(facts.upc, "012345678905");
 });
 
-test("DOM terminal and loading empty pages emit retryable inventory skip and no checkpoint", async () => {
-	for (const html of [
-		'<div class="your-orders-content-container">No orders</div>',
-		'<div aria-busy="true" class="your-orders-content-container">No orders</div>',
-	]) {
-		const wire: any[] = [];
-		const page = {
-			goto: async () => null,
-			content: async () => html,
-			url: () =>
-				"https://www.amazon.com/your-orders/search?search=Whole+Foods+Market&page=1",
-			locator: () => ({ first: () => ({ waitFor: async () => {} }) }),
-		} as unknown as Page;
-		await collectOrders({
-			page,
-			state: {},
-			requested: new Map([["orders", {}]]) as never,
-			progress: async () => {},
-			emit: async (message) => {
-				wire.push(message);
-			},
-			emitRecord: async () => {},
-			reportStreamFailure: async () => {},
-		});
-		assert.ok(
-			wire.some(
-				(message) =>
-					message.type === "SKIP_RESULT" &&
-					message.reason === "inventory_not_proven_complete" &&
-					message.recovery_hint.action === "retry_by_runtime" &&
-					message.recovery_hint.retryable === true,
-			),
-		);
-		assert.ok(
-			wire.every(
-				(message) =>
-					!["STATE", "DETAIL_COVERAGE"].includes(message.type) &&
-					message.op !== "delete",
-			),
-		);
-	}
+test("an empty page that is still loading is a failed read with no checkpoint", async () => {
+	const wire: any[] = [];
+	const failedReads: string[] = [];
+	const page = {
+		goto: async () => null,
+		content: async () =>
+			'<div aria-busy="true" class="your-orders-content-container">No orders</div>',
+		url: () =>
+			"https://www.amazon.com/your-orders/search?search=Whole+Foods+Market&page=1",
+		locator: () => ({ first: () => ({ waitFor: async () => {} }) }),
+	} as unknown as Page;
+	await collectOrders({
+		page,
+		state: {},
+		requested: new Map([["orders", {}]]) as never,
+		progress: async () => {},
+		emit: async (message) => {
+			wire.push(message);
+		},
+		emitRecord: async () => {},
+		reportStreamFailure: async (stream, _message, options) => {
+			assert.equal(options?.retryable, true);
+			failedReads.push(stream);
+		},
+	});
+	assert.deepEqual(failedReads, ["orders"]);
+	assert.deepEqual(wire, []);
 });
 
 test("duplicate ASIN lines without source line identity are never silently merged", () => {

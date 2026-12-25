@@ -461,6 +461,7 @@ test("order search accepts the signed-in current empty-orders shell without card
 		}),
 	} as unknown as Page;
 	assert.deepEqual(await discoverOrderStubs(shape, noProgress), {
+		listEnd: { kind: "proven", proof: "empty_state" },
 		searchResume: null,
 		stubs: [],
 	});
@@ -904,31 +905,25 @@ test("an order withheld by the date range arrives once the range includes it", a
 	);
 });
 
-test("collectOrders retains partial orders on the source's own empty-state page", async () => {
+test("collectOrders completes on the source's own empty-state page", async () => {
 	const emptyShell =
 		'<div class="your-orders-content-container"><input id="searchOrdersInput"><p>No orders</p></div>';
 	const { failures, harness } = await runCollectOrders(
 		ordersSite([emptyShell], ""),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 	assert.equal(harness.emitted.length, 0);
 });
 
-test("collectOrders retains partial orders when the last page shows a disabled Next", async () => {
+test("collectOrders completes when the last page shows a disabled Next", async () => {
 	const { failures, harness } = await runCollectOrders(
 		ordersSite([searchPage(1, [[ORDER_A, "B012345678"]], false)], DETAIL_HTML),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 	assert.deepEqual(
 		harness.emitted.map((r) => r.stream),
 		["orders", "order_items"],
@@ -1045,7 +1040,7 @@ test("collectOrders emits no nutrition row for a product whose lookup read nothi
 	);
 });
 
-test("collectOrders completes on the real-shape zero-order count element", async () => {
+test("Amazon's zero count for one period does not prove that the account has no orders", async () => {
 	// Shape of Amazon's year filter on an empty account, captured live
 	// 2026-04-23 (scrubbed): `<span class="num-orders">0 orders</span>`.
 	const empty =
@@ -1098,7 +1093,7 @@ test("collectOrders fails every requested stream when a proven order's detail co
 	);
 });
 
-test("collectOrders remain partials a cancelled order whose detail renders no items", async () => {
+test("collectOrders completes with a cancelled order whose detail renders no items", async () => {
 	const { failures, harness } = await runCollectOrders(
 		ordersSite(
 			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
@@ -1106,11 +1101,8 @@ test("collectOrders remain partials a cancelled order whose detail renders no it
 		),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 	assert.deepEqual(
 		harness.emitted.map((r) => r.stream),
 		["orders"],
@@ -1200,13 +1192,11 @@ test("collectOrders fails order_items when the detail lists fewer rows than the 
 		ordersSite([TWO_ROW_SEARCH], ONE_ITEM_DETAIL),
 		["orders", "order_items"],
 	);
-	assert.deepEqual(failedStreams(failures), [
-		["orders", true],
-		["order_items", true],
-	]);
+	assert.deepEqual(failedStreams(failures), [["order_items", true]]);
 	assert.doesNotMatch(failures[0]?.message ?? "", /111-1111111-1111111/);
-	// What was read is saved; how many items the order has is not known.
-	assert.deepEqual(stateStreams(harness), []);
+	// The order list itself is complete; how many items the order has is not
+	// known.
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 	assert.deepEqual(
 		harness.emitted.map((r) => r.stream),
 		["orders", "order_items"],
@@ -1224,14 +1214,13 @@ test("collectOrders fails nutrition without its finishing STATE on an unreconcil
 		ALL_ORDER_STREAMS,
 	);
 	assert.deepEqual(failedStreams(failures), [
-		["orders", true],
 		["order_items", true],
 		["nutrition", true],
 	]);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
-test("collectOrders keeps all streams partial when parsed detail counts match search counts", async () => {
+test("an item without a product ID holds back the item lists, not the orders", async () => {
 	const { failures, harness } = await runCollectOrders(
 		ordersSite(
 			[
@@ -1245,11 +1234,11 @@ test("collectOrders keeps all streams partial when parsed detail counts match se
 		),
 		ALL_ORDER_STREAMS,
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failedStreams(failures), [
+		["order_items", true],
+		["nutrition", true],
+	]);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 /** A site whose navigation fails for URLs matched by `fails`. */
@@ -1356,11 +1345,8 @@ test("collectOrders fails order_items when a higher quantity offsets a missing p
 		ordersSite([TWO_ROW_SEARCH], ONE_ITEM_DETAIL.replace("Qty: 1", "Qty: 2")),
 		["orders", "order_items"],
 	);
-	assert.deepEqual(failedStreams(failures), [
-		["orders", true],
-		["order_items", true],
-	]);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failedStreams(failures), [["order_items", true]]);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 test("collectOrders still accepts a repeated product whose units fold into one detail row", async () => {
@@ -1379,11 +1365,8 @@ test("collectOrders still accepts a repeated product whose units fold into one d
 		),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 const HIDDEN_EMPTY_STATES = [
@@ -1421,11 +1404,8 @@ test("a visible empty-state element is still the source's own empty state", asyn
 		),
 		["orders"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 const ORDER_C = "333-3333333-3333333";
@@ -1482,18 +1462,8 @@ test("collectOrders reads past the former 250-page cap to the source end", async
 	} finally {
 		globalThis.setTimeout = realSetTimeout;
 	}
-	// The search reached its end, so no page-limit failure and no saved
-	// resume marker. The streams still report incomplete for the separate
-	// reason that no owner-bound inventory total exists.
-	assert.deepEqual(failedStreams(run.failures), [
-		["orders", true],
-		["order_items", true],
-	]);
-	assert.match(
-		run.failures[0]?.message ?? "",
-		/no owner-bound source inventory total/,
-	);
-	assert.deepEqual(stateStreams(run.harness), []);
+	assert.deepEqual(run.failures, []);
+	assert.deepEqual(stateStreams(run.harness), ["orders"]);
 	const orderIds = run.harness.emitted
 		.filter((r) => r.stream === "orders")
 		.map((r) => r.data.id);
@@ -1586,11 +1556,8 @@ test("collectOrders fails order_items when a hidden detail row cannot offset the
 		ordersSite([TWO_ROW_SEARCH], detail),
 		["orders", "order_items"],
 	);
-	assert.deepEqual(failedStreams(failures), [
-		["orders", true],
-		["order_items", true],
-	]);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failedStreams(failures), [["order_items", true]]);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
 test("collectOrders ignores a hidden search row when it counts the order's items", async () => {
@@ -1604,14 +1571,11 @@ test("collectOrders ignores a hidden search row when it counts the order's items
 		ordersSite([search], ONE_ITEM_DETAIL),
 		["orders", "order_items"],
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders"]);
 });
 
-test("a visible cancellation marker and visible pagination remain partial", async () => {
+test("a visible cancellation marker and visible pagination complete the run", async () => {
 	const { failures, harness } = await runFast(
 		ordersSite(
 			[searchPage(1, [[ORDER_A, "B012345678"]], false)],
@@ -1619,11 +1583,8 @@ test("a visible cancellation marker and visible pagination remain partial", asyn
 		),
 		ALL_ORDER_STREAMS,
 	);
-	assert.ok(
-		failures.length > 0 &&
-			failures.every((failure) => failure.retryable === true),
-	);
-	assert.deepEqual(stateStreams(harness), []);
+	assert.deepEqual(failures, []);
+	assert.deepEqual(stateStreams(harness), ["orders", "nutrition"]);
 });
 
 function ordersSiteByOrder(
