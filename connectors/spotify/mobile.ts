@@ -54,7 +54,9 @@ export async function probeSpotifyMobileSession(page: Page): Promise<boolean> {
 					credentials: "include", signal: controller.signal,
 				});
 				const data = await response.json();
-				return Boolean(response.ok && data.accessToken && !data.isAnonymous);
+				const signedIn = Boolean(response.ok && data.accessToken && !data.isAnonymous);
+				if (signedIn) (globalThis as any).__pdppSpotifyProbed = true;
+				return signedIn;
 			} catch {
 				return false;
 			} finally {
@@ -183,7 +185,29 @@ async function settleSpotifyPlayer(page: Page): Promise<void> {
 	if (atPlayer !== true) await page.goto(SPOTIFY_PLAYER_URL, { waitUntil: "domcontentloaded" });
 }
 
+// Collection opens the player again after the probe saw a signed-in session.
+// Until that load commits, the probed document stays live and every request
+// in it fails at once ("Load failed"), which reads as the collector's own
+// error. Right after a sign-in the player is still downloading, so the commit
+// can take longer than the host's fixed delay. The probe marks its document:
+// collection waits for one without the mark. A load that never commits is
+// left to the collector to report.
+const NEW_DOCUMENT_POLL_MS = 250;
+const NEW_DOCUMENT_POLLS = 120;
+
+async function waitForNewDocument(page: Page): Promise<void> {
+	for (let poll = 0; poll < NEW_DOCUMENT_POLLS; poll += 1) {
+		try {
+			if (await page.evaluate(() => (globalThis as any).__pdppSpotifyProbed !== true)) return;
+		} catch (error) {
+			if (!isLostDocument(error)) throw error;
+		}
+		await new Promise((resolve) => setTimeout(resolve, NEW_DOCUMENT_POLL_MS));
+	}
+}
+
 export async function collectSpotifyMobileData(page: Page, streams: string[]): Promise<BrowserData> {
+	await waitForNewDocument(page);
 	for (let attempt = 1; ; attempt += 1) {
 		try {
 			return await collectSpotifyMobileDocument(page, streams);
