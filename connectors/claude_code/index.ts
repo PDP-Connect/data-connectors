@@ -3901,12 +3901,16 @@ if (isMainModule(import.meta.url)) {
 					// boundary and evidence until this file can actually be read again,
 					// here or where it was moved to.
 					for (const [path, cursor] of Object.entries(priorSessionCursors)) {
-						if (
-							!enumeratedPaths.has(path) &&
-							cursor.jsonl_gaps?.length &&
-							!(await wasMoved(path, cursor, sources, priorSessionCursors))
-						)
-							unavailableSessionCursors[path] = cursor;
+						if (enumeratedPaths.has(path) || !cursor.jsonl_gaps?.length)
+							continue;
+						// In a folder that cannot be read now, so it need not be gone.
+						if (unavailableSessionCursors[path]) continue;
+						// Without its gaps, the old position is that of any deleted file,
+						// also in later runs, where the new path has a position too. What
+						// the file still owes is in the position of the messages.
+						if (await wasMoved(path, cursor, sources, priorSessionCursors))
+							priorSessionCursors[path] = { ...cursor, jsonl_gaps: [] };
+						else unavailableSessionCursors[path] = cursor;
 					}
 					for (const path of Object.keys(unavailableSessionCursors))
 						sourcePaths.add(path);

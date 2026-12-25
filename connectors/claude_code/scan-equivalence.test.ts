@@ -13,11 +13,15 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
 	appendFile,
+	chmod,
+	cp,
 	mkdir,
 	mkdtemp,
+	readdir,
 	readFile,
 	rename,
 	rm,
+	stat,
 	truncate,
 	utimes,
 	writeFile,
@@ -442,6 +446,22 @@ test("a damaged file that was moved is counted once", async (t) => {
 	const inFolder = await run(history, first.state);
 	assert.deepEqual(summaries(inFolder), summaries(await run(history)));
 
+	// The same in parts. The first reads the whole folder, and ends before the
+	// session of the damaged file is made again.
+	let bytes = 0;
+	for (const name of await readdir(moved))
+		bytes += (await stat(join(moved, name))).size;
+	let part = await run(history, first.state, { bytes });
+	const { file_cursors: read } = part.state
+		.sessions as unknown as SavedPosition;
+	assert.ok(read[join(moved, `${S(8)}.jsonl`)]);
+	assert.notDeepEqual(summaries(part), summaries(inFolder));
+	for (let parts = 1; part.deferred.size > 0; parts += 1) {
+		assert.ok(parts < 20, "every run must get further");
+		part = await run(history, part.state, { bytes });
+	}
+	assert.deepEqual(summaries(part), summaries(inFolder));
+
 	// Only the damaged file, under a new name, with new lines.
 	const renamed = join(moved, "renamed.jsonl");
 	await rename(join(moved, `${S(8)}.jsonl`), renamed);
@@ -459,6 +479,31 @@ test("a damaged file that was moved is counted once", async (t) => {
 		summaries(await run(history, alone.state)),
 		summaries(await run(history)),
 	);
+});
+
+test("a copy does not repair a damaged file in a folder that cannot be read", {
+	skip: process.getuid?.() === 0,
+}, async (t) => {
+	const history = await makeHistory("claude-closed-");
+	const beta = dirname(history.files.broken);
+	t.after(async () => {
+		await chmod(beta, 0o755);
+		await rm(history.home, { recursive: true, force: true });
+	});
+	await delay(SETTLE_MS);
+	const first = await run(history);
+	await cp(
+		history.files.broken,
+		join(dirname(beta), "-work-gamma", `${S(8)}.jsonl`),
+	);
+	const gapsOf = (state: State) =>
+		(state.sessions as unknown as SavedPosition).file_cursors[
+			history.files.broken
+		]?.jsonl_gaps;
+	assert.equal((gapsOf(first.state) as unknown[]).length, 1);
+	await chmod(beta, 0);
+	const closed = await run(history, first.state);
+	assert.deepEqual(gapsOf(closed.state), gapsOf(first.state));
 });
 
 test("the summary of a session in several files is the one a full read gives", async (t) => {
