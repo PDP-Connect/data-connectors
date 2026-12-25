@@ -3315,6 +3315,46 @@ for (const [name, notes] of [
 	});
 }
 
+test("a sync that stops anywhere while it deletes loses no other note, and the next one finishes", async () => {
+	const folders = [{ records: [] }];
+	const title = (text: string) => ({ TitleEncrypted: { value: b64(text) } });
+	const first = await syncOnce(folders, [
+		{ records: [listedNote("note-1"), listedNote("note-2"), listedNote("note-3", title("Old"))] },
+	]);
+	const after = [
+		{
+			records: [
+				listedNote("note-1"),
+				listedNote("note-2", { Deleted: { value: 1 } }),
+				listedNote("note-3", title("New")),
+				listedNote("note-4"),
+			],
+		},
+	];
+	const apply = (stored: Map<string, unknown>, rows: Record<string, unknown>[]) => {
+		for (const row of rows) {
+			if (row.stream !== "notes") continue;
+			if (row.deleted === true) stored.delete(String(row.id));
+			else stored.set(String(row.id), row.title);
+		}
+	};
+	const { sent, deleted } = await syncOnce(folders, after, first.state);
+	assert.deepEqual(deleted, ["notes/note-2"]);
+	assert.equal(sent.at(-1)?.id, "note-2", "the delete comes last");
+	// A stopped sync saves no position, so the next one starts from the old one.
+	const again = await syncOnce(folders, after, first.state);
+
+	for (let stop = 0; stop <= sent.length; stop += 1) {
+		const stored = new Map<string, unknown>();
+		apply(stored, first.sent);
+		apply(stored, sent.slice(0, stop));
+		assert.ok(stored.has("note-1") && stored.has("note-3"), `stopped after ${stop}`);
+		apply(stored, again.sent);
+		assert.deepEqual([...stored.keys()].sort(), ["note-1", "note-3", "note-4"]);
+		assert.equal(stored.get("note-3"), "New");
+	}
+});
+
 test("a folder deleted while another cannot be read returns when it is restored", async () => {
 	const work = listedFolder("folder-work", "Work");
 	const gone = { ...work, fields: { ...work.fields, Deleted: { value: 1 } } };

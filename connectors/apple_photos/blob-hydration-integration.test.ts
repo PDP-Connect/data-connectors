@@ -345,6 +345,42 @@ test("a file over the old size limit replaces the record that an earlier import 
 	}
 });
 
+test("a sync that stops anywhere while it replaces an earlier record keeps the video, and the next one leaves it once", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-stopped-"));
+	try {
+		const clip = join(dir, "IMG_1111.mov");
+		const size = 26 * 1024 * 1024;
+		await writeFile(clip, "");
+		await truncate(clip, size);
+		const formerId = createHash("sha256")
+			.update(JSON.stringify(["photo-path", clip, size]))
+			.digest("hex")
+			.slice(0, 24);
+
+		const { messages } = await runApplePhotos(dir);
+		const sent = messages.flatMap((m) => (m.type === "RECORD" ? [m] : []));
+		assert.equal(sent.length, 2);
+		const apply = (stored: Set<unknown>, upTo: number) => {
+			for (const m of sent.slice(0, upTo)) {
+				if (m.op === "delete") stored.delete(m.key);
+				else stored.add(m.data.id);
+			}
+		};
+
+		for (let stop = 0; stop <= sent.length; stop += 1) {
+			const stored = new Set<unknown>([formerId]);
+			apply(stored, stop);
+			assert.notEqual(stored.size, 0, `stopped after ${stop}: still there`);
+			// Every sync reads the whole folder, so the next one sends all again.
+			apply(stored, sent.length);
+			assert.equal(stored.size, 1, `stopped after ${stop}: there once`);
+			assert.equal(stored.has(formerId), false);
+		}
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
 for (const status of [403, 415]) {
 	test(`photos stream preserves a permanently rejected upload (${status}) without acknowledging STATE`, async () => {
 		const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-rejected-"));
