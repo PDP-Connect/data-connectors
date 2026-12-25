@@ -1011,16 +1011,6 @@ export async function collectOura(
 		throw new Error("oura_auth_failed");
 	}
 
-	// Earlier versions named no start date on a first sync, so a saved day does not prove that
-	// the days long before it were read.
-	const later = [...requested.keys()].some(
-		(stream) => (state[stream] as OuraStreamCursor | undefined)?.last_day,
-	);
-	if (later)
-		await progress(
-			"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your whole Oura history.",
-		);
-
 	if (requested.has("sleep")) {
 		await collectSleep({
 			token,

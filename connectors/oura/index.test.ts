@@ -1717,42 +1717,8 @@ test("a full refresh reads the whole history although a day is saved", async () 
 	);
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
 		last_day: "2026-08-04",
+		read_since: null,
 	});
-});
-
-test("a later sync says once that a full refresh reads older history", async () => {
-	const shown = async (
-		state: Record<string, unknown>,
-		collectionMode: "full_refresh" | "incremental",
-	) => {
-		const { ctx } = makeContext({
-			state,
-			streams: [{ name: "readiness" }, { name: "activity" }],
-		});
-		const said: string[] = [];
-		await withOuraEndpointPages({}, () =>
-			collectOura(
-				{
-					...ctx,
-					collectionMode,
-					progress: async (message) => {
-						said.push(message);
-					},
-				},
-				{ httpGovernor: unpacedGovernor() },
-			),
-		);
-		return said.filter((message) => /full refresh/u.test(message));
-	};
-	const saved = {
-		activity: { last_day: "2026-08-03" },
-		readiness: { last_day: "2026-08-03" },
-	};
-	assert.deepEqual(await shown(saved, "incremental"), [
-		"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your whole Oura history.",
-	]);
-	assert.deepEqual(await shown({}, "incremental"), []);
-	assert.deepEqual(await shown(saved, "full_refresh"), []);
 });
 
 test("a night carries its temperature, time awake and score document", async () => {
