@@ -25,6 +25,10 @@
  * HTTP 400 for a token of six days), it reads everything, and what the whole list
  * does not name any more was deleted.
  *
+ * All of that holds only inside one account. `people/me` names it, and the saved
+ * place keeps a one-way mark of it. With another mark, or none, the old place is
+ * not used, and nothing that it names is deleted.
+ *
  * State shape:
  *   {
  *     people: {
@@ -41,6 +45,7 @@
  * grant, distinct from Calendar's).
  */
 
+import { createHash } from "node:crypto";
 import { isMainModule } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
@@ -132,6 +137,8 @@ function isSyncTokenRefused(error: unknown, isOld: boolean): boolean {
  * any future gate lands as a compile error in the tests, not as silence.
  */
 export interface PeopleState {
+	/** `accountMark` of the account that all of this was read from. */
+	readonly account?: string;
 	readonly fingerprints?: Record<string, string>;
 	/** What keep-the-place.ts notes. */
 	readonly place?: unknown;
@@ -232,6 +239,7 @@ function syncTokenIsStale(
 }
 
 interface PeopleClientLike {
+	readAccountId: () => Promise<string>;
 	listConnectionsPage: (options: {
 		pageToken?: string;
 		syncToken?: string;
@@ -249,6 +257,41 @@ interface PeopleRead {
 	/** The read stopped at the page limit. */
 	readonly truncated: boolean;
 }
+
+/** A one-way mark of the account. Google's id itself is not saved. */
+export const accountMark = (id: string): string =>
+	createHash("sha256").update(`google_contacts:${id}`).digest("hex");
+
+/** Undefined when Google does not name the account. */
+async function readAccount(
+	client: PeopleClientLike,
+): Promise<string | undefined> {
+	try {
+		const { value } = await httpGovernor.request(
+			() => client.readAccountId(),
+			(id) => ({ status: 200, value: id }),
+		);
+		return accountMark(value);
+	} catch {
+		connectorDiagnostic("google_contacts", "account_not_named", {
+			stream: "people",
+		});
+		return undefined;
+	}
+}
+
+/**
+ * The same sync as if nothing was saved before. With `keep` the saved place also
+ * stays as it is: what this sync reads can be another account's.
+ */
+const withoutPlace = (ctx: CollectContext, keep: boolean): CollectContext => ({
+	...ctx,
+	emit: async (message) => {
+		if (keep && message.type === "STATE" && message.stream === "people") return;
+		await ctx.emit(message);
+	},
+	state: { ...ctx.state, people: undefined },
+});
 
 /** Everything, or with a token only what changed since it. */
 async function readPeople(args: {
@@ -328,24 +371,44 @@ async function collectPeople(args: {
 	readonly now: () => number;
 }): Promise<void> {
 	const { client, ctx, maxPages, now } = args;
-	const place = openPlace(ctx, {
-		deferredReason: "google_contacts_read_deferred",
-		names: { one: "Google contact", many: "Google contacts" },
-		stream: "people",
-		timeField: { field: "updated", format: "date-time" },
-		unreadable: (message) =>
-			ctx.emit({
-				type: "SKIP_RESULT",
-				stream: "people",
-				reason: "shape_check_failed",
-				message,
-				recovery_hint: {
-					action: "retry_on_connector_upgrade",
-					retryable: false,
-				},
-			}),
-		validate: validateRecord,
-	});
+	const account = await readAccount(client);
+	const before = (ctx.state as GoogleContactsState | undefined)?.people;
+	const isSame = account !== undefined && account === before?.account;
+	if (before && !isSame)
+		await ctx.progress(
+			account === undefined
+				? "Google did not say which account is signed in. All contacts are read, and none is deleted. The next sync compares them again."
+				: before.account === undefined
+					? "All contacts are read once, to note which Google account they belong to. None is deleted."
+					: "Another Google account is signed in. All its contacts are read, and those saved from the earlier account stay.",
+			{ stream: "people" },
+		);
+	// Another account's place, or one that does not say whose it is, is not used
+	// at all: its token, its contacts and its waiting deletions say nothing about
+	// this account. So nothing that it names can be deleted, now or later.
+	const place = openPlace(
+		isSame
+			? ctx
+			: withoutPlace(ctx, before !== undefined && account === undefined),
+		{
+			deferredReason: "google_contacts_read_deferred",
+			names: { one: "Google contact", many: "Google contacts" },
+			stream: "people",
+			timeField: { field: "updated", format: "date-time" },
+			unreadable: (message) =>
+				ctx.emit({
+					type: "SKIP_RESULT",
+					stream: "people",
+					reason: "shape_check_failed",
+					message,
+					recovery_hint: {
+						action: "retry_on_connector_upgrade",
+						retryable: false,
+					},
+				}),
+			validate: validateRecord,
+		},
+	);
 	const part = place.part();
 	const saved = part.at as PeopleState | undefined;
 	const cursor = openFingerprintCursor(saved, {
@@ -422,6 +485,7 @@ async function collectPeople(args: {
 	// The tokens for changes do not renew the age of the full read.
 	const syncedAt = isFull ? new Date(now()).toISOString() : saved?.synced_at;
 	const at: PeopleState = {
+		...(account ? { account } : {}),
 		...(token
 			? { sync_token: token, ...(syncedAt ? { synced_at: syncedAt } : {}) }
 			: {}),

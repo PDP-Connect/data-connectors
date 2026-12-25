@@ -18,10 +18,13 @@ import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-p
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import { PeopleApiError, PeopleSyncTokenExpiredError } from "./api.ts";
 import type { GoogleContactsState } from "./index.ts";
-import { collectGoogleContacts } from "./index.ts";
+import { accountMark, collectGoogleContacts } from "./index.ts";
+
+const ACCOUNT = accountMark("people/1");
 
 class FakePeopleClient {
 	readonly calls: Array<{ args?: unknown; method: string }> = [];
+	private readonly account: string | null;
 	private readonly groups: ContactGroup[];
 	private readonly connectionPages: ConnectionsPage[];
 	private readonly onListConnections?: (options: {
@@ -30,6 +33,8 @@ class FakePeopleClient {
 	}) => ConnectionsPage;
 
 	constructor(args: {
+		/** Null: Google does not name the account. */
+		account?: string | null;
 		connectionPages?: ConnectionsPage[];
 		groups?: ContactGroup[];
 		onListConnections?: (options: {
@@ -37,11 +42,18 @@ class FakePeopleClient {
 			syncToken?: string;
 		}) => ConnectionsPage;
 	}) {
+		this.account = args.account === undefined ? "people/1" : args.account;
 		this.groups = args.groups ?? [];
 		this.connectionPages = args.connectionPages ?? [];
 		if (args.onListConnections) {
 			this.onListConnections = args.onListConnections;
 		}
+	}
+
+	readAccountId(): Promise<string> {
+		return this.account === null
+			? Promise.reject(new Error("synthetic: no account"))
+			: Promise.resolve(this.account);
 	}
 
 	listConnectionsPage(options: {
@@ -285,6 +297,7 @@ for (const { name, listed, scope, expected, keeps } of [
 		const { sent, state } = await sync(
 			{
 				people: {
+					account: ACCOUNT,
 					sync_token: "sync-expired",
 					place: { limits },
 					synced_at: "2026-08-06T00:00:00Z",
@@ -347,6 +360,7 @@ for (const failure of [
 		});
 		await collectGoogleContacts(ctx, {
 			clientFactory: () => ({
+				readAccountId: () => fakeClient.readAccountId(),
 				listContactGroups: () => Promise.reject(failure),
 				listConnectionsPage: (options) =>
 					fakeClient.listConnectionsPage(options),
@@ -385,6 +399,7 @@ test("unreadable groups-only response does not save a new position", async () =>
 	const client = new FakePeopleClient({});
 	await collectGoogleContacts(ctx, {
 		clientFactory: () => ({
+			readAccountId: () => client.readAccountId(),
 			listContactGroups: () => Promise.reject(new SyntaxError("google_people_invalid_contact_groups")),
 			listConnectionsPage: (options) => client.listConnectionsPage(options),
 		}),
@@ -412,6 +427,7 @@ for (const [status, both] of [
 		await assert.rejects(
 			collectGoogleContacts(ctx, {
 				clientFactory: () => ({
+					readAccountId: () => Promise.resolve("people/1"),
 					listContactGroups: () =>
 						Promise.reject(new PeopleApiError(status, "synthetic failure")),
 					listConnectionsPage: () =>
@@ -543,6 +559,7 @@ test("a capped incremental run that read nothing new says so and keeps the saved
 	const { ctx, messages } = makeContext({
 		state: {
 			people: {
+				account: ACCOUNT,
 				sync_token: "sync-old",
 				synced_at: syncedAt,
 				fingerprints: {},
@@ -582,6 +599,7 @@ test("carries forward the prior syncToken cursor on an incremental run", async (
 	});
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-1",
 			synced_at: "2026-08-06T00:00:00Z",
 			place: { limits: { items: null, since: null, until: null } },
@@ -654,6 +672,7 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 	});
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-expired",
 			place: { limits: { items: null, since: null, until: null } },
 			synced_at: "2026-08-06T00:00:00Z",
@@ -722,6 +741,7 @@ test("reads everything again when the syncToken nears its 7-day end, and takes t
 	).toISOString();
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-old",
 			synced_at: sixDaysAgo,
 			fingerprints: { "people/gone": "abc" },
@@ -781,6 +801,7 @@ test("does not force a full resync when the syncToken is still within its validi
 	const oneDayAgo = new Date(FIXED_NOW - 1 * 24 * 60 * 60 * 1000).toISOString();
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-recent",
 			synced_at: oneDayAgo,
 			place: { limits: { items: null, since: null, until: null } },
@@ -1023,6 +1044,7 @@ test("an incremental syncToken run counts only what it enumerated, not the carry
 	// is exactly the fabricated denominator the contract forbids.
 	const priorState = {
 		people: {
+			account: ACCOUNT,
 			sync_token: "sync-prior",
 			synced_at: new Date(FIXED_NOW).toISOString(),
 			place: { limits: { items: null, since: null, until: null } },

@@ -15,7 +15,7 @@ const MANIFEST = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.
 const stamp = (day: number) => new Date(Date.UTC(2026, 0, day + 1, 12)).toISOString();
 const NOW = Date.parse("2026-02-01T00:00:00Z");
 type Scope = { since?: string; until?: string };
-type Step = { between?: () => void; scope?: Scope | undefined; mutate?: number; fault?: "page" | "expired" | "refused" | "full" | "groups" | "stop"; maxPages?: number; now?: number };
+type Step = { between?: () => void; scope?: Scope | undefined; mutate?: number; fault?: "page" | "expired" | "refused" | "full" | "groups" | "stop"; maxPages?: number; now?: number; unnamed?: boolean };
 type Row = { person: Person; revision: number };
 const person = (id: string, day: number, label = id): Person => ({
 	resourceName: `people/${id}`, updated: stamp(day), deleted: false,
@@ -23,7 +23,8 @@ const person = (id: string, day: number, label = id): Person => ({
 	addresses: [], emailAddresses: [], phoneNumbers: [], organizations: [],
 	memberships: [], biography: null, nickname: null, photoUrl: null,
 });
-const source = () => ({
+const source = (account = "people/first") => ({
+	account,
 	revision: 0,
 	fullReads: 0,
 	rows: Array.from({ length: 7 }, (_, i): Row => ({ person: person(`c${i}`, i), revision: 0 })),
@@ -35,6 +36,10 @@ function fakeClient(s: ReturnType<typeof source>, step: Step) {
 	let failed = false;
 	let reads = 0;
 	return {
+		readAccountId: async () => {
+			if (step.unnamed) throw new PeopleApiError(403, "synthetic: not named");
+			return s.account;
+		},
 		listConnectionsPage: async (options: { pageToken?: string; syncToken?: string }): Promise<ConnectionsPage> => {
 			if (step.fault === "expired" && options.syncToken && !failed) {
 				failed = true;
@@ -176,7 +181,7 @@ async function withClock(t: TestContext, run: () => Promise<void>) {
 	const work = run().finally(() => { done = true; });
 	void work.catch(() => {});
 	try {
-		for (let ticks = 0; !done && ticks < 5000000; ticks++) {
+		for (let ticks = 0; !done && ticks < 20000000; ticks++) {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			t.mock.timers.tick(10000);
 		}
@@ -294,10 +299,10 @@ test("the version before this one reads the new place with one full read", async
 		const kept = keptState();
 		await sync(host, s, kept, { scope: { since: stamp(2) } });
 		const place = kept.positions.people as Record<string, unknown>;
-		// It takes these three fields as they are. Its own note of the limits is
+		// It takes the last three fields as they are and does not look at `account`. Its own note of the limits is
 		// `read_under`; without one it asks the token for deletions and then reads
 		// every contact again. It does not look at `place`.
-		assert.deepEqual(Object.keys(place).sort(), ["fingerprints", "place", "sync_token", "synced_at"]);
+		assert.deepEqual(Object.keys(place).sort(), ["account", "fingerprints", "place", "sync_token", "synced_at"]);
 		assert.equal(typeof place.sync_token, "string");
 		assert.ok(!Number.isNaN(Date.parse(String(place.synced_at))));
 		for (const hash of Object.values(place.fingerprints as object)) assert.equal(typeof hash, "string");
@@ -316,6 +321,85 @@ test("a contact deleted before the six-day full read goes away", async (t) => wi
 		// Google names it only to a token that it still accepts. Else the full list says it.
 		assert.ok(!ids(kept).includes("people/c3"), `${host.name}: refused token ${refused}`);
 		assert.equal(ids(kept).length, 6, "and only this one");
+	}
+}));
+/** A second account, with contacts of its own. */
+function otherSource() {
+	const other = source("people/second");
+	for (const row of other.rows) row.person = { ...row.person, resourceName: `${row.person.resourceName}-second` };
+	return other;
+}
+const place = (kept: ReturnType<typeof keptState>) => kept.positions.people as Record<string, unknown> | undefined;
+/** The place in the form of the released version: no mark of the account, no limits. */
+function released(kept: ReturnType<typeof keptState>) {
+	const { account: _account, place: _place, ...old } = place(kept)!;
+	kept.positions.people = old;
+}
+const LATER = [{ now: NOW + DAY }, { now: NOW + 6 * DAY }, { now: NOW + DAY, fault: "expired" }, { now: NOW + 6 * DAY, fault: "refused" }] as const;
+
+test("a sync of another account deletes nothing of the first one, and the first one again nothing of the other", async (t) => withClock(t, async () => {
+	for (const host of HOSTS) for (const isOld of [false, true]) for (const step of LATER) {
+		const name = `${host.name}, released place ${isOld}, ${JSON.stringify(step)}`;
+		const [a, b] = [source(), otherSource()];
+		const kept = keptState();
+		await sync(host, a, kept, {});
+		if (isOld) released(kept);
+		const both = [...a.rows, ...b.rows].map((r) => r.person.resourceName).sort();
+		for (const [at, s] of [b, b, a, a].entries()) {
+			await sync(host, s, kept, { ...step, now: step.now + at * 6 * DAY });
+			assert.deepEqual(ids(kept).sort(), both, `${name}, sync ${at + 2}`);
+		}
+		assert.doesNotMatch(JSON.stringify(place(kept)?.account), /people/);
+		// What this account deletes from now on goes away, and only that.
+		change(a, "c3", 5, { deleted: true });
+		await sync(host, a, kept, { now: step.now + 31 * DAY, ...("fault" in step ? { fault: step.fault } : {}) });
+		assert.deepEqual(ids(kept).sort(), both.filter((id) => id !== "people/c3"), `${name}, deleted`);
+	}
+}));
+test("deletions that wait for other dates stay with their account", async (t) => withClock(t, async () => {
+	for (const host of HOSTS) {
+		const [a, b] = [source(), otherSource()];
+		const kept = keptState();
+		await sync(host, a, kept, {});
+		const scope = { since: stamp(5) };
+		await sync(host, a, kept, { scope });
+		change(a, "c1", 1, { deleted: true });
+		await sync(host, a, kept, { scope });
+		assert.match(JSON.stringify(place(kept)), /"removed"/);
+		await sync(host, b, kept, {});
+		assert.ok(ids(kept).includes("people/c1"), host.name);
+		assert.doesNotMatch(JSON.stringify(place(kept)), /"removed"/);
+	}
+}));
+test("while Google does not name the account nothing is deleted, and the place stays", async (t) => withClock(t, async () => {
+	for (const host of HOSTS) for (const fault of [undefined, "refused"] as const) {
+		const [a, b] = [source(), otherSource()];
+		const kept = keptState();
+		await sync(host, a, kept, {});
+		change(a, "c3", 5, { deleted: true });
+		const before = JSON.stringify(place(kept));
+		const late = { now: NOW + DAY, unnamed: true, ...(fault ? { fault } : {}) };
+		for (const s of [a, b]) {
+			await sync(host, s, kept, late);
+			assert.ok(ids(kept).includes("people/c3"), host.name);
+			assert.equal(JSON.stringify(place(kept)), before);
+		}
+		await sync(host, a, kept, { now: NOW + 6 * DAY, ...(fault ? { fault } : {}) });
+		assert.ok(!ids(kept).includes("people/c3"), "named again");
+		// The contacts still arrive.
+		change(a, "c4", 5, { nickname: "new" });
+		await sync(host, a, kept, { now: NOW + 7 * DAY, unnamed: true });
+		assert.equal(kept.stored.get("people")!.get("people/c4")?.nickname, "new");
+	}
+	// Never named, from the first sync on: everything arrives, and nothing is deleted.
+	for (const host of HOSTS) {
+		const a = source();
+		const kept = keptState();
+		await sync(host, a, kept, { unnamed: true });
+		verify(a, kept);
+		change(a, "c3", 5, { deleted: true });
+		await sync(host, a, kept, { now: NOW + 6 * DAY, unnamed: true });
+		assert.equal(ids(kept).length, 7);
 	}
 }));
 test("a refused contact and dates that move do not cost the place", async (t) => withClock(t, async () => {
