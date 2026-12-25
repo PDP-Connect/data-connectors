@@ -178,6 +178,38 @@ export function extractProse(obj: JsonlObject): string | null {
 		: textPreview(text || null, MESSAGE_CONTENT_PREVIEW_CHARS);
 }
 
+// ─── Messages typed while Claude works ──────────────────────────────────
+
+/**
+ * The user message in a `queued_command` attachment line, or null. Claude Code
+ * writes a prompt typed while it is working only as such a line, never as a
+ * `user` line. The same line type also carries task notifications and messages
+ * from other agents (`commandMode`, `isMeta`, `origin`), which no person typed.
+ */
+export function queuedUserMessage(obj: JsonlObject): JsonlObject | null {
+	const queued = obj.attachment;
+	if (obj.type !== "attachment" || queued?.type !== "queued_command") {
+		return null;
+	}
+	const { prompt } = queued;
+	if (
+		obj.isMeta === true ||
+		queued.isMeta === true ||
+		(queued.commandMode ?? "prompt") !== "prompt" ||
+		(queued.origin?.kind ?? "human") !== "human" ||
+		!(typeof prompt === "string" || Array.isArray(prompt)) ||
+		prompt.length === 0
+	) {
+		return null;
+	}
+	return {
+		...obj,
+		type: "user",
+		message: { role: "user", content: prompt },
+		imagePasteIds: queued.imagePasteIds,
+	};
+}
+
 // ─── Frontmatter parsing ────────────────────────────────────────────────
 
 function stripQuotes(value: string): string {
@@ -317,6 +349,7 @@ export function mergeSessionObservations(
 	}
 	// First-non-null: Claude Code writes at most one `ai-title` row per
 	// session (mirrors legacy `summarizeTranscript`'s `title = title || ...`).
+	// A `custom-title` row replaces it where that row is read.
 	if (obs.title && !acc.title) {
 		acc.title = obs.title;
 	}

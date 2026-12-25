@@ -515,7 +515,7 @@ test("M17: matching legacy mtimes establish rich state without transcript replay
 	assert.equal(
 		(migrated.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		3,
+		4,
 	);
 });
 
@@ -600,7 +600,7 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 		};
 		assert.equal(
 			cursor.local_jsonl_cursor_version,
-			stream === "messages" ? 3 : 1,
+			stream === "messages" ? 4 : 2,
 			`${stream} writes its current cursor version`,
 		);
 		assert.equal(
@@ -1041,7 +1041,7 @@ test("legacy baseline migration writes bounded private rich state", async () => 
 		file_cursors?: Record<string, unknown>;
 		session_aggregates?: Record<string, unknown>;
 	};
-	assert.equal(childCursor.local_jsonl_cursor_version, 3);
+	assert.equal(childCursor.local_jsonl_cursor_version, 4);
 	assert.equal(Object.keys(childCursor.file_cursors ?? {}).length, 2);
 	assert.equal(
 		Object.keys(sessionCursor.session_aggregates ?? {}).length,
@@ -1356,14 +1356,14 @@ test("M24: Claude mtime touch queues no transcript records while advancing its d
 		assert.equal(
 			(persistedState.messages as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			3,
+			4,
 			"first migration commits the current child cursor",
 		);
 		assert.equal(
 			(persistedState.sessions as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			1,
-			"first migration commits the session v1 cursor",
+			2,
+			"first migration commits the current session cursor",
 		);
 		assert.ok(
 			statePuts >= 1,
@@ -2323,7 +2323,7 @@ test("messages cursor v1 (before prose) forces one full re-read that emits prose
 	assert.equal(
 		(rerun.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		3,
+		4,
 	);
 
 	// After the re-read the new cursor is steady again.
@@ -2599,7 +2599,7 @@ test("a cursor stored by an attachments-only run gives messages turned on later 
 		streams: ["messages", "attachments"],
 	});
 	assert.equal(steady.records.length, 0, "the debt is paid once");
-	assert.equal(stateVersion(both.states), 3);
+	assert.equal(stateVersion(both.states), 4);
 	for (const cursor of childCursors(both.states))
 		assert.deepEqual(
 			cursor.unemitted_streams,
@@ -2632,7 +2632,7 @@ test("a cursor stored by a messages-only run gives attachments turned on later e
 test("an old cursor keeps the stream it cannot vouch for owed when only the other stream runs", async () => {
 	const legacy = await materializeLegacy("attachments");
 	const attachmentsAgain = await run({ ...legacy, streams: ["attachments"] });
-	assert.equal(stateVersion(attachmentsAgain.states), 3);
+	assert.equal(stateVersion(attachmentsAgain.states), 4);
 	for (const cursor of childCursors(attachmentsAgain.states))
 		assert.deepEqual(cursor.unemitted_streams, ["messages"]);
 	const steady = await run({
