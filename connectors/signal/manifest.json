@@ -10,7 +10,7 @@
 	"connector_key": "signal",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
 	"version": "0.1.7",
-	"display_name": "Signal Desktop",
+	"display_name": "Signal",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#3A76F0"

@@ -10,7 +10,7 @@
 	"connector_key": "tiktok",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
 	"version": "0.3.32",
-	"display_name": "TikTok (Browser Sign-In)",
+	"display_name": "TikTok",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#000000"

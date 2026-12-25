@@ -10,7 +10,7 @@
 	"connector_key": "perplexity",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
 	"version": "0.1.28",
-	"display_name": "Perplexity (Browser Sign-In)",
+	"display_name": "Perplexity",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#1FB8CD"

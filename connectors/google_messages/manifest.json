@@ -10,7 +10,7 @@
 	"connector_key": "google-messages",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
 	"version": "0.1.10",
-	"display_name": "Google Messages (via gmcli)",
+	"display_name": "Google Messages",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#1A73E8"

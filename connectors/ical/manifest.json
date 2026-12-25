@@ -4,13 +4,13 @@
 	"source": {
 		"id": "https://registry.pdpp.dev/sources/ical",
 		"display": {
-			"name": "Calendar (iCal)"
+			"name": "Calendar"
 		}
 	},
 	"connector_key": "ical",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
 	"version": "0.1.37",
-	"display_name": "Calendar (iCal)",
+	"display_name": "Calendar",
 	"runtime_requirements": {
 		"bindings": {
 			"filesystem": {
