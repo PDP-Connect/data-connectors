@@ -1083,6 +1083,7 @@ export function newGapCounts(): AppleHealthGapCounts {
 		duplicatesDiscarded: 0,
 		emptyValues: 0,
 		malformedElementsSkipped: 0,
+		invalidEntriesSkipped: 0,
 		oversizedRecordsSkipped: 0,
 		oversizedWorkoutsSkipped: 0,
 		oversizedRecordMetadataSkipped: 0,

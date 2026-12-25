@@ -130,6 +130,8 @@ export interface AppleHealthGapCounts {
 	 * stream's receipt as unreadable.
 	 */
 	malformedElementsSkipped: number;
+	/** Entries that were read but that the schema refuses. */
+	invalidEntriesSkipped: number;
 	/** Record elements dropped for missing/unparseable startDate. */
 	recordsMissingStartDate: number;
 	/**

@@ -818,6 +818,7 @@ async function admit(
 	// SKIP_RESULT, not a RECORD.
 	if (!validateRecord(stream, { ...rec }).ok) {
 		ref.failedValidation += 1;
+		gaps.invalidEntriesSkipped += 1;
 		settleNotEmitted(el, gaps);
 		return false;
 	}
@@ -921,6 +922,7 @@ async function reportGapSummary(
 		unconvertible_quantities_of_unnamed_units: gaps.unrecognizedUnitsUnnamed,
 		empty_values: gaps.emptyValues,
 		malformed_elements_skipped: gaps.malformedElementsSkipped,
+		invalid_entries_skipped: gaps.invalidEntriesSkipped,
 		workout_routes_uncaptured: gaps.workoutRoutesUncaptured,
 		activity_summaries_uncaptured: gaps.activitySummariesUncaptured,
 		duplicates_discarded: gaps.duplicatesDiscarded,
@@ -966,10 +968,9 @@ async function reportGapSummary(
 			`${noun(gaps.emptyValues, "record", "records")} with a blank value`,
 		);
 	}
-	if (gaps.malformedElementsSkipped > 0) {
-		parts.push(
-			`${noun(gaps.malformedElementsSkipped, "entry", "entries")} could not be read`,
-		);
+	const unreadable = gaps.malformedElementsSkipped + gaps.invalidEntriesSkipped;
+	if (unreadable > 0) {
+		parts.push(`${noun(unreadable, "entry", "entries")} could not be read`);
 	}
 	if (gaps.workoutRoutesUncaptured > 0) {
 		parts.push(
@@ -1018,7 +1019,7 @@ async function reportGapSummary(
 	}
 	await progress(
 		parts.length === 0
-			? "Every health record and workout in your export was read"
+			? "Everything you asked for in your export was read"
 			: parts.join("; "),
 	);
 }

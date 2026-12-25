@@ -1018,7 +1018,7 @@ ${rings}</HealthData>
 			ring("2024-06-05") + ring("2024-06-06"),
 			"Activity rings (daily move, exercise and stand goals) for 2 days not included",
 		],
-		["", "Every health record and workout in your export was read"],
+		["", "Everything you asked for in your export was read"],
 	] as const) {
 		await withImportDir({ "export.xml": withRings(rings) }, async (dir) => {
 			const result = await run(dir);
@@ -1030,6 +1030,23 @@ ${rings}</HealthData>
 			assert.equal(receiptOf(result, "activity")?.record_count, 1);
 		});
 	}
+});
+
+test("an entry that the schema refuses is named, and the import does not say it read everything", async () => {
+	const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+ <ExportDate value="2026-09-01 12:00:00 -0500"/>
+ <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="-3" durationUnit="min" startDate="2024-06-05 07:00:00 -0500" endDate="2024-06-05 07:30:00 -0500"/>
+</HealthData>
+`;
+	await withImportDir({ "export.xml": xml }, async (dir) => {
+		const result = await run(dir);
+		assert.equal(receiptOf(result, "workouts")?.reason, "records_unreadable");
+		assert.equal(
+			messagesOf(result, "PROGRESS").at(-1)?.message,
+			"1 entry could not be read",
+		);
+	});
 });
 
 test("the manifest names the parts of an export that no stream carries", () => {
@@ -1071,7 +1088,7 @@ test("an export that ends early is never reported as read completely", async () 
 		);
 		assert.ok(
 			!lines.includes(
-				"Every health record and workout in your export was read",
+				"Everything you asked for in your export was read",
 			),
 		);
 		assert.equal(gapSummaryOf(result).truncated, true);
