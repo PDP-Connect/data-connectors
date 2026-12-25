@@ -477,6 +477,7 @@ test("carries forward the prior syncToken cursor on an incremental run", async (
 		people: {
 			sync_token: "sync-1",
 			synced_at: "2026-08-06T00:00:00Z",
+			read_under: "everything",
 			fingerprints: {},
 		},
 	};
@@ -660,6 +661,7 @@ test("does not force a full resync when the syncToken is still within its validi
 		people: {
 			sync_token: "sync-recent",
 			synced_at: oneDayAgo,
+			read_under: "everything",
 			fingerprints: {},
 		},
 	};
@@ -901,6 +903,7 @@ test("an incremental syncToken run counts only what it enumerated, not the carry
 		people: {
 			sync_token: "sync-prior",
 			synced_at: new Date(FIXED_NOW).toISOString(),
+			read_under: "everything",
 			fingerprints: {
 				"people/c1": "aaa",
 				"people/c2": "bbb",
