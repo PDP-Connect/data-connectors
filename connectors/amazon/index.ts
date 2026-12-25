@@ -207,6 +207,10 @@ export function reopenYearsForItemPriceReplay(
 
 /** A year the walk stopped in before reading it to the end. */
 export interface YearResume {
+	/** The order numbers on the last page read. Amazon numbers its pages by
+	 *  position: an order that is archived between two runs moves every later
+	 *  one, so the next run looks for these before it reads on. */
+	last_order_ids: string[];
 	/** Orders listed on the pages before `start_index`, read by earlier runs. */
 	orders_seen: number;
 	/** The `startIndex` of the first list page not read yet. */
@@ -764,9 +768,9 @@ export interface RunFlags {
 	walkDeadlineAt?: number;
 	/** List pages this run has opened, across years. */
 	listPagesRead?: number;
-	/** The year and list page the walk is about to open, with the counts read
-	 *  before it; a stop there leaves the year to resume from it. */
-	walkPosition?: YearResume & { year: number };
+	/** The year being walked and what was read of it before the page that the
+	 *  walk is about to open; a stop there leaves the year to resume from it. */
+	walkPosition?: { resume: YearResume; year: number };
 	/** List pages this run may open; absent: no limit. */
 	maxListPages?: number | undefined;
 	/** Detail pages this run may open; absent: MAX_DETAIL_ATTEMPTS_PER_RUN. */
@@ -2480,8 +2484,8 @@ export function priorOrdersEvidenceForYear(
  * Scrape every list page for one year and emit records. Returns both the total
  * order count seen for the year (used for freeze-once-stable policy) and the
  * count of orders we could not emit because their card or date was unreadable.
- * With `resumeFrom`, the walk starts at that page and both counts include
- * what earlier runs read before it.
+ * With `resumeFrom`, the walk continues after the orders that earlier runs
+ * read, and both counts include those.
  */
 export async function runYear(
 	page: Page,
@@ -2491,21 +2495,22 @@ export async function runYear(
 	priorOrdersEvidence: PriorOrdersEvidence = { hasPriorOrders: false },
 	resumeFrom?: YearResume,
 ): Promise<YearRunResult> {
-	const firstStartIndex = resumeFrom?.start_index ?? 0;
-	let yearOrderCount = 0;
-	let unparseableDateCount = 0;
-	let pageCount = 0;
+	let position: YearResume = resumeFrom ?? {
+		last_order_ids: [],
+		orders_seen: 0,
+		start_index: 0,
+		undated_rows: 0,
+	};
+	// Open the last page read once more, to find where the list continues.
+	let findPlace =
+		position.start_index > 0 && position.last_order_ids.length > 0;
 	const walk = await walkPagesWithCeiling({
 		maxPages: PAGE_LIMIT,
 		fetchPage: async () => {
-			const startIndex = firstStartIndex + pageCount * START_INDEX_STEP;
+			const startIndex =
+				position.start_index - (findPlace ? START_INDEX_STEP : 0);
 			// Where a stop before this page leaves the year (see walkOrderYears).
-			flags.walkPosition = {
-				year,
-				start_index: startIndex,
-				orders_seen: (resumeFrom?.orders_seen ?? 0) + yearOrderCount,
-				undated_rows: (resumeFrom?.undated_rows ?? 0) + unparseableDateCount,
-			};
+			flags.walkPosition = { year, resume: position };
 			if (walkPagesSpent(flags)) {
 				throw new Error("amazon_walk_page_budget");
 			}
@@ -2517,7 +2522,7 @@ export async function runYear(
 			await deps.progress(`Amazon year ${year}: scanning page ${pageNumber}`, {
 				stream: "orders",
 			});
-			const { orders, unreadableCards } = await scrapeListPage(
+			const listed = await scrapeListPage(
 				page,
 				deps.capture,
 				year,
@@ -2527,24 +2532,60 @@ export async function runYear(
 				deps.store,
 			);
 			if (
-				orders.length === 0 &&
-				unreadableCards >= START_INDEX_STEP &&
+				listed.orders.length === 0 &&
+				listed.unreadableCards >= START_INDEX_STEP &&
 				!flags.ordersRead
 			) {
 				// A full page of orders and not one readable, before any was read:
 				// Amazon changed the page, it is not one odd order.
 				throw new Error("amazon_empty_list_page_selector_drift");
 			}
-			if (orders.length === 0 && unreadableCards === 0) {
+			const { unreadableCards } = listed;
+			let orders = listed.orders;
+			let ordersSeen = position.orders_seen + orders.length + unreadableCards;
+			if (findPlace) {
+				findPlace = false;
+				const readBefore = new Set(position.last_order_ids);
+				const lastRead = orders.findLastIndex((o) => readBefore.has(o.orderId));
+				if (year >= calendarYearOf(deps.emittedAt) - 1) {
+					// New orders move this year's list on. Later runs read it from the
+					// top again (walkOrderYears), so it never has to start over here.
+					if (lastRead < 0) return true;
+				} else if (
+					lastRead < 0 ||
+					orders[lastRead]?.orderId !== position.last_order_ids.at(-1)
+				) {
+					// The last order read moved by more than a page, was archived, or
+					// stands further on because an order came back on a page already
+					// read. No later run opens this year, so read it from the top.
+					position = {
+						last_order_ids: [],
+						orders_seen: 0,
+						start_index: 0,
+						undated_rows: 0,
+					};
+					return true;
+				}
+				const onPage = new Set(orders.map((o) => o.orderId));
+				if (
+					lastRead === orders.length - 1 &&
+					position.last_order_ids.every((id) => onPage.has(id))
+				) {
+					return true; // Nothing moved.
+				}
+				// What follows moved up from the next page. As many orders left the
+				// pages before, so the number seen stays the same.
+				orders = orders.slice(lastRead + 1);
+				ordersSeen = position.orders_seen;
+			} else if (orders.length === 0 && unreadableCards === 0) {
 				// EXIT A — honest completion: the year is exhausted.
 				await deps.progress(
-					`Amazon year ${year}: no more orders after ${yearOrderCount} seen`,
+					`Amazon year ${year}: no more orders after ${position.orders_seen} seen`,
 					{ stream: "orders" },
 				);
 				return false;
 			}
-			yearOrderCount += orders.length + unreadableCards;
-			unparseableDateCount += unreadableCards;
+			let undatedRows = position.undated_rows + unreadableCards;
 			for (let i = 0; i < unreadableCards; i += 1) recordUnreadOrder(deps, "");
 			await deps.progress(
 				`Amazon year ${year}: page ${pageNumber} found ${orders.length} orders`,
@@ -2567,11 +2608,15 @@ export async function runYear(
 				if (processed) {
 					flags.ordersRead = (flags.ordersRead ?? 0) + 1;
 				} else {
-					// biome-ignore lint/style/noIncrementDecrement: integration.test.ts asserts this literal `unparseableDateCount++` source text (source-regex oracle); switching to += would fail that pre-existing test for a purely cosmetic change.
-					unparseableDateCount++;
+					undatedRows += 1;
 				}
 			}
-			pageCount += 1;
+			position = {
+				last_order_ids: listed.orders.map((o) => o.orderId),
+				orders_seen: ordersSeen,
+				start_index: startIndex + START_INDEX_STEP,
+				undated_rows: undatedRows,
+			};
 			await politeDelay(POLITE_DELAY_MS);
 			return true;
 		},
@@ -2594,14 +2639,17 @@ export async function runYear(
 			stream: "orders",
 			reason: "older_pages_deferred_page_budget",
 			message: `Amazon year ${year}: stopped at the ${PAGE_LIMIT}-page limit with more orders still listed`,
-			diagnostics: { page_limit: PAGE_LIMIT, total_seen: yearOrderCount, year },
+			diagnostics: {
+				page_limit: PAGE_LIMIT,
+				total_seen: position.orders_seen,
+				year,
+			},
 		});
 	}
 	return {
-		orderCount: (resumeFrom?.orders_seen ?? 0) + yearOrderCount,
+		orderCount: position.orders_seen,
 		truncated: walk.truncated,
-		unparseableDateCount:
-			(resumeFrom?.undated_rows ?? 0) + unparseableDateCount,
+		unparseableDateCount: position.undated_rows,
 	};
 }
 
@@ -2754,14 +2802,11 @@ export async function walkOrderYears(
 			// Not frozen and not marked read to the end. Only a re-read starts at
 			// the top again; any other year continues next run from the page this
 			// one stopped before.
-			const position = flags.walkPosition;
-			if (!reRead && position?.year === year) {
-				newResume.set(String(year), {
-					orders_seen: position.orders_seen,
-					start_index: position.start_index,
-					undated_rows: position.undated_rows,
-				});
-			}
+			const stoppedAt =
+				flags.walkPosition?.year === year
+					? flags.walkPosition.resume
+					: undefined;
+			if (!reRead && stoppedAt) newResume.set(String(year), stoppedAt);
 			connectorDiagnostic("amazon", "stopped_early_kept_orders", {
 				code,
 				year,
@@ -2779,7 +2824,7 @@ export async function walkOrderYears(
 			const positionSaved =
 				!reRead &&
 				(unreadYearFinished ||
-					(position?.start_index ?? 0) > (resumeFrom?.start_index ?? 0));
+					((stoppedAt?.start_index ?? 0) > 0 && stoppedAt !== resumeFrom));
 			const diagnostics = { code, year, orders_kept: ordersRead };
 			if (!onlyReadAgain) {
 				await emit(

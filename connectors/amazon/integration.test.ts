@@ -784,15 +784,32 @@ function makeOrderHistoryPage(
 	page: Page;
 	fetched: string[];
 } {
+	return makeOrderListPage(
+		(year, pageNo) =>
+			pageNo < (pages[year] ?? 0)
+				? [orderIdFor(year, pageNo, 1), orderIdFor(year, pageNo, 2)]
+				: [],
+		bad,
+	);
+}
+
+/** Amazon's order list, with the order numbers that each page shows now. */
+function makeOrderListPage(
+	idsOn: (year: number, pageNo: number) => string[],
+	bad: { undated?: string[]; withoutId?: string[]; failedRead?: string } = {},
+): {
+	page: Page;
+	fetched: string[];
+} {
 	const fetched: string[] = [];
 	let html = "";
-	const card = (year: number, pageNo: number, i: number): string =>
+	const card = (id: string, year: number, pageNo: number): string =>
 		`<div class="order-card js-order-card"><ul>` +
-		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>${bad.undated?.includes(orderIdFor(year, pageNo, i)) ? "sometime" : `March ${String(pageNo + 1)}, ${String(year)}`}</span></li>` +
+		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>${bad.undated?.includes(id) ? "sometime" : `March ${String(pageNo + 1)}, ${String(year)}`}</span></li>` +
 		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Total</span><span>$10.00</span></li>` +
-		(bad.withoutId?.includes(orderIdFor(year, pageNo, i))
+		(bad.withoutId?.includes(id)
 			? ""
-			: `<li><div class="yohtmlc-order-id"><span class="a-text-caps">Order #</span><span>${orderIdFor(year, pageNo, i)}</span></div></li>`) +
+			: `<li><div class="yohtmlc-order-id"><span class="a-text-caps">Order #</span><span>${id}</span></div></li>`) +
 		`</ul></div>`;
 	const page = Object.assign({} as Page, {
 		content: (): Promise<string> =>
@@ -814,10 +831,9 @@ function makeOrderHistoryPage(
 			const startIndex = Number(params.get("startIndex"));
 			fetched.push(`${String(year)}@${String(startIndex)}`);
 			const pageNo = startIndex / 10;
-			html =
-				pageNo < (pages[year] ?? 0)
-					? `<html><body><div id="ordersContainer">${card(year, pageNo, 1)}${card(year, pageNo, 2)}</div></body></html>`
-					: '<html><body><div id="ordersContainer"></div></body></html>';
+			html = `<html><body><div id="ordersContainer">${idsOn(year, pageNo)
+				.map((id) => card(id, year, pageNo))
+				.join("")}</div></body></html>`;
 			return Promise.resolve(null);
 		},
 		locator: (): { first: () => { waitFor: () => Promise<null> } } => ({
@@ -943,6 +959,121 @@ test("a walk cut short by the page budget resumes next run and reaches every old
 		assert.deepEqual(replayState, statesByRun[run], `run ${String(run)}`);
 	}
 	assert.deepEqual(again.fetched, fetched);
+});
+
+// The list pages go by position. What a person archives (or takes back out of
+// the archive) between two syncs moves every order after it.
+test("orders that move between two syncs of a long year are all read", {
+	concurrency: true,
+}, async (t) => {
+	const inYear = (year: number, n: number): string[] =>
+		Array.from({ length: n }, (_, i) =>
+			orderIdFor(year, Math.floor(i / 10), i % 10),
+		);
+	const later = orderIdFor(2023, 900, 1);
+	const cases: {
+		name: string;
+		change: (year: string[]) => void;
+		/** An order whose card shows no order number. */
+		withoutId?: string;
+	}[] = [
+		{ name: "nothing moved", change: () => undefined },
+		{ name: "one order archived", change: (year) => year.splice(2, 1) },
+		{
+			name: "the last order that was read archived",
+			change: (year) => year.splice(29, 1),
+		},
+		{
+			name: "more than a page of orders archived",
+			change: (year) => year.splice(5, 13),
+		},
+		{
+			name: "one order back from the archive",
+			change: (year) => year.splice(5, 0, later),
+		},
+		{
+			name: "an order without a number moves to a page that was read",
+			change: (year) => year.splice(2, 1),
+			withoutId: orderIdFor(2023, 3, 0),
+		},
+	];
+	await Promise.all(
+		cases.map(({ name, change, withoutId }) =>
+			t.test(name, async () => {
+				const lists: Record<number, string[]> = {
+					2026: inYear(2026, 3),
+					2025: inYear(2025, 3),
+					2024: inYear(2024, 3),
+					2023: inYear(2023, 65),
+				};
+				const { page } = makeOrderListPage(
+					(year, pageNo) =>
+						(lists[year] ?? []).slice(pageNo * 10, pageNo * 10 + 10),
+					withoutId ? { withoutId: [withoutId] } : {},
+				);
+				const stored = new Set<string>();
+				let state: OrdersStateShape = {};
+				let changed = false;
+				for (let run = 0; run < 8; run += 1) {
+					const result = await runOrdersWalk(page, state, 9);
+					for (const id of result.orderIds) stored.add(id);
+					// DataConnect saves the position only when every skip of the
+					// stream carries a continuation.
+					if (result.skips.every((skip) => skip.continuation !== undefined)) {
+						state = result.state ?? state;
+					}
+					if (!changed && state.resume?.["2023"]) {
+						// Three full pages of 2023 were read.
+						assert.equal(state.resume["2023"].start_index, 30);
+						change(lists[2023] ?? []);
+						changed = true;
+					}
+				}
+				assert.ok(changed);
+				assert.deepEqual(
+					Object.values(lists)
+						.flat()
+						.filter((id) => !stored.has(id)),
+					withoutId ? [withoutId] : [],
+				);
+				assert.deepEqual(state.resume ?? {}, {});
+				if (withoutId) {
+					// The person is told, and the year is read again.
+					assert.equal(state.years?.["2023"]?.last_scraped, "");
+				} else {
+					assert.ok(state.years?.["2023"]?.last_scraped);
+				}
+			}),
+		),
+	);
+});
+
+test("new orders do not make the first read of a long current year start over", async () => {
+	const orderId = (year: number, i: number): string =>
+		orderIdFor(year, Math.floor(i / 10), i % 10);
+	const lists: Record<number, string[]> = {
+		2026: Array.from({ length: 155 }, (_, i) => orderId(2026, i)),
+		2025: [orderId(2025, 0)],
+	};
+	const { page } = makeOrderListPage((year, pageNo) =>
+		(lists[year] ?? []).slice(pageNo * 10, pageNo * 10 + 10),
+	);
+	const stored = new Set<string>();
+	let state: OrdersStateShape = {};
+	for (let run = 0; run < 5; run += 1) {
+		const result = await runOrdersWalk(page, state, 7);
+		for (const id of result.orderIds) stored.add(id);
+		if (result.skips.every((skip) => skip.continuation !== undefined)) {
+			state = result.state ?? state;
+		}
+		if (run < 4) lists[2026]?.unshift(orderId(2026, 900 + run));
+	}
+	assert.deepEqual(
+		Object.values(lists)
+			.flat()
+			.filter((id) => !stored.has(id)),
+		[],
+	);
 });
 
 // Side by side, because each walk waits between list pages.
