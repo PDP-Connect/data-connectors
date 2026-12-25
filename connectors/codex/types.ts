@@ -6,7 +6,10 @@
 // entry point.
 
 import type { ArtifactCaptureStatus } from "../../packages/polyfill-connectors/src/artifact-capture.ts";
-import type { RecordData, StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import type {
+	RecordData,
+	StreamScope,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 
 /**
  * Per-thread fingerprint carried across runs. `updated_at` is the
@@ -46,6 +49,13 @@ export interface ThreadFingerprint {
  * the file was truncated/replaced and the offset is no longer trustworthy.
  */
 export interface RolloutFileCursor {
+	/** This file's tool calls were read by 0.3.28 or newer. Earlier versions
+	 *  dropped custom tool calls, and calls with an ID over 29 characters. */
+	all_calls_sent?: true;
+	/** Messages of a file that continues a session, sent by 0.3.28 or older under
+	 *  the keys of the first file: "moved" when none is left there, "kept" when a
+	 *  file was rewritten, so that what is there can no longer be told apart. */
+	old_keys?: "moved" | "kept";
 	/** Physical newline count, separate from the historical record-key counter. */
 	source_line_count?: number;
 	/**
@@ -60,6 +70,9 @@ export interface RolloutFileCursor {
 	 * "body state unknown" and backfills once.
 	 */
 	captured_sha256?: string;
+	/** On-disk size of the `.jsonl.zst` this cursor was last checked against.
+	 *  Every other size and offset here counts uncompressed bytes. */
+	compressed_bytes?: number | undefined;
 	jsonl_gaps?: RolloutJsonlGap[];
 	first_ts: string | null;
 	function_call_count: number;
@@ -133,6 +146,8 @@ export interface RolloutPayload {
 		repository_url?: string;
 	};
 	id?: string;
+	/** What a custom tool call was given, as free text. */
+	input?: string;
 	model_provider?: string;
 	name?: string;
 	originator?: string;

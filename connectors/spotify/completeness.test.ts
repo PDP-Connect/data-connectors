@@ -3287,3 +3287,242 @@ test("counts an Episode playlist row as uncovered and withholds the full-scan ST
 		);
 	}
 });
+
+const topBundle = () => `${bundleFor()};new a.b("userTopContent","query","${"e".repeat(64)}")`;
+function topPage(variables: Record<string, unknown> | undefined, total: number, pageItems?: (offset: number, limit: number) => number[]) {
+	const artists = variables?.includeTopArtists === true;
+	const input = (artists ? variables?.topArtistsInput : variables?.topTracksInput) as { offset: number; limit: number; timeRange: string };
+	const type = artists ? "artist" : "track";
+	const indexes = pageItems ? pageItems(input.offset, input.limit)
+		: Array.from({ length: Math.max(0, Math.min(input.limit, total - input.offset)) }, (_, i) => input.offset + i);
+	return { data: { me: { profile: { [artists ? "topArtists" : "topTracks"]: {
+		totalCount: total,
+		items: indexes.map((i) => ({
+			id: `${type}${i}`, uri: `spotify:${type}:${type}${i}`, name: `Fixture ${i}`,
+			artists: { items: [] }, albumOfTrack: { name: "Fixture album" },
+		})),
+	} } } } };
+}
+
+test("rankings page to Spotify's total (99, 100, 101, 146 and 200) in each window", async () => {
+	const readsTotal = async (total: number) => {
+		const result = await collectSavedTracks(
+			(_o, _i, operation, variables) => {
+				assert.equal(operation, "userTopContent");
+				return topPage(variables, total);
+			},
+			{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
+		);
+		for (const stream of ["top_artists", "top_tracks"]) {
+			const records = result.emittedRecords.filter((r) => r.stream === stream);
+			assert.equal(records.length, total * 2, `${stream} total ${total}`);
+			for (const time_range of ["short_term", "long_term"]) {
+				const ids = records.filter((r) => r.data.time_range === time_range).map((r) => r.data.id);
+				assert.equal(ids.length, total);
+				assert.equal(ids.at(-1), `${stream === "top_artists" ? "artist" : "track"}${total - 1}`);
+			}
+			assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === stream), `${stream} STATE`);
+			assert.ok(!result.messages.some((m) => m.type === "SKIP_RESULT" && m.stream === stream), `${stream} no skip`);
+		}
+	};
+	await readsTotal(99);
+	await readsTotal(100);
+	await readsTotal(101);
+	await readsTotal(146);
+	await readsTotal(200);
+});
+
+type TopRun = Awaited<ReturnType<typeof collectSavedTracks>>;
+/** Rows kept, one receipt, no checkpoint, no whole-stream claim, nothing for a host to retry. */
+function assertUnfinishedRanking(result: TopRun, stream: "top_artists" | "top_tracks", rows: number, cause: string) {
+	assert.equal(result.emittedRecords.filter((r) => r.stream === stream).length, rows);
+	const skips = result.messages.flatMap((m) => (m.type === "SKIP_RESULT" && m.stream === stream ? [m] : []));
+	assert.deepEqual(skips.map(({ reason, recovery_hint, diagnostics }) => ({ reason, recovery_hint, diagnostics })), [{
+		reason: "spotify_ranked_list_incomplete",
+		recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+		diagnostics: { source_reason: cause },
+	}]);
+	assert.ok(!result.messages.some((m) => m.type === "STATE" && m.stream === stream));
+	assert.ok(!result.messages.some((m) => m.type === "DETAIL_COVERAGE" && m.stream === stream && "whole_stream" in m));
+}
+
+test("a short non-terminal ranking page continues, and an empty page before the total keeps the rows without a checkpoint", async () => {
+	const short = await collectSavedTracks(
+		(_o, _i, _op, variables) => topPage(variables, 60, (offset, limit) =>
+			offset === 0 ? Array.from({ length: 10 }, (_, i) => i)
+				: Array.from({ length: Math.min(limit, 60 - offset) }, (_, i) => offset + i)),
+		{ requested: ["top_artists"], bundle: topBundle },
+	);
+	assert.equal(short.emittedRecords.filter((r) => r.stream === "top_artists").length, 120);
+	assert.ok(short.messages.some((m) => m.type === "STATE" && m.stream === "top_artists"));
+	const stalled = await collectSavedTracks(
+		(_o, _i, _op, variables) => topPage(variables, 60, (offset, limit) =>
+			offset === 0 ? Array.from({ length: limit }, (_, i) => i) : []),
+		{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
+	);
+	assertUnfinishedRanking(stalled, "top_artists", 100, "spotify_top_content_top_artists_pagination_stalled");
+});
+
+test("a ranking Spotify refuses from its first page fails alone, as before", async () => {
+	const refused = async (status: number, retryable: boolean) => {
+		const result = await collectSavedTracks(
+			(_o, _i, _op, variables) => variables?.includeTopArtists === true
+				? new Response("", { status, headers: { "retry-after": "0" } }) : topPage(variables, 1),
+			{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
+		);
+		const skip = result.messages.find((m) => m.type === "SKIP_RESULT" && m.stream === "top_artists");
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.equal(skip.reason, "stream_collection_failed");
+		assert.deepEqual(skip.recovery_hint, {
+			action: retryable ? "retry_by_runtime" : "retry_on_connector_upgrade", retryable,
+		});
+		assert.ok(!result.emittedRecords.some((r) => r.stream === "top_artists"));
+		assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === "top_tracks"));
+	};
+	await refused(401, false);
+	await refused(403, false);
+	await refused(503, true);
+});
+
+/** A library whose default list holds one playlist and a folder. `flat` is what
+ *  Spotify answers to the same request with `flatten`. */
+async function collectLibraryWithFolder(flat: () => unknown) {
+	const flattens: unknown[] = [];
+	const page = (types: Array<[string, string]>) => ({
+		data: { me: { libraryV3: { offset: 0, totalCount: types.length,
+			items: types.map(([__typename, uri]) => ({ item: { data: { __typename, uri } } })) } } },
+	});
+	const result = await collectSavedTracks(
+		(_offset, _index, operationName, variables) => {
+			if (operationName === "libraryV3") {
+				flattens.push([variables?.flatten, variables?.includeFoldersWhenFlattening]);
+				if (variables?.flatten !== true) {
+					return page([
+						["Playlist", "spotify:playlist:pl1"],
+						["Folder", "spotify:user:owner:folder:f1"],
+					]);
+				}
+				const answer = flat();
+				return Array.isArray(answer) ? page(answer as Array<[string, string]>) : answer;
+			}
+			return {
+				data: { playlistV2: { uri: String(variables?.uri), content: {
+					offset: variables?.offset, totalCount: 1, items: [completePlaylistTrackItem()],
+				} } },
+			};
+		},
+		{ requested: ["playlists", "playlist_items"] },
+	);
+	const of = (stream: string) => ({
+		ids: result.emittedRecords.filter((r) => r.stream === stream).map((r) => r.data.id),
+		skips: result.messages.flatMap((m) => m.type === "SKIP_RESULT" && m.stream === stream ? [m.reason] : []),
+		state: result.messages.some((m) => m.type === "STATE" && m.stream === stream),
+		coverage: selfCoverage(result.messages, stream),
+	});
+	return { flattens, playlists: of("playlists"), items: of("playlist_items") };
+}
+
+test("playlists inside a folder are read from the flattened list, without a whole-stream claim", async () => {
+	const { flattens, playlists, items } = await collectLibraryWithFolder(() => [
+		["Playlist", "spotify:playlist:pl1"],
+		["Playlist", "spotify:playlist:inside1"],
+		["Playlist", "spotify:playlist:inside2"],
+	]);
+	assert.deepEqual(flattens, [[false, true], [true, false]]);
+	assert.deepEqual(playlists.ids, ["pl1", "inside1", "inside2"]);
+	assert.equal(items.ids.length, 3);
+	for (const read of [playlists, items]) {
+		assert.deepEqual(read.skips, []);
+		assert.equal(read.state, false);
+		assert.deepEqual(read.coverage.map((c) => c.whole), [false]);
+	}
+	assert.deepEqual(playlists.coverage.map((c) => [c.considered, c.covered]), [[3, 3]]);
+});
+
+test("an unknown row in the flattened list is still a skip", async () => {
+	const { playlists, items } = await collectLibraryWithFolder(() => [
+		["Playlist", "spotify:playlist:pl1"],
+		["Playlist", "spotify:playlist:inside1"],
+		["FutureType", "spotify:future:x"],
+	]);
+	assert.deepEqual(playlists.ids, ["pl1", "inside1"]);
+	for (const read of [playlists, items]) {
+		assert.deepEqual(read.skips, ["spotify_library_rows_unsupported"]);
+		assert.equal(read.state, false);
+	}
+});
+
+for (const [name, flat] of [
+	["still names the folder", () => [["Playlist", "spotify:playlist:pl1"], ["Playlist", "spotify:playlist:inside1"], ["Folder", "spotify:user:owner:folder:f1"]]],
+	["adds no playlist", () => [["Playlist", "spotify:playlist:pl1"]]],
+	["lost a playlist of the default list", () => [["Playlist", "spotify:playlist:inside1"], ["Playlist", "spotify:playlist:inside2"]]],
+	["cannot be read", () => ({ data: { me: {} } })],
+] as const) {
+	test(`a folder stays a skip when the flattened list ${name}`, async () => {
+		const { playlists, items } = await collectLibraryWithFolder(flat);
+		assert.deepEqual(playlists.ids, ["pl1"]);
+		assert.deepEqual(playlists.coverage.map((c) => [c.considered, c.covered, c.whole]), [[2, 1, false]]);
+		for (const read of [playlists, items]) {
+			assert.deepEqual(read.skips, ["spotify_library_rows_unsupported"]);
+			assert.equal(read.state, false);
+		}
+	});
+}
+
+test("a ranking that stops on page 3 keeps the first two pages of each window", async () => {
+	const collect = (page3: (variables: Record<string, unknown> | undefined) => unknown) =>
+		collectSavedTracks(
+			(_o, _i, _op, variables) => {
+				const artists = variables?.includeTopArtists === true;
+				const input = (artists ? variables?.topArtistsInput : variables?.topTracksInput) as { offset: number };
+				return artists && input.offset === 100 ? page3(variables) : topPage(variables, 200);
+			},
+			{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
+		);
+	const tracksWhole = (result: TopRun) => {
+		assert.equal(result.emittedRecords.filter((r) => r.stream === "top_tracks").length, 400);
+		assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === "top_tracks"));
+	};
+	const stopped = await collect((variables) => topPage(variables, 200, () => []));
+	assertUnfinishedRanking(stopped, "top_artists", 200, "spotify_top_content_top_artists_pagination_stalled");
+	tracksWhole(stopped);
+	const changed = await collect((variables) => topPage(variables, 199));
+	assertUnfinishedRanking(changed, "top_artists", 200, "spotify_top_content_top_artists_count_changed");
+	tracksWhole(changed);
+	// A refusal is about the request, so the second window is not tried.
+	const refused = await collect(() => new Response("", { status: 403 }));
+	assertUnfinishedRanking(refused, "top_artists", 100, "spotify_graphql_userTopContent_403");
+	tracksWhole(refused);
+});
+
+test("a ranking with an endless total stops at the page limit and keeps its rows", async () => {
+	let requests = 0;
+	const result = await collectSavedTracks(
+		(_o, _i, _op, variables) => { requests += 1; return topPage(variables, 1_000_000); },
+		{ requested: ["top_artists"], bundle: topBundle },
+	);
+	assert.equal(requests, 80);
+	assertUnfinishedRanking(result, "top_artists", 4_000, "spotify_top_content_top_artists_page_limit");
+});
+
+test("an unreadable or repeated ranking row withholds that row only and asks for no retry", async () => {
+	const withRow = (change: (items: Record<string, unknown>[]) => void) => collectSavedTracks(
+		(_o, _i, _op, variables) => {
+			const page = topPage(variables, 60);
+			const input = variables?.topArtistsInput as { offset: number };
+			if (input.offset === 0) change(page.data.me.profile.topArtists!.items);
+			return page;
+		},
+		{ requested: ["top_artists"], bundle: topBundle },
+	);
+	const check = (result: TopRun) => {
+		assert.equal(result.emittedRecords.length, 118);
+		const skips = result.messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m] : []));
+		assert.deepEqual(skips.map((m) => [m.reason, m.recovery_hint]), [[
+			"spotify_source_row_unavailable", { action: "retry_on_connector_upgrade", retryable: false },
+		]]);
+		assert.ok(!result.messages.some((m) => m.type === "STATE"));
+	};
+	check(await withRow((items) => { items[3]!.name = null; }));
+	check(await withRow((items) => { items[3] = { ...items[2]! }; }));
+});
