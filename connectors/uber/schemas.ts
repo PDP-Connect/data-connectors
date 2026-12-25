@@ -18,12 +18,11 @@
  *     because it has no independent hydration lane (both streams are
  *     fetched together in the same per-trip loop; see index.ts).
  *
- * `currency` on `receipts` is derived from the fare_total line's currency
- * code or symbol (parsers.ts's `parseCurrencyCode`), null when it names no
- * currency. `trips.fare_total` keeps the raw display string as
- * currency is not resolved at list-detail-hydration time on `trips`
- * (see the report's CONTRACT-CHANGE-REQUEST for `trips`'s own currency
- * field).
+ * Every amount carries the currency its own text names (parsers.ts's
+ * `parseCurrencyCode`), null when it names none: a trip's fare, a receipt's
+ * total and each fare line. They can differ: a fare in euros can be charged in
+ * dollars. A receipt without a total line takes the sum of its lines when they
+ * all have one currency.
  */
 
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
@@ -39,6 +38,10 @@ const isoDateTimeNullable = z
 	.regex(ISO_DT_RE, "must be an ISO-8601 datetime")
 	.nullable();
 const centsSchema = z.number().int().nullable();
+const currencySchema = z
+	.string()
+	.regex(ISO_4217_RE, "must be an ISO 4217 code")
+	.nullable();
 
 /**
  * trips stream (manifest required: id). One record per Uber trip, hydrated
@@ -55,6 +58,7 @@ export const tripsSchema = z.object({
 	driver_name: pdppSafeText.max(300).nullable(),
 	fare_total: pdppSafeText.max(64).nullable(),
 	fare_total_cents: centsSchema,
+	currency: currencySchema.optional(),
 	distance_meters: z.number().min(0).nullable(),
 	duration_seconds: z.number().int().min(0).nullable(),
 	distance_display: pdppSafeText.max(128).nullable().optional(),
@@ -66,6 +70,7 @@ export const tripsSchema = z.object({
 const fareBreakdownLineSchema = z.object({
 	label: pdppSafeText.max(200),
 	amount_cents: z.number().int().nullable(),
+	currency: currencySchema.optional(),
 });
 
 /**
@@ -80,10 +85,7 @@ const fareBreakdownLineSchema = z.object({
 export const receiptsSchema = z.object({
 	id: z.string().min(1).max(200),
 	trip_id: z.string().min(1).max(200),
-	currency: z
-		.string()
-		.regex(ISO_4217_RE, "must be an ISO 4217 code")
-		.nullable(),
+	currency: currencySchema,
 	fare_total: pdppSafeText.max(64).nullable(),
 	fare_total_cents: centsSchema,
 	fare_breakdown: z.array(fareBreakdownLineSchema),

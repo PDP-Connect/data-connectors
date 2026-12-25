@@ -75,6 +75,10 @@ for (const [shown, cents, currency] of [
 	["CHF1’234.50", 123_450, "CHF"],
 	// The app divides by 100 in every currency.
 	["¥1,500", 150_000, "JPY"],
+	["CN¥12.50", 1250, "CNY"],
+	["E£50.00", 5000, null],
+	// Whole dinars, although the standard gives the Iraqi dinar three decimals.
+	["IQD 5,000", 500_000, "IQD"],
 	["HUF 3.450", 345_000, "HUF"],
 	["PKR 550.50", 55_050, "PKR"],
 	["COP 12500.50", 1_250_050, "COP"],
@@ -454,25 +458,50 @@ test("receiptRecord: builds a full detail record from fare_breakdown lines", () 
 	assert.equal(record.currency, "USD");
 	// fare_total's own line is excluded from the itemized breakdown (it IS the total).
 	assert.deepEqual(record.fare_breakdown, [
-		{ label: "Trip fare", amount_cents: 4095 },
-		{ label: "Booking Fee", amount_cents: 200 },
-		{ label: "Tip", amount_cents: 430 },
-		{ label: "Promotion", amount_cents: -644 },
-		{ label: "Currency conversion fee", amount_cents: 64 },
+		{ label: "Trip fare", amount_cents: 4095, currency: "EUR" },
+		{ label: "Booking Fee", amount_cents: 200, currency: "EUR" },
+		{ label: "Tip", amount_cents: 430, currency: "EUR" },
+		{ label: "Promotion", amount_cents: -644, currency: "EUR" },
+		{ label: "Currency conversion fee", amount_cents: 64, currency: "USD" },
 	]);
 });
 
-test("receiptRecord: falls back to null fare_total when no fare_total line exists", () => {
-	const record = receiptRecord("trip-2", [
-		{ amountRaw: "$2.00", label: "Booking Fee", slug: "booking_fee" },
-	]);
+const fareLines = (...amounts: string[]) =>
+	amounts.map((amountRaw, i) => ({
+		amountRaw,
+		label: `Line ${i}`,
+		slug: `line_${i}`,
+	}));
+
+test("a receipt without a total line has the sum of its lines", () => {
+	const record = receiptRecord("trip-2", fareLines("CHF21.31", "CHF2.00"));
 	assert.ok(record);
 	assert.equal(record.fare_total, null);
-	assert.equal(record.fare_total_cents, null);
-	assert.equal(record.currency, null);
-	assert.deepEqual(record.fare_breakdown, [
-		{ label: "Booking Fee", amount_cents: 200 },
-	]);
+	assert.equal(record.fare_total_cents, 2331);
+	assert.equal(record.currency, "CHF");
+});
+
+for (const [why, amounts] of [
+	["two currencies", ["€40.95", "$0.64"]],
+	["no known currency", ["E£40.95", "E£2.00"]],
+	["a line without an amount", ["€40.95", "€"]],
+] as const) {
+	test(`a receipt without a total line and with ${why} has no total`, () => {
+		const record = receiptRecord("trip-2", fareLines(...amounts));
+		assert.ok(record);
+		assert.equal(record.fare_total_cents, null);
+		assert.equal(record.currency, null);
+	});
+}
+
+test("tripRecord: the fare has its currency", () => {
+	for (const [fare, currency] of [
+		["CHF 23.31", "CHF"],
+		["€41.36", "EUR"],
+		["E£50.00", null],
+	] as const) {
+		assert.equal(tripRecord("trip-1", { fare }, undefined)?.currency, currency);
+	}
 });
 
 test("receiptRecord: returns null with no fare-breakdown evidence at all", () => {
