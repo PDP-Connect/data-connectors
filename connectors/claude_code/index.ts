@@ -1978,12 +1978,19 @@ function readChildFileCursors(
 /**
  * Messages and attachments come from the same files and share one place. It is
  * saved under `messages`, or under `attachments` when only those were asked for.
- * Each says what it still owes to the other, so the later one counts.
+ * Each says what it still owes to the other.
+ *
+ * A sync with messages goes on from the place of the messages, if there is one.
+ * The other place, saved by a sync of attachments alone, owes every message of a
+ * file with new lines: to send them again could move a message that stands in
+ * two files to the other conversation. Else the later place counts.
  */
 function childPosition(
 	state: ClaudeCodeState,
+	requested: { has(stream: string): boolean },
 ): Partial<ClaudeMessagesCursorV1> | undefined {
 	const { attachments, messages } = state;
+	if (messages && requested.has("messages")) return messages;
 	return (attachments?.fetched_at ?? "") > (messages?.fetched_at ?? "")
 		? attachments
 		: messages;
@@ -3698,7 +3705,7 @@ if (isMainModule(import.meta.url)) {
 					});
 				}
 				const typedState = state as ClaudeCodeState;
-				const savedChildren = childPosition(typedState);
+				const savedChildren = childPosition(typedState, requested);
 				try {
 					await assertRequestedClaudeSources({
 						baseDir,

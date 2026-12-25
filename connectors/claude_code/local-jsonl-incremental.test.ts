@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import {
+	appendFile,
 	chmod,
 	mkdir,
 	mkdtemp,
@@ -54,6 +55,7 @@ const IDS: Record<string, string> = {
 	"top-1": "00000000-0000-4000-8000-000000000001",
 	"top-2": "00000000-0000-4000-8000-000000000003",
 	"top-3": "00000000-0000-4000-8000-000000000004",
+	"top-4": "00000000-0000-4000-8000-000000000010",
 };
 
 function transcriptLine(
@@ -3138,6 +3140,25 @@ test("a replay that stops halfway goes on later and sends each typed message onc
 	const steady = await run({ ...source, state: finished.states });
 	assert.equal(steady.records.length, 0);
 	assert.ok(!JSON.stringify(steady.states).includes("typed_messages_owed"));
+});
+
+test("after a sync of attachments alone, new lines of a copied session move no message", async () => {
+	const source = await makeCopiedSource();
+	const first = await run(source);
+	const stored = store(first.records);
+	const before = new Map(stored);
+	await appendFile(
+		source.top,
+		`${transcriptLine("top-4", "2026-07-21T00:05:00Z", { sessionId: SESSION_ID })}\n`,
+	);
+	const only = await run({ ...source, state: first.states, streams: ["attachments"] });
+	const next = await run({
+		...source,
+		state: { ...first.states, attachments: only.states.attachments },
+	});
+	assert.deepEqual(recordIds(next.records, "messages"), [IDS["top-4"]]);
+	store(next.records, stored);
+	for (const [id, session] of before) assert.equal(stored.get(id), session);
 });
 
 test("a file that 0.3.47 could not read owes only its typed message", async () => {
