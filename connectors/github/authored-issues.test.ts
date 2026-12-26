@@ -39,6 +39,7 @@ async function sync(
 	authored: readonly Issue[],
 	state: Record<string, unknown> = {},
 	refusal?: () => Response,
+	{ replacesLists = false, until }: { replacesLists?: boolean; until?: string } = {},
 ) {
 	const asked: string[] = [];
 	const messages: Parameters<StreamCtx["emit"]>[0][] = [];
@@ -106,7 +107,10 @@ async function sync(
 			progress: async (note) => {
 				notes.push(note);
 			},
-			requested: new Map([["issues", { name: "issues" }]]),
+			replacesLists,
+			requested: new Map([
+				["issues", { name: "issues", ...(until ? { time_range: { until } } : {}) }],
+			]),
 			state,
 			token: "fixture",
 		});
@@ -211,4 +215,30 @@ for (const [name, refusal] of [
 		const next = await sync(t, [issue(1, "2019-03-01T12:00:00Z")], run.state);
 		assert.equal(next.sent.length, 1);
 	});
+
+	test(`a search that ${name} is named to an app that would replace the list`, async (t) => {
+		const run = await sync(t, [], {}, refusal, { replacesLists: true });
+		assert.deepEqual(
+			run.skips.map((skip) => [skip.stream, skip.reason]),
+			[["issues", "github_history_deferred"]],
+		);
+	});
 }
+
+test("an issue opened after the end date is not sent and does not move the place", async (t) => {
+	const until = "2020-01-01T00:00:00Z";
+	const run = await sync(
+		t,
+		[issue(1, "2019-03-01T12:00:00Z"), issue(2, "2020-06-01T12:00:00Z")],
+		{},
+		undefined,
+		{ until },
+	);
+	assert.deepEqual(
+		run.sent.map((row) => row.id),
+		["1"],
+	);
+	assert.deepEqual(run.coverage, [1, 1]);
+	const place = run.state.issues as Record<string, unknown>;
+	assert.equal(place.authored_updated_at, "2019-03-01T12:00:00Z");
+});

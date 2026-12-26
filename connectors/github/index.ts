@@ -1471,6 +1471,7 @@ async function readAuthoredIssues(
 	ctx: StreamCtx,
 	listed: ReadonlySet<string>,
 	since: string | null | undefined,
+	until: string | null,
 ): Promise<{ found: number; latest: string | null | undefined }> {
 	const started = nowIso();
 	const field = since ? "updated" : "created";
@@ -1510,6 +1511,7 @@ async function readAuthoredIssues(
 				);
 			}
 			for (const issue of search.items) {
+				if (isAtOrAfterUntil(issue.created_at, until)) continue;
 				latest = laterIso(latest, issue.updated_at);
 				if (listed.has(listItemId(issue.id))) continue;
 				await ctx.emitRecord(
@@ -1650,6 +1652,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 			ctx,
 			listed,
 			laterIso(req?.time_range?.since, authoredUpdated),
+			until,
 		);
 		covered += authored.found;
 		considered = covered;
@@ -1660,12 +1663,20 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		);
 	} catch (error) {
 		if (!isSearchUnavailable(error)) throw error;
-		// Not a SKIP_RESULT: that would hold back the place in the list above.
 		considered += 1;
-		await ctx.progress(
-			"GitHub's search did not answer in full, so issues you opened in other people's projects may be missing. The next sync asks again",
-			{ stream: "issues" },
-		);
+		const message =
+			"GitHub's search did not answer in full, so issues you opened in other people's projects may be missing. The next sync asks again";
+		// A SKIP_RESULT holds back the place in the list above, so it goes only to
+		// an app that would replace the whole list without it.
+		if (ctx.replacesLists)
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: "issues",
+				reason: "github_history_deferred",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message,
+			});
+		else await ctx.progress(message, { stream: "issues" });
 	}
 	await declareListConsidered(ctx, "issues", considered, covered);
 	await ctx.emit({
