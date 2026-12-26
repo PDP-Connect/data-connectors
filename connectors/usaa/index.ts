@@ -3097,7 +3097,7 @@ export async function recoverServedAccountTransactionGaps(
  * coverage being honestly accounted for (hydrated or a same-run DETAIL_GAP),
  * never silently advanced past an unreached account.
  *
- * Without `accounts` in the sync there is no such cursor, and DataConnect ends a
+ * Without `accounts` in the sync there is no such cursor, and the server ends a
  * sync that names a stream it did not ask for. The counts then stand under
  * `transactions` itself. They name no required keys: each account has its own
  * position, so an account that failed must not hold back the others.
@@ -3838,9 +3838,12 @@ export async function emitPdfStatementTransactions(
 		// Same per-transaction fingerprint gate as the CSV path (excludes
 		// run-clock `fetched_at`). Re-parsing the same statement PDFs every
 		// run was appending a fresh version per transaction.
-		const isNew = !fingerprintCursor || fingerprintCursor.shouldEmit({ ...t });
+		// One object for both calls: if the person's choice leaves the row out,
+		// the cursor learns it through this object.
+		const record = { ...t };
+		const isNew = !fingerprintCursor || fingerprintCursor.shouldEmit(record);
 		if (isNew || resend.has(t.id)) {
-			await deps.emitRecord("transactions", { ...t });
+			await deps.emitRecord("transactions", record);
 		}
 	}
 	// A row that is in the export is deleted even when no position has it, for
@@ -4351,7 +4354,7 @@ async function navigateToCardOrGap(
 			sendInteraction,
 			url,
 			{ timeout: ACCOUNT_NAV_TIMEOUT_MS },
-			"credit_card_billing",
+			options.emitEntity ? "credit_card_billing" : "credit_card_billing_stats",
 			streamState,
 			/* alreadyLandedOnLogon */ true,
 		);
@@ -4417,10 +4420,14 @@ export async function runCreditCardBillingStream(
 	options: CreditCardBillingEmitOptions,
 ): Promise<void> {
 	const { emitEntity, emitStats, fingerprintCursor, observedOn } = options;
+	// The server ends the whole sync for a stream that it did not ask for.
+	const asked = emitEntity
+		? "credit_card_billing"
+		: "credit_card_billing_stats";
 	try {
 		await deps.emit({
 			type: "PROGRESS",
-			stream: "credit_card_billing",
+			stream: asked,
 			message: "Fetching credit card billing details",
 		});
 		const cards = creditCardAccounts(accounts);
@@ -4545,7 +4552,7 @@ export async function runCreditCardBillingStream(
 	} catch (err) {
 		await deps.emit({
 			type: "SKIP_RESULT",
-			stream: "credit_card_billing",
+			stream: asked,
 			reason: "scrape_failed",
 			message: "Credit-card billing scrape failed; retry by runtime",
 			diagnostics: failureDiagnostic("credit_card_billing_scrape_failed", err),

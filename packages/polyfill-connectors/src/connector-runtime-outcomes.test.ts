@@ -22,7 +22,7 @@ import {
 	makeEmitRecord,
 } from "./connector-runtime.ts";
 import { openFingerprintCursor } from "./fingerprint-cursor.ts";
-import { storedGapReasons } from "./gap-reasons.ts";
+import { appliesConditionalRecords, storedGapReasons } from "./gap-reasons.ts";
 
 const SERVER_NEXT = { detail_gap_reasons: ["connector_transform_failed"] };
 const SECRET = "text of the person";
@@ -207,4 +207,13 @@ test("one item that can never be read is a permanent gap, or the connector's own
 		message: "The source deleted this file.",
 		recovery_hint: { action: "none", retryable: false },
 	});
+});
+
+test("only a host that lists CONDITIONAL_RECORDS is told what is incomplete", () => {
+	const applies = (protocol_capabilities?: unknown) =>
+		appliesConditionalRecords({ protocol_capabilities });
+	assert.equal(applies(["OBSERVATION", "CONDITIONAL_RECORDS"]), true);
+	assert.equal(applies(["OBSERVATION"]), false);
+	assert.equal(applies("CONDITIONAL_RECORDS"), false);
+	assert.equal(applies(), false);
 });

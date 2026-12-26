@@ -311,7 +311,10 @@ export class StreamWriter {
 	 * what to tell the person. Reports those, takes back the report of each
 	 * item that an earlier run could not read and this one did, and finishes.
 	 */
-	async finishWithout(notRead: ReadonlyMap<string, string>): Promise<void> {
+	async finishWithout(
+		notRead: ReadonlyMap<string, string>,
+		showsWhatIsGone: boolean,
+	): Promise<void> {
 		for (const [recordKey, message] of notRead) {
 			if (!this.ctx.itemNotRead) {
 				throw createConnectorFailure(
@@ -347,19 +350,20 @@ export class StreamWriter {
 				reference_only: true,
 			});
 		}
-		await this.finish();
+		await this.finish(showsWhatIsGone);
 	}
 
 	/**
 	 * The whole stream was read. A host may replace all it has with a stream that
 	 * one run read whole. PageShim has no saved account to compare with, so what
-	 * it has may be another account's: there that is not claimed.
+	 * it has may be another account's: there that is not claimed. Nor is it when
+	 * the list does not show what is gone.
 	 */
-	async finish(): Promise<void> {
+	async finish(showsWhatIsGone = true): Promise<void> {
 		await this.close(START_OVER, {
 			end: "whole",
 			moved: this.emitted > 0,
-			wholeList: this.tracked && this.isFresh,
+			wholeList: this.tracked && this.isFresh && showsWhatIsGone,
 		});
 	}
 

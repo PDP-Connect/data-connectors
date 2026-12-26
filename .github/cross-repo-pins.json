@@ -5,14 +5,14 @@
     "data-connect": {
       "owner": "PDP-Connect",
       "repo": "data-connect",
-      "sha": "974ea849c6d6cdd0dae1addbbd50ab3e0a65df00",
-      "note": "Supersedes pinned SHA 3d2669fec5492933ae79f980fb8c5346ba2fccd5 with 974ea849c6d6cdd0dae1addbbd50ab3e0a65df00 on main. This pin backs drift jobs (b) collection-profile-pins."
+      "sha": "e7eff2927c7b1b6d7af2cfebcbd6270ab1c52e8c",
+      "note": "Supersedes pinned SHA 99d7894bffced642f4dbc3151d44cb23b4d92ba3 with e7eff2927c7b1b6d7af2cfebcbd6270ab1c52e8c on main. This pin backs drift jobs (b) collection-profile-pins."
     },
     "pdpp": {
       "owner": "PDP-Connect",
       "repo": "pdpp",
       "sha": "1862acfcc8789d6d91f279916e927721e0624a64",
-      "note": "Supersedes pinned SHA 31bff50eb0d382954d6c4409f6bb6dbf0659743a with 1862acfcc8789d6d91f279916e927721e0624a64 on main. This pin backs drift jobs (d) reference-contract."
+      "note": "Supersedes pinned SHA 1862acfcc8789d6d91f279916e927721e0624a64 with 1862acfcc8789d6d91f279916e927721e0624a64 on main. This pin backs drift jobs (d) reference-contract."
     }
   }
 }

@@ -303,8 +303,8 @@ test("a first run reads the window, active threads, and the directory, then chec
 		.coverage()
 		.find((c) => c.stream === "messages" && c.state_stream === "messages");
 	// C0555555555 answers not_in_channel: Slack refuses it to this session,
-	// so it is not required, and the checkpoint can commit. The server takes no
-	// skipped key that is not required; the progress line has the number.
+	// so it is not required, and the checkpoint can commit. The server ends a
+	// sync whose optional skip is not a required key, so none is named.
 	assert.equal(coverage?.considered, 4);
 	assert.equal(coverage?.covered, 4);
 	assert.equal(coverage?.optional_skip_keys, undefined);

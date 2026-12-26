@@ -9,6 +9,7 @@
  */
 
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import {
 	mkdir,
 	mkdtemp,
@@ -198,6 +199,37 @@ test("a damaged compressed session is reported, read later from its new place, a
 	assert.deepEqual(second.texts, ["one"]);
 	assert.deepEqual(second.skips, []);
 	assert.deepEqual((await collect(home, second.state)).skips, []);
+});
+
+test("a cut-off session sends no part of itself and moves no position", async () => {
+	// More than one block, and hardly compressible: a part of it has whole lines.
+	const texts = Array.from(
+		{ length: 60 },
+		(_, i) =>
+			`${String(i).padStart(2, "0")} ${randomBytes(3_000).toString("hex")}`,
+	);
+	for (const collected of [0, 10]) {
+		const home = await newHome();
+		let state: Record<string, unknown> | undefined;
+		if (collected > 0) {
+			await put(activePath(home, A), session(A, ...texts.slice(0, collected)));
+			state = (await collect(home)).state;
+		}
+		await put(activePath(home, A), session(A, ...texts));
+		const path = await compress(activePath(home, A));
+		const whole = await readFile(path);
+		await writeFile(path, whole.subarray(0, Math.floor(whole.length / 2)));
+
+		const cut = await collect(home, state);
+		assert.deepEqual(cut.texts, []);
+		assert.deepEqual(cut.skips, ["rollout_source_read_error"]);
+
+		await writeFile(path, whole);
+		const healed = await collect(home, cut.state);
+		assert.equal(healed.records.length, texts.length - collected);
+		assert.deepEqual(healed.skips, []);
+		assert.deepEqual((await collect(home, healed.state)).texts, []);
+	}
 });
 
 test("a readable copy in another folder is used when the first copy is damaged", async () => {

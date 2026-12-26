@@ -987,7 +987,7 @@ for (const {name, count, complete} of [
 
 /**
  * `post_likes` read to the end: no skip, and no counts either. The manifest gives
- * it a `state_stream`, and DataConnect ends a sync in which such a stream sends them.
+ * it a `state_stream`, and the server ends a sync in which such a stream sends them.
  */
 function assertNoOwnCounts(messages: readonly unknown[]): void {
  const own = (messages as Array<Record<string, unknown>>).filter(m => m.stream === "post_likes");
@@ -1046,7 +1046,9 @@ test("a run whose lists were read to the end reports no failed stream", async ()
 for (const completeLooking of [true, false, undefined]) {
  test(`ads stays upsert-only without genuine source evidence: diagnostic=${completeLooking}`, async () => {
   const {ctx, harness} = setup(["ads"]);
-  ctx.page.waitForFunction = (() => Promise.resolve(true)) as unknown as Page["waitForFunction"];
+  // The categories section stays out of reach, so the ads list is never proven.
+  ctx.page.waitForFunction = ((_fn: unknown, arg?: {linkText?: string}) => arg?.linkText?.startsWith("Categories")
+   ? Promise.reject(new Error("timeout")) : Promise.resolve(true)) as unknown as Page["waitForFunction"];
   ctx.page.evaluate = ((fn: unknown, arg?: unknown) => {
    if (isExpansionProbe(arg)) return Promise.resolve(NO_EXPANSION_CONTROL);
    if (arg && typeof arg === "object" && "emptyMessage" in arg) {

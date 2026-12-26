@@ -14,6 +14,10 @@ type Row = Record<string, unknown> & { id: string };
 interface Case {
 	/** Ids of the new records that this run is given. Default: all. */
 	by?: readonly string[];
+	/** Ids that this run could read only in part. */
+	incomplete?: readonly string[];
+	/** The host applies `only_if_absent` and `replaced_by`. Default: yes. */
+	conditionalRecords?: boolean;
 	next: readonly Row[];
 	old: readonly Row[];
 	resources?: string[];
@@ -29,7 +33,15 @@ const row = (id: string, more: Record<string, unknown> = {}): Row => ({
 });
 
 /** One run with the real runtime: the new records, then the replacement. */
-async function run({ by, next, old, resources, since }: Case) {
+async function run({
+	by,
+	conditionalRecords = true,
+	incomplete = [],
+	next,
+	old,
+	resources,
+	since,
+}: Case) {
 	const messages: EmittedMessage[] = [];
 	const scope = {
 		name: "things",
@@ -51,15 +63,23 @@ async function run({ by, next, old, resources, since }: Case) {
 		},
 		emittedAt: "2026-12-25T00:00:00Z",
 		validateRecord,
+		conditionalRecords,
 		isTombstone: (_stream, data) => data.replaced === true,
 		timeRangeFieldFor: () => ({ field: "at", format: "date-time" }),
 	});
 	const things = trackReplacements(
-		{ emitRecord: runtime.emit, isRecordSelected: runtime.isSelected },
+		{
+			emitRecord: runtime.emit,
+			isRecordSelected: runtime.isSelected,
+			conditionalRecords,
+		},
 		validateRecord,
 		"things",
 	);
-	for (const record of next) await things.emitRecord(record);
+	for (const record of next)
+		await things.emitRecord(record, {
+			incomplete: incomplete.includes(record.id),
+		});
 	const ids = by ?? next.map(({ id }) => String(id));
 	const replaced: boolean[] = [];
 	for (const { id, at } of old)
@@ -138,6 +158,11 @@ for (const [what, given, expected] of [
 		false,
 	],
 	[
+		"the new one is only a part",
+		{ old: [row("old")], next: [row("new")], incomplete: ["new"] },
+		false,
+	],
+	[
 		"the new one was never sent",
 		{ old: [row("old")], next: [], by: ["new"] },
 		false,
@@ -180,6 +205,25 @@ for (const [what, given, expected] of [
 	});
 }
 
+for (const conditionalRecords of [true, false]) {
+	test(`the old record stays when the host refuses the new one, and goes after the host stores it: the host ${conditionalRecords ? "checks" : "does not check"} what it stored`, async () => {
+		const before = new Map([["old", row("old")]]);
+		const given = { old: [row("old")], next: [row("new")] };
+		const refused = await run({ ...given, conditionalRecords });
+		// Without the check the pair stays saved, because nobody can tell.
+		assert.equal(refused.replaced, conditionalRecords);
+		const kept = hostStore(refused.messages, before, () => true);
+		assert.deepEqual([...kept.keys()], ["old"]);
+		const stored = hostStore(refused.messages, before);
+		assert.deepEqual(
+			[...stored.keys()],
+			conditionalRecords ? ["new"] : ["old", "new"],
+		);
+		const updated = await run(given);
+		assert.deepEqual([...hostStore(updated.messages, stored).keys()], ["new"]);
+	});
+}
+
 test("an id that this run stores again is never deleted", async () => {
 	const { messages, replaced } = await run({
 		old: [row("same")],
@@ -187,4 +231,116 @@ test("an id that this run stores again is never deleted", async () => {
 	});
 	assert.equal(replaced, true);
 	assert.deepEqual([...hostStore(messages).keys()], ["same", "new"]);
+});
+
+test("an id that this run stores again in part is never deleted", async () => {
+	const { messages } = await run({
+		old: [row("same")],
+		next: [row("same"), row("new")],
+		incomplete: ["same"],
+	});
+	assert.deepEqual([...hostStore(messages).keys()], ["same", "new"]);
+});
+
+for (const conditionalRecords of [true, false]) {
+	test(`the host is ${conditionalRecords ? "" : "not "}told which copy is a part and what replaces a record`, async () => {
+		const { messages } = await run({
+			conditionalRecords,
+			old: [row("old")],
+			next: [row("new"), row("part")],
+			by: ["new"],
+			incomplete: ["part"],
+		});
+		const told = messages.map((message) => {
+			const { key, only_if_absent, replaced_by } = message as unknown as Record<
+				string,
+				unknown
+			>;
+			return [key, only_if_absent, replaced_by];
+		});
+		assert.deepEqual(told, [
+			["new", undefined, undefined],
+			["part", conditionalRecords ? true : undefined, undefined],
+			...(conditionalRecords ? [["old", undefined, ["new"]]] : []),
+		]);
+		const whole = new Map([["part", row("part", { text: "whole" })]]);
+		assert.equal(
+			hostStore(messages, whole).get("part")?.text,
+			conditionalRecords ? "whole" : undefined,
+		);
+	});
+}
+
+/** The things "a" and, for a replacement, the old "b", on the real runtime. */
+function sender(conditionalRecords = true) {
+	const messages: EmittedMessage[] = [];
+	const validateRecord = (_stream: string, data: Record<string, unknown>) => ({
+		ok: true as const,
+		data,
+	});
+	const runtime = makeEmitRecord({
+		requested: new Map([["things", { name: "things" }]]),
+		emit: (message) => {
+			messages.push(message);
+			return Promise.resolve();
+		},
+		emittedAt: "2026-06-02T00:00:00Z",
+		validateRecord,
+		conditionalRecords,
+		isTombstone: (_stream, data) => data.replaced === true,
+		timeRangeFieldFor: () => null,
+	});
+	const things = trackReplacements(
+		{
+			emitRecord: runtime.emit,
+			isRecordSelected: runtime.isSelected,
+			conditionalRecords,
+		},
+		validateRecord,
+		"things",
+	);
+	return { messages, things };
+}
+
+for (const [what, missingFields, more, expected] of [
+	["absent and null", ["text", "file"], { text: null }, ["text", "file"]],
+	["a field that it has", ["text", "file"], { text: "t" }, undefined],
+	["empty text, which is a value", ["text"], { text: "" }, undefined],
+	["0, which is a value", ["count"], { count: 0 }, undefined],
+] as const) {
+	test(`a copy that names as missing: ${what}`, async () => {
+		const { messages, things } = sender();
+		await things.emitRecord(row("a", more), { missingFields });
+		const [sent] = messages as unknown as Record<string, unknown>[];
+		assert.equal(sent?.only_if_absent, true);
+		assert.deepEqual(sent?.missing_fields, expected);
+	});
+}
+
+test("a copy that lacks nothing, or a host without the capability, gets no extra field", async () => {
+	const able = sender();
+	await able.things.emitRecord(row("a"), { missingFields: [] });
+	const older = sender(false);
+	await older.things.emitRecord(row("a"), { missingFields: ["text"] });
+	for (const message of [...able.messages, ...older.messages]) {
+		assert.equal("only_if_absent" in message, false);
+		assert.equal("missing_fields" in message, false);
+	}
+});
+
+test("a copy with missing fields replaces only an old record that lacks them too", async () => {
+	const old = { ...row("b"), replaced: true };
+	const { messages, things } = sender();
+	await things.emitRecord(row("a"), { missingFields: ["text"] });
+	assert.equal(await things.replace(old, ["a"]), false);
+	assert.equal(messages.length, 1);
+	assert.equal(await things.replace(old, ["a"], true), true);
+	assert.equal(messages.length, 2);
+
+	const failed = sender();
+	await failed.things.emitRecord(row("a"), {
+		incomplete: true,
+		missingFields: ["text"],
+	});
+	assert.equal(await failed.things.replace(old, ["a"], true), false);
 });

@@ -542,3 +542,40 @@ test("only the messages are asked for and a chat cannot be read: no host calls t
 		await Promise.all(Object.entries(FAULTS).map(check(host)));
 	});
 });
+
+test("the server keeps an old row until every row that replaces it is stored", async () => {
+	for (const [by, left] of [
+		[["new"], ["new"]],
+		[["new", "refused"], ["new", "old"]],
+	] as const) {
+		const source = { rows: ["old"] };
+		const report = await run(
+			server,
+			source,
+			async (ctx) => {
+				await emitAll(ctx, source.rows);
+				if (source.rows.includes("new"))
+					await ctx.emitRecord(
+						STREAM,
+						{ id: "old", gone: true },
+						{ replacedBy: [...by] },
+					);
+				await ctx.emit({ type: "STATE", stream: STREAM, cursor: {} });
+			},
+			{
+				changes: {
+					2: () => {
+						source.rows = ["new"];
+					},
+				},
+				isTombstone: (_stream, data) => data.gone === true,
+				reportsDeletions: true,
+			},
+		);
+		assert.equal(report.syncs.at(-1)?.stored[STREAM], left.length);
+		assert.deepEqual(
+			checks(report),
+			left.length === 1 ? [] : ["deletion_ignored"],
+		);
+	}
+});

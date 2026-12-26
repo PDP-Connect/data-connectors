@@ -436,6 +436,7 @@
 					"empty_first_page_without_diagnostics": "The first page came back empty and we couldn't tell why",
 					"item_count_shortfall": "An order lists more items than we could save",
 					"empty_first_page_without_terminal_signal": "The first page came back empty with no sign it was really the end",
+					"empty_later_page_without_end_signal": "An orders page stayed empty with no sign it was the last one, so the next sync reads it again",
 					"list_page_navigation_failed": "We couldn't load an orders page, so we stopped before advancing",
 					"list_page_readiness_timeout": "The orders page took too long to load, so try again.",
 					"list_page_read_failed": "We couldn't read an orders page, so the next sync reads it again",
@@ -467,7 +468,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.94",
+				"version": "0.2.95",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1190,7 +1191,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.11",
+				"version": "0.4.13",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -4161,7 +4162,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.25",
+				"version": "0.1.27",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4437,7 +4438,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.42",
+				"version": "0.2.44",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -5057,7 +5058,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.47",
+				"version": "0.3.48",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6703,7 +6704,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.53",
+				"version": "0.3.55",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7804,7 +7805,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.40",
+				"version": "0.3.42",
 				"display_name": "Codex",
 				"brand": {
 					"icon": "icon.svg",
@@ -9907,7 +9908,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -10345,7 +10346,7 @@
 				},
 				"connector_key": "fitbit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/fitbit",
-				"version": "0.1.19",
+				"version": "0.1.20",
 				"display_name": "Fitbit",
 				"brand": {
 					"icon": "icon.svg",
@@ -10708,7 +10709,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.24",
+				"version": "0.1.25",
 				"display_name": "Garmin",
 				"brand": {
 					"icon": "icon.svg",
@@ -12475,7 +12476,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.43",
+				"version": "0.3.44",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -16494,7 +16495,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -17958,7 +17959,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "iMessage",
 				"brand": {
 					"icon": "icon.svg",
@@ -19396,7 +19397,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.61",
+				"version": "0.3.62",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -20026,7 +20027,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.61",
+				"version": "0.4.65",
 				"display_name": "Instagram",
 				"brand": {
 					"icon": "icon.svg",
@@ -20387,7 +20388,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.18",
+				"version": "0.1.20",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -20801,7 +20802,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Muse",
 				"brand": {
 					"icon": "icon.svg",
@@ -21419,7 +21420,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "Netflix",
 				"brand": {
 					"icon": "icon.svg",
@@ -22161,7 +22162,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.72",
+				"version": "0.1.74",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -22902,7 +22903,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.21",
+				"version": "0.1.23",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -24025,7 +24026,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.28",
+				"version": "0.4.29",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -26879,7 +26880,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -28086,7 +28087,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.79",
+				"version": "0.1.83",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -28591,7 +28592,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -29223,7 +29224,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.71",
+				"version": "0.1.72",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -31282,7 +31283,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.48",
+				"version": "0.2.49",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -32867,7 +32868,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.45",
+				"version": "0.1.46",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -33367,7 +33368,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.19",
+				"version": "0.1.20",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",

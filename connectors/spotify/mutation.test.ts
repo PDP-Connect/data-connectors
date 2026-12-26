@@ -1714,7 +1714,7 @@ for (const [name, failure] of [
 	});
 }
 
-test("something played between two pages of recently played asks for another try, not a new connector", async () => {
+test("something played between two pages of recently played repeats a row, which is taken once", async () => {
 	const failures: unknown[] = [];
 	const context = (index: number) => ({
 		uri: `spotify:album:album${index}`,
@@ -1735,13 +1735,82 @@ test("something played between two pages of recently played asks for another try
 			failures.push(options);
 		},
 	});
-	assert.equal(result.emittedRecords.some((r) => r.stream === "recently_played_contexts"), false);
-	assert.deepEqual(failures, [
-		{
-			recoveryHint: { action: "retry_by_runtime", retryable: true },
-			diagnostics: { original_reason: "spotify_recently_played_repeated_identity" },
+	assert.deepEqual(failures, []);
+	assert.deepEqual(
+		result.emittedRecords
+			.filter((r) => r.stream === "recently_played_contexts")
+			.map((r) => r.data.id),
+		before.map(({ uri }) => uri),
+	);
+	// The repeated row is not a missing one: nothing is reported, and the position is saved.
+	assert.equal(result.messages.some((m) => m.type === "SKIP_RESULT"), false);
+	assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === "recently_played_contexts"));
+});
+
+/** Recently played from these pages, by offset. A page past them ends the list. */
+async function recentFromPages(pages: ReadonlyArray<readonly number[]>) {
+	const offsets: number[] = [];
+	const failures: unknown[] = [];
+	const result = await collectWithInPageFetch(["recently_played_contexts"], profileAndTopFixture, undefined, {
+		recentlyPlayed: (url) => {
+			const offset = Number(new URL(url).searchParams.get("offset"));
+			offsets.push(offset);
+			const page = pages[offsets.length - 1];
+			if (!page) return new Response("", { status: 404 });
+			return new Response(
+				JSON.stringify({
+					playContexts: page.map((index) => ({
+						uri: `spotify:album:album${index}`,
+						lastPlayedTime: 1_720_000_000_000 - index,
+						lastPlayedTrackUri: null,
+					})),
+				}),
+				{ status: 200 },
+			);
 		},
-	]);
+		reportStreamFailure: async (_stream, _message, options) => {
+			failures.push(options);
+		},
+	});
+	return {
+		failures,
+		offsets,
+		skipped: result.messages.some((m) => m.type === "SKIP_RESULT"),
+		uris: result.emittedRecords
+			.filter((r) => r.stream === "recently_played_contexts")
+			.map((r) => r.data.id),
+	};
+}
+
+const upTo = (from: number, to: number): number[] =>
+	Array.from({ length: to - from }, (_, index) => from + index);
+const albums = (count: number): string[] =>
+	upTo(0, count).map((index) => `spotify:album:album${index}`);
+
+test("a row that comes twice on one page of recently played is taken once", async () => {
+	const read = await recentFromPages([[0, 1, 1, 2]]);
+	assert.deepEqual(read.uris, albums(3));
+	assert.deepEqual(read.failures, []);
+	assert.equal(read.skipped, false);
+});
+
+test("a full page of known recently played rows ends the reading as no progress", async () => {
+	// The same rows in another order, so the page itself is not the same.
+	const read = await recentFromPages([upTo(0, 50), upTo(0, 50).reverse(), upTo(50, 60)]);
+	assert.deepEqual(read.offsets, [0, 50]);
+	assert.deepEqual(read.uris, []);
+	assert.deepEqual(
+		read.failures.map((options) => (options as { diagnostics?: { original_reason?: string } }).diagnostics?.original_reason),
+		["spotify_recently_played_pagination_no_progress"],
+	);
+});
+
+test("a short last page of known recently played rows is the end of the list", async () => {
+	// 50 rows, and something played meanwhile: the last row comes again, alone.
+	const read = await recentFromPages([upTo(0, 50), [49]]);
+	assert.deepEqual(read.offsets, [0, 50]);
+	assert.deepEqual(read.uris, albums(50));
+	assert.deepEqual(read.failures, []);
 });
 
 test("a player missing only userTopContent is loaded once more before the ranked lists are given up", async () => {

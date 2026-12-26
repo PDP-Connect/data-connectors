@@ -38,6 +38,7 @@ function sync(
 		env: { ICAL_IMPORT_DIR: dir, ICAL_SUBSCRIPTION_URL: subscription },
 		start: {
 			type: "START",
+			protocol_capabilities: ["CONDITIONAL_RECORDS"],
 			scope: {
 				streams: [{ name: "events", ...(time_range && { time_range }) }],
 			},

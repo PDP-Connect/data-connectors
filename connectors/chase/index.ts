@@ -1517,6 +1517,8 @@ export interface EmitDeps {
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
 	emittedAt: string;
+	/** Asked before a delete is sent. Absent: the host takes deletes. */
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	maxSeenByAccount: Record<string, TransactionCursor>;
 	progress: ProgressFn;
 	requested: RequestedScopes;
@@ -2116,14 +2118,21 @@ export type StatementDetailOutcome =
  * the zero-outcome steady-state case (considered: 0, covered: 0, empty key
  * sets) — so a run that legitimately enumerated its denominator to zero
  * stays measured instead of silently unreported.
+ *
+ * Two rows with the same account, date and title have one id. The record of
+ * the last one is the one that stays, so its outcome counts; the server ends a
+ * sync that names a key twice.
  */
 export async function emitStatementDetailCoverage(
 	deps: EmitDeps,
-	outcomes: readonly StatementDetailOutcome[],
+	rowOutcomes: readonly StatementDetailOutcome[],
 ): Promise<void> {
 	if (!deps.wantsStatements) {
 		return;
 	}
+	const outcomes = [
+		...new Map(rowOutcomes.map((outcome) => [outcome.id, outcome])).values(),
+	];
 	const requiredKeys = outcomes.map((outcome) => outcome.id);
 	const hydratedKeys = outcomes
 		.filter((outcome) => outcome.kind === "hydrated")
@@ -3030,11 +3039,14 @@ export async function runCurrentActivity(
 			// The runtime would withhold this delete. A later sync makes it.
 			continue;
 		}
-		await deps.emitRecord("current_activity", {
-			id,
-			activity_date: day,
-			deleted: true,
-		});
+		const deletion = { id, activity_date: day, deleted: true };
+		// Update from 0.2.38: the phone takes no deletes and says so here. Sent
+		// anyway, it is refused as a broken record, and then no sync keeps its
+		// position while such a charge is listed. The copy and its id stay.
+		if (deps.isRecordSelected?.("current_activity", deletion) === false) {
+			continue;
+		}
+		await deps.emitRecord("current_activity", deletion);
 		deletedIds.push(id);
 	}
 	if (rows.length === 0) {
@@ -3416,6 +3428,7 @@ if (isMainModule(import.meta.url)) {
 				emit,
 				emitRecord,
 				emittedAt,
+				isRecordSelected: ctx.isRecordSelected,
 				maxSeenByAccount,
 				progress,
 				requested,

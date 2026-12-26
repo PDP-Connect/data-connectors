@@ -503,7 +503,7 @@ for (const [names, stateStream] of [
 		);
 		const coverage = coverageOf(messages);
 		assert.ok(coverage);
-		// DataConnect ends the whole sync for a stream that it did not ask for.
+		// The server ends the whole sync for a stream that it did not ask for.
 		assert.equal(coverage.state_stream, stateStream);
 		assert.deepEqual([coverage.considered, coverage.covered], [0, 0]);
 	});

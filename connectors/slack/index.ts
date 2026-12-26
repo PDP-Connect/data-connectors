@@ -3037,9 +3037,10 @@ async function declareMergedMessageCoverage(
 			covered: result.covered,
 		}),
 	);
-	// The number of children in an unread archive is unknown, not zero.
-	// Do not present a complete child denominator for a partial parent read.
-	if (archiveReadIncomplete) return;
+	// How many children an unread archive holds is unknown: at least one, so the
+	// count stays short. Without any count the host would take no new place for the
+	// messages, and every sync would read all of them again.
+	const unread = archiveReadIncomplete ? 1 : 0;
 	if (deps.requested.has("reactions")) {
 		await deps.emit(
 			buildDetailCoverageMessage({
@@ -3047,7 +3048,7 @@ async function declareMergedMessageCoverage(
 				stateStream: "messages",
 				requiredKeys: [],
 				hydratedKeys: [],
-				considered: result.reactionCoverage.considered,
+				considered: result.reactionCoverage.considered + unread,
 				covered: result.reactionCoverage.covered,
 			}),
 		);
@@ -3059,7 +3060,7 @@ async function declareMergedMessageCoverage(
 				stateStream: "messages",
 				requiredKeys: [],
 				hydratedKeys: [],
-				considered: result.messageAttachmentCoverage.considered,
+				considered: result.messageAttachmentCoverage.considered + unread,
 				covered: result.messageAttachmentCoverage.covered,
 			}),
 		);
