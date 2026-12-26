@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type EmittedRecord,
@@ -12,9 +13,52 @@ import {
 	type BudgetCtx,
 	collectMonthCategories,
 	monthCategoryRecord,
+	monthRecord,
 	rewindOneMonth,
 } from "./index.ts";
 import { transactionsSchema, validateRecord } from "./schemas.ts";
+
+test("months retain the currency of their own budget without inventing a default", () => {
+	const id = "00000000-0000-4000-8000-000000000000";
+	const month = {
+		month: "2026-02-01",
+		income: 1000,
+		budgeted: 800,
+		activity: 200,
+		to_be_budgeted: 200,
+		deleted: false,
+	};
+	for (const currency of ["CAD", "USD", undefined]) {
+		const row = monthRecord(month, id, currency);
+		assert.equal(row.currency_iso_code, currency);
+		assert.equal(validateRecord("months", row).ok, true);
+	}
+});
+
+test("each declared currency reference resolves to a property in its own stream", () => {
+	const manifest = JSON.parse(
+		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+	) as {
+		streams: {
+			name: string;
+			schema: {
+				properties: Record<string, { x_pdpp_currency_field?: string }>;
+			};
+		}[];
+	};
+	for (const stream of manifest.streams) {
+		const fields = stream.schema.properties;
+		for (const [field, property] of Object.entries(fields)) {
+			if (property.x_pdpp_currency_field)
+				assert.ok(
+					fields[property.x_pdpp_currency_field],
+					`${stream.name}.${field}`,
+				);
+		}
+		if (stream.name === "category_groups")
+			assert.equal(fields.currency_iso_code, undefined);
+	}
+});
 
 test("YNAB transactions accept only real Gregorian dates", () => {
 	const date = transactionsSchema.shape.date;

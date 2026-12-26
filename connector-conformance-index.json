@@ -941,11 +941,6 @@
 					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
 					"name": "evidence",
 					"verdict": "UNKNOWN"
-				},
-				{
-					"detail": "profile, friends, transactions listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
-					"name": "coverage",
-					"verdict": "UNKNOWN"
 				}
 			],
 			"id": "venmo",
@@ -995,7 +990,7 @@
 			"dir": "wholefoods",
 			"gaps": [
 				{
-					"detail": "4 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"detail": "orders, order_items listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
 					"name": "coverage",
 					"verdict": "UNKNOWN"
 				}

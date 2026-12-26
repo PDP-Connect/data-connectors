@@ -71,12 +71,8 @@ const currencyStringSchema = z
 	.regex(CURRENCY_STRING_RE, "not a money amount with two decimals")
 	.nullable();
 
-const centsSchema = z
-	.number()
-	.int()
-	.min(0)
-	.max(10_000_000) // $100,000 max — sane upper bound for consumer orders
-	.nullable();
+// No upper bound: what is a large amount depends on the currency.
+const centsSchema = z.number().int().min(0).nullable();
 
 const asinSchema = z
 	.string()

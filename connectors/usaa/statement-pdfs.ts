@@ -13,7 +13,8 @@
  * Phase B: run each PDF through pdf-parse, split the transaction table by
  * known USAA statement templates, and emit transactions with
  *   source: "pdf_statement_<YYYY-MM>"
- * and an id hash compatible with the CSV path so rows de-dupe cleanly.
+ * The same transaction has another id in the CSV export, because USAA words it
+ * differently there. `emitPdfStatementTransactions` pairs the two.
  *
  * Selector strategy (live capture deferred — see design-notes/usaa-historical-
  * coverage-gap.md). The /my/documents UI on 2026-04-19 showed a table of rows
@@ -58,6 +59,7 @@ import {
 	yearMonthFromDate,
 } from "./parsers.ts";
 import {
+	extractPeriodBalances,
 	reconcileStatementPeriod,
 	type StatementReconciliation,
 } from "./statement-reconciliation.ts";
@@ -70,6 +72,7 @@ import type {
 	ParseMeta,
 	StatementClosing,
 	StatementDownloadDiagnostic,
+	StatementKind,
 	StatementResponseDiagnostic,
 	StatementRow,
 	StatementTxnRecord,
@@ -813,9 +816,9 @@ export function fileUrlForPath(p: string): string {
  *   - Columns: Trans Date | Post Date | Description | Amount
  *   - Section "Transactions" per card-holder
  *
- * We try each parser in order. If none match we emit a structural SKIP_RESULT
- * with the parser era and statement year; raw statement text never enters the
- * durable diagnostic payload.
+ * The type of the account selects the parser. If it reads nothing we emit a
+ * structural SKIP_RESULT with the parser era and statement year; raw statement
+ * text never enters the durable diagnostic payload.
  */
 
 // Statement text extraction reuses the shared `pdf-parse` path so the USAA
@@ -844,21 +847,31 @@ function resolveClosing(text: string, period: string | null): StatementClosing {
 	return { closingYear: new Date().getFullYear(), closingMonth: 12 };
 }
 
-/** Try each era parser; keep the one that produced the most transactions. */
+/** Parse with the parser for the kind of account. A statement of an account
+ *  that is no longer on the dashboard has no known type: only a bank statement
+ *  prints a beginning and an ending balance, and without them the parser that
+ *  produced the most transactions wins. */
 function runEraParsers(
 	text: string,
 	closing: StatementClosing,
+	kind: StatementKind | null,
 ): { chosen: string | null; best: ParsedStatementTxn[] } {
 	const attempts: Array<{
 		era: string;
 		fn: (t: string, c: { closing: StatementClosing }) => ParsedStatementTxn[];
 	}> = [
-		{ era: "modern_checking", fn: parseModernCheckingEra },
+		// First, so that it wins a tie: the checking parser also matches a card
+		// row, and takes its second date for the start of the description.
 		{ era: "credit_card", fn: parseCreditCardEra },
+		{ era: "modern_checking", fn: parseModernCheckingEra },
 	];
+	const era = kind ?? (extractPeriodBalances(text) ? "modern_checking" : null);
 	let chosen: string | null = null;
 	let best: ParsedStatementTxn[] = [];
 	for (const a of attempts) {
+		if (era && a.era !== era) {
+			continue;
+		}
 		const txns = a.fn(text, { closing });
 		if (txns.length > best.length) {
 			best = txns;
@@ -868,7 +881,29 @@ function runEraParsers(
 	return { chosen, best };
 }
 
-/** Shape parsed transactions into emitted records, hashing ids compatibly with CSV path. */
+/** What an earlier version, which let the parser with the most rows win, can
+ *  have stored for the rows of `best`: a card row with the opposite sign, or
+ *  what the other parser reads, which on a card can be the total line. */
+function supersededRows(
+	text: string,
+	closing: StatementClosing,
+	best: readonly ParsedStatementTxn[],
+): ParsedStatementTxn[] {
+	const read = new Set(best.map((t) => `${t.iso}|${Math.abs(t.amount)}`));
+	const cardRows = parseCreditCardEra(text, { closing });
+	return [
+		...cardRows,
+		...cardRows.map((t) => ({
+			...t,
+			amount: -t.amount,
+			tupleKey: `${t.iso}|${-t.amount}|${t.description}`,
+		})),
+	]
+		.filter((t) => read.has(`${t.iso}|${Math.abs(t.amount)}`))
+		.concat(parseModernCheckingEra(text, { closing }));
+}
+
+/** Shape parsed transactions into emitted records. */
 function buildStatementRecords(
 	best: ParsedStatementTxn[],
 	{
@@ -879,9 +914,6 @@ function buildStatementRecords(
 ): StatementTxnRecord[] {
 	const provenance = `pdf_statement_${period || "unknown"}`;
 	return best.map((t) => ({
-		// Hash input is intentionally identical in shape to the CSV path so
-		// the same logical transaction from both sources collapses to the same
-		// id on ingest. See rowsToTransactions in parsers.ts.
 		id: hashId(`${accountId}|${t.tupleKey}|#${t.ord}`),
 		account_id: accountId,
 		account_name: accountName,
@@ -911,19 +943,28 @@ export async function parsePdfStatement({
 	accountId,
 	accountName,
 	period,
+	kind = null,
+	formerAccountId = null,
 }: {
 	buffer: Buffer;
 	accountId: string;
 	accountName: string | null;
 	period: string | null;
+	/** The kind of account, or null when the dashboard does not show it. */
+	kind?: StatementKind | null;
+	/** Another account id these rows can be stored under. */
+	formerAccountId?: string | null;
 }): Promise<{
 	txns: StatementTxnRecord[];
 	parseMeta: ParseMeta;
 	reconciliation: StatementReconciliation;
+	/** Other records an earlier version can have made from the same rows. They
+	 *  can include a record of `txns`. */
+	superseded: StatementTxnRecord[];
 }> {
 	const text = await extractPdfText(buffer);
 	const closing = resolveClosing(text, period);
-	const { chosen, best } = runEraParsers(text, closing);
+	const { chosen, best } = runEraParsers(text, closing, kind);
 
 	// The completeness anchor. Computed here because this is the only place
 	// that holds BOTH the statement text (USAA's printed period totals) and
@@ -941,15 +982,23 @@ export async function parsePdfStatement({
 				year: closing.closingYear,
 			},
 			reconciliation,
+			superseded: [],
 		};
 	}
 
-	const records = buildStatementRecords(best, {
-		accountId,
-		accountName,
-		period,
-	});
+	const owner = { accountId, accountName, period };
+	const records = buildStatementRecords(best, owner);
+	const otherRows = supersededRows(text, closing, best);
 	return {
+		superseded: [
+			...buildStatementRecords(otherRows, owner),
+			...(formerAccountId
+				? buildStatementRecords([...best, ...otherRows], {
+						...owner,
+						accountId: formerAccountId,
+					})
+				: []),
+		],
 		txns: records,
 		parseMeta: {
 			era: chosen ?? "unknown",

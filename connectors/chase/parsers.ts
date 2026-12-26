@@ -40,9 +40,9 @@ const QFX_CURRENCY_SYMBOL_RE = /^[A-Z]{3}$/;
 // serialization boundary.
 const DASHBOARD_ACCOUNT_ID_RE = /^accounts-name-link-button-(\d+)(?:-label)?$/;
 const CARD_RE =
-	/(Sapphire|Freedom|Ink|Amazon|Southwest|United|Hyatt|Disney|Marriott|IHG|Prime|Platinum|Slate)/i;
-const CHECKING_RE = /(Checking|Total Checking|Premier Checking)/i;
-const SAVINGS_RE = /(Savings|Premier Savings)/i;
+	/Sapphire|Freedom|Ink|Amazon|Southwest|United|Hyatt|Disney|Marriott|IHG|Prime|Platinum|Slate|Aeroplan|British Airways|DoorDash|Instacart|\bcard\b|\bvisa\b/i;
+const CHECKING_RE = /Checking|\bCHK\b|\bCKG\b/i;
+const SAVINGS_RE = /Savings|\bSAV\b/i;
 const WS_RE = /\s+/g;
 const LAST4_RE = /\.\.\.(\d{3,4})/;
 
@@ -342,14 +342,16 @@ export function ofxDateToFullIso(raw: OfxValue): string | null {
 // ─── Dashboard DOM parsing (accounts list) ────────────────────────────────
 
 function classifyAccountType(displayName: string): ChaseAccountType {
-	if (CARD_RE.test(displayName)) {
-		return "credit_card";
-	}
+	// "Sapphire Checking" is a checking account: the card brands also name bank
+	// accounts, but no card is called checking or savings.
 	if (CHECKING_RE.test(displayName)) {
 		return "checking";
 	}
 	if (SAVINGS_RE.test(displayName)) {
 		return "savings";
+	}
+	if (CARD_RE.test(displayName)) {
+		return "credit_card";
 	}
 	return "unknown";
 }
@@ -411,17 +413,29 @@ export function parseDashboardAccountsDom(
 	}) as ChaseAccount[] & { readonly unreadable: number };
 }
 
-function parseVisibleAmount(text: string): number | null {
+type ActivityAmount = Pick<
+	CurrentActivityRow,
+	"amount_cents" | "shown_amount_cents"
+>;
+
+function parseVisibleAmount(
+	text: string,
+	accountType: ChaseAccountType,
+): ActivityAmount | null {
 	const match = AMOUNT_RE.exec(text.replace(/\u2212/g, "-"));
 	if (!match?.[0]) {
 		return null;
 	}
-	return amountTokenCents(match[0], text);
+	return activityAmount(match[0], text, accountType);
 }
 
-function amountTokenCents(raw: string, text: string): number | null {
-	const leading = raw.trimStart()[0];
-	const sign =
+function activityAmount(
+	raw: string,
+	text: string,
+	accountType: ChaseAccountType,
+): ActivityAmount | null {
+	const leading = raw.trimStart()[0] ?? "";
+	const shownSign =
 		leading === "-" ||
 		leading === "(" ||
 		(leading !== "+" &&
@@ -433,7 +447,18 @@ function amountTokenCents(raw: string, text: string): number | null {
 			: 1;
 	const normalized = raw.replace(/[$,\s+()-]/g, "");
 	const n = Number(normalized);
-	return Number.isFinite(n) ? Math.round(n * CENTS_MULTIPLIER) * sign : null;
+	if (!Number.isFinite(n)) {
+		return null;
+	}
+	const cents = Math.round(n * CENTS_MULTIPLIER);
+	// A card's activity lists what the owner owes: a purchase has no sign and a
+	// payment or refund has a minus, the reverse of a bank account.
+	const cardSign = leading && "-(+".includes(leading) ? 1 : -1;
+	return {
+		amount_cents:
+			cents * (accountType === "credit_card" ? cardSign : shownSign),
+		shown_amount_cents: cents * shownSign,
+	};
 }
 
 /**
@@ -556,7 +581,8 @@ function normalizeDescription(text: string): string {
 function parseMdsActivityDataValues(
 	raw: string,
 	referenceDateIso: string,
-): Omit<CurrentActivityRow, "ui_transaction_id"> | null {
+	accountType: ChaseAccountType,
+): Omit<CurrentActivityRow, "occurrence" | "ui_transaction_id"> | null {
 	const normalizedRaw = raw.replace(/\u2212/g, "-");
 	// A pending Date column can contain "Pending (N)", which is not money.
 	const firstComma = normalizedRaw.indexOf(",");
@@ -639,14 +665,14 @@ function parseMdsActivityDataValues(
 	const description = normalizeDescription(
 		parts.slice(descriptionStart, amountIndex).join(", "),
 	);
-	const amountCents = amountTokenCents(amount, description);
-	if (amountCents === null || !description || description.length > 240) {
+	const amounts = activityAmount(amount, description, accountType);
+	if (!amounts || !description || description.length > 240) {
 		return null;
 	}
 
 	return {
 		activity_date: activityDate,
-		amount_cents: amountCents,
+		...amounts,
 		description,
 		memo: null,
 		posted_date: status === "posted" ? activityDate : null,
@@ -662,7 +688,7 @@ function isParseableCurrentActivityText(
 		text &&
 			DIGIT_RE.test(text) &&
 			parseVisibleDate(text, referenceDateIso) &&
-			parseVisibleAmount(text) !== null,
+			AMOUNT_RE.test(text.replace(/\u2212/g, "-")),
 	);
 }
 
@@ -685,54 +711,69 @@ function hasParseableCurrentActivityDescendant(
 	return false;
 }
 
+/** What identifies a row that has no Chase id, as Chase shows it. */
+function currentActivityContent(row: CurrentActivityRow): string {
+	return [
+		row.status,
+		row.activity_date,
+		row.posted_date ?? "",
+		row.shown_amount_cents,
+		row.description.toLowerCase(),
+		// Only a repeat adds its number, so a lone row's id does not depend on it.
+		...(row.occurrence > 0 ? [row.occurrence] : []),
+	].join("|");
+}
+
 export function currentActivityId(
 	accountId: string,
 	row: CurrentActivityRow,
 ): string {
-	if (row.ui_transaction_id) {
-		return `${accountId}|${row.ui_transaction_id}`;
-	}
-	return `${accountId}|fallback:${shortHash(
-		[
-			row.status,
-			row.activity_date,
-			row.posted_date ?? "",
-			row.amount_cents,
-			row.description.toLowerCase(),
-		].join("|"),
-	)}`;
+	return row.ui_transaction_id
+		? `${accountId}|${row.ui_transaction_id}`
+		: `${accountId}|fallback:${shortHash(currentActivityContent(row))}`;
 }
 
-function currentActivityDedupeKey(row: CurrentActivityRow): string {
-	return [
-		row.ui_transaction_id ?? "",
-		row.status,
-		row.activity_date,
-		row.amount_cents,
-		row.description,
-	].join("|");
-}
-
-function addCurrentActivityRow(
-	rows: CurrentActivityRow[],
-	seen: Set<string>,
-	row: CurrentActivityRow,
-): void {
-	const dedupeKey = currentActivityDedupeKey(row);
-	if (seen.has(dedupeKey)) {
-		return;
-	}
-	seen.add(dedupeKey);
-	rows.push(row);
+/**
+ * Collects rows once each. Two identical rows in one list are two charges, so
+ * the second gets its own `occurrence`. The same row in another list is Chase
+ * showing the list twice: it has the same occurrence and is dropped.
+ */
+function currentActivityCollector(): {
+	add: (el: Element, row: Omit<CurrentActivityRow, "occurrence">) => void;
+	rows: CurrentActivityRow[];
+} {
+	const rows: CurrentActivityRow[] = [];
+	const seen = new Set<string>();
+	const countsByList = new Map<Element | null, Map<string, number>>();
+	return {
+		rows,
+		add(el, parsed): void {
+			const row: CurrentActivityRow = { ...parsed, occurrence: 0 };
+			const content = currentActivityContent(row);
+			if (!row.ui_transaction_id) {
+				const counts = countsByList.get(el.parentElement) ?? new Map();
+				countsByList.set(el.parentElement, counts);
+				row.occurrence = counts.get(content) ?? 0;
+				counts.set(content, row.occurrence + 1);
+			}
+			const key = `${row.ui_transaction_id ?? ""}|${currentActivityContent(row)}`;
+			if (!seen.has(key)) {
+				seen.add(key);
+				rows.push(row);
+			}
+		},
+	};
 }
 
 function parseMdsCurrentActivityRow(
 	el: Element,
 	referenceDateIso: string,
-): CurrentActivityRow | null {
+	accountType: ChaseAccountType,
+): Omit<CurrentActivityRow, "occurrence"> | null {
 	const parsed = parseMdsActivityDataValues(
 		el.getAttribute("data-values") ?? "",
 		referenceDateIso,
+		accountType,
 	);
 	if (!parsed) {
 		return null;
@@ -746,7 +787,8 @@ function parseMdsCurrentActivityRow(
 function parseGenericCurrentActivityRow(
 	el: Element,
 	referenceDateIso: string,
-): CurrentActivityRow | null {
+	accountType: ChaseAccountType,
+): Omit<CurrentActivityRow, "occurrence"> | null {
 	const text = normWhitespace(textOf(el));
 	if (!isParseableCurrentActivityText(text, referenceDateIso)) {
 		return null;
@@ -756,8 +798,8 @@ function parseGenericCurrentActivityRow(
 	}
 
 	const activityDate = parseVisibleDate(text, referenceDateIso);
-	const amountCents = parseVisibleAmount(text);
-	if (!(activityDate && amountCents !== null)) {
+	const amounts = parseVisibleAmount(text, accountType);
+	if (!(activityDate && amounts)) {
 		return null;
 	}
 
@@ -769,7 +811,7 @@ function parseGenericCurrentActivityRow(
 	const status = inferActivityStatus(text);
 	return {
 		activity_date: activityDate,
-		amount_cents: amountCents,
+		...amounts,
 		description,
 		memo: null,
 		posted_date: status === "posted" ? activityDate : null,
@@ -786,24 +828,29 @@ function parseGenericCurrentActivityRow(
 export function parseCurrentActivityDom(
 	html: string,
 	referenceDateIso: string,
+	accountType: ChaseAccountType = "unknown",
 ): CurrentActivityRow[] {
-	return parseCurrentActivityDomWithCoverage(html, referenceDateIso).rows;
+	return parseCurrentActivityDomWithCoverage(
+		html,
+		referenceDateIso,
+		accountType,
+	).rows;
 }
 
 export function parseCurrentActivityDomWithCoverage(
 	html: string,
 	referenceDateIso: string,
+	accountType: ChaseAccountType = "unknown",
 ): { rows: CurrentActivityRow[]; unreadableRows: number } {
 	const { document } = parseHTML(html);
-	const rows: CurrentActivityRow[] = [];
+	const { add, rows } = currentActivityCollector();
 	let unreadableRows = 0;
-	const seen = new Set<string>();
 	for (const el of document.querySelectorAll<HTMLElement>(
 		CURRENT_ACTIVITY_MDS_ROW_SELECTOR,
 	)) {
-		const row = parseMdsCurrentActivityRow(el, referenceDateIso);
+		const row = parseMdsCurrentActivityRow(el, referenceDateIso, accountType);
 		if (row) {
-			addCurrentActivityRow(rows, seen, row);
+			add(el, row);
 		} else {
 			const raw = el.getAttribute("data-values") ?? "";
 			const [date = "", next = "", ...rest] = raw.split(",");
@@ -821,15 +868,20 @@ export function parseCurrentActivityDomWithCoverage(
 	for (const el of document.querySelectorAll<HTMLElement>(
 		CURRENT_ACTIVITY_SELECTOR,
 	)) {
-		if (el.matches(CURRENT_ACTIVITY_MDS_ROW_SELECTOR)) {
+		// A part of a row that was read above is not another row.
+		if (el.closest(CURRENT_ACTIVITY_MDS_ROW_SELECTOR)) {
 			continue;
 		}
 		// Chase activity tables often put broad "activity" ids/testids on
 		// containers. Only parse leaf candidates so a wrapper around multiple
 		// rows cannot synthesize duplicate aggregate rows.
-		const row = parseGenericCurrentActivityRow(el, referenceDateIso);
+		const row = parseGenericCurrentActivityRow(
+			el,
+			referenceDateIso,
+			accountType,
+		);
 		if (row) {
-			addCurrentActivityRow(rows, seen, row);
+			add(el, row);
 		} else if (
 			el.matches("tr") &&
 			!el.querySelector(CURRENT_ACTIVITY_SELECTOR)
@@ -1152,31 +1204,17 @@ export interface StreamScopeLike {
 }
 
 /**
- * How stale a cursor may be before "Since last statement" stops being a safe
- * incremental choice.
- *
- * Chase's "Since last statement" option covers the current statement cycle
- * only — roughly 30 days. If a cursor is older than that, the option's window
- * no longer reaches back to where collection left off, and every scheduled
- * run silently skips the gap between them: the run succeeds, downloads a
- * QFX, and never sees the missing period. Nothing in the run reports a
- * problem, because from the connector's point of view it asked for
- * everything new and got it.
- *
- * 25 days is deliberately shorter than the ~30-day cycle so a cursor that is
- * merely at the edge of the window still falls back to a bounded
- * `date_range` export rather than gambling on the cycle boundary. Being
- * early costs one wider export; being late costs a silent hole.
+ * How far before the saved position an export starts. A transaction can be
+ * listed weeks after the date it posted on, so later ones may have been seen
+ * first. Ids are stable, so reading a day again stores nothing twice.
  */
-const SINCE_LAST_STATEMENT_MAX_CURSOR_AGE_DAYS = 25;
+const TRANSACTION_OVERLAP_DAYS = 45;
 
 const MS_PER_DAY = 86_400_000;
 
 /**
  * Whole days between two YYYY-MM-DD dates, or null when either is not a
- * usable date. Returning null (rather than 0 or Infinity) keeps an
- * unparseable cursor from being read as "fresh" — the caller treats null as
- * "cannot prove freshness" and takes the safe path.
+ * usable date. The caller treats null as "no usable position".
  */
 export function cursorAgeInDays(
 	maxSeenDate: string,
@@ -1190,19 +1228,6 @@ export function cursorAgeInDays(
 	return Math.floor((now - seen) / MS_PER_DAY);
 }
 
-/**
- * Pick the QFX download "activity" option for a given account based on
- * (1) an explicit scope time_range, (2) an existing cursor's
- * max_seen_date — but only while that cursor is still fresh enough for
- * "Since last statement" to actually reach it — or (3) "all" as the
- * bootstrap default.
- *
- * The staleness check is the load-bearing part. Without it, the mere
- * EXISTENCE of a cursor pinned every future run to "Since last statement",
- * so once a gap opened no scheduled run could ever reach back across it.
- * A stale cursor now produces a bounded `date_range` export that starts
- * where collection actually left off.
- */
 export function hasInvalidActivityTimeRange(
 	range: StreamScopeLike["time_range"],
 ): boolean {
@@ -1215,6 +1240,27 @@ export function hasInvalidActivityTimeRange(
 	);
 }
 
+/**
+ * The day it is in Hawaii, the last US state to begin one. UTC is a day ahead
+ * of the US every evening, and an export can't end on a day that has not begun.
+ */
+function dayBegunInEveryState(runTime: string): string {
+	return new Intl.DateTimeFormat("en-CA", {
+		timeZone: "Pacific/Honolulu",
+	}).format(new Date(runTime));
+}
+
+/**
+ * Pick the QFX download "activity" option for an account:
+ *   1. an explicit scope time_range, as a date range;
+ *   2. a saved position with no gaps before it, as a date range that starts
+ *      some weeks earlier;
+ *   3. otherwise "all".
+ *
+ * "Since last statement" is never used. It starts at the last statement, not
+ * at the saved position, so when a statement closed after the last run it
+ * leaves out the days between the two, and the position then moves past them.
+ */
 export function chooseActivity(
 	requested: Map<string, StreamScopeLike>,
 	state: TransactionsStateShape,
@@ -1222,49 +1268,42 @@ export function chooseActivity(
 	accountId: string,
 	runDate: string,
 ): ActivityChoice {
+	const today = dayBegunInEveryState(runDate);
 	const streamScope = requested.get(stream);
 	const timeRange = streamScope?.time_range;
 	if (
 		(timeRange?.since || timeRange?.until) &&
 		!hasInvalidActivityTimeRange(timeRange)
 	) {
+		const dayUpToNow = (time: string): string => {
+			const day = new Date(Date.parse(time)).toISOString().slice(0, 10);
+			return day < today ? day : today;
+		};
 		return {
 			activity: "date_range",
 			dateRange: {
-				from: timeRange.since
-					? new Date(Date.parse(timeRange.since)).toISOString().slice(0, 10)
-					: undefined,
-				to: timeRange.until
-					? new Date(Date.parse(timeRange.until)).toISOString().slice(0, 10)
-					: runDate.slice(0, 10),
+				from: timeRange.since ? dayUpToNow(timeRange.since) : undefined,
+				to: timeRange.until ? dayUpToNow(timeRange.until) : today,
 			},
 		};
 	}
 	const cursor = state.per_account?.[accountId];
-	if (cursor?.max_seen_date) {
-		const age = cursorAgeInDays(cursor.max_seen_date, runDate);
-		if (
-			age !== null &&
-			age >= 0 &&
-			age <= SINCE_LAST_STATEMENT_MAX_CURSOR_AGE_DAYS
-		) {
-			return { activity: "since_last_statement" };
-		}
-		// The cursor is stale (or unparseable, or in the future — a clock skew
-		// that makes freshness unprovable). "Since last statement" would not
-		// reach back to it, so export a bounded date range that starts AT the
-		// cursor instead. Starting at the cursor rather than after it keeps a
-		// one-day overlap, which is harmless: transaction ids are stable, so a
-		// re-seen transaction is suppressed rather than duplicated.
-		return {
-			activity: "date_range",
-			dateRange: {
-				from: cursor.max_seen_date.slice(0, 10),
-				to: runDate.slice(0, 10),
-			},
-		};
+	const age = cursor?.max_seen_date
+		? cursorAgeInDays(cursor.max_seen_date, today)
+		: null;
+	if (age === null || !cursor?.no_gaps) {
+		return { activity: "all" };
 	}
-	return { activity: "all" };
+	const daysBack = Math.max(age, 0) + TRANSACTION_OVERLAP_DAYS;
+	return {
+		activity: "date_range",
+		dateRange: {
+			from: new Date(Date.parse(today) - daysBack * MS_PER_DAY)
+				.toISOString()
+				.slice(0, 10),
+			to: today,
+		},
+	};
 }
 
 /**
