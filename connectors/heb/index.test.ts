@@ -41,6 +41,7 @@ import {
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	buildOrdersStateCursor,
+	openOrdersFingerprintCursor,
 	classifyEmptyListPage,
 	classifyHebDetailFailure,
 	collectNutrition,
@@ -51,6 +52,7 @@ import {
 	emitOrdersCoverage,
 	fetchOrderDetail,
 	findPriorOrdersEvidence,
+	hasOnlyReportedOrderGaps,
 	HEB_HYDRATION_WAIT_MAX_MS,
 	HEB_HYDRATION_WAIT_MIN_MS,
 	HEB_ORDER_RETENTION_FLOOR_DAYS,
@@ -432,6 +434,14 @@ function assertWithheldWithoutState(
 		"the incomplete signal covers exactly the requested streams",
 	);
 }
+
+test("orders cursor does not remember records omitted by selection", () => {
+	const record = { id: "fixture-order", fetched_at: "2026-01-01" };
+	const limited = openOrdersFingerprintCursor({}, () => false);
+	assert.equal(limited.shouldEmit(record), true);
+	const whole = openOrdersFingerprintCursor({ fingerprints: limited.toState() }, () => true);
+	assert.equal(whole.shouldEmit(record), true);
+});
 
 test("collect: identical synthetic provider bodies map to identical RECORD data across collection clocks", async () => {
 	// Each stream set launches its own browser and shares no state, so the sets run concurrently.
@@ -1093,6 +1103,39 @@ test("processListOrder: a malformed order date is considered but not covered in 
 		"no accounting decision was made for its orders record",
 	);
 	assert.deepEqual(ordersCoverage.dateDropped, ["HEB1000000001"]);
+});
+
+test("a known unreadable order is reported individually and never counted as covered", async () => {
+	const coverage = newOrdersCoverage();
+	const gaps: unknown[] = [];
+	const { deps, emitted } = makeRecordingDeps({
+		ordersCoverage: coverage,
+		wantsItems: false,
+		itemNotRead: async (item) => { gaps.push(item); },
+	});
+	await processListOrder(NEVER_CALLED_PAGE, deps, makeRunFlags(), makeListOrder({ orderDateRaw: "unknown" }));
+	await processListOrder(NEVER_CALLED_PAGE, deps, makeRunFlags(), makeListOrder({ orderId: "HEB1000000002" }));
+	assert.equal(gaps.length, 1);
+	assert.deepEqual((gaps[0] as { recordKey: string }).recordKey, "HEB1000000001");
+	assert.deepEqual(coverage.covered, ["HEB1000000002"]);
+	assert.deepEqual(emitted.map(({ data }) => data.id), ["HEB1000000002"]);
+	assert.equal(hasOnlyReportedOrderGaps(coverage), true);
+	assert.equal(hasOnlyReportedOrderGaps({ ...coverage, considered: [...coverage.considered, "unreported"] }), false);
+});
+
+test("a re-read exact owed order sends its record before its gap recovery", async () => {
+	const { deps, emitted, protocolMessages } = makeRecordingDeps({
+		wantsItems: false,
+		detailGaps: [{
+			stream: "orders", status: "pending", gap_id: "fictional-gap",
+			record_key: "HEB1000000001", reference_only: true,
+			detail_locator: { kind: "heb.order_list", order_id: "HEB1000000001" },
+		}],
+	});
+	await processListOrder(NEVER_CALLED_PAGE, deps, makeRunFlags(), makeListOrder());
+	assert.deepEqual(emitted.map(({ data }) => data.id), ["HEB1000000001"]);
+	assert.ok(protocolMessages.some((message) =>
+		message.type === "DETAIL_GAP_RECOVERED" && message.gap_id === "fictional-gap"));
 });
 
 test("emitOrdersCoverage: reports considered/covered self-referentially on the orders stream", async () => {

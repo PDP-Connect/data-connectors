@@ -365,11 +365,7 @@ test("the reader returns what it has when its time box is spent and continues on
 	const second = await reader.read();
 	assert.ok(second);
 	assert.equal(extractOrdersWithCoverage(second).orders.length, 4);
-	assert.equal(
-		hasVerifiedOrdersEnd(second),
-		false,
-		"the archived list is still to be read",
-	);
+	assert.equal(hasVerifiedOrdersEnd(second), true, "both lists reached their ends");
 	const third = await reader.read();
 	assert.ok(third);
 	assert.equal(extractOrdersWithCoverage(third).orders.length, 4);
@@ -551,7 +547,7 @@ test("the page ceiling stops the walk with more pages still advertised", async (
 	});
 	const cache = await reader.read();
 	assert.ok(cache);
-	assert.equal(extractOrdersWithCoverage(cache).orders.length, 2);
+	assert.equal(extractOrdersWithCoverage(cache).orders.length, 1);
 	assert.equal(hasNextOrdersPage(cache), true);
 	assert.equal(hasVerifiedOrdersEnd(cache), false);
 });
@@ -845,6 +841,51 @@ test("archived orders are read from Shop's second list, page by page", async () 
 	assert.equal(hasNextOrdersPage(cache), false);
 });
 
+test("a long current list gives archived orders turns across read time boxes", async () => {
+	const { fetchPage, requests } = twoLists({
+		current: {
+			first: reply([orderNode(ORDER_A)], { hasNextPage: true, endCursor: "current-1" }),
+			"current-1": reply([orderNode(ORDER_B)], { hasNextPage: true, endCursor: "current-2" }),
+			"current-2": reply([orderNode("current-tail")], { hasNextPage: false }),
+		},
+		archived: {
+			first: reply([orderNode(ORDER_C)], { hasNextPage: false }),
+		},
+	});
+	const reader = createBothListsReader({ fetchPage, readBudgetMs: 0, now: () => 0 });
+	const first = await reader.read();
+	assert.ok(first);
+	assert.equal(hasVerifiedOrdersEnd(first), false);
+	const second = await reader.read();
+	assert.ok(second);
+	assert.deepEqual(requests, ["current first", "archived first"]);
+	assert.ok(extractOrdersWithCoverage(second).orders.some(({ id }) => id === ORDER_C));
+	assert.equal(hasVerifiedOrdersEnd(second), false);
+	assert.ok(await reader.read());
+	const last = await reader.read();
+	assert.ok(last);
+	assert.equal(hasVerifiedOrdersEnd(last), true);
+	assert.deepEqual(requests, ["current first", "archived first", "current current-1", "current current-2"]);
+});
+
+test("a failing archived page leaves the current list able to advance", async () => {
+	const { fetchPage, requests } = twoLists({
+		current: {
+			first: reply([orderNode(ORDER_A)], { hasNextPage: true, endCursor: "current-1" }),
+			"current-1": reply([orderNode(ORDER_B)], { hasNextPage: false }),
+		},
+		archived: {},
+	});
+	const reader = createBothListsReader({ fetchPage, readBudgetMs: 0, now: () => 0 });
+	assert.ok(await reader.read());
+	assert.ok(await reader.read());
+	const afterFailure = await reader.read();
+	assert.ok(afterFailure);
+	assert.deepEqual(requests, ["current first", "archived first", "current current-1"]);
+	assert.equal(extractOrdersWithCoverage(afterFailure).orders.length, 2);
+	assert.equal(hasVerifiedOrdersEnd(afterFailure), false);
+});
+
 test("a history whose archived list cannot be read is not complete", async () => {
 	const { fetchPage } = twoLists({
 		current: { first: reply([orderNode(ORDER_A)], { hasNextPage: false }) },
@@ -956,13 +997,12 @@ test("a history too long for one sync keeps every order that was read", async ()
 	const archivedOrders = orderIds("archived", 600);
 	for (const list of [current, ["new", ...current]]) {
 		const { elapsed, ids, messages } = await timedSync(list, archivedOrders);
-		assert.deepEqual(
-			list.filter((id) => !ids.has(id)),
-			[],
-			"all current orders arrive, also one placed since the last sync",
-		);
+		assert.ok(ids.has(list[0]!), "newest current order arrives");
+		const currentRead = list.filter((id) => ids.has(id)).length;
 		const archivedRead = archivedOrders.filter((id) => ids.has(id)).length;
-		assert.ok(archivedRead > 0 && archivedRead < archivedOrders.length);
+		assert.ok(currentRead > 0 && archivedRead > 0);
+		assert.ok(currentRead < list.length || archivedRead < archivedOrders.length);
+		assert.ok(Math.abs(currentRead - archivedRead) <= 10, "both lists get turns");
 		assert.ok(elapsed < 90_000);
 		assert.deepEqual(
 			messages.flatMap((message) =>

@@ -13,6 +13,7 @@ export interface BrowserVideo {
 	duration_text: string | null;
 	thumbnail_url: string | null;
 	watched_date_label?: string | null;
+	watched_date_locale?: string;
 	views_text?: string | null;
 	description?: string | null;
 }
@@ -421,6 +422,8 @@ export function readVideos(
 		? pageRequest.mode
 		: (modeOrRequest as "playlist" | "history");
 	const source = pageRequest ? document : doc;
+	const historyLocale =
+		mode === "history" ? source.documentElement?.getAttribute("lang") : null;
 	const groups: Array<{ root: ParentNode; label: string | null }> =
 		mode === "history"
 			? Array.from(source.querySelectorAll("ytd-item-section-renderer")).map(
@@ -556,6 +559,9 @@ export function readVideos(
 					? thumbnailSrc
 					: null,
 			watched_date_label: label,
+			...(mode === "history" && historyLocale
+				? { watched_date_locale: historyLocale }
+				: {}),
 			views_text,
 			description:
 				node

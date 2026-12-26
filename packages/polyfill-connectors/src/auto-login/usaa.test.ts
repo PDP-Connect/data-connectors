@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BrowserContext, Locator, Page } from "playwright";
+import { BrowserHandoffReadinessTimedOutError } from "../browser-handoff.ts";
 import { setConnectorDiagnosticSink } from "../connector-diagnostic.ts";
 import type {
 	InteractionRequest,
@@ -147,6 +148,7 @@ function makeInteractionHarness(
 function makePasswordStepFailurePage(
 	bodyText: string,
 	dashboardBodyText?: string,
+	options: { memberIdError?: Error; filled?: string[] } = {},
 ): Page {
 	const memberIdLocator: Pick<Locator, "press"> = {
 		press: (): Promise<void> => Promise.resolve(),
@@ -173,7 +175,10 @@ function makePasswordStepFailurePage(
 	> => [
 		{ name: "memberId", placeholder: "", type: "text" },
 	]) as Page["evaluate"];
-	fake.fill = (): Promise<void> => Promise.resolve();
+	fake.fill = ((selector: string): Promise<void> => {
+		options.filled?.push(selector);
+		return Promise.resolve();
+	}) as Page["fill"];
 	fake.getByRole = (() => {
 		const empty: Pick<Locator, "count" | "isVisible" | "nth"> = {
 			count: (): Promise<number> => Promise.resolve(0),
@@ -198,6 +203,9 @@ function makePasswordStepFailurePage(
 	fake.waitForSelector = ((selector: string): Promise<never> => {
 		if (selector === 'input[name="password"]') {
 			return Promise.reject(new Error("password field unavailable"));
+		}
+		if (selector === 'input[name="memberId"]' && options.memberIdError) {
+			return Promise.reject(options.memberIdError);
 		}
 		return Promise.resolve({} as never);
 	}) as Page["waitForSelector"];
@@ -1566,6 +1574,116 @@ test("ensureUsaaSession stops re-prompting when retry copy appears but the code 
 			interactions.requests.filter((request) => request.kind === "otp").length,
 			1,
 			"a page with no usable code entry must not be prompted against again",
+		);
+	});
+});
+
+function memberIdTimeout(): Error {
+	const error = new Error(
+		"page.waitForSelector: Timeout 20000ms exceeded.\nCall log:\n  - waiting for locator('input[name=\"memberId\"]') to be visible\n",
+	);
+	error.name = "TimeoutError";
+	return error;
+}
+
+function captureLabels(labels: string[]): CaptureSession {
+	return {
+		captureDom: (_page: Page, label: string): Promise<void> => {
+			labels.push(label);
+			return Promise.resolve();
+		},
+	} as unknown as CaptureSession;
+}
+
+test("ensureUsaaSession asks the owner to sign in when the member ID field never shows, types nothing, and continues once a session is verified", async () => {
+	await withUsaaCredentials(async () => {
+		const filled: string[] = [];
+		const labels: string[] = [];
+		const interactions = makeInteractionHarness();
+
+		const ok = await ensureUsaaSession({
+			capture: captureLabels(labels),
+			context: makeContext([
+				[],
+				[makeCookie("UsaaMbWebMemberLoggedIn", "true")],
+			]),
+			page: makePasswordStepFailurePage("Welcome to USAA", "Log Off", {
+				filled,
+				memberIdError: memberIdTimeout(),
+			}),
+			sendInteraction: interactions.sendInteraction,
+		});
+
+		assert.equal(ok, true);
+		assert.deepEqual(filled, []);
+		assert.deepEqual(labels, ["usaa-member-id-missing"]);
+		assert.equal(interactions.requests.length, 1);
+		assert.equal(interactions.requests[0]?.kind, "manual_action");
+		assert.ok(isOnePlainSentence(interactions.requests[0]?.message ?? ""));
+	});
+});
+
+test("a missing member ID field without a hand sign-in still stops with the error DataConnect words as its own cause", async () => {
+	await withUsaaCredentials(async () => {
+		const filled: string[] = [];
+		let submitted = false;
+		const missing = memberIdTimeout();
+		const interactions = makeInteractionHarness();
+
+		await assert.rejects(
+			ensureUsaaSession({
+				context: makeContext([[], []]),
+				onCredentialSubmit: () => {
+					submitted = true;
+				},
+				page: makePasswordStepFailurePage("Welcome to USAA", undefined, {
+					filled,
+					memberIdError: missing,
+				}),
+				sendInteraction: interactions.sendInteraction,
+			}),
+			(error: unknown) => error === missing,
+		);
+		assert.deepEqual(filled, []);
+		assert.equal(submitted, false);
+		assert.equal(interactions.requests.length, 1);
+	});
+});
+
+test("a browser closed while waiting for the member ID field keeps its own error and asks the owner for nothing", async () => {
+	await withUsaaCredentials(async () => {
+		const interactions = makeInteractionHarness();
+		await assert.rejects(
+			ensureUsaaSession({
+				context: makeContext([[], []]),
+				page: makePasswordStepFailurePage("Welcome to USAA", undefined, {
+					memberIdError: new Error(
+						"page.waitForSelector: Target page, context or browser has been closed",
+					),
+				}),
+				sendInteraction: interactions.sendInteraction,
+			}),
+			/has been closed/,
+		);
+		assert.equal(interactions.requests.length, 0);
+	});
+});
+
+test("a missing member ID field keeps its error when the owner's time to sign in runs out", async () => {
+	await withUsaaCredentials(async () => {
+		const missing = memberIdTimeout();
+		await assert.rejects(
+			ensureUsaaSession({
+				assist: () =>
+					Promise.reject(new BrowserHandoffReadinessTimedOutError()),
+				completeAssistance: () => Promise.resolve(),
+				context: makeContext([[], []]),
+				page: makePasswordStepFailurePage("Welcome to USAA", undefined, {
+					memberIdError: missing,
+				}),
+				sendInteraction: makeInteractionHarness().sendInteraction,
+			}),
+			(error: unknown) => error === missing,
 		);
 	});
 });

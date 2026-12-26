@@ -14,6 +14,7 @@ import {
 	type EnsureSessionArgs,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	type BrowserVideo,
 	CHANNEL_TITLE_SELECTOR,
@@ -116,19 +117,20 @@ export function historyIdentity(
 	dateReference: Date,
 ): string {
 	const label = video.watched_date_label ?? null;
-	const watchedDate = resolveWatchedDate(label, dateReference);
+	const watchedDate = resolveWatchedDate(
+		label,
+		dateReference,
+		video.watched_date_locale,
+	);
 	if (watchedDate) return `${videoIdentity(video)}|${watchedDate}`;
 	const sectionLabel = label
 		?.normalize("NFKC")
 		.trim()
 		.replace(/\s+/g, " ")
 		.toLowerCase();
-	// A label with a day number names one day whenever it is read. Any other
-	// label ("Heute") means a day only together with the day it was read.
-	if (sectionLabel && /\p{Nd}/u.test(sectionLabel))
-		return `${videoIdentity(video)}|unresolved:${sectionLabel}`;
-	const collectionDate = localDate(dateReference);
-	return `${videoIdentity(video)}|unresolved:${collectionDate}:${sectionLabel ?? "unknown-section"}`;
+	// Without a date we cannot tell repeated watches of the same video apart.
+	// Do not invent a date or create another record every collection day.
+	return `${videoIdentity(video)}|unresolved:${sectionLabel || "unknown-section"}`;
 }
 
 function recordValue(value: unknown): Record<string, unknown> | null {
@@ -337,9 +339,49 @@ function localDate(date: Date): string {
 	return `${year}-${month}-${day}`;
 }
 
+function localizedWatchedDate(
+	label: string,
+	now: Date,
+	locale: string,
+): string | null {
+	try {
+		if (!Intl.RelativeTimeFormat.supportedLocalesOf([locale]).length) return null;
+		const normalize = (value: string) =>
+			value
+				.normalize("NFKC")
+				.trim()
+				.replace(/\s+/g, " ")
+				.toLocaleLowerCase(locale);
+		const text = normalize(label);
+		const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+		for (const delta of [0, 1]) {
+			if (text === normalize(relative.format(-delta, "day")))
+				return localDate(
+					new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta),
+				);
+		}
+		const weekdays = (["long", "short"] as const).map(
+			(weekday) => new Intl.DateTimeFormat(locale, { weekday }),
+		);
+		const matches = new Set<string>();
+		for (let delta = 1; delta <= 7; delta += 1) {
+			const date = new Date(
+				now.getFullYear(), now.getMonth(), now.getDate() - delta, 12,
+			);
+			if (weekdays.some((format) => normalize(format.format(date)) === text))
+				matches.add(localDate(date));
+		}
+		return matches.size === 1 ? [...matches][0]! : null;
+	} catch {
+		// An absent or invalid browser locale is not evidence of a date.
+		return null;
+	}
+}
+
 export function resolveWatchedDate(
 	label: string | null,
 	now: Date,
+	locale?: string,
 ): string | null {
 	if (!label) return null;
 	const text = label.trim().toLowerCase();
@@ -363,6 +405,10 @@ export function resolveWatchedDate(
 		return localDate(
 			new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta),
 		);
+	}
+	if (locale) {
+		const localized = localizedWatchedDate(label, now, locale);
+		if (localized) return localized;
 	}
 	// "Dec 12, 2025", also written day first: "12 Dec 2025".
 	const match =
@@ -1011,6 +1057,7 @@ export type HistoryCursor = {
 	last_seen_video_id?: string;
 	position?: number;
 	complete?: boolean;
+	stable_date_keys?: true;
 };
 
 type HistoryPageRequest = {
@@ -1057,6 +1104,9 @@ function decodeHistoryVideoPage(value: unknown): HistoryVideoPage | null {
 			duration_text: stringOrNull(video.duration_text),
 			thumbnail_url: stringOrNull(video.thumbnail_url),
 			watched_date_label: stringOrNull(video.watched_date_label),
+			...(typeof video.watched_date_locale === "string"
+				? { watched_date_locale: video.watched_date_locale }
+				: {}),
 			views_text: stringOrNull(video.views_text),
 			description: stringOrNull(video.description),
 		});
@@ -1178,6 +1228,10 @@ async function readHistoryVideoList(
 		cursor?.complete === true
 			? null
 			: (cursor?.backfill_anchor_id ?? cursor?.last_seen_video_id ?? null);
+	// An earlier unresolved key may differ now that dates and labels are stable.
+	// Re-read instead of waiting for an old key that can no longer be found.
+	if (resumeAnchor?.includes("|unresolved:") && cursor?.stable_date_keys !== true)
+		resumeAnchor = null;
 	let resumeAnchorFound = resumeAnchor === null;
 	let phase: "backfill" | "head_reconciliation" = resumeAnchor
 		? "head_reconciliation"
@@ -1448,7 +1502,8 @@ async function readHistoryVideoList(
 		if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) {
 			sourceEnded = false;
 			verifiedEmpty = false;
-			if (!parseGap) stopReason = "time-budget";
+			// A real failure already found is not a budget yield.
+			if (!parseGap && stopReason === "source-end") stopReason = "time-budget";
 			break;
 		}
 		await responseTracker.flush();
@@ -1738,9 +1793,7 @@ async function readableVideos(
 			historyRecord,
 			historyIdentityForVideo,
 		);
-		// A budget stop keeps a resume checkpoint, but the list is still not
-		// proven complete.
-		if (!result.exhausted) await streams.fail(stream);
+		// The caller decides whether a budget stop actually moved a valid place.
 		return result;
 	} catch (error) {
 		const preciseReason =
@@ -1803,6 +1856,7 @@ type BrowserContext = Pick<
 	| "emit"
 	| "progress"
 	| "reportStreamFailure"
+	| "isRecordSelected"
 > & {
 	state?: BrowserCollectContext["state"];
 	capture?: BrowserCollectContext["capture"];
@@ -2315,6 +2369,7 @@ export async function collectYoutubeBrowser(
 				? new Date(browserDate[0]!, browserDate[1]!, browserDate[2]!, 12)
 				: new Date(capturedAt);
 		let unresolvedDateCount = 0;
+		let refusedHistoryCount = 0;
 		const result = await readableVideos(
 			ctx,
 			streams,
@@ -2325,9 +2380,10 @@ export async function collectYoutubeBrowser(
 				const watchedDate = resolveWatchedDate(
 					video.watched_date_label ?? null,
 					dateReference,
+					video.watched_date_locale,
 				);
 				if (!watchedDate) unresolvedDateCount += 1;
-				await emit("watch_history", {
+				const record = {
 					id: await youtubeRecordId(
 						`history|${historyIdentity(video, dateReference)}`,
 					),
@@ -2342,12 +2398,42 @@ export async function collectYoutubeBrowser(
 					view_count: parseCount(video.views_text),
 					views_text: video.views_text ?? null,
 					description: video.description,
-				});
+				};
+				if (!validateRecord("watch_history", record).ok) {
+					refusedHistoryCount += 1;
+					await ctx.emitRecord("watch_history", record);
+					return;
+				}
+				await ctx.emitRecord("watch_history", record);
+				// One outside the owner's choice is read, but not stored and not a
+				// fault: with a start date set, most of a long history is outside.
+				if (ctx.isRecordSelected?.("watch_history", record) === false) return;
+				const fact = coverage.get("watch_history");
+				if (fact) fact.emitted_count += 1;
 			},
 			(video) => historyIdentity(video, dateReference),
 		);
 		if (result) {
 			const fact = coverage.get("watch_history");
+			const priorAnchor = priorCursor?.complete === true ? null :
+				(priorCursor?.backfill_anchor_id ?? priorCursor?.last_seen_video_id ?? null);
+			const moved = result.checkpointAnchor && result.checkpointAnchor !== priorAnchor &&
+				(!result.lastAccounted || videoIdentity(result.lastAccounted) !== priorAnchor);
+			const stoppedAtLimit = result.partialCheckpointAllowed && moved &&
+				(result.historyDiagnostics?.non2xxResponseCount ?? 0) === 0 &&
+				(result.historyDiagnostics?.unrecognizedResponseCount ?? 0) === 0;
+			// A refused row is told by itself and holds the position below. It does
+			// not fail the sync: the desktop app would then store no list at all.
+			const deferred = stoppedAtLimit && refusedHistoryCount === 0;
+			if (!result.exhausted && !stoppedAtLimit) {
+				await streams.fail("watch_history");
+			}
+			if (unresolvedDateCount > 0) {
+				await ctx.progress(
+					`YouTube: ${unresolvedDateCount} watch history date labels could not be read; those videos have no inferred watch date.`,
+					{ stream: "watch_history" },
+				);
+			}
 			if (fact) {
 				fact.enumerated_count = result.scannedCount ?? 0;
 				fact.parsed_count = result.parsedCount ?? 0;
@@ -2358,14 +2444,14 @@ export async function collectYoutubeBrowser(
 					? await youtubeRecordId(result.checkpointAnchor)
 					: null;
 				fact.unresolved_date_count = unresolvedDateCount;
-				if (unresolvedDateCount > 0) fact.incomplete = true;
+				if (unresolvedDateCount > 0 || refusedHistoryCount > 0) fact.incomplete = true;
 				if (result.historyDiagnostics)
 					reportHistoryTraversal(result.historyDiagnostics);
 			}
 			if (result.verifiedEmpty) {
 				await emitVerifiedEmptyState(lists, "watch_history", capturedAt);
 			} else if (
-				!result.blocked &&
+				!result.blocked && refusedHistoryCount === 0 &&
 				// A walk that stopped early replaces a complete cursor with a
 				// complete: false resume cursor: it proved nothing complete.
 				(result.exhausted || result.checkpointAnchor)
@@ -2389,6 +2475,10 @@ export async function collectYoutubeBrowser(
 							result.checkpointAnchor ??
 							priorCursor?.backfill_anchor_id ??
 							priorCursor?.last_seen_video_id,
+						...(result.checkpointAnchor?.includes("|unresolved:") ||
+							(!result.checkpointAnchor && priorCursor?.stable_date_keys === true)
+							? { stable_date_keys: true }
+							: {}),
 						position: result.checkpointPosition ?? priorCursor?.position ?? 0,
 						head_anchor_ids:
 							result.headAnchorIds ?? priorCursor?.head_anchor_ids ?? [],
@@ -2397,6 +2487,14 @@ export async function collectYoutubeBrowser(
 						evidence,
 					},
 				});
+				if (deferred) await ctx.emit(moreToCome({
+					stream: "watch_history",
+					boundary: "watch_history",
+					reason: "watch_history_deferred",
+					message: "This sync reached its limit. Your next sync can continue the history.",
+					positionSaved: true,
+					read: fact?.emitted_count ?? 0,
+				}));
 			}
 		}
 	}

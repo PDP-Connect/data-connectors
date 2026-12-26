@@ -360,6 +360,62 @@ function makeMsg(
 	};
 }
 
+test("known refused message has a recoverable gap without counting it as sent", async () => {
+	for (const stored of [
+		new Set<string>(),
+		new Set(["connector_transform_failed"]),
+	]) {
+		const records: EmittedMessage[] = [];
+		let count = 0;
+		const { deps } = makeHarness({ requested: makeRequested(["messages"]) });
+		deps.emitRecord = makeGmailEmitRecord(
+			new Map(),
+			FROZEN_NOW,
+			() => {
+				count += 1;
+			},
+			async (message) => {
+				records.push(message);
+			},
+			stored,
+		);
+		const bad = await processMessage(
+			deps,
+			makeMsg({
+				emailId: "a1",
+				threadId: "not-a-valid-id",
+			}),
+		);
+		const good = await processMessage(
+			deps,
+			makeMsg({
+				emailId: "a2",
+				threadId: "b2",
+			}),
+		);
+		assert.equal(bad.messages?.kind, "terminal");
+		assert.equal(good.messages?.kind, "covered");
+		assert.equal(count, 1);
+		assert.equal(records[1]?.type, "RECORD");
+		const refusal = records[0];
+		if (stored.size > 0) {
+			assert.ok(refusal?.type === "DETAIL_GAP");
+			assert.equal(refusal.record_key, "a1");
+			assert.deepEqual(refusal.detail_locator, {
+				kind: "gmail.message_delta_snippet_detail",
+				message_id: "a1",
+			});
+		} else {
+			assert.ok(refusal?.type === "SKIP_RESULT");
+			assert.equal(refusal.reason, "schema_validation_failed");
+		}
+		assert.doesNotMatch(
+			JSON.stringify(refusal),
+			/Test subject|alice@example.com|not-a-valid-id/,
+		);
+	}
+});
+
 // ─── Invariant: parent-before-child (body → envelope → attachments) ──────
 
 test("attachment backfill summary counts non-secret hydration outcomes", () => {
@@ -3856,11 +3912,12 @@ test("recoverServedAttachmentGaps: 33 distinct lookup misses cap out at 32 uniqu
 		"each lookup miss explicitly re-defers instead of ending silently",
 	);
 	assert.equal(
-		emitHarness.protocolMessages.some((msg) =>
-			(msg.type === "DETAIL_GAP_ATTEMPTED" ||
-				msg.type === "DETAIL_GAP" ||
-				msg.type === "DETAIL_GAP_RECOVERED") &&
-			(msg.gap_id === "gap-miss-32" || msg.lease_id === "lease-miss-32")
+		emitHarness.protocolMessages.some(
+			(msg) =>
+				(msg.type === "DETAIL_GAP_ATTEMPTED" ||
+					msg.type === "DETAIL_GAP" ||
+					msg.type === "DETAIL_GAP_RECOVERED") &&
+				(msg.gap_id === "gap-miss-32" || msg.lease_id === "lease-miss-32"),
 		),
 		false,
 		"the untouched suffix emits no attempt or settlement under its lease",
@@ -3877,42 +3934,65 @@ test("recoverServedAttachmentGaps: 33 distinct lookup misses cap out at 32 uniqu
 	// The host re-serves the untouched suffix under a fresh lease on the next run.
 	const retryHarness = makeRecordingEmit();
 	const nextMessage = makeServedRecoveryMsg({
-		attachments: [16], emailId: "gmmsgid-miss-32", uid: 6032,
+		attachments: [16],
+		emailId: "gmmsgid-miss-32",
+		uid: 6032,
 	});
 	const nextGap = makeServedRecoveryGap({
-		gapId: "gap-miss-32", messageId: "gmmsgid-miss-32", partIndex: 1, leaseId: "lease-next-32",
+		gapId: "gap-miss-32",
+		messageId: "gmmsgid-miss-32",
+		partIndex: 1,
+		leaseId: "lease-next-32",
 	});
 	const nextSearch = mock.fn(() => Promise.resolve([6032]));
 	const nextFetch = mock.fn(() => Promise.resolve(nextMessage));
-	const second = await recoverServedAttachmentGaps({ search: nextSearch, fetchOne: nextFetch }, {
-		detailGaps: [nextGap],
-		emitProtocol: retryHarness.emit,
-		emitRecord: async (stream, data) => {
-			assert.equal(stream, "attachments");
-			assert.equal(data.id, "gmmsgid-miss-32:1");
-			await retryHarness.emitRecord(stream, data);
-			return true;
+	const second = await recoverServedAttachmentGaps(
+		{ search: nextSearch, fetchOne: nextFetch },
+		{
+			detailGaps: [nextGap],
+			emitProtocol: retryHarness.emit,
+			emitRecord: async (stream, data) => {
+				assert.equal(stream, "attachments");
+				assert.equal(data.id, "gmmsgid-miss-32:1");
+				await retryHarness.emitRecord(stream, data);
+				return true;
+			},
+			hydrateAttachment: async (_message, attachment) =>
+				hydratedResult({
+					...attachment,
+					blob_ref: {
+						blob_id: "blob-miss-32",
+						mime_type: "application/pdf",
+						sha256: "sha-miss-32",
+						size_bytes: 16,
+					},
+					content_sha256: "sha-miss-32",
+					hydration_error: null,
+					hydration_status: "hydrated",
+				}),
 		},
-		hydrateAttachment: async (_message, attachment) => hydratedResult({
-			...attachment,
-			blob_ref: { blob_id: "blob-miss-32", mime_type: "application/pdf", sha256: "sha-miss-32", size_bytes: 16 },
-			content_sha256: "sha-miss-32", hydration_error: null, hydration_status: "hydrated",
-		}),
-	});
+	);
 	assert.equal(second.attempted, 1);
 	assert.equal(second.recovered, 1);
 	assert.equal(second.run_cap_deferred, 0);
 	assert.equal(nextSearch.mock.callCount(), 1);
 	assert.equal(nextFetch.mock.callCount(), 1);
-	assert.deepEqual(retryHarness.events.flatMap((event) => {
-		if (event.kind === "record") return ["record"];
-		if (event.kind !== "message") return [];
-		const message = event.message;
-		if (message.type !== "DETAIL_GAP_ATTEMPTED" && message.type !== "DETAIL_GAP_RECOVERED") return [];
-		assert.equal(message.gap_id, "gap-miss-32");
-		assert.equal(message.lease_id, "lease-next-32");
-		return [message.type];
-	}), ["DETAIL_GAP_ATTEMPTED", "record", "DETAIL_GAP_RECOVERED"]);
+	assert.deepEqual(
+		retryHarness.events.flatMap((event) => {
+			if (event.kind === "record") return ["record"];
+			if (event.kind !== "message") return [];
+			const message = event.message;
+			if (
+				message.type !== "DETAIL_GAP_ATTEMPTED" &&
+				message.type !== "DETAIL_GAP_RECOVERED"
+			)
+				return [];
+			assert.equal(message.gap_id, "gap-miss-32");
+			assert.equal(message.lease_id, "lease-next-32");
+			return [message.type];
+		}),
+		["DETAIL_GAP_ATTEMPTED", "record", "DETAIL_GAP_RECOVERED"],
+	);
 });
 
 test("recoverServedAttachmentGaps: an unclassified plain blob failure remains retryable without changing the run", async () => {
@@ -7424,7 +7504,8 @@ test("production attachment caller: a rejection with no retry locator becomes le
 		globalThis.fetch = originalFetch;
 		if (originalRsUrl === undefined) delete process.env.PDPP_RS_URL;
 		else process.env.PDPP_RS_URL = originalRsUrl;
-		if (originalUploadToken === undefined) delete process.env.PDPP_BLOB_UPLOAD_TOKEN;
+		if (originalUploadToken === undefined)
+			delete process.env.PDPP_BLOB_UPLOAD_TOKEN;
 		else process.env.PDPP_BLOB_UPLOAD_TOKEN = originalUploadToken;
 	}
 });
@@ -7616,7 +7697,8 @@ test("persistent attachment rejection advances messages checkpoints with durable
 		globalThis.fetch = originalFetch;
 		if (originalRsUrl === undefined) delete process.env.PDPP_RS_URL;
 		else process.env.PDPP_RS_URL = originalRsUrl;
-		if (originalUploadToken === undefined) delete process.env.PDPP_BLOB_UPLOAD_TOKEN;
+		if (originalUploadToken === undefined)
+			delete process.env.PDPP_BLOB_UPLOAD_TOKEN;
 		else process.env.PDPP_BLOB_UPLOAD_TOKEN = originalUploadToken;
 	}
 });

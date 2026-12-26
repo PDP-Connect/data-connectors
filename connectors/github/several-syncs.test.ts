@@ -11,6 +11,7 @@ import type {
 	EmittedMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import { savedByServer } from "./__fixtures__/server-saves.ts";
 import {
@@ -31,6 +32,7 @@ interface Account {
 	events?: (Row & { type: string })[];
 	/** Numbers of pull requests that GitHub lists but does not open. */
 	refuses?: Set<number>;
+	fails?: Set<number>;
 	/** The X-GitHub-SSO header of every list. */
 	sso?: string;
 	pageSize?: number;
@@ -61,6 +63,9 @@ function answer(account: Account, url: URL): Response {
 		);
 	const pull = /\/pulls\/(\d+)$/.exec(url.pathname)?.[1];
 	if (pull) {
+		if (account.fails?.has(Number(pull))) {
+			return Response.json({ message: "Unprocessable" }, { status: 422 });
+		}
 		return account.refuses?.has(Number(pull))
 			? Response.json({ message: "Not Found" }, { status: 404 })
 			: Response.json({ commits: 7, additions: 1 });
@@ -133,6 +138,7 @@ async function sync(
 	): boolean =>
 		!time_range ||
 		!isOutsideTimeRange(time_range, record[consentField(stream)]);
+	const observe = watchConnectorRun();
 	const records: Record<string, unknown>[] = [];
 	const messages: EmittedMessage[] = [];
 	const progress: string[] = [];
@@ -140,6 +146,7 @@ async function sync(
 		collectionMode: options.collectionMode ?? "incremental",
 		credentials: { GITHUB_PERSONAL_ACCESS_TOKEN: "fixture-only" },
 		emit: (message) => {
+			observe(message);
 			messages.push(message);
 			return Promise.resolve();
 		},
@@ -362,6 +369,27 @@ test("one pull request that GitHub does not open keeps its details and does not 
 	assert.deepEqual(ids(refresh.records), ["1", "3"]);
 });
 
+test("a temporary pull request detail failure keeps the earlier complete row", async (t) => {
+	const pulls = [row(1, 100), row(2, 120), row(3, 140)];
+	const account: Account = { pulls, fails: new Set() };
+	const first = await sync(t, account, ["pull_requests"]);
+	assert.equal(first.records.find(({ id }) => id === "2")?.commits_count, 7);
+
+	account.fails?.add(2);
+	pulls[1] = row(2, 120, 150);
+	pulls[2] = row(3, 140, 160);
+	const second = await sync(t, account, ["pull_requests"], first.state);
+	assert.ok(!ids(second.records).includes("2"));
+	assert.ok(ids(second.records).includes("3"), "another pull request still arrives");
+	assert.ok(second.skips.includes("pr_detail_fetch_failed"));
+	assert.deepEqual(second.state.pull_requests, first.state.pull_requests);
+
+	account.fails?.clear();
+	const third = await sync(t, account, ["pull_requests"], second.state);
+	assert.equal(third.records.find(({ id }) => id === "2")?.commits_count, 7);
+	assert.ok(!third.skips.includes("pr_detail_fetch_failed"));
+});
+
 test("a pull request that GitHub never opened is saved without its details", async (t) => {
 	const account: Account = {
 		pulls: [row(1, 10), row(2, 120)],
@@ -372,6 +400,21 @@ test("a pull request that GitHub never opened is saved without its details", asy
 	assert.deepEqual(ids(first.records), ["2"]);
 	const open = await sync(t, account, ["pull_requests"], first.state);
 	assert.deepEqual(ids(open.records), ["1"], "the start date had left it out");
+});
+
+test("a held earlier run cannot replace a newly saved detailed pull request", async (t) => {
+	const pulls = [row(1, 100), row(2, 120)];
+	const account: Account = { pulls, fails: new Set([2]) };
+	const first = await sync(t, account, ["pull_requests"]);
+	assert.equal(first.records.find(({ id }) => id === "1")?.commits_count, 7);
+	assert.ok(!ids(first.records).includes("2"));
+	assert.ok(first.skips.includes("pr_detail_fetch_failed"));
+	account.fails = new Set([1]);
+	pulls[0] = row(1, 100, 140);
+	const second = await sync(t, account, ["pull_requests"], first.state);
+	assert.ok(!ids(second.records).includes("1"));
+	assert.equal(second.records.find(({ id }) => id === "2")?.commits_count, 7);
+	assert.ok(second.skips.includes("pr_detail_fetch_failed"));
 });
 
 // ─── Late events ─────────────────────────────────────────────────────────

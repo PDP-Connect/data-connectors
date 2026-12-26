@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-calendar",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-	"version": "0.1.41",
+	"version": "0.1.42",
 	"display_name": "Google Calendar",
 	"brand": {
 		"icon": "icon.svg",
@@ -269,6 +269,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"shape_check_failed": "Google Calendar sent an event this connector could not read, so it was not saved.",
 		"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
 		"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",
 		"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",

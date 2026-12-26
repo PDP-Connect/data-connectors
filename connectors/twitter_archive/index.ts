@@ -49,6 +49,7 @@ import {
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { StreamState } from "./types.ts";
+import { onRefused } from "../../packages/polyfill-connectors/src/refused-record.ts";
 
 /** The tweets files, or the files under the older `tweet` name. */
 function tweetArchiveFiles(importDir: string): string[] {
@@ -100,6 +101,7 @@ const UNREADABLE_ROWS = "unreadable_rows";
 interface ReportContext {
 	detailGaps?: CollectContext["detailGaps"] | undefined;
 	emit: (msg: EmittedMessage) => Promise<void>;
+	isRecordSelected?: CollectContext["isRecordSelected"];
 	itemNotRead?: CollectContext["itemNotRead"];
 }
 
@@ -194,15 +196,27 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 			) {
 				continue;
 			}
-			seenIds.add(id);
-			if (isLong) {
-				fullTextIds.add(id);
+			const record = isLong ? longRec : { ...rec };
+			// Only a stored tweet is remembered: one outside the selection, or
+			// refused, is offered again by the next sync.
+			if (ctx.isRecordSelected?.("tweets", record) ?? true) {
+				const latestBefore = latest;
+				onRefused(record, () => {
+					seenIds.delete(id);
+					fullTextIds.delete(id);
+					decodedIds.delete(id);
+					latest = latestBefore;
+				});
+				seenIds.add(id);
+				if (isLong) {
+					fullTextIds.add(id);
+				}
+				if (isDecoded) {
+					decodedIds.add(id);
+				}
+				latest = advanceCursor(latest, rec.created_at);
 			}
-			if (isDecoded) {
-				decodedIds.add(id);
-			}
-			latest = advanceCursor(latest, rec.created_at);
-			await emitRecord("tweets", isLong ? longRec : { ...rec });
+			await emitRecord("tweets", record);
 			if (itemOrdinal % 10_000 === 0) {
 				connectorDiagnostic("twitter_archive", "stream_progress", {
 					phase: "emit",
@@ -315,6 +329,7 @@ async function emitDmConversation(
 	rawConvo: unknown,
 	cursor: DmCursor,
 	emitRecord: DmsContext["emitRecord"],
+	isRecordSelected: DmsContext["isRecordSelected"],
 ): Promise<void> {
 	const conversation = unwrapDmConversation(rawConvo);
 	if (
@@ -355,9 +370,18 @@ async function emitDmConversation(
 		if (cursor.seenIds.has(String(rec.id))) {
 			continue;
 		}
-		cursor.seenIds.add(String(rec.id));
-		cursor.latest = advanceCursor(cursor.latest, rec.created_at);
-		await emitRecord("direct_messages", { ...rec });
+		const record = { ...rec };
+		if (isRecordSelected?.("direct_messages", record) ?? true) {
+			const id = String(rec.id);
+			const latestBefore = cursor.latest;
+			onRefused(record, () => {
+				cursor.seenIds.delete(id);
+				cursor.latest = latestBefore;
+			});
+			cursor.seenIds.add(id);
+			cursor.latest = advanceCursor(cursor.latest, rec.created_at);
+		}
+		await emitRecord("direct_messages", record);
 	}
 }
 
@@ -421,7 +445,7 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 			}
 			const rawConvo = step.value;
 			conversationOrdinal += 1;
-			await emitDmConversation(rawConvo, cursor, emitRecord);
+			await emitDmConversation(rawConvo, cursor, emitRecord, ctx.isRecordSelected);
 			if (conversationOrdinal % 1000 === 0) {
 				connectorDiagnostic("twitter_archive", "stream_progress", {
 					phase: "emit",
@@ -468,6 +492,7 @@ if (isMainModule(import.meta.url)) {
 					detailGaps: ctx.detailGaps,
 					emit,
 					emitRecord,
+					...(ctx.isRecordSelected ? { isRecordSelected: ctx.isRecordSelected } : {}),
 					...(ctx.itemNotRead ? { itemNotRead: ctx.itemNotRead } : {}),
 				});
 			}
@@ -480,6 +505,7 @@ if (isMainModule(import.meta.url)) {
 					detailGaps: ctx.detailGaps,
 					emit,
 					emitRecord,
+					...(ctx.isRecordSelected ? { isRecordSelected: ctx.isRecordSelected } : {}),
 					...(ctx.itemNotRead ? { itemNotRead: ctx.itemNotRead } : {}),
 				});
 			}

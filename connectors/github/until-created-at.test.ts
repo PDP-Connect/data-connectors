@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	collectGists,
 	collectIssues,
@@ -24,13 +25,15 @@ function makeCtx(stream: string): {
 	ids: () => unknown[];
 	cursor: () => unknown;
 } {
+	const observe = watchConnectorRun();
 	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
 	const states: unknown[] = [];
 	const requested = new Map<string, StreamScope>([
 		[stream, { name: stream, time_range: { until: UNTIL } }],
 	]);
 	const ctx = {
-		emit: (msg: { type: string; cursor?: unknown }) => {
+		emit: (msg: Parameters<StreamCtx["emit"]>[0]) => {
+			observe(msg);
 			if (msg.type === "STATE") states.push(msg.cursor);
 			return Promise.resolve();
 		},

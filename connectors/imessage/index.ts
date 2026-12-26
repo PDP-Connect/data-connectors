@@ -605,21 +605,25 @@ async function emitMessageRows({
  * Which messages the rows up to `rowid` are, for the saved position. Another
  * database can have more rows than the one that the position came from, so the
  * number alone does not say that its rows were read: the guid must match too.
- * A changed count means that an undated message got its date (or is gone).
+ * The undated-row signature notices changes even when their count is equal.
  */
 function knownRows(
 	db: DatabaseSync,
 	rowid: bigint,
-): { last_guid: string | null; undated: number } {
+): { last_guid: string | null; undated: number; undated_signature: string } {
 	const last = db
 		.prepare("SELECT guid FROM message WHERE ROWID = ?")
 		.get(rowid) as { guid: string | null } | undefined;
-	const { undated } = db
-		.prepare(
-			"SELECT COUNT(*) AS undated FROM message WHERE (date IS NULL OR date <= 0) AND +ROWID <= ?",
-		)
-		.get(rowid) as { undated: number };
-	return { last_guid: last?.guid ?? null, undated };
+	const signature = createHash("sha256");
+	let undated = 0;
+	const rows = db.prepare(
+		"SELECT CAST(ROWID AS TEXT) AS marker FROM message WHERE (date IS NULL OR date <= 0) AND +ROWID <= ? ORDER BY ROWID",
+	).iterate(rowid) as IterableIterator<{ marker: string }>;
+	for (const row of rows) {
+		undated += 1;
+		signature.update(row.marker + "\n");
+	}
+	return { last_guid: last?.guid ?? null, undated, undated_signature: signature.digest("hex") };
 }
 
 async function emitParticipantRows({
@@ -997,6 +1001,7 @@ if (isMainModule(import.meta.url)) {
 							last_guid?: string | null;
 							last_rowid?: string;
 							undated?: number;
+							undated_signature?: string;
 					  })
 					| undefined;
 				const plan = planRead(
@@ -1043,7 +1048,10 @@ if (isMainModule(import.meta.url)) {
 						lastRowid !== null &&
 						before &&
 						before.last_guid === plan.prior?.last_guid &&
-						before.undated === plan.prior?.undated;
+						before.undated === plan.prior?.undated &&
+						// An older position has no signature; none is needed for none.
+						(before.undated === 0 ||
+							before.undated_signature === plan.prior?.undated_signature);
 					const rows = resume
 						? queryMessageRows(
 								db,

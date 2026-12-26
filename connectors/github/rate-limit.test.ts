@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { after, before, type TestContext, test } from "node:test";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	collectUser,
 	createGithubHttpGovernor,
@@ -72,11 +73,12 @@ function makeCtx(retrySleep?: (ms: number) => void): {
 	ctx: StreamCtx;
 	progresses: string[];
 } {
+	const observe = watchConnectorRun();
 	const progresses: string[] = [];
 	const requested = new Map<string, StreamScope>([["user", { name: "user" }]]);
 	return {
 		ctx: {
-			emit: async () => undefined,
+			emit: async (message) => observe(message),
 			emitRecord: async () => undefined,
 			httpGovernor: createGithubHttpGovernor(
 				retrySleep === undefined ? {} : { retrySleep },
@@ -293,8 +295,9 @@ test("GitHub pacing enforces a one-second floor across a burst", async (t) => {
 		return userResponse();
 	});
 	const requested = new Map<string, StreamScope>([["user", { name: "user" }]]);
+	const observe = watchConnectorRun();
 	const ctx: StreamCtx = {
-		emit: async () => undefined,
+		emit: async (message) => observe(message),
 		emitRecord: async () => undefined,
 		httpGovernor: createGithubHttpGovernor({
 			now: () => nowMs,

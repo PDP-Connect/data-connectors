@@ -212,6 +212,7 @@ interface Run {
 async function run(
 	world: World,
 	options: {
+		state?: Record<string, unknown>;
 		streams?: string[];
 		detailGaps?: DetailGapStartEntry[];
 		recoveryOnly?: boolean;
@@ -234,6 +235,7 @@ async function run(
 				streams.map((name) => [name, { name, ...options.scopes?.[name] }]),
 			),
 			page: page as Parameters<typeof collect>[0]["page"],
+			state: options.state ?? {},
 			emit: harness.emit,
 			emitRecord: harness.emitRecord,
 			detailGaps: options.detailGaps ?? [],
@@ -287,6 +289,36 @@ test("review 1 #1: a contacts-only run emits only contacts and sends no history 
 	assert.equal(stateOf(r, "chats"), undefined);
 	assert.equal(stateOf(r, "groups"), undefined);
 	assert.equal(messagesOf(r, "DETAIL_COVERAGE").length, 0);
+});
+
+test("a stored contact that the page leaves out keeps its names", async () => {
+	const OTHER = "other-peer@lid";
+	const contact = (id: string, name: string) => ({ id, name });
+	const page = (contacts: unknown[]) => ({
+		chats: () => [chatRow(PEER), chatRow(OTHER)],
+		contacts: () => contacts,
+		groups: () => [],
+	});
+	const first = await run(page([contact(PEER, "Ada")]), {
+		streams: ["contacts"],
+	});
+	assert.deepEqual(
+		recordsOf(first, "contacts").map((c) => [c.data.id, c.data.name]),
+		[
+			[PEER, "Ada"],
+			[OTHER, null],
+		],
+	);
+	const second = await run(page([contact(OTHER, "Ben")]), {
+		state: { contacts: stateOf(first, "contacts")?.cursor },
+		streams: ["contacts"],
+	});
+	assert.deepEqual(
+		recordsOf(second, "contacts").map((c) => [c.data.id, c.data.name]),
+		[[OTHER, "Ben"]],
+	);
+	const saved = stateOf(second, "contacts")?.cursor as { ids: string[] };
+	assert.deepEqual([...saved.ids].sort(), [PEER, OTHER].sort());
 });
 
 test("review 1 #1: messages without chats is refused, not collected", async () => {

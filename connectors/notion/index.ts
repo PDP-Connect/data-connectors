@@ -492,8 +492,8 @@ function toDatabaseRecord(d: NotionObject): Record<string, unknown> {
 
 /**
  * The databases behind the data sources a search lists: one item for each,
- * under the database's own id, with the columns of all its data sources. A
- * data source in the trash counts only when the whole database is there.
+ * under the database's own id, with the columns of its live data sources.
+ * The database's own trash status is read separately.
  */
 function groupByDatabase(sources: NotionObject[]): NotionObject[] {
 	const byDatabase = new Map<string, NotionObject[]>();
@@ -519,10 +519,9 @@ function groupByDatabase(sources: NotionObject[]): NotionObject[] {
 						...first,
 						id,
 						parent: first.database_parent ?? null,
-						properties: Object.assign(
-							{},
-							...used.map((source) => source.properties),
-						),
+						properties: live.length > 0
+							? Object.assign({}, ...used.map((source) => source.properties))
+							: {},
 					},
 				]
 			: [];
@@ -537,6 +536,9 @@ function gapErrorOf(error: unknown): { class: string; httpStatus?: number } {
 	const message = error instanceof Error ? error.message : String(error);
 	if (message === "notion_auth_failed" || message === "notion_rate_limited") {
 		throw error;
+	}
+	if (message === "notion_database_trash_status_unknown") {
+		return { class: "database_trash_status_unknown" };
 	}
 	const http = /^notion_http_(\d+):/.exec(message);
 	return http
@@ -616,7 +618,7 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	for (const listed of items) {
 		let item = listed;
 		let gapError: { class: string; httpStatus?: number } | undefined;
-		if (streamName === "databases" && !(listed.in_trash ?? listed.archived)) {
+		if (streamName === "databases") {
 			// A data source has a name, a link and dates of its own. Those of the
 			// database, which the record holds, are only in the database.
 			try {
@@ -627,6 +629,17 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 					progress,
 					{ stream: streamName, phase: "database" },
 				)) as NotionObject;
+				const inTrash = database.in_trash ?? database.archived;
+				if (
+					database.object !== "database" ||
+					database.id !== listed.id ||
+					typeof inTrash !== "boolean" ||
+					(typeof database.in_trash === "boolean" &&
+						typeof database.archived === "boolean" &&
+						database.in_trash !== database.archived)
+				) {
+					throw new Error("notion_database_trash_status_unknown");
+				}
 				item = { ...database, properties: listed.properties ?? {} };
 			} catch (error) {
 				gapError = gapErrorOf(error);

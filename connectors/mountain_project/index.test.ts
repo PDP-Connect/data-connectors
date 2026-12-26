@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type {
 	EmittedMessage,
 	RecordData,
@@ -129,6 +130,7 @@ function harness(
 	streams: string[],
 	state: Record<string, unknown> = {},
 ): Harness {
+	const watch = watchConnectorRun();
 	const messages: EmittedMessage[] = [];
 	const records: Harness["records"] = [];
 	const failures: Harness["failures"] = [];
@@ -144,10 +146,12 @@ function harness(
 			requested,
 			state,
 			emit: async (msg) => {
+				watch(msg);
 				messages.push(msg);
 			},
 			emitRecord: async (stream, data) => {
 				records.push({ stream, data });
+				watch({ type: "RECORD", stream, data } as EmittedMessage);
 			},
 			reportStreamFailure: async (stream, message, options) => {
 				failures.push({ stream, message, retryable: options?.retryable });

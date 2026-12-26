@@ -305,6 +305,31 @@ interface EventsSyncResult {
  * complexity within the lint ceiling.
  */
 class SavedCalendarPageRejected extends Error {}
+interface RefusedEvent {
+	readonly calendarId: string;
+	readonly eventId: string;
+}
+
+const refusedEventKey = (calendarId: string, eventId: string): string =>
+	JSON.stringify([calendarId, eventId]);
+
+async function reportRefusedEvent(ctx: CollectContext, item: RefusedEvent): Promise<void> {
+	const message = "A Google Calendar event could not be read in the expected shape.";
+	const otherwise = {
+		reason: "shape_check_failed",
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+		diagnostics: { id: item.eventId },
+	};
+	if (ctx.itemNotRead) {
+		await ctx.itemNotRead({
+			stream: "events", recordKey: item.eventId, reason: "connector_transform_failed",
+			locator: { kind: "google_calendar.event", calendar_id: item.calendarId, event_id: item.eventId },
+			message, otherwise,
+		});
+	} else {
+		await ctx.emit({ type: "SKIP_RESULT", stream: "events", message, ...otherwise, reason: "shape_check_failed" });
+	}
+}
 
 async function pageThroughEvents(args: {
 	readonly calendarId: string;
@@ -312,6 +337,7 @@ async function pageThroughEvents(args: {
 	readonly ctx: CollectContext;
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
+	readonly refusedItems: Map<string, RefusedEvent>;
 	readonly syncToken: string | undefined;
 	readonly startPageToken?: string | undefined;
 }): Promise<Omit<EventsSyncResult, "fullResync">> {
@@ -363,9 +389,17 @@ async function pageThroughEvents(args: {
 				// fingerprint it, or a later sync that includes it would skip it as
 				// already sent.
 				const selected = ctx.isRecordSelected?.("events", record) ?? true;
+				const refusalKey = refusedEventKey(calendarId, event.id);
+				// A cancellation is an explicit deletion, not an invalid full record.
+				if (selected && record.deleted !== true && !validateRecord("events", record).ok) {
+					if (!event.id) throw new CalendarEventsUnreadableError();
+					args.refusedItems.set(refusalKey, { calendarId, eventId: event.id });
+					continue;
+				}
 				if (!selected || cursor.shouldEmit(record)) {
 					await ctx.emitRecord("events", record);
 				}
+				if (selected) args.refusedItems.delete(refusalKey);
 			}
 			pageToken = nextPageToken;
 			if (!pageToken) nextSyncToken = page.nextSyncToken;
@@ -385,6 +419,7 @@ interface SyncCalendarEventsArgs {
 	readonly ctx: CollectContext;
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
+	readonly refusedItems: Map<string, RefusedEvent>;
 	readonly priorSyncToken: string | undefined;
 	readonly priorPageToken: string | undefined;
 }
@@ -399,6 +434,7 @@ async function syncCalendarEvents(
 			client,
 			ctx,
 			cursor,
+			refusedItems: args.refusedItems,
 			maxPages,
 			syncToken: priorSyncToken,
 			startPageToken: args.priorPageToken,
@@ -422,6 +458,7 @@ async function syncCalendarEvents(
 					client,
 					ctx,
 					cursor,
+					refusedItems: args.refusedItems,
 					maxPages,
 					syncToken: priorSyncToken,
 				});
@@ -443,6 +480,7 @@ async function syncCalendarEvents(
 			client,
 			ctx,
 			cursor,
+			refusedItems: args.refusedItems,
 			maxPages,
 			syncToken: undefined,
 		});
@@ -487,9 +525,10 @@ function saveCalendarPosition(args: {
 	readonly nextEventsState: Record<string, EventsCalendarState>;
 	readonly result: EventsSyncResult;
 	readonly syncedSince: string | undefined;
+	readonly refusedItems: ReadonlyMap<string, RefusedEvent>;
 }): void {
 	const { calendarId, cursor, nextEventsState, result, syncedSince } = args;
-	if (result.fullResync) {
+	if (result.fullResync && ![...args.refusedItems.values()].some((item) => item.calendarId === calendarId)) {
 		cursor.dropUnseenIds();
 	}
 	nextEventsState[calendarId] = {
@@ -504,10 +543,74 @@ function saveCalendarPosition(args: {
  *  substitute a fake without extending the concrete `GoogleCalendarClient`. */
 export interface CalendarClientLike {
 	listCalendars: () => Promise<CalendarListEntry[]>;
+	getEvent?: (calendarId: string, eventId: string) => Promise<CalendarEvent>;
 	listEventsPage: (
 		calendarId: string,
 		options: { pageToken?: string; syncToken?: string; timeMin?: string },
 	) => Promise<import("./api.ts").EventsPage>;
+}
+/** Retry individual gaps without spending the rest of a calendar's page budget. */
+async function recoverEventGaps(
+	ctx: CollectContext,
+	client: CalendarClientLike,
+	calendars: readonly CalendarListEntry[],
+	maxPages: number,
+): Promise<Map<string, number>> {
+	const used = new Map<string, number>();
+	const limit = ctx.recoveryOnly ? maxPages : Math.min(1, Math.max(0, maxPages - 1));
+	if (!client.getEvent || limit === 0) return used;
+	const allowed = new Set(calendars.map((calendar) => calendar.id));
+	const resources = ctx.requested.get("events")?.resources;
+	const seen = new Set<string>();
+	let rateLimited = false;
+	const recoverPage = async (gaps: CollectContext["detailGaps"]): Promise<number> => {
+		let fresh = 0;
+		for (const gap of gaps) {
+			if (seen.has(gap.gap_id)) continue;
+			seen.add(gap.gap_id);
+			fresh += 1;
+			const locator = gap.detail_locator;
+			const calendarId = locator?.calendar_id;
+			const eventId = locator?.event_id;
+			if (gap.stream !== "events" || locator?.kind !== "google_calendar.event" ||
+				typeof calendarId !== "string" || !allowed.has(calendarId) ||
+				typeof eventId !== "string" || !eventId || eventId !== gap.record_key ||
+				(Array.isArray(resources) && resources.length > 0 && !resources.some((id) => String(id) === eventId)) ||
+				(used.get(calendarId) ?? 0) >= limit) continue;
+			used.set(calendarId, (used.get(calendarId) ?? 0) + 1);
+			let event: CalendarEvent;
+			try {
+				event = await requestCalendar(() => client.getEvent!(calendarId, eventId));
+			} catch (cause) {
+				// Absence or refusal is not a delete notice. Leave the gap owed.
+				if (cause instanceof ConnectorRateLimitedError) {
+					rateLimited = true;
+					return fresh;
+				}
+				if (cause instanceof CalendarEventsUnreadableError ||
+					(cause instanceof CalendarApiError && cause.status !== 401)) continue;
+				throw cause;
+			}
+			if (event.id !== eventId) continue;
+			const record = eventRecord(calendarId, event);
+			if (ctx.isRecordSelected?.("events", record) === false ||
+				(record.deleted !== true && !validateRecord("events", record).ok)) continue;
+			await ctx.emitRecord("events", record);
+			await ctx.emit({
+				type: "DETAIL_GAP_RECOVERED", stream: "events", gap_id: gap.gap_id,
+				record_key: eventId, reference_only: true,
+				...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+			});
+		}
+		return fresh;
+	};
+	await recoverPage(ctx.detailGaps ?? []);
+	for (let page = 0; !rateLimited && page < maxPages; page += 1) {
+		if ([...allowed].every((id) => (used.get(id) ?? 0) >= limit)) break;
+		const gaps = await ctx.requestDetailGapPage({ streams: ["events"] });
+		if ((await recoverPage(gaps)) === 0) break;
+	}
+	return used;
 }
 
 interface CalendarCollectOptions {
@@ -602,7 +705,7 @@ export async function collectGoogleCalendar(
 	if (calendars === null) return;
 
 	const calendarsCursor = openFingerprintCursor(state.calendars);
-	if (wantsCalendars) {
+	if (wantsCalendars && !ctx.recoveryOnly) {
 		for (const entry of calendars) {
 			const record = calendarRecord(entry);
 			if (calendarsCursor.shouldEmit(record)) {
@@ -629,6 +732,9 @@ export async function collectGoogleCalendar(
 		return;
 	}
 
+	const recoveredReads = await recoverEventGaps(ctx, client, calendars, maxPagesPerCalendar);
+	if (ctx.recoveryOnly) return;
+	const refusedItems = new Map<string, RefusedEvent>();
 	const nextEventsState: Record<string, EventsCalendarState> = {
 		...(state.events ?? {}),
 	};
@@ -654,7 +760,8 @@ export async function collectGoogleCalendar(
 			client,
 			ctx,
 			cursor: eventsCursor,
-			maxPages: maxPagesPerCalendar,
+			refusedItems,
+			maxPages: maxPagesPerCalendar - (recoveredReads.get(entry.id) ?? 0),
 			priorSyncToken: priorCalendarState?.sync_token,
 			priorPageToken: priorCalendarState?.next_page_token,
 		}).catch(async (cause: unknown) => {
@@ -702,6 +809,7 @@ export async function collectGoogleCalendar(
 			cursor: eventsCursor,
 			nextEventsState,
 			result,
+			refusedItems,
 			// A widened sync cut off while still reading changes has not started
 			// its full listing, so the next sync must still see the old limit.
 			syncedSince:
@@ -734,6 +842,10 @@ export async function collectGoogleCalendar(
 			}),
 		);
 	}
+
+	// The host decides whether a refused item is stored as a gap. If it
+	// cannot store one, its plain skip must come after the continuation.
+	for (const item of refusedItems.values()) await reportRefusedEvent(ctx, item);
 
 	if (refusedEvents) {
 		await ctx.emit({

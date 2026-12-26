@@ -72,6 +72,16 @@ test("a reaction Slack shortened is stored with everyone who gave it", async () 
 	assert.equal(coverage?.covered, 1);
 });
 
+test("an empty detail answer does not erase the people named by history", async () => {
+	const { h } = await readPopularMessage({
+		message: { reactions: [], ts: TS },
+		ok: true,
+		type: "message",
+	});
+	assert.deepEqual(h.of("reactions").map((r) => r.user_id), ALL.slice(0, 1));
+	assert.equal(h.coverage().find((c) => c.stream === "reactions")?.covered, 0);
+});
+
 test("a message whose people Slack will not name in full is not counted as covered", async () => {
 	const { h } = await readPopularMessage({
 		error: "message_not_found",

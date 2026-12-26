@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { after, before, type TestContext, test } from "node:test";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import {
 	__setMaxGithubListPages,
 	collectPinnedRepositories,
@@ -68,6 +69,7 @@ function makeCtx(
 	skips: CapturedSkip[];
 	states: Array<{ stream: string; cursor: unknown }>;
 } {
+	const observe = watchConnectorRun();
 	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
 	const states: Array<{ stream: string; cursor: unknown }> = [];
 	const said: string[] = [];
@@ -79,6 +81,7 @@ function makeCtx(
 	return {
 		ctx: {
 			emit: (msg) => {
+				observe(msg);
 				if (msg.type === "SKIP_RESULT") {
 					skips.push({ reason: msg.reason });
 				} else if (msg.type === "DETAIL_COVERAGE") {

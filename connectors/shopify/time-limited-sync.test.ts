@@ -119,6 +119,24 @@ test("shopify: a full sync after one limited to chosen orders sends the others",
 	assert.deepEqual(full.dates, [ORDER_DATES.old]);
 });
 
+test("shopify: narrowing then widening a fully read history keeps its known fingerprints", async () => {
+	const all = await sync();
+	const chosen = all.sent.find(({ date }) => date === ORDER_DATES.recent);
+	assert.ok(chosen);
+	const narrowed = await sync(all.state, { resources: [chosen.id] });
+	assert.deepEqual(narrowed.dates, []);
+	const widened = await sync(narrowed.state);
+	assert.deepEqual(widened.dates, []);
+});
+
+test("shopify: narrowing the date range does not forget previously accepted orders", async () => {
+	const all = await sync();
+	const narrowed = await sync(all.state, {
+		time_range: { since: "2024-01-01T00:00:00Z" },
+	});
+	assert.deepEqual((await sync(narrowed.state)).dates, []);
+});
+
 test("shopify: the runtime still learns of an order held back by the end of the range", async () => {
 	const { dates, withheldAtOrAfterUntil } = await sync(
 		{},

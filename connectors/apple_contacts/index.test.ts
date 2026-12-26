@@ -137,6 +137,39 @@ test("collectAddressBook: legacy token without an initialization boundary re-enu
 	);
 });
 
+test("collectAddressBook: a limited read does not mark omitted contacts as saved", async () => {
+	const fetchImpl: DiscoveryFetch = (_url, init) => Promise.resolve(
+		response(init.body?.includes("addressbook-multiget") ? multigetResponse : initialSyncResponse),
+	);
+	const run = async (state: Record<string, unknown>, selected: boolean) => {
+		const newState = structuredClone(state);
+		const records: RecordData[] = [];
+		await collectAddressBook({
+			authHeader: "Basic fixture",
+			book: { url: BOOK_URL },
+			bookCursor: openFingerprintCursor({}),
+			collectionMode: "full_refresh",
+			emit: () => Promise.resolve(),
+			emitRecord: (_stream, data) => {
+				if (selected) records.push(data);
+				return Promise.resolve();
+			},
+			isRecordSelected: () => selected,
+			fetchImpl,
+			newState,
+			progress: () => Promise.resolve(),
+			requested: new Map([["contacts", {}]]),
+			state,
+			trustedOrigins: ["https://contacts.example"],
+		});
+		return { newState, records };
+	};
+	const limited = await run({}, false);
+	assert.equal(limited.records.length, 0);
+	const whole = await run(limited.newState, true);
+	assert.equal(whole.records.length, CONTACTS.length);
+});
+
 for (const prior of [undefined, "stale-token"]) {
 	test(`collectAddressBook: terminal REPORT 507 uses the full snapshot (${prior ?? "initial"})`, async () => {
 		const syncTokens: string[] = [];

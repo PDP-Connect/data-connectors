@@ -104,6 +104,7 @@ export interface GitHubIssue {
 export interface GitHubSearchResponse {
 	items?: GitHubIssue[];
 	total_count?: number;
+	incomplete_results?: boolean;
 }
 
 export interface GitHubPullDetail {

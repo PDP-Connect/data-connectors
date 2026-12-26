@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.49",
+				"version": "0.2.50",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -1957,7 +1957,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -4450,7 +4450,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.41",
+				"version": "0.2.42",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -5069,7 +5069,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.45",
+				"version": "0.3.46",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6696,7 +6696,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.52",
+				"version": "0.3.53",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7797,7 +7797,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.39",
+				"version": "0.3.40",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -9196,7 +9196,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9655,7 +9655,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.45",
+				"version": "0.2.46",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -12433,6 +12433,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"pr_search_incomplete_results": "GitHub gave only part of a pull request search. What it gave was saved, and the next sync asks again.",
 					"github_achievements_not_read": "GitHub's profile page could not be read, so your achievement badges are the last known ones",
 					"github_history_deferred": "Some GitHub history remains to be read on a later sync.",
 					"github_pagination_cap_exceeded": "GitHub returned more pages than this run could safely scan, so collection stopped before claiming complete coverage",
@@ -13184,7 +13185,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.46",
+				"version": "0.2.47",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13864,7 +13865,7 @@
 				},
 				"connector_key": "goodreads",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
-				"version": "0.1.0",
+				"version": "0.1.1",
 				"display_name": "Goodreads (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14882,7 +14883,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -15142,6 +15143,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"shape_check_failed": "Google Calendar sent an event this connector could not read, so it was not saved.",
 					"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
 					"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",
 					"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
@@ -15168,7 +15170,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -15414,7 +15416,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -16099,7 +16101,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -16443,7 +16445,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -16917,7 +16919,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.47",
+				"version": "0.6.48",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -17483,6 +17485,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"heb_order_list_recovery_deferred": "Some H-E-B orders are still being read again. The next sync continues with them.",
 					"empty_page_before_max_page": "We hit an empty page of orders before we expected to, so we stopped to check rather than assume we were done",
 					"heb_empty_history_after_prior_orders": "H-E-B reported no order history, but we previously collected orders for this account. Your stored orders are retained and untouched. We stopped this run instead of recording an empty history, because a page showing no orders can't prove your history is gone",
 					"item_count_short": "Some orders hold fewer items than H-E-B says they contain",
@@ -17665,7 +17668,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.60",
+				"version": "0.1.61",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -17889,7 +17892,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19049,7 +19052,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.37",
+				"version": "0.2.38",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -20317,7 +20320,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.17",
+				"version": "0.1.18",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -20731,7 +20734,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -21329,6 +21332,7 @@
 					}
 				},
 				"reason_display_messages": {
+					"page_budget_deferred": "Part of this Muse list is not copied yet, and the rest will come on the next sync.",
 					"scope_not_supported": "Muse messages can only be imported together with their conversations. Select both to import your messages."
 				}
 			}
@@ -21523,7 +21527,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -22422,7 +22426,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.25",
+				"version": "0.1.26",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -24747,7 +24751,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.52",
+				"version": "0.2.53",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -26801,7 +26805,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -28513,7 +28517,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -28938,7 +28942,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.47",
+				"version": "1.0.48",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29145,7 +29149,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.69",
+				"version": "0.1.70",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29347,7 +29351,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.29",
+				"version": "0.3.30",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30096,7 +30100,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -30283,7 +30287,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.48",
+				"version": "1.0.49",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -30509,7 +30513,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.42",
+				"version": "0.2.43",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -31186,7 +31190,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.46",
+				"version": "0.2.47",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -31596,7 +31600,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.42",
+				"version": "0.2.43",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31926,7 +31930,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32405,7 +32409,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.63",
+				"version": "0.3.64",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -34389,7 +34393,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.47",
+				"version": "0.3.48",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -35928,7 +35932,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.72",
+				"version": "0.2.73",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",
@@ -36436,6 +36440,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"watch_history_deferred": "Your YouTube history was too long for one sync. The next sync continues where this one stopped.",
 					"stream_collection_failed": "YouTube did not provide enough source evidence to prove this list complete. Valid records were kept; the next run will try again",
 					"page_unreadable": "The signed-in page did not expose a trustworthy record.",
 					"scope_not_supported": "Watch history shows dates without watch times, so a time range cannot be applied to it.",

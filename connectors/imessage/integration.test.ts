@@ -370,6 +370,7 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			last_rowid: "2",
 			last_guid: "MSG-2",
 			undated: 0,
+			undated_signature: createHash("sha256").update("").digest("hex"),
 			read_since: null,
 		});
 
@@ -464,6 +465,7 @@ test("after an earlier or removed start date, iMessage reads the older messages 
 				last_rowid: "3",
 				last_guid: "MSG-3",
 				undated: 1,
+				undated_signature: createHash("sha256").update("3\n").digest("hex"),
 				read_since: null,
 			},
 		});
@@ -1951,6 +1953,7 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 			last_rowid: "4",
 			last_guid: "message-3",
 			undated: 1,
+			undated_signature: createHash("sha256").update("4\n").digest("hex"),
 			read_since: null,
 		});
 	} finally {
@@ -2125,6 +2128,7 @@ test("messages that arrive late or change later are collected; old known ones ar
 		last_guid: "newest",
 		last_rowid: "3",
 		undated: 0,
+		undated_signature: createHash("sha256").update("").digest("hex"),
 		read_since: null,
 	});
 	const second = await syncMessages(
@@ -2146,6 +2150,7 @@ test("messages that arrive late or change later are collected; old known ones ar
 		last_guid: "late",
 		last_rowid: "4",
 		undated: 0,
+		undated_signature: createHash("sha256").update("").digest("hex"),
 		read_since: null,
 	});
 });
@@ -2165,6 +2170,31 @@ test("an undated message arrives when it gets its date; later syncs read little 
 	const fourth = await syncMessages(dated, savedAfter(third));
 	assert.deepEqual(fourth.texts, { newest: "newest" });
 });
+test("equal undated counts do not hide a newly readable message", async () => {
+	const before = [
+		message(1, "late", 40, { dateAppleSec: 0 }),
+		message(2, "other", 30),
+		message(3, "newest", 0),
+	];
+	const after = [
+		message(1, "late", 40),
+		message(2, "other", 30, { dateAppleSec: 0 }),
+		message(3, "newest", 0),
+	];
+	const first = await syncMessages(before);
+	const second = await syncMessages(after, savedAfter(first));
+	assert.equal(second.texts.late, "late");
+	assert.equal(second.position?.undated, first.position?.undated);
+	assert.notEqual(second.position?.undated_signature, first.position?.undated_signature);
+	const third = await syncMessages(after, savedAfter(second));
+	assert.deepEqual(third.texts, { newest: "newest" });
+	const legacy = { ...first.position };
+	delete legacy.undated_signature;
+	const migrated = await syncMessages(after, legacy);
+	assert.equal(migrated.texts.late, "late");
+	assert.deepEqual(migrated.position, second.position);
+});
+
 
 test("another Mac's database is read whole, also when it has more rows", async () => {
 	const first = await syncMessages([

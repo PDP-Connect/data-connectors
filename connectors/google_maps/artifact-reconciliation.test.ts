@@ -361,6 +361,89 @@ test("a shorter export never claims to be the whole history", async () => {
 	}
 });
 
+test("the later recorded export wins for co-present visits, regardless of file name", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-gm-export-order-"));
+	const visit = (month: string, probability: number) => ({
+		startTime: `2024-${month}-05T13:00:00Z`,
+		endTime: `2024-${month}-05T14:00:00Z`,
+		visit: {
+			topCandidate: {
+				placeId: "fictional-place",
+				probability,
+				placeLocation: { latLng: "1°, 2°" },
+			},
+		},
+	});
+	try {
+		await mkdir(join(root, "a"));
+		await mkdir(join(root, "z"));
+		await writeFile(
+			join(root, "a", "Timeline.json"),
+			JSON.stringify({
+				semanticSegments: [visit("01", 0.2), visit("02", 0.5)],
+			}),
+		);
+		await writeFile(
+			join(root, "z", "Timeline.json"),
+			JSON.stringify({
+				semanticSegments: [
+					visit("01", 0.8),
+					visit("03", 0.5),
+					{ activity: {} },
+				],
+			}),
+		);
+		const messages = await runImport(root, ["timeline_segments"]);
+		const overlap = messages.flatMap((m) =>
+			m.type === "RECORD" &&
+			m.stream === "timeline_segments" &&
+			m.data.start_time === "2024-01-05T13:00:00.000Z"
+				? [m.data.probability]
+				: [],
+		);
+		assert.deepEqual(overlap, [0.8]);
+		assert.equal(recordCount(messages, "timeline_segments"), 3);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("an equal-age new export does not replace a co-present already imported visit", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-gm-export-equal-"));
+	const exportBody = (probability: number) =>
+		JSON.stringify({
+			semanticSegments: [
+				{
+					startTime: "2024-01-05T13:00:00Z",
+					endTime: "2024-01-05T14:00:00Z",
+					visit: {
+						topCandidate: {
+							placeId: "fictional-place",
+							probability,
+							placeLocation: { latLng: "1°, 2°" },
+						},
+					},
+				},
+			],
+		});
+	try {
+		await mkdir(join(root, "z"));
+		await writeFile(join(root, "z", "Timeline.json"), exportBody(0.8));
+		const first = await runImport(root, ["timeline_segments"]);
+		assert.equal(recordCount(first, "timeline_segments"), 1);
+		await mkdir(join(root, "a"));
+		await writeFile(join(root, "a", "Timeline.json"), exportBody(0.2));
+		const second = await runImport(
+			root,
+			["timeline_segments"],
+			savedByServer(first),
+		);
+		assert.equal(recordCount(second, "timeline_segments"), 0);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
 test("Takeout's monthly files are named as left out", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-gm-monthly-"));
 	try {

@@ -223,6 +223,40 @@ test("listConnectionsPage does not turn an invalid JSON response into a verified
 	assert.equal(transport.calls.length, 1);
 });
 
+test("listContactGroups requires an explicit list, including on the last page", async () => {
+	const transport = makeFetch([
+		jsonResponse({}),
+		jsonResponse({ contactGroups: [] }),
+		jsonResponse({
+			contactGroups: [{ resourceName: "contactGroups/fixture" }],
+			nextPageToken: "next",
+		}),
+		jsonResponse({}),
+	]);
+	const client = new GooglePeopleClient({
+		accessToken: "fixture",
+		baseUrl: "https://example.invalid",
+		fetch: transport.fetch,
+	});
+	await assert.rejects(client.listContactGroups(), /google_people_invalid_contact_groups/);
+	assert.deepEqual(await client.listContactGroups(), []);
+	await assert.rejects(client.listContactGroups(), /google_people_invalid_contact_groups/);
+});
+
+test("listContactGroups rejects unreadable membership and an invalid page marker", async () => {
+	const transport = makeFetch([
+		jsonResponse({ contactGroups: [{ resourceName: "contactGroups/fixture" }, {}] }),
+		jsonResponse({ contactGroups: [], nextPageToken: 42 }),
+	]);
+	const client = new GooglePeopleClient({
+		accessToken: "fixture",
+		baseUrl: "https://example.invalid",
+		fetch: transport.fetch,
+	});
+	await assert.rejects(client.listContactGroups(), /google_people_invalid_contact_group/);
+	await assert.rejects(client.listContactGroups(), /google_people_invalid_group_page/);
+});
+
 test("constructor rejects an empty access token", () => {
 	assert.throws(
 		() => new GooglePeopleClient({ accessToken: "" }),

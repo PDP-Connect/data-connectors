@@ -933,10 +933,12 @@ function buildNutritionRecord(
 /** What `collectOrderStubs` could not prove. */
 interface OrderCollectionOutcome {
 	/** Orders whose detail item list matched neither search count, or held an
-	 *  item that cannot be saved. The order (with an unknown `item_count`) and
-	 *  its readable items were emitted, but no end of the item list was
+	 *  item that cannot be saved. The readable items and new order (with an
+	 *  unknown `item_count`) are emitted; a prior order is kept unchanged. No end was
 	 *  observed, so `order_items` and `nutrition` are not complete. */
 	unverifiedCountOrders: number;
+	/** Prior orders kept because this read could not confirm their item count. */
+	preservedCountOrders: number;
 	/** The nutrition position and coverage to save if the order list and every
 	 *  item list are proven. Null when nutrition was not asked for, or a product
 	 *  page could not be read, which is already reported. */
@@ -984,6 +986,16 @@ function readOrderDetail(html: string): OrderDetail {
 		: detail;
 }
 
+export function openOrderStreamFingerprintCursor(
+	stream: "orders" | "nutrition",
+	state: unknown,
+	isRecordSelected: BrowserCollectContext["isRecordSelected"],
+) {
+	return openFingerprintCursor(state, {
+		isRecordSelected: (record) => isRecordSelected?.(stream, record) ?? true,
+	});
+}
+
 /** Fetch, verify and emit every discovered order. Auth failures still end the
  *  run. A detail that is unreadable or not the requested order's is skipped
  *  and counted as unreadable. A detail whose item count cannot be reconciled
@@ -1016,6 +1028,7 @@ async function collectOrderStubs({
 	wantsOrders: boolean;
 }): Promise<OrderCollectionOutcome> {
 	let unverifiedCountOrders = 0;
+	let preservedCountOrders = 0;
 	let unreadable = null as OrderCollectionOutcome["unreadable"];
 	// Every source-backed item is considered once per run. Only a product whose
 	// panel was read gets a nutrition row; the others are counted here, with
@@ -1030,7 +1043,11 @@ async function collectOrderStubs({
 	};
 	const unreadCauses = new Map<string, number>();
 	const nutritionCursor = wantsNutrition
-		? openFingerprintCursor(state.nutrition)
+		? openOrderStreamFingerprintCursor(
+				"nutrition",
+				state.nutrition,
+				isRecordSelected,
+			)
 		: null;
 	const tileOffsets = parseTileOffsets(state.nutrition);
 
@@ -1142,6 +1159,12 @@ async function collectOrderStubs({
 			// An order the runtime withholds (another date range) is not marked
 			// as sent, or it would never arrive once the range includes it.
 			if (
+				!orderDetailsVerified &&
+				ordersCursor.priorFingerprint(stub.orderId) !== undefined
+			) {
+				// Keep the prior order and its count until the detail can be confirmed.
+				preservedCountOrders += 1;
+			} else if (
 				!isRecordSelected("orders", orderRecord) ||
 				ordersCursor.shouldEmit(orderRecord)
 			) {
@@ -1289,7 +1312,7 @@ async function collectOrderStubs({
 			});
 		}
 	}
-	return { nutrition, unreadable, unverifiedCountOrders };
+	return { nutrition, unreadable, unverifiedCountOrders, preservedCountOrders };
 }
 
 /** Streams whose completeness depends on the order enumeration. */
@@ -1320,7 +1343,7 @@ async function finishOrderStreams(
 				requiredKeys: [],
 				hydratedKeys: [],
 				considered: orderIds.length,
-				covered: orderIds.length,
+				covered: orderIds.length - outcome.preservedCountOrders,
 			},
 		);
 	}
@@ -1384,7 +1407,11 @@ async function collectOrders(
 	},
 ): Promise<void> {
 	const { requested, reportStreamFailure } = ctx;
-	const ordersCursor = openFingerprintCursor(ctx.state.orders);
+	const ordersCursor = openOrderStreamFingerprintCursor(
+		"orders",
+		ctx.state.orders,
+		ctx.isRecordSelected,
+	);
 	const priorResume = parseSearchResume(ctx.state.orders);
 	// Orders seen before make an empty list a contradiction, not a proof.
 	const sawOrdersBefore =

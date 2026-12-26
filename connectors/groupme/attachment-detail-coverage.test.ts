@@ -122,6 +122,28 @@ test("recordAttachmentCoverage: a partial hydration failure reports covered < co
 	);
 });
 
+test("a failed direct-message file is uncovered but does not claim a group recovery gap", () => {
+	const coverage = makeAttachmentDetailCoverage();
+	recordAttachmentCoverage(coverage, {
+		id: "saved",
+		hydration_status: "hydrated",
+	});
+	recordAttachmentCoverage(coverage, {
+		id: "owed",
+		hydration_status: "failed",
+	});
+	const msg = buildAttachmentDetailCoverageMessage(
+		coverage,
+		"direct_chat_messages",
+	);
+	assert.equal(msg.state_stream, "direct_chat_messages");
+	assert.equal(msg.considered, 2);
+	assert.equal(msg.covered, 1);
+	assert.deepEqual(msg.required_keys, ["saved"]);
+	assert.deepEqual(msg.hydrated_keys, ["saved"]);
+	assert.deepEqual(msg.gap_keys ?? [], []);
+});
+
 test("recordAttachmentCoverage: a deferred attachment (no upload backend, or a null-returning fetch failure) is considered but not covered", () => {
 	const coverage = makeAttachmentDetailCoverage();
 	recordAttachmentCoverage(coverage, {

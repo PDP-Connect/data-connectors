@@ -3843,6 +3843,115 @@ test("recoverPendingOrderItemDetailGaps: hydrates future Amazon order-item gaps 
 	);
 });
 
+for (const excluded of [true, false]) {
+	test(`recovery: ${excluded ? "unselected items settle" : "selected unaccepted items remain pending"}`, async () => {
+		const { deps, protocolMessages } = makeRecordingDeps();
+		const orderId = "111-1234567-8901234";
+		let attempted = 0;
+		const result = await recoverPendingOrderItemDetailGaps(
+			makeDetailPageStub(makeDetailHtml()),
+			{
+				capture: null,
+				detailGaps: [{
+					detail_locator: {
+						kind: "amazon.order_detail",
+						order_date: "2026-01-05",
+						order_id: orderId,
+					},
+					gap_id: "gap_selection",
+					record_key: orderId,
+					reference_only: true,
+					status: "pending",
+					stream: "order_items",
+				}],
+				emit: deps.emit,
+				emitRecord: async () => { attempted += 1; },
+				isRecordSelected: () => !excluded,
+			},
+			makeRunFlags(),
+		);
+		assert.equal(attempted > 0, !excluded);
+		assert.deepEqual(result, {
+			recovered: excluded ? 1 : 0,
+			stoppedWithPending: !excluded,
+		});
+		assert.equal(
+			protocolMessages.some((m) => m.type === "DETAIL_GAP_RECOVERED"),
+			excluded,
+		);
+	});
+}
+
+test("recovery: an order whose item is always refused does not take the turn of the others", async () => {
+	const refused = "111-1234567-0000001";
+	const healthy = [2, 3, 4].map((n) => `111-1234567-000000${n}`);
+	/** Runs the syncs as the server does: every waiting order, fewest tries first,
+	 *  then the one tried longest ago. Returns what each sync stored. */
+	const runSyncs = async (syncs: number, ordersPerSync?: number) => {
+		let clock = 0;
+		const waiting = new Map(
+			[refused, ...healthy].map((id) => [id, { tries: 0, lastTry: clock++ }]),
+		);
+		const stored: string[][] = [];
+		for (let sync = 0; sync < syncs; sync += 1) {
+			const { deps, protocolMessages } = makeRecordingDeps();
+			const storedNow = new Set<string>();
+			await recoverPendingOrderItemDetailGaps(
+				makeDetailPageStub(makeDetailHtml()),
+				{
+					capture: null,
+					detailGaps: [...waiting]
+						.sort(
+							([, a], [, b]) => a.tries - b.tries || a.lastTry - b.lastTry,
+						)
+						.map(([orderId]) => ({
+							detail_locator: {
+								kind: "amazon.order_detail",
+								order_date: "2026-01-05",
+								order_id: orderId,
+							},
+							gap_id: `gap_${orderId}`,
+							record_key: orderId,
+							reference_only: true,
+							status: "pending",
+							stream: "order_items",
+						})),
+					emit: deps.emit,
+					emitRecord: async (_stream, record, options) => {
+						if (record.order_id === refused) return;
+						await options?.beforeEmit?.();
+						storedNow.add(String(record.order_id));
+					},
+				},
+				{
+					...makeRunFlags(),
+					...(ordersPerSync === undefined
+						? {}
+						: { maxDetailAttempts: ordersPerSync }),
+				},
+			);
+			for (const message of protocolMessages) {
+				if (message.type === "DETAIL_GAP") {
+					const order = waiting.get(String(message.record_key));
+					if (order) {
+						order.tries += 1;
+						order.lastTry = clock++;
+					}
+				}
+				if (message.type === "DETAIL_GAP_RECOVERED")
+					waiting.delete(String(message.record_key));
+			}
+			stored.push([...storedNow]);
+		}
+		assert.deepEqual([...waiting.keys()], [refused], "it stays owed");
+		return stored;
+	};
+
+	assert.deepEqual(await runSyncs(1), [healthy]);
+	// Two orders per sync: the refused one takes a place once, not every time.
+	assert.deepEqual(await runSyncs(2, 2), [healthy.slice(0, 1), healthy.slice(1)]);
+});
+
 test("recoverPendingOrderItemDetailGaps: a recovered gap does NOT mark durable known-hydrated proof (no list-surface data available)", async () => {
 	// The recovery path only has the gap locator's order id/date, not the
 	// full list-page row (delivery status, list total, list item count) that

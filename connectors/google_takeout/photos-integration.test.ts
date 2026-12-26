@@ -838,7 +838,7 @@ test("a photo whose details are refused isn't remembered as stored with details"
 			join(importRoot, "Photos", "Photos from 2020", "IMG_0042.jpg.json"),
 			JSON.stringify({
 				title: "IMG_0042.jpg",
-				description: "a".repeat(4001),
+				description: "bad\u0000text",
 				photoTakenTime: { timestamp: "1593590400" },
 			}),
 		);

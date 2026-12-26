@@ -44,6 +44,23 @@ test("recordFingerprint: excluded keys do not shift the hash", () => {
 	);
 });
 
+test("selection leaves unselected fingerprints untouched and seen", () => {
+	const old = { id: "known", label: "old" };
+	const changed = { id: "known", label: "new" };
+	const unseen = { id: "new", label: "new" };
+	const prior = { fingerprints: { known: recordFingerprint(old) } };
+	const limited = openFingerprintCursor(prior, {
+		isRecordSelected: () => false,
+	});
+	assert.equal(limited.shouldEmit(changed), true);
+	assert.equal(limited.shouldEmit(unseen), true);
+	limited.dropUnseenIds();
+	assert.deepEqual(limited.toState(), prior.fingerprints);
+	const whole = openFingerprintCursor({ fingerprints: limited.toState() });
+	assert.equal(whole.shouldEmit(changed), true);
+	assert.equal(whole.shouldEmit(unseen), true);
+});
+
 // ─── Scenario 1: identical second run emits nothing ─────────────────────
 
 test("identical second run: cursor reports no changes for every record", () => {

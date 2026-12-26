@@ -15,6 +15,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	APP_URL,
@@ -348,6 +349,7 @@ function harness(
 	} = {},
 ) {
 	const messages: EmittedMessage[] = [];
+	const observe = watchConnectorRun();
 	const records: Array<{ stream: string; data: RecordData }> = [];
 	const ctx: DiscordCollectContext = {
 		collectionMode: extra.collectionMode,
@@ -365,6 +367,7 @@ function harness(
 			]),
 		),
 		emit: async (message: EmittedMessage) => {
+			observe(message);
 			messages.push(message);
 		},
 		emitRecord: async (stream: string, data: RecordData) => {
@@ -867,19 +870,76 @@ test("one short 429 is waited out once; a second ends the run", async () => {
 	assert.equal(fake.calls.at(-1)?.path.endsWith("offset=25"), true);
 	assert.deepEqual(
 		h.skips().map((skip) => [skip.stream, skip.reason]),
-		[["messages", "discord_rate_limited"]],
+		[["messages", "discord_run_limit_deferred"]],
 	);
-	// The first page is kept, but an interrupted walk writes no coverage: the
-	// next run starts over from the newest message. The server that stopped
-	// part way moves behind the one that never ran.
+	// The next run goes on below the first page. The server that stopped part
+	// way moves behind the one that never ran.
 	assert.equal(h.of("messages").length, 25);
 	const state = h.cursor("messages") as {
 		queue: string[];
 		servers: Record<string, unknown>;
 	};
 	assert.deepEqual(state.queue, [SERVER_B, SERVER_A]);
-	assert.equal(state.servers[SERVER_A], undefined);
+	assert.ok(state.servers[SERVER_A]);
 	assert.equal(state.servers[SERVER_B], undefined);
+});
+
+/** Syncs in a row on DataConnect, where Discord ends each one in the same way. */
+async function endedEarly(
+	servers: Record<string, RawMessage[]>,
+	cut: (path: string, call: number) => Answer | undefined,
+	syncs: number,
+) {
+	const { deferredWork: _phone, ...options } = fast();
+	let state: Record<string, unknown> = {};
+	const stored = new Set<string>();
+	let sent = 0;
+	for (let sync = 0; sync < syncs; sync += 1) {
+		const fake = fakeDiscord({ respond: discordApi(servers, cut) });
+		const h = harness(fake, ["messages"], state);
+		await collectDiscordBrowser(h.ctx, options);
+		for (const { id } of h.of("messages")) stored.add(String(id));
+		sent += h.of("messages").length;
+		state = savedByDataConnect(h, state);
+		// Nothing here may start the next sync at once.
+		assert.ok(!h.messages.some((message) => "continuation" in message));
+	}
+	return { sent, stored, state };
+}
+
+for (const [name, cut] of Object.entries({
+	"slowed down": { status: 429, body: fixture("rate-limited.json") },
+	"cut off by a server error": { status: 503, body: {} },
+}))
+	test(`when every sync is ${name} at the same request, all servers are read in the end`, async () => {
+		const servers = {
+			[SERVER_A]: messagesBy(OWNER, 200),
+			[SERVER_B]: messagesBy(OWNER, 3, NOW - 300 * DAY_MS),
+			[SERVER_C]: messagesBy(OWNER, 3, NOW - 600 * DAY_MS),
+		};
+		const { sent, stored } = await endedEarly(
+			servers,
+			(_path, call) => (call >= 6 ? cut : undefined),
+			12,
+		);
+		assert.equal(stored.size, 206);
+		assert.ok(sent <= stored.size + 12 * 25, "no sync starts from the top");
+	});
+
+test("a server that always fails does not hide the servers behind it", async () => {
+	const { stored } = await endedEarly(
+		{
+			[SERVER_A]: messagesBy(OWNER, 30),
+			[SERVER_B]: messagesBy(OWNER, 3, NOW - 300 * DAY_MS),
+			[SERVER_C]: messagesBy(OWNER, 3, NOW - 600 * DAY_MS),
+		},
+		(path) =>
+			path.startsWith(`/guilds/${SERVER_A}/`)
+				? { status: 503, body: {} }
+				: undefined,
+		3,
+	);
+	assert.equal(stored.size, 6);
 });
 
 test("a long or account-wide 429 ends the run without a retry", async () => {
@@ -1310,7 +1370,7 @@ test("disjoint ranges do not merge into one covered interval", async () => {
 	assert.equal(collected.size, 90);
 });
 
-test("an unreadable group withholds coverage so the next run recovers it", async () => {
+test("an unreadable group keeps a repair range so the next run recovers it", async () => {
 	const all = messagesBy(OWNER, 50);
 	const groupsAt = (offset: number) =>
 		all
@@ -1346,23 +1406,48 @@ test("an unreadable group withholds coverage so the next run recovers it", async
 		line.includes("search_hits_unreadable"),
 	);
 	assert.ok(unreadable);
-	// A walk with an unreadable group writes no trusted coverage.
+	// The bounded failed range is still owed, not full coverage.
 	const afterFirst = first.cursor("messages") as {
-		servers: Record<string, unknown>;
+		servers: Record<string, { repair?: unknown[] }>;
 	};
-	assert.equal(afterFirst.servers[SERVER_A], undefined);
+	assert.equal(afterFirst.servers[SERVER_A]?.repair?.length, 1);
 
 	// A healthy second run re-reads the range and recovers the missing message.
 	const healthy = fakeDiscord({ respond: discordApi({ [SERVER_A]: all }) });
 	const second = harness(healthy, ["messages"], { messages: afterFirst });
 	await collectDiscordBrowser(second.ctx, fast());
-	assert.equal(second.of("messages").length, 50);
+	assert.equal(second.of("messages").length, 3);
 	assert.ok(
 		second.of("messages").some((record) => String(record.id) === all[3]?.id),
 	);
 });
 
-test("a hit whose author id is unusable withholds the walk for its server", async () => {
+test("2500 messages with one unreadable group deliver all readable messages across bounded runs", async () => {
+	const all = messagesBy(OWNER, 2500);
+	const missing = all[3]?.id;
+	const source = discordApi({ [SERVER_A]: all });
+	let state: Record<string, unknown> = {};
+	const seen = new Set<string>();
+	for (let run = 0; run < 4; run += 1) {
+		const fake = fakeDiscord({ respond: (path, call) => {
+			const answer = source(path, call);
+			if (!path.includes("/messages/search")) return answer;
+			const body = answer.body as { total_results: number; messages: RawMessage[][] };
+			return ok({ ...body, messages: body.messages.map((group) =>
+				group[0]?.id === missing ? [{ hit: true }] : group) });
+		} });
+		const h = harness(fake, ["messages"], state);
+		await collectDiscordBrowser(h.ctx, fast([], { deferredWork: "progress" }));
+		assert.ok(h.of("messages").length <= MAX_MESSAGES_PER_RUN);
+		for (const record of h.of("messages")) seen.add(String(record.id));
+		state = { messages: h.cursor("messages") };
+		const cursor = h.cursor("messages") as { servers: Record<string, { repair?: unknown[] }> };
+		assert.equal(cursor.servers[SERVER_A]?.repair?.length, 1);
+	}
+	assert.deepEqual(seen, new Set(all.filter((message) => message.id !== missing).map((message) => message.id)));
+});
+
+test("a hit whose author id is unusable keeps a repair range for its server", async () => {
 	// Each malformed author makes its group unreadable: the walk cannot prove
 	// the message is someone else's, so it must not claim coverage.
 	const variants: Array<[string, unknown]> = [
@@ -1397,11 +1482,11 @@ test("a hit whose author id is unusable withholds the walk for its server", asyn
 		const first = harness(broken, ["messages"]);
 		await collectDiscordBrowser(first.ctx, fast());
 		assert.equal(first.of("messages").length, 49, name);
-		// The unreadable author withholds coverage: no cursor for the server.
+		// The unreadable author is a debt, not a complete server.
 		const state = first.cursor("messages") as {
-			servers: Record<string, unknown>;
+			servers: Record<string, { repair?: unknown[] }>;
 		};
-		assert.equal(state.servers[SERVER_A], undefined, name);
+		assert.equal(state.servers[SERVER_A]?.repair?.length, 1, name);
 
 		// A healthy run over the same state recovers the missing message.
 		const healthy = fakeDiscord({ respond: discordApi({ [SERVER_A]: all }) });
@@ -1409,7 +1494,7 @@ test("a hit whose author id is unusable withholds the walk for its server", asyn
 			messages: first.cursor("messages"),
 		});
 		await collectDiscordBrowser(second.ctx, fast());
-		assert.equal(second.of("messages").length, 50, name);
+		assert.equal(second.of("messages").length, 3, name);
 		assert.ok(
 			second.of("messages").some((record) => String(record.id) === all[3]?.id),
 			name,

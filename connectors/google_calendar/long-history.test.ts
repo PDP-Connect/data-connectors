@@ -8,6 +8,7 @@ import type {
 	EmittedMessage,
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { itemNotRead, type ItemNotRead } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { CalendarEvent, EventsPage } from "./api.ts";
 import { CalendarApiError } from "./api.ts";
 import { collectGoogleCalendar } from "./index.ts";
@@ -80,12 +81,19 @@ class SyntheticCalendar {
 			nextSyncToken: next < end ? null : String(end),
 		});
 	}
+
+	getEvent(calendarId: string, id: string): Promise<CalendarEvent> {
+		this.requests += 1;
+		const found = calendarId === "primary" && this.events.find((entry) => entry.id === id);
+		return found ? Promise.resolve(found) : Promise.reject(new CalendarApiError(404, "synthetic absence"));
+	}
 }
 
 async function run(
 	calendar: SyntheticCalendar,
 	events: unknown,
 	maxPagesPerCalendar: number,
+	options: { storedGaps?: boolean; gaps?: CollectContext["detailGaps"]; recoveryOnly?: boolean } = {},
 ) {
 	const messages: EmittedMessage[] = [];
 	const ids: string[] = [];
@@ -96,10 +104,18 @@ async function run(
 			messages.push(message);
 			return Promise.resolve();
 		},
-		emitRecord: (_stream: string, data: RecordData) => {
+		emitRecord: (stream: string, data: RecordData) => {
 			ids.push(String(data.id));
+			messages.push({ type: "RECORD", stream, data } as EmittedMessage);
 			return Promise.resolve();
 		},
+		itemNotRead: (item: ItemNotRead) => {
+			messages.push(itemNotRead(item, options.storedGaps ? new Set(["connector_transform_failed"]) : new Set()));
+			return Promise.resolve();
+		},
+		detailGaps: options.gaps ?? [],
+		requestDetailGapPage: () => Promise.resolve([]),
+		recoveryOnly: options.recoveryOnly ?? false,
 		progress: () => Promise.resolve(),
 		requested: new Map(streams.map((stream) => [stream.name, stream])),
 		state,
@@ -120,6 +136,7 @@ async function run(
 		coverage: messages.find((message) => message.type === "DETAIL_COVERAGE"),
 		error,
 		ids,
+		messages,
 		skips: messages.filter((message) => message.type === "SKIP_RESULT"),
 		state: saved?.type === "STATE" ? saved.cursor : events,
 	};
@@ -164,6 +181,62 @@ test("a calendar longer than one run is complete after several, with events adde
 		calendar.events.map(({ id }) => id).sort(),
 		"nothing skipped",
 	);
+});
+test("a long calendar passes one refused event as debt and later repairs it", async () => {
+	const calendar = new SyntheticCalendar(10);
+	calendar.events[0] = { ...event("old-0"), summary: "x".repeat(4001) };
+	const first = await run(calendar, undefined, 2, { storedGaps: true });
+	assert.equal(first.error, undefined);
+	assert.deepEqual(first.ids, ["old-1", "old-2", "old-3"]);
+	const gap = first.messages.find((message) => message.type === "DETAIL_GAP");
+	assert.ok(gap && gap.type === "DETAIL_GAP");
+	assert.equal(gap.record_key, "old-0");
+	assert.ok(gap.detail_locator);
+	assert.equal(gap.detail_locator.calendar_id, "primary");
+	const pending = [{
+		gap_id: "fixture-gap", stream: "events", status: "pending" as const,
+		record_key: "old-0", detail_locator: gap.detail_locator,
+	}];
+	assert.deepEqual(first.skips.map((skip) => skip.reason), ["page_budget_deferred"]);
+	let state = first.state;
+	const ids = [...first.ids];
+	for (let pass = 0; pass < 3; pass += 1) {
+		const before = calendar.requests;
+		const next = await run(calendar, state, 2, { storedGaps: true, gaps: pending });
+		assert.equal(next.error, undefined);
+		assert.ok(calendar.requests - before <= 2, "repair work shares the page budget");
+		assert.ok(!next.messages.some((message) => message.type === "DETAIL_GAP_RECOVERED"));
+		ids.push(...next.ids);
+		state = next.state;
+	}
+	const position = state as Record<string, { sync_token?: string; next_page_token?: string }>;
+	assert.equal(position.primary?.next_page_token, undefined);
+	assert.equal(position.primary?.sync_token, "10");
+	assert.deepEqual(ids, calendar.events.slice(1).map(({ id }) => id));
+
+	calendar.events.shift();
+	const absent = await run(calendar, state, 2, { storedGaps: true, gaps: pending, recoveryOnly: true });
+	assert.deepEqual(absent.ids, []);
+	assert.ok(!absent.messages.some((message) => message.type === "DETAIL_GAP_RECOVERED"));
+	assert.deepEqual(absent.state, state, "absence is no deletion or state movement");
+
+	calendar.events.unshift(event("old-0"));
+	const repaired = await run(calendar, state, 2, { storedGaps: true, gaps: pending, recoveryOnly: true });
+	assert.deepEqual(repaired.ids, ["old-0"]);
+	const re = repaired.messages.findIndex((message) => message.type === "RECORD");
+	const ack = repaired.messages.findIndex((message) => message.type === "DETAIL_GAP_RECOVERED");
+	assert.ok(re >= 0 && ack > re);
+	assert.deepEqual(repaired.state, state);
+});
+
+test("a host without stored gaps gets the plain refusal after the page continuation", async () => {
+	const calendar = new SyntheticCalendar(10);
+	calendar.events[0] = { ...event("old-0"), summary: "x".repeat(4001) };
+	const result = await run(calendar, undefined, 2);
+	assert.deepEqual(result.ids, ["old-1", "old-2", "old-3"]);
+	assert.deepEqual(result.skips.map((skip) => [skip.reason, Boolean(skip.continuation)]), [
+		["page_budget_deferred", true], ["shape_check_failed", false],
+	]);
 });
 
 test("a run that stops in the middle continues from the last saved page", async () => {

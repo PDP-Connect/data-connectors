@@ -1189,6 +1189,8 @@ export type WhatsAppCollectContext = Pick<
 	BrowserCollectContext,
 	"emit" | "emitRecord"
 > & {
+	/** Saved positions by stream; absent means a first run. */
+	state?: BrowserCollectContext["state"];
 	/** The requested streams; absent means every stream (direct callers). */
 	requested?: ReadonlyMap<string, unknown>;
 	/** Gaps earlier runs left pending; absent (the PageShim host) means none. */
@@ -2000,7 +2002,8 @@ export async function collectWith(
 	// `resources` (the page is asked for those ids only). An id the
 	// collection holds no contact for is still a contact that appears in the
 	// owner's chats: it gets a record with its id and no names, never a
-	// silent omission.
+	// silent omission. One that an earlier run stored keeps its record: one
+	// without names would replace it.
 	if (want.has(CONTACTS) && groupsFailed) {
 		await failStream(
 			ctx,
@@ -2022,10 +2025,18 @@ export async function collectWith(
 			if (wantedContacts.has(contact.id) && !byId.has(contact.id))
 				byId.set(contact.id, contact);
 		}
+		const priorIds = (ctx.state?.[CONTACTS] as { ids?: unknown } | undefined)
+			?.ids;
+		const storedIds = new Set<unknown>(Array.isArray(priorIds) ? priorIds : []);
+		const keptIds: string[] = [];
 		const contactRecords: RecordData[] = [];
 		let unsafeContacts = 0;
 		let contactsFailed = contacts === null;
 		for (const id of contacts === null ? [] : selectedContactIds) {
+			if (!byId.has(id) && storedIds.has(id)) {
+				keptIds.push(id);
+				continue;
+			}
 			const built = buildContact(byId.get(id) ?? { id }, tally);
 			if (built.replaced > 0) {
 				unsafeContacts += 1;
@@ -2069,7 +2080,7 @@ export async function collectWith(
 				stream: CONTACTS,
 				cursor: {
 					version: CURSOR_VERSION,
-					ids: contactRecords.map((r) => String(r.id)),
+					ids: [...contactRecords.map((r) => String(r.id)), ...keptIds],
 				},
 			});
 		}
@@ -2344,6 +2355,7 @@ export type WhatsAppRunContext = Pick<
 			| "reportStreamFailure"
 			| "requestDetailGapPage"
 			| "progress"
+			| "state"
 		>
 	> & { page: Pick<Page, "evaluate"> };
 
@@ -2392,6 +2404,7 @@ export async function collect(
 				detailGaps: ctx.detailGaps ?? [],
 				recoveryOnly: ctx.recoveryOnly === true,
 				freshLink,
+				...(ctx.state ? { state: ctx.state } : {}),
 				...(ctx.progress ? { progress: ctx.progress } : {}),
 				...(ctx.reportStreamFailure
 					? { reportStreamFailure: ctx.reportStreamFailure }

@@ -1920,10 +1920,13 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 	}
 
 	await progress("Loading Shop order history", { stream: ORDERS_STREAM });
+	const scope = requested.get(ORDERS_STREAM);
+	let allSelected = !scope?.resources && !scope?.time_range;
 	for (const record of pageBlocked ? [] : validRecords) {
 		// The runtime withholds an order the grant leaves out. Do not fingerprint
 		// it, or a later sync that includes it would skip it as already sent.
 		const selected = args.isRecordSelected?.(ORDERS_STREAM, record) ?? true;
+		if (!selected) allSelected = false;
 		if (!selected || cursor.shouldEmit(record))
 			await emitRecord(ORDERS_STREAM, record);
 	}
@@ -1934,8 +1937,9 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 	});
 
 	if (!complete) return;
-	// Pruning is safe only after positive end-of-list evidence and zero row loss.
-	cursor.dropUnseenIds();
+	// A limited grant may leave out records that are already stored.
+	// Only a complete, unrestricted walk can prune their fingerprints.
+	if (allSelected) cursor.dropUnseenIds();
 
 	await emit({
 		type: "STATE",

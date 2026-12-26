@@ -67,6 +67,7 @@ interface RunSetup {
 interface RunResult {
 	detailReads: string[];
 	messageConversations: string[];
+	conversationRecords: string[];
 	protocolMessages: EmittedMessage[];
 	state: CollectContext["state"];
 }
@@ -158,6 +159,9 @@ async function run(
 					.map((r) => String(r.data.conversation_id)),
 			),
 		].sort(),
+		conversationRecords: harness.emitted
+			.filter((record) => record.stream === "conversations")
+			.map((record) => String(record.data.id)),
 		protocolMessages: harness.protocolMessages,
 		state: next,
 	};
@@ -207,6 +211,33 @@ const LIST = [
 	listItem("conv-B", "2026-04-22T10:00:00Z"),
 	listItem("conv-C", "2026-04-22T11:00:00Z"),
 ];
+
+test("an unreadable changed conversation keeps its prior detailed record", async () => {
+	const first = await run({ search: LIST, status: () => 200 }, {});
+	assert.ok(first.conversationRecords.includes("conv-A"));
+	const changed = [
+		{
+			...listItem("conv-A", "2026-04-23T09:00:00Z"),
+			create_time: LIST[0]?.create_time ?? null,
+		},
+		listItem("conv-D", "2026-04-23T10:00:00Z"),
+		listItem("conv-E", "2026-04-23T11:00:00Z"),
+	];
+	const second = await run({
+		search: changed,
+		status: (id) => id === "conv-D" ? 200 : 422,
+	}, first.state);
+	assert.ok(second.conversationRecords.includes("conv-D"));
+	assert.ok(!second.conversationRecords.includes("conv-A"));
+	// A conversation that began after the last sync cannot replace anything.
+	assert.ok(second.conversationRecords.includes("conv-E"));
+	for (const id of ["conv-A", "conv-E"]) {
+		assert.ok(second.protocolMessages.some((message) =>
+			message.type === "DETAIL_GAP" && message.stream === "messages" &&
+			message.record_key === id,
+		));
+	}
+});
 
 test("detail 404: a conversation that answers 404 and then a healthy detail on the next run gets its messages", async () => {
 	// Two conversations answer 404 on the first run; the watermark passes both.

@@ -2294,12 +2294,14 @@ export async function collectTransactions(
 			pending.delete(id);
 		}
 	};
-	for (const id of deletes) await emitTransaction(id, { id, deleted: true });
 	for (const [id, row] of rows) {
 		if (pending.has(id) && row.deleted !== true && !inScope(row)) continue;
 		const { record, valid } = stage(row);
 		await emitTransaction(id, record, valid);
 	}
+	// After the new rows: an import that YNAB merged into another goes only once
+	// the row that holds it was sent.
+	for (const id of deletes) await emitTransaction(id, { id, deleted: true });
 	const enumeratedFull =
 		unscoped &&
 		((!scopeChanged && knowledge === undefined) || backfill !== undefined);

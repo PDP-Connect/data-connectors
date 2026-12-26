@@ -298,6 +298,7 @@
 		"manifest": {
 			"connector_key": "github",
 			"reason_display_messages": {
+				"pr_search_incomplete_results": "GitHub gave only part of a pull request search. What it gave was saved, and the next sync asks again.",
 				"github_achievements_not_read": "GitHub's profile page could not be read, so your achievement badges are the last known ones",
 				"github_history_deferred": "Some GitHub history remains to be read on a later sync.",
 				"github_pagination_cap_exceeded": "GitHub returned more pages than this run could safely scan, so collection stopped before claiming complete coverage",
@@ -354,6 +355,7 @@
 		"manifest": {
 			"connector_key": "google-calendar",
 			"reason_display_messages": {
+				"shape_check_failed": "Google Calendar sent an event this connector could not read, so it was not saved.",
 				"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
 				"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",
 				"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
@@ -447,6 +449,7 @@
 		"manifest": {
 			"connector_key": "heb",
 			"reason_display_messages": {
+				"heb_order_list_recovery_deferred": "Some H-E-B orders are still being read again. The next sync continues with them.",
 				"empty_page_before_max_page": "We hit an empty page of orders before we expected to, so we stopped to check rather than assume we were done",
 				"heb_empty_history_after_prior_orders": "H-E-B reported no order history, but we previously collected orders for this account. Your stored orders are retained and untouched. We stopped this run instead of recording an empty history, because a page showing no orders can't prove your history is gone",
 				"item_count_short": "Some orders hold fewer items than H-E-B says they contain",
@@ -661,6 +664,7 @@
 		"manifest": {
 			"connector_key": "muse",
 			"reason_display_messages": {
+				"page_budget_deferred": "Part of this Muse list is not copied yet, and the rest will come on the next sync.",
 				"scope_not_supported": "Muse messages can only be imported together with their conversations. Select both to import your messages."
 			}
 		}
@@ -1090,6 +1094,7 @@
 		"manifest": {
 			"connector_key": "youtube",
 			"reason_display_messages": {
+				"watch_history_deferred": "Your YouTube history was too long for one sync. The next sync continues where this one stopped.",
 				"stream_collection_failed": "YouTube did not provide enough source evidence to prove this list complete. Valid records were kept; the next run will try again",
 				"page_unreadable": "The signed-in page did not expose a trustworthy record.",
 				"scope_not_supported": "Watch history shows dates without watch times, so a time range cannot be applied to it.",

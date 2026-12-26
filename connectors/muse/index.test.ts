@@ -3273,3 +3273,453 @@ test("standalone: one retryable failure keeps the run retryable beside a non-ret
 		return true;
 	});
 });
+
+test("resume: activity budget stop checkpoints, next run re-reads head and drains", async () => {
+	const day = (fixture("activity").days as Json[])[0] ?? {};
+	const template = ((day.activities as Json[]) ?? [])[0] ?? {};
+	const item = (i: number) => ({
+		...template,
+		message_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+		timestamp: new Date(Date.UTC(2026, 0, 31, 12, 0, 0) - i * 60_000)
+			.toISOString()
+			.replace(".000Z", "Z"),
+	});
+	let all = Array.from({ length: ACTIVITY_LIMIT + 5 }, (_, i) => item(i));
+	const { gateway } = fakeGateway({
+		"activity.list": (p) => {
+			const before =
+				typeof p.before === "string" ? Date.parse(p.before) : Infinity;
+			const page = all
+				.filter((a) => Date.parse(String(a.timestamp)) < before)
+				.slice(0, Number(p.limit));
+			return { days: [{ ...day, count: page.length, activities: page }] };
+		},
+	});
+	const first = harness({ streams: ["activities"] });
+	await collectMuseWith(first.ctx, gateway, { activity: 1 });
+	assert.equal(first.records("activities").length, ACTIVITY_LIMIT);
+	// A budget stop is a deferral the runtime retries, not a failure: the phone
+	// host keeps a checkpoint only behind that form.
+	assert.deepEqual(first.failures, []);
+	assert.deepEqual(
+		first
+			.of("SKIP_RESULT", "activities")
+			.map(({ m }) => [m.reason, m.recovery_hint]),
+		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
+	);
+	assert.equal(
+		(first.of("SKIP_RESULT", "activities")[0]?.m.continuation as Json)?.remaining,
+		true,
+	);
+	const resume = first.states("activities")[0]?.resume as Json;
+	// The boundary is the activity's own id (message id, time and type).
+	assert.ok(
+		String(resume.boundary_id).startsWith(item(ACTIVITY_LIMIT - 1).message_id),
+	);
+	// A new activity arrives at the head between runs.
+	all = [
+		{
+			...item(0),
+			message_id: "00000000-0000-4000-8000-000000000999",
+			timestamp: "2026-01-31T12:01:00Z",
+		},
+		...all,
+	];
+	const second = harness({
+		streams: ["activities"],
+		state: { activities: first.states("activities")[0] },
+	});
+	await collectMuseWith(second.ctx, gateway, { activity: 10 });
+	assert.deepEqual(second.failures, []);
+	const ids = [
+		...first.records("activities"),
+		...second.records("activities"),
+	].map((r) => String(r.id));
+	assert.equal(new Set(ids).size, ACTIVITY_LIMIT + 6);
+	assert.equal(second.states("activities")[0]?.resume, undefined);
+});
+
+test("resume: six new activities across two-row pages do not skip the head gap", async () => {
+	const day = (fixture("activity").days as Json[])[0] ?? {};
+	const template = ((day.activities as Json[]) ?? [])[0] ?? {};
+	const item = (i: number) => ({
+		...template,
+		message_id: `00000000-0000-4000-8000-${String(i + 1000).padStart(12, "0")}`,
+		timestamp: new Date(Date.UTC(2026, 0, 31, 12) + i * 60_000)
+			.toISOString()
+			.replace(".000Z", "Z"),
+	});
+	let all = Array.from({ length: 12 }, (_, i) => item(-i));
+	const { gateway } = fakeGateway({
+		"activity.list": (p) => {
+			const before = typeof p.before === "string" ? Date.parse(p.before) : Infinity;
+			const page = all.filter((a) => Date.parse(a.timestamp) < before).slice(0, 2);
+			return { days: [{ ...day, count: page.length, activities: page }] };
+		},
+	});
+	const stored = new Set<string>();
+	let state: Record<string, unknown> = {};
+	const sync = async () => {
+		const h = harness({ streams: ["activities"], state });
+		await collectMuseWith(h.ctx, gateway, { activity: 2 });
+		assert.deepEqual(h.failures, []);
+		for (const record of h.records("activities")) stored.add(String(record.message_id));
+		const cursor = h.states("activities")[0];
+		assert.ok(cursor, "a safe continuation was emitted");
+		state = { activities: cursor };
+		return { cursor, pending: h.of("SKIP_RESULT", "activities").length > 0 };
+	};
+	assert.equal((await sync()).pending, true);
+	all = [...Array.from({ length: 6 }, (_, i) => item(6 - i)), ...all];
+	const gap = await sync();
+	assert.equal(gap.pending, true);
+	assert.ok(gap.cursor.activity_head_gap, "the unread head window is saved separately");
+	let finished = false;
+	for (let i = 0; i < 40; i++) {
+		if (i < 4) all = [item(7 + i), ...all];
+		// biome-ignore lint/performance/noAwaitInLoops: model successive syncs with their saved positions.
+		const next = await sync();
+		if (!next.pending) {
+			finished = true;
+			assert.deepEqual([...stored].sort(), all.map((a) => String(a.message_id)).sort());
+			break;
+		}
+	}
+	assert.equal(finished, true, "the two saved windows eventually close");
+});
+
+test("resume: old activity cursor without a head witness restarts its window", async () => {
+	const { gateway, calls } = fakeGateway({
+		"activity.list": (p) => p.before == null ? fixture("activity") : { days: [] },
+	});
+	const h = harness({
+		streams: ["activities"],
+		state: { activities: {
+			version: 2,
+			newest_timestamp: null,
+			resume: { cursor: "2026-01-01T00:00:00Z", boundary_id: "old-boundary" },
+		} },
+	});
+	await collectMuseWith(h.ctx, gateway, { activity: 5 });
+	assert.deepEqual(h.failures, []);
+	assert.equal(calls.filter((call) => call.method === "activity.list")[0]?.params.before, null);
+	assert.equal(calls.some((call) => call.method === "activity.list" && call.params.before === "2026-01-01T00:00:00Z"), false);
+	assert.equal(h.states("activities")[0]?.resume, undefined);
+});
+
+test("resume: goals budget stop checkpoints, next run re-reads head and drains", async () => {
+	const goal = (id: string) => ({
+		...((fixture("goals-tracking").goals as Json[])[0] ?? {}),
+		goal_id: id,
+	});
+	let head = [goal("goal_a")];
+	const { gateway } = fakeGateway({
+		"goals.list": (p) => {
+			if (p.source === "user_goal" && p.cursor === undefined)
+				return {
+					goals: head,
+					warnings: [],
+					pagination: { has_next_page: true, next_cursor: "g2" },
+				};
+			if (p.source === "user_goal")
+				return {
+					goals: [goal("goal_a"), goal("goal_b")],
+					warnings: [],
+					pagination: { has_next_page: false },
+				};
+			if (p.source === "assistant_tracking")
+				return {
+					goals: [goal("goal_t")],
+					warnings: [],
+					pagination: { has_next_page: false },
+				};
+			return {
+				goals: [goal("goal_done")],
+				warnings: [],
+				pagination: { has_next_page: false },
+			};
+		},
+	});
+	const first = harness({ streams: ["goals"] });
+	await collectMuseWith(first.ctx, gateway, { goals: 1 });
+	assert.deepEqual(
+		first.records("goals").map((r) => r.id),
+		["goal_a"],
+	);
+	// A budget stop is a deferral the runtime retries, not a failure: the phone
+	// host keeps a checkpoint only behind that form.
+	assert.deepEqual(first.failures, []);
+	assert.deepEqual(
+		first
+			.of("SKIP_RESULT", "goals")
+			.map(({ m }) => [m.reason, m.recovery_hint]),
+		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
+	);
+	assert.equal(
+		(first.of("SKIP_RESULT", "goals")[0]?.m.continuation as Json)?.remaining,
+		true,
+	);
+	assert.deepEqual(first.states("goals")[0]?.resume, {
+		variant: 0,
+		cursor: "g2",
+		boundary_id: "goal_a",
+	});
+	head = [goal("goal_new"), goal("goal_a")];
+	const second = harness({
+		streams: ["goals"],
+		state: { goals: first.states("goals")[0] },
+	});
+	await collectMuseWith(second.ctx, gateway, { goals: 10 });
+	assert.deepEqual(second.failures, []);
+	// Boundary goal_a is not re-emitted; the new head goal is.
+	assert.deepEqual(
+		second.records("goals").map((r) => r.id),
+		["goal_new", "goal_b", "goal_t", "goal_done"],
+	);
+	assert.equal(second.states("goals")[0]?.resume, undefined);
+});
+
+test("a capped library defers until a complete current walk can be verified", async () => {
+	const lib = fixture("library-recents");
+	const template = (lib.entries as Json[])[0] ?? {};
+	let all = Array.from({ length: LIBRARY_LIMIT + 2 }, (_, i) => ({
+		...template,
+		name: `file-${i}.md`,
+		path: `notes/file-${i}.md`,
+	}));
+	const offsets: unknown[] = [];
+	const { gateway } = fakeGateway({
+		"fs.library": (p) => {
+			offsets.push(p.offset);
+			const start = Number(p.offset);
+			const entries = all.slice(start, start + Number(p.limit));
+			return {
+				entries,
+				total: all.length,
+				has_more: start + entries.length < all.length,
+			};
+		},
+	});
+	const first = harness({ streams: ["files"] });
+	await collectMuseWith(first.ctx, gateway, { library: 1 });
+	assert.equal(first.records("files").length, LIBRARY_LIMIT);
+	// A budget stop is a deferral the runtime retries, not a failure: the phone
+	// host keeps a checkpoint only behind that form.
+	assert.deepEqual(first.failures, []);
+	assert.deepEqual(
+		first
+			.of("SKIP_RESULT", "files")
+			.map(({ m }) => [m.reason, m.recovery_hint]),
+		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
+	);
+	assert.deepEqual(first.states("files")[0]?.resume, {
+		cursor: LIBRARY_LIMIT,
+		boundary_id: `notes/file-${LIBRARY_LIMIT - 1}.md`,
+	});
+	all = [
+		{ ...template, name: "file-new.md", path: "notes/file-new.md" },
+		...all,
+	];
+	offsets.length = 0;
+	const second = harness({
+		streams: ["files"],
+		state: { files: first.states("files")[0] },
+	});
+	await collectMuseWith(second.ctx, gateway, { library: 10 });
+	assert.deepEqual(second.failures, []);
+	// A multi-page listing needs two complete current walks to agree.
+	assert.deepEqual(offsets, [0, LIBRARY_LIMIT, 0, LIBRARY_LIMIT]);
+	const paths = [...first.records("files"), ...second.records("files")].map(
+		(r) => String(r.path),
+	);
+	assert.equal(new Set(paths).size, LIBRARY_LIMIT + 3);
+	assert.ok(paths.includes("notes/file-new.md"));
+	assert.equal(second.states("files")[0]?.resume, undefined);
+});
+
+test("a saved file offset cannot hide a file shifted into the skipped middle", async () => {
+	const old = fixture("library-recents");
+	const template = (old.entries as Json[])[0] ?? {};
+	const entries = Array.from({ length: 2 * LIBRARY_LIMIT + 2 }, (_, i) => ({
+		...template,
+		name: `file-${i}.md`,
+		path: `notes/file-${i}.md`,
+	})).filter((_, i) => i !== LIBRARY_LIMIT + 1);
+	const initial = {
+		files: {
+			version: 1,
+			resume: {
+				cursor: 2 * LIBRARY_LIMIT,
+				boundary_id: `notes/file-${2 * LIBRARY_LIMIT - 1}.md`,
+			},
+		},
+	};
+	const runWith = async (extra: number) => {
+		const { gateway } = fakeGateway({
+			"fs.library": (p) => {
+				const offset = Number(p.offset);
+				const page = entries.slice(offset, offset + Number(p.limit));
+				return {
+					entries: page,
+					total: entries.length + extra,
+					has_more: offset + page.length < entries.length,
+				};
+			},
+		});
+		const h = harness({ streams: ["files"], state: initial });
+		await collectMuseWith(h.ctx, gateway, { library: 10 });
+		if (extra === 0) {
+			assert.equal(h.records("files").length, entries.length);
+			assert.ok(
+				h
+					.records("files")
+					.some((file) => file.path === `notes/file-${2 * LIBRARY_LIMIT}.md`),
+			);
+			assert.equal(h.states("files")[0]?.resume, undefined);
+		} else {
+			assert.ok(h.failures.length > 0);
+			assert.deepEqual(h.states("files"), []);
+		}
+	};
+	await runWith(0);
+	await runWith(1);
+});
+
+test("resume: sessions budget stop checkpoints, next run re-reads head and drains", async () => {
+	const [main, side] = SESSIONS.sessions as Json[];
+	assert.ok(main && side);
+	const fresh = {
+		...side,
+		session_id: "44444444-4444-4444-8444-444444444444",
+	};
+	let head: Json[] = [main];
+	const { gateway } = fakeGateway({
+		"sessions.list": (p) => {
+			if (p.view === "archived") return { sessions: [] };
+			if (p.cursor === "c1")
+				return { sessions: [main, side], next_cursor: null, has_more: false };
+			return { sessions: head, next_cursor: "c1" };
+		},
+	});
+	const first = harness({ streams: ["conversations"] });
+	await collectMuseWith(first.ctx, gateway, { sessions: 1 });
+	assert.deepEqual(
+		first.records("conversations").map((r) => r.id),
+		[MAIN_CHAT],
+	);
+	// A budget stop is a deferral the runtime retries, not a failure: the phone
+	// host keeps a checkpoint only behind that form.
+	assert.deepEqual(first.failures, []);
+	assert.deepEqual(
+		first
+			.of("SKIP_RESULT", "conversations")
+			.map(({ m }) => [m.reason, m.recovery_hint]),
+		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
+	);
+	assert.equal(
+		(first.of("SKIP_RESULT", "conversations")[0]?.m.continuation as Json)?.remaining,
+		true,
+	);
+	assert.deepEqual((first.states("conversations")[0]?.resume as Json)?.active, {
+		cursor: "c1",
+		boundary_id: MAIN_CHAT,
+	});
+	head = [fresh, main];
+	const second = harness({
+		streams: ["conversations"],
+		state: { conversations: first.states("conversations")[0] },
+	});
+	await collectMuseWith(second.ctx, gateway, { sessions: 10 });
+	assert.deepEqual(second.failures, []);
+	// Boundary chat is not re-emitted; the new head chat and the resumed
+	// tail are.
+	assert.deepEqual(
+		second.records("conversations").map((r) => r.id),
+		[fresh.session_id, SIDE_CHAT],
+	);
+	assert.equal(second.states("conversations")[0]?.resume, undefined);
+});
+
+test("resume: history budget stop checkpoints, next run re-reads head and drains", async () => {
+	let side = pagedHistory(120);
+	const { gateway } = fakeGateway({
+		"chat.history": (p) =>
+			p.session_id === SIDE_CHAT ? side(p) : historyFor(String(p.session_id)),
+	});
+	const first = harness({ streams: ["conversations", "messages"] });
+	await collectMuseWith(first.ctx, gateway, { history: 1 });
+	assert.equal(first.of("DETAIL_GAP", "messages").length, 0);
+	const coverage = first.of("DETAIL_COVERAGE", "messages")[0]?.m;
+	assert.ok(coverage);
+	assert.ok(!(coverage.required_keys as string[]).includes(SIDE_CHAT));
+	assert.ok(!(coverage.hydrated_keys as string[]).includes(SIDE_CHAT));
+	assert.deepEqual(coverage.required_keys, coverage.hydrated_keys);
+	assert.equal(
+		coverage.considered,
+		(coverage.required_keys as string[]).length + 1,
+	);
+	assert.equal(coverage.covered, (coverage.hydrated_keys as string[]).length);
+	assert.equal(first.of("DETAIL_COVERAGE", "conversations").length, 1);
+	for (const stream of ["conversations", "messages"]) {
+		const [deferred] = first.of("SKIP_RESULT", stream).map(({ m }) => m);
+		assert.equal(deferred?.reason, "page_budget_deferred");
+		assert.deepEqual(deferred?.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+	}
+	const historyResume = first.states("conversations")[0]
+		?.history_resume as Json;
+	assert.deepEqual(historyResume[SIDE_CHAT], {
+		cursor: 71,
+		boundary_id: "m-71",
+		head_id: "m-120",
+		head_seq: 120,
+	});
+	// More than two pages arrive at the head between runs.
+	side = pagedHistory(240);
+	const second = harness({
+		streams: ["conversations", "messages"],
+		state: { conversations: first.states("conversations")[0] },
+	});
+	await collectMuseWith(second.ctx, gateway, { history: 3 });
+	assert.equal(second.of("DETAIL_GAP", "messages").length, 0);
+	const sideIds = (h: ReturnType<typeof harness>) =>
+		h
+			.records("messages")
+			.filter((r) => r.session_id === SIDE_CHAT)
+			.map((r) => String(r.id));
+	assert.ok(!sideIds(second).some((id) => id.endsWith("m-71")));
+	assert.ok(second.states("conversations")[0]?.history_resume);
+	side = pagedHistory(245);
+	const third = harness({
+		streams: ["conversations", "messages"],
+		state: { conversations: second.states("conversations")[0] },
+	});
+	await collectMuseWith(third.ctx, gateway, { history: 4 });
+	const union = new Set([...sideIds(first), ...sideIds(second), ...sideIds(third)]);
+	assert.equal(union.size, 245);
+	assert.ok([...union].some((id) => id.endsWith("m-245")));
+	assert.equal(third.states("conversations")[0]?.history_resume, undefined);
+});
+
+test("resume: an old history cursor without a head anchor replays rather than skipping a middle page", async () => {
+	const side = pagedHistory(240);
+	const { gateway } = fakeGateway({
+		"chat.history": (p) =>
+			p.session_id === SIDE_CHAT ? side(p) : historyFor(String(p.session_id)),
+	});
+	const h = harness({
+		streams: ["conversations", "messages"],
+		state: { conversations: {
+			version: 3, chats: {},
+			history_resume: { [SIDE_CHAT]: { cursor: 71, boundary_id: "m-71" } },
+		} },
+	});
+	await collectMuseWith(h.ctx, gateway, { history: 10 });
+	const ids = h.records("messages")
+		.filter((r) => r.session_id === SIDE_CHAT)
+		.map((r) => String(r.id));
+	assert.equal(new Set(ids).size, 240);
+	assert.equal(h.states("conversations")[0]?.history_resume, undefined);
+});

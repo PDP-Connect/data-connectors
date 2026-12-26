@@ -1091,6 +1091,8 @@ export async function collectUser(ctx: StreamCtx): Promise<void> {
 		};
 		const userFpCursor = openFingerprintCursor(ctx.state.user, {
 			excludeFromFingerprint: [],
+			isRecordSelected: (record) =>
+				ctx.isRecordSelected?.("user", record) ?? true,
 		});
 		// An older version sent the badges without saving them here. Until they
 		// are read again, a profile without them must not replace that one.
@@ -1506,28 +1508,32 @@ const PR_SEARCH_RESULT_CAP = 1000;
 function parsePrSearchResponse(data: unknown): {
 	items: GitHubIssue[];
 	total_count: number;
+	incomplete_results: boolean;
 } {
 	if (!data || typeof data !== "object") {
 		throw malformedGithubResponse(
 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
 		);
 	}
-	const { items, total_count: totalCount } = data as {
+	const { items, total_count: totalCount, incomplete_results: incomplete } = data as {
 		items?: unknown;
 		total_count?: unknown;
+		incomplete_results?: unknown;
 	};
-	if (!(Array.isArray(items) && Number.isInteger(totalCount))) {
+	if (!(Array.isArray(items) && Number.isInteger(totalCount)) ||
+		(incomplete !== undefined && typeof incomplete !== "boolean")) {
 		throw malformedGithubResponse(
 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
 		);
 	}
 	const count = totalCount as number;
-	if (count < 0 || count < items.length || (count > 0 && items.length === 0)) {
+	if (count < 0 || count < items.length ||
+		(count > 0 && items.length === 0 && incomplete !== true)) {
 		throw malformedGithubResponse(
 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
 		);
 	}
-	return { items: items as GitHubIssue[], total_count: count };
+	return { items: items as GitHubIssue[], total_count: count, incomplete_results: incomplete === true };
 }
 
 interface PullDetailResult {
@@ -1553,7 +1559,9 @@ async function fetchPullDetail(
 			ctx,
 			`/repos/${repoFull}/pulls/${String(number)}`,
 		);
-		return { detail: r.data, missing: null };
+		return r.data && typeof r.data === "object" && !Array.isArray(r.data)
+			? { detail: r.data, missing: null }
+			: { detail: null, missing: "failed" };
 	} catch (e) {
 		// Non-fatal: emit what we have from search. Rate-limit errors
 		// bubble up from gh() and abort the whole run (retryable).
@@ -1625,7 +1633,7 @@ export function isoYear(iso: string | null | undefined): number | null {
 }
 
 interface PrPageResult {
-	/** PRs emitted with degraded detail because the per-PR detail fetch failed. */
+	/** PRs left unread because the detail fetch failed. */
 	detailFailed: number;
 	/** PRs GitHub lists but does not let this token open. */
 	refused: number;
@@ -1642,6 +1650,7 @@ interface PrPageResult {
 interface PrWindowResult {
 	/** True when this window's reported total exceeded the search cap (gap). */
 	capTruncated: boolean;
+	incompleteResults: boolean;
 	detailFailed: number;
 	refused: number;
 	emitted: number;
@@ -1670,9 +1679,14 @@ async function emitPullRequestItem(
 	// Fetch PR detail for fields not in search summary.
 	const { detail, missing } = await fetchPullDetail(ctx, repoFull, it.number);
 	const latest = laterIso(latestIn, it.updated_at);
-	// The record that was sent before has its details. One without them would
-	// replace it.
-	if (missing === "refused" && wasSentBefore(ctx, it.created_at)) {
+	// A record without details would replace a fuller one. After a temporary
+	// failure the position is held, so the next sync reads it again: send
+	// nothing. After a refusal only the title can ever be had: send it, unless
+	// an earlier sync read this pull request.
+	if (
+		missing === "failed" ||
+		(missing !== null && wasSentBefore(ctx, it.created_at))
+	) {
 		return { emitted: false, missing, latest };
 	}
 	// Streaming is intentional: a later fatal detail/page failure retains this
@@ -1760,6 +1774,7 @@ async function drainPrSearchWindow(
 	let emitted = 0;
 	let evaluated = 0;
 	let reportedTotal = 0;
+	let incompleteResults = false;
 	let latest = latestIn;
 	const visitedPaths = new Set<string>();
 	while (path && !stop) {
@@ -1794,6 +1809,7 @@ async function drainPrSearchWindow(
 		}
 		const search = parsePrSearchResponse(page.data);
 		const { items, total_count: totalCount } = search;
+		incompleteResults ||= search.incomplete_results;
 		reportedTotal = Math.max(reportedTotal, totalCount);
 		const result = await emitPullRequestPage(
 			ctx,
@@ -1824,6 +1840,7 @@ async function drainPrSearchWindow(
 	}
 	return {
 		capTruncated: reportedTotal > PR_SEARCH_RESULT_CAP,
+		incompleteResults,
 		detailFailed,
 		refused,
 		emitted,
@@ -1862,6 +1879,7 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	let fetchedTotal = 0;
 	let evaluatedTotal = 0;
 	let capTruncatedWindows = 0;
+	let incompleteWindows = 0;
 	let maxReportedTotal = 0;
 	let pageIndex = 0;
 	for (const createdRange of windows) {
@@ -1884,20 +1902,18 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		if (result.capTruncated) {
 			capTruncatedWindows += 1;
 		}
+		if (result.incompleteResults) incompleteWindows += 1;
 		pageIndex = result.pageIndexEnd;
 	}
 
-	// Stream-level evidence that some PR records are degraded: the search summary
-	// was emitted but the per-PR detail fetch failed (merged_at, commit/diff
-	// stats, reviewers are absent on those records). One bounded summary per run
-	// (count only — no repo/PR identifiers). Records are NOT dropped, so this is
-	// a coverage-degradation marker, not a terminal skip of the items.
+	// Hold the saved position for a temporary detail failure. No bare record
+	// replaces an earlier detailed record. Report only counts.
 	if (detailFailedTotal > 0) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: "pull_requests",
 			reason: "pr_detail_fetch_failed",
-			message: `${String(detailFailedTotal)} of ${String(emittedCount)} pull request record(s) emitted without detail fields (per-PR detail fetch failed)`,
+			message: `Could not read the details of ${String(detailFailedTotal)} pull request(s). Existing detailed records are kept; the next sync will try again.`,
 			diagnostics: {
 				detail_failed: detailFailedTotal,
 				total_emitted: emittedCount,
@@ -1918,6 +1934,16 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	// emitted. One bounded summary per run (counts only — no PR identifiers). The
 	// runtime forwards this to the run's known_gap so the projection is honestly
 	// incomplete rather than silently truncated.
+	if (incompleteWindows > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "pull_requests",
+			reason: "pr_search_incomplete_results",
+			message: "GitHub reported an incomplete pull-request search. Available records were kept; the next sync can retry.",
+			diagnostics: { incomplete_windows: incompleteWindows },
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
 	if (capTruncatedWindows > 0) {
 		const message =
 			`${String(capTruncatedWindows)} search window(s) reported more than ${String(PR_SEARCH_RESULT_CAP)} ` +
@@ -1938,6 +1964,11 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 			retryable: true,
 		});
 	}
+	if (incompleteWindows > 0) {
+		throw createConnectorFailure("github_pagination_gap", "GitHub pull-request search returned incomplete results", {
+			retryable: true,
+		});
+	}
 
 	// Declare the enumerated inventory as `considered` ONLY when every window
 	// drained fully. A cap-truncated window could not see its oldest results, so
@@ -1946,21 +1977,22 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	// honestly rather than under-reporting a denominator that looks complete.
 	// `evaluatedTotal` (not `fetchedTotal`) excludes any page tail past a `since`
 	// stop match that the loop never visited (see `emitPullRequestPage`); every
-	// evaluated PR was either emitted (possibly detail-degraded, but not dropped)
-	// or is the stop match confirming the rest is already known. `covered` leaves
-	// out the ones GitHub did not let us open.
+	// evaluated PR counts toward the read boundary, not necessarily detail
+	// coverage. `covered` leaves out failed and refused detail reads.
 	if (capTruncatedWindows === 0) {
 		await declareListConsidered(
 			ctx,
 			"pull_requests",
 			evaluatedTotal,
-			evaluatedTotal - refusedTotal,
+			evaluatedTotal - refusedTotal - detailFailedTotal,
 		);
 	}
 	await ctx.emit({
 		type: "STATE",
 		stream: "pull_requests",
-		cursor: { last_updated_at: latestUpdated || null, ...plan.finished },
+		cursor: detailFailedTotal > 0
+			? ((ctx.savedBefore ?? ctx.state).pull_requests ?? { last_updated_at: null, ...plan.finished })
+			: { last_updated_at: latestUpdated || null, ...plan.finished },
 	});
 }
 
@@ -2481,6 +2513,7 @@ export async function collectGithub(
 		requested,
 		emit,
 		emitRecord,
+		isRecordSelected,
 		httpGovernor,
 		...(isRecordSelected ? { isRecordSelected } : {}),
 		progress,
