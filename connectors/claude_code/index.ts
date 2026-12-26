@@ -3272,6 +3272,7 @@ async function assertRequestedClaudeSources(input: {
  *  stale ids are pruned: a store that disappears drops out and re-appears as a
  *  fresh emit. */
 async function emitGatedInventoryStream(input: {
+	collectionMode?: "full_refresh" | "incremental" | undefined;
 	coverage: LocalCollectionCoverage;
 	emit: CollectContext["emit"];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
@@ -3280,7 +3281,7 @@ async function emitGatedInventoryStream(input: {
 	records: readonly RecordData[];
 	stream: string;
 }): Promise<void> {
-	const cursor = openInventoryFingerprintCursor(input.priorState);
+	const cursor = openInventoryFingerprintCursor(input.priorState, input.collectionMode);
 	const retained = new Map<string, string>();
 	for (const record of input.records) {
 		if (!(input.isSelected?.(input.stream, record) ?? true)) {
@@ -3308,6 +3309,7 @@ async function emitGatedInventoryStream(input: {
 }
 
 async function emitLocalInventoryStreams(input: {
+	collectionMode?: "full_refresh" | "incremental" | undefined;
 	coverage: LocalCollectionCoverage;
 	claudeHome: string;
 	emit: CollectContext["emit"];
@@ -3325,6 +3327,7 @@ async function emitLocalInventoryStreams(input: {
 			continue;
 		}
 		await emitGatedInventoryStream({
+			collectionMode: input.collectionMode,
 			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
@@ -3344,6 +3347,7 @@ async function emitLocalInventoryStreams(input: {
 			reason: "metadata-only until payload contract is approved",
 		});
 		await emitGatedInventoryStream({
+			collectionMode: input.collectionMode,
 			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
@@ -3553,6 +3557,7 @@ if (isMainModule(import.meta.url)) {
 		name: "claude_code",
 		validateRecord: coverage.validateRecord,
 		async collect({
+			collectionMode,
 			state,
 			requested,
 			emit: rawEmit,
@@ -3834,6 +3839,7 @@ if (isMainModule(import.meta.url)) {
 				const newUsageMtimes: Record<string, number> = { ...usageMtimes };
 
 				await emitLocalInventoryStreams({
+					collectionMode,
 					coverage,
 					claudeHome,
 					emit,

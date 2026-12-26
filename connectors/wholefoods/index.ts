@@ -1091,8 +1091,10 @@ export function openOrderStreamFingerprintCursor(
 	stream: "orders" | "nutrition",
 	state: unknown,
 	isRecordSelected: BrowserCollectContext["isRecordSelected"],
+	collectionMode?: BrowserCollectContext["collectionMode"],
 ) {
 	return openFingerprintCursor(state, {
+		collectionMode,
 		isRecordSelected: (record) => isRecordSelected?.(stream, record) ?? true,
 	});
 }
@@ -1160,6 +1162,7 @@ async function collectOrderStubs({
 				"nutrition",
 				state.nutrition,
 				isRecordSelected,
+				refreshKnown ? "full_refresh" : undefined,
 			)
 		: null;
 	const tileOffsets = parseTileOffsets(state.nutrition);
@@ -1549,6 +1552,7 @@ async function collectOrders(
 		"orders",
 		ctx.state.orders,
 		ctx.isRecordSelected,
+		ctx.collectionMode,
 	);
 	const priorResume = parseSearchResume(ctx.state.orders);
 	// Orders seen before make an empty list a contradiction, not a proof.

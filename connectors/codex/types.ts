@@ -140,6 +140,7 @@ interface RolloutStreamState {
 }
 
 export interface StartMessage {
+	collection_mode?: "full_refresh" | "incremental";
 	scope?: { streams?: readonly StreamScope[] };
 	state?: {
 		messages?: RolloutStreamState;

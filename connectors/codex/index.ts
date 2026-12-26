@@ -3806,6 +3806,7 @@ function fileMtimeMs(path: string): number {
  *  stale ids are pruned: a store that disappears drops out and re-appears as a
  *  fresh emit. */
 async function emitGatedInventoryStream(input: {
+	collectionMode?: "full_refresh" | "incremental" | undefined;
 	coverage: LocalCollectionCoverage;
 	emitRecord: (stream: string, data: RecordData) => void;
 	isSelected: (stream: string, record: RecordData) => boolean;
@@ -3814,7 +3815,7 @@ async function emitGatedInventoryStream(input: {
 	records: readonly RecordData[];
 	stream: string;
 }): Promise<void> {
-	const cursor = openInventoryFingerprintCursor(input.priorState);
+	const cursor = openInventoryFingerprintCursor(input.priorState, input.collectionMode);
 	const retained = new Map<string, string>();
 	for (const record of input.records) {
 		if (!input.isSelected(input.stream, record)) {
@@ -3876,6 +3877,7 @@ async function resolveGatedInventoryRecords(
 }
 
 async function emitLocalInventoryStreams(input: {
+	collectionMode?: "full_refresh" | "incremental" | undefined;
 	coverage: LocalCollectionCoverage;
 	codexHome: string;
 	emitRecord: (stream: string, data: RecordData) => void;
@@ -3898,6 +3900,7 @@ async function emitLocalInventoryStreams(input: {
 			input.inventory,
 		);
 		await emitGatedInventoryStream({
+			collectionMode: input.collectionMode,
 			coverage: input.coverage,
 			emitRecord: input.emitRecord,
 			isSelected: input.isSelected,
@@ -4087,6 +4090,7 @@ async function collect({
 	}
 
 	await emitLocalInventoryStreams({
+		collectionMode: startMsg.collection_mode,
 		coverage,
 		codexHome: dirs.codexHome,
 		emitRecord,

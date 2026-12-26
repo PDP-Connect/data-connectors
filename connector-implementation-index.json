@@ -6718,7 +6718,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.56",
+				"version": "0.3.57",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7819,7 +7819,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.43",
+				"version": "0.3.44",
 				"display_name": "Codex",
 				"brand": {
 					"icon": "icon.svg",
@@ -32571,7 +32571,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.67",
+				"version": "0.3.68",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
