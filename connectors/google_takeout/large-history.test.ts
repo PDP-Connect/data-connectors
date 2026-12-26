@@ -321,3 +321,33 @@ test("a history file larger than the memory of the import is read to its end", a
 		location_history: { last_timestamp: minute(299) },
 	});
 });
+
+test("a size that isn't known only leaves out the percentage", async (t) => {
+	const root = await folder(t);
+	const entries = Array.from({ length: 10_000 }, (_, n) => ({
+		latitudeE7: n,
+		longitudeE7: n,
+		timestamp: minute(n),
+	}));
+	await write(root, "location_history", JSON.stringify({ locations: entries }));
+	const steps = async (env: NodeJS.ProcessEnv) => {
+		const messages = await runImport(root, ["location_history"], { env });
+		assert.equal(records(messages, "location_history").length, entries.length);
+		return messages.flatMap((m) =>
+			m.type === "PROGRESS" && /^Imported/.test(m.message) ? [m.message] : [],
+		);
+	};
+	assert.match((await steps({})).join(), /\(\d+% of the export read\)$/);
+	const refuse = `import fs from "node:fs";
+		import { syncBuiltinESMExports } from "node:module";
+		const { statSync } = fs;
+		fs.statSync = (path, ...rest) => {
+			if (String(path).endsWith("Records.json")) throw new Error("EIO");
+			return statSync(path, ...rest);
+		};
+		syncBuiltinESMExports();`;
+	const [words = ""] = await steps({
+		NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(refuse)}`,
+	});
+	assert.match(words, /^Imported 10000 [^%]*$/);
+});

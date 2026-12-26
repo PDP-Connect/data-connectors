@@ -433,7 +433,7 @@
 			"reason_display_messages": {
 				"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 				"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
-				"export_file_unreadable": "A file in your Google Takeout export could not be read, so nothing from it was imported",
+				"export_file_unreadable": "A file in your Google Takeout export could not be read to its end. Import it again.",
 				"history_files_unreadable": "One or more files of your Google Takeout export are damaged. Everything in the other files was imported. Download the export again to get the rest.",
 				"history_not_found": "We couldn't find any history to import. In Google Takeout, choose JSON as the file format for your history and activity",
 				"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
@@ -1140,6 +1140,7 @@
 				"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally.",
 				"source_unreadable": "The import folder contains a .zip, not an extracted export. Extract it and point the import directory at the extracted contents.",
 				"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
+				"export_file_unreadable": "A file in your export could not be read to its end. Import it again.",
 				"playlist_not_identified": "Some playlist videos were imported without a link to their playlist, because the export doesn't say which playlist they belong to.",
 				"file_not_found_in_export": "This stream's expected file was not found in your Takeout export. Google's Takeout export contents can vary; check the expected path and report a mismatch if you expected data here."
 			}

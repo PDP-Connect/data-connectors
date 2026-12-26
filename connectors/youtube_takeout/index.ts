@@ -555,8 +555,8 @@ async function collectWatchHistory(
 		if (!(error instanceof NoListError || error instanceof ExportFileError)) {
 			throw error;
 		}
-		const damaged = error instanceof ExportFileError && error.damaged;
-		if (!damaged || total === 0) {
+		if (total === 0) {
+			const damaged = error instanceof ExportFileError && error.damaged;
 			if (fact) fact.expected_file_present = damaged;
 			await ctx.emit(
 				damaged
@@ -617,7 +617,16 @@ async function collectWatchHistory(
 		if (!(error instanceof ExportFileError)) {
 			throw error;
 		}
-		await ctx.emit(DAMAGED_WATCH_HISTORY);
+		await ctx.emit(
+			error.damaged
+				? DAMAGED_WATCH_HISTORY
+				: {
+						type: "SKIP_RESULT",
+						stream: WATCH_HISTORY_STREAM,
+						reason: "export_file_unreadable",
+						message: error.message,
+					},
+		);
 		return;
 	}
 	await ctx.emit({

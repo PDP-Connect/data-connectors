@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { type TestContext, test } from "node:test";
 import { ExportFileError, NoListError, readJsonList } from "./json-list.ts";
 
@@ -65,4 +68,39 @@ test("only the list in its own place counts", async (t) => {
 		readAll(join(dirname(path), "absent.json")),
 		(error) => error instanceof ExportFileError && !error.damaged,
 	);
+});
+
+test("a disk that fails says whether something was read before", async (t) => {
+	let text = "";
+	t.mock.method(fs, "createReadStream", () =>
+		Readable.from(
+			(function* () {
+				yield text;
+				throw new Error("EIO");
+			})(),
+		),
+	);
+	syncBuiltinESMExports();
+	t.after(() => {
+		t.mock.restoreAll();
+		syncBuiltinESMExports();
+	});
+	for (const [start, given, words] of [
+		["[1,2,", [1, 2], /only what comes before that place was imported/],
+		["[", [], /nothing from it was imported/],
+	] as const) {
+		text = start;
+		const entries: unknown[] = [];
+		await assert.rejects(
+			async () => {
+				for await (const entry of readJsonList("x", undefined, () => {}))
+					entries.push(entry);
+			},
+			(error) =>
+				error instanceof ExportFileError &&
+				!error.damaged &&
+				words.test(error.message),
+		);
+		assert.deepEqual(entries, given);
+	}
 });

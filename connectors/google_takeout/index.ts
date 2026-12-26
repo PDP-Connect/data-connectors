@@ -215,21 +215,28 @@ function findInExports(importDir: string, ...path: string[]): string[] {
 /** What is known of a history's files while they are read. */
 interface HistoryRead {
 	bytesRead: number;
-	bytesTotal: number;
+	/** Absent when the size of a file isn't known. */
+	bytesTotal?: number;
 	/** Files that are damaged or don't hold the list. */
 	unreadable: number;
 	/** Of those, the ones that are good JSON of another shape. */
 	withoutList: number;
 }
 
+/** The size of all files; it only serves the words, so no error ends the import. */
+function totalSize(paths: string[]): number | undefined {
+	try {
+		return paths.reduce((sum, path) => sum + statSync(path).size, 0);
+	} catch {
+		return undefined;
+	}
+}
+
 function startHistoryRead(paths: string[]): HistoryRead {
+	const bytesTotal = totalSize(paths);
 	return {
 		bytesRead: 0,
-		bytesTotal: paths.reduce(
-			(sum, path) =>
-				sum + (statSync(path, { throwIfNoEntry: false })?.size ?? 0),
-			0,
-		),
+		...(bytesTotal === undefined ? {} : { bytesTotal }),
 		unreadable: 0,
 		withoutList: 0,
 	};
@@ -276,15 +283,15 @@ async function emitReadStep(
 		item: imported,
 		stream,
 	});
-	const percent = Math.min(
-		100,
-		Math.floor((100 * read.bytesRead) / Math.max(1, read.bytesTotal)),
-	);
+	const share =
+		read.bytesTotal === undefined
+			? ""
+			: ` (${Math.min(100, Math.floor((100 * read.bytesRead) / Math.max(1, read.bytesTotal)))}% of the export read)`;
 	await emit({
 		type: "PROGRESS",
 		stream,
 		count: imported,
-		message: `Imported ${imported} ${streamLabel(stream)} (${percent}% of the export read)`,
+		message: `Imported ${imported} ${streamLabel(stream)}${share}`,
 	});
 }
 

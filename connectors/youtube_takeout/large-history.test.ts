@@ -227,3 +227,29 @@ test("a watch history larger than the memory of the import is read to its end", 
 		[{ last_timestamp: minute(299) }],
 	);
 });
+
+test("a disk that fails late: what was read arrives, and the words say so", async (t) => {
+	const { file, root } = await folder(t);
+	await writeFile(file, exportText());
+	const failLate = `import fs from "node:fs";
+		import { syncBuiltinESMExports } from "node:module";
+		import { Readable } from "node:stream";
+		const whole = fs.readFileSync(${JSON.stringify(file)}, "utf8");
+		fs.createReadStream = () => Readable.from((function* () {
+			yield whole.slice(0, 100_000);
+			throw new Error("EIO");
+		})());
+		syncBuiltinESMExports();`;
+	const messages = await runImport(root, {
+		env: {
+			NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(failLate)}`,
+		},
+	});
+	assert.ok(messages.filter((m) => m.type === "RECORD").length > 100);
+	assert.ok(
+		told(messages).includes(
+			"SKIP_RESULT export_file_unreadable This file could not be read to its end, so only what comes before that place was imported. Import it again.",
+		),
+	);
+	assert.equal(messages.filter((m) => m.type === "STATE").length, 0);
+});

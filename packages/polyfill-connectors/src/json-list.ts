@@ -8,15 +8,18 @@
 import { createReadStream } from "node:fs";
 import { JSONParser, TokenType } from "@streamparser/json";
 
-/** An export file that is there but gave no data: cut off, or not readable. */
+/** An export file that is there but can't be read to its end: cut off, or refused by the disk. */
 export class ExportFileError extends Error {
 	readonly damaged: boolean;
 
-	constructor(damaged: boolean) {
+	/** `partly`: some of the file was read before it failed. */
+	constructor(damaged: boolean, partly = false) {
 		super(
 			damaged
 				? "This file is damaged or incomplete. Download the export again."
-				: "This file is in the export but could not be read, so nothing from it was imported.",
+				: partly
+					? "This file could not be read to its end, so only what comes before that place was imported. Import it again."
+					: "This file is in the export but could not be read, so nothing from it was imported.",
 		);
 		this.damaged = damaged;
 	}
@@ -87,6 +90,7 @@ export async function* readJsonList(
 		if (Array.isArray(parent)) entries.push(value);
 	};
 	let damaged = false;
+	let gaveEntries = false;
 	// As text, so that a byte that is no character reads as it always did.
 	const file = createReadStream(path, { encoding: "utf8" });
 	try {
@@ -97,12 +101,13 @@ export async function* readJsonList(
 			} catch {
 				damaged = true;
 			}
+			gaveEntries ||= entries.length > 0;
 			yield* entries;
 			entries = [];
 			if (damaged) break;
 		}
 	} catch {
-		throw new ExportFileError(false);
+		throw new ExportFileError(false, gaveEntries);
 	}
 	if (damaged || !parser.isEnded) throw new ExportFileError(true);
 	if (!list.found) throw new NoListError();
