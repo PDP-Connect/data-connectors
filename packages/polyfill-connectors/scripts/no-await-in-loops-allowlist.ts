@@ -12299,7 +12299,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/notion/rate-limit-syncs.test.ts",
-			line: 300,
+			line: 308,
+			column: 55,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
+		{
+			path: "connectors/notion/rate-limit-syncs.test.ts",
+			line: 319,
 			column: 21,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",

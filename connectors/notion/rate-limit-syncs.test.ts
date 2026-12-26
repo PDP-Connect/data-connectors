@@ -195,10 +195,10 @@ for (const host of HOSTS) {
 		assert.equal(first.done.status, "succeeded", String(first.error));
 		assert.equal(kept.rows.pages.size, PAGES);
 		assert.equal(Object.keys(placeOf(kept, "pages").delivered_edits).length, PAGES);
-		assert.equal(kept.positions.databases, undefined);
+		assert.deepEqual(kept.positions.databases, host === phone ? { last_edited_time: null, delivered_edits: {} } : undefined);
 		assert.deepEqual(
 			endOf(first).map((m) => [m.type, "stream" in m && m.stream, "reason" in m ? m.reason : null]),
-			[["DETAIL_COVERAGE", "pages", null], ["STATE", "pages", null], ["SKIP_RESULT", "databases", "notion_rate_limited"]],
+			[["DETAIL_COVERAGE", "pages", null], ["STATE", "pages", null], ...(host === phone ? [["STATE", "databases", null], ["SKIP_RESULT", "databases", "notion_rate_limit_deferred"]] : [["SKIP_RESULT", "databases", "notion_rate_limited"]])],
 		);
 		await kept.sync(ALL_PAGES);
 		assert.ok(isCurrent(source, kept));
@@ -293,7 +293,26 @@ test("ordinary syncs after a paused full refresh read the rest again", async () 
 	assert.equal((await kept.sync(Infinity)).messages.filter((m) => m.type === "RECORD").length, 0);
 });
 
-test("server and phone get the same messages for a pause as before", async () => {
+test("ordinary syncs after a paused full refresh read the rest again on phone", async () => {
+	const source = workspace();
+	const kept = app(phone, source);
+	await kept.sync(Infinity);
+	source.given.clear();
+	const sent = new Set<string>();
+	const note = ({ messages }: Awaited<ReturnType<App["sync"]>>) => {
+		for (const m of messages) if (m.type === "RECORD") sent.add(`${m.stream} ${String(m.key)}`);
+	};
+	note(await kept.sync(FOUR_PAGES, true));
+	assert.equal(sent.size, 4);
+	assert.equal([...sent].filter((key) => key.startsWith("pages ")).length, 4);
+	for (let syncs = 2; syncs <= SYNCS; syncs += 1) note(await kept.sync(FOUR_PAGES));
+	assert.equal([...sent].filter((key) => key.startsWith("pages ")).length, PAGES);
+	assert.equal([...sent].filter((key) => key.startsWith("databases ")).length, DATABASES);
+	readOnce(source);
+	assert.equal((await kept.sync(Infinity)).messages.filter((m) => m.type === "RECORD").length, 0);
+});
+
+test("server keeps its pause messages and phone saves an empty deferred databases place", async () => {
 	for (const host of [server, phone]) {
 		const source = workspace();
 		const kept = app(host, source);
@@ -308,11 +327,13 @@ test("server and phone get the same messages for a pause as before", async () =>
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				continuation: { boundary: "pages", considered: 4, covered: 4, owner: "runtime", remaining: true, slice_end: 4, slice_start: 0 },
 			},
+			...(host === phone ? [{ type: "STATE", stream: "databases", cursor: { last_edited_time: null, delivered_edits: {} } }] : []),
 			{
 				type: "SKIP_RESULT",
 				stream: "databases",
-				reason: "notion_rate_limited",
+				reason: host === phone ? "notion_rate_limit_deferred" : "notion_rate_limited",
 				message: "Notion asked for a pause, so a later sync reads your databases.",
+				...(host === phone ? { continuation: { boundary: "databases", considered: 0, covered: 0, owner: "runtime", remaining: true, slice_end: 0, slice_start: 0 } } : {}),
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 			},
 		]);

@@ -874,13 +874,15 @@ export async function collectNotion({
 	const databasesWait = async (): Promise<void> => {
 		const message = "Notion asked for a pause, so a later sync reads your databases.";
 		const place = state.databases as { last_edited_time?: string | null } | undefined;
-		if (fullRefresh && place) {
+		if ((fullRefresh && place) || (collectionMode === undefined && !place)) {
 			// The next sync would pass over these databases as unchanged. A plain
-			// notice would make DataConnect keep that older place.
+			// notice would make the app keep that older place. The phone gives a
+			// refresh neither a mode nor a place, so it looks like a first sync;
+			// for a real first sync the empty place changes nothing.
 			await emit({
 				type: "STATE",
 				stream: "databases",
-				cursor: { last_edited_time: place.last_edited_time ?? null, delivered_edits: {} },
+				cursor: { last_edited_time: place?.last_edited_time ?? null, delivered_edits: {} },
 			});
 			await emit(
 				moreToCome({
