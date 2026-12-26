@@ -34,6 +34,14 @@ const steps: Record<string, (ctx: CollectContext) => Promise<void>> = {
 		await ctx.emitRecord("plain", { id: "bad-shape" });
 		await ctx.emitRecord("unrequested", { id: "x" });
 	},
+	replacing: async (ctx) => {
+		await ctx.emitRecord("replacing", { id: "new" });
+		await ctx.emitRecord(
+			"replacing",
+			{ id: "old", deleted: true },
+			{ replacedBy: ["new"] },
+		);
+	},
 	given: (ctx) =>
 		ctx.emitRecord("given", {
 			id: JSON.stringify([
@@ -41,6 +49,7 @@ const steps: Record<string, (ctx: CollectContext) => Promise<void>> = {
 				ctx.collectionMode,
 				ctx.recoveryOnly,
 				ctx.detailGaps,
+				ctx.conditionalRecords,
 			]),
 		}),
 	unread: async (ctx) => {
