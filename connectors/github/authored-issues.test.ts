@@ -89,7 +89,9 @@ async function sync(
 	const pass = (ms: number): void => {
 		time += ms;
 	};
-	const observe = watchConnectorRun();
+	// An app that replaces the list needs the notice, or it drops what it had. It
+	// reads everything again anyway, so its place does not have to move.
+	const observe = replacesLists ? () => undefined : watchConnectorRun();
 	try {
 		await collectIssues({
 			emit: async (message) => {

@@ -53,11 +53,30 @@ class Account {
 		listEventsPage: async (id: string) => {
 			if (id === "shared" && this.status !== undefined)
 				throw new CalendarApiError(this.status, "made up");
-			const when = { dateTime: "2026-01-05T10:00:00Z" };
+			const when = {
+				date: null,
+				dateTime: "2026-01-05T10:00:00Z",
+				timeZone: "UTC",
+			};
 			return {
 				events: [
-					{ id: "event", status: "confirmed", start: when, end: when },
-				] as unknown as CalendarEvent[],
+					{
+						attendees: [],
+						description: null,
+						end: when,
+						htmlLink: null,
+						id: "event",
+						location: null,
+						organizer: null,
+						originalStartTime: null,
+						recurrence: null,
+						recurringEventId: null,
+						start: when,
+						status: "confirmed",
+						summary: "Made up",
+						updated: null,
+					} satisfies CalendarEvent,
+				],
 				nextPageToken: null,
 				nextSyncToken: "next",
 			};
