@@ -995,7 +995,7 @@ for (const [when, uploads] of [
 		const source = join(dir, "photo.jpg");
 		await writeFile(source, TINY_JPEG_A);
 		const changed = Buffer.from(TINY_JPEG_A);
-		changed[5] ^= 1;
+		changed.writeUInt8(changed.readUInt8(5) ^ 1, 5);
 		const hook = join(root, "change.mjs");
 		await writeFile(
 			hook,

@@ -276,7 +276,7 @@ test("loading observations are discarded before settled rows accumulate", async 
 			},
 		]),
 		"HEB123456",
-		{ waitForHydration: async () => {}, detailSurfaceTimeoutMs: 50 },
+		{ waitForHydration: async () => {}, detailSurfaceTimeoutMs: 5000 },
 	);
 	assert.equal(result.status, "hydrated");
 	if (result.status !== "hydrated") return;

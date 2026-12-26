@@ -197,8 +197,8 @@
 		}
 	],
 	"reason_display_messages": {
-		"archive_incomplete": "Some files of the export archive are missing",
-		"archive_malformed": "The export archive could not be read",
+		"archive_incomplete": "Some posts were not read: files are missing, or the folder holds more than one archive. Put one complete archive in the folder.",
+		"archive_malformed": "A file of the export archive is damaged. What could be read was imported. Download the archive again to get the rest.",
 		"archive_unreadable_rows": "Some export entries could not be read",
 		"archive_not_found": "We couldn't find an export archive to read",
 		"invalid_record": "We skipped archive entries that could not be read"

@@ -434,6 +434,7 @@
 				"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 				"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
 				"export_file_unreadable": "A file in your Google Takeout export could not be read, so nothing from it was imported",
+				"history_files_unreadable": "One or more files of your Google Takeout export are damaged. Everything in the other files was imported. Download the export again to get the rest.",
 				"history_not_found": "We couldn't find any history to import. In Google Takeout, choose JSON as the file format for your history and activity",
 				"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
 				"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
@@ -955,8 +956,8 @@
 		"manifest": {
 			"connector_key": "twitter-archive",
 			"reason_display_messages": {
-				"archive_incomplete": "Some files of the export archive are missing",
-				"archive_malformed": "The export archive could not be read",
+				"archive_incomplete": "Some posts were not read: files are missing, or the folder holds more than one archive. Put one complete archive in the folder.",
+				"archive_malformed": "A file of the export archive is damaged. What could be read was imported. Download the archive again to get the rest.",
 				"archive_unreadable_rows": "Some export entries could not be read",
 				"archive_not_found": "We couldn't find an export archive to read",
 				"invalid_record": "We skipped archive entries that could not be read"

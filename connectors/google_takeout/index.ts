@@ -364,7 +364,7 @@ async function collectLocationHistory(
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
-			reason: "location_records_malformed",
+			reason: "history_files_unreadable",
 			message: `Google Takeout contained ${unreadableParts} unreadable location file(s). The readable files were imported; export the others again and retry.`,
 		});
 		return;

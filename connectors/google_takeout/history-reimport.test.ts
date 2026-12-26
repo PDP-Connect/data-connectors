@@ -367,7 +367,7 @@ for (const [name, bad] of [
 				(m) =>
 					m.type === "SKIP_RESULT" &&
 					m.stream === "location_history" &&
-					m.reason === "location_records_malformed",
+					m.reason === "history_files_unreadable",
 			),
 		);
 		assert.ok(
