@@ -542,6 +542,7 @@ function steamLevelRecord(steamid: string, level: unknown): RecordData {
 // (and cognitive complexity) stays local to itself.
 
 interface StreamDeps {
+	collectionMode?: CollectContext["collectionMode"];
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	isRecordSelected: CollectContext["isRecordSelected"];
@@ -693,6 +694,7 @@ async function collectOwnedGames(
 
 	const gamesCursor = openFingerprintCursor(
 		(newState.owned_games as unknown) ?? {},
+		{ collectionMode: deps.collectionMode },
 	);
 	const coverage = await emitSteamSnapshotRecords(
 		"owned_games",
@@ -778,6 +780,7 @@ async function collectRecentlyPlayed(
 
 	const recentCursor = openFingerprintCursor(
 		(newState.recently_played_games as unknown) ?? {},
+		{ collectionMode: deps.collectionMode },
 	);
 	const coverage = await emitSteamSnapshotRecords(
 		"recently_played_games",
@@ -906,6 +909,7 @@ async function collectFriends(
 
 	const friendsCursor = openFingerprintCursor(
 		(newState.friends as unknown) ?? {},
+		{ collectionMode: deps.collectionMode },
 	);
 	const records = friends.map((friend) =>
 		friendRecord(friend, steamid, personas.get(friend.steamid)),
@@ -1037,6 +1041,7 @@ export function resolveRawSteamIdFromCredentials(
 }
 
 export async function steamCollect({
+	collectionMode,
 	state,
 	requested,
 	credentials,
@@ -1046,6 +1051,7 @@ export async function steamCollect({
 	progress,
 }: Pick<
 	CollectContext,
+	| "collectionMode"
 	| "state"
 	| "requested"
 	| "credentials"
@@ -1074,6 +1080,7 @@ export async function steamCollect({
 
 	const newState: Record<string, unknown> = JSON.parse(JSON.stringify(state));
 	const deps: StreamDeps = {
+		collectionMode,
 		emit,
 		emitRecord,
 		isRecordSelected,

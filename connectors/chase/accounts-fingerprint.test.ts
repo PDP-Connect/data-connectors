@@ -295,3 +295,18 @@ test("accounts: a scoped emission preserves the fingerprint for an unselected ac
 		[1],
 	);
 });
+
+test("full refresh replays selected canonical account identity rows", async () => {
+	const accounts = [makeAccount({internal_id:"A1"}), makeAccount({internal_id:"A2"})];
+	const first = makeDeps(FROZEN_EMITTED_AT_1);
+	await emitAccountsStream(first.deps, accounts, openFingerprintCursor(undefined,{excludeFromFingerprint:["fetched_at"]}));
+	const state=nextStateFrom(first.messages);
+	const open=()=>openFingerprintCursor(state.accounts,{excludeFromFingerprint:["fetched_at"],priorFingerprints:readPriorAccountFingerprints(state)});
+	const ordinary=makeDeps(FROZEN_EMITTED_AT_2);
+	await emitAccountsStream(ordinary.deps,accounts,open());
+	assert.equal(ordinary.emitted.length,0);
+	const full=makeDeps(FROZEN_EMITTED_AT_2);
+	await emitAccountsStream(full.deps,[accounts[0]],open(),false,0,"full_refresh");
+	assert.deepEqual(full.emitted,first.emitted.slice(0,1));
+	assert.deepEqual((nextStateFrom(full.messages).accounts as {fingerprints:unknown}).fingerprints,(state.accounts as {fingerprints:unknown}).fingerprints);
+});

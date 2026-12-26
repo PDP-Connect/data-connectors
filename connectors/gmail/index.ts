@@ -2087,6 +2087,7 @@ export async function emitLabelsStream(
 	emitDelete: EmitRecordFn,
 	state: Record<string, unknown>,
 	address: string,
+	collectionMode?: "incremental" | "full_refresh",
 ): Promise<void> {
 	// `labels` is keyed by `name`, not `id`, and the stored record body has
 	// no `id` field. The fingerprint cursor keys on `data.id`, so we pass a
@@ -2097,6 +2098,7 @@ export async function emitLabelsStream(
 	// the stored `record_json` (no `id`) with an empty exclude set.
 	const priorFingerprints = readPriorLabelFingerprints(state);
 	const cursor = openFingerprintCursor(state, {
+		collectionMode,
 		excludeFromFingerprint: ["id"],
 		priorFingerprints,
 	});
@@ -6154,6 +6156,7 @@ async function main(): Promise<void> {
 				emitDelete,
 				state,
 				address,
+				startMsg.collection_mode,
 			);
 		}
 

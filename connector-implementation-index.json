@@ -4452,7 +4452,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.45",
+				"version": "0.2.46",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -13213,7 +13213,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.50",
+				"version": "0.2.51",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -28636,7 +28636,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -30673,7 +30673,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.46",
+				"version": "0.2.47",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -31762,7 +31762,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.46",
+				"version": "0.2.47",
 				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
@@ -34558,7 +34558,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.51",
+				"version": "0.3.52",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
