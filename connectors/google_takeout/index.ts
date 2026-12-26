@@ -831,6 +831,8 @@ async function emitPhotos(
 	sidecarsByDir: Map<string, FolderSidecars>,
 	savedLatest: string | undefined,
 	storedWithDetails: Set<string>,
+	/** Large files stored without their details, and whether that is all of them. */
+	storedFileOnly: { ids: Set<string>; known: boolean },
 	replacing: PhotoReplacements,
 ): Promise<{
 	latest: string | undefined;
@@ -964,6 +966,10 @@ async function emitPhotos(
 					{ incomplete: retryableUpload, missingFields },
 				);
 				if (detailsAccepted) storedWithDetails.add(record.id);
+				if (record.blob_ref) {
+					if (result.hasDetails) storedFileOnly.ids.delete(record.id);
+					else if (former) storedFileOnly.ids.add(record.id);
+				}
 				if (fits && record.hydration_status === "hydrated" && record.blob_ref)
 					recoveredUploadIds.add(record.id);
 			} else refusedPhotos += 1;
@@ -1006,14 +1012,21 @@ async function emitPhotos(
 				formerWithoutDetails.has(id) && !formerWithDetails.has(id);
 			const losesDetails =
 				!oldHasNone && !by.every((next) => storedWithDetails.has(next));
+			// The old record has no file either: it was over the size limit of that
+			// time. A new record without its file then takes nothing away, if its
+			// details are stored. They are not when the server already has the file
+			// under the new id without details: it keeps the copy with the file.
+			const detailsStored =
+				formerWithDetails.has(id) &&
+				storedFileOnly.known &&
+				!by.some((next) => storedFileOnly.ids.has(next));
 			if (
 				!mismatchedFormerDates.has(id) &&
 				!losesDetails &&
-				// It has no file either: it was over the size limit of that time.
 				(await replacements.replace(
 					{ deleted: true, event_time, id },
 					by,
-					oldHasNone,
+					oldHasNone || detailsStored,
 				))
 			)
 				delete replacing[id];
@@ -1151,6 +1164,11 @@ async function collectPhotos(
 	diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
 	const storedWithDetails = new Set(streamState?.ids_with_details);
+	// Without a saved state, an earlier import may have stored any of them.
+	const storedFileOnly = {
+		ids: new Set(streamState?.large_ids_without_details),
+		known: streamState !== undefined,
+	};
 	const replacing = savedPhotoReplacements(streamState?.replacing);
 	const {
 		latest,
@@ -1169,6 +1187,7 @@ async function collectPhotos(
 		sidecarsByDir,
 		savedLatest,
 		storedWithDetails,
+		storedFileOnly,
 		replacing,
 	);
 	// Told as progress, not as a skip: a skip makes the host drop this stream's
@@ -1308,6 +1327,9 @@ async function collectPhotos(
 				last_timestamp: latest,
 				...(storedWithDetails.size > 0
 					? { ids_with_details: [...storedWithDetails].sort() }
+					: {}),
+				...(storedFileOnly.ids.size > 0
+					? { large_ids_without_details: [...storedFileOnly.ids].sort() }
 					: {}),
 				...(pendingPhotoIds.length > 0
 					? { pending_photo_ids: pendingPhotoIds }

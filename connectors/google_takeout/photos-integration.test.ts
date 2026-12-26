@@ -1269,6 +1269,76 @@ test("a file over the old size limit replaces the record that an earlier import 
 	}
 });
 
+// The server takes the details of a file that is too large for it, and not the
+// file. The earlier record had no file either.
+for (const stored of ["nothing", "the file without details"] as const) {
+	test(`a large file with details, refused for its size, when the server has ${stored} under the new id`, async () => {
+		const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-refused-size-"));
+		try {
+			const dir = join(root, "Photos", "Fictional");
+			await mkdir(dir, { recursive: true });
+			const clip = join(dir, "fictional.mp4");
+			await writeFile(clip, "");
+			await truncate(clip, 26 * 1024 * 1024);
+			const time = "2024-03-04T05:06:07.000Z";
+			// An export without the details file gives only the file's own date.
+			const fileDate = new Date("2024-05-06T07:08:09.000Z");
+			await utimes(clip, fileDate, fileDate);
+			const old = createHash("sha256")
+				.update(`photo|${time}|fictional.mp4`)
+				.digest("hex")
+				.slice(0, 24);
+			let store = new Map<string, Record<string, unknown>>([
+				[old, { id: old, description: "fictional details", event_time: time }],
+			]);
+			let state: unknown = { last_timestamp: time };
+			const importWith = async (
+				run: typeof runTakeoutImportWithFiles,
+				env = {},
+			) => {
+				const { messages } = await run(root, ["photos"], env, {
+					photos: state,
+				});
+				store = hostStore(messages, store);
+				state = savedByServer(messages);
+			};
+			if (stored !== "nothing") {
+				await importWith(runTakeoutImportWithFiles);
+				assert.equal(store.size, 2, "the new record has no details yet");
+			}
+			await writeFile(
+				`${clip}.json`,
+				JSON.stringify({
+					description: "fictional details",
+					photoTakenTime: { timestamp: String(Date.parse(time) / 1000) },
+				}),
+			);
+			await withBlobServer(
+				async (req) => {
+					await readRequestBody(req);
+					return { body: {}, status: 413 };
+				},
+				(baseUrl) =>
+					importWith(runTakeoutImport, {
+						PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+						PDPP_RS_URL: baseUrl,
+					}),
+			);
+			assert.equal(store.has(old), stored !== "nothing");
+			assert.ok(
+				[...store.values()].some((r) => r.description === "fictional details"),
+				"the details are never lost",
+			);
+			// Once the file is stored with its details, one record is left.
+			await importWith(runTakeoutImportWithFiles);
+			assert.equal(store.size, 1);
+			assert.ok(!store.has(old));
+		} finally {
+			await rm(root, { force: true, recursive: true });
+		}
+	});
+}
+
 // Start from an older identity already waiting; the whole fresh run still has
 // to send its target, even though the file's contents have not changed.
 for (const limit of ["shape", "ids", "dates", "poorer-copy"] as const) {

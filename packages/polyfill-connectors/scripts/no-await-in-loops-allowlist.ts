@@ -9191,21 +9191,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
-			line: 879,
+			line: 881,
 			column: 18,
 			category: "dependent_pagination",
 			note: "Each step follows from the previous answer.",
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
-			line: 1013,
+			line: 1026,
 			column: 6,
 			category: "dependent_pagination",
 			note: "Each step follows from the previous answer.",
 		},
 		{
 			path: "connectors/google_takeout/photos-integration.test.ts",
-			line: 1503,
+			line: 1573,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
@@ -11571,7 +11571,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
-			line: 989,
+			line: 995,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "Records and notices go out in order before the position that follows them.",
