@@ -65,3 +65,38 @@ export function savedByServer(
 	}
 	return next;
 }
+
+/**
+ * The same for the Personal Server of Vana's apps, for these two streams
+ * (`planRunFinish` in personal-server-ts). A notice or an open gap holds its
+ * stream back. `messages` is counted by its report (`parent_detail_accounting`)
+ * and has no parent in the manifest, so its place is saved only beside a report
+ * that names `messages` itself and has every counted chat read.
+ */
+export function savedByPersonalServer(
+	prior: State,
+	messages: readonly EmittedMessage[],
+): State {
+	const heldBack = new Set<string | undefined>();
+	let report: Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> | undefined;
+	for (const m of messages) {
+		if (m.type === "SKIP_RESULT" || m.type === "DETAIL_GAP")
+			heldBack.add(m.stream);
+		if (m.type === "DETAIL_COVERAGE" && m.stream === "messages") report = m;
+	}
+	const hydrated = new Set(report?.hydrated_keys);
+	if (
+		report?.state_stream !== "messages" ||
+		report.considered === undefined ||
+		report.considered !== report.covered ||
+		report.required_keys.some((key) => !hydrated.has(key))
+	) {
+		heldBack.add("messages");
+	}
+	const next: State = { ...prior };
+	for (const m of messages) {
+		if (m.type === "STATE" && !heldBack.has(m.stream))
+			next[m.stream] = m.cursor;
+	}
+	return next;
+}

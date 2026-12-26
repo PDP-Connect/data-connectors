@@ -392,6 +392,12 @@ const ALL = [
 	"followers",
 ];
 
+/** The saved place of a list that was read to its end, without limits. */
+const whole = (count: number) => ({
+	count,
+	place: { limits: { items: null, since: null, until: null } },
+});
+
 test("a full run reads every stream from its own path and checkpoints each after its records", async () => {
 	const { calls, page } = fakePage(standardAnswer);
 	const h = harness(ALL, page);
@@ -442,10 +448,7 @@ test("a full run reads every stream from its own path and checkpoints each after
 	const likesState = h.messages.find(
 		(message) => message.type === "STATE" && message.stream === "likes",
 	);
-	assert.deepEqual(
-		likesState && "cursor" in likesState ? likesState.cursor : null,
-		{ count: 3 },
-	);
+	assert.deepEqual(likesState && "cursor" in likesState ? likesState.cursor : null, whole(3));
 	// No secret-looking value is kept in STATE.
 	assert.doesNotMatch(
 		JSON.stringify(h.messages.filter((m) => m.type === "STATE")),
@@ -598,9 +601,9 @@ test("review 1 #1: a known id is not an end; likes walk to hasMore:false before 
 			.map((c) => c.params.cursor),
 		["0", "1781900000000"],
 	);
-	const last = h.messages.at(-1);
+	const last = h.messages.findLast((message) => message.type !== "DETAIL_COVERAGE");
 	assert.equal(last?.type, "STATE");
-	assert.deepEqual(last && "cursor" in last ? last.cursor : null, { count: 4 });
+	assert.deepEqual(last && "cursor" in last ? last.cursor : null, whole(4));
 });
 
 test("review 1 #1: likes that end without hasMore:false write no STATE", async () => {
@@ -664,7 +667,23 @@ test("review 1 #2: unreadable own videos or a positive total with none listed fa
 	assert.equal(h.records[0]?.data.follower_count, null);
 });
 
-test("review 1 #4: a present caption that is not safe text fails the stream before STATE", async () => {
+/** One entry is missing: the person is told, and the place names it. */
+const assertNoted = (
+	messages: readonly unknown[],
+	words: string,
+	id: string | RegExp,
+): void => {
+	const all = messages as { type: string; message?: string; reason?: string; cursor?: { place?: { owed?: string[] } } }[];
+	// Beside a plain notice the app would keep the old place.
+	const told = all.filter((m) => m.message?.includes(words));
+	assert.equal(told.length, 1);
+	assert.ok(told[0]?.type === "PROGRESS" || told[0]?.reason === "tiktok_list_deferred");
+	const owed = all.find((m) => m.type === "STATE")?.cursor?.place?.owed ?? [];
+	assert.equal(owed.length, 1);
+	assert.match(owed[0] ?? "", typeof id === "string" ? new RegExp(`^${id}$`) : id);
+};
+
+test("review 1 #4: a present caption that is not safe text is told, and the other videos are saved", async () => {
 	const [first, ...rest] = POSTS.itemList as Json[];
 	const answer = {
 		...POSTS,
@@ -680,14 +699,9 @@ test("review 1 #4: a present caption that is not safe text fails the stream befo
 		false,
 		"the unsafe record is not saved with a null caption",
 	);
-	assert.match(
-		h.failures[0]?.message ?? "",
-		/^tiktok_source_unreadable: 1 videos entry carries text/,
-	);
-	assert.equal(
-		h.messages.some((m) => m.type === "STATE"),
-		false,
-	);
+	assert.deepEqual(h.failures, []);
+	assert.equal(h.records.length, rest.length);
+	assertNoted(h.messages, "1 TikTok video could not be read", String(first?.id));
 });
 
 test("a truncated follower list fails rather than reports complete", async () => {
@@ -739,9 +753,7 @@ test("live shape: an empty Favorites list (no itemList key) ends on hasMore:fals
 	assert.deepEqual(h.failures, []);
 	assert.equal(h.records.length, 0);
 	const state = h.messages.find((m) => m.type === "STATE");
-	assert.deepEqual(state && "cursor" in state ? state.cursor : null, {
-		count: 0,
-	});
+	assert.deepEqual(state && "cursor" in state ? state.cursor : null, whole(0));
 });
 
 const asRecord = (value: unknown): Record<string, unknown> =>
@@ -1035,8 +1047,7 @@ test("collection_list: single-page, new-id terminal, counted duplicate terminal,
 		(call) => ({
 			...COLLECTIONS,
 			total: undefined,
-			collectionList:
-				call.params.cursor === "0" ? [rows[0]] : [rows[1]],
+			collectionList: call.params.cursor === "0" ? [rows[0]] : [rows[1]],
 			hasMore: call.params.cursor === "0",
 			cursor: "c1",
 		}),
@@ -1248,7 +1259,7 @@ test("live run: a context field in another type is dropped to null, not the whol
 	assertValid("favorites", record);
 });
 
-test("live run: an item whose id, time or caption is unreadable still fails, naming the fields", async () => {
+test("live run: an item whose id, time or caption is unreadable is told and noted", async () => {
 	const base = (LIKED.itemList as Json[])[0] as Json;
 	const { page } = fakePage((call) =>
 		call.path === "/api/user/collect/item_list/"
@@ -1257,10 +1268,9 @@ test("live run: an item whose id, time or caption is unreadable still fails, nam
 	);
 	const h = harness(["favorites"], page);
 	await collectTikTok(h.ctx, noDelay);
-	assert.match(
-		h.failures[0]?.message ?? "",
-		/^tiktok_source_unreadable: 1 favorites entry did not match the recorded shape \(fields: desc\)/,
-	);
+	assert.deepEqual(h.failures, []);
+	assert.deepEqual(h.records, []);
+	assertNoted(h.messages, "1 saved TikTok video could not be read", String(base.id));
 });
 
 test("count above listed: a collection counting five videos that lists two on a confirmed walk is hydrated", async () => {
@@ -1554,14 +1564,15 @@ test("review 4 #1: collection_items without favorite_collections emits no child 
 	}
 });
 
-test("review 4 #2: an unsafe collection name stops both streams before any child or coverage", async () => {
+test("review 4 #2: collections whose names are all unsafe stop both streams before any child or coverage", async () => {
 	const { calls, page } = fakePage((call) =>
 		call.path === "/api/user/collection_list/"
 			? ok({
 					...COLLECTIONS,
-					collectionList: (COLLECTIONS.collectionList as Json[]).map((c, i) =>
-						i === 1 ? { ...c, name: "bad\u0000name" } : c,
-					),
+					collectionList: (COLLECTIONS.collectionList as Json[]).map((c) => ({
+						...c,
+						name: "bad\u0000name",
+					})),
 				})
 			: standardAnswer(call),
 	);
@@ -2421,9 +2432,7 @@ test("read boundary: collection uses the installed reader and checkpoints after 
 	assert.equal(h.messages.filter((m) => m.type === "STATE").length, 1);
 	assert.equal(h.messages.find((m) => m.type === "STATE")?.stream, "favorites");
 	const state = h.messages.find((m) => m.type === "STATE");
-	assert.deepEqual(state && "cursor" in state ? state.cursor : null, {
-		count: 0,
-	});
+	assert.deepEqual(state && "cursor" in state ? state.cursor : null, whole(0));
 	assert.deepEqual(
 		calls.map((call) => call.transport),
 		["fetch", "fetch", "xhr"],
@@ -2970,4 +2979,306 @@ test("an avatar URL carrying credentials is dropped; a plain https one is kept",
 		avatarUrl("https://example.com/a.png"),
 		"https://example.com/a.png",
 	);
+});
+
+test("resume: a likes list stopped by the page cap defers with its position, then the next run reads the new head and the rest", async () => {
+	const [i1, i2, i3] = LIKED.itemList as Json[];
+	const page1 = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [
+			{ ...i1, id: "21" },
+			{ ...i2, id: "20" },
+			{ ...i3, id: "22" },
+		],
+	};
+	const first = fakePage((call) =>
+		call.path === "/api/favorite/item_list/" ? ok(page1) : standardAnswer(call),
+	);
+	const h1 = harness(["likes"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	assert.deepEqual(h1.failures, []);
+	assert.deepEqual(
+		h1.records.map((r) => r.data.id),
+		["21", "20", "22"],
+	);
+	const state1 = h1.messages.find((m) => m.type === "STATE");
+	assert.ok(state1 && "cursor" in state1);
+	const cursor1 = state1.cursor as {
+		count: number;
+		resume: Record<string, unknown>;
+	};
+	assert.equal(cursor1.count, 3);
+	assert.equal(cursor1.resume.v, 1);
+	assert.equal(cursor1.resume.account, "100007");
+	assert.equal(cursor1.resume.list, "likes");
+	assert.equal(cursor1.resume.collection, null);
+	assert.equal(cursor1.resume.cursor, "1781900000000");
+	assert.deepEqual(cursor1.resume.headIds, ["21", "20", "22"]);
+	assert.ok(Array.isArray(cursor1.resume.boundaryIds));
+	const skip1 = h1.messages.find((message) => message.type === "SKIP_RESULT");
+	assert.equal(skip1?.type, "SKIP_RESULT");
+	assert.ok(skip1 && "reason" in skip1);
+	assert.equal(skip1.reason, "tiktok_list_deferred");
+	// Without a continuation the app would drop the position saved above.
+	assert.equal(skip1.continuation?.slice_end, 3);
+
+	// Second run: a new head item, then the deep page the first run saved.
+	const head = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781950000000",
+		itemList: [
+			{ ...i1, id: "24" },
+			{ ...i2, id: "21" },
+			{ ...i3, id: "20" },
+		],
+	};
+	const deep = {
+		...LIKED,
+		hasMore: false,
+		cursor: "1781800000000",
+		itemList: [{ ...i1, id: "23" }],
+	};
+	const second = fakePage((call) =>
+		call.path === "/api/favorite/item_list/"
+			? ok(call.params.cursor === "1781900000000" ? deep : head)
+			: standardAnswer(call),
+	);
+	const h2 = harness(["likes"], second.page, { likes: cursor1 });
+	await collectTikTok(h2.ctx, noDelay);
+	assert.deepEqual(h2.failures, []);
+	const ids2 = h2.records.map((r) => r.data.id);
+	assert.ok(ids2.includes("24"), ids2.join(","));
+	assert.ok(ids2.includes("23"), ids2.join(","));
+	assert.equal(new Set(ids2).size, ids2.length);
+	assert.ok(
+		second.calls.some(
+			(c) =>
+				c.path === "/api/favorite/item_list/" &&
+				c.params.cursor === "1781900000000",
+		),
+	);
+	const state2 = h2.messages.filter((m) => m.type === "STATE").at(-1);
+	assert.ok(state2 && "cursor" in state2);
+	assert.equal("resume" in (state2.cursor as Record<string, unknown>), false);
+});
+
+test("resume: a saved position for another account or list is ignored, not followed", async () => {
+	const [i1, i2] = LIKED.itemList as Json[];
+	const whole = {
+		...LIKED,
+		hasMore: false,
+		cursor: "1781800000000",
+		itemList: [
+			{ ...i1, id: "31" },
+			{ ...i2, id: "30" },
+		],
+	};
+	const resumes = [
+		{
+			v: 1,
+			account: "999999",
+			list: "likes",
+			collection: null,
+			cursor: "1781900000000",
+			headIds: ["21"],
+			boundaryIds: [],
+		},
+		{
+			v: 1,
+			account: "100007",
+			list: "favorites",
+			collection: null,
+			cursor: "1781900000000",
+			headIds: ["21"],
+			boundaryIds: [],
+		},
+	];
+	await Promise.all(
+		resumes.map(async (resume) => {
+			const fake = fakePage((call) =>
+				call.path === "/api/favorite/item_list/"
+					? ok(whole)
+					: standardAnswer(call),
+			);
+			const h = harness(["likes"], fake.page, {
+				likes: { count: 1, resume },
+			});
+			await collectTikTok(h.ctx, noDelay);
+			assert.deepEqual(h.failures, []);
+			const ids = h.records.map((r) => r.data.id);
+			assert.ok(ids.includes("31"), ids.join(","));
+			assert.ok(ids.includes("30"), ids.join(","));
+			assert.equal(
+				fake.calls.some((c) => c.params.cursor === "1781900000000"),
+				false,
+			);
+			const state = h.messages.filter((m) => m.type === "STATE").at(-1);
+			assert.ok(state && "cursor" in state);
+			assert.equal(
+				"resume" in (state.cursor as Record<string, unknown>),
+				false,
+			);
+		}),
+	);
+});
+
+// The phone host keeps a stream's checkpoint only behind a retryable
+// `_deferred` skip. Feed each run's messages through the production
+// CollectionOutcome (as the PageShim runtime does) and run twice.
+// Loaded by a computed path: scripts/pageshim is not part of this package's
+// type-checked sources.
+const OUTCOME_MODULE = "../../scripts/pageshim/collection-outcome.ts";
+interface PhoneOutcome {
+	partial: boolean;
+	streams: { checkpoint?: { cursor: unknown } }[];
+}
+
+async function phoneOutcome(
+	stream: string,
+	messages: readonly EmittedMessage[],
+): Promise<PhoneOutcome> {
+	const { CollectionOutcome } = await import(OUTCOME_MODULE);
+	const outcome = new CollectionOutcome("tiktok.", [stream]);
+	for (const message of messages) {
+		const m = message as unknown as Record<string, unknown>;
+		if (m.type === "STATE") outcome.checkpoint(String(m.stream), m.cursor);
+		if (m.type === "SKIP_RESULT") outcome.skip(m);
+		if (m.type === "RECORD") outcome.record(String(m.stream));
+	}
+	return outcome.finalize(new Set(), new Set());
+}
+
+test("phone host: a likes list stopped by its budget keeps its checkpoint, and run two resumes from it", async () => {
+	const [i1, i2, i3] = LIKED.itemList as Json[];
+	const page1 = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [
+			{ ...i1, id: "21" },
+			{ ...i2, id: "20" },
+			{ ...i3, id: "22" },
+		],
+	};
+	const first = fakePage((call) =>
+		call.path === "/api/favorite/item_list/" ? ok(page1) : standardAnswer(call),
+	);
+	const h1 = harness(["likes"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	const run1 = await phoneOutcome("likes", h1.messages);
+	assert.equal(run1.partial, true, "the list is incomplete until its end");
+	const checkpoint = run1.streams[0]?.checkpoint?.cursor as
+		| { resume?: { cursor?: string } }
+		| undefined;
+	assert.equal(
+		checkpoint?.resume?.cursor,
+		"1781900000000",
+		"the phone keeps the saved position",
+	);
+
+	const deep = {
+		...LIKED,
+		hasMore: false,
+		cursor: "1781800000000",
+		itemList: [{ ...i1, id: "23" }],
+	};
+	const second = fakePage((call) =>
+		call.path === "/api/favorite/item_list/"
+			? ok(call.params.cursor === "1781900000000" ? deep : page1)
+			: standardAnswer(call),
+	);
+	const h2 = harness(["likes"], second.page, { likes: checkpoint });
+	await collectTikTok(h2.ctx, noDelay);
+	assert.ok(
+		second.calls.some((c) => c.params.cursor === "1781900000000"),
+		"run two continues from run one's position",
+	);
+	const run2 = await phoneOutcome("likes", h2.messages);
+	assert.equal(run2.partial, false);
+	assert.equal(
+		"resume" in ((run2.streams[0]?.checkpoint?.cursor ?? {}) as object),
+		false,
+	);
+});
+
+test("phone host: a followers list stopped by its budget keeps its checkpoint, and run two reads the new head and the rest", async () => {
+	assert.ok(Array.isArray(USERS.userList));
+	const template = asRecord(USERS.userList[0]);
+	const user = (id: string) => ({
+		...template,
+		user: { ...asRecord(template.user), id },
+	});
+	const first = fakePage((call) =>
+		call.path === "/api/user/list/"
+			? ok({
+					...USERS,
+					total: 4,
+					hasMore: true,
+					minCursor: 500,
+					userList: [user("101"), user("102")],
+				})
+			: standardAnswer(call),
+	);
+	const h1 = harness(["followers"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	assert.deepEqual(h1.failures, []);
+	const run1 = await phoneOutcome("followers", h1.messages);
+	assert.equal(run1.partial, true);
+	const checkpoint = run1.streams[0]?.checkpoint?.cursor;
+	assert.ok(checkpoint, "the phone keeps the checkpoint behind the deferral");
+
+	const second = fakePage((call) => {
+		if (call.path !== "/api/user/list/") return standardAnswer(call);
+		return call.params.minCursor === "500"
+			? ok({
+					...USERS,
+					total: 4,
+					hasMore: false,
+					minCursor: 0,
+					userList: [user("104")],
+				})
+			: ok({
+					...USERS,
+					total: 4,
+					hasMore: true,
+					minCursor: 600,
+					userList: [user("103"), user("101")],
+				});
+	});
+	const h2 = harness(["followers"], second.page, { followers: checkpoint });
+	await collectTikTok(h2.ctx, noDelay);
+	assert.deepEqual(h2.failures, []);
+	const ids = h2.records.map((r) => r.data.id);
+	assert.ok(ids.includes("103"), ids.join(","));
+	assert.ok(ids.includes("104"), ids.join(","));
+	assert.equal(new Set(ids).size, ids.length);
+	const run2 = await phoneOutcome("followers", h2.messages);
+	assert.equal(run2.partial, false);
+});
+
+test("resume: an unreadable likes entry before the page cap is told and noted, and the place moves past it", async () => {
+	const [i1] = LIKED.itemList as Json[];
+	const page1 = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [
+			{ ...i1, id: "21" },
+			{ id: "not-a-number", createTime: 1 },
+		],
+	};
+	const first = fakePage((call) =>
+		call.path === "/api/favorite/item_list/" ? ok(page1) : standardAnswer(call),
+	);
+	const h1 = harness(["likes"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	assert.deepEqual(h1.failures, []);
+	assertNoted(h1.messages, "1 liked TikTok video could not be read", /^no id /);
+	const saved = h1.messages.find((m) => m.type === "STATE");
+	assert.ok(saved && "cursor" in saved);
+	const { resume } = saved.cursor as { resume?: { cursor?: string } };
+	assert.equal(resume?.cursor, "1781900000000");
 });
