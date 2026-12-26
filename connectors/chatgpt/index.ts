@@ -4889,6 +4889,7 @@ function timeIsUp(deps: StreamDeps): boolean {
 async function emitChatsDeferred(
 	deps: StreamDeps,
 	stream: "conversations" | "messages",
+	read: number,
 ): Promise<void> {
 	await deps.emit(
 		moreToCome({
@@ -4898,7 +4899,7 @@ async function emitChatsDeferred(
 				"This sync did not get through all of your ChatGPT chats, and the next one goes on with the rest",
 			boundary: "conversation_details",
 			positionSaved: true,
-			read: deps.chatReads?.read.size ?? 0,
+			read,
 		}),
 	);
 }
@@ -6092,6 +6093,8 @@ interface ConversationDetailCoverage {
 	backlogGapKey?: string;
 	/** True once a deferral (pressure, circuit, run cap) stopped this pass short. */
 	deferred: boolean;
+	/** Gaps left only because the wall clock stopped this pass. */
+	wallClockDeferredKeys?: Array<string | number>;
 	gapKeys: Array<string | number>;
 	hydratedKeys: Array<string | number>;
 	// Conversations the source cannot represent (source-unrepresentable.ts). A
@@ -7051,7 +7054,17 @@ export async function runMessagesAndConversationsWithDetail(
 		const backlog = Number.isFinite(tailGapBound)
 			? tail.slice(tailGapBound)
 			: [];
+		const noteWallClockGap = (key: string): void => {
+			if (
+				capReason === "max_wall_clock" &&
+				!gapKeys.has(key) &&
+				!hydratedKeys.has(key)
+			) {
+				(coverage.wallClockDeferredKeys ??= []).push(key);
+			}
+		};
 		for (const item of perKey) {
+			noteWallClockGap(item.id);
 			await emitConversationDetailGapOnce(
 				item,
 				makeRunCapDeferredConversationDetailGap(item, capReason),
@@ -7070,6 +7083,7 @@ export async function runMessagesAndConversationsWithDetail(
 			const watermark = maxUpdateTimeIso(backlog) ?? minUpdateTimeIso(backlog);
 			if (watermark) {
 				coverage.backlogGapKey = CHATGPT_CONVERSATION_BACKLOG_RECORD_KEY;
+				noteWallClockGap(coverage.backlogGapKey);
 				await deps.emit(
 					makeRunCapBacklogConversationDetailGap(
 						watermark,
@@ -7081,6 +7095,7 @@ export async function runMessagesAndConversationsWithDetail(
 				// Pathological: no usable timestamp anywhere in the backlog. Rather than
 				// silently drop the older tail (non-convergent), fall back to per-key gaps.
 				for (const item of backlog) {
+					noteWallClockGap(item.id);
 					await emitConversationDetailGapOnce(
 						item,
 						makeRunCapDeferredConversationDetailGap(item, capReason),
@@ -8532,10 +8547,12 @@ async function walkConversationsAndMessages(
 		// survives, then return — deferred work stays durable DETAIL_GAPs for the
 		// next run. (See shouldSuppressForwardWalkAfterRecovery for the two cases.)
 		let notFoundTable: NotFoundTable | null = null;
+		let read = deps.chatReads?.read.size ?? 0;
 		if (detailNotFound) {
 			const settlement = await finishDetailNotFound(deps, detailNotFound);
 			if (settlement.missing.length > 0) {
 				await deps.emit(makeOwedOnlyCoverage(settlement.missing));
+				read = 0;
 			}
 			if (detailNotFound.prior.size > 0 || settlement.table.length > 0) {
 				notFoundTable = settlement.table;
@@ -8548,7 +8565,7 @@ async function walkConversationsAndMessages(
 			notFoundTable,
 		);
 		if (wantsMessages && deps.recoveryOnly !== true && timeIsUp(deps)) {
-			await emitChatsDeferred(deps, "messages");
+			await emitChatsDeferred(deps, "messages", read);
 		}
 		return;
 	}
@@ -8627,8 +8644,11 @@ async function walkConversationsAndMessages(
 				})
 			: null;
 		messageDetailDeferred = coverage.deferred;
-		await emitMessagesCoverageAndState(deps, {
+		const wallClockDeferred =
+			messageDetailDeferred && !messagesListTruncated && timeIsUp(deps);
+		const report = await emitMessagesCoverageAndState(deps, {
 			messageDetailConversations,
+			wallClockDeferred,
 			coverage,
 			messagesListTruncated,
 			backfill,
@@ -8637,8 +8657,8 @@ async function walkConversationsAndMessages(
 			notFoundTable: notFound?.table ?? null,
 		});
 		// A list that stopped part way has said so itself.
-		if (messageDetailDeferred && !messagesListTruncated && timeIsUp(deps)) {
-			await emitChatsDeferred(deps, "messages");
+		if (wallClockDeferred) {
+			await emitChatsDeferred(deps, "messages", report?.covered ?? 0);
 		}
 	}
 
@@ -8695,13 +8715,18 @@ async function walkConversationsAndMessages(
 		const notOpened = plan.toRead.some(
 			(c) => !(outcome.settled.has(c.id) || outcome.failed.has(c.id)),
 		);
-		if (
+		const wallClockDeferred =
 			notOpened &&
 			!messageDetailDeferred &&
 			!conversationsListTruncated &&
-			timeIsUp(deps)
-		) {
-			await emitChatsDeferred(deps, "conversations");
+			timeIsUp(deps);
+		const covered = countRowsRead(conversationsToSync, progress, settled);
+		// A chat given up on after its last try counts as read in `covered`.
+		const stillFailing = [...outcome.failed].filter(
+			(id) => !settled.has(id),
+		).length;
+		if (wallClockDeferred) {
+			await emitChatsDeferred(deps, "conversations", covered);
 		}
 		// A truncated list proved it did not see everything newer than
 		// priorConversationsCursor, so `conversationsToSync.length` is a prefix,
@@ -8711,8 +8736,8 @@ async function walkConversationsAndMessages(
 		if (!conversationsListTruncated) {
 			await deps.emit(
 				makeConversationListCoverage(
-					conversationsToSync.length,
-					countRowsRead(conversationsToSync, progress, settled),
+					wallClockDeferred ? covered + stillFailing : conversationsToSync.length,
+					covered,
 				),
 			);
 		}
@@ -8930,6 +8955,7 @@ async function emitMessagesCoverageAndState(
 	deps: StreamDeps,
 	{
 		messageDetailConversations,
+		wallClockDeferred,
 		coverage,
 		messagesListTruncated,
 		backfill,
@@ -8938,6 +8964,7 @@ async function emitMessagesCoverageAndState(
 		notFoundTable,
 	}: {
 		messageDetailConversations: ConversationListItem[];
+		wallClockDeferred: boolean;
 		coverage: ConversationDetailCoverage;
 		messagesListTruncated: boolean;
 		backfill: ConversationBackfill | null;
@@ -8947,7 +8974,8 @@ async function emitMessagesCoverageAndState(
 		// The messages cursor's 404 obligations after this run.
 		notFoundTable: NotFoundTable | null;
 	},
-): Promise<void> {
+): Promise<DetailCoverageMessage | undefined> {
+	let report: DetailCoverageMessage | undefined;
 	if (!messagesListTruncated) {
 		// Required keys are the set the run ACCOUNTED FOR: every hydrated and
 		// per-key-gapped conversation, plus — when a cap-tail deferral folded the
@@ -8968,11 +8996,26 @@ async function emitMessagesCoverageAndState(
 					coverage.backlogGapKey,
 				]
 			: [...messageDetailConversations.map((c) => c.id), ...extraRequiredKeys];
-		await deps.emit(makeConversationDetailCoverage(requiredKeys, coverage));
+		// Durable wall-clock tail gaps still exist, but are outside this part's
+		// coverage boundary. Genuine failures and other cap reasons stay counted.
+		const left = new Set(
+			wallClockDeferred
+				? (coverage.wallClockDeferredKeys ?? []).map(String)
+				: [],
+		);
+		report = makeConversationDetailCoverage(
+			requiredKeys.filter((key) => !left.has(String(key))),
+			{
+				...coverage,
+				gapKeys: coverage.gapKeys.filter((key) => !left.has(String(key))),
+			},
+		);
+		await deps.emit(report);
 	} else if (notFoundTable && notFoundTable.length > 0) {
 		// A truncated walk saw a prefix, so it claims no forward coverage, but
 		// the owed conversations are still reported missing.
-		await deps.emit(makeOwedOnlyCoverage(notFoundTable));
+		report = makeOwedOnlyCoverage(notFoundTable);
+		await deps.emit(report);
 	}
 	const maxMessagesUpdate = messagesListTruncated
 		? oldestAvailableConversationCursor(
@@ -9000,6 +9043,7 @@ async function emitMessagesCoverageAndState(
 			),
 		},
 	});
+	return report;
 }
 
 /**

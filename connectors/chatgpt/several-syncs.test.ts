@@ -15,6 +15,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { ServerMessages } from "../_conformance/host-model/server-messages.ts";
 import {
 	NO_DETAIL_WAITS,
 	readConversationDetail,
@@ -499,6 +500,7 @@ test("Vana's apps keep no place of the messages while a chat is not read", async
 function slowAccount(
 	count: number,
 	host: { dropsPlaceBesideNotice?: boolean } = { dropsPlaceBesideNotice: false },
+	failureStatus?: number,
 ) {
 	const clock = { now: 0 };
 	const list = chats(count);
@@ -518,6 +520,7 @@ function slowAccount(
 						list,
 						detail: (id) => {
 							clock.now += 60_000;
+							if (failureStatus !== undefined && id === "chat-0") return {status: failureStatus, json: null};
 							return readConversationDetail(`/conversation/${id}`);
 						},
 					},
@@ -555,12 +558,15 @@ function slowAccount(
 			{ detailPacing: { ...NO_DETAIL_WAITS, batchMaxParallelism: 0 } },
 		);
 		const messages = harness.protocolMessages;
+		const server = new ServerMessages(streams.map((name) => ({ name })), streams);
+		for (const message of messages) if (message.type === "DETAIL_COVERAGE") server.check(message);
 		return {
 			reads,
 			more: messages.filter((m) => m.type === "SKIP_RESULT" && m.continuation),
 			plainSkips: messages.filter(
 				(m) => m.type === "SKIP_RESULT" && !m.continuation,
 			),
+			coverage: messages.filter((m) => m.type === "DETAIL_COVERAGE"),
 			state: savedByServer(state, messages, [...gaps.keys()]),
 		};
 	};
@@ -600,6 +606,65 @@ test("without messages, an hour of chats is also read in parts, each chat once",
 		reads.push(...run.reads);
 	}
 	assert.deepEqual([...reads].sort(), account.list.map((c) => c.id).sort());
+});
+
+for (const streams of [["conversations", "messages"], ["conversations"]] as const) {
+	test(`a deferred chat notice agrees with the coverage (${streams.join(",")})`, async () => {
+		const account = slowAccount(60);
+		let run = await account.part({}, streams);
+		const reads = [...run.reads];
+		for (let n = 0; run.more.length > 0; n += 1) {
+			assert.ok(n < 10);
+			for (const notice of run.more) {
+				if (notice.type !== "SKIP_RESULT" || !notice.continuation) continue;
+				const coverage = run.coverage.find((m) => m.stream === notice.stream);
+				if (coverage === undefined) continue;
+				assert.equal(notice.continuation.considered, coverage.considered);
+				assert.equal(notice.continuation.covered, coverage.covered);
+			}
+			run = await account.part(run.state, streams);
+			reads.push(...run.reads);
+		}
+		assert.deepEqual([...reads].sort(), account.list.map((c) => c.id).sort());
+		assert.equal(account.gaps.size, 0);
+	});
+}
+
+test("a failed chat remains missing beside the wall clock deferral", async () => {
+	const account = slowAccount(60, { dropsPlaceBesideNotice: false }, 422);
+	const run = await account.part({}, ["conversations", "messages"]);
+	const coverage = run.coverage.find((m) => m.stream === "messages");
+	assert.ok(coverage && coverage.covered !== undefined && coverage.considered !== undefined);
+	assert.ok(coverage.considered > coverage.covered);
+	assert.ok(coverage.gap_keys?.includes("chat-0"));
+	assert.equal(coverage.considered, coverage.covered + 1);
+	assert.ok(run.state.messages);
+});
+
+test("without messages, a chat given up on after its last try is counted once", async () => {
+	const account = slowAccount(60, { dropsPlaceBesideNotice: false }, 422);
+	const streams = ["conversations"] as const;
+	let run = await account.part({}, streams);
+	const seen: string[] = [];
+	for (let n = 0; run.more.length > 0; n += 1) {
+		assert.ok(n < 10, "the syncs never finish");
+		const { considered = 0, covered = 0 } =
+			run.coverage.find((m) => m.stream === "conversations") ?? {};
+		const { detail_failures: failing = {} } = run.state.conversations as {
+			detail_failures?: Record<string, unknown>;
+		};
+		const asked = run.reads.includes("chat-0");
+		const waits = "chat-0" in failing;
+		assert.equal(considered - covered, asked && waits ? 1 : 0);
+		if (asked) seen.push(waits ? "waits" : "given up");
+		run = await account.part(run.state, streams);
+	}
+	assert.deepEqual(seen, ["waits", "waits", "given up"]);
+});
+
+test("a failed 500 detail still ends the run rather than pretending to have coverage", async () => {
+	const account = slowAccount(60, { dropsPlaceBesideNotice: false }, 500);
+	await assert.rejects(account.part({}, ["conversations", "messages"]), /failed with http 500/);
 });
 
 test("on the phone, which keeps no chats for later, one sync reads an hour of chats", async () => {
