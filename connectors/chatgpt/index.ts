@@ -71,7 +71,10 @@ import {
 } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import {
+	keepsPlaceOfStoppedRun,
+	startRunWallClockBudget,
+} from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	planRead,
 	type ReadSince,
@@ -674,9 +677,9 @@ export function resolveChatGptMaxRunWallClockMs(
  * The time and size limit of one run. Without a setting of its own it is the
  * limit that the other long imports share, counted from the start of the run.
  *
- * The chats a stopped run leaves are DETAIL_GAPs. A host that does not store
- * them starts the next run at the newest chat again and would never get past
- * the same part, so there the run goes on to the end.
+ * The chats a stopped run leaves are DETAIL_GAPs. A host that has not said that
+ * it stores them starts the next run at the newest chat again and would never
+ * get past the same part, so there the run goes on to the end.
  */
 export function openChatGptRunBudget(
 	host: Pick<CollectContext, "dropsPlaceBesideNotice">,
@@ -686,7 +689,7 @@ export function openChatGptRunBudget(
 	const isSet = Boolean(env[CHATGPT_MAX_RUN_WALL_CLOCK_MS_ENV]?.trim());
 	return new ChatGptRunBudget({
 		maxFetches: resolveChatGptMaxDetailFetchesPerRun(env),
-		...(isSet || host.dropsPlaceBesideNotice
+		...(isSet || !keepsPlaceOfStoppedRun(host)
 			? { maxWallClockMs: resolveChatGptMaxRunWallClockMs(env) }
 			: { wallClock }),
 	});

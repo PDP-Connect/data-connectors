@@ -27,13 +27,21 @@ export const RUN_WALL_CLOCK_BUDGET_MS = 18 * 60_000;
  */
 const RUN_STARTED_AT_MS = Date.now();
 
-/**
- * No limit, for a host that would not let the next run go on: stopping there
- * would only read the same part again, run after run.
- */
+/** A run that goes on to the end. */
 export const NO_RUN_LIMIT: Pick<RunBudget, "shouldStop"> = {
 	shouldStop: () => false,
 };
+
+/**
+ * Whether this host has said that it keeps the place a stopped run leaves. One
+ * that drops it, or says nothing (the phone), would read the same part again,
+ * run after run, so there no run may stop early.
+ */
+export function keepsPlaceOfStoppedRun(host: {
+	dropsPlaceBesideNotice?: boolean | undefined;
+}): boolean {
+	return host.dropsPlaceBesideNotice === false;
+}
 
 /** A `RunBudget` whose wall clock counts from the start of the run. */
 class RunStartBudget extends RunBudget {

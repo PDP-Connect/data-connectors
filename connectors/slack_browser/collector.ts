@@ -63,7 +63,11 @@ import {
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { NO_RUN_LIMIT, startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import {
+	keepsPlaceOfStoppedRun,
+	NO_RUN_LIMIT,
+	startRunWallClockBudget,
+} from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	buildChannel,
 	buildMessageFamily,
@@ -191,8 +195,6 @@ export interface SlackBrowserCollectContext {
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	emittedAt: string;
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
-	/** See `BaseCollectContext`: this host keeps no part of a full refresh. */
-	replacesLists?: boolean;
 	/** The next page of pending detail gaps; absent when the host offers none. */
 	requestDetailGapPage?: (req?: {
 		maxBytes?: number;
@@ -2297,12 +2299,7 @@ async function emitRunCoverage(
 	).length;
 	const considered = required.size + paused;
 	const stream = MESSAGE_FAMILY.find((name) => wants(run, name));
-	// A host that drops the place beside any notice gets the progress line only.
-	if (
-		stream !== undefined &&
-		ranOutOfTime(run) &&
-		!run.ctx.dropsPlaceBesideNotice
-	) {
+	if (stream !== undefined && ranOutOfTime(run)) {
 		await run.ctx.emit(
 			moreToCome({
 				stream,
@@ -2637,9 +2634,9 @@ export async function collectSlackBrowser(
 	const run: Run = {
 		grant: { sinceSec: 0, untilSec: null },
 		api: services.api,
-		budget: ctx.replacesLists
-			? NO_RUN_LIMIT
-			: (services.budget ?? startRunWallClockBudget()),
+		budget: keepsPlaceOfStoppedRun(ctx)
+			? (services.budget ?? startRunWallClockBudget())
+			: NO_RUN_LIMIT,
 		conversationStarted: false,
 		concurrency: services.concurrency ?? DEFAULT_CONCURRENCY,
 		ctx,

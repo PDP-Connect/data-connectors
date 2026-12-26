@@ -496,7 +496,10 @@ test("Vana's apps keep no place of the messages while a chat is not read", async
  * An account where every chat takes a minute on a fake clock, on a host that
  * keeps DETAIL_GAPs and hands them out in pages, as DataConnect's server does.
  */
-function slowAccount(count: number) {
+function slowAccount(
+	count: number,
+	host: { dropsPlaceBesideNotice?: boolean } = { dropsPlaceBesideNotice: false },
+) {
 	const clock = { now: 0 };
 	const list = chats(count);
 	const gaps = new Map<string, CollectContext["detailGaps"][number]>();
@@ -542,7 +545,7 @@ function slowAccount(count: number) {
 				requestDetailGapPage: page,
 				requested: new Map(streams.map((name) => [name, { name }])),
 				runBudget: openChatGptRunBudget(
-					{},
+					host,
 					{},
 					startRunWallClockBudget(() => clock.now, clock.now),
 				),
@@ -599,7 +602,14 @@ test("without messages, an hour of chats is also read in parts, each chat once",
 	assert.deepEqual([...reads].sort(), account.list.map((c) => c.id).sort());
 });
 
-test("a sync stops after 18 minutes, except where the rest would not be kept", () => {
+test("on the phone, which keeps no chats for later, one sync reads an hour of chats", async () => {
+	const account = slowAccount(60, {});
+	const run = await account.part({}, ["conversations", "messages"]);
+	assert.deepEqual([...run.reads].sort(), account.list.map((c) => c.id).sort());
+	assert.deepEqual([account.gaps.size, run.more], [0, []]);
+});
+
+test("a sync stops after 18 minutes only where the app says that it keeps the rest", () => {
 	const stops = (host: { dropsPlaceBesideNotice?: boolean }, value?: string) => {
 		const clock = { now: 0 };
 		const budget = openChatGptRunBudget(
@@ -613,7 +623,8 @@ test("a sync stops after 18 minutes, except where the rest would not be kept", (
 		clock.now = 18 * 60_000;
 		return budget.reason();
 	};
-	assert.equal(stops({}), "max_wall_clock");
+	assert.equal(stops({ dropsPlaceBesideNotice: false }), "max_wall_clock");
+	assert.equal(stops({}), null, "the phone says nothing, and keeps nothing");
 	assert.equal(stops({ dropsPlaceBesideNotice: true }), null);
-	assert.equal(stops({}, "0"), null, "the setting still turns it off");
+	assert.equal(stops({ dropsPlaceBesideNotice: false }, "0"), null, "the setting still turns it off");
 });

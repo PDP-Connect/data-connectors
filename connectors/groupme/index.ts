@@ -86,8 +86,12 @@ import {
 	type ReferenceBlobRef,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
-import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { NO_RUN_LIMIT, startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import {
+	keepsPlaceOfStoppedRun,
+	NO_RUN_LIMIT,
+	startRunWallClockBudget,
+} from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	planRead,
 	type ReadSince,
@@ -2834,6 +2838,12 @@ async function collectNewGroupMessages(
 type DetailGap = CollectContext["detailGaps"][number];
 
 /**
+ * How long one sync may read older messages where the host has not said that it
+ * keeps the place of a stopped run, counted from the first page of them.
+ */
+const HISTORY_READ_MS = 60 * 60 * 1000;
+
+/**
  * Say how GroupMe's own message totals compare with what was read, and return
  * how many messages are missing.
  *
@@ -2932,7 +2942,7 @@ export async function collectGroupMessages(
 	let olderPages = 0;
 	const mayGoOn = () => {
 		olderPages += 1;
-		return olderPages === 1 || !budget.shouldStop();
+		return !budget.shouldStop() || olderPages === 1;
 	};
 	let historyFailed = false;
 	const shortfalls: GroupMessageShortfall[] = [];
@@ -3277,17 +3287,22 @@ export async function collect(
 		collectionMode,
 		detailGaps,
 		dropsPlaceBesideNotice,
-		replacesLists,
 	}: CollectContext,
 	testDependencies: {
 		budget?: Pick<RunBudget, "shouldStop">;
 		uploader?: BlobUploader;
 	} = {},
 ): Promise<void> {
-	// A host that replaces lists keeps no part of a full refresh: read it whole.
-	const budget = replacesLists
-		? NO_RUN_LIMIT
-		: (testDependencies.budget ?? startRunWallClockBudget());
+	const keepsPlace = keepsPlaceOfStoppedRun({ dropsPlaceBesideNotice });
+	let budget: Pick<RunBudget, "shouldStop"> = NO_RUN_LIMIT;
+	if (keepsPlace) {
+		budget = testDependencies.budget ?? startRunWallClockBudget();
+	} else if (collectionMode !== "full_refresh") {
+		budget = new RunBudget({
+			maxWallClockMs: HISTORY_READ_MS,
+			now: () => Date.now(),
+		});
+	}
 	const progressWithSignals = progress as ProgressFn;
 	const token = credentials.GROUPME_ACCESS_TOKEN;
 	if (!token) {
@@ -3407,11 +3422,11 @@ export async function collect(
 			await progress(message, { stream: "group_messages" });
 			// The server starts the next part by itself only after this message. A
 			// failed page is no such stop: it waits for the next sync. A host that
-			// drops the place beside any notice gets the progress line only.
+			// has not said it keeps the place gets the progress line only.
 			if (
 				!groupMessagesOutcome.failed &&
 				!groupMessagesOutcome.historyFailed &&
-				!dropsPlaceBesideNotice
+				keepsPlace
 			) {
 				await emit(
 					moreToCome({

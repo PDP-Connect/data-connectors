@@ -849,7 +849,7 @@ async function timedRun(
 	state: Record<string, unknown>,
 	slack: ReturnType<typeof slowServer>,
 	mode: "full_refresh" | "incremental" = "incremental",
-	host: { dropsPlaceBesideNotice?: boolean; replacesLists?: boolean } = {},
+	host: { dropsPlaceBesideNotice?: boolean } = { dropsPlaceBesideNotice: false },
 ) {
 	const h = harness(["messages"], { mode, state });
 	await collectSlackBrowser(
@@ -959,20 +959,13 @@ test("a sync gets one page further even when its time is up before it reads", as
 	assert.ok(second.ids.includes(id(String(LONG.at(-2)?.ts))));
 });
 
-test("a host that drops the place beside a notice gets none, and goes on too", async () => {
-	const slack = slowServer({ [CHANNEL]: () => LONG }, 1);
-	const host = { dropsPlaceBesideNotice: true };
-	const first = await timedRun({}, slack, "incremental", host);
-	assert.deepEqual([first.ids.length, first.more], [18, []]);
-	const second = await timedRun(first.state, slack, "incremental", host);
-	assert.ok(second.ids.includes(id(String(LONG.at(-19)?.ts))));
-});
-
-test("a host that replaces lists gets a full refresh in one piece", async () => {
-	const slack = slowServer({ [CHANNEL]: () => LONG }, 1);
-	const run = await timedRun({}, slack, "full_refresh", {
-		dropsPlaceBesideNotice: true,
-		replacesLists: true,
+for (const [what, host] of [
+	["says nothing, as the phone,", {}],
+	["drops the place beside a notice", { dropsPlaceBesideNotice: true }],
+] as const) {
+	test(`where the app ${what} a sync reads to the end`, async () => {
+		const slack = slowServer({ [CHANNEL]: () => LONG }, 1);
+		const run = await timedRun({}, slack, "incremental", host);
+		assert.deepEqual([run.ids.length, run.more], [60, []]);
 	});
-	assert.deepEqual([run.ids.length, run.more], [60, []]);
-});
+}

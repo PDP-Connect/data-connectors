@@ -191,7 +191,7 @@ async function sync(
 	before: { gaps?: Gap[]; state: State },
 	options: {
 		collectionMode?: "full_refresh" | "incremental";
-		host?: Pick<CollectContext, "dropsPlaceBesideNotice" | "replacesLists">;
+		host?: Pick<CollectContext, "dropsPlaceBesideNotice">;
 		since?: number;
 		streams?: string[];
 		upload?: Upload;
@@ -210,7 +210,7 @@ async function sync(
 	}));
 	server.pages = [];
 	const context: Partial<CollectContext> = {
-		...options.host,
+		...(options.host ?? { dropsPlaceBesideNotice: false }),
 		credentials: { GROUPME_ACCESS_TOKEN: "test-access-token" },
 		detailGaps: before.gaps ?? [],
 		...(options.collectionMode
@@ -438,22 +438,23 @@ test("a sync gets one page further even when the new messages took all its time"
 	assert.equal(run.ids.length, 50);
 });
 
-test("a host that drops the place beside a notice gets none, and a full refresh there is read in one piece", async () => {
-	server.groups = { g1: messagesOf("g1", 450) };
-	pagesTake(7);
-	const host = { dropsPlaceBesideNotice: true };
-	const first = await sync({ state: {} }, { host });
-	assert.deepEqual([first.ids.length, moreToRead(first)], [300, []]);
-	assert.ok(first.said.some((line) => line.includes("still to be read")));
-	const whole = await sync(
-		{ state: {} },
-		{
-			collectionMode: "full_refresh",
-			host: { ...host, replacesLists: true },
-		},
-	);
-	assert.equal(whole.ids.length, 450);
-});
+for (const [what, host] of [
+	["says nothing, as the phone,", {}],
+	["drops the place beside a notice", { dropsPlaceBesideNotice: true }],
+] as const) {
+	test(`where the app ${what} the read stops after an hour with a line only, and a full refresh does not stop`, async () => {
+		server.groups = { g1: messagesOf("g1", 950) };
+		pagesTake(7);
+		const first = await sync({ state: {} }, { host });
+		assert.deepEqual([first.ids.length, moreToRead(first)], [900, []]);
+		assert.ok(first.said.some((line) => line.includes("still to be read")));
+		const whole = await sync(
+			{ state: {} },
+			{ collectionMode: "full_refresh", host },
+		);
+		assert.equal(whole.ids.length, 950);
+	});
+}
 
 test("a page that fails is not reported as more to come", async () => {
 	server.groups = { g1: messagesOf("g1", 250) };
