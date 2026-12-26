@@ -330,3 +330,20 @@ test("the same history is imported from the parent or the Takeout folder itself"
 		await rm(root, { force: true, recursive: true });
 	}
 });
+
+for (const [name, bad] of [["cut off", '{"locations":['], ["without its list", '{"other":[]}']] as const) {
+	test(`a second location file that is ${name} does not hide readable points or certify the scan`, async (t) => {
+		const root = await mkdtemp(join(tmpdir(), "takeout-location-damaged-part-"));
+		t.after(() => rm(root, { force: true, recursive: true }));
+		const a = join(root, "Location History");
+		const b = join(root, "Takeout", "Location History");
+		await mkdir(a, { recursive: true });
+		await mkdir(b, { recursive: true });
+		await writeFile(join(a, "Records.json"), JSON.stringify({ locations: [{ timestamp: "2026-01-02T00:00:00Z", latitudeE7: 100, longitudeE7: 100 }] }));
+		await writeFile(join(b, "Records.json"), bad);
+		const messages = await runImport(root, {});
+		assert.deepEqual(emitted(messages, "location_history", (row) => String(row.timestamp)), ["2026-01-02T00:00:00.000Z"]);
+		assert.ok(messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "location_history" && m.reason === "location_records_malformed"));
+		assert.ok(!messages.some((m) => m.type === "STATE" && m.stream === "location_history"));
+	});
+}

@@ -256,9 +256,15 @@ async function collectLocationHistory(
 	const { emit, emitRecord } = ctx;
 	const stream = "location_history";
 	const files = findLocationFiles(importDir);
-	const lists = (await Promise.all(files.map(readJsonIf)))
-		.map((json) => (json as LocationFile | null)?.locations)
-		.filter((list) => list !== undefined);
+	const results = await Promise.all(files.map(async file => {
+		try { return (await readJsonIf(file) as LocationFile | null)?.locations; }
+		catch (error) {
+			if (files.length === 1) throw error;
+			return undefined;
+		}
+	}));
+	const lists = results.filter(Array.isArray);
+	const unreadableFiles = results.length - lists.length;
 	if (files.length === 0 && findInExports(importDir, "Timeline").length > 0) {
 		// Google moved Timeline to the owner's phone: Maps keeps the data on
 		// the device, with only an optional encrypted backup on Google's
@@ -279,7 +285,7 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	if (lists.length === 0) {
+	if (files.length === 0) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -294,7 +300,7 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	if (!lists.every((list) => Array.isArray(list))) {
+	if (lists.length === 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
@@ -325,6 +331,14 @@ async function collectLocationHistory(
 		if (!latest || ts > latest) {
 			latest = ts;
 		}
+	}
+	if (unreadableFiles > 0) {
+		// Readable files are useful, but one malformed discovered file leaves the source incomplete.
+		await emit({
+			type: "SKIP_RESULT", stream, reason: "location_records_malformed",
+			message: `Google Takeout contained ${unreadableFiles} unreadable location file(s). The readable files were imported; export the others again and retry.`,
+		});
+		return;
 	}
 	await emitCoverageProgress(emit, {
 		items: locations.length - unreadable,
