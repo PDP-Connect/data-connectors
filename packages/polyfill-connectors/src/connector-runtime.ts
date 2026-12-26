@@ -310,6 +310,8 @@ interface BaseCollectContext {
 	) => Promise<void>;
 	/** Uses the same id, resource, and time gates as emitRecord, without effects. */
 	isRecordSelected?: (stream: string, data: RecordData) => boolean;
+	/** See `appliesConditionalRecords`. Absent: no. */
+	conditionalRecords?: boolean;
 	emittedAt: string;
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 	/**
@@ -1497,9 +1499,10 @@ export function runConnector(config: RunConnectorConfig): void {
 		}
 
 		const storedGaps = storedGapReasons(startMsg);
+		const conditionalRecords = appliesConditionalRecords(startMsg);
 		const emitRecord = makeEmitRecord({
 			storedGaps,
-			conditionalRecords: appliesConditionalRecords(startMsg),
+			conditionalRecords,
 			requested: scopeRequested,
 			emit,
 			emittedAt: nowIso(),
@@ -1548,6 +1551,7 @@ export function runConnector(config: RunConnectorConfig): void {
 			emit: emitConnectorMessage,
 			emitRecord: emitRecord.emit,
 			isRecordSelected: emitRecord.isSelected,
+			conditionalRecords,
 			assist,
 			completeAssistance,
 			progress,

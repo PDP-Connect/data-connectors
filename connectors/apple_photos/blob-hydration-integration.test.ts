@@ -123,6 +123,7 @@ async function runApplePhotos(
 			scope: { streams: [{ name: "photos", ...stream }] },
 			state,
 			type: "START",
+			protocol_capabilities: ["CONDITIONAL_RECORDS"],
 		},
 	});
 	return {

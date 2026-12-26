@@ -20,7 +20,8 @@ export interface Replacements {
 		options?: EmitRecordOptions,
 	) => Promise<void>;
 	/**
-	 * Deletes `old` when every record in `by` was sent whole before, in this run.
+	 * Deletes `old` when every record in `by` was sent whole before, in this run,
+	 * and the host checks that it stored them.
 	 * `old` is the delete as the connector's `isTombstone` knows it: the id, the
 	 * mark, and the date field of the stream. False: the old record stays. Save
 	 * `old` and `by` with the position and ask again on the next sync.
@@ -43,8 +44,12 @@ export interface Replacements {
  * it is inside the chosen ids and dates, its id is text, and it is not too long
  * for the host. A record sent as `incomplete` does not count: the old one can hold
  * what it lacks. The delete itself must be inside the chosen ids and dates too, or
- * the runtime leaves it out without a word. A host that can also checks that it
- * stored every record in `by`.
+ * the runtime leaves it out without a word.
+ *
+ * Only the host knows whether it stored the new record, so the delete goes only to
+ * a host that checks this itself (`appliesConditionalRecords`). With any other host
+ * the old record stays beside the new one, and the pair waits in the position
+ * until the host is updated.
  *
  * When the stored id can stay, keep it and send the record under it: no
  * replacement is safer than a safe one. A thing that the source itself says is
@@ -57,6 +62,7 @@ export function trackReplacements(
 	run: {
 		emitRecord: EmitRecord;
 		isRecordSelected?: CollectContext["isRecordSelected"] | undefined;
+		conditionalRecords?: boolean | undefined;
 	},
 	validateRecord: ValidateRecord,
 	stream: string,
@@ -89,6 +95,7 @@ export function trackReplacements(
 			if (typeof id !== "string" || by.length === 0) return false;
 			// This run stored a record under the old id, so it is in use again.
 			if (letOut.has(id)) return true;
+			if (!run.conditionalRecords) return false;
 			if (!(by.every((next) => whole.has(next)) && isSelected(old)))
 				return false;
 			await run.emitRecord(stream, old, { replacedBy: by });
