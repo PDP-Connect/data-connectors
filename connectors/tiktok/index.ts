@@ -196,7 +196,7 @@ export const LOGIN_URL = `${TIKTOK_ORIGIN}/login`;
 const ITEM_PAGE_SIZE = "30";
 /** Accounts per page asked of /api/user/list/. */
 const USER_PAGE_SIZE = "30";
-/** Most pages read from one list in one run. Hitting it fails the stream. */
+/** Most pages read from one list in one run. The next run goes on from there. */
 export const MAX_PAGES_PER_LIST = 200;
 /** Hard stop on requests in one run, whatever the lists still hold. */
 export const MAX_REQUESTS_PER_RUN = 900;
@@ -233,7 +233,7 @@ const FAVORITE_COLLECTIONS = "favorite_collections";
 const COLLECTION_ITEMS = "collection_items";
 /**
  * The order streams run in. likes and favorites come last: they can be the
- * longest lists and may be read twice to settle a count (walkSaved), so the
+ * longest lists and may be read twice to settle a count (settleList), so the
  * request budget they spend cannot starve the other streams.
  */
 const STREAMS = [
@@ -1842,11 +1842,10 @@ export async function collectTikTok(
 
 	/**
 	 * Item-level outcomes of one collection's item list: they end that
-	 * collection, not the run. Only `incomplete` (TikTok did not show the end
-	 * of the list, or it changed while read) is a DETAIL_GAP a later run may
-	 * clear; an answer this connector cannot read, or TikTok's own refusal,
-	 * would come back the same, so it fails the stream instead of leaving a
-	 * gap that is retried forever.
+	 * collection, not the run. It is owed (a DETAIL_GAP) and a later run tries it
+	 * again, so that the others keep their places. An answer that would come back
+	 * the same costs one request a run. When no collection could be read, TikTok
+	 * changed something, and the stream fails.
 	 */
 	const ITEM_STOPS: ReadonlySet<StopClass> = new Set([
 		"unreadable",
@@ -2164,14 +2163,16 @@ export async function collectTikTok(
 	 * Hydrate each collection in `targets` (their parent records are already
 	 * emitted), give every one exactly one outcome (hydrated, which also
 	 * acknowledges its pending gaps; a fresh DETAIL_GAP when TikTok did not
-	 * show the end of its list or the page lost the app's value; or a stream
-	 * failure when its answer cannot be read), acknowledge gaps of collections
+	 * show the end of its list, a video of it could not be read or it was
+	 * refused; or `paused`, when a later run goes on with it), acknowledge gaps of collections
 	 * no longer in the complete list `listed` (null when TikTok counted more
-	 * collections than it listed: an absent one may be among those, so its gap
-	 * stays pending), page in the pending gaps START did not carry and settle
+	 * collections than it listed or one could not be read: an absent one may be
+	 * among those, so its gap stays pending and its place is kept), page in the pending gaps START did not carry and settle
 	 * them the same way (in a recovery run, `extraTarget` names the collections
-	 * those pages ask for), then one DETAIL_COVERAGE and the child STATE. A
-	 * run-level stop propagates and leaves no coverage and no checkpoint.
+	 * those pages ask for), then one DETAIL_COVERAGE and the child STATE. The
+	 * stream fails only when no collection could be read. A run-level stop
+	 * propagates and leaves no coverage and no checkpoint, but for the request
+	 * limit: it pauses the collections that are left.
 	 */
 	const hydrateAll = async (
 		targets: Collection[],
@@ -2399,10 +2400,10 @@ export async function collectTikTok(
 			const moved = paused.length > 0 && placeMoved(
 				usesSavedCollections ? savedCollections : undefined, cursor.resume);
 			await ctx.emit(moved ? moreToCome({
-				stream: COLLECTION_ITEMS, reason: TIKTOK_LIST_DEFERRED.reason,
+				stream: COLLECTION_ITEMS, reason: "tiktok_list_deferred",
 				message, boundary: COLLECTION_ITEMS,
 				positionSaved: true, read: considered,
-			}) : { type: "SKIP_RESULT", stream: COLLECTION_ITEMS, reason: TIKTOK_LIST_DEFERRED.reason,
+			}) : { type: "SKIP_RESULT", stream: COLLECTION_ITEMS, reason: "tiktok_list_deferred",
 				message, recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint });
 		}
 		return null;
@@ -2626,7 +2627,7 @@ export async function collectTikTok(
 				message: missing === 1
 					? "1 TikTok collection could not be read and was not copied. A later sync tries it again."
 					: `${missing} TikTok collections could not be read and were not copied. A later sync tries them again.`,
-				reason: TIKTOK_LIST_DEFERRED.reason,
+				reason: "tiktok_list_deferred",
 				notedInState: true,
 			}))
 				await ctx.emit(message);
@@ -2852,7 +2853,7 @@ export async function collectTikTok(
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream,
-			reason: TIKTOK_LIST_DEFERRED.reason,
+			reason: "tiktok_list_deferred",
 			message: TIKTOK_LIST_DEFERRED.message,
 			recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint,
 		});
@@ -3170,7 +3171,7 @@ export async function collectTikTok(
 		// A host without a selection of its own chose everything.
 		const isRecordSelected = ctx.isRecordSelected ?? (() => true);
 		const place = openPlace({ ...ctx, isRecordSelected }, {
-			deferredReason: TIKTOK_LIST_DEFERRED.reason,
+			deferredReason: "tiktok_list_deferred",
 			names: LIST_NAMES[stream],
 			stream,
 			...(stream === VIDEOS
