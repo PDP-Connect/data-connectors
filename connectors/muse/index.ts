@@ -2749,10 +2749,13 @@ export async function runFiles(
 					},
 				},
 			});
+			// Each sync reads the library from its beginning, so the rest is not
+			// promised for the next one. A list in another shape, one that changed or
+			// a path that cannot be stored has its own message above.
 			await deferStreams(
 				ctx,
 				[FILES],
-				"Some files could not be read, so the file library is still incomplete.",
+				`Your Muse file library is longer than one sync reads. This sync read the first ${String(accepted.entries.length)} files; the others are not copied.`,
 			);
 			return;
 		}

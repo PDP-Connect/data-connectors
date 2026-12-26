@@ -3513,6 +3513,11 @@ test("a capped library defers until a complete current walk can be verified", as
 			.map(({ m }) => [m.reason, m.recovery_hint]),
 		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
 	);
+	// Every file was readable: the library is only longer than one sync reads.
+	assert.equal(
+		first.of("SKIP_RESULT", "files")[0]?.m.message,
+		`Your Muse file library is longer than one sync reads. This sync read the first ${LIBRARY_LIMIT} files; the others are not copied.`,
+	);
 	assert.deepEqual(first.states("files")[0]?.resume, {
 		cursor: LIBRARY_LIMIT,
 		boundary_id: `notes/file-${LIBRARY_LIMIT - 1}.md`,
