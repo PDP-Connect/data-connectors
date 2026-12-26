@@ -48,10 +48,10 @@ function random(seed: number) {
 	};
 }
 
-/** `count` months up to this one. */
-function monthsUntilNow(count: number): string[] {
+/** `count` months up to this one, and `ahead` after it. */
+function monthsAround(count: number, ahead = 0): string[] {
 	const now = new Date();
-	return Array.from({ length: count }, (_, i) =>
+	return Array.from({ length: count + ahead }, (_, i) =>
 		new Date(
 			Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - count + 1 + i, 1),
 		)
@@ -60,17 +60,24 @@ function monthsUntilNow(count: number): string[] {
 	);
 }
 
-const CALENDAR = monthsUntilNow(MONTHS);
+const CALENDAR = monthsAround(MONTHS);
 const month = (at: number): string => CALENDAR.at(at) ?? "";
 
-function madeUpYnab(budgets = [A, B], months: readonly string[] = CALENDAR) {
+function madeUpYnab(
+	budgets: readonly string[] | Record<string, readonly string[]> = [A, B],
+) {
 	let clock = 10;
+	const calendars: [string, readonly string[]][] = Array.isArray(budgets)
+		? budgets.map((id) => [id, CALENDAR])
+		: Object.entries(budgets);
 	const data = new Map(
-		budgets.map((id) => [
+		calendars.map(([id, months]) => [
 			id,
 			new Map(months.map((day) => [day, { changed: 10, edits: 0 }])),
 		]),
 	);
+	/** When YNAB last named a deleted month; only a list of changes does. */
+	const deleted = new Map<string, number>();
 	const failing = new Set<string>();
 	const read: string[] = [];
 	/** Called before each month is answered. */
@@ -99,9 +106,14 @@ function madeUpYnab(budgets = [A, B], months: readonly string[] = CALENDAR) {
 		assert.equal(resource, "months", path);
 		if (day === undefined)
 			return {
-				months: [...(data.get(budget) ?? [])]
-					.filter(([, { changed }]) => changed > since)
-					.map(([other]) => wire(other)),
+				months: [
+					...[...(data.get(budget) ?? [])]
+						.filter(([, { changed }]) => changed > since)
+						.map(([other]) => wire(other)),
+					...(since > 0 && (deleted.get(budget) ?? 0) > since
+						? [{ ...wire("1999-01-01"), deleted: true }]
+						: []),
+				],
 				server_knowledge: clock,
 			};
 		nth += 1;
@@ -142,6 +154,11 @@ function madeUpYnab(budgets = [A, B], months: readonly string[] = CALENDAR) {
 			if (entry) entry.edits += 1;
 			else data.get(budget)?.set(day, { changed: clock, edits: 1 });
 			if (entry) entry.changed = clock;
+		},
+		/** A month that no app ever read goes away. */
+		deleteMonth(budget: string) {
+			clock += 1;
+			deleted.set(budget, clock);
 		},
 		beginSync(hook: (nth: number) => void = () => {}) {
 			nth = 0;
@@ -279,7 +296,7 @@ for (const host of HOSTS) {
 				"the transactions keep theirs",
 			);
 			const next = await one.sync();
-			assert.equal(next.read[0], `${A}:${month(at - 2)}`);
+			assert.equal(next.read[0], `${A}:${month(at - 1)}`);
 			await one.finish(4);
 			one.assertAll();
 		});
@@ -394,6 +411,139 @@ test("YNAB down in the middle: the sync does not go on asking for every month", 
 		assert.equal(down.read.length, 10);
 		assert.match(down.said.join(), /did not give 3 months/);
 		await one.finish(4);
+		one.assertAll();
+	}
+});
+
+for (const host of HOSTS) {
+	test(`${host.name}: a missed month is asked again also when YNAB names only a deleted one`, async () => {
+		const ynab = madeUpYnab([A]);
+		const bad = `${A}:${month(20)}`;
+		ynab.failing.add(bad);
+		const one = app(host, ynab);
+		for (let i = 0; i < 4; i += 1) await one.sync();
+		for (let i = 0; i < 2; i += 1) {
+			ynab.deleteMonth(A);
+			assert.ok((await one.sync()).read.includes(bad));
+		}
+		ynab.failing.clear();
+		ynab.deleteMonth(A);
+		assert.ok((await one.sync()).complete);
+		one.assertAll();
+		assert.ok(!(await one.sync()).read.includes(bad));
+	});
+
+	test(`${host.name}: a missed month that the full list no longer has is forgotten`, async () => {
+		const ynab = madeUpYnab([A]);
+		ynab.failing.add(`${A}:${month(20)}`);
+		const one = app(host, ynab);
+		for (let i = 0; i < 4; i += 1) await one.sync();
+		ynab.data.get(A)?.delete(month(20));
+		ynab.deleteMonth(A);
+		assert.ok((await one.sync()).complete);
+		one.assertAll();
+	});
+
+	test(`${host.name}: two budgets planned for five years ahead both arrive`, async () => {
+		const ahead = monthsAround(1, 62);
+		const ynab = madeUpYnab({ [A]: ahead, [B]: ahead });
+		const one = app(host, ynab);
+		await one.finish(3);
+		one.assertAll();
+		// Afterwards both are read again from this month on, over some syncs.
+		const from = ynab.read.length;
+		for (let i = 0; i < 6; i += 1) await one.sync();
+		for (const key of [...one.stored.keys()])
+			assert.ok(
+				ynab.read.slice(from).includes(key.slice(0, key.lastIndexOf(":"))),
+				key,
+			);
+		ynab.edit(B, ahead[0] ?? "");
+		await one.finish(4);
+		one.assertAll();
+	});
+
+	test(`${host.name}: two long plans out of step are both complete after a few syncs`, async () => {
+		const ynab = madeUpYnab({
+			[A]: monthsAround(1, 80),
+			[B]: monthsAround(21, 100),
+		});
+		const one = app(host, ynab);
+		for (let i = 0; i < 4; i += 1) await one.finish(4);
+		one.assertAll();
+	});
+
+	test(`${host.name}: an edit of an old month before each sync keeps no month waiting forever`, async () => {
+		const ynab = madeUpYnab();
+		const one = app(host, ynab);
+		for (let i = 0; i < 5; i += 1) {
+			ynab.edit(A, month(0));
+			assert.ok((await one.sync()).read.length <= MONTHS_PER_SYNC);
+		}
+		assert.equal(one.stored.size, 2 * MONTHS);
+		await one.finish(6);
+		one.assertAll();
+	});
+
+	test(`${host.name}: three months that always fail stop neither the new months nor the other budget`, async () => {
+		const ynab = madeUpYnab();
+		for (const at of [0, 1, 2]) ynab.failing.add(`${A}:${month(at)}`);
+		const one = app(host, ynab);
+		for (let i = 0; i < 6; i += 1) await one.sync();
+		assert.equal(one.stored.size, 2 * MONTHS - 3);
+		for (let i = 0; i < 3; i += 1) {
+			ynab.edit(A, month(-5 - i));
+			assert.equal((await one.sync()).end, "succeeded");
+		}
+		ynab.failing.clear();
+		await one.finish(4);
+		one.assertAll();
+	});
+}
+
+test("60 random series of uneven budgets, edited before every sync, lose no month", async () => {
+	const C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+	for (let seed = 1; seed <= 60; seed += 1) {
+		const rng = random(seed);
+		const host = HOSTS[seed % HOSTS.length] ?? server;
+		const budgets = Object.fromEntries(
+			[A, B, C]
+				.slice(0, 2 + rng(2))
+				.map((id) => [id, monthsAround(1 + rng(MONTHS), rng(3) * rng(45))]),
+		);
+		const ids = Object.keys(budgets);
+		const anyBudget = () => ids[rng(ids.length)] ?? A;
+		const anyMonth = (id: string) => {
+			const days = budgets[id] ?? [];
+			return days[rng(days.length)] ?? "";
+		};
+		const ynab = madeUpYnab(budgets);
+		const failing = anyBudget();
+		const bad = `${failing}:${anyMonth(failing)}`;
+		ynab.failing.add(bad);
+		const one = app(host, ynab);
+		// The same old month of one budget each time, or any month of any.
+		const old = rng(2) ? budgets[A]?.[0] : undefined;
+		const waiting = new Set<string>([...ynab.truth().keys()]);
+		let syncs = 0;
+		while (waiting.size > (waiting.has(`${bad}:${CATEGORY}`) ? 1 : 0)) {
+			syncs += 1;
+			assert.ok(syncs <= 14, `seed ${seed}: ${waiting.size} months wait`);
+			const kind = rng(4);
+			if (kind === 0) ynab.deleteMonth(anyBudget());
+			else {
+				const id = anyBudget();
+				if (old) ynab.edit(A, old);
+				else ynab.edit(id, anyMonth(id));
+			}
+			const sync = await one.sync(
+				rng(6) === 0 ? slowDownAt(1 + rng(MONTHS_PER_SYNC)) : undefined,
+			);
+			assert.ok(sync.read.length <= MONTHS_PER_SYNC, `seed ${seed}`);
+			for (const key of one.stored.keys()) waiting.delete(key);
+		}
+		ynab.failing.clear();
+		await one.finish(14);
 		one.assertAll();
 	}
 });
