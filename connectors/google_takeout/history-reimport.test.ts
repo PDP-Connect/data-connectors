@@ -418,3 +418,28 @@ for (const [label, malformed] of [
 		}
 	});
 }
+
+test("seeded archive lifetimes recover a damaged part and late history", async (t) => {
+	for (const seed of [12, 27, 81]) {
+		const root = await mkdtemp(join(tmpdir(), "takeout-seeded-"));
+		t.after(() => rm(root, { recursive: true, force: true }));
+		const older = seed % 2 === 0 ? "2024-06-03T00:00:00Z" : FIRST_EXPORT.searches[0]!.time;
+		const added = { header: "Search", time: older, title: `Searched for invented ${seed}` };
+		await writeExport(root, FIRST_EXPORT);
+		const first = await runImport(root, {});
+		const original = ids(first);
+		const next = { ...FIRST_EXPORT, searches: [...FIRST_EXPORT.searches, added] };
+		await writeExport(root, next);
+		const path = join(root, "My Activity", "Search", "MyActivity.json");
+		await writeFile(path, "[{");
+		const partial = await runImport(root, finalState(first));
+		assert.ok(partial.some(m => m.type === "SKIP_RESULT" && m.stream === "search_history"), `seed ${seed}`);
+		assert.ok(!partial.some(m => m.type === "STATE" && m.stream === "search_history"), `seed ${seed}`);
+		await writeFile(path, JSON.stringify(next.searches));
+		const restored = await runImport(root, { ...finalState(first), ...finalState(partial) });
+		assert.deepEqual(emitted(restored, "search_history", row => String(row.query)),
+			next.searches.map(s => s.title.replace("Searched for ", "")).sort(), `seed ${seed}`);
+		assert.equal(ids(restored).size, original.size + 1, `seed ${seed}`);
+		for (const id of original) assert.ok(ids(restored).has(id), `seed ${seed}: retained key ${id}`);
+	}
+});

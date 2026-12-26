@@ -615,3 +615,30 @@ test("apple_photos imports a file added after the last run whose mtime is older 
 		await rm(dir, { force: true, recursive: true });
 	}
 });
+
+test("seeded export snapshots keep their keys and read late files after a partial import", async (t) => {
+	for (const seed of [12, 31, 97]) {
+		const latest = new Date("2024-06-10T00:00:00Z");
+		const prior = new Date(seed % 2 ? "1998-07-01T00:00:00Z" : latest.toISOString());
+		const dir = buildExportDirFixture([{ relPath: "first.jpg", contents: Buffer.from(`first ${seed}`), mtime: latest }]);
+		t.after(() => rm(dir, { force: true, recursive: true }));
+		const first = await runApplePhotos(dir, ["photos"]);
+		const firstRow = records(first.messages, "photos")[0];
+		assert.ok(firstRow);
+		const state = states(first.messages).find(s => s.stream === "photos")?.cursor;
+		assert.ok(state);
+		const late = join(dir, "late.jpg");
+		writeFileSync(late, `late ${seed}`);
+		utimesSync(late, prior, prior);
+		const bad = join(dir, "unreadable.xyz");
+		writeFileSync(bad, "");
+		const partial = await runApplePhotos(dir, ["photos"], { photos: state });
+		assert.ok(skips(partial.messages).length > 0, `seed ${seed}`);
+		await rm(bad);
+		const final = await runApplePhotos(dir, ["photos"], { photos: state });
+		const photos = records(final.messages, "photos");
+		assert.deepEqual(photos.map(p => p.filename).sort(), ["first.jpg", "late.jpg"], `seed ${seed}`);
+		assert.equal(photos.find(p => p.filename === "first.jpg")?.id, firstRow.id, `seed ${seed}`);
+		assert.equal(photos.find(p => p.filename === "late.jpg")?.size_bytes, Buffer.byteLength(`late ${seed}`), `seed ${seed}`);
+	}
+});
