@@ -13886,7 +13886,7 @@
 				"connector_key": "goodreads",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
 				"version": "0.1.5",
-				"display_name": "Goodreads (Browser Sign-In)",
+				"display_name": "Goodreads",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#372213"
@@ -20059,7 +20059,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Instagram (Meta) blocks repeated automated access; refresh manually."
+						"rationale": "Instagram blocks repeated automated access; refresh manually."
 					},
 					"public_listing": {
 						"tier": "preview"
@@ -25275,7 +25275,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.9",
+				"version": "0.7.10",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -35025,7 +35025,7 @@
 								},
 								"goal_target_date": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date"
 								},
 								"goal_percentage_complete": {
 									"type": ["integer", "null"]

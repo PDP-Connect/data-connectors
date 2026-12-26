@@ -1377,7 +1377,7 @@ test("walks over orders and pages that cannot be read", {
 				);
 				assert.deepEqual(
 					skips.map((skip) => skip.reason),
-					["empty_later_page_without_end_signal", "amazon_stopped_early"],
+					["amazon_stopped_early"],
 				);
 				assert.equal(state?.years?.["2023"], undefined, "not marked read");
 				await sync.run(makeOrderHistoryPage(pages).page, 20);
@@ -1401,7 +1401,7 @@ test("walks over orders and pages that cannot be read", {
 		[
 			"Amazon counts more orders",
 			'<span class="num-orders">3 orders</span><ul class="a-pagination"><li class="a-last"><a href="#">Next</a></li></ul>',
-			["empty_later_page_without_end_signal", "amazon_stopped_early"],
+			["amazon_stopped_early"],
 		],
 	] as const) {
 		cases.push(

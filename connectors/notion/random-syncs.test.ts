@@ -202,7 +202,7 @@ for (const host of HOSTS) for (const stream of ["pages", "databases"] as const) 
 }
 
 for (const stream of ["pages", "databases"] as const) {
-	for (const host of HOSTS.filter(({ name }) => name !== "desktop")) {
+	for (const host of HOSTS) {
 		test(`a rate limit after every two ${stream} still brings them all over the syncs on ${host.name}`, async () => {
 			const source: Model[] = Array.from({ length: 9 }, (_, i) => ({ id: i + 1, day: i + 1, edit: i + 1, value: `text ${i}` }));
 			const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
@@ -231,7 +231,9 @@ for (const stream of ["pages", "databases"] as const) {
 					if (message.type === "STATE" && decision.positions.includes(message.stream)) kept.positions[message.stream] = message.cursor;
 				}
 				done = stored.size === source.length;
-				if (!done) assert.ok(!decision.complete.includes(stream), "an unfinished list is not complete");
+				// The desktop app from before December does not read the counts of a
+				// stop, so it shows the list as complete until the rest is read.
+				if (!done && host.name !== "desktop") assert.ok(!decision.complete.includes(stream), "an unfinished list is not complete");
 			}
 			assert.ok(syncs <= 5);
 		});
