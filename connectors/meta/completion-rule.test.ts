@@ -976,9 +976,18 @@ for (const {name, count, complete} of [
    pageInfo: {has_next_page: false}, likeCount: count});
   assert.equal(harness.emitted.length, 1);
   assert.equal(harness.emitted[0]?.data.profile_pic_url, "", "retain actual empty source value");
-  assertPlainCounts(harness.protocolMessages, "post_likes", 1);
+  assertNoOwnCounts(harness.protocolMessages);
   assert.equal(harness.protocolMessages.some(m => m.type === "STATE"), complete);
  });
+}
+
+/**
+ * `post_likes` read to the end: no skip, and no counts either. The manifest gives
+ * it a `state_stream`, and the server ends a sync in which such a stream sends them.
+ */
+function assertNoOwnCounts(messages: readonly unknown[]): void {
+ const own = (messages as Array<Record<string, unknown>>).filter(m => m.stream === "post_likes");
+ assert.deepEqual(own.filter(m => m.type === "SKIP_RESULT" || m.type === "DETAIL_COVERAGE"), []);
 }
 
 /** One plain count for `stream`: no skip and no whole-stream claim. */
@@ -1024,7 +1033,9 @@ for (const {name, stream, options, plain, reason} of [
 test("a run whose lists were read to the end reports no failed stream", async () => {
  const harness = await sourceRun({stream: "posts", extraStreams: ["post_likes", "following"], owner: null,
   likeCount: 9, pageInfo: {has_next_page: false}, followingEnd: false});
- for (const stream of ["posts", "post_likes", "following"]) assertPlainCounts(harness.protocolMessages, stream, 1);
+ for (const stream of ["posts", "following"]) assertPlainCounts(harness.protocolMessages, stream, 1);
+ assert.equal(harness.emitted.filter(r => r.stream === "post_likes").length, 1);
+ assertNoOwnCounts(harness.protocolMessages);
  assert.equal(harness.protocolMessages.some(m => m.type === "STATE"), false);
 });
 
@@ -1163,7 +1174,7 @@ for (const {name, total, viewerOwner, envelopeOwner, challenge, complete} of [
   assert.equal(harness.emitted.length, 0);
   for (const stream of ["posts", "post_likes"]) {
    assert.equal(harness.protocolMessages.some(m => m.type === "STATE" && m.stream === stream), complete);
-   assert.equal(harness.protocolMessages.some(m => m.type === "DETAIL_COVERAGE" && m.stream === stream), complete);
+   assert.equal(harness.protocolMessages.some(m => m.type === "DETAIL_COVERAGE" && m.stream === stream), complete && stream === "posts");
    assert.equal(harness.protocolMessages.some(m => m.type === "SKIP_RESULT" && m.stream === stream &&
     m.reason === "inventory_not_proven_complete" && isRetryable(m)), !complete && !challenge);
   }

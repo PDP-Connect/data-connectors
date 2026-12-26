@@ -882,16 +882,29 @@ export function classifyDetailOutcome(
  * never recipient/address/payment fields. Every recorded order joins
  * `required` (the denominator); the outcome decides which numerator/skip set it
  * also joins.
+ *
+ * Amazon can list one order twice, for example when a new order moves the list
+ * by one between two pages. The server ends a sync that names a key twice, so
+ * an order counts once, with its best outcome: what was saved stays saved.
  */
 export function recordDetailOutcome(
 	coverage: OrderItemsCoverage,
 	orderId: string,
 	outcome: DetailOutcome,
 ): void {
-	coverage.required.push(orderId);
+	if (!coverage.required.includes(orderId)) {
+		coverage.required.push(orderId);
+	}
+	if (coverage.hydrated.includes(orderId)) {
+		return;
+	}
+	const gapAt = coverage.gap.indexOf(orderId);
 	if (outcome === "hydrated") {
 		coverage.hydrated.push(orderId);
-	} else if (outcome === "gap") {
+		if (gapAt !== -1) {
+			coverage.gap.splice(gapAt, 1);
+		}
+	} else if (outcome === "gap" && gapAt === -1) {
 		coverage.gap.push(orderId);
 	}
 	// "unaccounted" orders: required but not in hydrated or gap, per spec

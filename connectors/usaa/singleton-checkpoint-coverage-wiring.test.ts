@@ -740,6 +740,66 @@ test("wiring: a card whose navigation fails does NOT scrape/attribute the wrong 
 	});
 });
 
+// The server ends the whole sync for a stream that it did not ask for.
+for (const asked of [
+	"credit_card_billing",
+	"credit_card_billing_stats",
+] as const) {
+	for (const scrape of ["works", "fails"] as const) {
+		test(`wiring: with only ${asked} chosen, no message names the other card stream when the scrape ${scrape}`, async () => {
+			await withFastTimers(async () => {
+				const run = makeHarness();
+				let signedIn = false;
+				run.deps.reauthenticate = () => {
+					signedIn = true;
+					return Promise.resolve();
+				};
+				let url = "https://www.usaa.com/my/usaa";
+				const page = Object.assign({} as Page, {
+					// The first visit lands on the sign-in page, so the repair speaks too.
+					goto: (to: string) => {
+						url = signedIn ? to : "https://www.usaa.com/my/logon";
+						return Promise.resolve(null);
+					},
+					url: () => url,
+					evaluate: () =>
+						scrape === "works"
+							? Promise.resolve({ "Current Balance": "$100.00" })
+							: Promise.reject(new Error("page crashed mid-scrape")),
+				});
+				await runCreditCardBillingStream(
+					run.deps,
+					FAKE_CONTEXT,
+					page,
+					NEVER_CALLED_SEND_INTERACTION,
+					[makeCard()],
+					freshRunState(),
+					{
+						emitEntity: asked === "credit_card_billing",
+						emitStats: asked === "credit_card_billing_stats",
+						fingerprintCursor: undefined,
+						observedOn: "2026-06-01",
+					},
+				);
+
+				assert.ok(signedIn, "the sign-in repair ran");
+				assert.deepEqual(
+					[
+						...new Set(
+							run.messages.flatMap((m) => ("stream" in m ? [m.stream] : [])),
+						),
+					],
+					[asked],
+				);
+				assert.equal(
+					skipsFor(run.messages, asked).length,
+					scrape === "works" ? 0 : 1,
+				);
+			});
+		});
+	}
+}
+
 // ─── logon-bounce (not a rejected .goto — a "successful" nav that LANDS on
 //     the logon page) mid-run stale-session self-heal ───────────────────
 
