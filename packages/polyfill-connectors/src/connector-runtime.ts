@@ -352,9 +352,9 @@ interface BaseCollectContext {
 	 * This app drops the position of a list beside any notice (SKIP_RESULT),
 	 * also beside `moreToCome`. A list that stopped part way says so there with
 	 * a progress line and short counts, except when `replacesLists` is true. The
-	 * desktop app does so. The local collector looks the same from here and
-	 * holds no position back, so that form does it no harm. Absent: not known,
-	 * so send the notice.
+	 * desktop app does so. The local collector looks the same from here, but it
+	 * ends a run on short counts, so a connector that it runs must not use this
+	 * form. Absent: not known, so send the notice.
 	 */
 	dropsPlaceBesideNotice?: boolean;
 	/** Report one item that this run did not read. See `itemNotRead`. */
