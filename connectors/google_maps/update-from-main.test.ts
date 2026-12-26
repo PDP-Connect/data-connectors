@@ -151,7 +151,7 @@ const RAW_IDS = [
 ];
 const rawPoint = (day: number, accuracy: number): RecordData =>
 	oldPoint({
-		id: RAW_IDS[day - 1],
+		id: RAW_IDS[day - 1] ?? null,
 		timestamp: at(day, "12:00"),
 		latitude: (100_000_000 + day) / 1e7,
 		longitude: (200_000_000 + day) / 1e7,
