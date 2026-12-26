@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { collectSlackBrowser } from "./collector.ts";
 import {
 	type ApiCall,
@@ -814,4 +815,164 @@ test("a thread reply exactly at since is read", async () => {
 		{ since: iso(BASE + 5 * DAY) },
 	);
 	assert.ok(run.ids.includes(id(exact)));
+});
+
+/** Slack with these channels, where every page takes `minutes` on a fake clock. */
+function slowServer(
+	channels: Record<string, () => Array<Record<string, unknown>>>,
+	minutes: number,
+	replies?: () => Record<string, Array<Record<string, unknown>>>,
+) {
+	const clock = { now: 0 };
+	const read: string[] = [];
+	const answer = (call: ApiCall): unknown => {
+		const { method, params } = call;
+		if (method === "users.conversations") {
+			return {
+				ok: true,
+				channels: Object.keys(channels).map((channel) => ({
+					...channelList.channels.find((c) => c.id === CHANNEL),
+					id: channel,
+				})),
+			};
+		}
+		if (method.startsWith("conversations.")) {
+			clock.now += minutes * 60_000;
+			if (method === "conversations.history") read.push(String(params.channel));
+		}
+		return server(channels[String(params.channel)] ?? (() => []), replies)(call);
+	};
+	return { answer, clock, read };
+}
+
+async function timedRun(
+	state: Record<string, unknown>,
+	slack: ReturnType<typeof slowServer>,
+	mode: "full_refresh" | "incremental" = "incremental",
+	host: { dropsPlaceBesideNotice?: boolean; replacesLists?: boolean } = {},
+) {
+	const h = harness(["messages"], { mode, state });
+	await collectSlackBrowser(
+		{ ...h.ctx, ...host },
+		{
+			api: fakeApi(slack.answer),
+			budget: startRunWallClockBudget(() => slack.clock.now, slack.clock.now),
+			concurrency: 1,
+			now: () => FIXTURE_NOW,
+		},
+		[TEAM],
+		{ ...DEFAULT_OPTIONS, lookbackDays: 0 },
+	);
+	return {
+		ids: h.of("messages").map((m) => String(m.id)),
+		more: h.messages.filter((m) => m.type === "SKIP_RESULT" && m.continuation),
+		plainSkips: h.messages.filter(
+			(m) => m.type === "SKIP_RESULT" && !m.continuation,
+		),
+		gaps: h.gaps(),
+		state: { messages: h.state("messages") } as Record<string, unknown>,
+	};
+}
+
+/** Sync until nothing is left, as the server does after "more to come". */
+async function untilDone(
+	slack: ReturnType<typeof slowServer>,
+	mode: "full_refresh" | "incremental" = "incremental",
+	state: Record<string, unknown> = {},
+) {
+	const runs = [await timedRun(state, slack, mode)];
+	while ((runs.at(-1)?.more.length ?? 0) > 0) {
+		assert.ok(runs.length < 30, "the syncs never finish");
+		runs.push(await timedRun(runs.at(-1)?.state ?? {}, slack, mode));
+	}
+	return runs;
+}
+
+// 60 messages, thirty days apart, oldest first.
+const LONG = Array.from({ length: 60 }, (_, n) =>
+	message(stamp(M5 - (59 - n) * 30 * DAY)),
+);
+
+for (const mode of ["incremental", "full_refresh"] as const) {
+	test(`an hour of history is read in parts of 18 minutes, nothing twice and nothing skipped (${mode})`, async () => {
+		const slack = slowServer({ [CHANNEL]: () => LONG }, 1);
+		const runs = await untilDone(slack, mode);
+		assert.ok(runs.length >= 4, `${runs.length} syncs`);
+		assert.equal(runs[0]?.ids.length, 18);
+		const old = LONG.slice(0, -1).map((m) => id(String(m.ts)));
+		const got = runs.flatMap((run) => run.ids);
+		assert.deepEqual(
+			got.filter((key) => old.includes(key)).sort(),
+			[...old].sort(),
+		);
+		assert.ok(got.includes(id(String(LONG.at(-1)?.ts))));
+		for (const run of runs) {
+			assert.deepEqual([run.plainSkips, run.gaps], [[], []]);
+		}
+	});
+}
+
+test("conversations a sync had no time for come first in the next one", async () => {
+	const names = Array.from({ length: 40 }, (_, n) => `C00000000${n + 10}`);
+	const slack = slowServer(
+		Object.fromEntries(names.map((name) => [name, () => [message(OLD[4])]])),
+		1,
+	);
+	const first = await timedRun({}, slack);
+	assert.equal(first.ids.length, 18);
+	assert.equal(first.more.length, 1);
+	slack.read.length = 0;
+	const second = await timedRun(first.state, slack);
+	assert.deepEqual(slack.read.slice(0, 2), names.slice(18, 20));
+	slack.read.length = 0;
+	await timedRun(second.state, slack);
+	const all = new Set([...first.ids, ...second.ids]);
+	assert.equal(slack.read[0], names[all.size]);
+});
+
+test("a long thread stops between two pages and goes on after the last reply read", async () => {
+	const parent = String(OLD[4]);
+	const answers = Array.from({ length: 30 }, (_, n) =>
+		message(stamp(M5 + 60 * (n + 1)), { thread_ts: parent }),
+	);
+	const head = message(parent, {
+		thread_ts: parent,
+		reply_count: answers.length,
+		latest_reply: answers.at(-1)?.ts,
+	});
+	const slack = slowServer({ [CHANNEL]: () => [head] }, 1, () => ({
+		[parent]: [head, ...answers],
+	}));
+	const runs = await untilDone(slack);
+	assert.ok(runs.length >= 2);
+	const got = runs.flatMap((run) => run.ids);
+	for (const answer of answers) {
+		assert.equal(got.filter((key) => key === id(String(answer.ts))).length, 1);
+	}
+});
+
+test("a sync gets one page further even when its time is up before it reads", async () => {
+	const slack = slowServer({ [CHANNEL]: () => LONG }, 60);
+	const first = await timedRun({}, slack);
+	const second = await timedRun(first.state, slack);
+	assert.deepEqual(first.ids, [id(String(LONG.at(-1)?.ts))]);
+	assert.ok(second.ids.includes(id(String(LONG.at(-2)?.ts))));
+});
+
+test("a host that drops the place beside a notice gets none, and goes on too", async () => {
+	const slack = slowServer({ [CHANNEL]: () => LONG }, 1);
+	const host = { dropsPlaceBesideNotice: true };
+	const first = await timedRun({}, slack, "incremental", host);
+	assert.deepEqual([first.ids.length, first.more], [18, []]);
+	const second = await timedRun(first.state, slack, "incremental", host);
+	assert.ok(second.ids.includes(id(String(LONG.at(-19)?.ts))));
+});
+
+test("a host that replaces lists gets a full refresh in one piece", async () => {
+	const slack = slowServer({ [CHANNEL]: () => LONG }, 1);
+	const run = await timedRun({}, slack, "full_refresh", {
+		dropsPlaceBesideNotice: true,
+		replacesLists: true,
+	});
+	assert.deepEqual([run.ids.length, run.more], [60, []]);
 });

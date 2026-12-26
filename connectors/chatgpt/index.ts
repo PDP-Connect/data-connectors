@@ -71,6 +71,7 @@ import {
 } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	planRead,
 	type ReadSince,
@@ -402,8 +403,7 @@ const CHATGPT_BARE_429_FAST_OPEN_ATTEMPTS = 3;
 // recovers in minutes while still serving, so stopping is "unnecessary lag." So
 // once the cumulative count crosses the threshold the lane sleeps one bounded
 // cool-down, RESETS this accumulator (the wait discharged the hot bucket), and
-// resumes the SAME conversation — a single run drains the whole backlog instead
-// of leaving a tail for a re-kick. Lose-nothing is preserved exactly: nothing is
+// resumes the SAME conversation, as long as the run has time. Lose-nothing is preserved exactly: nothing is
 // gapped at the wait; anything still unfetched at a GENUINE run end (work-drained
 // / run-budget / abort) is durably gapped by the existing tail paths.
 //
@@ -528,9 +528,11 @@ export class ChatGptRateLimitDensityTracker {
 //
 // ChatGPT ships an adaptive provider-control profile by default: conservative
 // cold-start pacing, AIMD speed-up on clean success, retry-budget protection,
-// and source-pressure deferral on real throttling. Size/time caps are explicit
-// OPT-IN owner/system envelopes (default Infinity = off); they are not the
-// default throttle and not a safety invariant.
+// and source-pressure deferral on real throttling. The size cap is an explicit
+// OPT-IN owner/system envelope (default Infinity = off). The time cap is the
+// shared 18 minutes of `startRunWallClockBudget`, because positions are saved
+// only when a run ends: a run that is cut short loses them. See
+// `openChatGptRunBudget`.
 const CHATGPT_MAX_DETAIL_FETCHES_PER_RUN_ENV =
 	"PDPP_CHATGPT_MAX_DETAIL_FETCHES_PER_RUN";
 const CHATGPT_MAX_RUN_WALL_CLOCK_MS_ENV = "PDPP_CHATGPT_MAX_RUN_WALL_CLOCK_MS";
@@ -648,12 +650,10 @@ export function resolveChatGptMaxDetailFetchesPerRun(
  * Resolve the maximum wall-clock (ms) the conversation-detail phase may spend
  * before deferring the remaining tail as resumable DETAIL_GAP records.
  *
- * **Default: `Infinity` (off).** Unset or any value <= 0 returns Infinity —
- * the cap is inactive and the run terminates on work-drained or source
- * pressure. This is an OPT-IN unattended-scheduling envelope, NOT a safety
- * invariant. The single authored safety number is the rate ceiling
- * (PDPP_CHATGPT_PACING_MIN_INTERVAL_MS). A positive value opts into this
- * envelope. The budget spans the gap-recovery pass and the forward-walk pass
+ * Unset or any value <= 0 returns Infinity. `openChatGptRunBudget` puts the
+ * shared 18 minutes in place of an unset value; a value <= 0 turns the limit
+ * off. The single authored safety number is the rate ceiling
+ * (PDPP_CHATGPT_PACING_MIN_INTERVAL_MS). The budget spans the gap-recovery pass and the forward-walk pass
  * of a single run.
  */
 export function resolveChatGptMaxRunWallClockMs(
@@ -671,6 +671,28 @@ export function resolveChatGptMaxRunWallClockMs(
 }
 
 /**
+ * The time and size limit of one run. Without a setting of its own it is the
+ * limit that the other long imports share, counted from the start of the run.
+ *
+ * The chats a stopped run leaves are DETAIL_GAPs. A host that does not store
+ * them starts the next run at the newest chat again and would never get past
+ * the same part, so there the run goes on to the end.
+ */
+export function openChatGptRunBudget(
+	host: Pick<CollectContext, "dropsPlaceBesideNotice">,
+	env: NodeJS.ProcessEnv = process.env,
+	wallClock: RunBudget = startRunWallClockBudget(),
+): ChatGptRunBudget {
+	const isSet = Boolean(env[CHATGPT_MAX_RUN_WALL_CLOCK_MS_ENV]?.trim());
+	return new ChatGptRunBudget({
+		maxFetches: resolveChatGptMaxDetailFetchesPerRun(env),
+		...(isSet || host.dropsPlaceBesideNotice
+			? { maxWallClockMs: resolveChatGptMaxRunWallClockMs(env) }
+			: { wallClock }),
+	});
+}
+
+/**
  * Resolve the maximum number of per-key `DETAIL_GAP` rows a single run may write
  * for the cap-tail deferral before folding the remaining older tail into ONE
  * durable backlog gap (carrying a content-derived `before_update_time`
@@ -684,6 +706,9 @@ export function resolveChatGptMaxRunWallClockMs(
  *   who set only a fetch cap still gets a bounded tail;
  * - otherwise (no fetch cap either) → `Infinity`: today's per-key behavior is
  *   byte-for-byte preserved. The bound is inert until an owner opts into a cap.
+ *   The default time limit does not turn it on: the backlog gap is re-listed
+ *   from the search list by date, and would lose a chat that only the main list
+ *   shows or that has no date.
  */
 export function resolveChatGptMaxTailDeferralGapsPerRun(
 	env: NodeJS.ProcessEnv = process.env,
@@ -1022,16 +1047,23 @@ export class ChatGptRunBudget {
 	readonly maxFetches: number;
 	readonly maxWallClockMs: number;
 	private readonly inner: RunBudget;
+	/** The time limit, when it counts from the start of the run. */
+	private readonly wallClock: RunBudget | null;
 
 	constructor(
 		options: {
 			maxFetches?: number;
 			maxWallClockMs?: number;
 			now?: () => number;
+			wallClock?: RunBudget;
 		} = {},
 	) {
+		this.wallClock = options.wallClock ?? null;
 		this.maxFetches = options.maxFetches ?? Number.POSITIVE_INFINITY;
-		this.maxWallClockMs = options.maxWallClockMs ?? Number.POSITIVE_INFINITY;
+		this.maxWallClockMs =
+			options.maxWallClockMs ??
+			options.wallClock?.maxWallClockMs ??
+			Number.POSITIVE_INFINITY;
 		this.inner = new RunBudget({
 			...(options.maxFetches === undefined
 				? {}
@@ -1054,7 +1086,7 @@ export class ChatGptRunBudget {
 
 	/** Wall-clock spent since the budget was first consulted, in ms. */
 	elapsedMs(): number {
-		return this.inner.elapsedMs();
+		return (this.wallClock ?? this.inner).elapsedMs();
 	}
 
 	/**
@@ -1064,12 +1096,12 @@ export class ChatGptRunBudget {
 	 * has left, so a provider slow-down is never mistaken for budget exhaustion.
 	 */
 	remainingWallClockMs(): number {
-		return this.inner.remainingWallClockMs();
+		return (this.wallClock ?? this.inner).remainingWallClockMs();
 	}
 
 	/** Returns the trip reason or null. Anchors clock on first call. */
 	reason(): "max_detail_fetches" | "max_wall_clock" | null {
-		const trip = this.inner.tripReason();
+		const trip = this.inner.tripReason() ?? this.wallClock?.tripReason();
 		if (trip === "max_requests") {
 			return "max_detail_fetches";
 		}
@@ -4842,6 +4874,32 @@ function emitConversationListDeferred(
 	}
 }
 
+/** This run's time is up, and not some other limit or a busy account. */
+function timeIsUp(deps: StreamDeps): boolean {
+	return deps.runBudget?.reason() === "max_wall_clock";
+}
+
+/**
+ * The run's time was up before every chat was opened. The rest is noted, chat
+ * by chat; without this message the server waits for the next scheduled check.
+ */
+async function emitChatsDeferred(
+	deps: StreamDeps,
+	stream: "conversations" | "messages",
+): Promise<void> {
+	await deps.emit(
+		moreToCome({
+			stream,
+			reason: "conversation_details_deferred",
+			message:
+				"This sync did not get through all of your ChatGPT chats, and the next one goes on with the rest",
+			boundary: "conversation_details",
+			positionSaved: true,
+			read: deps.chatReads?.read.size ?? 0,
+		}),
+	);
+}
+
 /** `read` is how many rows the next run can go on after; 0 when it can't. */
 async function emitConversationSearchDeferred(
 	deps: StreamDeps,
@@ -7695,7 +7753,7 @@ async function recoverPendingConversationDetailGaps(
 	// tail. We stop on a GENUINE bound only:
 	//   1. work-list empty (page.length === 0) — the drain is complete;
 	//   2. run budget exhausted (runBudget.shouldStop()) — leave the rest durable
-	//      for the next run (an explicit owner-set envelope, off by default);
+	//      for the next run;
 	//   3. single-pass mode (no requestDetailGapPage) — can't re-page;
 	//   4. ZERO-PROGRESS round — a full page recovered nothing new, meaning every
 	//      remaining item is durably deferred by the bounded-wait fallback (a
@@ -8486,6 +8544,9 @@ async function walkConversationsAndMessages(
 			savedBackfill,
 			notFoundTable,
 		);
+		if (wantsMessages && deps.recoveryOnly !== true && timeIsUp(deps)) {
+			await emitChatsDeferred(deps, "messages");
+		}
 		return;
 	}
 	if (readAgain) await deps.progress(readAgain, { stream: "messages" });
@@ -8572,6 +8633,10 @@ async function walkConversationsAndMessages(
 			extraRequiredKeys: notFound?.extraRequiredKeys ?? [],
 			notFoundTable: notFound?.table ?? null,
 		});
+		// A list that stopped part way has said so itself.
+		if (messageDetailDeferred && !messagesListTruncated && timeIsUp(deps)) {
+			await emitChatsDeferred(deps, "messages");
+		}
 	}
 
 	if (wantsConversations) {
@@ -8624,6 +8689,17 @@ async function walkConversationsAndMessages(
 			settled: new Set([...takenByMessages, ...outcome.settled]),
 			failed: outcome.failed,
 		});
+		const notOpened = plan.toRead.some(
+			(c) => !(outcome.settled.has(c.id) || outcome.failed.has(c.id)),
+		);
+		if (
+			notOpened &&
+			!messageDetailDeferred &&
+			!conversationsListTruncated &&
+			timeIsUp(deps)
+		) {
+			await emitChatsDeferred(deps, "conversations");
+		}
 		// A truncated list proved it did not see everything newer than
 		// priorConversationsCursor, so `conversationsToSync.length` is a prefix,
 		// not the true boundary — claiming it as `considered === covered` would
@@ -9037,12 +9113,8 @@ export async function collectChatGpt(
 	const preDetailPressure: ChatGptPreDetailPressure = { rateLimited: 0 };
 
 	// Run-scoped bounded-run envelope, created once so the gap-recovery pass
-	// and the forward-walk pass share one budget. By default ChatGPT has no
-	// fixed size/time cap; positive env values opt into explicit envelopes.
-	const runBudget = new ChatGptRunBudget({
-		maxFetches: resolveChatGptMaxDetailFetchesPerRun(),
-		maxWallClockMs: resolveChatGptMaxRunWallClockMs(),
-	});
+	// and the forward-walk pass share one budget.
+	const runBudget = openChatGptRunBudget(ctx);
 	// Warm-start: pass the RAW persisted pacing (interval + when it was
 	// learned) so ProviderPacing can apply the §10-E staleness guard itself —
 	// a stale interval (idle > 6h) cold-starts instead of bursting into a

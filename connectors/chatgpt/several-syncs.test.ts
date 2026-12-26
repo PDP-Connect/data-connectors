@@ -13,6 +13,7 @@ import {
 	makeEmitRecord,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	NO_DETAIL_WAITS,
@@ -24,6 +25,7 @@ import {
 } from "./__fixtures__/server-saves.ts";
 import {
 	ChatGptRecoverableRetryExhaustedError,
+	openChatGptRunBudget,
 	runConversationsAndMessagesStreams,
 	stateForFullRefresh,
 } from "./index.ts";
@@ -488,4 +490,130 @@ test("Vana's apps keep no place of the messages while a chat is not read", async
 		"the chat comes with the next sync",
 	);
 	assert.ok(second.state.messages);
+});
+
+/**
+ * An account where every chat takes a minute on a fake clock, on a host that
+ * keeps DETAIL_GAPs and hands them out in pages, as DataConnect's server does.
+ */
+function slowAccount(count: number) {
+	const clock = { now: 0 };
+	const list = chats(count);
+	const gaps = new Map<string, CollectContext["detailGaps"][number]>();
+	const page = () => Promise.resolve([...gaps.values()].slice(0, 25));
+	const part = async (
+		state: CollectContext["state"],
+		streams: readonly ("conversations" | "messages")[],
+		recoveryOnly = false,
+	) => {
+		const reads: string[] = [];
+		const harness = makeRecordingEmit(validateRecord);
+		await runConversationsAndMessagesStreams(
+			{
+				api: accountApi(
+					{
+						list,
+						detail: (id) => {
+							clock.now += 60_000;
+							return readConversationDetail(`/conversation/${id}`);
+						},
+					},
+					reads,
+				),
+				detailGaps: await page(),
+				emit: (message) => {
+					if (message.type === "DETAIL_GAP") {
+						const key = String(message.record_key);
+						gaps.set(key, {
+							gap_id: `gap-${key}`,
+							detail_locator: message.detail_locator,
+							record_key: key,
+							status: "pending",
+							stream: message.stream,
+						});
+					} else if (message.type === "DETAIL_GAP_RECOVERED") {
+						gaps.delete(String(message.record_key));
+					}
+					return harness.emit(message);
+				},
+				emitRecord: harness.emitRecord,
+				progress: () => Promise.resolve(),
+				recoveryOnly,
+				requestDetailGapPage: page,
+				requested: new Map(streams.map((name) => [name, { name }])),
+				runBudget: openChatGptRunBudget(
+					{},
+					{},
+					startRunWallClockBudget(() => clock.now, clock.now),
+				),
+				sleep: () => Promise.resolve(),
+			},
+			state,
+			{ detailPacing: { ...NO_DETAIL_WAITS, batchMaxParallelism: 0 } },
+		);
+		const messages = harness.protocolMessages;
+		return {
+			reads,
+			more: messages.filter((m) => m.type === "SKIP_RESULT" && m.continuation),
+			plainSkips: messages.filter(
+				(m) => m.type === "SKIP_RESULT" && !m.continuation,
+			),
+			state: savedByServer(state, messages, [...gaps.keys()]),
+		};
+	};
+	return { gaps, list, part };
+}
+
+for (const detailRuns of [false, true]) {
+	test(`an hour of chats is read in parts of 18 minutes, each chat once${detailRuns ? ", also when every second run only fetches what is noted" : ""}`, async () => {
+		const account = slowAccount(60);
+		const streams = ["conversations", "messages"] as const;
+		let run = await account.part({}, streams);
+		const reads = [...run.reads];
+		assert.ok(reads.length >= 18 && reads.length < 25, `${reads.length} chats`);
+		for (let i = 0; run.more.length > 0; i += 1) {
+			assert.ok(i < 10, "the syncs never finish");
+			if (detailRuns) {
+				const only = await account.part(run.state, streams, true);
+				reads.push(...only.reads);
+				run = { ...run, state: only.state };
+			}
+			run = await account.part(run.state, streams);
+			reads.push(...run.reads);
+			assert.deepEqual(run.plainSkips, []);
+		}
+		assert.deepEqual([...reads].sort(), account.list.map((c) => c.id).sort());
+		assert.equal(account.gaps.size, 0);
+	});
+}
+
+test("without messages, an hour of chats is also read in parts, each chat once", async () => {
+	const account = slowAccount(60);
+	let run = await account.part({}, ["conversations"]);
+	const reads = [...run.reads];
+	for (let i = 0; run.more.length > 0; i += 1) {
+		assert.ok(i < 10, "the syncs never finish");
+		run = await account.part(run.state, ["conversations"]);
+		reads.push(...run.reads);
+	}
+	assert.deepEqual([...reads].sort(), account.list.map((c) => c.id).sort());
+});
+
+test("a sync stops after 18 minutes, except where the rest would not be kept", () => {
+	const stops = (host: { dropsPlaceBesideNotice?: boolean }, value?: string) => {
+		const clock = { now: 0 };
+		const budget = openChatGptRunBudget(
+			host,
+			value === undefined
+				? {}
+				: { PDPP_CHATGPT_MAX_RUN_WALL_CLOCK_MS: value },
+			startRunWallClockBudget(() => clock.now, 0),
+		);
+		assert.equal(budget.shouldStop(), false);
+		clock.now = 18 * 60_000;
+		return budget.reason();
+	};
+	assert.equal(stops({}), "max_wall_clock");
+	assert.equal(stops({ dropsPlaceBesideNotice: true }), null);
+	assert.equal(stops({}, "0"), null, "the setting still turns it off");
 });
