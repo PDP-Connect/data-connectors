@@ -372,7 +372,7 @@ describe("collectFacebook", () => {
 		assert.equal(stateFor(h, "friends"), undefined);
 	});
 
-	it("still fails friends that go on past the page limit, and keeps no place for them", async () => {
+	it("keeps the place of friends that go on past the page limit, without a claim on the whole list", async () => {
 		const page = (n: number): JsonRecord =>
 			friendsPage(n * 1000, { end_cursor: `c${n + 1}`, has_next_page: true });
 		const h = harness({
@@ -388,12 +388,21 @@ describe("collectFacebook", () => {
 			replies: [response(page(1)), response(page(2))],
 		});
 		await collectFacebook(h.ctx, h.services, undefined, { friends: 2 });
-		assert.match(
-			h.failures[0]?.message ?? "",
-			/^facebook_list_not_proven_complete: friends: stopped after 2 pages/,
-		);
+		assert.deepEqual(h.failures, []);
 		assert.equal(h.records.length, 9);
-		assertNoCompletion(h, "friends");
+		assert.deepEqual(stateFor(h, "friends"), {
+			type: "STATE",
+			stream: "friends",
+			cursor: {
+				account: TIMELINE_VIEWER,
+				next_cursor: "c3",
+				saved_at: "2026-10-26T00:00:00.000Z",
+				unread: 0,
+			},
+		});
+		const types = h.emitted.map((entry) => entry.type);
+		assert.ok(types.includes("SKIP_RESULT"));
+		assert.ok(!types.includes("DETAIL_COVERAGE"));
 	});
 
 	it("does not claim completion when a page lacks page_info", async () => {

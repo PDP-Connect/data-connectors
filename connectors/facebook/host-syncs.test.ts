@@ -13,6 +13,7 @@ import {
 	phone,
 	server,
 } from "../_conformance/host-model/hosts.ts";
+import { assertPlaceMoves } from "../_conformance/host-model/moves-on.ts";
 import {
 	assertSyncs,
 	type KnownFault,
@@ -505,8 +506,15 @@ for (const host of PLACE_HOSTS) {
 					for (const item of facebook.items.posts.slice(0, 21))
 						assert.ok(sent.has(item.id), `sent ${item.id}`);
 				}
-				assert.deepEqual(memory.positions, before, JSON.stringify(scope));
-				assert.ok(limited.notices.every((notice) => !notice.continuation));
+				const { limited: own, ...whole } = memory.positions.posts as {
+					limited?: { next_cursor?: string };
+				};
+				assert.deepEqual(whole, before.posts, JSON.stringify(scope));
+				// Only a sync that did not reach its end has a place of its own.
+				assert.equal(
+					limited.notices.some((notice) => notice.continuation),
+					own !== undefined,
+				);
 				facebook.now += DAY;
 				facebook.requests = [];
 				const wholeSyncs = start === "place" ? 1 : 2;
@@ -720,3 +728,363 @@ async function chain(
 	}
 	return reasons;
 }
+
+// ─── Friends and groups over several syncs ──────────────────────────────
+
+const UNDATED: readonly PlacedStream[] = ["friends", "groups"];
+const PER_PAGE = { friends: 8, groups: 20 } as Record<string, number>;
+
+type Run = Awaited<ReturnType<HostMemory["sync"]>>;
+
+const idsSent = (run: Run): string[] =>
+	run.messages.flatMap((message) =>
+		message.type === "RECORD" ? [String(message.key)] : [],
+	);
+const claimsWholeList = (run: Run): boolean =>
+	run.messages.some((message) => message.type === "DETAIL_COVERAGE");
+const goesOn = (run: Run): boolean =>
+	run.notices.some((notice) => notice.continuation);
+const cursorOf = (memory: HostMemory, stream: string): string | undefined =>
+	(memory.positions[stream] as { next_cursor?: string } | undefined)
+		?.next_cursor;
+
+/** Syncs with this scope, an hour apart, until none says "more to come". */
+async function drain(
+	memory: HostMemory,
+	facebook: FakeFacebook,
+	scope: Parameters<HostMemory["sync"]>[1],
+	maxPages = 12,
+): Promise<{ runs: Run[]; sent: Set<string> }> {
+	const runs: Run[] = [];
+	const sent = new Set<string>();
+	for (let more = true; more; ) {
+		assert.ok(runs.length < 15, "it does not end");
+		facebook.now += 3_600_000;
+		const run = await memory.sync(facebook, scope, { maxPages });
+		assert.equal(run.done.status, "succeeded");
+		for (const id of idsSent(run)) sent.add(id);
+		runs.push(run);
+		more = goesOn(run);
+	}
+	return { runs, sent };
+}
+
+for (const stream of UNDATED) {
+	const perPage = PER_PAGE[stream] ?? 0;
+
+	for (const host of HOSTS)
+		test(`${stream} longer than one sync arrive over three syncs, a new one included, ${host.name}`, async () => {
+			const facebook = new FakeFacebook();
+			facebook.fill(stream, 60 * perPage);
+			const report = await runSyncs({
+				...plan(facebook, stream, 25),
+				host,
+				changes: { 2: () => facebook.add(stream, 1) },
+				maxSyncs: 5,
+			});
+			assertSyncs(report, host === desktop ? [DESKTOP_LIMIT(stream)] : []);
+			assert.equal(storedAt(report, 1, stream), 26 * perPage);
+			if (host !== desktop) {
+				assert.equal(report.syncs.length, 3);
+				assert.deepEqual(report.syncs[2]?.positions[stream], {});
+			}
+		});
+
+	for (const host of PLACE_HOSTS) {
+		test(`${stream}: each sync goes on at the cursor, only a reading in one sync claims the whole list, and the next reading finds what was added, ${host.name}`, async () => {
+			const facebook = new FakeFacebook();
+			facebook.fill(stream, 30 * perPage);
+			const memory = new HostMemory(host);
+			const first = await memory.sync(
+				facebook,
+				{ name: stream },
+				{ maxPages: 12 },
+			);
+			assert.ok(goesOn(first) && !claimsWholeList(first));
+			// More than the page itself shows, so this reading cannot see them all.
+			const added = Array.from(
+				{ length: 2 * perPage },
+				(_, n) => facebook.add(stream, n + 1).id,
+			);
+			const place = cursorOf(memory, stream);
+			facebook.requests = [];
+			const { runs } = await drain(memory, facebook, { name: stream });
+			assert.equal(String(facebook.requests[0]?.after), place);
+			assert.ok(!runs.some(claimsWholeList));
+			assert.deepEqual(memory.positions[stream], {});
+			const lacks = () =>
+				facebook
+					.readable(stream)
+					.filter((id) => !memory.rows.get(stream)?.has(id));
+			assert.deepEqual(lacks().sort(), added.slice(0, perPage).sort());
+			const again = await memory.sync(facebook, { name: stream });
+			assert.ok(claimsWholeList(again) && !goesOn(again));
+			assert.deepEqual(lacks(), []);
+		});
+
+		test(`${stream}: a place of another account, or 30 days old, starts at the top, ${host.name}`, async () => {
+			for (const what of ["account", "age"] as const) {
+				const facebook = new FakeFacebook();
+				facebook.fill(stream, 30 * perPage);
+				const memory = new HostMemory(host);
+				await memory.sync(facebook, { name: stream }, { maxPages: 12 });
+				const place = cursorOf(memory, stream);
+				if (what === "age") facebook.now += PLACE_MAX_AGE_MS;
+				else
+					memory.positions[stream] = {
+						...(memory.positions[stream] as object),
+						account: "100999",
+					};
+				facebook.requests = [];
+				const run = await memory.sync(
+					facebook,
+					{ name: stream },
+					{ maxPages: 12 },
+				);
+				assert.ok(
+					!facebook.requests.some(({ after }) => String(after) === place),
+				);
+				assert.deepEqual(
+					idsSent(run),
+					facebook.readable(stream).slice(0, 13 * perPage),
+				);
+			}
+		});
+
+		for (const trouble of ["refused", "empty_end", "top_again"] as const)
+			test(`${stream}: a cursor refused once (${trouble}) starts at the top in the same sync and costs nothing, ${host.name}`, async () => {
+				const facebook = new FakeFacebook();
+				facebook.fill(stream, 20 * perPage);
+				const memory = new HostMemory(host);
+				await memory.sync(facebook, { name: stream }, { maxPages: 12 });
+				const place = cursorOf(memory, stream);
+				let refusals = 0;
+				facebook.trouble = ({ after }) =>
+					String(after) === place && refusals++ === 0 ? trouble : null;
+				facebook.now += DAY;
+				const run = await memory.sync(
+					facebook,
+					{ name: stream },
+					{ maxPages: 12 },
+				);
+				assert.equal(refusals, 1);
+				assert.equal(run.done.status, "succeeded");
+				assert.deepEqual(
+					idsSent(run),
+					facebook.readable(stream).slice(0, 13 * perPage),
+				);
+				facebook.trouble = () => null;
+				facebook.now += DAY;
+				await drain(memory, facebook, { name: stream });
+				assert.equal(memory.rows.get(stream)?.size, 20 * perPage);
+				assert.deepEqual(memory.positions[stream], {});
+			});
+	}
+}
+
+// ─── A limited sync goes on too ─────────────────────────────────────────
+
+const timeOf = (facebook: FakeFacebook, index: number): string =>
+	new Date(facebook.at("posts", index).time * 1000).toISOString();
+
+for (const host of PLACE_HOSTS) {
+	for (const stream of ["posts", "comments"] as const)
+		test(`${stream}: an unreadable item and items outside the dates do not stop the place, ${host.name}`, async () => {
+			const facebook = new FakeFacebook();
+			facebook.fill(stream, stream === "posts" ? 60 : 500);
+			const items = facebook.items[stream];
+			const refused = facebook.at(stream, 7);
+			refused.damage = "undated";
+			const [newer, last, older] = [
+				facebook.at(stream, 0),
+				facebook.at(stream, -2),
+				facebook.at(stream, -1),
+			];
+			const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+			const wanted = items
+				.filter((item) => ![refused, newer, older].includes(item))
+				.map(({ id }) => id);
+			const { rows: _rows, streams: _streams, ...rest } = plan(
+				facebook,
+				stream,
+				12,
+			);
+			await assertPlaceMoves({
+				...rest,
+				host,
+				newer: newer.id,
+				older: older.id,
+				refused: refused.id,
+				stream: {
+					name: stream,
+					time_range: { since: iso(last.time), until: iso(newer.time) },
+				},
+				wanted: () => wanted,
+			});
+		});
+
+	for (const honorsDates of [true, false])
+		for (const [what, from, to] of [
+			["a start date", 0, 100],
+			["an end date", 20, 120],
+			["both dates", 20, 100],
+		] as const)
+			test(`posts with ${what} arrive over several syncs, date filter ${honorsDates ? "applied" : "ignored"}, ${host.name}`, async () => {
+				const facebook = new FakeFacebook();
+				facebook.fill("posts", 120);
+				facebook.honorsDates = honorsDates;
+				// Posts `from` to `to`: the end date is not included.
+				const time_range = {
+					...(to < 120 ? { since: timeOf(facebook, to - 1) } : {}),
+					...(from > 0 ? { until: timeOf(facebook, from - 1) } : {}),
+				};
+				const memory = new HostMemory(host);
+				const { runs, sent } = await drain(memory, facebook, {
+					name: "posts",
+					time_range,
+				});
+				assert.ok(runs.length > 1, "longer than one sync");
+				assert.deepEqual(
+					[...sent].sort(),
+					facebook.readable("posts").slice(from, to).sort(),
+				);
+				assert.equal(facebook.strayCursors, 0);
+				assert.deepEqual(memory.positions.posts, {});
+			});
+
+	test(`a list limited to some fields arrives over several syncs, ${host.name}`, async () => {
+		for (const [stream, count, fields] of [
+			["posts", 100, ["id", "create_time"]],
+			["friends", 200, ["id", "name"]],
+		] as const) {
+			const facebook = new FakeFacebook();
+			facebook.fill(stream, count);
+			const { runs, sent } = await drain(new HostMemory(host), facebook, {
+				name: stream,
+				fields: [...fields],
+			});
+			assert.ok(runs.length > 1);
+			assert.equal(sent.size, count);
+		}
+	});
+
+	test(`a place made under limits is never used by a sync that asks for more, ${host.name}`, async () => {
+		const facts = new FakeFacebook();
+		facts.fill("posts", 120);
+		const since = (index: number) => ({ since: timeOf(facts, index) });
+		const some = ["id", "create_time"];
+		const cases: [object, object, number][] = [
+			// First, then the wider one, and how many posts from the top it wants.
+			[{ time_range: since(80) }, {}, 120],
+			[{ time_range: since(80) }, { time_range: since(110) }, 111],
+			[{ time_range: { until: timeOf(facts, 20) } }, {}, 120],
+			[
+				{ time_range: { until: timeOf(facts, 20) } },
+				{ time_range: since(110) },
+				111,
+			],
+			[{ fields: some }, {}, 120],
+			[{ fields: some }, { fields: [...some, "text"] }, 120],
+			[{ time_range: since(80), fields: some }, { time_range: since(80) }, 81],
+			[{ resources: [facts.at("posts", 90).id] }, {}, 120],
+		];
+		for (const honorsDates of [true, false])
+			for (const [first, wider, wanted] of cases) {
+				const facebook = new FakeFacebook();
+				facebook.fill("posts", 120);
+				facebook.honorsDates = honorsDates;
+				const memory = new HostMemory(host);
+				const run = await memory.sync(
+					facebook,
+					{ name: "posts", ...first },
+					{ maxPages: 12 },
+				);
+				assert.ok(goesOn(run), JSON.stringify(first));
+				const { sent } = await drain(memory, facebook, {
+					name: "posts",
+					...wider,
+				});
+				for (const id of facebook.readable("posts").slice(0, wanted))
+					assert.ok(sent.has(id), `${JSON.stringify([first, wider])}: ${id}`);
+				assert.equal(facebook.strayCursors, 0);
+			}
+	});
+
+	test(`a limited sync with other dates does not use the cursor of a dated query, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("posts", 120);
+		facebook.honorsDates = true;
+		const until = timeOf(facebook, 19);
+		const memory = new HostMemory(host);
+		await memory.sync(
+			facebook,
+			{ name: "posts", time_range: { until } },
+			{ maxPages: 12 },
+		);
+		// It asks for less, but its query names a start date too.
+		const { sent } = await drain(memory, facebook, {
+			name: "posts",
+			time_range: { since: timeOf(facebook, 99), until },
+		});
+		assert.deepEqual(
+			[...sent].sort(),
+			facebook.readable("posts").slice(20, 100).sort(),
+		);
+		assert.equal(facebook.strayCursors, 0);
+	});
+
+	test(`an unfinished reading of the whole list keeps its place through limited syncs, and both places stay, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("posts", 120);
+		const memory = new HostMemory(host);
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		const before = structuredClone(memory.positions.posts) as object;
+		const scope = {
+			name: "posts",
+			time_range: { since: timeOf(facebook, 100) },
+		};
+		await memory.sync(facebook, scope, { maxPages: 12 });
+		const { limited, ...whole } = memory.positions.posts as {
+			limited?: object;
+		};
+		assert.ok(limited);
+		assert.deepEqual(whole, before);
+		// The whole list goes on, and the limited place stays beside it.
+		facebook.now += 3_600_000;
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		const later = memory.positions.posts as { limited?: object };
+		assert.deepEqual(later.limited, limited);
+		const { limited: _limited, ...moved } = later;
+		await drain(memory, facebook, scope);
+		assert.deepEqual(memory.positions.posts, moved);
+		await drain(memory, facebook, { name: "posts" });
+		assert.deepEqual(memory.positions.posts, {});
+		assert.equal(memory.rows.get("posts")?.size, 120);
+	});
+}
+
+test("a full refresh in the middle of a long list starts at the top, and the syncs after it finish it, server", async () => {
+	for (const stream of [...LISTS, ...UNDATED]) {
+		const facebook = new FakeFacebook();
+		const perPage = stream === "posts" ? 3 : (PER_PAGE[stream] ?? 25);
+		facebook.fill(stream, 30 * perPage);
+		const memory = new HostMemory(server);
+		await memory.sync(facebook, { name: stream }, { maxPages: 12 });
+		const place = cursorOf(memory, stream);
+		assert.ok(place);
+		facebook.requests = [];
+		facebook.now += 3_600_000;
+		const refresh = await memory.sync(
+			facebook,
+			{ name: stream },
+			{ fullRefresh: true, maxPages: 12 },
+		);
+		assert.ok(!facebook.requests.some(({ after }) => String(after) === place));
+		const sent = new Set(idsSent(refresh));
+		assert.equal(sent.size, 13 * perPage);
+		for (const id of (await drain(memory, facebook, { name: stream })).sent)
+			sent.add(id);
+		assert.equal(sent.size, 30 * perPage, stream);
+		assert.deepEqual(memory.positions[stream], {});
+	}
+});
