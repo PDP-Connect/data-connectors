@@ -338,8 +338,14 @@ interface MessagesPlan {
 	 * and the owner's max backfill. 0 when neither limits it.
 	 */
 	resumeClampSec: number;
-	/** This run's start, stored as the next cursor's replies_checked_ts. */
+	/** Up to when a run that reads every conversation has looked for replies. */
 	runSec: number;
+	/**
+	 * This run goes on with one that had no time left: it reads only the
+	 * `unfinished` conversations, so the parts end once each was read. The next
+	 * run reads them all again.
+	 */
+	goesOn: boolean;
 	/** Whether this run is a full refresh, or goes on with one that ran out of time. */
 	fullRead: boolean;
 	/**
@@ -435,6 +441,15 @@ function compareSlackTs(a: string, b: string): number {
 
 function continuationKey(team: SignedInTeam, conversationId: string): string {
 	return `${team.id}/${conversationId}`;
+}
+
+/** The keys of the conversations of this workspace that a run had no time for. */
+function unfinishedIn(
+	unfinished: Record<string, UnfinishedConversation>,
+	team: SignedInTeam,
+): string[] {
+	const ofTeam = continuationKey(team, "");
+	return Object.keys(unfinished).filter((key) => key.startsWith(ofTeam));
 }
 
 function parseAnswer<T>(schema: ZodType<T>, method: string, json: unknown): T {
@@ -692,7 +707,7 @@ function readMessagesCursor(raw: unknown): MessagesCursor | null {
  * that asks for more history than the cursor covers walks every
  * conversation down to the new floor.
  */
-function planMessages(run: Run): MessagesPlan {
+function planMessages(run: Run, teams: readonly SignedInTeam[]): MessagesPlan {
 	const nowSec = Math.floor(run.now().getTime() / 1000);
 	const lookbackFloor =
 		run.options.lookbackDays > 0
@@ -724,6 +739,7 @@ function planMessages(run: Run): MessagesPlan {
 	const covers =
 		stored !== null && stored.floor_ts <= Math.max(floorSec, backfillFloor);
 	const widened = stored !== null && !covers;
+	const unfinished = covers ? { ...stored.unfinished } : {};
 	return {
 		grant: { sinceSec, untilSec },
 		backfillFloorSec: backfillFloor,
@@ -768,7 +784,8 @@ function planMessages(run: Run): MessagesPlan {
 		// Replies are only proven looked for up to the grant's until.
 		runSec: untilSec === null ? nowSec : Math.min(nowSec, Math.floor(untilSec)),
 		fullRead,
-		unfinished: covers ? { ...stored.unfinished } : {},
+		goesOn: teams.some((team) => unfinishedIn(unfinished, team).length > 0),
+		unfinished,
 		widened,
 	};
 }
@@ -1879,18 +1896,36 @@ function leaveForNextRun(
 }
 
 /**
- * The conversations in the order this run reads them: those that waited longest
- * first, then those the last run left in the middle, then the rest. So a
- * history longer than one run never keeps the same conversations waiting.
+ * The conversations this run reads, in order. A run that goes on with an earlier
+ * one reads only what that one left: those that waited longest first, then those
+ * it left in the middle. So a history longer than one run never keeps the same
+ * conversations waiting, and comes to an end.
  */
-function inReadingOrder(
+function toReadNow(
 	conversations: readonly SlackConversationObject[],
 	plan: MessagesPlan,
 	team: SignedInTeam,
 ): SlackConversationObject[] {
 	const missed = ({ id }: SlackConversationObject): number =>
 		plan.unfinished[continuationKey(team, id)]?.missed ?? -1;
-	return [...conversations].sort((a, b) => missed(b) - missed(a));
+	return conversations
+		.filter(({ id }) => !plan.goesOn || missed({ id }) >= 0)
+		.sort((a, b) => missed(b) - missed(a));
+}
+
+/** The workspaces, the one with the conversation that waited longest first. */
+function teamsInReadingOrder(
+	teams: readonly SignedInTeam[],
+	{ unfinished }: MessagesPlan,
+): SignedInTeam[] {
+	const missed = (team: SignedInTeam): number =>
+		Math.max(
+			-1,
+			...unfinishedIn(unfinished, team).map(
+				(key) => unfinished[key]?.missed ?? -1,
+			),
+		);
+	return [...teams].sort((a, b) => missed(b) - missed(a));
 }
 
 /** Read one conversation, filing the outcome; only faults that end the run escape. */
@@ -2126,8 +2161,16 @@ async function collectMessages(
 	// messages, already in the run's list, stay out.
 	const readFrom = run.messagesRead.length;
 	run.pendingGaps ??= await pendingDetailGaps(run.ctx);
+	// A conversation that is no longer listed would be waited for in vain.
+	const listed = new Set(conversations.map(({ id }) => id));
+	for (const key of unfinishedIn(plan.unfinished, team)) {
+		if (!listed.has(key.slice(continuationKey(team, "").length))) {
+			delete plan.unfinished[key];
+		}
+	}
+	const toRead = toReadNow(conversations, plan, team);
 	const windows = new Map<string, ConversationWindow>();
-	for (const conversation of conversations) {
+	for (const conversation of toRead) {
 		windows.set(
 			conversation.id,
 			conversationWindow(
@@ -2165,14 +2208,13 @@ async function collectMessages(
 		paused: [],
 		refused: [],
 	};
-	// While there is time, every conversation is read from its own starting line:
+	// While there is time, each of them is read from its own starting line:
 	// the floor for a first read, a week before its stored cursor for a later one.
 	// There is no
 	// quiet skip: the web client's counts move only when a message lands, so
 	// they cannot vouch for a reaction or an edit landing on the newest
 	// message they already report, and skipping on them would drop exactly
 	// those changes for good.
-	const toRead = inReadingOrder(conversations, plan, team);
 	await run.ctx.progress(
 		`Reading ${toRead.length} of ${conversations.length} conversations`,
 		{ stream: "messages" },
@@ -2205,7 +2247,7 @@ async function collectMessages(
 	await settlePendingGaps(
 		run,
 		team,
-		new Set(conversations.map((conversation) => conversation.id)),
+		listed,
 		outcome,
 	);
 	await run.ctx.progress(
@@ -2263,6 +2305,12 @@ async function collectMessages(
 			{ stream: "files" },
 		);
 	}
+}
+
+/** Up to when the replies of every conversation were looked for. */
+function repliesChecked(plan: MessagesPlan): { replies_checked_ts?: number } {
+	const checked = plan.goesOn ? plan.repliesCheckedSec : plan.runSec;
+	return checked === null ? {} : { replies_checked_ts: checked };
 }
 
 /** Whether conversations are left only because this run's time was up. */
@@ -2571,7 +2619,8 @@ async function finish(
 				channel_last_ts: plan.channelLastTs,
 				floor_ts: plan.nextFloorSec,
 				format: 1,
-				replies_checked_ts: plan.runSec,
+				// What an earlier part read has its replies looked for up to then.
+				...repliesChecked(plan),
 				...(plan.fullRead && ranOutOfTime(run) ? { full_read: true } : {}),
 				...(Object.keys(plan.unfinished).length > 0
 					? { unfinished: plan.unfinished }
@@ -2676,12 +2725,12 @@ export async function collectSlackBrowser(
 		}
 	}
 	const plan = MESSAGE_FAMILY.some((stream) => wants(run, stream))
-		? planMessages(run)
+		? planMessages(run, teams)
 		: null;
 	if (plan !== null) run.grant = plan.grant;
 	let abort: Abort | null = null;
 	try {
-		for (const team of teams) {
+		for (const team of plan === null ? teams : teamsInReadingOrder(teams, plan)) {
 			await collectTeam(run, team, plan);
 		}
 	} catch (error) {

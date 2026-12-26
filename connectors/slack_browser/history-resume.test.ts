@@ -817,23 +817,30 @@ test("a thread reply exactly at since is read", async () => {
 	assert.ok(run.ids.includes(id(exact)));
 });
 
-/** Slack with these channels, where every page takes `minutes` on a fake clock. */
+/**
+ * Slack with these channels, where every page takes `minutes` on a fake clock.
+ * `teamOf` names the workspace that lists a channel; without it, all do.
+ */
 function slowServer(
 	channels: Record<string, () => Array<Record<string, unknown>>>,
 	minutes: number,
 	replies?: () => Record<string, Array<Record<string, unknown>>>,
+	teamOf?: (channel: string) => string,
 ) {
 	const clock = { now: 0 };
 	const read: string[] = [];
+	const asked = { team: TEAM.id };
 	const answer = (call: ApiCall): unknown => {
 		const { method, params } = call;
 		if (method === "users.conversations") {
 			return {
 				ok: true,
-				channels: Object.keys(channels).map((channel) => ({
-					...channelList.channels.find((c) => c.id === CHANNEL),
-					id: channel,
-				})),
+				channels: Object.keys(channels)
+					.filter((channel) => (teamOf?.(channel) ?? asked.team) === asked.team)
+					.map((channel) => ({
+						...channelList.channels.find((c) => c.id === CHANNEL),
+						id: channel,
+					})),
 			};
 		}
 		if (method.startsWith("conversations.")) {
@@ -842,7 +849,7 @@ function slowServer(
 		}
 		return server(channels[String(params.channel)] ?? (() => []), replies)(call);
 	};
-	return { answer, clock, read };
+	return { answer, asked, clock, read };
 }
 
 async function timedRun(
@@ -850,17 +857,24 @@ async function timedRun(
 	slack: ReturnType<typeof slowServer>,
 	mode: "full_refresh" | "incremental" = "incremental",
 	host: { dropsPlaceBesideNotice?: boolean } = { dropsPlaceBesideNotice: false },
+	teams: readonly (typeof TEAM)[] = [TEAM],
 ) {
 	const h = harness(["messages"], { mode, state });
+	const api = fakeApi(slack.answer);
 	await collectSlackBrowser(
 		{ ...h.ctx, ...host },
 		{
-			api: fakeApi(slack.answer),
+			api: {
+				call: (team, ...rest) => {
+					slack.asked.team = team;
+					return api.call(team, ...rest);
+				},
+			},
 			budget: startRunWallClockBudget(() => slack.clock.now, slack.clock.now),
 			concurrency: 1,
 			now: () => FIXTURE_NOW,
 		},
-		[TEAM],
+		teams,
 		{ ...DEFAULT_OPTIONS, lookbackDays: 0 },
 	);
 	return {
@@ -879,11 +893,14 @@ async function untilDone(
 	slack: ReturnType<typeof slowServer>,
 	mode: "full_refresh" | "incremental" = "incremental",
 	state: Record<string, unknown> = {},
+	teams: readonly (typeof TEAM)[] = [TEAM],
 ) {
-	const runs = [await timedRun(state, slack, mode)];
+	const part = (from: Record<string, unknown>) =>
+		timedRun(from, slack, mode, { dropsPlaceBesideNotice: false }, teams);
+	const runs = [await part(state)];
 	while ((runs.at(-1)?.more.length ?? 0) > 0) {
 		assert.ok(runs.length < 30, "the syncs never finish");
-		runs.push(await timedRun(runs.at(-1)?.state ?? {}, slack, mode));
+		runs.push(await part(runs.at(-1)?.state ?? {}));
 	}
 	return runs;
 }
@@ -928,6 +945,80 @@ test("conversations a sync had no time for come first in the next one", async ()
 	await timedRun(second.state, slack);
 	const all = new Set([...first.ids, ...second.ids]);
 	assert.equal(slack.read[0], names[all.size]);
+});
+
+const FORTY = Array.from({ length: 40 }, (_, n) => `C00000000${n + 10}`);
+const oneEach = () =>
+	Object.fromEntries(FORTY.map((name) => [name, () => [message(OLD[4])]]));
+const cursorOf = (run: { state: Record<string, unknown> } | undefined) =>
+	run?.state.messages as Record<string, unknown>;
+
+for (const mode of ["incremental", "full_refresh"] as const) {
+	test(`the parts end once every conversation was read, and the next sync reads all again (${mode})`, async () => {
+		const slack = slowServer(oneEach(), 1);
+		const runs = await untilDone(slack, mode);
+		assert.equal(runs.length, 3);
+		assert.deepEqual(slack.read, FORTY, "each once, in order");
+		const last = cursorOf(runs.at(-1));
+		assert.deepEqual([last.unfinished, last.full_read], [undefined, undefined]);
+		slack.read.length = 0;
+		await untilDone(slack, "incremental", runs.at(-1)?.state);
+		assert.deepEqual(slack.read, FORTY);
+	});
+}
+
+test("a second workspace is read when the first alone takes longer than a sync", async () => {
+	const other = { ...TEAM, id: "T0000000002", name: "Second" };
+	const second = FORTY.slice(30);
+	const slack = slowServer(oneEach(), 1, undefined, (channel) =>
+		second.includes(channel) ? other.id : TEAM.id,
+	);
+	const runs = await untilDone(slack, "incremental", {}, [TEAM, other]);
+	assert.deepEqual([...slack.read].sort(), FORTY);
+	assert.equal(runs.length, 3);
+});
+
+test("the workspace that waited longest is read first", async () => {
+	const other = { ...TEAM, id: "T0000000002", name: "Second" };
+	const late = "C0000000099";
+	const slack = slowServer(
+		{ [CHANNEL]: () => LONG, [late]: () => [message(OLD[4])] },
+		1,
+		undefined,
+		(channel) => (channel === late ? other.id : TEAM.id),
+	);
+	const teams = [TEAM, other];
+	const host = { dropsPlaceBesideNotice: false };
+	const first = await timedRun({}, slack, "incremental", host, teams);
+	slack.read.length = 0;
+	await timedRun(first.state, slack, "incremental", host, teams);
+	assert.equal(slack.read[0], late);
+});
+
+test("a conversation that is gone does not keep the parts going", async () => {
+	const channels = oneEach();
+	const slack = slowServer(channels, 1);
+	const first = await timedRun({}, slack);
+	for (const name of FORTY.slice(18)) delete channels[name];
+	const second = await timedRun(first.state, slack);
+	assert.deepEqual(second.more, []);
+	assert.equal(cursorOf(second).unfinished, undefined);
+	slack.read.length = 0;
+	await timedRun(second.state, slack);
+	assert.deepEqual(slack.read, FORTY.slice(0, 18));
+});
+
+test("replies are looked for since the first of the parts, not since the last", async () => {
+	const slack = slowServer(oneEach(), 1);
+	const first = await timedRun({}, slack);
+	const started = Number(cursorOf(first).replies_checked_ts) - 3600;
+	const state = {
+		messages: { ...cursorOf(first), replies_checked_ts: started },
+	};
+	const runs = await untilDone(slack, "incremental", state);
+	assert.equal(cursorOf(runs.at(-1)).replies_checked_ts, started);
+	const next = await timedRun(runs.at(-1)?.state ?? {}, slack);
+	assert.ok(Number(cursorOf(next).replies_checked_ts) > started);
 });
 
 test("a long thread stops between two pages and goes on after the last reply read", async () => {
