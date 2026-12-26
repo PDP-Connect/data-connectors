@@ -831,9 +831,9 @@ async function emitPhotos(
 	sidecarsByDir: Map<string, FolderSidecars>,
 	savedLatest: string | undefined,
 	storedWithDetails: Set<string>,
+	replacing: PhotoReplacements,
 	/** Large files stored without their details, and whether that is all of them. */
 	storedFileOnly: { ids: Set<string>; known: boolean },
-	replacing: PhotoReplacements,
 ): Promise<{
 	latest: string | undefined;
 	processedItems: number;
@@ -1187,8 +1187,8 @@ async function collectPhotos(
 		sidecarsByDir,
 		savedLatest,
 		storedWithDetails,
-		storedFileOnly,
 		replacing,
+		storedFileOnly,
 	);
 	// Told as progress, not as a skip: a skip makes the host drop this stream's
 	// STATE, and with it `ids_with_details` and `pending_photo_ids`. The host
