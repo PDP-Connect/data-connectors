@@ -147,6 +147,7 @@ test("Amazon: a stop that cannot be retried is not promised a retry", () => {
 		"amazon_list_page_navigation_failed",
 		"amazon_empty_list_page_renderer_diagnostics_failed",
 		"amazon_empty_list_page_empty_first_page_without_terminal_signal",
+		"amazon_empty_list_page_empty_later_page_without_end_signal",
 	]) {
 		const failure: TerminalErrorDetails = { message, retryable: false };
 		const result = normalizeAmazonTerminalError(failure);

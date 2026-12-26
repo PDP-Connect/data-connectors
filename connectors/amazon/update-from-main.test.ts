@@ -95,7 +95,7 @@ function site(source: readonly Order[]) {
 			any_order_header: shown,
 			body_preview: "",
 			captcha: "false",
-			no_orders_text: "false",
+			no_orders_text: String(shown === 0 && !url.endsWith("startIndex=0")),
 			order_cards: shown,
 			sign_in_form: false,
 			title: "Your Orders",
