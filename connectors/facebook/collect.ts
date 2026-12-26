@@ -20,10 +20,15 @@
  * and writes no STATE. An item that cannot be read is counted and named in one
  * notice; it fails the stream only when no item could be read.
  *
- * Posts, reactions and comments may be longer than one run reads (MAX_PAGES).
- * Such a run saves its place, and the next one reads what is new at the top
- * and then goes on from there. `readPlacedList` holds every way such a list
- * can end. Friends and groups keep no place: past the limit they fail.
+ * A list may be longer than one run reads (MAX_PAGES). Such a run saves its
+ * place. For posts, reactions and comments the next run reads what is new at
+ * the top and then goes on from there. Friends and groups carry no date, so
+ * nothing shows what is new: the next run goes on at the cursor, and the one
+ * after the end starts at the top again. `readPlacedList` holds every way a
+ * list can end. It does not use `openPlace` (keep-the-place.ts), which keeps
+ * one place a list and does not know the chosen fields: here a limited run
+ * must leave the place of the whole list alone. A list without dates also
+ * begins again after its end, where `openPlace` would look for changes only.
  *
  * A bounded grant narrows the walk at the source:
  *   - `since`: the timeline and the activity log list newest first, so a walk
@@ -35,8 +40,10 @@
  *     fails, is not trusted: the plain walk runs instead;
  *   - `resources`: a walk ends once every requested id was read.
  * The runtime still drops every record outside the grant; these only stop
- * reading what it would drop. A bounded run neither uses nor makes a place, so
- * it never shortens a later wide one.
+ * reading what it would drop. A bounded run that reaches the page limit keeps
+ * its own place beside the one of the whole list, with the limits it was read
+ * under. Only a run that asks for nothing those limits left out uses it, so it
+ * never shortens a later wide one.
  */
 
 import { z } from "zod";
@@ -46,6 +53,14 @@ import {
 	buildFullScanCoverageMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	contains,
+	type Limits,
+} from "../../packages/polyfill-connectors/src/place-table.ts";
+import {
+	type ConsentTimeField,
+	isOutsideTimeRange,
+} from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	ACTIVITY_CATEGORIES,
 	ACTIVITY_OPERATION,
@@ -126,6 +141,16 @@ export const OLDER_ITEMS_TO_STOP: Readonly<Record<string, number>> = {
 	posts: 9,
 	reactions: 30,
 	comments: 30,
+};
+
+/** Lists whose items carry no date: what is new at their top cannot be told. */
+const WITHOUT_DATES: ReadonlySet<string> = new Set(["friends", "groups"]);
+
+/** The field that the person's dates are about, as in the manifest. */
+const TIME_FIELDS: Readonly<Record<string, ConsentTimeField>> = {
+	comments: { field: "time", format: "date-time" },
+	posts: { field: "create_time", format: "date-time" },
+	reactions: { field: "time", format: "date-time" },
 };
 
 /**
@@ -405,8 +430,11 @@ async function resolveOperation(
 interface Place {
 	/** The source's cursor for the next page. */
 	next_cursor: string;
-	/** The latest time at the top of the list (`NewestTime`), in epoch seconds: newer items are new. */
-	newest_time: number;
+	/**
+	 * The latest time at the top of the list (`NewestTime`), in epoch seconds:
+	 * newer items are new. Not there for a list WITHOUT_DATES.
+	 */
+	newest_time?: number;
 }
 
 interface WalkPlan {
@@ -417,7 +445,7 @@ interface WalkPlan {
 	maxPages: number;
 	/** Variables this stream always sets (for example the activity category). */
 	overrides: JsonRecord;
-	/** Read what is new at the top, then go on from here. */
+	/** Read what is new at the top, then go on from here; WITHOUT_DATES, go on here at once. */
 	place?: Place | null;
 	snapshot: PageSnapshot;
 	spec: OperationSpec;
@@ -760,19 +788,21 @@ export async function walkList(
 			);
 	const first = preloaded?.connection ?? null;
 	const enough = OLDER_ITEMS_TO_STOP[plan.stream] ?? 30;
+	const newestBefore = plan.place?.newest_time;
 	const state: WalkState = {
 		continued: false,
 		cursor: null,
 		edges: 0,
-		head: plan.place
-			? new OlderRun({
-					enough,
-					keyOf: plan.spec.itemKey,
-					// "As old or older" than the newest item of the last run.
-					olderThan: plan.place.newest_time + 1,
-					undated: "ignored",
-				})
-			: null,
+		head:
+			newestBefore === undefined
+				? null
+				: new OlderRun({
+						enough,
+						keyOf: plan.spec.itemKey,
+						// "As old or older" than the newest item of the last run.
+						olderThan: newestBefore + 1,
+						undated: "ignored",
+					}),
 		newest: new NewestTime(enough, plan.spec.itemKey),
 		ownerId: first?.ownerId ?? null,
 		seenCursors: new Set(),
@@ -780,15 +810,13 @@ export async function walkList(
 	};
 	const walked = (end: Walked["end"]): Walked => {
 		const newest = state.newest.value();
-		return {
-			continued: state.continued,
-			edges: state.edges,
-			end,
-			place:
-				end === "limit" && state.cursor !== null && newest !== null
-					? { next_cursor: state.cursor, newest_time: newest }
-					: null,
-		};
+		let place: Place | null = null;
+		if (end === "limit" && state.cursor !== null) {
+			if (WITHOUT_DATES.has(plan.stream)) place = { next_cursor: state.cursor };
+			else if (newest !== null)
+				place = { next_cursor: state.cursor, newest_time: newest };
+		}
+		return { continued: state.continued, edges: state.edges, end, place };
 	};
 	if (preloaded && first) {
 		addKeys(plan.spec, state, first.edges);
@@ -802,6 +830,13 @@ export async function walkList(
 			return walked("end");
 		if (first.pageInfo?.endCursor)
 			moveTo(plan, state, first.pageInfo.endCursor);
+	}
+	if (plan.place && WITHOUT_DATES.has(plan.stream)) {
+		// No request is spent on the top: only what the page itself showed of it
+		// was read, and that also tells a cursor that brings the top again.
+		state.cursor = plan.place.next_cursor;
+		state.seenCursors.add(state.cursor);
+		state.continued = true;
 	}
 	return walked(await walkQueryPages(services, plan, state, first));
 }
@@ -827,8 +862,14 @@ function reportText(stream: string, counter: TextCounter): void {
 
 // ─── The grant's window and resources ───────────────────────────────────
 
+/** What a run asked for: ids, dates in milliseconds, and fields. Null: all. */
+interface Asked extends Limits {
+	readonly fields: readonly string[] | null;
+}
+
 interface StreamGrant {
-	/** True when the run may leave out records or fields: it neither uses nor makes a place. */
+	asked: Asked;
+	/** True when the run may leave out records or fields: it has a place of its own, under `asked`. */
 	limited: boolean;
 	/** Requested record ids, or null for every record. */
 	resources: ReadonlySet<string> | null;
@@ -842,32 +883,65 @@ function boundSeconds(value: string | undefined): number | null {
 	return Number.isFinite(ms) ? ms / 1000 : null;
 }
 
-/** True when the scope names fields and leaves one of the stream's own out. */
-function leavesOutFields(stream: string, fields: unknown): boolean {
+/** The stream's own fields that the scope names, or null when it leaves none out. */
+function chosenFields(stream: string, fields: unknown): string[] | null {
 	const schema = SCHEMAS[stream];
+	if (!(Array.isArray(fields) && schema instanceof z.ZodObject)) return null;
+	const own = Object.keys(schema.shape);
+	const chosen = own.filter((field) => fields.includes(field));
+	return chosen.length < own.length ? chosen : null;
+}
+
+/** True when `inner` asks for nothing that `outer` left out. */
+function covers(outer: Asked, inner: Asked): boolean {
+	const { fields } = outer;
 	return (
-		Array.isArray(fields) &&
-		schema instanceof z.ZodObject &&
-		Object.keys(schema.shape).some((field) => !fields.includes(field))
+		contains(outer, inner) &&
+		(fields === null ||
+			(inner.fields?.every((field) => fields.includes(field)) ?? false))
 	);
+}
+
+/** Saved limits, or null when they are not whole: a missing one must not count as "all". */
+function readAsked(value: unknown): Asked | null {
+	const saved = asRecord(value);
+	if (!saved) return null;
+	const texts = (list: unknown): list is string[] | null =>
+		list === null ||
+		(Array.isArray(list) && list.every((one) => typeof one === "string"));
+	const bound = (time: unknown): time is number | null =>
+		time === null || typeof time === "number";
+	const { fields, items, since, until } = saved;
+	return texts(fields) && texts(items) && bound(since) && bound(until)
+		? { fields, items, since, until }
+		: null;
 }
 
 function streamGrant(ctx: CollectorContext, stream: string): StreamGrant {
 	const scope = ctx.requested.get(stream);
 	const { since, until } = scope?.time_range ?? {};
-	const resources =
+	const resources: ReadonlySet<string> | null =
 		Array.isArray(scope?.resources) && scope.resources.length > 0
 			? new Set(scope.resources.map(String))
 			: null;
+	const fields = chosenFields(stream, scope?.fields);
+	const sinceSeconds = boundSeconds(since);
+	const untilSeconds = boundSeconds(until);
 	return {
+		asked: {
+			fields,
+			items: resources && [...resources].sort(),
+			since: sinceSeconds === null ? null : sinceSeconds * 1000,
+			until: untilSeconds === null ? null : untilSeconds * 1000,
+		},
 		limited:
 			resources !== null ||
 			typeof since === "string" ||
 			typeof until === "string" ||
-			leavesOutFields(stream, scope?.fields),
+			fields !== null,
 		resources,
-		sinceSeconds: boundSeconds(since),
-		untilSeconds: boundSeconds(until),
+		sinceSeconds,
+		untilSeconds,
 	};
 }
 
@@ -1012,6 +1086,10 @@ class ListReader {
 			return;
 		}
 		if (parsed) this.stop.met(parsed.id);
+		if (parsed && this.outsideDates({ ...parsed })) {
+			this.readAny = true;
+			return;
+		}
 		if (
 			!parsed ||
 			errored ||
@@ -1026,6 +1104,21 @@ class ListReader {
 		if (this.sent.has(parsed.id)) return;
 		this.sent.add(parsed.id);
 		await this.ctx.emitRecord(this.stream, { ...parsed });
+	}
+
+	/**
+	 * True for an item outside the person's dates. It is checked here, before the
+	 * runtime is asked: once the runtime was asked about an item on or after the
+	 * end date, it stores no place of this run.
+	 */
+	private outsideDates(record: Record<string, unknown>): boolean {
+		const range = this.ctx.requested.get(this.stream)?.time_range;
+		const time = TIME_FIELDS[this.stream];
+		return (
+			range !== undefined &&
+			time !== undefined &&
+			isOutsideTimeRange(range, record[time.field], time.format)
+		);
 	}
 
 	/** Text that cannot be stored as text makes its own item unreadable, not the list. */
@@ -1094,6 +1187,8 @@ function limitNotice(stream: string, unread: number): SkipResult {
  */
 type SavedPlace = { account: string } & (
 	| (Place & {
+			/** The date variables of the query that the cursor belongs to, if it had any. */
+			dates?: JsonRecord;
 			/** When this place was reached. */
 			saved_at: string;
 			/** Items above the cursor that could not be read. */
@@ -1111,6 +1206,7 @@ type SavedPlace = { account: string } & (
  */
 function savedPlace(
 	state: unknown,
+	stream: PlacedStream,
 	account: string,
 	now: string,
 ): SavedPlace | null {
@@ -1118,19 +1214,48 @@ function savedPlace(
 	if (saved?.account !== account) return null;
 	const { newest_time, next_cursor, restart, saved_at, unread } = saved;
 	if (typeof restart === "string") return { account, restart };
-	return typeof next_cursor === "string" &&
-		next_cursor.length > 0 &&
-		typeof newest_time === "number" &&
-		typeof saved_at === "string" &&
-		isWithin(PLACE_MAX_AGE_MS, saved_at, now) &&
-		typeof unread === "number"
-		? { account, newest_time, next_cursor, saved_at, unread }
-		: null;
+	if (
+		!(
+			typeof next_cursor === "string" &&
+			next_cursor.length > 0 &&
+			typeof saved_at === "string" &&
+			isWithin(PLACE_MAX_AGE_MS, saved_at, now) &&
+			typeof unread === "number"
+		)
+	)
+		return null;
+	const dates = asRecord(saved.dates);
+	const place = {
+		account,
+		next_cursor,
+		saved_at,
+		unread,
+		...(dates ? { dates } : {}),
+	};
+	if (WITHOUT_DATES.has(stream)) return place;
+	return typeof newest_time === "number" ? { ...place, newest_time } : null;
 }
 
-type PlacedStream = "comments" | "posts" | "reactions";
+/**
+ * The state of a list: the place of the whole list, and under `limited` the
+ * place of a run that was limited, with those limits.
+ */
+function placesIn(state: unknown): {
+	limited: JsonRecord | null;
+	under: Asked | null;
+	whole: JsonRecord;
+} {
+	const { limited, ...whole } = asRecord(state) ?? {};
+	const place = asRecord(limited);
+	return { limited: place, under: readAsked(place?.under), whole };
+}
+
+type PlacedStream = "comments" | "friends" | "groups" | "posts" | "reactions";
+type FoundPlace = Extract<SavedPlace, { next_cursor: string }>;
 
 interface ListRead {
+	/** The date variables of the query that was walked, if it had any. */
+	dates?: JsonRecord | undefined;
 	reader: ListReader;
 	walked: Walked;
 }
@@ -1144,23 +1269,49 @@ async function readPlacedList(
 	stream: PlacedStream,
 	grant: StreamGrant,
 	sent: ReadonlySet<string>,
-	read: (place: Place | null) => Promise<ListRead>,
+	read: (place: FoundPlace | null) => Promise<ListRead>,
 ): Promise<void> {
-	const { emit, emittedAt, state } = run.ctx;
+	const { collectionMode, emit, emittedAt, state } = run.ctx;
 	const account = run.viewer.id;
-	const given = state[stream];
-	const saved = grant.limited ? null : savedPlace(given, account, emittedAt);
+	const { limited, under, whole } = placesIn(state[stream]);
+	// The server hands over the place also for a full refresh, which reads
+	// everything again. The runs after it finish that reading.
+	const refresh = collectionMode === "full_refresh";
+	const usable = grant.limited
+		? under && covers(under, grant.asked)
+			? limited
+			: null
+		: whole;
+	const saved = refresh ? null : savedPlace(usable, stream, account, emittedAt);
 	const from = saved && "next_cursor" in saved ? saved : null;
 	const first = await read(from);
 	const refused = first.walked.end === "refused";
 	if (refused) connectorDiagnostic(SOURCE, "saved_place_refused", { stream });
-	const { reader, walked } = refused ? await read(null) : first;
+	const { dates, reader, walked } = refused ? await read(null) : first;
 	reader.assertReadAny();
 
 	const atLimit = walked.end === "limit";
 	const unread = reader.unread + (walked.continued ? (from?.unread ?? 0) : 0);
-	const save = (place: SavedPlace): Promise<void> =>
-		emit({ type: "STATE", stream, cursor: { ...place } });
+	/** Saves this run's place, or none at the end of its list, beside the other one. */
+	const save = (place: SavedPlace | null): Promise<void> => {
+		let cursor: JsonRecord;
+		if (grant.limited) {
+			// A place under limits that this run did not cover is still owed.
+			const other =
+				limited && under && !refresh && !covers(grant.asked, under)
+					? limited
+					: null;
+			const own = place ? { ...place, under: grant.asked } : other;
+			cursor = { ...whole, ...(own ? { limited: own } : {}) };
+		} else {
+			// The end of the whole list is also the end of each limited one.
+			cursor = {
+				...place,
+				...(place && limited && !refresh ? { limited } : {}),
+			};
+		}
+		return emit({ type: "STATE", stream, cursor });
+	};
 	const part = {
 		stream,
 		boundary: stream,
@@ -1169,16 +1320,16 @@ async function readPlacedList(
 	} as const;
 
 	if (!atLimit && unread === 0) {
-		await emit({
-			type: "STATE",
-			stream,
-			cursor: grant.limited ? (given ?? {}) : {},
-		});
-		return;
-	}
-	if (grant.limited) {
-		// Without a STATE the host keeps the place it has.
-		await emit((atLimit ? limitNotice : unreadNotice)(stream, unread));
+		// A host may take this as proof that what is missing here is gone. So it
+		// goes out only when this run alone read the list from the top to its end;
+		// a walk for chosen ids may end early.
+		if (
+			WITHOUT_DATES.has(stream) &&
+			!walked.continued &&
+			grant.resources === null
+		)
+			await emit(buildFullScanCoverageMessage(stream, sent.size));
+		await save(null);
 		return;
 	}
 	if (refused || (walked.continued && !atLimit)) {
@@ -1195,6 +1346,7 @@ async function readPlacedList(
 		return;
 	}
 	if (!atLimit) {
+		// Without a STATE the host keeps the place it has.
 		await emit(unreadNotice(stream, unread));
 		return;
 	}
@@ -1220,6 +1372,7 @@ async function readPlacedList(
 	await save({
 		account,
 		...walked.place,
+		...(dates ? { dates } : {}),
 		saved_at,
 		unread: metNew ? unread : Math.max(from.unread, reader.unread),
 	});
@@ -1277,6 +1430,15 @@ function timelineDateVariables(grant: StreamGrant): JsonRecord | null {
 	};
 }
 
+/** True when both queries have the same date variables: a cursor belongs to its query. */
+function sameDates(a: JsonRecord | undefined, b: JsonRecord): boolean {
+	return (
+		a !== undefined &&
+		a.beforeTime === b.beforeTime &&
+		a.afterTime === b.afterTime
+	);
+}
+
 /**
  * Posts are mutable (text, audience), and an edit does not change a post's
  * creation time, so a run after a finished one reads the whole timeline again.
@@ -1324,13 +1486,18 @@ async function collectPosts(run: StreamRun): Promise<void> {
 			skipsEdge: (edge) => stop.skips(edge),
 			onEdges: (edges, errored) => reader.read(edges, errored),
 		});
-		return { reader, walked };
+		return { dates: dates ?? undefined, reader, walked };
 	};
 	const dates = timelineDateVariables(grant);
-	await readPlacedList(run, "posts", grant, sent, async (place) => {
-		if (dates) {
+	await readPlacedList(run, "posts", grant, sent, async (saved) => {
+		// A place from the plain walk: there the date filter had failed.
+		const plain = saved && !saved.dates ? saved : null;
+		if (dates && !plain) {
 			try {
-				const dated = await walk(dates, null);
+				const dated = await walk(
+					dates,
+					sameDates(saved?.dates, dates) ? saved : null,
+				);
 				// No item under the source's date filter is not proof of an empty
 				// window: the filter may have been read differently.
 				if (dated.walked.edges > 0) return dated;
@@ -1342,7 +1509,7 @@ async function collectPosts(run: StreamRun): Promise<void> {
 				connectorDiagnostic(SOURCE, "date_filter_unused", { stream: "posts" });
 			}
 		}
-		return walk(null, place);
+		return walk(null, plain);
 	});
 	reportText("posts", counter);
 }
@@ -1356,43 +1523,32 @@ async function collectInventory(
 ): Promise<void> {
 	const counter = newTextCounter();
 	const grant = streamGrant(run.ctx, stream);
-	const stop = new GrantStop(grant, Number.POSITIVE_INFINITY, recordKey);
 	const sent = new Set<string>();
-	const maxPages = run.maxPages[stream] ?? 200;
-	const reader = new ListReader({
-		ctx: run.ctx,
-		itemKey: recordKey,
-		parse: (node) => parse(node, counter),
-		sent,
-		stop,
-		stream,
-	});
-	const walked = await walkList(run.services, {
-		stream,
-		spec,
-		snapshot: run.snapshot,
-		viewerId: run.viewer.id,
-		overrides: {},
-		maxPages,
-		stopAfterPage: () => stop.done(),
-		skipsEdge: (edge) => stop.skips(edge),
-		onEdges: (edges, errored) => reader.read(edges, errored),
+	await readPlacedList(run, stream, grant, sent, async (place) => {
+		const stop = new GrantStop(grant, Number.POSITIVE_INFINITY, recordKey);
+		const reader = new ListReader({
+			ctx: run.ctx,
+			itemKey: recordKey,
+			parse: (node) => parse(node, counter),
+			sent,
+			stop,
+			stream,
+		});
+		const walked = await walkList(run.services, {
+			stream,
+			spec,
+			snapshot: run.snapshot,
+			viewerId: run.viewer.id,
+			overrides: {},
+			place,
+			maxPages: run.maxPages[stream] ?? 200,
+			stopAfterPage: () => stop.done(),
+			skipsEdge: (edge) => stop.skips(edge),
+			onEdges: (edges, errored) => reader.read(edges, errored),
+		});
+		return { reader, walked };
 	});
 	reportText(stream, counter);
-	if (walked.end === "limit")
-		throw facebookError(
-			ERROR_CLASSES.incomplete,
-			`${stream}: stopped after ${maxPages} pages`,
-		);
-	reader.assertReadAny();
-	if (reader.unread > 0) {
-		await run.ctx.emit(unreadNotice(stream, reader.unread));
-		return;
-	}
-	// A walk for chosen ids may end early, so it is no full inventory scan.
-	if (grant.resources === null)
-		await run.ctx.emit(buildFullScanCoverageMessage(stream, sent.size));
-	await run.ctx.emit({ type: "STATE", stream, cursor: {} });
 }
 
 async function collectActivity(

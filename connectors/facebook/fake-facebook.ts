@@ -28,10 +28,17 @@ import {
 	PAGE_DEADLINES,
 	type PageGraphqlResult,
 } from "./collect.ts";
-import { ACTIVITY_CATEGORIES, FB_ORIGIN, type JsonRecord } from "./parsers.ts";
+import {
+	ACTIVITY_CATEGORIES,
+	FB_ORIGIN,
+	FRIENDS_OPERATION,
+	GROUPS_OPERATION,
+	type JsonRecord,
+} from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 
-export type PlacedStream = "comments" | "posts" | "reactions";
+export type PlacedStream =
+	"comments" | "friends" | "groups" | "posts" | "reactions";
 
 /** What makes an item unreadable. */
 export type Damage =
@@ -57,8 +64,17 @@ export interface Item {
 export interface PageRequest {
 	/** The rank to go on below, or null for the top of the list. */
 	after: number | null;
+	/** The query named an end date. */
+	dated: boolean;
 	stream: PlacedStream;
 }
+
+/** The date variables of a timeline query, in epoch seconds. */
+interface Dates {
+	after: number | null;
+	before: number | null;
+}
+const NO_DATES: Dates = { after: null, before: null };
 
 /** What Facebook does with a request instead of answering it. */
 export type Trouble =
@@ -74,12 +90,17 @@ const HOUR = 3600;
 const PER_PAGE: Readonly<Record<PlacedStream, number>> = {
 	posts: 3,
 	comments: 25,
+	friends: 8,
+	groups: 20,
 	reactions: 25,
 };
-const LIST_KEY: Readonly<Record<PlacedStream, string>> = {
-	posts: "timeline_list_feed_units",
-	comments: "activity_log_stories",
-	reactions: "activity_log_stories",
+/** Where an answer holds each list. */
+const LIST_PATH: Readonly<Record<PlacedStream, readonly string[]>> = {
+	posts: ["node", "timeline_list_feed_units"],
+	comments: ["node", "activity_log_stories"],
+	friends: ["node", "pageItems"],
+	groups: ["viewer", "all_joined_groups", "tab_groups_list"],
+	reactions: ["node", "activity_log_stories"],
 };
 
 export const manifest = JSON.parse(
@@ -98,6 +119,23 @@ const response = (body: unknown, status = 200): PageGraphqlResult => ({
 function nodeFor(stream: PlacedStream, item: Item, viewer: string): JsonRecord {
 	const text = item.damage === "binary" ? "bad\u0000bytes" : item.text;
 	const named = item.damage !== "nameless";
+	// Friends and groups have no date, so there "undated" is no damage.
+	if (stream === "friends")
+		return {
+			node: named ? { id: item.id } : {},
+			title: { text },
+			url: `${FB_ORIGIN}/friend.${item.id}`,
+			actions_renderer: {
+				action: { profile_owner: { friendship_status: "ARE_FRIENDS" } },
+			},
+		};
+	if (stream === "groups")
+		return {
+			...(named ? { id: item.id } : {}),
+			name: text,
+			url: `${FB_ORIGIN}/groups/${named ? item.id : "name"}/`,
+			viewer_join_state: "MEMBER",
+		};
 	const dated = named && item.damage !== "undated";
 	return {
 		...(named ? { id: stream === "posts" ? `unit-${item.id}` : item.id } : {}),
@@ -109,6 +147,10 @@ function nodeFor(stream: PlacedStream, item: Item, viewer: string): JsonRecord {
 	};
 }
 
+/** What a dated query adds to its cursors: they are good for that query only. */
+const cursorTag = ({ after, before }: Dates): string =>
+	after === null && before === null ? "" : `|${before}|${after}`;
+
 /** One person's Facebook. */
 export class FakeFacebook {
 	readonly account: string;
@@ -117,10 +159,16 @@ export class FakeFacebook {
 	firstPage: number | null = null;
 	/** Set when the page of a list cannot be opened. */
 	cannotOpen: PlacedStream | null = null;
+	/** Whether the timeline applies its date variables, as the real one does. */
+	honorsDates = false;
+	/** Cursors that were sent with another query than the one they came from. */
+	strayCursors = 0;
 	/** The time of the running sync. */
 	now = Date.UTC(2026, 9, 26);
 	readonly items: Record<PlacedStream, Item[]> = {
 		comments: [],
+		friends: [],
+		groups: [],
 		posts: [],
 		reactions: [],
 	};
@@ -140,9 +188,9 @@ export class FakeFacebook {
 	add(stream: PlacedStream, hour: number, patch: Partial<Item> = {}): Item {
 		const time = 1_700_000_000 + hour * HOUR;
 		const id =
-			stream === "posts"
-				? String(this.firstId + hour)
-				: `S:_I1:VK:${this.firstId + hour}`;
+			stream === "comments" || stream === "reactions"
+				? `S:_I1:VK:${this.firstId + hour}`
+				: String(this.firstId + hour);
 		const item: Item = { id, rank: time, text: `text ${id}`, time, ...patch };
 		this.items[stream].push(item);
 		this.items[stream].sort((a, b) => b.rank - a.rank);
@@ -162,56 +210,96 @@ export class FakeFacebook {
 			.map((item) => item.id);
 	}
 
-	private page(stream: PlacedStream, after: number | null): JsonRecord {
+	private page(
+		stream: PlacedStream,
+		after: number | null,
+		dates = NO_DATES,
+	): JsonRecord {
 		const below = this.items[stream].filter(
-			(item) => after === null || item.rank < after,
+			(item) =>
+				(after === null || item.rank < after) &&
+				(dates.after === null || item.time >= dates.after) &&
+				(dates.before === null || item.time < dates.before),
 		);
 		const shown = below.slice(
 			0,
 			(after === null ? this.firstPage : null) ?? PER_PAGE[stream],
 		);
-		const key = LIST_KEY[stream];
+		const path = LIST_PATH[stream];
 		const errors = shown.flatMap((item, index) =>
 			item.damage === "errored"
 				? [
 						{
 							message: "field error",
-							path: ["node", key, "edges", index, "node", "message"],
+							path: [
+								...path,
+								"edges",
+								index,
+								"node",
+								stream === "friends" || stream === "groups"
+									? "title"
+									: "message",
+							],
 						},
 					]
 				: [],
 		);
-		return {
-			data: {
-				node: {
-					id: this.account,
-					[key]: {
-						edges: shown.map((item) => ({
-							node: nodeFor(stream, item, this.account),
-						})),
-						page_info: {
-							end_cursor: String(shown.at(-1)?.rank ?? "end"),
-							has_next_page: below.length > shown.length,
-						},
-					},
-				},
+		const list: JsonRecord = {
+			edges: shown.map((item) => ({
+				node: nodeFor(stream, item, this.account),
+			})),
+			page_info: {
+				end_cursor: String(shown.at(-1)?.rank ?? "end") + cursorTag(dates),
+				has_next_page: below.length > shown.length,
 			},
+		};
+		const data = path.reduceRight<JsonRecord>(
+			(inner, step) => ({
+				[step]: step === "node" ? { id: this.account, ...inner } : inner,
+			}),
+			list,
+		);
+		return {
+			data,
 			...(errors.length > 0 ? { errors } : {}),
 		};
 	}
 
 	private async answer(call: GraphqlCall): Promise<PageGraphqlResult> {
 		const variables = JSON.parse(call.variables) as JsonRecord;
-		const stream =
-			variables.category_key === ACTIVITY_CATEGORIES.comment
-				? "comments"
-				: variables.category_key === ACTIVITY_CATEGORIES.reaction
-					? "reactions"
-					: "posts";
-		const after =
-			typeof variables.cursor === "string" ? Number(variables.cursor) : null;
-		this.requests.push({ after, stream });
-		switch (this.trouble({ after, stream })) {
+		const stream: PlacedStream =
+			call.friendlyName === FRIENDS_OPERATION.friendlyName
+				? "friends"
+				: call.friendlyName === GROUPS_OPERATION.friendlyName
+					? "groups"
+					: variables.category_key === ACTIVITY_CATEGORIES.comment
+						? "comments"
+						: variables.category_key === ACTIVITY_CATEGORIES.reaction
+							? "reactions"
+							: "posts";
+		const numberIn = (value: unknown): number | null =>
+			typeof value === "number" ? value : null;
+		const asked: Dates = {
+			after: numberIn(variables.afterTime),
+			before: numberIn(variables.beforeTime),
+		};
+		const dates = this.honorsDates ? asked : NO_DATES;
+		const [rank, ...tag] = String(variables.cursor ?? "").split("|");
+		const after = typeof variables.cursor === "string" ? Number(rank) : null;
+		const request: PageRequest = {
+			after,
+			dated: asked.before !== null,
+			stream,
+		};
+		this.requests.push(request);
+		if (
+			after !== null &&
+			tag.map((part) => `|${part}`).join("") !== cursorTag(dates)
+		) {
+			this.strayCursors += 1;
+			return response({ data: null, errors: [{ message: "bad cursor" }] });
+		}
+		switch (this.trouble(request)) {
 			case "timeout":
 				return new Promise(() => undefined);
 			case "bad_request":
@@ -228,9 +316,9 @@ export class FakeFacebook {
 			case "empty_end":
 				return response(this.page(stream, Number.NEGATIVE_INFINITY));
 			case "top_again":
-				return response(this.page(stream, null));
+				return response(this.page(stream, null, dates));
 			default:
-				return response(this.page(stream, after));
+				return response(this.page(stream, after, dates));
 		}
 	}
 
@@ -244,13 +332,18 @@ export class FakeFacebook {
 			]);
 		return {
 			open: async (url) => {
-				const category = new URL(url).searchParams.get("category_key");
+				const { pathname, searchParams } = new URL(url);
+				const category = searchParams.get("category_key");
 				const stream =
-					category === null
-						? "posts"
-						: category === ACTIVITY_CATEGORIES.comment
-							? "comments"
-							: "reactions";
+					pathname === "/me/friends_all"
+						? "friends"
+						: pathname === "/groups/joins/"
+							? "groups"
+							: category === null
+								? "posts"
+								: category === ACTIVITY_CATEGORIES.comment
+									? "comments"
+									: "reactions";
 				if (this.cannotOpen === stream && category !== null)
 					throw new Error(`page.goto: net::ERR_FAILED at ${url}`);
 				return {
@@ -304,6 +397,8 @@ export const everyList = (
 	pages: number,
 ): Readonly<Record<PlacedStream, number>> => ({
 	comments: pages,
+	friends: pages,
+	groups: pages,
 	posts: pages,
 	reactions: pages,
 });
