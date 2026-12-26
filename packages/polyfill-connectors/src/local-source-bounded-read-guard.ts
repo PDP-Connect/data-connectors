@@ -36,7 +36,7 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		pattern: "readFile",
 		lineIncludes: 'JSON.parse(await readFile(path, "utf8"))',
 		reason:
-			"Reads one Takeout JSON sidecar per call; streaming migration is deferred until large fixtures justify it.",
+			"Reads one small photo details file per call; the history files are read by json-list.ts, entry by entry.",
 	},
 	{
 		connector: "ical",
@@ -84,22 +84,6 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		lineIncludes: 'return await readFile(path, "utf8");',
 		reason:
 			"Reads one Takeout text/CSV sidecar per call, same reviewed pattern as google_takeout; streaming migration is deferred until large fixtures justify it.",
-	},
-	{
-		connector: "google_takeout",
-		file: "index.ts",
-		pattern: "all",
-		lineIncludes: "const lists = await Promise.all(",
-		reason:
-			"Promise.all, not a database .all(): waits for the few JSON files that one Takeout list is split into.",
-	},
-	{
-		connector: "google_takeout",
-		file: "index.ts",
-		pattern: "all",
-		lineIncludes: "const results = await Promise.all(",
-		reason:
-			"Promise.all, not a database .all(): waits for the location files of one export, which must be read together to be put in order.",
 	},
 	{
 		connector: "google_takeout",

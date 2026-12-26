@@ -19,10 +19,6 @@ export interface LocationPoint {
 	velocity?: number | null;
 }
 
-export interface LocationFile {
-	locations?: LocationPoint[];
-}
-
 export interface WatchHistoryEntry {
 	details?: Array<{ name?: string }>;
 	subtitles?: Array<{ name?: string; url?: string }>;

@@ -29,7 +29,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, statSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -56,9 +56,10 @@ import {
 	trackReplacements,
 } from "../../packages/polyfill-connectors/src/replace-records.ts";
 import {
-	adsLeftOutMessage,
+	adsLeftOutCountMessage,
 	isAdEntry,
 } from "../../packages/polyfill-connectors/src/youtube-watch-history.ts";
+import { NoListError, readJsonList } from "./json-list.ts";
 import {
 	buildLocationRecord,
 	buildPhotoRecord,
@@ -81,7 +82,7 @@ import {
 import { validateRecord } from "./schemas.ts";
 import type {
 	GoogleTakeoutState,
-	LocationFile,
+	LocationPoint,
 	PhotoMetadataFile,
 	PhotoRecord,
 	PhotoReplacements,
@@ -163,10 +164,10 @@ async function emitCoverageProgress(
 	});
 }
 
-/** Technical start-of-import facts go to the run log; the coverage line already told the owner the count. */
+/** Technical start-of-import facts go to the run log. The total is absent for a history, which is counted as it is read. */
 function diagnoseEmitStart(
 	stream: string,
-	totalItems: number,
+	totalItems?: number,
 	unsupportedFiles?: number,
 ): void {
 	connectorDiagnostic("google_takeout", "emit_start", {
@@ -208,26 +209,80 @@ function findInExports(importDir: string, ...path: string[]): string[] {
 	);
 }
 
-/** Read every discovered file independently, retaining good siblings. */
-async function readEntries<T>(
-	paths: string[],
-): Promise<{ entries: T[] | null; unreadable: number }> {
-	const lists = await Promise.all(
-		paths.map(async (path) => {
-			try {
-				return await readJsonIf(path);
-			} catch (error) {
-				if (!(error instanceof ExportFileError) || paths.length === 1)
-					throw error;
-				return null;
-			}
-		}),
-	);
-	const readable = lists.filter(Array.isArray);
+/** What is known of a history's files while they are read. */
+interface HistoryRead {
+	bytesRead: number;
+	bytesTotal: number;
+	/** Files that are damaged or don't hold the list. */
+	unreadable: number;
+	/** Of those, the ones that are good JSON of another shape. */
+	withoutList: number;
+}
+
+function startHistoryRead(paths: string[]): HistoryRead {
 	return {
-		entries: readable.length > 0 ? (readable.flat() as T[]) : null,
-		unreadable: paths.length - readable.length,
+		bytesRead: 0,
+		bytesTotal: paths.reduce(
+			(sum, path) =>
+				sum + (statSync(path, { throwIfNoEntry: false })?.size ?? 0),
+			0,
+		),
+		unreadable: 0,
+		withoutList: 0,
 	};
+}
+
+/**
+ * Every entry of the files, one file after another and never a whole file in
+ * memory. A file that can't be read to its end gives what comes before that
+ * place and is counted in `read`; when it is the only file, its error is
+ * thrown then. `key` names the field that holds the list, if one does.
+ */
+async function* readEntries<T>(
+	paths: string[],
+	read: HistoryRead,
+	key?: string,
+): AsyncGenerator<T, void> {
+	for (const path of paths) {
+		const before = read.bytesRead;
+		try {
+			for await (const entry of readJsonList(path, key, (bytes) => {
+				read.bytesRead = before + bytes;
+			})) {
+				yield entry as T;
+			}
+		} catch (error) {
+			if (error instanceof NoListError) read.withoutList += 1;
+			else if (!(error instanceof ExportFileError) || paths.length === 1)
+				throw error;
+			read.unreadable += 1;
+		}
+	}
+}
+
+/** Tells how far the reading is. The number of entries isn't known before the end. */
+async function emitReadStep(
+	emit: CollectContext["emit"],
+	stream: string,
+	imported: number,
+	read: HistoryRead,
+): Promise<void> {
+	connectorDiagnostic("google_takeout", "emit_step", {
+		bytes_read: read.bytesRead,
+		bytes_total: read.bytesTotal,
+		item: imported,
+		stream,
+	});
+	const percent = Math.min(
+		100,
+		Math.floor((100 * read.bytesRead) / Math.max(1, read.bytesTotal)),
+	);
+	await emit({
+		type: "PROGRESS",
+		stream,
+		count: imported,
+		message: `Imported ${imported} ${streamLabel(stream)} (${percent}% of the export read)`,
+	});
 }
 
 async function reportUnreadableHistory(
@@ -280,18 +335,6 @@ async function collectLocationHistory(
 	const { emit, emitRecord } = ctx;
 	const stream = "location_history";
 	const files = findLocationFiles(importDir);
-	const results = await Promise.all(
-		files.map(async (file) => {
-			try {
-				return ((await readJsonIf(file)) as LocationFile | null)?.locations;
-			} catch (error) {
-				if (files.length === 1) throw error;
-				return undefined;
-			}
-		}),
-	);
-	const lists = results.filter(Array.isArray);
-	const unreadableParts = results.length - lists.length;
 	if (files.length === 0 && findInExports(importDir, "Timeline").length > 0) {
 		// Google moved Timeline to the owner's phone: Maps keeps the data on
 		// the device, with only an optional encrypted backup on Google's
@@ -327,22 +370,16 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	if (lists.length === 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "location_records_malformed",
-			message:
-				"Google Takeout location records were not an array. Export the location records again and retry.",
-		});
-		return;
-	}
-	const locations = lists.flat();
 	let latest: string | undefined = streamState?.last_timestamp;
-	diagnoseEmitStart(stream, locations.length);
+	diagnoseEmitStart(stream);
+	const read = startHistoryRead(files);
 	let itemOrdinal = 0;
 	let unreadable = 0;
-	for (const loc of locations) {
+	for await (const loc of readEntries<LocationPoint>(
+		files,
+		read,
+		"locations",
+	)) {
 		itemOrdinal += 1;
 		const tsUnixMs =
 			loc !== null && typeof loc === "object" ? locationTimestampMs(loc) : null;
@@ -353,24 +390,34 @@ async function collectLocationHistory(
 		const ts = new Date(tsUnixMs).toISOString();
 		await emitRecord(stream, { ...buildLocationRecord(loc, ts) });
 		if (itemOrdinal % 10_000 === 0) {
-			await emitImportStep(emit, stream, itemOrdinal, locations.length);
+			await emitReadStep(emit, stream, itemOrdinal, read);
 		}
 		if (!latest || ts > latest) {
 			latest = ts;
 		}
 	}
-	if (unreadableParts > 0) {
+	if (read.withoutList === files.length) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "location_records_malformed",
+			message:
+				"Google Takeout location records were not an array. Export the location records again and retry.",
+		});
+		return;
+	}
+	if (read.unreadable > 0) {
 		// Readable files are useful, but one malformed discovered file leaves the source incomplete.
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
 			reason: "history_files_unreadable",
-			message: `Google Takeout contained ${unreadableParts} unreadable location file(s). The readable files were imported; export the others again and retry.`,
+			message: `Google Takeout contained ${read.unreadable} unreadable location file(s). The readable files were imported; export the others again and retry.`,
 		});
 		return;
 	}
 	await emitCoverageProgress(emit, {
-		items: locations.length - unreadable,
+		items: itemOrdinal - unreadable,
 		reason: "collected",
 		status: "collected",
 		stream,
@@ -393,19 +440,13 @@ async function collectYoutubeWatchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "youtube_watch_history";
-	const { entries: json, unreadable } = await readEntries<WatchHistoryEntry>(
-		findInExports(
-			importDir,
-			"YouTube and YouTube Music",
-			"history",
-			"watch-history.json",
-		),
+	const files = findInExports(
+		importDir,
+		"YouTube and YouTube Music",
+		"history",
+		"watch-history.json",
 	);
-	if (!json) {
-		if (unreadable > 0) {
-			await reportUnreadableHistory(emit, stream, unreadable);
-			return;
-		}
+	if (files.length === 0) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -420,36 +461,42 @@ async function collectYoutubeWatchHistory(
 		});
 		return;
 	}
-	if (unreadable === 0)
-		await emitCoverageProgress(emit, {
-			items: json.filter((e) => !isAdEntry(e)).length,
-			reason: "collected",
-			status: "collected",
-			stream,
-		});
-	const adsLeftOut = adsLeftOutMessage(json);
-	if (adsLeftOut) {
-		await emit({ type: "PROGRESS", stream, message: adsLeftOut });
-	}
 	let latest: string | undefined = streamState?.last_timestamp;
-	diagnoseEmitStart(stream, json.length);
+	diagnoseEmitStart(stream);
+	const read = startHistoryRead(files);
+	let ads = 0;
 	let itemOrdinal = 0;
-	for (const e of json) {
+	for await (const e of readEntries<WatchHistoryEntry>(files, read)) {
 		itemOrdinal += 1;
+		if (isAdEntry(e)) {
+			ads += 1;
+		}
 		const record = buildWatchHistoryRecord(e);
 		if (!record) {
 			continue;
 		}
 		await emitRecord(stream, { ...record });
 		if (itemOrdinal % 10_000 === 0) {
-			await emitImportStep(emit, stream, itemOrdinal, json.length);
+			await emitReadStep(emit, stream, itemOrdinal, read);
 		}
 		if (!latest || record.watched_at > latest) {
 			latest = record.watched_at;
 		}
 	}
-	if (unreadable > 0) {
-		await reportUnreadableHistory(emit, stream, unreadable);
+	if (read.unreadable === 0) {
+		await emitCoverageProgress(emit, {
+			items: itemOrdinal - ads,
+			reason: "collected",
+			status: "collected",
+			stream,
+		});
+	}
+	const adsLeftOut = adsLeftOutCountMessage(ads);
+	if (adsLeftOut) {
+		await emit({ type: "PROGRESS", stream, message: adsLeftOut });
+	}
+	if (read.unreadable > 0) {
+		await reportUnreadableHistory(emit, stream, read.unreadable);
 		return;
 	}
 	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
@@ -462,14 +509,13 @@ async function collectSearchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "search_history";
-	const { entries: json, unreadable } = await readEntries<SearchHistoryEntry>(
-		findInExports(importDir, "My Activity", "Search", "MyActivity.json"),
+	const files = findInExports(
+		importDir,
+		"My Activity",
+		"Search",
+		"MyActivity.json",
 	);
-	if (!json) {
-		if (unreadable > 0) {
-			await reportUnreadableHistory(emit, stream, unreadable);
-			return;
-		}
+	if (files.length === 0) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -484,32 +530,18 @@ async function collectSearchHistory(
 		});
 		return;
 	}
-	// The Search activity file also holds visited pages, notification
-	// digests and notices; only searches belong in this stream.
-	const searches = json.filter((e) => searchQuery(e) !== null);
-	const notSearches = json.length - searches.length;
-	connectorDiagnostic("google_takeout", "search_activity", {
-		not_searches: notSearches,
-		searches: searches.length,
-	});
-	if (unreadable === 0)
-		await emitCoverageProgress(emit, {
-			items: searches.length,
-			reason: "collected",
-			status: "collected",
-			stream,
-		});
-	if (notSearches > 0) {
-		await emit({
-			type: "PROGRESS",
-			stream,
-			message: `Left out ${notSearches} other Search activity ${notSearches === 1 ? "entry" : "entries"}, such as visited pages and notifications`,
-		});
-	}
 	let latest: string | undefined = streamState?.last_timestamp;
-	diagnoseEmitStart(stream, searches.length);
+	diagnoseEmitStart(stream);
+	const read = startHistoryRead(files);
+	let notSearches = 0;
 	let itemOrdinal = 0;
-	for (const e of searches) {
+	for await (const e of readEntries<SearchHistoryEntry>(files, read)) {
+		// The Search activity file also holds visited pages, notification
+		// digests and notices; only searches belong in this stream.
+		if (searchQuery(e) === null) {
+			notSearches += 1;
+			continue;
+		}
 		itemOrdinal += 1;
 		const record = buildSearchRecord(e);
 		if (!record) {
@@ -517,14 +549,33 @@ async function collectSearchHistory(
 		}
 		await emitRecord(stream, { ...record });
 		if (itemOrdinal % 10_000 === 0) {
-			await emitImportStep(emit, stream, itemOrdinal, searches.length);
+			await emitReadStep(emit, stream, itemOrdinal, read);
 		}
 		if (!latest || record.timestamp > latest) {
 			latest = record.timestamp;
 		}
 	}
-	if (unreadable > 0) {
-		await reportUnreadableHistory(emit, stream, unreadable);
+	connectorDiagnostic("google_takeout", "search_activity", {
+		not_searches: notSearches,
+		searches: itemOrdinal,
+	});
+	if (read.unreadable === 0) {
+		await emitCoverageProgress(emit, {
+			items: itemOrdinal,
+			reason: "collected",
+			status: "collected",
+			stream,
+		});
+	}
+	if (notSearches > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message: `Left out ${notSearches} other Search activity ${notSearches === 1 ? "entry" : "entries"}, such as visited pages and notifications`,
+		});
+	}
+	if (read.unreadable > 0) {
+		await reportUnreadableHistory(emit, stream, read.unreadable);
 		return;
 	}
 	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
