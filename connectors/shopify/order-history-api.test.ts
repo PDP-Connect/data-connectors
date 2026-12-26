@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { collectShopify } from "./index.ts";
+import { collectShopify, shopRunDeadline } from "./index.ts";
 import {
 	createOrderHistoryApiReader as createBothListsReader,
 	type FetchOrderHistoryPage,
@@ -947,9 +947,14 @@ test("a stated total is compared with the orders of its own list", async () => {
 
 /**
  * One sync of the current and archived orders on a clock that only pages and
- * waits move: Shop takes 0.6 seconds for a page, and the sync has 90 seconds.
+ * waits move: Shop takes 0.6 seconds for a page, and the sync has 90 seconds
+ * unless the caller gives it `minutes`.
  */
-async function timedSync(current: string[], archivedOrders: string[]) {
+async function timedSync(
+	current: string[],
+	archivedOrders: string[],
+	minutes?: number,
+) {
 	mock.timers.enable({ apis: ["Date"], now: 0 });
 	try {
 		const messages: EmittedMessage[] = [];
@@ -983,6 +988,13 @@ async function timedSync(current: string[], archivedOrders: string[]) {
 			},
 			evidenceWait: pass,
 			progress: () => Promise.resolve(),
+			...(minutes === undefined
+				? {}
+				: {
+						runDeadlineAt: shopRunDeadline({
+							remainingWallClockMs: () => minutes * 60_000,
+						}),
+					}),
 			readCache: () => reader.read(),
 			requested: new Map([["orders", { name: "orders" }]]),
 			scroll: () => Promise.resolve(),
@@ -1021,6 +1033,22 @@ test("a history too long for one sync keeps every order that was read", async ()
 			false,
 		);
 	}
+});
+
+test("a run takes the hosted app's time, so the same long history arrives whole", async () => {
+	const current = orderIds("current", 600);
+	const archivedOrders = orderIds("archived", 600);
+	const { elapsed, ids, messages } = await timedSync(current, archivedOrders, 18);
+	assert.deepEqual([...ids].sort(), [...current, ...archivedOrders].sort());
+	assert.ok(elapsed > 90_000, "90 seconds are not enough for it");
+	assert.ok(messages.some((message) => message.type === "STATE"));
+	assert.ok(!messages.some((message) => message.type === "SKIP_RESULT"));
+});
+
+test("a run keeps at least 90 seconds when sign-in used the time", () => {
+	const before = Date.now();
+	const deadline = shopRunDeadline({ remainingWallClockMs: () => 0 });
+	assert.ok(deadline - before >= 90_000);
 });
 
 test("current and archived orders that fit in one sync end complete", async () => {

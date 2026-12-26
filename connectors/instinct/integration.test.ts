@@ -257,6 +257,7 @@ async function loadHappyPathResponses(): Promise<
 		InstinctImessageDevice: imessage,
 		InstinctMessaging: messaging,
 		InstinctProfile: profile,
+		InstinctSession: profile,
 		InstinctTrustedNetwork: trusted,
 		InstinctVault: vault,
 	};
@@ -1303,7 +1304,7 @@ test("a recovery-only run reads only the gapped chats and writes no STATE", asyn
 		detailGaps: [pendingGap(WHATSAPP_CHAT, "gap-2")],
 		recoveryOnly: true,
 	});
-	assert.deepEqual(source.calls, ["InstinctChatHistory"]);
+	assert.deepEqual(source.calls, ["InstinctSession", "InstinctChatHistory"]);
 	assert.deepEqual(chatEventIds(harness), [
 		"00000000-0000-4000-8000-000000000201",
 	]);
@@ -1597,7 +1598,7 @@ test("a recovery-only run asks for a gap page when START carried none", async ()
 			);
 		},
 	});
-	assert.deepEqual(source.calls, ["InstinctChatHistory"]);
+	assert.deepEqual(source.calls, ["InstinctSession", "InstinctChatHistory"]);
 	assert.ok(
 		wire(harness).some(
 			(message) =>
@@ -2028,7 +2029,7 @@ function endlessPage<T>(cursor: unknown, page: (index: number) => T): T {
 const pagesAsked = (run: ChatRun, operation: string): number =>
 	run.source.calls.filter((call) => call === operation).length;
 
-test("a chat history that brings one new event for ever becomes a gap", async () => {
+test("a chat history that brings one new event for ever ends the run at the limit, with its place kept", async () => {
 	const pages = await loadChatHistoryPages();
 	const { harness, source } = await runChats({
 		overrides: {
@@ -2045,11 +2046,20 @@ test("a chat history that brings one new event for ever becomes a gap", async ()
 					: pages.whatsapp,
 		},
 	});
-	const gaps = wire(harness).filter((message) => message.type === "DETAIL_GAP");
 	assert.deepEqual(
-		gaps.map((gap) => gap.record_key),
-		[MAIN_CHAT],
+		wire(harness).filter((message) => message.type === "DETAIL_GAP"),
+		[],
 	);
+	assert.deepEqual(
+		wire(harness)
+			.filter((message) => message.reason === "instinct_history_deferred")
+			.map((message) => message.stream),
+		["chats", "chat_events"],
+	);
+	const state = chatEventsState(harness) as {
+		chats: { chats: Record<string, { resume?: string }> };
+	};
+	assert.equal(state.chats.chats[MAIN_CHAT]?.resume, "5000");
 	assert.equal(historyCalls(source, MAIN_CHAT).length, 5_000);
 });
 

@@ -33,7 +33,13 @@ import type { BrowserServices, LegacyContributionDay } from "./types.ts";
 
 const GITHUB = "https://github.com";
 const API = "https://api.github.com";
-const INVENTORY_PAGE_LIMIT = 60;
+/**
+ * Pages of one list. The snapshot holds the whole list or nothing, so a walk
+ * that stops here can never go on at the next sync: the limit only ends a list
+ * that has no end. 300 pages are 9,000 repositories or stars, about what fits
+ * in the time that the hosted app gives one run.
+ */
+export const INVENTORY_PAGE_LIMIT = 300;
 // GitHub serves at most 300 public events, 100 per page.
 const EVENT_PAGE_LIMIT = 3;
 const HISTORY_PAGE_SIZE = 100;

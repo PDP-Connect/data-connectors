@@ -70,6 +70,13 @@
  * Instinct's own end and stops early only on a repeated cursor, on
  * MAX_STALLED_PAGES pages in a row that bring nothing new, or at MAX_PAGES.
  *
+ * Long histories: one run has a limited time. At that limit, or at MAX_PAGES,
+ * a chat's history is left part-way: the checkpoint says how far down it was
+ * read and keeps Instinct's cursor for the rest, and the run says there is
+ * more to come. Instinct documents none of this, so a saved cursor that it
+ * no longer honours is dropped and the history is read again from the newest
+ * events; no event is passed over.
+ *
  * Time ranges (Collection Profile 5.1, 5.2): records carry only times
  * Instinct reports. profile, agent_contact, connections and vault_entries
  * have no source time, so they declare no consent_time_field and are not
@@ -101,6 +108,9 @@ import { z } from "zod";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
@@ -123,10 +133,13 @@ import {
 	deviceRecords,
 	eventEpochSeconds,
 	hasSubSecondTime,
+	isAfterRange,
 	imessageConnectionRecord,
 	messagingConnectionRecords,
 	newestEventAt,
 	nextCheckpoint,
+	pausedCheckpoint,
+	resumePlace,
 	profileRecord,
 	shouldEmitEvent,
 	stopBelowSecond,
@@ -786,6 +799,8 @@ export interface CollectInstinctArgs
 	> {
 	readonly emit: (message: EmittedMessage) => Promise<void>;
 	readonly emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	/** When this run must stop reading histories and save its place. */
+	readonly budget?: Pick<RunBudget, "shouldStop">;
 	readonly graphql: InstinctGraphql;
 	/** Synthetic test seam: can only lower the existing history limit. */
 	readonly historyPageBudget?: number;
@@ -1413,7 +1428,44 @@ const chatCheckpointSchema = z.object({
 	covered_since: z.number().int().nullable(),
 	newest_created_at: z.number().int().nullable(),
 	newest_ids: z.array(z.string()),
+	refused: z.literal(true).optional(),
+	resume: z.string().min(1).optional(),
 });
+
+/**
+ * A one-way mark of the signed-in account. Chat ids such as `main` are the
+ * same in every account, so a place says nothing about another account's chat.
+ */
+export const accountMark = (userId: string): string =>
+	recordFingerprint({ instinct_account: userId });
+
+async function readAccountMark(args: CollectInstinctArgs): Promise<string> {
+	const raw = assertTransport(await args.graphql(SESSION_QUERY), "authSession");
+	const parsed = profileResponseSchema.safeParse(raw);
+	if (!parsed.success) {
+		throw unreadable("authSession", parsed.error);
+	}
+	const id = parsed.data.data?.authSession?.user?.id;
+	if (typeof id !== "string") {
+		throw new StreamIncomplete(
+			"Instinct did not say which account is signed in, so it is unknown where to go on.",
+			true,
+		);
+	}
+	return accountMark(id);
+}
+
+/** The saved chats position, or undefined when it is not this account's. */
+function stateOfAccount(
+	args: CollectInstinctArgs,
+	account: string,
+): Readonly<Record<string, unknown>> | undefined {
+	const saved = (args.state?.chats as { account?: unknown } | null | undefined)
+		?.account;
+	return args.collectionMode !== "full_refresh" && saved === account
+		? args.state
+		: undefined;
+}
 
 /**
  * Prior per-chat event checkpoints, from the chats STATE (chat_events is a
@@ -1545,7 +1597,49 @@ type HistoryOutcome =
 			readonly ended: boolean;
 			readonly kind: "read";
 	  }
+	| {
+			/** The run's own limit: the next run goes on from `resume`. */
+			readonly events: ChatEvent[];
+			readonly kind: "paused";
+			/** True when this run read on from the saved place. */
+			readonly inTail: boolean;
+			readonly refused: boolean;
+			readonly resume: string;
+			readonly windows: number;
+	  }
 	| ChatGap;
+
+/** What the chats of one run share while their histories are read. */
+interface HistoryRun {
+	readonly budget: Pick<RunBudget, "shouldStop">;
+	/** Windows read after a chat's newest one, over all chats of this run. */
+	olderWindows: number;
+}
+
+/** A failure that says the cursor is no good, not that Instinct is busy. */
+const CURSOR_REFUSED: ReadonlySet<string> = new Set([
+	INSTINCT_REQUEST_REJECTED,
+	"instinct_graphql_error",
+]);
+
+/**
+ * Whether Instinct did not go on from a saved cursor. The window after it
+ * holds only events older than what was read, so a refusal, a newer event or
+ * an empty answer means the cursor no longer stands for that place.
+ */
+function cursorLost(window: HistoryWindow, coveredSince: number): boolean {
+	if (window.kind === "gap") {
+		return CURSOR_REFUSED.has(window.errorClass);
+	}
+	return (
+		window.events.length === 0 ||
+		window.events.some(
+			(event) => (eventEpochSeconds(event) ?? 0) >= coveredSince,
+		)
+	);
+}
+
+const HISTORY_STALLED = "instinct_history_stalled";
 
 /**
  * Read one `chatHistory` window. Anything but a readable window with a
@@ -1623,10 +1717,14 @@ async function readHistoryWindow(
  * stop: the start of the history, or the first window holding an event older
  * than `stopBelowSecond` (the checkpoint's band, or the scope's `since`).
  * `first` is the newest window when it was already read for the chat's
- * `last_event_at`. Anything short of the stop is a gap for this chat.
+ * `last_event_at`. A checkpoint with a `resume` cursor is a history an earlier
+ * run left part-way: the events newer than its band are read first, then the
+ * older ones from that cursor. At the run's own limit the walk is `paused`;
+ * anything else short of the stop is a gap for this chat.
  */
 async function readChatHistory(
 	args: CollectInstinctArgs,
+	run: HistoryRun,
 	chatId: string,
 	prior: ChatCheckpoint | null,
 	plan: ChatReadPlan,
@@ -1635,16 +1733,52 @@ async function readChatHistory(
 	const read = new Map<string, ChatEvent>();
 	const seenCursors = new Set<string>();
 	let stopBelow = stopBelowSecond(prior, plan);
+	let place = resumePlace(prior, plan);
+	let inTail = false;
+	let refused = false;
+	/** Where the events newer than the band ended, for a refused place. */
+	let afterHead: string | null = null;
 	let cursor: string | null = null;
 	let stalledPages = 0;
 	const budget = Number.isSafeInteger(args.historyPageBudget) && (args.historyPageBudget ?? 0) > 0
 		? Math.min(MAX_PAGES, args.historyPageBudget!)
 		: MAX_PAGES;
-	for (let page = 0; page < budget && mayReadOn(page, stalledPages); page += 1) {
+	for (let page = 0; stalledPages < MAX_STALLED_PAGES; page += 1) {
+		// Each run reads at least one older window, so each run gets further.
+		if (
+			cursor !== null &&
+			run.olderWindows > 0 &&
+			(page >= budget || run.budget.shouldStop())
+		) {
+			return {
+				events: [...read.values()],
+				inTail,
+				kind: "paused",
+				refused,
+				resume: cursor,
+				windows: page,
+			};
+		}
 		const window: HistoryWindow =
 			page === 0 && first !== undefined
 				? first
 				: await readHistoryWindow(args, chatId, cursor, CHAT_HISTORY_PAGE_SIZE);
+		if (page > 0) {
+			run.olderWindows += 1;
+		}
+		if (
+			inTail &&
+			place !== null &&
+			cursor === place.resume &&
+			cursorLost(window, place.coveredSince)
+		) {
+			// Read on from the newer events instead: nothing is skipped.
+			inTail = false;
+			refused = true;
+			place = null;
+			cursor = afterHead;
+			continue;
+		}
 		if (window.kind === "gap") {
 			return window;
 		}
@@ -1672,14 +1806,15 @@ async function readChatHistory(
 		// proves everything beyond this window is older still: an event in that
 		// very second does not, since the next window can still hold another
 		// event from the same second.
-		const stop = stopBelow;
+		const inHead = place !== null && !inTail;
+		const stop = inHead && place !== null ? place.newest : stopBelow;
 		const reachedOlder =
 			stop !== null &&
 			window.events.some((event) => {
 				const seconds = eventEpochSeconds(event);
 				return seconds !== null && seconds < stop;
 			});
-		if (next === null || reachedOlder) {
+		if (next === null || (reachedOlder && !inHead)) {
 			return { ended: next === null, events: [...read.values()], kind: "read" };
 		}
 		if (seenCursors.has(next)) {
@@ -1692,9 +1827,14 @@ async function readChatHistory(
 		}
 		seenCursors.add(next);
 		cursor = next;
+		if (reachedOlder && place !== null) {
+			afterHead = next;
+			cursor = place.resume;
+			inTail = true;
+		}
 	}
 	return {
-		errorClass: "instinct_history_stalled",
+		errorClass: HISTORY_STALLED,
 		kind: "gap",
 		message: `chatHistory kept offering more windows, but ${endlessReason(stalledPages)}`,
 		reason: "temporary_unavailable",
@@ -1807,7 +1947,8 @@ async function emitChatGap(
  * there is one. Then every page of pending gaps: a gapped chat not read yet
  * (a recovery-only run, or a chat no longer listed) is read directly, since
  * deletion is never inferred. One DETAIL_COVERAGE closes the chats
- * considered. Returns the checkpoints to carry forward.
+ * considered. Returns the checkpoints to carry forward, and how many chats
+ * were left part-way at the run's own limit: they are neither gaps nor read.
  */
 async function hydrateChats(
 	args: CollectInstinctArgs,
@@ -1817,31 +1958,76 @@ async function hydrateChats(
 	plan: ChatReadPlan,
 	firstWindows: ReadonlyMap<string, HistoryWindow>,
 	headFingerprints?: HeadFingerprints,
-): Promise<Record<string, ChatCheckpoint>> {
+): Promise<{
+	readonly marks: Record<string, ChatCheckpoint>;
+	/** Chats read this run, whole or in part. */
+	readonly read: number;
+	readonly paused: number;
+}> {
 	const next: Record<string, ChatCheckpoint> = {};
+	const run: HistoryRun = {
+		budget: args.budget ?? startRunWallClockBudget(),
+		olderWindows: 0,
+	};
+	const paused = new Set<string>();
 	const required: string[] = [];
 	const hydrated: string[] = [];
 	const delivered: string[] = [];
 	const gaps: string[] = [];
 	let withheldFields = 0;
 	const readChat = async (chatId: string): Promise<void> => {
-		required.push(chatId);
-		await args.progress(`Reading chat ${String(required.length)}`, {
-			stream: "chat_events",
-		});
+		await args.progress(
+			`Reading chat ${String(required.length + paused.size + 1)}`,
+			{ stream: "chat_events" },
+		);
 		const mark = prior[chatId] ?? null;
 		const keepMark = (): void => {
 			if (mark !== null) {
 				next[chatId] = mark;
 			}
 		};
-		const outcome = await readChatHistory(
+		const olderBefore = run.olderWindows;
+		let outcome = await readChatHistory(
 			args,
+			run,
 			chatId,
 			mark,
 			plan,
 			firstWindows.get(chatId),
 		);
+		let place: ChatCheckpoint | null = null;
+		if (outcome.kind === "paused") {
+			if (
+				mark !== null &&
+				!outcome.inTail &&
+				!outcome.refused &&
+				outcome.windows <= olderBefore
+			) {
+				// Other chats used up this run. A place here would be above the one
+				// that is kept, so this chat waits for the next run.
+				paused.add(chatId);
+				keepMark();
+				return;
+			}
+			// A run that saves no position, or that cannot say what was delivered,
+			// would read the same windows again. So would one whose fresh cursor
+			// Instinct refuses each time.
+			if (args.recoveryOnly !== true && !(outcome.refused && mark?.refused)) {
+				place = pausedCheckpoint(mark, outcome, plan);
+			}
+			if (place === null) {
+				outcome = {
+					errorClass: HISTORY_STALLED,
+					kind: "gap",
+					message:
+						"This chat is longer than one run can read, and the place could not be kept.",
+					reason: "temporary_unavailable",
+				};
+			}
+		}
+		if (place === null) {
+			required.push(chatId);
+		}
 		if (outcome.kind === "gap") {
 			await emitChatGap(args, chatId, outcome);
 			gaps.push(chatId);
@@ -1857,6 +2043,9 @@ async function hydrateChats(
 		const newHead = new Map([...oldHead].filter(([id]) => headIds.has(id)));
 		const records: RecordData[] = [];
 		for (const event of outcome.events.sort(byCreatedAt)) {
+			// The runtime would withhold it, and with it the place of this run. The
+			// place does not count it as delivered.
+			if (place !== null && isAfterRange(event, plan)) continue;
 			const fresh = shouldEmitEvent(event, mark, plan);
 			const inHead =
 				refreshHead && headIds.has(event.id) && shouldEmitEvent(event, null, plan);
@@ -1888,6 +2077,9 @@ async function hydrateChats(
 				message: problems,
 				reason: "retry_exhausted",
 			});
+			if (place !== null) {
+				required.push(chatId);
+			}
 			gaps.push(chatId);
 			keepMark();
 			return;
@@ -1899,6 +2091,13 @@ async function hydrateChats(
 			headFingerprints[chatId] = Object.fromEntries(newHead);
 		}
 		withheldFields += withheldInChat;
+		if (outcome.kind === "paused") {
+			if (place !== null) {
+				next[chatId] = place;
+			}
+			paused.add(chatId);
+			return;
+		}
 		const advanced = nextCheckpoint(mark, outcome.events, plan, outcome.ended);
 		if (advanced !== null) {
 			next[chatId] = advanced;
@@ -1921,7 +2120,7 @@ async function hydrateChats(
 	}
 	await forEachPendingGapPage(args, firstGapPage, async (fresh) => {
 		for (const [chatId, pending] of fresh) {
-			if (!required.includes(chatId)) {
+			if (!(required.includes(chatId) || paused.has(chatId))) {
 				await readChat(chatId);
 			}
 			// A chat whose events were filtered by `resources` was read but not
@@ -1952,6 +2151,12 @@ async function hydrateChats(
 	}
 	if (required.length > 0 || args.recoveryOnly !== true) {
 		await emitDetailCoverage(args, {
+			...(paused.size > 0
+				? {
+						considered: required.length + paused.size,
+						covered: hydrated.length + paused.size,
+					}
+				: {}),
 			gapKeys: gaps,
 			hydratedKeys: hydrated,
 			requiredKeys: required,
@@ -1959,7 +2164,11 @@ async function hydrateChats(
 			stream: "chat_events",
 		});
 	}
-	return next;
+	return {
+		marks: next,
+		paused: paused.size,
+		read: required.length + paused.size,
+	};
 }
 
 /**
@@ -2052,12 +2261,16 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 		return;
 	}
 	const plan = chatReadPlan(args.scopes?.get("chat_events"));
-	const prior =
-		args.collectionMode === "full_refresh"
-			? {}
-			: readChatCheckpoints(args.state);
-	const savedHeads =
-		args.collectionMode === "full_refresh" ? {} : readHeadFingerprints(args.state);
+	const signedIn = await readOrFail(args, ["chats", "chat_events"], () =>
+		readAccountMark(args),
+	);
+	if (signedIn === null) {
+		return;
+	}
+	const account = signedIn.value;
+	const saved = stateOfAccount(args, account);
+	const prior = readChatCheckpoints(saved);
+	const savedHeads = readHeadFingerprints(saved);
 
 	if (args.recoveryOnly === true) {
 		// Recovery-only: re-read just the chats earlier runs left gaps for,
@@ -2155,8 +2368,9 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 	// The per-chat event checkpoints live in the chats STATE, written after
 	// the events and their coverage. A chats-only run carries them forward.
 	let marks: Record<string, ChatCheckpoint> = {};
+	let hydrated: Awaited<ReturnType<typeof hydrateChats>> | null = null;
 	if (wantEvents) {
-		marks = await hydrateChats(
+		hydrated = await hydrateChats(
 			args,
 			chats.map((chat) => chat.id),
 			args.detailGaps,
@@ -2165,6 +2379,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			windows,
 			heads,
 		);
+		marks = hydrated.marks;
 	} else {
 		for (const chat of chats) {
 			const mark = prior[chat.id];
@@ -2174,10 +2389,25 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 		}
 	}
 	await args.emit({
-		cursor: { chats: marks, ...(Object.keys(heads).length > 0 ? { head_fingerprints: heads } : {}) },
+		cursor: { account, chats: marks, ...(Object.keys(heads).length > 0 ? { head_fingerprints: heads } : {}) },
 		stream: "chats",
 		type: "STATE",
 	});
+	if (hydrated !== null && hydrated.paused > 0) {
+		for (const stream of ["chats", "chat_events"] as const) {
+			await args.emit(
+				moreToCome({
+					boundary: "chats",
+					message:
+						"Your Instinct chats are longer than one sync can read. The newest part is copied. The next sync goes on with the older part.",
+					positionSaved: true,
+					read: stream === "chats" ? records.length : hydrated.read,
+					reason: "instinct_history_deferred",
+					stream,
+				}),
+			);
+		}
+	}
 }
 
 export async function collectInstinct(

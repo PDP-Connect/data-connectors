@@ -127,6 +127,7 @@ async function accountResponses(): Promise<Record<string, unknown>> {
 		InstinctImessageDevice: "imessage-device",
 		InstinctMessaging: "messaging",
 		InstinctProfile: "profile",
+		InstinctSession: "profile",
 		InstinctTrustedNetwork: "trusted-network",
 		InstinctVault: "vault",
 	};

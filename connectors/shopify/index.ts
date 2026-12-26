@@ -89,6 +89,8 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	createOrderHistoryApiReader,
 	fetchOrderHistoryPageInPage,
@@ -122,6 +124,7 @@ const APOLLO_READINESS_TIMEOUT_MS = 8_000;
 const APOLLO_POLL_INTERVAL_MS = 200;
 const ORDER_HISTORY_READY_TIMEOUT_MS = 10_000;
 const DEFAULT_BROWSER_OPERATION_TIMEOUT_MS = 3_000;
+/** The least that a run gets, also when sign-in took long. */
 const DEFAULT_RUN_BUDGET_MS = 90_000;
 /** The walk stops with this much of the run left: an operation that meets the
  *  deadline throws, and nothing that was read would be saved. */
@@ -2117,12 +2120,26 @@ export async function ensureShopifySession({
 	}
 }
 
+/**
+ * How long one run may read orders. The next run cannot go on where this one
+ * stopped: it opens the list from its first page again. So a run takes all the
+ * time that the hosted app gives it, less what sign-in used, and not a fixed
+ * 90 seconds, at which a long history stopped at the same place each time.
+ */
+export function shopRunDeadline(
+	budget: Pick<RunBudget, "remainingWallClockMs"> = startRunWallClockBudget(),
+): number {
+	return (
+		Date.now() + Math.max(DEFAULT_RUN_BUDGET_MS, budget.remainingWallClockMs())
+	);
+}
+
 export async function collect(
 	ctx: BrowserCollectContext,
 	options: { wait?: (ms: number) => Promise<void> } = {},
 ): Promise<void> {
 	const { page, emit, emitRecord, progress, requested, state } = ctx;
-	const runDeadlineAt = Date.now() + DEFAULT_RUN_BUDGET_MS;
+	const runDeadlineAt = shopRunDeadline();
 	const navigationStartedAt = Date.now();
 	await withBrowserOperationBudget(
 		"order_history_navigation",

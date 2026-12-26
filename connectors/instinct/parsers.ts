@@ -742,6 +742,14 @@ export function isKnownEvent(
 	);
 }
 
+/** True when the event is at or after the end of the person's dates. */
+export function isAfterRange(event: ChatEvent, plan: ChatReadPlan): boolean {
+	const seconds = eventEpochSeconds(event);
+	return (
+		seconds !== null && plan.untilSecond !== null && seconds >= plan.untilSecond
+	);
+}
+
 /** True when an event read this run is one this run should emit. */
 export function shouldEmitEvent(
 	event: ChatEvent,
@@ -831,6 +839,87 @@ export function nextCheckpoint(
 		covered_since: coveredSince,
 		newest_created_at: newest,
 		newest_ids: [...ids].sort(),
+		// A narrower scope did not need the older part; the place still holds.
+		...(keepBand && checkpoint.resume !== undefined
+			? { resume: checkpoint.resume }
+			: {}),
+	};
+}
+
+/**
+ * Where the older part of a half-read history goes on, when this scope still
+ * needs it; null when there is no such place.
+ */
+export function resumePlace(
+	checkpoint: ChatCheckpoint | null,
+	plan: ChatReadPlan,
+): { coveredSince: number; newest: number; resume: string } | null {
+	if (
+		checkpoint?.resume === undefined ||
+		checkpoint.covered_since === null ||
+		checkpoint.newest_created_at === null ||
+		coversDownTo(checkpoint, plan.floor)
+	) {
+		return null;
+	}
+	return {
+		coveredSince: checkpoint.covered_since,
+		newest: checkpoint.newest_created_at,
+		resume: checkpoint.resume,
+	};
+}
+
+/**
+ * The checkpoint of a history left part-way at the run's own limit, or null
+ * when the runtime may withhold some of what was read by something other than
+ * its time. The oldest second read is not covered yet: the next window can
+ * hold another event of that second.
+ */
+export function pausedCheckpoint(
+	checkpoint: ChatCheckpoint | null,
+	read: {
+		readonly events: readonly ChatEvent[];
+		readonly inTail: boolean;
+		readonly refused: boolean;
+		readonly resume: string;
+	},
+	plan: ChatReadPlan,
+): ChatCheckpoint | null {
+	const base = read.inTail ? checkpoint : null;
+	let newest = base?.newest_created_at ?? null;
+	let ids = new Set(base?.newest_ids ?? []);
+	let coveredSince = base?.covered_since ?? null;
+	for (const event of read.events) {
+		const value = eventEpochSeconds(event);
+		if (value === null) {
+			if (plan.bounded) {
+				return null;
+			}
+			continue;
+		}
+		if (coveredSince === null || value + 1 < coveredSince) {
+			coveredSince = value + 1;
+		}
+		if (isAfterRange(event, plan)) {
+			// Not delivered, and newer than the band: a later run reads it.
+			continue;
+		}
+		if (newest === null || value > newest) {
+			newest = value;
+			ids = new Set([event.id]);
+		} else if (value === newest) {
+			ids.add(event.id);
+		}
+	}
+	if (!plan.mayAdvance || newest === null || coveredSince === null) {
+		return null;
+	}
+	return {
+		covered_since: coveredSince,
+		newest_created_at: newest,
+		newest_ids: [...ids].sort(),
+		...(read.refused ? { refused: true as const } : {}),
+		resume: read.resume,
 	};
 }
 
