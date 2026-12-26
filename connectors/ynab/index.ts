@@ -55,6 +55,11 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { ynabPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
@@ -1270,6 +1275,8 @@ export interface BudgetCtx {
 	budgetOrdinal?: number;
 	emit: EmitFn;
 	transactionDetails?: { remaining: number; budgetsLeft: number };
+	/** Absent: read every month in this sync, and fail on the first that fails. */
+	monthWalk?: MonthWalk | undefined;
 	isRecordSelected?: CollectContext["isRecordSelected"];
 	itemNotRead?: CollectContext["itemNotRead"];
 	newState: Record<string, unknown>;
@@ -2070,12 +2077,26 @@ function validTransactionId(id: unknown): id is string {
 	);
 }
 
+/** The token or its rights are the problem, so every request would fail. */
+function isYnabAccessError(error: unknown): boolean {
+	return (
+		(error instanceof YnabHttpError && [401, 403].includes(error.status)) ||
+		(error instanceof Error && error.message === "ynab_auth_failed")
+	);
+}
+
+function isYnabRateLimit(error: unknown): boolean {
+	return (
+		(error instanceof YnabHttpError && error.status === 429) ||
+		(error instanceof Error && error.message === "ynab_rate_limited")
+	);
+}
+
 function stopTransactionDetails(error: unknown): boolean {
 	return (
 		isYnabRetryableError(error) ||
-		(error instanceof YnabHttpError &&
-			[401, 403, 429].includes(error.status)) ||
-		(error instanceof Error && error.message === "ynab_auth_failed")
+		isYnabRateLimit(error) ||
+		isYnabAccessError(error)
 	);
 }
 
@@ -2723,12 +2744,36 @@ async function fetchMonthsIfNeeded(
 	};
 }
 
-interface MonthStreamFacts {
-	monthCategories?: CoverageFact;
-	months?: CoverageFact;
+/**
+ * How many months one sync asks for, about 20 minutes at YNAB's pace. The app
+ * keeps a place only when the sync ends by itself, so a longer walk ends here
+ * and the next sync goes on.
+ */
+export const MONTHS_PER_SYNC = 60;
+/** After so many failed months in a row YNAB is down, and not one month bad. */
+const MONTHS_FAILED_IN_A_ROW = 3;
+
+/** The walk through the months of one sync, shared by all its budgets. */
+interface MonthWalk {
+	/** The first failure that did not end the sync. */
+	error?: unknown;
+	failedInARow: number;
+	/** Months that YNAB did not give. The place names them. */
+	missed: number;
+	/** Months that arrived. */
+	read: number;
+	remaining: number;
+	stopped?: "limit" | "pause";
 }
 
-async function collectMonthStreams(ctx: BudgetCtx): Promise<MonthStreamFacts> {
+/**
+ * Reads the list of months and returns the walk through their categories. The
+ * walk comes after everything else of the sync, so nothing else waits for it.
+ */
+async function collectMonthStreams(ctx: BudgetCtx): Promise<{
+	months?: CoverageFact;
+	readCategories?: () => Promise<CoverageFact>;
+}> {
 	const monthsStream = ctx.requested.get("months");
 	const monthCategoriesStream = ctx.requested.get("month_categories");
 	const monthFetch = await fetchMonthsIfNeeded(
@@ -2747,7 +2792,7 @@ async function collectMonthStreams(ctx: BudgetCtx): Promise<MonthStreamFacts> {
 		serverKnowledge,
 	} = monthFetch;
 
-	const facts: MonthStreamFacts = {};
+	const facts: Awaited<ReturnType<typeof collectMonthStreams>> = {};
 	if (monthsStream) {
 		facts.months = coverageForRecords(
 			"months",
@@ -2758,16 +2803,17 @@ async function collectMonthStreams(ctx: BudgetCtx): Promise<MonthStreamFacts> {
 		);
 	}
 	if (monthCategoriesStream) {
-		facts.monthCategories = await collectMonthCategories(
-			ctx,
-			detailMonths,
-			monthCategoriesStream,
-			fetchMonthDetail,
-			enumeratedFresh,
-			fullScanForDetails,
-			serverKnowledge,
-			changedFrom,
-		);
+		facts.readCategories = () =>
+			collectMonthCategories(
+				ctx,
+				detailMonths,
+				monthCategoriesStream,
+				fetchMonthDetail,
+				enumeratedFresh,
+				fullScanForDetails,
+				serverKnowledge,
+				changedFrom,
+			);
 	}
 	return facts;
 }
@@ -2820,9 +2866,12 @@ export async function collectMonthCategories(
 		emit,
 		trackAndEmit,
 		progress,
+		monthWalk,
 	} = ctx;
 	type MonthCategoriesCursor = ScopedKnowledge & {
 		last_fetched_month?: string;
+		/** Older months that YNAB did not give. The next sync asks again. */
+		missed_months?: string[];
 	};
 	const priorCutoff = state.month_categories as
 		| Record<string, MonthCategoriesCursor>
@@ -2843,6 +2892,9 @@ export async function collectMonthCategories(
 					`${nowIso().slice(0, 7)}-01`,
 					...(changedFrom === undefined ? [] : [changedFrom]),
 				].sort()[0];
+	const walksAll = fullScanForDetails || readFrom === undefined;
+	const missedBefore = new Set(walksAll ? [] : prior?.missed_months);
+	const isForward = (m: YnabMonth): boolean => walksAll || m.month >= readFrom;
 	const scopeSince = monthCategoriesStream.time_range?.since
 		? utcDateForTimestamp(monthCategoriesStream.time_range.since)
 		: undefined;
@@ -2854,10 +2906,14 @@ export async function collectMonthCategories(
 		if (!withinTimeRange(m.month, monthCategoriesStream.time_range)) {
 			return false;
 		}
-		return fullScanForDetails || readFrom === undefined || m.month >= readFrom;
+		return isForward(m) || missedBefore.has(m.month);
 	});
 	// Oldest → newest so the cursor advances monotonically on partial failure.
+	// Months missed earlier come last: they may fail again.
 	activeMonths.sort((a, b) => {
+		if (isForward(a) !== isForward(b)) {
+			return isForward(a) ? -1 : 1;
+		}
 		if (a.month < b.month) {
 			return -1;
 		}
@@ -2870,11 +2926,25 @@ export async function collectMonthCategories(
 	let highestMonth: string | null = fullScanForDetails
 		? scopeSince || null
 		: lastFetchedMonth || scopeSince || null;
+	const forwardMonths = activeMonths.filter(isForward);
 	const records: RecordData[] = [];
+	const missed: string[] = [];
+	let asked = 0;
+	// Without a place to save, a walk that ends early would never get further.
+	let admitted = true;
 	for (let i = 0; i < activeMonths.length; i += 1) {
 		const m = activeMonths[i];
 		if (!m) {
 			continue;
+		}
+		if (monthWalk && admitted) {
+			if (monthWalk.remaining === 0) {
+				monthWalk.stopped ??= "limit";
+			}
+			if (monthWalk.stopped) {
+				break;
+			}
+			monthWalk.remaining -= 1;
 		}
 		await progress("Fetching YNAB month categories window", {
 			stream: "month_categories",
@@ -2887,15 +2957,36 @@ export async function collectMonthCategories(
 				(fullScanForDetails ? scopeSince : lastFetchedMonth) || scopeSince,
 			),
 		});
-		const monthDetail = await fetchMonth(budgetId, m.month, token, request);
-		const monthObject = requireYnabObject(monthDetail, "data.month");
-		const monthCategories = requireYnabArray<YnabCategory>(
-			monthObject.categories,
-			"data.month.categories",
-		);
+		let monthCategories: YnabCategory[] = [];
+		try {
+			const monthDetail = await fetchMonth(budgetId, m.month, token, request);
+			monthCategories = requireYnabArray<YnabCategory>(
+				requireYnabObject(monthDetail, "data.month").categories,
+				"data.month.categories",
+			);
+			if (monthWalk) {
+				monthWalk.failedInARow = 0;
+				monthWalk.read += 1;
+			}
+		} catch (error) {
+			if (!(monthWalk && admitted) || isYnabAccessError(error)) throw error;
+			monthWalk.error ??= error;
+			if (isYnabRateLimit(error)) {
+				monthWalk.stopped = "pause";
+				break;
+			}
+			missed.push(m.month);
+			monthWalk.missed += 1;
+			monthWalk.failedInARow += 1;
+			if (monthWalk.failedInARow === MONTHS_FAILED_IN_A_ROW) {
+				monthWalk.stopped = "pause";
+			}
+		}
+		asked = i + 1;
 		for (const c of monthCategories) {
 			const record = monthCategoryRecord(c, m.month, budgetId, currencyIsoCode);
 			records.push(record);
+			admitted &&= checkpointAdmitsRecord(ctx, "month_categories", record);
 			await trackAndEmit("month_categories", record);
 		}
 		if (!highestMonth || m.month > highestMonth) {
@@ -2906,17 +2997,15 @@ export async function collectMonthCategories(
 		stream: "month_categories",
 		phase: "page",
 		offset_ordinal: budgetOrdinal,
-		item_count: activeMonths.length,
-		total_seen: activeMonths.length,
+		item_count: asked,
+		total_seen: asked,
 		cursor_present: Boolean(highestMonth),
 		count: activeMonths.length,
 		total: activeMonths.length,
 	});
-	if (
-		!records.every((record) =>
-			checkpointAdmitsRecord(ctx, "month_categories", record),
-		)
-	) {
+	// The place that would name the missed months cannot be saved.
+	if (!admitted && missed.length > 0) throw monthWalk?.error;
+	if (!admitted || (asked === 0 && activeMonths.length > 0)) {
 		return coverageForRecords("month_categories", records, enumeratedFresh);
 	}
 	const mcNew =
@@ -2925,7 +3014,21 @@ export async function collectMonthCategories(
 			| undefined) ?? {};
 	// Rewind cutoff by one month so the most recently closed month gets
 	// one more pass next run (guards against late-arriving edits).
-	const cutoffToStore = highestMonth ? rewindOneMonth(highestMonth) : undefined;
+	// A walk that ended early stores the last month it asked for instead. Every
+	// month not read yet is later than that one, so the new `server_knowledge`
+	// hides none of them, also when YNAB named an older month as changed.
+	const cutoffToStore =
+		asked < forwardMonths.length
+			? forwardMonths[asked - 1]?.month
+			: highestMonth
+				? rewindOneMonth(highestMonth)
+				: undefined;
+	const stillMissed = [
+		...missed,
+		...activeMonths
+			.slice(Math.max(asked, forwardMonths.length))
+			.map((m) => m.month),
+	];
 	mcNew[budgetId] = {
 		scope_fingerprint: fingerprint,
 		...currencyAnnotation(currencyIsoCode, prior, records),
@@ -2935,6 +3038,7 @@ export async function collectMonthCategories(
 		...(cutoffToStore === undefined
 			? {}
 			: { last_fetched_month: cutoffToStore }),
+		...(stillMissed.length === 0 ? {} : { missed_months: stillMissed }),
 	};
 	newState.month_categories = mcNew;
 	await emit({
@@ -2945,14 +3049,73 @@ export async function collectMonthCategories(
 	return coverageForRecords("month_categories", records, enumeratedFresh);
 }
 
+/**
+ * What the sync says about the months it did not read, instead of the usual
+ * counts. False: there are none.
+ */
+async function reportUnreadMonths(
+	ctx: CollectContext,
+	walk: MonthWalk,
+	{ considered, covered }: { considered: number; covered: number },
+): Promise<boolean> {
+	const { missed, stopped } = walk;
+	if (!stopped && missed === 0) return false;
+	const missedWords =
+		missed === 0
+			? []
+			: [
+					missed === 1
+						? "YNAB did not give 1 month of your category history, and the next sync asks for it again."
+						: `YNAB did not give ${missed} months of your category history, and the next sync asks for them again.`,
+				];
+	const message = [
+		...(stopped === "limit"
+			? [
+					"Your monthly category history is too long for one sync, so the next syncs read the rest.",
+				]
+			: stopped === "pause"
+				? [
+						"YNAB asked for a pause or did not answer, so the next sync reads the rest of your monthly category history.",
+					]
+				: []),
+		...missedWords,
+	].join(" ");
+	if (stopped && !ctx.dropsPlaceBesideNotice) {
+		await ctx.emit(
+			moreToCome({
+				stream: "month_categories",
+				reason: "ynab_month_history_deferred",
+				message,
+				boundary: "month_categories",
+				positionSaved: true,
+				read: covered,
+			}),
+		);
+		return true;
+	}
+	for (const part of notedMissing({
+		ctx,
+		// Always short: at least one month is missing.
+		considered: considered + Math.max(missed, 1),
+		covered,
+		message,
+		reason: "ynab_months_unread_deferred",
+		stream: "month_categories",
+		notedInState: true,
+	})) {
+		await ctx.emit(part);
+	}
+	return true;
+}
+
 interface CollectForBudgetFacts {
 	accounts?: AccountsBudgetFact;
 	categories?: CoverageFact;
 	categoryGroups?: CoverageFact;
-	monthCategories?: CoverageFact;
 	months?: CoverageFact;
 	payeeLocations?: PayeeLocationsBudgetFact;
 	payees?: CoverageFact;
+	readMonthCategories?: () => Promise<CoverageFact>;
 	scheduledTransactions?: ScheduledTransactionsBudgetFact;
 	transactions?: CoverageFact;
 }
@@ -3009,16 +3172,18 @@ async function collectForBudget(
 		scheduledTransactions = await collectScheduledTransactions(ctx);
 	}
 
-	const { months, monthCategories } = await collectMonthStreams(ctx);
+	const { months, readCategories } = await collectMonthStreams(ctx);
 
 	return {
 		...(accounts === undefined ? {} : { accounts }),
 		...(categories === undefined ? {} : { categories }),
 		...(categoryGroups === undefined ? {} : { categoryGroups }),
-		...(monthCategories === undefined ? {} : { monthCategories }),
 		...(months === undefined ? {} : { months }),
 		...(payeeLocations === undefined ? {} : { payeeLocations }),
 		...(payees === undefined ? {} : { payees }),
+		...(readCategories === undefined
+			? {}
+			: { readMonthCategories: readCategories }),
 		...(scheduledTransactions === undefined ? {} : { scheduledTransactions }),
 		...(transactions === undefined ? {} : { transactions }),
 	};
@@ -3179,9 +3344,6 @@ function appendBudgetFacts(
 	if (facts.categoryGroups) {
 		collection.categoryGroups.push(facts.categoryGroups);
 	}
-	if (facts.monthCategories) {
-		collection.monthCategories.push(facts.monthCategories);
-	}
 	if (facts.months) {
 		collection.months.push(facts.months);
 	}
@@ -3301,9 +3463,13 @@ async function emitYnabCoverage(
  * parallel orchestration.
  */
 export async function ynabCollect(
-	{
+	ctx: CollectContext,
+	request: YnabRequest = ynab,
+): Promise<void> {
+	const {
 		state,
 		collectionMode,
+		replacesLists,
 		requested,
 		credentials,
 		emit,
@@ -3313,9 +3479,7 @@ export async function ynabCollect(
 		detailGaps,
 		progress,
 		reportStreamFailure,
-	}: CollectContext,
-	request: YnabRequest = ynab,
-): Promise<void> {
+	} = ctx;
 	const token = credentials.YNAB_PERSONAL_ACCESS_TOKEN;
 	if (!token) {
 		throw new Error("ynab_auth_failed");
@@ -3412,6 +3576,11 @@ export async function ynabCollect(
 		scheduledTransactions: [],
 		transactions: [],
 	};
+	// An app that replaces its lists must get every month in one sync.
+	const monthWalk: MonthWalk | undefined = replacesLists
+		? undefined
+		: { failedInARow: 0, missed: 0, read: 0, remaining: MONTHS_PER_SYNC };
+	const monthCategoryReads: (() => Promise<CoverageFact>)[] = [];
 	for (
 		let budgetOrdinal = 0;
 		budgetOrdinal < budgetIds.length;
@@ -3433,6 +3602,7 @@ export async function ynabCollect(
 				state,
 				newState,
 				transactionDetails,
+				monthWalk,
 				isRecordSelected,
 				itemNotRead,
 				requested,
@@ -3446,6 +3616,20 @@ export async function ynabCollect(
 		transactionDetails.budgetsLeft -= 1;
 		appendBudgetFacts(coverageFacts, facts);
 		if (facts.transactions) transactionSuccesses.add(budgetId);
+		if (facts.readMonthCategories)
+			monthCategoryReads.push(facts.readMonthCategories);
+	}
+	for (const read of monthCategoryReads) {
+		coverageFacts.monthCategories.push(await read());
+	}
+	// Nothing new to go on from: the next sync would do the same again.
+	if (
+		monthWalk?.error !== undefined &&
+		(monthWalk.read === 0 ||
+			(monthWalk.stopped === "pause" &&
+				!placeMoved(state.month_categories, newState.month_categories)))
+	) {
+		throw monthWalk.error;
 	}
 	if (transactionFailures.length > 0 && transactionSuccesses.size === 0) {
 		incomplete.add("transactions");
@@ -3500,6 +3684,14 @@ export async function ynabCollect(
 	await finishAccountDependentStream("accounts");
 	await finishAccountDependentStream("account_stats");
 	await finishAccountDependentStream("transactions");
+	const monthCounts = aggregateCoverageFacts(coverageFacts.monthCategories);
+	if (
+		monthWalk &&
+		monthCounts &&
+		(await reportUnreadMonths(ctx, monthWalk, monthCounts))
+	) {
+		incomplete.add("month_categories");
+	}
 	await emitYnabCoverage(
 		emit,
 		new Map([...requested].filter(([stream]) => !incomplete.has(stream))),
