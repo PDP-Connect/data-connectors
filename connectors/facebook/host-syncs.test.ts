@@ -1040,6 +1040,53 @@ for (const host of PLACE_HOSTS) {
 			}
 	});
 
+	for (const stream of ["posts", "comments", "reactions"] as const)
+		for (const honorsDates of [true, false])
+			test(`${stream} moving end date drains the same older list, dates=${honorsDates}, ${host.name}`, async () => {
+				const facebook = new FakeFacebook();
+				facebook.fill(stream, stream === "posts" ? 120 : 500);
+				facebook.honorsDates = honorsDates;
+				const memory = new HostMemory(host);
+				const sent = new Set<string>();
+				const oldBoundary = facebook.at(stream, 19);
+				let until = oldBoundary.time * 1000;
+				let more = true;
+				for (let part = 0; more; part += 1) {
+					assert.ok(part < 15, "moving end never drains");
+					facebook.now += DAY;
+					if (part > 0) {
+						if (part !== 2 || !honorsDates) until += DAY;
+						facebook.add(stream, part);
+					}
+					const run = await memory.sync(
+						facebook,
+						{
+							name: stream,
+							time_range: { until: new Date(until).toISOString() },
+						},
+						{ maxPages: 12 },
+					);
+					assert.equal(run.done.status, "succeeded");
+					const ids = idsSent(run);
+					assert.equal(new Set(ids).size, ids.length);
+					for (const id of ids) sent.add(id);
+					if (part === 0) {
+						assert.ok(!sent.has(oldBoundary.id));
+						assert.ok(goesOn(run));
+					} else assert.ok(sent.has(oldBoundary.id));
+					more = goesOn(run);
+				}
+				assert.deepEqual(
+					[...sent].sort(),
+					facebook.items[stream]
+						.filter((item) => item.time * 1000 < until)
+						.map((item) => item.id)
+						.sort(),
+				);
+				assert.equal(facebook.strayCursors, 0);
+				assert.deepEqual(memory.positions[stream], {});
+			});
+
 	test(`a limited sync with other dates does not use the cursor of a dated query, ${host.name}`, async () => {
 		const facebook = new FakeFacebook();
 		facebook.fill("posts", 120);
