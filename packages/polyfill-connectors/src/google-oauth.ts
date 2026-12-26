@@ -24,6 +24,8 @@
  * Google app registration, connector-specific scopes and refresh tokens).
  */
 
+import { createConnectorFailure } from "./connector-runtime.ts";
+
 const DEFAULT_TOKEN_URL = "https://oauth2.googleapis.com/token";
 
 export type GoogleOAuthFetch = (
@@ -137,21 +139,70 @@ export async function refreshGoogleAccessToken(
 	return { accessToken, expiresAt: now() + expiresInSeconds * 1000 };
 }
 
+const LEADING_OAUTH_ERROR_RE = /^\s*\{\s*"error"\s*:\s*"([a-z_]+)"(?=\s*[,}])/;
+
 /**
- * True when a Google API response's error body indicates the grant itself is
- * dead (revoked consent, expired/invalid refresh token) rather than a
- * transient failure. Both Calendar and Contacts connectors use this to
- * distinguish "ask the owner to reconnect" from "retry next run" — matching
- * the reconciliation report's requirement to detect expired-token full-resync
- * conditions explicitly rather than treating every 401 as retryable.
+ * The OAuth `error` code in a token-endpoint answer, when it carries one. Only
+ * the first 500 characters of the answer are kept, so a long
+ * `error_description` can cut the JSON short; the code comes first in Google's
+ * answers, so a cut answer is read for its `error` field directly.
  */
-export function isGoogleOAuthGrantInvalid(error: unknown): boolean {
-	if (error instanceof GoogleOAuthError) {
-		// invalid_grant (400) is Google's documented response for a revoked or
-		// expired refresh token. 401 from the token endpoint indicates bad client
-		// credentials, which is a deployment-config problem, not owner-fixable —
-		// still surfaced as non-retryable so it does not loop forever.
-		return error.status === 400 || error.status === 401;
+function oauthErrorCode(error: GoogleOAuthError): string | null {
+	try {
+		const parsed: unknown = JSON.parse(error.bodySnippet);
+		const code =
+			typeof parsed === "object" && parsed !== null
+				? (parsed as { error?: unknown }).error
+				: undefined;
+		return typeof code === "string" ? code : null;
+	} catch {
+		// The clipped prefix must begin with the object's own error property.
+		return LEADING_OAUTH_ERROR_RE.exec(error.bodySnippet)?.[1] ?? null;
 	}
-	return false;
+}
+
+/**
+ * What a failed access-token refresh means, as an error whose code starts with
+ * the connector's name. Only an `invalid_grant` answer says the owner's grant
+ * is dead, so only it (`_auth_failed`) asks them to sign in again. A rejected
+ * app registration (`_oauth_client_rejected`) stops the run without blaming the
+ * owner's sign-in; a 5xx, a rate limit or a transport failure
+ * (`_token_unavailable`) is worth trying again next run.
+ */
+export function googleTokenRefreshFailure(
+	connector: string,
+	error: unknown,
+): unknown {
+	if (error instanceof GoogleOAuthError) {
+		if (
+			(error.status === 400 || error.status === 401) &&
+			oauthErrorCode(error) === "invalid_grant"
+		) {
+			return new Error(`${connector}_auth_failed`, { cause: error });
+		}
+		if (error.status >= 500 || error.status === 429) {
+			return createConnectorFailure(
+				`${connector}_token_unavailable`,
+				error.message,
+				{ cause: error, retryable: true },
+			);
+		}
+		if (error.status >= 400) {
+			return createConnectorFailure(
+				`${connector}_oauth_client_rejected`,
+				error.message,
+				{ cause: error, retryable: false },
+			);
+		}
+		return error;
+	}
+	// fetch rejects with a TypeError when the request never got an answer.
+	if (error instanceof TypeError) {
+		return createConnectorFailure(
+			`${connector}_token_unavailable`,
+			"google_oauth_token_request_failed",
+			{ cause: error, retryable: true },
+		);
+	}
+	return error;
 }

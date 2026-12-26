@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
 	GoogleOAuthError,
-	isGoogleOAuthGrantInvalid,
+	googleTokenRefreshFailure,
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "./google-oauth.ts";
@@ -295,46 +295,22 @@ test("refreshGoogleAccessToken throws GoogleOAuthError with status 400 on invali
 	);
 });
 
-// ─── isGoogleOAuthGrantInvalid: classification ──────────────────────────
+// ─── googleTokenRefreshFailure: what a failed renewal means ──────────────
 
-test("isGoogleOAuthGrantInvalid returns true for a 400 GoogleOAuthError (invalid_grant)", () => {
-	assert.equal(
-		isGoogleOAuthGrantInvalid(new GoogleOAuthError(400, "invalid_grant")),
-		true,
-	);
-});
-
-test("isGoogleOAuthGrantInvalid returns true for a 401 GoogleOAuthError (bad client credentials)", () => {
-	assert.equal(
-		isGoogleOAuthGrantInvalid(new GoogleOAuthError(401, "invalid_client")),
-		true,
-	);
-});
-
-test("isGoogleOAuthGrantInvalid returns false for a non-invalid-grant 4xx (e.g. 403)", () => {
-	assert.equal(
-		isGoogleOAuthGrantInvalid(new GoogleOAuthError(403, "forbidden")),
-		false,
-	);
-});
-
-test("isGoogleOAuthGrantInvalid returns false for a transient 5xx GoogleOAuthError", () => {
-	assert.equal(
-		isGoogleOAuthGrantInvalid(new GoogleOAuthError(503, "backend_error")),
-		false,
-	);
-});
-
-test("isGoogleOAuthGrantInvalid returns false for a 429 GoogleOAuthError", () => {
-	assert.equal(
-		isGoogleOAuthGrantInvalid(new GoogleOAuthError(429, "rate_limited")),
-		false,
-	);
-});
-
-test("isGoogleOAuthGrantInvalid returns false for a non-GoogleOAuthError value", () => {
-	assert.equal(isGoogleOAuthGrantInvalid(new Error("some other error")), false);
-	assert.equal(isGoogleOAuthGrantInvalid("not an error"), false);
-	assert.equal(isGoogleOAuthGrantInvalid(null), false);
-	assert.equal(isGoogleOAuthGrantInvalid(undefined), false);
-});
+const CUT_SHORT = `{"error": "invalid_grant", "error_description": "${"x".repeat(40)}`;
+for (const [why, failure, expected] of [
+	["an expired or revoked sign-in", new GoogleOAuthError(400, '{"error":"invalid_grant"}'), /^demo_auth_failed$/],
+	["the same in an answer that was cut short", new GoogleOAuthError(400, CUT_SHORT), /^demo_auth_failed$/],
+	["a rejected app registration", new GoogleOAuthError(401, '{"error":"invalid_client"}'), /demo_oauth_client_rejected/],
+	["another bad request", new GoogleOAuthError(400, '{"error":"invalid_request"}'), /demo_oauth_client_rejected/],
+	["a fault at Google", new GoogleOAuthError(503, "backend_error"), /demo_token_unavailable/],
+	["too many requests", new GoogleOAuthError(429, "rate_limited"), /demo_token_unavailable/],
+	["no answer at all", new TypeError("fetch failed"), /demo_token_unavailable/],
+	["any other error", new Error("some other error"), /^some other error$/],
+] as const) {
+	test(`a failed renewal is told apart: ${why}`, () => {
+		const result = googleTokenRefreshFailure("demo", failure);
+		assert.ok(result instanceof Error);
+		assert.match(`${(result as { code?: string }).code ?? ""}${result.message}`, expected);
+	});
+}

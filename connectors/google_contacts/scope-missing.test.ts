@@ -7,6 +7,10 @@ import {
 	type CollectContext,
 	describeUnexpectedFailure,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	GoogleOAuthError,
+	googleTokenRefreshFailure,
+} from "../../packages/polyfill-connectors/src/google-oauth.ts";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { GooglePeopleClient } from "./api.ts";
 import { collectGoogleContacts, normalizeGoogleContactsTerminalError } from "./index.ts";
@@ -81,4 +85,26 @@ test("a revoked Google sign-in asks for a new sign-in", () => {
 	assert.match(stop.message, /sign in again/i);
 	assert.equal(stop.recovery_hint, "refresh_credentials");
 	assert.equal(stop.retryable, false);
+});
+
+test("a rejected app registration does not ask for a new sign-in, a fault at Google is tried again", () => {
+	const stopFor = (answer: GoogleOAuthError) => {
+		const failure = googleTokenRefreshFailure("google_contacts", answer) as {
+			code: string;
+			retryable: boolean;
+		};
+		return normalizeGoogleContactsTerminalError({
+			code: failure.code,
+			message: describeUnexpectedFailure(failure),
+			retryable: failure.retryable,
+		});
+	};
+	const rejected = stopFor(
+		new GoogleOAuthError(401, '{"error":"invalid_client"}'),
+	);
+	assert.match(rejected.message, /its setup needs fixing/);
+	assert.equal(rejected.retryable, false);
+	const unavailable = stopFor(new GoogleOAuthError(503, "backend_error"));
+	assert.match(unavailable.message, /will be tried again/);
+	assert.equal(unavailable.retryable, true);
 });
