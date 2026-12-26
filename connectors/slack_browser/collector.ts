@@ -62,12 +62,12 @@ import {
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
-import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import {
 	keepsPlaceOfStoppedRun,
 	NO_RUN_LIMIT,
-	startRunWallClockBudget,
-} from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+} from "../../packages/polyfill-connectors/src/place-of-stopped-run.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	buildChannel,
 	buildMessageFamily,

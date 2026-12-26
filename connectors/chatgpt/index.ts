@@ -62,6 +62,9 @@ import {
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { CaptureSession } from "../../packages/polyfill-connectors/src/fixture-capture.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	keepsPlaceOfStoppedRun,
+} from "../../packages/polyfill-connectors/src/place-of-stopped-run.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import {
 	type ProviderBudgetCircuitTransition,
@@ -71,10 +74,7 @@ import {
 } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import {
-	keepsPlaceOfStoppedRun,
-	startRunWallClockBudget,
-} from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	planRead,
 	type ReadSince,

@@ -5058,7 +5058,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.49",
+				"version": "0.3.50",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -16496,7 +16496,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -26881,7 +26881,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",

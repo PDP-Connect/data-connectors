@@ -79,6 +79,10 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	keepsPlaceOfStoppedRun,
+	NO_RUN_LIMIT,
+} from "../../packages/polyfill-connectors/src/place-of-stopped-run.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { groupmePacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
@@ -87,11 +91,7 @@ import {
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import {
-	keepsPlaceOfStoppedRun,
-	NO_RUN_LIMIT,
-	startRunWallClockBudget,
-} from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	planRead,
 	type ReadSince,
