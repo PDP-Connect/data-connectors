@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-calendar",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-	"version": "0.1.44",
+	"version": "0.1.45",
 	"display_name": "Google Calendar",
 	"brand": {
 		"icon": "icon.svg",
@@ -283,6 +283,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"calendars_deferred": "Some of your calendars could not be copied this time. What was copied of them before stays, and a later sync tries again.",
 		"event_deferred": "Some calendar events could not be saved yet. The next sync asks for them again.",
 		"shape_check_failed": "Google Calendar sent an event this connector could not read, so it was not saved.",
 		"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",

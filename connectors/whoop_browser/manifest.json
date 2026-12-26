@@ -7,7 +7,7 @@
 	},
 	"connector_key": "whoop-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-	"version": "0.1.20",
+	"version": "0.1.21",
 	"display_name": "WHOOP",
 	"brand": {
 		"icon": "icon.svg",

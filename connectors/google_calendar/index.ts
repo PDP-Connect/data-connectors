@@ -956,6 +956,28 @@ function unreadableSuccess(error: unknown): boolean {
 	);
 }
 
+/**
+ * An app that replaces its lists after a full refresh clears each list that no
+ * SKIP_RESULT names, and with it what it had of a calendar that was not read
+ * now. So a list that did not come whole is named there. Only there: beside a
+ * plain notice the other apps save no position for any calendar.
+ */
+async function keepStoredCalendars(
+	ctx: CollectContext,
+	stream: "calendars" | "events",
+	missing: number,
+): Promise<void> {
+	if (!ctx.replacesLists || missing === 0) return;
+	await ctx.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "calendars_deferred",
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+		message:
+			"Some of your Google calendars could not be copied this time. What was copied of them before stays, and a later sync tries again.",
+	});
+}
+
 async function skipUnreadable(
 	ctx: CollectContext,
 	stream: "calendars" | "events",
@@ -1070,6 +1092,7 @@ export async function collectGoogleCalendar(
 				{ stream: "calendars" },
 			);
 		}
+		await keepStoredCalendars(ctx, "calendars", refused);
 		await emitDetailCoverage(ctx, {
 			stream: "calendars",
 			stateStream: "calendars",
@@ -1275,6 +1298,7 @@ export async function collectGoogleCalendar(
 			{ stream: "events" },
 		);
 	}
+	await keepStoredCalendars(ctx, "events", calendars.length - readCalendars);
 	if (refusedCalendarIds.length > 0 && readCalendars === 0) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
