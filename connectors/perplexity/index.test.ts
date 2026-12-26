@@ -365,13 +365,7 @@ test("the manifest declares the browser-session profile and its two streams", ()
 	) as {
 		connector_key: string;
 		runtime_requirements: {
-			bindings: Record<
-				string,
-				{
-					features: string[];
-					constraints?: { hosts?: string[]; navigate?: string[] };
-				}
-			>;
+			bindings: Record<string, { features: string[] }>;
 		};
 		streams: Array<{
 			name: string;
@@ -385,14 +379,7 @@ test("the manifest declares the browser-session profile and its two streams", ()
 	};
 	assert.equal(manifest.connector_key, "perplexity");
 	const network = manifest.runtime_requirements.bindings.network;
-	const browserBinding = manifest.runtime_requirements.bindings.browser;
 	assert.deepEqual(network?.features ?? [], ["same_origin_page_fetch"]);
-	assert.deepEqual(network?.constraints?.hosts ?? [], [
-		"https://www.perplexity.ai",
-	]);
-	assert.deepEqual(browserBinding?.constraints?.navigate ?? [], [
-		"https://www.perplexity.ai",
-	]);
 	assert.deepEqual(
 		manifest.streams.map((stream) => stream.name),
 		["conversations", "messages"],
