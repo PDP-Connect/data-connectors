@@ -192,8 +192,10 @@ export async function runOnce(
 		: undefined;
 	const replacesLists =
 		fullRefresh && host.tellsMode && host.storedGapReasons.size === 0;
-	const dropsPlaceBesideNotice =
-		host.tellsMode && host.storedGapReasons.size === 0;
+	// The phone's runner says nothing about it.
+	const dropsPlaceBesideNotice = host.tellsMode
+		? { dropsPlaceBesideNotice: host.storedGapReasons.size === 0 }
+		: {};
 	const withItemNotRead: object = itemNotRead
 		? {
 				itemNotRead: (item: never) =>
@@ -245,7 +247,7 @@ export async function runOnce(
 		requested,
 		state,
 		replacesLists,
-		dropsPlaceBesideNotice,
+		...dropsPlaceBesideNotice,
 		...(collectionMode ? { collectionMode } : {}),
 		...withItemNotRead,
 	};

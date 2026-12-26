@@ -9,7 +9,7 @@
 	},
 	"connector_key": "slack-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-	"version": "0.1.30",
+	"version": "0.1.31",
 	"display_name": "Slack",
 	"brand": {
 		"icon": "icon.svg",
@@ -1174,6 +1174,8 @@
 	],
 	"reason_display_messages": {
 		"collection_interrupted": "Slack stopped answering partway through, so some conversations are missing. The next run continues from where this one stopped.",
+		"conversations_deferred": "This sync had no time left for some of your Slack conversations, and the next one goes on with them.",
+		"messages_deferred": "Some of your Slack messages are still to come, and their attachments and reactions come with them.",
 		"optional_stream_failed": "We couldn't read one part of your Slack data, so we skipped it. Everything else was collected normally.",
 		"sign_in_required": "Slack needs you to sign in again before this can continue.",
 		"slack_browser_session_missing": "This run ended before Slack had a signed-in session in the connector's browser. Sign in to Slack there, then run collection again.",

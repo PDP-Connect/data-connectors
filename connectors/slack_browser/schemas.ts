@@ -440,10 +440,33 @@ export const messagesCursorSchema = z.object({
 	channel_last_ts: z.record(z.string(), z.string()),
 	floor_ts: z.number(),
 	format: z.literal(1),
-	/** When the run that wrote this cursor started, in Unix seconds: thread replies before it were looked for. */
-	replies_checked_ts: z.number().optional(),
 	/**
-	 * Conversations whose history a run stopped reading at its page cap, by
+	 * When the run that wrote this cursor started, in Unix seconds: thread
+	 * replies before it were looked for. A run that goes on with `unfinished`
+	 * keeps the start of the first part.
+	 */
+	replies_checked_ts: z.number().optional(),
+	/** A full refresh ran out of time: the next run goes on with it. */
+	full_read: z.literal(true).optional(),
+	/**
+	 * Conversations a run had no time for, wholly or in part, by
+	 * `<team>/<conversation>`: `missed` is how many runs in a row did not open
+	 * it, `replies_since` the oldest reply time (Unix seconds) it owes a look
+	 * for. The next run reads only these, those that waited longest first.
+	 */
+	unfinished: z
+		.record(
+			z.string(),
+			z.object({
+				missed: z.number(),
+				replies_since: z.number(),
+				/** Threads search named that this pass has read to their end. */
+				threads_read: z.array(z.string()).optional(),
+			}),
+		)
+		.optional(),
+	/**
+	 * Conversations whose history a run stopped reading (page cap or time), by
 	 * `<team>/<conversation>`: `latest` is the oldest message reached (the next
 	 * run resumes below it), `oldest` the floor of that walk, `top` the newest
 	 * message read. The new-message watermark (channel_last_ts) does not move

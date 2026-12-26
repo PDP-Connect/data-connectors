@@ -13,7 +13,9 @@ import {
 	makeEmitRecord,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { ServerMessages } from "../_conformance/host-model/server-messages.ts";
 import {
 	NO_DETAIL_WAITS,
 	readConversationDetail,
@@ -24,6 +26,7 @@ import {
 } from "./__fixtures__/server-saves.ts";
 import {
 	ChatGptRecoverableRetryExhaustedError,
+	openChatGptRunBudget,
 	runConversationsAndMessagesStreams,
 	stateForFullRefresh,
 } from "./index.ts";
@@ -56,6 +59,7 @@ interface Account {
 	busySearchFrom?: number;
 	/** Chats a list shows without a date. */
 	undatedIn?: { main?: readonly string[]; search?: readonly string[] };
+	mainOnly?: readonly string[];
 }
 
 const busy = (): Error =>
@@ -69,9 +73,13 @@ function accountApi(account: Account, reads: string[]): ChatGptApi {
 		const at = Number(new URLSearchParams(path.split("?")[1]).get(key));
 		const undated =
 			account.undatedIn?.[key === "cursor" ? "search" : "main"] ?? [];
+		const list = key === "cursor"
+			? account.list.filter((c) => !account.mainOnly?.includes(c.id))
+			: account.list;
 		return {
 			at,
-			items: account.list
+			length: list.length,
+			items: list
 				.slice(at, at + size)
 				.map((c) => (undated.includes(c.id) ? { ...c, update_time: null } : c)),
 		};
@@ -80,14 +88,14 @@ function accountApi(account: Account, reads: string[]): ChatGptApi {
 		auth: () => Promise.reject(new Error("not used")),
 		fetch: (path) => {
 			if (path.startsWith("/conversations/search?")) {
-				const { at, items } = page(path, "cursor", 30);
+				const { at, items, length } = page(path, "cursor", 30);
 				if (
 					account.busySearchFrom !== undefined &&
 					at >= account.busySearchFrom
 				) {
 					return Promise.reject(busy());
 				}
-				const more = at + 30 < account.list.length;
+				const more = at + 30 < length;
 				return Promise.resolve({
 					status: 200,
 					json: {
@@ -488,4 +496,252 @@ test("Vana's apps keep no place of the messages while a chat is not read", async
 		"the chat comes with the next sync",
 	);
 	assert.ok(second.state.messages);
+});
+
+/**
+ * An account where every chat takes a minute on a fake clock, on a host that
+ * keeps DETAIL_GAPs and hands them out in pages, as DataConnect's server does.
+ */
+function slowAccount(
+	count: number,
+	host: { dropsPlaceBesideNotice?: boolean } = { dropsPlaceBesideNotice: false },
+	failureStatus?: number,
+	options: { tailGapBound?: number; mainOnly?: readonly string[]; undated?: readonly string[]; detail?: (id: string) => ChatGptFetchResult } = {},
+) {
+	const clock = { now: 0 };
+	const list = chats(count).map((c) => options.undated?.includes(c.id) ? {...c, create_time:null, update_time:null} : c);
+	const gaps = new Map<string, CollectContext["detailGaps"][number]>();
+	const page = () => Promise.resolve([...gaps.values()].slice(0, 25));
+	const part = async (
+		state: CollectContext["state"],
+		streams: readonly ("conversations" | "messages")[],
+		recoveryOnly = false,
+	) => {
+		const reads: string[] = [];
+		const harness = makeRecordingEmit(validateRecord);
+		await runConversationsAndMessagesStreams(
+			{
+				api: accountApi(
+					{
+						list,
+						...(options.mainOnly ? {mainOnly: options.mainOnly} : {}),
+						detail: (id) => {
+							clock.now += 60_000;
+							if (options.detail) return options.detail(id);
+							if (failureStatus !== undefined && id === "chat-0") return {status: failureStatus, json: null};
+							return readConversationDetail(`/conversation/${id}`);
+						},
+					},
+					reads,
+				),
+				detailGaps: await page(),
+				emit: (message) => {
+					if (message.type === "DETAIL_GAP") {
+						const key = String(message.record_key);
+						gaps.set(key, {
+							gap_id: `gap-${key}`,
+							detail_locator: message.detail_locator,
+							record_key: key,
+							status: "pending",
+							stream: message.stream,
+						});
+					} else if (message.type === "DETAIL_GAP_RECOVERED") {
+						gaps.delete(String(message.record_key));
+					}
+					return harness.emit(message);
+				},
+				emitRecord: harness.emitRecord,
+				progress: () => Promise.resolve(),
+				recoveryOnly,
+				requestDetailGapPage: page,
+				requested: new Map(streams.map((name) => [name, { name }])),
+				runBudget: openChatGptRunBudget(
+					host,
+					{},
+					startRunWallClockBudget(() => clock.now, clock.now),
+				),
+				sleep: () => Promise.resolve(),
+			},
+			state,
+			{ detailPacing: { ...NO_DETAIL_WAITS, batchMaxParallelism: 0, ...(options.tailGapBound !== undefined ? {tailGapBound: options.tailGapBound} : {}) } },
+		);
+		const messages = harness.protocolMessages;
+		const server = new ServerMessages(streams.map((name) => ({ name })), streams);
+		for (const message of messages) if (message.type === "DETAIL_COVERAGE") server.check(message);
+		return {
+			reads,
+			more: messages.filter((m) => m.type === "SKIP_RESULT" && m.continuation),
+			plainSkips: messages.filter(
+				(m) => m.type === "SKIP_RESULT" && !m.continuation,
+			),
+			coverage: messages.filter((m) => m.type === "DETAIL_COVERAGE"),
+			state: savedByServer(state, messages, [...gaps.keys()]),
+		};
+	};
+	return { gaps, list, part };
+}
+
+for (const detailRuns of [false, true]) {
+	test(`an hour of chats is read in parts of 18 minutes, each chat once${detailRuns ? ", also when every second run only fetches what is noted" : ""}`, async () => {
+		const account = slowAccount(60);
+		const streams = ["conversations", "messages"] as const;
+		let run = await account.part({}, streams);
+		const reads = [...run.reads];
+		assert.ok(reads.length >= 18 && reads.length < 25, `${reads.length} chats`);
+		for (let i = 0; run.more.length > 0; i += 1) {
+			assert.ok(i < 10, "the syncs never finish");
+			if (detailRuns) {
+				const only = await account.part(run.state, streams, true);
+				reads.push(...only.reads);
+				run = { ...run, state: only.state };
+			}
+			run = await account.part(run.state, streams);
+			reads.push(...run.reads);
+			assert.deepEqual(run.plainSkips, []);
+		}
+		assert.deepEqual([...reads].sort(), account.list.map((c) => c.id).sort());
+		assert.equal(account.gaps.size, 0);
+	});
+}
+
+test("without messages, an hour of chats is also read in parts, each chat once", async () => {
+	const account = slowAccount(60);
+	let run = await account.part({}, ["conversations"]);
+	const reads = [...run.reads];
+	for (let i = 0; run.more.length > 0; i += 1) {
+		assert.ok(i < 10, "the syncs never finish");
+		run = await account.part(run.state, ["conversations"]);
+		reads.push(...run.reads);
+	}
+	assert.deepEqual([...reads].sort(), account.list.map((c) => c.id).sort());
+});
+
+for (const streams of [["conversations", "messages"], ["conversations"]] as const) {
+	test(`a deferred chat notice agrees with the coverage (${streams.join(",")})`, async () => {
+		const account = slowAccount(60);
+		let run = await account.part({}, streams);
+		const reads = [...run.reads];
+		for (let n = 0; run.more.length > 0; n += 1) {
+			assert.ok(n < 10);
+			for (const notice of run.more) {
+				if (notice.type !== "SKIP_RESULT" || !notice.continuation) continue;
+				const coverage = run.coverage.find((m) => m.stream === notice.stream);
+				if (coverage === undefined) continue;
+				assert.equal(notice.continuation.considered, coverage.considered);
+				assert.equal(notice.continuation.covered, coverage.covered);
+			}
+			run = await account.part(run.state, streams);
+			reads.push(...run.reads);
+		}
+		assert.deepEqual([...reads].sort(), account.list.map((c) => c.id).sort());
+		assert.equal(account.gaps.size, 0);
+	});
+}
+
+test("a time cap ignores a configured tail gap bound even for main-only and undated chats", async () => {
+	const account = slowAccount(60, { dropsPlaceBesideNotice: false }, undefined, {
+		tailGapBound: 1, mainOnly: ["chat-58"], undated: ["chat-59"],
+	});
+	const streams = ["conversations", "messages"] as const;
+	let run = await account.part({}, streams);
+	const reads = [...run.reads];
+	for(let n=0; run.more.length>0; n++) {
+		assert.ok(n<10);
+		assert.ok(!account.gaps.has("__chatgpt_conversation_backlog__"));
+		run = await account.part(run.state, streams);
+		reads.push(...run.reads);
+	}
+	assert.deepEqual([...new Set(reads)].sort(), account.list.map(c=>c.id).sort());
+	assert.equal(account.gaps.size,0);
+});
+
+test("an owed-404 pass excludes only chats left for time from messages coverage", async () => {
+	const list = chats(31);
+	const initial = await sync({list, detail: id => id === "chat-30" ? readConversationDetail(`/conversation/${id}`) : {status:404,json:null}}, {});
+	assert.ok(initial.state.messages);
+	for (const realFailure of [false, true]) {
+		const account = slowAccount(31, { dropsPlaceBesideNotice:false }, undefined, {
+			detail: id => realFailure && id === "chat-0" ? {status:422,json:null} : readConversationDetail(`/conversation/${id}`),
+		});
+		const run = await account.part(initial.state, ["conversations","messages"]);
+		const report = run.coverage.find(m=>m.stream==="messages");
+		assert.ok(report && run.reads.length<30);
+		const left = [...account.gaps.keys()].filter(key=>!run.reads.includes(key));
+		assert.ok(left.length>0, "time cap leaves first-class gaps");
+		for (const key of left) {
+			assert.ok(!report.required_keys.map(String).includes(key), key);
+			assert.ok(!report.gap_keys?.map(String).includes(key), key);
+		}
+		if (realFailure) assert.ok(report.gap_keys?.includes("chat-0"));
+		else {
+			const notice=run.more.find(m=>m.type==="SKIP_RESULT" && m.stream==="messages");
+			assert.ok(notice?.type==="SKIP_RESULT" && notice.continuation);
+			assert.equal(notice.continuation.considered,report.considered);
+			assert.equal(notice.continuation.covered,report.covered);
+		}
+	}
+});
+
+test("a failed chat remains missing beside the wall clock deferral", async () => {
+	const account = slowAccount(60, { dropsPlaceBesideNotice: false }, 422);
+	const run = await account.part({}, ["conversations", "messages"]);
+	const coverage = run.coverage.find((m) => m.stream === "messages");
+	assert.ok(coverage && coverage.covered !== undefined && coverage.considered !== undefined);
+	assert.ok(coverage.considered > coverage.covered);
+	assert.ok(coverage.gap_keys?.includes("chat-0"));
+	assert.equal(coverage.considered, coverage.covered + 1);
+	assert.ok(run.state.messages);
+});
+
+test("without messages, a chat given up on after its last try is counted once", async () => {
+	const account = slowAccount(60, { dropsPlaceBesideNotice: false }, 422);
+	const streams = ["conversations"] as const;
+	let run = await account.part({}, streams);
+	const seen: string[] = [];
+	for (let n = 0; run.more.length > 0; n += 1) {
+		assert.ok(n < 10, "the syncs never finish");
+		const { considered = 0, covered = 0 } =
+			run.coverage.find((m) => m.stream === "conversations") ?? {};
+		const { detail_failures: failing = {} } = run.state.conversations as {
+			detail_failures?: Record<string, unknown>;
+		};
+		const asked = run.reads.includes("chat-0");
+		const waits = "chat-0" in failing;
+		assert.equal(considered - covered, asked && waits ? 1 : 0);
+		if (asked) seen.push(waits ? "waits" : "given up");
+		run = await account.part(run.state, streams);
+	}
+	assert.deepEqual(seen, ["waits", "waits", "given up"]);
+});
+
+test("a failed 500 detail still ends the run rather than pretending to have coverage", async () => {
+	const account = slowAccount(60, { dropsPlaceBesideNotice: false }, 500);
+	await assert.rejects(account.part({}, ["conversations", "messages"]), /failed with http 500/);
+});
+
+test("on the phone, which keeps no chats for later, one sync reads an hour of chats", async () => {
+	const account = slowAccount(60, {});
+	const run = await account.part({}, ["conversations", "messages"]);
+	assert.deepEqual([...run.reads].sort(), account.list.map((c) => c.id).sort());
+	assert.deepEqual([account.gaps.size, run.more], [0, []]);
+});
+
+test("a sync stops after 18 minutes only where the app says that it keeps the rest", () => {
+	const stops = (host: { dropsPlaceBesideNotice?: boolean }, value?: string) => {
+		const clock = { now: 0 };
+		const budget = openChatGptRunBudget(
+			host,
+			value === undefined
+				? {}
+				: { PDPP_CHATGPT_MAX_RUN_WALL_CLOCK_MS: value },
+			startRunWallClockBudget(() => clock.now, 0),
+		);
+		assert.equal(budget.shouldStop(), false);
+		clock.now = 18 * 60_000;
+		return budget.reason();
+	};
+	assert.equal(stops({ dropsPlaceBesideNotice: false }), "max_wall_clock");
+	assert.equal(stops({}), null, "the phone says nothing, and keeps nothing");
+	assert.equal(stops({ dropsPlaceBesideNotice: true }), null);
+	assert.equal(stops({ dropsPlaceBesideNotice: false }, "0"), null, "the setting still turns it off");
 });
