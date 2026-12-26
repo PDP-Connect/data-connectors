@@ -175,12 +175,10 @@ function isTypeScriptSource(fileName: string): boolean {
  * Every `.ts` source under the selector's source roots.
  *
  * Driven by source roots rather than by tsconfig's `include`/`exclude`, and
- * that difference is load-bearing: tsconfig deliberately excludes
- * `connectors/github/index.test.ts` (it imports the cross-repo reference
- * implementation, so it cannot be typechecked here). A tsconfig-driven walk
- * would drop that file, and editing `connectors/github/parsers.ts` would
- * silently stop selecting it. The selector must see every source file that
- * exists, including ones typecheck cannot process.
+ * that difference is load-bearing: tsconfig may exclude a test that cannot be
+ * typechecked here. A tsconfig-driven walk would drop it, and an edit to the
+ * code it tests would silently stop selecting it. The selector must see every
+ * source file that exists, including ones typecheck cannot process.
  */
 function listSourceFiles(packageRoot: string): string[] {
 	const found: string[] = [];

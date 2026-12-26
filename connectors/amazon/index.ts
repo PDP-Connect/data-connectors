@@ -55,6 +55,8 @@ import {
 	parseOrderDate,
 	parseOrderDetailDom,
 	parseOrdersListDom,
+	parseOrdersListEnd,
+	type OrdersListEnd,
 } from "./parsers.ts";
 import { listPageOrderShape, validateRecord } from "./schemas.ts";
 import {
@@ -308,6 +310,9 @@ interface EmptyListPageClassification {
  */
 export interface PriorOrdersEvidence {
 	hasPriorOrders: boolean;
+	/** The page before this one was the year's last, by Amazon's own count of
+	 *  orders or its switched-off "Next" (see `runYear`). */
+	listEndSeen?: boolean;
 }
 
 /** Owner-facing message for the one classification whose whole point is to be
@@ -410,7 +415,7 @@ const RETRYABLE_ERROR_RE = /timeout|ECONN|ETIMEDOUT|net::|5\d\d/i;
 const SIGNIN_URL_RE = /\/ap\/(signin|challenge|mfa)/;
 /** Stops part way through the order walk where the orders already read are kept. */
 export const AMAZON_MID_WALK_STOP_RE =
-	/^amazon_(empty_list_page_(source_auth_or_challenge|empty_first_page_without_terminal_signal|selector_drift)|list_page_navigation_failed|list_page_read_failed|list_page_readiness_timeout|walk_page_budget|walk_time_budget)$/;
+	/^amazon_(empty_list_page_(source_auth_or_challenge|empty_first_page_without_terminal_signal|empty_later_page_without_end_signal|selector_drift)|list_page_navigation_failed|list_page_read_failed|list_page_readiness_timeout|walk_page_budget|walk_time_budget)$/;
 /** Our own limits: nothing went wrong at Amazon. */
 const AMAZON_OWN_LIMIT_RE = /^amazon_walk_(page|time)_budget$/;
 /** Amazon's own challenge forms: the character image, CVF and puzzle pages. */
@@ -429,6 +434,15 @@ export const AMAZON_SESSION_READY_SELECTOR =
 export const AMAZON_NO_ORDERS_TEXT_PATTERN = String.raw`you have not placed any orders|no orders found|0\s+orders\s+placed\s+in|looks like you didn['’]t place an order in`;
 export const LIST_PAGE_READY_SELECTOR =
 	'.order-card, .js-order-card, .your-orders-content-container, #yourOrdersHeader, [data-component="orderCardList"], #orderTypeMenuContainer, #searchOrdersInput, #ordersContainer, #no-orders, [class*="no-orders" i]';
+
+/** One order on a list page. */
+const LIST_PAGE_ORDER_SELECTOR = "div.order-card, div.js-order-card";
+/** Why a list page without orders may only be half loaded. */
+const MAY_STILL_LOAD: ReadonlySet<string> = new Set([
+	"empty_first_page_without_terminal_signal",
+	"empty_later_page_without_end_signal",
+	"selector_drift",
+]);
 
 export type AmazonDetailGapReason =
 	| "retry_exhausted"
@@ -1715,7 +1729,7 @@ async function emitItemCountReconciliation(
 }
 
 /** What one list page holds. */
-export interface ListPageRead {
+export interface ListPageRead extends OrdersListEnd {
 	orders: ListPageOrder[];
 	/** Order cards on the page that gave no usable order. */
 	unreadableCards: number;
@@ -1756,7 +1770,7 @@ function extractAndShapeCheckOrders(
 			failed_fields: [...failedFields].join(","),
 		});
 	}
-	return { orders, unreadableCards };
+	return { ...parseOrdersListEnd(html), orders, unreadableCards };
 }
 
 /**
@@ -1765,6 +1779,9 @@ function extractAndShapeCheckOrders(
  * when the page clearly has order-like elements but our selectors matched
  * nothing. The page itself is only kept when fixture capture is on
  * (`capture`): it shows names, addresses and orders.
+ *
+ * Returns true at the end of a year and throws at any other stop. While `waited`
+ * is false, a page that may only be half loaded returns false and reports nothing.
  */
 async function reportEmptyPageDiagnostics(
 	page: Page,
@@ -1773,8 +1790,9 @@ async function reportEmptyPageDiagnostics(
 	startIndex: number,
 	emit: EmitFn,
 	priorOrdersEvidence: PriorOrdersEvidence,
-	store: AmazonStore = DEFAULT_AMAZON_STORE,
-): Promise<void> {
+	store: AmazonStore,
+	waited: boolean,
+): Promise<boolean> {
 	let diag: ListPageDiagnostics;
 	try {
 		diag = await page.evaluate(
@@ -1882,7 +1900,10 @@ async function reportEmptyPageDiagnostics(
 		no_orders_text: diag.no_orders_text,
 	});
 	if (classification.action === "terminal") {
-		return;
+		return true;
+	}
+	if (!waited && MAY_STILL_LOAD.has(classification.reason)) {
+		return false;
 	}
 	if (classification.reason === "source_auth_or_challenge") {
 		await emit({
@@ -1899,6 +1920,14 @@ async function reportEmptyPageDiagnostics(
 			reason: "selector_drift",
 			message: `Year ${year} startIndex=${startIndex}: order containers visible on page but .order-card/.js-order-card selector matched 0.`,
 			diagnostics: redactAmazonListPageDiagnostics(diag),
+		});
+	} else if (classification.reason === "empty_later_page_without_end_signal") {
+		// The walk stops here and says so itself ("amazon_stopped_early"), so this
+		// only names the page. A second skip would say the same thing twice.
+		await emit({
+			type: "PROGRESS",
+			stream: "orders",
+			message: `Amazon showed a page of your ${year} orders without any order on it, so the list is not at its end. The next sync reads it again`,
 		});
 	} else {
 		await emit({
@@ -1985,10 +2014,10 @@ export function classifyEmptyListPageDiagnostics(
 	// decide, rather than guessing.
 	//
 	// Scoped to `startIndex === 0` because only the FIRST page of a year makes
-	// the claim "this year is empty". A later page coming back empty is ordinary
-	// pagination exhaustion on a year that plainly did yield orders — the rows
-	// preceding it were just collected on this very run — and must keep falling
-	// through to `pagination_exhausted` below.
+	// the claim "this year is empty". A later page coming back empty is the
+	// ordinary end of a year that plainly did yield orders — the rows preceding it
+	// were just collected on this very run — and must keep falling through to
+	// the checks below.
 	//
 	// Ordering: BELOW the auth/challenge and selector-drift checks (an
 	// established block or a real markup change is the more specific and more
@@ -2008,8 +2037,17 @@ export function classifyEmptyListPageDiagnostics(
 	if (diag.no_orders_text === "true") {
 		return { action: "terminal", reason: "no_orders_text" };
 	}
-	if (startIndex > 0) {
+	// A later page needs a sign of the end as much as the first one does: Amazon
+	// can show the top of a page before the orders on it, and an older year that
+	// ended there is not opened again.
+	if (startIndex > 0 && priorOrdersEvidence.listEndSeen) {
 		return { action: "terminal", reason: "pagination_exhausted" };
+	}
+	if (startIndex > 0) {
+		return {
+			action: "abort",
+			reason: "empty_later_page_without_end_signal",
+		};
 	}
 	return {
 		action: "abort",
@@ -2080,26 +2118,30 @@ export async function scrapeListPage(
 	}
 	// A page that was not read is not a page without orders: on a later page
 	// that would end the year here, and an older year is never opened again.
-	let read: ListPageRead;
-	try {
-		read = extractAndShapeCheckOrders(await readPageContentWithin(page), store);
-	} catch (error) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "orders",
-			reason: "list_page_read_failed",
-			message: `Amazon year ${year}: an order page loaded but could not be read; the orders on it and after it are not collected yet.`,
-			diagnostics: {
-				error_class:
-					error instanceof Error ? error.constructor.name : "unknown",
-				start_index: startIndex,
-				year,
-			},
-		});
-		throw new Error("amazon_list_page_read_failed", { cause: error });
-	}
-	if (read.orders.length === 0 && read.unreadableCards === 0) {
-		await reportEmptyPageDiagnostics(
+	const readOrders = async (): Promise<ListPageRead> => {
+		try {
+			return extractAndShapeCheckOrders(
+				await readPageContentWithin(page),
+				store,
+			);
+		} catch (error) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "orders",
+				reason: "list_page_read_failed",
+				message: `Amazon year ${year}: an order page loaded but could not be read; the orders on it and after it are not collected yet.`,
+				diagnostics: {
+					error_class:
+						error instanceof Error ? error.constructor.name : "unknown",
+					start_index: startIndex,
+					year,
+				},
+			});
+			throw new Error("amazon_list_page_read_failed", { cause: error });
+		}
+	};
+	const endsHere = (waited: boolean): Promise<boolean> =>
+		reportEmptyPageDiagnostics(
 			page,
 			capture,
 			year,
@@ -2107,7 +2149,21 @@ export async function scrapeListPage(
 			emit,
 			priorOrdersEvidence,
 			store,
+			waited,
 		);
+	const hasNoOrders = (list: ListPageRead): boolean =>
+		list.orders.length === 0 && list.unreadableCards === 0;
+
+	let read = await readOrders();
+	if (hasNoOrders(read) && !(await endsHere(false))) {
+		// Amazon can show the top of the page first: give the orders time.
+		await page
+			.locator(LIST_PAGE_ORDER_SELECTOR)
+			.first()
+			.waitFor({ state: "attached", timeout: LIST_PAGE_WAIT_MS })
+			.catch(() => undefined);
+		read = await readOrders();
+		if (hasNoOrders(read)) await endsHere(true);
 	}
 	return read;
 }
@@ -2566,6 +2622,7 @@ export async function runYear(
 	// Open the last page read once more, to find where the list continues.
 	let findPlace =
 		position.start_index > 0 && position.last_order_ids.length > 0;
+	let pageBefore: OrdersListEnd | undefined;
 	const walk = await walkPagesWithCeiling({
 		maxPages: PAGE_LIMIT,
 		fetchPage: async () => {
@@ -2590,9 +2647,17 @@ export async function runYear(
 				year,
 				startIndex,
 				deps.emit,
-				priorOrdersEvidence,
+				{
+					...priorOrdersEvidence,
+					listEndSeen:
+						pageBefore !== undefined &&
+						(pageBefore.isLastPage ||
+							(pageBefore.statedOrders !== null &&
+								position.orders_seen >= pageBefore.statedOrders)),
+				},
 				deps.store,
 			);
+			pageBefore = listed;
 			if (
 				listed.orders.length === 0 &&
 				listed.unreadableCards >= START_INDEX_STEP &&
@@ -2969,6 +3034,20 @@ export async function walkOrderYears(
 
 // ─── Incremental year planning ───────────────────────────────────────────
 
+/** Orders on one full page of Amazon's list. */
+const LIST_PAGE_ORDERS = 10;
+
+/**
+ * Up to 0.2.45, a list page that could not be read, or that showed no orders
+ * yet, counted as the end of its year, so the orders on it and after it are
+ * missing. Such a year always ends on a full page. It is read once more: with the
+ * same count it is frozen, with a new one it holds what was missing.
+ */
+const mayHaveEndedEarly = (year: YearState): boolean =>
+	!year.frozen &&
+	year.order_count > 0 &&
+	year.order_count % LIST_PAGE_ORDERS === 0;
+
 /**
  * Given the full set of discovered years and prior year state, return the
  * subset that should be scraped on this run.
@@ -3013,14 +3092,15 @@ export function planIncrementalYears(
 			continue;
 		}
 		const prior = yearsState[String(year)];
-		if (prior?.last_scraped) {
+		if (prior?.last_scraped && !mayHaveEndedEarly(prior)) {
 			// Historical year with prior state: skip to prevent unbounded re-scrape.
 			skipped.push({
 				year,
 				reason: `prior state last_scraped=${prior.last_scraped}`,
 			});
 		} else {
-			// Newly discovered historical year (no prior state): include once.
+			// Newly discovered historical year (no prior state), or one that may
+			// have ended early: include once.
 			planned.push(year);
 		}
 	}
@@ -3109,7 +3189,7 @@ export const normalizeAmazonTerminalError: NormalizeTerminalError = plainStops(
 		{
 			hint: "retry_by_runtime",
 			match:
-				/amazon_empty_list_page_empty_first_page_without_terminal_signal|amazon_empty_list_page_renderer_diagnostics_failed|amazon_list_page_navigation_failed|amazon_list_page_read_failed|amazon_list_page_readiness_timeout|amazon_walk_page_budget|amazon_walk_time_budget/,
+				/amazon_empty_list_page_empty_first_page_without_terminal_signal|amazon_empty_list_page_empty_later_page_without_end_signal|amazon_empty_list_page_renderer_diagnostics_failed|amazon_list_page_navigation_failed|amazon_list_page_read_failed|amazon_list_page_readiness_timeout|amazon_walk_page_budget|amazon_walk_time_budget/,
 			sentence:
 				"Amazon's order list did not finish loading, and the next sync will continue.",
 		},

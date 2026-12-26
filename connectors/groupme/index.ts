@@ -720,6 +720,8 @@ function isSavable(att: Pick<GroupMeAttachment, "type">): boolean {
 interface MessagePlace {
 	after_id?: string;
 	before_id?: string;
+	/** When it was written: a page that reaches past it proves it is gone. */
+	created_at: number;
 	group_id: string;
 	message_id: string;
 }
@@ -1652,6 +1654,7 @@ async function emitInScopeGroupMessages(
 		}
 		const neighbour = messages[index - 1]?.id;
 		const place: MessagePlace = {
+			created_at: msg.created_at,
 			group_id: groupId,
 			message_id: msg.id,
 			...("after_id" in edge
@@ -3083,17 +3086,35 @@ function placeOfGap(gap: DetailGap): MessagePlace | null {
 	if (
 		gap.stream !== "attachments" ||
 		at?.kind !== FILE_GAP_KIND ||
+		typeof at.created_at !== "number" ||
 		typeof at.group_id !== "string" ||
 		typeof at.message_id !== "string"
 	) {
 		return null;
 	}
 	return {
+		created_at: at.created_at,
 		group_id: at.group_id,
 		message_id: at.message_id,
 		...(typeof at.after_id === "string" ? { after_id: at.after_id } : {}),
 		...(typeof at.before_id === "string" ? { before_id: at.before_id } : {}),
 	};
+}
+
+/**
+ * GroupMe lists the messages next to the asked one without a gap. So when the
+ * page goes on past the time of the noted message and lacks it, it is gone. An
+ * empty or shorter page proves nothing.
+ */
+function isGone(
+	page: GroupMessagesResponse,
+	{ after_id, created_at }: MessagePlace,
+): boolean {
+	return (page.messages ?? []).some((m) =>
+		after_id === undefined
+			? m.created_at < created_at
+			: m.created_at > created_at,
+	);
 }
 
 /**
@@ -3127,7 +3148,7 @@ async function retryFailedFiles(
 		if (Date.now() >= stopAt) {
 			return;
 		}
-		const { group_id, message_id, ...edge } = place;
+		const { created_at: _, group_id, message_id, ...edge } = place;
 		let page: GroupMessagesResponse;
 		try {
 			page = await fetchMessagesPage(token, group_id, {
@@ -3145,7 +3166,18 @@ async function retryFailedFiles(
 			continue;
 		}
 		const msg = (page.messages || []).find((m) => m.id === message_id);
+		const close = async (gap: DetailGap) =>
+			emit({
+				type: "DETAIL_GAP_RECOVERED",
+				reference_only: true,
+				gap_id: gap.gap_id,
+				...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+				record_key: String(gap.record_key),
+				stream: "attachments",
+			});
 		if (!msg) {
+			// Nothing is left to ask for. The stored message stays.
+			if (isGone(page, place)) for (const gap of noted) await close(gap);
 			continue;
 		}
 		const stillFailed = new Set<string>();
@@ -3167,17 +3199,7 @@ async function retryFailedFiles(
 			await emitRecord("group_messages", record);
 		}
 		for (const gap of noted) {
-			const recordKey = String(gap.record_key);
-			if (!stillFailed.has(recordKey)) {
-				await emit({
-					type: "DETAIL_GAP_RECOVERED",
-					reference_only: true,
-					gap_id: gap.gap_id,
-					...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
-					record_key: recordKey,
-					stream: "attachments",
-				});
-			}
+			if (!stillFailed.has(String(gap.record_key))) await close(gap);
 		}
 	}
 }

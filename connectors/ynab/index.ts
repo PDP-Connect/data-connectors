@@ -2544,12 +2544,16 @@ export async function collectScheduledTransactions(
 	// string on `YnabScheduledTransaction`, so unlike the runtime's generic
 	// emitRecord gate, no separate null-id check is needed here.
 	let covered = 0;
+	// A readable row outside the chosen dates or records is not missing.
+	let leftOut = 0;
 	const records: RecordData[] = [];
 	for (const s of res.data.scheduled_transactions) {
 		const record = scheduledTransactionRecord(s, budgetId, currencyIsoCode);
 		records.push(record);
 		if (checkpointAdmitsRecord(ctx, "scheduled_transactions", record)) {
 			covered += 1;
+		} else if (validateRecord("scheduled_transactions", record).ok) {
+			leftOut += 1;
 		}
 		await trackAndEmit("scheduled_transactions", record);
 	}
@@ -2561,7 +2565,7 @@ export async function collectScheduledTransactions(
 	);
 	return {
 		budgetId,
-		considered: res.data.scheduled_transactions.length,
+		considered: res.data.scheduled_transactions.length - leftOut,
 		covered,
 		enumeratedFresh,
 	};

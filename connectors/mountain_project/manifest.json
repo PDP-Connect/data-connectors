@@ -9,7 +9,7 @@
 	},
 	"connector_key": "mountain-project",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-	"version": "0.1.19",
+	"version": "0.1.20",
 	"display_name": "Mountain Project",
 	"brand": {
 		"icon": "icon.svg",
@@ -396,8 +396,8 @@
 		}
 	],
 	"reason_display_messages": {
+		"mountain_project_rows_deferred": "Some rows of your Mountain Project export could not be read and were not saved. Everything else was saved, and each sync tries again.",
 		"stream_collection_failed": "Mountain Project could not be read completely this time. Nothing already saved was lost.",
-		"records_unreadable": "Some rows of your Mountain Project export could not be read and were not saved. Everything else was saved.",
 		"export_shorter_than_profile_count": "Your Mountain Project export had fewer entries than your profile counts, so this list may be incomplete. Everything in the export was saved.",
 		"mountain_project_auth_failed": "Your Mountain Project session has ended. Sign in to Mountain Project again to continue.",
 		"mountain_project_interrupted": "The Mountain Project page was closed or left during the sync. Sync again to continue.",

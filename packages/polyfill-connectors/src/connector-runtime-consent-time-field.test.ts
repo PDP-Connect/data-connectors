@@ -190,6 +190,53 @@ for (const [field, { connector, stream }] of families) {
 	});
 }
 
+// Lists whose time is a whole day, and whose connector compares whole days.
+for (const id of [
+	"oura.activity",
+	"oura.readiness",
+	"oura.sleep",
+	"whoop.cycles",
+	"ynab.account_stats",
+	"ynab.month_categories",
+	"ynab.months",
+	"ynab.scheduled_transactions",
+	"ynab.transactions",
+]) {
+	test(`${id} brings the days that were asked for`, async () => {
+		const [connector = "", stream = ""] = id.split(".");
+		const field = String(
+			connectors
+				.find(({ key }) => key === connector)
+				?.streams.find(({ name }) => name === stream)?.consent_time_field,
+		);
+		const kept: string[] = [];
+		const gate = makeEmitRecord({
+			requested: new Map([
+				[
+					stream,
+					{
+						name: stream,
+						time_range: { since: "2026-05-01", until: "2026-05-03" },
+					},
+				],
+			]),
+			emit: async (message) => {
+				if (message.type === "RECORD") kept.push(String(message.key));
+			},
+			emittedAt: "2026-05-03T00:00:00.000Z",
+			validateRecord: undefined,
+			isTombstone: undefined,
+			timeRangeFieldFor: consentTimeFieldResolver(connector),
+		});
+		await Promise.all(
+			["2026-04-30", "2026-05-01", "2026-05-02", "2026-05-03"].map((day) =>
+				gate.emit(stream, { id: day, [field]: day }),
+			),
+		);
+		assert.deepEqual(kept, ["2026-05-01", "2026-05-02"]);
+	});
+}
+
 test("every bounded stream of every runConnector connector keeps its in-range records or reports scope_not_supported", async () => {
 	let timestampStreams = 0;
 	let unsupportedStreams = 0;

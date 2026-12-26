@@ -16,10 +16,6 @@ import { selectTestShard } from "./test-shards.mjs";
 // RUNTIME_GENERIC_REASON_CODES — see vendor/README.md and
 // src/reference-implementation-stand-in/README.md for exact provenance).
 // Files no lane can run are listed in EXCLUDED_TESTS (scripts/test-lanes.mjs).
-// connectors/github/index.test.ts drives the connector against the reference
-// implementation's own ingest pipeline, which is not in this repository. The
-// cross-repository job that once ran it was retired (pdpp#284; see
-// .github/workflows/cross-repo-integrity.yml), so today it runs nowhere.
 const EXCLUDED = new Set(
 	[...EXCLUDED_TESTS].map((file) =>
 		file.startsWith("connectors/") ? `../../${file}` : file,

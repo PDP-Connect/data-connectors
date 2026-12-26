@@ -50,6 +50,9 @@ outside self-contained local constants is `redactStderrTail`.
 
 ## Why NOT `bin/orchestrate.ts` or `connectors/github/index.test.ts`
 
+Since 25 December 2026 `connectors/github/index.test.ts` keeps its records in memory and runs with
+the other tests. What follows still holds for `bin/orchestrate.ts`.
+
 Both also reference `reference-implementation` paths, but their imports
 (`reference-implementation/server/db.ts`, `server/records.ts`,
 `server/postgres-storage.ts`, `server/stores/connector-instance-store.ts`, and a dynamic

@@ -41,6 +41,9 @@ export const DATE_BOUND_STREAMS = new Set([
 	"garmin_browser.hrv",
 	"garmin_browser.training_status",
 	"mountain_project.ticks",
+	"oura.activity",
+	"oura.readiness",
+	"oura.sleep",
 	"oura_browser.activity",
 	"oura_browser.readiness",
 	"oura_browser.sleep",
@@ -50,6 +53,12 @@ export const DATE_BOUND_STREAMS = new Set([
 	"polar_flow.training_sessions",
 	"strava.activities",
 	"strava_browser.activities",
+	"whoop.cycles",
+	"ynab.account_stats",
+	"ynab.month_categories",
+	"ynab.months",
+	"ynab.scheduled_transactions",
+	"ynab.transactions",
 ]);
 
 export const AGGREGATE_FILE = "consent-time-fields.generated.ts";

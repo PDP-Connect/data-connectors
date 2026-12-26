@@ -47,6 +47,7 @@ function fakePage(rows: Model[], step: Step): Page {
 	let failed = false;
 	let failRead = false;
 	let latestCount = 0;
+	let laterPage = false;
 	const card = (row: Model, unreadable: boolean) =>
 		`<div class="order-card js-order-card"><ul>
 		<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>${unreadable ? "unknown date" : "March " + row.day + ", " + row.year}</span></li>
@@ -64,6 +65,7 @@ function fakePage(rows: Model[], step: Step): Page {
 			if (failRead) failed = true;
 			const page = rows.filter(row => row.year === year).sort((a, b) => b.day - a.day || a.id.localeCompare(b.id)).slice(index, index + 10);
 			latestCount = page.length;
+			laterPage = index > 0;
 			html = `<html><body><div id="ordersContainer">${page.map((row, i) => card(row, step.fault === "row" && year === 2026 && index === 0 && i === 0)).join("")}</div></body></html>`;
 			return null;
 		},
@@ -73,7 +75,7 @@ function fakePage(rows: Model[], step: Step): Page {
 		},
 		evaluate: async (): Promise<ListPageDiagnostics> => ({
 			any_card: latestCount, any_order_header: latestCount, order_cards: latestCount,
-			body_preview: "", captcha: "false", no_orders_text: "false", sign_in_form: false,
+			body_preview: "", captcha: "false", no_orders_text: String(latestCount === 0 && laterPage), sign_in_form: false,
 			title: "Your Orders", url: "https://www.amazon.com/your-orders/orders",
 		}),
 		locator: () => ({ first: () => ({ waitFor: async () => null }) }),

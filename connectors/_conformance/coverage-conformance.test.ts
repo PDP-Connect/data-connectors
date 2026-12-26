@@ -733,7 +733,8 @@ test("capability: Venmo's transaction limit defers unfinished coverage", async (
 	assert.equal(result.enumeratedCounts?.transactions, MAX_TRANSACTION_PAGES);
 	assert.equal(envelope.collected, MAX_TRANSACTION_PAGES);
 	assert.equal(envelope.covered, MAX_TRANSACTION_PAGES);
-	assert.equal(envelope.considered, MAX_TRANSACTION_PAGES + 1);
+	// Only what was read counts; the notice below says that there is more.
+	assert.equal(envelope.considered, MAX_TRANSACTION_PAGES);
 	assert.equal(envelope.skipped?.reason, "transactions_deferred");
 	const skip = result.messages.find(
 		(message) =>

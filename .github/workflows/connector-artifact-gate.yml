@@ -91,16 +91,18 @@ jobs:
       #
       # On a pull request it reports and warns only; the publish selector
       # decides. On main, different content under a published version fails the
-      # job. The publisher skips a version that exists, so that change would
-      # reach nobody, and no later push would say so. Anything that cannot be
+      # job, and so does a connector that does not build. The publisher skips a
+      # version that exists, so that change would reach nobody, and no later
+      # push would say so. Anything that cannot be
       # decided, such as a registry that does not answer, stays a warning. The read
       # is authenticated, because anonymously GHCR answers a repository that
       # does not exist yet with a 403, not an absence.
       - name: Content check against GHCR
         if: ${{ !cancelled() }}
         continue-on-error: ${{ github.event_name == 'pull_request' }}
-        # A step timeout, so a slow registry cannot reach the job timeout.
-        timeout-minutes: 8
+        # A step timeout, so a slow registry cannot reach the job timeout. The
+        # builds alone can take most of 8 minutes on a slow runner.
+        timeout-minutes: 14
         env:
           CONNECTORS: ${{ toJSON(matrix.connectors) }}
           SHARD: ${{ matrix.shard }}
@@ -116,7 +118,7 @@ jobs:
               node scripts/pageshim/attach-to-artifact.mjs --connector "$manifest" --artifact "$out/$manifest" >/dev/null; then
               args+=(--artifact "$out/$manifest")
             else
-              echo "::warning::content check: ${manifest} did not build"
+              args+=(--not-built "$manifest")
             fi
           done
           status=0

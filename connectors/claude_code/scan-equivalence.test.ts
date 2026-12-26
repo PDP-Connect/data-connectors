@@ -307,7 +307,11 @@ function position(history: History, state: State): Record<string, string> {
 		}
 		for (const [id, total] of Object.entries(saved.session_aggregates ?? {}))
 			out[`total ${id}`] = digest(history, total);
-		out[`${stream} version`] = String(saved.local_jsonl_cursor_version);
+		// Number 4 of the sessions says only that they were built once more.
+		const version = saved.local_jsonl_cursor_version;
+		out[`${stream} version`] = String(
+			stream === "sessions" && version === 4 ? 3 : version,
+		);
 		out[`${stream} gaps`] = digest(history, saved.source_gaps);
 	}
 	return sorted(out);

@@ -176,3 +176,23 @@ for (const host of HOSTS) for (const [name, healthy] of [
 		assert.ok(run.messages.some(m => m.type === "DETAIL_COVERAGE" && Number(m.covered) < Number(m.considered)));
 	});
 }
+
+test("a conversation between two blocks that always fail arrives in a later sync", async () => {
+	const host = HOSTS.find(h => h.name === "server")!;
+	const chats = Array.from({ length: 24 }, (_, i) => "fictional-" + i);
+	const source = chats.map((chat, i) => ({ id: "message-" + i, chat, at: at(40 - i), body: "Fictional " + i }));
+	const healthy = [0, 11, 12, 23];
+	const failed = new Set(chats.filter((_, i) => !healthy.includes(i)));
+	const arrived = new Set<string>();
+	for (let sync = 0; sync < 60; sync++) {
+		const io = fake(source, {}, chats, failed);
+		const run = await runOnce({
+			host, manifest: MANIFEST, streams: ["messages"], validateRecord,
+			timeRangeFieldFor: consentTimeFieldResolver("google_messages"),
+			collect: ctx => collect(ctx, io.invoke),
+		}, { positions: {}, gaps: new Map() });
+		for (const m of run.messages) if (m.type === "RECORD") arrived.add(String(m.key));
+		assert.ok(io.queries.filter(chat => failed.has(chat)).length <= 20, "the failed reads of one sync stay few");
+	}
+	assert.deepEqual([...arrived].sort(), healthy.map(i => "message-" + i).sort());
+});

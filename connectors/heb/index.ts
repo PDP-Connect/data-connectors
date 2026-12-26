@@ -46,6 +46,7 @@ import {
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import {
 	type ListEnd,
 	unprovenListSkip,
@@ -1597,6 +1598,8 @@ export interface EmitDeps extends HydrationDeps {
 	 *  change. */
 	itemCountTallies?: OrderItemTally[] | undefined;
 	itemNotRead?: BrowserCollectContext["itemNotRead"];
+	/** A later sync looks for the orders in `orderListDebt`. */
+	recoversOrderList?: boolean;
 	detailGaps?: BrowserCollectContext["detailGaps"];
 	orderListPage?: number;
 	orderListDebt?: Map<string, OrderListDebt>;
@@ -2058,6 +2061,7 @@ async function reportUnreadableOrder(
 		stream: "orders",
 		recordKey: orderId,
 		reason: deps.orderListDebt?.get(orderId)?.exhausted ? "source_unrepresentable" : "temporary_unavailable",
+		...(deps.recoversOrderList ? { noted: "heb_orders_deferred" as const } : {}),
 		message,
 		locator: { kind: "heb.order_list", order_id: orderId, list_page: deps.orderListPage ?? 1,
 			...(deps.orderListDebt?.get(orderId)?.exhausted ? { exhausted: true } : {}),
@@ -2915,6 +2919,7 @@ async function finishOrderListSearch(deps: EmitDeps, debt: OrderListDebt): Promi
 		stream: "orders",
 		recordKey: debt.id,
 		reason: "source_unrepresentable",
+		noted: "heb_orders_deferred",
 		message: "A previously unreadable H-E-B order was not found in the completed list search. No stored record was removed.",
 		locator: { kind: "heb.order_list", order_id: debt.id, list_page: debt.page, exhausted: true },
 		otherwise: { reason: "order_not_found_in_list", recovery_hint: { action: "retry_on_connector_upgrade", retryable: false } },
@@ -3625,6 +3630,7 @@ export const hebConnector: BrowserConnectorConfig = {
 			...(ctx.itemNotRead ? { itemNotRead: ctx.itemNotRead } : {}),
 			detailGaps: ctx.detailGaps,
 			orderListDebt,
+			recoversOrderList: canRecoverOrderList,
 			deliveredOrderFingerprints: new Map(),
 			orderDateRangeScoped: Boolean(orderScope?.time_range),
 			itemCountTallies,
@@ -3762,9 +3768,12 @@ export const hebConnector: BrowserConnectorConfig = {
 				);
 			}
 		}
-		const hasRelevantOrderDebt = canRecoverOrderList && orderListDebt.size > 0;
+		// An order whose search has ended was reported for good. It must not keep
+		// the items and the nutrition of all other orders from completing.
+		const openOrderDebt = [...orderListDebt.values()].filter((debt) => !debt.exhausted);
+		const hasRelevantOrderDebt = canRecoverOrderList && openOrderDebt.length > 0;
 		if (ordersCoverage && hasRelevantOrderDebt) {
-			for (const id of orderListDebt.keys()) {
+			for (const { id } of openOrderDebt) {
 				if (!ordersCoverage.considered.includes(id)) ordersCoverage.considered.push(id);
 				(ordersCoverage.reportedMissing ??= []).push(id);
 			}
@@ -3798,7 +3807,18 @@ export const hebConnector: BrowserConnectorConfig = {
 				(reportedGapsOnly || (readFailure === null && hasRelevantOrderDebt))) {
 				// The list boundary is proven, but some individual orders are owed.
 				await emit(ordersPosition(["orders", "order_items"]));
-				if (ordersCoverage) await emitOrdersCoverage(deps, ordersCoverage);
+				const missing = ordersCoverage ? ordersCoverage.considered.length - ordersCoverage.covered.length : 0;
+				if (ordersCoverage && missing > 0 && canRecoverOrderList) {
+					for (const message of notedMissing({
+						ctx,
+						stream: "orders",
+						reason: "heb_orders_deferred",
+						message: `${missing === 1 ? "1 H-E-B order" : `${String(missing)} H-E-B orders`} could not be read. A later sync looks again.`,
+						considered: ordersCoverage.considered.length,
+						covered: ordersCoverage.covered.length,
+						notedInState: true,
+					})) await emit(message);
+				} else if (ordersCoverage) await emitOrdersCoverage(deps, ordersCoverage);
 				if (orderRecoveryRead && [...orderListDebt.values()].some((debt) => !debt.exhausted))
 					await emit(moreToCome({
 						stream: "orders",

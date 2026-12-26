@@ -2906,18 +2906,29 @@ export const spotifyPageCollector = async (
 					throw new Error("spotify_recently_played_pagination_no_progress");
 				}
 				pageSignatures.add(signature);
+				// Something played while the list is read moves the rows down, so
+				// the last rows of one page can come again on the next. Each is
+				// taken once.
+				const fresh: unknown[] = [];
 				for (const item of contexts) {
 					const uri = (item as Record<string, unknown> | null)?.uri;
 					const time = (item as Record<string, unknown> | null)?.lastPlayedTime;
 					if (typeof uri === "string" && Number.isSafeInteger(time)) {
 						const identity = `${uri}\\u0000${String(time)}`;
-						if (identities.has(identity)) {
-							throw new Error("spotify_recently_played_repeated_identity");
-						}
+						if (identities.has(identity)) continue;
 						identities.add(identity);
 					}
+					fresh.push(item);
 				}
-				result.recent_context_pages.push(payload);
+				// A full page of known rows says that more follows and brings nothing.
+				// A short one is the end of the list, whatever it holds.
+				if (contexts.length >= pageSize && fresh.length === 0) {
+					throw new Error("spotify_recently_played_pagination_no_progress");
+				}
+				result.recent_context_pages.push({
+					...(payload as Record<string, unknown>),
+					playContexts: fresh,
+				});
 				if (contexts.length < pageSize) {
 					diagnostics.recentlyPlayed = { pages: pageNumber + 1, endedBy: "short_page" };
 					terminal = true;

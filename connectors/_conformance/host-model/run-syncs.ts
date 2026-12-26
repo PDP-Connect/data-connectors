@@ -38,6 +38,7 @@ const { itemNotRead } = connectorRuntime as {
 	itemNotRead?: (
 		item: never,
 		storedGaps: ReadonlySet<string>,
+		host?: { collectionMode?: string | undefined; replacesLists?: boolean },
 	) => EmittedMessage;
 };
 
@@ -184,10 +185,22 @@ export async function runOnce(
 	const state =
 		fullRefresh && !host.fullRefreshGetsState ? {} : saved(kept.positions);
 	const firstSync = Object.keys(state).length === 0;
+	const collectionMode = host.tellsMode
+		? fullRefresh || (firstSync && host.firstSyncIsFullRefresh)
+			? ("full_refresh" as const)
+			: ("incremental" as const)
+		: undefined;
+	const replacesLists =
+		fullRefresh && host.tellsMode && host.storedGapReasons.size === 0;
 	const withItemNotRead: object = itemNotRead
 		? {
 				itemNotRead: (item: never) =>
-					send(itemNotRead(item, host.storedGapReasons)),
+					send(
+						itemNotRead(item, host.storedGapReasons, {
+							collectionMode,
+							replacesLists,
+						}),
+					),
 			}
 		: {};
 	const ctx: Partial<CollectContext> = {
@@ -229,14 +242,8 @@ export async function runOnce(
 		requestDetailGapPage: async () => [],
 		requested,
 		state,
-		...(host.tellsMode
-			? {
-					collectionMode:
-						fullRefresh || (firstSync && host.firstSyncIsFullRefresh)
-							? "full_refresh"
-							: "incremental",
-				}
-			: {}),
+		replacesLists,
+		...(collectionMode ? { collectionMode } : {}),
 		...withItemNotRead,
 	};
 	let done: SyncRun["done"] = { status: "succeeded", threw: false };

@@ -7,6 +7,7 @@ import test from "node:test";
 import {
 	consentTimeFieldResolver,
 	type DetailGapStartEntry,
+	type EmittedMessage,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
@@ -144,6 +145,7 @@ async function journey(host: Host, stream: Stream, steps: readonly Step[]) {
 			for (const row of source) assert.equal(stored.get(id(row.id))?.title, row.value, "latest observed title in moving list");
 		}
 	}
+	if (host.storedGapReasons.size) assert.deepEqual([...kept.gaps.keys()], [], "nothing that came is still noted as missing");
 	assert.equal(stored.size, source.length);
 	for (const row of source) {
 		const saved = stored.get(id(row.id));
@@ -199,3 +201,70 @@ for (const host of HOSTS) for (const stream of ["pages", "databases"] as const) 
 		await journey(host, stream, [{ mutation: 1, moving: true }, {}, {}]);
 	});
 }
+
+for (const stream of ["pages", "databases"] as const) {
+	for (const host of HOSTS.filter(({ name }) => name !== "desktop")) {
+		test(`a rate limit after every two ${stream} still brings them all over the syncs on ${host.name}`, async () => {
+			const source: Model[] = Array.from({ length: 9 }, (_, i) => ({ id: i + 1, day: i + 1, edit: i + 1, value: `text ${i}` }));
+			const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+			const stored = new Set<string>();
+			let syncs = 0;
+			for (let done = false; !done; syncs += 1) {
+				assert.ok(syncs < 8, "every sync must get further");
+				const io = fakeIO(source, stream, {});
+				let reads = 0;
+				const run = await runOnce({
+					host, manifest: MANIFEST, streams: [{ name: "pages" }, { name: "databases" }].filter(({ name }) => name === stream || stream === "pages"),
+					validateRecord,
+					collect: (ctx) => collectNotion({ ...ctx, credentials: { NOTION_API_TOKEN: "fictional-fixture" } }, {
+						...io,
+						read: async (path, ...rest) => {
+							if (path === "/search" && rest[1].body?.filter?.value === "data_source" && stream === "pages")
+								return { results: [], has_more: false, next_cursor: null };
+							if (path !== "/search" && ++reads > 2) throw new Error("notion_rate_limited");
+							return io.read(path, ...rest);
+						},
+					} as NotionIO),
+				}, kept);
+				const decision = host.decide(run);
+				for (const message of run.messages) {
+					if (message.type === "RECORD" && decision.rows) stored.add(String(message.key));
+					if (message.type === "STATE" && decision.positions.includes(message.stream)) kept.positions[message.stream] = message.cursor;
+				}
+				done = stored.size === source.length;
+				if (!done) assert.ok(!decision.complete.includes(stream), "an unfinished list is not complete");
+			}
+			assert.ok(syncs <= 5);
+		});
+	}
+}
+
+test("a rate limit after databases that cannot be saved is an error, not a place to go on from", async () => {
+	const source: Model[] = Array.from({ length: 4 }, (_, i) => ({ id: i + 1, day: i + 1, edit: i + 1, value: "x".repeat(5_000) }));
+	const io = fakeIO(source, "databases", {});
+	let reads = 0;
+	const reasons: string[] = [];
+	const positions: string[] = [];
+	const requested = new Map([["databases", { name: "databases" }]]);
+	await assert.rejects(
+		collectNotion({
+			credentials: { NOTION_API_TOKEN: "fictional-fixture" },
+			emit: async (message: EmittedMessage) => {
+				if (message.type === "SKIP_RESULT") reasons.push(message.reason);
+				if (message.type === "STATE") positions.push(message.stream);
+			},
+			emitRecord: async () => undefined,
+			progress: async () => undefined,
+			requested,
+			state: {},
+		} as unknown as Parameters<typeof collectNotion>[0], {
+			...io,
+			read: async (path, ...rest) => {
+				if (path !== "/search" && ++reads > 2) throw new Error("notion_rate_limited");
+				return io.read(path, ...rest);
+			},
+		} as NotionIO),
+		/notion_rate_limited/u,
+	);
+	assert.deepEqual([reasons, positions], [[], []]);
+});

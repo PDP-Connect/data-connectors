@@ -559,7 +559,62 @@ test("an unrelated file does not take an absent calendar name", async (t) => {
 	for (const id of before) assert.ok(me.has(id));
 });
 
-test("equal renamed copies choose one stable old name", async (t) => {
+test("half of an absent calendar does not transfer its identity", async (t) => {
+	const me = await person(t);
+	await me.put("home.ics", calendar(...numbered("A", 0, 6)));
+	await me.sync();
+	const old = me.ids();
+	await rm(join(me.dir, "home.ics"));
+	await me.put("family.ics", calendar(...numbered("A", 0, 3), ...numbered("B", 0, 3)));
+	await me.sync();
+	await me.sync();
+	assert.equal(me.ids().length, 12);
+	for (const id of old) assert.ok(me.has(id));
+});
+
+test("a present calendar with shared events makes a rename ambiguous", async (t) => {
+	const me = await person(t);
+	await me.put("home.ics", calendar(...numbered("A", 0, 5)));
+	await me.put("work.ics", calendar(...numbered("A", 0, 3), ...numbered("B", 0, 2)));
+	await me.sync();
+	const old = me.ids();
+	await rm(join(me.dir, "home.ics"));
+	await me.put("family.ics", calendar(...numbered("A", 0, 5)));
+	await me.sync();
+	await me.sync();
+	assert.equal(me.ids().length, 15);
+	for (const id of old) assert.ok(me.has(id));
+});
+
+test("an absent second calendar with shared events makes a rename ambiguous", async (t) => {
+	const me = await person(t);
+	await me.put("home.ics", calendar(...numbered("A", 0, 5)));
+	await me.put("work.ics", calendar(...numbered("A", 0, 3), ...numbered("B", 0, 2)));
+	await me.sync();
+	const old = me.ids();
+	await rm(join(me.dir, "home.ics"));
+	await rm(join(me.dir, "work.ics"));
+	await me.put("family.ics", calendar(...numbered("A", 0, 5)));
+	await me.sync();
+	await me.sync();
+	assert.equal(me.ids().length, 15);
+	for (const id of old) assert.ok(me.has(id));
+});
+
+test("a renamed file with every old event and new events keeps the old identity", async (t) => {
+	const me = await person(t);
+	await me.put("home.ics", calendar(...numbered("A", 0, 5)));
+	await me.sync();
+	const old = me.ids();
+	await rm(join(me.dir, "home.ics"));
+	await me.put("family.ics", calendar(...numbered("A", 0, 5), ...numbered("B", 0, 4)));
+	await me.sync();
+	await me.sync();
+	assert.equal(me.ids().length, 9);
+	for (const id of old) assert.ok(me.has(id));
+});
+
+test("equal renamed copies do not guess the old name", async (t) => {
 	const me = await person(t);
 	const input = calendar(...numbered("A", 0, 4));
 	await me.put("home.ics", input);
@@ -570,10 +625,11 @@ test("equal renamed copies choose one stable old name", async (t) => {
 	await me.put("alpha.ics", input);
 	await me.sync();
 	await me.sync();
-	assert.equal(me.ids().length, 8);
+	assert.equal(me.ids().length, 12);
 	for (const id of old) assert.ok(me.has(id));
-	for (const i of [0, 1, 2, 3])
-		assert.ok(me.has(formerId("zeta", `A-${i}`, "2027-01-06T15:00:00Z")));
+	for (const name of ["alpha", "zeta"])
+		for (const i of [0, 1, 2, 3])
+			assert.ok(me.has(formerId(name, `A-${i}`, "2027-01-06T15:00:00Z")));
 });
 
 test("unreadable event in another calendar does not prevent a rename", async (t) => {

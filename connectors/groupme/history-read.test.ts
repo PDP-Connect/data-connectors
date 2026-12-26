@@ -527,6 +527,7 @@ test("failed file retries retain only the intended debt until its exact recovery
 	assert.deepEqual(gap.detail_locator, {
 		kind: "groupme.group_message_file",
 		group_id: "g1",
+		created_at: T0 + 1200,
 		message_id: "g1-1120",
 		before_id: "g1-1121",
 	});
@@ -579,13 +580,32 @@ test("a file whose message is gone is never taken from another message", async (
 	server.groups = { g1: all.filter((m) => m.id !== "g1-1120") };
 	const second = await sync(first);
 	assert.deepEqual(second.ids, []);
-	assert.deepEqual(second.gaps, first.gaps);
 	assert.deepEqual(second.sent("attachments"), []);
-	assert.equal(
-		second.messages.some((m) => m.type === "DETAIL_GAP_RECOVERED"),
-		false,
-	);
-	assert.deepEqual((await sync(second)).gaps, first.gaps);
+	// The page runs from a newer message to an older one, so it is gone, and
+	// GroupMe is not asked for it again.
+	assert.deepEqual(second.gaps, []);
+	assert.deepEqual((await sync(second)).gaps, []);
+});
+
+test("a noted file is asked for again while GroupMe's page proves nothing", async () => {
+	const all = messagesOf("g1", 250);
+	all[120] = withPicture(all[120], "slow.jpg");
+	server.groups = { g1: all };
+	const upload = (url: string) =>
+		url.endsWith("slow.jpg")
+			? Promise.resolve({
+					kind: "failed" as const,
+					reason: "attachment_fetch_failed",
+				})
+			: stored(url);
+	const first = await sync({ state: {} }, { upload });
+	assert.equal(first.gaps.length, 1);
+	// Nothing older is left, so the page is empty and may only be short.
+	server.groups = { g1: all.slice(121) };
+	const second = await sync(first, { upload });
+	assert.deepEqual(second.gaps, first.gaps);
+	server.groups = { g1: all };
+	assert.deepEqual((await sync(second)).gaps, []);
 });
 
 test("a note that is not about a group file asks GroupMe for nothing", async () => {
@@ -595,6 +615,7 @@ test("a note that is not about a group file asks GroupMe for nothing", async () 
 	const place = {
 		kind: "groupme.group_message_file",
 		group_id: "g1",
+		created_at: T0 + 10,
 		message_id: "g1-1001",
 	};
 	const note = (stream: string, detail_locator: object, key: string) =>
@@ -612,10 +633,11 @@ test("a note that is not about a group file asks GroupMe for nothing", async () 
 			note("groups", place, "b"),
 			note("attachments", { ...place, group_id: 1 }, "c"),
 			note("attachments", { ...place, message_id: 1 }, "d"),
+			note("attachments", { ...place, created_at: "1" }, "e"),
 		],
 	});
 	assert.deepEqual(other.pages, quiet.pages);
-	assert.deepEqual([other.ids, other.gaps.length], [[], 4]);
+	assert.deepEqual([other.ids, other.gaps.length], [[], 5]);
 });
 
 test("saved pictures stay known while older messages are still to be read", async () => {
@@ -688,6 +710,7 @@ test("a picture that could not be saved is tried again by itself", async () => {
 		assert.deepEqual(first.gaps[0]?.detail_locator, {
 			kind: "groupme.group_message_file",
 			group_id: "g1",
+			created_at: T0 + at * 10,
 			message_id: `g1-${String(1000 + at)}`,
 			...(at === 249 ? {} : { before_id: `g1-${String(1001 + at)}` }),
 		});
@@ -732,6 +755,7 @@ test("a new message whose picture could not be saved does not hold back the posi
 	assert.deepEqual(second.gaps[0]?.detail_locator, {
 		kind: "groupme.group_message_file",
 		group_id: "g1",
+		created_at: messages[2]?.created_at ?? Number.NaN,
 		message_id: "g1-new",
 		after_id: "g1-1001",
 	});

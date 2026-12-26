@@ -301,3 +301,40 @@ test("the website's empty page ends the history as complete", async () => {
 	const run = await sync([envelope([webOrder()]), envelope([])]);
 	assert.deepEqual(run.skips, []);
 });
+
+test("a shape-rejected order does not settle its pending unread-order gap", async () => {
+	const open: OpenGap = {
+		gap_id: "fixture-order-gap",
+		record_key: "unread-orders",
+		stream: "orders",
+	};
+	const run = await sync(
+		[envelope([webOrder({ deliveryStatus: "x".repeat(65) })]), envelope([])],
+		[open],
+	);
+	assert.deepEqual(run.recovered, []);
+	assert.ok(run.gaps.includes("orders"));
+	assert.deepEqual(run.coverage("orders"), [0, 1]);
+});
+
+test("a shape-rejected item does not settle its pending unread-item gap", async () => {
+	const open: OpenGap = {
+		gap_id: "fixture-item-gap",
+		record_key: "unread-orders",
+		stream: "order_items",
+	};
+	const run = await sync(
+		[
+			envelope([
+				webOrder({
+					orders: [{ items: [{ name: "x".repeat(1001), quantity: 1 }] }],
+				}),
+			]),
+			envelope([]),
+		],
+		[open],
+	);
+	assert.deepEqual(run.recovered, []);
+	assert.ok(run.gaps.includes("order_items"));
+	assert.deepEqual(run.coverage("order_items"), [0, 1]);
+});

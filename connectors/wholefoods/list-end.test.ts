@@ -412,10 +412,10 @@ test("nutrition finishes when every ordered product was read, and not otherwise"
 	);
 
 	const unread = await run({ product: "", search: TWO_PAGES });
-	assert.deepEqual(unread.saved, ["orders"]);
+	assert.deepEqual(unread.saved, ["orders", "nutrition"], "the position names it");
 	assert.deepEqual(
 		unread.skips.map((s) => [s.stream, s.reason]),
-		[["nutrition", "wholefoods_nutrition_unread"]],
+		[["nutrition", "wholefoods_nutrition_deferred"]],
 	);
 });
 

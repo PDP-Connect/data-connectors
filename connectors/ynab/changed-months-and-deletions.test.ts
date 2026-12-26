@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import {
 	type CollectContext,
+	consentTimeFieldResolver,
 	type EmittedMessage,
 	makeEmitRecord,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -31,6 +32,8 @@ interface Script {
 	changedMonths?: string[];
 	locations?: Record<string, unknown>[];
 	months?: string[];
+	/** First dates of the scheduled transactions. */
+	scheduled?: string[];
 	/** Every budget in the list has a name that cannot be read. */
 	unreadableBudgets?: true;
 	/** The YNAB user the access token belongs to; null: YNAB does not say. */
@@ -83,12 +86,34 @@ function location(id: string): Record<string, unknown> {
 	};
 }
 
+function scheduled(date: string, index: number): Record<string, unknown> {
+	return {
+		id: `${String(index).padStart(8, "0")}-4444-4444-8444-444444444444`,
+		date_first: date,
+		date_next: date,
+		frequency: "monthly",
+		amount: -1000,
+		memo: null,
+		flag_color: null,
+		account_id: KEPT,
+		payee_id: null,
+		category_id: null,
+		transfer_account_id: null,
+		deleted: false,
+	};
+}
+
 async function sync(
 	streams: readonly string[],
 	script: Script,
 	state: Record<string, unknown> = {},
+	range?: { since?: string; until?: string },
 ): Promise<{
 	deleted: string[];
+	/** `[stream, considered, covered]` of each count that was sent. */
+	counts: unknown[][];
+	/** The dates of the rows that came, by stream. */
+	dates: Record<string, string[]>;
 	monthsRead: string[];
 	said: string[];
 	state: Record<string, unknown>;
@@ -100,14 +125,19 @@ async function sync(
 		messages.push(message);
 		return Promise.resolve();
 	};
-	const requested = new Map(streams.map((name) => [name, { name }]));
+	const requested = new Map(
+		streams.map((name) => [
+			name,
+			{ name, ...(range ? { time_range: range } : {}) },
+		]),
+	);
 	const wire = makeEmitRecord({
 		emit,
 		emittedAt: "2026-08-10T00:00:00Z",
 		requested,
 		validateRecord,
 		isTombstone: (_stream, data) => data.deleted === true,
-		timeRangeFieldFor: () => null,
+		timeRangeFieldFor: consentTimeFieldResolver("ynab"),
 		recordKeyFields: Object.fromEntries(streams.map((name) => [name, ["id"]])),
 	});
 	const request: YnabRequest = <T>(
@@ -142,6 +172,12 @@ async function sync(
 			const dates = (delta ? script.changedMonths : script.months) ?? [];
 			return { months: dates.map(month), server_knowledge: 100 };
 		}
+		if (resource === "scheduled_transactions") {
+			return {
+				scheduled_transactions: (script.scheduled ?? []).map(scheduled),
+				server_knowledge: 100,
+			};
+		}
 		assert.match(resource, /^months\//);
 		const date = resource.slice("months/".length);
 		monthsRead.push(date);
@@ -166,7 +202,19 @@ async function sync(
 	for (const message of messages) {
 		if (message.type === "STATE") next[message.stream] = message.cursor;
 	}
+	const dates: Record<string, string[]> = {};
+	for (const message of messages) {
+		if (message.type !== "RECORD") continue;
+		const { date_first, month: monthDate } = message.data;
+		(dates[message.stream] ??= []).push(String(date_first ?? monthDate));
+	}
 	return {
+		counts: messages.flatMap((message) =>
+			message.type === "DETAIL_COVERAGE"
+				? [[message.stream, message.considered, message.covered]]
+				: [],
+		),
+		dates,
 		deleted: messages.flatMap((message) =>
 			message.type === "RECORD" && message.op === "delete"
 				? [`${message.stream} ${String(message.key)}`]
@@ -507,4 +555,29 @@ test("budgets: a budget that comes back while YNAB does not name its user starts
 		],
 	);
 	assert.deepEqual(deleted, nothing(6));
+});
+
+test("a sync limited to dates brings the rows of those days, and a wider one the rest", async () => {
+	const streams = ["month_categories", "months", "scheduled_transactions"];
+	const months = ["2026-04-01", "2026-05-01", "2026-06-01", "2026-07-01"];
+	// After the dates change, YNAB is asked for every change since the start,
+	// and names them all.
+	const script = { changedMonths: months, months, scheduled: months };
+	const narrow = await sync(streams, script, {}, {
+		since: "2026-05-01",
+		until: "2026-07-01",
+	});
+	for (const stream of streams) {
+		assert.deepEqual(narrow.dates[stream], months.slice(1, 3), stream);
+	}
+	// A row outside the dates is not counted as missing.
+	assert.deepEqual(
+		narrow.counts.filter(([, considered, covered]) => considered !== covered),
+		[],
+	);
+
+	const all = await sync(streams, script, narrow.state);
+	for (const stream of streams) {
+		assert.deepEqual(all.dates[stream], months, stream);
+	}
 });

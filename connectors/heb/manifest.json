@@ -9,7 +9,7 @@
 	},
 	"connector_key": "heb",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-	"version": "0.6.49",
+	"version": "0.6.50",
 	"display_name": "H-E-B",
 	"brand": {
 		"icon": "icon.svg",
@@ -571,6 +571,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"heb_orders_deferred": "Some H-E-B orders could not be read this time. The others were saved, and the next sync asks for them again.",
 		"order_not_found_in_list": "An H-E-B order that could not be read before is no longer in your order list. Nothing you have was removed.",
 		"order_row_unreadable": "One H-E-B order in the list could not be read. The next syncs look for it again.",
 		"heb_order_list_recovery_deferred": "Some H-E-B orders are still being read again. The next sync continues with them.",

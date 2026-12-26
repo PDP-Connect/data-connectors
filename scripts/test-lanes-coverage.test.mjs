@@ -23,10 +23,6 @@ const MANUAL = new Map([
 		"packages/connector-installer-core/oci-live-registry.test.mjs",
 		"talks to a live registry; run by hand",
 	],
-	[
-		"connectors/github/index.test.ts",
-		"imports the absent reference implementation; runs nowhere",
-	],
 ]);
 
 const norm = (p) => p.replace(/^\.\//, "");

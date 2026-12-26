@@ -23,8 +23,9 @@
 // The CLI writes a JSON report and a `::warning::` per flagged connector, and
 // exits 0. With --fail-on-differs (a push to main), a published version with
 // other content is an `::error::` and exit 1: the publisher skips a version that
-// exists, so that content would never be published. The other flagged verdicts
-// stay warnings, because they are not proof of a lost change.
+// exists, so that content would never be published. The same holds for a
+// connector named with --not-built, whose build failed. The other flagged
+// verdicts stay warnings, because they are not proof of a lost change.
 
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -54,7 +55,7 @@ const MAX_TAG_PAGES = 20;
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_BLOB_BYTES = 64 * 1024 * 1024;
 
-export const FLAGGED_VERDICTS = new Set(["present-differs", "non-monotonic", "unknown", "refused"]);
+export const FLAGGED_VERDICTS = new Set(["not-built", "present-differs", "non-monotonic", "unknown", "refused"]);
 
 /** A registry answer that is neither present nor absent. */
 export class RegistryUnknown extends Error {}
@@ -402,9 +403,14 @@ export async function checkArtifact({ artifactDir, esbuildVersion, client, owner
   }
 }
 
+/** A connector whose build failed: there is nothing to compare or to publish. */
+export function notBuilt(connector) {
+  return { artifact: connector, verdict: "not-built", flagged: true, reason: "the build failed, so it can't be published" };
+}
+
 /** The results that are certain to leave a change on main unpublished. */
 export function unpublishedChanges(results) {
-  return results.filter((result) => result.verdict === "present-differs");
+  return results.filter(({ verdict }) => verdict === "present-differs" || verdict === "not-built");
 }
 
 function summaryLine(result) {
@@ -416,14 +422,16 @@ function summaryLine(result) {
 async function main() {
   const args = process.argv.slice(2);
   const artifacts = [];
+  const failedBuilds = [];
   let reportPath = null;
   const failOnDiffers = args.includes("--fail-on-differs");
   if (failOnDiffers) args.splice(args.indexOf("--fail-on-differs"), 1);
   for (let i = 0; i < args.length; i += 2) {
     if (args[i] === "--artifact" && args[i + 1]) artifacts.push(args[i + 1]);
+    else if (args[i] === "--not-built" && args[i + 1]) failedBuilds.push(args[i + 1]);
     else if (args[i] === "--report" && args[i + 1]) reportPath = args[i + 1];
     else {
-      console.error("usage: node scripts/published-state.mjs --artifact <dir> [--artifact <dir> ...] [--report <file>] [--fail-on-differs]");
+      console.error("usage: node scripts/published-state.mjs --artifact <dir> [--artifact <dir> ...] [--not-built <connector> ...] [--report <file>] [--fail-on-differs]");
       process.exit(2);
     }
   }
@@ -445,8 +453,12 @@ async function main() {
   }
 
   const results = [];
-  for (const artifactDir of artifacts) {
-    const result = await checkArtifact({ artifactDir, esbuildVersion, client, owner });
+  const checks = [
+    ...failedBuilds.map((connector) => () => notBuilt(connector)),
+    ...artifacts.map((artifactDir) => () => checkArtifact({ artifactDir, esbuildVersion, client, owner })),
+  ];
+  for (const check of checks) {
+    const result = await check();
     results.push(result);
     console.log(summaryLine(result));
     const level = failOnDiffers && unpublishedChanges([result]).length > 0 ? "error" : "warning";

@@ -61,10 +61,9 @@
 	// included so typecheck covers them — earlier they were excluded, which
 	// let test-side type errors slip through.
 	//
-	// connectors/github/index.test.ts and bin/orchestrate.ts are the two
-	// remaining exclusions (Gate B finding B2). Both import the actual
-	// reference-implementation SERVER, not a narrow leaf contract:
-	//   - index.test.ts: server/db.ts, server/records.ts.
+	// bin/orchestrate.ts is the one remaining exclusion (Gate B finding B2). It
+	// imports the actual reference-implementation SERVER, not a narrow leaf
+	// contract:
 	//   - orchestrate.ts: server/postgres-storage.ts (STATIC import, line 18)
 	//     and server/stores/connector-instance-store.ts (STATIC import, line
 	//     19) for isPostgresStorageBackend/admitOwnerRunConnection/
@@ -80,7 +79,7 @@
 	//     src/reference-implementation-stand-in/README.md). Bridging
 	//     orchestrate.ts's typecheck honestly would mean vendoring a
 	//     non-trivial slice of the RI storage layer, not a two-function
-	//     stand-in — the same reasoning that keeps index.test.ts excluded.
+	//     stand-in.
 	//     Typecheck-only was the originally proposed scope for this file, but
 	//     turned out not to be achievable without that vendoring; it stays
 	//     excluded from both typecheck and the runner pending the same
@@ -91,7 +90,6 @@
 		"node_modules",
 		"fixtures",
 		"**/__fixtures__",
-		"../../connectors/github/index.test.ts",
 		"bin/orchestrate.ts"
 	]
 }

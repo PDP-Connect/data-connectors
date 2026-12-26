@@ -1458,6 +1458,56 @@ test("an unreadable group keeps a repair range so the next run recovers it", asy
 	);
 });
 
+type RepairState = { servers: Record<string, { repair?: unknown[] }> };
+
+/** Discord with `all` messages, of which the one with id `broken` cannot be read. */
+const discordWithBroken = (all: ReturnType<typeof messagesBy>, broken: string | undefined) => {
+	const source = discordApi({ [SERVER_A]: all });
+	return fakeDiscord({ respond: (path, call) => {
+		const answer = source(path, call);
+		if (!path.includes("/messages/search")) return answer;
+		const body = answer.body as { total_results: number; messages: RawMessage[][] };
+		return ok({ ...body, messages: body.messages.map((group) =>
+			group[0]?.id === broken ? [{ hit: true }] : group) });
+	} });
+};
+
+for (const at of [0, 24, 25, 49]) {
+	test(`an unreadable message at the edge of a page does not hold the server back: number ${at}`, async () => {
+		const all = messagesBy(OWNER, 50);
+		const broken = all[at]?.id;
+		const first = harness(discordWithBroken(all, broken), ["messages"], {}, { collectionMode: "incremental" });
+		await collectDiscordBrowser(first.ctx, fast());
+		assert.equal(first.of("messages").length, 49);
+		const saved = first.cursor("messages") as RepairState;
+		assert.equal(saved.servers[SERVER_A]?.repair?.length, 1);
+
+		const second = harness(discordWithBroken(all, undefined), ["messages"], { messages: saved }, { collectionMode: "incremental" });
+		await collectDiscordBrowser(second.ctx, fast());
+		const ids = second.of("messages").map((record) => String(record.id));
+		assert.ok(broken && ids.includes(broken));
+		assert.ok(ids.length <= 3, "only the small range is read again");
+		assert.equal((second.cursor("messages") as RepairState).servers[SERVER_A]?.repair, undefined);
+	});
+}
+
+test("an unreadable message that is deleted later is looked for on three days, then no more", async () => {
+	const all = messagesBy(OWNER, 50);
+	const first = harness(discordWithBroken(all, all[3]?.id), ["messages"], {}, { collectionMode: "incremental" });
+	await collectDiscordBrowser(first.ctx, fast());
+	let messages = first.cursor("messages") as RepairState;
+	const left = all.filter((_, index) => index !== 3);
+	const owed: number[] = [];
+	// Two syncs on the first day count as one.
+	for (const hours of [0, 1, 24, 48]) {
+		const next = harness(discordWithBroken(left, undefined), ["messages"], { messages }, { collectionMode: "incremental" });
+		await collectDiscordBrowser(next.ctx, fast([], { now: () => NOW + hours * 3_600_000 }));
+		messages = next.cursor("messages") as RepairState;
+		owed.push(messages.servers[SERVER_A]?.repair?.length ?? 0);
+	}
+	assert.deepEqual(owed, [1, 1, 1, 0]);
+});
+
 test("2500 messages with one unreadable group deliver all readable messages across bounded runs", async () => {
 	const all = messagesBy(OWNER, 2500);
 	const missing = all[3]?.id;

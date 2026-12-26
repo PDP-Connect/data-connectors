@@ -57,6 +57,9 @@ export interface RolloutFileCursor {
 	/** This file's messages were read whole by 0.3.33 or newer. Earlier versions
 	 *  stored a message with a control character empty. */
 	messages_complete?: true;
+	/** Start dates under which the two child streams were last read. */
+	read_since?: string | null;
+	calls_read_since?: string | null;
 	/** Calls without an output so far: the ID of the call's record and where in
 	 *  the file the call is, by `call_id`. */
 	open_calls?: Record<string, OpenCall>;
