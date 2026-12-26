@@ -67,15 +67,7 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		pattern: "readFile",
 		lineIncludes: 'import { readFile } from "node:fs/promises";',
 		reason:
-			"Imports readFile for reviewed Takeout JSON/CSV sidecar reads below.",
-	},
-	{
-		connector: "youtube_takeout",
-		file: "index.ts",
-		pattern: "readFile",
-		lineIncludes: 'JSON.parse(await readFile(path, "utf8"))',
-		reason:
-			"Reads one Takeout JSON sidecar per call, same reviewed pattern as google_takeout; streaming migration is deferred until large fixtures justify it.",
+			"Imports readFile for the reviewed Takeout CSV read below; the watch history is read by json-list.ts, entry by entry.",
 	},
 	{
 		connector: "youtube_takeout",

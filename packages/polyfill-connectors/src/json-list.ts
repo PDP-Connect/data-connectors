@@ -7,7 +7,20 @@
 
 import { createReadStream } from "node:fs";
 import { JSONParser, TokenType } from "@streamparser/json";
-import { ExportFileError } from "./parsers.ts";
+
+/** An export file that is there but gave no data: cut off, or not readable. */
+export class ExportFileError extends Error {
+	readonly damaged: boolean;
+
+	constructor(damaged: boolean) {
+		super(
+			damaged
+				? "This file is damaged or incomplete. Download the export again."
+				: "This file is in the export but could not be read, so nothing from it was imported.",
+		);
+		this.damaged = damaged;
+	}
+}
 
 /** The file is good JSON, but the list isn't where it should be. */
 export class NoListError extends Error {}

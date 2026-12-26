@@ -20,12 +20,10 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { NoListError, readJsonList } from "./json-list.ts";
 import {
 	buildLocationRecord,
 	buildSearchRecord,
 	buildWatchHistoryRecord,
-	ExportFileError,
 	locationTimestampMs,
 } from "./parsers.ts";
 import type {
@@ -289,59 +287,6 @@ test("an empty list is a finished import; another shape is reported", async (t) 
 		"youtube_watch_history history_files_unreadable",
 	]);
 	assert.deepEqual(places(messages), {});
-});
-
-async function readAll(path: string, key?: string): Promise<unknown[]> {
-	const entries: unknown[] = [];
-	for await (const entry of readJsonList(path, key, () => {})) {
-		entries.push(entry);
-	}
-	return entries;
-}
-
-test("text reads the same wherever the parts of the file begin", async (t) => {
-	const path = join(await folder(t), "list.json");
-	const odd = String.raw`"🎬é日\ud83c\udfac\n\\\"\u00e9 \ud83c", -1.25e-3, null`;
-	for (let shift = 0; shift < 60; shift += 1) {
-		const text = `["${"x".repeat(65_536 - shift)}",${odd}]`;
-		await writeFile(path, text);
-		assert.deepEqual(await readAll(path), JSON.parse(text), `shift ${shift}`);
-	}
-});
-
-test("only the list in its own place counts", async (t) => {
-	const path = join(await folder(t), "list.json");
-	const read = async (text: string, key?: string) => {
-		await writeFile(path, text);
-		return await readAll(path, key);
-	};
-	assert.deepEqual(
-		await read('{"a":"locations","b":[1],"locations":[2]}', "locations"),
-		[2],
-	);
-	for (const text of [
-		'{"a":{"locations":[1]}}',
-		'{"a":"locations","b":[1]}',
-		'["locations",[1]]',
-		'{"locations":null}',
-	]) {
-		await assert.rejects(read(text, "locations"), NoListError, text);
-	}
-	for (const text of [
-		"",
-		" \n",
-		"[1",
-		"[1]]",
-		"[1,]",
-		"[1] 2",
-		"<html></html>",
-	]) {
-		await assert.rejects(read(text), ExportFileError, text);
-	}
-	await assert.rejects(
-		readAll(join(dirname(path), "absent.json")),
-		(error) => error instanceof ExportFileError && !error.damaged,
-	);
 });
 
 test("a history file larger than the memory of the import is read to its end", async (t) => {

@@ -47,6 +47,11 @@ import {
 	sanitizeHydrationError,
 } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
 import {
+	ExportFileError,
+	NoListError,
+	readJsonList,
+} from "../../packages/polyfill-connectors/src/json-list.ts";
+import {
 	makeReferenceBlobUploader,
 	ReferenceBlobUploadFailure,
 	runtimeBlobUploadAvailable,
@@ -56,16 +61,14 @@ import {
 	trackReplacements,
 } from "../../packages/polyfill-connectors/src/replace-records.ts";
 import {
-	adsLeftOutCountMessage,
+	adsLeftOutMessage,
 	isAdEntry,
 } from "../../packages/polyfill-connectors/src/youtube-watch-history.ts";
-import { NoListError, readJsonList } from "./json-list.ts";
 import {
 	buildLocationRecord,
 	buildPhotoRecord,
 	buildSearchRecord,
 	buildWatchHistoryRecord,
-	ExportFileError,
 	formerSidecarFilename,
 	indexSidecars,
 	isUsablePhotoTime,
@@ -491,7 +494,7 @@ async function collectYoutubeWatchHistory(
 			stream,
 		});
 	}
-	const adsLeftOut = adsLeftOutCountMessage(ads);
+	const adsLeftOut = adsLeftOutMessage(ads);
 	if (adsLeftOut) {
 		await emit({ type: "PROGRESS", stream, message: adsLeftOut });
 	}

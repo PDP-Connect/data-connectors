@@ -56,14 +56,7 @@ export function isAdEntry(e: WatchHistoryEntry): boolean {
 }
 
 /** Tells the person how many ads an import left out; null when none. */
-export function adsLeftOutMessage(
-	entries: readonly WatchHistoryEntry[],
-): string | null {
-	return adsLeftOutCountMessage(entries.filter(isAdEntry).length);
-}
-
-/** The same for an import that counts the ads while it reads. */
-export function adsLeftOutCountMessage(ads: number): string | null {
+export function adsLeftOutMessage(ads: number): string | null {
 	return ads === 0
 		? null
 		: `Left out ${ads} ${ads === 1 ? "ad" : "ads"} that the watch history lists as watched`;
