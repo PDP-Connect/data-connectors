@@ -41,6 +41,10 @@ function extractOldInstallerCore(destination) {
   ]);
   execFileSync("tar", ["-xf", "-", "-C", destination], { input: archive });
   symlinkSync(resolve("node_modules"), join(destination, "node_modules"), "dir");
+  // This revision was released with tar 7, so it must not pick up the current one.
+  const ownModules = join(destination, "packages", "connector-installer-core", "node_modules");
+  mkdirSync(ownModules);
+  symlinkSync(resolve("node_modules/tar-7"), join(ownModules, "tar"), "dir");
   return join(destination, "packages", "connector-installer-core", "index.mjs");
 }
 
