@@ -1,6 +1,8 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import { createHash } from "node:crypto";
+import { resourceSet } from "@pdpp/connector-protocol";
 import type { FetchMessageObject, ImapFlow, ListResponse } from "imapflow";
 import {
 	bigintToNumber,
@@ -8,6 +10,7 @@ import {
 } from "./parsers.ts";
 import { LEDGER_STREAMS, type LedgerStream } from "./progress-ledger.ts";
 import { GMAIL_MESSAGE_ID_RE } from "./schemas.ts";
+import type { StreamRequest } from "./types.ts";
 
 /**
  * Mail that a person deletes, or that is marked as spam, leaves All Mail and
@@ -31,6 +34,11 @@ const THREAD_BATCH = 50;
 interface FolderPosition {
 	uidvalidity: number;
 	next: Partial<Record<LedgerStream, number>>;
+	/**
+	 * Set for a stream that asked for named records only: which ones. Its place
+	 * passed mail that it did not remove, so it holds for the same names only.
+	 */
+	names?: Partial<Record<LedgerStream, string>>;
 }
 export type DeletedMailPositions = Partial<Record<FolderKey, FolderPosition>>;
 
@@ -64,7 +72,33 @@ export function readDeletedMailPositions(
 			const uid = saved.next?.[stream];
 			if (isUid(uid)) next[stream] = uid;
 		}
-		out[key] = { uidvalidity: saved.uidvalidity, next };
+		const names: NonNullable<FolderPosition["names"]> = {};
+		for (const stream of LEDGER_STREAMS) {
+			const of = saved.names?.[stream];
+			if (typeof of === "string") names[stream] = of;
+		}
+		out[key] = {
+			uidvalidity: saved.uidvalidity,
+			next,
+			...(Object.keys(names).length > 0 ? { names } : {}),
+		};
+	}
+	return out;
+}
+
+/** The named records each requested stream is limited to, as a short mark. */
+function namesByStream(
+	requested: ReadonlyMap<string, StreamRequest>,
+): NonNullable<FolderPosition["names"]> {
+	const out: NonNullable<FolderPosition["names"]> = {};
+	for (const stream of LEDGER_STREAMS) {
+		const request = requested.get(stream);
+		const names = request ? resourceSet(request) : null;
+		if (names === null) continue;
+		out[stream] = createHash("sha256")
+			.update(JSON.stringify([...names].sort()))
+			.digest("hex")
+			.slice(0, 16);
 	}
 	return out;
 }
@@ -91,9 +125,25 @@ export class DeletedMail {
 	private readonly before: DeletedMailPositions;
 	private readonly after: DeletedMailPositions;
 
-	constructor(positions: DeletedMailPositions) {
-		this.before = positions;
-		this.after = structuredClone(positions);
+	private readonly names: NonNullable<FolderPosition["names"]>;
+	private readonly requested: ReadonlyMap<string, StreamRequest>;
+
+	constructor(
+		positions: DeletedMailPositions,
+		requested: ReadonlyMap<string, StreamRequest>,
+	) {
+		this.requested = requested;
+		this.names = namesByStream(requested);
+		this.before = structuredClone(positions);
+		for (const { key } of FOLDERS) {
+			const prior = this.before[key];
+			for (const stream of LEDGER_STREAMS) {
+				const of = prior?.names?.[stream];
+				if (prior && of && requested.has(stream) && of !== this.names[stream])
+					delete prior.next[stream];
+			}
+		}
+		this.after = structuredClone(this.before);
 	}
 
 	/** The `next` UIDs of one folder, or none when its numbering changed. */
@@ -111,7 +161,17 @@ export class DeletedMail {
 		const next = { ...this.priorNext(key, uidvalidity) };
 		for (const stream of streams)
 			next[stream] = Math.max(next[stream] ?? 1, uid);
-		this.after[key] = { uidvalidity, next };
+		const names = { ...this.names };
+		for (const stream of LEDGER_STREAMS) {
+			const of = this.before[key]?.names?.[stream];
+			if (of && next[stream] !== undefined && !this.requested.has(stream))
+				names[stream] = of;
+		}
+		this.after[key] = {
+			uidvalidity,
+			next,
+			...(Object.keys(names).length > 0 ? { names } : {}),
+		};
 	}
 
 	/** `threadsDone` is false when a conversation still has to be looked at. */
@@ -170,11 +230,14 @@ export async function readDeletedMail(
 	deps: {
 		emitDelete: EmitDelete;
 		progress: (message: string) => Promise<void>;
-		requested: { has(stream: string): boolean };
+		requested: ReadonlyMap<string, StreamRequest>;
 		state: Record<string, unknown>;
 	},
 ): Promise<DeletedMail> {
-	const found = new DeletedMail(readDeletedMailPositions(deps.state));
+	const found = new DeletedMail(
+		readDeletedMailPositions(deps.state),
+		deps.requested,
+	);
 	const streams = LEDGER_STREAMS.filter((stream) => deps.requested.has(stream));
 	if (streams.length === 0) return found;
 	const attachments = deps.requested.has("attachments");

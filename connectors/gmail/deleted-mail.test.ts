@@ -258,7 +258,10 @@ class App {
 		const requested = new Map(
 			(options.streams ?? EVERY).map((name) => [
 				name,
-				{ name } as StreamRequest,
+				{
+					name,
+					...(options.only?.[name] ? { resources: options.only[name] } : {}),
+				} as StreamRequest,
 			]),
 		);
 		const only = new Map(
@@ -587,6 +590,38 @@ test("a run for named records removes only those", async () => {
 		only: { messages: ["b1"] },
 	});
 	assert.deepEqual(app.keys("messages"), ["a1", "a2", "c1"]);
+	const named = positions(app).trash;
+	await app.sync(account, {
+		streams: ["messages"],
+		only: { messages: ["b1"] },
+	});
+	assert.equal(app.deletes(), 0, "the same names go on from their place");
+	await app.sync(account, { streams: ["threads"] });
+	assert.deepEqual(positions(app).trash?.names, named?.names);
+	await app.sync(account, {
+		streams: ["messages"],
+		only: { messages: ["a1"] },
+	});
+	assert.deepEqual(
+		app.keys("messages"),
+		["a2", "c1"],
+		"other names start over",
+	);
+	await app.sync(account);
+	app.matches(account);
+	assert.equal(positions(app).trash?.names, undefined);
+	await app.sync(account);
+	assert.equal(app.deletes(), 0);
+});
+
+test("a run for one conversation leaves the others for a full run", async () => {
+	const { account, app } = await synced();
+	account.move("b1", TRASH);
+	account.move("c1", TRASH);
+	await app.sync(account, { only: { threads: ["20"] } });
+	assert.deepEqual(app.keys("threads"), ["10", "30"]);
+	await app.sync(account);
+	app.matches(account);
 });
 
 test("a run that only repairs gaps leaves Trash alone", async () => {
@@ -699,6 +734,9 @@ test("300 random histories end with exactly the mail in All Mail", {
 		};
 		const { account, app } = await synced();
 		let made = 0;
+		// A run for named records passes new mail that it does not name, so
+		// after one only the removals are compared.
+		const named = seed % 3 === 0;
 		const change = () => {
 			for (let i = pick(4); i >= 0; i--) {
 				const all = [ALL, TRASH, SPAM].flatMap((path) => account.ids(path));
@@ -723,13 +761,22 @@ test("300 random histories end with exactly the mail in All Mail", {
 			await app.sync(account, {
 				...(kind === 2 ? { stopAfter: pick(12) } : {}),
 				...(kind === 3 ? { streams: [EVERY[pick(3)]!] } : {}),
+				...(kind === 4 && named
+					? { only: { messages: ["a1", "c1"], threads: ["20"] } }
+					: {}),
 			});
 			account.fault = () => undefined;
 		}
 		await app.sync(account);
 		await app.sync(account);
 		try {
-			app.matches(account);
+			if (named) {
+				const gone = (kept: string[], live: string[]) =>
+					kept.filter((id) => !live.includes(id));
+				assert.deepEqual(gone(app.keys("messages"), account.ids()), []);
+				assert.deepEqual(gone(app.keys("message_bodies"), account.ids()), []);
+				assert.deepEqual(gone(app.keys("threads"), account.threads()), []);
+			} else app.matches(account);
 		} catch (error) {
 			throw new Error(`seed ${seed}: ${String(error)}`);
 		}
