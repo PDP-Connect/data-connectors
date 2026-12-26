@@ -179,6 +179,7 @@ export async function runOnce(
 		recordKeyFields: plan.recordKeyFields,
 		timeRangeFieldFor,
 		...{ storedGaps: host.storedGapReasons },
+		conditionalRecords: host.conditionalRecords,
 	});
 	const knownGaps = host.storedGapReasons.size ? [...kept.gaps.values()] : [];
 	const state =
@@ -214,6 +215,7 @@ export async function runOnce(
 		},
 		emitRecord: records.emit,
 		isRecordSelected: records.isSelected,
+		conditionalRecords: host.conditionalRecords,
 		emittedAt,
 		progress: async (message, extra = {}) => {
 			for (const line of requestedOnly.shown({
@@ -287,7 +289,11 @@ function store(host: Host, kept: Kept, run: SyncRun): string[] {
 		for (const message of run.messages) {
 			if (message.type !== "RECORD") continue;
 			const rows = kept.rows.get(message.stream);
-			if (message.op === "delete") rows?.delete(keyOf(message.key));
+			if (message.op === "delete") {
+				const { replaced_by } = message as { replaced_by?: readonly string[] };
+				if (replaced_by?.every((key) => rows?.has(key)) ?? true)
+					rows?.delete(keyOf(message.key));
+			}
 			else rows?.add(keyOf(message.key));
 		}
 	}

@@ -84,6 +84,8 @@ export interface Host {
 	 * set from START to decide what `itemNotRead` sends.
 	 */
 	storedGapReasons: ReadonlySet<string>;
+	/** Whether the host lists CONDITIONAL_RECORDS: it checks `replaced_by` before it applies a deletion. */
+	conditionalRecords: boolean;
 	decide: (run: SyncRun) => Kept;
 }
 
@@ -284,6 +286,7 @@ export const server: Host = {
 	fullRefreshGetsState: true,
 	firstSyncIsFullRefresh: true,
 	storedGapReasons: SERVER_GAP_REASONS,
+	conditionalRecords: true,
 	decide: decideServer,
 };
 
@@ -294,6 +297,7 @@ export const desktop: Host = {
 	fullRefreshGetsState: false,
 	firstSyncIsFullRefresh: false,
 	storedGapReasons: new Set(),
+	conditionalRecords: false,
 	decide: decideDesktop,
 };
 
@@ -304,6 +308,7 @@ export const phone: Host = {
 	fullRefreshGetsState: false,
 	firstSyncIsFullRefresh: false,
 	storedGapReasons: new Set(),
+	conditionalRecords: false,
 	decide: decidePhone,
 };
 

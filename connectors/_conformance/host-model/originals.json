@@ -1,13 +1,20 @@
 {
 	"repository": "https://github.com/PDP-Connect/data-connect",
-	"commit": "e51cf49f1b5c5082e09b1d0fdf17f78e98d689ed",
+	"commit": "a48f4cd511508633b2b4c77584080eaa23371156",
 	"originals": [
 		{
 			"host": "server",
 			"rule": "which staged positions are saved",
 			"file": "reference-implementation/runtime/checkpoint-commit-decision.ts",
 			"copy": "data-connect/checkpoint-commit-decision.ts",
-			"sha256": "1530fbd58b842984fea53c2c1195a8d64fca6fce6b24fc1af97b5a4dbeadd2b4"
+			"sha256": "0cddc6ee1f12f59423a6ea90cc96870d4682c032cc774e25064711d682c79591"
+		},
+		{
+			"host": "server",
+			"rule": "when an entry that never comes is set aside",
+			"file": "reference-implementation/runtime/recovery-quarantine.ts",
+			"copy": "data-connect/recovery-quarantine.ts",
+			"sha256": "4d11c274f911163af599838765c4487fbdd1d44d75d45adacd3f51967c340249"
 		},
 		{
 			"host": "server",
@@ -36,7 +43,7 @@
 				}
 			],
 			"copy": "data-connect/gap-reasons.ts",
-			"sha256": "9dc65699f4f1b4b4f00e7ab9621053f8f347d98cf50127f38e17f705a9c0e39d"
+			"sha256": "0fe4e03b244cdbb45e2b8cb45fa25cc6dda56b563d3d119933300987d4d22645"
 		},
 		{
 			"host": "server",
@@ -44,7 +51,7 @@
 			"file": "reference-implementation/runtime/index.ts",
 			"first": "  const startMsg = {",
 			"last": "  };",
-			"sha256": "97a2263571b8844ea6e9d9870ee847425490a6424aeeeb7b12a3bfbe862df021"
+			"sha256": "e7363246ad50e5ba6dac098e5c69443ecaccf4b32d599383a24250fddad09edc"
 		},
 		{
 			"host": "server",
@@ -52,7 +59,7 @@
 			"file": "reference-implementation/runtime/collection-profile-support.ts",
 			"first": "export const REFERENCE_COLLECTION_PROFILE_SUPPORT = ",
 			"last": "});",
-			"sha256": "8cd0d0bc233e16abdd6c3fbe0d1944f9c098d15aeb5b18f8f3d1ee7092f976c7"
+			"sha256": "f950c10d6e27e54c3e3ff3e12f603bbc35e7a010932d89d816c544e7c29b970f"
 		},
 		{
 			"host": "server",
