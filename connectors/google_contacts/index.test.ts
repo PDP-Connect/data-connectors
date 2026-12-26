@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
 	assertUserFacingProgress,
@@ -680,6 +681,56 @@ test("a list of changes that ends without a sync token keeps the saved one", asy
 	assert.equal(records.length, 1);
 	const place = (lastStateCursor(messages, "people") ?? people) as PeopleState;
 	assert.equal(place.sync_token, "sync-old");
+});
+
+test("the notice for a contact list above the limit does not promise to go on where it stopped", async () => {
+	const { reason_display_messages: shown } = JSON.parse(
+		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+	) as { reason_display_messages: Record<string, string> };
+	assert.doesNotMatch(
+		shown.older_pages_deferred_page_budget ?? "",
+		/picks up|goes on|continue/iu,
+	);
+	assert.match(
+		shown.older_pages_deferred_page_budget ?? "",
+		/reads the same part of the list again/u,
+	);
+	// And that is what the next sync does.
+	const asked: unknown[] = [];
+	let state: Record<string, unknown> = {};
+	for (let sync = 0; sync < 2; sync += 1) {
+		const client = new FakePeopleClient({
+			connectionPages: [
+				{
+					people: [makePerson({ resourceName: "people/c1" })],
+					nextPageToken: "page2",
+					nextSyncToken: null,
+				},
+			],
+		});
+		const { ctx, messages } = makeContext({
+			state,
+			streams: [{ name: "people" }],
+		});
+		await collectGoogleContacts({ ...ctx, collectionMode: "incremental" }, {
+			clientFactory: () => client,
+			env: ENV,
+			maxPages: 1,
+			now: () => FIXED_NOW,
+			...FAKE_TOKEN,
+		});
+		asked.push(
+			...client.calls
+				.filter(({ method }) => method === "listConnectionsPage")
+				.map(
+					({ args }) =>
+						(args as { pageToken?: string } | undefined)?.pageToken ?? null,
+				),
+		);
+		const sent = messages.findLast((message) => message.type === "STATE");
+		if (sent?.type === "STATE") state = { people: sent.cursor };
+	}
+	assert.deepEqual(asked, [null, null]);
 });
 
 test("carries forward the prior syncToken cursor on an incremental run", async () => {
