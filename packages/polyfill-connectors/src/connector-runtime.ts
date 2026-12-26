@@ -348,6 +348,15 @@ interface BaseCollectContext {
 	 * desktop app does so. A host that stores gaps only adds.
 	 */
 	replacesLists?: boolean;
+	/**
+	 * This app drops the position of a list beside any notice (SKIP_RESULT),
+	 * also beside `moreToCome`. A list that stopped part way says so there with
+	 * a progress line and short counts, except when `replacesLists` is true. The
+	 * desktop app does so. The local collector looks the same from here and
+	 * holds no position back, so that form does it no harm. Absent: not known,
+	 * so send the notice.
+	 */
+	dropsPlaceBesideNotice?: boolean;
 	/** Report one item that this run did not read. See `itemNotRead`. */
 	itemNotRead?: (item: ItemNotRead) => Promise<void>;
 	/**
@@ -1557,6 +1566,8 @@ export function runConnector(config: RunConnectorConfig): void {
 		const conditionalRecords = appliesConditionalRecords(startMsg);
 		const replacesLists =
 			startMsg.collection_mode === "full_refresh" && storedGaps.size === 0;
+		// Each server stores gaps, and the phone does not run this code.
+		const dropsPlaceBesideNotice = storedGaps.size === 0;
 		const emitRecord = makeEmitRecord({
 			storedGaps,
 			conditionalRecords,
@@ -1621,6 +1632,7 @@ export function runConnector(config: RunConnectorConfig): void {
 					}),
 				),
 			replacesLists,
+			dropsPlaceBesideNotice,
 			capture,
 			sendInteraction,
 			emittedAt,
