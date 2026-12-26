@@ -27,6 +27,7 @@ const CASES: Record<
 	[FIRST_SYNC]: [{ name: "given" }],
 	"a deletion, a refused record and an unrequested one": [{ name: "plain" }],
 	"what the connector is given": [{ name: "given" }],
+	"a record that replaces another": [{ name: "replacing" }],
 	"a stream reported as failed": [{ name: "failing" }, { name: "plain" }],
 	"an unproven list": [{ name: "unproven" }, { name: "plain" }],
 	"a thrown failure": [{ name: "plain" }, { name: "throwing" }],
@@ -61,8 +62,14 @@ function serverStart(
 		run_id: "run-1",
 		bindings: { network: {} },
 		collection_mode: saved ? "incremental" : "full_refresh",
+		detail_gap_reasons: [...server.storedGapReasons],
 		detail_gaps: detailGaps,
-		protocol_capabilities: ["OBSERVATION", "BLOB", "STREAM_EVIDENCE"],
+		protocol_capabilities: [
+			"OBSERVATION",
+			"BLOB",
+			"STREAM_EVIDENCE",
+			"CONDITIONAL_RECORDS",
+		],
 		scope: { streams },
 		state: saved ? state : null,
 	};

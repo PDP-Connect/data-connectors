@@ -5,6 +5,8 @@
 
 // ---- Copied unchanged. See originals.json. ----
 export const RETRYABLE_DETAIL_GAP_REASONS = [
+  // This version of the connector cannot read this one entry. A later version may.
+  "connector_transform_failed",
   "rate_limited",
   "retry_exhausted",
   "temporary_unavailable",
