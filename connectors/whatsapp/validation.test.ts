@@ -132,17 +132,18 @@ test("a zip declaring far more entries than the policy allows classifies as too_
 // per the explicit requirement that this be provable, not just asserted in
 // a comment.
 
+import { spawnSync } from "node:child_process";
 import {
 	closeSync,
 	mkdtempSync,
 	openSync,
-	readFileSync,
 	rmSync,
 	writeFileSync,
 	writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { packageRoot as PACKAGE_ROOT } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import { validateWhatsAppChatExportArtifactFromFile } from "./validation.ts";
 
 function withTempFile<T>(
@@ -623,76 +624,67 @@ test("countertest: validateWhatsAppChatExportArtifactFromFile's .zip path does n
 	}
 });
 
-test("countertest: validateWhatsAppChatExportArtifactFromFile's .txt path allocates meaningfully less than a whole-buffer read of the same file", async (t) => {
-	// A differential proof rather than an absolute threshold: parsed message
-	// OBJECTS (author/content/sent_at strings, one per message) are a real,
-	// unavoidable cost of the parse RESULT regardless of read strategy --
-	// holding the raw file text as ONE ADDITIONAL whole buffer/string on top
-	// of that (what readFile()-then-parse does) is the specific regression
-	// being guarded against. Comparing the streamed path's growth against an
-	// explicit readFileSync + buffer-based validate of the IDENTICAL file
-	// isolates exactly that extra cost, without guessing an absolute number
-	// that would be sensitive to V8/GC internals unrelated to this bug.
-	const oneMessage =
-		"[6/15/24, 9:15:22 AM] Alice: Hello there, this is a test message with some bulk padding text.\n";
-	const targetSize = 64 * 1024 * 1024; // 64 MiB
+/** Reads argv[1] in a process of its own, so that its peak memory is only this
+ *  read's. A small read first loads the code. Prints the result and the growth. */
+const MEASURED_READ = `
+	import { closeSync, openSync, statSync } from "node:fs";
+	const { validateWhatsAppChatExportArtifactFromFile } = await import(process.argv[1]);
+	const read = async (path) => {
+		const fd = openSync(path, "r");
+		try {
+			return await validateWhatsAppChatExportArtifactFromFile(fd, path, statSync(path).size, {
+				fileName: "bulk.txt",
+				fileSha256: "0".repeat(64),
+			});
+		} finally {
+			closeSync(fd);
+		}
+	};
+	await read(process.argv[2]);
+	const before = process.resourceUsage().maxRSS;
+	const { status, estimated_messages } = await read(process.argv[3]);
+	const grownKiB = process.resourceUsage().maxRSS - before;
+	console.log(JSON.stringify({ status, estimated_messages, grownKiB }));
+`;
+
+test("countertest: validateWhatsAppChatExportArtifactFromFile's .txt path never holds the whole file in memory", () => {
+	// Measured with 128 MiB: 37 MiB more at the peak, and 512 MiB more when the
+	// file is read whole. One copy of the file alone is above the limit. The
+	// messages are long because the time grows with their number.
+	const message = `[6/15/24, 9:15:22 AM] Alice: ${"Hello there, this is a test message with some bulk padding text. ".repeat(100)}\n`;
+	const chunk = message.repeat(200);
+	const chunks = Math.ceil((128 * 1024 * 1024) / chunk.length);
 	const dir = mkdtempSync(join(tmpdir(), "pdpp-wa-validate-bulk-"));
 	try {
-		const path = join(dir, "bulk.txt");
-		const fd = openSync(path, "w");
-		let written = 0;
-		const chunk = Buffer.from(oneMessage.repeat(1000), "utf8");
-		while (written < targetSize) {
-			written += writeSync(fd, chunk, 0, chunk.length, written);
-		}
+		const small = join(dir, "small.txt");
+		const bulk = join(dir, "bulk.txt");
+		writeFileSync(small, message);
+		const fd = openSync(bulk, "w");
+		for (let i = 0; i < chunks; i += 1) writeSync(fd, chunk);
 		closeSync(fd);
 
-		// Baseline: the OLD whole-buffer approach this file-backed path
-		// replaces -- readFileSync the whole file, then validate the buffer.
-		global.gc?.();
-		const beforeBuffer = process.memoryUsage().rss;
-		const wholeBuffer = readFileSync(path);
-		const bufferResult = validateWhatsAppChatExportArtifact(wholeBuffer, {
-			fileName: "bulk.txt",
-		});
-		const bufferGrowth = process.memoryUsage().rss - beforeBuffer;
-		assert.equal(bufferResult.status, "valid");
-
-		// Candidate: the streamed, file-backed path.
-		const readFd = openSync(path, "r");
-		try {
-			global.gc?.();
-			const beforeStream = process.memoryUsage().rss;
-			const streamResult = await validateWhatsAppChatExportArtifactFromFile(
-				readFd,
-				path,
-				written,
-				{
-					fileName: "bulk.txt",
-					fileSha256: "0".repeat(64),
-				},
-			);
-			const streamGrowth = process.memoryUsage().rss - beforeStream;
-			assert.equal(streamResult.status, "valid");
-			assert.equal(
-				streamResult.estimated_messages,
-				bufferResult.estimated_messages,
-			);
-
-			// Skip (not fail) if --expose-gc wasn't passed: without forced GC
-			// between the two measurements, prior allocations bleed into the
-			// second measurement and the comparison isn't trustworthy.
-			if (typeof global.gc !== "function") {
-				t.skip("run with --expose-gc for a reliable memory-growth comparison");
-				return;
-			}
-			assert.ok(
-				streamGrowth < bufferGrowth * 0.85,
-				`streamed path RSS growth (${streamGrowth} bytes) was not meaningfully less than the whole-buffer baseline (${bufferGrowth} bytes) for the same ${written}-byte file -- expected the streamed path to avoid the extra whole-file buffer`,
-			);
-		} finally {
-			closeSync(readFd);
-		}
+		const child = spawnSync(
+			process.execPath,
+			[
+				"--import",
+				"tsx",
+				"--input-type=module",
+				"--eval",
+				MEASURED_READ,
+				new URL("./validation.ts", import.meta.url).href,
+				small,
+				bulk,
+			],
+			{ cwd: PACKAGE_ROOT, encoding: "utf8", timeout: 90_000 },
+		);
+		assert.equal(child.status, 0, child.stderr);
+		const { status, estimated_messages, grownKiB } = JSON.parse(child.stdout);
+		assert.equal(status, "valid");
+		assert.equal(estimated_messages, chunks * 200);
+		assert.ok(
+			grownKiB < 96 * 1024,
+			`reading a 128 MiB export took ${Math.round(grownKiB / 1024)} MiB more memory; expected less than 96 MiB`,
+		);
 	} finally {
 		rmSync(dir, { force: true, recursive: true });
 	}
