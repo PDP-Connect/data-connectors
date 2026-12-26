@@ -41,6 +41,9 @@ const read = (name) => {
 	}
 };
 
+const OLD_THREAD_CHANNEL = "C0123456789";
+const OLD_THREAD_PARENT_TS = "1788000000.000600";
+
 /** The fixture that answers one call; params arrive in shifted time. */
 function answer(method, params) {
 	const p = Object.fromEntries(
@@ -54,9 +57,23 @@ function answer(method, params) {
 					JSON.stringify({ ok: true, messages: [], has_more: false })
 				);
 			}
-			return read(
+			const page = read(
 				`conversations.history-${p.channel}-${p.cursor === undefined ? "p1" : "p2"}`,
 			);
+			// A whole-history read walks to every thread parent. The search fixture
+			// names the old thread's parent without it being on a history page, so
+			// the oldest page also lists it, as the account's real history would.
+			if (page !== undefined && p.channel === OLD_THREAD_CHANNEL && p.cursor !== undefined) {
+				const parent = JSON.parse(
+					read(`conversations.replies-${OLD_THREAD_CHANNEL}-${OLD_THREAD_PARENT_TS}`) ?? "{}",
+				).messages?.[0];
+				if (parent !== undefined) {
+					const body = JSON.parse(page);
+					body.messages.push(parent);
+					return JSON.stringify(body);
+				}
+			}
+			return page;
 		}
 		case "search.messages":
 			return (

@@ -15,60 +15,12 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { makeStoredZip } from "./test-support.ts";
 
 const WHATSAPP_ENTRYPOINT = connectorEntrypoint("whatsapp");
 
-const VALID_EXPORT = `[6/5/24, 9:15:22 AM] Alice: Hello
-[6/5/24, 9:16:00 AM] Bob: <attached: IMG-20240605-WA0001.jpg>`;
-
-function zipHeader(signature: number, size: number): Buffer {
-	const header = Buffer.alloc(size);
-	header.writeUInt32LE(signature, 0);
-	return header;
-}
-
-function makeStoredZip(
-	entries: readonly { name: string; data: string | Buffer }[],
-): Buffer {
-	const chunks: Buffer[] = [];
-	const central: Buffer[] = [];
-	let offset = 0;
-	for (const entry of entries) {
-		const name = Buffer.from(entry.name, "utf8");
-		const data = Buffer.isBuffer(entry.data)
-			? entry.data
-			: Buffer.from(entry.data, "utf8");
-		const local = zipHeader(0x04_03_4b_50, 30);
-		local.writeUInt16LE(0x08_00, 6);
-		local.writeUInt16LE(0, 8);
-		local.writeUInt32LE(0, 14);
-		local.writeUInt32LE(data.length, 18);
-		local.writeUInt32LE(data.length, 22);
-		local.writeUInt16LE(name.length, 26);
-		chunks.push(local, name, data);
-
-		const directory = zipHeader(0x02_01_4b_50, 46);
-		directory.writeUInt16LE(20, 4);
-		directory.writeUInt16LE(20, 6);
-		directory.writeUInt16LE(0x08_00, 8);
-		directory.writeUInt16LE(0, 10);
-		directory.writeUInt32LE(0, 16);
-		directory.writeUInt32LE(data.length, 20);
-		directory.writeUInt32LE(data.length, 24);
-		directory.writeUInt16LE(name.length, 28);
-		directory.writeUInt32LE(offset, 42);
-		central.push(directory, name);
-		offset += local.length + name.length + data.length;
-	}
-	const centralStart = offset;
-	const centralBytes = Buffer.concat(central);
-	const end = zipHeader(0x06_05_4b_50, 22);
-	end.writeUInt16LE(entries.length, 8);
-	end.writeUInt16LE(entries.length, 10);
-	end.writeUInt32LE(centralBytes.length, 12);
-	end.writeUInt32LE(centralStart, 16);
-	return Buffer.concat([...chunks, centralBytes, end]);
-}
+const VALID_EXPORT = `[6/15/24, 9:15:22 AM] Alice: Hello
+[6/15/24, 9:16:00 AM] Bob: <attached: IMG-20240605-WA0001.jpg>`;
 
 function records(
 	messages: readonly EmittedMessage[],
@@ -331,8 +283,12 @@ test("WhatsApp rejected exports stay in the chat denominator but out of coverage
 			"the rejected export must not count as covered",
 		);
 		assert.ok(
-			result.messages.some((message) => message.type === "SKIP_RESULT"),
-			"the rejected export must remain visible as a gap",
+			result.messages.some(
+				(message) =>
+					message.type === "PROGRESS" &&
+					/^Skipped WhatsApp export/.test(message.message),
+			),
+			"the rejected export must remain visible",
 		);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
@@ -371,7 +327,7 @@ test("WhatsApp connector declares attachment coverage from parsed media inventor
 	}
 });
 
-test("WhatsApp connector reports a rejected export on all requested affected streams", async () => {
+test("WhatsApp connector names a rejected export on chats and counts it on every stream", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-skip-"));
 	try {
 		await writeFile(
@@ -402,11 +358,16 @@ test("WhatsApp connector reports a rejected export on all requested affected str
 			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
 				message.type === "SKIP_RESULT",
 		);
-		assert.deepEqual(skips.map((skip) => skip.stream).sort(), [
-			"attachments",
-			"chats",
-			"messages",
-		]);
+		assert.deepEqual(
+			skips.map((skip) => skip.stream),
+			["chats"],
+		);
+		for (const stream of ["chats", "messages"]) {
+			const coverage = detailCoverage(result.messages).find(
+				(message) => message.stream === stream,
+			);
+			assert.deepEqual([coverage?.considered, coverage?.covered], [1, 0]);
+		}
 		assert.equal(skips[0]?.reason, "unsupported_export");
 		assert.doesNotMatch(skips[0]?.message ?? "", /not-a-chat/);
 	} finally {
@@ -416,8 +377,8 @@ test("WhatsApp connector reports a rejected export on all requested affected str
 
 test("WhatsApp keeps prior fingerprints when one of two exports is rejected", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-prune-"));
-	const fixtureA = "[6/5/24, 9:15:22 AM] Fixture A: First ordinary message";
-	const fixtureB = "[6/5/24, 9:15:22 AM] Fixture B: Second ordinary message";
+	const fixtureA = "[6/15/24, 9:15:22 AM] Fixture A: First ordinary message";
+	const fixtureB = "[6/15/24, 9:15:22 AM] Fixture B: Second ordinary message";
 	const run = (state: Record<string, unknown> = {}) =>
 		runConnectorProtocolSubprocess({
 			cwd: PACKAGE_ROOT,
@@ -440,8 +401,14 @@ test("WhatsApp keeps prior fingerprints when one of two exports is rejected", as
 		prior: Record<string, unknown> = {},
 	) => {
 		const state = { ...prior };
+		// The host does not save the position of a stream that a skip names.
+		const heldBack = new Set(
+			messages.map((event) => event.type === "SKIP_RESULT" && event.stream),
+		);
 		for (const event of messages) {
-			if (event.type === "STATE") state[event.stream] = event.cursor;
+			if (event.type === "STATE" && !heldBack.has(event.stream)) {
+				state[event.stream] = event.cursor;
+			}
 		}
 		return state;
 	};
@@ -460,21 +427,19 @@ test("WhatsApp keeps prior fingerprints when one of two exports is rejected", as
 
 		await writeFile(secondExport, "not a WhatsApp export");
 		const partial = await run(before);
+		const after = saved(partial.messages, before);
 		assert.deepEqual(
-			saved(partial.messages, before),
-			before,
-			"both prior exports remain checkpointed",
+			(after.messages as typeof beforeMessages).fingerprints,
+			beforeMessages.fingerprints,
+			"the messages of both prior exports remain checkpointed",
 		);
-		assert.equal(
-			partial.messages.some((event) => event.type === "STATE"),
-			false,
+		assert.deepEqual(after.chats, before.chats);
+		const partialCoverage = detailCoverage(partial.messages).find(
+			(message) => message.stream === "messages",
 		);
-		assert.equal(
-			partial.messages.some(
-				(event) =>
-					event.type === "DETAIL_COVERAGE" && event.stream === "messages",
-			),
-			false,
+		assert.deepEqual(
+			[partialCoverage?.considered, partialCoverage?.covered],
+			[2, 1],
 		);
 		assert.deepEqual(
 			partial.messages.flatMap((event) => {
@@ -489,10 +454,7 @@ test("WhatsApp keeps prior fingerprints when one of two exports is rejected", as
 					[event.stream, typeof hint === "object" ? hint.retryable : undefined],
 				];
 			}),
-			[
-				["chats", true],
-				["messages", true],
-			],
+			[["chats", true]],
 		);
 
 		await writeFile(secondExport, fixtureB);
@@ -514,7 +476,7 @@ test("WhatsApp keeps prior fingerprints when one of two exports is rejected", as
 	}
 });
 
-test("WhatsApp connector reports unsupported scoped imports on a declared stream", async () => {
+test("WhatsApp connector reports an unsupported import when only messages are requested", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-skip-"));
 	try {
 		await writeFile(
@@ -539,10 +501,17 @@ test("WhatsApp connector reports unsupported scoped imports on a declared stream
 			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
 				message.type === "SKIP_RESULT",
 		);
-		assert.equal(skips.length, 1);
-		assert.equal(skips[0]?.stream, "messages");
-		assert.equal(skips[0]?.reason, "unsupported_export");
-		assert.doesNotMatch(skips[0]?.message ?? "", /not-a-chat/);
+		// A skip here would hold back the saved position of every other chat.
+		assert.deepEqual(skips, []);
+		const notice = result.messages.find(
+			(message) =>
+				message.type === "PROGRESS" && message.message.startsWith("Skipped"),
+		);
+		assert.ok(notice?.type === "PROGRESS");
+		assert.match(notice.message, /not a supported chat export/);
+		assert.doesNotMatch(notice.message, /not-a-chat/);
+		const [coverage] = detailCoverage(result.messages);
+		assert.deepEqual([coverage?.considered, coverage?.covered], [1, 0]);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}
@@ -556,10 +525,10 @@ test("WhatsApp connector's collect() rejects an export past the message-count ca
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-msg-cap-"));
 	try {
 		const lines = [
-			"[6/5/24, 9:15:22 AM] Alice: one",
-			"[6/5/24, 9:16:00 AM] Alice: two",
-			"[6/5/24, 9:17:00 AM] Alice: three",
-			"[6/5/24, 9:18:00 AM] Alice: four",
+			"[6/15/24, 9:15:22 AM] Alice: one",
+			"[6/15/24, 9:16:00 AM] Alice: two",
+			"[6/15/24, 9:17:00 AM] Alice: three",
+			"[6/15/24, 9:18:00 AM] Alice: four",
 		].join("\n");
 		await writeFile(join(importRoot, "WhatsApp Chat - Alice.txt"), lines);
 		const result = await runConnectorProtocolSubprocess({
@@ -581,12 +550,10 @@ test("WhatsApp connector's collect() rejects an export past the message-count ca
 			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
 				message.type === "SKIP_RESULT",
 		);
-		// One skip per requested stream (chats and messages): neither is read.
-		assert.equal(skips.length, 2);
-		assert.deepEqual(skips.map((skip) => skip.stream).sort(), [
-			"chats",
-			"messages",
-		]);
+		assert.deepEqual(
+			skips.map((skip) => skip.stream),
+			["chats"],
+		);
 		assert.equal(skips[0]?.reason, "import_exceeds_bounded_read_policy");
 		const done = result.messages.at(-1);
 		assert.equal(done?.type, "DONE");
@@ -749,7 +716,7 @@ test("WhatsApp keeps distinct saturated-alias transcripts separate and stable on
 			Array.from(
 				{ length: 60 },
 				(_, index) =>
-					`[6/5/24, 9:15:22 AM] ${index % 2 === 0 ? "Alice" : "Bob"}: ${topic} message ${index}`,
+					`[6/15/24, 9:15:22 AM] ${index % 2 === 0 ? "Alice" : "Bob"}: ${topic} message ${index}`,
 			).join("\n");
 		await Promise.all([
 			writeFile(join(importRoot, "a.txt"), makeExport("first")),
@@ -810,58 +777,93 @@ test("WhatsApp keeps distinct saturated-alias transcripts separate and stable on
 	}
 });
 
-test("a zip with two chat exports is rejected, not imported first-wins", async () => {
+const importAll = (importRoot: string) =>
+	runConnectorProtocolSubprocess({
+		cwd: PACKAGE_ROOT,
+		entrypoint: WHATSAPP_ENTRYPOINT,
+		env: {
+			PDPP_BLOB_UPLOAD_TOKEN: "",
+			PDPP_RS_URL: "",
+			RS_URL: "",
+			WHATSAPP_EXPORT_DIR: importRoot,
+		},
+		start: {
+			scope: { streams: [{ name: "chats" }, { name: "messages" }] },
+			type: "START",
+		},
+	});
+
+test("a zip with two chat exports is skipped, not imported first-wins, and the files after it are imported", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-zip-layout-"));
 	try {
-		const stagedDir = join(importRoot, "artifact_123");
-		await mkdir(stagedDir, { recursive: true });
-		const zipPath = join(stagedDir, "chat export.zip");
-		const first = { name: "WhatsApp Chat - Alice.txt", data: VALID_EXPORT };
-		const run = () =>
-			runConnectorProtocolSubprocess({
-				allowFailedDone: true,
-				cwd: PACKAGE_ROOT,
-				entrypoint: WHATSAPP_ENTRYPOINT,
-				env: {
-					PDPP_BLOB_UPLOAD_TOKEN: "",
-					PDPP_RS_URL: "",
-					RS_URL: "",
-					WHATSAPP_EXPORT_DIR: importRoot,
-				},
-				start: {
-					scope: { streams: [{ name: "chats" }, { name: "messages" }] },
-					type: "START",
-				},
-			});
+		const chatOf = (name: string) => ({
+			name: `WhatsApp Chat - ${name}.txt`,
+			data: VALID_EXPORT.replaceAll("Alice", name),
+		});
 		await writeFile(
-			zipPath,
-			makeStoredZip([
-				first,
-				{
-					name: "WhatsApp Chat - Casey.txt",
-					data: VALID_EXPORT.replaceAll("Alice", "Casey"),
-				},
-			]),
+			join(importRoot, "a-bad.zip"),
+			makeStoredZip([chatOf("Casey"), chatOf("Drew")]),
 		);
-		const refused = await run();
-		assert.equal(records(refused.messages, "chats").length, 0);
-		assert.equal(records(refused.messages, "messages").length, 0);
-		const done = refused.messages.at(-1);
-		assert.ok(done?.type === "DONE" && done.status === "failed");
-		assert.match(JSON.stringify(done), /upload one chat per ZIP/i);
+		await writeFile(
+			join(importRoot, "b-good.zip"),
+			makeStoredZip([chatOf("Alice")]),
+		);
+		const { messages } = await importAll(importRoot);
+		assert.deepEqual(
+			records(messages, "chats").map((chat) => chat.title),
+			["Alice"],
+		);
+		assert.equal(records(messages, "messages").length, 2);
+		const skips = messages.filter((m) => m.type === "SKIP_RESULT");
+		assert.deepEqual(
+			skips.map((skip) => [skip.stream, skip.reason]),
+			[["chats", "several_chats_in_export"]],
+		);
+		assert.match(skips[0]?.message ?? "", /1 of 2.*one chat per ZIP/i);
+		const [chats] = detailCoverage(messages);
+		assert.deepEqual([chats?.considered, chats?.covered], [2, 1]);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
 
-		await writeFile(
-			zipPath,
-			makeStoredZip([
-				first,
-				{ name: "notes.txt", data: "These are unrelated notes." },
-			]),
+test("a file that may not be opened does not stop the files after it", {
+	skip: process.getuid?.() === 0 && "root may open every file",
+}, async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-locked-"));
+	try {
+		await writeFile(join(importRoot, "a-locked.txt"), VALID_EXPORT, {
+			mode: 0o000,
+		});
+		await writeFile(join(importRoot, "b-good.txt"), VALID_EXPORT);
+		const { messages } = await importAll(importRoot);
+		assert.equal(records(messages, "chats").length, 1);
+		assert.equal(records(messages, "messages").length, 2);
+		const skips = messages.filter((m) => m.type === "SKIP_RESULT");
+		assert.deepEqual(
+			skips.map((skip) => skip.stream),
+			["chats"],
 		);
-		const normal = await run();
-		assert.equal(records(normal.messages, "chats").length, 1);
-		assert.equal(records(normal.messages, "messages").length, 2);
-		const success = normal.messages.at(-1);
-		assert.ok(success?.type === "DONE" && success.status === "succeeded");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("WhatsApp connector finds an export nested far below the import root", async () => {
+	// On the base, discovery stopped at depth 3 (and 10,000 entries), so
+	// this export six folders down was never found and nothing said so.
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-deep-"));
+	try {
+		const deepDir = join(importRoot, "a", "b", "c", "d", "e", "f");
+		await mkdir(deepDir, { recursive: true });
+		const zip = makeStoredZip([
+			{ name: "WhatsApp Chat - Alice.txt", data: VALID_EXPORT },
+			{ name: "IMG-20240605-WA0001.jpg", data: Buffer.from([1, 2, 3, 4]) },
+		]);
+		await writeFile(join(deepDir, "Alice export.zip"), zip);
+		const { messages } = await runWhatsAppImport(importRoot);
+		assert.equal(records(messages, "chats").length, 1);
+		assert.equal(records(messages, "messages").length, 2);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}

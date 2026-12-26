@@ -194,16 +194,10 @@
 		},
 		{
 			"dir": "discord_browser",
-			"gaps": [
-				{
-					"detail": "4 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
-					"name": "coverage",
-					"verdict": "UNKNOWN"
-				}
-			],
+			"gaps": [],
 			"id": "discord-browser",
 			"isKnownScaffold": false,
-			"staticPassed": false,
+			"staticPassed": true,
 			"tier": "development"
 		},
 		{

@@ -168,13 +168,33 @@ test("a message and its details are emitted once when two teams see the same cha
 	);
 	// The fixture exposes the same history independently to both teams.
 	const channel = "C0123456789";
-	assert.equal(historyCalls(api, channel).length, 2 * historyCalls(singleApi, channel).length);
-	for (const stream of ["messages", "message_attachments", "reactions", "files"]) {
+	assert.equal(
+		historyCalls(api, channel).length,
+		2 * historyCalls(singleApi, channel).length,
+	);
+	for (const stream of [
+		"messages",
+		"message_attachments",
+		"reactions",
+		"files",
+	]) {
 		assert.ok(single.of(stream).length > 0, stream);
-		assert.deepEqual(shared.of(stream).map((row) => row.id), single.of(stream).map((row) => row.id), stream);
+		assert.deepEqual(
+			shared.of(stream).map((row) => row.id),
+			single.of(stream).map((row) => row.id),
+			stream,
+		);
 	}
-	assert.ok(shared.of("messages").some((record) => record.id === "C0123456789:1790450000.000200"));
-	assert.ok(shared.of("messages").some((record) => record.id === "C0123456789:1790400000.000100"));
+	assert.ok(
+		shared
+			.of("messages")
+			.some((record) => record.id === "C0123456789:1790450000.000200"),
+	);
+	assert.ok(
+		shared
+			.of("messages")
+			.some((record) => record.id === "C0123456789:1790400000.000100"),
+	);
 });
 
 test("a first run reads the window, active threads, and the directory, then checkpoints", async () => {
@@ -655,7 +675,8 @@ test("a requested start later than the lookback floor wins", async () => {
 	const api = await run(h);
 	assert.equal(
 		historyCalls(api, "C0123456789")[0]?.params.oldest,
-		"1790294400",
+		// One microsecond below the grant's start, so a message exactly at the start is kept.
+		"1790294399.999999",
 	);
 });
 
@@ -701,7 +722,8 @@ test("a requested time range leaves the records before it unemitted", async () =
 	const api = await run(h, historyFilteredByOldest("C0987654321"));
 	assert.equal(
 		historyCalls(api, "C0987654321")[0]?.params.oldest,
-		"1790294400",
+		// One microsecond below the grant's start, so a message exactly at the start is kept.
+		"1790294399.999999",
 	);
 	assert.ok(
 		h.of("messages").some((m) => m.id === "C0987654321:1790460000.001100"),
@@ -957,8 +979,15 @@ for (const [method, channel] of [
 		const [gap] = h.gaps();
 		assert.equal(gap?.record_key, channel);
 		assert.equal(gap?.reason, "temporary_unavailable");
-		const cursor = h.state("messages")?.channel_last_ts as Record<string, string>;
-		assert.equal(cursor[channel], undefined, "the unread tail must stay eligible");
+		const cursor = h.state("messages")?.channel_last_ts as Record<
+			string,
+			string
+		>;
+		assert.equal(
+			cursor[channel],
+			undefined,
+			"the unread tail must stay eligible",
+		);
 	});
 }
 
@@ -1495,6 +1524,7 @@ test("options come from SLACK_* variables with unlimited catch-up by default", (
 		}
 		assert.deepEqual(readSlackBrowserOptions(), {
 			...DEFAULT_OPTIONS,
+			lookbackDays: 0,
 			maxBackfillDays: 0,
 		});
 		process.env.SLACK_LOOKBACK_DAYS = "30";
@@ -1511,7 +1541,7 @@ test("options come from SLACK_* variables with unlimited catch-up by default", (
 		});
 		process.env.SLACK_LOOKBACK_DAYS = "-3";
 		process.env.SLACK_MAX_BACKFILL_DAYS = "-1";
-		assert.equal(readSlackBrowserOptions().lookbackDays, 7);
+		assert.equal(readSlackBrowserOptions().lookbackDays, 0);
 		assert.equal(readSlackBrowserOptions().maxBackfillDays, 0);
 	} finally {
 		for (const key of Object.keys(process.env)) {
@@ -1921,7 +1951,7 @@ test("the catch-up is clamped only by the max backfill and the requested start",
 	const sinceApi = await run(since, fakeApi(), { maxBackfillDays: 0 });
 	assert.equal(
 		historyCalls(sinceApi, "C0123456789")[0]?.params.oldest,
-		String(Date.parse("2026-09-18T00:00:00Z") / 1000),
+		(Date.parse("2026-09-18T00:00:00Z") / 1000 - 0.000001).toFixed(6),
 	);
 });
 
@@ -2116,12 +2146,13 @@ async function catchUpAfter200Days(window?: string) {
 }
 
 test("unset max backfill reads the whole 200-day cursor gap by default", async () => {
-	const { h, api, options, cursorSec, ts } = await catchUpAfter200Days();
+	const { h, api, options, ts } = await catchUpAfter200Days();
 	assert.equal(options.maxBackfillDays, 0);
-	assert.equal(
-		historyCalls(api, "C0123456789")[0]?.params.oldest,
-		String(cursorSec - 7 * DAY),
-	);
+	// The stored cursor only covered from 200 days back, and the shipped
+	// default now asks for the full history, so the conversation is walked
+	// from the beginning (no oldest floor) rather than resumed.
+	assert.equal(historyCalls(api, "C0123456789")[0]?.params.oldest, undefined);
+	assert.equal(h.state("messages")?.floor_ts, 0);
 	assert.ok(
 		h.of("messages").some((message) => message.id === `C0123456789:${ts}`),
 	);
@@ -2152,4 +2183,148 @@ test("an explicit 90-day max backfill still limits a 200-day cursor gap", async 
 			entry.message.includes("SLACK_MAX_BACKFILL_DAYS"),
 		),
 	);
+});
+
+// ─── Ready to offer: full history first, honest directory coverage ─────
+
+test("shipped defaults request history from the beginning on a first run", async () => {
+	const saved = { ...process.env };
+	try {
+		for (const key of Object.keys(process.env)) {
+			if (key.startsWith("SLACK_")) delete process.env[key];
+		}
+		const options = readSlackBrowserOptions();
+		assert.equal(options.lookbackDays, 0, "no first-read lookback window");
+		const h = harness(["messages"]);
+		const api = fakeApi();
+		await collectSlackBrowser(
+			h.ctx,
+			{ api, concurrency: 1, now: () => FIXTURE_NOW },
+			[TEAM],
+			options,
+		);
+		const history = api.calls.filter(
+			(c) => c.method === "conversations.history",
+		);
+		assert.ok(history.length > 0);
+		for (const call of history) {
+			assert.equal(
+				call.params.oldest,
+				undefined,
+				`${call.params.channel} first read has no oldest floor`,
+			);
+		}
+		assert.equal(h.state("messages")?.floor_ts, 0);
+	} finally {
+		for (const key of Object.keys(process.env)) {
+			if (key.startsWith("SLACK_")) delete process.env[key];
+		}
+		Object.assign(process.env, saved);
+	}
+});
+
+test("a full run marks workspace, channels and users complete", async () => {
+	const h = harness(["workspace", "channels", "users"]);
+	await run(h);
+	for (const [stream, considered] of [
+		["workspace", 1],
+		["channels", 5],
+		["users", 3],
+	] as const) {
+		const coverage = h.coverage().find((c) => c.stream === stream);
+		assert.ok(coverage, `${stream} reports coverage`);
+		assert.equal(coverage.considered, considered, stream);
+		assert.equal(coverage.covered, considered, stream);
+		assert.ok(h.state(stream), `${stream} checkpoints`);
+	}
+});
+
+test("a failed users page leaves users incomplete", async () => {
+	const h = harness(["users"]);
+	const api = fakeApi((call) => {
+		if (call.method !== "users.list") return undefined;
+		if (call.params.cursor === undefined) {
+			return {
+				ok: true,
+				members: [],
+				response_metadata: { next_cursor: "page-2" },
+			};
+		}
+		return new SlackApiError("users.list", "ratelimited", true, 429);
+	});
+	await run(h, api);
+	assert.equal(
+		h.coverage().some((c) => c.stream === "users"),
+		false,
+	);
+	assert.equal(h.state("users"), undefined);
+	assert.ok(h.skips().some((s) => s.stream === "users"));
+});
+
+test("a failed channels page leaves channels incomplete", async () => {
+	const h = harness(["channels"]);
+	const api = fakeApi((call) => {
+		if (call.method !== "users.conversations") return undefined;
+		if (call.params.cursor === undefined) {
+			return {
+				ok: true,
+				channels: [],
+				response_metadata: { next_cursor: "page-2" },
+			};
+		}
+		return new SlackApiError("users.conversations", "ratelimited", true, 429);
+	});
+	await run(h, api);
+	assert.equal(
+		h.coverage().some((c) => c.stream === "channels"),
+		false,
+	);
+	assert.equal(h.state("channels"), undefined);
+	assert.ok(h.skips().some((s) => s.stream === "channels"));
+});
+
+test("skipping channels leaves channels incomplete, not a complete subset", async () => {
+	const h = harness(["channels"]);
+	await run(h, fakeApi(), { channelAllowlist: ["General"] });
+	assert.deepEqual(
+		h.of("channels").map((c) => c.id),
+		["C0123456789"],
+	);
+	assert.equal(
+		h.coverage().some((c) => c.stream === "channels"),
+		false,
+	);
+	assert.equal(h.state("channels"), undefined);
+});
+
+test("a failed team.info leaves workspace incomplete", async () => {
+	const h = harness(["workspace"]);
+	const api = fakeApi((call) =>
+		call.method === "team.info"
+			? new SlackApiError("team.info", "not_allowed_token_type", false, 200)
+			: undefined,
+	);
+	await run(h, api);
+	assert.equal(h.of("workspace").length, 1, "record still emits");
+	assert.equal(
+		h.coverage().some((c) => c.stream === "workspace"),
+		false,
+	);
+	assert.equal(h.state("workspace"), undefined);
+});
+
+test("channels display detail is one plain sentence for the approval page", () => {
+	const browser = manifest("slack_browser");
+	const channels = browser.streams.find(
+		(s: { name: string }) => s.name === "channels",
+	);
+	const detail = channels.display.detail as string;
+	assert.equal(
+		detail,
+		"The channels and direct messages you belong to, with their names, topics and who created them.",
+	);
+	assert.equal(detail.includes("`"), false);
+	assert.equal(detail.includes("_"), false);
+	assert.equal(detail.endsWith("."), true);
+	assert.equal(detail.slice(0, -1).includes("."), false, "one sentence");
 });

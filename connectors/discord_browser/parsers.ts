@@ -193,6 +193,8 @@ export type SearchPageParse =
 			/** Groups in the raw listing, readable or not. */
 			groups: number;
 			hits: SearchHit[];
+			/** Discord is still building this server's index, so hits may be absent. */
+			indexing: boolean;
 			total: number;
 			unreadable: number;
 			/** Raw group positions this page could not read. */
@@ -302,6 +304,7 @@ export function parseSearchPage(
 		ok: true,
 		groups: json.messages.length,
 		hits,
+		indexing: json.doing_deep_historical_index === true,
 		total,
 		unreadable: unreadablePositions.length,
 		unreadablePositions,

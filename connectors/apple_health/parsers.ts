@@ -37,7 +37,8 @@ import type {
 // </HealthData>, without which a file is incomplete. WorkoutActivity (iOS 16
 // and later) is matched open and closed only so the scanner knows when it is
 // inside one; WorkoutRoute only open, so a GPS route is counted once and its
-// Location children are never read. Names are listed longest first, since
+// Location children are never read. ActivitySummary, one day's activity
+// rings, is matched to be counted only. Names are listed longest first, since
 // alternation takes the first match: "Workout" would otherwise shadow
 // "WorkoutStatistics" and "WorkoutEvent" and lose those elements.
 //
@@ -54,7 +55,7 @@ import type {
 // end the run with no receipt. nextTag reads on through
 // APPLE_HEALTH_MORE_ATTRS_RE only for an element with more than 64.
 const APPLE_HEALTH_TAG_RE =
-	/<(?:(WorkoutStatistics|WorkoutActivity|WorkoutEvent|MetadataEntry|WorkoutRoute|Workout|Record)((?:\s+[\w:-]+\s*=\s*(?:"[^"]*"|'[^']*')){0,64})(?:\s*(\/?)>)?|\/(WorkoutActivity|HealthData|Workout|Record)\s*>)/g;
+	/<(?:(WorkoutStatistics|WorkoutActivity|WorkoutEvent|MetadataEntry|WorkoutRoute|Workout|Record|ActivitySummary)((?:\s+[\w:-]+\s*=\s*(?:"[^"]*"|'[^']*')){0,64})(?:\s*(\/?)>)?|\/(WorkoutActivity|HealthData|Workout|Record)\s*>)/g;
 const APPLE_HEALTH_MORE_ATTRS_RE =
 	/(?:\s+[\w:-]+\s*=\s*(?:"[^"]*"|'[^']*')){1,64}/y;
 const APPLE_HEALTH_TAG_END_RE = /\s*(\/?)>/y;
@@ -1078,9 +1079,11 @@ export function newGapCounts(): AppleHealthGapCounts {
 		recordsMissingStartDate: 0,
 		workoutsMissingStartDate: 0,
 		workoutRoutesUncaptured: 0,
+		activitySummariesUncaptured: 0,
 		duplicatesDiscarded: 0,
 		emptyValues: 0,
 		malformedElementsSkipped: 0,
+		invalidEntriesSkipped: 0,
 		oversizedRecordsSkipped: 0,
 		oversizedWorkoutsSkipped: 0,
 		oversizedRecordMetadataSkipped: 0,

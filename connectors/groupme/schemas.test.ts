@@ -47,6 +47,36 @@ describe("GroupMe schemas", () => {
 		assert.equal(result.ok && (result.data.attachments as unknown[]).length, 1);
 	});
 
+	it("keeps the ids of a shared file and of an answered message", () => {
+		const attachments = [
+			{ type: "file", url: null, name: null, file_id: "abc-123" },
+			{
+				type: "reply",
+				url: null,
+				name: null,
+				reply_id: "msg-0",
+				base_reply_id: "msg-00",
+			},
+		];
+		const result = validateRecord("group_messages", {
+			id: "msg-1",
+			group_id: "group-1",
+			user_id: null,
+			name: null,
+			text: null,
+			avatar_url: null,
+			created_at: "2023-01-01T00:00:00.000Z",
+			attachments,
+			like_count: null,
+			system: null,
+		});
+		assert.equal(result.ok, true);
+		assert.deepEqual(
+			result.ok && (result.data as { attachments: unknown }).attachments,
+			attachments,
+		);
+	});
+
 	it("validates a direct chat with null fields", () => {
 		const record = {
 			id: "chat-1",

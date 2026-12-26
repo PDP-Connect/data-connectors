@@ -15,6 +15,8 @@ import {
 	buildPhotoRecord,
 	buildSearchRecord,
 	buildWatchHistoryRecord,
+	hashId,
+	indexSidecars,
 	locationTimestampMs,
 	matchSidecarFilename,
 	photoEventTimeMs,
@@ -188,32 +190,36 @@ test("buildPhotoRecord falls back to filename+event_time identity when content h
 	assert.notEqual(withHash.id, withoutHash.id);
 });
 
+const matchSidecar = (
+	photo: string,
+	...folder: Parameters<typeof indexSidecars>
+): string | null => matchSidecarFilename(photo, indexSidecars(...folder));
+
 test("matchSidecarFilename finds the exact legacy sidecar", () => {
-	const match = matchSidecarFilename("IMG_1234.jpg", [
-		"IMG_1234.jpg.json",
-		"other.json",
-	]);
+	const match = matchSidecar(
+		"IMG_1234.jpg",
+		["IMG_1234.jpg.json", "other.json"],
+		new Map(),
+	);
 	assert.equal(match, "IMG_1234.jpg.json");
 });
 
-test("matchSidecarFilename finds a truncated supplemental-metadata sidecar by prefix", () => {
-	const match = matchSidecarFilename(
-		"a_very_long_original_filename_from_a_phone.jpg",
-		["a_very_long_original_filename_from_a_ph.supplemental-m.json"],
-	);
+test("matchSidecarFilename finds a sidecar whose name was cut", () => {
+	const photo = "a_very_long_original_filename_from_a_phone_camera.jpg";
+	const sidecar = `${photo.slice(0, 46)}.json`;
 	assert.equal(
-		match,
-		"a_very_long_original_filename_from_a_ph.supplemental-m.json",
+		matchSidecar(photo, [sidecar], new Map([[sidecar, photo]])),
+		sidecar,
 	);
 });
 
 test("matchSidecarFilename returns null when no sidecar is present (edited variant, missing sidecar)", () => {
-	const match = matchSidecarFilename("IMG_1234-edited.jpg", []);
+	const match = matchSidecar("IMG_1234-edited.jpg", [], new Map());
 	assert.equal(match, null);
 });
 
 test("matchSidecarFilename does not pair unrelated short-prefix files", () => {
-	const match = matchSidecarFilename("a.jpg", ["b.json", "metadata.json"]);
+	const match = matchSidecar("a.jpg", ["b.json", "metadata.json"], new Map());
 	assert.equal(match, null);
 });
 
@@ -293,10 +299,14 @@ test("photos schema rejects an unrecognized hydration_status", () => {
 test("an exact photo sidecar wins even when a plausible supplemental copy appears first", () => {
 	const filename = "synthetic-image.jpg";
 	assert.equal(
-		matchSidecarFilename(filename, [
-			"synthetic-image.jpg.supplemental-metadata.json",
-			"synthetic-image.jpg.json",
-		]),
+		matchSidecar(
+			filename,
+			[
+				"synthetic-image.jpg.supplemental-metadata.json",
+				"synthetic-image.jpg.json",
+			],
+			new Map(),
+		),
 		"synthetic-image.jpg.json",
 	);
 });
@@ -314,6 +324,38 @@ test("photo metadata keeps EXIF coordinates as a source group and preserves zero
 	assert.equal(record.latitude, 0);
 	assert.equal(record.longitude, null);
 	assert.equal(record.altitude, null);
+});
+
+test("zero degrees for both means that the camera wrote no place", () => {
+	const none = { latitude: 0, longitude: 0, altitude: 0 };
+	const byHand = { latitude: 1.5, longitude: 2.5, altitude: 0 };
+	const place = (geoDataExif: typeof none, geoData: typeof none) => {
+		const { altitude, id, latitude, longitude } = buildPhotoRecord(
+			"synthetic.jpg",
+			"2026-01-02T00:00:00Z",
+			"a".repeat(64),
+			{ geoDataExif, geoData },
+		);
+		assert.equal(id, hashId(`photo|${"a".repeat(64)}`));
+		return { altitude, latitude, longitude };
+	};
+	assert.deepEqual(place(none, byHand), byHand);
+	assert.deepEqual(place(byHand, none), byHand);
+	assert.deepEqual(place(none, none), {
+		altitude: null,
+		latitude: null,
+		longitude: null,
+	});
+});
+
+test("a negative coordinate written as an unsigned number is stored as the right place", () => {
+	const record = buildLocationRecord(
+		{ latitudeE7: 4_233_738_877, longitudeE7: 4_194_967_296 },
+		"2026-01-02T00:00:00.000Z",
+	);
+	assert.equal(record.latitude, -6.122_841_9);
+	assert.equal(record.longitude, -10);
+	assert.ok(locationHistorySchema.safeParse(record).success);
 });
 
 test("search identity is the query, whether it comes from the title or the search link", () => {

@@ -718,6 +718,9 @@ function describeBytes(bytes: number): string {
 export const UNREADABLE_ARCHIVE_MESSAGE =
 	"The uploaded .zip could not be opened as an archive; it may be incomplete. Take a fresh export from Health app > profile > Export All Health Data and upload it again.";
 
+const UNZIP_ADVICE =
+	"Export again from the Health app, or unzip it on a computer and upload the export.xml inside.";
+
 const UNREADABLE_DIRECTORY_MESSAGE =
 	"The folder holding your uploads could not be read, so nothing was imported.";
 
@@ -840,7 +843,9 @@ async function inspectUpload(
 		return {
 			kind: "failed",
 			cause: isXml ? "unreadable" : "damaged",
-			message: `The uploaded ${isXml ? "file" : ".zip"} could not be read, so nothing was imported.`,
+			message: isXml
+				? "The uploaded file could not be read, so nothing was imported. Upload it again, or export again from the Health app."
+				: `The uploaded .zip could not be read, so nothing was imported. ${UNZIP_ADVICE}`,
 		};
 	}
 }
@@ -907,8 +912,7 @@ async function readOut(
 		logUnreadable("extract", err);
 		return {
 			kind: "failed",
-			message:
-				"The export inside the uploaded .zip could not be unpacked, so nothing was imported.",
+			message: `The export inside the uploaded .zip could not be unpacked, so nothing was imported. ${UNZIP_ADVICE}`,
 		};
 	}
 	return { kind: "export", exportedAt: found.exportedAt, path: extractionPath };

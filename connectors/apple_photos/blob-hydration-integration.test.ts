@@ -19,6 +19,7 @@ import {
 	readFile,
 	rm,
 	stat,
+	truncate,
 	writeFile,
 } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
@@ -98,6 +99,8 @@ async function withBlobServer<T>(
 async function runApplePhotos(
 	exportDir: string,
 	env: Record<string, string> = {},
+	state: Record<string, unknown> = {},
+	stream: { resources?: string[] } = {},
 ): Promise<{ messages: EmittedMessage[]; photos: Record<string, unknown>[] }> {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -110,8 +113,8 @@ async function runApplePhotos(
 			...env,
 		},
 		start: {
-			scope: { streams: [{ name: "photos" }] },
-			state: {},
+			scope: { streams: [{ name: "photos", ...stream }] },
+			state,
 			type: "START",
 		},
 	});
@@ -125,6 +128,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-hydrate-"));
 	try {
 		await writeFile(join(dir, "IMG_1111.jpg"), TINY_JPEG_A);
+		let uploadedFor: string | null = null;
 
 		await withBlobServer(
 			async (req) => {
@@ -132,6 +136,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 				assert.equal(req.headers["content-type"], "application/octet-stream");
 				const url = new URL(req.url ?? "", "http://127.0.0.1");
 				assert.equal(url.searchParams.get("mime_type"), "image/jpeg");
+				uploadedFor = url.searchParams.get("record_key");
 				const body = await readRequestBody(req);
 				const sha256 = createHash("sha256").update(body).digest("hex");
 				return {
@@ -151,6 +156,8 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 					PDPP_RS_URL: baseUrl,
 				});
 				assert.equal(photos.length, 1);
+				// The server serves a file only through the record it belongs to.
+				assert.equal(uploadedFor, photos[0]?.id);
 				assert.equal(photos[0]?.hydration_status, "hydrated");
 				assert.equal(photos[0]?.hydration_error, null);
 				assert.deepEqual(photos[0]?.blob_ref, {
@@ -290,7 +297,7 @@ test("a hydrated movie keeps its QuickTime type without inventing capture metada
 	);
 });
 
-test("photos stream skips oversized files without dropping the record", async () => {
+test("photos stream keeps an original above the old local threshold instead of skipping it", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-oversized-"));
 	try {
 		await writeFile(join(dir, "big.jpg"), TINY_JPEG_A);
@@ -300,9 +307,100 @@ test("photos stream skips oversized files without dropping the record", async ()
 		});
 
 		assert.equal(photos.length, 1);
-		assert.equal(photos[0]?.hydration_status, "skipped_too_large");
+		assert.equal(photos[0]?.hydration_status, "unavailable");
 		assert.equal(photos[0]?.blob_ref, null);
-		assert.equal(photos[0]?.content_sha256, null);
+		assert.equal(
+			photos[0]?.content_sha256,
+			createHash("sha256").update(TINY_JPEG_A).digest("hex"),
+		);
+		assert.equal(photos[0]?.size_bytes, TINY_JPEG_A.byteLength);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("a file over the old size limit replaces the record that an earlier import made of it", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-former-"));
+	try {
+		const clip = join(dir, "IMG_1111.mov");
+		const size = 26 * 1024 * 1024;
+		await writeFile(clip, "");
+		await truncate(clip, size);
+		await writeFile(join(dir, "IMG_2222.jpg"), TINY_JPEG_A);
+
+		const { messages } = await runApplePhotos(dir);
+
+		const sent = messages.flatMap((m) => (m.type === "RECORD" ? [m] : []));
+		assert.equal(sent.filter((m) => m.op !== "delete").length, 2);
+		assert.deepEqual(
+			sent.filter((m) => m.op === "delete").map((m) => m.key),
+			[
+				createHash("sha256")
+					.update(JSON.stringify(["photo-path", clip, size]))
+					.digest("hex")
+					.slice(0, 24),
+			],
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("the earlier record stays when the one that takes its place is not stored", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-unselected-"));
+	try {
+		const clip = join(dir, "IMG_1111.mov");
+		const size = 26 * 1024 * 1024;
+		await writeFile(clip, "");
+		await truncate(clip, size);
+		const formerId = createHash("sha256")
+			.update(JSON.stringify(["photo-path", clip, size]))
+			.digest("hex")
+			.slice(0, 24);
+
+		const { photos } = await runApplePhotos(
+			dir,
+			{},
+			{},
+			{ resources: [formerId] },
+		);
+		assert.deepEqual(photos, []);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("a sync that stops anywhere while it replaces an earlier record keeps the video, and the next one leaves it once", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-stopped-"));
+	try {
+		const clip = join(dir, "IMG_1111.mov");
+		const size = 26 * 1024 * 1024;
+		await writeFile(clip, "");
+		await truncate(clip, size);
+		const formerId = createHash("sha256")
+			.update(JSON.stringify(["photo-path", clip, size]))
+			.digest("hex")
+			.slice(0, 24);
+
+		const { messages } = await runApplePhotos(dir);
+		const sent = messages.flatMap((m) => (m.type === "RECORD" ? [m] : []));
+		assert.equal(sent.length, 2);
+		const apply = (stored: Set<unknown>, upTo: number) => {
+			for (const m of sent.slice(0, upTo)) {
+				if (m.op === "delete") stored.delete(m.key);
+				else stored.add(m.data.id);
+			}
+		};
+
+		for (let stop = 0; stop <= sent.length; stop += 1) {
+			const stored = new Set<unknown>([formerId]);
+			apply(stored, stop);
+			assert.notEqual(stored.size, 0, `stopped after ${stop}: still there`);
+			// Every sync reads the whole folder, so the next one sends all again.
+			apply(stored, sent.length);
+			assert.equal(stored.size, 1, `stopped after ${stop}: there once`);
+			assert.equal(stored.has(formerId), false);
+		}
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -352,7 +450,7 @@ for (const status of [403, 415]) {
 	});
 }
 
-test("photos stream retries an unreadable file without losing a readable sibling or acknowledging STATE", async (t) => {
+test("a photo that cannot be read has one record, under the same id, once it can be read", async (t) => {
 	if (process.platform === "win32" || process.getuid?.() === 0) {
 		t.skip("requires POSIX file mode enforcement on the fixture");
 		return;
@@ -361,10 +459,15 @@ test("photos stream retries an unreadable file without losing a readable sibling
 	try {
 		const unreadableName = "IMG_unreadable.jpg";
 		const unreadable = join(dir, unreadableName);
-		await writeFile(unreadable, TINY_JPEG_A, { mode: 0o600 });
+		await writeFile(
+			unreadable,
+			Buffer.concat([TINY_JPEG_A, Buffer.from("B")]),
+			{
+				mode: 0o600,
+			},
+		);
 		await writeFile(join(dir, "IMG_readable.jpg"), TINY_JPEG_A);
 		await chmod(unreadable, 0);
-		const info = await stat(unreadable);
 		await assert.rejects(readFile(unreadable), { code: "EACCES" });
 		await withBlobServer(
 			async (req) => {
@@ -382,31 +485,21 @@ test("photos stream retries an unreadable file without losing a readable sibling
 				};
 			},
 			async (baseUrl) => {
-				const { messages, photos } = await runApplePhotos(dir, {
+				const env = {
 					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
-				});
-				assert.equal(photos.length, 2);
-				const failed = photos.find(
-					(photo) => photo.filename === unreadableName,
+				};
+				const { messages, photos } = await runApplePhotos(dir, env);
+				assert.deepEqual(
+					photos.map((photo) => [photo.filename, photo.hydration_status]),
+					[["IMG_readable.jpg", "hydrated"]],
 				);
-				const sibling = photos.find(
-					(photo) => photo.filename === "IMG_readable.jpg",
-				);
-				assert.equal(failed?.hydration_status, "failed");
-				assert.equal(failed?.content_sha256, null);
-				assert.equal(failed?.blob_ref, null);
-				assert.equal(
-					failed?.id,
-					createHash("sha256")
-						.update(JSON.stringify(["photo-path", unreadable, info.size]))
-						.digest("hex")
-						.slice(0, 24),
-				);
-				assert.equal(sibling?.hydration_status, "hydrated");
-				assert.equal(
-					sibling?.content_sha256,
-					createHash("sha256").update(TINY_JPEG_A).digest("hex"),
+				await chmod(unreadable, 0o600);
+				const later = await runApplePhotos(dir, env);
+				assert.deepEqual(
+					new Set([...photos, ...later.photos].map((photo) => photo.id)).size,
+					2,
+					"one stored record for each photo",
 				);
 				assertPhotoGap(messages, "photo_file_read_incomplete", {
 					action: "retry_by_runtime",
@@ -553,6 +646,216 @@ test("photos stream reports once per run that bytes were not uploaded when the r
 		assert.ok(
 			!JSON.stringify(messages).includes("legacy-owner-secret"),
 			"token value leaked into the protocol stream",
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+function blobOkHandler(req: IncomingMessage) {
+	return readRequestBody(req).then((body) => {
+		const sha256 = createHash("sha256").update(body).digest("hex");
+		const url = new URL(req.url ?? "", "http://127.0.0.1");
+		return {
+			body: {
+				blob_id: `blob_sha256_${sha256}`,
+				mime_type: url.searchParams.get("mime_type"),
+				object: "blob",
+				sha256,
+				size_bytes: body.byteLength,
+			},
+			status: 200,
+		};
+	});
+}
+
+test("photos at threshold-1, threshold and threshold+1 all finish uploading", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-threshold-"));
+	try {
+		await writeFile(join(dir, "below.jpg"), Buffer.alloc(7, 0x61));
+		await writeFile(join(dir, "at.jpg"), Buffer.alloc(8, 0x62));
+		await writeFile(join(dir, "above.jpg"), Buffer.alloc(9, 0x63));
+		await withBlobServer(blobOkHandler, async (baseUrl) => {
+			const { photos } = await runApplePhotos(dir, {
+				PDPP_APPLE_PHOTOS_MAX_PHOTO_BYTES: "8",
+				PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+				PDPP_RS_URL: baseUrl,
+			});
+			assert.equal(photos.length, 3);
+			assert.deepEqual(photos.map((photo) => photo.hydration_status).sort(), [
+				"hydrated",
+				"hydrated",
+				"hydrated",
+			]);
+			assert.deepEqual(
+				photos
+					.map((photo) => photo.size_bytes)
+					.sort((a, b) => Number(a) - Number(b)),
+				[7, 8, 9],
+			);
+			assert.equal(new Set(photos.map((photo) => photo.id)).size, 3);
+		});
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("a large photo and a large video both finish uploading", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-mixed-"));
+	try {
+		await writeFile(join(dir, "big.jpg"), Buffer.alloc(64, 0x64));
+		await writeFile(join(dir, "big.mov"), Buffer.alloc(64, 0x65));
+		const mimeTypes: (string | null)[] = [];
+		await withBlobServer(
+			async (req) => {
+				mimeTypes.push(
+					new URL(req.url ?? "", "http://127.0.0.1").searchParams.get(
+						"mime_type",
+					),
+				);
+				return blobOkHandler(req);
+			},
+			async (baseUrl) => {
+				const { photos } = await runApplePhotos(dir, {
+					PDPP_APPLE_PHOTOS_MAX_PHOTO_BYTES: "8",
+					PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+					PDPP_RS_URL: baseUrl,
+				});
+				assert.equal(photos.length, 2);
+				assert.ok(
+					photos.every((photo) => photo.hydration_status === "hydrated"),
+				);
+				assert.deepEqual(mimeTypes.sort(), ["image/jpeg", "video/quicktime"]);
+			},
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("a remote size refusal is its own named gap and is saved for the next run", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-refused-"));
+	try {
+		const bytes = Buffer.alloc(64, 0x66);
+		await writeFile(join(dir, "big.jpg"), bytes);
+		await withBlobServer(
+			async () => ({ body: { error: "too large" }, status: 413 }),
+			async (baseUrl) => {
+				const { messages, photos } = await runApplePhotos(dir, {
+					PDPP_APPLE_PHOTOS_MAX_PHOTO_BYTES: "8",
+					PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+					PDPP_RS_URL: baseUrl,
+				});
+				assert.equal(photos.length, 1);
+				const sha256 = createHash("sha256").update(bytes).digest("hex");
+				assert.equal(photos[0]?.content_sha256, sha256);
+				assert.equal(photos[0]?.hydration_status, "failed");
+				assert.equal(photos[0]?.blob_ref, null);
+				const gaps = messages.filter(
+					(message) => message.type === "SKIP_RESULT",
+				);
+				assert.equal(gaps.length, 1);
+				assert.ok(gaps[0]?.type === "SKIP_RESULT");
+				assert.equal(gaps[0].reason, "photo_blob_upload_too_large");
+				assert.deepEqual(gaps[0].diagnostics, {
+					record_ids: [photos[0]?.id],
+					size_refused_count: 1,
+				});
+				assert.deepEqual(gaps[0].recovery_hint, {
+					action: "retry_by_runtime",
+					retryable: true,
+				});
+				const state = messages.find(
+					(message) => message.type === "STATE" && message.stream === "photos",
+				);
+				assert.ok(state?.type === "STATE");
+				assert.deepEqual(
+					(state.cursor as Record<string, unknown>).pending_photo_ids,
+					[photos[0]?.id],
+				);
+			},
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("a size-refused original recovers on the next run as one stable record", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-recovery-"));
+	try {
+		await writeFile(join(dir, "big.jpg"), Buffer.alloc(64, 0x67));
+		let cursor: Record<string, unknown> | undefined;
+		let refusedId: unknown;
+		await withBlobServer(
+			async () => ({ body: { error: "too large" }, status: 413 }),
+			async (baseUrl) => {
+				const { messages, photos } = await runApplePhotos(dir, {
+					PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+					PDPP_RS_URL: baseUrl,
+				});
+				refusedId = photos[0]?.id;
+				const state = messages.find(
+					(message) => message.type === "STATE" && message.stream === "photos",
+				);
+				assert.ok(state?.type === "STATE");
+				cursor = state.cursor as Record<string, unknown>;
+				assert.deepEqual(cursor.pending_photo_ids, [refusedId]);
+			},
+		);
+		await withBlobServer(blobOkHandler, async (baseUrl) => {
+			const { messages, photos } = await runApplePhotos(
+				dir,
+				{ PDPP_BLOB_UPLOAD_TOKEN: "test-token", PDPP_RS_URL: baseUrl },
+				{ photos: cursor },
+			);
+			assert.equal(photos.length, 1);
+			assert.equal(photos[0]?.id, refusedId);
+			assert.equal(photos[0]?.hydration_status, "hydrated");
+			const state = messages.find(
+				(message) => message.type === "STATE" && message.stream === "photos",
+			);
+			assert.ok(state?.type === "STATE");
+			assert.equal(
+				(state.cursor as Record<string, unknown>).pending_photo_ids,
+				undefined,
+			);
+		});
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("a size refusal does not release the checkpoint while another upload failed", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-refused-mixed-"));
+	try {
+		await writeFile(join(dir, "a-big.jpg"), Buffer.alloc(64, 0x61));
+		await writeFile(join(dir, "b-flaky.jpg"), Buffer.alloc(64, 0x62));
+		let calls = 0;
+		await withBlobServer(
+			async () => {
+				calls += 1;
+				return calls === 1
+					? { body: { error: "too large" }, status: 413 }
+					: { body: { error: "busy" }, status: 500 };
+			},
+			async (baseUrl) => {
+				const { messages } = await runApplePhotos(dir, {
+					PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+					PDPP_RS_URL: baseUrl,
+				});
+				const reasons = messages
+					.filter((message) => message.type === "SKIP_RESULT")
+					.map((message) => (message as { reason?: string }).reason);
+				assert.ok(reasons.includes("photo_blob_upload_too_large"));
+				assert.ok(reasons.includes("photo_blob_upload_incomplete"));
+				assert.ok(
+					!messages.some(
+						(message) =>
+							message.type === "STATE" && message.stream === "photos",
+					),
+					"the failed upload holds the checkpoint",
+				);
+			},
 		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });

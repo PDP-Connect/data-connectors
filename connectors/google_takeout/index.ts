@@ -28,7 +28,8 @@
  * seen, for continuity with saved state; nothing reads it to skip entries.
  */
 
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -37,21 +38,38 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
-	resolveMaxMediaBytes,
+	contentTypeForFileName,
+	DEFAULT_MAX_MEDIA_BYTES,
+	type MediaHydrationResult,
 	sanitizeHydrationError,
 } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
-import { hydratePhotoMediaBytes } from "../../packages/polyfill-connectors/src/photo-local-media-hydration.ts";
+import {
+	makeReferenceBlobUploader,
+	ReferenceBlobUploadFailure,
+	runtimeBlobUploadAvailable,
+} from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import {
+	adsLeftOutMessage,
+	isAdEntry,
+} from "../../packages/polyfill-connectors/src/youtube-watch-history.ts";
 import {
 	buildLocationRecord,
 	buildPhotoRecord,
 	buildSearchRecord,
 	buildWatchHistoryRecord,
+	ExportFileError,
+	formerSidecarFilename,
+	indexSidecars,
 	isUsablePhotoTime,
 	locationTimestampMs,
 	matchSidecarFilename,
+	PHOTO_EXTENSIONS_RE,
 	photoEventTimeMs,
+	photoIdForContent,
 	readJsonIf,
+	type SidecarIndex,
 	searchQuery,
+	sidecarNeedsTitle,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
@@ -64,18 +82,20 @@ import type {
 	WatchHistoryEntry,
 } from "./types.ts";
 
+// Types the shared media table doesn't name.
+const EXTRA_MEDIA_TYPES: Record<string, string> = {
+	avif: "image/avif",
+	dng: "image/x-adobe-dng",
+	mpeg: "video/mpeg",
+	mpg: "video/mpeg",
+	tif: "image/tiff",
+	tiff: "image/tiff",
+};
 // Module-scoped regex (Biome useTopLevelRegex).
-const PHOTO_EXTENSIONS_RE =
-	/\.(jpg|jpeg|png|gif|bmp|webp|mp4|mov|mts|m4v|3gp|3g2|wmv|avi|mkv|flv|webm)$/i;
+const FILE_TYPE_RE = /\.([a-z0-9]{1,5})$/i;
 const SIDECAR_JSON_SUFFIX_RE = /\.json$/i;
-
-// Same cap family as gmail's DEFAULT_MAX_ATTACHMENT_BYTES: bound local-file
-// reads so one oversized export item can't blow memory or dominate a run.
-const MAX_PHOTO_BYTES_ENV = "PDPP_GOOGLE_TAKEOUT_MAX_PHOTO_BYTES";
-
-function maxPhotoBytes(env: NodeJS.ProcessEnv = process.env): number {
-	return resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV, env);
-}
+// `Takeout 2`, `Takeout (1)`, `takeout-20240101T000000Z-001`; not `Takeout`.
+const EXTRA_EXPORT_RE = /^takeout[-_ ()\dTZ]+$/i;
 
 const STREAM_LABELS: Record<string, string> = {
 	location_history: "location history entries",
@@ -83,6 +103,11 @@ const STREAM_LABELS: Record<string, string> = {
 	search_history: "search history entries",
 	youtube_watch_history: "YouTube watch history entries",
 };
+
+/** A file's type for a report: its ending when that looks like a type, never other parts of its name. */
+function fileType(name: string): string {
+	return FILE_TYPE_RE.exec(name)?.[1]?.toLowerCase() ?? "other";
+}
 
 function streamLabel(stream: string): string {
 	return STREAM_LABELS[stream] ?? "items";
@@ -97,6 +122,7 @@ async function emitCoverageProgress(
 			| "records_not_found"
 			| "photo_event_time_missing"
 			| "photo_blob_upload_incomplete"
+			| "photo_blob_upload_too_large"
 			| "photo_blob_upload_needs_attention"
 			| "photo_file_read_incomplete";
 		status: "collected" | "missing" | "partial";
@@ -161,16 +187,56 @@ async function emitImportStep(
 	});
 }
 
-function resolveLocationFile(importDir: string): string | null {
-	const path = join(importDir, "Location History (Timeline)", "Records.json");
-	if (existsSync(path)) {
-		return path;
-	}
-	const alt = join(importDir, "Location History", "Records.json");
-	if (existsSync(alt)) {
-		return alt;
-	}
-	return null;
+/**
+ * Find a file or folder in every export there is. Google's zip unpacks to a
+ * `Takeout` folder, so the person's import folder can hold that folder, its
+ * contents, or an earlier export's contents beside a later `Takeout`. The
+ * later one comes last, so that its records replace the earlier ones.
+ */
+function findInExports(importDir: string, ...path: string[]): string[] {
+	return [join(importDir, ...path), join(importDir, "Takeout", ...path)].filter(
+		(candidate) => existsSync(candidate),
+	);
+}
+
+/**
+ * The entries of every one of these files, or null when there is no file or
+ * one is not a list.
+ */
+async function readEntries<T>(paths: string[]): Promise<T[] | null> {
+	const lists = await Promise.all(paths.map(readJsonIf));
+	return lists.length > 0 && lists.every(Array.isArray)
+		? (lists.flat() as T[])
+		: null;
+}
+
+/**
+ * Name the folders that are not read: a computer unpacks a second zip to
+ * `Takeout 2` or `Takeout (1)` when `Takeout` is already there. A name with
+ * other words in it may be private and is not repeated.
+ */
+async function reportFoldersLeftOut(
+	ctx: CollectContext,
+	importDir: string,
+): Promise<void> {
+	const entries = await readdir(importDir, { withFileTypes: true }).catch(
+		() => [],
+	);
+	const names = entries
+		.filter((entry) => entry.isDirectory() && EXTRA_EXPORT_RE.test(entry.name))
+		.map((entry) => entry.name)
+		.sort();
+	if (names.length === 0) return;
+	await ctx.progress(
+		`Not imported: ${names.join(", ")}. Only the folder named Takeout is read. Move what is in the others into it and import again.`,
+	);
+}
+
+function findLocationFiles(importDir: string): string[] {
+	return [
+		...findInExports(importDir, "Location History", "Records.json"),
+		...findInExports(importDir, "Location History (Timeline)", "Records.json"),
+	];
 }
 
 async function collectLocationHistory(
@@ -180,9 +246,11 @@ async function collectLocationHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "location_history";
-	const file = resolveLocationFile(importDir);
-	const json = (file ? await readJsonIf(file) : null) as LocationFile | null;
-	if (!file && existsSync(join(importDir, "Timeline"))) {
+	const files = findLocationFiles(importDir);
+	const lists = (await Promise.all(files.map(readJsonIf)))
+		.map((json) => (json as LocationFile | null)?.locations)
+		.filter((list) => list !== undefined);
+	if (files.length === 0 && findInExports(importDir, "Timeline").length > 0) {
 		// Google moved Timeline to the owner's phone: Maps keeps the data on
 		// the device, with only an optional encrypted backup on Google's
 		// servers. Takeout's Timeline folder then holds Timeline settings
@@ -202,7 +270,7 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	if (json?.locations === undefined) {
+	if (lists.length === 0) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -217,7 +285,7 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	if (!Array.isArray(json.locations)) {
+	if (!lists.every((list) => Array.isArray(list))) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
@@ -227,11 +295,12 @@ async function collectLocationHistory(
 		});
 		return;
 	}
+	const locations = lists.flat();
 	let latest: string | undefined = streamState?.last_timestamp;
-	diagnoseEmitStart(stream, json.locations.length);
+	diagnoseEmitStart(stream, locations.length);
 	let itemOrdinal = 0;
 	let unreadable = 0;
-	for (const loc of json.locations) {
+	for (const loc of locations) {
 		itemOrdinal += 1;
 		const tsUnixMs =
 			loc !== null && typeof loc === "object" ? locationTimestampMs(loc) : null;
@@ -242,14 +311,14 @@ async function collectLocationHistory(
 		const ts = new Date(tsUnixMs).toISOString();
 		await emitRecord(stream, { ...buildLocationRecord(loc, ts) });
 		if (itemOrdinal % 10_000 === 0) {
-			await emitImportStep(emit, stream, itemOrdinal, json.locations.length);
+			await emitImportStep(emit, stream, itemOrdinal, locations.length);
 		}
 		if (!latest || ts > latest) {
 			latest = ts;
 		}
 	}
 	await emitCoverageProgress(emit, {
-		items: json.locations.length - unreadable,
+		items: locations.length - unreadable,
 		reason: "collected",
 		status: "collected",
 		stream,
@@ -272,14 +341,15 @@ async function collectYoutubeWatchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "youtube_watch_history";
-	const path = join(
-		importDir,
-		"YouTube and YouTube Music",
-		"history",
-		"watch-history.json",
+	const json = await readEntries<WatchHistoryEntry>(
+		findInExports(
+			importDir,
+			"YouTube and YouTube Music",
+			"history",
+			"watch-history.json",
+		),
 	);
-	const json = (await readJsonIf(path)) as WatchHistoryEntry[] | null;
-	if (!Array.isArray(json)) {
+	if (!json) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -295,11 +365,15 @@ async function collectYoutubeWatchHistory(
 		return;
 	}
 	await emitCoverageProgress(emit, {
-		items: json.length,
+		items: json.filter((e) => !isAdEntry(e)).length,
 		reason: "collected",
 		status: "collected",
 		stream,
 	});
+	const adsLeftOut = adsLeftOutMessage(json);
+	if (adsLeftOut) {
+		await emit({ type: "PROGRESS", stream, message: adsLeftOut });
+	}
 	let latest: string | undefined = streamState?.last_timestamp;
 	diagnoseEmitStart(stream, json.length);
 	let itemOrdinal = 0;
@@ -327,9 +401,10 @@ async function collectSearchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "search_history";
-	const path = join(importDir, "My Activity", "Search", "MyActivity.json");
-	const json = (await readJsonIf(path)) as SearchHistoryEntry[] | null;
-	if (!Array.isArray(json)) {
+	const json = await readEntries<SearchHistoryEntry>(
+		findInExports(importDir, "My Activity", "Search", "MyActivity.json"),
+	);
+	if (!json) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -390,18 +465,62 @@ interface DiscoveredPhotoFile {
 	name: string;
 }
 
+/** One folder's sidecar files; `index` is made when its first photo is read. */
+interface FolderSidecars {
+	index?: SidecarIndex;
+	names: string[];
+}
+
+/** The title inside each sidecar whose name was cut; null for a damaged file. */
+async function readCutSidecarTitles(
+	dir: string,
+	names: readonly string[],
+): Promise<Map<string, string | null>> {
+	const titles = new Map<string, string | null>();
+	// One file at a time: a folder can hold thousands, and opening them all at
+	// once runs out of file handles.
+	for (const name of names.filter(sidecarNeedsTitle)) {
+		try {
+			const sidecar = (await readJsonIf(
+				join(dir, name),
+			)) as PhotoMetadataFile | null;
+			titles.set(name, String(sidecar?.title ?? ""));
+		} catch (error) {
+			if (!(error instanceof ExportFileError)) {
+				throw error;
+			}
+			titles.set(name, null);
+		}
+	}
+	return titles;
+}
+
 async function resolveSidecarMetadata(
 	file: DiscoveredPhotoFile,
-	jsonFilenamesByDir: Map<string, string[]>,
-): Promise<PhotoMetadataFile | null> {
-	const jsonInDir = jsonFilenamesByDir.get(file.dir) ?? [];
-	const sidecarName = matchSidecarFilename(file.name, jsonInDir);
+	sidecarsByDir: Map<string, FolderSidecars>,
+): Promise<PhotoMetadataFile | "damaged" | null> {
+	const folder = sidecarsByDir.get(file.dir);
+	if (!folder) {
+		return null;
+	}
+	folder.index ??= indexSidecars(
+		folder.names,
+		await readCutSidecarTitles(file.dir, folder.names),
+	);
+	const sidecarName = matchSidecarFilename(file.name, folder.index);
 	if (!sidecarName) {
 		return null;
 	}
-	return (await readJsonIf(
-		join(file.dir, sidecarName),
-	)) as PhotoMetadataFile | null;
+	try {
+		return (await readJsonIf(
+			join(file.dir, sidecarName),
+		)) as PhotoMetadataFile | null;
+	} catch (error) {
+		if (error instanceof ExportFileError) {
+			return "damaged";
+		}
+		throw error;
+	}
 }
 
 /**
@@ -446,38 +565,173 @@ async function resolvePhotoEventTimeMs(
 	}
 }
 
+interface PhotoOriginalHydration extends MediaHydrationResult {
+	retryable?: true;
+	sizeRefused?: true;
+}
+
+/**
+ * Stream one original photo or video to the blob endpoint with bounded
+ * memory, however large it is: a first pass hashes the file in 1 MiB
+ * chunks (so the record id, derived from the content hash, is unchanged),
+ * a second pass streams the same chunks to the uploader, which hashes as
+ * it sends. There is no local size threshold to strand a large original.
+ * A 413 from the deployment is reported as its own size refusal, distinct
+ * from other upload failures, so the caller can name it and save the item
+ * for the next run.
+ */
+async function hydratePhotoOriginal(args: {
+	connectorId: string;
+	fileName: string;
+	filePath: string;
+}): Promise<PhotoOriginalHydration> {
+	try {
+		// A file that vanished or cannot be statted is an unreadable file (an
+		// incomplete scan), not an upload failure.
+		await stat(args.filePath);
+		const hash = createHash("sha256");
+		let sizeBytes = 0;
+		for await (const chunk of createReadStream(args.filePath, {
+			highWaterMark: 1024 * 1024,
+		})) {
+			const bytes = chunk as Buffer;
+			hash.update(bytes);
+			sizeBytes += bytes.byteLength;
+		}
+		const contentSha256 = hash.digest("hex");
+		const rsUrl = process.env.PDPP_RS_URL || process.env.RS_URL;
+		const uploadToken = process.env.PDPP_BLOB_UPLOAD_TOKEN;
+		let retryableHttp = false;
+		let sizeRefused = false;
+		try {
+			const uploader =
+				runtimeBlobUploadAvailable(process.env) && rsUrl && uploadToken
+					? makeReferenceBlobUploader({
+							connectorInstanceId:
+								process.env.PDPP_CONNECTOR_INSTANCE_ID || null,
+							fetchFn: async (input, init) => {
+								const response = await fetch(input, init);
+								sizeRefused = response.status === 413;
+								retryableHttp =
+									response.status === 408 || response.status === 429;
+								return response;
+							},
+							uploadToken,
+							rsUrl,
+						})
+					: null;
+			const blobRef = uploader
+				? await uploader({
+						connectorId: args.connectorId,
+						content: createReadStream(args.filePath, {
+							highWaterMark: 1024 * 1024,
+						}),
+						mimeType:
+							EXTRA_MEDIA_TYPES[fileType(args.fileName)] ??
+							contentTypeForFileName(args.fileName),
+						// The server serves a file only through the record it belongs to.
+						recordKey: photoIdForContent(contentSha256),
+						stream: "photos",
+					})
+				: null;
+			return {
+				blobRef,
+				contentSha256,
+				hydrationError: null,
+				hydrationStatus: blobRef ? "hydrated" : "unavailable",
+				sizeBytes,
+			};
+		} catch (err) {
+			const retryable =
+				sizeRefused ||
+				(err instanceof ReferenceBlobUploadFailure &&
+					(err.kind === "transport" ||
+						err.kind === "http_5xx" ||
+						(err.kind === "http_4xx" && retryableHttp)));
+			return {
+				blobRef: null,
+				contentSha256,
+				hydrationError: sanitizeHydrationError(
+					err instanceof Error ? err.message : String(err),
+				),
+				hydrationStatus: "failed",
+				...(retryable ? { retryable: true as const } : {}),
+				...(sizeRefused ? { sizeRefused: true as const } : {}),
+				sizeBytes,
+			};
+		}
+	} catch (err) {
+		return {
+			blobRef: null,
+			contentSha256: null,
+			hydrationError: sanitizeHydrationError(
+				err instanceof Error ? err.message : String(err),
+			),
+			hydrationStatus: "failed",
+			sizeBytes: null,
+		};
+	}
+}
+
+/** The parts of a record that a delete needs. */
+type FormerRecord = Pick<PhotoRecord, "event_time" | "id">;
+
+/**
+ * A file over 25 MiB was once not read, so its record got an id made from its
+ * date and name instead of its content. That record has to be deleted, or the
+ * file is there twice. The date is the one that such an import took.
+ */
+async function formerLargeFileRecord(
+	file: DiscoveredPhotoFile,
+	sidecars: readonly string[],
+): Promise<FormerRecord | null> {
+	const sidecarName = formerSidecarFilename(file.name, sidecars);
+	const sidecar = sidecarName
+		? await readJsonIf(join(file.dir, sidecarName)).catch(() => null)
+		: null;
+	const ms = await resolvePhotoEventTimeMs(
+		file,
+		sidecar as PhotoMetadataFile | null,
+	);
+	return typeof ms === "number"
+		? buildPhotoRecord(file.name, new Date(ms).toISOString(), null)
+		: null;
+}
+
 /**
  * Build one photos record for a discovered media file: locate its sidecar
  * (best-effort, tolerant of missing/mismatched-suffix sidecars), resolve
- * event time, and hydrate bytes to a blob within the size cap. Null when the
+ * event time, and stream the original bytes to a blob, however large. Null when the
  * file has no resolvable event time (see resolvePhotoEventTimeMs).
  */
 async function buildPhotoRecordForFile(
 	file: DiscoveredPhotoFile,
-	jsonFilenamesByDir: Map<string, string[]>,
-	maxBytes: number,
+	sidecarsByDir: Map<string, FolderSidecars>,
 	reportBlobUploadGap: () => Promise<void>,
 ): Promise<
 	| {
+			detailsDamaged: boolean;
+			formerRecord: FormerRecord | null;
+			hasDetails: boolean;
 			record: PhotoRecord;
 			retryableUpload: boolean;
 			ownerActionUpload: boolean;
+			sizeRefused: boolean;
 	  }
 	| "unreadable"
 	| null
 > {
-	const metadata = await resolveSidecarMetadata(file, jsonFilenamesByDir);
+	const sidecar = await resolveSidecarMetadata(file, sidecarsByDir);
+	const metadata = sidecar === "damaged" ? null : sidecar;
 	const tsMs = await resolvePhotoEventTimeMs(file, metadata);
 	if (tsMs === null || tsMs === "unreadable") {
 		return tsMs;
 	}
 	const ts = new Date(tsMs).toISOString();
-	const hydration = await hydratePhotoMediaBytes({
+	const hydration = await hydratePhotoOriginal({
 		connectorId: "https://registry.pdpp.dev/connectors/google-takeout",
 		fileName: file.name,
 		filePath: join(file.dir, file.name),
-		maxBytes,
-		stream: "photos",
 	});
 	// A valid sidecar can bypass a timestamp stat. If the media disappears
 	// before the hydration read, this is still an incomplete scan.
@@ -498,9 +752,22 @@ async function buildPhotoRecordForFile(
 		metadata,
 	);
 	return {
-		retryableUpload: hydration.retryable === true,
+		detailsDamaged: sidecar === "damaged",
+		formerRecord:
+			(hydration.sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES
+				? await formerLargeFileRecord(
+						file,
+						sidecarsByDir.get(file.dir)?.names ?? [],
+					)
+				: null,
+		hasDetails: metadata !== null,
+		retryableUpload:
+			hydration.retryable === true && hydration.sizeRefused !== true,
 		ownerActionUpload:
-			hydration.hydrationStatus === "failed" && hydration.retryable !== true,
+			hydration.hydrationStatus === "failed" &&
+			hydration.retryable !== true &&
+			hydration.sizeRefused !== true,
+		sizeRefused: hydration.sizeRefused === true,
 		record: {
 			...base,
 			blob_ref: hydration.blobRef,
@@ -515,16 +782,18 @@ async function buildPhotoRecordForFile(
 async function emitPhotos(
 	ctx: CollectContext,
 	mediaEntries: DiscoveredPhotoFile[],
-	jsonFilenamesByDir: Map<string, string[]>,
+	sidecarsByDir: Map<string, FolderSidecars>,
 	savedLatest: string | undefined,
-	maxBytes: number,
+	storedWithDetails: Set<string>,
 ): Promise<{
 	latest: string | undefined;
 	processedItems: number;
 	missingTimeCount: number;
 	retryableUploads: number;
 	ownerActionUploads: number;
+	sizeRefusedIds: string[];
 	unreadableFiles: number;
+	damagedDetails: number;
 }> {
 	const { emit, emitRecord } = ctx;
 	const stream = "photos";
@@ -533,7 +802,12 @@ async function emitPhotos(
 	let missingTimeCount = 0;
 	let retryableUploads = 0;
 	let ownerActionUploads = 0;
+	const sizeRefusedIds: string[] = [];
 	let unreadableFiles = 0;
+	let damagedDetails = 0;
+	// An album holds a second copy of a photo, often without the details file.
+	const idsWithDetails = new Set<string>();
+	const formerRecords: FormerRecord[] = [];
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -544,8 +818,7 @@ async function emitPhotos(
 		processedItems += 1;
 		const result = await buildPhotoRecordForFile(
 			file,
-			jsonFilenamesByDir,
-			maxBytes,
+			sidecarsByDir,
 			reportBlobUploadGap,
 		);
 		if (result === "unreadable") {
@@ -557,9 +830,37 @@ async function emitPhotos(
 			continue;
 		}
 
-		const { record, retryableUpload, ownerActionUpload } = result;
+		const { record, retryableUpload, ownerActionUpload, sizeRefused } = result;
+		// Only a file whose record is stored under its new id loses the old one.
+		if (
+			result.formerRecord &&
+			validateRecord(stream, { ...record }).ok &&
+			ctx.isRecordSelected?.(stream, { ...record }) !== false
+		) {
+			formerRecords.push(result.formerRecord);
+		}
+		// A record that breaks a limit is refused, so its details aren't stored.
+		const detailsAccepted =
+			result.hasDetails && validateRecord(stream, { ...record }).ok;
+		if (detailsAccepted) {
+			idsWithDetails.add(record.id);
+		} else if (idsWithDetails.has(record.id)) {
+			continue;
+		}
 		if (retryableUpload) retryableUploads += 1;
 		if (ownerActionUpload) ownerActionUploads += 1;
+		if (sizeRefused) sizeRefusedIds.push(record.id);
+		// A record is replaced whole, so this copy would take away the details an
+		// earlier import stored. Its file has been uploaded, or counted above.
+		if (!result.hasDetails && storedWithDetails.has(record.id)) continue;
+		if (result.detailsDamaged) damagedDetails += 1;
+		// A record outside the person's selection is not stored.
+		if (
+			detailsAccepted &&
+			ctx.isRecordSelected?.(stream, { ...record }) !== false
+		) {
+			storedWithDetails.add(record.id);
+		}
 		await emitRecord(stream, { ...record });
 
 		if (processedItems % 10_000 === 0) {
@@ -570,6 +871,11 @@ async function emitPhotos(
 			latest = record.event_time;
 		}
 	}
+	// After the new records, so that a run cut short leaves one too many, not none.
+	const removals = formerRecords.map(({ event_time, id }) =>
+		emitRecord(stream, { deleted: true, event_time, id }),
+	);
+	await Promise.all(removals);
 
 	if (missingTimeCount > 0) {
 		await emit({
@@ -589,55 +895,57 @@ async function emitPhotos(
 		missingTimeCount,
 		retryableUploads,
 		ownerActionUploads,
+		sizeRefusedIds,
 		unreadableFiles,
+		damagedDetails,
 	};
 }
 
 /**
- * Enumerate the Photos/ tree once, splitting entries into candidate
+ * Enumerate each export's photos tree once, splitting entries into candidate
  * photo/video files and per-directory JSON filename lists (sidecars).
  * Non-media, non-JSON files (e.g. per-album metadata.json is included in the
- * JSON list; genuinely unsupported extensions are dropped with a bounded
- * count, never per-file diagnostics that could carry a real filename).
+ * JSON list; genuinely unsupported extensions are counted by type, never
+ * per-file diagnostics that could carry a real filename).
  */
-async function discoverPhotoFiles(photosDir: string): Promise<{
-	jsonFilenamesByDir: Map<string, string[]>;
+async function discoverPhotoFiles(photosDirs: readonly string[]): Promise<{
 	mediaEntries: DiscoveredPhotoFile[];
-	unsupportedCount: number;
+	sidecarsByDir: Map<string, FolderSidecars>;
+	unsupportedTypes: Record<string, number>;
 }> {
-	const entries = await readdir(photosDir, {
-		recursive: true,
-		withFileTypes: true,
-	});
+	const trees = await Promise.all(
+		photosDirs.map((dir) =>
+			readdir(dir, { recursive: true, withFileTypes: true }),
+		),
+	);
 	const mediaEntries: DiscoveredPhotoFile[] = [];
-	const jsonFilenamesByDir = new Map<string, string[]>();
-	let unsupportedCount = 0;
+	const sidecarsByDir = new Map<string, FolderSidecars>();
+	const unsupportedTypes: Record<string, number> = {};
 
-	for (const entry of entries) {
+	for (const entry of trees.flat()) {
 		if (!entry.isFile()) {
 			continue;
 		}
-		// entry.parentPath from readdir({recursive: true}) is already the full
-		// path to the entry's containing directory (absolute here, since
-		// photosDir is absolute) — joining it onto photosDir again doubles it.
-		const parentPath = entry.parentPath || photosDir;
+		// Already the full path of the entry's folder; it needs no join.
+		const { parentPath } = entry;
 		if (SIDECAR_JSON_SUFFIX_RE.test(entry.name)) {
-			const list = jsonFilenamesByDir.get(parentPath);
-			if (list) {
-				list.push(entry.name);
+			const folder = sidecarsByDir.get(parentPath);
+			if (folder) {
+				folder.names.push(entry.name);
 			} else {
-				jsonFilenamesByDir.set(parentPath, [entry.name]);
+				sidecarsByDir.set(parentPath, { names: [entry.name] });
 			}
 			continue;
 		}
 		if (PHOTO_EXTENSIONS_RE.test(entry.name)) {
 			mediaEntries.push({ dir: parentPath, name: entry.name });
 		} else {
-			unsupportedCount += 1;
+			const type = fileType(entry.name);
+			unsupportedTypes[type] = (unsupportedTypes[type] ?? 0) + 1;
 		}
 	}
 
-	return { jsonFilenamesByDir, mediaEntries, unsupportedCount };
+	return { mediaEntries, sidecarsByDir, unsupportedTypes };
 }
 
 /**
@@ -645,14 +953,11 @@ async function discoverPhotoFiles(photosDir: string): Promise<{
  * "Google Photos/"; older exports used "Photos/". Localized folder names
  * are not handled: this change has no evidence for them.
  */
-function resolvePhotosDir(importDir: string): string | null {
-	for (const name of ["Google Photos", "Photos"]) {
-		const dir = join(importDir, name);
-		if (existsSync(dir)) {
-			return dir;
-		}
-	}
-	return null;
+function findPhotosDirs(importDir: string): string[] {
+	return [
+		...findInExports(importDir, "Photos"),
+		...findInExports(importDir, "Google Photos"),
+	];
 }
 
 async function collectPhotos(
@@ -662,9 +967,9 @@ async function collectPhotos(
 ): Promise<void> {
 	const { emit } = ctx;
 	const stream = "photos";
-	const photosDir = resolvePhotosDir(importDir);
+	const photosDirs = findPhotosDirs(importDir);
 
-	if (!photosDir) {
+	if (photosDirs.length === 0) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -681,11 +986,10 @@ async function collectPhotos(
 	}
 
 	const savedLatest = streamState?.last_timestamp;
-	const maxBytes = maxPhotoBytes();
 
 	let discovered: Awaited<ReturnType<typeof discoverPhotoFiles>>;
 	try {
-		discovered = await discoverPhotoFiles(photosDir);
+		discovered = await discoverPhotoFiles(photosDirs);
 	} catch (err) {
 		// Directory errors can contain local paths; never forward them verbatim.
 		await emit({
@@ -697,22 +1001,61 @@ async function collectPhotos(
 		});
 		return;
 	}
-	const { jsonFilenamesByDir, mediaEntries, unsupportedCount } = discovered;
+	const { sidecarsByDir, mediaEntries, unsupportedTypes } = discovered;
+	const unsupportedCount = Object.values(unsupportedTypes).reduce(
+		(sum, count) => sum + count,
+		0,
+	);
 	diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
+	const storedWithDetails = new Set(streamState?.ids_with_details);
 	const {
 		latest,
 		missingTimeCount,
 		retryableUploads,
 		ownerActionUploads,
+		sizeRefusedIds,
 		unreadableFiles,
+		damagedDetails,
 	} = await emitPhotos(
 		ctx,
 		mediaEntries,
-		jsonFilenamesByDir,
+		sidecarsByDir,
 		savedLatest,
-		maxBytes,
+		storedWithDetails,
 	);
+	// Told as progress, not as a skip: a skip makes the host drop this stream's
+	// STATE, and with it `ids_with_details` and `pending_photo_ids`. The host
+	// takes STREAM_EVIDENCE only for a stream with a parent, which this has not.
+	if (unsupportedCount > 0) {
+		const types = Object.entries(unsupportedTypes)
+			.sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
+			.map(([type, count]) => `${type} (${count})`)
+			.join(", ");
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message:
+				unsupportedCount === 1
+					? `1 file in your Google Photos export was not imported because its type is not supported: ${types}.`
+					: `${unsupportedCount} files in your Google Photos export were not imported because their type is not supported: ${types}.`,
+		});
+	}
+	if (damagedDetails > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message: `${damagedDetails} ${damagedDetails === 1 ? "photo or video was" : "photos or videos were"} imported without date taken, place and description, because the file with these details is damaged. Download the export again.`,
+		});
+	}
+	const pendingPhotoIds = [...new Set(sizeRefusedIds)].sort();
+	if (pendingPhotoIds.length > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message: `${pendingPhotoIds.length} ${pendingPhotoIds.length === 1 ? "photo or video is" : "photos or videos are"} larger than this service accepts, so the original was not uploaded. The next import tries again.`,
+		});
+	}
 	if (retryableUploads > 0) {
 		await emit({
 			type: "SKIP_RESULT",
@@ -749,13 +1092,15 @@ async function collectPhotos(
 	const reason =
 		unreadableFiles > 0
 			? "photo_file_read_incomplete"
-			: retryableUploads > 0
-				? "photo_blob_upload_incomplete"
-				: ownerActionUploads > 0
-					? "photo_blob_upload_needs_attention"
-					: missingTimeCount > 0
-						? "photo_event_time_missing"
-						: "collected";
+			: pendingPhotoIds.length > 0
+				? "photo_blob_upload_too_large"
+				: retryableUploads > 0
+					? "photo_blob_upload_incomplete"
+					: ownerActionUploads > 0
+						? "photo_blob_upload_needs_attention"
+						: missingTimeCount > 0
+							? "photo_event_time_missing"
+							: "collected";
 	const partial = reason !== "collected";
 	await emitCoverageProgress(emit, {
 		items: mediaEntries.length - missingTimeCount - unreadableFiles,
@@ -764,34 +1109,77 @@ async function collectPhotos(
 		stream,
 		unsupportedFiles: unsupportedCount,
 	});
-	if (!partial) {
-		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+	// Other gaps hold the checkpoint so the next run retries. A size refusal
+	// does not: the checkpoint names the refused records as pending, and every
+	// run reads the whole archive again, so those originals are retried on the
+	// next run and drop off the list once they upload.
+	const otherGapHoldsCheckpoint =
+		unreadableFiles > 0 ||
+		retryableUploads > 0 ||
+		ownerActionUploads > 0 ||
+		missingTimeCount > 0;
+	if (!partial || (pendingPhotoIds.length > 0 && !otherGapHoldsCheckpoint)) {
+		await emit({
+			type: "STATE",
+			stream,
+			cursor: {
+				last_timestamp: latest,
+				...(storedWithDetails.size > 0
+					? { ids_with_details: [...storedWithDetails].sort() }
+					: {}),
+				...(pendingPhotoIds.length > 0
+					? { pending_photo_ids: pendingPhotoIds }
+					: {}),
+			},
+		});
+	}
+}
+
+/** Run one stream's import; a file that is there but can't be read is said so, and the other streams go on. */
+async function collectStream(
+	ctx: CollectContext,
+	stream: string,
+	collect: () => Promise<void>,
+): Promise<void> {
+	if (!ctx.requested.has(stream)) {
+		return;
+	}
+	try {
+		await collect();
+	} catch (error) {
+		if (!(error instanceof ExportFileError)) {
+			throw error;
+		}
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: error.damaged ? "export_file_damaged" : "export_file_unreadable",
+			message: error.message,
+		});
 	}
 }
 
 runConnector({
 	name: "google_takeout",
 	validateRecord,
+	isTombstone: (stream, data) => stream === "photos" && data.deleted === true,
 	async collect(ctx) {
 		const importDir =
 			process.env.GOOGLE_TAKEOUT_DIR ||
 			join(homedir(), ".pdpp/imports/google_takeout");
-		const typedState = ctx.state as GoogleTakeoutState;
-		if (ctx.requested.has("location_history")) {
-			await collectLocationHistory(ctx, importDir, typedState.location_history);
-		}
-		if (ctx.requested.has("youtube_watch_history")) {
-			await collectYoutubeWatchHistory(
-				ctx,
-				importDir,
-				typedState.youtube_watch_history,
-			);
-		}
-		if (ctx.requested.has("search_history")) {
-			await collectSearchHistory(ctx, importDir, typedState.search_history);
-		}
-		if (ctx.requested.has("photos")) {
-			await collectPhotos(ctx, importDir, typedState.photos);
-		}
+		const state = ctx.state as GoogleTakeoutState;
+		await reportFoldersLeftOut(ctx, importDir);
+		await collectStream(ctx, "location_history", () =>
+			collectLocationHistory(ctx, importDir, state.location_history),
+		);
+		await collectStream(ctx, "youtube_watch_history", () =>
+			collectYoutubeWatchHistory(ctx, importDir, state.youtube_watch_history),
+		);
+		await collectStream(ctx, "search_history", () =>
+			collectSearchHistory(ctx, importDir, state.search_history),
+		);
+		await collectStream(ctx, "photos", () =>
+			collectPhotos(ctx, importDir, state.photos),
+		);
 	},
 });

@@ -254,14 +254,24 @@ function applyOrg(
 	}
 }
 
+const DATE_RE = /^(\d{4})-?(\d{2})-?(\d{2})/;
+
+/**
+ * For a birthday without a year, Apple writes a stand-in year and names it in
+ * X-APPLE-OMIT-YEAR. Such a date is stored in vCard 4's form without a year.
+ */
 function applyBday(
 	card: ParsedVCard,
-	_params: Record<string, string[]>,
+	params: Record<string, string[]>,
 	value: string,
 ): void {
 	const bday = value.trim();
 	if (bday) {
-		card.birthday = bday;
+		const [, year, month, day] = DATE_RE.exec(bday) ?? [];
+		card.birthday =
+			year && year === params["X-APPLE-OMIT-YEAR"]?.[0]
+				? `--${month}-${day}`
+				: bday;
 	}
 }
 

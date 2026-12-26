@@ -10,9 +10,8 @@ import test from "node:test";
 // (scripts/connector-artifact-inputs.mjs). Files imported from
 // connectors/slack, which is held from publishing
 // (scripts/connector-publish-allowlist.mjs), made any edit to them require a
-// slack-browser release, including edits that changed no shipped byte. Tests
-// may import the archive profile (archive-parity.test.ts does); they are not
-// artifact inputs.
+// slack-browser release, including edits that changed no shipped byte. So the
+// code both Slack connectors share lives here, and connectors/slack imports it.
 const LOCAL_SPECIFIER =
 	/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s*)(["'])(\.{1,2}\/[^"']*)\1/gmu;
 const OWN_DIRECTORY = "connectors/slack_browser";
