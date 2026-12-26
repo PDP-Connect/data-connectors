@@ -50,11 +50,6 @@ export interface StreamTimestampState {
 	 * A later export can hold just an album copy, without these details.
 	 */
 	ids_with_details?: string[];
-	/**
-	 * Photos only: ids of files over 25 MiB that are stored without their
-	 * details. The server keeps such a record when its details come without the file.
-	 */
-	large_ids_without_details?: string[];
 	last_timestamp?: string;
 	/** Photos only: record ids whose originals the service refused for size; retried next run. */
 	pending_photo_ids?: string[];
