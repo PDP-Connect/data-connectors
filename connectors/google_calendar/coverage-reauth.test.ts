@@ -101,6 +101,7 @@ function eventPage(id: string): EventsPage {
 				htmlLink: null,
 				location: null,
 				organizer: null,
+				originalStartTime: null,
 				recurrence: null,
 				recurringEventId: null,
 				start: {
@@ -136,7 +137,7 @@ test("a page failure in one calendar marks events incomplete while the others st
 		}),
 	});
 	assert.ok(
-		records.some((r) => r.stream === "events" && r.data.id === "evt-good"),
+		records.some((r) => r.stream === "events" && r.data.id === "good/evt-good"),
 		"the readable calendar still emits",
 	);
 	const events = coverageFor(messages, "events");
@@ -280,6 +281,43 @@ test("a refresh answer that names no error is not taken for an expired sign-in",
 	);
 	assert.notEqual(hint, "refresh_credentials");
 	assert.doesNotMatch(terminal.message, /sign in again/);
+});
+
+for (const [name, body] of [
+	[
+		"escaped error description",
+		JSON.stringify({
+			error_description: 'A log quoted "error": "invalid_grant"',
+		}),
+	],
+	[
+		"nested OAuth-shaped field",
+		JSON.stringify({ metadata: { error: "invalid_grant" } }),
+	],
+	[
+		"truncated nested response",
+		`{"metadata":{"error":"invalid_grant"},"note":"${"x".repeat(600)}`,
+	],
+	["non-JSON fragment", 'diagnostic: "error":"invalid_grant"'],
+] as const) {
+	test(`${name} is not taken for an expired sign-in`, async () => {
+		const { hint, terminal } = await refreshFailure(() =>
+			Promise.resolve(new Response(body, { status: 400 })),
+		);
+		assert.notEqual(hint, "refresh_credentials");
+		assert.doesNotMatch(terminal.message, /sign in again/);
+	});
+}
+
+test("a long OAuth response keeps its leading top-level invalid_grant", async () => {
+	const { hint, terminal } = await refreshFailure(
+		json(
+			{ error: "invalid_grant", error_description: "Expired. ".repeat(100) },
+			400,
+		),
+	);
+	assert.equal(hint, "refresh_credentials");
+	assert.equal(terminal.retryable, false);
 });
 
 test("a 503 from the token endpoint is retryable, not an expired sign-in", async () => {

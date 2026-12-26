@@ -222,6 +222,8 @@ function issue(id: number, updated_at: string) {
 function installIssues(t: TestContext, items: ReturnType<typeof issue>[]) {
 	const queried: (string | null)[] = [];
 	stubFetch(t, (url) => {
+		if (url.pathname === "/search/issues")
+			return json({ items: [], total_count: 0 });
 		assert.equal(url.pathname, "/issues");
 		const since = url.searchParams.get("since");
 		queried.push(since);

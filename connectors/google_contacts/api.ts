@@ -77,6 +77,26 @@ export interface PersonAddress {
 	readonly type: string | null;
 }
 
+/** A date as ISO 8601 writes it: `1990-05-07`, `--05-07` without a year,
+ *  `1990-05` or `1990` when Google has no more than that. */
+export type PartialDate = string;
+
+export interface PersonEvent {
+	readonly date: PartialDate | null;
+	readonly type: string | null;
+}
+
+export interface PersonUrl {
+	readonly type: string | null;
+	readonly value: string | null;
+}
+
+export interface PersonImClient {
+	readonly protocol: string | null;
+	readonly type: string | null;
+	readonly username: string | null;
+}
+
 export interface PersonOrganization {
 	readonly name: string | null;
 	readonly title: string | null;
@@ -85,8 +105,12 @@ export interface PersonOrganization {
 export interface Person {
 	readonly addresses: readonly PersonAddress[];
 	readonly biography: string | null;
+	/** Google's free text when the birthday has no structured date. */
+	readonly birthday: PartialDate | null;
 	readonly deleted: boolean;
 	readonly emailAddresses: readonly PersonEmail[];
+	readonly events: readonly PersonEvent[];
+	readonly imClients: readonly PersonImClient[];
 	readonly memberships: readonly string[];
 	readonly names: readonly PersonName[];
 	readonly nickname: string | null;
@@ -95,6 +119,7 @@ export interface Person {
 	readonly photoUrl: string | null;
 	readonly resourceName: string;
 	readonly updated: string | null;
+	readonly urls: readonly PersonUrl[];
 }
 
 export interface ConnectionsPage {
@@ -160,6 +185,45 @@ function toOrganization(value: unknown): PersonOrganization {
 	return { name: asString(obj.name), title: asString(obj.title) };
 }
 
+function toPartialDate(value: unknown): PartialDate | null {
+	const obj = asObject(value);
+	const digits = (part: unknown, length: number): string =>
+		asNumber(part) > 0 ? String(part).padStart(length, "0") : "";
+	const [year, month, day] = [
+		digits(obj.year, 4),
+		digits(obj.month, 2),
+		digits(obj.day, 2),
+	];
+	if (year) {
+		return [year, month, month && day].filter(Boolean).join("-");
+	}
+	return month && day ? `--${month}-${day}` : null;
+}
+
+function firstBirthday(value: unknown): string | null {
+	const first = asObject(asArray(value)[0]);
+	return toPartialDate(first.date) ?? asString(first.text);
+}
+
+function toEvent(value: unknown): PersonEvent {
+	const obj = asObject(value);
+	return { date: toPartialDate(obj.date), type: asString(obj.type) };
+}
+
+function toUrl(value: unknown): PersonUrl {
+	const obj = asObject(value);
+	return { type: asString(obj.type), value: asString(obj.value) };
+}
+
+function toImClient(value: unknown): PersonImClient {
+	const obj = asObject(value);
+	return {
+		protocol: asString(obj.protocol),
+		type: asString(obj.type),
+		username: asString(obj.username),
+	};
+}
+
 function firstPhotoUrl(value: unknown): string | null {
 	const first = asObject(asArray(value)[0]);
 	return asString(first.url);
@@ -203,8 +267,11 @@ function toPerson(value: unknown): Person {
 	return {
 		addresses: asArray(obj.addresses).map(toAddress),
 		biography: firstBiography(obj.biographies),
+		birthday: firstBirthday(obj.birthdays),
 		deleted: metadata.deleted === true,
 		emailAddresses: asArray(obj.emailAddresses).map(toEmail),
+		events: asArray(obj.events).map(toEvent),
+		imClients: asArray(obj.imClients).map(toImClient),
 		memberships: membershipGroupIds(obj.memberships),
 		names: asArray(obj.names).map(toName),
 		nickname: firstNickname(obj.nicknames),
@@ -217,6 +284,7 @@ function toPerson(value: unknown): Person {
 				? asObject(asArray(metadata.sources)[0]).updateTime
 				: null,
 		),
+		urls: asArray(obj.urls).map(toUrl),
 	};
 }
 

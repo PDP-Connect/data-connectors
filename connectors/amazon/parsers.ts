@@ -1804,6 +1804,30 @@ export function buildOrderItemRecord(
  * over the list-page total.
  */
 /**
+ * True when the list card shows fewer products than the order has: a shipment
+ * box links a product no title names, or shows no product while another box
+ * does. Amazon titles the items of a small shipment and collapses a larger
+ * one, so the titles of a two-shipment order can be one shipment's items only.
+ * A card whose boxes link no product at all lists its items outside them, so
+ * the boxes say nothing about what is missing.
+ */
+function listCardHidesItems(listOrder: ListPageOrder): boolean {
+	const shipments = listOrder.shipments ?? [];
+	const boxesHoldItems = shipments.some((s) => s.asins.length > 0);
+	const titled = new Set(listOrder.items.map((item) => item.asin));
+	// An item titled without a link is in the box that links nothing.
+	const hasUnlinkedTitle = titled.has(null);
+	return (
+		boxesHoldItems &&
+		shipments.some((shipment) =>
+			shipment.asins.length > 0
+				? shipment.asins.some((asin) => !titled.has(asin))
+				: !hasUnlinkedTitle,
+		)
+	);
+}
+
+/**
  * Resolve the order's item count, or null when neither surface can prove one.
  *
  * Amazon asserts no item count anywhere we read; the number is the count of
@@ -1833,6 +1857,9 @@ function resolveItemCount(
 	listOrder: ListPageOrder,
 	detail: OrderDetail | null,
 ): number | null {
+	if (!detail && listCardHidesItems(listOrder)) {
+		return null;
+	}
 	const counted = Math.max(listOrder.items.length, detail?.items?.length ?? 0);
 	if (counted > 0) {
 		return counted;

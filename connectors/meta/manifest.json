@@ -9,11 +9,11 @@
 	},
 	"connector_key": "meta",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-	"version": "0.4.65",
-	"display_name": "Instagram (Meta)",
+	"version": "0.4.66",
+	"display_name": "Instagram",
 	"brand": {
 		"icon": "icon.svg",
-		"background_color": "#E1306C"
+		"background_color": "#FF0069"
 	},
 	"runtime_requirements": {
 		"bindings": {
@@ -36,7 +36,7 @@
 			"rate_limit_sensitivity": "medium",
 			"bot_detection_sensitivity": "high",
 			"background_safe": false,
-			"rationale": "Instagram (Meta) blocks repeated automated access; refresh manually."
+			"rationale": "Instagram blocks repeated automated access; refresh manually."
 		},
 		"public_listing": {
 			"tier": "preview"

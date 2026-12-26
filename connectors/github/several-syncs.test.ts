@@ -25,6 +25,8 @@ type Row = { id: number | string; created_at: string; updated_at: string };
 
 interface Account {
 	issues?: Row[];
+	/** Issues the person opened, also in other people's projects. */
+	authored?: Row[];
 	pulls?: (Row & { number: number })[];
 	gists?: Row[];
 	repos?: Row[];
@@ -98,7 +100,10 @@ function answer(account: Account, url: URL): Response {
 			return list(account.events ?? []);
 		case "/search/issues": {
 			const from = / updated:>=(\S+)/.exec(url.searchParams.get("q") ?? "");
-			const found = newestFirst(account.pulls ?? []).filter(
+			const issues = url.searchParams.get("q")?.startsWith("type:issue");
+			const found = newestFirst(
+				(issues ? account.authored : account.pulls) ?? [],
+			).filter(
 				(row) => row.updated_at >= (from?.[1] ?? ""),
 			);
 			return list(found, (items) => ({ items, total_count: found.length }));

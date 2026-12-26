@@ -15,6 +15,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { pausePage } from "../../packages/polyfill-connectors/src/page-wait.ts";
 import {
 	type BrowserVideo,
 	CHANNEL_TITLE_SELECTOR,
@@ -625,12 +626,12 @@ async function scroll(
 			if (scrollable) scrollable.scrollBy(0, window.innerHeight * 2);
 			else window.scrollBy(0, window.innerHeight * 2);
 		}, selector);
-		await page.waitForTimeout(settleMilliseconds);
+		await pausePage(page, settleMilliseconds, "youtube_list_scroll");
 		const after = await page.locator(selector).count();
 		unchangedRounds = after === before ? unchangedRounds + 1 : 0;
 		const continuationAfter = await page.locator(continuationSelector).count();
 		if (continuationBefore > 0 && continuationAfter === 0) {
-			await page.waitForTimeout(settleMilliseconds);
+			await pausePage(page, settleMilliseconds, "youtube_list_end_check");
 			if ((await page.locator(continuationSelector).count()) === 0) return true;
 		}
 		if (unchangedRounds >= 2) break;
@@ -1280,8 +1281,10 @@ async function scrollHistoryOnce(
 		windowHeight: null,
 		windowScrollY: null,
 	};
-	await page.waitForTimeout(
+	await pausePage(
+		page,
 		Math.max(0, Math.min(HISTORY_SCROLL_WAIT_MS, remainingMs)),
+		"youtube_history_scroll",
 	);
 	return geometry;
 }
@@ -1305,7 +1308,11 @@ async function readHistoryVideoList(
 		responseTracker.dispose();
 		throw new Error("youtube_history_page_unreadable");
 	}
-	await page.waitForTimeout(Math.min(PAGE_HYDRATION_WAIT_MS, remainingMs));
+	await pausePage(
+		page,
+		Math.min(PAGE_HYDRATION_WAIT_MS, remainingMs),
+		"youtube_list_hydration",
+	);
 	remainingMs = HISTORY_TIME_BUDGET_MS - (performance.now() - startedAt);
 	const state = await waitForContent(
 		page,
@@ -1719,7 +1726,7 @@ async function readVideoList(
 	// End and empty evidence count only from the playlist this read opened.
 	const expectedListId = requirePlaylistListId(url);
 	await page.goto(inEnglish(url), { waitUntil: "domcontentloaded" });
-	await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
+	await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
 	const state = await waitForContent(
 		page,
 		"yt-lockup-view-model, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer",
@@ -2192,7 +2199,7 @@ export async function collectYoutubeBrowser(
 			await page.goto(inEnglish(`${HOME}feed/channels`), {
 				waitUntil: "domcontentloaded",
 			});
-			await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
+			await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
 			const state = await waitForContent(page, "ytd-channel-renderer");
 			await ctx.capture?.captureDom(page, "youtube-subscriptions");
 			if (state === "unreadable")
@@ -2264,7 +2271,7 @@ export async function collectYoutubeBrowser(
 			await page.goto(inEnglish(`${HOME}feed/playlists`), {
 				waitUntil: "domcontentloaded",
 			});
-			await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
+			await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
 			const state = await waitForContent(page, 'a[href*="list="]', {
 				playlistIndex: true,
 			});

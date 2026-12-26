@@ -10,11 +10,9 @@ import { validateRecord } from "./schemas.ts";
 // Production supplies its fixed, governed reader; tests supply only in-memory data.
 export interface NotionIO {
 	read: (path: string, token: string, init: NotionRequestInit, progress?: (message: string, extra?: ProgressExtra) => Promise<void>, extra?: ProgressExtra) => Promise<unknown>;
-	delay: (ms: number) => Promise<void>;
 }
 
 const PAGE_SIZE = 100;
-const POLITE_DELAY_MS = 400;
 
 export interface ProgressExtra {
 	cursor_present?: boolean;
@@ -208,7 +206,6 @@ async function searchAll(
 		usedCursors.add(nextCursor);
 		cursor = nextCursor;
 		pageIndex += 1;
-		await io.delay(POLITE_DELAY_MS);
 	}
 	return [...results.values()];
 }
@@ -358,7 +355,6 @@ async function readBlockText(
 		}
 		usedCursors.add(nextCursor);
 		cursor = nextCursor;
-		await io.delay(POLITE_DELAY_MS);
 	}
 }
 
@@ -500,6 +496,12 @@ interface RunStreamArgs {
 	isRecordSelected?:
 		| ((stream: string, data: Record<string, unknown>) => boolean)
 		| undefined;
+	/**
+	 * The app would drop the position beside a notice, and it does not replace
+	 * the list in this sync. So a pause is said with a progress line and short
+	 * counts.
+	 */
+	pausesWithoutNotice: boolean;
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 	state: Record<string, unknown>;
 	streamName: string;
@@ -524,6 +526,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 		emit,
 		emitRecord,
 		itemNotRead,
+		pausesWithoutNotice,
 		progress,
 	} = args;
 	await progress(`Searching ${streamName}`, {
@@ -732,11 +735,28 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				delivered_edits: Object.fromEntries(nextDelivered),
 			},
 		});
+		const message = `Notion asked for a pause, so a later sync reads the rest of your ${streamName}.`;
+		if (pausesWithoutNotice) {
+			await emit({ type: "PROGRESS", stream: streamName, message });
+			// Always short: the item at which the pause came is listed and not
+			// covered.
+			await emit(
+				buildDetailCoverageMessage({
+					stream: streamName,
+					stateStream: streamName,
+					requiredKeys: [],
+					hydratedKeys: [],
+					considered: items.length,
+					covered,
+				}),
+			);
+			return "paused";
+		}
 		await emit(
 			moreToCome({
 				stream: streamName,
 				reason: "notion_rate_limit_deferred",
-				message: `Notion asked for a pause, so a later sync reads the rest of your ${streamName}.`,
+				message,
 				boundary: streamName,
 				positionSaved: true,
 				read: covered,
@@ -804,12 +824,14 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 
 export async function collectNotion({
 	detailGaps,
+	dropsPlaceBesideNotice,
 	state,
 	requested,
 	credentials,
 	emit,
 	emitRecord,
 	progress,
+	replacesLists,
 	itemNotRead,
 	isRecordSelected,
 }: CollectContext, io: NotionIO): Promise<void> {
@@ -818,7 +840,11 @@ export async function collectNotion({
 		throw new Error("notion_auth_failed");
 	}
 
-	let pages: "done" | "paused" = "done";
+	// An app that replaces its lists needs the notice: without it, a full
+	// refresh that stopped part way would take the unread items away.
+	const pausesWithoutNotice =
+		dropsPlaceBesideNotice === true && replacesLists !== true;
+	let pages: "done" | "paused" | "not asked" = "not asked";
 	if (requested.has("pages")) {
 		pages = await runStream({
 			detailGaps,
@@ -831,20 +857,26 @@ export async function collectNotion({
 			token,
 			emit,
 			emitRecord,
+			pausesWithoutNotice,
 			progress,
 		});
 	}
+	if (!requested.has("databases")) return;
 
-	if (requested.has("databases") && pages === "paused") {
-		// Asking on would fail the sync, and with it the place of the pages.
-		await emit({
+	const databasesWait = (): Promise<void> =>
+		emit({
 			type: "SKIP_RESULT",
 			stream: "databases",
 			reason: "notion_rate_limited",
 			message: "Notion asked for a pause, so a later sync reads your databases.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
-	} else if (requested.has("databases")) {
+	if (pages === "paused") {
+		// Asking on would fail the sync, and with it the place of the pages.
+		await databasesWait();
+		return;
+	}
+	try {
 		await runStream({
 			detailGaps,
 			io,
@@ -857,7 +889,14 @@ export async function collectNotion({
 			emit,
 			emitRecord,
 			itemNotRead,
+			pausesWithoutNotice,
 			progress,
 		});
+	} catch (error) {
+		// The pages came to their end. A failed sync would lose their place, and
+		// the databases have no new one to lose. A pause before anything was read
+		// is still an error.
+		if (pages !== "done" || !isRateLimit(error)) throw error;
+		await databasesWait();
 	}
 }

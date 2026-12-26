@@ -1678,6 +1678,38 @@ async function pauseRun(
 	}
 }
 
+/**
+ * A host that replaces its lists after a full refresh clears each list that no
+ * SKIP_RESULT names, and with it what it had of a chat that was not read now.
+ * So a list that did not come whole is named there. Only there: beside a plain
+ * notice the server would not save the place, and it clears nothing.
+ */
+async function keepStoredChats(
+	ctx: BrowserCollectContext,
+	deps: RunDeps,
+	pass: Pass,
+): Promise<void> {
+	if (!ctx.replacesLists) return;
+	// An earlier run of this pass sent its part to a list that it did not replace.
+	const resumed = pass.before !== null;
+	const short = {
+		chats: resumed || pass.covered < pass.considered,
+		messages:
+			resumed || deps.tally.gapKeys.length > 0 || deps.unread.length > 0,
+	};
+	for (const stream of ["chats", "messages"] as const) {
+		if (!(short[stream] && ctx.requested.has(stream))) continue;
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "character_ai_chats_deferred",
+			message:
+				"Some Character.AI chats could not be read completely. What was copied of them before stays, and a later sync tries them again.",
+			recovery_hint: RETRY_BY_RUNTIME,
+		});
+	}
+}
+
 /** The chats coverage, the messages coverage and the checkpoint of a run whose inventory is whole. */
 async function finishRun(
 	ctx: BrowserCollectContext,
@@ -1757,6 +1789,7 @@ async function finishRun(
 			pass.before?.gaps,
 		);
 	}
+	await keepStoredChats(ctx, deps, pass);
 	// No place: the next run reads every chat in scope again. The count marks
 	// the inventory as whole.
 	await ctx.emit({

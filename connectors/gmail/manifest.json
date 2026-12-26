@@ -9,7 +9,7 @@
 	},
 	"connector_key": "gmail",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-	"version": "0.2.49",
+	"version": "0.2.50",
 	"display_name": "Gmail",
 	"brand": {
 		"icon": "icon.svg",
@@ -85,8 +85,8 @@
 			"name": "messages",
 			"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 			"display": {
-				"label": "Your messages",
-				"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
+				"label": "Your email details (sender, subject, date)",
+				"detail": "Email details without the email text: sender, recipients, subject, date, labels, flags, whether there is an attachment, and a short snippet. The full text of each email is in the separate stream called The text of your emails, and attachment files are kept apart from it. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -243,6 +243,12 @@
 				}
 			],
 			"relationships": [
+				{
+					"name": "thread",
+					"stream": "threads",
+					"foreign_key": "thread_id",
+					"cardinality": "has_one"
+				},
 				{
 					"name": "message_bodies",
 					"stream": "message_bodies",
@@ -428,7 +434,7 @@
 			"description": "Full text and/or HTML body of each message, keyed 1:1 with messages. Kept in a separate stream so body content (sensitive, large) is independently grantable from headers/metadata.",
 			"display": {
 				"label": "The text of your emails",
-				"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your messages' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
+				"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your email details' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
 			},
 			"semantics": "mutable_state",
 			"schema": {

@@ -4,13 +4,13 @@
 	"source": {
 		"id": "https://registry.pdpp.dev/sources/twitter_archive",
 		"display": {
-			"name": "Twitter/X Archive"
+			"name": "X"
 		}
 	},
 	"connector_key": "twitter-archive",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-	"version": "0.1.41",
-	"display_name": "Twitter/X Archive",
+	"version": "0.1.42",
+	"display_name": "X",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#000000"
@@ -34,7 +34,8 @@
 			"rationale": "Twitter/X archive must be requested from the platform; refresh cannot run in the background."
 		},
 		"public_listing": {
-			"tier": "development"
+			"tier": "development",
+			"rationale": "Imports your posts and direct messages from the archive file you download from X."
 		}
 	},
 	"streams": [

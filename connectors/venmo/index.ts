@@ -1236,10 +1236,19 @@ async function collectFriends(
 	maxFriendsPages?: number,
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
+	// The positions count in the friends list of one account. A place that does
+	// not name this one, also one from an earlier version, is not used, and a
+	// full refresh starts at the top.
+	const placeOwner = (ctx.state.friends as { owner_id?: unknown } | undefined)
+		?.owner_id;
+	const givenIntervals =
+		ctx.collectionMode !== "full_refresh" && placeOwner === ownerId
+			? parseFriendsIntervals(ctx.state.friends)
+			: [];
 	const { friends, truncated, no_progress, saved_intervals } =
 		await fetchAllFriends(fetchPath, ownerId, progress, delay, {
 			maxPages: maxFriendsPages,
-			savedIntervals: parseFriendsIntervals(ctx.state.friends),
+			savedIntervals: givenIntervals,
 		});
 	const cursor = openFingerprintCursor(ctx.state.friends, {
 		excludeFromFingerprint: [],
@@ -1268,7 +1277,9 @@ async function collectFriends(
 		);
 	}
 	const incomplete = truncated || no_progress;
-	if (!incomplete && !rejected) {
+	// A sync that went on from a saved place did not see the friends before it.
+	// Forgetting those would send them all once more.
+	if (!incomplete && !rejected && givenIntervals.length === 0) {
 		cursor.dropUnseenIds();
 	}
 	// Carry prior fingerprints forward and add this run's, so friends read
@@ -1280,8 +1291,7 @@ async function collectFriends(
 		truncated &&
 		!no_progress &&
 		!rejected &&
-		JSON.stringify(saved_intervals) !==
-			JSON.stringify(parseFriendsIntervals(ctx.state.friends));
+		JSON.stringify(saved_intervals) !== JSON.stringify(givenIntervals);
 	if (paused) {
 		await emit(
 			moreToCome({
@@ -1315,7 +1325,11 @@ async function collectFriends(
 		cursor: {
 			fingerprints,
 			...(saved_intervals.length > 0
-				? { version: 2, friends_intervals: saved_intervals }
+				? {
+						version: 2,
+						owner_id: ownerId,
+						friends_intervals: saved_intervals,
+					}
 				: {}),
 		},
 	});

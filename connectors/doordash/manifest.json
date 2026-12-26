@@ -9,7 +9,7 @@
 	},
 	"connector_key": "doordash",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-	"version": "0.2.48",
+	"version": "0.2.49",
 	"display_name": "DoorDash",
 	"brand": {
 		"icon": "icon.svg",
@@ -124,7 +124,8 @@
 					"total_cents": {
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency_field": "currency",
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_role": "amount"
 					},
 					"currency": {
 						"type": ["string", "null"],

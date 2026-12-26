@@ -252,7 +252,19 @@ interface MessagesState {
 	owner_id?: string;
 	/** Server ids in the order later runs search them. */
 	queue?: string[];
+	/**
+	 * With more servers than one run searches, a round takes several runs. It
+	 * is over when every server had its turn. Absent between two rounds.
+	 */
+	round?: Round;
 	servers?: Record<string, ServerCursor>;
+}
+
+interface Round {
+	/** Servers that had their turn. */
+	had: string[];
+	/** Those of them that could not be searched. */
+	missed: string[];
 }
 
 /** Why a run stops making requests. */
@@ -1122,7 +1134,7 @@ function validInstant(value: unknown): number | null {
 function readMessagesState(
 	value: unknown,
 	ownerId: string,
-): Required<Omit<MessagesState, "owner_id">> {
+): Required<Pick<MessagesState, "queue" | "round" | "servers">> {
 	const saved = (value ?? {}) as MessagesState;
 	const state = saved.owner_id === ownerId ? saved : {};
 	const queue = Array.isArray(state.queue)
@@ -1230,7 +1242,13 @@ function readMessagesState(
 			};
 		}
 	}
-	return { queue, servers };
+	const idsOf = (ids: unknown): string[] =>
+		Array.isArray(ids) ? ids.filter((id) => snowflake(id) !== null) : [];
+	return {
+		queue,
+		round: { had: idsOf(state.round?.had), missed: idsOf(state.round?.missed) },
+		servers,
+	};
 }
 
 /**
@@ -1581,6 +1599,23 @@ export async function collectMessageInventory(
 		: Number.NaN;
 	// Full history unless the request asks for a later start.
 	const floorMs = Number.isNaN(sinceMs) ? 0 : sinceMs;
+	const untilMs = Number.isNaN(untilParsed) ? null : untilParsed;
+	// A turn under narrower dates does not count for the dates of now.
+	const missed = new Set(stored.round.missed.filter((id) => joined.has(id)));
+	const hadTurn = new Set(
+		stored.round.had.filter((id) => {
+			const cursor = cursors[id];
+			return (
+				missed.has(id) ||
+				(cursor !== undefined &&
+					cursorCovers(
+						{ ...cursor, repair: [], resume: [] },
+						floorMs,
+						untilMs,
+					))
+			);
+		}),
+	);
 	const budget = { messagesLeft: options.maxMessages ?? MAX_MESSAGES_PER_RUN };
 	const maxServers = options.maxServers ?? MAX_SERVERS_PER_RUN;
 	const searched: string[] = [];
@@ -1596,6 +1631,7 @@ export async function collectMessageInventory(
 	const cutOffIds = new Set<string>();
 	let refusals = 0;
 	let limitReached = false;
+	let cut = false;
 	let stop: RunStop | null = null;
 
 	for (const serverId of queue.slice(0, maxServers)) {
@@ -1623,7 +1659,7 @@ export async function collectMessageInventory(
 			ownerId,
 			prior: cursors[serverId] ?? null,
 			server: { id: serverId, name: serverNames.get(serverId) ?? null },
-			untilMs: Number.isNaN(untilParsed) ? null : untilParsed,
+			untilMs,
 		});
 		// Every attempted server moves to the back, complete or not, so a walk
 		// that did not finish cannot starve the servers that never ran.
@@ -1645,6 +1681,7 @@ export async function collectMessageInventory(
 			if (outcome.restart) delete cursors[serverId];
 		}
 		if (outcome.kind === "stop") {
+			cut = !outcome.cursor;
 			if (outcome.stop === "request_limit") limitReached = true;
 			else {
 				stop = outcome.stop;
@@ -1664,6 +1701,7 @@ export async function collectMessageInventory(
 			refusals = outcome.refused ? refusals + 1 : 0;
 			if (refusals >= MAX_CONSECUTIVE_SERVER_REFUSALS) {
 				stop = "verification_required";
+				cut = true;
 				break;
 			}
 		} else {
@@ -1675,6 +1713,16 @@ export async function collectMessageInventory(
 	// servers never reached keep their place at the front and run first.
 	const searchedSet = new Set(searched);
 	const unreached = queue.filter((id) => !searchedSet.has(id));
+	for (const id of searched) {
+		// Where the run was cut before it got anything, the server still waits.
+		if (cut && (id === searched.at(-1) || skippedIds.has(id))) continue;
+		hadTurn.add(id);
+		missed.delete(id);
+		if (skippedIds.has(id)) missed.add(id);
+	}
+	const leftInRound = queue.filter((id) => !hadTurn.has(id)).length;
+	const missedServers =
+		skippedServers + [...missed].filter((id) => !searchedSet.has(id)).length;
 	// Among the attempted servers, those that Discord cut off come first. Else a
 	// failure at the same request would come before their turn in every sync.
 	const nextQueue = [
@@ -1688,7 +1736,8 @@ export async function collectMessageInventory(
 	const waitingIds = queue.filter(
 		(id) =>
 			skippedIds.has(id) ||
-			!searchedSet.has(id) ||
+			missed.has(id) ||
+			!hadTurn.has(id) ||
 			cursors[id] === undefined ||
 			(cursors[id]?.resume?.length ?? 0) > 0 ||
 			(cursors[id]?.repair?.length ?? 0) > 0,
@@ -1699,7 +1748,8 @@ export async function collectMessageInventory(
 	const unfinished = waitingIds.filter(
 		(id) =>
 			skippedIds.has(id) ||
-			!searchedSet.has(id) ||
+			missed.has(id) ||
+			!hadTurn.has(id) ||
 			cursors[id] === undefined ||
 			(cursors[id]?.resume?.length ?? 0) > 0,
 	).length;
@@ -1714,7 +1764,14 @@ export async function collectMessageInventory(
 	part.page(listed);
 
 	const result = {
-		at: { owner_id: ownerId, queue: nextQueue, servers: cursors },
+		at: {
+			owner_id: ownerId,
+			queue: nextQueue,
+			servers: cursors,
+			...(leftInRound > 0
+				? { round: { had: [...hadTurn], missed: [...missed] } }
+				: {}),
+		},
 		// Each server's own bounds say what was read, so the end of this walk is
 		// the end of a read under the dates of now, and of no others.
 		fresh: true,
@@ -1744,20 +1801,19 @@ export async function collectMessageInventory(
 			emitStop(ctx, MESSAGES, reached),
 		);
 	} else if (limitReached || unfinished > 0) {
-		const unattempted = queue.length - searched.length;
 		const indexingNote =
 			indexingServers > 0
 				? ` Discord is still preparing the search of ${plural(indexingServers, "server", "servers")}, so messages from there may be missing until a later run reads it again.`
 				: "";
 		const message =
-			(limitReached || unattempted > 0
+			(limitReached || leftInRound > 0
 				? unfinished > 0
 					? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(unfinished, "server is", "servers are")} left for the next run.`
 					: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
-				: skippedServers > 0
-					? unfinished > skippedServers
-						? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(unfinished, "server is", "servers are")} left for the next run.`
-						: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
+				: missedServers > 0
+					? unfinished > missedServers
+						? `${plural(missedServers, "server", "servers")} could not be searched this time and ${plural(unfinished, "server is", "servers are")} left for the next run.`
+						: `${plural(missedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
 					: `${plural(unfinished, "server", "servers")} ${unfinished === 1 ? "still has" : "still have"} messages left to search in the next run.`) +
 			indexingNote;
 		endEarly(message, () =>

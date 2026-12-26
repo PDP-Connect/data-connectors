@@ -1458,6 +1458,119 @@ async function emitIssuesPage(
 	return latest;
 }
 
+/** The first day GitHub took an issue, or earlier. */
+const GITHUB_BEGAN = "2008-01-01";
+
+/**
+ * Sends the issues that the person opened and `/issues` did not list: it names
+ * only those in repositories the person owns, helps run or shares a company
+ * with. The search shows at most {@link PR_SEARCH_RESULT_CAP} results, so a
+ * fuller window of dates is halved, down to one day.
+ */
+async function readAuthoredIssues(
+	ctx: StreamCtx,
+	listed: ReadonlySet<string>,
+	since: string | null | undefined,
+	until: string | null,
+): Promise<{ found: number; latest: string | null | undefined }> {
+	const started = nowIso();
+	const field = since ? "updated" : "created";
+	const windows: PrWindow[] = [
+		{
+			from: since ? new Date(since).toISOString().slice(0, 10) : GITHUB_BEGAN,
+			// An issue can be a day ahead of this computer's clock.
+			to: new Date(Date.parse(started) + DAY_MS).toISOString().slice(0, 10),
+		},
+	];
+	const repositoryIds = new Map<string, number | undefined>();
+	let found = 0;
+	let latest = since;
+	for (
+		let window = windows.shift();
+		window !== undefined;
+		window = windows.shift()
+	) {
+		const { from, to } = window;
+		const q = encodeURIComponent(
+			`type:issue author:@me ${field}:${from}..${to}`,
+		);
+		let path: string | null =
+			`/search/issues?q=${q}&sort=updated&order=desc&per_page=100`;
+		const visited = new Set<string>();
+		while (path) {
+			await guardGithubPagination(ctx, "issues", path, visited.size, visited);
+			const page: GhResult<unknown> = await gh<unknown>(ctx, path);
+			const search = parsePrSearchResponse(page.data);
+			if (from < to && search.total_count > PR_SEARCH_RESULT_CAP) {
+				windows.unshift(...halvePrWindow(window));
+				break;
+			}
+			if (search.incomplete_results) {
+				throw unreadGithubResponse(
+					new Error("GitHub ended an issue search before it was complete"),
+				);
+			}
+			for (const issue of search.items) {
+				if (isAtOrAfterUntil(issue.created_at, until)) continue;
+				latest = laterIso(latest, issue.updated_at);
+				if (listed.has(listItemId(issue.id))) continue;
+				await ctx.emitRecord(
+					"issues",
+					issueRecord(await withRepositoryId(ctx, issue, repositoryIds)),
+				);
+				found += 1;
+			}
+			path = page.nextUrl;
+		}
+	}
+	// What changed since the search began may be in a window that was read before
+	// the change, so the next sync asks from that time on.
+	return {
+		found,
+		latest: latest && laterIso(latest, started) === latest ? started : latest,
+	};
+}
+
+/**
+ * The search leaves out the repository's own id, which `/issues` gives. In a
+ * repository the person helps run, an earlier sync can have sent the issue with
+ * it, so it is asked for once for each repository.
+ */
+async function withRepositoryId(
+	ctx: StreamCtx,
+	issue: GitHubIssue,
+	known: Map<string, number | undefined>,
+): Promise<GitHubIssue> {
+	const name = repoFullFromUrl(issue.repository_url);
+	if (
+		!name ||
+		!["OWNER", "MEMBER", "COLLABORATOR"].includes(
+			issue.author_association ?? "",
+		)
+	) {
+		return issue;
+	}
+	if (!known.has(name)) {
+		const { data } = await gh<{ id?: number } | null>(ctx, `/repos/${name}`);
+		known.set(name, data?.id);
+	}
+	const id = known.get(name);
+	return id === undefined
+		? issue
+		: { ...issue, repository: { full_name: name, id } };
+}
+
+/** The search failed by itself; the listed issues are not in doubt. */
+function isSearchUnavailable(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		(unreadGithubResponses.has(error) ||
+			refusedGithubReads.has(error) ||
+			isRateLimitExhausted(error) ||
+			error.message === "github_http_422")
+	);
+}
+
 export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	await ctx.progress("Fetching issues", { stream: "issues", phase: "start" });
 	const req = ctx.requested.get("issues");
@@ -1485,6 +1598,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 				: new Date(cursorMs - 1000).toISOString().replace(/\.000Z$/, "Z");
 		qs.push(`since=${encodeURIComponent(querySince)}`);
 	}
+	const listed = new Set<string>();
 	const walk = new ResumedGithubList(ctx, "issues", `/issues?${qs.join("&")}`);
 	let path: string | null = walk.startPath;
 	let pageIndex = 0;
@@ -1502,6 +1616,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		const page: GhResult<unknown> = await gh<unknown>(ctx, path, {}, pageExtra);
 		const items = parseGithubListResponse<GitHubIssue>(page.data, "issues");
 		totalSeen += items.length;
+		for (const item of items) listed.add(listItemId(item.id));
 		await ctx.progress("Fetched GitHub issues page", {
 			stream: "issues",
 			phase: "page",
@@ -1529,12 +1644,47 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	// new since the cursor, no `until`) reads `complete`; a window genuinely
 	// capped by pagination truncation would surface via the run's own terminal
 	// evidence, not a considered/covered mismatch here.
-	await declareListConsidered(ctx, "issues", totalSeen, totalSeen);
+	let authoredUpdated = plan.prior?.authored_updated_at;
+	let covered = totalSeen;
+	let considered = totalSeen;
+	try {
+		const authored = await readAuthoredIssues(
+			ctx,
+			listed,
+			laterIso(req?.time_range?.since, authoredUpdated),
+			until,
+		);
+		covered += authored.found;
+		considered = covered;
+		authoredUpdated = cursorBeforeUntil(
+			authored.latest,
+			until,
+			authoredUpdated,
+		);
+	} catch (error) {
+		if (!isSearchUnavailable(error)) throw error;
+		considered += 1;
+		const message =
+			"GitHub's search did not answer in full, so issues you opened in other people's projects may be missing. The next sync asks again";
+		// A SKIP_RESULT holds back the place in the list above, so it goes only to
+		// an app that would replace the whole list without it.
+		if (ctx.replacesLists)
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: "issues",
+				reason: "github_history_deferred",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message,
+			});
+		else await ctx.progress(message, { stream: "issues" });
+	}
+	await declareListConsidered(ctx, "issues", considered, covered);
 	await ctx.emit({
 		type: "STATE",
 		stream: "issues",
 		cursor: {
 			last_updated_at: walk.finishedAt(latestUpdated) || null,
+			...(authoredUpdated ? { authored_updated_at: authoredUpdated } : {}),
 			...plan.finished,
 		},
 	});
