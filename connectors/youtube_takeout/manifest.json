@@ -9,7 +9,7 @@
 	},
 	"connector_key": "youtube-takeout",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-	"version": "0.1.9",
+	"version": "0.1.10",
 	"display_name": "YouTube",
 	"brand": {
 		"icon": "icon.svg",
