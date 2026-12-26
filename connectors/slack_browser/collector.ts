@@ -2380,7 +2380,7 @@ async function emitRunCoverage(
 	).length;
 	const considered = required.size + paused;
 	const stream = MESSAGE_FAMILY.find((name) => wants(run, name));
-	if (stream !== undefined && ranOutOfTime(run)) {
+	if ((stream === "messages" || stream === "files") && ranOutOfTime(run)) {
 		await run.ctx.emit(
 			moreToCome({
 				stream,
@@ -2409,11 +2409,26 @@ async function emitRunCoverage(
 		if (!wants(run, stream)) {
 			continue;
 		}
+		const considered = run.messagesRead.length;
+		const covered =
+			considered - (stream === "reactions" ? run.reactionsShort.size : 0);
+		// Without its own notice a stream looks complete while messages are
+		// still to come. Only what was read in full counts as read.
+		if (ranOutOfTime(run)) {
+			await run.ctx.emit(
+				moreToCome({
+					stream,
+					boundary: "messages",
+					reason: "messages_deferred",
+					message: `The messages still to come bring their ${stream === "reactions" ? "reactions" : "attachments"} with them`,
+					positionSaved: true,
+					read: covered,
+				}),
+			);
+		}
 		await emitDetailCoverage(run.ctx, {
-			considered: run.messagesRead.length,
-			covered:
-				run.messagesRead.length -
-				(stream === "reactions" ? run.reactionsShort.size : 0),
+			considered,
+			covered,
 			hydratedKeys: run.messagesRead,
 			requiredKeys: run.messagesRead,
 			stateStream: "messages",

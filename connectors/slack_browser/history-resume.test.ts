@@ -858,8 +858,9 @@ async function timedRun(
 	mode: "full_refresh" | "incremental" = "incremental",
 	host: { dropsPlaceBesideNotice?: boolean } = { dropsPlaceBesideNotice: false },
 	teams: readonly (typeof TEAM)[] = [TEAM],
+	streams: readonly string[] = ["messages"],
 ) {
-	const h = harness(["messages"], { mode, state });
+	const h = harness(streams, { mode, state });
 	const api = fakeApi(slack.answer);
 	await collectSlackBrowser(
 		{ ...h.ctx, ...host },
@@ -879,11 +880,12 @@ async function timedRun(
 	);
 	return {
 		ids: h.of("messages").map((m) => String(m.id)),
-		more: h.messages.filter((m) => m.type === "SKIP_RESULT" && m.continuation),
+		more: h.skips().filter((m) => m.continuation !== undefined),
 		plainSkips: h.messages.filter(
 			(m) => m.type === "SKIP_RESULT" && !m.continuation,
 		),
 		gaps: h.gaps(),
+		coverage: h.coverage(),
 		state: { messages: h.state("messages") } as Record<string, unknown>,
 	};
 }
@@ -976,6 +978,62 @@ test("a second workspace is read when the first alone takes longer than a sync",
 	const runs = await untilDone(slack, "incremental", {}, [TEAM, other]);
 	assert.deepEqual([...slack.read].sort(), FORTY);
 	assert.equal(runs.length, 3);
+});
+
+for (const streams of [["messages", "message_attachments", "reactions"], ["reactions"]]) {
+	test(`each requested stream has its own matching continuation (${streams.join(",")})`, async () => {
+		const channels = streams.length === 1
+			? Object.fromEntries(FORTY.map((name) => [name, () => [message(OLD[3]), message(OLD[4])]]))
+			: oneEach();
+		const slack = slowServer(channels, 1);
+		let state: Record<string, unknown> = {};
+		for (let n = 0; ; n += 1) {
+			assert.ok(n < 30, "parts end");
+			const run = await timedRun(state, slack, "incremental", { dropsPlaceBesideNotice: false }, [TEAM], streams);
+			const partial = run.more.length > 0;
+			assert.equal(run.more.length, partial ? streams.length : 0);
+			for (const stream of streams) {
+				const coverage = run.coverage.find((entry) => entry.stream === stream);
+				assert.ok(coverage);
+				const notices = run.more.filter((entry) => entry.stream === stream);
+				assert.equal(notices.length, partial ? 1 : 0);
+				if (partial) {
+					assert.equal(notices[0]?.continuation?.considered, coverage.considered);
+					assert.equal(notices[0]?.continuation?.covered, coverage.covered);
+				}
+			}
+			state = run.state;
+			if (!partial) {
+				assert.ok(n >= 2);
+				break;
+			}
+		}
+	});
+}
+
+test("the parts also go on when Slack does not name everyone behind a reaction", async () => {
+	const reactions = [{ count: 3, name: "wave", users: ["U0000000001"] }];
+	const slack = slowServer(
+		Object.fromEntries(
+			FORTY.map((name) => [name, () => [message(OLD[4], { reactions })]]),
+		),
+		1,
+	);
+	const answer = slack.answer;
+	slack.answer = (call) =>
+		call.method === "reactions.get"
+			? { error: "message_not_found", ok: false }
+			: answer(call);
+	const host = { dropsPlaceBesideNotice: false };
+	const run = await timedRun({}, slack, "incremental", host, [TEAM], [
+		"reactions",
+	]);
+	const coverage = run.coverage.find((entry) => entry.stream === "reactions");
+	assert.deepEqual([coverage?.considered, coverage?.covered], [18, 0]);
+	assert.deepEqual(
+		run.more.map((notice) => [notice.stream, notice.continuation?.covered]),
+		[["reactions", 0]],
+	);
 });
 
 test("the workspace that waited longest is read first", async () => {
