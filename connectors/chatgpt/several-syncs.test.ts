@@ -59,6 +59,7 @@ interface Account {
 	busySearchFrom?: number;
 	/** Chats a list shows without a date. */
 	undatedIn?: { main?: readonly string[]; search?: readonly string[] };
+	mainOnly?: readonly string[];
 }
 
 const busy = (): Error =>
@@ -72,9 +73,13 @@ function accountApi(account: Account, reads: string[]): ChatGptApi {
 		const at = Number(new URLSearchParams(path.split("?")[1]).get(key));
 		const undated =
 			account.undatedIn?.[key === "cursor" ? "search" : "main"] ?? [];
+		const list = key === "cursor"
+			? account.list.filter((c) => !account.mainOnly?.includes(c.id))
+			: account.list;
 		return {
 			at,
-			items: account.list
+			length: list.length,
+			items: list
 				.slice(at, at + size)
 				.map((c) => (undated.includes(c.id) ? { ...c, update_time: null } : c)),
 		};
@@ -83,14 +88,14 @@ function accountApi(account: Account, reads: string[]): ChatGptApi {
 		auth: () => Promise.reject(new Error("not used")),
 		fetch: (path) => {
 			if (path.startsWith("/conversations/search?")) {
-				const { at, items } = page(path, "cursor", 30);
+				const { at, items, length } = page(path, "cursor", 30);
 				if (
 					account.busySearchFrom !== undefined &&
 					at >= account.busySearchFrom
 				) {
 					return Promise.reject(busy());
 				}
-				const more = at + 30 < account.list.length;
+				const more = at + 30 < length;
 				return Promise.resolve({
 					status: 200,
 					json: {
@@ -501,9 +506,10 @@ function slowAccount(
 	count: number,
 	host: { dropsPlaceBesideNotice?: boolean } = { dropsPlaceBesideNotice: false },
 	failureStatus?: number,
+	options: { tailGapBound?: number; mainOnly?: readonly string[]; undated?: readonly string[]; detail?: (id: string) => ChatGptFetchResult } = {},
 ) {
 	const clock = { now: 0 };
-	const list = chats(count);
+	const list = chats(count).map((c) => options.undated?.includes(c.id) ? {...c, create_time:null, update_time:null} : c);
 	const gaps = new Map<string, CollectContext["detailGaps"][number]>();
 	const page = () => Promise.resolve([...gaps.values()].slice(0, 25));
 	const part = async (
@@ -518,8 +524,10 @@ function slowAccount(
 				api: accountApi(
 					{
 						list,
+						...(options.mainOnly ? {mainOnly: options.mainOnly} : {}),
 						detail: (id) => {
 							clock.now += 60_000;
+							if (options.detail) return options.detail(id);
 							if (failureStatus !== undefined && id === "chat-0") return {status: failureStatus, json: null};
 							return readConversationDetail(`/conversation/${id}`);
 						},
@@ -555,7 +563,7 @@ function slowAccount(
 				sleep: () => Promise.resolve(),
 			},
 			state,
-			{ detailPacing: { ...NO_DETAIL_WAITS, batchMaxParallelism: 0 } },
+			{ detailPacing: { ...NO_DETAIL_WAITS, batchMaxParallelism: 0, ...(options.tailGapBound !== undefined ? {tailGapBound: options.tailGapBound} : {}) } },
 		);
 		const messages = harness.protocolMessages;
 		const server = new ServerMessages(streams.map((name) => ({ name })), streams);
@@ -629,6 +637,50 @@ for (const streams of [["conversations", "messages"], ["conversations"]] as cons
 		assert.equal(account.gaps.size, 0);
 	});
 }
+
+test("a time cap ignores a configured tail gap bound even for main-only and undated chats", async () => {
+	const account = slowAccount(60, { dropsPlaceBesideNotice: false }, undefined, {
+		tailGapBound: 1, mainOnly: ["chat-58"], undated: ["chat-59"],
+	});
+	const streams = ["conversations", "messages"] as const;
+	let run = await account.part({}, streams);
+	const reads = [...run.reads];
+	for(let n=0; run.more.length>0; n++) {
+		assert.ok(n<10);
+		assert.ok(!account.gaps.has("__chatgpt_conversation_backlog__"));
+		run = await account.part(run.state, streams);
+		reads.push(...run.reads);
+	}
+	assert.deepEqual([...new Set(reads)].sort(), account.list.map(c=>c.id).sort());
+	assert.equal(account.gaps.size,0);
+});
+
+test("an owed-404 pass excludes only chats left for time from messages coverage", async () => {
+	const list = chats(31);
+	const initial = await sync({list, detail: id => id === "chat-30" ? readConversationDetail(`/conversation/${id}`) : {status:404,json:null}}, {});
+	assert.ok(initial.state.messages);
+	for (const realFailure of [false, true]) {
+		const account = slowAccount(31, { dropsPlaceBesideNotice:false }, undefined, {
+			detail: id => realFailure && id === "chat-0" ? {status:422,json:null} : readConversationDetail(`/conversation/${id}`),
+		});
+		const run = await account.part(initial.state, ["conversations","messages"]);
+		const report = run.coverage.find(m=>m.stream==="messages");
+		assert.ok(report && run.reads.length<30);
+		const left = [...account.gaps.keys()].filter(key=>!run.reads.includes(key));
+		assert.ok(left.length>0, "time cap leaves first-class gaps");
+		for (const key of left) {
+			assert.ok(!report.required_keys.map(String).includes(key), key);
+			assert.ok(!report.gap_keys?.map(String).includes(key), key);
+		}
+		if (realFailure) assert.ok(report.gap_keys?.includes("chat-0"));
+		else {
+			const notice=run.more.find(m=>m.type==="SKIP_RESULT" && m.stream==="messages");
+			assert.ok(notice?.type==="SKIP_RESULT" && notice.continuation);
+			assert.equal(notice.continuation.considered,report.considered);
+			assert.equal(notice.continuation.covered,report.covered);
+		}
+	}
+});
 
 test("a failed chat remains missing beside the wall clock deferral", async () => {
 	const account = slowAccount(60, { dropsPlaceBesideNotice: false }, 422);

@@ -708,10 +708,9 @@ export function openChatGptRunBudget(
  * - unset but a fetch cap is configured → derived `max(fetchCap, 50)` so an owner
  *   who set only a fetch cap still gets a bounded tail;
  * - otherwise (no fetch cap either) → `Infinity`: today's per-key behavior is
- *   byte-for-byte preserved. The bound is inert until an owner opts into a cap.
- *   The default time limit does not turn it on: the backlog gap is re-listed
- *   from the search list by date, and would lose a chat that only the main list
- *   shows or that has no date.
+ *   byte-for-byte preserved. The bound is never used for a wall-clock cap.
+ * A time cap always writes one gap per chat. The date-based search backlog
+ * cannot recover a chat shown only in the main list or without a date.
  */
 export function resolveChatGptMaxTailDeferralGapsPerRun(
 	env: NodeJS.ProcessEnv = process.env,
@@ -6074,8 +6073,7 @@ interface ConversationDetailPacingOptions {
 	// older remainder into one backlog gap. Tests inject a small value to exercise
 	// the bounded tail writer + backlog-cursor recovery without thousands of rows.
 	// Defaults to resolveChatGptMaxTailDeferralGapsPerRun() (Infinity = unbounded
-	// per-key behavior preserved). Only the run-cap deferral path honors it;
-	// source-pressure deferrals stay per-key (their backlog IS the cooldown signal).
+	// per-key behavior preserved). Time caps and source-pressure deferrals stay per-key.
 	tailGapBound?: number;
 	tuning?: ChatGptDetailLaneTuning;
 	// Most batch requests in flight. Defaults to
@@ -7023,7 +7021,9 @@ export async function runMessagesAndConversationsWithDetail(
 		return { deferredDueToPressure: true, status: 0, json: null };
 	}
 
-	// Bounded run-cap tail writer. A capped run stopped FETCHING at its budget;
+	// Bounded run-cap tail writer, for a fetch cap only. A stop for time notes
+	// every chat by itself: the date-based search backlog would lose some.
+	// A capped run stopped FETCHING at its budget;
 	// this stops it from spending a long foreground stretch WRITING one durable
 	// gap row per remaining conversation. It materializes at most `tailGapBound`
 	// per-key `run_cap_deferred` gaps (newest of the tail — these recover first
@@ -7048,12 +7048,9 @@ export async function runMessagesAndConversationsWithDetail(
 		);
 		const tail = convosToSync.slice(start);
 		coverage.deferred = true;
-		const perKey = Number.isFinite(tailGapBound)
-			? tail.slice(0, tailGapBound)
-			: tail;
-		const backlog = Number.isFinite(tailGapBound)
-			? tail.slice(tailGapBound)
-			: [];
+		const bounded = capReason !== "max_wall_clock" && Number.isFinite(tailGapBound);
+		const perKey = bounded ? tail.slice(0, tailGapBound) : tail;
+		const backlog = bounded ? tail.slice(tailGapBound) : [];
 		const noteWallClockGap = (key: string): void => {
 			if (
 				capReason === "max_wall_clock" &&
@@ -7083,7 +7080,6 @@ export async function runMessagesAndConversationsWithDetail(
 			const watermark = maxUpdateTimeIso(backlog) ?? minUpdateTimeIso(backlog);
 			if (watermark) {
 				coverage.backlogGapKey = CHATGPT_CONVERSATION_BACKLOG_RECORD_KEY;
-				noteWallClockGap(coverage.backlogGapKey);
 				await deps.emit(
 					makeRunCapBacklogConversationDetailGap(
 						watermark,
@@ -7095,7 +7091,6 @@ export async function runMessagesAndConversationsWithDetail(
 				// Pathological: no usable timestamp anywhere in the backlog. Rather than
 				// silently drop the older tail (non-convergent), fall back to per-key gaps.
 				for (const item of backlog) {
-					noteWallClockGap(item.id);
 					await emitConversationDetailGapOnce(
 						item,
 						makeRunCapDeferredConversationDetailGap(item, capReason),
@@ -8789,6 +8784,11 @@ async function readOwedNotFoundConversations(
 		);
 		coverage.hydratedKeys.push(...owedCoverage.hydratedKeys);
 		coverage.gapKeys.push(...owedCoverage.gapKeys);
+		if (owedCoverage.wallClockDeferredKeys?.length) {
+			(coverage.wallClockDeferredKeys ??= []).push(
+				...owedCoverage.wallClockDeferredKeys,
+			);
+		}
 		coverage.sourceUnrepresentableKeys.push(
 			...owedCoverage.sourceUnrepresentableKeys,
 		);
