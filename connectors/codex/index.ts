@@ -65,14 +65,12 @@ import {
 	type Stats,
 	statSync,
 } from "node:fs";
-import { lstat, readdir, readlink, stat } from "node:fs/promises";
+import { lstat, open, readdir, readlink, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { pipeline } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import * as zlib from "node:zlib";
 import {
 	type EmittedMessage,
 	isMainModule,
@@ -115,6 +113,10 @@ import {
 } from "../../packages/polyfill-connectors/src/local-source-inventory.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { planRead } from "../../packages/polyfill-connectors/src/start-date.ts";
+import {
+	readZstdPlain,
+	ZSTD_UNAVAILABLE,
+} from "../../packages/polyfill-connectors/src/zstd-file.ts";
 import { CodexArtifactLedger } from "./artifact-ledger.ts";
 import {
 	buildPromptRecord,
@@ -360,35 +362,17 @@ class RolloutSourceError extends Error {
 	}
 }
 
-const ZSTD_UNAVAILABLE = "ERR_ZSTD_UNAVAILABLE";
-
 /** Bytes `start`..`end` (inclusive) of a compressed rollout's plain content. */
 async function* readCompressedChunks(
 	path: string,
 	start: number,
-	end = Number.POSITIVE_INFINITY,
+	end?: number,
 ): AsyncGenerator<Buffer> {
-	// Node added zstd in 22.15; the collector still accepts 22.14.
-	if (typeof zlib.createZstdDecompress !== "function") {
-		throw Object.assign(
-			new Error("This Node.js version cannot read zstd files"),
-			{ code: ZSTD_UNAVAILABLE },
-		);
-	}
-	const plain = pipeline(
-		createReadStream(path),
-		zlib.createZstdDecompress(),
-		() => {
-			// The error also reaches the loop below, which reports it.
-		},
-	);
-	let position = 0;
-	for await (const chunk of plain) {
-		const from = Math.max(0, start - position);
-		const to = Math.min(chunk.length, end + 1 - position);
-		if (to > from) yield chunk.subarray(from, to);
-		position += chunk.length;
-		if (position > end) return;
+	const handle = await open(path, "r");
+	try {
+		yield* readZstdPlain(handle, start, end);
+	} finally {
+		await handle.close();
 	}
 }
 

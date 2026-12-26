@@ -268,6 +268,11 @@ interface PeopleRead {
 	readonly readable: boolean;
 	/** The read stopped at the page limit. */
 	readonly truncated: boolean;
+	/**
+	 * Google puts the next sync token on the last page only. A list that ends
+	 * without it can lack contacts, so it is no proof that any were deleted.
+	 */
+	readonly complete: boolean;
 }
 
 /** A one-way mark of the account. Google's id itself is not saved. */
@@ -369,11 +374,12 @@ async function readPeople(args: {
 			}
 			part.page(people.length);
 			pageToken = page.nextPageToken ?? undefined;
-			token = page.nextSyncToken ?? token;
+			token = page.nextSyncToken ?? undefined;
 			return Boolean(pageToken);
 		},
 	});
-	return { changed, readable, token, truncated };
+	const complete = !truncated && token !== undefined;
+	return { changed, complete, readable, token, truncated };
 }
 
 async function collectPeople(args: {
@@ -473,10 +479,10 @@ async function collectPeople(args: {
 	if (!changes) {
 		everything = await readPeople(read);
 		// Nobody at all, or nobody readable, is no proof that all were deleted.
-		const isProof = !everything.truncated && everything.readable;
+		const isProof = everything.complete && everything.readable;
 		if (isProof) cursor.dropUnseenIds();
 		// Not after a refused token: it would be refused again.
-		if (isDue) changes = await readChanges(!everything.truncated);
+		if (isDue) changes = await readChanges(everything.complete);
 		// Without the old token nothing else says that these were deleted.
 		if (isProof)
 			gone = Object.keys(saved?.fingerprints ?? {}).filter(
@@ -488,10 +494,13 @@ async function collectPeople(args: {
 	const changed =
 		(everything?.changed ?? 0) + (changes?.changed ?? 0) + gone.length;
 	const truncated = Boolean(everything?.truncated || changes?.truncated);
-	const isFull = everything !== null && !truncated;
+	const incomplete = [everything, changes].some(
+		(one) => one?.complete === false,
+	);
+	const isFull = everything !== null && !incomplete;
 	const token = isFull
 		? everything?.token
-		: changes && !changes.truncated
+		: changes?.complete
 			? changes.token
 			: saved?.sync_token;
 	// The tokens for changes do not renew the age of the full read.
@@ -505,9 +514,11 @@ async function collectPeople(args: {
 	};
 	const result = { at, fresh: isFull, moved: changed > 0 };
 	// The limit named here is the one in force, not the default.
-	const message = `Google Contacts stopped at the ${String(maxPages)}-page limit with more people listed`;
+	const message = truncated
+		? `Google Contacts stopped at the ${String(maxPages)}-page limit with more people listed`
+		: "Google Contacts ended the list too early. No contact was deleted because of that, and the next sync reads the list again.";
 	part.done(
-		truncated
+		incomplete
 			? {
 					...result,
 					// Not "limit": the next sync reads the same pages again.
@@ -518,9 +529,13 @@ async function collectPeople(args: {
 							ctx.emit({
 								type: "SKIP_RESULT",
 								stream: "people",
-								reason: "older_pages_deferred_page_budget",
+								reason: truncated
+									? "older_pages_deferred_page_budget"
+									: "google_contacts_read_deferred",
 								message,
-								diagnostics: { page_limit: maxPages, unread_pages: 1 },
+								...(truncated && {
+									diagnostics: { page_limit: maxPages, unread_pages: 1 },
+								}),
 							}),
 					},
 				}

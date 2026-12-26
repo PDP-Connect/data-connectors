@@ -1689,11 +1689,8 @@ test("github_browser: a full read exports every stream and claims only the whole
 		assertCleanRun(r);
 		assert.deepEqual(r.streamDone.errors, []);
 		assert.equal(r.streamResult.scopeCount, 6);
-		// profile is singleton_presence, so no host gets replacement evidence for it.
-		assert.deepEqual(
-			Object.keys(r.streamDone.wholeStreamEvidence).sort(),
-			whole.filter((scope) => scope !== "github.profile"),
-		);
+		// Every list here has entries, so no host gets a proof to replace with.
+		assert.deepEqual(r.streamDone.wholeStreamEvidence, {});
 		if (keepsUncoveredStreams) assert.deepEqual([...r.streamDone.covered].sort(), whole.map((scope) => scope.replace("github.", "")));
 		else assert.equal(Object.hasOwn(r.streamDone, "covered"), false);
 	}
@@ -2418,21 +2415,8 @@ test("anthropic: host-merged eight-part export", {
 						run.streamDone.covered.toSorted(),
 						c.scopes.map((scope) => scope.slice("claude.".length)).toSorted(),
 					);
-					assert.deepEqual(
-						run.streamDone.wholeStreamEvidence,
-						Object.fromEntries(
-							c.scopes.map((scope, i) => [
-								scope,
-								{
-									state_stream: scope.slice("claude.".length),
-									considered: counts[i],
-									covered: counts[i],
-									required_keys: [],
-									hydrated_keys: [],
-								},
-							]),
-						),
-					);
+					// The populated streams stay covered, without wire proofs.
+					assert.deepEqual(run.streamDone.wholeStreamEvidence, {});
 				}
 				assert.deepEqual(errors, []);
 				assert.match(run.data.status, /^Complete!/);
@@ -4982,15 +4966,13 @@ test("spotify: seven mobile streams read to their end export clean and checkpoin
 		if (host.resultStreaming) {
 			assert.equal(r.streamResult.completed, true);
 			assert.equal(r.streamResult.scopeCount, 7);
-			// Only full_inventory streams emit wire wholeStreamEvidence (singleton_presence
-			// streams like profile are stripped on the wire so older cores do not hold them),
-			// while hosts that keep uncovered streams still receive profile in result:done.covered.
-			assert.deepEqual(
-				Object.keys(r.streamDone.wholeStreamEvidence).sort(),
-				c.scopes.filter((scope) => fullInventoryScopes.has(scope)).sort(),
-			);
+			// All full_inventory fixtures contain records, so no wire proof is sent.
+			assert.deepEqual(r.streamDone.wholeStreamEvidence, {});
 			if (host.keepsUncoveredStreams) {
 				assert.ok(r.streamDone.covered.includes("profile"));
+				for (const scope of fullInventoryScopes) {
+					assert.ok(r.streamDone.covered.includes(scope.slice("spotify.".length)));
+				}
 			}
 		}
 	}
@@ -5438,6 +5420,35 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 	);
 });
 
+test("mountain_project: an entry removed at the service is kept on a phone, and later syncs stay clean", { timeout: 180_000 }, async () => {
+	const { mountainProjectFixtures } = await import("./fixtures/mountain_project.mjs");
+	const built = await buildPageshim({ connector: "mountain_project", outfile: join(out, "mountain-project-removed.js") });
+	const scope = "mountain_project.ticks";
+	// The same account with its last tick removed, in the export and in the count.
+	const oneTickLess = {
+		...mountainProjectFixtures,
+		resolve: (url, request) => {
+			const page = mountainProjectFixtures.resolve(url, request);
+			if (url.includes("tick-export")) return { ...page, body: `${page.body.trimEnd().split("\n").slice(0, -1).join("\n")}\n` };
+			return { ...page, body: page.body.replace("View All 5", "View All 4") };
+		},
+	};
+	const run = (fixtures, initialState) => runHarness({ bundle: built.outfile, scopes: [scope], fixtures, initialState: structuredClone(initialState) });
+	const first = await run(mountainProjectFixtures, {});
+	assertCleanRun(first);
+	const ids = Object.keys(first.states[scope].fingerprints).sort();
+	assert.equal(ids.length, 5);
+	let states = first.states;
+	for (const label of ["second sync", "third sync"]) {
+		const next = await run(oneTickLess, states);
+		assertCleanRun(next);
+		assert.deepEqual(next.result.errors, [], label);
+		assert.equal(next.stateMessages.length, 1, `${label} saves its place`);
+		assert.deepEqual(Object.keys(next.states[scope].fingerprints).sort(), ids, `${label} keeps the removed entry's id`);
+		assert.equal(next.states[scope].rows, 4);
+		states = next.states;
+	}
+});
 
 test("meta: following past the page budget resumes on the next PageShim run", {timeout: 180_000}, async () => {
  const {createMetaFixtures, owner} = await import("./fixtures/meta.mjs");

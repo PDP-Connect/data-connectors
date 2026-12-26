@@ -406,6 +406,7 @@ runConnector({
 		emit,
 		emitRecord,
 		isRecordSelected,
+		conditionalRecords,
 		progress,
 	}) {
 		const dir = resolveExportDir();
@@ -452,7 +453,7 @@ runConnector({
 		// seen. Ids derive from content, so a file read before upserts itself.
 		const photosState = (state.photos ?? {}) as ApplePhotosState;
 		const replacements = trackPhotoReplacements(
-			{ emitRecord, isRecordSelected },
+			{ emitRecord, isRecordSelected, conditionalRecords },
 			validateRecord,
 			photosState.replacing,
 			photosState.hydrated_ids,

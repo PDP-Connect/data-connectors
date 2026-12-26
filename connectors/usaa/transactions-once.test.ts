@@ -15,6 +15,7 @@ import type { BrowserContext, Page } from "playwright";
 import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { recordSkipped } from "../../packages/polyfill-connectors/src/refused-record.ts";
 import { skipPoliteDelays } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	buildIndexRows,
@@ -225,7 +226,12 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 		async sync(
 			csvFor: (start: string) => string | null,
 			statements: Statement[] = [],
-			range: { since?: string; until?: string } = {},
+			range: {
+				/** Records that the person did not choose. */
+				leftOut?: (data: Row) => boolean;
+				since?: string;
+				until?: string;
+			} = {},
 		) {
 			const messages: EmittedMessage[] = [];
 			let isPositionKept = true;
@@ -234,6 +240,10 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 					messages.push(m);
 				},
 				emitRecord: async (_stream: string, data: Row) => {
+					if (range.leftOut?.(data)) {
+						recordSkipped(data); // as the runtime does
+						return;
+					}
 					// The runtime withholds these, and saves no position after it
 					// withheld one because of the end date.
 					if (range.since && String(data.date) < range.since) {
@@ -365,6 +375,18 @@ test("a purchase in the export and in a statement is stored once; an older one c
 	assert.deepEqual(one.rows(), once, "the next sync adds nothing");
 });
 
+test("a statement transaction that was left out arrives once it is chosen", async () => {
+	const { rows, store, sync } = owner();
+	const isGrocer = (data: Row) =>
+		String(data.original_description).includes("OLD GROCER");
+	await sync(() => csv(PAY_CSV), [JANUARY_2025], { leftOut: isGrocer });
+	assert.equal([...store.values()].some(isGrocer), false);
+	await sync(() => csv(PAY_CSV), [JANUARY_2025]);
+	assert.equal([...store.values()].filter(isGrocer).length, 1);
+	const before = rows();
+	await sync(() => csv(PAY_CSV), [JANUARY_2025]);
+	assert.deepEqual(rows(), before);
+});
 test("an account known only by its last four digits is matched to its statement", async () => {
 	const one = owner([account({ account_id_raw: null })]);
 	await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [JULY]);

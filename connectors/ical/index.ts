@@ -420,6 +420,7 @@ runConnector({
 		emit,
 		emitRecord,
 		isRecordSelected,
+		conditionalRecords,
 		progress,
 		requested,
 	}) {
@@ -462,7 +463,7 @@ runConnector({
 		const isSelected = (data: { id: string; start: string }): boolean =>
 			isRecordSelected?.("events", data) ?? true;
 		const replacements = trackReplacements(
-			{ emitRecord, isRecordSelected },
+			{ emitRecord, isRecordSelected, conditionalRecords },
 			validateRecord,
 			"events",
 		);

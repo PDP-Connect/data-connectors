@@ -610,6 +610,16 @@ test("classifyEmptyListPageDiagnostics: only proven terminal empty pages advance
 	assert.deepEqual(
 		classifyEmptyListPageDiagnostics(makeEmptyPageDiagnostics(), 10),
 		{
+			action: "abort",
+			reason: "empty_later_page_without_end_signal",
+		},
+	);
+	assert.deepEqual(
+		classifyEmptyListPageDiagnostics(makeEmptyPageDiagnostics(), 10, {
+			hasPriorOrders: false,
+			listEndSeen: true,
+		}),
+		{
 			action: "terminal",
 			reason: "pagination_exhausted",
 		},
@@ -675,6 +685,7 @@ test("a stop part way through the order walk keeps the orders already read", () 
 	for (const code of [
 		"amazon_empty_list_page_source_auth_or_challenge",
 		"amazon_empty_list_page_empty_first_page_without_terminal_signal",
+		"amazon_empty_list_page_empty_later_page_without_end_signal",
 		"amazon_empty_list_page_selector_drift",
 		"amazon_list_page_navigation_failed",
 		"amazon_list_page_readiness_timeout",
@@ -772,14 +783,24 @@ test("the walk stops at its list-page budget, whatever the clock says, and keeps
 	);
 });
 
+interface BadPages {
+	end?: string;
+	failedRead?: string;
+	headerOnly?: string;
+	undated?: string[];
+	withoutId?: string[];
+}
+
 /** A fake Your Orders history: `pages[year]` list pages of two orders each,
  *  then an empty page. Serves whatever `startIndex` the walk asks for. The
  *  orders in `bad.undated` show a date that cannot be read, those in
  *  `bad.withoutId` no order number, and reading the page `bad.failedRead`
- *  ("2023@10") takes too long. */
+ *  ("2023@10") takes too long. The page `bad.headerOnly` never shows its
+ *  orders. A year ends on a page that says "0 orders"; with `bad.end`, on one
+ *  that says nothing, and every page with orders carries that text. */
 function makeOrderHistoryPage(
 	pages: Record<number, number>,
-	bad: { undated?: string[]; withoutId?: string[]; failedRead?: string } = {},
+	bad: BadPages = {},
 ): {
 	page: Page;
 	fetched: string[];
@@ -796,7 +817,7 @@ function makeOrderHistoryPage(
 /** Amazon's order list, with the order numbers that each page shows now. */
 function makeOrderListPage(
 	idsOn: (year: number, pageNo: number) => string[],
-	bad: { undated?: string[]; withoutId?: string[]; failedRead?: string } = {},
+	bad: BadPages = {},
 ): {
 	page: Page;
 	fetched: string[];
@@ -819,10 +840,11 @@ function makeOrderListPage(
 		evaluate: (): Promise<ListPageDiagnostics> =>
 			Promise.resolve(
 				makeEmptyPageDiagnostics({
-					order_cards: 0,
-					any_card: 0,
-					any_order_header: 0,
-					no_orders_text: "false",
+					no_orders_text: String(
+						bad.end === undefined &&
+							!fetched.at(-1)?.endsWith("@0") &&
+							fetched.at(-1) !== bad.headerOnly,
+					),
 				}),
 			),
 		goto: (url: string): Promise<null> => {
@@ -831,9 +853,10 @@ function makeOrderListPage(
 			const startIndex = Number(params.get("startIndex"));
 			fetched.push(`${String(year)}@${String(startIndex)}`);
 			const pageNo = startIndex / 10;
-			html = `<html><body><div id="ordersContainer">${idsOn(year, pageNo)
+			const ids = fetched.at(-1) === bad.headerOnly ? [] : idsOn(year, pageNo);
+			html = `<html><body><div id="ordersContainer">${ids
 				.map((id) => card(id, year, pageNo))
-				.join("")}</div></body></html>`;
+				.join("")}</div>${ids.length > 0 ? (bad.end ?? "") : ""}</body></html>`;
 			return Promise.resolve(null);
 		},
 		locator: (): { first: () => { waitFor: () => Promise<null> } } => ({
@@ -1341,6 +1364,60 @@ test("walks over orders and pages that cannot be read", {
 			},
 		),
 	);
+
+	cases.push(
+		t.test(
+			"an order page that never shows its orders does not end its year",
+			async () => {
+				const pages = { 2026: 1, 2025: 1, 2024: 1, 2023: 3 };
+				const sync = makeOrdersSync();
+				const { skips, state } = await sync.run(
+					makeOrderHistoryPage(pages, { headerOnly: "2023@10" }).page,
+					20,
+				);
+				assert.deepEqual(
+					skips.map((skip) => skip.reason),
+					["empty_later_page_without_end_signal", "amazon_stopped_early"],
+				);
+				assert.equal(state?.years?.["2023"], undefined, "not marked read");
+				await sync.run(makeOrderHistoryPage(pages).page, 20);
+				assert.ok(sync.stored.has(orderIdFor(2023, 2, 2)));
+				assert.equal(sync.state().years?.["2023"]?.order_count, 6);
+			},
+		),
+	);
+
+	for (const [sign, end, reasons] of [
+		[
+			"Amazon's own count is reached",
+			'<span class="num-orders">2 orders</span>',
+			[],
+		],
+		[
+			'"Next" is switched off',
+			'<ul class="a-pagination"><li class="a-disabled a-last">Next</li></ul>',
+			[],
+		],
+		[
+			"Amazon counts more orders",
+			'<span class="num-orders">3 orders</span><ul class="a-pagination"><li class="a-last"><a href="#">Next</a></li></ul>',
+			["empty_later_page_without_end_signal", "amazon_stopped_early"],
+		],
+	] as const) {
+		cases.push(
+			t.test(`an empty page after the orders of a year: ${sign}`, async () => {
+				const { skips } = await makeOrdersSync().run(
+					makeOrderHistoryPage({ 2026: 1, 2025: 1, 2024: 1, 2023: 1 }, { end })
+						.page,
+					20,
+				);
+				assert.deepEqual(
+					skips.map((skip) => skip.reason),
+					reasons,
+				);
+			}),
+		);
+	}
 
 	cases.push(
 		t.test(
@@ -1946,8 +2023,8 @@ test("classifyEmptyListPageDiagnostics: prior orders do not relabel a page that 
 			hasPriorOrders: true,
 		}),
 		{
-			action: "terminal",
-			reason: "pagination_exhausted",
+			action: "abort",
+			reason: "empty_later_page_without_end_signal",
 		},
 	);
 	assert.deepEqual(
@@ -2161,6 +2238,20 @@ test("planIncrementalYears: historical years with prior last_scraped are skipped
 	assert.ok(skipped.some((s) => s.year === 2024));
 	assert.ok(skipped.some((s) => s.year === 2023));
 	assert.ok(skipped.some((s) => s.year === 2010));
+});
+
+test("planIncrementalYears: an old year that ends on a full page is read once more, until it is frozen", () => {
+	const year = (order_count: number, frozen = false) => ({
+		frozen,
+		last_scraped: "2025-06-01T00:00:00.000Z",
+		order_count,
+	});
+	const { planned } = planIncrementalYears(
+		[2026, 2025, 2024, 2023, 2022, 2021],
+		{ 2024: year(20), 2023: year(20, true), 2022: year(0), 2021: year(21) },
+		2026,
+	);
+	assert.deepEqual(planned, [2026, 2025, 2024]);
 });
 
 test("planIncrementalYears: newly-discovered historical year (no prior state) is still planned", () => {
@@ -2438,6 +2529,36 @@ test("recordDetailOutcome: every recorded order joins required; outcome picks hy
 	);
 	assert.deepEqual(coverage.hydrated, ["ord-hydrated"]);
 	assert.deepEqual(coverage.gap, ["ord-gap"]);
+});
+
+test("recordDetailOutcome: an order that Amazon lists twice counts once, with its best outcome", () => {
+	const coverage = newOrderItemsCoverage();
+	const listed = [
+		["saved-twice", "hydrated", "hydrated"],
+		["saved-then-failed", "hydrated", "gap"],
+		["saved-then-not-read", "hydrated", "unaccounted"],
+		["failed-then-saved", "gap", "hydrated"],
+		["failed-twice", "gap", "gap"],
+		["not-read-twice", "unaccounted", "unaccounted"],
+	] as const;
+	for (const [orderId, first] of listed) {
+		recordDetailOutcome(coverage, orderId, first);
+	}
+	for (const [orderId, , second] of listed) {
+		recordDetailOutcome(coverage, orderId, second);
+	}
+
+	assert.deepEqual(
+		coverage.required,
+		listed.map(([orderId]) => orderId),
+	);
+	assert.deepEqual(coverage.hydrated, [
+		"saved-twice",
+		"saved-then-failed",
+		"saved-then-not-read",
+		"failed-then-saved",
+	]);
+	assert.deepEqual(coverage.gap, ["failed-twice"]);
 });
 
 test("emitOrderItemsCoverage: a fully hydrated run emits required=hydrated, no gap_keys", async () => {
@@ -3822,20 +3943,24 @@ for (const excluded of [true, false]) {
 			makeDetailPageStub(makeDetailHtml()),
 			{
 				capture: null,
-				detailGaps: [{
-					detail_locator: {
-						kind: "amazon.order_detail",
-						order_date: "2026-01-05",
-						order_id: orderId,
+				detailGaps: [
+					{
+						detail_locator: {
+							kind: "amazon.order_detail",
+							order_date: "2026-01-05",
+							order_id: orderId,
+						},
+						gap_id: "gap_selection",
+						record_key: orderId,
+						reference_only: true,
+						status: "pending",
+						stream: "order_items",
 					},
-					gap_id: "gap_selection",
-					record_key: orderId,
-					reference_only: true,
-					status: "pending",
-					stream: "order_items",
-				}],
+				],
 				emit: deps.emit,
-				emitRecord: async () => { attempted += 1; },
+				emitRecord: async () => {
+					attempted += 1;
+				},
 				isRecordSelected: () => !excluded,
 			},
 			makeRunFlags(),
@@ -3871,9 +3996,7 @@ test("recovery: an order whose item is always refused does not take the turn of 
 				{
 					capture: null,
 					detailGaps: [...waiting]
-						.sort(
-							([, a], [, b]) => a.tries - b.tries || a.lastTry - b.lastTry,
-						)
+						.sort(([, a], [, b]) => a.tries - b.tries || a.lastTry - b.lastTry)
 						.map(([orderId]) => ({
 							detail_locator: {
 								kind: "amazon.order_detail",
@@ -3919,7 +4042,10 @@ test("recovery: an order whose item is always refused does not take the turn of 
 
 	assert.deepEqual(await runSyncs(1), [healthy]);
 	// Two orders per sync: the refused one takes a place once, not every time.
-	assert.deepEqual(await runSyncs(2, 2), [healthy.slice(0, 1), healthy.slice(1)]);
+	assert.deepEqual(await runSyncs(2, 2), [
+		healthy.slice(0, 1),
+		healthy.slice(1),
+	]);
 });
 
 test("recoverPendingOrderItemDetailGaps: without the order's saved list card, a recovered gap does NOT mark durable known-hydrated proof", async () => {
@@ -4937,15 +5063,14 @@ test("scrapeListPage: a current-year page with ten orders yields all ten, not a 
 test("scrapeListPage: the forward walk's natural stopping page (no more cards) is ordinary pagination exhaustion, not a truncation", async () => {
 	// Models what `runYear` calls next after the ten-order page above: the
 	// SAME year at startIndex=10, where Amazon's own list genuinely has no
-	// more orders. `startIndex > 0` must fall through to the silent
-	// `pagination_exhausted` terminal classification — never the
+	// more orders and says "0 orders". It must be a silent end — never the
 	// `amazon_empty_history_after_prior_orders` guard, which is scoped to
 	// `startIndex === 0` only (a later page coming back empty is ordinary
 	// exhaustion of a year that plainly did yield orders this run, not a claim
 	// that the year is empty). This pins that boundary so a future change to
 	// this walk cannot reopen the hole 6f9143f58 closed.
 	const emptyHtml =
-		'<html><body><div id="ordersContainer"></div></body></html>';
+		'<html><body><span class="num-orders">0 orders</span><div id="ordersContainer"></div></body></html>';
 	const messages: EmittedMessage[] = [];
 	const page = Object.assign({} as Page, {
 		content: (): Promise<string> => Promise.resolve(emptyHtml),
@@ -4955,7 +5080,7 @@ test("scrapeListPage: the forward walk's natural stopping page (no more cards) i
 					order_cards: 0,
 					any_card: 0,
 					any_order_header: 0,
-					no_orders_text: "false",
+					no_orders_text: "true",
 				}),
 			),
 		goto: (): Promise<null> => Promise.resolve(null),

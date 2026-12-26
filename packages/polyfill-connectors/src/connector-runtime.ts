@@ -87,7 +87,7 @@ import {
 	type CaptureSession,
 	createCaptureSession,
 } from "./fixture-capture.ts";
-import { storedGapReasons } from "./gap-reasons.ts";
+import { appliesConditionalRecords, storedGapReasons } from "./gap-reasons.ts";
 import {
 	CONSENT_BOUND_CONNECTOR,
 	CONSENT_TIME_FIELDS,
@@ -262,8 +262,36 @@ export interface StreamFailureOptions {
 	retryable?: boolean;
 }
 
+/** Both fields go out together: a host that knows only the first keeps its record. */
+function conditionalFields(
+	data: RecordData,
+	{ incomplete, missingFields = [] }: EmitRecordOptions,
+): { missing_fields?: readonly string[]; only_if_absent?: true } {
+	if (missingFields.length === 0)
+		return incomplete ? { only_if_absent: true } : {};
+	return missingFields.every((field) => (data[field] ?? null) === null)
+		? { missing_fields: missingFields, only_if_absent: true }
+		: { only_if_absent: true };
+}
+
 interface EmitRecordOptions {
 	skipResourceFilter?: boolean;
+	/**
+	 * This copy lacks something a whole one has, for example because one request
+	 * failed. A host that can (`appliesConditionalRecords`) stores it only where it
+	 * has no record with this key. Every other host replaces what it has, as always.
+	 */
+	incomplete?: boolean;
+	/**
+	 * Every top-level field that this copy lacks and a whole one can have. The copy
+	 * is then incomplete too, but a host that can also stores it over a record that
+	 * lacks all of these fields, because nothing gets lost. Name all of them: a
+	 * field left out here is one that the host takes from a stored record unasked.
+	 * A list with a field that this copy has is wrong, and is not sent.
+	 */
+	missingFields?: readonly string[];
+	/** On a delete: the ids that take its place. A host that can checks that it stored them. */
+	replacedBy?: readonly string[];
 	/** Runs after all record gates and immediately before a retained RECORD. */
 	beforeEmit?: () => Promise<void>;
 }
@@ -303,6 +331,8 @@ interface BaseCollectContext {
 	) => Promise<void>;
 	/** Uses the same id, resource, and time gates as emitRecord, without effects. */
 	isRecordSelected?: (stream: string, data: RecordData) => boolean;
+	/** See `appliesConditionalRecords`. Absent: no. */
+	conditionalRecords?: boolean;
 	emittedAt: string;
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 	/**
@@ -1524,10 +1554,12 @@ export function runConnector(config: RunConnectorConfig): void {
 		}
 
 		const storedGaps = storedGapReasons(startMsg);
+		const conditionalRecords = appliesConditionalRecords(startMsg);
 		const replacesLists =
 			startMsg.collection_mode === "full_refresh" && storedGaps.size === 0;
 		const emitRecord = makeEmitRecord({
 			storedGaps,
+			conditionalRecords,
 			requested: scopeRequested,
 			emit,
 			emittedAt: nowIso(),
@@ -1576,6 +1608,7 @@ export function runConnector(config: RunConnectorConfig): void {
 			emit: emitConnectorMessage,
 			emitRecord: emitRecord.emit,
 			isRecordSelected: emitRecord.isSelected,
+			conditionalRecords,
 			assist,
 			completeAssistance,
 			progress,
@@ -1914,6 +1947,8 @@ export function makeEmitRecord(deps: {
 	recordKeyFields?: Readonly<Record<string, readonly string[]>> | undefined;
 	/** Gap reasons this host stores. Absent: none, so a refused row is a skip. */
 	storedGaps?: ReadonlySet<string>;
+	/** See `appliesConditionalRecords`. Absent: no. */
+	conditionalRecords?: boolean;
 }): {
 	emit: (
 		stream: string,
@@ -1941,6 +1976,7 @@ export function makeEmitRecord(deps: {
 		timeRangeFieldFor,
 		recordKeyFields,
 		storedGaps = new Set<string>(),
+		conditionalRecords = false,
 	} = deps;
 	const reportAnomalies = makeShapeAnomalyReporter();
 	for (const [stream, fields] of Object.entries(recordKeyFields ?? {})) {
@@ -2069,6 +2105,8 @@ export function makeEmitRecord(deps: {
 				data: Object.fromEntries(fields.map((field) => [field, data[field]])),
 				emitted_at: emittedAt,
 				op: "delete",
+				...(conditionalRecords &&
+					options.replacedBy && { replaced_by: options.replacedBy }),
 			});
 		}
 
@@ -2092,6 +2130,7 @@ export function makeEmitRecord(deps: {
 			key: identity.key,
 			data,
 			emitted_at: emittedAt,
+			...(conditionalRecords && conditionalFields(data, options)),
 		};
 		// A retained-with-drift record still emits; its diagnostic rides alongside
 		// so the unmodeled value is visible rather than silently tolerated. Reported

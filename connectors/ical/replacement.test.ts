@@ -74,6 +74,7 @@ async function person(t: TestContext, earlier: Record<string, string> = {}) {
 		async sync(
 			{ resources, since }: Limit = {},
 			never: readonly (readonly string[])[] = [],
+			host: { checks?: boolean; refuses?: (data: Record<string, unknown>) => boolean } = {},
 		) {
 			const { messages } = await runConnectorProtocolSubprocess({
 				cwd: packageRoot,
@@ -81,6 +82,9 @@ async function person(t: TestContext, earlier: Record<string, string> = {}) {
 				env: { ICAL_IMPORT_DIR: dir, ICAL_SUBSCRIPTION_URL: "" },
 				start: {
 					type: "START",
+					...(host.checks !== false && {
+						protocol_capabilities: ["CONDITIONAL_RECORDS"],
+					}),
 					scope: {
 						streams: [
 							{
@@ -94,7 +98,7 @@ async function person(t: TestContext, earlier: Record<string, string> = {}) {
 				},
 			});
 			const count = stored.size;
-			for (const at of storesAtEachStop(messages, stored)) {
+			for (const at of storesAtEachStop(messages, stored, host.refuses)) {
 				assert.ok(at.size >= Math.min(count, 1), "nothing is stored");
 				for (const ids of never)
 					assert.ok(
@@ -102,7 +106,7 @@ async function person(t: TestContext, earlier: Record<string, string> = {}) {
 						"neither old nor new is stored",
 					);
 			}
-			stored = hostStore(messages, stored);
+			stored = hostStore(messages, stored, host.refuses);
 			position = savedPosition(messages, "events", position);
 			return messages;
 		},
@@ -200,6 +204,28 @@ test("a series that shares its old record with its changed week stays when its U
 	assert.ok(me.has(seriesId), "the series lost its only record");
 	await me.sync();
 	assert.ok(me.has(seriesId), "the series lost its only record");
+});
+
+test("an old record stays when the host refuses the new one, and beside it on a host that cannot check", async (t) => {
+	const old = formerId("home", "alarm-1", "2027-01-07T15:00:00Z");
+	const file = calendar(vevent("one", "20270107T150000Z", ...reminder));
+	const isNew = (data: Record<string, unknown>) => data.replaced !== true;
+	const known = await person(t, { [old]: "2027-01-07T15:00:00Z" });
+	await known.put("home.ics", file);
+	await known.sync({}, [], { refuses: isNew });
+	assert.deepEqual(known.ids(), [old]);
+
+	const me = await person(t, { [old]: "2027-01-07T15:00:00Z" });
+	await me.put("home.ics", file);
+	await me.sync({}, [], { checks: false, refuses: isNew });
+	assert.deepEqual(me.ids(), [old]);
+	await me.sync({}, [], { checks: false });
+	assert.equal(me.ids().length, 2);
+	assert.ok(me.has(old));
+	// The host was updated: the pair waited in the saved position.
+	await me.sync();
+	assert.equal(me.ids().length, 1);
+	assert.ok(!me.has(old));
 });
 
 /** Repeatable numbers from 0 up to 1. */
