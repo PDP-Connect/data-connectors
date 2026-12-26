@@ -9,7 +9,7 @@
 	},
 	"connector_key": "uber",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-	"version": "1.0.52",
+	"version": "1.0.53",
 	"display_name": "Uber",
 	"brand": {
 		"icon": "icon.svg",
@@ -228,6 +228,7 @@
 	],
 	"reason_display_messages": {
 		"business_trips_unread": "Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
+		"business_trips_deferred": "Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
 		"trips_run_budget_deferred": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 		"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
 		"trips_page_deferred": "Uber did not answer for part of the trip history; the next run goes on from there",
