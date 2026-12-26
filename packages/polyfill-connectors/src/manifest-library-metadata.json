@@ -147,6 +147,7 @@
 			"reason_display_messages": {
 				"branch_tip_missing": "A conversation points at a message we couldn't find, so part of it is missing",
 				"branch_truncated": "A conversation is missing earlier messages from its current thread",
+				"conversation_details_deferred": "This sync did not get through all of your ChatGPT chats, and the next one goes on with the rest",
 				"conversation_list_deferred": "This sync did not get through your whole ChatGPT conversation list, and the next one goes on with it",
 				"conversation_list_unstable": "ChatGPT's conversation list changed between checks, so try again",
 				"empty_detail": "We opened this conversation but found no messages to import",
@@ -443,6 +444,15 @@
 				"records_not_found": "We didn't find any records to import",
 				"shape_check_failed": "Your Google Takeout export has an item this connector could not read, so it was not saved.",
 				"timeline_kept_on_device": "Your Google Timeline is kept on your phone, so this Takeout export has no location history"
+			}
+		}
+	},
+	{
+		"file": "groupme.json",
+		"manifest": {
+			"connector_key": "groupme",
+			"reason_display_messages": {
+				"older_group_messages_deferred": "Older messages of some GroupMe groups are still to be read, and the next sync goes on with them."
 			}
 		}
 	},
@@ -859,6 +869,8 @@
 			"connector_key": "slack-browser",
 			"reason_display_messages": {
 				"collection_interrupted": "Slack stopped answering partway through, so some conversations are missing. The next run continues from where this one stopped.",
+				"conversations_deferred": "This sync had no time left for some of your Slack conversations, and the next one goes on with them.",
+				"messages_deferred": "Some of your Slack messages are still to come, and their attachments and reactions come with them.",
 				"optional_stream_failed": "We couldn't read one part of your Slack data, so we skipped it. Everything else was collected normally.",
 				"sign_in_required": "Slack needs you to sign in again before this can continue.",
 				"slack_browser_session_missing": "This run ended before Slack had a signed-in session in the connector's browser. Sign in to Slack there, then run collection again.",

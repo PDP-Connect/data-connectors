@@ -465,5 +465,8 @@
 			"coverage_strategy": "parent_detail_accounting",
 			"freshness_strategy": "scheduled_window"
 		}
-	]
+	],
+	"reason_display_messages": {
+		"older_group_messages_deferred": "Older messages of some GroupMe groups are still to be read, and the next sync goes on with them."
+	}
 }
