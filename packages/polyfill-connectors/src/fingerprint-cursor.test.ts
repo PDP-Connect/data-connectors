@@ -351,3 +351,16 @@ test("openCarryForwardCursor: empty prior → first run notes seed the map", () 
 	assert.equal(cursor.size(), 1);
 	assert.deepEqual(cursor.toState().a, { updated_at: 1, count: 5 });
 });
+
+test("full refresh replays known records but preserves unseen ids until explicit whole-list pruning", () => {
+	const a = {id:"a",name:"A"}, gone={id:"gone",name:"G"};
+	const prior = {fingerprints:{a:recordFingerprint(a),gone:recordFingerprint(gone)}};
+	assert.equal(openFingerprintCursor(prior).shouldEmit(a),false);
+	const refresh=openFingerprintCursor(prior,{collectionMode:"full_refresh"});
+	assert.equal(refresh.shouldEmit(a),true);
+	assert.equal(refresh.priorFingerprint("gone"),prior.fingerprints.gone);
+	assert.deepEqual(refresh.toState(),prior.fingerprints);
+	refresh.dropUnseenIds();
+	assert.deepEqual(refresh.toState(),{a:prior.fingerprints.a});
+	assert.equal(openFingerprintCursor({fingerprints:refresh.toState()}).shouldEmit(a),false);
+});

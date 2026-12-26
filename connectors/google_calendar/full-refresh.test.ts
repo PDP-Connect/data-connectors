@@ -35,12 +35,13 @@ const CALENDARS = ["mine", "shared"];
 
 /** Two calendars with one event each; Google can stop giving the second. */
 class Account {
+	calendars = [...CALENDARS];
 	status: number | undefined;
 	/** Its details are of a kind that cannot be stored. */
 	badRow = false;
 	private readonly client: CalendarClientLike = {
 		listCalendars: async () =>
-			CALENDARS.map((id) => ({
+			this.calendars.map((id) => ({
 				accessRole: "reader",
 				id,
 				primary: id === "mine",
@@ -155,4 +156,17 @@ test("the server still saves the place beside a calendar that Google refuses", a
 		[],
 	);
 	assert.ok(server.decide(run).positions.includes("events"));
+});
+
+test("full refresh replays known calendar and still emits the removed calendar tombstone", async () => {
+	const account=new Account();
+	const kept={positions:{} as Record<string,unknown>,gaps:new Map()};
+	const first=await runOnce(plan(server,account),kept,false);
+	for(const message of first.messages) if(message.type==="STATE") kept.positions[message.stream]=message.cursor;
+	const quiet=await runOnce(plan(server,account),kept,false);
+	assert.equal(quiet.messages.filter(m=>m.type==="RECORD"&&m.stream==="calendars").length,0);
+	account.calendars=["mine"];
+	const full=await runOnce(plan(server,account),kept,true);
+	const calendars=full.messages.flatMap(m=>m.type==="RECORD"&&m.stream==="calendars"?[[m.data.id,m.op==="delete"||!!m.data.deleted]]:[]);
+	assert.deepEqual(calendars,[["mine",false],["shared",true]]);
 });

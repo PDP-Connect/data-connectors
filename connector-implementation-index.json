@@ -14917,7 +14917,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.45",
+				"version": "0.1.46",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -15220,7 +15220,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -16010,7 +16010,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.11",
+				"version": "0.1.12",
 				"display_name": "Google Messages",
 				"brand": {
 					"icon": "icon.svg",
@@ -25317,7 +25317,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.10",
+				"version": "0.7.11",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -31351,7 +31351,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.50",
+				"version": "0.2.51",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",

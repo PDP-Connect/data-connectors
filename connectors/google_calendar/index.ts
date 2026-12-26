@@ -1054,7 +1054,9 @@ export async function collectGoogleCalendar(
 
 	const listed = new Set(calendars.map((entry) => entry.id));
 	const primary = calendars.find((entry) => entry.primary)?.id;
-	const calendarsCursor = openFingerprintCursor(state.calendars);
+	const calendarsCursor = openFingerprintCursor(state.calendars, {
+		collectionMode: ctx.collectionMode,
+	});
 	if (wantsCalendars && !ctx.recoveryOnly) {
 		const taken: string[] = [];
 		// A refused calendar keeps the row it has, so a later sync must still know

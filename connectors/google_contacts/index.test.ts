@@ -1230,3 +1230,36 @@ test("an incremental syncToken run counts only what it enumerated, not the carry
 	);
 	assert.equal(coverage?.covered, 1, "and accounted for it");
 });
+
+test("refresh resends an unchanged contact and still signals a removed contact", async () => {
+	const read=async (state:GoogleContactsState, ids:string[], collectionMode:"incremental"|"full_refresh")=>{
+		const {ctx,records,messages}=makeContext({state,streams:[{name:"people"}]});
+		await collectGoogleContacts({...ctx,collectionMode},{
+			clientFactory:()=>new FakePeopleClient({onListConnections:({syncToken})=>({
+				people:syncToken?[]:ids.map(resourceName=>makePerson({resourceName})),nextPageToken:null,nextSyncToken:"sync-1",
+			})}),
+			env:ENV,now:()=>FIXED_NOW,...FAKE_TOKEN,
+		});
+		return {records,state:{people:lastStateCursor(messages,"people")} as GoogleContactsState};
+	};
+	const prior=await read({},["people/a","people/gone"],"incremental");
+	assert.equal((await read(prior.state,["people/a","people/gone"],"incremental")).records.length,0);
+	const full=await read(prior.state,["people/a"],"full_refresh");
+	assert.deepEqual(full.records.map(r=>[r.data.id,!!r.data.deleted]),[["people/a",false],["people/gone",true]]);
+});
+
+test("full refresh replays a known group and prunes the absent group fingerprint", async () => {
+	const read = async (state: GoogleContactsState, ids: string[], collectionMode: "incremental" | "full_refresh") => {
+		const { ctx, records, messages } = makeContext({ state, streams: [{ name: "contact_groups" }] });
+		await collectGoogleContacts({ ...ctx, collectionMode }, {
+			clientFactory: () => new FakePeopleClient({ groups: ids.map(resourceName => ({ resourceName, name: resourceName, memberCount: 1 })) }),
+			env: ENV, now: () => FIXED_NOW, ...FAKE_TOKEN,
+		});
+		return { records, state: { contact_groups: lastStateCursor(messages, "contact_groups") } as GoogleContactsState };
+	};
+	const first = await read({}, ["contactGroups/a", "contactGroups/gone"], "incremental");
+	assert.equal((await read(first.state, ["contactGroups/a", "contactGroups/gone"], "incremental")).records.length, 0);
+	const full = await read(first.state, ["contactGroups/a"], "full_refresh");
+	assert.deepEqual(full.records.map(r => r.data.id), ["contactGroups/a"]);
+	assert.deepEqual(Object.keys(full.state.contact_groups?.fingerprints ?? {}), ["contactGroups/a"]);
+});
