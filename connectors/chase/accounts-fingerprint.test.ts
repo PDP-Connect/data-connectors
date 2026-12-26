@@ -306,7 +306,7 @@ test("full refresh replays selected canonical account identity rows", async () =
 	await emitAccountsStream(ordinary.deps,accounts,open());
 	assert.equal(ordinary.emitted.length,0);
 	const full=makeDeps(FROZEN_EMITTED_AT_2);
-	await emitAccountsStream(full.deps,[accounts[0]],open(),false,0,"full_refresh");
+	await emitAccountsStream(full.deps,accounts.slice(0,1),open(),false,0,"full_refresh");
 	assert.deepEqual(full.emitted,first.emitted.slice(0,1));
 	assert.deepEqual((nextStateFrom(full.messages).accounts as {fingerprints:unknown}).fingerprints,(state.accounts as {fingerprints:unknown}).fingerprints);
 });

@@ -1264,7 +1264,7 @@ async function collectFriends(options: {
 	try {
 		await steamCollect({
 			state: options.state ?? {},
-			collectionMode: options.collectionMode,
+			...(options.collectionMode ? { collectionMode: options.collectionMode } : {}),
 			requested: new Map([["friends", { name: "friends" }]]),
 			credentials: {
 				STEAM_API_KEY: "synthetic-api-key",

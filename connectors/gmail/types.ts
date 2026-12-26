@@ -22,6 +22,8 @@ export interface StreamRequest {
 }
 
 export interface StartMessage {
+	/** "full_refresh" when a person asks to read everything again. */
+	collection_mode?: "full_refresh" | "incremental";
 	detail_gaps?: readonly DetailGapStartEntry[];
 	recovery_only?: boolean;
 	scope?: { streams?: readonly StreamRequest[] };

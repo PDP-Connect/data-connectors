@@ -3455,7 +3455,7 @@ test("explicit full refresh replays all complete iCloud Notes snapshot streams",
 	const run=async (state:Record<string,unknown>={},mode?:"full_refresh")=>{
 		const harness=makeRecordingEmit(validateRecord);
 		const ctx=makeCtx(makeFakePage([folderQueryResponse(),noteQueryResponse()]),harness,streams,state);
-		await collectAllStreams({...ctx,collectionMode:mode});
+		await collectAllStreams({...ctx,...(mode?{collectionMode:mode}:{})});
 		return harness;
 	};
 	const first=await run();
