@@ -48,7 +48,7 @@ type Fault = (
 	folder: string,
 	command: "open" | "search" | "fetch",
 	query: Record<string, unknown>,
-) => "refuse" | "drop" | undefined;
+) => "refuse" | "drop" | "repeat" | undefined;
 
 /** One Gmail account in memory: a move gives the message a new UID in the other folder. */
 class Account {
@@ -62,6 +62,8 @@ class Account {
 	fault: Fault = () => undefined;
 	/** The connection is gone, so a refused command is not Gmail's answer. */
 	lost = false;
+	/** A server that marks this folder as Trash. */
+	trashIs = TRASH;
 	/** Runs once, when All Mail is opened. */
 	onAllMail: (() => void) | undefined;
 	commands: string[] = [];
@@ -154,7 +156,7 @@ class Account {
 			async list() {
 				const use = {
 					[ALL]: "\\All",
-					[TRASH]: "\\Trash",
+					[account.trashIs]: "\\Trash",
 					[SPAM]: "\\Junk",
 				} as Record<string, string>;
 				return [...account.folders.keys()]
@@ -206,7 +208,10 @@ class Account {
 				account.commands.push(`fetch ${open}`);
 				const fault = account.fault(open, "fetch", query);
 				if (fault === "refuse") throw new Error("Command failed");
-				for (const [uid, mail] of named(range)) {
+				const found = named(range);
+				for (const [uid, mail] of fault === "repeat"
+					? found.map(() => found[0]!)
+					: found) {
 					yield fault === "drop"
 						? ({ seq: uid, uid } as FetchMessageObject)
 						: row(uid, mail);
@@ -424,6 +429,29 @@ test("a hidden folder, or one that refuses, removes nothing and is read later", 
 		await app.sync(account);
 		app.matches(account);
 	}
+});
+
+test("a folder that is both All Mail and Trash removes nothing", async () => {
+	const { account, app } = await synced();
+	account.trashIs = ALL;
+	delete (app.state.messages as Record<string, unknown>).deleted_mail;
+	await app.sync(account);
+	assert.equal(app.deletes(), 0);
+	app.matches(account);
+});
+
+test("one member named twice does not stand for another", async () => {
+	const { account, app } = await synced();
+	account.add("b2", "20");
+	await app.sync(account);
+	account.move("b1", TRASH);
+	account.move("a1", TRASH);
+	account.fault = (folder, command, query) =>
+		folder === ALL && command === "fetch" && !("bodyStructure" in query)
+			? "repeat"
+			: undefined;
+	await app.sync(account);
+	app.matches(account);
 });
 
 test("an item left out of one answer is asked for again", async () => {

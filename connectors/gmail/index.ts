@@ -6131,7 +6131,7 @@ export async function syncMail(
 	const deletedMail =
 		deps.recoveryOnly === true
 			? undefined
-			: await readDeletedMail(client, mailboxes, {
+			: await readDeletedMail(client, mailboxes.filter((m) => m.path !== allMail.path), {
 					emitDelete: deps.emitDelete,
 					progress: (message) => emit({ type: "PROGRESS", message }),
 					requested: deps.requested,

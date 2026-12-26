@@ -83,10 +83,10 @@
 	"streams": [
 		{
 			"name": "messages",
-			"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID. Mail that you delete or mark as spam is removed at the next sync that finds it in Trash or Spam. Mail that left Trash before a sync found it there stays.",
+			"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID. Mail that you delete or mark as spam is deleted here by the next sync that finds it in Trash or Spam. Mail that left Trash before a sync found it there stays.",
 			"display": {
 				"label": "Your email details (sender, subject, date)",
-				"detail": "Email details without the email text: sender, recipients, subject, date, labels, flags, whether there is an attachment, and a short snippet. The full text of each email is in the separate stream called The text of your emails, and attachment files are kept apart from it. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
+				"detail": "Email details without the email text: sender, recipients, subject, date, labels, flags, whether there is an attachment, and a short snippet. The full text of each email is in the separate stream called The text of your emails, and attachment files are kept apart from it. Mail you later delete or mark as spam is marked as deleted here once a sync finds it in Trash or Spam. Those two folders are read only for that, and no email text is read from them. Mail that left Trash before a sync found it there stays."
 			},
 			"semantics": "mutable_state",
 			"schema": {

@@ -323,7 +323,7 @@ export async function remainingThreads(
 		try {
 			const uids = await search(batch);
 			const members = new Map<string, ThreadMember[]>();
-			let named = 0;
+			const named = new Set<number>();
 			for (let j = 0; j < uids.length; j += FETCH_BATCH) {
 				const range = uids.slice(j, j + FETCH_BATCH).join(",");
 				for await (const row of client.fetch(
@@ -332,7 +332,7 @@ export async function remainingThreads(
 					{ uid: true },
 				)) {
 					if (!row.threadId) continue;
-					named += 1;
+					named.add(row.uid);
 					const id = String(row.threadId);
 					members.set(id, [...(members.get(id) ?? []), row]);
 				}
@@ -347,8 +347,10 @@ export async function remainingThreads(
 					if (member) remaining.push(member);
 					continue;
 				}
-				// A message in the answer named no conversation: ask for this one alone.
-				const own = named === uids.length ? [] : await search([id]);
+				// A message in the answer was left out or named no conversation: ask for this one alone.
+				const own = uids.every((uid) => named.has(uid))
+					? []
+					: await search([id]);
 				if (own.length === 0) gone.push(id);
 				else remaining.push({ uid: own[0]!, threadId: id });
 			}
