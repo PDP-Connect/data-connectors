@@ -264,7 +264,7 @@ async function collectLocationHistory(
 		}
 	}));
 	const lists = results.filter(Array.isArray);
-	const unreadableFiles = results.length - lists.length;
+	const unreadableParts = results.length - lists.length;
 	if (files.length === 0 && findInExports(importDir, "Timeline").length > 0) {
 		// Google moved Timeline to the owner's phone: Maps keeps the data on
 		// the device, with only an optional encrypted backup on Google's
@@ -332,11 +332,11 @@ async function collectLocationHistory(
 			latest = ts;
 		}
 	}
-	if (unreadableFiles > 0) {
+	if (unreadableParts > 0) {
 		// Readable files are useful, but one malformed discovered file leaves the source incomplete.
 		await emit({
 			type: "SKIP_RESULT", stream, reason: "location_records_malformed",
-			message: `Google Takeout contained ${unreadableFiles} unreadable location file(s). The readable files were imported; export the others again and retry.`,
+			message: `Google Takeout contained ${unreadableParts} unreadable location file(s). The readable files were imported; export the others again and retry.`,
 		});
 		return;
 	}

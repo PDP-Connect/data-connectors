@@ -49,7 +49,7 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		connector: "ical",
 		file: "index.ts",
 		pattern: "readFile",
-		lineIncludes: 'await readFile(path, "utf8")',
+		lineIncludes: "text: decodeIcs(await readFile(path)),",
 		reason:
 			"Reads each ICS calendar file as a per-artifact input. Keep reviewed until a large-calendar fixture proves risk.",
 	},
@@ -97,7 +97,7 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		connector: "google_takeout",
 		file: "index.ts",
 		pattern: "all",
-		lineIncludes: "const lists = (await Promise.all(files.map(readJsonIf)))",
+		lineIncludes: "const results = await Promise.all(files.map(async file => {",
 		reason:
 			"Promise.all, not a database .all(): waits for the location files of one export, which must be read together to be put in order.",
 	},
