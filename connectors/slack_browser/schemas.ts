@@ -457,7 +457,12 @@ export const messagesCursorSchema = z.object({
 	unfinished: z
 		.record(
 			z.string(),
-			z.object({ missed: z.number(), replies_since: z.number() }),
+			z.object({
+				missed: z.number(),
+				replies_since: z.number(),
+				/** Threads search named that this pass has read to their end. */
+				threads_read: z.array(z.string()).optional(),
+			}),
 		)
 		.optional(),
 	/**

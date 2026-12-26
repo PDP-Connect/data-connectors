@@ -1042,6 +1042,66 @@ test("a long thread stops between two pages and goes on after the last reply rea
 	}
 });
 
+for (const variant of ["old", "waiting conversation", "recent"] as const) {
+	test(`searched replies finish over parts (${variant})`, async () => {
+		const other = "C0000000099";
+		const parents = Array.from({ length: 40 }, (_, n) =>
+			stamp(M5 - (variant === "recent" ? 3600 : 80 * DAY) + n * 2),
+		);
+		const replies = parents.map((parent, n) =>
+			message(stamp(M5 + 60 * (n + 1)), { thread_ts: parent }),
+		);
+		const heads = parents.map((parent, n) => message(parent, {
+			thread_ts: parent, latest_reply: replies[n]?.ts, reply_count: 1,
+		}));
+		const store = [message(OLD[4])];
+		const elsewhere = [message(OLD[4])];
+		const channels: Record<string, () => Array<Record<string, unknown>>> = { [CHANNEL]: () => store };
+		if (variant === "waiting conversation") channels[other] = () => elsewhere;
+		let active = false;
+		const slack = slowServer(channels, 1, () => Object.fromEntries(
+			parents.map((parent, n) => [parent, [heads[n], replies[n]]]),
+		) as Record<string, Array<Record<string, unknown>>>);
+		const answer = slack.answer;
+		const topReads: string[] = [];
+		slack.answer = (call) => {
+			if (call.method === "search.messages") return {
+				ok: true,
+				messages: {
+					total: active ? parents.length : 0,
+					matches: active ? parents.map((parent) => ({
+						channel: { id: CHANNEL },
+						permalink: `https://example.test/archives/${CHANNEL}/p0?thread_ts=${parent}`,
+					})) : [],
+					paging: { page: 1, pages: 1 },
+				},
+			};
+			if (call.method === "conversations.replies" && call.params.oldest === undefined && call.params.cursor === undefined) {
+				topReads.push(String(call.params.ts));
+			}
+			return answer(call);
+		};
+		const initial = await timedRun({}, slack);
+		assert.deepEqual(initial.more, []);
+		active = true;
+		store.push(...heads);
+		if (variant === "waiting conversation") {
+			elsewhere.push(...Array.from({length: 40}, (_, n) => message(stamp(M5 + n + 1))));
+		}
+		const runs = await untilDone(slack, "incremental", initial.state);
+		const got = runs.flatMap((run) => run.ids);
+		for (const reply of replies) assert.ok(got.includes(id(String(reply.ts))), String(reply.ts));
+		assert.equal(cursorOf(runs.at(-1)).unfinished, undefined);
+		if (variant !== "recent") assert.deepEqual([...topReads].sort(), [...parents].sort());
+		if (variant === "waiting conversation") {
+			const carried = runs.slice(0, -1).map((run) =>
+				(cursorOf(run).unfinished as Record<string, {threads_read?: string[]}> | undefined)?.[`${TEAM.id}/${CHANNEL}`]?.threads_read,
+			);
+			assert.ok(carried.some((list, n) => list && list.length > 0 && JSON.stringify(list) === JSON.stringify(carried[n + 1])));
+		}
+	});
+}
+
 test("a sync gets one page further even when its time is up before it reads", async () => {
 	const slack = slowServer({ [CHANNEL]: () => LONG }, 60);
 	const first = await timedRun({}, slack);

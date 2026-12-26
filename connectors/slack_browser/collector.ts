@@ -362,6 +362,11 @@ interface UnfinishedConversation {
 	missed: number;
 	/** The oldest reply time (Unix seconds) it owes a look for. */
 	replies_since: number;
+	/**
+	 * Threads search named that this pass has read to their end. Search names
+	 * them all again in the next part, which goes on with the others.
+	 */
+	threads_read?: string[] | undefined;
 }
 
 /** Where one conversation's read starts this run, and which replies it owes a look for. */
@@ -1425,6 +1430,26 @@ async function walkConversation(
 	// this conversation partial. Completing the covered suffix alone never
 	// settles the parts outside it.
 	const preservedThreadDebts: Record<string, ThreadContinuation[]> = {};
+	const searchThreads = threadsByChannel?.get(conversation.id);
+	const searchRead = new Set(plan.unfinished[key]?.threads_read ?? []);
+	const noteSearchRead = (): void => {
+		for (const parentTs of searchThreads ?? []) {
+			if (
+				fetchedThreads.has(parentTs) &&
+				!threadCaps.has(parentTs) &&
+				preservedThreadDebts[parentTs] === undefined
+			) {
+				searchRead.add(parentTs);
+			}
+		}
+		if (searchRead.size > 0) {
+			plan.unfinished[key] = {
+				missed: plan.unfinished[key]?.missed ?? 0,
+				replies_since: window.repliesSince,
+				threads_read: [...searchRead],
+			};
+		}
+	};
 	const untilSec = plan.grant.untilSec;
 	for (const [parentTs, debts] of Object.entries(owedThreads)) {
 		fetchedThreads.add(parentTs);
@@ -1543,6 +1568,7 @@ async function walkConversation(
 			...saved,
 		]);
 		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
+		noteSearchRead();
 		throw new SlackApiError(
 			"conversations.history",
 			PAGE_CAP_REASON,
@@ -1641,6 +1667,7 @@ async function walkConversation(
 		);
 		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
 		await refreshOverlap();
+		noteSearchRead();
 		throw new SlackApiError(
 			"conversations.history",
 			PAGE_CAP_REASON,
@@ -1669,14 +1696,17 @@ async function walkConversation(
 	let threadsLeft = false;
 	if (threadsByChannel !== null) {
 		// Threads search saw a reply in: their parents may be far below the floor.
-		for (const parentTs of threadsByChannel.get(conversation.id) ?? []) {
-			if (fetchedThreads.has(parentTs)) {
+		// One of them is read however late it is, so every part gets further.
+		let started = false;
+		for (const parentTs of searchThreads ?? []) {
+			if (searchRead.has(parentTs) || fetchedThreads.has(parentTs)) {
 				continue;
 			}
-			if (run.budget.shouldStop()) {
+			if (started && run.budget.shouldStop()) {
 				threadsLeft = true;
 				break;
 			}
+			started = true;
 			fetchedThreads.add(parentTs);
 			const capped = await emitThread(
 				run,
@@ -1721,6 +1751,7 @@ async function walkConversation(
 	}
 	saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
 	await refreshOverlap();
+	noteSearchRead();
 	if (threadCaps.size > 0 || threadsLeft) {
 		// The messages are read and the cursor moved; the long threads finish
 		// next run from where they stopped. Until then the conversation is partial.
@@ -1889,9 +1920,11 @@ function leaveForNextRun(
 	opened: boolean,
 ): void {
 	const key = continuationKey(team, conversation.id);
+	const read = plan.unfinished[key]?.threads_read;
 	plan.unfinished[key] = {
 		missed: opened ? 0 : (plan.unfinished[key]?.missed ?? 0) + 1,
 		replies_since: window.repliesSince,
+		...(read === undefined ? {} : { threads_read: read }),
 	};
 }
 
