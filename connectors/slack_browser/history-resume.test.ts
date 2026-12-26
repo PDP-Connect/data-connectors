@@ -1066,6 +1066,33 @@ test("a conversation that is gone does not keep the parts going", async () => {
 	assert.deepEqual(slack.read, FORTY.slice(0, 18));
 });
 
+for (const inSecondWorkspace of [false, true]) {
+	test(`a conversation appearing between parts waits until ordinary sync (second workspace: ${inSecondWorkspace})`, async () => {
+		const channels = oneEach();
+		const late = "C0000000099";
+		const other = { ...TEAM, id: "T0000000002", name: "Second" };
+		const teams = inSecondWorkspace ? [TEAM, other] : [TEAM];
+		const slack = slowServer(channels, 1, undefined, (channel) =>
+			inSecondWorkspace && channel === late ? other.id : TEAM.id,
+		);
+		const first = await timedRun({}, slack, "incremental", { dropsPlaceBesideNotice: false }, teams);
+		assert.equal(first.more.length, 1);
+		channels[late] = () => OLD.map((ts) => message(ts));
+		const runs = [first, ...await untilDone(slack, "incremental", first.state, teams)];
+		assert.equal(runs.length, 3);
+		assert.deepEqual(slack.read, FORTY);
+		assert.ok(runs.flatMap((run) => run.ids).every((key) => !key.startsWith(`${late}:`)));
+		assert.equal(cursorOf(runs.at(-1)).unfinished, undefined);
+		slack.read.length = 0;
+		const ordinary = await untilDone(slack, "incremental", runs.at(-1)?.state, teams);
+		assert.deepEqual(
+			ordinary.flatMap((run) => run.ids).filter((key) => key.startsWith(`${late}:`)).sort(),
+			OLD.map((ts) => `${late}:${ts}`).sort(),
+		);
+		assert.equal(slack.read.filter((name) => name === late).length, OLD.length);
+	});
+}
+
 test("replies are looked for since the first of the parts, not since the last", async () => {
 	const slack = slowServer(oneEach(), 1);
 	const first = await timedRun({}, slack);
