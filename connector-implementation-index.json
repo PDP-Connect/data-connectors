@@ -24870,7 +24870,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.57",
+				"version": "0.2.58",
 				"display_name": "Shop",
 				"brand": {
 					"icon": "icon.svg",

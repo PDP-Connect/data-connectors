@@ -1381,6 +1381,7 @@ function resolveOrderIdentity(order: ParsedOrder): string | null {
 }
 
 export interface CollectShopifyArgs {
+	collectionMode?: BrowserCollectContext["collectionMode"];
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
@@ -1818,7 +1819,7 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 		return;
 	}
 
-	const cursor = openFingerprintCursor(state[ORDERS_STREAM]);
+	const cursor = openFingerprintCursor(state[ORDERS_STREAM], { collectionMode: args.collectionMode });
 	const validRecords: RecordData[] = [];
 	let invalidShapeCount = 0;
 	const schemaIssues: Array<{ path: string; message: string }> = [];
@@ -2184,6 +2185,7 @@ export async function collect(
 	});
 
 	await collectShopify({
+		collectionMode: ctx.collectionMode,
 		emit,
 		emitRecord,
 		isRecordSelected: ctx.isRecordSelected,
