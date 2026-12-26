@@ -41,7 +41,9 @@ export function readAttachmentReplacementPairs(raw: unknown): AttachmentReplacem
 
 export function createAttachmentReplacements(deps: {
 	emitRecord: Emit;
-	emitDelete?: Emit | undefined;
+	emitDelete?: ((...args: [...Parameters<Emit>, keyField: "id", replacedBy: readonly string[] | undefined]) => ReturnType<Emit>) | undefined;
+	/** See `appliesConditionalRecords`. Without it no old record is deleted, and the pairs stay saved. */
+	conditionalRecords?: boolean | undefined;
 	requested?: ReadonlyMap<string, StreamRequest> | undefined;
 	prior?: unknown;
 }) {
@@ -59,13 +61,14 @@ export function createAttachmentReplacements(deps: {
 		return (resources === null || resources.has(id)) && isInTimeRange(date, scope?.time_range);
 	};
 	const replacements = trackReplacements({
+		conditionalRecords: deps.conditionalRecords,
 		isRecordSelected: (_stream, data) =>
 			typeof data.id === "string" && typeof data.message_received_at === "string" &&
 			selected(data.id, data.message_received_at) &&
 			(data.deleted === true || (data.hydration_status === "hydrated" && data.blob_ref != null)),
-		emitRecord: async (_stream, record) => {
+		emitRecord: async (_stream, record, options) => {
 			const result = record.deleted === true
-				? await (deps.emitDelete?.("attachments", { id: record.id, message_received_at: record.message_received_at }) ?? false)
+				? await (deps.emitDelete?.("attachments", { id: record.id, message_received_at: record.message_received_at }, "id", options?.replacedBy) ?? false)
 				: await deps.emitRecord("attachments", record);
 			// Gmail's boolean result is stronger than the shared void emitter.
 			// Never let the tracker credit a refusal.
@@ -130,6 +133,8 @@ export function createAttachmentReplacements(deps: {
 		/** Retry only saved candidate ids not already attempted in this run. */
 		retryTargets(): Map<string, Set<string>> {
 			const targets = new Map<string, Set<string>>();
+			// The old record would stay, so each sync would download the same files again.
+			if (!deps.conditionalRecords) return targets;
 			for (const [old, date, by] of pairs.values()) {
 				if (!selected(old, date) || !by.every((key) => selected(key, date))) continue;
 				for (const key of by) {

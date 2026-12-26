@@ -105,6 +105,7 @@ async function runTakeoutImport(
 				})),
 			},
 			type: "START",
+			protocol_capabilities: ["CONDITIONAL_RECORDS"],
 		},
 	});
 }

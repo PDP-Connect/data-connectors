@@ -88,7 +88,7 @@ function sync(
 		});
 	};
 	const tracker = trackPhotoReplacements(
-		{ emitRecord, isRecordSelected: selected },
+		{ emitRecord, isRecordSelected: selected, conditionalRecords: true },
 		validate,
 		saved,
 	);

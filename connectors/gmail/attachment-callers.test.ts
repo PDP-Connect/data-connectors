@@ -219,6 +219,7 @@ async function run(
 			requested: streams,
 			emitRecord: opts.wrapEmitRecord ? opts.wrapEmitRecord(real) : real,
 			emitDelete: makeEmitDelete(filters, NOW, () => {}),
+			conditionalRecords: true,
 			...(opts.detailGaps ? { detailGaps: opts.detailGaps } : {}),
 			...(opts.recoveryOnly ? { recoveryOnly: true } : {}),
 		});
