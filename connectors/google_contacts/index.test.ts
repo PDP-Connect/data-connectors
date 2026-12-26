@@ -17,7 +17,7 @@ import type {
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import { PeopleApiError, PeopleSyncTokenExpiredError } from "./api.ts";
-import type { GoogleContactsState } from "./index.ts";
+import type { GoogleContactsState, PeopleState } from "./index.ts";
 import { accountMark, collectGoogleContacts } from "./index.ts";
 
 const ACCOUNT = accountMark("people/1");
@@ -192,7 +192,7 @@ test("a person omitted by selection comes on a later full read", async () => {
 		const fakeClient = new FakePeopleClient({ connectionPages: [{
 			people: [makePerson({ resourceName: "people/fixture" })],
 			nextPageToken: null,
-			nextSyncToken: null,
+			nextSyncToken: "sync-1",
 		}] });
 		await collectGoogleContacts({ ...ctx, isRecordSelected: () => selected,
 			emitRecord: selected ? ctx.emitRecord : () => Promise.resolve() }, {
@@ -585,6 +585,97 @@ test("a capped incremental run that read nothing new says so and keeps the saved
 		),
 		["older_pages_deferred_page_budget"],
 	);
+});
+
+for (const [what, state] of [
+	["the first read of an account", undefined],
+	["a read that replaces an old sync point", "2026-07-01T00:00:00Z"],
+] as const) {
+	test(`a list that ends early without a sync token deletes nothing: ${what}`, async () => {
+		const [ann, bob] = ["people/ann", "people/bob"].map((resourceName) =>
+			makePerson({ resourceName }),
+		) as [Person, Person];
+		const sync = async (
+			people: PeopleState | undefined,
+			onListConnections: (options: { pageToken?: string; syncToken?: string }) => ConnectionsPage,
+		) => {
+			const { ctx, messages, records } = makeContext({
+				state: people ? { people } : {},
+				streams: [{ name: "people" }],
+			});
+			await collectGoogleContacts(ctx, {
+				clientFactory: () => new FakePeopleClient({ onListConnections }),
+				env: ENV,
+				now: () => FIXED_NOW,
+				...FAKE_TOKEN,
+			});
+			return {
+				deleted: records.filter(({ data }) => data.deleted).map(({ data }) => data.id),
+				notices: messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.reason] : [])),
+				place: (lastStateCursor(messages, "people") ?? people) as PeopleState | undefined,
+			};
+		};
+		const first = await sync(undefined, () => ({
+			people: [ann, bob],
+			nextPageToken: null,
+			nextSyncToken: "sync-1",
+		}));
+		assert.ok(first.place);
+		const { sync_token: _none, ...withoutToken } = first.place;
+		const saved = state ? { ...first.place, synced_at: state } : withoutToken;
+
+		// The second page came with status 200, but with nothing in it.
+		const cut = await sync(saved, ({ pageToken, syncToken }) => {
+			if (syncToken) return { people: [], nextPageToken: null, nextSyncToken: "sync-2" };
+			return pageToken
+				? { people: [], nextPageToken: null, nextSyncToken: null }
+				: { people: [ann], nextPageToken: "page-2", nextSyncToken: null };
+		});
+		assert.deepEqual(cut.deleted, []);
+		assert.ok(cut.place?.fingerprints?.["people/bob"], "bob is still known");
+		assert.equal(cut.place?.synced_at, saved.synced_at, "not noted as a full read");
+
+		// The next list is complete, and bob is really gone.
+		const next = await sync(cut.place, ({ syncToken }) => ({
+			people: syncToken ? [] : [ann],
+			nextPageToken: null,
+			nextSyncToken: "sync-3",
+		}));
+		assert.deepEqual(next.deleted, ["people/bob"]);
+	});
+}
+
+test("a list of changes that ends without a sync token keeps the saved one", async () => {
+	const people: PeopleState = {
+		account: ACCOUNT,
+		sync_token: "sync-old",
+		synced_at: "2026-08-06T00:00:00Z",
+		fingerprints: {},
+		place: { limits: { items: null, since: null, until: null } },
+	};
+	const { ctx, messages, records } = makeContext({
+		state: { people },
+		streams: [{ name: "people" }],
+	});
+	await collectGoogleContacts(ctx, {
+		clientFactory: () =>
+			new FakePeopleClient({
+				connectionPages: [
+					{
+						people: [makePerson({ resourceName: "people/ann" })],
+						nextPageToken: "page-2",
+						nextSyncToken: null,
+					},
+					{ people: [], nextPageToken: null, nextSyncToken: null },
+				],
+			}),
+		env: ENV,
+		now: () => FIXED_NOW,
+		...FAKE_TOKEN,
+	});
+	assert.equal(records.length, 1);
+	const place = (lastStateCursor(messages, "people") ?? people) as PeopleState;
+	assert.equal(place.sync_token, "sync-old");
 });
 
 test("carries forward the prior syncToken cursor on an incremental run", async () => {

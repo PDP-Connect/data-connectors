@@ -352,6 +352,40 @@ test("a later run sends a changed note under the same id and deletes what is gon
 	]);
 });
 
+test("a list of books with notes that ends in an empty page deletes no highlight", async () => {
+	const first = await readGoodreads(HIGHLIGHTS);
+	const empty = { annotated_books_collection: [], next_token: null };
+	const cases: [string, Site][] = [
+		["the whole list is empty", notesList(() => empty)],
+		[
+			"the second page is empty",
+			notesList((body, token) =>
+				token === null
+					? {
+							annotated_books_collection: body.annotated_books_collection.slice(
+								0,
+								1,
+							),
+							next_token: "two",
+						}
+					: empty,
+			),
+		],
+	];
+	for (const [label, list] of cases) {
+		const second = await readGoodreads(HIGHLIGHTS, {
+			pages: { notesList: list },
+			state: first.state,
+		});
+		assert.deepEqual(second.deleted("highlights"), [], label);
+		assert.deepEqual(second.skipped, [], label);
+		// The highlights were never forgotten, so a full list finds them known.
+		const third = await readGoodreads(HIGHLIGHTS, { state: second.state });
+		assert.deepEqual(third.records("highlights"), [], label);
+		assert.deepEqual(third.deleted("highlights"), [], label);
+	}
+});
+
 for (const mode of ["incremental", "phone"] as const) {
 	test(`many books with notes are read over two runs, nothing missing or double (${mode})`, async () => {
 		const pages = manyBooks(150);

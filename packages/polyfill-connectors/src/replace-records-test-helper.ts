@@ -19,8 +19,15 @@ export function hostStore(
 	for (const message of messages) {
 		if (message.type !== "RECORD") continue;
 		const id = String(message.key);
-		if (message.op === "delete") stored.delete(id);
-		else if (!refuses(message.data)) stored.set(id, message.data);
+		const { only_if_absent, replaced_by } = message as {
+			only_if_absent?: true;
+			replaced_by?: readonly string[];
+		};
+		if (message.op === "delete") {
+			if (replaced_by?.every((next) => stored.has(next)) ?? true)
+				stored.delete(id);
+		} else if (!(refuses(message.data) || (only_if_absent && stored.has(id))))
+			stored.set(id, message.data);
 	}
 	return stored;
 }

@@ -41,6 +41,7 @@ export function trackPhotoReplacements(
 	run: {
 		emitRecord: CollectContext["emitRecord"];
 		isRecordSelected?: CollectContext["isRecordSelected"] | undefined;
+		conditionalRecords?: boolean | undefined;
 	},
 	validateRecord: ValidateRecord,
 	saved: unknown,
