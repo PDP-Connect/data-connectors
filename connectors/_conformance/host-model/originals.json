@@ -306,6 +306,29 @@
 			"first": "export function unsupportedReason(",
 			"last": "}",
 			"sha256": "7cb3f03518174f284d3cac622f5e999f5d4fbb9505b99d657fbb3a7db8e556e6"
+		},
+		{
+			"host": "server",
+			"rule": "which features need a page",
+			"file": "reference-implementation/runtime/binding-declarations.ts",
+			"first": "const PAGE_CONTEXT_FEATURES",
+			"sha256": "1169cd98713b8bba1f51c9e75595c9e16debc7464133dd67efb55aeefa56688e"
+		},
+		{
+			"host": "server",
+			"rule": "when a feature has no page",
+			"file": "reference-implementation/runtime/binding-declarations.ts",
+			"first": "function pageContextReason(",
+			"last": "}",
+			"sha256": "050deccb1cb760303e52ea22895f2e57eee2d9e28a5e4de1bf52b6742d41c51d"
+		},
+		{
+			"host": "server",
+			"rule": "which required parts stop a start",
+			"file": "reference-implementation/runtime/binding-declarations.ts",
+			"first": "export function planBindingPlacement(",
+			"last": "}",
+			"sha256": "0fce877892f16db5dba274eedf7a7fe3e1638d36d1a8c41dc28acac72f08feb3"
 		}
 	]
 }
