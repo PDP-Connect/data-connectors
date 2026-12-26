@@ -96,16 +96,14 @@ test("a large synthetic WhatsApp .txt export (well past the old 1 GiB cap) parse
 	// multi-GB range this environment's /tmp (RAM-backed tmpfs) cannot safely
 	// absorb repeatedly across test runs.
 	//
-	// The two-pass streaming design (parsers.ts's scanWhatsAppChatIdentity +
-	// streamWhatsAppChatMessages) means the .txt collection path never
-	// materializes a message array proportional to file size -- measured
-	// directly (see this task's report): a 1 GiB file with ~35K realistic-
-	// length messages peaks at ~208 MiB RSS, vs. ~1.1 GiB+ under the prior
-	// whole-array design on a comparable fixture. 600 MiB is asserted here
-	// (not the measured ~150-300 MiB) to leave real margin for CI variance
-	// while still being far below "the file got buffered/array-accumulated"
-	// (which a 150 MiB file materialized twice over would approach ~300+
-	// MiB just from the raw text, before any parse-result overhead).
+	// The run time grows with the number of messages, not with the file size, so
+	// the messages are long: 150 MiB in ~18,800 of them takes 5-9 s, where
+	// ~182,000 short ones took 42 s and could pass the runner's own limit of
+	// 120 s per test (scripts/test-dispatch.mjs) on a slow machine.
+	//
+	// Measured peak RSS on this fixture: 172-196 MiB as it is, 692-711 MiB with
+	// the whole file read as one text, 719-736 MiB with every line kept in a
+	// list before the first is handed on. 400 MiB lies between them.
 	const importRoot = await mkdtemp(
 		join(largeFixtureBaseDir(), "pdpp-whatsapp-large-txt-"),
 	);
@@ -113,7 +111,7 @@ test("a large synthetic WhatsApp .txt export (well past the old 1 GiB cap) parse
 		const targetBytes = 150 * 1024 * 1024;
 		const longBody =
 			"This is a longer, more realistic conversational message with enough text to resemble typical chat content rather than a single short line. ".repeat(
-				6,
+				60,
 			);
 		const oneMessage = `[6/15/24, 9:15:22 AM] Alice: ${longBody}\n`;
 		const chunk = oneMessage.repeat(50);
@@ -145,12 +143,14 @@ test("a large synthetic WhatsApp .txt export (well past the old 1 GiB cap) parse
 				scope: { streams: [{ name: "chats" }, { name: "messages" }] },
 				type: "START",
 			},
-			timeoutMs: 60_000,
+			// Only ends a run that hangs; below the runner's own 120 s, so that
+			// this message is the one shown.
+			timeoutMs: 90_000,
 		});
 
 		assert.ok(
-			(result.peakRssBytes ?? Number.POSITIVE_INFINITY) < 600 * 1024 * 1024,
-			`expected peak RSS well under double the 150 MiB file size (streaming, not array-accumulating), got ${String(
+			(result.peakRssBytes ?? Number.POSITIVE_INFINITY) < 400 * 1024 * 1024,
+			`expected peak RSS under 400 MiB for a 150 MiB file (streaming, not array-accumulating), got ${String(
 				Math.round((result.peakRssBytes ?? 0) / 1024 / 1024),
 			)} MiB`,
 		);

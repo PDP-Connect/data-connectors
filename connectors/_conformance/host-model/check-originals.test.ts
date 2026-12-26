@@ -5,7 +5,13 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -48,13 +54,18 @@ test("a change inside the recorded lines is reported, one outside them is not", 
 	}
 });
 
-test("the copied file is the recorded original", () => {
+test("every copied file is a recorded original", () => {
 	const here = path.dirname(fileURLToPath(import.meta.url));
 	const { originals } = JSON.parse(
 		readFileSync(path.join(here, "originals.json"), "utf8"),
 	) as { originals: Array<{ copy?: string; sha256: string }> };
 	const copied = originals.filter((o) => o.copy);
-	assert.equal(copied.length, 1);
+	assert.deepEqual(
+		copied.map((o) => o.copy).sort(),
+		readdirSync(path.join(here, "data-connect"))
+			.map((name) => `data-connect/${name}`)
+			.sort(),
+	);
 	for (const o of copied)
 		assert.equal(
 			sha(readFileSync(path.join(here, o.copy ?? ""), "utf8")),
