@@ -142,7 +142,7 @@ export async function collectGitHubBrowser(
 			data = { id: snapshotId(stream), [stream]: rows.map(({ id: _id, ...row }) => row) };
 		else if (stream === "events") data = {
 			id: snapshotId(stream), events: rows, fetchedAt,
-			windowDescription: "GitHub public events API retention window (up to 300 events from the past 90 days).",
+			windowDescription: "GitHub public events API retention window (up to 300 events from the past 30 days).",
 		};
 		else if (stream === "history") data = {
 			id: snapshotId(stream), issues: rows.filter((row) => row.type === "issue"),

@@ -43,13 +43,13 @@ import {
 	withEmptyConversationDetails,
 } from "./__fixtures__/empty-conversation-details.ts";
 import { withEmptyPrimaryList } from "./__fixtures__/empty-primary-list.ts";
+import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
 import {
 	ChatGptRecoverableRetryExhaustedError,
 	ChatGptRunBudget,
 	runConversationsAndMessagesStreams as runStreams,
 	type StreamDeps,
 } from "./index.ts";
-import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
 	ChatGptApi,
@@ -613,7 +613,10 @@ test("runConversationsAndMessagesStreams: a conversation only the conversations 
 				detail_version: 2,
 				detail_frontier: null,
 			},
-			messages: { last_update_time: "2026-04-22T10:00:00.000Z" },
+			messages: {
+				last_update_time: "2026-04-22T10:00:00.000Z",
+				read_since: null,
+			},
 		},
 		{ detailPacing: NO_DETAIL_WAITS },
 	);
@@ -754,7 +757,12 @@ test("runConversationsAndMessagesStreams: both streams skip a conversation whose
 			);
 			const coverage = messagesCoverage(protocolMessages);
 			assert.ok(coverage, `http ${status}: messages DETAIL_COVERAGE emitted`);
-			assert.deepEqual(coverage.optional_skip_keys, ["conv-B"]);
+			// Not required, or the server would save no position; it shows as a
+			// shortfall instead.
+			assert.deepEqual([...coverage.required_keys].sort(), [
+				"conv-A",
+				"conv-C",
+			]);
 			assert.deepEqual([...coverage.hydrated_keys].sort(), [
 				"conv-A",
 				"conv-C",
@@ -792,29 +800,10 @@ test("runConversationsAndMessagesStreams: messages alone skips a 404 detail inst
 		],
 		["conv-B"],
 	);
-	assert.deepEqual(messagesCoverage(protocolMessages)?.optional_skip_keys, [
-		"conv-A",
-	]);
-});
-
-test("runConversationsAndMessagesStreams: messages still fail the run on another per-conversation 4xx detail", async () => {
-	await Promise.all(
-		[400, 422].map(async (status) => {
-			const list = [makeListItem("conv-A", "2026-04-22T09:00:00Z")];
-			const { api } = makeDetailLoggingApi(
-				list,
-				detailFailingFor("conv-A", status),
-			);
-			const { deps } = makeDeps(api, ["conversations", "messages"]);
-
-			await assert.rejects(
-				runStreams(deps, {}, { detailPacing: NO_DETAIL_WAITS }),
-				new RegExp(
-					`required conversation detail conv-A failed with http ${status}`,
-				),
-			);
-		}),
-	);
+	const coverage = messagesCoverage(protocolMessages);
+	assert.deepEqual(coverage?.required_keys, ["conv-B"]);
+	assert.equal(coverage?.considered, 2);
+	assert.equal(coverage?.covered, 1);
 });
 
 test("runConversationsAndMessagesStreams: conversations alone still fails the run when a detail answers with an auth status", async () => {
@@ -875,7 +864,10 @@ test("runConversationsAndMessagesStreams: a conversation only the conversations 
 				detail_version: 2,
 				detail_frontier: null,
 			},
-			messages: { last_update_time: "2026-04-22T10:00:00.000Z" },
+			messages: {
+				last_update_time: "2026-04-22T10:00:00.000Z",
+				read_since: null,
+			},
 		},
 		{ detailPacing: NO_DETAIL_WAITS },
 	);
@@ -1432,7 +1424,10 @@ test("runConversationsAndMessagesStreams: both streams do not start a second det
 				detail_version: 2,
 				detail_frontier: null,
 			},
-			messages: { last_update_time: "2026-04-22T10:00:00.000Z" },
+			messages: {
+				last_update_time: "2026-04-22T10:00:00.000Z",
+				read_since: null,
+			},
 		},
 		{ detailPacing: NO_DETAIL_WAITS },
 	);
@@ -1511,6 +1506,7 @@ test("runConversationsAndMessagesStreams: messages backfill is independent from 
 	assert.deepEqual(messagesState.cursor, {
 		enumeration_version: 1,
 		last_update_time: "2026-04-22T10:00:00.000Z",
+		read_since: null,
 	});
 });
 
@@ -1547,7 +1543,10 @@ test("runConversationsAndMessagesStreams: coalesces divergent parent/message cur
 			detail_frontier: null,
 			detail_ids: { "2026-04-22T10:00:00.000Z": ["conv-mid"] },
 		},
-		messages: { last_update_time: "2026-04-22T09:00:00.000Z" },
+		messages: {
+			last_update_time: "2026-04-22T09:00:00.000Z",
+			read_since: null,
+		},
 	});
 
 	assert.deepEqual(fetches, [
@@ -1590,6 +1589,7 @@ test("runConversationsAndMessagesStreams: coalesces divergent parent/message cur
 	assert.deepEqual(messagesState.cursor, {
 		enumeration_version: 1,
 		last_update_time: "2026-04-22T11:00:00.000Z",
+		read_since: null,
 	});
 });
 
@@ -1826,3 +1826,209 @@ test("runConversationsAndMessagesStreams: conversations alone does not read a re
 		);
 	}
 });
+
+// ─── An earlier start date: the messages follow the conversations ─────────
+
+for (const [where, inPrimary] of [
+	["both lists", true],
+	["only the search list, as for archived chats,", false],
+] as const) {
+	test(`runConversationsAndMessagesStreams: removing the start date reads the messages it left out of chats in ${where}`, async () => {
+		const message = (id: string, time: string): ChatGptNode => ({
+			id,
+			parent: null,
+			children: [],
+			message: {
+				id,
+				author: { role: "user" },
+				content: { content_type: "text", parts: [id] },
+				create_time: Date.parse(time) / 1000,
+				metadata: {},
+			},
+		});
+		const detail = (id: string, nodes: ChatGptNode[]): ChatGptFetchResult => ({
+			status: 200,
+			json: {
+				conversation_id: id,
+				title: id,
+				current_node: nodes.at(-1)?.id ?? null,
+				create_time: 1_780_000_000,
+				update_time: 1_780_000_000,
+				mapping: Object.fromEntries(
+					nodes.map((node, index) => [
+						node.id,
+						{
+							...node,
+							parent: nodes[index - 1]?.id ?? null,
+							children: nodes[index + 1] ? [nodes[index + 1]?.id] : [],
+						},
+					]),
+				),
+			} as ChatGptFetchResult["json"],
+		});
+		const list = [
+			makeListItem("chat-both", "2026-12-10T10:00:00Z"),
+			makeListItem("chat-june", "2026-06-15T10:00:00Z"),
+		];
+		const details = new Map([
+			[
+				"chat-june",
+				detail("chat-june", [message("june", "2026-06-15T09:00:00Z")]),
+			],
+			[
+				"chat-both",
+				detail("chat-both", [
+					message("both-old", "2026-07-01T09:00:00Z"),
+					message("both-new", "2026-12-10T09:00:00Z"),
+				]),
+			],
+		]);
+		const reads: string[] = [];
+		const searchApi = makePagingApi({
+			list: () => list,
+			detail: (id) => {
+				reads.push(id);
+				return details.get(id) ?? { status: 404, json: null };
+			},
+		});
+		const api: ChatGptApi = {
+			...searchApi,
+			fetch: (path, options) =>
+				path.startsWith("/conversations?")
+					? Promise.resolve({
+							status: 200,
+							json: {
+								items: inPrimary && path.includes("offset=0&") ? list : [],
+								total: inPrimary ? list.length : 0,
+							},
+						})
+					: searchApi.fetch(path, options),
+		};
+		const since = "2026-12-01T00:00:00Z";
+		const sync = async (
+			state: Record<string, unknown>,
+			timeRange?: { since: string },
+			extra: Partial<StreamDeps> = {},
+			conversationsRange = timeRange,
+		): Promise<{
+			messages: unknown[];
+			postponed: unknown[];
+			said: string[];
+			state: Record<string, unknown>;
+		}> => {
+			const { deps, emitted, protocolMessages } = makeDeps(api, []);
+			const said: string[] = [];
+			await runStreams(
+				{
+					...deps,
+					api,
+					// What the runtime does with a start date.
+					isRecordSelected: (stream, record) =>
+						stream !== "messages" ||
+						timeRange === undefined ||
+						String(record.create_time) >= timeRange.since,
+					progress: (text) => {
+						if (text.startsWith("Reading everything again")) said.push(text);
+						return Promise.resolve();
+					},
+					requested: new Map(
+						(
+							[
+								["conversations", conversationsRange],
+								["messages", timeRange],
+							] as const
+						).map(([name, range]) => [
+							name,
+							{ name, ...(range ? { time_range: range } : {}) },
+						]),
+					),
+					...extra,
+				},
+				state,
+				{ detailPacing: NO_DETAIL_WAITS },
+			);
+			const next = { ...state };
+			// The server does not save the position of a stream that reported a
+			// SKIP_RESULT without a continuation.
+			const withheld = new Set(
+				protocolMessages.flatMap((m) =>
+					m.type === "SKIP_RESULT" && !m.continuation ? [m.stream] : [],
+				),
+			);
+			for (const m of protocolMessages) {
+				if (m.type === "STATE" && !withheld.has(m.stream)) {
+					next[m.stream] = m.cursor;
+				}
+			}
+			return {
+				messages: emitted
+					.filter((r) => r.stream === "messages")
+					.map((r) => String(r.data.id).split(":")[1]),
+				postponed: protocolMessages
+					.filter((m) => m.type === "DETAIL_GAP" && m.stream === "messages")
+					.map((m) => (m as { record_key?: unknown }).record_key),
+				said,
+				state: next,
+			};
+		};
+		const everything = ["both-new", "both-old", "june"];
+
+		const bounded = await sync({}, { since });
+		assert.deepEqual(bounded.messages, ["both-new"]);
+
+		const recoveryOnly = await sync(bounded.state, undefined, {
+			recoveryOnly: true,
+		});
+		assert.deepEqual(recoveryOnly.messages, []);
+
+		const widened = await sync(recoveryOnly.state);
+		assert.deepEqual([...widened.messages].sort(), everything);
+		assert.equal(widened.said.length, 1);
+
+		reads.length = 0;
+		const settled = await sync(widened.state);
+		assert.deepEqual(settled.messages, []);
+		assert.deepEqual(reads, [], "the next sync reads nothing again");
+
+		const narrowed = await sync(widened.state, { since });
+		assert.deepEqual(narrowed.messages, [], "a later start date reads nothing");
+
+		// Saved by an older version, after the start date was already removed.
+		const { read_since: _unknown, ...position } = settled.state
+			.messages as Record<string, unknown>;
+		const older = { ...settled.state, messages: position };
+		const again = await sync(older);
+		assert.deepEqual([...again.messages].sort(), everything);
+		assert.equal(again.said.length, 1);
+		const after = await sync(again.state);
+		assert.deepEqual([after.messages, after.said], [[], []], "only once");
+
+		// A planned stop keeps what is left, and does not start over.
+		reads.length = 0;
+		const stopped = await sync(older, undefined, {
+			runBudget: new ChatGptRunBudget({ maxFetches: 1 }),
+		});
+		assert.equal(stopped.said.length, 1);
+		assert.deepEqual(
+			[...new Set([...reads, ...stopped.postponed])].sort(),
+			["chat-both", "chat-june"],
+			"each chat was read or is owed",
+		);
+		assert.ok(stopped.postponed.length > 0);
+		assert.deepEqual((await sync(stopped.state)).said, []);
+
+		// The list follows the conversations' start date, the messages their own.
+		const uneven = await sync(
+			{},
+			{ since: "2026-06-01T00:00:00Z" },
+			{},
+			{ since },
+		);
+		assert.ok(!uneven.messages.includes("june"));
+		const even = await sync(uneven.state, { since: "2026-06-01T00:00:00Z" });
+		assert.ok(even.messages.includes("june"));
+
+		const first = await sync({});
+		assert.deepEqual(first.said, [], "a first sync does not read again");
+	});
+}

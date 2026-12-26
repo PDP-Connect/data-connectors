@@ -57,15 +57,17 @@ test("a conversation read that times out at the bridge once is retried and the r
 	assert.deepEqual(h.skips(), []);
 });
 
-test("a conversation read that never answers ends the streams retryable and keeps what was read", async () => {
+test("a conversation read that never answers does not end the streams, and the next run tries it again", async () => {
 	const h = harness(three(), { streams: CHAT });
 	stallDetail(h, uuid(2), Number.POSITIVE_INFINITY);
 	await collectAnthropicLive(h.ctx);
-	assert.deepEqual(h.ids("conversations"), [uuid(1)]);
-	assert.deepEqual(h.failures, [
-		{ stream: "conversations", retryable: true },
-		{ stream: "messages", retryable: true },
-	]);
+	assert.deepEqual(h.ids("conversations"), [uuid(1), uuid(2), uuid(3)]);
+	assert.deepEqual(h.failures, []);
+
+	const next = harness(three(), { streams: CHAT, state: h.nextState() });
+	await collectAnthropicLive(next.ctx);
+	assert.deepEqual(next.detailReads(), [uuid(2)]);
+	assert.deepEqual(next.ids("messages"), [uuid(2001), uuid(2002)]);
 });
 
 test("a conversation detail leaves the page with text blocks only, so a huge tool result does not cross the bridge", async () => {

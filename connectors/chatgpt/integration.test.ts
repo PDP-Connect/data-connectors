@@ -6337,6 +6337,7 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
 			messages: {
 				enumeration_version: 1,
 				last_update_time: "2026-06-15T00:00:00.000Z",
+				read_since: null,
 			},
 		} as CollectContext["state"],
 		{ detailPacing: { random: () => 0, sleep: () => undefined } },
@@ -6385,6 +6386,7 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
 				{
 					enumeration_version: 1,
 					last_update_time: "2026-06-15T00:00:00.000Z",
+					read_since: null,
 				},
 			],
 			[
@@ -7320,7 +7322,7 @@ test("runConversationsAndMessagesStreams: a genuine empty /conversations page re
 	);
 });
 
-test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mid-backlog does NOT advance the cursor past the un-listed older tail (data-loss regression)", async () => {
+test("runConversationsAndMessagesStreams: hitting the list limit mid-backlog does NOT advance the cursor past the un-listed older tail (data-loss regression)", async () => {
 	// The review's Finding 1 worst case: 168 full (30-item) pages, all newer
 	// than priorCursor, so the safety cap fires while there is genuinely more,
 	// OLDER backlog still to list. Before this fix, `listConversationsSinceCursor`
@@ -7358,6 +7360,7 @@ test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mi
 		emitRecord: harness.emitRecord,
 		progress: (): Promise<void> => Promise.resolve(),
 		requested: new Map(["conversations"].map((name) => [name, { name }])),
+		conversationListLimit: 5_000,
 	};
 	const priorCursor = "2000-01-01T00:00:00.000Z"; // old enough that every generated item is "newer"
 
@@ -7405,7 +7408,11 @@ test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mi
 			m.type === "SKIP_RESULT",
 	);
 	assert.ok(skip);
-	assert.equal(skip.reason, "pagination_cap_truncated");
+	assert.equal(skip.reason, "conversation_list_deferred");
+	assert.ok(
+		skip.continuation,
+		"without a continuation the server would not save this position",
+	);
 	assert.deepEqual(skip.recovery_hint, {
 		action: "retry_by_runtime",
 		retryable: true,
@@ -7465,6 +7472,7 @@ test("conversation search slices resume past 5000 while a truncated head still l
 				sleep: () => Promise.resolve(),
 				progress: () => Promise.resolve(),
 				requested: new Map([["conversations", { name: "conversations" }]]),
+				conversationListLimit: 5_000,
 			},
 			{
 				conversations: {
@@ -7490,7 +7498,7 @@ test("conversation search slices resume past 5000 while a truncated head still l
 		assert.ok(
 			harness.protocolMessages.some(
 				(m) =>
-					m.type === "SKIP_RESULT" && m.reason === "pagination_cap_truncated",
+					m.type === "SKIP_RESULT" && m.reason === "conversation_list_deferred",
 			),
 			"head still truncates",
 		);
@@ -9093,8 +9101,7 @@ test("runConversationsAndMessagesStreams: a pending gap whose conversation answe
 		false,
 	);
 	const coverage = messagesCoverageOf(harness);
-	assert.deepEqual(coverage?.required_keys, ["convo-gone"]);
-	assert.deepEqual(coverage?.optional_skip_keys, ["convo-gone"]);
+	assert.deepEqual(coverage?.required_keys, []);
 	assert.deepEqual(coverage?.hydrated_keys, []);
 	assert.equal(coverage?.considered, 1);
 	assert.equal(coverage?.covered, 0);
@@ -9113,8 +9120,7 @@ test("runConversationsAndMessagesStreams: a recovery-only run whose pending gap 
 		false,
 	);
 	const coverage = messagesCoverageOf(harness);
-	assert.deepEqual(coverage?.required_keys, ["convo-gone"]);
-	assert.deepEqual(coverage?.optional_skip_keys, ["convo-gone"]);
+	assert.deepEqual(coverage?.required_keys, []);
 	assert.deepEqual(coverage?.hydrated_keys, []);
 	const messagesState = harness.protocolMessages.findLast(
 		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
@@ -10093,9 +10099,9 @@ test("runMessagesAndConversationsWithDetail: batch hydration ETA counts conversa
 	);
 });
 
-test("runConversationsAndMessagesStreams: terminal detail http failure remains fail-closed", async () => {
+test("runConversationsAndMessagesStreams: a detail refused for the whole account fails the run", async () => {
 	const harness = makeRecordingEmit(validateRecord);
-	const listItem = makeConvo({ id: "convo-terminal-400" });
+	const listItem = makeConvo({ id: "convo-refused" });
 	const api: ChatGptApi = {
 		auth: (): Promise<never> =>
 			Promise.reject(new Error("fakeApi.auth() unused in this test")),
@@ -10110,9 +10116,8 @@ test("runConversationsAndMessagesStreams: terminal detail http failure remains f
 					},
 				});
 			}
-			// A 400 is a per-conversation failure that does not prove the
-			// conversation is gone (404/410 do, and are skipped).
-			return Promise.resolve({ status: 400, json: null });
+			// 403 speaks for the account, not for this conversation.
+			return Promise.resolve({ status: 403, json: null });
 		},
 	};
 	const deps: StreamDeps = {
@@ -10127,20 +10132,20 @@ test("runConversationsAndMessagesStreams: terminal detail http failure remains f
 
 	await assert.rejects(
 		runConversationsAndMessagesStreams(deps, {}),
-		/required conversation detail convo-terminal-400 failed with http 400/,
+		/required conversation detail convo-refused failed with http 403/,
 	);
 
 	assert.equal(
 		harness.protocolMessages.some((m) => m.type === "DETAIL_GAP"),
 		false,
-		"terminal detail failures must not be converted to recoverable gaps",
+		"an account failure is not a gap of one conversation",
 	);
 	assert.equal(
 		harness.protocolMessages.some(
 			(m) => m.type === "STATE" && m.stream === "conversations",
 		),
 		false,
-		"terminal detail failures must not advance conversations STATE",
+		"an account failure must not advance conversations STATE",
 	);
 });
 
@@ -13253,6 +13258,46 @@ test("runAccountPlanStream: a thrown 403 or exhausted retry ends only this strea
 	await assert.rejects(runAccountPlanStream(unauthorized.deps), /got 401/);
 	assert.equal(skipOf(unauthorized), undefined);
 });
+
+for (const [stream, run] of [
+	["custom_gpts", runCustomGptsStream],
+	["custom_instructions", runCustomInstructionsStream],
+	["shared_conversations", runSharedConversationsStream],
+] as const) {
+	test(`${stream}: a thrown 403 or exhausted retry ends only this stream; a 401 still ends the run`, async () => {
+		// The live client throws these; it never returns them as an answer.
+		const runWith = async (error: Error): Promise<RecordingHarness> => {
+			const harness = makeHarness({ requested: [stream] });
+			harness.deps.api.fetch = () => Promise.reject(error);
+			await run(harness.deps);
+			return harness;
+		};
+		const outcome = (harness: RecordingHarness): unknown[] =>
+			harness.messages
+				.filter((m) => m.type !== "PROGRESS")
+				.map((m) => (m.type === "SKIP_RESULT" ? [m.stream, m.reason] : m));
+
+		const forbidden = await runWith(
+			new Error("apiFetch got 403 on GET /synthetic (auth - not retryable)"),
+		);
+		assert.deepEqual(outcome(forbidden), [[stream, "not_available"]]);
+
+		const exhausted = await runWith(
+			new ChatGptRecoverableRetryExhaustedError(
+				"apiFetch got 503 on GET /synthetic after retry budget exhausted",
+				{ class: "rate_limited", httpStatus: 503 },
+			),
+		);
+		assert.deepEqual(outcome(exhausted), [[stream, "http_error"]]);
+
+		await assert.rejects(
+			runWith(
+				new Error("apiFetch got 401 on GET /synthetic (auth - not retryable)"),
+			),
+			/got 401/,
+		);
+	});
+}
 
 test("runAccountPlanStream: 403 → SKIP_RESULT('not_available'), no record, no STATE", async () => {
 	const { deps, emitted, messages } = makeAccountPlanHarness({

@@ -1,44 +1,45 @@
 #!/usr/bin/env node
+
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import { isMainModule } from "@pdpp/connector-protocol";
 /** Browser-first YouTube Collection Profile. The owner signs in in PDPP's browser. */
 import type { Request, Response } from "playwright";
-import { isMainModule } from "@pdpp/connector-protocol";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
-	buildFullScanCoverageMessage,
 	type BrowserCollectContext,
+	buildFullScanCoverageMessage,
 	type EnsureSessionArgs,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type BrowserVideo,
 	CHANNEL_TITLE_SELECTOR,
+	type HistoryVideoPage,
+	openSwitchAccount,
 	readChannelAbout,
 	readChannelPage,
-	openSwitchAccount,
 	readGoogleAccountEmail,
 	readOwnAccount,
 	readPlaylistHeader,
 	readPlaylistLinks,
 	readSubscriptions,
 	readVideos,
-	type HistoryVideoPage,
 } from "./browser-dom.ts";
 import {
 	enumerationEnded,
-	listEndGap,
-	type ListEndGap,
-	readHistoryResponseEvidence,
-	type ListEnd,
-	type ListKind,
-	type ListEndRequest,
 	type HistoryResponseEvidence,
+	type ListEnd,
+	type ListEndGap,
+	type ListEndRequest,
+	type ListKind,
+	listEndGap,
+	readHistoryResponseEvidence,
 	readListEnd,
-	requirePlaylistListId,
 	readPageReadiness,
+	requirePlaylistListId,
 } from "./page-evidence.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -47,14 +48,11 @@ export { readPageReadiness } from "./page-evidence.ts";
 const HOME = "https://www.youtube.com/";
 const HISTORY_READ_BATCH_SIZE = 50;
 const HISTORY_MAX_SCROLL_ROUNDS = 400;
-const HISTORY_DEDUP_WINDOW = 500;
 const HISTORY_TIME_BUDGET_MS = 180_000;
 const HISTORY_SCROLL_WAIT_MS = 1_000;
 const PAGE_HYDRATION_WAIT_MS = 2_000;
-const SCROLLS = {
-	subscriptions: 3,
-	playlists: 5,
-} as const;
+/** YouTube shows at most this many videos of one playlist. */
+const PLAYLIST_VIDEO_LIMIT = 5_000;
 const LIST_CONTINUATION_SELECTORS: Record<ListKind, string> = {
 	history: "ytd-item-section-renderer ytd-continuation-item-renderer",
 	playlist:
@@ -64,6 +62,9 @@ const LIST_CONTINUATION_SELECTORS: Record<ListKind, string> = {
 	subscriptions:
 		"ytd-expanded-shelf-contents-renderer ytd-continuation-item-renderer",
 };
+
+/** Marks a record the desktop runtime deletes; see `isTombstone` below. */
+const REMOVED = "removed_from_youtube";
 
 type CoverageFact = {
 	stream: string;
@@ -92,6 +93,16 @@ export async function youtubeRecordId(value: string): Promise<string> {
 		.slice(0, 24);
 }
 
+/**
+ * The same page in English. Dates and counts are read from page text, and
+ * YouTube otherwise writes them in the account's language.
+ */
+export function inEnglish(address: string): string {
+	const url = new URL(address);
+	url.searchParams.set("hl", "en");
+	return url.href;
+}
+
 export function videoIdentity(video: BrowserVideo): string {
 	if (video.video_id) return video.video_id;
 	const url = new URL(video.video_url);
@@ -112,6 +123,10 @@ export function historyIdentity(
 		.trim()
 		.replace(/\s+/g, " ")
 		.toLowerCase();
+	// A label with a day number names one day whenever it is read. Any other
+	// label ("Heute") means a day only together with the day it was read.
+	if (sectionLabel && /\p{Nd}/u.test(sectionLabel))
+		return `${videoIdentity(video)}|unresolved:${sectionLabel}`;
 	const collectionDate = localDate(dateReference);
 	return `${videoIdentity(video)}|unresolved:${collectionDate}:${sectionLabel ?? "unknown-section"}`;
 }
@@ -123,8 +138,6 @@ function recordValue(value: unknown): Record<string, unknown> | null {
 }
 
 class HistoryResponseTracker {
-	private static readonly MAX_TRACKED_TOKENS = HISTORY_MAX_SCROLL_ROUNDS + 8;
-	private static readonly MAX_PRESEED_RESPONSES = 32;
 	private readonly page: BrowserCollectContext["page"];
 	private readonly tokens = new Set<string>();
 	private readonly requestedTokens = new Set<string>();
@@ -154,12 +167,7 @@ class HistoryResponseTracker {
 		if (!response.url().includes("/youtubei/v1/browse")) return;
 		const version = ++this.evidenceVersion;
 		if (!this.seeded) {
-			if (
-				this.preSeedResponses.length <
-				HistoryResponseTracker.MAX_PRESEED_RESPONSES
-			)
-				this.preSeedResponses.push({ response, version });
-			else this.preSeedOverflow = true;
+			this.preSeedResponses.push({ response, version });
 			return;
 		}
 		this.enqueue(response, version);
@@ -268,11 +276,7 @@ class HistoryResponseTracker {
 		const repeatedRequest =
 			requestedContinuation !== null &&
 			this.requestedTokens.has(requestedContinuation);
-		if (
-			requestedContinuation &&
-			this.requestedTokens.size < HistoryResponseTracker.MAX_TRACKED_TOKENS
-		)
-			this.requestedTokens.add(requestedContinuation);
+		if (requestedContinuation) this.requestedTokens.add(requestedContinuation);
 		if (response.status() < 200 || response.status() >= 300) {
 			this.non2xxResponseCount += 1;
 			this.latestResponse = {
@@ -311,11 +315,7 @@ class HistoryResponseTracker {
 			continuationItemCount: this.continuationItemCount,
 			repeatedContinuation: evidence.repeatedContinuation || repeatedRequest,
 		};
-		if (
-			evidence.nextContinuation &&
-			this.tokens.size < HistoryResponseTracker.MAX_TRACKED_TOKENS
-		)
-			this.tokens.add(evidence.nextContinuation);
+		if (evidence.nextContinuation) this.tokens.add(evidence.nextContinuation);
 	}
 }
 
@@ -364,9 +364,10 @@ export function resolveWatchedDate(
 			new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta),
 		);
 	}
+	// "Dec 12, 2025", also written day first: "12 Dec 2025".
 	const match =
-		/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,\s*(\d{4}))?$/.exec(
-			text,
+		/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:(?:,\s*|\s+)(\d{4}))?$/.exec(
+			text.replace(/^(\d{1,2})\s+([a-z]+)/, "$2 $1"),
 		);
 	if (!match) return null;
 	const month = [
@@ -463,6 +464,7 @@ export async function ensureYoutubeSession(
 	if (!ready) throw new Error("youtube_session_dead");
 }
 
+/** Scrolls until the list stops growing, or for at most `rounds` steps. */
 async function scroll(
 	page: BrowserCollectContext["page"],
 	rounds: number,
@@ -543,6 +545,52 @@ async function readSwitchAccountEmail(
 		const email = (await handle.jsonValue()) as unknown;
 		await handle.dispose();
 		return typeof email === "string" ? email : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Opens the account menu on the home page and reads whose account it is. */
+async function readAccountMenu(
+	page: BrowserCollectContext["page"],
+): Promise<
+	ReturnType<typeof readOwnAccount> | "home_not_ready" | "header_unreadable"
+> {
+	await page.goto(inEnglish(HOME), { waitUntil: "domcontentloaded" });
+	const avatar =
+		"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn";
+	if ((await waitForContent(page, avatar)) !== "content")
+		return "home_not_ready";
+	await page.locator(avatar).first().click();
+	const header = "ytd-active-account-header-renderer";
+	if ((await waitForContent(page, header)) !== "content")
+		return "header_unreadable";
+	return page.evaluate(
+		readOwnAccount as () => ReturnType<typeof readOwnAccount>,
+	);
+}
+
+/**
+ * The id of the channel that is signed in, or null when YouTube does not show
+ * it. One Google account can hold several channels, each with its own lists,
+ * so the channel is what tells two sets of lists apart. The menu links to the
+ * channel by its handle, which the person can change, so the id is read from
+ * the channel's page.
+ */
+async function readOwnChannelId(
+	page: BrowserCollectContext["page"],
+): Promise<string | null> {
+	try {
+		const account = await readAccountMenu(page);
+		if (typeof account === "string" || !account.channel_url) return null;
+		await page.goto(inEnglish(account.channel_url), {
+			waitUntil: "domcontentloaded",
+		});
+		if ((await waitForChannelIdentity(page)) !== "content") return null;
+		const channel = await page.evaluate(
+			readChannelPage as () => ReturnType<typeof readChannelPage>,
+		);
+		return channel.channel_id;
 	} catch {
 		return null;
 	}
@@ -647,6 +695,7 @@ interface StreamReporter {
 	 * `STATE` follows.
 	 */
 	fail(stream: string, message?: string): Promise<void>;
+	hasFailed(stream: string): boolean;
 }
 
 const END_NOT_OBSERVED_MESSAGE =
@@ -655,6 +704,7 @@ const END_NOT_OBSERVED_MESSAGE =
 function createStreamReporter(ctx: BrowserContext): StreamReporter {
 	const failed = new Set<string>();
 	return {
+		hasFailed: (stream) => failed.has(stream),
 		async fail(stream, message = END_NOT_OBSERVED_MESSAGE) {
 			if (failed.has(stream)) return;
 			if (!ctx.reportStreamFailure)
@@ -667,19 +717,69 @@ function createStreamReporter(ctx: BrowserContext): StreamReporter {
 	};
 }
 
+/**
+ * Finishes a list that was read to its proven end: deletes the records of
+ * entries the person removed since the last such read, and saves the ids for
+ * the next one. YouTube hides videos that became unavailable and says so in a
+ * page alert; the person did not remove those, so with `mayHideEntries` the
+ * missing entries stay stored and stay known.
+ *
+ * The ids are saved with the channel they were read from. Another channel has
+ * other lists, so its ids say nothing about what this person removed. When
+ * the channel cannot be read, the saved position stays as it is.
+ */
+async function finishList(
+	ctx: ListContext,
+	stream: string,
+	ids: ReadonlySet<string>,
+	mayHideEntries: boolean,
+	emptyProof: Record<string, unknown> = {},
+): Promise<void> {
+	const cursor = { ...emptyProof };
+	const saved = recordValue(ctx.state?.[stream]);
+	const savedIds = Array.isArray(saved?.record_ids) ? saved.record_ids : [];
+	if (ctx.canDeleteRecords !== false && ids.size + savedIds.length > 0) {
+		const channelId = await ctx.ownChannelId();
+		if (channelId === null) {
+			if (savedIds.length > 0) {
+				cursor.channel_id = saved?.channel_id;
+				cursor.record_ids = savedIds;
+			}
+		} else {
+			const missing =
+				saved?.channel_id === channelId
+					? savedIds.filter(
+							(id): id is string => typeof id === "string" && !ids.has(id),
+						)
+					: [];
+			if (!mayHideEntries)
+				for (const id of missing)
+					await ctx.emitRecord(stream, { id, [REMOVED]: true });
+			const known = mayHideEntries ? [...ids, ...missing] : [...ids];
+			if (known.length > 0) {
+				cursor.channel_id = channelId;
+				cursor.record_ids = known.sort();
+			}
+		}
+	}
+	if (Object.keys(cursor).length > 0)
+		await ctx.emit({ type: "STATE", stream, cursor });
+}
+
 async function emitVerifiedEmptyState(
-	ctx: BrowserContext,
+	ctx: ListContext,
 	stream: string,
 	capturedAt: string,
+	mayHideEntries = false,
 ): Promise<void> {
-	await ctx.emit({
-		type: "STATE",
-		stream,
-		cursor: {
-			verified_empty_at: capturedAt,
-			evidence: "youtube_page_data_empty",
-		},
+	await finishList(ctx, stream, new Set(), mayHideEntries, {
+		verified_empty_at: capturedAt,
+		evidence: "youtube_page_data_empty",
 	});
+	// A host may replace all it stored with a stream reported whole. That is
+	// wrong while YouTube hides entries, and on a host that has no deletions:
+	// what it stored can be another channel's.
+	if (mayHideEntries || ctx.canDeleteRecords === false) return;
 	if (stream === "playlist_items" || stream === "likes")
 		await ctx.emit(buildFullScanCoverageMessage(stream, 0));
 }
@@ -747,7 +847,7 @@ async function readSubscriptionsList(
 		state === "content"
 			? await scroll(
 					page,
-					SCROLLS.subscriptions,
+					Number.POSITIVE_INFINITY,
 					selector,
 					LIST_CONTINUATION_SELECTORS.subscriptions,
 					800,
@@ -785,7 +885,7 @@ async function readPlaylistIndex(
 		state === "content"
 			? await scroll(
 					page,
-					SCROLLS.playlists,
+					Number.POSITIVE_INFINITY,
 					selector,
 					LIST_CONTINUATION_SELECTORS["playlist-index"],
 					1_000,
@@ -852,6 +952,14 @@ interface VideoReadResult extends ListRead<BrowserVideo> {
 	};
 	readonly blocked?: boolean;
 	/** The read can save a fully accounted prefix without claiming an end. */
+}
+
+/** The list can hold videos that YouTube did not show on the page. */
+function mayHideVideos(result: VideoReadResult): boolean {
+	return (
+		result.evidence.page?.hasAlert === true ||
+		result.items.length >= PLAYLIST_VIDEO_LIMIT
+	);
 }
 
 type HistoryTraversalDiagnostics = NonNullable<
@@ -1025,7 +1133,7 @@ async function readHistoryVideoList(
 ): Promise<VideoReadResult> {
 	const startedAt = performance.now();
 	const responseTracker = new HistoryResponseTracker(page);
-	await page.goto(url, {
+	await page.goto(inEnglish(url), {
 		waitUntil: "domcontentloaded",
 		timeout: HISTORY_TIME_BUDGET_MS,
 	});
@@ -1093,16 +1201,17 @@ async function readHistoryVideoList(
 	let parseGap = false;
 	let headAnchorIds: string[] = [];
 	let evidence: ExhaustionEvidence = { kind: "unproven", page: null };
-	// Connector memory holds at most 500 recent identities, 408 requestable
-	// and 408 requested tokens (each <= 4 KiB), 32 pre-seed response handles,
-	// and one 50-row parse batch. Each response scan visits at most 10,000
-	// nodes; traversal is capped at 180 seconds and 400 scroll rounds.
+	// Identities and continuation tokens are held for the whole run so a
+	// long history is neither re-emitted nor loses end evidence; one
+	// 50-row parse batch is read at a time. The 180-second and
+	// 400-new-scroll-round budgets yield resumably (see below).
+	// No eviction: an identity repeated after any number of distinct rows
+	// must not be re-emitted, and distinct watch dates stay distinct.
 	const rememberIdentity = (key: string): void => {
 		rowsSeen.add(key);
-		if (rowsSeen.size > HISTORY_DEDUP_WINDOW)
-			rowsSeen.delete(rowsSeen.values().next().value!);
 	};
 
+	// Navigation, replay and tail reads share one clock.
 	while (true) {
 		const elapsed = performance.now() - startedAt;
 		remainingMs = HISTORY_TIME_BUDGET_MS - elapsed;
@@ -1161,12 +1270,23 @@ async function readHistoryVideoList(
 				stopReason = "empty-unproven";
 				break;
 			}
-			if (!parseGap && resumeAnchor && !resumeAnchorFound) {
+			// The saved boundary can be below the rows loaded so far: keep
+			// scrolling to it. It is missing only once the list ends or stops
+			// growing without it.
+			const anchorUnreachable =
+				!parseGap &&
+				resumeAnchor &&
+				!resumeAnchorFound &&
+				(unchangedRounds >= 2 ||
+					exhaustionEvidence(currentEnd, parsedCount, false).kind !==
+						"unproven");
+			if (anchorUnreachable) {
 				// The saved boundary was deleted or moved out of this traversal.
 				// Restart from the head and reconcile every visible row; never treat
 				// a missing anchor as permission to skip an unknown prefix.
 				resumeAnchor = null;
 				resumeAnchorFound = true;
+				unchangedRounds = 0;
 				phase = "backfill";
 				offset = 0;
 				parsedCount = 0;
@@ -1190,14 +1310,26 @@ async function readHistoryVideoList(
 				stopReason = "source-end";
 				break;
 			}
-			if (scrollRounds >= HISTORY_MAX_SCROLL_ROUNDS) {
+			// Scrolls that only fast-forward over the already-copied prefix
+			// (before the resume anchor) do not consume the budget; otherwise
+			// a history needing >400 loads could never reach unread rows.
+			if (resumeAnchorFound && scrollRounds >= HISTORY_MAX_SCROLL_ROUNDS) {
 				stopReason = "scroll-budget";
 				break;
 			}
+			remainingMs = HISTORY_TIME_BUDGET_MS - (performance.now() - startedAt);
+			if (remainingMs <= 0) {
+				stopReason = "time-budget";
+				break;
+			}
 			lastScrollGeometry = await scrollHistoryOnce(page, remainingMs);
+			if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) {
+				stopReason = "time-budget";
+				break;
+			}
 			const scrollPosition =
 				lastScrollGeometry.containerTop ?? lastScrollGeometry.windowScrollY;
-			scrollRounds += 1;
+			if (resumeAnchorFound) scrollRounds += 1;
 			await responseTracker.flush();
 			const afterScrollRaw: unknown = await page.evaluate(
 				readHistoryPageInBrowser,
@@ -1244,6 +1376,8 @@ async function readHistoryVideoList(
 				}
 				unchangedRounds += 1;
 				if (unchangedRounds >= 2) {
+					// Without the anchor, the top of the loop restarts from the head.
+					if (resumeAnchor && !resumeAnchorFound && !parseGap) continue;
 					stopReason = "stalled";
 					break;
 				}
@@ -1260,6 +1394,7 @@ async function readHistoryVideoList(
 			break;
 		}
 		for (const video of rows) {
+			if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) break;
 			if (!video) {
 				parseGap = true;
 				stopReason = "parse-gap";
@@ -1310,6 +1445,12 @@ async function readHistoryVideoList(
 	}
 	let stableEnd = false;
 	for (let refresh = 0; refresh < 3; refresh += 1) {
+		if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) {
+			sourceEnded = false;
+			verifiedEmpty = false;
+			if (!parseGap) stopReason = "time-budget";
+			break;
+		}
 		await responseTracker.flush();
 		if (!responseTracker.allArrivalsProcessed) continue;
 		const snapshot = {
@@ -1347,7 +1488,7 @@ async function readHistoryVideoList(
 			stopReason = "final-proof-invalidated";
 		}
 	}
-	if (!stableEnd || !responseTracker.trackingComplete) {
+	if ((!stableEnd && stopReason !== "time-budget") || !responseTracker.trackingComplete) {
 		sourceEnded = false;
 		verifiedEmpty = false;
 		evidence = { kind: "unproven", page: currentEnd };
@@ -1375,7 +1516,9 @@ async function readHistoryVideoList(
 		dedupedCount,
 		lastAccounted,
 		checkpointAnchor:
-			stableEnd && responseTracker.trackingComplete && lastAccounted
+			lastAccounted &&
+			((stableEnd && responseTracker.trackingComplete) ||
+				partialCheckpointAllowed)
 				? identityForVideo(lastAccounted)
 				: null,
 		phase,
@@ -1407,7 +1550,7 @@ async function readVideoList(
 ): Promise<VideoReadResult> {
 	// End and empty evidence count only from the playlist this read opened.
 	const expectedListId = requirePlaylistListId(url);
-	await page.goto(url, { waitUntil: "domcontentloaded" });
+	await page.goto(inEnglish(url), { waitUntil: "domcontentloaded" });
 	await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
 	const state = await waitForContent(
 		page,
@@ -1439,16 +1582,19 @@ async function readVideoList(
 	}
 	const seen = new Set<string>();
 	const out: BrowserVideo[] = [];
+	// Rows, not videos: a playlist can hold one video more than once, and the
+	// page's own counts are rows.
+	let rowsRead = 0;
 	let continuationRemoved = false;
 	let noChangeRounds = 0;
 	const selector =
 		"yt-lockup-view-model, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer";
 	// No fixed scroll budget: the read runs until two reads in a row add no
-	// video. Each read that continues adds at least one new video, so a
+	// row. Each read that continues adds at least one new row, so a
 	// finite playlist ends the loop and a long one is read to its end. Only
 	// YouTube's own end evidence below makes the read complete.
 	for (;;) {
-		const previousCount = out.length;
+		const previousCount = rowsRead;
 		const batch = await page.evaluate(readPlaylistVideosInBrowser, mode);
 		for (const video of batch) {
 			const key = videoIdentity(video);
@@ -1457,8 +1603,9 @@ async function readVideoList(
 				out.push(video);
 			}
 		}
-		progress.rows = out.length;
-		noChangeRounds = out.length === previousCount ? noChangeRounds + 1 : 0;
+		rowsRead = Math.max(rowsRead, batch.length);
+		progress.rows = rowsRead;
+		noChangeRounds = rowsRead === previousCount ? noChangeRounds + 1 : 0;
 		if (noChangeRounds >= 2) break;
 		continuationRemoved =
 			(await scroll(
@@ -1482,14 +1629,14 @@ async function readVideoList(
 			? "youtube-liked-videos-after-scroll"
 			: "youtube-playlist-items-after-scroll",
 	);
-	const evidence = exhaustionEvidence(pageEnd, out.length, continuationRemoved);
+	const evidence = exhaustionEvidence(pageEnd, rowsRead, continuationRemoved);
 	return {
 		items: out,
 		exhausted: evidence.kind !== "unproven",
 		evidence,
 		verifiedEmpty: false,
 		partialCheckpointAllowed: false,
-		endGap: listEndGap(pageEnd, out.length, continuationRemoved),
+		endGap: listEndGap(pageEnd, rowsRead, continuationRemoved),
 	};
 }
 
@@ -1659,6 +1806,13 @@ type BrowserContext = Pick<
 > & {
 	state?: BrowserCollectContext["state"];
 	capture?: BrowserCollectContext["capture"];
+	/** False on a host that can only add records (the phone). */
+	canDeleteRecords?: boolean;
+};
+
+/** What finishing a list needs, with the signed-in channel read once a run. */
+type ListContext = BrowserContext & {
+	ownChannelId: () => Promise<string | null>;
 };
 
 async function emitCoverageProgress(
@@ -1714,113 +1868,98 @@ export async function collectYoutubeBrowser(
 		if (fact) fact.emitted_count += 1;
 		await ctx.emitRecord(stream, record);
 	};
+	let channelId: string | null | undefined;
+	const lists: ListContext = {
+		...ctx,
+		ownChannelId: async () => {
+			if (channelId !== undefined) return channelId;
+			channelId = await readOwnChannelId(page);
+			if (channelId === null)
+				await ctx.progress(
+					"YouTube did not show which channel is signed in, so entries you removed there stay saved here.",
+				);
+			return channelId;
+		},
+	};
 	if (requested.has("profile")) {
 		let record: Record<string, unknown> | undefined;
 		let output: (() => Promise<void>) | undefined;
 		try {
-			await page.goto(HOME, { waitUntil: "domcontentloaded" });
-			const homeState = await waitForContent(
-				page,
-				"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
-			);
-			if (homeState !== "content") {
+			const account = await readAccountMenu(page);
+			if (account === "home_not_ready") {
 				output = () =>
 					skipUnreadable(ctx, "profile", "youtube_profile_home_not_ready");
-			} else {
-				await page
-					.locator(
-						"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
-					)
-					.first()
-					.click();
-				const headerState = await waitForContent(
-					page,
-					"ytd-active-account-header-renderer",
-				);
-				if (headerState !== "content") {
-					output = () =>
-						skipUnreadable(
-							ctx,
-							"profile",
-							"youtube_profile_account_header_unreadable",
-						);
-				} else {
-					const account = await page.evaluate(
-						readOwnAccount as () => ReturnType<typeof readOwnAccount>,
+			} else if (account === "header_unreadable") {
+				output = () =>
+					skipUnreadable(
+						ctx,
+						"profile",
+						"youtube_profile_account_header_unreadable",
 					);
-					// The avatar menu itself does not show the email on current YouTube;
-					// the Switch account view does, in the signed-in account's header.
-					const own = {
-						...account,
-						email: account.email ?? (await readSwitchAccountEmail(page)),
-					};
-					if (!own.channel_url) {
-						if (own.email) {
-							record = {
-								id: own.email,
-								channel_id: null,
-								channel_url: null,
-								title: null,
-								handle: null,
-								...(own.email ? { email: own.email } : {}),
-								joined_at: null,
-								avatar_url: null,
-								description: null,
-								country: null,
-								subscriber_count: null,
-								view_count: null,
-								video_count: null,
-							};
-						} else {
-							output = () =>
-								ctx.emit({
-									type: "SKIP_RESULT",
-									stream: "profile",
-									reason: "youtube_profile_channel_link_unavailable",
-									recovery_hint: {
-										action: "retry_by_runtime",
-										retryable: true,
-									},
-									message:
-										"The signed-in account header did not expose an own-channel link.",
-								});
-						}
+			} else {
+				// The avatar menu itself does not show the email on current YouTube;
+				// the Switch account view does, in the signed-in account's header.
+				const own = {
+					...account,
+					email: account.email ?? (await readSwitchAccountEmail(page)),
+				};
+				if (!own.channel_url) {
+					if (own.email) {
+						record = {
+							id: own.email,
+							channel_id: null,
+							channel_url: null,
+							title: null,
+							handle: null,
+							...(own.email ? { email: own.email } : {}),
+							joined_at: null,
+							avatar_url: null,
+							description: null,
+							country: null,
+							subscriber_count: null,
+							view_count: null,
+							video_count: null,
+						};
 					} else {
-						await page.goto(own.channel_url, { waitUntil: "domcontentloaded" });
-						const channelState = await waitForChannelIdentity(page);
-						if (channelState !== "content") {
-							output = () =>
-								skipUnreadable(
-									ctx,
-									"profile",
-									"youtube_profile_channel_page_unreadable",
-								);
-						} else {
-							const channel = await page.evaluate(
-								readChannelPage as () => ReturnType<typeof readChannelPage>,
+						output = () =>
+							ctx.emit({
+								type: "SKIP_RESULT",
+								stream: "profile",
+								reason: "youtube_profile_channel_link_unavailable",
+								recovery_hint: {
+									action: "retry_by_runtime",
+									retryable: true,
+								},
+								message:
+									"The signed-in account header did not expose an own-channel link.",
+							});
+					}
+				} else {
+					await page.goto(inEnglish(own.channel_url), {
+						waitUntil: "domcontentloaded",
+					});
+					const channelState = await waitForChannelIdentity(page);
+					if (channelState !== "content") {
+						output = () =>
+							skipUnreadable(
+								ctx,
+								"profile",
+								"youtube_profile_channel_page_unreadable",
 							);
-							let about: ReturnType<typeof readChannelAbout> | null = null;
-							let aboutUnreadable = false;
-							try {
-								await page.goto(`${own.channel_url.replace(/\/$/, "")}/about`, {
-									waitUntil: "domcontentloaded",
-								});
-								const aboutState = await waitForChannelAbout(page);
-								if (aboutState === "unreadable") {
-									output = () =>
-										skipUnreadable(
-											ctx,
-											"profile",
-											"youtube_profile_about_page_unreadable",
-										);
-									aboutUnreadable = true;
-								} else if (aboutState === "content")
-									about = await page.evaluate(
-										readChannelAbout as () => ReturnType<
-											typeof readChannelAbout
-										>,
-									);
-							} catch {
+					} else {
+						const channel = await page.evaluate(
+							readChannelPage as () => ReturnType<typeof readChannelPage>,
+						);
+						channelId = channel.channel_id ?? undefined;
+						let about: ReturnType<typeof readChannelAbout> | null = null;
+						let aboutUnreadable = false;
+						try {
+							await page.goto(
+								inEnglish(`${own.channel_url.replace(/\/$/, "")}/about`),
+								{ waitUntil: "domcontentloaded" },
+							);
+							const aboutState = await waitForChannelAbout(page);
+							if (aboutState === "unreadable") {
 								output = () =>
 									skipUnreadable(
 										ctx,
@@ -1828,24 +1967,37 @@ export async function collectYoutubeBrowser(
 										"youtube_profile_about_page_unreadable",
 									);
 								aboutUnreadable = true;
-							}
-							if (!aboutUnreadable) {
-								record = {
-									id: channel.channel_id ?? own.channel_url,
-									channel_id: channel.channel_id,
-									channel_url: own.channel_url,
-									title: channel.title,
-									handle: channel.handle,
-									...(own.email ? { email: own.email } : {}),
-									joined_at: about?.joined_at ?? null,
-									avatar_url: channel.avatar_url,
-									description: about?.description ?? null,
-									country: about?.country ?? null,
-									subscriber_count: parseCount(about?.subscriber_count_text),
-									view_count: parseCount(about?.view_count_text),
-									video_count: parseCount(about?.video_count_text),
-								};
-							}
+							} else if (aboutState === "content")
+								about = await page.evaluate(
+									readChannelAbout as () => ReturnType<
+										typeof readChannelAbout
+									>,
+								);
+						} catch {
+							output = () =>
+								skipUnreadable(
+									ctx,
+									"profile",
+									"youtube_profile_about_page_unreadable",
+								);
+							aboutUnreadable = true;
+						}
+						if (!aboutUnreadable) {
+							record = {
+								id: channel.channel_id ?? own.channel_url,
+								channel_id: channel.channel_id,
+								channel_url: own.channel_url,
+								title: channel.title,
+								handle: channel.handle,
+								...(own.email ? { email: own.email } : {}),
+								joined_at: about?.joined_at ?? null,
+								avatar_url: channel.avatar_url,
+								description: about?.description ?? null,
+								country: about?.country ?? null,
+								subscriber_count: parseCount(about?.subscriber_count_text),
+								view_count: parseCount(about?.view_count_text),
+								video_count: parseCount(about?.video_count_text),
+							};
 						}
 					}
 				}
@@ -1865,7 +2017,7 @@ export async function collectYoutubeBrowser(
 	}
 	if (requested.has("subscriptions")) {
 		try {
-			await page.goto(`${HOME}feed/channels`, {
+			await page.goto(inEnglish(`${HOME}feed/channels`), {
 				waitUntil: "domcontentloaded",
 			});
 			await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
@@ -1890,7 +2042,12 @@ export async function collectYoutubeBrowser(
 					);
 				} else if (state === "empty") {
 					if (result.evidence.kind === "page-data-empty")
-						await emitVerifiedEmptyState(ctx, "subscriptions", capturedAt);
+						await emitVerifiedEmptyState(
+							lists,
+							"subscriptions",
+							capturedAt,
+							result.evidence.page?.hasAlert,
+						);
 					else await streams.fail("subscriptions");
 				} else if (!result.exhausted) {
 					await streams.fail("subscriptions");
@@ -1911,6 +2068,13 @@ export async function collectYoutubeBrowser(
 						is_verified: channel.is_verified,
 						notifications: channel.notifications,
 					});
+				if (subscriptions.length > 0 && !streams.hasFailed("subscriptions"))
+					await finishList(
+						lists,
+						"subscriptions",
+						new Set(subscriptions.map((channel) => channel.channel_url)),
+						result.evidence.page?.hasAlert === true,
+					);
 			}
 		} catch {
 			await streams.fail("subscriptions");
@@ -1920,9 +2084,12 @@ export async function collectYoutubeBrowser(
 	let playlistIndexReadable = true;
 	let playlistIndexVerifiedEmpty = false;
 	let playlistItemsEmptyProven = false;
+	let playlistIndexMayHideEntries = false;
+	let playlistItemsMayBeHidden = false;
+	const playlistItemIds = new Set<string>();
 	if (requested.has("playlists") || requested.has("playlist_items")) {
 		try {
-			await page.goto(`${HOME}feed/playlists`, {
+			await page.goto(inEnglish(`${HOME}feed/playlists`), {
 				waitUntil: "domcontentloaded",
 			});
 			await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
@@ -1944,6 +2111,8 @@ export async function collectYoutubeBrowser(
 				);
 				playlistLinks = result.items;
 				playlistItemsEmptyProven = result.exhausted;
+				playlistIndexMayHideEntries = result.evidence.page?.hasAlert === true;
+				playlistItemsMayBeHidden = playlistIndexMayHideEntries;
 				for (const stream of ["playlists", "playlist_items"]) {
 					if (!requested.has(stream)) continue;
 					if (
@@ -1979,7 +2148,9 @@ export async function collectYoutubeBrowser(
 		for (const playlist of playlistLinks) {
 			if (requested.has("playlists")) {
 				try {
-					await page.goto(playlist.url, { waitUntil: "domcontentloaded" });
+					await page.goto(inEnglish(playlist.url), {
+						waitUntil: "domcontentloaded",
+					});
 					if (
 						(await waitForContent(
 							page,
@@ -2028,11 +2199,14 @@ export async function collectYoutubeBrowser(
 						result.exhausted &&
 						result.items.length === 0;
 					if (result) {
+						playlistItemsMayBeHidden ||= mayHideVideos(result);
 						for (const video of result.items) {
+							const id = await youtubeRecordId(
+								`playlist_item|${playlist.id}|${videoIdentity(video)}`,
+							);
+							playlistItemIds.add(id);
 							await emit("playlist_items", {
-								id: await youtubeRecordId(
-									`playlist_item|${playlist.id}|${videoIdentity(video)}`,
-								),
+								id,
 								playlist_id: playlist.id,
 								...videoFields(video),
 							});
@@ -2051,7 +2225,31 @@ export async function collectYoutubeBrowser(
 	if (playlistIndexVerifiedEmpty) {
 		for (const stream of ["playlists", "playlist_items"])
 			if (requested.has(stream))
-				await emitVerifiedEmptyState(ctx, stream, capturedAt);
+				await emitVerifiedEmptyState(
+					lists,
+					stream,
+					capturedAt,
+					playlistIndexMayHideEntries,
+				);
+	} else {
+		if (
+			requested.has("playlists") &&
+			playlistLinks.length > 0 &&
+			!streams.hasFailed("playlists")
+		)
+			await finishList(
+				lists,
+				"playlists",
+				new Set(playlistLinks.map((playlist) => playlist.id)),
+				playlistIndexMayHideEntries,
+			);
+		if (playlistItemIds.size > 0 && !streams.hasFailed("playlist_items"))
+			await finishList(
+				lists,
+				"playlist_items",
+				playlistItemIds,
+				playlistItemsMayBeHidden,
+			);
 	}
 	if (
 		!playlistIndexVerifiedEmpty &&
@@ -2059,7 +2257,12 @@ export async function collectYoutubeBrowser(
 		playlistItemsEmptyProven &&
 		requested.has("playlist_items")
 	)
-		await emitVerifiedEmptyState(ctx, "playlist_items", capturedAt);
+		await emitVerifiedEmptyState(
+			lists,
+			"playlist_items",
+			capturedAt,
+			playlistItemsMayBeHidden,
+		);
 	for (const [stream, list] of [
 		["likes", "LL"],
 		["watch_later", "WL"],
@@ -2072,13 +2275,21 @@ export async function collectYoutubeBrowser(
 			stream,
 		);
 		if (!result) continue;
-		for (const video of result.items)
-			await emit(stream, {
-				id: await youtubeRecordId(`${stream}|${videoIdentity(video)}`),
-				...videoFields(video),
-			});
+		const ids = new Set<string>();
+		for (const video of result.items) {
+			const id = await youtubeRecordId(`${stream}|${videoIdentity(video)}`);
+			ids.add(id);
+			await emit(stream, { id, ...videoFields(video) });
+		}
 		if (result.verifiedEmpty)
-			await emitVerifiedEmptyState(ctx, stream, capturedAt);
+			await emitVerifiedEmptyState(
+				lists,
+				stream,
+				capturedAt,
+				mayHideVideos(result),
+			);
+		else if (result.exhausted)
+			await finishList(lists, stream, ids, mayHideVideos(result));
 	}
 	if (requested.get("watch_history")?.time_range) {
 		await ctx.emit({
@@ -2152,7 +2363,7 @@ export async function collectYoutubeBrowser(
 					reportHistoryTraversal(result.historyDiagnostics);
 			}
 			if (result.verifiedEmpty) {
-				await emitVerifiedEmptyState(ctx, "watch_history", capturedAt);
+				await emitVerifiedEmptyState(lists, "watch_history", capturedAt);
 			} else if (
 				!result.blocked &&
 				// A walk that stopped early replaces a complete cursor with a
@@ -2200,6 +2411,8 @@ export const youtubeConnectorConfig = {
 	probeSession: async ({ page }) => probeYoutubeSession(page),
 	probeSessionIsAuthoritative: true,
 	collect: collectYoutubeBrowser,
+	isTombstone: (_stream: string, data: Record<string, unknown>) =>
+		data[REMOVED] === true,
 } satisfies Parameters<typeof runConnector>[0];
 
 if (isMainModule(import.meta.url)) {

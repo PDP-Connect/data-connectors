@@ -515,7 +515,7 @@ function registeredRedditReasons(): Array<{
 
 test("the unreachable page-limit reason is not registered in the manifest or either generated copy", () => {
 	for (const { source, reasons } of registeredRedditReasons()) {
-		assert.deepEqual(reasons, [], `${source}: no Reddit reason registrations`);
+		assert.deepEqual(reasons, ["outside_requested_dates"], source);
 	}
 });
 

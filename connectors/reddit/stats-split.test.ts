@@ -830,6 +830,39 @@ test("time-range filtering selects output without changing opaque old state", as
 	assert.deepEqual(ids(r2, "submitted").sort(), ["t3_s1", "t3_s2", "t3_s3"]);
 });
 
+for (const list of ["saved", "upvoted", "downvoted", "hidden"]) {
+	test(`${list}: items left out because their post is older than the start date are counted`, async () => {
+		const fake = new FakeReddit().set(list, [
+			post("t3_old1", T0 - 1000),
+			post("t3_new1", T0 + 1000),
+			post("t3_old2", T0 - 2000),
+		]);
+		const since = new Date(T0 * 1000).toISOString();
+		const outputs = list === "saved" ? [list] : [list, `${list}_stats`];
+		const dated = await run(fake, {
+			requested: outputs.map((name) => ({ name, time_range: { since } })),
+		});
+		const reports = dated.messages.flatMap((m) =>
+			m.type === "SKIP_RESULT" ? [m] : [],
+		);
+		assert.deepEqual(
+			reports.map((m) => [m.stream, m.reason, m.diagnostics]),
+			outputs.map((name) => [name, "outside_requested_dates", { count: 2 }]),
+		);
+		assert.match(reports[0]?.message ?? "", /^2 of the 3 items /);
+		for (const name of outputs) {
+			assert.deepEqual(ids(dated, name), ["t3_new1"]);
+		}
+
+		// Nothing is left out, so nothing is reported.
+		const all = await run(fake, { requested: outputs });
+		assert.equal(
+			all.messages.some((m) => m.type === "SKIP_RESULT"),
+			false,
+		);
+	});
+}
+
 test("a malformed listed item remains a runtime skip on later full-inventory runs", async () => {
 	const fake = new FakeReddit().set("submitted", [
 		post("t3_s2", T0 + 200),
@@ -1026,6 +1059,8 @@ test("no record on any stream carries a collection clock", async () => {
 
 interface ManifestStream {
 	[k: string]: unknown;
+	description: string;
+	display: { detail: string };
 	name: string;
 	schema: { properties: Record<string, { x_pdpp_role?: string }> };
 	query?: { range_filters?: Record<string, unknown> };
@@ -1072,6 +1107,21 @@ test("manifest: content streams keep their names and keys; stats streams are mut
 		assert.equal(JSON.stringify(s).includes("append_only"), false);
 	}
 	assert.equal(mstream("saved").semantics, "mutable_state");
+});
+
+test("manifest: every Reddit listing tells the reader that Reddit lists only about 1,000 items", () => {
+	for (const name of [
+		"submitted",
+		"comments",
+		"saved",
+		"upvoted",
+		"downvoted",
+		"hidden",
+	]) {
+		const { description, display } = mstream(name);
+		assert.match(description, /1,000/u, name);
+		assert.match(display.detail, /1,000/u, name);
+	}
 });
 
 test("manifest: score / num_comments query affordances moved to the stats streams", () => {

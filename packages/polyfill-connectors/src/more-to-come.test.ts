@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { validateRuntimeContinuationFact } from "@pdpp/connector-protocol/connector-runtime-protocol";
-import { type MoreToCome, moreToCome } from "./more-to-come.ts";
+import { type MoreToCome, moreToCome, placeMoved } from "./more-to-come.ts";
 
 const PART: MoreToCome = {
 	stream: "messages",
@@ -52,4 +52,12 @@ test("the types refuse a part that is not more to come", () => {
 	moreToCome({ ...PART, positionSaved: false });
 	// @ts-expect-error there is no place for items that were not read
 	moreToCome({ ...PART, considered: 41 });
+});
+
+test("a place moved only when it says something else than the place the run started from", () => {
+	assert.equal(placeMoved({ a: 1, b: ["x"] }, { b: ["x"], a: 1 }), false);
+	assert.equal(placeMoved({ a: 1, b: undefined }, { a: 1 }), false);
+	assert.equal(placeMoved({ ids: ["1", "2"] }, { ids: ["2", "1"] }), true);
+	assert.equal(placeMoved({ cursor: "c1" }, { cursor: "c2" }), true);
+	assert.equal(placeMoved(undefined, { cursor: "c1" }), true);
 });

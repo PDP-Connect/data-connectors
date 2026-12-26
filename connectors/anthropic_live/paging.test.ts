@@ -134,13 +134,17 @@ async function syncUntilSettled(
 		sync.state = h.nextState();
 		const deferred = h
 			.skips()
-			.some((s) => s.reason === "anthropic_live_backlog_deferred");
+			.some(
+				(s) =>
+					s.reason === "anthropic_live_backlog_deferred" ||
+					s.reason === "anthropic_live_list_deferred",
+			);
 		if (h.failures.length === 0 && !deferred && !mutated) return sync;
 	}
 	assert.fail("the connector did not settle");
 }
 
-/** STATE stays a fixed-size frontier: no per-conversation ledger. */
+/** STATE stays a small frontier: it names only conversations that failed. */
 function assertSmallCursor(cursor: Record<string, unknown>): void {
 	const text = JSON.stringify(cursor);
 	assert.ok(text.length < 1000, text);
@@ -156,6 +160,8 @@ function assertSmallCursor(cursor: Record<string, unknown>): void {
 				"scope",
 				"read_through",
 				"emitted_through",
+				"list_resume",
+				"unread",
 			].includes(k),
 		),
 	);
@@ -601,4 +607,34 @@ test("an organizations outage during the session check is a retryable failure, n
 	);
 	assert.equal(assists, 0);
 	assert.deepEqual(visits, []);
+});
+
+test("no answer from Claude does not ask the owner to sign in, another site does", async () => {
+	for (const [origin, wanted] of [
+		["https://claude.ai", /anthropic_live_organizations_failed: http 0/],
+		["https://sso.example.com", /sign-in was asked/],
+	] as const) {
+		const page = {
+			url: () => origin,
+			goto: async () => null,
+			evaluate: async (fn: { toString(): string }) => {
+				if (fn.toString().includes("fetch(")) return { status: 0, json: null };
+				return origin;
+			},
+			on: () => undefined,
+			off: () => undefined,
+			isClosed: () => false,
+		};
+		await assert.rejects(
+			ensureAnthropicLiveSession({
+				assist: () => {
+					throw new Error("sign-in was asked");
+				},
+				completeAssistance: async () => undefined,
+				page: page as never,
+				sendInteraction: async () => ({}) as never,
+			} as never),
+			wanted,
+		);
+	}
 });

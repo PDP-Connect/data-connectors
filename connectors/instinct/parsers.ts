@@ -81,13 +81,19 @@ function nullableFlag(value: boolean | null | undefined): boolean | null {
 	return value ?? null;
 }
 
+/**
+ * Instinct reports battery as a percentage; some clients send a fraction. The
+ * answer has no unit, so exactly 1 (1% or 100%) is unknown, like any value
+ * outside the scale. An iPhone gives -1 when it does not know the level.
+ */
 function roundedPercent(value: number | null | undefined): number | null {
-	if (typeof value !== "number" || !Number.isFinite(value)) {
+	if (typeof value !== "number" || !(value >= 0 && value <= 100)) {
 		return null;
 	}
-	// Instinct reports battery as a percentage; some clients send 0-1 floats.
-	const percent = value > 0 && value <= 1 ? value * 100 : value;
-	return Math.round(percent);
+	if (value === 1) {
+		return null;
+	}
+	return Math.round(value < 1 ? value * 100 : value);
 }
 
 export function profileRecord(response: ProfileResponse): RecordData | null {

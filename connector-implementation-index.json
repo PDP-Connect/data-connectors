@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.47",
+				"version": "0.2.48",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -1189,7 +1189,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.9",
+				"version": "0.4.10",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -1227,6 +1227,7 @@
 				},
 				"reason_display_messages": {
 					"anthropic_live_backlog_deferred": "This run read as many changed Claude conversations as one run allows. The rest are read on later runs from the saved checkpoint.",
+					"anthropic_live_list_deferred": "Your Claude conversation list is longer than one run reads. The rest are read on later runs from the saved checkpoint.",
 					"no_chat_organization": "No Claude organization with chat access could be found for this account.",
 					"http_error": "We hit a network problem talking to Claude",
 					"parse_error": "Claude sent back a response we couldn't read",
@@ -5068,7 +5069,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.41",
+				"version": "0.3.44",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6666,6 +6667,7 @@
 				"reason_display_messages": {
 					"branch_tip_missing": "A conversation points at a message we couldn't find, so part of it is missing",
 					"branch_truncated": "A conversation is missing earlier messages from its current thread",
+					"conversation_list_deferred": "This sync did not get through your whole ChatGPT conversation list, and the next one goes on with it",
 					"conversation_list_unstable": "ChatGPT's conversation list changed between checks, so try again",
 					"empty_detail": "We opened this conversation but found no messages to import",
 					"http_error": "We hit a network problem talking to the service",
@@ -6694,7 +6696,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.50",
+				"version": "0.3.51",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7795,7 +7797,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.37",
+				"version": "0.3.38",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -8672,7 +8674,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.17",
+				"version": "0.1.18",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -10694,7 +10696,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -11319,7 +11321,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.14",
+				"version": "0.7.18",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -12431,13 +12433,15 @@
 					}
 				],
 				"reason_display_messages": {
-					"github_event_missing_fields": "We skipped some activity events that were missing required details",
+					"github_achievements_not_read": "GitHub's profile page could not be read, so your achievement badges are the last known ones",
+					"github_history_deferred": "Some GitHub history remains to be read on a later sync.",
 					"github_pagination_cap_exceeded": "GitHub returned more pages than this run could safely scan, so collection stopped before claiming complete coverage",
 					"github_pagination_repeated_next": "GitHub repeated a pagination link, so collection stopped before claiming complete coverage",
 					"github_pinned_item_missing_identity": "We skipped a pinned repository whose identity was unavailable",
+					"github_pinned_languages_incomplete": "Some languages on your pinned GitHub repositories could not be read",
+					"not_available": "GitHub did not let this token read this kind of data",
 					"pr_detail_fetch_failed": "We saved these pull requests but couldn't load every detail",
 					"pr_search_cap_truncated": "There were more results than the service will return, so the oldest couldn't be collected",
-					"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable",
 					"stream_collection_failed": "We couldn’t read all of this GitHub data. Other available data was saved, and we’ll retry this part."
 				}
 			}
@@ -12457,7 +12461,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.39",
+				"version": "0.3.40",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -12865,7 +12869,7 @@
 					{
 						"name": "contributions",
 						"required": true,
-						"description": "One legacy aggregate of contribution days and available summaries. Missing or blocked year views retain readable days without completion; completion requires all four views.",
+						"description": "One legacy aggregate of contribution days and available summaries. The snapshot is saved only when all four year views could be read; otherwise nothing is saved in that run and the last snapshot stays.",
 						"display": {
 							"label": "Your GitHub contributions",
 							"detail": "Your contribution days and yearly summaries, as shown on your profile page."
@@ -12967,7 +12971,7 @@
 						"description": "One legacy aggregate snapshot of authored issues and pull requests. Each type completes after exactly min(stable total_count, 1000) valid distinct items; totals above 1000 describe a bounded search window. Otherwise the snapshot and checkpoint are withheld.",
 						"display": {
 							"label": "Your GitHub issues and pull requests",
-							"detail": "A snapshot of the issues and pull requests you have written. GitHub search shows at most 1000 of each type."
+							"detail": "A snapshot of the issues and pull requests you have written in public repositories. GitHub search shows at most 1000 of each type."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -13860,7 +13864,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -14392,7 +14396,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.32",
+				"version": "0.1.35",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -14443,7 +14447,7 @@
 						],
 						"import_dir_env_var": "GOOGLE_MAPS_TIMELINE_DIR",
 						"help_url": "https://support.google.com/maps/answer/6258979?co=GENIE.Platform%3DAndroid&hl=en",
-						"help_text": "Google Maps Timeline points and segments are not exposed by Google's documented Data Portability API. This source imports an owner-provided Timeline export file; no Google account sign-in is used.",
+						"help_text": "Google Maps Timeline points and segments are not exposed by Google's documented Data Portability API. This source imports an owner-provided Timeline export file; no Google account sign-in is used. Visits, trips and paths are imported; raw sensor readings and the frequent-places profile that some exports also hold are not.",
 						"large_file_fallback": "This connector accepts uploads up to the deployment limit shown above. There is currently no alternate upload path for larger files — ask your operator to raise the deployment limit if your export exceeds it.",
 						"validation": {
 							"kind": "google_maps_timeline",
@@ -14616,6 +14620,9 @@
 								"activity_type": {
 									"type": ["string", "null"]
 								},
+								"distance_meters": {
+									"type": ["number", "null"]
+								},
 								"probability": {
 									"type": ["number", "null"]
 								},
@@ -14649,7 +14656,6 @@
 					}
 				],
 				"reason_display_messages": {
-					"element_unaccounted": "Some Timeline entries had no usable time or ID, so we couldn't save them",
 					"invalid_json": "We couldn't read one of your Google Maps Timeline export files",
 					"record_too_large": "This Google Maps Timeline record is too large; re-export your Timeline and try again",
 					"timeline_points_not_found": "We couldn't find any location points to import",
@@ -14673,7 +14679,7 @@
 				},
 				"connector_key": "google-maps-data-portability",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps-data-portability",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Google Maps Data Portability",
 				"brand": {
 					"icon": "icon.svg",
@@ -17111,7 +17117,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.23",
+				"version": "0.1.24",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -18025,7 +18031,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.34",
+				"version": "0.2.36",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18302,7 +18308,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.58",
+				"version": "0.3.59",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -18932,7 +18938,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.61",
+				"version": "0.4.62",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -18970,6 +18976,7 @@
 					}
 				},
 				"reason_display_messages": {
+					"inventory_resume_deferred": "Instagram did not finish this list in one sync, so the rest will be read next time.",
 					"stream_collection_failed": "Instagram did not show that this list was read in full, so it will be read again next time."
 				},
 				"streams": [
@@ -20498,7 +20505,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.34",
+				"version": "0.1.36",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -20557,10 +20564,10 @@
 				"streams": [
 					{
 						"name": "pages",
-						"description": "Notion pages and database items accessible to the integration.",
+						"description": "Notion pages and database items accessible to the integration, including each page's block text.",
 						"display": {
 							"label": "Your Notion pages",
-							"detail": "Page title, parent, archived flag, created/edited timestamps, URL. Block content (rich text) is fetched per-page separately."
+							"detail": "Page titles and text, parent, archived flag, created/edited timestamps and URL."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -20602,6 +20609,10 @@
 								},
 								"last_edited_by_id": {
 									"type": ["string", "null"]
+								},
+								"body_text": {
+									"type": ["string", "null"],
+									"description": "Plain text of the page's blocks in reading order; empty for a page with no text; null for an archived page, whose blocks are not read."
 								}
 							},
 							"required": ["id"]
@@ -20616,8 +20627,8 @@
 						"incremental": true,
 						"query": {
 							"search": {
-								"lexical_fields": ["title"],
-								"semantic_fields": ["title"]
+								"lexical_fields": ["title", "body_text"],
+								"semantic_fields": ["title", "body_text"]
 							},
 							"range_filters": {
 								"created_time": ["gte", "gt", "lte", "lt"]
@@ -20627,6 +20638,7 @@
 								"group_by_time": ["created_time"]
 							}
 						},
+						"required": true,
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "scheduled_window"
 					},
@@ -20717,7 +20729,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -21055,7 +21067,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.70",
+				"version": "0.1.71",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -21392,7 +21404,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.23",
+				"version": "0.1.24",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -21625,6 +21637,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"collection_deferred": "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
 					"covered_in_full": "All Perplexity threads in the selected time range have already been collected.",
 					"collection_interrupted": "Perplexity stopped answering partway through, so some threads are missing. The next run continues from where this one stopped.",
 					"nothing_in_range": "There are no Perplexity threads in the selected time range.",
@@ -21793,7 +21806,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.19",
+				"version": "0.1.20",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -22916,7 +22929,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.25",
+				"version": "0.4.26",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -23000,10 +23013,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Posts submitted by the user.",
+						"description": "Posts submitted by the user. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 						"display": {
 							"label": "Your Reddit posts",
-							"detail": "Subreddit, title, permalink, selftext, created time. Score and comment count are in your Reddit post stats."
+							"detail": "Subreddit, title, permalink, selftext, created time. Score and comment count are in your Reddit post stats. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23133,10 +23146,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Comments by the user.",
+						"description": "Comments by the user. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them.",
 						"display": {
 							"label": "Your Reddit comments",
-							"detail": "Subreddit, comment body, parent post ID, created time. Score is in your Reddit comment stats."
+							"detail": "Subreddit, comment body, parent post ID, created time. Score is in your Reddit comment stats. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23253,10 +23266,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Items the user has saved.",
+						"description": "Items the user has saved. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them. A date range applies to the date of the post or comment itself, because Reddit does not say when the user saved it.",
 						"display": {
 							"label": "Your saved Reddit items",
-							"detail": "Posts and comments you've saved; mix of link posts and comments."
+							"detail": "Posts and comments you've saved; mix of link posts and comments. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23328,10 +23341,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Posts and comments the user has upvoted.",
+						"description": "Posts and comments the user has upvoted. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them. A date range applies to the date of the post or comment itself, because Reddit does not say when the user voted on it.",
 						"display": {
 							"label": "Your upvoted Reddit items",
-							"detail": "Posts and comments you've upvoted; owner-only preference signal."
+							"detail": "Posts and comments you've upvoted; owner-only preference signal. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23400,7 +23413,7 @@
 					},
 					{
 						"name": "upvoted_stats",
-						"description": "Current source-reported metrics for the items in upvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field.",
+						"description": "Current source-reported metrics for the items in upvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field. A date range applies to the date of the post or comment itself, because Reddit does not say when the user voted on it.",
 						"display": {
 							"label": "Your upvoted Reddit item stats",
 							"detail": "Score and comment count for each item."
@@ -23452,10 +23465,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Posts and comments the user has downvoted.",
+						"description": "Posts and comments the user has downvoted. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them. A date range applies to the date of the post or comment itself, because Reddit does not say when the user voted on it.",
 						"display": {
 							"label": "Your downvoted Reddit items",
-							"detail": "Posts and comments you've downvoted; owner-only preference signal."
+							"detail": "Posts and comments you've downvoted; owner-only preference signal. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23524,7 +23537,7 @@
 					},
 					{
 						"name": "downvoted_stats",
-						"description": "Current source-reported metrics for the items in downvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field.",
+						"description": "Current source-reported metrics for the items in downvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field. A date range applies to the date of the post or comment itself, because Reddit does not say when the user voted on it.",
 						"display": {
 							"label": "Your downvoted Reddit item stats",
 							"detail": "Score and comment count for each item."
@@ -23576,10 +23589,10 @@
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
-						"description": "Posts and comments the user has hidden.",
+						"description": "Posts and comments the user has hidden. Reddit lists at most about the newest 1,000; it does not list older ones, so the connector cannot read them. A date range applies to the date of the post or comment itself, because Reddit does not say when the user hid it.",
 						"display": {
 							"label": "Your hidden Reddit items",
-							"detail": "Posts and comments you've hidden; owner-only preference signal."
+							"detail": "Posts and comments you've hidden; owner-only preference signal. Reddit lists only about your newest 1,000."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -23648,7 +23661,7 @@
 					},
 					{
 						"name": "hidden_stats",
-						"description": "Current source-reported metrics for the items in hidden, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field.",
+						"description": "Current source-reported metrics for the items in hidden, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field. A date range applies to the date of the post or comment itself, because Reddit does not say when the user hid it.",
 						"display": {
 							"label": "Your hidden Reddit item stats",
 							"detail": "Score and comment count for each item."
@@ -23695,7 +23708,10 @@
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "manual_as_of"
 					}
-				]
+				],
+				"reason_display_messages": {
+					"outside_requested_dates": "Some saved, voted or hidden items were left out, because the post or comment itself was written outside the dates you chose."
+				}
 			}
 		},
 		{
@@ -26974,7 +26990,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.79",
+				"version": "0.1.80",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -27479,7 +27495,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -28111,7 +28127,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.67",
+				"version": "0.1.68",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -31734,7 +31750,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -32234,7 +32250,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.16",
+				"version": "0.1.17",
 				"display_name": "WHOOP (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32654,7 +32670,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -33315,7 +33331,7 @@
 					"collection_interrupted": "X stopped answering normally partway through, so this run stopped straight away. What was already read is saved. Wait a while, then run it again.",
 					"list_end_unconfirmed": "X stopped loading more before the end of the list, so some older items may be missing. What was read is saved.",
 					"records_unreadable": "Some posts couldn't be read and were skipped. Everything else was collected normally.",
-					"run_budget_reached": "This run reached its own limit on how many posts it reads from X in one go, to protect your daily reading allowance. What was read is saved. A later run may read some of the same posts again.",
+					"run_budget_deferred": "This run reached its own limit on how many posts it reads from X in one go, to protect your daily reading allowance. What was read is saved, and the next run continues from there.",
 					"run_stopped_early": "The run stopped before it got to this part. Nothing is wrong with it. Run it again later.",
 					"sign_in_required": "X needs you to sign in again before this can continue.",
 					"source_rate_limited": "X asked this connector to slow down, so the run stopped straight away. What was already read is saved. Wait a day before running it again.",
@@ -34893,7 +34909,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.70",
+				"version": "0.2.71",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",
@@ -35140,10 +35156,10 @@
 					{
 						"name": "playlist_items",
 						"required": false,
-						"description": "Videos visible in those playlists, up to 20 scroll rounds per playlist.",
+						"description": "Videos visible in those playlists. A video that a playlist holds twice is one record.",
 						"display": {
 							"label": "Your playlist items",
-							"detail": "Video titles and URLs from each visible playlist. Scrolling is bounded."
+							"detail": "Video titles and URLs from each visible playlist."
 						},
 						"semantics": "mutable_state",
 						"relationships": [
@@ -35210,7 +35226,7 @@
 						"description": "Videos visible in the signed-in Liked Videos (LL) playlist.",
 						"display": {
 							"label": "Your liked videos",
-							"detail": "Liked video titles and URLs from the signed-in playlist. Scrolling is bounded."
+							"detail": "Liked video titles and URLs from the signed-in playlist."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -35266,7 +35282,7 @@
 						"description": "Videos visible in the signed-in Watch Later (WL) playlist.",
 						"display": {
 							"label": "Your watch later list",
-							"detail": "Saved video titles and URLs from Watch Later. Scrolling is bounded."
+							"detail": "Saved video titles and URLs from Watch Later."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -35319,7 +35335,7 @@
 					{
 						"name": "watch_history",
 						"required": false,
-						"description": "Observed history entries keyed by video and normalized viewing date, reconciled from the signed-in browser list. Scheduled runs stream bounded backfill batches and refresh the recent head; completion covers the observed traversal, while YouTube history can change between runs. Watch dates have day precision.",
+						"description": "Observed history entries keyed by video and normalized viewing date, reconciled from the signed-in browser list. Scheduled runs stream bounded backfill batches and refresh the recent head; completion covers the observed traversal, while YouTube history can change between runs. Watch dates have day precision. Shorts are not included.",
 						"display": {
 							"label": "Your watch history",
 							"detail": "Observed viewing dates are upserted by video and viewing date while history is traversed and the recent head is refreshed. A date is recorded when its section label can be resolved; no watch time is invented."
@@ -35427,7 +35443,7 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.6",
+				"version": "0.1.7",
 				"display_name": "YouTube Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -35453,7 +35469,7 @@
 								"label": "Request your export from Google Takeout",
 								"platform": "web",
 								"posture": "primary",
-								"detail": "Go to takeout.google.com, deselect all, select only \"YouTube and YouTube Music\", and create the export. Google emails a download link, usually within a few hours. Download the .zip, extract it, and place the extracted folder (or its contents) where this connector reads from.",
+								"detail": "Go to takeout.google.com, deselect all, select only \"YouTube and YouTube Music\", and create the export. For the history, choose JSON as the file format (Google's default is HTML, which is not read). Google emails a download link, usually within a few hours. Download the .zip, extract it, and place the extracted Takeout folder (or its contents) where this connector reads from.",
 								"help_url": "https://support.google.com/accounts/answer/3024190"
 							}
 						],
@@ -35487,10 +35503,10 @@
 					{
 						"name": "profile",
 						"required": false,
-						"description": "The owner's YouTube channel identity, from the Takeout channel export. UNVERIFIED: no confirmed real export has proven this file's path or columns.",
+						"description": "The owner's YouTube channels, one record per channel, from the Takeout channel export.",
 						"display": {
 							"label": "Your YouTube channel",
-							"detail": "Channel id and URL from the Takeout channel export. Title, handle, join date, and stats are not present in that file and stay null."
+							"detail": "Channel id and title from the Takeout channel export. Handle, join date, and stats are not present in that file and stay null."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -35559,7 +35575,7 @@
 					{
 						"name": "subscriptions",
 						"required": false,
-						"description": "Channels the owner is subscribed to, from the Takeout subscriptions export. UNVERIFIED path/columns.",
+						"description": "Channels the owner is subscribed to, from the Takeout subscriptions export.",
 						"display": {
 							"label": "Your subscriptions",
 							"detail": "Channel id, URL, and title. Handle, avatar, subscriber count, verification, and notification state are not present in the export file this connector reads and stay null."
@@ -35622,10 +35638,10 @@
 					{
 						"name": "playlists",
 						"required": false,
-						"description": "Playlists the owner created, from the Takeout playlists index. UNVERIFIED path/columns.",
+						"description": "Playlists the owner created, from the Takeout playlists index.",
 						"display": {
 							"label": "Your playlists",
-							"detail": "Playlist id and name. URL, owner, visibility, video count, and view count are not present in the index file this connector reads and stay null."
+							"detail": "Playlist id, name, and visibility. URL, owner, video count, and view count are not present in the index file this connector reads and stay null."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -35679,7 +35695,7 @@
 					{
 						"name": "playlist_items",
 						"required": false,
-						"description": "Videos inside the owner's playlists, one record per (playlist, video). UNVERIFIED path/columns.",
+						"description": "Videos inside the owner's playlists, one record per (playlist, video).",
 						"display": {
 							"label": "Your playlist items",
 							"detail": "Video id and a derived watch URL per playlist entry. Title, channel, duration, and thumbnail are not present in the per-playlist export file this connector reads and stay null."
@@ -35734,7 +35750,7 @@
 					{
 						"name": "likes",
 						"required": false,
-						"description": "Videos the owner liked, from the Takeout \"Liked videos\" playlist export. UNVERIFIED path/columns.",
+						"description": "Videos the owner liked, from the Takeout \"Liked videos\" playlist export.",
 						"display": {
 							"label": "Your liked videos",
 							"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null."
@@ -35786,7 +35802,7 @@
 					{
 						"name": "watch_later",
 						"required": false,
-						"description": "Videos saved to Watch Later, from the Takeout \"Watch later\" playlist export. UNVERIFIED path/columns.",
+						"description": "Videos saved to Watch Later, from the Takeout \"Watch later\" playlist export.",
 						"display": {
 							"label": "Your watch later list",
 							"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null."
@@ -35838,7 +35854,7 @@
 					{
 						"name": "watch_history",
 						"required": false,
-						"description": "Videos the owner watched, from the Takeout watch-history.json export. VERIFIED: same file format and parser as google_takeout.youtube_watch_history (src/youtube-watch-history.ts).",
+						"description": "Videos the owner watched, from the Takeout watch-history.json export.",
 						"display": {
 							"label": "Your watch history",
 							"detail": "Watched timestamp, video id, video URL, title, and channel. View count and description are not present in the Takeout history export and stay null."
@@ -35910,6 +35926,8 @@
 				"reason_display_messages": {
 					"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally.",
 					"source_unreadable": "The import folder contains a .zip, not an extracted export. Extract it and point the import directory at the extracted contents.",
+					"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
+					"playlist_not_identified": "Some playlist videos were imported without a link to their playlist, because the export doesn't say which playlist they belong to.",
 					"file_not_found_in_export": "This stream's expected file was not found in your Takeout export. Google's Takeout export contents can vary; check the expected path and report a mismatch if you expected data here."
 				}
 			}

@@ -69,6 +69,7 @@
 
 import { createHash } from "node:crypto";
 import { isMainModule } from "@pdpp/connector-protocol";
+import { RetryExhaustedError } from "@pdpp/connector-protocol/http-retry";
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	buildDetailCoverageMessage,
@@ -397,6 +398,29 @@ function userHasId(
 	);
 }
 
+/** Failures to look up or reach the server, all raised before any byte of the
+ *  request is written. */
+const NEVER_CONNECTED_CODES: ReadonlySet<unknown> = new Set([
+	"EAI_AGAIN",
+	"ECONNREFUSED",
+	"EHOSTUNREACH",
+	"ENETUNREACH",
+	"ENOTFOUND",
+	"UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/** The governor keeps the last fault as `originalCause`. `fetch` reports every
+ *  transport fault as "fetch failed", and the cause of that has the code. */
+function neverConnected(error: unknown): boolean {
+	const fault =
+		error instanceof RetryExhaustedError ? error.originalCause : error;
+	const cause = fault instanceof Error ? fault.cause : undefined;
+	return (
+		cause instanceof Error &&
+		NEVER_CONNECTED_CODES.has((cause as Error & { code?: unknown }).code)
+	);
+}
+
 async function postAuthenticateByName(
 	url: URL,
 	username: string,
@@ -687,11 +711,13 @@ export function itemRecord(
 	const playback = normalizePlaybackState(userData);
 	const lastPlayedDate = normalizeLastPlayedDate(userData?.LastPlayedDate);
 
-	// Build image URL if PrimaryImage tag exists
-	let imageUrl: string | null = null;
-	if (item.PrimaryImageTag) {
-		imageUrl = `/Items/${item.Id as string}/Images/Primary?tag=${item.PrimaryImageTag as string}`;
-	}
+	// Jellyfin lists an item's pictures by kind in ImageTags.
+	const primaryTag = (item.ImageTags as Record<string, unknown> | undefined)
+		?.Primary;
+	const imageUrl =
+		typeof primaryTag === "string" && primaryTag.length > 0
+			? `/Items/${item.Id as string}/Images/Primary?tag=${primaryTag}`
+			: null;
 
 	// Extract provider IDs (ProviderIds from Jellyfin API)
 	let providerIds: Record<string, string> | null = null;
@@ -988,10 +1014,10 @@ async function collectItemsForLibrary(
 	let hasMore = true;
 	let pageCount = 0;
 	let bound: number | undefined;
-	// The total the first page reported. A lower total later in the walk
-	// shortens the walk but never the denominator: the items it can no longer
-	// vouch for stay counted as not covered.
-	let firstTotal: number | undefined;
+	// Report the largest inventory the server actually declared. Shrink may
+	// shorten the walk but does not erase the unseen part of the original count;
+	// growth shows the extra items that this bounded walk did not cover.
+	let highestReportedTotal = 0;
 	let endedIncomplete = false;
 	let shrank = false;
 	const seenInListing = new Set<string>();
@@ -1002,7 +1028,7 @@ async function collectItemsForLibrary(
 	let unreadablePlaybackTimes = 0;
 
 	while (hasMore) {
-		const itemsPath = `Users/${conn.userId}/Items?ParentId=${libraryId}&Recursive=true&Fields=ParentId&StartIndex=${startIndex}&Limit=${pageSize}`;
+		const itemsPath = `Users/${conn.userId}/Items?ParentId=${libraryId}&Recursive=true&Fields=ParentId,Genres,ProviderIds&StartIndex=${startIndex}&Limit=${pageSize}`;
 		const itemsResp = await jellyfinRequest<{
 			Items: unknown[];
 			TotalRecordCount?: unknown;
@@ -1022,7 +1048,7 @@ async function collectItemsForLibrary(
 			validatedItems.TotalRecordCount,
 		);
 		bound ??= totalCount;
-		firstTotal ??= totalCount;
+		highestReportedTotal = Math.max(highestReportedTotal, totalCount);
 		if (totalCount > bound) {
 			// Growth never extends the walk; the extra rows are for the next run.
 			endedIncomplete = true;
@@ -1110,14 +1136,11 @@ async function collectItemsForLibrary(
 		pageCount += 1;
 	}
 
-	// `considered` is the first page's `TotalRecordCount`: the source's own
-	// inventory size for this library when the walk began. A library that
-	// paginated at least once always has it; the `?? 0` only covers the
-	// unreachable no-page case (the loop runs at least once and throws when the
-	// field is missing).
+	// Covered records are measured within the walk's chosen boundary, not a
+	// later reported expansion or entries that shifted past a shrink.
 	return {
-		considered: firstTotal ?? 0,
-		covered: coveredIds.size,
+		considered: highestReportedTotal,
+		covered: Math.min(coveredIds.size, bound ?? 0),
 		unreadablePlaybackTimes,
 		endedIncomplete,
 	};
@@ -1185,7 +1208,7 @@ async function collectItems(
 			stream: "items",
 			reason: "jellyfin_malformed_response",
 			message:
-				"Jellyfin changed its item list while it was being read, or returned fewer readable items than it reported. Try again.",
+				"Jellyfin changed its list or returned fewer readable items, so some items were not read.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	} else {
@@ -1336,13 +1359,15 @@ async function resolveConnection(
 		await progress("Signing in to Jellyfin with username and password");
 		const deviceId = deriveStableDeviceId(`${baseUrl} ${username}`);
 		// The POST below sends Username/Pw over the wire the instant fetch() is
-		// called — a transport fault here (e.g. ECONNRESET) can't be told apart
+		// called — once connected, a transport fault (e.g. ECONNRESET) can't be told apart
 		// from "reached the server". This is the run's FIRST auth attempt: no
 		// budget/flag exists yet to stop a fresh process from redispatching and
 		// resending the identical stored password (mode 1). Force non-retryable
 		// regardless of message text, exactly like every browser connector's
 		// onCredentialSubmit marker — do NOT wrap the mid-run `reauth` call below,
 		// which is already bounded by `repairBudget` (mode 2, untouched).
+		// The one exception is a server that could not be reached at all: without
+		// a connection the password was never sent, so the next sync may try again.
 		let accessToken: string;
 		let userId: string;
 		try {
@@ -1367,7 +1392,7 @@ async function resolveConnection(
 				`jellyfin_session_failed: ${message}`,
 				{
 					cause: err,
-					retryable: false,
+					retryable: neverConnected(err),
 					...(recoveryHint === undefined ? {} : { recoveryHint }),
 				},
 			);

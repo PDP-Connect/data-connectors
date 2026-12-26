@@ -47,14 +47,20 @@ export interface InstagramTimelineNode {
 	caption?: { text?: string | null } | null;
 	carousel_media?: InstagramCarouselItem[] | null;
 	code?: string | null;
+	comment_count?: number | null;
 	facepile_top_likers?: InstagramFacepileLiker[] | null;
 	id?: string | null;
 	image_versions2?: { candidates?: InstagramImageCandidate[] | null } | null;
 	like_count?: number | null;
+	/** The place the owner tagged. */
+	location?: { name?: string | null } | null;
 	media_id?: string | null;
+	/** 1 = photo, 2 = video, 8 = carousel. */
+	media_type?: number | null;
 	pk?: string | null;
 	taken_at?: number | null;
 	taken_at_timestamp?: number | null;
+	video_versions?: unknown[] | null;
 }
 
 export interface InstagramTimelineEdge {

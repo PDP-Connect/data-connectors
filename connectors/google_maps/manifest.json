@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-maps",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-	"version": "0.1.32",
+	"version": "0.1.35",
 	"display_name": "Google Maps Timeline Import",
 	"brand": {
 		"icon": "icon.svg",
@@ -60,7 +60,7 @@
 			],
 			"import_dir_env_var": "GOOGLE_MAPS_TIMELINE_DIR",
 			"help_url": "https://support.google.com/maps/answer/6258979?co=GENIE.Platform%3DAndroid&hl=en",
-			"help_text": "Google Maps Timeline points and segments are not exposed by Google's documented Data Portability API. This source imports an owner-provided Timeline export file; no Google account sign-in is used.",
+			"help_text": "Google Maps Timeline points and segments are not exposed by Google's documented Data Portability API. This source imports an owner-provided Timeline export file; no Google account sign-in is used. Visits, trips and paths are imported; raw sensor readings and the frequent-places profile that some exports also hold are not.",
 			"large_file_fallback": "This connector accepts uploads up to the deployment limit shown above. There is currently no alternate upload path for larger files — ask your operator to raise the deployment limit if your export exceeds it.",
 			"validation": {
 				"kind": "google_maps_timeline",
@@ -225,6 +225,9 @@
 					"activity_type": {
 						"type": ["string", "null"]
 					},
+					"distance_meters": {
+						"type": ["number", "null"]
+					},
 					"probability": {
 						"type": ["number", "null"]
 					},
@@ -258,7 +261,6 @@
 		}
 	],
 	"reason_display_messages": {
-		"element_unaccounted": "Some Timeline entries had no usable time or ID, so we couldn't save them",
 		"invalid_json": "We couldn't read one of your Google Maps Timeline export files",
 		"record_too_large": "This Google Maps Timeline record is too large; re-export your Timeline and try again",
 		"timeline_points_not_found": "We couldn't find any location points to import",
