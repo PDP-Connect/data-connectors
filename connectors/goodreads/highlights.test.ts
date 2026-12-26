@@ -352,6 +352,40 @@ test("a later run sends a changed note under the same id and deletes what is gon
 	]);
 });
 
+test("a list of books with notes that ends in an empty page deletes no highlight", async () => {
+	const first = await readGoodreads(HIGHLIGHTS);
+	const empty = { annotated_books_collection: [], next_token: null };
+	const cases: [string, Site][] = [
+		["the whole list is empty", notesList(() => empty)],
+		[
+			"the second page is empty",
+			notesList((body, token) =>
+				token === null
+					? {
+							annotated_books_collection: body.annotated_books_collection.slice(
+								0,
+								1,
+							),
+							next_token: "two",
+						}
+					: empty,
+			),
+		],
+	];
+	for (const [label, list] of cases) {
+		const second = await readGoodreads(HIGHLIGHTS, {
+			pages: { notesList: list },
+			state: first.state,
+		});
+		assert.deepEqual(second.deleted("highlights"), [], label);
+		assert.deepEqual(second.skipped, [], label);
+		// The highlights were never forgotten, so a full list finds them known.
+		const third = await readGoodreads(HIGHLIGHTS, { state: second.state });
+		assert.deepEqual(third.records("highlights"), [], label);
+		assert.deepEqual(third.deleted("highlights"), [], label);
+	}
+});
+
 for (const mode of ["incremental", "phone"] as const) {
 	test(`many books with notes are read over two runs, nothing missing or double (${mode})`, async () => {
 		const pages = manyBooks(150);
@@ -383,7 +417,7 @@ for (const mode of ["incremental", "phone"] as const) {
 		];
 		assert.equal(read.length, 300);
 		assert.equal(new Set(read).size, 300);
-		assert.deepEqual(second.coverage.highlights, [300, 300]);
+		assert.deepEqual(second.coverage.highlights, [180, 180]);
 		assert.equal(second.state.highlights.resume, undefined);
 	});
 }
@@ -418,7 +452,7 @@ test("a rate limit after some books keeps their place for the next run", async (
 	assert.match(first.endedEarly("highlights") ?? "", /slow down/);
 	const second = await readGoodreads(HIGHLIGHTS, { state: first.state });
 	assert.equal(second.records("highlights").length, 2);
-	assert.deepEqual(second.coverage, { highlights: [5, 5] });
+	assert.deepEqual(second.coverage, { highlights: [2, 2] });
 });
 
 test("a page change between two parts of a read never blanks saved highlights", async () => {
@@ -465,7 +499,7 @@ test("books whose highlights have no text do not hold up a long read", async () 
 	});
 	assert.deepEqual(second.skipped, []);
 	assert.equal(second.records("highlights").length, 2);
-	assert.deepEqual(second.coverage, { highlights: [5, 5] });
+	assert.deepEqual(second.coverage, { highlights: [2, 2] });
 });
 
 test("a refused re-check keeps the position and says why", async () => {

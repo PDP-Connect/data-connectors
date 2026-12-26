@@ -135,5 +135,6 @@ async function collectProfile(run: GoodreadsRun): Promise<void> {
 		shelves_count: profile.shelves_count,
 		tenure_months: tenureMonths(profile.joined_on, new Date()),
 	});
-	await writer.finish(1);
+	writer.page(1);
+	await writer.finish();
 }

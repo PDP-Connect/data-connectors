@@ -41,11 +41,12 @@ import { firstBookUrl, ORIGIN, parseListingPage } from "./parsers.ts";
 import { wholeSummarySchema } from "./schemas.ts";
 import {
 	BOOKS,
-	type GoodreadsRun,
 	endsSync,
+	type GoodreadsRun,
 	isRetryable,
 	readAgain,
 	SHELVES,
+	START_OVER,
 	type Stop,
 	StreamWriter,
 	SUMMARY,
@@ -86,7 +87,7 @@ export async function collectLibrary(
 	const writers = [books, shelves, summary].filter((w) => w !== null);
 	if (writers.length === 0) return;
 	if (run.budget.shouldStop()) {
-		for (const writer of writers) await writer.pause(writer.resume, 0);
+		for (const writer of writers) await writer.pause(writer.resume);
 		return;
 	}
 	if (run.ended) {
@@ -115,7 +116,11 @@ async function collectBooks(
 	shelvings: Shelvings,
 ): Promise<void> {
 	const writers = [books, summary].filter((writer) => writer !== null);
-	const stopAll = async (stop: Stop, at?: Position): Promise<void> => {
+	/** `at` is where the next run goes on; without it, where this one began. */
+	const stopAll = async (
+		stop: Stop,
+		at?: Position | typeof START_OVER,
+	): Promise<void> => {
 		await books?.stop(stop, at);
 		await summary?.stop(
 			{
@@ -130,6 +135,10 @@ async function collectBooks(
 	const saved = savedPosition(writers);
 	let resumed = saved !== null;
 	let position = saved ?? firstPosition();
+	const startOver = (): void => {
+		for (const writer of writers) writer.startOver();
+	};
+	if (!saved) startOver();
 	let unreadable = 0;
 	let pagesRead = 0;
 	for (;;) {
@@ -139,8 +148,8 @@ async function collectBooks(
 			`page ${page} of your library`,
 		);
 		if (!response.ok) {
-			const place = pagesRead > 0 ? position : (saved ?? undefined);
-			await stopAll(response, isRetryable(response) ? place : undefined);
+			const goesOn = pagesRead > 0 && isRetryable(response);
+			await stopAll(response, goesOn ? position : undefined);
 			return;
 		}
 		const listing = parseListingPage(response.body);
@@ -156,15 +165,19 @@ async function collectBooks(
 		unreadable += listing.unreadableRows;
 
 		const fresh = listing.rows.filter((row) => !Object.hasOwn(read, row.id));
+		let joined = 0;
 		for (const row of fresh) {
 			read[row.id] = row.book_id;
 			addBook(position.summary, row);
 			const shelving = shelvings.get(row.book_id);
 			if (!(books && shelving)) continue;
 			const book = joinBook(row, shelving);
-			if (book) await books.write(book);
-			else position.differing.push(row.book_id);
+			if (book) {
+				await books.write(book);
+				joined += 1;
+			} else position.differing.push(row.book_id);
 		}
+		books?.page(joined);
 		const count = Object.keys(read).length;
 		await run.ctx.progress?.(
 			`Reading your Goodreads library: ${count} of ${shelvings.size} books`,
@@ -181,15 +194,16 @@ async function collectBooks(
 				: listProblem(read, shelvings, unreadable, listing.noMatchingItems);
 			if (!problem) break;
 			if (!resumed) {
-				await stopAll(problem);
+				await stopAll(problem, START_OVER);
 				return;
 			}
 			resumed = false;
+			startOver();
 			position = firstPosition();
 			unreadable = 0;
 		}
 		if (run.budget.shouldStop()) {
-			for (const writer of writers) await writer.pause(position, pagesRead);
+			for (const writer of writers) await writer.pause(position);
 			return;
 		}
 	}
@@ -200,10 +214,12 @@ async function collectBooks(
 			readAgain(
 				`${differing.length} books have a different shelf, tags or rating in the two places Goodreads shows them, so they were not saved.`,
 			),
+			// Going on from the last page would meet the same difference for ever.
+			START_OVER,
 		);
 	} else if (books) {
-		await books.deleteSaved((id) => !Object.hasOwn(read, id));
-		await books.finish(shelvings.size);
+		books.deleteSaved((id) => !Object.hasOwn(read, id));
+		await books.finish();
 		await run.ctx.progress?.(
 			`Finished reading ${shelvings.size} Goodreads books (${books.emitted} new or changed)`,
 			{ count: shelvings.size, stream: BOOKS, total: shelvings.size },
@@ -211,7 +227,8 @@ async function collectBooks(
 	}
 	if (summary) {
 		await summary.write(finishedSummary(totals));
-		await summary.finish(1);
+		summary.page(1);
+		await summary.finish();
 	}
 }
 
@@ -404,9 +421,10 @@ async function collectShelves(
 		...tags.value.items.map((tag) => record(tag, false)),
 	];
 	for (const shelf of records) await writer.write(shelf);
+	writer.page(records.length);
 	const names = new Set(records.map((shelf) => shelf.id));
-	await writer.deleteSaved((id) => !names.has(id));
-	await writer.finish(records.length);
+	writer.deleteSaved((id) => !names.has(id));
+	await writer.finish();
 	await run.ctx.progress?.(`Read ${records.length} Goodreads shelves`, {
 		count: records.length,
 		stream: SHELVES,

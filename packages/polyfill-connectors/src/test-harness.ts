@@ -24,8 +24,12 @@
 
 import { spawn } from "node:child_process";
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
+import { isAbsolute, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { getCallSites } from "node:util";
 import { stringifyForJsonl } from "@pdpp/connector-protocol";
 import { validateRuntimeContinuationFact } from "@pdpp/connector-protocol/connector-runtime-protocol";
+import { connectorsDir, manifestPath } from "./connector-paths.ts";
 import type {
 	DetailGapStartEntry,
 	EmittedMessage,
@@ -222,6 +226,52 @@ export interface ConnectorSubprocessOptions {
 	timeoutMs?: number;
 }
 
+/** What a manifest says about the keys of a connector's lists. */
+export interface RecordingManifest {
+	connector_key: string;
+	streams: readonly { name: string; primary_key: readonly string[] }[];
+}
+
+/** The manifest of the connector whose test called, or none for a test of this package. */
+function callingConnector(): RecordingManifest | undefined {
+	for (const { scriptName } of getCallSites(30, { sourceMap: true })) {
+		const path = scriptName.startsWith("file:")
+			? fileURLToPath(scriptName)
+			: scriptName;
+		const key = isAbsolute(path)
+			? relative(connectorsDir, path).split(sep)[0]
+			: "";
+		if (key && key !== ".." && !key.startsWith("_") && !isAbsolute(key)) {
+			return JSON.parse(
+				readFileSync(manifestPath(key), "utf8"),
+			) as RecordingManifest;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * The first key field that a record lacks, or null. The runtime drops such a
+ * record without a word, so a test must fail on it. An empty text counts as
+ * lacking here, although the runtime lets it pass.
+ */
+export function missingKeyField(
+	manifest: RecordingManifest,
+	stream: string,
+	data: RecordData,
+): string | null {
+	const fields = manifest.streams.find((item) => item.name === stream)
+		?.primary_key ?? ["id"];
+	return (
+		fields.find((field) => {
+			const value = data[field];
+			return (
+				!["string", "number", "boolean"].includes(typeof value) || value === ""
+			);
+		}) ?? null
+	);
+}
+
 /**
  * Returns an emit/emitRecord pair that validates records through
  * `validateRecord`. Records that pass land in `.emitted`; records that
@@ -233,18 +283,34 @@ export interface ConnectorSubprocessOptions {
  * If `validateRecord` is omitted, `emitRecord` is pass-through — useful
  * for tests where the helper is a pure function and the shape-check
  * isn't the point (e.g. scope-filter gates, ordering invariants on
- * synthetic data that intentionally omits fields).
+ * synthetic data that intentionally omits other fields).
+ *
+ * In both modes a record without its full key fails the test, by the manifest
+ * of the connector whose test calls. A test that wants such a record passes
+ * "unchecked".
  */
 export function makeRecordingEmit(
 	validateRecord?: ValidateRecord,
+	keys?: RecordingManifest | "unchecked",
 ): RecordingEmit {
+	const manifest =
+		keys === "unchecked" ? undefined : (keys ?? callingConnector());
+	const checkKey = (stream: string, data: RecordData): void => {
+		const field = manifest && missingKeyField(manifest, stream, data);
+		if (field) {
+			throw new Error(
+				`${manifest.connector_key}/${stream}: a record lacks its key field ${field}, so the runtime would drop it without a word`,
+			);
+		}
+	};
 	const emitted: EmittedRecord[] = [];
 	const skipped: SkippedRecord[] = [];
 	const protocolMessages: EmittedMessage[] = [];
 	const events: RecordedEvent[] = [];
 
 	const watch = watchConnectorRun();
-	const emit = (msg: EmittedMessage): Promise<void> => {
+	const emit = async (msg: EmittedMessage): Promise<void> => {
+		if (msg.type === "RECORD") checkKey(msg.stream, msg.data);
 		watch(msg);
 		protocolMessages.push(msg);
 		events.push({ kind: "message", message: msg });
@@ -256,6 +322,7 @@ export function makeRecordingEmit(
 		data: RecordData,
 		options?: { beforeEmit?: () => Promise<void> } | "id" | "name",
 	): Promise<void> => {
+		checkKey(stream, data);
 		if (validateRecord) {
 			const result = validateRecord(stream, data);
 			if (!result.ok) {

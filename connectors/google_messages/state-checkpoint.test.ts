@@ -108,6 +108,8 @@ interface RawChat {
 
 interface RawMessage {
 	body?: string;
+	media_id?: string;
+	mime_type?: string;
 	conversation_id: string;
 	is_from_me: boolean;
 	message_id: string;
@@ -719,4 +721,15 @@ test("streaming: failure in conversation N keeps the other records and progress,
 		["stream_msg_2"],
 		"the next run emits only the conversation that had not been saved",
 	);
+});
+
+test("a stored message that gains a picture is sent again", async () => {
+	const original = msg({ message_id: "picture", timestamp_ms: 1_754_071_452_000 });
+	const first = await runGoogleMessagesCustom([CHAT_ALICE], [original], {});
+	assert.equal(records(first.messages, "messages")[0]?.has_media, false);
+	const picture = { ...original, media_id: "synthetic-media", mime_type: "image/png" };
+	const changed = await runGoogleMessagesCustom([CHAT_ALICE], [picture], projectState(first.messages));
+	assert.deepEqual(records(changed.messages, "messages").map(({ id, has_media, mime_type }) => [id, has_media, mime_type]), [["picture", true, "image/png"]]);
+	const settled = await runGoogleMessagesCustom([CHAT_ALICE], [picture], projectState(changed.messages));
+	assert.deepEqual(records(settled.messages, "messages"), []);
 });

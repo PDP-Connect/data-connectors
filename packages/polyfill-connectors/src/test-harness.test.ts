@@ -26,11 +26,13 @@ import { assertUserFacingProgress } from "./connector-diagnostic.ts";
 import { packageRoot as PACKAGE_ROOT } from "./connector-paths.ts";
 import {
 	type EmittedMessage,
+	makeEmitRecord,
 	politeDelay,
 	type ValidateRecord,
 } from "./connector-runtime.ts";
 import {
 	makeRecordingEmit,
+	missingKeyField,
 	runConnectorProtocolSubprocess,
 	skipPoliteDelays,
 } from "./test-harness.ts";
@@ -55,6 +57,70 @@ test("makeRecordingEmit: pass-through mode — records land in .emitted verbatim
 		data: { id: "ord-2", total: 99 },
 	});
 	assert.equal(h.skipped.length, 0, "pass-through mode never skips");
+});
+
+// ─── Key fields ──────────────────────────────────────────────────────────
+
+const MADE_UP = {
+	connector_key: "made_up",
+	streams: [
+		{ name: "parts", primary_key: ["group", "part"] },
+		{ name: "items", primary_key: ["id"] },
+	],
+};
+
+test("makeRecordingEmit: a record without its full key fails the test, and the words name connector, list and field", async () => {
+	const h = makeRecordingEmit(undefined, MADE_UP);
+	await h.emitRecord("parts", { group: "a", part: 0 });
+	for (const data of [
+		{ group: "a", text: "private words" },
+		{ group: "a", part: "" },
+		{ group: "a", part: null },
+	]) {
+		await assert.rejects(
+			h.emitRecord("parts", data),
+			/^Error: made_up\/parts: a record lacks its key field part, so the runtime would drop it without a word$/u,
+		);
+	}
+	await assert.rejects(
+		h.emit({
+			type: "RECORD",
+			stream: "items",
+			key: "x",
+			data: {},
+			emitted_at: "2026-01-01T00:00:00.000Z",
+		}),
+		/made_up\/items: a record lacks its key field id/u,
+	);
+	assert.equal(h.emitted.length, 1);
+	assert.equal(h.protocolMessages.length, 0);
+	await makeRecordingEmit(undefined, "unchecked").emitRecord("parts", {});
+});
+
+test("missingKeyField refuses what the runtime drops", async () => {
+	const values = [undefined, null, "a", 0, 1, false, true, ["a"], { a: 1 }];
+	for (const group of values) {
+		for (const part of values) {
+			let sent = 0;
+			const runtime = makeEmitRecord({
+				requested: new Map([["parts", { name: "parts" }]]),
+				emit: async () => {
+					sent += 1;
+				},
+				emittedAt: "2026-01-01T00:00:00.000Z",
+				validateRecord: undefined,
+				isTombstone: undefined,
+				timeRangeFieldFor: () => null,
+				recordKeyFields: { parts: ["group", "part"] },
+			});
+			await runtime.emit("parts", { group, part });
+			assert.equal(
+				missingKeyField(MADE_UP, "parts", { group, part }) === null,
+				sent === 1,
+				JSON.stringify([group, part]),
+			);
+		}
+	}
 });
 
 // ─── Validating mode ─────────────────────────────────────────────────────
