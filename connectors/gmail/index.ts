@@ -67,7 +67,13 @@ import {
 import {
 	type AttachmentReplacements,
 	createAttachmentReplacements,
+	readAttachmentReplacementPairs,
 } from "./attachment-replacements.ts";
+import {
+	type DeletedMail,
+	readDeletedMail,
+	remainingThreads,
+} from "./deleted-mail.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import {
 	onSkipped,
@@ -2183,8 +2189,7 @@ export async function emitLabelsStream(
 // ─── All Mail resolution + cursor ───────────────────────────────────────
 
 /** Locate the [Gmail]/All Mail mailbox via \All special-use or fallback path. */
-async function findAllMailbox(client: ImapFlow): Promise<ListResponse | null> {
-	const mailboxes: ListResponse[] = await client.list();
+function findAllMailbox(mailboxes: readonly ListResponse[]): ListResponse | null {
 	return (
 		mailboxes.find(
 			(m) => m.specialUse === "\\All" || m.path === "[Gmail]/All Mail",
@@ -5067,7 +5072,10 @@ export async function rebuildThreads(
 			? { threadId: ids[0] }
 			: { or: ids.map((threadId) => ({ threadId })) };
 	const uids = await client.search(query, { uid: true });
-	for (const uid of uids || []) name(uid, ids);
+	// imapflow answers `false` when the server refuses a search. Without the
+	// other members the row would be a fragment.
+	if (!uids) throw new Error("gmail_thread_search_failed");
+	for (const uid of uids) name(uid, ids);
 	const wanted = new Set(ids);
 	const aggregates = new Map<string, ThreadAggregate>();
 	const sorted = [...namedBy.keys()].sort((a, b) => a - b);
@@ -5207,11 +5215,20 @@ async function refreshThreads(
  * The threads STATE carries only the next-run fingerprint map; thread
  * PROGRESS lives in the ledger with every other stream.
  */
-async function emitThreadsState(cursor: FingerprintCursor): Promise<void> {
+async function emitThreadsState(
+	cursor: FingerprintCursor,
+	/** Removed conversations. Forgotten, so that a restored one is sent again. */
+	gone: ReadonlySet<string> = new Set(),
+): Promise<void> {
 	await emit({
 		type: "STATE",
 		stream: "threads",
-		cursor: { fetched_at: nowIso(), thread_fingerprints: cursor.toState() },
+		cursor: {
+			fetched_at: nowIso(),
+			thread_fingerprints: Object.fromEntries(
+				Object.entries(cursor.toState()).filter(([id]) => !gone.has(id)),
+			),
+		},
 	});
 }
 
@@ -5258,6 +5275,8 @@ interface AllMailDeps {
 	emitDelete?: EmitRecordFn;
 	/** See `appliesConditionalRecords`. Absent: no. */
 	conditionalRecords?: boolean;
+	/** What this run read from Trash and Spam before All Mail was opened. */
+	deletedMail?: DeletedMail | undefined;
 	emittedAt: string;
 	recoveryOnly?: boolean;
 	requested: Map<string, StreamRequest>;
@@ -5455,7 +5474,10 @@ export async function runAllMailPasses(
 		if (stream === "attachments" && emitted) addAttachmentBackfillRecordToSummary(attachmentSummary, data);
 		return emitted;
 	};
-	const priorPairs = (state.messages as { attachment_replacements?: unknown } | undefined)?.attachment_replacements;
+	// Removed mail has no old attachment row left to replace.
+	const priorPairs = readAttachmentReplacementPairs(
+		(state.messages as { attachment_replacements?: unknown } | undefined)?.attachment_replacements,
+	).filter(([old]) => !deps.deletedMail?.withoutAttachments.has(old.split(":")[0]!));
 	const attachmentReplacements = createAttachmentReplacements({
 		emitRecord: emitRecordWithSummary, emitDelete: deps.emitDelete,
 		requested: deps.requested, prior: priorPairs, conditionalRecords: deps.conditionalRecords,
@@ -5815,13 +5837,23 @@ export async function runAllMailPasses(
 	// thread rebuilt above was read after this run's cursor was taken, so it
 	// already has every change up to that cursor.
 	let threadChangeSkipped = false;
+	let deletedThreadsDone = threadCursor !== null;
 	if (threadCursor) {
-		const seeds = changedMembers.filter(
+		// Mail that moved to Trash or Spam changes its conversation too, and
+		// removes it when nothing is left in All Mail.
+		const left = await remainingThreads(
+			client,
+			[...(deps.deletedMail?.threads ?? [])].filter((id) => !rebuiltThreads.has(id)),
+			(m) => !datedOutside(m, threadRange),
+		);
+		deletedThreadsDone = left.done;
+		for (const id of left.gone) await deps.emitDelete?.("threads", { id });
+		const seeds = [...changedMembers, ...left.remaining].filter(
 			(m) =>
 				!rebuiltThreads.has(String(m.threadId)) &&
 				!datedOutside(m, threadRange),
 		);
-		if (seeds.length > 0) {
+		if (seeds.length > 0 || left.gone.length > 0) {
 			const failures = await refreshThreads(
 				client,
 				seeds,
@@ -5839,7 +5871,7 @@ export async function runAllMailPasses(
 				threadChangeSkipped = true;
 				ledger.oweChange(uid, "threads", failure);
 			}
-			await emitThreadsState(threadCursor);
+			await emitThreadsState(threadCursor, new Set(left.gone));
 		}
 	}
 
@@ -5885,6 +5917,10 @@ export async function runAllMailPasses(
 				(deltaPassSkippedAnyMessage || threadChangeSkipped) &&
 				!commit.changesOwed,
 		});
+	const deletedMail =
+		deps.deletedMail?.positions(
+			deletedThreadsDone && !(threadChangeSkipped && !commit.changesOwed),
+		) ?? {};
 	await emit({
 		type: "STATE",
 		stream: "messages",
@@ -5900,6 +5936,9 @@ export async function runAllMailPasses(
 			},
 			backfill: commit.compat.backfill,
 			progress: commit.state,
+			...(Object.keys(deletedMail).length > 0
+				? { deleted_mail: deletedMail }
+				: {}),
 			...(attachmentReplacements.snapshot().length > 0
 				? { attachment_replacements: attachmentReplacements.snapshot() }
 				: {}),
@@ -6073,6 +6112,39 @@ export function makeEmitDelete(
 	};
 }
 
+/** Read what left All Mail, then All Mail itself. */
+export async function syncMail(
+	client: GmailAllMailClient & Pick<ImapFlow, "getMailboxLock" | "list">,
+	state: Record<string, unknown>,
+	deps: Omit<AllMailDeps, "deletedMail" | "emitDelete"> & {
+		emitDelete: EmitRecordFn;
+	},
+): Promise<void> {
+	const mailboxes = await client.list();
+	const allMail = findAllMailbox(mailboxes);
+	if (!allMail) {
+		fail("could not find [Gmail]/All Mail mailbox; is this a Gmail account?");
+		return;
+	}
+	// Before All Mail: a message restored after this read has a new UID there,
+	// and the pass below sends it again.
+	const deletedMail =
+		deps.recoveryOnly === true
+			? undefined
+			: await readDeletedMail(client, mailboxes, {
+					emitDelete: deps.emitDelete,
+					progress: (message) => emit({ type: "PROGRESS", message }),
+					requested: deps.requested,
+					state,
+				});
+	const lock = await client.getMailboxLock(allMail.path);
+	try {
+		await runAllMailPasses(client, allMail, state, { ...deps, deletedMail });
+	} finally {
+		lock.release();
+	}
+}
+
 // ─── Main ──────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -6160,26 +6232,15 @@ async function main(): Promise<void> {
 			);
 		}
 
-		const allMail = await findAllMailbox(client);
-		if (!allMail) {
-			fail("could not find [Gmail]/All Mail mailbox; is this a Gmail account?");
-			return;
-		}
-
-		const lock = await client.getMailboxLock(allMail.path);
-		try {
-			await runAllMailPasses(client, allMail, state, {
-				emitRecord,
-				emitDelete,
-				conditionalRecords: appliesConditionalRecords(startMsg),
-				emittedAt,
-				detailGaps: startMsg.detail_gaps,
-				recoveryOnly,
-				requested,
-			});
-		} finally {
-			lock.release();
-		}
+		await syncMail(client, state, {
+			emitRecord,
+			emitDelete,
+			conditionalRecords: appliesConditionalRecords(startMsg),
+			emittedAt,
+			detailGaps: startMsg.detail_gaps,
+			recoveryOnly,
+			requested,
+		});
 	} finally {
 		await client.logout().catch((): undefined => undefined);
 	}
