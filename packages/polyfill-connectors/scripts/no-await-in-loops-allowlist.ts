@@ -5698,14 +5698,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/slack/index.ts",
-			line: 3880,
+			line: 3884,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/slack/index.ts",
-			line: 4355,
+			line: 4360,
 			column: 28,
 			category: "dependent_file_cursor",
 			note: "reclaimUploads(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
