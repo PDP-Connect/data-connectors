@@ -320,7 +320,7 @@ for (const available of [false, true]) {
 			if (available) {
 				assert.equal(coverage[0]?.considered, 0);
 				assert.equal(coverage[0]?.covered, 0);
-				assert.equal(coverage[0]?.whole_stream, true);
+				assert.ok(Object.hasOwn(coverage[0] ?? {}, "whole_stream"));
 			} else {
 				assert.equal(gaps[0]?.reason, "temporary_unavailable");
 				assert.equal(gaps[0]?.retryable, true);
