@@ -603,7 +603,7 @@ for (const [what, state] of [
 				state: people ? { people } : {},
 				streams: [{ name: "people" }],
 			});
-			await collectGoogleContacts(ctx, {
+			await collectGoogleContacts({ ...ctx, collectionMode: "incremental" }, {
 				clientFactory: () => new FakePeopleClient({ onListConnections }),
 				env: ENV,
 				now: () => FIXED_NOW,
@@ -657,7 +657,7 @@ test("a list of changes that ends without a sync token keeps the saved one", asy
 		state: { people },
 		streams: [{ name: "people" }],
 	});
-	await collectGoogleContacts(ctx, {
+	await collectGoogleContacts({ ...ctx, collectionMode: "incremental" }, {
 		clientFactory: () =>
 			new FakePeopleClient({
 				connectionPages: [
