@@ -61,6 +61,7 @@ function serverStart(
 		run_id: "run-1",
 		bindings: { network: {} },
 		collection_mode: saved ? "incremental" : "full_refresh",
+		detail_gap_reasons: [...server.storedGapReasons],
 		detail_gaps: detailGaps,
 		protocol_capabilities: ["OBSERVATION", "BLOB", "STREAM_EVIDENCE"],
 		scope: { streams },
