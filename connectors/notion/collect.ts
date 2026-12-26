@@ -487,6 +487,7 @@ function gapErrorOf(error: unknown): { class: string; httpStatus?: number } {
 }
 
 interface RunStreamArgs {
+	fullRefresh: boolean;
 	detailGaps: CollectContext["detailGaps"] | undefined;
 	io: NotionIO;
 	emit: (msg: EmittedMessage) => Promise<void>;
@@ -515,6 +516,7 @@ const isRateLimit = (error: unknown): boolean =>
 /** Returns "paused" when Notion's rate limit ended it after some progress. */
 async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 	const {
+		fullRefresh,
 		detailGaps,
 		io,
 		streamName,
@@ -640,7 +642,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				? createHash("sha256").update(JSON.stringify(record)).digest("base64url")
 				: undefined;
 			const unchanged = Boolean(
-				selected && stamp && delivered.get(item.id) === stamp,
+				!fullRefresh && selected && stamp && delivered.get(item.id) === stamp,
 			);
 			if (
 				streamName === "pages" &&
@@ -723,9 +725,12 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 		}
 	} catch (error) {
 		if (!isRateLimit(error) || settled === 0) throw error;
-		// What this sync did not get to stays as an earlier one left it.
-		for (const [id, stamp] of delivered) {
-			if (!visited.has(id)) nextDelivered.set(id, stamp);
+		// What this sync did not get to stays as an earlier one left it. After a
+		// full refresh it counts as not delivered, so the next syncs read it again.
+		if (!fullRefresh) {
+			for (const [id, stamp] of delivered) {
+				if (!visited.has(id)) nextDelivered.set(id, stamp);
+			}
 		}
 		await emit({
 			type: "STATE",
@@ -823,6 +828,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 }
 
 export async function collectNotion({
+	collectionMode,
 	detailGaps,
 	dropsPlaceBesideNotice,
 	state,
@@ -844,9 +850,11 @@ export async function collectNotion({
 	// refresh that stopped part way would take the unread items away.
 	const pausesWithoutNotice =
 		dropsPlaceBesideNotice === true && replacesLists !== true;
+	const fullRefresh = collectionMode === "full_refresh";
 	let pages: "done" | "paused" | "not asked" = "not asked";
 	if (requested.has("pages")) {
 		pages = await runStream({
+			fullRefresh,
 			detailGaps,
 			io,
 			streamName: "pages",
@@ -863,14 +871,37 @@ export async function collectNotion({
 	}
 	if (!requested.has("databases")) return;
 
-	const databasesWait = (): Promise<void> =>
-		emit({
+	const databasesWait = async (): Promise<void> => {
+		const message = "Notion asked for a pause, so a later sync reads your databases.";
+		const place = state.databases as { last_edited_time?: string | null } | undefined;
+		if (fullRefresh && place) {
+			// The next sync would pass over these databases as unchanged. A plain
+			// notice would make DataConnect keep that older place.
+			await emit({
+				type: "STATE",
+				stream: "databases",
+				cursor: { last_edited_time: place.last_edited_time ?? null, delivered_edits: {} },
+			});
+			await emit(
+				moreToCome({
+					stream: "databases",
+					reason: "notion_rate_limit_deferred",
+					message,
+					boundary: "databases",
+					positionSaved: true,
+					read: 0,
+				}),
+			);
+			return;
+		}
+		await emit({
 			type: "SKIP_RESULT",
 			stream: "databases",
 			reason: "notion_rate_limited",
-			message: "Notion asked for a pause, so a later sync reads your databases.",
+			message,
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
+	};
 	if (pages === "paused") {
 		// Asking on would fail the sync, and with it the place of the pages.
 		await databasesWait();
@@ -878,6 +909,7 @@ export async function collectNotion({
 	}
 	try {
 		await runStream({
+			fullRefresh,
 			detailGaps,
 			io,
 			streamName: "databases",

@@ -69,6 +69,20 @@ export interface NoAwaitInLoopsAllowlistEntry {
 export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[] =
 	[
 		{
+			path: "connectors/google_takeout/history-reimport.test.ts",
+			line: 424,
+			column: 16,
+			category: "test_assertion_sequencing",
+			note: "Each import starts from the state the previous one saved.",
+		},
+		{
+			path: "connectors/apple_photos/integration.test.ts",
+			line: 625,
+			column: 17,
+			category: "test_assertion_sequencing",
+			note: "Each import starts from the state the previous one saved.",
+		},
+		{
 			path: "connectors/readwise/api.ts",
 			line: 261,
 			column: 10,
@@ -8799,6 +8813,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/signal/repeat-sync.test.ts",
+			line: 1211,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
+		{
+			path: "connectors/signal/repeat-sync.test.ts",
 			line: 1106,
 			column: 3,
 			category: "test_assertion_sequencing",
@@ -8918,7 +8939,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/imessage/integration.test.ts",
-			line: 2233,
+			line: 2250,
 			column: 15,
 			category: "test_assertion_sequencing",
 			note: "earlier-position test: one sync per saved position, checked in order.",
@@ -10087,14 +10108,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/notion/collect.ts",
-			line: 588,
+			line: 590,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "Records and notices go out in order before the position that follows them.",
 		},
 		{
 			path: "connectors/notion/collect.ts",
-			line: 606,
+			line: 608,
 			column: 24,
 			category: "dependent_pagination",
 			note: "Each step follows from the previous answer.",
@@ -12271,7 +12292,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/notion/rate-limit-syncs.test.ts",
-			line: 267,
+			line: 290,
+			column: 55,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
+		{
+			path: "connectors/notion/rate-limit-syncs.test.ts",
+			line: 300,
 			column: 21,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",

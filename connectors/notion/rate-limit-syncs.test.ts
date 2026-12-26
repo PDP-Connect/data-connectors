@@ -260,6 +260,39 @@ for (const [where, requests, unfinished] of [
 		assert.deepEqual([...source.given], requests === FOUR_PAGES ? [[50, 1]] : []);
 	});
 
+test("a server full refresh rereads complete unchanged pages and databases", async () => {
+	const source = workspace();
+	const kept = app(server, source);
+	const first = await kept.sync(Infinity);
+	assert.ok(isCurrent(source, kept));
+	const ordinary = await kept.sync(Infinity);
+	assert.equal(ordinary.messages.filter((m) => m.type === "RECORD").length, 0);
+	source.given.clear();
+	const refresh = await kept.sync(Infinity, true);
+	const records = (run: Awaited<ReturnType<App["sync"]>>) => run.messages.flatMap((m) => m.type === "RECORD" ? [[m.stream, m.key, m.data]] : []);
+	assert.deepEqual(records(refresh), records(first));
+	assert.ok(isCurrent(source, kept));
+	readOnce(source);
+	assert.equal((await kept.sync(Infinity)).messages.filter((m) => m.type === "RECORD").length, 0);
+});
+
+test("ordinary syncs after a paused full refresh read the rest again", async () => {
+	const source = workspace();
+	const kept = app(server, source);
+	await kept.sync(Infinity);
+	source.given.clear();
+	const sent = new Set<string>();
+	const note = ({ messages }: Awaited<ReturnType<App["sync"]>>) => {
+		for (const m of messages) if (m.type === "RECORD") sent.add(`${m.stream} ${String(m.key)}`);
+	};
+	note(await kept.sync(FOUR_PAGES, true));
+	assert.equal(sent.size, 4);
+	for (let syncs = 2; syncs <= SYNCS; syncs += 1) note(await kept.sync(FOUR_PAGES));
+	assert.equal(sent.size, PAGES + DATABASES);
+	readOnce(source);
+	assert.equal((await kept.sync(Infinity)).messages.filter((m) => m.type === "RECORD").length, 0);
+});
+
 test("server and phone get the same messages for a pause as before", async () => {
 	for (const host of [server, phone]) {
 		const source = workspace();

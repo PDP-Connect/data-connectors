@@ -735,7 +735,7 @@ export async function runAccountPlanStream(
 		| { emitted?: unknown }
 		| undefined;
 	const serialized = JSON.stringify(records);
-	if (prior?.emitted !== serialized)
+	if (ctx.collectionMode === "full_refresh" || prior?.emitted !== serialized)
 		for (const record of records)
 			await ctx.emitRecord(ACCOUNT_PLAN_STREAM, record);
 	await ctx.emit({

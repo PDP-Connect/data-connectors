@@ -195,6 +195,7 @@ function runImessage(
 	env: Record<string, string> = {},
 	state: Record<string, unknown> = {},
 	since?: string,
+	collectionMode?: "incremental" | "full_refresh",
 ) {
 	return runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -207,6 +208,7 @@ function runImessage(
 			...env,
 		},
 		start: {
+			...(collectionMode ? { collection_mode: collectionMode } : {}),
 			scope: {
 				streams: streams.map((name) => ({
 					name,
@@ -2019,6 +2021,7 @@ function message(
 async function syncMessages(
 	messages: FixtureMessage[],
 	position?: Record<string, unknown>,
+	collectionMode?: "incremental" | "full_refresh",
 ) {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-sync-"));
 	try {
@@ -2033,6 +2036,8 @@ async function syncMessages(
 			["messages"],
 			{},
 			position ? { messages: position } : {},
+			undefined,
+			collectionMode,
 		);
 		assertUserFacingProgress(run.messages);
 		// The local collector stops a run that sends one of these.
@@ -2115,6 +2120,18 @@ for (const [name, odd] of [
 		assert.equal(first.notices.length, 1);
 	});
 }
+
+test("full refresh replays older messages from a saved position", async () => {
+	const messages = [message(1, "old", 40), message(2, "newest", 0)];
+	const first = await syncMessages(messages);
+	assert.deepEqual(first.texts, { old: "old", newest: "newest" });
+	const ordinary = await syncMessages(messages, first.position);
+	assert.deepEqual(ordinary.texts, { newest: "newest" });
+	const refreshed = await syncMessages(messages, first.position, "full_refresh");
+	assert.deepEqual(refreshed.texts, first.texts);
+	assert.deepEqual(refreshed.position, first.position);
+	assert.deepEqual((await syncMessages(messages, refreshed.position)).texts, ordinary.texts);
+});
 
 test("messages that arrive late or change later are collected; old known ones are not read again", async () => {
 	const before = [

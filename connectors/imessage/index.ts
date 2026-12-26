@@ -979,7 +979,7 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "imessage",
 		validateRecord,
-		async collect({ state, requested, emit, emitRecord, progress }) {
+		async collect({ collectionMode, state, requested, emit, emitRecord, progress }) {
 			const dbPath =
 				process.env.IMESSAGE_DB_PATH ||
 				join(homedir(), "Library/Messages/chat.db");
@@ -1005,7 +1005,7 @@ if (isMainModule(import.meta.url)) {
 					  })
 					| undefined;
 				const plan = planRead(
-					saved,
+					collectionMode === "full_refresh" ? undefined : saved,
 					requested.get("messages")?.time_range?.since,
 				);
 				if (plan.readAgain) {
