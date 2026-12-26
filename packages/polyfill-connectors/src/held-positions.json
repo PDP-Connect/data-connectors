@@ -4,6 +4,9 @@
 			"orders amazon_stopped_early": "integration.test.ts",
 			"orders list_page_read_failed": "integration.test.ts"
 		},
+		"anthropic": {
+			"messages shape_check_failed": "integration.test.ts"
+		},
 		"apple_photos": {
 			"photos blob_upload_unavailable": "blob-hydration-integration.test.ts",
 			"photos photo_blob_upload_too_large": "blob-hydration-integration.test.ts",
@@ -13,7 +16,8 @@
 			"current_activity ambiguous_multi_account_overview": "integration.test.ts",
 			"current_activity multi_account_activity_saved_earlier": "current-activity-fingerprint.test.ts",
 			"current_activity selectors_pending": "integration.test.ts",
-			"transactions qfx_partial_parse": "detail-coverage.test.ts"
+			"transactions qfx_partial_parse": "detail-coverage.test.ts",
+			"transactions shape_check_failed": "detail-coverage.test.ts"
 		},
 		"chatgpt": {
 			"conversations conversation_list_unstable": "collector-union.test.ts",
@@ -66,9 +70,6 @@
 		"google_maps": {
 			"timeline_points timeline_points_not_found": "coverage.test.ts"
 		},
-		"google_maps_data_portability": {
-			"archive_jobs archive_export_incomplete": "index.test.ts"
-		},
 		"google_takeout": {
 			"location_history location_records_malformed": "history-reimport.test.ts",
 			"photos blob_upload_unavailable": "photos-integration.test.ts"
@@ -81,8 +82,14 @@
 		"netflix_export": {
 			"viewing_activity csv_parse_error": "integration.test.ts"
 		},
+		"notion": {
+			"pages shape_check_failed": "rejected-page-coverage.test.ts"
+		},
 		"signal": {
 			"attachments blob_upload_unavailable": "integration.test.ts"
+		},
+		"slack": {
+			"messages shape_check_failed": "scoped-archive-coverage.test.ts"
 		},
 		"spotify": {
 			"playlist_items spotify_playlist_rows_unsupported": "mutation.test.ts"
@@ -90,10 +97,15 @@
 		"steam": {
 			"friends steam_friend_persona_batch_incomplete": "mutation.test.ts"
 		},
+		"strava": {
+			"activities stream_collection_failed": "index.test.ts"
+		},
 		"usaa": {
 			"inbox_messages inbox_rows_unresolved": "singleton-checkpoint-coverage-wiring.test.ts"
 		},
 		"venmo": {
+			"friends stream_collection_failed": "integration.test.ts",
+			"transactions stream_collection_failed": "integration.test.ts",
 			"transactions transactions_deferred": "integration.test.ts"
 		},
 		"whatsapp": {
@@ -108,9 +120,16 @@
 			"watch_history records_unreadable": "index.test.ts"
 		}
 	},
+	"why": {
+		"anthropic": "wave 8: one message that cannot be stored drops the place of the messages. Nothing reads that place, so it costs nothing today.",
+		"chase": "wave 8: one transaction that cannot be stored drops the new place of every account.",
+		"notion": "wave 8: one page that cannot be stored drops the list of pages already delivered, so all are read again.",
+		"slack": "wave 8: one message that cannot be stored drops the place of all channels, so they are read again.",
+		"strava": "wave 8: an activity without a local date, with a date range chosen, drops the place; the export file is read whole each time, so it costs only time.",
+		"venmo": "wave 8: a friend or a page of payments that cannot be read drops the place, and the next sync starts there again."
+	},
 	"unwatched": [
 		"character_ai",
-		"facebook",
 		"google_calendar",
 		"groupme",
 		"loom",

@@ -22,7 +22,7 @@ import {
 	makeEmitRecord,
 } from "./connector-runtime.ts";
 import { openFingerprintCursor } from "./fingerprint-cursor.ts";
-import { storedGapReasons } from "./gap-reasons.ts";
+import { appliesConditionalRecords, storedGapReasons } from "./gap-reasons.ts";
 
 const SERVER_NEXT = { detail_gap_reasons: ["connector_transform_failed"] };
 const SECRET = "text of the person";
@@ -99,20 +99,17 @@ for (const [host, start] of [
 	["an older server", { detail_gaps: [] }],
 	["server 2.6", { detail_gaps: [], protocol_capabilities: [] }],
 ] as const) {
-	test(`a refused row stays today's plain skip on ${host}`, async () => {
+	test(`a refused row is a plain skip without the row on ${host}`, async () => {
 		const { emit, messages } = emitter(refuse, start);
-		const data = { id: "1", size: "big" };
-		await emit("events", data);
+		await emit("events", { id: "1", size: "big" });
 		assert.deepEqual(messages, [
 			{
 				type: "SKIP_RESULT",
 				stream: "events",
 				reason: "shape_check_failed",
-				message: "1: size: expected number",
+				message: "size: expected number",
 				diagnostics: {
-					id: "1",
 					issues: [{ path: "size", message: "expected number" }],
-					record: data,
 				},
 			},
 		]);
@@ -210,4 +207,13 @@ test("one item that can never be read is a permanent gap, or the connector's own
 		message: "The source deleted this file.",
 		recovery_hint: { action: "none", retryable: false },
 	});
+});
+
+test("only a host that lists CONDITIONAL_RECORDS is told what is incomplete", () => {
+	const applies = (protocol_capabilities?: unknown) =>
+		appliesConditionalRecords({ protocol_capabilities });
+	assert.equal(applies(["OBSERVATION", "CONDITIONAL_RECORDS"]), true);
+	assert.equal(applies(["OBSERVATION"]), false);
+	assert.equal(applies("CONDITIONAL_RECORDS"), false);
+	assert.equal(applies(), false);
 });

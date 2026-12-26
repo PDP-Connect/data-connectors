@@ -418,6 +418,7 @@ test("the server remembers a gap and hands it back; the other hosts forget it", 
 			await ctx.emitRecord(STREAM, { id: String(gap.record_key) });
 			await ctx.emit({
 				type: "DETAIL_GAP_RECOVERED",
+				reference_only: true,
 				stream: STREAM,
 				gap_id: gap.gap_id,
 			} as EmittedMessage);
@@ -472,4 +473,109 @@ test("a failed assertion inside the connector's fake is not taken for a failed s
 		),
 		/unknown request/,
 	);
+});
+
+test("only the messages are asked for and a chat cannot be read: no host calls them complete, and the next sync reads them", async () => {
+	const rows = notes(3);
+	const streams = [
+		{ name: "chats" },
+		{ name: "messages", parent_streams: ["chats"] },
+	];
+	const note = "One chat could not be read.";
+	const FAULTS: Record<string, (ctx: CollectContext) => Promise<void>> = {
+		notice: (ctx) =>
+			ctx.emit({
+				type: "SKIP_RESULT",
+				stream: "chats",
+				reason: "chat_not_read",
+				message: note,
+			}),
+		pause: (ctx) =>
+			ctx.emit({
+				type: "SKIP_RESULT",
+				stream: "chats",
+				reason: "chats_deferred",
+				message: note,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			}),
+		gap: (ctx) =>
+			ctx.emit({
+				type: "DETAIL_GAP",
+				stream: "chats",
+				record_key: "c1",
+				status: "pending",
+				reason: "temporary_unavailable",
+				retryable: true,
+				detail_locator: {},
+			} as unknown as EmittedMessage),
+		"failed list": async (ctx) => ctx.reportStreamFailure?.("chats", note),
+	};
+	const check =
+		(host: Host) =>
+		async ([name, fault]: [string, (ctx: CollectContext) => Promise<void>]) => {
+			let sync = 0;
+			const report = await runSyncs({
+				host,
+				manifest: { streams },
+				streams: ["messages"],
+				rows: () => ({ messages: rows }),
+				collect: async (ctx) => {
+					sync += 1;
+					// A saved place would leave the last message out for good.
+					const from = ctx.state.messages === undefined ? 0 : rows.length;
+					const read = rows.slice(from, sync === 1 ? 2 : rows.length);
+					await Promise.all(
+						read.map((key) => ctx.emitRecord("messages", { id: key })),
+					);
+					if (sync === 1) await fault(ctx);
+					await ctx.emit({
+						type: "STATE",
+						stream: "messages",
+						cursor: { read: true },
+					});
+				},
+			});
+			assert.deepEqual(report.faults, [], `${host.name}, ${name}`);
+			assert.ok(sync > 1, `${host.name}, ${name}: a second sync`);
+		};
+	await eachHost(async (host) => {
+		await Promise.all(Object.entries(FAULTS).map(check(host)));
+	});
+});
+
+test("the server keeps an old row until every row that replaces it is stored", async () => {
+	for (const [by, left] of [
+		[["new"], ["new"]],
+		[["new", "refused"], ["new", "old"]],
+	] as const) {
+		const source = { rows: ["old"] };
+		const report = await run(
+			server,
+			source,
+			async (ctx) => {
+				await emitAll(ctx, source.rows);
+				if (source.rows.includes("new"))
+					await ctx.emitRecord(
+						STREAM,
+						{ id: "old", gone: true },
+						{ replacedBy: [...by] },
+					);
+				await ctx.emit({ type: "STATE", stream: STREAM, cursor: {} });
+			},
+			{
+				changes: {
+					2: () => {
+						source.rows = ["new"];
+					},
+				},
+				isTombstone: (_stream, data) => data.gone === true,
+				reportsDeletions: true,
+			},
+		);
+		assert.equal(report.syncs.at(-1)?.stored[STREAM], left.length);
+		assert.deepEqual(
+			checks(report),
+			left.length === 1 ? [] : ["deletion_ignored"],
+		);
+	}
 });

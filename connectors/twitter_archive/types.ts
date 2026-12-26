@@ -63,6 +63,8 @@ export interface DMEntry {
 }
 
 export interface StreamState {
+	/** Every stored post is at least as new as the archive X made at this time. */
+	archive_generated_at?: string;
 	/** Tweets already sent with X's codes for `&`, `<` and `>` decoded. */
 	decoded_ids?: string[];
 	/** Tweets already sent with the full text of a long post. */

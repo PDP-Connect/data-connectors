@@ -91,6 +91,7 @@ import {
 	photoIdForContent,
 	SUPPORTED_EXTENSIONS,
 } from "./parsers.ts";
+import { trackPhotoReplacements } from "./photo-replacements.ts";
 import { validateRecord } from "./schemas.ts";
 import type { ApplePhotosState, DiscoveredFile } from "./types.ts";
 
@@ -401,6 +402,7 @@ runConnector({
 		emit,
 		emitRecord,
 		isRecordSelected,
+		conditionalRecords,
 		progress,
 	}) {
 		const dir = resolveExportDir();
@@ -446,6 +448,11 @@ runConnector({
 		// read on every run, and the cursor only records the latest mtime
 		// seen. Ids derive from content, so a file read before upserts itself.
 		const photosState = (state.photos ?? {}) as ApplePhotosState;
+		const replacements = trackPhotoReplacements(
+			{ emitRecord, isRecordSelected, conditionalRecords },
+			validateRecord,
+			photosState.replacing,
+		);
 		let latest = photosState.last_modified;
 		let fileCount = 0;
 		let retryableUploads = 0;
@@ -496,23 +503,15 @@ runConnector({
 				else rejectedUploads += 1;
 			}
 			latest = advanceCursor(latest, file.mtimeIso);
-			await emitRecord("photos", { ...record });
-			// A file over 25 MiB was once not read, so its record got an id made
-			// from its path and size. Delete that one, or the file is there twice.
-			// When this record is refused or not selected, the old one stays.
-			if (
-				(hydration.sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES &&
-				validateRecord("photos", { ...record }).ok &&
-				isRecordSelected?.("photos", { ...record }) !== false
-			) {
-				await emitRecord("photos", {
-					...record,
-					blob_ref: null,
-					content_sha256: null,
-					deleted: true,
-					id: formerPhotoId(file),
-				});
-			}
+			// Older versions used a path+size id for originals over their cap.
+			// Group each former id during the scan; only a hydrated, selected,
+			// accepted replacement may release it after the scan has finished.
+			await replacements.emitRecord(
+				record,
+				(hydration.sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES
+					? formerPhotoId(file)
+					: undefined,
+			);
 
 			if (fileCount % PROGRESS_INTERVAL_FILES === 0) {
 				connectorDiagnostic("apple_photos", "emit_scan", {
@@ -525,6 +524,15 @@ runConnector({
 		}
 
 		unreadableFiles += unreadableStats.count;
+		// An unreadable input cannot tell us which current ids it needs.
+		// Keep the old records and existing checkpoint in that case.
+		const replacing = unreadableFiles === 0 ? await replacements.finish() : {};
+		if (Object.keys(replacing).length > 0) {
+			await progress(
+				`${Object.keys(replacing).length} older photo record(s) stay until their replacements can be stored.`,
+				{ stream: "photos" },
+			);
+		}
 		connectorDiagnostic("apple_photos", "emit_scan", {
 			files_scanned: fileCount,
 			final: true,
@@ -631,6 +639,7 @@ runConnector({
 			stream: "photos",
 			cursor: {
 				last_modified: latest,
+				...(Object.keys(replacing).length > 0 ? { replacing } : {}),
 				...(pendingPhotoIds.length > 0
 					? { pending_photo_ids: pendingPhotoIds }
 					: {}),

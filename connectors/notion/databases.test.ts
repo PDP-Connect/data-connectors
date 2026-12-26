@@ -81,10 +81,11 @@ async function sync(
 	t: TestContext,
 	stream: "databases" | "pages",
 	sources: Source[],
-	{ cursor, unreadable, databaseTrash = {} }: {
+	{ cursor, unreadable, databaseTrash = {}, databaseSourceIds = {} }: {
 		cursor?: unknown;
 		unreadable?: string;
 		databaseTrash?: Record<string, boolean | null>;
+		databaseSourceIds?: Record<string, string[]>;
 	} = {},
 ) {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-notion-databases-"));
@@ -95,6 +96,7 @@ async function sync(
 		`
 const sources = ${JSON.stringify(sources)};
 const databaseTrash = ${JSON.stringify(databaseTrash)};
+const databaseSourceIds = ${JSON.stringify(databaseSourceIds)};
 const pages = ${JSON.stringify(PAGES)};
 const home = { type: "page_id", page_id: ${JSON.stringify(HOME_PAGE)} };
 const edited = "2026-08-13T00:00:00.000Z";
@@ -124,7 +126,7 @@ globalThis.fetch = async (input, init) => {
       ...common({ id: own[0].database, in_trash: trash === true }),
       ...(trash === null ? { in_trash: undefined, archived: undefined } : {}),
       object: "database", parent: home, title: titleOf(own[0]),
-      data_sources: own.map((s) => ({ id: s.id, name: s.name })),
+      data_sources: (databaseSourceIds[own[0].database] ?? own.map((s) => s.id)).map((id) => ({ id })),
     });
   }
   const { value, in_trash } = JSON.parse(init.body).filter;
@@ -165,6 +167,7 @@ await import(${JSON.stringify(pathToFileURL(connectorEntrypoint("notion")).href)
 		sent: only("RECORD").map((m) => [m.key, m.op ?? "upsert"]),
 		rows: only("RECORD").map((m) => m.data),
 		gaps: only("DETAIL_GAP").map((m) => m.record_key),
+		skips: only("SKIP_RESULT").map((m) => m.reason),
 		cursor: only("STATE")[0]?.cursor,
 	};
 }
@@ -217,6 +220,21 @@ test("a database remains live when all its data sources are in the trash", async
 	assert.deepEqual(allGone.sent, [[DATABASE, "upsert"]]);
 	assert.equal(allGone.rows[0]?.archived, false);
 	assert.deepEqual(allGone.rows[0]?.property_names, []);
+	const restored = await sync(t, "databases", [tasks, ideas], { cursor: allGone.cursor });
+	assert.deepEqual(restored.sent, [[DATABASE, "upsert"]]);
+	assert.deepEqual(restored.rows[0]?.property_names, ["Name", "Due", "Score"]);
+});
+
+test("an unknown database source does not erase earlier columns", async (t) => {
+	const first = await sync(t, "databases", [tasks, ideas]);
+	const uncertain = await sync(t, "databases", [{ ...tasks, in_trash: true }], {
+		cursor: first.cursor, databaseSourceIds: { [DATABASE]: [TASKS, IDEAS] },
+	});
+	assert.deepEqual(uncertain.sent, []);
+	assert.ok(uncertain.gaps.includes(DATABASE) || uncertain.skips.includes("notion_database_columns_unproven"));
+	const confirmed = await sync(t, "databases", [{ ...tasks, in_trash: true }, { ...ideas, in_trash: true }], { cursor: first.cursor });
+	assert.deepEqual(confirmed.sent, [[DATABASE, "upsert"]]);
+	assert.deepEqual(confirmed.rows[0]?.property_names, []);
 });
 
 test("only the database's own trash status establishes deletion", async (t) => {

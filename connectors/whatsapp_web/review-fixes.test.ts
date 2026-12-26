@@ -321,6 +321,42 @@ test("a stored contact that the page leaves out keeps its names", async () => {
 	assert.deepEqual([...saved.ids].sort(), [PEER, OTHER].sort());
 });
 
+test("limited contacts keep a prior name-protection id until a full inventory drops it", async () => {
+	const page = (includeOther: boolean, namesOther: boolean) => ({
+		chats: () => [chatRow(PEER), ...(includeOther ? [chatRow(OTHER)] : [])],
+		groups: () => [],
+		contacts: (ids: string[]) =>
+			ids
+				.filter((id) => id !== OTHER || namesOther)
+				.map((id) => ({ id, name: id === PEER ? "Ada" : "Ben" })),
+	});
+	const full = await run(page(true, true), { streams: ["contacts"] });
+	const limited = await run(page(true, true), {
+		streams: ["contacts"],
+		state: { contacts: stateOf(full, "contacts")?.cursor },
+		scopes: { contacts: { resources: [PEER] } },
+	});
+	const retained = stateOf(limited, "contacts")?.cursor as { ids: string[] };
+	assert.deepEqual([...retained.ids].sort(), [PEER, OTHER].sort());
+	assert.deepEqual(limited.calls.contactIds, [[PEER]]);
+	const wide = await run(page(true, false), {
+		streams: ["contacts"],
+		state: { contacts: retained },
+	});
+	assert.deepEqual(
+		recordsOf(wide, "contacts").map((r) => r.data.id),
+		[PEER],
+	);
+	const gone = await run(page(false, false), {
+		streams: ["contacts"],
+		state: { contacts: stateOf(wide, "contacts")?.cursor },
+	});
+	assert.deepEqual(
+		(stateOf(gone, "contacts")?.cursor as { ids: string[] }).ids,
+		[PEER],
+	);
+});
+
 test("review 1 #1: messages without chats is refused, not collected", async () => {
 	const r = await run(
 		{ chats: () => [chatRow(PEER)] },
@@ -1148,7 +1184,7 @@ test("resources: an unrelated chat's pending gap does not hold a scoped run back
 	assert.equal(messagesOf(r, "DETAIL_GAP_RECOVERED").length, 0);
 });
 
-test("resources: the unselected chats are reported as skipped by scope", async () => {
+test("resources: the unselected chats are not in the report", async () => {
 	const r = await run(
 		{ chats: () => [chatRow(PEER), chatRow(OTHER)] },
 		{
@@ -1156,9 +1192,9 @@ test("resources: the unselected chats are reported as skipped by scope", async (
 			scopes: { messages: { resources: [`false_${PEER}_SYNTH1`] } },
 		},
 	);
-	assert.deepEqual(messagesOf(r, "DETAIL_COVERAGE")[0]?.optional_skip_keys, [
-		OTHER,
-	]);
+	const [coverage] = messagesOf(r, "DETAIL_COVERAGE");
+	assert.deepEqual(coverage?.required_keys, [PEER]);
+	assert.equal(coverage?.optional_skip_keys, undefined);
 });
 
 test("resources: a recovery-only run does not walk a pending chat the requested ids do not name", async () => {
@@ -1210,8 +1246,9 @@ test("resources: the fallback search for a missing id stops once it is found and
 	assert.equal(releasesOf(r), 1);
 	assert.deepEqual(r.failures, []);
 	assert.equal(messagesOf(r, "DETAIL_GAP").length, 0);
-	assert.deepEqual(messagesOf(r, "DETAIL_COVERAGE")[0]?.optional_skip_keys, [
-		THIRD,
+	assert.deepEqual(messagesOf(r, "DETAIL_COVERAGE")[0]?.required_keys, [
+		PEER,
+		OTHER,
 	]);
 });
 

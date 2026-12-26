@@ -417,6 +417,14 @@ test("a held earlier run cannot replace a newly saved detailed pull request", as
 	assert.ok(second.skips.includes("pr_detail_fetch_failed"));
 });
 
+test("a position of an older version does not let a title replace a full pull request", async (t) => {
+	const account: Account = { pulls: [row(1, 100), row(2, 120)], refuses: new Set([1]) };
+	const run = await sync(t, account, ["pull_requests"], {
+		pull_requests: { last_updated_at: row(2, 120).updated_at },
+	});
+	assert.deepEqual(ids(run.records), ["2"], "the first one was saved with its details before");
+});
+
 // ─── Late events ─────────────────────────────────────────────────────────
 
 test("events: one that GitHub publishes late arrives", async (t) => {

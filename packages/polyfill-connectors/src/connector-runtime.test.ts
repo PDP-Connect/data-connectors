@@ -1172,6 +1172,24 @@ test("buildDetailCoverageMessage carries optional_skip_keys when present", () =>
 	assert.equal("gap_keys" in msg, false);
 });
 
+test("buildDetailCoverageMessage gives each key one outcome, in the form that the server takes", () => {
+	const msg = buildDetailCoverageMessage({
+		stream: "messages",
+		stateStream: "messages",
+		requiredKeys: ["a", "a", "b", 7, "old"],
+		hydratedKeys: ["a", "a", "7"],
+		gapKeys: ["b", "a", "c"],
+		optionalSkipKeys: ["refused", "c", "old"],
+		considered: 4,
+		covered: 2,
+	});
+	assert.deepEqual(msg.required_keys, ["a", "b", 7, "old", "c"]);
+	assert.deepEqual(msg.hydrated_keys, ["a", "7"]);
+	assert.deepEqual(msg.gap_keys, ["b", "c"]);
+	assert.deepEqual(msg.optional_skip_keys, ["old"]);
+	assert.deepEqual([msg.considered, msg.covered], [4, 2]);
+});
+
 test("buildDetailCoverageMessage carries a non-negative-integer considered (list-stream denominator)", () => {
 	// A list stream with no detail-hydration phase declares its enumerated
 	// inventory via empty key arrays + an explicit considered (task 4.1).

@@ -30,6 +30,7 @@
  * manual_or_upload pattern of connectors/strava and connectors/google_maps.
  */
 
+import { isMainModule } from "@pdpp/connector-protocol";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -345,9 +346,12 @@ async function collectPlaylists(
 		itemsFact.enumerated_count = 0;
 	}
 	let unidentified = 0;
+	let unreadableFiles = 0;
 	for (const fileName of itemFiles) {
 		const itemText = await readTextIf(join(playlistsDir, fileName));
 		if (!itemText) {
+			// An empty file was read; it has no videos.
+			if (itemText === null) unreadableFiles += 1;
 			continue;
 		}
 		const items = parseCsvTable(itemText);
@@ -370,6 +374,15 @@ async function collectPlaylists(
 			await ctx.emitRecord(PLAYLIST_ITEMS_STREAM, { ...record });
 			if (itemsFact) itemsFact.emitted_count += 1;
 		}
+	}
+	if (unreadableFiles > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: PLAYLIST_ITEMS_STREAM,
+			reason: "source_unreadable",
+			message: `Could not read ${unreadableFiles} playlist item file(s). Readable files were imported; retry with a complete readable export.`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
 	}
 	if (unidentified > 0) {
 		await ctx.emit({
@@ -579,77 +592,78 @@ async function collectWatchHistory(
 	});
 }
 
-runConnector({
-	name: "youtube-takeout",
-	validateRecord,
-	async collect(ctx) {
-		const importDir =
-			process.env.YOUTUBE_TAKEOUT_DIR ||
-			join(homedir(), ".pdpp", "imports", "youtube");
-
-		const { root, sawZipOnly } = resolveExportRoot(importDir);
-		if (!root) {
-			const coverage = makeCoverageFacts(ctx);
-			const message = sawZipOnly
-				? `Found a .zip in ${importDir} but this connector reads an extracted export directory. Extract the Takeout archive and place its contents (or the "YouTube and YouTube Music" folder) in ${importDir}.`
-				: `No Google Takeout "YouTube and YouTube Music" export found in ${importDir}. Request an export from https://takeout.google.com/, extract it, and place it there. Set YOUTUBE_TAKEOUT_DIR to use a different location.`;
-			for (const stream of [
-				PROFILE_STREAM,
-				SUBSCRIPTIONS_STREAM,
-				PLAYLISTS_STREAM,
-				PLAYLIST_ITEMS_STREAM,
-				LIKES_STREAM,
-				WATCH_LATER_STREAM,
-				WATCH_HISTORY_STREAM,
-			]) {
-				if (!ctx.requested.has(stream)) {
-					continue;
-				}
-				const fact = coverage.get(stream);
-				if (fact) fact.expected_file_present = false;
-				await ctx.emit({
-					type: "SKIP_RESULT",
-					stream,
-					reason: sawZipOnly ? "source_unreadable" : "file_not_found_in_export",
-					message,
-				});
-			}
-			await emitCoverageProgress(ctx, coverage.values());
-			return;
-		}
-
-		let canonicalRoot: string;
-		try {
-			canonicalRoot = realpathSync(root);
-		} catch {
-			canonicalRoot = root;
-		}
-		const typedState = ctx.state as YoutubeState;
+export async function collectYoutubeTakeout(ctx: CollectContext, importDir: string): Promise<void> {
+	const { root, sawZipOnly } = resolveExportRoot(importDir);
+	if (!root) {
 		const coverage = makeCoverageFacts(ctx);
-
-		await collectProfile(ctx, canonicalRoot, coverage);
-		await collectSubscriptions(ctx, canonicalRoot, coverage);
-		await collectPlaylists(ctx, canonicalRoot, coverage);
-		await collectNamedPlaylistStream(
-			ctx,
-			canonicalRoot,
+		const message = sawZipOnly
+			? `Found a .zip in ${importDir} but this connector reads an extracted export directory. Extract the Takeout archive and place its contents (or the "YouTube and YouTube Music" folder) in ${importDir}.`
+			: `No Google Takeout "YouTube and YouTube Music" export found in ${importDir}. Request an export from https://takeout.google.com/, extract it, and place it there. Set YOUTUBE_TAKEOUT_DIR to use a different location.`;
+		for (const stream of [
+			PROFILE_STREAM,
+			SUBSCRIPTIONS_STREAM,
+			PLAYLISTS_STREAM,
+			PLAYLIST_ITEMS_STREAM,
 			LIKES_STREAM,
-			LIKES_TITLE,
-			coverage,
-		);
-		await collectNamedPlaylistStream(
-			ctx,
-			canonicalRoot,
 			WATCH_LATER_STREAM,
-			WATCH_LATER_TITLE,
-			coverage,
-		);
-		await collectWatchHistory(
-			ctx,
-			canonicalRoot,
-			typedState.watch_history,
-			coverage,
-		);
+			WATCH_HISTORY_STREAM,
+		]) {
+			if (!ctx.requested.has(stream)) {
+				continue;
+			}
+			const fact = coverage.get(stream);
+			if (fact) fact.expected_file_present = false;
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream,
+				reason: sawZipOnly ? "source_unreadable" : "file_not_found_in_export",
+				message,
+			});
+		}
 		await emitCoverageProgress(ctx, coverage.values());
-	},
-});
+		return;
+	}
+
+	let canonicalRoot: string;
+	try {
+		canonicalRoot = realpathSync(root);
+	} catch {
+		canonicalRoot = root;
+	}
+	const typedState = ctx.state as YoutubeState;
+	const coverage = makeCoverageFacts(ctx);
+
+	await collectProfile(ctx, canonicalRoot, coverage);
+	await collectSubscriptions(ctx, canonicalRoot, coverage);
+	await collectPlaylists(ctx, canonicalRoot, coverage);
+	await collectNamedPlaylistStream(
+		ctx,
+		canonicalRoot,
+		LIKES_STREAM,
+		LIKES_TITLE,
+		coverage,
+	);
+	await collectNamedPlaylistStream(
+		ctx,
+		canonicalRoot,
+		WATCH_LATER_STREAM,
+		WATCH_LATER_TITLE,
+		coverage,
+	);
+	await collectWatchHistory(
+		ctx,
+		canonicalRoot,
+		typedState.watch_history,
+		coverage,
+	);
+	await emitCoverageProgress(ctx, coverage.values());
+}
+
+if (isMainModule(import.meta.url)) {
+	runConnector({
+		name: "youtube-takeout",
+		validateRecord,
+		collect: (ctx) => collectYoutubeTakeout(ctx,
+			process.env.YOUTUBE_TAKEOUT_DIR || join(homedir(), ".pdpp", "imports", "youtube")),
+	});
+}

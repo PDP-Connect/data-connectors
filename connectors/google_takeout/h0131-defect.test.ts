@@ -15,6 +15,13 @@ const emitPhotos = runInNewContext(
 	stripTypeScriptTypes(source.slice(start, end)) + "\nemitPhotos",
 	{
 		makeBlobUploadGapReporter: () => async () => {},
+		trackReplacements: (run: {
+			emitRecord: (stream: string, record: unknown) => Promise<void>;
+		}) => ({
+			emitRecord: (record: unknown) => run.emitRecord("photos", record),
+			replace: async () => false,
+		}),
+		validateRecord: () => ({ ok: true }),
 		buildPhotoRecordForFile: async ({ time }: { time: string | null }) =>
 			time === null
 				? null
@@ -40,15 +47,13 @@ test("reports photos with no date and imports photos at or before the saved curs
 		new Map(),
 		since,
 		new Set(),
+		{},
 	);
 	assert.equal(result.latest, newer);
 	assert.equal(records.length, 2);
 	assert.equal(records[0]?.event_time, "2026-01-01T00:00:00.000Z");
 	assert.equal(records[1]?.event_time, newer);
-	assert.equal(events.length, 1);
-	assert.equal(events[0]?.type, "SKIP_RESULT");
-	assert.equal(events[0]?.reason, "photo_event_time_missing");
-	assert.deepEqual(JSON.parse(JSON.stringify(events[0]?.diagnostics)), {
-		missing_time_count: 1,
-	});
+	// The caller tells it as progress: a skip would cost the stream its STATE.
+	assert.deepEqual(events, []);
+	assert.equal(result.missingTimeCount, 1);
 });

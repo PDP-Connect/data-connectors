@@ -41,7 +41,9 @@ import {
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	type CollectContext,
+	type DetailGapStartEntry,
 	type EmittedMessage,
+	type RecordData,
 	makeEmitRecord,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -53,6 +55,8 @@ import {
 	type YnabRequest,
 	ynabCollect,
 } from "./index.ts";
+import { HOSTS } from "../_conformance/host-model/hosts.ts";
+import { runOnce } from "../_conformance/host-model/run-syncs.ts";
 import { validateRecord } from "./schemas.ts";
 
 const BUDGET_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -2962,4 +2966,172 @@ test("ynabCollect: rows saved before the currency was known get it in one re-rea
 	assert.ok(
 		settled.emitted.filter((r) => r.stream === "month_categories").length < 4,
 	);
+});
+
+test("YNAB holds the original malformed delta window and releases it on correction", async () => {
+	const first = queueRun();
+	await ynabCollect(first.ctx, txnRequest((options) => {
+		assert.equal(options.knowledge, 40);
+		return txnWindow([txn(S), txn(H, { amount: 1.25 }), { id: null }], 50);
+	}));
+	assert.deepEqual(first.emitted.map((r) => r.data.id), [S]);
+	assert.deepEqual(txnCursor(first).held, { from: 40, tries: 1 });
+	assert.equal(txnCursor(first).server_knowledge, 50);
+	assert.equal(first.messages.some((m) => m.type === "SKIP_RESULT"), false);
+	const second = queueRun(txnCursor(first));
+	await ynabCollect(second.ctx, txnRequest((options) => {
+		assert.equal(options.knowledge, 40);
+		return txnWindow([txn(S), txn(H), txn(ORDINARY_TXN)], 60);
+	}));
+	assert.equal(txnCursor(second).held, undefined);
+	assert.equal(txnCursor(second).server_knowledge, 60);
+	assert.ok(second.emitted.some((r) => r.data.id === H));
+	const third = queueRun(txnCursor(second));
+	await ynabCollect(third.ctx, txnRequest((options) => {
+		assert.equal(options.knowledge, 60);
+		return txnWindow([], 60);
+	}));
+});
+
+test("YNAB records a permanent gap after five bad window reads, not before", async () => {
+	let prior: Record<string, unknown> = {};
+	const gaps: Array<{ recordKey: string | number; reason: string }> = [];
+	for (let tries = 1; tries <= 5; tries++) {
+		const run = queueRun(prior);
+		run.ctx.itemNotRead = async (item) => { gaps.push(item); };
+		await ynabCollect(run.ctx, txnRequest((options) => {
+			assert.equal(options.knowledge, 40);
+			return txnWindow([txn(H, { amount: 1.25 }), { id: null }], 50 + tries);
+		}));
+		prior = txnCursor(run);
+		assert.deepEqual(prior.held, tries === 5 ? undefined : { from: 40, tries });
+		assert.equal(gaps.length, tries === 5 ? 2 : 0);
+		assert.equal(run.emitted.length, 0);
+	}
+	assert.ok(gaps.every((g) => g.reason === "source_unrepresentable"));
+	assert.ok(gaps.some((g) => g.recordKey === H));
+	const next = queueRun(prior);
+	await ynabCollect(next.ctx, txnRequest((options) => {
+		assert.equal(options.knowledge, 55);
+		return txnWindow([], 55);
+	}));
+});
+
+test("YNAB keeps a healthy budget moving when a sibling window is locally unavailable (200 seeds)", async () => {
+	for (let seed = 1; seed <= 200; seed++) {
+		const badBudget = seed & 1 ? BUDGET_A : BUDGET_B;
+		const goodBudget = badBudget === BUDGET_A ? BUDGET_B : BUDGET_A;
+		const prior = {
+			server_knowledge: 40,
+			scope_fingerprint: UNSCOPED_TXNS,
+			history_backfilled: true,
+			hidden_match_reconciled: true,
+		};
+		const run = makeCtx(["transactions"], { transactions: {
+			[BUDGET_A]: prior, [BUDGET_B]: prior,
+		} });
+		const gaps: Array<{ recordKey: string | number; reason: string }> = [];
+		run.ctx.itemNotRead = async (item) => { gaps.push(item); };
+		const delegate = fakeRequest([{ id: BUDGET_A }, { id: BUDGET_B }]).request;
+		const request: YnabRequest = async <T>(path: string, fixture: string, options = {}): Promise<T> => {
+			if (path === `/budgets/${badBudget}/transactions`)
+				throw seed % 3 === 0 ? new SyntaxError("fixture JSON") : new YnabHttpError(503, "fixture unavailable");
+			if (path === `/budgets/${goodBudget}/transactions`)
+				return txnWindow([txn(S, { amount: -1000 - seed })], 50 + seed) as T;
+			return delegate<T>(path, fixture, options);
+		};
+		await ynabCollect(run.ctx, request);
+		const state = run.messages.find((m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+			m.type === "STATE" && m.stream === "transactions");
+		assert.ok(state, `seed ${seed}: no checkpoint`);
+		const cursors = state.cursor as Record<string, Record<string, unknown>>;
+		assert.deepEqual(cursors[badBudget], prior, `seed ${seed}: failed position moved`);
+		assert.equal(cursors[goodBudget]!.server_knowledge, 50 + seed);
+		assert.deepEqual(gaps.map((g) => [g.recordKey, g.reason]),
+			[[`${badBudget}:transactions-window`, "temporary_unavailable"]]);
+		assert.ok(run.emitted.some((r) => r.data.id === S));
+		assert.equal(run.messages.some((m) => m.type === "SKIP_RESULT"), false);
+	}
+});
+
+test("YNAB 200 multi-sync, two-budget seeded host journeys retain the newest valid values", { timeout: 15000 }, async () => {
+	for (let seed = 1; seed <= 200; seed++) {
+		let random = seed >>> 0;
+		const rng = (n: number) => {
+			random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+			return random % n;
+		};
+		const host = HOSTS[(seed - 1) % HOSTS.length]!;
+		const budgets = [BUDGET_A, BUDGET_B];
+		const fixture = fakeRequest(budgets.map((id) => ({ id }))).request;
+		const id = (b: number, key: number) => `a0000000-0000-4000-8000-${String(b * 100 + key).padStart(12, "0")}`;
+		const source = budgets.map(() => new Map<string, { data: ReturnType<typeof txn>; version: number }>());
+		const put = (b: number, key: number, version: number, fields: Record<string, unknown>) =>
+			source[b]!.set(id(b, key), { data: txn(id(b, key), fields), version });
+		for (let b = 0; b < 2; b++) {
+			put(b, 1, 10, {}); put(b, 2, 10, {});
+		}
+		const badBudget = rng(2), failBudget = rng(2), onceBudget = rng(2);
+		const faultAt = 1 + rng(2);
+		const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+		const stored = new Map<string, RecordData>();
+		for (let step = 0; step <= 8; step++) {
+			const version = 10 + step;
+			if (step === 1) {
+				for (let b = 0; b < 2; b++) {
+					put(b, 1, version, { amount: -2000 - rng(100) }); // edit
+					put(b, 2, version, { deleted: true }); // explicit delete
+					put(b, 3, version, { amount: -3000 - rng(100) }); // new
+					put(b, 4, version, { date: "2008-01-01" }); // late older date
+				}
+				put(badBudget, 5, version, { amount: 1.25 }); // permanently invalid
+			}
+			let failed = false, malformed = false;
+			const request: YnabRequest = async <T>(path: string, token: string, options = {}): Promise<T> => {
+				const b = budgets.findIndex((budget) => path === `/budgets/${budget}/transactions`);
+				if (b < 0) return fixture<T>(path, token, options);
+				if (step === faultAt && b === failBudget && !failed) {
+					failed = true;
+					throw new YnabHttpError(503, "synthetic failure");
+				}
+				const rows = [...source[b]!.values()].filter((row) =>
+					(options as { knowledge?: number }).knowledge === undefined || row.version > (options as { knowledge: number }).knowledge).map((row) => row.data);
+				if (step === 1 && b === onceBudget && !malformed) {
+					malformed = true;
+					return txnWindow(rows.map((row) => row.id === id(b, 3) ? { ...row, amount: 1.25 } : row), version) as T;
+				}
+				return txnWindow(rows, version) as T;
+			};
+			const run = await runOnce({
+				host, manifest: { streams: [{ name: "transactions" }] },
+				streams: ["transactions"], validateRecord,
+				timeRangeFieldFor: () => null, isTombstone: (_stream, data) => data.deleted === true,
+				collect: (ctx) => ynabCollect({ ...ctx, credentials: { YNAB_PERSONAL_ACCESS_TOKEN: "fixture" } }, request),
+			}, kept);
+			const decision = host.decide(run);
+			if (decision.rows && decision.replaced.includes("transactions")) stored.clear();
+			for (const message of run.messages) {
+				if (message.type === "RECORD" && message.stream === "transactions" && decision.rows) {
+					const key = String(message.key);
+					if (message.op === "delete") stored.delete(key);
+					else stored.set(key, message.data);
+				}
+				if (message.type === "STATE" && decision.positions.includes(message.stream))
+					kept.positions[message.stream] = message.cursor;
+				if (message.type === "DETAIL_GAP_RECOVERED") kept.gaps.delete(message.gap_id);
+				if (message.type === "DETAIL_GAP" && (message.retryable as boolean | undefined) !== false) {
+					const key = JSON.stringify([message.stream, message.record_key]);
+					kept.gaps.set(key, { ...message, gap_id: key } as DetailGapStartEntry);
+				}
+			}
+		}
+		for (const rows of source) for (const [key, { data }] of rows) {
+			const label = `seed ${seed}, host ${host.name}, synthetic key ${key}`;
+			if (data.deleted) {
+				if (host.carriesDeletions) assert.equal(stored.has(key), false, label);
+			} else if (Number.isInteger(data.amount)) {
+				assert.equal(stored.get(key)?.amount, data.amount, label);
+			} else assert.equal(stored.has(key), false, label);
+		}
+	}
 });

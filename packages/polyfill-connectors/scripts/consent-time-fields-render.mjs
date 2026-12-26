@@ -24,6 +24,10 @@
  * Every other stream maps to `null`: no consent field, a string with no
  * format, an integer, or an unlisted date field. A bounded run reports
  * `scope_not_supported` for it.
+ *
+ * Beside it stand the lists that each list hangs on (`parent_streams` and
+ * `state_stream`), which decide where a fault of a list is told that the sync
+ * did not ask for: see src/requested-streams-only.ts.
  */
 
 /** `<connector>.<stream>` whose `format: "date"` consent field is compared. */
@@ -88,6 +92,40 @@ function renderConnector(connector, manifest) {
 	return `\t${key(connector)}: {\n${lines.join("\n")}\n\t},`;
 }
 
+const PARENTS_TYPE = `Readonly<
+	Record<string, Readonly<Record<string, readonly string[]>>>
+>`;
+
+/** Null when no list of the connector hangs on another one. */
+function renderParents(connector, manifest) {
+	const lines = (manifest.streams ?? [])
+		.map(({ name, parent_streams: parents, state_stream: state }) => [
+			name,
+			[...new Set([...(parents ?? []), ...(state ? [state] : [])])].filter(
+				(parent) => parent !== name,
+			),
+		])
+		.filter(([, parents]) => parents.length > 0)
+		.sort(([a], [b]) => a.localeCompare(b))
+		.map(
+			([name, parents]) =>
+				`\t\t${key(name)}: [${parents.map((one) => JSON.stringify(one)).join(", ")}],`,
+		);
+	return lines.length === 0
+		? null
+		: `\t${key(connector)}: {\n${lines.join("\n")}\n\t},`;
+}
+
+function parentsTable(connectors) {
+	const body = connectors
+		.map(([connector, manifest]) => renderParents(connector, manifest))
+		.filter((one) => one !== null);
+	const table = body.length === 0 ? "{}" : `{\n${body.join("\n")}\n}`;
+	return `
+export const STREAM_PARENTS: ${PARENTS_TYPE} = ${table};
+`;
+}
+
 const HEADER = `// Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 `;
@@ -105,8 +143,8 @@ const TABLE_TYPE = `Readonly<
  * connector name may be looked up.
  */
 export function renderAggregate(connectors) {
-	const body = [...connectors]
-		.sort(([a], [b]) => a.localeCompare(b))
+	const sorted = [...connectors].sort(([a], [b]) => a.localeCompare(b));
+	const body = sorted
 		.map(([connector, manifest]) => renderConnector(connector, manifest))
 		.join("\n");
 	return `${HEADER}
@@ -128,7 +166,7 @@ export const CONSENT_BOUND_CONNECTOR: string | null = null;
 export const CONSENT_TIME_FIELDS: ${TABLE_TYPE} = {
 ${body}
 };
-`;
+${parentsTable(sorted)}`;
 }
 
 /**
@@ -160,5 +198,5 @@ ${boundConnectorDeclaration(connector)}
 export const CONSENT_TIME_FIELDS: ${TABLE_TYPE} = {
 ${renderConnector(connector, manifest)}
 };
-`;
+${parentsTable([[connector, manifest]])}`;
 }

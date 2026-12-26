@@ -44,6 +44,8 @@ import {
 import {
 	type CollectContext,
 	emitDetailCoverage,
+	type ItemNotRead,
+	itemNotRead,
 	type NormalizeTerminalError,
 	nowIso,
 	type RecordData,
@@ -1265,6 +1267,7 @@ export interface BudgetCtx {
 	emit: EmitFn;
 	transactionDetails?: { remaining: number; budgetsLeft: number };
 	isRecordSelected?: CollectContext["isRecordSelected"];
+	itemNotRead?: CollectContext["itemNotRead"];
 	newState: Record<string, unknown>;
 	progress: ProgressFn;
 	request: YnabRequest;
@@ -1993,6 +1996,51 @@ interface YnabTransactionCursor {
 	history_backfilled?: true;
 	hidden_match_reconciled?: true;
 	pending_hidden_check?: string[];
+	/** Null means the original request had no knowledge (full window). */
+	held?: { from: number | null; tries: number };
+}
+
+const HELD_WINDOW_TRIES = 5;
+
+function heldTransactionWindow(
+	prior: YnabTransactionCursor | undefined,
+): YnabTransactionCursor["held"] {
+	const held = prior?.held;
+	if (
+		held && Number.isSafeInteger(held.tries) && held.tries > 0 &&
+		held.tries < HELD_WINDOW_TRIES &&
+		(held.from === null ||
+			(Number.isSafeInteger(held.from) && held.from >= 0 &&
+				typeof prior?.server_knowledge === "number" && held.from <= prior.server_knowledge))
+	) return held;
+	return undefined;
+}
+
+/** Only a local transaction-window read can be deferred to the next sync. */
+class TransactionWindowUnavailable extends Error {}
+
+function isLocalTransactionWindowError(error: unknown): boolean {
+	if (error instanceof YnabHttpError) return error.status >= 500 && error.status < 600;
+	return error instanceof SyntaxError ||
+		(error instanceof Error && (
+			error.message.startsWith("ynab_response_malformed:") ||
+			/\bretryable status 5\d\d\b/i.test(error.message)
+		));
+}
+
+const transactionWindowKey = (budgetId: string) => `${budgetId}:transactions-window`;
+
+/** Hosts that cannot store the gap get the specified plain skip instead.
+ * They must keep their older position rather than pretending it advanced. */
+async function transactionGap(
+	ctx: Pick<BudgetCtx, "emit" | "itemNotRead">,
+	item: ItemNotRead,
+): Promise<void> {
+	if (ctx.itemNotRead) {
+		await ctx.itemNotRead(item);
+	} else {
+		await ctx.emit(itemNotRead(item, new Set()));
+	}
 }
 
 // YNAB allows 200 requests per hour per token; share the detail budget across budgets.
@@ -2075,6 +2123,8 @@ export async function collectTransactions(
 		(prior?.scope_fingerprint !== fingerprint ||
 			rowsLackCurrency(currencyIsoCode, prior));
 	const knowledge = scopeChanged ? undefined : priorKnowledge;
+	const held = scopeChanged ? undefined : heldTransactionWindow(prior);
+	const from = scopeChanged ? 1 : held ? held.from : (knowledge ?? null);
 	const inScope = (row: YnabTransaction) =>
 		withinTimeRange(row.date, timeRange);
 	const fetchContext = {
@@ -2111,7 +2161,7 @@ export async function collectTransactions(
 		return res.data;
 	};
 	let backfill: YnabTransactionsResponse["data"] | undefined;
-	if (unscoped && knowledge !== undefined && !prior?.history_backfilled) {
+	if (unscoped && knowledge !== undefined && from !== null && !prior?.history_backfilled) {
 		try {
 			backfill = await readWindow({ sinceDate }, knowledge);
 		} catch (error) {
@@ -2121,14 +2171,19 @@ export async function collectTransactions(
 	// YNAB leaves out rows older than a year unless `since_date` is sent, also
 	// from a list of changes, while its position moves on: always send it.
 	// Rewind through changes (including deletes), not a live-only inventory.
-	const window = await readWindow(
-		scopeChanged
-			? { knowledge: 1, sinceDate: TRANSACTION_HISTORY_FLOOR }
-			: knowledge === undefined
-				? { sinceDate }
-				: { knowledge, sinceDate },
-		priorKnowledge,
-	);
+	let window: YnabTransactionsResponse["data"];
+	try {
+		window = await readWindow(
+			from === null ? { sinceDate } : {
+				knowledge: from,
+				sinceDate: scopeChanged ? TRANSACTION_HISTORY_FLOOR : sinceDate,
+			},
+			priorKnowledge,
+		);
+	} catch (error) {
+		if (!isLocalTransactionWindowError(error)) throw error;
+		throw new TransactionWindowUnavailable("YNAB transaction window unavailable");
+	}
 	const cursor = window.server_knowledge;
 	const pending = new Set(
 		Array.isArray(prior?.pending_hidden_check)
@@ -2145,6 +2200,8 @@ export async function collectTransactions(
 		current.set(row.id, row);
 		if (matchedImport(row)) pending.add(row.id);
 	}
+	const invalidWindowIds = invalidIds;
+	let invalidBackfill = false;
 	const staged = new WeakMap<
 		YnabTransaction,
 		{ record: RecordData; valid: boolean }
@@ -2157,10 +2214,15 @@ export async function collectTransactions(
 				utcDateForTimestamp(row.date) === row.date
 					? row.date
 					: undefined;
+			// Do not let a malformed split array throw before the other
+			// transactions can be staged. The invalid row is accounted below.
+			const malformedSplit = row.deleted !== true && row.subtransactions != null &&
+				!Array.isArray(row.subtransactions);
 			const record =
 				row.deleted === true
 					? { id: row.id, deleted: true, ...(date ? { date } : {}) }
-					: transactionRecord(row, budgetId, accountTypeById, currencyIsoCode);
+					: malformedSplit ? { id: row.id }
+						: transactionRecord(row, budgetId, accountTypeById, currencyIsoCode);
 			entry = {
 				record,
 				valid:
@@ -2179,7 +2241,7 @@ export async function collectTransactions(
 	if (replayNeeded) {
 		try {
 			const replay =
-				knowledge === 1
+				from === 1
 					? window
 					: await readWindow(
 							{ knowledge: 1, sinceDate: TRANSACTION_HISTORY_FLOOR },
@@ -2199,8 +2261,10 @@ export async function collectTransactions(
 
 	const rows = new Map<string, YnabTransaction>();
 	for (const row of backfill?.transactions ?? []) {
-		if (!validTransactionId(row?.id)) invalidIds += 1;
-		else if (row.deleted === false && !pending.has(row.id))
+		if (!validTransactionId(row?.id)) {
+			invalidIds += 1;
+			invalidBackfill = true;
+		} else if (row.deleted === false && !pending.has(row.id))
 			rows.set(row.id, row);
 	}
 	for (const [id, row] of current) {
@@ -2272,6 +2336,7 @@ export async function collectTransactions(
 	}
 
 	const considered = new Set(pending);
+	const unreadableWindowIds = new Set<string>();
 	let covered = 0;
 	const emitTransaction = async (
 		id: string,
@@ -2297,16 +2362,52 @@ export async function collectTransactions(
 	for (const [id, row] of rows) {
 		if (pending.has(id) && row.deleted !== true && !inScope(row)) continue;
 		const { record, valid } = stage(row);
-		await emitTransaction(id, record, valid);
+		if (!valid) {
+			// A runtime shape skip would discard the whole multi-budget
+			// cursor. Account for the missing row, retaining the window below;
+			// a hidden-match ID already has its independent detail queue.
+			considered.add(id);
+			if (!pending.has(id)) {
+				if (current.has(id)) unreadableWindowIds.add(id);
+				else invalidBackfill = true;
+			}
+			continue;
+		}
+		await emitTransaction(id, record);
 	}
 	// After the new rows: an import that YNAB merged into another goes only once
 	// the row that holds it was sent.
 	for (const id of deletes) await emitTransaction(id, { id, deleted: true });
+	const unreadable = invalidWindowIds + unreadableWindowIds.size;
+	const tries = (held?.tries ?? 0) + 1;
+	const nextHeld = unreadable > 0 && tries < HELD_WINDOW_TRIES ? { from, tries } : undefined;
+	if (nextHeld) {
+		// Re-reading a failed window is not a planned continuation. STATE
+		// retains the rewind and coverage below reports the real shortfall.
+		await progress("YNAB has unreadable transaction rows; their change window remains owed.", { stream: "transactions" });
+	} else if (unreadable > 0) {
+		const permanent = async (recordKey: string, locator: NonNullable<ItemNotRead["locator"]>) =>
+			transactionGap(ctx, {
+				stream: "transactions", recordKey, locator,
+				reason: "source_unrepresentable",
+				message: "YNAB still returned an unreadable transaction after five reads.",
+				otherwise: { reason: "ynab_transaction_unrepresentable",
+					recovery_hint: { action: "manual_action_required", retryable: false } },
+			});
+		for (const id of unreadableWindowIds)
+			await permanent(id, { kind: "ynab.transaction", budget_id: budgetId, transaction_id: id });
+		// No usable record identity exists: refer to the window, not a
+		// fabricated transaction or any financial row content.
+		if (invalidWindowIds > 0)
+			await permanent(`${transactionWindowKey(budgetId)}:unreadable:${from ?? "initial"}`,
+				{ kind: "ynab.transaction_window", budget_id: budgetId, from_knowledge: from });
+	}
 	const enumeratedFull =
 		unscoped &&
-		((!scopeChanged && knowledge === undefined) || backfill !== undefined);
+		((!scopeChanged && from === null) || backfill !== undefined);
 	const enumeratedFresh =
-		enumeratedFull && pending.size === 0 && (!replayNeeded || reconciled);
+		enumeratedFull && unreadable === 0 && !invalidBackfill &&
+		pending.size === 0 && (!replayNeeded || reconciled);
 	const windowLabel =
 		replayNeeded && !reconciled
 			? "Processed YNAB transactions checkpoint window; older duplicate checks still pending"
@@ -2329,6 +2430,7 @@ export async function collectTransactions(
 	txns[budgetId] = {
 		server_knowledge: cursor,
 		scope_fingerprint: fingerprint,
+		...(nextHeld ? { held: nextHeld } : {}),
 		...currencyAnnotation(currencyIsoCode, prior, rows.values()),
 		...(reconciled ? { hidden_match_reconciled: true } : {}),
 		...(pending.size
@@ -2338,7 +2440,9 @@ export async function collectTransactions(
 					),
 				}
 			: {}),
-		...(prior?.history_backfilled || enumeratedFull
+		// One old row that can never be read must not start the whole history
+		// read again at each sync; the coverage says that it is missing.
+		...(prior?.history_backfilled || (enumeratedFull && !nextHeld)
 			? { history_backfilled: true }
 			: {}),
 	};
@@ -2845,6 +2949,7 @@ interface CollectForBudgetFacts {
 async function collectForBudget(
 	ctx: BudgetCtx,
 	incomplete: Set<string>,
+	transactionFailures: string[],
 ): Promise<CollectForBudgetFacts> {
 	const { requested } = ctx;
 	const wantsAccountRecords =
@@ -2879,9 +2984,14 @@ async function collectForBudget(
 		payeeLocations = await collectPayeeLocations(ctx);
 	}
 	if (wantsTransactions) {
-		if (accountList)
-			transactions = await collectTransactions(ctx, accountList.accounts);
-		else incomplete.add("transactions");
+		if (accountList) {
+			try {
+				transactions = await collectTransactions(ctx, accountList.accounts);
+			} catch (error) {
+				if (!(error instanceof TransactionWindowUnavailable)) throw error;
+				transactionFailures.push(ctx.budgetId);
+			}
+		} else incomplete.add("transactions");
 	}
 	let scheduledTransactions: ScheduledTransactionsBudgetFact | undefined;
 	if (requested.has("scheduled_transactions")) {
@@ -3186,6 +3296,8 @@ export async function ynabCollect(
 		emit,
 		emitRecord: trackAndEmit,
 		isRecordSelected,
+		itemNotRead,
+		detailGaps,
 		progress,
 		reportStreamFailure,
 	}: CollectContext,
@@ -3199,6 +3311,8 @@ export async function ynabCollect(
 	const newState: Record<string, unknown> = JSON.parse(JSON.stringify(state));
 	const runProgress: ProgressFn = progress;
 	const incomplete = new Set<string>();
+	const transactionFailures: string[] = [];
+	const transactionSuccesses = new Set<string>();
 	// These checkpoints describe the whole stream, not just the current budget.
 	const heldState = new Map<string, Parameters<EmitFn>[0]>();
 	const emitBudgetMessage: EmitFn = (message) => {
@@ -3305,23 +3419,53 @@ export async function ynabCollect(
 				newState,
 				transactionDetails,
 				isRecordSelected,
+				itemNotRead,
 				requested,
 				emit: emitBudgetMessage,
 				trackAndEmit,
 				progress,
 			},
 			incomplete,
+			transactionFailures,
 		);
 		transactionDetails.budgetsLeft -= 1;
 		appendBudgetFacts(coverageFacts, facts);
+		if (facts.transactions) transactionSuccesses.add(budgetId);
+	}
+	if (transactionFailures.length > 0 && transactionSuccesses.size === 0) {
+		incomplete.add("transactions");
+	} else {
+		for (const budgetId of transactionFailures) {
+			await transactionGap({ emit, itemNotRead }, {
+				stream: "transactions", recordKey: transactionWindowKey(budgetId),
+				reason: "temporary_unavailable",
+				locator: { kind: "ynab.transaction_window_unavailable", budget_id: budgetId },
+				message: "One YNAB budget's transaction window could not be read; its previous position stays.",
+				otherwise: { reason: "ynab_budget_transaction_window_unavailable",
+					recovery_hint: { action: "retry_by_runtime", retryable: true } },
+			});
+		}
+	}
+	for (const gap of detailGaps ?? []) {
+		const budgetId = gap.detail_locator?.budget_id;
+		if (gap.stream !== "transactions" ||
+			gap.detail_locator?.kind !== "ynab.transaction_window_unavailable" ||
+			typeof budgetId !== "string" || !transactionSuccesses.has(budgetId) ||
+			gap.record_key !== transactionWindowKey(budgetId)) continue;
+		await emit({
+			type: "DETAIL_GAP_RECOVERED", stream: "transactions",
+			gap_id: gap.gap_id, record_key: gap.record_key,
+			reference_only: true, ...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+		});
 	}
 	const finishAccountDependentStream = async (
 		stream: string,
 	): Promise<void> => {
 		if (incomplete.has(stream)) {
 			if (!requested.has(stream)) return;
-			const message =
-				"YNAB accounts could not be read for one or more budgets.";
+			const message = stream === "transactions" && transactionFailures.length > 0
+				? "YNAB transaction windows could not be read for one or more budgets."
+				: "YNAB accounts could not be read for one or more budgets.";
 			if (reportStreamFailure) {
 				await reportStreamFailure(stream, message, { retryable: true });
 			} else {

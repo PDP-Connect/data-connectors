@@ -505,6 +505,7 @@ async function fetchData(
 
 // ── Days and cursors ───────────────────────────────────────────────────────
 const CURSOR_VERSION = 2;
+const DATE_CURSOR_VERSION = 3;
 /**
  * One cursor per day stream: every record whose day lies in [history_from, next_day) has been
  * delivered under the stream's grant, and `floor` is how far back delivery must still reach.
@@ -513,7 +514,7 @@ const CURSOR_VERSION = 2;
  * YYYY-MM-DD; `v` is the cursor's shape.
  */
 export interface DayCursor {
-	v: typeof CURSOR_VERSION;
+	v: typeof CURSOR_VERSION | typeof DATE_CURSOR_VERSION;
 	floor: string;
 	history_from: string;
 	next_day: string;
@@ -554,14 +555,38 @@ const utcDay = (value: string | undefined): string | undefined => {
  * afresh. A version 1 cursor delivered [floor, next_day), so it migrates with that floor as
  * its history_from and the walk then continues below it.
  */
-export function readCursor(value: unknown): DayCursor | null {
+export function readCursor(
+	value: unknown,
+	stream: DayStream,
+): DayCursor | null {
+	// Up to version 2, a date stream's cursor also counted the day before the grant's start.
+	const migrate = (cursor: DayCursor): DayCursor => {
+		if (stream === "activities" || cursor.v === DATE_CURSOR_VERSION) return cursor;
+		const start =
+			cursor.floor === HISTORY_FLOOR ? cursor.floor : addDays(cursor.floor, 1);
+		const floor = start < cursor.next_day ? start : cursor.next_day;
+		return {
+			...cursor,
+			v: DATE_CURSOR_VERSION,
+			floor,
+			history_from: cursor.history_from < floor ? floor : cursor.history_from,
+			...(cursor.history_debt && {
+				history_debt: cursor.history_debt.flatMap(({ from, to }) =>
+					to < floor ? [] : [{ from: from < floor ? floor : from, to }],
+				),
+			}),
+		};
+	};
 	if (typeof value !== "object" || value === null) return null;
 	const { v, floor, history_from, next_day } = value as Record<string, unknown>;
 	if (!isDay(floor) || !isDay(next_day) || floor > next_day) return null;
 	if (v === 1) {
-		return { v: CURSOR_VERSION, floor, history_from: floor, next_day };
+		return migrate({ v: CURSOR_VERSION, floor, history_from: floor, next_day });
 	}
-	if (v !== CURSOR_VERSION || !isDay(history_from)) return null;
+	if (
+		(v !== CURSOR_VERSION && (stream === "activities" || v !== DATE_CURSOR_VERSION)) ||
+		!isDay(history_from)
+	) return null;
 	if (history_from < floor || history_from > next_day) return null;
 	const { account, history_debt, planned, planned_missing, retry } =
 		value as Record<string, unknown>;
@@ -577,8 +602,8 @@ export function readCursor(value: unknown): DayCursor | null {
 		if (!isDay(from) || !isDay(to) || from > to) return null;
 		debt.set(debtKey({ from, to }), { from, to });
 	}
-	return {
-		v: CURSOR_VERSION,
+	return migrate({
+		v,
 		floor,
 		history_from,
 		next_day,
@@ -605,7 +630,7 @@ export function readCursor(value: unknown): DayCursor | null {
 					),
 				}
 			: {}),
-	};
+	});
 }
 
 const debtKey = ({ from, to }: HistoryDebt): string => `${from}/${to}`;
@@ -628,13 +653,31 @@ export interface DayPlan {
 	history_from: string;
 	windows: PlanWindow[];
 }
+/**
+ * The first and last day that one stream may read. A date stream has no slack: a day that the
+ * grant excludes can be read but not stored, and the cursor would then count it as delivered.
+ * Activities are instants, so theirs get a day each side for the owner's time zone.
+ */
+function allowedDays(stream: DayStream, range: Range | undefined, today: string) {
+	const since = utcDay(range?.since);
+	const until = utcDay(range?.until);
+	const horizon =
+		stream === "planned_workouts"
+			? addDays(today, PLAN_AHEAD_DAYS)
+			: // Today in UTC+14.
+				addDays(today, 1);
+	const last = until === undefined ? undefined
+		: addDays(until, stream === "activities" ? 1 : -1);
+	return {
+		floor: since === undefined ? HISTORY_FLOOR
+			: stream === "activities" ? addDays(since, -1) : since,
+		to: last !== undefined && last < horizon ? last : horizon,
+	};
+}
 
 /**
- * Pure: one stream's plan. A grant's instants become days with a day of slack each side, for the
- * owner's time zone; the runtime still holds every record to the grant itself, so the request
- * reads a day more than the grant for date-valued streams too (only activities also get a local
- * check against the grant end here). Without a grant
- * start every stream's floor is HISTORY_FLOOR. Activities walk forward from the floor (or from
+ * Pure: one stream's plan, inside `allowedDays`. Without a grant start every stream's floor is
+ * HISTORY_FLOOR. Activities walk forward from the floor (or from
  * the overlap before their cursor). Daily metrics and planned workouts read their newest days
  * first, then any gap since their cursor, then history windows newest-to-oldest below what an
  * earlier run already delivered, down to the floor: a run cut short by the request budget or a
@@ -650,23 +693,7 @@ export function planDays(
 	fullRefresh: boolean,
 	today: string,
 ): DayPlan {
-	const since = utcDay(range?.since);
-	const until = utcDay(range?.until);
-	const horizon =
-		stream === "planned_workouts"
-			? addDays(today, PLAN_AHEAD_DAYS)
-			: // Today in UTC+14.
-				addDays(today, 1);
-	// A date stream's grant end is an exclusive day, so its last day is the one before; an
-	// activity's end is an instant, and the owner's local day can run a day past its UTC day.
-	const last =
-		until === undefined
-			? undefined
-			: stream === "activities"
-				? addDays(until, 1)
-				: addDays(until, -1);
-	const to = last !== undefined && last < horizon ? last : horizon;
-	const floor = since !== undefined ? addDays(since, -1) : HISTORY_FLOOR;
+	const { floor, to } = allowedDays(stream, range, today);
 	if (stream === "activities") {
 		if (
 			previous &&
@@ -712,12 +739,13 @@ export function planDays(
 				: addDays(to, -(size - 1)) > floor
 					? addDays(to, -(size - 1))
 					: floor;
+	const end = addDays(to, 1);
 	const usable =
 		previous &&
 		!fullRefresh &&
 		previous.next_day >= floor &&
 		previous.history_from <= addDays(to, 1)
-			? previous
+			? { ...previous, next_day: previous.next_day < end ? previous.next_day : end }
 			: null;
 	const historyFrom = usable
 		? usable.history_from > floor
@@ -960,7 +988,7 @@ async function collectDays(
 	account: string | null,
 ): Promise<Failure | null> {
 	const range = ctx.requested.get(stream)?.time_range;
-	const stored = readCursor(ctx.state[stream]);
+	const stored = readCursor(ctx.state[stream], stream);
 	// Another COROS user's position says nothing about what this one's days hold.
 	const previousCursor =
 		stored?.account !== undefined &&
@@ -976,6 +1004,8 @@ async function collectDays(
 		ctx.collectionMode === "full_refresh",
 		today,
 	);
+	// No allowed calendar days: leave the previously saved position and debt intact.
+	if (stream !== "activities" && plan.floor > plan.to) return null;
 	// Activities read a day past the grant's end for the owner's time zone. Those that start at or
 	// after it are left out here rather than handed to the runtime to withhold, which would keep
 	// every cursor of the run from saving; the cursor stops at the first such day instead.
@@ -1205,7 +1235,7 @@ async function collectDays(
 						(saved.has(id) && !checked(id))),
 			);
 			cursor = {
-				v: CURSOR_VERSION,
+				v: DATE_CURSOR_VERSION,
 				floor: plan.floor,
 				history_from: historyFrom,
 				next_day: nextDay,

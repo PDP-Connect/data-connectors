@@ -36,7 +36,10 @@ import { join } from "node:path";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	emitDetailCoverage,
+	runConnector,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	contentTypeForFileName,
 	DEFAULT_MAX_MEDIA_BYTES,
@@ -48,6 +51,7 @@ import {
 	ReferenceBlobUploadFailure,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import { trackReplacements } from "../../packages/polyfill-connectors/src/replace-records.ts";
 import {
 	adsLeftOutMessage,
 	isAdEntry,
@@ -77,6 +81,7 @@ import type {
 	LocationFile,
 	PhotoMetadataFile,
 	PhotoRecord,
+	PhotoReplacements,
 	SearchHistoryEntry,
 	StreamTimestampState,
 	WatchHistoryEntry,
@@ -121,6 +126,7 @@ async function emitCoverageProgress(
 			| "collected"
 			| "records_not_found"
 			| "photo_event_time_missing"
+			| "photo_shape_refused"
 			| "photo_blob_upload_incomplete"
 			| "photo_blob_upload_too_large"
 			| "photo_blob_upload_needs_attention"
@@ -676,6 +682,32 @@ async function hydratePhotoOriginal(args: {
 /** The parts of a record that a delete needs. */
 type FormerRecord = Pick<PhotoRecord, "event_time" | "id">;
 
+// Only identifiers and the former record's actual timestamp belong in a position.
+const PHOTO_ID_RE = /^[0-9a-f]{24}$/;
+function savedPhotoReplacements(value: unknown): PhotoReplacements {
+	const kept: PhotoReplacements = {};
+	if (!value || typeof value !== "object" || Array.isArray(value)) return kept;
+	for (const [id, pair] of Object.entries(value)) {
+		if (!PHOTO_ID_RE.test(id) || !Array.isArray(pair) || pair.length !== 2)
+			continue;
+		const [eventTime, by] = pair;
+		if (
+			typeof eventTime !== "string" ||
+			!Number.isFinite(Date.parse(eventTime)) ||
+			new Date(eventTime).toISOString() !== eventTime ||
+			!Array.isArray(by) ||
+			!by.length ||
+			!by.every(
+				(next) =>
+					typeof next === "string" && PHOTO_ID_RE.test(next) && next !== id,
+			)
+		)
+			continue;
+		kept[id] = [eventTime, [...new Set<string>(by)]];
+	}
+	return kept;
+}
+
 /**
  * A file over 25 MiB was once not read, so its record got an id made from its
  * date and name instead of its content. That record has to be deleted, or the
@@ -785,18 +817,21 @@ async function emitPhotos(
 	sidecarsByDir: Map<string, FolderSidecars>,
 	savedLatest: string | undefined,
 	storedWithDetails: Set<string>,
+	replacing: PhotoReplacements,
 ): Promise<{
 	latest: string | undefined;
 	processedItems: number;
 	missingTimeCount: number;
+	refusedPhotos: number;
 	retryableUploads: number;
 	ownerActionUploads: number;
 	sizeRefusedIds: string[];
 	unreadableFiles: number;
 	damagedDetails: number;
 }> {
-	const { emit, emitRecord } = ctx;
+	const { emit } = ctx;
 	const stream = "photos";
+	const replacements = trackReplacements(ctx, validateRecord, stream);
 	let latest: string | undefined = savedLatest;
 	let processedItems = 0;
 	let missingTimeCount = 0;
@@ -807,7 +842,9 @@ async function emitPhotos(
 	let damagedDetails = 0;
 	// An album holds a second copy of a photo, often without the details file.
 	const idsWithDetails = new Set<string>();
-	const formerRecords: FormerRecord[] = [];
+	const currentIds = new Set<string>();
+	const mismatchedFormerDates = new Set<string>();
+	let refusedPhotos = 0;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -831,17 +868,18 @@ async function emitPhotos(
 		}
 
 		const { record, retryableUpload, ownerActionUpload, sizeRefused } = result;
-		// Only a file whose record is stored under its new id loses the old one.
-		if (
-			result.formerRecord &&
-			validateRecord(stream, { ...record }).ok &&
-			ctx.isRecordSelected?.(stream, { ...record }) !== false
-		) {
-			formerRecords.push(result.formerRecord);
+		currentIds.add(record.id);
+		// Join every candidate for one old id before asking the shared guard.
+		// Selection, shape, and the richer-copy rule may all hold a target back.
+		const former = result.formerRecord;
+		if (former && former.id !== record.id) {
+			const [eventTime, by] = replacing[former.id] ?? [former.event_time, []];
+			if (eventTime !== former.event_time) mismatchedFormerDates.add(former.id);
+			replacing[former.id] = [eventTime, [...new Set([...by, record.id])]];
 		}
 		// A record that breaks a limit is refused, so its details aren't stored.
-		const detailsAccepted =
-			result.hasDetails && validateRecord(stream, { ...record }).ok;
+		const valid = validateRecord(stream, { ...record }).ok;
+		const detailsAccepted = result.hasDetails && valid;
 		if (detailsAccepted) {
 			idsWithDetails.add(record.id);
 		} else if (idsWithDetails.has(record.id)) {
@@ -854,14 +892,16 @@ async function emitPhotos(
 		// earlier import stored. Its file has been uploaded, or counted above.
 		if (!result.hasDetails && storedWithDetails.has(record.id)) continue;
 		if (result.detailsDamaged) damagedDetails += 1;
-		// A record outside the person's selection is not stored.
-		if (
-			detailsAccepted &&
-			ctx.isRecordSelected?.(stream, { ...record }) !== false
-		) {
-			storedWithDetails.add(record.id);
+		// Do not send a record outside the person's selection. The archive is
+		// reread next time; a withheld record must not hold the waiting pairs back.
+		const selected = ctx.isRecordSelected?.(stream, { ...record }) !== false;
+		if (detailsAccepted && selected) storedWithDetails.add(record.id);
+		if (selected) {
+			// A refused record is not sent: the runtime's notice would cost this
+			// stream its STATE. The next run reads the whole archive again.
+			if (valid) await replacements.emitRecord({ ...record });
+			else refusedPhotos += 1;
 		}
-		await emitRecord(stream, { ...record });
 
 		if (processedItems % 10_000 === 0) {
 			await emitImportStep(emit, stream, processedItems, mediaEntries.length);
@@ -871,28 +911,34 @@ async function emitPhotos(
 			latest = record.event_time;
 		}
 	}
-	// After the new records, so that a run cut short leaves one too many, not none.
-	const removals = formerRecords.map(({ event_time, id }) =>
-		emitRecord(stream, { deleted: true, event_time, id }),
-	);
-	await Promise.all(removals);
-
-	if (missingTimeCount > 0) {
+	// Some current id is itself a former id: never delete it, even if its
+	// current record was filtered or the poorer copy was not sent today.
+	for (const id of currentIds) delete replacing[id];
+	// Unknown files could still require an old identity. Only settle pairs
+	// after a readable inventory, and only after all new emissions.
+	if (unreadableFiles === 0 && missingTimeCount === 0) {
+		for (const [id, [event_time, by]] of Object.entries(replacing)) {
+			if (
+				!mismatchedFormerDates.has(id) &&
+				(await replacements.replace({ deleted: true, event_time, id }, by))
+			)
+				delete replacing[id];
+		}
+	}
+	const waiting = Object.keys(replacing).length;
+	if (waiting > 0) {
 		await emit({
-			type: "SKIP_RESULT",
+			type: "PROGRESS",
 			stream,
-			reason: "photo_event_time_missing",
-			message:
-				"Google Takeout skipped photos or videos with no usable date or time.",
-			diagnostics: {
-				missing_time_count: missingTimeCount,
-			},
+			message: `${waiting} older photo record(s) stay until all their replacements can be stored.`,
 		});
 	}
+
 	return {
 		latest,
 		processedItems,
 		missingTimeCount,
+		refusedPhotos,
 		retryableUploads,
 		ownerActionUploads,
 		sizeRefusedIds,
@@ -1009,9 +1055,11 @@ async function collectPhotos(
 	diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
 	const storedWithDetails = new Set(streamState?.ids_with_details);
+	const replacing = savedPhotoReplacements(streamState?.replacing);
 	const {
 		latest,
 		missingTimeCount,
+		refusedPhotos,
 		retryableUploads,
 		ownerActionUploads,
 		sizeRefusedIds,
@@ -1023,6 +1071,7 @@ async function collectPhotos(
 		sidecarsByDir,
 		savedLatest,
 		storedWithDetails,
+		replacing,
 	);
 	// Told as progress, not as a skip: a skip makes the host drop this stream's
 	// STATE, and with it `ids_with_details` and `pending_photo_ids`. The host
@@ -1046,6 +1095,21 @@ async function collectPhotos(
 			type: "PROGRESS",
 			stream,
 			message: `${damagedDetails} ${damagedDetails === 1 ? "photo or video was" : "photos or videos were"} imported without date taken, place and description, because the file with these details is damaged. Download the export again.`,
+		});
+	}
+	// These files stay as they are, so a skip would cost the STATE on every run.
+	if (missingTimeCount > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message: `${missingTimeCount} ${missingTimeCount === 1 ? "photo or video was" : "photos or videos were"} not imported, because Google Takeout gave no usable date for ${missingTimeCount === 1 ? "it" : "them"}.`,
+		});
+	}
+	if (refusedPhotos > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message: `${refusedPhotos} ${refusedPhotos === 1 ? "photo or video was" : "photos or videos were"} not imported with ${refusedPhotos === 1 ? "its" : "their"} details, because the details in the export have an unexpected form.`,
 		});
 	}
 	const pendingPhotoIds = [...new Set(sizeRefusedIds)].sort();
@@ -1100,25 +1164,35 @@ async function collectPhotos(
 						? "photo_blob_upload_needs_attention"
 						: missingTimeCount > 0
 							? "photo_event_time_missing"
-							: "collected";
+							: refusedPhotos > 0
+								? "photo_shape_refused"
+								: "collected";
 	const partial = reason !== "collected";
 	await emitCoverageProgress(emit, {
-		items: mediaEntries.length - missingTimeCount - unreadableFiles,
+		items:
+			mediaEntries.length - missingTimeCount - refusedPhotos - unreadableFiles,
 		reason,
 		status: partial ? "partial" : "collected",
 		stream,
 		unsupportedFiles: unsupportedCount,
 	});
-	// Other gaps hold the checkpoint so the next run retries. A size refusal
-	// does not: the checkpoint names the refused records as pending, and every
-	// run reads the whole archive again, so those originals are retried on the
-	// next run and drop off the list once they upload.
-	const otherGapHoldsCheckpoint =
-		unreadableFiles > 0 ||
-		retryableUploads > 0 ||
-		ownerActionUploads > 0 ||
-		missingTimeCount > 0;
-	if (!partial || (pendingPhotoIds.length > 0 && !otherGapHoldsCheckpoint)) {
+	const leftBehind = missingTimeCount + refusedPhotos;
+	if (leftBehind > 0) {
+		await emitDetailCoverage(ctx, {
+			stream,
+			stateStream: stream,
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered: mediaEntries.length,
+			covered: mediaEntries.length - leftBehind - unreadableFiles,
+		});
+	}
+	// A file or an upload that may work next time holds the checkpoint. A photo
+	// without a date, a refused record and a size refusal do not: they come back
+	// on every run, and every run reads the whole archive again and tries them.
+	const holdsCheckpoint =
+		unreadableFiles > 0 || retryableUploads > 0 || ownerActionUploads > 0;
+	if (!holdsCheckpoint) {
 		await emit({
 			type: "STATE",
 			stream,
@@ -1130,6 +1204,7 @@ async function collectPhotos(
 				...(pendingPhotoIds.length > 0
 					? { pending_photo_ids: pendingPhotoIds }
 					: {}),
+				...(Object.keys(replacing).length > 0 ? { replacing } : {}),
 			},
 		});
 	}

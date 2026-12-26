@@ -68,9 +68,14 @@ test("an incremental DONE accepts an explicit empty whole-stream report", async 
 });
 
 test("a desktop full-refresh DONE cannot clear a time-bounded stream", async () => {
-	const { done, rowKeys } = await doneFor("full_refresh", [
+	const { done, messages, rowKeys } = await doneFor("full_refresh", [
 		{ name: "rows", time_range: { until: "2026-02-01T00:00:00Z" } },
 	]);
+	// The connector also reported on streams that were not asked for.
+	assert.deepEqual(
+		new Set(messages.map((message) => message.stream)),
+		new Set(["rows", undefined]),
+	);
 	assert.equal(done.status, "succeeded");
 	assert.deepEqual(rowKeys, ["r1"]);
 	assert.deepEqual(done.covered, []);

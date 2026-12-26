@@ -15,6 +15,7 @@
  * WHATSAPP_EXPORT_DIR defaults to ~/.pdpp/imports/whatsapp/
  */
 
+import { isMainModule } from "@pdpp/connector-protocol";
 import { createHash } from "node:crypto";
 import {
 	closeSync,
@@ -559,17 +560,24 @@ type TxtParseOutcome =
  * the remaining window where the SAME inode is mutated in place between
  * passes.
  */
-function pinnedFdLines(fd: number): AsyncIterable<string> {
+async function* pinnedFdLines(fd: number): AsyncGenerator<string> {
 	const stream = createReadStream("", {
 		autoClose: false,
 		encoding: "utf8",
 		fd,
 		start: 0,
 	});
-	return createInterface({
+	const lines = createInterface({
 		crlfDelay: Number.POSITIVE_INFINITY,
 		input: stream,
 	});
+	try {
+		yield* lines;
+	} finally {
+		// A pass that ends early leaves a read under way, and the caller closes
+		// the fd. That read then fails, which must not end the whole sync.
+		lines.on("error", () => undefined);
+	}
 }
 
 interface TxtFileIdentity {
@@ -1083,7 +1091,7 @@ async function emitAttachmentRecords(
  * may have the file, and an upload that is not possible today says nothing about
  * it. A saved fingerprint proves that a record is stored.
  */
-function neverEmptying(cursor: FingerprintCursor): FingerprintCursor {
+export function neverEmptying(cursor: FingerprintCursor): FingerprintCursor {
 	const left = new Map<string, string>();
 	const sentWithFile = new Set<string>();
 	return {
@@ -1098,7 +1106,11 @@ function neverEmptying(cursor: FingerprintCursor): FingerprintCursor {
 			if (stored) left.set(id, stored);
 			return !stored && !sentWithFile.has(id) && cursor.shouldEmit(record);
 		},
-		toState: () => ({ ...cursor.toState(), ...Object.fromEntries(left) }),
+		// A later text-only export is not evidence an earlier attachment was
+		// deleted. Keep its fingerprint to protect an already hydrated blob.
+		dropUnseenIds: () => {},
+		// A successful current file supersedes the prior fallback fingerprint.
+		toState: () => ({ ...Object.fromEntries(left), ...cursor.toState() }),
 	};
 }
 
@@ -1756,22 +1768,10 @@ function namedOnChats(
 	};
 }
 
-runConnector({
-	name: "whatsapp",
-	validateRecord,
-	isTombstone: (stream, data) =>
-		stream === "messages" && data.replaced === true,
-	async collect({
-		requested,
-		state,
-		emit,
-		emitRecord,
-		isRecordSelected,
-		progress,
-	}) {
-		const importDir =
-			process.env.WHATSAPP_EXPORT_DIR ||
-			join(homedir(), ".pdpp/imports/whatsapp");
+export async function collectWhatsApp(
+	importDir: string,
+	{ requested, state, emit, emitRecord, isRecordSelected, progress }: Pick<CollectContext, "requested" | "state" | "emit" | "emitRecord" | "isRecordSelected" | "progress">,
+): Promise<void> {
 
 		// Per-record fingerprint cursors — one per stream — seeded from the prior
 		// run's STATE. WhatsApp re-parses all exported .txt files on every run
@@ -1993,5 +1993,16 @@ runConnector({
 				total: totalRecords,
 			},
 		);
+}
+
+if (isMainModule(import.meta.url)) runConnector({
+	name: "whatsapp",
+	validateRecord,
+	isTombstone: (stream, data) =>
+		stream === "messages" && data.replaced === true,
+	async collect(ctx) {
+		const importDir = process.env.WHATSAPP_EXPORT_DIR ||
+			join(homedir(), ".pdpp/imports/whatsapp");
+		await collectWhatsApp(importDir, ctx);
 	},
 });

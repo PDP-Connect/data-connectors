@@ -708,6 +708,7 @@ async function walkQueryPages(
 	const seenRows = new Map<string, string>();
 	let marker: string | undefined;
 	let pageCount = 0;
+	let totalMalformedRows = 0;
 	while (true) {
 		if (!remainsInICloudNotes(await readPageUrl(page), pageUrl)) {
 			return {
@@ -825,16 +826,28 @@ async function walkQueryPages(
 				pageCount,
 			};
 		}
-		if (malformedRows > 0) {
+		totalMalformedRows += malformedRows;
+		// A row that cannot be read is new too: the page did move on. Without
+		// this, one bad note alone on its page would hide all notes behind it.
+		const stalled =
+			pageProgress + malformedRows === 0 && !listing.hasEmptyPages;
+		// The walk goes on past a bad note, so the readable ones behind it
+		// arrive. It still ends as incomplete, and no position is saved.
+		if (
+			totalMalformedRows > 0 &&
+			(stream !== "notes" ||
+				parsed.nextMarker === null ||
+				stalled)
+		) {
 			return {
 				records,
 				complete: false,
 				failure: {
 					reason: "icloud_omitted_rows",
-					message: `iCloud Notes returned ${malformedRows} malformed or unidentified ${stream} row(s); the stream was not checkpointed.`,
+					message: `iCloud Notes returned ${totalMalformedRows} malformed or unidentified ${stream} row(s); the stream was not checkpointed.`,
 					cause: { kind: "unrepresentable_rows" },
 					pageCount,
-					omittedRows: malformedRows,
+					omittedRows: totalMalformedRows,
 				},
 				pageCount,
 			};
@@ -853,7 +866,7 @@ async function walkQueryPages(
 				pageCount,
 			};
 		}
-		if (pageProgress === 0 && !listing.hasEmptyPages) {
+		if (stalled) {
 			return {
 				records,
 				complete: false,
@@ -1347,8 +1360,8 @@ async function settleUnlisted(
 	const { dsid } = config;
 	if (sendsDeletes) {
 		for (const id of markedDeleted) {
-			if (cursor.shouldEmit(deletionOf(id)))
-				await ctx.emitRecord(stream, deletionOf(id));
+			const deletion = deletionOf(id);
+			if (cursor.shouldEmit(deletion)) await ctx.emitRecord(stream, deletion);
 		}
 	}
 	const sameAccount = (saved as { dsid?: unknown } | undefined)?.dsid === dsid;

@@ -48,7 +48,7 @@ A fault that exists today is marked, with the reason: `assertSyncs(report, [{ ch
 | Position sent beside a notice | dropped, unless the notice has a valid `continuation` | always dropped | dropped, unless the reason ends in `_deferred` and the notice asks for a retry |
 | A sync with no saved position | the connector is told `full_refresh` | told `incremental` | told nothing |
 | Full refresh | only adds; the saved position is still given | replaces every stream without a notice; no position given | replaces a full-inventory stream only when the whole list is proven read; no position given |
-| Deletions | applied | applied | never arrive |
+| Deletions | applied; one with `replaced_by` only when all of those rows are stored | applied | never arrive |
 | `DETAIL_GAP` | remembered and handed back; unknown reasons fail the sync | forgotten, position kept; a permanent one fails the sync | forgotten, position dropped |
 
 On the server, an entry that is missing without a `DETAIL_GAP` holds back the position of every list above it, up to the top. No connector has more than two levels of lists today.

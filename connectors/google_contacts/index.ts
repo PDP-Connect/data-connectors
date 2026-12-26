@@ -17,16 +17,20 @@
  * Incremental mechanism: `syncToken` (the real, LIVE People API mechanism —
  * NOT the dead Contacts API v3's `updated-min`). Deletion is in-band via
  * `PersonMetadata.deleted: true`. Google documents sync tokens as expiring 7
- * days after the full sync that produced them, so this connector tracks the
- * token's age explicitly and forces a full resync BEFORE that boundary,
- * defense-in-depth alongside the reactive HTTP 410 handler (Calendar's
- * syncToken expiry is unconfirmed to have the same fixed window, so it relies
- * on 410 alone; Contacts' 7-day window is confirmed, so a proactive check is
- * warranted here) — mirroring YNAB's existing incremental-fallback shape.
+ * days after the full sync that produced them. A full sync never names a
+ * deleted contact, so from the sixth day on this connector first takes the
+ * deletions with the token and then reads everything again, which starts a new
+ * seven days. If Google no longer accepts the token (`EXPIRED_SYNC_TOKEN`, or
+ * HTTP 410), it reads everything and deletes nothing.
  *
  * State shape:
  *   {
- *     people: { sync_token?: string, synced_at?: string, fingerprints: { [resourceName]: sha1 } },
+ *     people: {
+ *       sync_token?: string, synced_at?: string,
+ *       read_under?: what the token's reads left out (see PeopleState),
+ *       refused?: resourceName[],
+ *       fingerprints: { [resourceName]: sha1 }
+ *     },
  *     contact_groups: { fingerprints: { [resourceName]: sha1 } }
  *   }
  *
@@ -55,6 +59,11 @@ import {
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
+import {
+	type OwedItems,
+	owedItems,
+	readUnder,
+} from "../../packages/polyfill-connectors/src/keep-the-place.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
@@ -123,6 +132,17 @@ export interface PeopleState {
 	readonly fingerprints?: Record<string, string>;
 	readonly sync_token?: string;
 	readonly synced_at?: string;
+	/**
+	 * What the token's reads left out (`readUnder`). Absent on a token from an
+	 * older version, which did not note it.
+	 */
+	readonly read_under?: string;
+	/**
+	 * Contacts whose data did not have the expected shape. They do not hold the
+	 * token back. Each comes again when it changes at Google, and at the latest
+	 * with the full read that the token's age forces every six days.
+	 */
+	readonly refused?: readonly string[];
 }
 
 export interface GoogleContactsState {
@@ -209,17 +229,15 @@ interface PeopleClientLike {
 }
 
 interface SyncPeopleResult {
-	/** People this run actually enumerated from the API, counted at the page
-	 *  loop — the only site that sees the source boundary. */
-	readonly considered: number;
-	/** The subset of `considered` this run accounted for: emitted, or
-	 *  deliberately suppressed as unchanged. A person whose record the shape
-	 *  check would reject is NOT counted, so a schema drift that silently
-	 *  drops contacts reads as a shortfall instead of a full green run. */
+	/** People this run accounted for: emitted, unchanged, or left out by the
+	 *  limits. A refused contact is NOT counted, so a schema drift reads as a
+	 *  shortfall instead of a full green run. */
 	readonly covered: number;
 	readonly fullResync: boolean;
 	readonly nextSyncToken: string | null;
 	readonly truncated: boolean;
+	/** The limits of this sync left out at least one contact. */
+	readonly leftOut: boolean;
 }
 
 async function syncPeoplePages(args: {
@@ -227,13 +245,17 @@ async function syncPeoplePages(args: {
 	readonly ctx: CollectContext;
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
+	/** Contacts still owed because their shape was refused; kept up to date. */
+	readonly refused: OwedItems;
 	readonly syncToken: string | undefined;
+	/** Hand on only deletions: a full read of the rest follows. */
+	readonly deletionsOnly?: boolean;
 }): Promise<SyncPeopleResult> {
-	const { client, ctx, cursor, maxPages, syncToken } = args;
+	const { client, ctx, cursor, maxPages, refused, syncToken } = args;
 	let pageToken: string | undefined;
 	let nextSyncToken: string | null = null;
-	let considered = 0;
 	let covered = 0;
+	let leftOut = false;
 	const walk = await walkPagesWithCeiling({
 		maxPages,
 		fetchPage: async (pageNumber) => {
@@ -253,16 +275,26 @@ async function syncPeoplePages(args: {
 				},
 			);
 			for (const person of page.value.people) {
+				if (args.deletionsOnly && !person.deleted) continue;
 				const record = personRecord(person);
-				considered += 1;
-				// The runtime drops a record that fails its shape check (it emits a
-				// SKIP_RESULT instead of a RECORD), so asking the same validator here
-				// is what separates "accounted for" from "weighed and dropped".
-				// Without this the two counts could never diverge and the stream would
-				// report 100% coverage even while every contact was being rejected.
-				if (validateRecord("people", record).ok) {
+				if (ctx.isRecordSelected?.("people", record) === false) {
+					// Nothing is owed here: the limits leave this contact out.
+					leftOut = true;
 					covered += 1;
+					refused.settle(person.resourceName);
+					await ctx.emitRecord("people", record);
+					continue;
 				}
+				// The runtime answers a refused shape with a plain skip, and the host
+				// then drops the token of the whole list. So a refused contact is
+				// noted here and never handed on. It stays uncovered in the counts,
+				// or a schema drift would read as a full green run.
+				if (!person.deleted && !validateRecord("people", record).ok) {
+					refused.note(person.resourceName);
+					continue;
+				}
+				covered += 1;
+				refused.settle(person.resourceName);
 				if (cursor.shouldEmit(record)) {
 					await ctx.emitRecord("people", record);
 				}
@@ -272,12 +304,14 @@ async function syncPeoplePages(args: {
 			return Boolean(pageToken);
 		},
 	});
+	const fullResync = !(syncToken || walk.truncated);
+	if (fullResync) refused.settleUnseen();
 	return {
-		fullResync: !(syncToken || walk.truncated),
+		fullResync,
 		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
-		considered: considered + (walk.truncated ? 1 : 0),
 		covered,
 		truncated: walk.truncated,
+		leftOut,
 	};
 }
 
@@ -287,11 +321,12 @@ async function syncPeopleWithFallback(args: {
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
 	readonly priorState: PeopleState | undefined;
+	readonly refused: OwedItems;
 	readonly now: () => number;
 }): Promise<SyncPeopleResult> {
-	const { client, ctx, cursor, maxPages, priorState, now } = args;
+	const { client, ctx, cursor, maxPages, priorState, refused, now } = args;
 	const tokenIsStale = syncTokenIsStale(priorState, now);
-	const syncToken = tokenIsStale ? undefined : priorState?.sync_token;
+	const syncToken = priorState?.sync_token;
 	if (tokenIsStale) {
 		connectorDiagnostic("google_contacts", "sync_token_stale", {
 			action: "full_resync",
@@ -306,15 +341,30 @@ async function syncPeopleWithFallback(args: {
 			},
 		);
 	}
+	// A full read is due before the token expires, and also under other limits
+	// than the token's, because contacts it left out may be wanted now. A full
+	// read never names a deleted contact, so the token hands on those first.
+	const fullReadFollows =
+		syncToken !== undefined &&
+		(tokenIsStale ||
+			!readUnder(priorState?.read_under, ctx.requested.get("people")).isGood);
 	try {
-		return await syncPeoplePages({ client, ctx, cursor, maxPages, syncToken });
+		const changes = await syncPeoplePages({
+			client,
+			ctx,
+			cursor,
+			maxPages,
+			refused,
+			syncToken,
+			deletionsOnly: fullReadFollows,
+		});
+		if (!fullReadFollows || changes.truncated) return changes;
 	} catch (error) {
 		if (!isSyncTokenExpired(error)) {
 			throw error;
 		}
 		connectorDiagnostic("google_contacts", "sync_token_rejected", {
 			action: "full_resync",
-			http_status: 410,
 			stream: "people",
 		});
 		await ctx.progress(
@@ -323,14 +373,15 @@ async function syncPeopleWithFallback(args: {
 				stream: "people",
 			},
 		);
-		return await syncPeoplePages({
-			client,
-			ctx,
-			cursor,
-			maxPages,
-			syncToken: undefined,
-		});
 	}
+	return await syncPeoplePages({
+		client,
+		ctx,
+		cursor,
+		maxPages,
+		refused,
+		syncToken: undefined,
+	});
 }
 
 interface ContactsCollectOptions {
@@ -416,10 +467,15 @@ export async function collectGoogleContacts(
 		}
 	}
 	if (groups !== undefined) {
-		const groupsCursor = openFingerprintCursor(state.contact_groups);
+		const groupsCursor = openFingerprintCursor(state.contact_groups, {
+			isRecordSelected: (record) =>
+				ctx.isRecordSelected?.("contact_groups", record) ?? true,
+		});
 		for (const group of groups) {
 			const record = contactGroupRecord(group);
-			if (groupsCursor.shouldEmit(record)) {
+			// A refused group is not noted as sent, or it would never arrive once repaired.
+			const valid = validateRecord("contact_groups", record).ok;
+			if (!valid || groupsCursor.shouldEmit(record)) {
 				await ctx.emitRecord("contact_groups", record);
 			}
 		}
@@ -440,12 +496,14 @@ export async function collectGoogleContacts(
 		isRecordSelected: (record) =>
 			ctx.isRecordSelected?.("people", record) ?? true,
 	});
+	const refused = owedItems(state.people?.refused);
 	const result = await syncPeopleWithFallback({
 		client,
 		ctx,
 		cursor: peopleCursor,
 		maxPages,
 		priorState: state.people,
+		refused,
 		now,
 	});
 	// A syncToken response is a PARTIAL delta; only a full resync (no
@@ -466,34 +524,66 @@ export async function collectGoogleContacts(
 			diagnostics: { page_limit: maxPages, unread_pages: 1 },
 		});
 	}
+	if (refused.size > 0) {
+		await ctx.progress(
+			refused.size === 1
+				? "1 Google contact had data in an unexpected form and was not copied. A later sync tries it again."
+				: `${String(refused.size)} Google contacts had data in an unexpected form and were not copied. A later sync tries them again.`,
+			{ stream: "people" },
+		);
+	}
+	const prior = state.people;
+	// A walk cut off at the page limit keeps the token it started from.
+	const token = result.truncated
+		? {
+				sync_token: prior?.sync_token,
+				synced_at: prior?.synced_at,
+				read_under: prior?.read_under,
+			}
+		: {
+				sync_token: result.nextSyncToken ?? undefined,
+				// Incremental tokens do not renew the age of the full sync.
+				synced_at: result.fullResync
+					? new Date(now()).toISOString()
+					: prior?.synced_at,
+				read_under: readUnder(
+					prior?.read_under,
+					ctx.requested.get("people"),
+				).next(result.fullResync ? "everything" : "changes", result.leftOut),
+			};
 	const nextPeopleState: PeopleState = {
-		...(result.nextSyncToken
+		...(token.sync_token
 			? {
-					sync_token: result.nextSyncToken,
-					// A capped walk retained the input token; its age has not changed.
-					...(result.truncated
-						? state.people?.synced_at === undefined
-							? {}
-							: { synced_at: state.people.synced_at }
-						: { synced_at: new Date(now()).toISOString() }),
+					sync_token: token.sync_token,
+					...(token.synced_at ? { synced_at: token.synced_at } : {}),
+					...(token.read_under ? { read_under: token.read_under } : {}),
 				}
 			: {}),
+		...(refused.size > 0 ? { refused: refused.toState() } : {}),
 		fingerprints: peopleCursor.toState(),
 	};
-	await ctx.emit({ type: "STATE", stream: "people", cursor: nextPeopleState });
+	if (refused.tooMany) {
+		// Not a few bad contacts: Google's format changed. The place must wait.
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "people",
+			reason: "shape_check_failed",
+			message: `${String(refused.size)} Google contacts had data in an unexpected form, so the next sync reads them all again.`,
+			recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+		});
+	} else {
+		await ctx.emit({ type: "STATE", stream: "people", cursor: nextPeopleState });
+	}
 
-	// Counted at the page loop, not from the cursor. `peopleCursor.size()` is
-	// the carry-forward map — it is seeded from prior state, so on a syncToken
-	// delta run it includes every contact this run never even looked at, and
-	// using it for both counts made coverage report 100% by construction.
-	// `covered` omits any person the shape check would reject, so a drop shows
-	// up as a shortfall rather than a silent green.
+	// Counted at the page loop, not from the cursor: the cursor also holds
+	// contacts that a token sync never looked at, so it would always report 100%.
+	// Contacts still owed and pages not read are the shortfall.
 	await emitDetailCoverage(ctx, {
 		stream: "people",
 		stateStream: "people",
 		requiredKeys: [],
 		hydratedKeys: [],
-		considered: result.considered,
+		considered: result.covered + refused.size + (result.truncated ? 1 : 0),
 		covered: result.covered,
 	});
 }

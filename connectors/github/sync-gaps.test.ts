@@ -150,11 +150,17 @@ test("PR search incomplete results retain readable records and withhold the posi
 	const { queried, year } = installPrWindow(t, false, () => incomplete);
 	const prior = { pull_requests: { last_updated_at: `${year}-05-01T00:00:00Z`, read_since: null } };
 	const first = capture("pull_requests", prior);
-	await assert.rejects(() => collectPullRequests(first.ctx), { code: "github_pagination_gap" });
+	await collectPullRequests(first.ctx);
 	assert.equal(first.records.length, 2);
 	assert.equal(skips(first.emitted, "pr_search_incomplete_results").length, 1);
 	assert.ok(!first.emitted.some(event => event.type === "STATE" || event.type === "DETAIL_COVERAGE"));
 	assert.equal(queried.length, 1);
+
+	const again = capture("pull_requests", prior);
+	await collectPullRequests(again.ctx);
+	assert.deepEqual(again.records.map(record => record.id), first.records.map(record => record.id));
+	assert.equal(skips(again.emitted, "pr_search_incomplete_results").length, 1);
+	assert.ok(!again.emitted.some(event => event.type === "STATE" || event.type === "DETAIL_COVERAGE"));
 
 	incomplete = false;
 	const second = capture("pull_requests", prior);
@@ -163,7 +169,7 @@ test("PR search incomplete results retain readable records and withhold the posi
 	assert.equal(skips(second.emitted, "pr_search_incomplete_results").length, 0);
 	assert.ok(second.emitted.some(event => event.type === "STATE"));
 	assert.ok(second.emitted.some(event => event.type === "DETAIL_COVERAGE"));
-	assert.equal(queried.length, 2);
+	assert.equal(queried.length, 3);
 });
 
 const cursor = "2026-06-01T00:00:10Z";

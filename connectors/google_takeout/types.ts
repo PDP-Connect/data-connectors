@@ -38,6 +38,12 @@ export interface SearchHistoryEntry {
 	titleUrl?: string;
 }
 
+/** Former photo id → [its event time, every current id taking its place]. */
+export type PhotoReplacements = Record<
+	string,
+	[eventTime: string, by: string[]]
+>;
+
 export interface StreamTimestampState {
 	/**
 	 * Photos only: ids of the records stored with their date, place and title.
@@ -47,6 +53,8 @@ export interface StreamTimestampState {
 	last_timestamp?: string;
 	/** Photos only: record ids whose originals the service refused for size; retried next run. */
 	pending_photo_ids?: string[];
+	/** Photos only: identity transitions waiting for all new records in one sync. */
+	replacing?: PhotoReplacements;
 }
 
 export interface PhotoMetadataFile {

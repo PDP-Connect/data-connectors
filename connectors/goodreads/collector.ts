@@ -29,6 +29,7 @@ import {
 } from "./parsers.ts";
 import {
 	BOOKS,
+	endsSync,
 	type GoodreadsCollectContext,
 	type GoodreadsRun,
 	HIGHLIGHTS,
@@ -48,8 +49,13 @@ export async function collectGoodreads(
 ): Promise<void> {
 	const requested = STREAMS.filter((stream) => ctx.requested.has(stream));
 	if (requested.length === 0) return;
-	const get = (path: string, label: string): Promise<FetchOutcome> =>
-		fetchHtml(ctx.page, http, path, label);
+	let run: GoodreadsRun | null = null;
+	const get = async (path: string, label: string): Promise<FetchOutcome> => {
+		if (run?.ended) return { ok: false, ...run.ended };
+		const answer = await fetchHtml(ctx.page, http, path, label);
+		if (run && !answer.ok && endsSync(answer)) run.ended = answer;
+		return answer;
+	};
 	await ctx.progress?.("Opening your Goodreads library");
 	const home = await get("/review/list", "your library");
 	const userId = home.ok
@@ -65,17 +71,18 @@ export async function collectGoodreads(
 		return;
 	}
 
-	const run: GoodreadsRun = { budget, ctx, get, http, userId };
+	const active: GoodreadsRun = { budget, ctx, ended: null, get, http, userId };
+	run = active;
 	const parts = [
-		() => collectLibrary(run, home.body),
-		() => collectHighlights(run),
+		() => collectLibrary(active, home.body),
+		() => collectHighlights(active),
 	];
 	// Whichever ran out of time last run goes first now, so neither starves.
 	const highlights = ctx.state?.[HIGHLIGHTS] as
 		| { resume?: unknown }
 		| undefined;
 	if (highlights?.resume) parts.reverse();
-	await collectProfile(run);
+	await collectProfile(active);
 	for (const part of parts) await part();
 
 	const rate = buildCollectionRateProgress(http.governor);

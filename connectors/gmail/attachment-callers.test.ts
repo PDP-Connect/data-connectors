@@ -17,6 +17,7 @@ import { ImapFlow } from "imapflow";
 import type { DetailGapStartEntry } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type EmitRecordFn,
+	makeEmitDelete,
 	makeEmitRecord,
 	runAllMailPasses,
 } from "./index.ts";
@@ -217,6 +218,8 @@ async function run(
 			emittedAt: NOW,
 			requested: streams,
 			emitRecord: opts.wrapEmitRecord ? opts.wrapEmitRecord(real) : real,
+			emitDelete: makeEmitDelete(filters, NOW, () => {}),
+			conditionalRecords: true,
 			...(opts.detailGaps ? { detailGaps: opts.detailGaps } : {}),
 			...(opts.recoveryOnly ? { recoveryOnly: true } : {}),
 		});
@@ -256,6 +259,39 @@ const progressOf = (r: RunResult) =>
 			};
 		}
 	).progress;
+
+test("attachment replacement debt survives a scoped run and retries independently of the completed UID ledger", async () => {
+	const id = "abc123";
+	const row = attachmentMessage(321, id);
+	const leaf = row.bodyStructure?.childNodes?.[0];
+	assert.ok(leaf);
+	row.bodyStructure = { type: "multipart/mixed", childNodes: [
+		{ type: "text/plain" },
+		{ type: "message/rfc822", childNodes: [{ type: "multipart/mixed", childNodes: [
+			{ type: "text/plain" }, leaf,
+		] }] },
+	] };
+	const old = `${id}:2.1.2`, right = `${id}:2.2`;
+	const first = await run(mailbox([row], 401), {}, new Map([
+		["attachments", { name: "attachments", resources: [old] }],
+	]));
+	const pending = (first.state.messages as Loose).attachment_replacements;
+	assert.deepEqual(pending, [[old, NOW, [right]]]);
+	assert.ok(!events(first, "RECORD").some((event) => event.op === "delete"));
+	// No UID work remains, yet the independent structural pair still owes
+	// its file. The widened ordinary run must look it up by message identity.
+	const complete = ledgerState({ attachments: { through: 400, coveredFrom: 401, next: 401 } }, 401);
+	const state = { messages: { ...complete.messages, attachment_replacements: pending } };
+	const secondMailbox = mailbox([row], 401);
+	const second = await run(secondMailbox, state, requested(["attachments"]));
+	assert.ok(secondMailbox.lookups.includes(id), "retry did not depend on the UID ledger");
+	const records = events(second, "RECORD").filter((event) => event.stream === "attachments");
+	assert.equal(records[0]?.key, right);
+	assert.ok((records[0]?.data as Loose).blob_ref);
+	assert.equal(records.at(-1)?.key, old);
+	assert.equal(records.at(-1)?.op, "delete");
+	assert.equal((second.state.messages as Loose).attachment_replacements, undefined);
+});
 
 test("a served gap that never resolves cannot starve the attachment-only history", async () => {
 	const rows = () => [

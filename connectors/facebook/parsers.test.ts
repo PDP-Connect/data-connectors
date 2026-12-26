@@ -12,7 +12,7 @@ import {
 	buildProfileRecord,
 	buildVariables,
 	epochSecondsToIso,
-	erroredItemCount,
+	erroredItems,
 	extractPreloadedPayloads,
 	extractProfileIntro,
 	extractViewer,
@@ -1051,11 +1051,8 @@ describe("GraphQL read-path intersection", () => {
 			const connection = pickConnection(payload.data, matchActivityConnection);
 			assert.ok(connection);
 			assert.equal(
-				erroredItemCount(
-					payload.errors,
-					connection,
-					ACTIVITY_OPERATION.readPaths,
-				),
+				erroredItems(payload.errors, connection, ACTIVITY_OPERATION.readPaths)
+					.size,
 				test.count,
 			);
 		});
@@ -1081,11 +1078,8 @@ describe("GraphQL read-path intersection", () => {
 		const connection = pickConnection(payload.data, matchActivityConnection);
 		assert.ok(connection);
 		assert.equal(
-			erroredItemCount(
-				payload.errors,
-				connection,
-				ACTIVITY_OPERATION.readPaths,
-			),
+			erroredItems(payload.errors, connection, ACTIVITY_OPERATION.readPaths)
+				.size,
 			2,
 		);
 	});

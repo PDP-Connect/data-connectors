@@ -14,6 +14,7 @@
  */
 
 import { z } from "zod";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	ORIGIN,
 	parseAnnotatedBooksPage,
@@ -33,6 +34,8 @@ import type { AnnotatedBook, HighlightRecord } from "./types.ts";
 const positionSchema = z.object({
 	/** Each book already read, with its number of highlights and notes. */
 	done: z.record(z.string(), z.number().int().min(0)),
+	/** Full-page hashes for unchanged books rechecked after an unfinished read. */
+	done_hashes: z.record(z.string(), z.string()).optional(),
 	/** One of these books that has a highlight with text; see `textSeen`. */
 	text_book: z.string().optional(),
 	/** Books read without any text while none was known; see `textSeen`. */
@@ -47,6 +50,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	const writer = new StreamWriter(run.ctx, HIGHLIGHTS, run.userId);
 	const saved = positionSchema.safeParse(writer.resume);
 	const position: Position = saved.success ? saved.data : { done: {} };
+	const previouslyDone = new Set(Object.keys(position.done));
 	if (run.budget.shouldStop()) {
 		await writer.pause(position, 0);
 		return;
@@ -67,13 +71,26 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		const { unread: _before, ...rest } = position;
 		return unread.size > 0 ? { ...rest, unread: [...unread.keys()] } : rest;
 	};
+	/** Where the next run goes on: the old place when this run read no book. */
+	const placeAfterStop = (): unknown =>
+		textless.size > 0 ||
+		Object.keys(position.done).some((id) => !previouslyDone.has(id))
+			? place()
+			: writer.resume;
 	const save = async (bookId: string, records: HighlightRecord[]) => {
-		for (const record of records) await writer.write(record);
-		const ids = new Set(records.map((record) => record.id));
-		await writer.deleteSaved(
-			(id) => id.startsWith(`${bookId}:`) && !ids.has(id),
-		);
+		const hash = recordFingerprint({ records });
+		// A finished book may be rechecked when another book stays unread
+		// and the host holds the old continuation. It need not send the
+		// same page again, including on hosts without finished fingerprints.
+		if (!previouslyDone.has(bookId) || position.done_hashes?.[bookId] !== hash) {
+			for (const record of records) await writer.write(record);
+			const ids = new Set(records.map((record) => record.id));
+			await writer.deleteSaved(
+				(id) => id.startsWith(`${bookId}:`) && !ids.has(id),
+			);
+		}
 		position.done[bookId] = records.length;
+		(position.done_hashes ??= {})[bookId] = hash;
 	};
 
 	// Goodreads shows some highlights without their text. That is normal for
@@ -90,10 +107,13 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 	let interrupted = false;
 	let pagesRead = 0;
 	let outOfTime = false;
+	let slowedDown: Stop | null = null;
 	const waiting = new Set(position.textless);
 	const later = new Set([...waiting, ...unread.keys()]);
 	const inOrder = [...books.values()].sort(
-		(a, b) => Number(later.has(a.bookId)) - Number(later.has(b.bookId)),
+		(a, b) =>
+			(previouslyDone.has(a.bookId) ? 2 : Number(later.has(a.bookId))) -
+			(previouslyDone.has(b.bookId) ? 2 : Number(later.has(b.bookId))),
 	);
 	const labels = new Map(
 		[...books.keys()].map((id, index) => [
@@ -102,13 +122,16 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		]),
 	);
 	for (const [index, book] of inOrder.entries()) {
-		if (position.done[book.bookId] !== undefined) continue;
+		// A previous partial position may survive indefinitely on hosts
+		// that cannot store the unread-book gap. Recheck its earlier good
+		// books after the forward work, if the budget allows.
+		if (previouslyDone.has(book.bookId) && unread.size === 0) continue;
 		if (outOfTime) break;
 		const label = labels.get(book.bookId) as string;
 		const response = await run.get(book.notesPath, label);
 		if (!response.ok) {
 			if (response.reason === "rate_limited" && pagesRead > 0) {
-				outOfTime = true;
+				slowedDown = response;
 				break;
 			}
 			// One page with an error is that book's own trouble. Two in a row are
@@ -119,7 +142,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 			if (!thisBookOnly) {
 				await writer.stop(
 					response,
-					isRetryable(response) ? place() : undefined,
+					isRetryable(response) ? placeAfterStop() : undefined,
 				);
 				return;
 			}
@@ -132,6 +155,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		outOfTime = run.budget.shouldStop();
 		if (!notes.ok) {
 			unread.set(book.bookId, notes.stop);
+			delete position.done[book.bookId];
 			continue;
 		}
 		unread.delete(book.bookId);
@@ -151,6 +175,17 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 			{ count: index + 1, stream: HIGHLIGHTS, total: books.size },
 		);
 	}
+	if (slowedDown) {
+		if (textSeen) {
+			for (const [bookId, records] of textless) await save(bookId, records);
+		}
+		const tried = textSeen ? [] : [...new Set([...waiting, ...textless.keys()])];
+		await writer.stop(
+			slowedDown,
+			tried.length > 0 ? { ...place(), textless: tried } : placeAfterStop(),
+		);
+		return;
+	}
 	const problem = [...unread.values()].find((stop) => stop !== null);
 
 	const known = books.get(position.text_book ?? "");
@@ -158,7 +193,10 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		const label = "a notes page read before";
 		const response = await run.get(known.notesPath, label);
 		if (!response.ok) {
-			await writer.stop(response, isRetryable(response) ? place() : undefined);
+			await writer.stop(
+				response,
+				isRetryable(response) ? placeAfterStop() : undefined,
+			);
 			return;
 		}
 		const notes = readNotesPage(response.body, known, label);

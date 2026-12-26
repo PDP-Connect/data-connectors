@@ -17,6 +17,8 @@ import {
 	type StreamScope,
 	withholdsBoundedProgress,
 } from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchReportFaults } from "../../../packages/polyfill-connectors/src/held-position.ts";
+import { RequestedStreamsOnly } from "../../../packages/polyfill-connectors/src/requested-streams-only.ts";
 import { TerminalError } from "../../../packages/polyfill-connectors/src/terminal-error.ts";
 import { timeRangeUnsupportedReason } from "../../../packages/polyfill-connectors/src/time-range.ts";
 import {
@@ -24,6 +26,7 @@ import {
 	portableUnprovenEnumerationSkip,
 } from "../../../packages/polyfill-connectors/src/unproven-enumeration.ts";
 import type { Host, StreamFacts, SyncRun } from "./hosts.ts";
+import { ServerMessages } from "./server-messages.ts";
 
 /**
  * The runtime's own `itemNotRead` (#997). Until the runtime has it, no
@@ -148,8 +151,19 @@ export async function runOnce(
 		);
 	const messages: EmittedMessage[] = [];
 	let streamFailed = false;
+	watchReportFaults();
+	const requestedOnly = new RequestedStreamsOnly(
+		requested.keys(),
+		Object.fromEntries(
+			plan.manifest.streams.map(({ name, parent_streams, state_stream }) => [
+				name,
+				[...(parent_streams ?? []), ...(state_stream ? [state_stream] : [])],
+			]),
+		),
+	);
+	const lines = new ServerMessages(plan.manifest.streams, requested.keys());
 	const send = async (message: EmittedMessage): Promise<void> => {
-		messages.push(saved(message));
+		messages.push(...requestedOnly.shown(message).map(saved));
 	};
 	const emittedAt = new Date().toISOString();
 	const records = makeEmitRecord({
@@ -161,6 +175,7 @@ export async function runOnce(
 		recordKeyFields: plan.recordKeyFields,
 		timeRangeFieldFor,
 		...{ storedGaps: host.storedGapReasons },
+		conditionalRecords: host.conditionalRecords,
 	});
 	const knownGaps = host.storedGapReasons.size ? [...kept.gaps.values()] : [];
 	const state =
@@ -184,8 +199,16 @@ export async function runOnce(
 		},
 		emitRecord: records.emit,
 		isRecordSelected: records.isSelected,
+		conditionalRecords: host.conditionalRecords,
 		emittedAt,
-		progress: async () => undefined,
+		progress: async (message, extra = {}) => {
+			for (const line of requestedOnly.shown({
+				type: "PROGRESS" as const,
+				message,
+				...extra,
+			}))
+				lines.check(line);
+		},
 		recoveryOnly: false,
 		reportStreamFailure: async (stream, message, options = {}) => {
 			streamFailed = true;
@@ -232,6 +255,7 @@ export async function runOnce(
 			streamFailed && itemNotRead ? "stream_collection_failed" : ownCode;
 		done = { status: "failed", threw: true, ...(code ? { code } : {}) };
 	}
+	messages.push(...requestedOnly.heldPlaces<EmittedMessage>().map(saved));
 	return {
 		messages,
 		done,
@@ -252,7 +276,11 @@ function store(host: Host, kept: Kept, run: SyncRun): string[] {
 		for (const message of run.messages) {
 			if (message.type !== "RECORD") continue;
 			const rows = kept.rows.get(message.stream);
-			if (message.op === "delete") rows?.delete(keyOf(message.key));
+			if (message.op === "delete") {
+				const { replaced_by } = message as { replaced_by?: readonly string[] };
+				if (replaced_by?.every((key) => rows?.has(key)) ?? true)
+					rows?.delete(keyOf(message.key));
+			}
 			else rows?.add(keyOf(message.key));
 		}
 	}

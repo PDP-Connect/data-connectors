@@ -280,6 +280,7 @@ async function sync(
 			detailGaps,
 			emitRecord: makeEmitRecord(new Map(), NOW, () => {}),
 			emitDelete: makeEmitDelete(new Map(), NOW, () => {}),
+			conditionalRecords: true,
 		}),
 	);
 	const held = new Set<string>();

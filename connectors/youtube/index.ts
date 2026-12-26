@@ -339,6 +339,84 @@ function localDate(date: Date): string {
 	return `${year}-${month}-${day}`;
 }
 
+function normalizeWatchedHeading(value: string, locale: string): string {
+	const text = value.normalize("NFKC")
+		.replace(/[\u061c\u200e\u200f]/g, "")
+		// Keep numeric runs apart, so 1.12 and 11.2 cannot become the same text.
+		.replace(/[.,]/g, " ")
+		.trim()
+		.replace(/\s+/g, " ")
+		.toLocaleLowerCase(locale);
+	// Spanish shortens September in two ways, by country and browser version.
+	return new Intl.Locale(locale).language === "es"
+		? text.replace(/\bsept\b/, "sep")
+		: text;
+}
+
+const watchedDateTables = new Map<string, Map<string, string>>();
+let watchedDateTableDay = "";
+function watchedDateTable(now: Date, locale: string, explicitYear?: number): Map<string, string> {
+	const today = localDate(now);
+	if (watchedDateTableDay !== today) {
+		watchedDateTables.clear();
+		watchedDateTableDay = today;
+	}
+	const key = explicitYear === undefined ? locale : `${locale}:${explicitYear}`;
+	const cached = watchedDateTables.get(key);
+	if (cached) return cached;
+	const forms: Intl.DateTimeFormatOptions[] = [
+		{ day: "numeric", month: "short" },
+		{ day: "numeric", month: "long" },
+		{ day: "numeric", month: "short", year: "numeric" },
+		{ day: "numeric", month: "long", year: "numeric" },
+		{ day: "numeric", month: "numeric", year: "numeric" },
+	];
+	const formats = forms.map((form) => new Intl.DateTimeFormat(locale, form));
+	const table = new Map<string, string>();
+	const variants = new Map<string, string>();
+	const add = (date: Date, form: number): void => {
+		const put = (label: string, target = table): void => {
+			const text = normalizeWatchedHeading(label, locale);
+			if (!target.has(text)) target.set(text, localDate(date));
+		};
+		put(formats[form]!.format(date));
+		// Some headings keep the full-date grammar but shorten the month:
+		// use the locale's own literals and month part, not a word list.
+		if (form === 1 || form === 3) {
+			const shortMonth = formats[form - 1]!.formatToParts(date).find(part => part.type === "month")?.value;
+			if (shortMonth) put(formats[form]!.formatToParts(date)
+				.map(part => part.type === "month" ? shortMonth : part.value).join(""), variants);
+		}
+	};
+	if (explicitYear === undefined) {
+		// Most recent matching day first. Preserve every old 400-day match,
+		// and allow Feb 29 when the last leap day is further back.
+		for (let delta = 0; delta < 400; delta += 1) {
+			const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta, 12);
+			for (let form = 0; form < formats.length; form++) add(date, form);
+		}
+		for (let year = now.getFullYear(); year >= now.getFullYear() - 8; year--) {
+			const leapDay = new Date(year, 1, 29, 12);
+			if (leapDay.getMonth() !== 1 || localDate(leapDay) > today) continue;
+			for (const form of [0, 1]) add(leapDay, form);
+			break;
+		}
+	} else {
+		// A heading that explicitly gives its year is not limited to the
+		// recent history window. Enumerate only that calendar year.
+		for (let delta = 0; delta < 366; delta++) {
+			const date: Date = new Date(explicitYear, 11, 31 - delta, 12);
+			if (date.getFullYear() !== explicitYear || localDate(date) > today) continue;
+			for (let form = 2; form < formats.length; form++) add(date, form);
+		}
+	}
+	// Never remap a label already recognized before adding the new variants.
+	for (const [label, date] of variants) if (!table.has(label)) table.set(label, date);
+	if (watchedDateTables.size >= 32) watchedDateTables.delete(watchedDateTables.keys().next().value!);
+	watchedDateTables.set(key, table);
+	return table;
+}
+
 function localizedWatchedDate(
 	label: string,
 	now: Date,
@@ -346,12 +424,7 @@ function localizedWatchedDate(
 ): string | null {
 	try {
 		if (!Intl.RelativeTimeFormat.supportedLocalesOf([locale]).length) return null;
-		const normalize = (value: string) =>
-			value
-				.normalize("NFKC")
-				.trim()
-				.replace(/\s+/g, " ")
-				.toLocaleLowerCase(locale);
+		const normalize = (value: string) => normalizeWatchedHeading(value, locale);
 		const text = normalize(label);
 		const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
 		for (const delta of [0, 1]) {
@@ -371,7 +444,16 @@ function localizedWatchedDate(
 			if (weekdays.some((format) => normalize(format.format(date)) === text))
 				matches.add(localDate(date));
 		}
-		return matches.size === 1 ? [...matches][0]! : null;
+		if (matches.size > 0) return matches.size === 1 ? [...matches][0]! : null;
+		const recent = watchedDateTable(now, locale).get(text);
+		if (recent) return recent;
+		// An explicit year must be a unique four-digit token. The generated
+		// localized full-date forms still have to match every part of the label.
+		const years = [...text.matchAll(/(?:^|[^\d])(\d{4})(?!\d)/g)];
+		if (years.length !== 1) return null;
+		const year = Number(years[0]![1]);
+		if (year < 1000 || year > now.getFullYear()) return null;
+		return watchedDateTable(now, locale, year).get(text) ?? null;
 	} catch {
 		// An absent or invalid browser locale is not evidence of a date.
 		return null;
@@ -384,6 +466,17 @@ export function resolveWatchedDate(
 	locale?: string,
 ): string | null {
 	if (!label) return null;
+	// A known non-English locale decides the heading on its own. Do not
+	// interpret the same word in an unrelated language.
+	let knownLocale: string | undefined;
+	try {
+		if (locale && Intl.DateTimeFormat.supportedLocalesOf([locale]).length)
+			knownLocale = Intl.getCanonicalLocales(locale)[0];
+	} catch {
+		// Invalid or missing locales retain the English compatibility path.
+	}
+	if (knownLocale && new Intl.Locale(knownLocale).language !== "en")
+		return localizedWatchedDate(label, now, knownLocale);
 	const text = label.trim().toLowerCase();
 	if (text === "today") return localDate(now);
 	if (text === "yesterday")
@@ -406,16 +499,12 @@ export function resolveWatchedDate(
 			new Date(now.getFullYear(), now.getMonth(), now.getDate() - delta),
 		);
 	}
-	if (locale) {
-		const localized = localizedWatchedDate(label, now, locale);
-		if (localized) return localized;
-	}
 	// "Dec 12, 2025", also written day first: "12 Dec 2025".
 	const match =
 		/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:(?:,\s*|\s+)(\d{4}))?$/.exec(
 			text.replace(/^(\d{1,2})\s+([a-z]+)/, "$2 $1"),
 		);
-	if (!match) return null;
+	if (!match) return localizedWatchedDate(label, now, knownLocale ?? "en");
 	const month = [
 		"jan",
 		"feb",
@@ -433,7 +522,7 @@ export function resolveWatchedDate(
 	const year = match[3] ? Number(match[3]) : now.getFullYear();
 	const date = new Date(year, month, Number(match[2]));
 	if (date.getMonth() !== month || date.getDate() !== Number(match[2]))
-		return null;
+		return localizedWatchedDate(label, now, knownLocale ?? "en");
 	if (!match[3] && date > now) date.setFullYear(year - 1);
 	return localDate(date);
 }
@@ -1049,6 +1138,7 @@ function reportHistoryTraversal(history: HistoryTraversalDiagnostics): void {
 	});
 }
 
+const DATE_KEYS_VERSION = 2;
 export type HistoryCursor = {
 	version?: 2;
 	phase?: "backfill" | "head_reconciliation";
@@ -1057,7 +1147,8 @@ export type HistoryCursor = {
 	last_seen_video_id?: string;
 	position?: number;
 	complete?: boolean;
-	stable_date_keys?: true;
+	/** Raise it when a heading that had no date gets one: its key changes. */
+	stable_date_keys?: typeof DATE_KEYS_VERSION;
 };
 
 type HistoryPageRequest = {
@@ -1230,7 +1321,7 @@ async function readHistoryVideoList(
 			: (cursor?.backfill_anchor_id ?? cursor?.last_seen_video_id ?? null);
 	// An earlier unresolved key may differ now that dates and labels are stable.
 	// Re-read instead of waiting for an old key that can no longer be found.
-	if (resumeAnchor?.includes("|unresolved:") && cursor?.stable_date_keys !== true)
+	if (resumeAnchor?.includes("|unresolved:") && cursor?.stable_date_keys !== DATE_KEYS_VERSION)
 		resumeAnchor = null;
 	let resumeAnchorFound = resumeAnchor === null;
 	let phase: "backfill" | "head_reconciliation" = resumeAnchor
@@ -2425,6 +2516,13 @@ export async function collectYoutubeBrowser(
 			// A refused row is told by itself and holds the position below. It does
 			// not fail the sync: the desktop app would then store no list at all.
 			const deferred = stoppedAtLimit && refusedHistoryCount === 0;
+			if (!result.exhausted && !moved &&
+				(result.stopReason === "time-budget" || result.stopReason === "scroll-budget")) {
+				await ctx.progress(
+					"This sync reached its limit before it came to older YouTube history. The rest is still missing.",
+					{ stream: "watch_history" },
+				);
+			}
 			if (!result.exhausted && !stoppedAtLimit) {
 				await streams.fail("watch_history");
 			}
@@ -2456,7 +2554,9 @@ export async function collectYoutubeBrowser(
 				// complete: false resume cursor: it proved nothing complete.
 				(result.exhausted || result.checkpointAnchor)
 			) {
-				const complete = unresolvedDateCount === 0 && result.exhausted;
+				// The walk is whole when its end is proven. A row without a readable
+				// date is counted above and does not make the next sync look for it.
+				const complete = result.exhausted;
 				const evidence = result.exhausted
 					? result.evidence.kind
 					: result.partialCheckpointAllowed
@@ -2476,8 +2576,8 @@ export async function collectYoutubeBrowser(
 							priorCursor?.backfill_anchor_id ??
 							priorCursor?.last_seen_video_id,
 						...(result.checkpointAnchor?.includes("|unresolved:") ||
-							(!result.checkpointAnchor && priorCursor?.stable_date_keys === true)
-							? { stable_date_keys: true }
+							(!result.checkpointAnchor && priorCursor?.stable_date_keys === DATE_KEYS_VERSION)
+							? { stable_date_keys: DATE_KEYS_VERSION }
 							: {}),
 						position: result.checkpointPosition ?? priorCursor?.position ?? 0,
 						head_anchor_ids:

@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.50",
+				"version": "0.2.51",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -466,7 +466,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.93",
+				"version": "0.2.94",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1189,7 +1189,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.11",
+				"version": "0.4.12",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -1957,7 +1957,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -2364,7 +2364,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.20",
+				"version": "0.2.21",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -4009,7 +4009,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -4175,7 +4175,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.24",
+				"version": "0.1.25",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4450,7 +4450,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.42",
+				"version": "0.2.43",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -5069,7 +5069,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.46",
+				"version": "0.3.47",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6696,7 +6696,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.53",
+				"version": "0.3.54",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7797,7 +7797,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.40",
+				"version": "0.3.41",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -8674,7 +8674,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.19",
+				"version": "0.1.20",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9196,7 +9196,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9655,7 +9655,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.46",
+				"version": "0.2.47",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9876,6 +9876,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"doordash_order_unreadable": "One DoorDash order could not be read. The next sync tries it again.",
 					"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 					"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
@@ -9898,7 +9899,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -9936,6 +9937,9 @@
 					}
 				},
 				"reason_display_messages": {
+					"facebook_list_deferred": "This Facebook list is too long for one sync. The next sync looks for more.",
+					"facebook_reread_deferred": "Part of this Facebook list could not be read, so the next sync starts again at the top.",
+					"facebook_page_limit_reached": "This Facebook list is longer than one sync reads, so its older part was not read.",
 					"stream_collection_failed": "Facebook did not show that this list was read in full, so it will be read again next time.",
 					"shape_check_failed": "Facebook sent an item this connector could not read, so it was not saved.",
 					"scope_not_supported": "Facebook does not date this list, so it cannot be limited to a time range. Choose it without a time range to import it.",
@@ -10333,7 +10337,7 @@
 				},
 				"connector_key": "fitbit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/fitbit",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Fitbit",
 				"brand": {
 					"icon": "icon.svg",
@@ -10696,7 +10700,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.23",
+				"version": "0.1.24",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -12462,7 +12466,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.41",
+				"version": "0.3.42",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -13185,7 +13189,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.47",
+				"version": "0.2.48",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13865,7 +13869,7 @@
 				},
 				"connector_key": "goodreads",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
-				"version": "0.1.1",
+				"version": "0.1.2",
 				"display_name": "Goodreads (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14843,7 +14847,7 @@
 				"reason_display_messages": {
 					"bot_challenge": "Goodreads wants to check that a person is there. Open Goodreads in the connector's browser, pass the check, then run collection again.",
 					"collection_interrupted": "Goodreads stopped answering, or your account changed while it was being read. Run collection again.",
-					"goodreads_read_deferred": "There was more to read than one run has time for. The next run continues where this one stopped.",
+					"goodreads_read_deferred": "Goodreads ended this run early, or there was more to read than one run has time for. The next run continues where this one stopped.",
 					"goodreads_session_missing": "Goodreads is not signed in. Run collection again and sign in, with Keep me signed in ticked.",
 					"highlights_book_unreadable": "The highlights and notes of one book could not be read. Those of the other books were saved. The next run tries this book again.",
 					"listing_incomplete": "Your reading summary was not saved, because your whole library could not be read. Run collection again.",
@@ -14883,7 +14887,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -15170,7 +15174,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -15396,6 +15400,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"shape_check_failed": "Many of your Google contacts had data in an unexpected form. The next run reads them all again.",
 					"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 				}
@@ -15416,7 +15421,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -15719,9 +15724,6 @@
 						"GOOGLE_DATAPORTABILITY_CLIENT_SECRET",
 						"GOOGLE_DATAPORTABILITY_REDIRECT_URI"
 					]
-				},
-				"reason_display_messages": {
-					"archive_export_incomplete": "Google did not finish this Maps export, so no Maps data arrived for it; a later sync asks again"
 				},
 				"capabilities": {
 					"auth": {
@@ -16101,7 +16103,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -16423,7 +16425,6 @@
 					"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
 					"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
 					"photo_file_read_incomplete": "Some photos or videos could not be read. Retry to import them.",
-					"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 					"photos_not_found": "We couldn't find your Google Photos export",
 					"records_not_found": "We didn't find any records to import",
 					"timeline_kept_on_device": "Your Google Timeline is kept on your phone, so this Takeout export has no location history"
@@ -16445,7 +16446,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -16919,7 +16920,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.48",
+				"version": "0.6.49",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -17485,6 +17486,8 @@
 					}
 				],
 				"reason_display_messages": {
+					"order_not_found_in_list": "An H-E-B order that could not be read before is no longer in your order list. Nothing you have was removed.",
+					"order_row_unreadable": "One H-E-B order in the list could not be read. The next syncs look for it again.",
 					"heb_order_list_recovery_deferred": "Some H-E-B orders are still being read again. The next sync continues with them.",
 					"empty_page_before_max_page": "We hit an empty page of orders before we expected to, so we stopped to check rather than assume we were done",
 					"heb_empty_history_after_prior_orders": "H-E-B reported no order history, but we previously collected orders for this account. Your stored orders are retained and untouched. We stopped this run instead of recording an empty history, because a page showing no orders can't prove your history is gone",
@@ -17525,7 +17528,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -17560,7 +17563,7 @@
 						"description": "Calendar events from .ics files.",
 						"display": {
 							"label": "Your calendar events",
-							"detail": "Event title, start/end time, location, attendees, organizer, description."
+							"detail": "Event title, start/end time, location, attendees, organizer, description. An event that you delete from your calendar stays in this copy, because a calendar file or feed may list only a part of the calendar."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -17586,6 +17589,7 @@
 								"start": {
 									"type": "string",
 									"format": "date-time",
+									"description": "Start as an instant in UTC. A local time without an offset when the calendar gives no time zone, or one that nothing describes.",
 									"x_pdpp_role": "event-time"
 								},
 								"start_tzid": {
@@ -17611,6 +17615,24 @@
 								},
 								"rrule": {
 									"type": ["string", "null"]
+								},
+								"recurrence_id": {
+									"type": ["string", "null"],
+									"description": "On a changed occurrence of a repeating event: the start that the occurrence had before the change. The repeating event has the same uid."
+								},
+								"excluded_dates": {
+									"type": "array",
+									"items": {
+										"type": "string"
+									},
+									"description": "Starts of the occurrences that were removed from a repeating event."
+								},
+								"added_dates": {
+									"type": "array",
+									"items": {
+										"type": "string"
+									},
+									"description": "Starts of extra occurrences that the repeat rule does not give."
 								},
 								"uid": {
 									"type": "string"
@@ -17648,8 +17670,7 @@
 					"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
 					"ics_fetch_failed": "We couldn't download the calendar feed",
 					"no_calendar_sources": "No calendars are configured to import from",
-					"source_incomplete": "Some calendar files could not be read; check access and sync again",
-					"invalid_record": "We skipped calendar events without a usable start time or UID"
+					"source_incomplete": "Some calendar files could not be read; check access and sync again"
 				}
 			}
 		},
@@ -17668,7 +17689,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.61",
+				"version": "0.1.62",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -17892,7 +17913,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -18138,7 +18159,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.25",
+				"version": "0.1.26",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -19052,7 +19073,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -19329,7 +19350,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.60",
+				"version": "0.3.61",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -19959,7 +19980,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.63",
+				"version": "0.4.64",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20320,7 +20341,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -20734,7 +20755,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.29",
+				"version": "0.1.30",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -21352,7 +21373,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "Netflix Export",
 				"brand": {
 					"icon": "icon.svg",
@@ -21527,7 +21548,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -21582,6 +21603,9 @@
 						"kind": "env",
 						"required": ["NOTION_API_TOKEN"]
 					}
+				},
+				"reason_display_messages": {
+					"notion_database_columns_unproven": "The columns of one Notion database could not be read in full, so the columns saved before stay and the next sync tries again."
 				},
 				"streams": [
 					{
@@ -21751,7 +21775,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -22089,7 +22113,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.72",
+				"version": "0.1.73",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -22426,7 +22450,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -22659,6 +22683,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"thread_detail_failed": "One Perplexity thread could not be opened. The next sync tries it again.",
 					"collection_deferred": "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
 					"covered_in_full": "All Perplexity threads in the selected time range have already been collected.",
 					"collection_interrupted": "Perplexity stopped answering partway through, so some threads are missing. The next run continues from where this one stopped.",
@@ -22828,7 +22853,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -23629,7 +23654,7 @@
 				},
 				"connector_key": "readwise",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-				"version": "0.1.7",
+				"version": "0.1.8",
 				"display_name": "Readwise",
 				"brand": {
 					"icon": "icon.svg",
@@ -23951,7 +23976,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.27",
+				"version": "0.4.28",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -24751,7 +24776,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.53",
+				"version": "0.2.54",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -26805,7 +26830,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -28012,7 +28037,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.81",
+				"version": "0.1.82",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -28517,7 +28542,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -28942,7 +28967,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.48",
+				"version": "1.0.49",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29149,7 +29174,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.70",
+				"version": "0.1.71",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29351,7 +29376,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.30",
+				"version": "0.3.31",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30100,7 +30125,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -30287,7 +30312,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.49",
+				"version": "1.0.50",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -30513,7 +30538,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.43",
+				"version": "0.2.44",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -31190,7 +31215,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.47",
+				"version": "0.2.48",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -31600,7 +31625,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.43",
+				"version": "0.2.44",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31930,7 +31955,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32409,7 +32434,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.64",
+				"version": "0.3.65",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -32773,7 +32798,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.44",
+				"version": "0.1.45",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -33273,7 +33298,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "WHOOP (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -33693,7 +33718,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -34393,7 +34418,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.48",
+				"version": "0.3.49",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -34454,6 +34479,8 @@
 					}
 				},
 				"reason_display_messages": {
+					"ynab_budget_transaction_window_unavailable": "The transactions of one YNAB budget could not be read, so the next sync tries them again.",
+					"ynab_transaction_unrepresentable": "YNAB sent a transaction this connector cannot read, also after several tries, so it was not saved.",
 					"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 				},
 				"streams": [
@@ -35932,7 +35959,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.73",
+				"version": "0.2.74",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",

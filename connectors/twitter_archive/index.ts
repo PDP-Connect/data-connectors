@@ -34,6 +34,7 @@ import {
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	archiveFiles,
+	archiveGenerationTime,
 	missingArchiveFiles,
 	streamArchiveFiles,
 } from "./archive-stream.ts";
@@ -146,6 +147,16 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		"note-tweet",
 	]);
 	const fullTexts = await readFullTexts(importDir, files, emit);
+	// Counts of likes and reposts change. An archive made after the one last
+	// read sends its posts again; any other one only adds what is not stored.
+	const generatedAt = await archiveGenerationTime(importDir);
+	const previousArchive = state?.archive_generated_at;
+	const isNewerArchive =
+		generatedAt !== undefined &&
+		(previousArchive === undefined || generatedAt > previousArchive);
+	// The first archive has no older posts that this sync could leave behind.
+	const isFirst = seenIds.size === 0;
+	let sentAll = timeRange === undefined;
 	// A post imported before its full text was found, or before its codes were
 	// decoded, is sent again, once.
 	const fullTextIds = new Set<string>(state?.full_text_ids ?? []);
@@ -189,11 +200,12 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 			const isLong =
 				longRec.text !== null && validateRecord("tweets", longRec).ok;
 			const isDecoded = rec.text !== archivedText(tweet);
-			if (
-				seenIds.has(id) &&
-				(!isLong || fullTextIds.has(id)) &&
-				(!isDecoded || decodedIds.has(id))
-			) {
+			const wasSeen = seenIds.has(id);
+			const isRicher =
+				(isLong && !fullTextIds.has(id)) || (isDecoded && !decodedIds.has(id));
+			// The full text of a post is never replaced by its short one.
+			const losesText = fullTextIds.has(id) && !isLong;
+			if (wasSeen && (losesText || !(isRicher || isNewerArchive))) {
 				continue;
 			}
 			const record = isLong ? longRec : { ...rec };
@@ -206,6 +218,7 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 					fullTextIds.delete(id);
 					decodedIds.delete(id);
 					latest = latestBefore;
+					sentAll = false;
 				});
 				seenIds.add(id);
 				if (isLong) {
@@ -215,6 +228,8 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 					decodedIds.add(id);
 				}
 				latest = advanceCursor(latest, rec.created_at);
+			} else {
+				sentAll = false;
 			}
 			await emitRecord("tweets", record);
 			if (itemOrdinal % 10_000 === 0) {
@@ -237,6 +252,12 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	// Their ids are not in seenIds, so a repaired export can still import them.
 	await reportUnreadableRows(ctx, "tweets", unreadable);
 
+	// A newer archive read only in part leaves other posts at their old counts,
+	// so the earlier date stays and the next sync sends its posts again.
+	const archiveDate =
+		isNewerArchive && (sentAll || isFirst)
+			? generatedAt
+			: previousArchive;
 	await emit({
 		type: "STATE",
 		stream: "tweets",
@@ -245,6 +266,7 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 			seen_ids: [...seenIds],
 			...(fullTextIds.size > 0 ? { full_text_ids: [...fullTextIds] } : {}),
 			...(decodedIds.size > 0 ? { decoded_ids: [...decodedIds] } : {}),
+			...(archiveDate ? { archive_generated_at: archiveDate } : {}),
 		},
 	});
 }

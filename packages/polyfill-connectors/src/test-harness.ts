@@ -207,6 +207,8 @@ export interface ConnectorSubprocessOptions {
 		collection_mode?: "full_refresh" | "incremental";
 		/** Currently-pending detail gaps to replay on START, mirroring the real runtime's `detail_gaps` field. */
 		detail_gaps?: readonly DetailGapStartEntry[];
+		/** What the host can do, for example `CONDITIONAL_RECORDS`. */
+		protocol_capabilities?: readonly string[];
 		scope: {
 			streams: Array<{
 				name: string;

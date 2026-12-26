@@ -156,7 +156,7 @@ test("uses the oldest requested checkpoint and preserves numeric cursor zero", a
 	assert.equal(urls.length, 2);
 	assert.equal(
 		urls[0]?.searchParams.get("updatedAfter"),
-		"2026-11-04T00:00:00.000Z",
+		"2026-11-03T23:59:59.000Z",
 	);
 	assert.equal(urls[1]?.searchParams.get("pageCursor"), "0");
 	assert.equal(urls[1]?.searchParams.get("includeDeleted"), "true");
@@ -265,7 +265,7 @@ test("a complete empty export checkpoints only the requested stream with measure
 			return { results: [], nextPageCursor: null };
 		},
 	);
-	assert.deepEqual(requests, [[null, "2026-11-05T00:00:00.000Z"]]);
+	assert.deepEqual(requests, [[null, "2026-11-04T23:59:59.000Z"]]);
 	assert.deepEqual(
 		ctx.protocolMessages.map((message) => message.type),
 		["DETAIL_COVERAGE", "STATE"],

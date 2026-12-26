@@ -1189,6 +1189,7 @@ export type WhatsAppCollectContext = Pick<
 	BrowserCollectContext,
 	"emit" | "emitRecord"
 > & {
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	/** Saved positions by stream; absent means a first run. */
 	state?: BrowserCollectContext["state"];
 	/** The requested streams; absent means every stream (direct callers). */
@@ -1905,9 +1906,6 @@ export async function collectWith(
 				requiredKeys,
 				hydratedKeys,
 				gapKeys,
-				optionalSkipKeys: [...outcomes]
-					.filter(([, outcome]) => outcome === "unselected")
-					.map(([id]) => id),
 			});
 		}
 	}
@@ -2025,9 +2023,25 @@ export async function collectWith(
 			if (wantedContacts.has(contact.id) && !byId.has(contact.id))
 				byId.set(contact.id, contact);
 		}
-		const priorIds = (ctx.state?.[CONTACTS] as { ids?: unknown } | undefined)
-			?.ids;
-		const storedIds = new Set<unknown>(Array.isArray(priorIds) ? priorIds : []);
+		const prior = ctx.state?.[CONTACTS] as
+			| { ids?: unknown; known_ids?: unknown }
+			| undefined;
+		const stringIds = (value: unknown): string[] =>
+			Array.isArray(value)
+				? value.filter((id): id is string => typeof id === "string")
+				: [];
+		const priorIds = stringIds(prior?.ids);
+		// Inventory and name-protection are different facts. A contact whose
+		// chat temporarily disappeared can return before its name is loaded.
+		// Keep prior knowledge of delivered records without asserting that
+		// an absent contact belongs to this run's inventory.
+		const storedIds = new Set([...stringIds(prior?.known_ids), ...priorIds]);
+		// A limited read proves nothing about the other contacts.
+		const retainedIds = new Set<string>(
+			contactBounds.resources !== null || contactBounds.timeBounded
+				? priorIds
+				: [],
+		);
 		const keptIds: string[] = [];
 		const contactRecords: RecordData[] = [];
 		let unsafeContacts = 0;
@@ -2050,8 +2064,13 @@ export async function collectWith(
 			contactRecords.push(built.record);
 		}
 		if (!contactsFailed) {
-			for (const record of contactRecords)
+			for (const record of contactRecords) {
+				const id = String(record.id);
+				const selected = ctx.isRecordSelected?.(CONTACTS, record) ?? true;
 				await ctx.emitRecord(CONTACTS, record);
+				// Runtime may omit a record. Keep its prior knowledge, never invent it.
+				if (selected || storedIds.has(id)) retainedIds.add(id);
+			}
 		}
 		if (contactsFailed) {
 			await failStream(
@@ -2080,7 +2099,11 @@ export async function collectWith(
 				stream: CONTACTS,
 				cursor: {
 					version: CURSOR_VERSION,
-					ids: [...contactRecords.map((r) => String(r.id)), ...keptIds],
+					ids: [
+						...retainedIds,
+						...keptIds.filter((id) => !retainedIds.has(id)),
+					],
+					known_ids: [...new Set([...storedIds, ...retainedIds, ...keptIds])],
 				},
 			});
 		}
@@ -2351,6 +2374,7 @@ export type WhatsAppRunContext = Pick<
 		Pick<
 			BrowserCollectContext,
 			| "detailGaps"
+			| "isRecordSelected"
 			| "recoveryOnly"
 			| "reportStreamFailure"
 			| "requestDetailGapPage"
@@ -2400,6 +2424,9 @@ export async function collect(
 			{
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
+				...(ctx.isRecordSelected
+					? { isRecordSelected: ctx.isRecordSelected }
+					: {}),
 				requested: ctx.requested,
 				detailGaps: ctx.detailGaps ?? [],
 				recoveryOnly: ctx.recoveryOnly === true,

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "notion",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-	"version": "0.1.38",
+	"version": "0.1.39",
 	"display_name": "Notion",
 	"brand": {
 		"icon": "icon.svg",
@@ -64,6 +64,9 @@
 			"kind": "env",
 			"required": ["NOTION_API_TOKEN"]
 		}
+	},
+	"reason_display_messages": {
+		"notion_database_columns_unproven": "The columns of one Notion database could not be read in full, so the columns saved before stay and the next sync tries again."
 	},
 	"streams": [
 		{
