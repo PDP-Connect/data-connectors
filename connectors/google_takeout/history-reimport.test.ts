@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
 	connectorEntrypoint,
@@ -331,19 +331,90 @@ test("the same history is imported from the parent or the Takeout folder itself"
 	}
 });
 
-for (const [name, bad] of [["cut off", '{"locations":['], ["without its list", '{"other":[]}']] as const) {
+for (const [name, bad] of [
+	["cut off", '{"locations":['],
+	["without its list", '{"other":[]}'],
+] as const) {
 	test(`a second location file that is ${name} does not hide readable points or certify the scan`, async (t) => {
-		const root = await mkdtemp(join(tmpdir(), "takeout-location-damaged-part-"));
+		const root = await mkdtemp(
+			join(tmpdir(), "takeout-location-damaged-part-"),
+		);
 		t.after(() => rm(root, { force: true, recursive: true }));
 		const a = join(root, "Location History");
 		const b = join(root, "Takeout", "Location History");
 		await mkdir(a, { recursive: true });
 		await mkdir(b, { recursive: true });
-		await writeFile(join(a, "Records.json"), JSON.stringify({ locations: [{ timestamp: "2026-01-02T00:00:00Z", latitudeE7: 100, longitudeE7: 100 }] }));
+		await writeFile(
+			join(a, "Records.json"),
+			JSON.stringify({
+				locations: [
+					{
+						timestamp: "2026-01-02T00:00:00Z",
+						latitudeE7: 100,
+						longitudeE7: 100,
+					},
+				],
+			}),
+		);
 		await writeFile(join(b, "Records.json"), bad);
 		const messages = await runImport(root, {});
-		assert.deepEqual(emitted(messages, "location_history", (row) => String(row.timestamp)), ["2026-01-02T00:00:00.000Z"]);
-		assert.ok(messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "location_history" && m.reason === "location_records_malformed"));
-		assert.ok(!messages.some((m) => m.type === "STATE" && m.stream === "location_history"));
+		assert.deepEqual(
+			emitted(messages, "location_history", (row) => String(row.timestamp)),
+			["2026-01-02T00:00:00.000Z"],
+		);
+		assert.ok(
+			messages.some(
+				(m) =>
+					m.type === "SKIP_RESULT" &&
+					m.stream === "location_history" &&
+					m.reason === "location_records_malformed",
+			),
+		);
+		assert.ok(
+			!messages.some(
+				(m) => m.type === "STATE" && m.stream === "location_history",
+			),
+		);
+	});
+}
+
+for (const [label, malformed] of [
+	["cut off", "["],
+	["empty", ""],
+	["wrong shape", "{}"],
+] as const) {
+	test(`damaged history sibling (${label}) retains the readable watch and search entries`, async (t) => {
+		const root = await mkdtemp(join(tmpdir(), "takeout-history-bad-sibling-"));
+		t.after(() => rm(root, { force: true, recursive: true }));
+		await writeExport(root, FIRST_EXPORT);
+		await Promise.all(
+			[
+				["YouTube and YouTube Music", "history", "watch-history.json"],
+				["My Activity", "Search", "MyActivity.json"],
+			].map(async (segments) => {
+				const file = join(root, "Takeout", ...segments);
+				await mkdir(dirname(file), { recursive: true });
+				await writeFile(file, malformed);
+			}),
+		);
+		const messages = await runImport(root, {});
+		for (const stream of ["youtube_watch_history", "search_history"] as const) {
+			assert.equal(
+				messages.filter((m) => m.type === "RECORD" && m.stream === stream)
+					.length,
+				2,
+			);
+			assert.ok(
+				messages.some(
+					(m) =>
+						m.type === "SKIP_RESULT" &&
+						m.stream === stream &&
+						m.reason === "history_files_unreadable",
+				),
+			);
+			assert.ok(
+				!messages.some((m) => m.type === "STATE" && m.stream === stream),
+			);
+		}
 	});
 }

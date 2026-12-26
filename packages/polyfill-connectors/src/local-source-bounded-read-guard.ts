@@ -89,7 +89,7 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		connector: "google_takeout",
 		file: "index.ts",
 		pattern: "all",
-		lineIncludes: "const lists = await Promise.all(paths.map(readJsonIf));",
+		lineIncludes: "const lists = await Promise.all(",
 		reason:
 			"Promise.all, not a database .all(): waits for the few JSON files that one Takeout list is split into.",
 	},
@@ -97,7 +97,7 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		connector: "google_takeout",
 		file: "index.ts",
 		pattern: "all",
-		lineIncludes: "const results = await Promise.all(files.map(async file => {",
+		lineIncludes: "const results = await Promise.all(",
 		reason:
 			"Promise.all, not a database .all(): waits for the location files of one export, which must be read together to be put in order.",
 	},
