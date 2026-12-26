@@ -66,6 +66,7 @@ export type Trouble =
 	| "empty_end"
 	| "refused"
 	| "server_error"
+	| "temporary"
 	| "timeout"
 	| "top_again";
 
@@ -219,6 +220,11 @@ export class FakeFacebook {
 				return response({ errors: [{ message: "try again" }] }, 500);
 			case "refused":
 				return response({ data: null, errors: [{ message: "bad cursor" }] });
+			case "temporary":
+				return response({
+					data: null,
+					errors: [{ message: "Please try again later" }],
+				});
 			case "empty_end":
 				return response(this.page(stream, Number.NEGATIVE_INFINITY));
 			case "top_again":

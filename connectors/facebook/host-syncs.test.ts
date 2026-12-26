@@ -370,6 +370,32 @@ for (const host of PLACE_HOSTS) {
 			}
 	});
 
+	test(`a fault that Facebook calls temporary does not lose the place, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("posts", 90);
+		const memory = new HostMemory(host);
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		const before = JSON.stringify(memory.positions.posts);
+		const place = (memory.positions.posts as { next_cursor: string })
+			.next_cursor;
+		facebook.trouble = ({ after }) =>
+			String(after) === place ? "temporary" : null;
+		facebook.now += 3_600_000;
+		const failed = await memory.sync(
+			facebook,
+			{ name: "posts" },
+			{ maxPages: 12 },
+		);
+		assert.equal(failed.complete, false);
+		assert.equal(JSON.stringify(memory.positions.posts), before);
+
+		facebook.trouble = () => null;
+		facebook.now += 3_600_000;
+		for (let n = 0; n < 3; n += 1)
+			await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		assert.equal(memory.rows.get("posts")?.size, 90);
+	});
+
 	for (const trouble of ["refused", "empty_end", "top_again"] as const) {
 		test(`a cursor refused once (${trouble}) costs no post, ${host.name}`, async () => {
 			const facebook = new FakeFacebook();

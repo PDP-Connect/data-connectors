@@ -387,6 +387,33 @@ export function assertNoEnvelopeFailure(
 	}
 }
 
+/** Code 2 is "service temporarily unavailable" in Meta's list of error codes. */
+const TEMPORARY_ERROR_CODE = 2;
+const TEMPORARY_MESSAGE_RE = /try again|temporar/i;
+
+/**
+ * Facebook says itself that it failed for a moment. That tells nothing about
+ * the request, so a saved cursor stays good.
+ */
+export function saysTemporaryFault(text: string): boolean {
+	let payload: MergedPayload;
+	try {
+		payload = parseGraphqlText(text);
+	} catch {
+		return false;
+	}
+	const { errors, legacyError } = payload;
+	return [
+		...errors,
+		...(legacyError
+			? [{ code: legacyError.code, message: legacyError.summary ?? "" }]
+			: []),
+	].some(
+		({ code, message }) =>
+			code === TEMPORARY_ERROR_CODE || TEMPORARY_MESSAGE_RE.test(message),
+	);
+}
+
 /** When the expected list is missing, say why: an outdated query, or a changed shape. */
 export function missingConnectionError(
 	payload: MergedPayload,

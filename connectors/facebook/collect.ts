@@ -89,6 +89,7 @@ import {
 	pickConnection,
 	pickPreloadedConnection,
 	postIdKey,
+	saysTemporaryFault,
 	type TextCounter,
 	type Viewer,
 } from "./parsers.ts";
@@ -717,7 +718,12 @@ async function walkQueryPages(
 			if (atPlace && added === 0) return "refused";
 			if (atPlace) nextCursor(plan, state, answer.connection, added, false);
 		} catch (error) {
-			if (atPlace && !isRunEndingError(error)) return "refused";
+			if (
+				atPlace &&
+				!isRunEndingError(error) &&
+				!saysTemporaryFault(reply.text)
+			)
+				return "refused";
 			throw error;
 		}
 		provedPlace = state.continued;
