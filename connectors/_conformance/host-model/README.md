@@ -51,9 +51,11 @@ A fault that exists today is marked, with the reason: `assertSyncs(report, [{ ch
 | Deletions | applied | applied | never arrive |
 | `DETAIL_GAP` | remembered and handed back; unknown reasons fail the sync | forgotten, position kept; a permanent one fails the sync | forgotten, position dropped |
 
+On the server, an entry that is missing without a `DETAIL_GAP` holds back the position of every list above it, up to the top. No connector has more than two levels of lists today.
+
 ## When a host changes
 
-The phone's rule is this repository's own code and is imported. The other two live in [data-connect](https://github.com/PDP-Connect/data-connect): the server's commit decision is copied unchanged into `data-connect/`, the rest is rewritten here from the lines named in `originals.json`. The Host rules workflow compares both with data-connect's `main` every day. When it fails, read the change, edit that host's function, then run:
+The phone's rule is this repository's own code and is imported. The other two live in [data-connect](https://github.com/PDP-Connect/data-connect): the server's commit decision, and the file it takes a name from, are copied unchanged into `data-connect/`, the rest is rewritten here from the lines named in `originals.json`. The Host rules workflow compares both with data-connect's `main` every day. When it fails, read the change, edit that host's function, then run:
 
 ```sh
 node connectors/_conformance/host-model/check-originals.mjs <data-connect checkout> --accept

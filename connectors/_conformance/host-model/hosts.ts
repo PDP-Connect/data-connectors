@@ -102,6 +102,7 @@ const staged = (run: SyncRun): string[] => [
 /** The gap reasons the server accepts: `RETRYABLE_DETAIL_GAP_REASONS` and the permanent one. */
 const PERMANENT_GAP_REASON = "source_unrepresentable";
 const SERVER_GAP_REASONS: ReadonlySet<unknown> & ReadonlySet<string> = new Set([
+	"connector_transform_failed",
 	"rate_limited",
 	"retry_exhausted",
 	"temporary_unavailable",
