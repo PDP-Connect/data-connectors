@@ -14,6 +14,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
+import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	collectStravaBrowser,
 	ensureStravaSession,
@@ -85,7 +86,7 @@ const listFetcher =
 function syntheticActivityPages(count: number): Record<string, string> {
 	const perPage = 20;
 	const pages: Record<string, string> = {};
-	const newest = Date.parse("2026-09-29T12:00:00Z");
+	const oldest = Date.parse("2026-09-22T12:00:00Z");
 	for (let offset = 0; offset < count; offset += perPage) {
 		const models = Array.from(
 			{ length: Math.min(perPage, count - offset) },
@@ -94,7 +95,9 @@ function syntheticActivityPages(count: number): Record<string, string> {
 				return {
 					id: 91000000000 + count - position,
 					sport_type: "Run",
-					start_time: new Date(newest - position * 60_000).toISOString(),
+					start_time: new Date(
+						oldest + (count - position) * 60_000,
+					).toISOString(),
 					distance_raw: 5000,
 					moving_time_raw: 1800,
 					elapsed_time_raw: 1900,
@@ -261,8 +264,8 @@ function harness(
 	};
 	const of = (stream: string) =>
 		records.filter((r) => r.stream === stream).map((r) => r.data);
-	const cursor = () =>
-		(messages.find((m) => m.type === "STATE") as { cursor: unknown }).cursor;
+	/** The position the desktop app keeps after this run. */
+	const cursor = () => savedPosition(messages, "activities", state.activities);
 	const skips = () => messages.filter((m) => m.type === "SKIP_RESULT");
 	return { ctx, messages, of, cursor, skips };
 }
@@ -336,7 +339,10 @@ test("one duplicate-only page does not hide later Strava activities", async () =
 	);
 	assert.equal(log.length, 3);
 	assert.equal(h.of("activities").length, 5);
-	assert.equal(h.skips().length, 0);
+	assert.deepEqual(
+		h.skips().map((skip) => skip.reason),
+		["strava_browser_details_deferred"],
+	);
 	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
 });
 
@@ -549,6 +555,8 @@ test("incremental discovery emits new summaries and stops at a known boundary", 
 			known_ids: ["90000000003", "90000000002", "90000000001"],
 			pending_detail_ids: [],
 			list_complete: true,
+			list_total: 3,
+			list_walked_at: new Date().toISOString(),
 			requested_since: null,
 		},
 	});
@@ -560,7 +568,17 @@ test("incremental discovery emits new summaries and stops at a known boundary", 
 		[...new Set(h.of("activities").map((a) => a.id))],
 		["90000000005", "90000000004"],
 	);
-	assert.deepEqual(h.cursor(), {
+	const { fingerprints, list_walked_at, ...cursor } = h.cursor() as {
+		fingerprints: Record<string, string>;
+		list_walked_at: string;
+	};
+	assert.ok(Date.now() - Date.parse(list_walked_at) < 60_000);
+	assert.deepEqual(Object.keys(fingerprints).sort(), [
+		"90000000003",
+		"90000000004",
+		"90000000005",
+	]);
+	assert.deepEqual(cursor, {
 		known_ids: [
 			"90000000003",
 			"90000000002",
@@ -569,9 +587,399 @@ test("incremental discovery emits new summaries and stops at a known boundary", 
 			"90000000004",
 		],
 		pending_detail_ids: [],
+		pending_detail_order: "oldest_first",
 		list_complete: true,
+		list_total: 5,
 		requested_since: null,
 	});
+});
+
+/** The synthetic list with its rows changed, newest first, twenty a page. */
+function editedPages(
+	count: number,
+	edit: (models: Array<Record<string, unknown>>) => void,
+): Record<string, string> {
+	const models = Object.values(syntheticActivityPages(count)).flatMap(
+		(page) =>
+			(JSON.parse(page) as { models: Array<Record<string, unknown>> }).models,
+	);
+	edit(models);
+	const pages: Record<string, string> = {};
+	for (let offset = 0; offset < models.length; offset += 20) {
+		const page = offset / 20 + 1;
+		pages[String(page)] = JSON.stringify({
+			models: models.slice(offset, offset + 20),
+			page,
+			perPage: 20,
+			total: models.length,
+		});
+	}
+	return pages;
+}
+
+/** Runs until nothing is owed; the state after the last run. */
+async function settle(
+	pages: Record<string, string>,
+	state?: unknown,
+): Promise<unknown> {
+	let cursor = state;
+	for (let run = 0; run < 3; run += 1) {
+		const h = harness(BOTH, cursor ? { activities: cursor } : {});
+		await withStrava(listFetcher(pages), () =>
+			collectStravaBrowser(h.ctx, FAST),
+		);
+		cursor = h.cursor();
+	}
+	return cursor;
+}
+
+test("an older activity added behind known ones is found, and the next run stops at the first page again", async () => {
+	const state = await settle(syntheticActivityPages(60));
+	const added = editedPages(60, (models) => {
+		models.splice(45, 0, {
+			...models[45],
+			id: 95000000001,
+			start_time: "2026-09-22T12:15:30Z",
+		});
+	});
+	const log: string[] = [];
+	const h = harness(BOTH, { activities: state });
+	await withStrava(listFetcher(added, log), () =>
+		collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.deepEqual(
+		[...new Set(h.of("activities").map((record) => record.id))],
+		["95000000001"],
+	);
+	assert.equal(log.length, 3, "on until every one Strava counts is known");
+	const next: string[] = [];
+	const h2 = harness(BOTH, { activities: h.cursor() });
+	await withStrava(listFetcher(added, next), () =>
+		collectStravaBrowser(h2.ctx, FAST),
+	);
+	assert.equal(next.length, 1);
+	assert.deepEqual(h2.of("activities"), []);
+});
+
+test("an activity deleted in Strava costs one walk of the whole list, not one every run", async () => {
+	const state = await settle(syntheticActivityPages(60));
+	const fewer = editedPages(60, (models) => {
+		models.splice(45, 1);
+	});
+	const requests: number[] = [];
+	let cursor = state;
+	for (let run = 0; run < 2; run += 1) {
+		const log: string[] = [];
+		const h = harness(BOTH, { activities: cursor });
+		await withStrava(listFetcher(fewer, log), () =>
+			collectStravaBrowser(h.ctx, FAST),
+		);
+		requests.push(log.length);
+		cursor = h.cursor();
+	}
+	assert.deepEqual(requests, [3, 1]);
+});
+
+test("an activity edited in Strava is saved again with its details", async () => {
+	const state = await settle(syntheticActivityPages(60));
+	const edited = editedPages(60, (models) => {
+		models[3] = { ...models[3], sport_type: "Hike", distance_raw: 7000 };
+	});
+	const h = harness(BOTH, { activities: state });
+	await withStrava(listFetcher(edited), () =>
+		collectStravaBrowser(h.ctx, FAST),
+	);
+	const rows = h.of("activities");
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0]?.id, "91000000057");
+	assert.equal(rows[0]?.distance_m, 7000);
+	assert.notEqual(rows[0]?.average_heartrate, null, "never without details");
+	const again = harness(BOTH, { activities: h.cursor() });
+	await withStrava(listFetcher(edited), () =>
+		collectStravaBrowser(again.ctx, FAST),
+	);
+	assert.deepEqual(again.of("activities"), []);
+});
+
+/** The position as it would be this many days later. */
+function daysLater(cursor: unknown, days: number): unknown {
+	const state = cursor as { list_walked_at: string };
+	const at = Date.parse(state.list_walked_at) - days * 86_400_000;
+	return { ...state, list_walked_at: new Date(at).toISOString() };
+}
+
+test("an older activity that took a deleted one's place is found when the last whole read is a month old", async () => {
+	const state = await settle(syntheticActivityPages(60));
+	const replaced = editedPages(60, (models) => {
+		models[45] = {
+			...models[45],
+			id: 95000000001,
+			start_time: "2026-09-22T12:15:30Z",
+		};
+	});
+	const run = async (cursor: unknown) => {
+		const log: string[] = [];
+		const h = harness(BOTH, { activities: cursor });
+		await withStrava(listFetcher(replaced, log), () =>
+			collectStravaBrowser(h.ctx, FAST),
+		);
+		return { h, pages: log.length };
+	};
+	const soon = await run(state);
+	assert.deepEqual([soon.pages, soon.h.of("activities")], [1, []]);
+	const later = await run(daysLater(soon.h.cursor(), 31));
+	assert.deepEqual(
+		[...new Set(later.h.of("activities").map((record) => record.id))],
+		["95000000001"],
+	);
+	assert.equal(later.pages, 3);
+	const next = await run(later.h.cursor());
+	assert.deepEqual([next.pages, next.h.of("activities")], [1, []]);
+});
+
+test("a page Strava refuses holds back only the rest of the list, which goes on from there", async () => {
+	const {
+		list_total: _total,
+		list_walked_at: _at,
+		...old
+	} = (await settle(syntheticActivityPages(140))) as Record<string, unknown>;
+	// Two new ones on top; the old position has no total, so the whole list is owed.
+	const pages = syntheticActivityPages(142);
+	const run = async (cursor: unknown, refused: boolean) => {
+		const log: number[] = [];
+		const h = harness(BOTH, { activities: cursor });
+		const list = listFetcher(pages);
+		await withStrava(
+			(url, init) => {
+				const page = Number(url.searchParams.get("page"));
+				if (log.at(-1) !== page) log.push(page);
+				return refused && page === 6 ? json("", 429) : list(url, init);
+			},
+			() => collectStravaBrowser(h.ctx, FAST),
+		);
+		return { h, log };
+	};
+	const first = await run(old, true);
+	const details = first.h
+		.of("activities")
+		.filter((record) => record.average_heartrate !== null)
+		.map((record) => record.id);
+	assert.deepEqual(details, ["91000000141", "91000000142"]);
+	assert.deepEqual(first.log, [1, 2, 3, 4, 5, 6]);
+	const skip = first.h.skips()[0] as { reason: string; message: string };
+	assert.equal(skip.reason, "strava_browser_list_deferred");
+	assert.match(skip.message, /goes on from page 6.*HTTP 429/);
+
+	const second = await run(first.h.cursor(), true);
+	assert.deepEqual(second.log, [1, 6], "no page is read twice");
+	assert.deepEqual(second.h.of("activities"), []);
+
+	const third = await run(second.h.cursor(), false);
+	assert.deepEqual(third.log, [1, 6, 7, 8]);
+	const { list_walk, list_total } = third.h.cursor() as {
+		list_walk?: unknown;
+		list_total: number;
+	};
+	assert.deepEqual([list_walk, list_total], [undefined, 142]);
+	assert.deepEqual(third.h.skips(), []);
+});
+
+test("a walk of the whole list finds an edit far back, and starts again when an activity went meanwhile", async () => {
+	const state = await settle(syntheticActivityPages(140));
+	const walk = {
+		...(daysLater(state, 31) as object),
+		list_walk: {
+			page: 6,
+			started_at: new Date().toISOString(),
+			total: 140,
+		},
+	};
+	const run = async (count: number) => {
+		const log: number[] = [];
+		const h = harness(BOTH, { activities: walk });
+		const pages = editedPages(140, (models) => {
+			models[139] = { ...models[139], sport_type: "Hike" };
+			models.splice(50, 140 - count);
+		});
+		await withStrava(
+			(url, init) => {
+				log.push(Number(url.searchParams.get("page")));
+				return listFetcher(pages)(url, init);
+			},
+			() => collectStravaBrowser(h.ctx, FAST),
+		);
+		assert.deepEqual(
+			h.of("activities").map((record) => record.id),
+			["91000000001"],
+		);
+		return log;
+	};
+	assert.deepEqual(await run(140), [1, 6, 7]);
+	assert.deepEqual(await run(139), [1, 2, 3, 4, 5, 6, 7]);
+});
+
+test("an edit whose details fail three times is not lost, and never saved without its details or gear", async () => {
+	const state = await settle(syntheticActivityPages(60));
+	const pages = editedPages(60, (models) => {
+		models[3] = { ...models[3], distance_raw: 7000, bike_id: 987654 };
+	});
+	for (const [bikes, status] of [
+		[GEAR_BIKES, 404],
+		["{}", 200],
+	] as const) {
+		let cursor = state;
+		for (let attempt = 0; attempt < 4; attempt += 1) {
+			const failed = harness(BOTH, { activities: cursor });
+			await withStrava(
+				listFetcher(pages),
+				() => collectStravaBrowser(failed.ctx, FAST),
+				ORIGIN,
+				bikes,
+				() => status,
+			);
+			assert.deepEqual(failed.of("activities"), []);
+			assert.equal(failed.skips().length, 1, "said in every run");
+			cursor = failed.cursor();
+		}
+		const read = harness(BOTH, { activities: cursor });
+		await withStrava(listFetcher(pages), () =>
+			collectStravaBrowser(read.ctx, FAST),
+		);
+		const rows = read.of("activities");
+		assert.deepEqual(
+			rows.map((row) => [row.id, row.distance_m, row.gear]),
+			[["91000000057", 7000, "Synthetic Test Bike"]],
+		);
+		assert.notEqual(rows[0]?.average_heartrate, null);
+	}
+});
+
+test("an activity whose gear list could not be read waits for a run that reads it", async () => {
+	const initial = harness(BOTH);
+	await withStrava(listFetcher(), () =>
+		collectStravaBrowser(initial.ctx, FAST),
+	);
+	const run = async (state: unknown, bikes: string) => {
+		const h = harness(BOTH, { activities: state });
+		await withStrava(
+			listFetcher(),
+			() => collectStravaBrowser(h.ctx, FAST),
+			ORIGIN,
+			bikes,
+		);
+		return h;
+	};
+	const failed = await run(initial.cursor(), "{}");
+	const saved = new Set(failed.of("activities").map((record) => record.id));
+	assert.equal(saved.size, 4, "the one with gear waits");
+	const { pending_detail_ids: owed } = failed.cursor() as {
+		pending_detail_ids: string[];
+	};
+	assert.equal(owed.length, 1);
+	const read = await run(failed.cursor(), GEAR_BIKES);
+	assert.deepEqual(
+		read.of("activities").map((record) => record.id),
+		owed,
+	);
+	assert.notEqual(read.of("activities")[0]?.gear, null);
+
+	// Lists that stay unreadable: saved without gear on the third try, and said so.
+	const second = await run(failed.cursor(), "{}");
+	assert.deepEqual(second.of("activities"), []);
+	const third = await run(second.cursor(), "{}");
+	assert.equal(third.of("activities")[0]?.gear, null);
+	assert.notEqual(third.of("activities")[0]?.average_heartrate, null);
+	assert.equal(
+		(third.skips()[0] as { message?: string }).message,
+		"Some Strava activity details could not be collected.",
+	);
+});
+
+test("one activity without a start time does not hold back the details of the others", async () => {
+	const pages = editedPages(21, (models) => {
+		models[20] = { id: models[20]?.id, sport_type: "Run" };
+	});
+	const first = harness(BOTH);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	assert.match(
+		(first.skips()[0] as { message: string }).message,
+		/1 activity in the Strava list had no usable id/,
+	);
+	const h = harness(BOTH, { activities: first.cursor() });
+	await withStrava(listFetcher(pages), () => collectStravaBrowser(h.ctx, FAST));
+	assert.equal(h.of("activities").length, 20);
+	assert.ok(h.of("activities").every((row) => row.average_heartrate !== null));
+	assert.equal(h.skips()[0]?.reason, "records_unreadable");
+	// Readable again: found, though its page lies behind known ones.
+	const healed = harness(BOTH, { activities: h.cursor() });
+	await withStrava(listFetcher(syntheticActivityPages(21)), () =>
+		collectStravaBrowser(healed.ctx, FAST),
+	);
+	assert.deepEqual(
+		[...new Set(healed.of("activities").map((record) => record.id))],
+		["91000000001"],
+	);
+});
+
+test("a host that collects summaries only still reports an activity it could not read", async () => {
+	const pages = editedPages(30, (models) => {
+		models[5] = { id: models[5]?.id, sport_type: "Run" };
+	});
+	const h = harness(BOTH);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(h.ctx, {
+			...FAST,
+			failRunOnIncompleteList: true,
+			maxDetails: 0,
+		}),
+	);
+	assert.equal(h.of("activities").length, 29);
+	assert.deepEqual(
+		h.skips().map((skip) => skip.reason),
+		["records_unreadable"],
+	);
+});
+
+test("syncs that Strava rate-limits do not use up an activity's tries", async () => {
+	const sync = async (state: unknown, status: number) => {
+		const h = harness(BOTH, state ? { activities: state } : {});
+		await withStrava(
+			listFetcher(syntheticActivityPages(1)),
+			() => collectStravaBrowser(h.ctx, FAST),
+			ORIGIN,
+			GEAR_BIKES,
+			() => status,
+		);
+		return h;
+	};
+	const first = await sync(undefined, 200);
+	const second = await sync(first.cursor(), 429);
+	const third = await sync(second.cursor(), 429);
+	const fourth = await sync(third.cursor(), 429);
+	assert.equal(fourth.skips()[0]?.reason, "collection_interrupted");
+	const last = await sync(fourth.cursor(), 200);
+	assert.equal(last.of("activities").length, 1);
+	assert.deepEqual(last.skips(), []);
+});
+
+test("an activity deleted while its details are owed is not waited for", async () => {
+	const first = harness(BOTH);
+	await withStrava(listFetcher(syntheticActivityPages(25)), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	const pages = editedPages(25, (models) => {
+		models.splice(3, 1);
+	});
+	const h = harness(BOTH, { activities: first.cursor() });
+	await withStrava(listFetcher(pages), () => collectStravaBrowser(h.ctx, FAST));
+	assert.equal(h.of("activities").length, 24);
+	assert.deepEqual(h.skips(), []);
+	assert.deepEqual(
+		(h.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
+		[],
+	);
 });
 
 test("a full refresh ignores the cursor", async () => {
@@ -652,14 +1060,18 @@ test("detail work resumes from the pending queue without repeating summaries", a
 	await withStrava(listFetcher(), () =>
 		collectStravaBrowser(first.ctx, { ...FAST, maxDetails: 2 }),
 	);
+	// Oldest owed first: the two oldest activities get details first.
 	assert.deepEqual(
 		first.of("activities").map((record) => record.id),
-		["90000000005", "90000000004"],
+		["90000000001", "90000000002"],
 	);
-	assert.equal(first.skips().length, 0);
+	assert.deepEqual(
+		first.skips().map((skip) => skip.reason),
+		["strava_browser_details_deferred"],
+	);
 	assert.deepEqual(
 		(first.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
-		["90000000003", "90000000002", "90000000001"],
+		["90000000003", "90000000004", "90000000005"],
 	);
 
 	const second = harness(BOTH, {
@@ -670,7 +1082,210 @@ test("detail work resumes from the pending queue without repeating summaries", a
 	);
 	assert.deepEqual(
 		second.of("activities").map((record) => record.id),
-		["90000000003", "90000000002", "90000000001"],
+		["90000000003", "90000000004", "90000000005"],
+	);
+});
+
+test("a completed inventory with owed details emits partial coverage and a cursor", async () => {
+	const h = harness(BOTH);
+	await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
+	assert.equal(h.skips().length, 1);
+	assert.equal(h.skips()[0]?.reason, "strava_browser_details_deferred");
+	// PageShim keeps the cursor only for a `_deferred` skip hinted retry_by_runtime.
+	assert.deepEqual(h.skips()[0]?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.equal(
+		Object.keys(
+			(
+				h.messages.find((m) => m.type === "SKIP_RESULT") as {
+					diagnostics?: object;
+				}
+			).diagnostics ?? {},
+		).some((key) => key === "considered" || key === "covered"),
+		false,
+	);
+	assert.equal(
+		(h.cursor() as { pending_detail_ids: string[] }).pending_detail_ids.length,
+		5,
+	);
+});
+
+test("a host that collects summaries only reports no skip for details it never fetches", async () => {
+	const h = harness(BOTH);
+	await withStrava(listFetcher(), () =>
+		collectStravaBrowser(h.ctx, { ...FAST, maxDetails: 0 }),
+	);
+	assert.equal(h.of("activities").length, 5);
+	assert.deepEqual(h.skips(), []);
+	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
+});
+
+test("detail attempts advance past permanent failures and eventually stop retrying them", async () => {
+	const id = (n: number) => String(91000000000 + n);
+	const ids = Array.from({ length: 101 }, (_, i) => id(i + 1));
+	let state: unknown = {
+		known_ids: ids,
+		pending_detail_ids: ids,
+		pending_detail_order: "oldest_first",
+		list_complete: true,
+	};
+	const attempts = new Map<string, number>();
+	let savedTail = false;
+	for (let run = 0; run < 6; run += 1) {
+		const h = harness(BOTH, { activities: state });
+		await withStrava(
+			listFetcher(syntheticActivityPages(101)),
+			() => collectStravaBrowser(h.ctx, FAST),
+			ORIGIN,
+			GEAR_BIKES,
+			(key) => {
+				attempts.set(key, (attempts.get(key) ?? 0) + 1);
+				return key === id(101) ? 200 : 404;
+			},
+		);
+		savedTail ||= h.of("activities").some((row) => row.id === id(101));
+		state = h.cursor();
+	}
+	assert.equal(savedTail, true);
+	assert.equal(attempts.get(id(1)), 3);
+	assert.equal(attempts.get(id(101)), 1);
+	assert.equal(
+		(state as { unavailable_detail_ids: string[] }).unavailable_detail_ids
+			.length,
+		100,
+	);
+});
+
+test("new details get a turn even when old debt fills the detail budget", async () => {
+	const id = (n: number) => String(91000000000 + n);
+	const ids = Array.from({ length: 100 }, (_, i) => id(i + 1));
+	const h = harness(BOTH, {
+		activities: {
+			known_ids: ids,
+			pending_detail_ids: ids,
+			pending_detail_order: "oldest_first",
+			list_complete: true,
+		},
+	});
+	const detailFetches: string[] = [];
+	await withStrava(
+		listFetcher(syntheticActivityPages(101)),
+		() => collectStravaBrowser(h.ctx, FAST),
+		ORIGIN,
+		GEAR_BIKES,
+		(key) => {
+			detailFetches.push(key);
+			return 200;
+		},
+	);
+	assert.ok(detailFetches.includes(id(101)));
+	assert.ok(detailFetches.includes(id(1)));
+	assert.equal(detailFetches.length, 100);
+});
+
+test("101 activities finish their details across two runs, oldest owed first, with a new activity between", async () => {
+	const id = (n: number) => String(91000000000 + n);
+	// A completed inventory of 101 summaries, all still owed details.
+	const first = harness(BOTH, {
+		activities: {
+			known_ids: Array.from({ length: 101 }, (_, i) => id(101 - i)),
+			pending_detail_ids: Array.from({ length: 101 }, (_, i) => id(i + 1)),
+			pending_detail_order: "oldest_first",
+			list_complete: true,
+			requested_since: null,
+		},
+	});
+	const firstLines = await captureDiagnostics(() =>
+		withStrava(listFetcher(syntheticActivityPages(101)), () =>
+			collectStravaBrowser(first.ctx, FAST),
+		),
+	);
+	const firstDetailIds = first.of("activities").map((record) => record.id);
+	assert.deepEqual(
+		firstDetailIds,
+		Array.from({ length: 100 }, (_, i) => id(i + 1)),
+	);
+	assert.deepEqual(
+		(first.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
+		[id(101)],
+	);
+	const firstCoverage = coverageOf(firstLines);
+	assert.equal(firstCoverage.status, "partial");
+	assert.equal(firstCoverage.details_pending, 1);
+
+	// A new activity arrives at the top before the next run: its summary is
+	// read, but it does not jump ahead of the activity already owed.
+	const second = harness(BOTH, { activities: first.cursor() });
+	const secondLines = await captureDiagnostics(() =>
+		withStrava(listFetcher(syntheticActivityPages(102)), () =>
+			collectStravaBrowser(second.ctx, FAST),
+		),
+	);
+	assert.deepEqual(
+		second.of("activities").map((record) => record.id),
+		[id(102), id(101), id(102)],
+	);
+	assert.deepEqual(
+		(second.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
+		[],
+	);
+	assert.equal(coverageOf(secondLines).status, "complete");
+	// No repeats and no gaps across the cut between runs.
+	assert.equal(new Set([...firstDetailIds, id(101)]).size, 101);
+});
+
+test("an old cursor with no detail queue backfills its known activities oldest first", async () => {
+	const h = harness(BOTH, {
+		activities: {
+			known_ids: [
+				"90000000005",
+				"90000000004",
+				"90000000003",
+				"90000000002",
+				"90000000001",
+			],
+			list_complete: true,
+			requested_since: null,
+		},
+	});
+	await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
+	assert.deepEqual(
+		h.of("activities").map((record) => record.id),
+		["90000000001", "90000000002", "90000000003", "90000000004", "90000000005"],
+	);
+	assert.deepEqual(
+		(h.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
+		[],
+	);
+});
+
+test("a legacy newest-first detail queue is taken oldest first", async () => {
+	const h = harness(BOTH, {
+		activities: {
+			known_ids: [
+				"90000000005",
+				"90000000004",
+				"90000000003",
+				"90000000002",
+				"90000000001",
+			],
+			pending_detail_ids: [
+				"90000000005",
+				"90000000004",
+				"90000000003",
+				"90000000002",
+				"90000000001",
+			],
+			list_complete: true,
+			requested_since: null,
+		},
+	});
+	await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
+	assert.deepEqual(
+		h.of("activities").map((record) => record.id),
+		["90000000001", "90000000002", "90000000003", "90000000004", "90000000005"],
 	);
 });
 
@@ -848,7 +1463,7 @@ test("a new activity arriving during backfill emits its summary and joins the qu
 	);
 });
 
-test("a complete run reports redacted coverage and requested time bounds", async () => {
+test("a run with details still owed reports partial, redacted coverage and requested time bounds", async () => {
 	const h = harness(
 		["activities"],
 		{},
@@ -858,7 +1473,9 @@ test("a complete run reports redacted coverage and requested time bounds", async
 		withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST)),
 	);
 	const coverage = coverageOf(lines);
-	assert.equal(coverage.status, "complete");
+	// The inventory summaries are saved but their details are still owed.
+	assert.equal(coverage.status, "partial");
+	assert.equal(coverage.details_pending, 5);
 	assert.equal(coverage.pages_read, 2);
 	assert.equal(coverage.unreadable, 0);
 	assert.equal(coverage.window_requested_from, "2026-09-01");
@@ -929,9 +1546,11 @@ test("a since moved one day earlier re-walks the full list", async () => {
 			BOTH,
 			{
 				activities: {
-					known_ids: ["90000000005", "90000000004"],
+					known_ids: ["90000000005", "90000000004", "90000000003"],
 					pending_detail_ids: [],
 					list_complete: true,
+					list_total: 5,
+					list_walked_at: new Date().toISOString(),
 					requested_since: requestedSince,
 				},
 			},
@@ -1100,7 +1719,10 @@ test("a list read that fails in transport is retried, and the walk completes", a
 	);
 	assert.equal(failures, 2);
 	assert.equal(h.of("activities").length, 5);
-	assert.deepEqual(h.skips(), []);
+	assert.deepEqual(
+		h.skips().map((skip) => skip.reason),
+		["strava_browser_details_deferred"],
+	);
 	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
 });
 
@@ -1123,7 +1745,10 @@ test("an evaluate that throws (a PageShim bridge timeout) is retried like a fail
 	await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
 	assert.equal(thrown, 1);
 	assert.equal(h.of("activities").length, 5);
-	assert.deepEqual(h.skips(), []);
+	assert.deepEqual(
+		h.skips().map((skip) => skip.reason),
+		["strava_browser_details_deferred"],
+	);
 });
 
 test("a list read that never gets an answer fails as collection_interrupted, not a raw error", async () => {

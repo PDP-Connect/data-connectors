@@ -14,9 +14,10 @@
 //
 // The STATE checkpoint is still sent, since the runtime uses it to tell an
 // account with no activities (a confirmed empty list) from a run that
-// collected nothing. Its id lists (`known_ids`, `pending_detail_ids`) are
-// dropped first: no PageShim run reads them, and at about 9k activities they
-// would exceed the host bridge's 256Ki message cap and fail the checkpoint.
+// collected nothing. Its id lists (`known_ids`, `fingerprints`,
+// `pending_detail_ids`) are dropped first: no PageShim run reads them, and at
+// about 9k activities they would exceed the host bridge's 256Ki message cap
+// and fail the checkpoint.
 //
 // A host range for strava.activities applies to start_date_local, a
 // calendar day: full-date bounds are compared as days. A bound of another
@@ -45,7 +46,8 @@ const activitiesConsentField =
 	consentTimeFieldResolver("strava-browser")("activities");
 
 /**
- * The collector's activities cursor without its id lists. Everything else
+ * The collector's activities cursor without its id lists and the list total and
+ * detail queue bookkeeping that go with them. Everything else
  * (`list_complete`, `requested_since`) is a few bytes and keeps the stored
  * STATE a recognisable subset of the desktop shape.
  */
@@ -54,7 +56,14 @@ function compactCursor(cursor: unknown): unknown {
 		return cursor;
 	const {
 		known_ids: _knownIds,
+		fingerprints: _fingerprints,
+		list_total: _listTotal,
+		list_walked_at: _listWalkedAt,
+		list_walk: _listWalk,
 		pending_detail_ids: _pendingIds,
+		pending_detail_order: _pendingOrder,
+		detail_attempts: _detailAttempts,
+		unavailable_detail_ids: _unavailableIds,
 		...rest
 	} = cursor as Record<string, unknown>;
 	return rest;
@@ -149,7 +158,9 @@ definePageShimEntry((page) => ({
 						}
 					: {}),
 			},
-			{ failRunOnIncompleteList: true },
+			// This host collects summaries only: no saved cursor reaches the collector, so
+			// it never fetches details and owes none to a later run.
+			{ failRunOnIncompleteList: true, maxDetails: 0 },
 		);
 		await reportScopeCounts(page, found, answered);
 	},
@@ -167,11 +178,8 @@ definePageShimEntry((page) => ({
 	},
 	summarize: (scopes) => {
 		const activities =
-			(
-				scopes["strava.activities"] as
-					| { records?: unknown[] }
-					| undefined
-			)?.records?.length ?? 0;
+			(scopes["strava.activities"] as { records?: unknown[] } | undefined)
+				?.records?.length ?? 0;
 		return {
 			count: activities,
 			label: activities === 1 ? "activity" : "activities",
