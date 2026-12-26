@@ -92,6 +92,12 @@ export const normalizeGoogleContactsTerminalError: NormalizeTerminalError =
 			sentence:
 				"DataConnect may not read your Google Contacts, so sign in again and allow it.",
 		},
+		{
+			hint: "refresh_credentials",
+			match: /\bgoogle_contacts_auth_failed\b/i,
+			retryable: false,
+			sentence: "Your Google Contacts sign-in has expired, so sign in again.",
+		},
 	]);
 
 /** Google documents syncToken validity as 7 days from the full sync that

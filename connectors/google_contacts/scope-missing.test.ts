@@ -72,3 +72,13 @@ test("another refusal does not ask for a new sign-in", async () => {
 	assert.equal(stop.recovery_hint, undefined);
 	assert.equal(stop.retryable, true);
 });
+
+test("a revoked Google sign-in asks for a new sign-in", () => {
+	const stop = normalizeGoogleContactsTerminalError({
+		message: describeUnexpectedFailure(new Error("google_contacts_auth_failed")),
+		retryable: true,
+	});
+	assert.match(stop.message, /sign in again/i);
+	assert.equal(stop.recovery_hint, "refresh_credentials");
+	assert.equal(stop.retryable, false);
+});

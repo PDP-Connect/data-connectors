@@ -3871,14 +3871,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 368,
+			line: 374,
 			column: 20,
 			category: "ordered_protocol_emission",
 			note: "Contacts go out in the order Google lists them, before the page's position.",
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 641,
+			line: 647,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
