@@ -439,3 +439,42 @@ test("connector manifest streams: required must be declared explicitly (ratchet 
 			)}`,
 	);
 });
+
+const neverFullInventory = [
+	[
+		"groupme",
+		"group_messages",
+		"A normal sync reads new messages and may leave older group history for a later pass.",
+	],
+	[
+		"groupme",
+		"direct_chat_messages",
+		"A date-bounded message walk can also end short of the provider's reported count.",
+	],
+	[
+		"google_maps",
+		"timeline_segments",
+		"An imported export proves only its own contents and may be shorter than earlier exports.",
+	],
+	[
+		"chase",
+		"current_activity",
+		"The dashboard overview contains recent activity, not every transaction that exists.",
+	],
+	[
+		"slack",
+		"channel_stats",
+		"Daily per-channel observations are append-keyed samples, not historic inventory.",
+	],
+] as const;
+
+for (const [connector, streamName, reason] of neverFullInventory) {
+	test(`${connector}.${streamName} does not declare full inventory`, () => {
+		const manifest = JSON.parse(
+			readFileSync(MANIFEST_PATH(connector), "utf8"),
+		) as ConnectorManifest;
+		const stream = manifest.streams?.find((entry) => entry.name === streamName);
+		assert.ok(stream, `${connector}.${streamName} must exist`);
+		assert.notEqual(stream.coverage_strategy, "full_inventory", reason);
+	});
+}
