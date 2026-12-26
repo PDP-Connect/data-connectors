@@ -9,7 +9,7 @@
 	},
 	"connector_key": "netflix-export",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-	"version": "0.1.45",
+	"version": "0.1.46",
 	"display_name": "Netflix",
 	"brand": {
 		"icon": "icon.svg",
@@ -162,7 +162,7 @@
 	"reason_display_messages": {
 		"ambiguous_date_order": "We couldn't tell whether the dates in that file are day-first or month-first",
 		"archive_security_violation": "We couldn't safely read that export archive",
-		"csv_parse_error": "We couldn't read the viewing history file",
+		"csv_parse_error": "Some or all of the viewing history file couldn't be read. Download it from Netflix again.",
 		"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
 		"records_not_found": "We didn't find any records to import",
 		"unrecognized_csv_schema": "That file didn't match a Netflix viewing history format we recognize"

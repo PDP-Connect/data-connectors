@@ -303,7 +303,9 @@ interface PhotoOriginalHydration extends MediaHydrationResult {
  * memory, however large it is: a first pass hashes the file in 1 MiB
  * chunks (so the record id, derived from the content hash, is unchanged),
  * a second pass streams the same chunks to the uploader, which hashes as
- * it sends. There is no local size threshold to strand a large original.
+ * it sends. A file that changed between the two passes counts as unreadable:
+ * its upload would belong to another record id. There is no local size
+ * threshold to strand a large original.
  * A 413 from the deployment is reported as its own size refusal, distinct
  * from other upload failures, so the caller can name it and save the item
  * for the next run.
@@ -316,6 +318,7 @@ async function hydratePhotoOriginal(args: {
 	try {
 		const hash = createHash("sha256");
 		let sizeBytes = 0;
+		const before = await stat(args.filePath, { bigint: true });
 		for await (const chunk of createReadStream(args.filePath, {
 			highWaterMark: 1024 * 1024,
 		})) {
@@ -323,9 +326,18 @@ async function hydratePhotoOriginal(args: {
 			hash.update(bytes);
 			sizeBytes += bytes.byteLength;
 		}
+		const after = await stat(args.filePath, { bigint: true });
+		if (
+			before.size !== after.size ||
+			before.mtimeNs !== after.mtimeNs ||
+			BigInt(sizeBytes) !== after.size
+		) {
+			throw new Error("The photo changed while it was being read");
+		}
 		const contentSha256 = hash.digest("hex");
 		const rsUrl = process.env.PDPP_RS_URL || process.env.RS_URL;
 		const uploadToken = process.env.PDPP_BLOB_UPLOAD_TOKEN;
+		let changedBeforeUpload = false;
 		let retryableHttp = false;
 		let sizeRefused = false;
 		try {
@@ -357,6 +369,10 @@ async function hydratePhotoOriginal(args: {
 						stream: "photos",
 					})
 				: null;
+			if (blobRef && blobRef.sha256 !== contentSha256) {
+				changedBeforeUpload = true;
+				throw new Error("The photo changed before it was uploaded");
+			}
 			return {
 				blobRef,
 				contentSha256,
@@ -365,6 +381,9 @@ async function hydratePhotoOriginal(args: {
 				sizeBytes,
 			};
 		} catch (err) {
+			if (changedBeforeUpload) {
+				throw err;
+			}
 			const retryable =
 				sizeRefused ||
 				(err instanceof ReferenceBlobUploadFailure &&

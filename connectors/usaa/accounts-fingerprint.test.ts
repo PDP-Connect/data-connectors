@@ -369,3 +369,17 @@ test("accounts: connector fingerprint (excludes fetched_at) == compaction finger
 		"an identity move is a real change and MUST produce a different fingerprint",
 	);
 });
+
+test("full refresh replays unchanged account identity, not additional balance detail", async () => {
+	const accounts=[makeAccount({account_id_raw:"A1"})];
+	const first=makeHarness();
+	await emitAccountsStream(first.deps,accounts,RUN1_AT,openFingerprintCursor(undefined,{excludeFromFingerprint:["fetched_at"]}));
+	const state=nextStateFrom(first.messages);
+	const ordinary=makeHarness();
+	await emitAccountsStream(ordinary.deps,accounts,RUN2_AT,openAccountsCursor(state));
+	assert.deepEqual(ordinary.emitted,[]);
+	const full=makeHarness();
+	const options={emitEntity:true,collectionMode:"full_refresh" as const};
+	await emitAccountsStream(full.deps,accounts,RUN2_AT,openAccountsCursor(state),options);
+	assert.deepEqual(full.emitted,first.emitted);
+});

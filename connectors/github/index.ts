@@ -1465,14 +1465,18 @@ const GITHUB_BEGAN = "2008-01-01";
  * Sends the issues that the person opened and `/issues` did not list: it names
  * only those in repositories the person owns, helps run or shares a company
  * with. The search shows at most {@link PR_SEARCH_RESULT_CAP} results, so a
- * fuller window of dates is halved, down to one day.
+ * fuller window of dates is halved, down to one second.
  */
 async function readAuthoredIssues(
 	ctx: StreamCtx,
 	listed: ReadonlySet<string>,
 	since: string | null | undefined,
 	until: string | null,
-): Promise<{ found: number; latest: string | null | undefined }> {
+): Promise<{
+	found: number;
+	missing: number;
+	latest: string | null | undefined;
+}> {
 	const started = nowIso();
 	const field = since ? "updated" : "created";
 	const windows: PrWindow[] = [
@@ -1484,6 +1488,7 @@ async function readAuthoredIssues(
 	];
 	const repositoryIds = new Map<string, number | undefined>();
 	let found = 0;
+	let missing = 0;
 	let latest = since;
 	for (
 		let window = windows.shift();
@@ -1497,14 +1502,23 @@ async function readAuthoredIssues(
 		let path: string | null =
 			`/search/issues?q=${q}&sort=updated&order=desc&per_page=100`;
 		const visited = new Set<string>();
+		let reported = 0;
+		let fetched = 0;
+		let split = false;
 		while (path) {
 			await guardGithubPagination(ctx, "issues", path, visited.size, visited);
 			const page: GhResult<unknown> = await gh<unknown>(ctx, path);
 			const search = parsePrSearchResponse(page.data);
-			if (from < to && search.total_count > PR_SEARCH_RESULT_CAP) {
-				windows.unshift(...halvePrWindow(window));
-				break;
+			reported = Math.max(reported, search.total_count);
+			if (fetched === 0 && search.total_count > PR_SEARCH_RESULT_CAP) {
+				const halves = halveIssueWindow(window);
+				if (halves) {
+					windows.unshift(...halves);
+					split = true;
+					break;
+				}
 			}
+			fetched += search.items.length;
 			if (search.incomplete_results) {
 				throw unreadGithubResponse(
 					new Error("GitHub ended an issue search before it was complete"),
@@ -1522,11 +1536,15 @@ async function readAuthoredIssues(
 			}
 			path = page.nextUrl;
 		}
+		if (!split && reported > PR_SEARCH_RESULT_CAP) {
+			missing += Math.max(0, reported - fetched);
+		}
 	}
 	// What changed since the search began may be in a window that was read before
 	// the change, so the next sync asks from that time on.
 	return {
 		found,
+		missing,
 		latest: latest && laterIso(latest, started) === latest ? started : latest,
 	};
 }
@@ -1647,6 +1665,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	let authoredUpdated = plan.prior?.authored_updated_at;
 	let covered = totalSeen;
 	let considered = totalSeen;
+	let missingMessage: string | undefined;
 	try {
 		const authored = await readAuthoredIssues(
 			ctx,
@@ -1655,17 +1674,23 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 			until,
 		);
 		covered += authored.found;
-		considered = covered;
-		authoredUpdated = cursorBeforeUntil(
-			authored.latest,
-			until,
-			authoredUpdated,
-		);
+		considered = covered + authored.missing;
+		if (authored.missing > 0) {
+			missingMessage = `GitHub's search reached its limit in one second, so ${authored.missing} issues you opened may be missing. The next sync asks again`;
+		} else {
+			authoredUpdated = cursorBeforeUntil(
+				authored.latest,
+				until,
+				authoredUpdated,
+			);
+		}
 	} catch (error) {
 		if (!isSearchUnavailable(error)) throw error;
 		considered += 1;
-		const message =
+		missingMessage =
 			"GitHub's search did not answer in full, so issues you opened in other people's projects may be missing. The next sync asks again";
+	}
+	if (missingMessage !== undefined) {
 		// A SKIP_RESULT holds back the place in the list above, so it goes only to
 		// an app that would replace the whole list without it.
 		if (ctx.replacesLists)
@@ -1674,9 +1699,9 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 				stream: "issues",
 				reason: "github_history_deferred",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
-				message,
+				message: missingMessage,
 			});
-		else await ctx.progress(message, { stream: "issues" });
+		else await ctx.progress(missingMessage, { stream: "issues" });
 	}
 	await declareListConsidered(ctx, "issues", considered, covered);
 	await ctx.emit({
@@ -1859,6 +1884,24 @@ export function halvePrWindow({ from, to }: PrWindow): [PrWindow, PrWindow] {
 	return [
 		{ from: date(middle + 1), to },
 		{ from, to: date(middle) },
+	];
+}
+
+/** Split inclusive issue search windows without leaving out a second. */
+function halveIssueWindow({ from, to }: PrWindow): [PrWindow, PrWindow] | null {
+	if (from.length === 10 && to.length === 10 && from !== to) {
+		return halvePrWindow({ from, to });
+	}
+	const start =
+		Date.parse(from.length === 10 ? `${from}T00:00:00Z` : from) / 1000;
+	const end = Date.parse(to.length === 10 ? `${to}T23:59:59Z` : to) / 1000;
+	if (start >= end) return null;
+	const middle = Math.floor((start + end) / 2);
+	const instant = (second: number) =>
+		new Date(second * 1000).toISOString().replace(".000Z", "Z");
+	return [
+		{ from: instant(middle + 1), to: instant(end) },
+		{ from: instant(start), to: instant(middle) },
 	];
 }
 

@@ -147,6 +147,7 @@ function runGoogleMessagesCustom(
 	messages: RawMessage[],
 	state: Record<string, unknown>,
 	env: Record<string, string> = {},
+	collectionMode: "incremental" | "full_refresh" = "incremental",
 ): Promise<{ code: number | null; messages: EmittedMessage[] }> {
 	return runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -162,6 +163,7 @@ function runGoogleMessagesCustom(
 			...env,
 		},
 		start: {
+			collection_mode: collectionMode,
 			scope: {
 				streams: [{ name: "messages" }],
 			},
@@ -732,4 +734,17 @@ test("a stored message that gains a picture is sent again", async () => {
 	assert.deepEqual(records(changed.messages, "messages").map(({ id, has_media, mime_type }) => [id, has_media, mime_type]), [["picture", true, "image/png"]]);
 	const settled = await runGoogleMessagesCustom([CHAT_ALICE], [picture], projectState(changed.messages));
 	assert.deepEqual(records(settled.messages, "messages"), []);
+});
+
+test("full refresh replays known messages without inventing a deletion from absence", async () => {
+	const a=msg({message_id:"a",timestamp_ms:1_754_071_452_000});
+	const b=msg({message_id:"b",timestamp_ms:1_754_071_453_000});
+	const first=await runGoogleMessagesCustom([CHAT_ALICE],[a,b],{});
+	const prior=projectState(first.messages);
+	assert.equal(records((await runGoogleMessagesCustom([CHAT_ALICE],[a,b],prior)).messages,"messages").length,0);
+	const refreshed=await runGoogleMessagesCustom([CHAT_ALICE],[a],prior,{},"full_refresh");
+	assert.deepEqual(sortedIds(records(refreshed.messages,"messages")),["a"]);
+	const state=projectState(refreshed.messages);
+	assert.deepEqual(sortedIds(records((await runGoogleMessagesCustom([CHAT_ALICE],[a,b],state)).messages,"messages")),["b"]);
+	assert.ok(!refreshed.messages.some(m=>m.type==="RECORD"&&m.op==="delete"));
 });

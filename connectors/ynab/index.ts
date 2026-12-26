@@ -644,6 +644,7 @@ function scopedKnowledgeWindow(ctx: BudgetCtx, streams: readonly string[]) {
 		if (cursor?.server_knowledge === undefined) {
 			fresh = true;
 		} else if (
+			(ctx.collectionMode === "full_refresh" && ["categories", "category_groups", "payees"].includes(stream)) ||
 			cursor.scope_fingerprint !==
 				scopeFingerprint(ctx.requested.get(stream)) ||
 			(CURRENCY_CURSOR_STREAMS.has(stream) &&
@@ -695,7 +696,7 @@ function openScopedFingerprintCursor(
 	const cursors = ctx.state[stream] as
 		| Record<string, ScopedKnowledge>
 		| undefined;
-	return openFingerprintCursor(cursors?.[ctx.budgetId]);
+	return openFingerprintCursor(cursors?.[ctx.budgetId], { collectionMode: ctx.collectionMode });
 }
 
 /**
@@ -944,8 +945,10 @@ export function budgetRecord(b: YnabBudget): RecordData {
  */
 export function openBudgetCursor(
 	state: Record<string, unknown>,
+	collectionMode?: CollectContext["collectionMode"],
 ): FingerprintCursor {
 	return openFingerprintCursor(state.budgets, {
+		collectionMode,
 		excludeFromFingerprint: BUDGET_FINGERPRINT_EXCLUDE,
 	});
 }
@@ -1262,6 +1265,7 @@ type ProgressFn = (
 
 export interface BudgetCtx {
 	budgetId: string;
+	collectionMode?: CollectContext["collectionMode"];
 	currencyIsoCode?: string | undefined;
 	budgetOrdinal?: number;
 	emit: EmitFn;
@@ -1294,6 +1298,7 @@ export interface BudgetCtx {
 export function openAccountCursor(
 	state: Record<string, unknown>,
 	budgetId: string,
+	collectionMode?: CollectContext["collectionMode"],
 ): FingerprintCursor {
 	const streamState = state.accounts;
 	let budgetEntry: unknown;
@@ -1304,7 +1309,7 @@ export function openAccountCursor(
 	) {
 		budgetEntry = (streamState as Record<string, unknown>)[budgetId];
 	}
-	return openFingerprintCursor(budgetEntry);
+	return openFingerprintCursor(budgetEntry, { collectionMode });
 }
 
 /**
@@ -1513,6 +1518,7 @@ async function collectAccounts(
 	const entityCursor = openAccountCursor(
 		priorAccounts?.[budgetId]?.selected_fingerprints === true ? state : {},
 		budgetId,
+		ctx.collectionMode,
 	);
 	const wantsEntity = requested.has("accounts");
 	const wantsStats = requested.has("account_stats");
@@ -1848,6 +1854,7 @@ export async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
 export function openPayeeLocationCursor(
 	state: Record<string, unknown>,
 	budgetId: string,
+	collectionMode?: CollectContext["collectionMode"],
 ): FingerprintCursor {
 	const streamState = state.payee_locations;
 	let budgetEntry: unknown;
@@ -1858,7 +1865,7 @@ export function openPayeeLocationCursor(
 	) {
 		budgetEntry = (streamState as Record<string, unknown>)[budgetId];
 	}
-	return openFingerprintCursor(budgetEntry);
+	return openFingerprintCursor(budgetEntry, { collectionMode });
 }
 
 /**
@@ -1923,7 +1930,7 @@ async function collectPayeeLocations(
 		count: res.data.payee_locations.length,
 		total: res.data.payee_locations.length,
 	});
-	const cursor = openPayeeLocationCursor(state, budgetId);
+	const cursor = openPayeeLocationCursor(state, budgetId, ctx.collectionMode);
 	// covered tallies emitted + suppressed-unchanged, measured at the loop
 	// (see PayeeLocationsBudgetFact doc comment).
 	let covered = 0;
@@ -3020,6 +3027,7 @@ async function collectForBudget(
 /** Inputs for the `budgets` full-sync stream, extracted from `collect()` so the
  *  considered/covered declaration is unit-testable without the live API. */
 export interface BudgetsStreamDeps {
+	collectionMode?: CollectContext["collectionMode"];
 	budgets: readonly YnabBudget[];
 	emit: CollectContext["emit"];
 	newState: Record<string, unknown>;
@@ -3053,7 +3061,7 @@ export async function emitBudgetsStream(
 	deps: BudgetsStreamDeps,
 ): Promise<void> {
 	const { budgets, state, newState, emit, trackAndEmit, userId } = deps;
-	const cursor = openBudgetCursor(state);
+	const cursor = openBudgetCursor(state, deps.collectionMode);
 	const prior = state.budgets as
 		| (Partial<ListedCheckpoint> & { user_id?: string })
 		| undefined;
@@ -3295,6 +3303,7 @@ async function emitYnabCoverage(
 export async function ynabCollect(
 	{
 		state,
+		collectionMode,
 		requested,
 		credentials,
 		emit,
@@ -3383,6 +3392,7 @@ export async function ynabCollect(
 		}
 		await emitBudgetsStream({
 			budgets,
+			collectionMode,
 			state,
 			newState,
 			emit,
@@ -3416,6 +3426,7 @@ export async function ynabCollect(
 			{
 				budgetId,
 				currencyIsoCode: budgetCurrencyCode(budget),
+				collectionMode,
 				budgetOrdinal,
 				request,
 				token,

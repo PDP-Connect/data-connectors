@@ -781,3 +781,18 @@ test("an identical page at the next offset ends incomplete and retryable with no
 		retryable: true,
 	});
 });
+
+test("an explicit full refresh replays unchanged library records", async () => {
+	const { collectLibraries } = await import("./index.ts");
+	const views = [{ Id: "synthetic-lib", Name: "Synthetic library", CollectionType: "movies" }];
+	const first = makeContext({credentials: {}, streams: [{name: "libraries"}]});
+	await collectLibraries(views, first.ctx, "2026-01-01T00:00:00.000Z");
+	assert.equal(first.records.length, 1);
+	const state = structuredClone(first.ctx.state);
+	const ordinary = makeContext({credentials: {}, streams: [{name: "libraries"}], state: structuredClone(state)});
+	await collectLibraries(views, ordinary.ctx, "2026-01-02T00:00:00.000Z");
+	assert.deepEqual(ordinary.records, []);
+	const full = makeContext({credentials: {}, streams: [{name: "libraries"}], state: structuredClone(state)});
+	await collectLibraries(views, {...full.ctx, collectionMode: "full_refresh"}, "2026-01-02T00:00:00.000Z");
+	assert.deepEqual(full.records, first.records);
+});

@@ -868,3 +868,24 @@ test("WhatsApp connector finds an export nested far below the import root", asyn
 		await rm(importRoot, { force: true, recursive: true });
 	}
 });
+
+test("explicit full refresh replays unchanged complete exported text records", async () => {
+	const importRoot=await mkdtemp(join(tmpdir(),"pdpp-whatsapp-full-refresh-"));
+	const run=(state:Record<string,unknown>={},collectionMode?:"full_refresh")=>runConnectorProtocolSubprocess({
+		cwd:PACKAGE_ROOT,entrypoint:WHATSAPP_ENTRYPOINT,
+		env:{PDPP_OWNER_TOKEN:"",PDPP_RS_URL:"",RS_URL:"",TZ:"America/Chicago",WHATSAPP_EXPORT_DIR:importRoot},
+		start:{type:"START",scope:{streams:[{name:"chats"},{name:"messages"}]},state,...(collectionMode?{collection_mode:collectionMode}:{})}
+	});
+	try{
+		await writeFile(join(importRoot,"Fixture chat.txt"),"[6/15/24, 9:15:22 AM] Fictional A: First message\n[6/15/24, 9:16:00 AM] Fictional B: Second message");
+		const first=await run();
+		assert.equal(records(first.messages,"chats").length,1);
+		assert.equal(records(first.messages,"messages").length,2);
+		const state=Object.fromEntries(first.messages.flatMap(m=>m.type==="STATE"?[[m.stream,m.cursor]]:[]));
+		const normal=await run(state);
+		assert.deepEqual(records(normal.messages,"chats"),[]);
+		assert.deepEqual(records(normal.messages,"messages"),[]);
+		const full=await run(state,"full_refresh");
+		for(const stream of ["chats","messages"]) assert.deepEqual(records(full.messages,stream),records(first.messages,stream));
+	}finally{await rm(importRoot,{recursive:true,force:true});}
+});

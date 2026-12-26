@@ -1230,6 +1230,7 @@ const OWNER_STEAMID = "76561198012345678";
 async function collectFriends(options: {
 	friends: Array<{ friend_since?: number | null; steamid: string }>;
 	failPersonas?: () => boolean;
+	collectionMode?: "full_refresh" | "incremental";
 	state?: Record<string, unknown>;
 }) {
 	const originalFetch = globalThis.fetch;
@@ -1263,6 +1264,7 @@ async function collectFriends(options: {
 	try {
 		await steamCollect({
 			state: options.state ?? {},
+			...(options.collectionMode ? { collectionMode: options.collectionMode } : {}),
 			requested: new Map([["friends", { name: "friends" }]]),
 			credentials: {
 				STEAM_API_KEY: "synthetic-api-key",
@@ -1381,4 +1383,18 @@ test("a friend whose names could not be refreshed waits for the next complete sy
 	for (const record of complete.records)
 		assert.equal(record.friend_since_at, "2023-11-14T22:13:20.000Z");
 	assert.deepEqual(complete.coverage, { considered: 2, covered: 2 });
+});
+
+
+test("full refresh replays complete friend rows but withholds known poorer rows", async () => {
+	const friends = [{ friend_since: 1_700_000_000, steamid: "76561198000000001" }];
+	const first = await collectFriends({friends});
+	assert.equal(first.records.length, 1);
+	const state = { friends: first.checkpoint };
+	const ordinary = await collectFriends({friends, state});
+	assert.deepEqual(ordinary.records, []);
+	const poor = await collectFriends({friends, state, collectionMode: "full_refresh", failPersonas: () => true});
+	assert.deepEqual(poor.records, []);
+	const replay = await collectFriends({friends, state, collectionMode: "full_refresh"});
+	assert.deepEqual(replay.records, first.records);
 });

@@ -33,11 +33,12 @@ function random(seed: number) {
 function row(id: string, i: number, profile: Model["profile"]): Model {
 	return { id, date: day(i), cents: 1000 + i * 100, profile };
 }
-function fake(source: Model[], step: Step) {
+function fake(source: Model[], step: Step, refuseBusiness = false) {
 	let elapsed = 0;
 	let faulted = false;
 	const fetchPath: UberPageFetch = async (name, _query, vars) => {
 		if (name === "Activities") {
+			if (refuseBusiness && vars.profileType === "BUSINESS") return { status: 403, body: "synthetic business unavailable" };
 			const list = source.filter(r => r.profile === vars.profileType).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
 			// Stable cursor is the last observed ID, not a mutable offset.
 			const token = vars.nextPageToken;
@@ -189,3 +190,48 @@ test("first-page budget keeps a real head checkpoint before the next token exist
 	const keys = next.messages.flatMap(m => m.type === "RECORD" ? [String(m.key)] : []);
 	assert.deepEqual(keys, ["head-4"], "the next sync advances within the head");
 });
+
+// A round must actually end even if its budget is smaller than a page.
+for (const host of HOSTS.filter(h => h.name !== "desktop")) {
+	for (const stream of ["trips", "receipts", "both"] as const) {
+		for (const business of ["present", "empty", "refused"] as const) {
+			test(`finite rounds (${business}, ${stream}, ${host.name})`, async () => {
+				const streams = stream === "both" ? ["trips", "receipts"] : [stream];
+				const checkpointStream = stream === "both" ? "trips" : stream;
+				const source = Array.from({ length: business === "present" ? 12 : 6 }, (_, i) => row(`round-${i}`, i, i < 6 ? "PERSONAL" : "BUSINESS"));
+				for (let budget = 1; budget <= source.length; budget++) {
+					const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+					const received = new Set<string>();
+					const one = async () => {
+						const io = fake(source, { budget: stream === "both" ? budget * 2 : budget }, business === "refused");
+						const run = await runOnce({ host, manifest: MANIFEST, streams, validateRecord,
+							timeRangeFieldFor: consentTimeFieldResolver("uber"),
+							collect: ctx => collectAllStreams(ctx as BrowserCollectContext, io.fetchPath, NO_DELAY, io.budget),
+						}, kept);
+						const decision = host.decide(run);
+						assert.equal(run.done.status, "succeeded");
+						const seen = new Set<string>();
+						for (const message of run.messages) {
+							if (message.type === "RECORD" && decision.rows) {
+								const id = `${message.stream}:${String(message.key)}`;
+								assert.ok(!seen.has(id)); seen.add(id); received.add(id);
+							}
+							if (message.type === "STATE" && decision.positions.includes(message.stream)) kept.positions[message.stream] = message.cursor;
+						}
+						return run.messages.some(m => m.type === "SKIP_RESULT" && m.reason === "trips_run_budget_deferred");
+					};
+					let unfinished = true;
+					for (let i = 0; unfinished && i < source.length + 4; i++) unfinished = await one();
+					assert.equal(unfinished, false, `round did not end with budget ${budget}`);
+					assert.deepEqual([...received].sort(), streams.flatMap(name => source.map(r => `${name}:${r.id}`)).sort(), `budget ${budget}`);
+					assert.deepEqual(kept.positions[checkpointStream] ?? {}, {}, `position after budget ${budget}`);
+					const newTrip = row(`new-${budget}`, 35, "PERSONAL");
+					source.push(newTrip);
+					await one();
+					assert.ok(streams.every(name => received.has(`${name}:${newTrip.id}`)), "a fresh round sees the new head");
+					source.pop();
+				}
+			});
+		}
+	}
+}

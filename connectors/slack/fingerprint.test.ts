@@ -51,6 +51,7 @@ function makeHarness(
 		Record<(typeof FINGERPRINTED_STREAMS)[number], Record<string, string>>
 	> = {},
 	requestedStreams: readonly string[] = ["workspace", "users", "files"],
+	collectionMode: "full_refresh" | "incremental" = "incremental",
 ): SlackTestHarness {
 	const recording = makeRecordingEmit();
 	const cursors = new Map<string, FingerprintCursor>();
@@ -59,7 +60,7 @@ function makeHarness(
 			stream,
 			openFingerprintCursor(
 				{ fingerprints: priorCursors[stream] ?? {} },
-				{ excludeFromFingerprint: FINGERPRINT_EXCLUDE[stream] },
+				{ collectionMode, excludeFromFingerprint: FINGERPRINT_EXCLUDE[stream] },
 			),
 		);
 	}
@@ -390,4 +391,22 @@ test("records without an id are not sent and do not touch the cursor", async () 
 		0,
 		"stale prior ID pruned despite records without an id",
 	);
+});
+
+test("a forced workspace refresh emits the unchanged row and prunes only after whole scan", async () => {
+	const one={id:"T123",name:"Acme",domain:"acme",fetched_at:"2026-05-26T12:00:00.000Z"};
+	const other={...one,id:"T456"};
+	const first=makeHarness();
+	await emitWithFingerprint(first.deps,"workspace",one);
+	await emitWithFingerprint(first.deps,"workspace",other);
+	const prior=first.cursors.get("workspace")!.toState();
+	const quiet=makeHarness({workspace:prior});
+	await emitWithFingerprint(quiet.deps,"workspace",one);
+	assert.equal(quiet.emitted.length,0);
+	const full=makeHarness({workspace:prior},["workspace"],"full_refresh");
+	await emitWithFingerprint(full.deps,"workspace",one);
+	assert.equal(full.emitted.length,1);
+	assert.ok(full.cursors.get("workspace")!.priorFingerprint("T456"));
+	pruneRequested(full);
+	assert.ok(!full.cursors.get("workspace")!.toState().T456);
 });

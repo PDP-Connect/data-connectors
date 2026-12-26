@@ -513,3 +513,26 @@ test("records of an earlier version are repaired in place or replaced, not doubl
 	]);
 	for (const id of kept) assert.ok(stored.has(id));
 });
+
+test("an export folded between UTF-8 bytes restores the original title", async t => {
+	const dir = await mkdtemp(join(tmpdir(), "ical-fold-bytes-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const bytes = Buffer.concat([
+		Buffer.from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:folded\r\nDTSTART:20260101T120000Z\r\nSUMMARY:caf"),
+		Buffer.from([0xc3]), Buffer.from("\r\n "), Buffer.from([0xa9]),
+		Buffer.from("\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
+	]);
+	await writeFile(join(dir, "folded.ics"), bytes);
+	const got = await sync(dir);
+	const record = got.messages.find(msg => msg.type === "RECORD");
+	assert.ok(record && record.type === "RECORD");
+	assert.equal(record.data.summary, "café");
+});
+
+test("mixed-case component markers still emit a calendar event", async t => {
+	const dir = await mkdtemp(join(tmpdir(), "ical-case-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	await writeFile(join(dir, "mixed.ics"), calendar("begin:vevent\r\nUID:mixed\r\nDTSTART:20260101T120000Z\r\nend:vevent"));
+	const got = await sync(dir);
+	assert.deepEqual(got.messages.flatMap(msg => msg.type === "RECORD" ? [msg.data.uid] : []), ["mixed"]);
+});

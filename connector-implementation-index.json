@@ -1958,7 +1958,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "Apple Contacts",
 				"runtime_requirements": {
 					"bindings": {
@@ -4000,13 +4000,30 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.45",
+				"version": "0.1.46",
 				"display_name": "Apple Photos",
 				"runtime_requirements": {
 					"bindings": {
 						"filesystem": {
 							"required": true
 						}
+					},
+					"environment_variables": ["APPLE_PHOTOS_EXPORT_DIR"]
+				},
+				"setup": {
+					"manual_or_upload": {
+						"label": "Photos library export",
+						"description": "Export your photos and videos from the Photos app on a Mac, then put the exported files in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Export from the Photos app on a Mac",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "In Photos on your Mac, select the photos and videos you want, then choose File > Export > Export Unmodified Originals. Pick a new folder, click Export, and put the exported files in the import folder."
+							}
+						],
+						"import_dir_env_var": "APPLE_PHOTOS_EXPORT_DIR",
+						"help_text": "Apple Photos has no account sign-in this source can use. It reads the photo and video files you exported yourself into the import folder."
 					}
 				},
 				"capabilities": {
@@ -4435,7 +4452,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.45",
+				"version": "0.2.46",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -9905,7 +9922,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -11331,7 +11348,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.20",
+				"version": "0.7.21",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -13196,7 +13213,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.50",
+				"version": "0.2.51",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -14900,7 +14917,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.45",
+				"version": "0.1.46",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -15203,7 +15220,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -15467,7 +15484,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "Google Maps",
 				"brand": {
 					"icon": "icon.svg",
@@ -15993,7 +16010,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.11",
+				"version": "0.1.12",
 				"display_name": "Google Messages",
 				"brand": {
 					"icon": "icon.svg",
@@ -16149,7 +16166,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.46",
+				"version": "0.1.48",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -16165,6 +16182,29 @@
 						}
 					},
 					"environment_variables": ["GOOGLE_TAKEOUT_DIR"]
+				},
+				"setup": {
+					"manual_or_upload": {
+						"label": "Google Takeout export",
+						"description": "Request an export of your Google data from Google Takeout, then put the unzipped folders in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Request an export from Google Takeout",
+								"platform": "takeout",
+								"posture": "primary",
+								"detail": "Go to takeout.google.com, choose the data you want (Location History, YouTube and YouTube Music, My Activity, Google Photos), and create the export. Download the .zip when Google tells you it is ready.",
+								"help_url": "https://takeout.google.com/"
+							},
+							{
+								"label": "Unzip it into the import folder",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "Unzip the download and put the folders inside it, such as My Activity and Google Photos, directly in the import folder."
+							}
+						],
+						"import_dir_env_var": "GOOGLE_TAKEOUT_DIR",
+						"help_text": "Google Takeout is an export you request yourself, with no sign-in used here. This source reads the unzipped export from the import folder."
+					}
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -16466,6 +16506,7 @@
 					"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 					"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
 					"export_file_unreadable": "A file in your Google Takeout export could not be read, so nothing from it was imported",
+					"history_files_unreadable": "One or more files of your Google Takeout export are damaged. Everything in the other files was imported. Download the export again to get the rest.",
 					"history_not_found": "We couldn't find any history to import. In Google Takeout, choose JSON as the file format for your history and activity",
 					"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
 					"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
@@ -16493,7 +16534,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -16967,7 +17008,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.51",
+				"version": "0.6.52",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -17576,7 +17617,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.38",
+				"version": "0.1.40",
 				"display_name": "Calendar",
 				"runtime_requirements": {
 					"bindings": {
@@ -17585,6 +17626,29 @@
 						}
 					},
 					"environment_variables": ["ICAL_IMPORT_DIR", "ICAL_SUBSCRIPTION_URL"]
+				},
+				"setup": {
+					"manual_or_upload": {
+						"label": "Calendar export (.ics)",
+						"description": "Export a calendar from your calendar app as an .ics file, then put the file in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Export from Apple Calendar",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "In Calendar on your Mac, select a calendar, choose File > Export > Export, and save the .ics file. Put it in the import folder."
+							},
+							{
+								"label": "Export from Google Calendar",
+								"platform": "web",
+								"posture": "secondary",
+								"detail": "In Google Calendar on the web, open Settings > Import & export > Export. Unzip the download and put the .ics files in the import folder."
+							}
+						],
+						"accepted_file_extensions": [".ics"],
+						"import_dir_env_var": "ICAL_IMPORT_DIR",
+						"help_text": "Calendar apps can export an .ics file with no sign-in. This source reads the .ics files in the import folder; a calendar shared as a web link can be read from its link instead."
+					}
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -17733,7 +17797,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.64",
+				"version": "0.1.65",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -19118,7 +19182,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.41",
+				"version": "0.2.42",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -20386,7 +20450,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.22",
+				"version": "0.1.23",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -20797,7 +20861,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Muse",
 				"brand": {
 					"icon": "icon.svg",
@@ -21395,7 +21459,7 @@
 					}
 				},
 				"reason_display_messages": {
-					"page_budget_deferred": "Part of this Muse list is not copied yet, and the rest will come on the next sync.",
+					"page_budget_deferred": "Part of this Muse list is not copied yet. The next sync continues or reads again if the list changed.",
 					"scope_not_supported": "Muse messages can only be imported together with their conversations. Select both to import your messages."
 				}
 			}
@@ -21415,7 +21479,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.45",
+				"version": "0.1.46",
 				"display_name": "Netflix",
 				"brand": {
 					"icon": "icon.svg",
@@ -21568,7 +21632,7 @@
 				"reason_display_messages": {
 					"ambiguous_date_order": "We couldn't tell whether the dates in that file are day-first or month-first",
 					"archive_security_violation": "We couldn't safely read that export archive",
-					"csv_parse_error": "We couldn't read the viewing history file",
+					"csv_parse_error": "Some or all of the viewing history file couldn't be read. Download it from Netflix again.",
 					"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
 					"records_not_found": "We didn't find any records to import",
 					"unrecognized_csv_schema": "That file didn't match a Netflix viewing history format we recognize"
@@ -25254,7 +25318,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.10",
+				"version": "0.7.11",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -28572,7 +28636,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -30156,7 +30220,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "X",
 				"brand": {
 					"icon": "icon.svg",
@@ -30169,6 +30233,29 @@
 						}
 					},
 					"environment_variables": ["TWITTER_ARCHIVE_DIR"]
+				},
+				"setup": {
+					"manual_or_upload": {
+						"label": "X (Twitter) archive",
+						"description": "Request your data archive from X, then put its unzipped data folder in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Request your archive from X",
+								"platform": "web",
+								"posture": "primary",
+								"detail": "On x.com open Settings and privacy > Your account > Download an archive of your data, confirm it is you, and request the archive. Download the .zip when X tells you it is ready.",
+								"help_url": "https://x.com/settings/download_your_data"
+							},
+							{
+								"label": "Unzip it into the import folder",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "Unzip the download and put its data folder, which holds tweets.js, in the import folder."
+							}
+						],
+						"import_dir_env_var": "TWITTER_ARCHIVE_DIR",
+						"help_text": "X has no account API this source can use. It reads the archive you request yourself from the import folder."
+					}
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -30321,8 +30408,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"archive_incomplete": "Some files of the export archive are missing",
-					"archive_malformed": "The export archive could not be read",
+					"archive_incomplete": "Some posts were not read: files are missing, or the folder holds more than one archive. Put one complete archive in the folder.",
+					"archive_malformed": "A file of the export archive is damaged. What could be read was imported. Download the archive again to get the rest.",
 					"archive_unreadable_rows": "Some export entries could not be read",
 					"archive_not_found": "We couldn't find an export archive to read",
 					"invalid_record": "We skipped archive entries that could not be read"
@@ -30344,7 +30431,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.52",
+				"version": "1.0.53",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -30563,6 +30650,7 @@
 				],
 				"reason_display_messages": {
 					"business_trips_unread": "Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
+					"business_trips_deferred": "Uber did not give the full list of trips on a business profile. If you have no business profile, nothing is missing.",
 					"trips_run_budget_deferred": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 					"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
 					"trips_page_deferred": "Uber did not answer for part of the trip history; the next run goes on from there",
@@ -30585,7 +30673,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.46",
+				"version": "0.2.47",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -31264,7 +31352,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.50",
+				"version": "0.2.51",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -31674,7 +31762,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.46",
+				"version": "0.2.47",
 				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
@@ -34470,7 +34558,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.51",
+				"version": "0.3.52",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -36546,7 +36634,7 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.9",
+				"version": "0.1.10",
 				"display_name": "YouTube",
 				"brand": {
 					"icon": "icon.svg",

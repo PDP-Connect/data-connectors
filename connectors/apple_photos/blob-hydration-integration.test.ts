@@ -982,3 +982,76 @@ test("a size refusal does not release the checkpoint while another upload failed
 		await rm(dir, { force: true, recursive: true });
 	}
 });
+
+for (const [when, uploads] of [
+	["while its key is computed", 0],
+	["just before its upload", 1],
+] as const)
+	test(`a photo that changes ${when} is not saved under its old key`, async (t) => {
+		const root = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-mutated-"));
+		t.after(() => rm(root, { force: true, recursive: true }));
+		const dir = join(root, "export");
+		await mkdir(dir);
+		const source = join(dir, "photo.jpg");
+		await writeFile(source, TINY_JPEG_A);
+		const changed = Buffer.from(TINY_JPEG_A);
+		changed.writeUInt8(changed.readUInt8(5) ^ 1, 5);
+		const hook = join(root, "change.mjs");
+		await writeFile(
+			hook,
+			`import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+const original = fs.createReadStream; let opened = 0;
+const change = () => fs.writeFileSync(${JSON.stringify(source)}, Buffer.from(${JSON.stringify([...changed])}));
+fs.createReadStream = function(path, ...args) {
+  if (path !== ${JSON.stringify(source)}) return original.call(this, path, ...args);
+  opened += 1;
+  if (${uploads} === 1 && opened === 2) change();
+  const stream = original.call(this, path, ...args);
+  if (${uploads} === 0 && opened === 1) stream.once('end', change);
+  return stream;
+}; syncBuiltinESMExports();`,
+		);
+		let uploaded = 0;
+		await withBlobServer(
+			async (req) => {
+				uploaded++;
+				const body = await readRequestBody(req);
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+						mime_type: "image/jpeg",
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const { photos, messages } = await runApplePhotos(dir, {
+					PDPP_RS_URL: baseUrl,
+					PDPP_BLOB_UPLOAD_TOKEN: "fixture-token",
+					NODE_OPTIONS: `--import=${hook}`,
+				});
+				assert.deepEqual(
+					await readFile(source),
+					changed,
+					"the fixture actually changed the file after first read",
+				);
+				assert.equal(uploaded, uploads);
+				assert.deepEqual(photos, []);
+				assert.ok(
+					messages.some(
+						(m) =>
+							m.type === "SKIP_RESULT" &&
+							m.stream === "photos" &&
+							m.reason === "photo_file_read_incomplete",
+					),
+				);
+				assert.ok(
+					!messages.some((m) => m.type === "STATE" && m.stream === "photos"),
+				);
+			},
+		);
+	});

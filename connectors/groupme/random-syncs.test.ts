@@ -173,3 +173,25 @@ test("200 seeded multi-group journeys over the actual host model", { timeout: 60
 		catch (error) { assert.fail(`seed ${seed} ${host.name}: ${String(error)}; shortest ${JSON.stringify(await shortest(host, steps, count))}`); }
 	}
 });
+
+test("explicit full refresh replays unchanged full group and chat list records", async () => {
+	const source:Source=new Map([["fixture-group",[row("fixture-message",1)]]]);
+	const kept={positions:{} as Record<string,unknown>,gaps:new Map<string,DetailGapStartEntry>()};
+	const original=globalThis.fetch;
+	try{
+		__setZeroDelayHttpGovernorForTests();
+		const groups= fakeFetch(source,{});
+		globalThis.fetch=async input=>{
+			const url=new URL(typeof input==="string"?input:input instanceof URL?input.href:input.url);
+			if (url.pathname==="/v3/chats") return Response.json({response:[{id:"fixture-chat",other_user:{id:"fixture-other",name:"Fixture"},last_message:"hello",last_message_at:BASE}]});
+			return groups(input);
+		};
+		const plan={host:HOSTS[0]!,manifest:MANIFEST,streams:["groups","direct_messages"],validateRecord,collect:(ctx:Parameters<typeof collect>[0])=>collect({...ctx,credentials:{GROUPME_ACCESS_TOKEN:"synthetic-fixture"}},{})};
+		const first=await runOnce(plan,kept);
+		const rows=(r:typeof first)=>r.messages.flatMap(m=>m.type==="RECORD"?[[m.stream,m.data]]:[]);
+		assert.equal(rows(first).length,2);
+		for(const m of first.messages) if(m.type==="STATE")kept.positions[m.stream]=m.cursor;
+		assert.deepEqual(rows(await runOnce(plan,kept)),[]);
+		assert.deepEqual(rows(await runOnce(plan,kept,true)),rows(first));
+	}finally{globalThis.fetch=original;__resetHttpGovernorForTests();}
+});
