@@ -11348,7 +11348,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.21",
+				"version": "0.7.22",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -30220,7 +30220,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "X",
 				"brand": {
 					"icon": "icon.svg",

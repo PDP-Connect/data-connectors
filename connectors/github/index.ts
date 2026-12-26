@@ -1465,7 +1465,9 @@ const GITHUB_BEGAN = "2008-01-01";
  * Sends the issues that the person opened and `/issues` did not list: it names
  * only those in repositories the person owns, helps run or shares a company
  * with. The search shows at most {@link PR_SEARCH_RESULT_CAP} results, so a
- * fuller window of dates is halved, down to one second.
+ * fuller window of dates is halved, down to one second. A window that shows
+ * fewer issues than it counts is read once more; if it falls short again, the
+ * count is taken to be wrong, as it would be on every later sync.
  */
 async function readAuthoredIssues(
 	ctx: StreamCtx,
@@ -1487,7 +1489,8 @@ async function readAuthoredIssues(
 		},
 	];
 	const repositoryIds = new Map<string, number | undefined>();
-	let found = 0;
+	const sent = new Set<string>();
+	let readTwice: PrWindow | undefined;
 	let missing = 0;
 	let latest = since;
 	for (
@@ -1527,23 +1530,27 @@ async function readAuthoredIssues(
 			for (const issue of search.items) {
 				if (isAtOrAfterUntil(issue.created_at, until)) continue;
 				latest = laterIso(latest, issue.updated_at);
-				if (listed.has(listItemId(issue.id))) continue;
+				const id = listItemId(issue.id);
+				if (listed.has(id) || sent.has(id)) continue;
 				await ctx.emitRecord(
 					"issues",
 					issueRecord(await withRepositoryId(ctx, issue, repositoryIds)),
 				);
-				found += 1;
+				sent.add(id);
 			}
 			path = page.nextUrl;
 		}
 		if (!split && reported > PR_SEARCH_RESULT_CAP) {
 			missing += Math.max(0, reported - fetched);
+		} else if (!split && fetched < reported && readTwice !== window) {
+			readTwice = window;
+			windows.unshift(window);
 		}
 	}
 	// What changed since the search began may be in a window that was read before
 	// the change, so the next sync asks from that time on.
 	return {
-		found,
+		found: sent.size,
 		missing,
 		latest: latest && laterIso(latest, started) === latest ? started : latest,
 	};

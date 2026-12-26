@@ -21,7 +21,7 @@
  */
 
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isMainModule } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
@@ -469,51 +469,55 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 		"direct-messages-group",
 	]);
 	let conversationOrdinal = 0;
-	const iterator = streamArchiveFiles(files)[Symbol.asyncIterator]();
-	try {
-		for (;;) {
-			let step: IteratorResult<unknown>;
-			try {
-				step = await iterator.next();
-			} catch {
-				// Only iteration failure is source data failure; sink failures still propagate.
-				await emit({
-					type: "SKIP_RESULT",
-					stream: "direct_messages",
-					reason: "archive_malformed",
-					message:
-						"The archive file is malformed. Retry with a complete export.",
-				});
-				return;
+	let malformedFile = false;
+	for (const file of files) {
+		const iterator = streamArchiveFiles([file])[Symbol.asyncIterator]();
+		try {
+			for (;;) {
+				let step: IteratorResult<unknown>;
+				try {
+					step = await iterator.next();
+				} catch {
+					// Only iteration failure is source data failure; sink failures still propagate.
+					await emit({
+						type: "SKIP_RESULT",
+						stream: "direct_messages",
+						reason: "archive_malformed",
+						message: `The archive file ${basename(file)} is malformed. Readable files will still be imported; retry with a complete export.`,
+					});
+					malformedFile = true;
+					break;
+				}
+				if (step.done) {
+					break;
+				}
+				const rawConvo = step.value;
+				conversationOrdinal += 1;
+				await emitDmConversation(
+					rawConvo,
+					cursor,
+					emitRecord,
+					ctx.isRecordSelected,
+				);
+				if (conversationOrdinal % 1000 === 0) {
+					connectorDiagnostic("twitter_archive", "stream_progress", {
+						phase: "emit",
+						pass: "emit",
+						stream: "direct_messages",
+						conversation: conversationOrdinal,
+					});
+					await emit({
+						type: "PROGRESS",
+						stream: "direct_messages",
+						message: `Read ${conversationOrdinal} conversations`,
+					});
+				}
 			}
-			if (step.done) {
-				break;
-			}
-			const rawConvo = step.value;
-			conversationOrdinal += 1;
-			await emitDmConversation(
-				rawConvo,
-				cursor,
-				emitRecord,
-				ctx.isRecordSelected,
-			);
-			if (conversationOrdinal % 1000 === 0) {
-				connectorDiagnostic("twitter_archive", "stream_progress", {
-					phase: "emit",
-					pass: "emit",
-					stream: "direct_messages",
-					conversation: conversationOrdinal,
-				});
-				await emit({
-					type: "PROGRESS",
-					stream: "direct_messages",
-					message: `Read ${conversationOrdinal} conversations`,
-				});
-			}
+		} finally {
+			await iterator.return?.(undefined);
 		}
-	} finally {
-		await iterator.return?.(undefined);
 	}
+	if (malformedFile) return;
 	await reportUnreadableRows(ctx, "direct_messages", cursor.unreadable);
 	await emit({
 		type: "STATE",

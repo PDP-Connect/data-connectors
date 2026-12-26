@@ -348,6 +348,21 @@ test("group chats and message part files are read as direct messages", async (t)
 	assert.deepEqual(again.ids, []);
 });
 
+test("a damaged middle DM file reports its name, reads later files, and does not checkpoint", async (t) => {
+	const dir = await writeArchive(t, {
+		"direct-messages.js": [chat("11-12", [message("1")])],
+		"direct-messages-part1.js": "window.YTD.direct_messages.part1 = [ {",
+		"direct-messages-part2.js": [chat("11-13", [message("3")])],
+		"direct-messages-group.js": [chat("700", [message("4")])],
+	});
+	const prior: StreamState = { seen_ids: ["1"] };
+	const result = await sync(runDirectMessagesStream, dir, prior);
+	assert.deepEqual(result.ids, ["3", "4"]);
+	assert.deepEqual(result.skips, ["archive_malformed"]);
+	assert.match(result.notes[0] ?? "", /direct-messages-part1\.js/);
+	assert.equal(result.state, undefined);
+});
+
 test("an archive with group chats only is not reported as missing", async (t) => {
 	const dir = await writeArchive(t, {
 		"direct-messages-group.js": [chat("700", [message("3")])],

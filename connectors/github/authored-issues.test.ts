@@ -261,6 +261,31 @@ for (const [name, refusal] of [
 	});
 }
 
+for (const [name, answers, expected] of [
+	["is read once more", [[1], [1, 2]], ["1", "2"]],
+	["twice is taken as it is", [[1], [1]], ["1"]],
+] as const) {
+	test(`a search that shows fewer issues than it counts ${name}`, async (t) => {
+		let asked = 0;
+		const run = await sync(t, [], {}, () =>
+			Response.json({
+				items: (answers[asked++] ?? []).map((id) =>
+					issue(id, "2019-03-01T12:00:00Z"),
+				),
+				total_count: 2,
+			}),
+		);
+		assert.equal(asked, 2);
+		assert.deepEqual(
+			run.sent.map((row) => row.id),
+			expected,
+		);
+		assert.deepEqual(run.coverage, [expected.length, expected.length]);
+		const place = run.state.issues as Record<string, unknown>;
+		assert.equal(place.authored_updated_at, "2019-03-01T12:00:00Z");
+	});
+}
+
 test("an issue opened after the end date is not sent and does not move the place", async (t) => {
 	const until = "2020-01-01T00:00:00Z";
 	const run = await sync(
