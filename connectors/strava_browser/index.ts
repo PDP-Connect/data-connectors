@@ -120,6 +120,7 @@ const SKIP_REASON: Record<CoverageReason, string> = {
  */
 export interface StravaCollectContext {
 	collectionMode?: BrowserCollectContext["collectionMode"];
+	replacesLists?: BrowserCollectContext["replacesLists"];
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
@@ -187,6 +188,8 @@ interface ActivitiesState {
 	pending_detail_order?: "oldest_first";
 	detail_attempts?: Array<[string, number]>;
 	unavailable_detail_ids?: string[];
+	/** Known rows held through a detail-enabled refresh; never send a poorer fallback. */
+	refresh_preserve_detail_ids?: string[];
 	/** Last attempt of an unavailable detail. */
 	unavailable_retried_at?: Array<[string, string]>;
 	/** Set after a complete initial inventory; detail work starts next run. */
@@ -784,6 +787,7 @@ export async function collectStravaBrowser(
 	const transientRetryDelayMs =
 		options.transientRetryDelayMs ?? TRANSIENT_RETRY_DELAY_MS;
 	const fullRefresh = ctx.collectionMode === "full_refresh";
+	const protectRefresh = fullRefresh && maxDetails > 0 && !ctx.replacesLists;
 	const stored =
 		(ctx.state[ACTIVITIES_STREAM] as ActivitiesState | undefined) ?? {};
 	const timeRange = ctx.requested.get(ACTIVITIES_STREAM)?.time_range;
@@ -792,6 +796,11 @@ export async function collectStravaBrowser(
 	const priorKnownIds = new Set(
 		Array.isArray(stored.known_ids)
 			? stored.known_ids.filter((id): id is string => typeof id === "string")
+			: [],
+	);
+	const refreshPreserve = new Set(
+		Array.isArray(stored.refresh_preserve_detail_ids)
+			? stored.refresh_preserve_detail_ids.filter((id) => priorKnownIds.has(id))
 			: [],
 	);
 	const storedPendingIds = Array.isArray(stored.pending_detail_ids)
@@ -1020,6 +1029,7 @@ export async function collectStravaBrowser(
 					continue;
 				}
 				pageHasKnown = true;
+				if (protectRefresh) refreshPreserve.add(record.id);
 				// Without a prior row there is nothing to compare: it is the baseline.
 				if (rowChanged && rows.priorFingerprint(record.id) !== undefined) {
 					toDetail.push({ model, record });
@@ -1120,7 +1130,7 @@ export async function collectStravaBrowser(
 		}
 	};
 	await saveSummaries(
-		fullRefresh ? listed : maxDetails > 0 ? newlyListed : toDetail,
+		fullRefresh && !protectRefresh ? listed : maxDetails > 0 ? newlyListed : toDetail,
 	);
 
 	const completedDetails = new Set<string>();
@@ -1157,6 +1167,7 @@ export async function collectStravaBrowser(
 				resolveGearName,
 				// An edited one has its gear saved: null would take its place.
 				!changed.has(id) &&
+					!refreshPreserve.has(id) &&
 					(retryCounts.get(id) ?? 0) + 1 >= MAX_DETAIL_ATTEMPTS,
 			);
 			detailAttempts += 1;
@@ -1185,6 +1196,7 @@ export async function collectStravaBrowser(
 				defer(id);
 			} else {
 				completedDetails.add(id);
+				refreshPreserve.delete(id);
 				retryCounts.delete(id);
 				unavailable.delete(id);
 				unavailableRetriedAt.delete(id);
@@ -1269,10 +1281,11 @@ export async function collectStravaBrowser(
 	);
 	// Deleted in Strava since: its details will never come.
 	if (reachedEnd && !resumed && unidentified === 0) {
-		for (const id of [...debt, ...unavailable]) {
+		for (const id of [...debt, ...unavailable, ...refreshPreserve]) {
 			if (sourceIds.has(id) || unreadableSourceIds.has(id)) continue;
 			debt.delete(id);
 			unavailable.delete(id);
+			refreshPreserve.delete(id);
 			retryCounts.delete(id);
 		}
 	}
@@ -1446,6 +1459,7 @@ export async function collectStravaBrowser(
 		known_ids: [...knownIds],
 		pending_detail_ids: pendingIds,
 		pending_detail_order: "oldest_first",
+		...(refreshPreserve.size > 0 ? { refresh_preserve_detail_ids: [...refreshPreserve] } : {}),
 		...(retryCounts.size > 0 ? { detail_attempts: [...retryCounts] } : {}),
 		...(unavailable.size > 0
 			? { unavailable_detail_ids: [...unavailable], unavailable_retried_at: [...unavailableRetriedAt].filter(([id]) => unavailable.has(id)) }

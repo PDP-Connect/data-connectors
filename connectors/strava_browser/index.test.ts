@@ -988,7 +988,7 @@ test("an activity deleted while its details are owed is not waited for", async (
 	);
 });
 
-test("a full refresh ignores the cursor", async () => {
+test("a summary-only full refresh ignores the cursor", async () => {
 	const h = harness(
 		["activities"],
 		{
@@ -1001,8 +1001,100 @@ test("a full refresh ignores the cursor", async () => {
 		undefined,
 		"full_refresh",
 	);
-	await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
+	await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, { ...FAST, maxDetails: 0 }));
 	assert.equal(h.of("activities").length, 5);
+});
+
+test("full refresh of known activities never sends a shorter row and ordinary runs finish the debt", async () => {
+	const initial = harness(BOTH);
+	await withStrava(listFetcher(), () => collectStravaBrowser(initial.ctx, FAST));
+	const rich = harness(BOTH, { activities: initial.cursor() });
+	await withStrava(listFetcher(), () => collectStravaBrowser(rich.ctx, FAST));
+	const saved = new Map(rich.of("activities").map((record) => [record.id, record]));
+	assert.equal(saved.size, 5);
+	const refreshed = harness(BOTH, { activities: rich.cursor() }, undefined, "full_refresh");
+	await withStrava(listFetcher(), () => collectStravaBrowser(refreshed.ctx, { ...FAST, maxDetails: 1 }));
+	const resent = new Set<unknown>();
+	const check = (h: ReturnType<typeof harness>) => {
+		for (const record of h.of("activities")) {
+			assert.equal(record.average_heartrate, saved.get(record.id)?.average_heartrate);
+			assert.equal(record.calories_kcal, saved.get(record.id)?.calories_kcal);
+			assert.equal(record.gear, saved.get(record.id)?.gear);
+			assert.ok(!resent.has(record.id), "a known activity is not emitted twice");
+			resent.add(record.id);
+		}
+	};
+	check(refreshed);
+	assert.equal(resent.size, 1);
+	let cursor = refreshed.cursor();
+	for (let i = 0; i < 4; i++) {
+		const ordinary = harness(BOTH, { activities: cursor });
+		await withStrava(listFetcher(), () => collectStravaBrowser(ordinary.ctx, { ...FAST, maxDetails: 1 }));
+		check(ordinary);
+		cursor = ordinary.cursor();
+	}
+	assert.equal(resent.size, saved.size);
+	assert.deepEqual((cursor as { pending_detail_ids: string[] }).pending_detail_ids, []);
+	const quiet = harness(BOTH, { activities: cursor });
+	await withStrava(listFetcher(), () => collectStravaBrowser(quiet.ctx, FAST));
+	assert.equal(quiet.of("activities").length, 0);
+});
+
+test("a previously given-up known detail that cannot read gear never overwrites it on refresh or later retry", async () => {
+	const initial = harness(BOTH);
+	await withStrava(listFetcher(), () => collectStravaBrowser(initial.ctx, FAST));
+	const rich = harness(BOTH, { activities: initial.cursor() });
+	await withStrava(listFetcher(), () => collectStravaBrowser(rich.ctx, FAST));
+	const id = "90000000005";
+	const before = {
+		...(rich.cursor() as Record<string, unknown>),
+		unavailable_detail_ids: [id],
+		unavailable_retried_at: [[id, new Date().toISOString()]],
+	};
+	const refresh = harness(BOTH, { activities: before }, undefined, "full_refresh");
+	await withStrava(listFetcher(), () => collectStravaBrowser(refresh.ctx, FAST), ORIGIN, "{}");
+	assert.equal(refresh.of("activities").some((row) => row.id === id), false);
+	const cursor = refresh.cursor() as Record<string, unknown>;
+	assert.ok((cursor.unavailable_detail_ids as string[]).includes(id));
+	assert.ok((cursor.refresh_preserve_detail_ids as string[]).includes(id));
+	const retry = harness(BOTH, { activities: {
+		...cursor, unavailable_retried_at: [[id, new Date(Date.now() - 31 * 86400000).toISOString()]],
+	} });
+	await withStrava(listFetcher(), () => collectStravaBrowser(retry.ctx, FAST), ORIGIN, "{}");
+	assert.equal(retry.of("activities").some((row) => row.id === id), false);
+	const repeated = harness(BOTH, { activities: retry.cursor() }, undefined, "full_refresh");
+	await withStrava(listFetcher(), () => collectStravaBrowser(repeated.ctx, { ...FAST, maxDetails: 1 }), ORIGIN, "{}");
+	assert.equal(repeated.of("activities").some((row) => row.id === id), false);
+	assert.ok(repeated.of("activities").every((row) => row.average_heartrate !== null));
+});
+
+test("refresh rate limit queues known full records while a new row can be saved", async () => {
+	const initial = harness(BOTH);
+	await withStrava(listFetcher(), () => collectStravaBrowser(initial.ctx, FAST));
+	const rich = harness(BOTH, { activities: initial.cursor() });
+	await withStrava(listFetcher(), () => collectStravaBrowser(rich.ctx, FAST));
+	const fresh = "90000000005";
+	const state = rich.cursor() as { known_ids: string[]; pending_detail_ids: string[] };
+	const refresh = harness(BOTH, { activities: {
+		...state, known_ids: state.known_ids.filter((id) => id !== fresh),
+	} }, undefined, "full_refresh");
+	await withStrava(listFetcher(), () => collectStravaBrowser(refresh.ctx, { ...FAST, maxDetails: 1 }), ORIGIN, GEAR_BIKES, () => 429);
+	assert.deepEqual(refresh.of("activities").map((row) => row.id), [fresh]);
+	const pending = (refresh.cursor() as { pending_detail_ids: string[] }).pending_detail_ids;
+	assert.equal(pending.length, 5);
+	const resumed = harness(BOTH, { activities: refresh.cursor() });
+	await withStrava(listFetcher(), () => collectStravaBrowser(resumed.ctx, FAST));
+	assert.equal(resumed.of("activities").length, 5);
+	assert.ok(resumed.of("activities").every((row) => row.average_heartrate !== null));
+});
+
+test("a replacing host still receives every summary on full refresh", async () => {
+	const initial = harness(BOTH);
+	await withStrava(listFetcher(), () => collectStravaBrowser(initial.ctx, FAST));
+	const refresh = harness(BOTH, { activities: initial.cursor() }, undefined, "full_refresh");
+	refresh.ctx.replacesLists = true;
+	await withStrava(listFetcher(), () => collectStravaBrowser(refresh.ctx, { ...FAST, maxDetails: 1 }));
+	assert.equal(new Set(refresh.of("activities").map((row) => row.id)).size, 5);
 });
 
 test("activity records include heart-rate summary and calories from detail resources", async () => {
