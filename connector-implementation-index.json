@@ -1958,7 +1958,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "Apple Contacts",
 				"runtime_requirements": {
 					"bindings": {
@@ -16534,7 +16534,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -17008,7 +17008,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.51",
+				"version": "0.6.52",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -17797,7 +17797,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.64",
+				"version": "0.1.65",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -19182,7 +19182,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.41",
+				"version": "0.2.42",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -20450,7 +20450,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.22",
+				"version": "0.1.23",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",

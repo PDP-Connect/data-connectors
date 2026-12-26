@@ -766,8 +766,9 @@ export function itemRecord(
  * fingerprinting prevents re-emitting unchanged libraries across runs.
  * Exclude fetched_at from fingerprint since it changes on every run.
  */
-function openLibraryCursor(state: Record<string, unknown>): FingerprintCursor {
+function openLibraryCursor(state: Record<string, unknown>, collectionMode?: CollectContext["collectionMode"]): FingerprintCursor {
 	return openFingerprintCursor(state.libraries, {
+		collectionMode,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 }
@@ -950,13 +951,13 @@ async function collectLibraries(
 	views: readonly Record<string, unknown>[],
 	ctx: Pick<
 		CollectContext,
-		"emit" | "emitRecord" | "isRecordSelected" | "progress" | "state"
+		"collectionMode" | "emit" | "emitRecord" | "isRecordSelected" | "progress" | "state"
 	>,
 	now: string,
 ): Promise<void> {
 	const { state, emitRecord, emit, isRecordSelected, progress } = ctx;
 
-	const libraryCursor = openLibraryCursor(state);
+	const libraryCursor = openLibraryCursor(state, ctx.collectionMode);
 
 	for (const view of views) {
 		const rec = libraryRecord(view);

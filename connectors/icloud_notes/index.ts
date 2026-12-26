@@ -1417,6 +1417,7 @@ export async function collectAllStreams(
 			...(config.userName === undefined ? {} : { user_name: config.userName }),
 		};
 		const cursor = openFingerprintCursor(state.profile, {
+			collectionMode: ctx.collectionMode,
 			excludeFromFingerprint: [],
 		});
 		if (cursor.shouldEmit(profile)) await emitRecord("profile", profile);
@@ -1547,6 +1548,7 @@ export async function collectAllStreams(
 
 		if (requested.has("folders")) {
 			const cursor = openFingerprintCursor(state.folders, {
+				collectionMode: ctx.collectionMode,
 				excludeFromFingerprint: [],
 			});
 			let covered = 0;
@@ -1627,6 +1629,7 @@ export async function collectAllStreams(
 			progress,
 		);
 		const cursor = openFingerprintCursor(state.notes, {
+			collectionMode: ctx.collectionMode,
 			// text_content is deterministically re-derived from the same
 			// TextDataEncrypted bytes each run — not a run-clock field — so it
 			// participates in the fingerprint like every other field.

@@ -3449,3 +3449,18 @@ for (const [code, sourceReason] of [
 		assert.equal(diagnosticField(skip, "source_reason"), sourceReason);
 	});
 }
+
+test("explicit full refresh replays all complete iCloud Notes snapshot streams", async () => {
+	const streams=["profile","folders","notes"];
+	const run=async (state:Record<string,unknown>={},mode?:"full_refresh")=>{
+		const harness=makeRecordingEmit(validateRecord);
+		const ctx=makeCtx(makeFakePage([folderQueryResponse(),noteQueryResponse()]),harness,streams,state);
+		await collectAllStreams({...ctx,collectionMode:mode});
+		return harness;
+	};
+	const first=await run();
+	assert.equal(first.emitted.length,3);
+	const state=Object.fromEntries(first.protocolMessages.flatMap(m=>m.type==="STATE"?[[m.stream,m.cursor]]:[]));
+	assert.deepEqual((await run(state)).emitted,[]);
+	assert.deepEqual((await run(state,"full_refresh")).emitted,first.emitted);
+});
