@@ -2,7 +2,6 @@
 	"cases": {
 		"amazon": {
 			"orders amazon_stopped_early": "integration.test.ts",
-			"orders empty_later_page_without_end_signal": "integration.test.ts",
 			"orders list_page_read_failed": "integration.test.ts"
 		},
 		"anthropic": {

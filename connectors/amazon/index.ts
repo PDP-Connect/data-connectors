@@ -1921,6 +1921,14 @@ async function reportEmptyPageDiagnostics(
 			message: `Year ${year} startIndex=${startIndex}: order containers visible on page but .order-card/.js-order-card selector matched 0.`,
 			diagnostics: redactAmazonListPageDiagnostics(diag),
 		});
+	} else if (classification.reason === "empty_later_page_without_end_signal") {
+		// The walk stops here and says so itself ("amazon_stopped_early"), so this
+		// only names the page. A second skip would say the same thing twice.
+		await emit({
+			type: "PROGRESS",
+			stream: "orders",
+			message: `Amazon showed a page of your ${year} orders without any order on it, so the list is not at its end. The next sync reads it again`,
+		});
 	} else {
 		await emit({
 			type: "SKIP_RESULT",
