@@ -11954,4 +11954,18 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
 		},
+		{
+			path: "connectors/discord_browser/update-from-main.test.ts",
+			line: 374,
+			column: 47,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
+		{
+			path: "connectors/discord_browser/update-from-main.test.ts",
+			line: 423,
+			column: 28,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
 	];
