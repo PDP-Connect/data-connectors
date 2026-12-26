@@ -21,7 +21,7 @@
  */
 
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { isMainModule } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
@@ -479,12 +479,6 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 					step = await iterator.next();
 				} catch {
 					// Only iteration failure is source data failure; sink failures still propagate.
-					await emit({
-						type: "SKIP_RESULT",
-						stream: "direct_messages",
-						reason: "archive_malformed",
-						message: `The archive file ${basename(file)} is malformed. Readable files will still be imported; retry with a complete export.`,
-					});
 					malformedFile = true;
 					break;
 				}
@@ -517,8 +511,17 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 			await iterator.return?.(undefined);
 		}
 	}
-	if (malformedFile) return;
 	await reportUnreadableRows(ctx, "direct_messages", cursor.unreadable);
+	if (malformedFile) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "direct_messages",
+			reason: "archive_malformed",
+			message:
+				"An archive file is malformed. Readable files were imported; retry with a complete export.",
+		});
+		return;
+	}
 	await emit({
 		type: "STATE",
 		stream: "direct_messages",

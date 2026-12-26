@@ -348,7 +348,7 @@ test("group chats and message part files are read as direct messages", async (t)
 	assert.deepEqual(again.ids, []);
 });
 
-test("a damaged middle DM file reports its name, reads later files, and does not checkpoint", async (t) => {
+test("a damaged middle DM file is reported, later files are read, and no position is saved", async (t) => {
 	const dir = await writeArchive(t, {
 		"direct-messages.js": [chat("11-12", [message("1")])],
 		"direct-messages-part1.js": "window.YTD.direct_messages.part1 = [ {",
@@ -359,7 +359,6 @@ test("a damaged middle DM file reports its name, reads later files, and does not
 	const result = await sync(runDirectMessagesStream, dir, prior);
 	assert.deepEqual(result.ids, ["3", "4"]);
 	assert.deepEqual(result.skips, ["archive_malformed"]);
-	assert.match(result.notes[0] ?? "", /direct-messages-part1\.js/);
 	assert.equal(result.state, undefined);
 });
 
