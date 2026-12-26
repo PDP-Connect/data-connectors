@@ -254,7 +254,7 @@ type Stream = (typeof STREAMS)[number];
  * for; anything else (including malformed state) is discarded and that list
  * restarts from the top. `cursor` is the next unread page; `headIds` are the
  * first-page ids a fresh-head re-read stops at, `boundaryIds` the last ids
- * before `cursor`, used to detect a stale/rejected cursor honestly.
+ * before `cursor`. They become `refusedAfter` when TikTok no longer takes it.
  */
 export interface TikTokResumePosition {
 	v: 1;
@@ -266,6 +266,8 @@ export interface TikTokResumePosition {
 	boundaryIds: string[];
 	/** An unfinished fresh-head pass is independent of the old deep cursor. */
 	headResume?: { cursor: string; firstIds: string[]; boundaryIds: string[] };
+	/** The ids just above a place that TikTok no longer took. */
+	refusedAfter?: string[];
 	/** The old tail reached its end; finish the head pass before declaring completion. */
 	tailDone?: true;
 }
@@ -319,6 +321,8 @@ export function parseResumePosition(
 		headResume = { cursor: head.cursor, firstIds: [...head.firstIds], boundaryIds: [...head.boundaryIds] };
 	}
 	if (collection === null && r.tailDone !== undefined && r.tailDone !== true) return null;
+	const refusedAfter = collection === null ? r.refusedAfter : undefined;
+	if (refusedAfter !== undefined && !isIdList(refusedAfter)) return null;
 	return {
 		v: 1,
 		account,
@@ -328,6 +332,7 @@ export function parseResumePosition(
 		headIds: [...r.headIds],
 		boundaryIds: [...r.boundaryIds],
 		...(headResume ? { headResume } : {}),
+		...(refusedAfter ? { refusedAfter: [...refusedAfter] } : {}),
 		...(collection === null && r.tailDone === true ? { tailDone: true as const } : {}),
 	};
 }
@@ -1070,6 +1075,12 @@ export async function ensureTikTokSession(
 interface WalkResumeOptions {
 	/** Cursor of the next unread page (deep continuation), default top. */
 	startCursor?: string | undefined;
+	/** An earlier sync saved `startCursor`: an empty last page there is no end
+	 * of the list. TikTok may have forgotten the place. */
+	savedPlace?: boolean;
+	/** Ids above a place that led nowhere. A walk that gets there again reads on
+	 * past its page cap: only the same walk can tell the end of the list. */
+	refusedAfter?: readonly string[] | undefined;
 	/** Ids another walk of this run handed on: not handed on again, but no
 	 * sign of a bad page either (two walks may read the same part). */
 	seenIds?: Set<string>;
@@ -1126,6 +1137,19 @@ export class ListDeferred extends Error {
 
 /** A saved place whose own page leads nowhere: nothing on it, or no way on. */
 class DeadPlace extends TikTokStop {}
+
+/** Pages over the cap that a walk may read to get past `refusedAfter`. */
+const PAGES_PAST_REFUSED = 2;
+
+/** Whether a walk stops at its page cap here. */
+const isAtPageCap = (
+	pages: number,
+	maxPages: number,
+	lastIds: readonly string[],
+	refusedAfter: readonly string[] = [],
+): boolean =>
+	pages >= maxPages + PAGES_PAST_REFUSED ||
+	(pages >= maxPages && !lastIds.some((id) => refusedAfter.includes(id)));
 
 /** The error for a page that leads nowhere, by whether a saved place asked for it. */
 const leadsNowhere = (
@@ -1195,7 +1219,7 @@ async function walkItemList(
 	let total: number | null = null;
 	const failedFields = new Set<string>();
 	for (let pages = 0; ; pages += 1) {
-		if (pages >= maxPages) {
+		if (isAtPageCap(pages, maxPages, boundaryIds, resume?.refusedAfter)) {
 			if (resume)
 				throw new ListDeferred(
 					cursor,
@@ -1245,6 +1269,14 @@ async function walkItemList(
 				"unreadable",
 				`${path} answered a page this connector does not recognise`,
 			);
+		}
+		if (
+			pages === 0 &&
+			resume?.savedPlace &&
+			!page.hasMore &&
+			page.items.length + page.unreadable === 0
+		) {
+			throw new DeadPlace("incomplete", "nothing is left at the saved place");
 		}
 		if (page.total !== null) total = Math.max(total ?? 0, page.total);
 		unreadable += page.unreadable;
@@ -1344,7 +1376,7 @@ async function walkUserList(
 	let unreadable = 0;
 	let total: number | null = null;
 	for (let pages = 0; ; pages += 1) {
-		if (pages >= maxPages) {
+		if (isAtPageCap(pages, maxPages, boundaryIds, resume?.refusedAfter)) {
 			if (resume)
 				throw new ListDeferred(
 					String(minCursor),
@@ -1394,6 +1426,14 @@ async function walkUserList(
 				"unreadable",
 				"/api/user/list/ answered a page this connector does not recognise",
 			);
+		}
+		if (
+			pages === 0 &&
+			resume?.savedPlace &&
+			!page.hasMore &&
+			page.users.length + page.unreadable === 0
+		) {
+			throw new DeadPlace("incomplete", "nothing is left at the saved place");
 		}
 		if (page.total !== null) total = Math.max(total ?? 0, page.total);
 		unreadable += page.unreadable;
@@ -2993,7 +3033,10 @@ export async function collectTikTok(
 	 * that finds none of the known ids (all removed) passes the old place and
 	 * goes on to the end of the list, and that settles both.
 	 * A bad head place is dropped (again from the top); a bad old place is
-	 * replaced by the point the head walk reached.
+	 * replaced by the point the head walk reached. An empty last page at a saved
+	 * place counts as bad: TikTok may have forgotten the place, or everything
+	 * below it was removed. The new walk tells which, as it reads past that
+	 * point in one go (`refusedAfter`), so it cannot start again forever.
 	 */
 	const continueList = async (
 		stream: Stream,
@@ -3033,7 +3076,13 @@ export async function collectTikTok(
 		): Promise<ListOutcome | null> => {
 			try {
 				const head = await read(
-					{ seenIds, stopAtIds: new Set(prior.headIds), startCursor: from?.cursor },
+					{
+						seenIds,
+						stopAtIds: new Set(prior.headIds),
+						startCursor: from?.cursor,
+						savedPlace: from !== undefined,
+						refusedAfter: next.refusedAfter,
+					},
 					left(headBudget),
 				);
 				const { walk } = head;
@@ -3065,10 +3114,15 @@ export async function collectTikTok(
 			}
 			return null;
 		};
-		const readTail = async (): Promise<void> => {
+		const readTail = async (savedPlace: boolean): Promise<void> => {
 			try {
 				const { walk } = await read(
-					{ seenIds, startCursor: next.cursor },
+					{
+						seenIds,
+						startCursor: next.cursor,
+						savedPlace,
+						refusedAfter: next.refusedAfter,
+					},
 					left(budget),
 				);
 				count += walk.read;
@@ -3090,6 +3144,7 @@ export async function collectTikTok(
 				if (!prior.headResume || !isBadPlace(error)) throw error;
 				replaced = true;
 				delete next.headResume;
+				next.refusedAfter = prior.headResume.boundaryIds;
 				reached = { cursor: "0", headIds: prior.headIds, boundaryIds: [] };
 				// A walk from the top counts the whole list again.
 				seenIds = new Set();
@@ -3101,14 +3156,14 @@ export async function collectTikTok(
 		}
 		if (!next.tailDone && left(budget) > 0) {
 			try {
-				await readTail();
+				await readTail(prior.cursor !== "0");
 			} catch (error) {
 				// "0" is the top of the list, not a place TikTok gave.
 				if (prior.cursor === "0" || !isBadPlace(error)) throw error;
 				replaced = true;
-				Object.assign(next, reached);
+				Object.assign(next, reached, { refusedAfter: prior.boundaryIds });
 				delete next.headResume;
-				if (left(budget) > 0) await readTail();
+				if (left(budget) > 0) await readTail(false);
 			}
 		}
 		if (next.tailDone && headFromTop && !next.headResume)

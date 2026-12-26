@@ -260,7 +260,9 @@ const placeOf = (positions: Record<string, unknown>, stream: LongStream) =>
 	(positions[stream] as { resume?: Place } | undefined)?.resume;
 
 /** A list whose cursor is a point in time: it stays good when its row is removed. */
-function longPage(ids: number[], stream: LongStream, refused: ReadonlySet<string>, broken: ReadonlyMap<number, "shape" | "text">): TikTokPage {
+function longPage(ids: number[], stream: LongStream, refused: ReadonlySet<string>, broken: ReadonlyMap<number, "shape" | "text">, { emptyEnd = false, refusal = "error" as "empty" | "error" } = {}): TikTokPage {
+	/** Places given out in this sync. TikTok knows them, also when it forgot them before. */
+	const fresh = new Set<string>();
 	return {
 		goto: async () => null,
 		evaluate: async script => {
@@ -269,11 +271,13 @@ function longPage(ids: number[], stream: LongStream, refused: ReadonlySet<string
 			if (JSON.parse(match[1]) === "/passport/account/info/v2/") return ok(ACCOUNT);
 			const params = JSON.parse(match[2]) as Record<string, string>;
 			const token = (isUser(stream) ? params.minCursor : params.cursor) ?? "0";
-			if (refused.has(token)) return ok({ statusCode: 17 });
+			if (refused.has(token) && !(refusal === "empty" && fresh.has(token))) return ok(refusal === "error" ? { statusCode: 17 } :
+				{ total: ids.length, hasMore: false, minCursor: 0, cursor: "0", userList: [], itemList: [] });
 			const rows = token === "0" ? ids : ids.filter(id => id < Number(token));
 			const part = rows.slice(0, 2);
 			const next = part.at(-1) ?? 0;
-			const answer = { total: ids.length, hasMore: rows.length > part.length };
+			fresh.add(String(next));
+			const answer = { total: ids.length, hasMore: rows.length > (emptyEnd ? 0 : part.length) };
 			return ok(isUser(stream)
 				? { ...answer, minCursor: next, userList: part.map(id => broken.get(id) === "shape" ? { user: {} } :
 					({ user: { id: String(id), uniqueId: `fixture${id}`, nickname: broken.has(id) ? "bad\u0000text" : "Fictional" } })) }
@@ -289,6 +293,8 @@ function longList(host: Host, stream: LongStream, length: number, maxPages: numb
 		/** Newest first; a higher id is newer, and no id comes back. */
 		ids: Array.from({ length }, (_, i) => 900_000 + length - i),
 		refused: new Set<string>(),
+		/** How TikTok refuses a place, and whether a list ends with an empty page. */
+		answers: { emptyEnd: false, refusal: "error" as "empty" | "error" },
 		broken: new Map<number, "shape" | "text">(),
 		stored: new Set<string>(),
 		kept: { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() },
@@ -303,7 +309,7 @@ function longList(host: Host, stream: LongStream, length: number, maxPages: numb
 			const run = await runOnce({
 				host, manifest: MANIFEST, streams: [{ name: stream }], validateRecord,
 				timeRangeFieldFor: consentTimeFieldResolver("tiktok"),
-				collect: ctx => collectTikTok({ ...ctx, page: longPage(list.ids, stream, list.refused, list.broken) },
+				collect: ctx => collectTikTok({ ...ctx, page: longPage(list.ids, stream, list.refused, list.broken, list.answers) },
 					{ delay: async () => undefined, random: () => 0, maxPages }),
 			}, list.kept);
 			const decision = host.decide(run);
@@ -340,7 +346,10 @@ test("300 seeded long lists with removed top rows, broken entries and refused pl
 	for (const host of LIVE_HOSTS) for (const stream of LONG) for (let i = 0; i < 30; i++) {
 		const rng = random(0x71c70c + i * 10 + LONG.indexOf(stream) * 2 + LIVE_HOSTS.indexOf(host));
 		const list = longList(host, stream, 30 + rng(50), 3 + rng(5));
-		const done: string[] = [];
+		// Drawn apart, so that the series stay the same.
+		const how = random(i + 7);
+		list.answers = { emptyEnd: how(2) === 1, refusal: how(2) ? "empty" : "error" };
+		const done: string[] = [JSON.stringify(list.answers)];
 		try {
 			await list.sync();
 			for (let n = 0; n < 5; n++) {
@@ -391,6 +400,41 @@ for (const host of LIVE_HOSTS) for (const stream of ["likes", "followers"] as co
 		assert.notEqual(list.place()?.headResume?.cursor, refused);
 		await list.finish(12);
 	});
+	for (const part of ["newest", "old"] as const)
+		test(`${stream}: nothing at the saved place in the ${part} part is not the end of the list, ${host.name}`, async () => {
+			const list = longList(host, stream, 60, 6);
+			list.answers.refusal = "empty";
+			await list.sync();
+			list.add(16);
+			await list.sync();
+			const before = list.place();
+			const refused = part === "newest" ? before?.headResume?.cursor : before?.cursor;
+			assert.ok(refused);
+			list.refused.add(refused);
+			const run = await list.sync();
+			assert.equal(run.done.status, "succeeded");
+			assert.ok(list.place(), "the rest is still to come");
+			list.refused.clear();
+			await list.finish(20);
+		});
+	test(`${stream}: a list ends, also when a sync stops just before its empty last page, ${host.name}`, async () => {
+		for (let length = 2; length <= 60; length += 2) for (const pages of [3, 4, 6]) {
+			const list = longList(host, stream, length, pages);
+			list.answers.emptyEnd = true;
+			await list.finish(40);
+		}
+	});
+	test(`${stream}: a list ends when all below the saved place was removed, ${host.name}`, async () => {
+		for (const emptyEnd of [true, false]) {
+			const list = longList(host, stream, 60, 6);
+			list.answers.emptyEnd = emptyEnd;
+			await list.sync();
+			await list.sync();
+			const place = Number(list.place()?.cursor);
+			list.ids = list.ids.filter((id) => id >= place);
+			await list.finish(20);
+		}
+	});
 	for (const part of ["newest", "old"] as const) for (const kind of ["shape", "text"] as const) {
 		test(`${stream}: an entry that always has bad ${kind} in the ${part} part is told, and the list goes on, ${host.name}`, async () => {
 			const list = longList(host, stream, 40, 6);
@@ -423,7 +467,7 @@ interface FakeCollection {
 	broken: Map<number, "shape" | "text">;
 	fault: CollectionFault;
 	/** TikTok takes no place inside this list any more. */
-	refusesPlaces: boolean;
+	refusesPlaces: boolean | "empty";
 	unreadable: boolean;
 }
 
@@ -443,8 +487,13 @@ function collectionsPage(all: Map<string, FakeCollection>, calls: string[]): Tik
 			calls.push(id);
 			const list = all.get(id)!;
 			const at = Number(params.cursor ?? 0);
+			// Only the first request inside the list names a place of an earlier sync.
+			if (list.refusesPlaces === "empty" && at > 2) {
+				list.refusesPlaces = false;
+				return ok({ total: list.ids.length, hasMore: false, cursor: "0", itemList: [] });
+			}
 			if (list.fault === "outage") return { ...ok({}), status: 503 };
-			if (list.fault === "refused" || (list.refusesPlaces && at > 0)) return ok({ statusCode: 17 });
+			if (list.fault === "refused" || (list.refusesPlaces === true && at > 0)) return ok({ statusCode: 17 });
 			const part = list.ids.slice(at, at + 2);
 			return ok({ total: list.ids.length, hasMore: at + part.length < list.ids.length, cursor: String(at + part.length),
 				itemList: part.map(video => list.broken.get(video) === "shape" ? { id: String(video) } :
@@ -530,6 +579,18 @@ test("240 seeded series of long collections: one bad entry, collection or place 
 for (const host of LIVE_HOSTS) {
 	test(`collections that use up a sync's requests go on with the next one, ${host.name}`, async () => {
 		const world = manyCollections(host, [20, 20, 20, 20], { maxPages: 50, maxRequests: 14 });
+		let syncs = 0;
+		do { await world.sync(); syncs++; } while (world.isUnfinished() && syncs < 20);
+		assert.deepEqual(world.missing(), []);
+		assert.ok(syncs < 20, "never finished");
+	});
+	test(`nothing at the saved place of a collection is not its end, ${host.name}`, async () => {
+		const world = manyCollections(host, [40], { maxPages: 6, maxRequests: 50 });
+		await world.sync();
+		await world.sync();
+		world.get(0).refusesPlaces = "empty";
+		await world.sync();
+		assert.equal(world.get(0).refusesPlaces, false, "the place was asked for");
 		let syncs = 0;
 		do { await world.sync(); syncs++; } while (world.isUnfinished() && syncs < 20);
 		assert.deepEqual(world.missing(), []);
