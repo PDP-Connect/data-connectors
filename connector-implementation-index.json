@@ -13886,7 +13886,7 @@
 				"connector_key": "goodreads",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
 				"version": "0.1.5",
-				"display_name": "Goodreads (Browser Sign-In)",
+				"display_name": "Goodreads",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#372213"
@@ -20059,7 +20059,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Instagram (Meta) blocks repeated automated access; refresh manually."
+						"rationale": "Instagram blocks repeated automated access; refresh manually."
 					},
 					"public_listing": {
 						"tier": "preview"

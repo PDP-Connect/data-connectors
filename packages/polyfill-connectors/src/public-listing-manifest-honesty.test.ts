@@ -15,6 +15,8 @@ const names = manifestFileNames()
 	.sort();
 const tiers = new Set(["supported", "preview", "development"]);
 interface Manifest {
+	display_name?: string;
+	source?: { display?: { name?: string } };
 	capabilities?: {
 		public_listing?: { tier?: string; listed?: unknown; status?: unknown };
 	};
@@ -50,6 +52,26 @@ test("every shipped manifest declares exactly one typed public lifecycle tier", 
 			typeof listing.tier === "string" && tiers.has(listing.tier),
 			`${name} has invalid tier ${String(listing.tier)}`,
 		);
+	}
+});
+
+/** Connectors with another name than their source, each with its reason. */
+const OWN_NAMES: Readonly<Record<string, string>> = {
+	"anthropic.json":
+		"Reads a data export, while anthropic_live reads the open account. Both are offered, so this name tells them apart.",
+};
+
+test("a connector carries the plain name of its source", () => {
+	for (const name of names) {
+		const { display_name, source } = manifest(name);
+		assert.ok(source?.display?.name, `${name} must name its source`);
+		if (Object.hasOwn(OWN_NAMES, name))
+			assert.notEqual(
+				display_name,
+				source.display.name,
+				`${name} no longer needs its exception`,
+			);
+		else assert.equal(display_name, source.display.name, name);
 	}
 });
 

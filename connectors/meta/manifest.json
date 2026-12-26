@@ -36,7 +36,7 @@
 			"rate_limit_sensitivity": "medium",
 			"bot_detection_sensitivity": "high",
 			"background_safe": false,
-			"rationale": "Instagram (Meta) blocks repeated automated access; refresh manually."
+			"rationale": "Instagram blocks repeated automated access; refresh manually."
 		},
 		"public_listing": {
 			"tier": "preview"
