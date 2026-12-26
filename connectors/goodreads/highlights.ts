@@ -248,7 +248,8 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 		);
 		return;
 	}
-	writer.deleteSaved((id) => !books.has(id.slice(0, id.indexOf(":"))));
+	if (list.showsWhatIsGone)
+		writer.deleteSaved((id) => !books.has(id.slice(0, id.indexOf(":"))));
 	const total = [...books.keys()].reduce(
 		(sum, id) => sum + (position.done[id] ?? 0),
 		0,
@@ -260,6 +261,7 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 				`${stop?.message ?? `Goodreads did not show ${labels.get(id)}.`} The highlights and notes of this book were not saved. Those of the other books were.`,
 			]),
 		),
+		list.showsWhatIsGone,
 	);
 	await run.ctx.progress?.(
 		`Finished reading ${total} highlights and notes (${writer.emitted} new or changed)`,
@@ -271,7 +273,8 @@ export async function collectHighlights(run: GoodreadsRun): Promise<void> {
 async function readAnnotatedBooks(
 	run: GoodreadsRun,
 ): Promise<
-	{ ok: true; books: Map<string, AnnotatedBook> } | { ok: false; stop: Stop }
+	| { ok: true; books: Map<string, AnnotatedBook>; showsWhatIsGone: boolean }
+	| { ok: false; stop: Stop }
 > {
 	const books = new Map<string, AnnotatedBook>();
 	let token: string | null = null;
@@ -306,7 +309,10 @@ async function readAnnotatedBooks(
 			}
 			books.set(book.bookId, book);
 		}
-		if (parsed.nextToken === null) return { ok: true, books };
+		// An empty last page can be the true end, or an answer that lost its books.
+		// Nothing else tells the two apart, so it does not show that a book is gone.
+		if (parsed.nextToken === null)
+			return { ok: true, books, showsWhatIsGone: parsed.books.length > 0 };
 		token = parsed.nextToken;
 	}
 }

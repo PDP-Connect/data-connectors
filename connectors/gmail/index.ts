@@ -59,7 +59,7 @@ import {
 	itemNotRead,
 	type NormalizeTerminalError,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { storedGapReasons } from "../../packages/polyfill-connectors/src/gap-reasons.ts";
+import { appliesConditionalRecords, storedGapReasons } from "../../packages/polyfill-connectors/src/gap-reasons.ts";
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
@@ -418,6 +418,8 @@ export type EmitRecordFn = (
 	stream: string,
 	data: Record<string, unknown>,
 	keyField?: "id" | "name",
+	/** On a delete: the ids that take its place, for a host that checks them. */
+	replacedBy?: readonly string[],
 ) => Promise<boolean> | Promise<void>;
 
 export type ProgressEmitter = (msg: ProgressMessage) => Promise<void>;
@@ -5252,6 +5254,8 @@ interface AllMailDeps {
 	emitRecord: EmitRecordFn;
 	/** Removes a stored row. Without it, no row is removed. */
 	emitDelete?: EmitRecordFn;
+	/** See `appliesConditionalRecords`. Absent: no. */
+	conditionalRecords?: boolean;
 	emittedAt: string;
 	recoveryOnly?: boolean;
 	requested: Map<string, StreamRequest>;
@@ -5452,7 +5456,7 @@ export async function runAllMailPasses(
 	const priorPairs = (state.messages as { attachment_replacements?: unknown } | undefined)?.attachment_replacements;
 	const attachmentReplacements = createAttachmentReplacements({
 		emitRecord: emitRecordWithSummary, emitDelete: deps.emitDelete,
-		requested: deps.requested, prior: priorPairs,
+		requested: deps.requested, prior: priorPairs, conditionalRecords: deps.conditionalRecords,
 	});
 	const retryPairs = deps.recoveryOnly !== true && attachmentReplacements.retryTargets().size > 0;
 	const recoveryBudget = resolveAttachmentRecoveryPageByteBudget();
@@ -6048,7 +6052,7 @@ export function makeEmitDelete(
 	incTotal: () => void,
 	write: (msg: EmittedMessage) => Promise<void> = emit,
 ): EmitRecordFn {
-	return async (stream, raw, keyField = "id"): Promise<boolean> => {
+	return async (stream, raw, keyField = "id", replacedBy = undefined): Promise<boolean> => {
 		const data = withoutControlChars(raw);
 		const key = String(data[keyField]);
 		const resSet = resFilters.get(stream);
@@ -6059,6 +6063,7 @@ export function makeEmitDelete(
 			key,
 			data,
 			op: "delete",
+			...(replacedBy && { replaced_by: replacedBy }),
 			emitted_at: emittedAt,
 		});
 		incTotal();
@@ -6163,6 +6168,7 @@ async function main(): Promise<void> {
 			await runAllMailPasses(client, allMail, state, {
 				emitRecord,
 				emitDelete,
+				conditionalRecords: appliesConditionalRecords(startMsg),
 				emittedAt,
 				detailGaps: startMsg.detail_gaps,
 				recoveryOnly,

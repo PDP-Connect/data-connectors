@@ -31,7 +31,7 @@ const ready: AttachmentRecord = { ...source, hydration_status: "hydrated",
 const before = new Map([[legacy.id, { ...legacy, blob_ref: { blob_id: "old-file" } }]]);
 type Limit = Omit<StreamRequest, "name">;
 
-async function sync(prior: unknown = undefined, limit: Limit = {}, rejected = false, record = ready) {
+async function sync(prior: unknown = undefined, limit: Limit = {}, rejected = false, record = ready, conditionalRecords = true) {
 	const messages: EmittedMessage[] = [];
 	const selected = (data: Record<string, unknown>) =>
 		(!limit.resources?.length || limit.resources.includes(String(data.id))) &&
@@ -44,9 +44,10 @@ async function sync(prior: unknown = undefined, limit: Limit = {}, rejected = fa
 			messages.push({ type: "RECORD", stream, key: String(data.id), data, emitted_at: date });
 			return true;
 		},
-		emitDelete: async (stream, data) => {
+		conditionalRecords,
+		emitDelete: async (stream, data, _keyField, replaced_by) => {
 			if (!selected(data)) return false;
-			messages.push({ type: "RECORD", stream, key: String(data.id), data, emitted_at: date, op: "delete" });
+			messages.push({ type: "RECORD", stream, key: String(data.id), data, emitted_at: date, op: "delete", ...(replaced_by && { replaced_by: [...replaced_by] }) });
 			return true;
 		},
 	});
@@ -95,6 +96,7 @@ test("Gmail renumbering: duplicate old pending entries merge and a current old i
 	assert.deepEqual(readAttachmentReplacementPairs([[legacy.id, date, [source.id]], [legacy.id, date, [extra]]]), [[legacy.id, date, [source.id, extra]]]);
 	const tracker = createAttachmentReplacements({
 		prior: [[source.id, date, [extra]]],
+		conditionalRecords: true,
 		emitRecord: async () => true,
 		emitDelete: async (_stream, data) => {
 			assert.notEqual(data.id, source.id, "current id must not be removed");
@@ -118,6 +120,7 @@ test("Gmail renumbering: a previously observed additional replacement is not sil
 	const pending = [[legacy.id, date, [source.id, extra]]];
 	const tracker = createAttachmentReplacements({
 		prior: pending,
+		conditionalRecords: true,
 		emitRecord: async () => true,
 		emitDelete: async () => { throw new Error("unresolved mapping cannot delete"); },
 	});
@@ -125,4 +128,20 @@ test("Gmail renumbering: a previously observed additional replacement is not sil
 	await tracker.emitRecord(ready);
 	await tracker.flush();
 	assert.deepEqual(tracker.snapshot(), pending);
+});
+
+test("Gmail renumbering: the old record stays when the host refuses the new one", async () => {
+	const refuses = (data: Record<string, unknown>) => data.id === source.id;
+	const checks = await sync();
+	assert.deepEqual([...hostStore(checks.messages, before, refuses).keys()], [legacy.id]);
+
+	// A host that cannot check gets no delete, and the pair waits without a new download.
+	const other = await sync(undefined, {}, false, ready, false);
+	assert.deepEqual([...hostStore(other.messages, before, refuses).keys()], [legacy.id]);
+	assert.deepEqual(other.saved, [[legacy.id, date, [source.id]]]);
+	assert.equal(other.retry.size, 0);
+
+	const updated = await sync(other.saved);
+	assert.deepEqual([...hostStore(updated.messages, before).keys()], [source.id]);
+	assert.deepEqual(updated.saved, []);
 });

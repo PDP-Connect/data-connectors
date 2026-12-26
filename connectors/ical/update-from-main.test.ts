@@ -136,6 +136,7 @@ async function person(t: TestContext) {
 						},
 						start: {
 							type: "START",
+							protocol_capabilities: ["CONDITIONAL_RECORDS"],
 							scope: { streams: [{ name: "events", ...time_range }] },
 							state: position === undefined ? {} : { events: position },
 						},

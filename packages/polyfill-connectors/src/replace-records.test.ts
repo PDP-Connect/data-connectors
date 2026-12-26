@@ -16,7 +16,7 @@ interface Case {
 	by?: readonly string[];
 	/** Ids that this run could read only in part. */
 	incomplete?: readonly string[];
-	/** The host applies `only_if_absent` and `replaced_by`. */
+	/** The host applies `only_if_absent` and `replaced_by`. Default: yes. */
 	conditionalRecords?: boolean;
 	next: readonly Row[];
 	old: readonly Row[];
@@ -35,7 +35,7 @@ const row = (id: string, more: Record<string, unknown> = {}): Row => ({
 /** One run with the real runtime: the new records, then the replacement. */
 async function run({
 	by,
-	conditionalRecords = false,
+	conditionalRecords = true,
 	incomplete = [],
 	next,
 	old,
@@ -68,7 +68,11 @@ async function run({
 		timeRangeFieldFor: () => ({ field: "at", format: "date-time" }),
 	});
 	const things = trackReplacements(
-		{ emitRecord: runtime.emit, isRecordSelected: runtime.isSelected },
+		{
+			emitRecord: runtime.emit,
+			isRecordSelected: runtime.isSelected,
+			conditionalRecords,
+		},
 		validateRecord,
 		"things",
 	);
@@ -201,6 +205,25 @@ for (const [what, given, expected] of [
 	});
 }
 
+for (const conditionalRecords of [true, false]) {
+	test(`the old record stays when the host refuses the new one, and goes after the host stores it: the host ${conditionalRecords ? "checks" : "does not check"} what it stored`, async () => {
+		const before = new Map([["old", row("old")]]);
+		const given = { old: [row("old")], next: [row("new")] };
+		const refused = await run({ ...given, conditionalRecords });
+		// Without the check the pair stays saved, because nobody can tell.
+		assert.equal(refused.replaced, conditionalRecords);
+		const kept = hostStore(refused.messages, before, () => true);
+		assert.deepEqual([...kept.keys()], ["old"]);
+		const stored = hostStore(refused.messages, before);
+		assert.deepEqual(
+			[...stored.keys()],
+			conditionalRecords ? ["new"] : ["old", "new"],
+		);
+		const updated = await run(given);
+		assert.deepEqual([...hostStore(updated.messages, stored).keys()], ["new"]);
+	});
+}
+
 test("an id that this run stores again is never deleted", async () => {
 	const { messages, replaced } = await run({
 		old: [row("same")],
@@ -238,7 +261,7 @@ for (const conditionalRecords of [true, false]) {
 		assert.deepEqual(told, [
 			["new", undefined, undefined],
 			["part", conditionalRecords ? true : undefined, undefined],
-			["old", undefined, conditionalRecords ? ["new"] : undefined],
+			...(conditionalRecords ? [["old", undefined, ["new"]]] : []),
 		]);
 		const whole = new Map([["part", row("part", { text: "whole" })]]);
 		assert.equal(
@@ -268,7 +291,11 @@ function sender(conditionalRecords = true) {
 		timeRangeFieldFor: () => null,
 	});
 	const things = trackReplacements(
-		{ emitRecord: runtime.emit, isRecordSelected: runtime.isSelected },
+		{
+			emitRecord: runtime.emit,
+			isRecordSelected: runtime.isSelected,
+			conditionalRecords,
+		},
 		validateRecord,
 		"things",
 	);

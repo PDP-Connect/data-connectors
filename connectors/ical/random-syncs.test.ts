@@ -42,7 +42,7 @@ for (const host of HOSTS) {
 				cwd: packageRoot,
 				entrypoint: connectorEntrypoint("ical"),
 				env: { ICAL_IMPORT_DIR: dir, ICAL_SUBSCRIPTION_URL: "" },
-				start: { type: "START", scope, state: position ? { events: position } : {} },
+				start: { type: "START", protocol_capabilities: ["CONDITIONAL_RECORDS"], scope, state: position ? { events: position } : {} },
 			});
 			assert.equal(output.code, 0);
 			const decision = host.decide({
