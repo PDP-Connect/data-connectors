@@ -1683,6 +1683,10 @@ async function emitStateForCursor(
  * stable chatId). If `messages` is not requested this run, the map rides under
  * the first stream that is, so a messages-only run later still finds it.
  *
+ * A map that an earlier run saved under `chats` stays there too: a host can keep
+ * the new position of `chats` and not the one of `messages`, and the map would
+ * be gone.
+ *
  * `chats` sends no position in a run that names a problem on it.
  */
 async function emitRequestedState(
@@ -1690,6 +1694,7 @@ async function emitRequestedState(
 	chatsNamed: boolean,
 	cursors: WhatsAppCursors,
 	identityCursor: ChatIdentityCursor,
+	identityWasInChats: boolean,
 	deletedMessages: ReadonlyMap<string, string>,
 	emit: EmitEvent,
 ): Promise<void> {
@@ -1704,12 +1709,19 @@ async function emitRequestedState(
 			stream,
 			cursor,
 			emit,
-			stream === identityStream
+			stream === identityStream ||
+				(stream === "chats" && identityWasInChats)
 				? { chat_identity: identityCursor.toState() }
 				: {},
 			stream === "messages" ? deletedMessages : undefined,
 		);
 	}
+}
+
+function hasChatIdentity(cursorState: unknown): boolean {
+	return Boolean(
+		(cursorState as { chat_identity?: unknown } | undefined)?.chat_identity,
+	);
 }
 
 /** Trying again does not help: only another export does. */
@@ -1970,6 +1982,7 @@ runConnector({
 			chatsNamed,
 			cursors,
 			identityCursor,
+			hasChatIdentity(state.chats),
 			deletedMessages,
 			emit,
 		);

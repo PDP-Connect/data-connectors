@@ -17,6 +17,8 @@
 // the desktop path.
 import {
 	consentTimeFieldResolver,
+	type ItemNotRead,
+	itemNotRead,
 	makeEmitRecord,
 	type StreamScope,
 	withholdsBoundedProgress,
@@ -1167,6 +1169,10 @@ async function runOnPageShim(
 					message: message.slice(0, ERROR_TEXT_MAX_UNITS),
 				}),
 			requested,
+			// The phone stores no gaps, so an item that was not read is the
+			// connector's plain skip, which keeps the list's old position.
+			itemNotRead: (item: ItemNotRead) =>
+				emit({ ...itemNotRead(item, new Set()), partial: true }),
 			// Same message as the desktop runtime's reportStreamFailure. PageShim
 			// has no failed DONE, so the SKIP_RESULT marks the result partial.
 			reportStreamFailure: (

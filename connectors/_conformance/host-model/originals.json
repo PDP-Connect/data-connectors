@@ -1,0 +1,140 @@
+{
+	"repository": "https://github.com/PDP-Connect/data-connect",
+	"commit": "a48f4cd511508633b2b4c77584080eaa23371156",
+	"originals": [
+		{
+			"host": "server",
+			"rule": "which staged positions are saved",
+			"file": "reference-implementation/runtime/checkpoint-commit-decision.ts",
+			"copy": "data-connect/checkpoint-commit-decision.ts",
+			"sha256": "0cddc6ee1f12f59423a6ea90cc96870d4682c032cc774e25064711d682c79591"
+		},
+		{
+			"host": "server",
+			"rule": "when an entry that never comes is set aside",
+			"file": "reference-implementation/runtime/recovery-quarantine.ts",
+			"copy": "data-connect/recovery-quarantine.ts",
+			"sha256": "4d11c274f911163af599838765c4487fbdd1d44d75d45adacd3f51967c340249"
+		},
+		{
+			"host": "server",
+			"rule": "which notices count as an omission",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "      // A continuation replays the omitted slice.",
+			"last": "      appendKnownGap(gap);",
+			"sha256": "95a6ac962da92be37a8968a55cf8e8f7f74c3832564f24ea1363f1e80131874a"
+		},
+		{
+			"host": "server",
+			"rule": "which ends of a sync may save positions",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "      const isCertifiedStreamCollectionFailure =",
+			"last": "        });",
+			"sha256": "6113d73764e09a197f44205c6c983b2389e9a321d28ac4e6eed720e6c8580669"
+		},
+		{
+			"host": "server",
+			"rule": "which gaps are accepted",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "function validateDetailGapClassification(",
+			"last": "}",
+			"sha256": "2f81c17ffc7f7ce8f16f018a47577422d52e995728af0e5ba599387c29d0faeb"
+		},
+		{
+			"host": "server",
+			"rule": "the reasons of an accepted gap",
+			"file": "packages/connector-protocol/src/connector-runtime-protocol.ts",
+			"first": "export const RETRYABLE_DETAIL_GAP_REASONS = [",
+			"last": "export const PERMANENT_DETAIL_GAP_REASON = \"source_unrepresentable\" as const;",
+			"sha256": "d15a09cf55f79d792103f21030a8c6d878c1d8199d91b1484bd5fe5efbbe8b82"
+		},
+		{
+			"host": "server",
+			"rule": "what a sync is started with",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "  const startMsg = {",
+			"last": "  };",
+			"sha256": "e7363246ad50e5ba6dac098e5c69443ecaccf4b32d599383a24250fddad09edc"
+		},
+		{
+			"host": "server",
+			"rule": "the capabilities a sync is started with",
+			"file": "reference-implementation/runtime/collection-profile-support.ts",
+			"first": "export const REFERENCE_COLLECTION_PROFILE_SUPPORT = ",
+			"last": "});",
+			"sha256": "f950c10d6e27e54c3e3ff3e12f603bbc35e7a010932d89d816c544e7c29b970f"
+		},
+		{
+			"host": "server",
+			"rule": "when a sync is a full refresh",
+			"file": "reference-implementation/runtime/controller.ts",
+			"first": "  function deriveCollectionState(",
+			"last": "  }",
+			"sha256": "33d0aa5060a449547c7480d95c2ee0d09de74125bce90a544a670c9852e19689"
+		},
+		{
+			"host": "server",
+			"rule": "which end is refused after a failed stream",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "      // A stream-scoped failure reported by SKIP_RESULT ends the run as a failed",
+			"last": "      }",
+			"sha256": "8875f4d996cd2bb65423f437a3e18b76b781a5a1aec7ca767b6dc96d562e55e9"
+		},
+		{
+			"host": "desktop",
+			"rule": "nothing of a failed sync is stored",
+			"file": "src-tauri/src/commands/pdpp_installed_connector.rs",
+			"first": "    let export = if result.status == PdppRunStatus::Succeeded {",
+			"last": "        .ok_or(\"PDPP collection state was not committed after a successful run\")?;",
+			"sha256": "1f3f117e2b2172b86fbd8293ecaf9f756764570dadf181a68659c9b87b808cd1"
+		},
+		{
+			"host": "desktop",
+			"rule": "a full refresh starts without a position",
+			"file": "src-tauri/src/commands/pdpp_installed_connector.rs",
+			"first": "fn persisted_start_state(",
+			"last": "}",
+			"sha256": "c5178165b6c5ef1542628eb12275eaf2285462d75b2ffcd136bd274c911d97a4"
+		},
+		{
+			"host": "desktop",
+			"rule": "which streams a full refresh replaces",
+			"file": "src-tauri/src/commands/pdpp_installed_connector.rs",
+			"first": "fn snapshot_reset_streams(",
+			"last": "}",
+			"sha256": "d9ebf9a80bdd9029963302d2611533c7319b88a0240c6559bba0d84c846170d7"
+		},
+		{
+			"host": "desktop",
+			"rule": "which positions are saved",
+			"file": "src-tauri/src/commands/pdpp_installed_connector.rs",
+			"first": "fn checkpoints_for_commit(",
+			"last": "}",
+			"sha256": "1b308704a9054588cdfa657b2f165da60f4b95f7ef5c5858bcd9e11dc0bc64a7"
+		},
+		{
+			"host": "desktop",
+			"rule": "how records, deletions and replacements are applied",
+			"file": "src-tauri/src/commands/pdpp_collection_state.rs",
+			"first": "pub fn stage_succeeded_run(",
+			"last": "}",
+			"sha256": "cd742680cfe98e640767a4c3269d9739ced124f357ca1f6919fb36d79068ffb2"
+		},
+		{
+			"host": "desktop",
+			"rule": "which gaps are accepted",
+			"file": "src-tauri/src/commands/pdpp_connector.rs",
+			"first": "        \"DETAIL_GAP\" => {",
+			"last": "        }",
+			"sha256": "c6e9dd270bb020c518985b132780f4be6d09f8baaa1f848b804108957d12f501"
+		},
+		{
+			"host": "desktop",
+			"rule": "what a sync is started with",
+			"file": "src-tauri/src/commands/pdpp_connector.rs",
+			"first": "pub struct PdppStart {",
+			"last": "}",
+			"sha256": "b923d1aae67910fd24497f742a8760d44a903c3fd7f0ceb45ca41f633bf17863"
+		}
+	]
+}

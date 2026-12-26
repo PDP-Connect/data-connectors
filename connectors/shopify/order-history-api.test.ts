@@ -10,9 +10,12 @@
  */
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { collectShopify } from "./index.ts";
 import {
-	createOrderHistoryApiReader,
+	createOrderHistoryApiReader as createBothListsReader,
+	type FetchOrderHistoryPage,
 	type OrderHistoryApiReply,
 	orderHistoryPagesToCache,
 	readOrderHistoryConnection,
@@ -84,12 +87,26 @@ function reply(
 	};
 }
 
+/** The real reader for an account whose archived list is empty. */
+function createOrderHistoryApiReader({
+	fetchPage,
+	...options
+}: Parameters<typeof createBothListsReader>[0]) {
+	return createBothListsReader({
+		...options,
+		fetchPage: (request) =>
+			request.archived
+				? Promise.resolve(reply([], { hasNextPage: false }))
+				: fetchPage(request),
+	});
+}
+
 function pagesOf(...replies: OrderHistoryApiReply[]) {
 	let after: string | null = null;
 	return replies.map((entry) => {
 		const connection = readOrderHistoryConnection(entry);
 		assert.ok(connection, "fixture reply must be readable");
-		const page = { after, connection };
+		const page = { after, archived: false, connection };
 		after =
 			typeof connection.pageInfo.endCursor === "string"
 				? connection.pageInfo.endCursor
@@ -316,8 +333,8 @@ test("the reader pages from the first page by cursor and stops at the terminal p
 	const cache = await reader.read();
 	assert.ok(cache);
 	assert.deepEqual(requests, [
-		{ after: null, pageSize: 10 },
-		{ after: "cursor-1", pageSize: 10 },
+		{ after: null, archived: false, pageSize: 10 },
+		{ after: "cursor-1", archived: false, pageSize: 10 },
 	]);
 	assert.equal(hasVerifiedOrdersEnd(cache), true);
 	await reader.read();
@@ -348,7 +365,15 @@ test("the reader returns what it has when its time box is spent and continues on
 	const second = await reader.read();
 	assert.ok(second);
 	assert.equal(extractOrdersWithCoverage(second).orders.length, 4);
-	assert.equal(hasVerifiedOrdersEnd(second), true);
+	assert.equal(
+		hasVerifiedOrdersEnd(second),
+		false,
+		"the archived list is still to be read",
+	);
+	const third = await reader.read();
+	assert.ok(third);
+	assert.equal(extractOrdersWithCoverage(third).orders.length, 4);
+	assert.equal(hasVerifiedOrdersEnd(third), true);
 });
 
 test("a failed later page leaves the history unproven but keeps the orders read", async () => {
@@ -692,6 +717,7 @@ test("numeric and string order IDs normalize to the same cache entity", () => {
 	const cache = orderHistoryPagesToCache([
 		{
 			after: null,
+			archived: false,
 			connection: {
 				nodes: [
 					orderNode("42", { id: 42 }),
@@ -773,4 +799,192 @@ test("Shop HTTP 503 that outlasts three reads does not stop the reader from reco
 	assert.ok(cache);
 	assert.equal(extractOrdersWithCoverage(cache).orders.length, 1);
 	assert.equal(hasVerifiedOrdersEnd(cache), true);
+});
+
+/** Answers each list by its own cursor; anything else is a refused request. */
+function twoLists(lists: {
+	current: Record<string, OrderHistoryApiReply>;
+	archived: Record<string, OrderHistoryApiReply>;
+}): { fetchPage: FetchOrderHistoryPage; requests: string[] } {
+	const requests: string[] = [];
+	return {
+		requests,
+		fetchPage: ({ after, archived }) => {
+			const list = archived ? "archived" : "current";
+			requests.push(`${list} ${after ?? "first"}`);
+			return Promise.resolve(
+				lists[list][after ?? "first"] ?? { status: 400, body: null },
+			);
+		},
+	};
+}
+
+test("archived orders are read from Shop's second list, page by page", async () => {
+	const { fetchPage, requests } = twoLists({
+		current: { first: reply([orderNode(ORDER_A)], { hasNextPage: false }) },
+		archived: {
+			first: reply([orderNode(ORDER_B)], {
+				hasNextPage: true,
+				endCursor: "old-1",
+			}),
+			"old-1": reply([orderNode(ORDER_C)], { hasNextPage: false }),
+		},
+	});
+	const cache = await createBothListsReader({ fetchPage }).read();
+	assert.ok(cache);
+	assert.deepEqual(requests, [
+		"current first",
+		"archived first",
+		"archived old-1",
+	]);
+	assert.deepEqual(
+		extractOrdersWithCoverage(cache).orders.map((order) => order.id),
+		[ORDER_A, ORDER_B, ORDER_C],
+	);
+	assert.equal(hasVerifiedOrdersEnd(cache), true);
+	assert.equal(hasNextOrdersPage(cache), false);
+});
+
+test("a history whose archived list cannot be read is not complete", async () => {
+	const { fetchPage } = twoLists({
+		current: { first: reply([orderNode(ORDER_A)], { hasNextPage: false }) },
+		archived: {},
+	});
+	const cache = await createBothListsReader({ fetchPage }).read();
+	assert.ok(cache);
+	assert.equal(extractOrdersWithCoverage(cache).orders.length, 1);
+	assert.equal(hasVerifiedOrdersEnd(cache), false);
+	assert.equal(hasNextOrdersPage(cache), true);
+});
+
+test("an account is empty only when both lists are", async () => {
+	const empty = reply([], { hasNextPage: false });
+	for (const [archived, expected] of [
+		[{ first: empty }, true],
+		[{ first: reply([orderNode(ORDER_A)], { hasNextPage: false }) }, false],
+		[{}, false],
+	] as const) {
+		const { fetchPage } = twoLists({ current: { first: empty }, archived });
+		const reader = createBothListsReader({ fetchPage });
+		await reader.read();
+		assert.equal(await reader.provesEmptyHistory(), expected);
+	}
+});
+
+test("a stated total is compared with the orders of its own list", async () => {
+	for (const [total, mismatch] of [
+		[1, false],
+		[2, true],
+	] as const) {
+		const { fetchPage } = twoLists({
+			current: {
+				first: reply(
+					[orderNode(ORDER_A), orderNode(ORDER_B)],
+					{ hasNextPage: false },
+					{ totalCount: 2 },
+				),
+			},
+			archived: {
+				first: reply(
+					[orderNode(ORDER_C)],
+					{ hasNextPage: false },
+					{ totalCount: total },
+				),
+			},
+		});
+		const cache = await createBothListsReader({ fetchPage }).read();
+		assert.ok(cache);
+		assert.equal(hasOrderCountMismatch(cache), mismatch);
+	}
+});
+
+/**
+ * One sync of the current and archived orders on a clock that only pages and
+ * waits move: Shop takes 0.6 seconds for a page, and the sync has 90 seconds.
+ */
+async function timedSync(current: string[], archivedOrders: string[]) {
+	mock.timers.enable({ apis: ["Date"], now: 0 });
+	try {
+		const messages: EmittedMessage[] = [];
+		const ids: string[] = [];
+		const pass = (ms: number): Promise<void> => {
+			mock.timers.tick(ms);
+			return Promise.resolve();
+		};
+		const reader = createBothListsReader({
+			fetchPage: async ({ after, archived, pageSize }) => {
+				await pass(600);
+				const list = archived ? archivedOrders : current;
+				const start = Number(after ?? 0);
+				const end = start + pageSize;
+				return reply(
+					list.slice(start, end).map((id) => orderNode(id)),
+					end < list.length
+						? { hasNextPage: true, endCursor: String(end) }
+						: { hasNextPage: false },
+				);
+			},
+		});
+		await collectShopify({
+			emit: (message) => {
+				messages.push(message);
+				return Promise.resolve();
+			},
+			emitRecord: (_stream, record) => {
+				ids.push(String(record.id));
+				return Promise.resolve();
+			},
+			evidenceWait: pass,
+			progress: () => Promise.resolve(),
+			readCache: () => reader.read(),
+			requested: new Map([["orders", { name: "orders" }]]),
+			scroll: () => Promise.resolve(),
+			state: {},
+			wait: pass,
+		});
+		return { elapsed: Date.now(), ids: new Set(ids), messages };
+	} finally {
+		mock.timers.reset();
+	}
+}
+
+const orderIds = (prefix: string, count: number): string[] =>
+	Array.from({ length: count }, (_, index) => `${prefix}-${String(index)}`);
+
+test("a history too long for one sync keeps every order that was read", async () => {
+	const current = orderIds("current", 600);
+	const archivedOrders = orderIds("archived", 600);
+	for (const list of [current, ["new", ...current]]) {
+		const { elapsed, ids, messages } = await timedSync(list, archivedOrders);
+		assert.deepEqual(
+			list.filter((id) => !ids.has(id)),
+			[],
+			"all current orders arrive, also one placed since the last sync",
+		);
+		const archivedRead = archivedOrders.filter((id) => ids.has(id)).length;
+		assert.ok(archivedRead > 0 && archivedRead < archivedOrders.length);
+		assert.ok(elapsed < 90_000);
+		assert.deepEqual(
+			messages.flatMap((message) =>
+				message.type === "SKIP_RESULT" ? [message.reason] : [],
+			),
+			["inventory_not_proven_complete"],
+		);
+		assert.equal(
+			messages.some((message) => message.type === "STATE"),
+			false,
+		);
+	}
+});
+
+test("current and archived orders that fit in one sync end complete", async () => {
+	const { ids, messages } = await timedSync(
+		orderIds("current", 100),
+		orderIds("archived", 100),
+	);
+	assert.equal(ids.size, 200);
+	assert.equal(
+		messages.some((message) => message.type === "SKIP_RESULT"),
+		false,
+	);
 });

@@ -1117,14 +1117,15 @@ test("coverage receipts distinguish incomplete inventory, complete runs, and rea
 });
 
 // A stream failure reported with the portable reason, as a raw SKIP_RESULT or
-// through ctx.reportStreamFailure, is the same partial outcome as an unproven
+// through ctx.reportStreamFailure, and an item reported through
+// ctx.itemNotRead, are the same partial outcome as an unproven
 // enumeration: with no records the thin host still gets a result with the
 // failed scope omitted and its error, never a run error or an empty success.
 test("a zero-record portable stream failure completes as a scoped partial result", {
 	timeout: 180_000,
 }, async () => {
 	await mkdir(root, { recursive: true });
-	for (const mode of ["skip", "report"]) {
+	for (const mode of ["skip", "report", "item"]) {
 		const bundle = join(root, `stream-failure-${mode}.js`);
 		await buildPageshim({
 			connector: "strava_browser",
@@ -1152,7 +1153,7 @@ test("a zero-record portable stream failure completes as a scoped partial result
 					disposition: "omitted",
 					scope: "chatgpt.conversations",
 					phase: "collect",
-					code: "stream_collection_failed",
+					code: mode === "item" ? "conversation_unreadable" : "stream_collection_failed",
 					recovery_hint: { action: "retry_by_runtime", retryable: true },
 				}], label);
 				const scope = async (name) => resultStreaming

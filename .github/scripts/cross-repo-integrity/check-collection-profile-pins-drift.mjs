@@ -26,7 +26,8 @@
  *
  * Rules (every violation is reported, not just the first):
  *   a. A registry connector that is publishable has exactly one pin, with the inventory's
- *      connectorKey.
+ *      connectorKey. data-connect uses that key as the pin's connectorId too (`claude-code`),
+ *      while the registry has the directory name (`claude_code`).
  *   b. A registry connector that is excluded from publishing has NO pin: there is no release
  *      to install. This is printed as a note with the exclusion reason, not a failure.
  *   c. A registry connector in neither list is not in the publish inventory: failure.
@@ -65,6 +66,8 @@ export function compareCollectionProfilePins({ definitions, inventory, pins }) {
 
 	const registryIds = new Set(definitions.map((definition) => definition.connector_id));
 	const inventoryById = new Map(inventory.map((entry) => [entry.manifest, entry]));
+	const pinIdFor = (id) => inventoryById.get(id)?.connectorKey ?? id;
+	const registryPinIds = new Set([...registryIds].map(pinIdFor));
 	const pinsById = new Map();
 	for (const pin of pins) {
 		pinsById.set(pin.connectorId, [...(pinsById.get(pin.connectorId) ?? []), pin]);
@@ -72,7 +75,7 @@ export function compareCollectionProfilePins({ definitions, inventory, pins }) {
 
 	for (const id of registryIds) {
 		const entry = inventoryById.get(id);
-		const connectorPins = pinsById.get(id) ?? [];
+		const connectorPins = pinsById.get(pinIdFor(id)) ?? [];
 
 		if (entry === undefined) {
 			failures.push(`${id}: in the collector registry but not in the publish inventory (scripts/connector-publish-allowlist.mjs).`);
@@ -94,7 +97,7 @@ export function compareCollectionProfilePins({ definitions, inventory, pins }) {
 	}
 
 	for (const [id, connectorPins] of pinsById) {
-		if (!registryIds.has(id)) {
+		if (!registryPinIds.has(id)) {
 			failures.push(`${id}: pinned by data-connect but not declared in the collector registry.`);
 		}
 		if (connectorPins.length > 1) {

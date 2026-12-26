@@ -17,7 +17,13 @@ import type { RecordData } from "../../packages/polyfill-connectors/src/connecto
 import { encodeText, TEXT_ENCODING } from "./text.ts";
 
 export const EXPORT_URL = "https://readwise.io/api/v2/export/";
-const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+// Unparsed export text fed to the streaming parser at a time. This bounds
+// buffering, not page size: one book may exceed it, a whole page may not
+// be rejected for exceeding it.
+const DEFAULT_MAX_UNPARSED_CHARS = 64 * 1024;
+// How long Readwise may stay silent, before the answer or between two pieces
+// of it. It does not bound the whole read, so a slow line can finish a page.
+const DEFAULT_SILENCE_MS = 30_000;
 const id = z.number().int().positive().safe();
 const maybeText = z.string().nullish();
 const tag = z.object({ id: id.optional(), name: z.string().optional() });
@@ -58,13 +64,10 @@ const book = z.object({
 	title: maybeText,
 	unique_url: maybeText,
 });
-const exportPage = z.object({
-	nextPageCursor: z
-		.union([z.string().min(1), z.number().int().nonnegative().safe()])
-		.nullable()
-		.transform((value) => (value === null ? null : String(value))),
-	results: z.array(book),
-});
+const nextPageCursor = z
+	.union([z.string().min(1), z.number().int().nonnegative().safe()])
+	.nullable()
+	.transform((value) => (value === null ? null : String(value)));
 
 type ReadwiseHighlight = z.infer<typeof highlight>;
 export type ReadwiseBook = z.infer<typeof book>;
@@ -150,32 +153,331 @@ function exportPageUrl(
 	return url.toString();
 }
 
-async function readPage(response: Response) {
-	if (!response.body) throw new Error("readwise_invalid_export");
-	const reader = response.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let size = 0;
-	while (true) {
-		const chunk = await reader.read();
-		if (chunk.done) break;
-		size += chunk.value.byteLength;
-		if (size > MAX_RESPONSE_BYTES) {
-			await reader.cancel();
-			throw new Error("readwise_response_bound_exceeded");
+export type ExportPage = {
+	nextPageCursor: string | null;
+	results: ReadwiseBook[];
+};
+
+type OnBook = (book: ReadwiseBook) => Promise<void>;
+
+const invalidExport = (): Error => new Error("readwise_invalid_export");
+
+// End index (exclusive) of the JSON string starting at text[0], or null
+// when more input could complete it.
+function scanString(text: string): number | null {
+	let escaped = false;
+	for (let i = 1; i < text.length; i += 1) {
+		const ch = text.charAt(i);
+		if (escaped) {
+			escaped = false;
+		} else if (ch === "\\") {
+			escaped = true;
+		} else if (ch === '"') {
+			return i + 1;
+		} else if (ch.charCodeAt(0) < 0x20) {
+			throw invalidExport();
 		}
-		chunks.push(chunk.value);
 	}
+	return null;
+}
+
+// End index of the JSON value starting at text[0], or null when more input
+// could complete it. Structural only; callers JSON.parse the slice, which
+// validates numbers, literals and escapes.
+function scanValue(text: string, final: boolean): number | null {
+	const first = text.charAt(0);
+	if (first === '"') return scanString(text);
+	if (first === "{" || first === "[") {
+		const closers: string[] = [];
+		let inString = false;
+		let escaped = false;
+		for (let i = 0; i < text.length; i += 1) {
+			const ch = text.charAt(i);
+			if (inString) {
+				if (escaped) escaped = false;
+				else if (ch === "\\") escaped = true;
+				else if (ch === '"') inString = false;
+				else if (ch.charCodeAt(0) < 0x20) throw invalidExport();
+			} else if (ch === '"') {
+				inString = true;
+			} else if (ch === "{" || ch === "[") {
+				closers.push(ch === "{" ? "}" : "]");
+			} else if (ch === "}" || ch === "]") {
+				if (closers.pop() !== ch) throw invalidExport();
+				if (closers.length === 0) return i + 1;
+			}
+		}
+		return null;
+	}
+	for (let i = 0; i < text.length; i += 1) {
+		const ch = text.charAt(i);
+		if (ch === "," || ch === "}" || ch === "]" || ch <= " ") {
+			if (i === 0) throw invalidExport();
+			return i;
+		}
+	}
+	return final ? text.length : null;
+}
+
+type ParserState =
+	| "start"
+	| "keyOrEnd"
+	| "key"
+	| "colon"
+	| "value"
+	| "bookOrEnd"
+	| "book"
+	| "bookSep"
+	| "afterValue"
+	| "done";
+
+/**
+ * Incremental parser for one export page. Books are validated and handed
+ * to onBook as each one closes in the stream, so a page of any size is
+ * imported without holding the whole response; only the current book and
+ * a bounded slice of unparsed text are buffered. nextPageCursor and
+ * results may appear in either order. Anything malformed or truncated
+ * throws readwise_invalid_export and no page is returned, so the caller
+ * cannot advance past a page that did not fully arrive.
+ */
+class ExportPageParser {
+	readonly results: ReadwiseBook[] = [];
+	cursor: string | null = null;
+	private buffer = "";
+	private state: ParserState = "start";
+	private key = "";
+	private seenResults = false;
+	private seenCursor = false;
+	private scanGate = 0;
+
+	private readonly onBook: OnBook | undefined;
+
+	constructor(onBook?: OnBook) {
+		this.onBook = onBook;
+	}
+
+	async feed(text: string): Promise<void> {
+		this.buffer += text;
+		while (await this.step(false)) {
+			// Consume as much as the buffered text allows.
+		}
+	}
+
+	async finish(): Promise<void> {
+		while (await this.step(true)) {
+			// Drain the final buffered text.
+		}
+		if (this.state !== "done" || !this.seenResults || !this.seenCursor) {
+			throw invalidExport();
+		}
+	}
+
+	// One consuming step; false means more input is needed (or done).
+	private async step(final: boolean): Promise<boolean> {
+		this.buffer = this.buffer.replace(/^\s+/, "");
+		if (this.buffer === "") {
+			if (final && this.state !== "done") throw invalidExport();
+			return false;
+		}
+		const first = this.buffer.charAt(0);
+		switch (this.state) {
+			case "start":
+				if (first !== "{") throw invalidExport();
+				this.buffer = this.buffer.slice(1);
+				this.state = "keyOrEnd";
+				return true;
+			case "keyOrEnd":
+				if (first === "}") {
+					this.buffer = this.buffer.slice(1);
+					this.state = "done";
+					return true;
+				}
+				return this.readKey();
+			case "key":
+				return this.readKey();
+			case "colon":
+				if (first !== ":") throw invalidExport();
+				this.buffer = this.buffer.slice(1);
+				this.state = "value";
+				return true;
+			case "value":
+				return this.readValue(final);
+			case "bookOrEnd":
+				if (first === "]") {
+					this.buffer = this.buffer.slice(1);
+					this.state = "afterValue";
+					return true;
+				}
+				return this.readBook(final);
+			case "book":
+				return this.readBook(final);
+			case "bookSep":
+				if (first === ",") {
+					this.buffer = this.buffer.slice(1);
+					this.state = "book";
+					return true;
+				}
+				if (first === "]") {
+					this.buffer = this.buffer.slice(1);
+					this.state = "afterValue";
+					return true;
+				}
+				throw invalidExport();
+			case "afterValue":
+				if (first === ",") {
+					this.buffer = this.buffer.slice(1);
+					this.state = "key";
+					return true;
+				}
+				if (first === "}") {
+					this.buffer = this.buffer.slice(1);
+					this.state = "done";
+					return true;
+				}
+				throw invalidExport();
+			case "done":
+				throw invalidExport();
+		}
+	}
+
+	private readKey(): boolean {
+		if (this.buffer.charAt(0) !== '"') throw invalidExport();
+		const end = scanString(this.buffer);
+		if (end === null) return false;
+		try {
+			this.key = JSON.parse(this.buffer.slice(0, end)) as string;
+		} catch {
+			throw invalidExport();
+		}
+		this.buffer = this.buffer.slice(end);
+		this.state = "colon";
+		return true;
+	}
+
+	private readValue(final: boolean): boolean {
+		if (this.key === "results") {
+			if (this.seenResults || this.buffer.charAt(0) !== "[") {
+				throw invalidExport();
+			}
+			this.seenResults = true;
+			this.buffer = this.buffer.slice(1);
+			this.state = "bookOrEnd";
+			return true;
+		}
+		const end = scanValue(this.buffer, final);
+		if (end === null) return false;
+		const raw = this.buffer.slice(0, end);
+		try {
+			if (this.key === "nextPageCursor") {
+				if (this.seenCursor) throw invalidExport();
+				this.seenCursor = true;
+				this.cursor = nextPageCursor.parse(JSON.parse(raw));
+			} else {
+				JSON.parse(raw);
+			}
+		} catch {
+			throw invalidExport();
+		}
+		this.buffer = this.buffer.slice(end);
+		this.state = "afterValue";
+		return true;
+	}
+
+	private async readBook(final: boolean): Promise<boolean> {
+		// An unfinished book is rescanned only after its buffered text has
+		// doubled, so a very large book costs linear, not quadratic, scanning.
+		if (!final && this.buffer.length < this.scanGate) return false;
+		const end = scanValue(this.buffer, final);
+		if (end === null) {
+			this.scanGate = this.buffer.length * 2;
+			return false;
+		}
+		this.scanGate = 0;
+		const raw = this.buffer.slice(0, end);
+		let parsed: ReadwiseBook;
+		try {
+			parsed = book.parse(JSON.parse(raw));
+		} catch {
+			throw invalidExport();
+		}
+		this.buffer = this.buffer.slice(end);
+		this.state = "bookSep";
+		if (this.onBook) {
+			await this.onBook(parsed);
+		} else {
+			this.results.push(parsed);
+		}
+		return true;
+	}
+}
+
+/** Aborts one request when nothing has arrived for `limitMs` since `wait()`. */
+function silenceLimit(limitMs: number) {
+	const controller = new AbortController();
+	let timer: NodeJS.Timeout | undefined;
+	return {
+		signal: controller.signal,
+		wait: () => {
+			clearTimeout(timer);
+			timer = setTimeout(
+				() =>
+					controller.abort(
+						new DOMException(
+							"The operation was aborted due to timeout",
+							"TimeoutError",
+						),
+					),
+				limitMs,
+			);
+		},
+		stop: () => clearTimeout(timer),
+	};
+}
+
+async function readPage(
+	response: Response,
+	silence: ReturnType<typeof silenceLimit>,
+	maxUnparsedChars: number,
+	onBook?: OnBook,
+): Promise<ExportPage> {
+	if (!response.body) throw invalidExport();
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	const parser = new ExportPageParser(onBook);
 	try {
-		return exportPage.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-	} catch {
-		throw new Error("readwise_invalid_export");
+		while (true) {
+			silence.wait();
+			const chunk = await reader.read();
+			// Handing books on is this side's time, not Readwise's silence.
+			silence.stop();
+			if (chunk.done) break;
+			const text = decoder.decode(chunk.value, { stream: true });
+			for (let i = 0; i < text.length; i += maxUnparsedChars) {
+				await parser.feed(text.slice(i, i + maxUnparsedChars));
+			}
+		}
+		const tail = decoder.decode();
+		if (tail !== "") await parser.feed(tail);
+		await parser.finish();
+	} catch (error) {
+		silence.stop();
+		await reader.cancel().catch(() => {});
+		throw error;
 	}
+	return { nextPageCursor: parser.cursor, results: parser.results };
 }
 
 export function createExportReader(
 	fetchImpl: typeof fetch = fetch,
 	retrySleep?: (ms: number) => Promise<void>,
+	options?: { maxUnparsedChars?: number; silenceMs?: number },
 ) {
+	const maxUnparsedChars =
+		options?.maxUnparsedChars ?? DEFAULT_MAX_UNPARSED_CHARS;
+	if (!Number.isSafeInteger(maxUnparsedChars) || maxUnparsedChars < 1) {
+		throw new RangeError("maxUnparsedChars must be a positive integer");
+	}
+	const silenceMs = options?.silenceMs ?? DEFAULT_SILENCE_MS;
 	const governor = createConnectorHttpGovernor({
 		name: "readwise",
 		// Highlight EXPORT uses the base quota of 240 requests/minute per token.
@@ -187,37 +489,45 @@ export function createExportReader(
 		token: string,
 		cursor: string | null,
 		updatedAfter: string | null,
+		onBook?: OnBook,
 	) => {
 		try {
 			const { value } = await governor.request(
 				async () => {
-					const response = await fetchImpl(
-						exportPageUrl(cursor, updatedAfter),
-						{
-							headers: {
-								Authorization: `Token ${token}`,
-								Accept: "application/json",
+					const silence = silenceLimit(silenceMs);
+					silence.wait();
+					try {
+						const response = await fetchImpl(
+							exportPageUrl(cursor, updatedAfter),
+							{
+								headers: {
+									Authorization: `Token ${token}`,
+									Accept: "application/json",
+								},
+								redirect: "error",
+								signal: silence.signal,
 							},
-							redirect: "error",
-							signal: AbortSignal.timeout(30_000),
-						},
-					);
-					if (!response.ok) await response.body?.cancel();
-					return response;
+						);
+						if (!response.ok) await response.body?.cancel();
+						return { response, silence };
+					} finally {
+						silence.stop();
+					}
 				},
-				(response) => ({
+				({ response, silence }) => ({
 					status: response.status,
 					headers: {
 						"retry-after": response.headers.get("Retry-After") ?? undefined,
 					},
-					value: response,
+					value: { response, silence },
 				}),
 			);
-			if (value.status === 401 || value.status === 403) {
+			const { response, silence } = value;
+			if (response.status === 401 || response.status === 403) {
 				throw new Error("readwise_auth_failed");
 			}
-			if (!value.ok) throw new Error(`readwise_http_${value.status}`);
-			return await readPage(value);
+			if (!response.ok) throw new Error(`readwise_http_${response.status}`);
+			return await readPage(response, silence, maxUnparsedChars, onBook);
 		} catch (error) {
 			if (error instanceof ConnectorRateLimitedError) throw error;
 			if (error instanceof RetryExhaustedError) {

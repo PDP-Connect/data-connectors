@@ -16,6 +16,11 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
+	planRead,
+	type ReadPlan,
+	type ReadSince,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
+import {
 	bodyRecord,
 	cycleRecord,
 	parseBootstrapResponse,
@@ -65,6 +70,8 @@ interface CollectWhoopArgs {
 	fetchPath: WhoopFetch;
 	now: Date;
 	requested: ReadonlySet<string>;
+	/** The start date asked for, for each stream that has one. */
+	startDates?: ReadonlyMap<string, string>;
 	state: Record<string, unknown>;
 }
 
@@ -456,12 +463,7 @@ function cyclesPath(userId: number, start: Date, end: Date): string {
 
 type AggregateStream = (typeof AGGREGATE_STREAMS)[number];
 type Window = [start: number, end: number];
-type Counts = {
-	ids: Set<unknown>;
-	malformed: number;
-	unknown: boolean;
-	pendingScore?: boolean;
-};
+type Counts = { ids: Set<unknown>; malformed: number; unknown: boolean; pendingScore?: boolean };
 
 function objectFields(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -507,12 +509,12 @@ function savedWindows(
 
 function historyPlan(
 	bootstrap: WhoopBootstrap,
-	state: Record<string, unknown>,
+	read: ReadPlan<ReadSince>,
 	stream: AggregateStream,
 	now: number,
 ) {
 	const accountStart = historyStart(bootstrap, null).getTime();
-	const saved = objectFields(state[stream]);
+	const saved = objectFields(read.prior);
 	const top = saved?.history_top;
 	const validTop =
 		typeof top === "number" &&
@@ -526,7 +528,7 @@ function historyPlan(
 		validTop && saved?.history_debt !== undefined
 			? savedWindows(saved.history_debt, accountStart, top)
 			: [];
-	const through = cursorThrough(state, stream);
+	const through = cursorThrough({ [stream]: read.prior }, stream);
 	const start =
 		through && Date.parse(through) <= now
 			? historyStart(bootstrap, through).getTime()
@@ -545,6 +547,9 @@ function historyPlan(
 		debt: savedDebt ?? [],
 		failed: [] as Window[],
 		unscored: [] as Window[],
+		// Every window still owed is saved with the position, so the position
+		// always accounts for the whole history under this start date.
+		readSince: read.finished,
 		unreadable: false,
 	};
 }
@@ -643,12 +648,7 @@ function projectAggregate(
 	if (stream === "recoveries") {
 		const parsed = sourceRecoverySchema.nullish().safeParse(row.recovery);
 		if (!parsed.success || (!cycle && parsed.data)) counts.malformed += 1;
-		if (
-			parsed.success &&
-			parsed.data === null &&
-			objectFields(row.recovery)?.state === "pending"
-		)
-			counts.pendingScore = true;
+		if (parsed.success && parsed.data === null && objectFields(row.recovery)?.state === "pending") counts.pendingScore = true;
 		if (!parsed.success || !parsed.data || !cycle) return [];
 		const record = recoveryRecord({ cycle, recovery: parsed.data, sleeps: [] });
 		return record ? [record] : [];
@@ -664,12 +664,7 @@ function projectAggregate(
 		if (stream === "sleeps") {
 			const parsed = sourceSleepSchema.safeParse(entry);
 			if (!parsed.success || (!cycle && parsed.data)) counts.malformed += 1;
-			if (
-				parsed.success &&
-				parsed.data === null &&
-				objectFields(entry)?.state === "pending"
-			)
-				counts.pendingScore = true;
+			if (parsed.success && parsed.data === null && objectFields(entry)?.state === "pending") counts.pendingScore = true;
 			if (parsed.success && parsed.data && cycle) {
 				records.push(...sleepRecords({ cycle, sleeps: [parsed.data] }));
 			}
@@ -750,8 +745,23 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 	const now = args.now.getTime();
 	// The saved positions still come with a full refresh, which reads without them.
 	const state = args.collectionMode === "full_refresh" ? {} : args.state;
-	const plans = streams.map((stream) =>
-		historyPlan(bootstrap, state, stream, now),
+	const reads = streams.map((stream) => ({
+		stream,
+		read: planRead<ReadSince>(
+			objectFields(state[stream]),
+			args.startDates?.get(stream),
+			stream === "cycles" ? "date" : "date-time",
+		),
+	}));
+	await Promise.all(
+		reads.map(({ stream, read: { readAgain } }) =>
+			readAgain
+				? args.emit({ type: "PROGRESS", stream, message: readAgain })
+				: undefined,
+		),
+	);
+	const plans = reads.map(({ stream, read }) =>
+		historyPlan(bootstrap, read, stream, now),
 	);
 	const warmed = new Set<AggregateStream>();
 	let turn = 0;
@@ -836,7 +846,8 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 	}
 
 	for (const plan of plans) {
-		const { stream, counts, pending, debt, failed, unreadable } = plan;
+		const { stream, counts, pending, debt, failed, readSince, unreadable } =
+			plan;
 		const needsMore = pending.length + debt.length + failed.length > 0;
 		const resumedDebt = mergeWindows([...debt, ...failed, ...plan.unscored]);
 		const incompleteRecord = counts.unknown || counts.malformed > 0;
@@ -851,8 +862,9 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 							history_top: now,
 							history_pending: pending,
 							...(resumedDebt.length > 0 ? { history_debt: resumedDebt } : {}),
+							...readSince,
 						}
-					: { through: args.now.toISOString() },
+					: { through: args.now.toISOString(), ...readSince },
 		});
 		const read = counts.ids.size;
 		if (unreadable || incompleteRecord) {
@@ -935,6 +947,11 @@ if (isMainModule(import.meta.url)) {
 				fetchPath: rereadAfterNavigation(makeWhoopPageFetch(ctx.page)),
 				now: new Date(ctx.emittedAt),
 				requested: new Set(ctx.requested.keys()),
+				startDates: new Map(
+					[...ctx.requested].flatMap(([stream, { time_range }]) =>
+						time_range?.since ? [[stream, time_range.since] as const] : [],
+					),
+				),
 				state: ctx.state,
 			});
 		},

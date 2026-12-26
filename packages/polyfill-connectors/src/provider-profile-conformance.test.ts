@@ -57,6 +57,7 @@ const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 // hand-maintained; this closes the "added but unlisted" hole).
 const GOVERNOR_USING_CONNECTORS = [
 	"github",
+	"goodreads",
 	"google_calendar",
 	"google_contacts",
 	"groupme",
@@ -235,13 +236,13 @@ test("the hand-maintained GOVERNOR_USING_CONNECTORS roster matches the filesyste
 test("WI-1b complete: every governor-using connector declares a per-provider pacing profile factory", () => {
 	for (const name of GOVERNOR_USING_CONNECTORS) {
 		const source = readFileSync(join(CONNECTORS_DIR, name, "index.ts"), "utf8");
-		// Each connector imports a named `<name>PacingProfile` factory from the
-		// profile module (the audited per-connector declaration). This pins that the
-		// profile is sourced from the ONE declared home, not hand-rolled inline.
+		// Each connector uses a named `<name>PacingProfile` factory (the audited
+		// per-connector declaration), from provider-profile.ts or its own index.ts,
+		// and not a profile literal at the governor call.
 		assert.match(
 			source,
 			new RegExp(`${name}PacingProfile`),
-			`${name} must import and use its audited ${name}PacingProfile from provider-profile.ts (WI-1b — §3, §9-C5)`,
+			`${name} must use its audited ${name}PacingProfile, from provider-profile.ts or its own index.ts (WI-1b — §3, §9-C5)`,
 		);
 	}
 });
