@@ -536,7 +536,7 @@
 					},
 					"goal_target_date": {
 						"type": ["string", "null"],
-						"format": "date-time"
+						"format": "date"
 					},
 					"goal_percentage_complete": {
 						"type": ["integer", "null"]
