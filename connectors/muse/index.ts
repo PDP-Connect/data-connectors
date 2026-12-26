@@ -2609,6 +2609,40 @@ export async function runMemoryFiles(
 	}
 }
 
+const LIBRARY_CURSOR_VERSION = 2;
+const LIBRARY_OVERLAP = Math.floor(LIBRARY_LIMIT / 2);
+const libraryAnchor = (e: MuseLibraryEntry) =>
+	`${e.path}\u0000${e.modified_ms ?? ""}`;
+interface LibraryResume {
+	cursor: number;
+	boundary_id: string;
+	anchors: string[];
+	total: number | null;
+}
+function libraryResume(value: unknown): LibraryResume | null {
+	if (!value || typeof value !== "object") return null;
+	const saved = value as { version?: unknown; resume?: Partial<LibraryResume> };
+	const r = saved.resume;
+	if (
+		saved.version !== LIBRARY_CURSOR_VERSION ||
+		!r ||
+		!Number.isSafeInteger(r.cursor) ||
+		r.cursor! <= 0 ||
+		typeof r.boundary_id !== "string" ||
+		!Array.isArray(r.anchors) ||
+		r.anchors.length === 0 ||
+		r.anchors.length > LIBRARY_OVERLAP ||
+		r.anchors.some((a) => typeof a !== "string") ||
+		r.cursor! < r.anchors.length
+	)
+		return null;
+	return {
+		cursor: r.cursor!,
+		boundary_id: r.boundary_id,
+		anchors: r.anchors,
+		total: Number.isSafeInteger(r.total) && r.total! >= 0 ? r.total! : null,
+	};
+}
 interface LibraryWalk {
 	entries: MuseLibraryEntry[];
 	pages: number;
@@ -2616,17 +2650,21 @@ interface LibraryWalk {
 	resumeOffset: number | null;
 	boundary: string;
 	total: number | null;
+	continued: boolean;
+	restart: boolean;
+	anchors: string[];
 }
 
-/** Read the current offset listing from its head. A stored offset is not a snapshot across runs. */
+/** A continuation overlaps its prior boundary. It is progress through a changing list, never a complete inventory. */
 async function walkLibrary(
 	gateway: MuseGateway,
 	budget: number,
+	resume: LibraryResume | null = null,
 ): Promise<LibraryWalk> {
 	const entries: MuseLibraryEntry[] = [];
 	const seen = new Set<string>();
 	let total: number | null = null;
-	let offset = 0;
+	let offset = resume ? Math.max(0, resume.cursor - LIBRARY_OVERLAP) : 0;
 	for (let pageIndex = 0; ; pageIndex++) {
 		const page = parseLibrary(
 			await call(gateway, "fs.library", {
@@ -2641,6 +2679,29 @@ async function walkLibrary(
 			);
 		}
 		total = page.total ?? total;
+		if (pageIndex === 0 && resume) {
+			const anchors = page.entries.map(libraryAnchor);
+			const found = anchors.findIndex(
+				(anchor, i) =>
+					anchor === resume.anchors[0] &&
+					resume.anchors.every((expected, j) => anchors[i + j] === expected),
+			);
+			if (found < 0) {
+				// The old position can no longer be located. Keep what we read, but start
+				// from the head on the next sync rather than skip an uncertain span.
+				return {
+					entries: page.entries,
+					pages: 1,
+					complete: false,
+					resumeOffset: 0,
+					boundary: "",
+					total,
+					continued: true,
+					restart: true,
+					anchors: [],
+				};
+			}
+		}
 		const fresh = page.entries.filter((e) => !seen.has(e.path));
 		for (const entry of fresh) {
 			seen.add(entry.path);
@@ -2652,7 +2713,7 @@ async function walkLibrary(
 			);
 		}
 		if (!page.hasMore) {
-			if (total !== null && total !== entries.length) {
+			if (!resume && total !== null && total !== entries.length) {
 				throw new StreamFailure(
 					`Muse's file library reported ${total} files but listed ${entries.length}; it changed while it was read, and nothing was checkpointed.`,
 				);
@@ -2664,9 +2725,25 @@ async function walkLibrary(
 				resumeOffset: null,
 				boundary: entries.at(-1)?.path ?? "",
 				total,
+				continued: !!resume,
+				restart: false,
+				anchors: [],
 			};
 		}
 		if (pageIndex + 1 >= budget) {
+			if (resume && offset + page.entries.length <= resume.cursor) {
+				return {
+					entries,
+					pages: pageIndex + 1,
+					complete: false,
+					resumeOffset: 0,
+					boundary: "",
+					total,
+					continued: true,
+					restart: true,
+					anchors: [],
+				};
+			}
 			return {
 				entries,
 				pages: pageIndex + 1,
@@ -2674,6 +2751,11 @@ async function walkLibrary(
 				resumeOffset: offset + page.entries.length,
 				boundary: entries.at(-1)?.path ?? "",
 				total,
+				continued: !!resume,
+				restart: false,
+				anchors: page.entries
+					.slice(-Math.min(4, LIBRARY_OVERLAP))
+					.map(libraryAnchor),
 			};
 		}
 		offset += page.entries.length;
@@ -2698,13 +2780,27 @@ export async function runFiles(
 	await ctx.progress("Reading the file library", { stream: FILES });
 	try {
 		const budget = pageBudget(budgets.library, MAX_LIBRARY_PAGES);
-		// A deletion or reorder can move a file above an old offset. Always recheck
-		// from the head: a longer list is complete only when two complete walks agree.
+		// Released offsets without an overlap are intentionally ignored. If a larger
+		// budget can fit the saved total, try the original full-walk proof from the head.
+		const saved =
+			ctx.collectionMode === "full_refresh"
+				? null
+				: libraryResume(ctx.state[FILES]);
+		let resume =
+			saved && (saved.total === null || saved.total > budget * LIBRARY_LIMIT)
+				? saved
+				: null;
 		let accepted: LibraryWalk | null = null;
 		let previous: string | null = null;
 		for (let attempt = 0; attempt < LIBRARY_WALKS; attempt++) {
-			const walk = await walkLibrary(gateway, budget);
-			if (!walk.complete || walk.pages === 1) {
+			let walk = await walkLibrary(gateway, budget, resume);
+			if (walk.restart) {
+				// One bounded overlap probe failed. Restart at the head within the
+				// ordinary page budget; never save a continuation for the failed probe.
+				resume = null;
+				walk = await walkLibrary(gateway, budget);
+			}
+			if (walk.continued || !walk.complete || walk.pages === 1) {
 				accepted = walk;
 				break;
 			}
@@ -2735,28 +2831,37 @@ export async function runFiles(
 				false,
 			);
 		}
+		if (unsafeTextCount(tally, FILES) > 0)
+			throw unsafeTextFailure(tally, FILES);
 		if (!accepted.complete) {
-			if (unsafeTextCount(tally, FILES) > 0)
-				throw unsafeTextFailure(tally, FILES);
+			const next = {
+				cursor: accepted.resumeOffset!,
+				boundary_id: accepted.boundary,
+				anchors: accepted.anchors,
+				total: accepted.total,
+			};
 			await ctx.emit({
 				type: "STATE",
 				stream: FILES,
-				cursor: {
-					version: CURSOR_VERSION,
-					resume: {
-						cursor: accepted.resumeOffset,
-						boundary_id: accepted.boundary,
-					},
-				},
+				cursor: { version: LIBRARY_CURSOR_VERSION, resume: next },
 			});
-			// Each sync reads the library from its beginning, so the rest is not
-			// promised for the next one. A list in another shape, one that changed or
-			// a path that cannot be stored has its own message above.
 			await deferStreams(
 				ctx,
 				[FILES],
-				`Your Muse file library is longer than one sync reads. This sync read the first ${String(accepted.entries.length)} files; the others are not copied.`,
+				`Your Muse file library is longer than one sync reads. This sync read ${accepted.entries.length} files; the next continues from an overlapping place.`,
+				{ from: resume, read: accepted.entries.length, to: next },
 			);
+			return;
+		}
+		if (accepted.continued) {
+			// A tail reached over several snapshots is not evidence that files were
+			// absent or that every source entry was observed. Never replace inventory.
+			// Clearing the cursor ends this pass; the next ordinary sync checks the head.
+			await ctx.emit({
+				type: "STATE",
+				stream: FILES,
+				cursor: { version: LIBRARY_CURSOR_VERSION },
+			});
 			return;
 		}
 		await closeFullInventory(ctx, tally, FILES, accepted.entries.length);
