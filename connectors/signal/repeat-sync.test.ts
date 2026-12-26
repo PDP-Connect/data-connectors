@@ -1204,3 +1204,45 @@ test("a narrower request leaves the copies of earlier syncs for a full one", asy
 	assert.ok(!person.stored("attachments").has(old));
 	assert.deepEqual(person.folders(), []);
 });
+
+test("seeded message lifetimes converge after scoped and unreadable syncs", async (t) => {
+	const third = "77777777-7777-4777-8777-777777777777";
+	for (const seed of [17, 42, 103]) {
+		const person = await Person.create(t);
+		const streams = ["messages", "reactions"];
+		const initial = [FIRST, SECOND].map((id) =>
+			message(id, { json: reactedWith("👍") }),
+		);
+		await person.sync({ messages: initial }, { streams });
+		const edited = seed % 2 === 0 ? FIRST : SECOND;
+		const other = edited === FIRST ? SECOND : FIRST;
+		const body = `edition ${seed}`;
+		const changed = message(edited, {
+			body,
+			json: JSON.stringify({ editHistory: [{}, {}], reactions: [] }),
+		});
+		const added = message(third, { body: `new ${seed}` });
+		await person.sync(
+			{ messages: [changed, message(other, { json: reactedWith("👍") }), added] },
+			{ streams: [{ name: "messages", resources: [edited] }] },
+		);
+		await person.sync(
+			{ messages: [changed, message(other, { json: "{broken" }), added] },
+			{ streams },
+		);
+		assert.ok([...person.stored("reactions").values()].some(r => r.message_id === other),
+			`seed ${seed}: unreadable reaction must stay`);
+		const final = { messages: [
+			changed,
+			message(other, { json: reactedWith("❤️") }),
+			added,
+		] };
+		await person.sync(final, { streams });
+		assert.deepEqual([...person.stored("messages").keys()].sort(),
+			[FIRST, SECOND, third].sort(), `seed ${seed}`);
+		assert.equal(person.stored("messages").get(edited)?.body, body, `seed ${seed}`);
+		assert.equal(person.stored("messages").get(third)?.body, `new ${seed}`, `seed ${seed}`);
+		assert.deepEqual([...person.stored("reactions").values()].map(r => [r.message_id, r.emoji]),
+			[[other, "❤️"]], `seed ${seed}`);
+	}
+});
