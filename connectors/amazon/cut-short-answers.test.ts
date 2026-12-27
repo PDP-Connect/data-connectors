@@ -1174,3 +1174,73 @@ test("a closed year that gains orders while a page is kept is read to its end ag
 	assert.deepEqual(h.state.shortListPages ?? {}, {});
 	assert.equal(h.state.years?.["2024"]?.order_count, 26);
 });
+
+/** 2024: 25 orders; order 11 is missing from the second page. */
+const missing11: YearPages = {
+	stated: 25,
+	pages: { 0: range(1, 10), 10: range(12, 20), 20: range(21, 25) },
+};
+
+for (const [label, stated, pages] of [
+	[
+		"an earlier order was archived",
+		24,
+		{
+			0: [1, 2, 3, 5, 6, 7, 8, 9, 10, 11],
+			10: range(12, 21),
+			20: range(22, 25),
+		},
+	],
+	[
+		"one order left and another came back",
+		25,
+		{
+			0: [1, 2, 3, 5, 6, 7, 8, 9, 10, 11],
+			10: range(12, 21),
+			20: range(22, 26),
+		},
+	],
+] as const) {
+	test(`the missing order is found on another page after ${label}`, async () => {
+		const h = syncHarness();
+		const visits: Array<{ index: number; year: number }> = [];
+		await h.sync(listPages({ 2024: missing11 }, visits), [2024]);
+		assert.ok(!h.stored.has(id(11)));
+		const moved: YearPages = {
+			stated,
+			pages: Object.fromEntries(
+				Object.entries(pages).map(([index, shown]) => [index, [...shown]]),
+			),
+		};
+		for (let n = 0; n < 3; n += 1) {
+			await h.sync(listPages({ 2024: moved }, visits), [2024]);
+		}
+		assert.ok(h.stored.has(id(11)), "the order that moved up is stored");
+		assert.deepEqual(h.state.shortListPages ?? {}, {});
+		assert.equal(h.state.years?.["2024"]?.order_count, stated);
+	});
+}
+
+test("a kept page past the end of a year that shrank goes away", async () => {
+	const h = syncHarness();
+	const visits: Array<{ index: number; year: number }> = [];
+	const lastShort: YearPages = {
+		stated: 22,
+		pages: { 0: range(1, 10), 10: range(11, 20), 20: [21] },
+	};
+	await h.sync(listPages({ 2024: lastShort }, visits), [2024]);
+	assert.equal(h.state.shortListPages?.["2024:20"]?.missing, 1);
+	// Orders 1 and 2 were archived: 22 now stands on the second page.
+	const shrunk: YearPages = {
+		stated: 20,
+		pages: { 0: range(3, 12), 10: range(13, 22) },
+	};
+	for (let n = 0; n < 3; n += 1) {
+		await h.sync(listPages({ 2024: shrunk }, visits), [2024]);
+	}
+	assert.ok(h.stored.has(id(22)));
+	assert.deepEqual(h.state.shortListPages ?? {}, {});
+	visits.length = 0;
+	await h.sync(listPages({ 2024: shrunk }, visits), [2024]);
+	assert.deepEqual(visits, [], "the settled year is not opened again");
+});

@@ -3350,8 +3350,45 @@ async function runYearShortPages(
 			flags,
 			year,
 			keptPage.start_index,
-			priorOrdersEvidence,
+			// The year was read to its end before, so a page past the end
+			// means that it now holds fewer orders.
+			{ ...priorOrdersEvidence, listEndSeen: keptPage.start_index > 0 },
 		);
+		const empty = listed.orders.length === 0 && listed.unreadableCards === 0;
+		const shownNow = new Set(listed.orders.map((order) => order.orderId));
+		if (
+			empty ||
+			(listed.statedOrders !== null &&
+				(listed.statedOrders !== keptPage.stated_orders ||
+					(!listed.cutShort &&
+						!keptPage.order_ids.every((id) => shownNow.has(id)))))
+		) {
+			// Orders came into this closed year or left it, so its orders
+			// moved between the pages and the missing ones can now be on
+			// another page. The year is read to its end again rather than
+			// recorded from the kept page alone. The page stays kept until
+			// that read reaches it; one past the end of the year is gone.
+			if (
+				empty ||
+				(listed.statedOrders ?? Infinity) <= keptPage.start_index
+			) {
+				deps.shortListPages?.delete(
+					shortListPageKey(year, keptPage.start_index),
+				);
+			}
+			return runYear(
+				page,
+				deps,
+				flags,
+				year,
+				priorOrdersEvidence,
+				undefined,
+				pace,
+				{
+					countedShortPages: countedThisSync,
+				},
+			);
+		}
 		if (listed.statedOrders !== null) {
 			statedOrders = listed.statedOrders;
 		}
@@ -3387,27 +3424,6 @@ async function runYearShortPages(
 			await deps.persistShortListPages?.();
 		}
 		await pace(POLITE_DELAY_MS);
-		if (
-			listed.statedOrders !== null &&
-			listed.statedOrders > keptPage.stated_orders
-		) {
-			// Amazon counts more orders in this closed year than when the
-			// page was kept: orders came back somewhere in the year, not
-			// only on this page, so the year is read to its end again
-			// rather than recorded from the kept page alone.
-			return runYear(
-				page,
-				deps,
-				flags,
-				year,
-				priorOrdersEvidence,
-				undefined,
-				pace,
-				{
-					countedShortPages: countedThisSync,
-				},
-			);
-		}
 	}
 	const short = shortPageTotals(deps.shortListPages, year);
 	if (short.statedOrders !== null) statedOrders = short.statedOrders;

@@ -368,3 +368,19 @@ test("a sync that stops in the middle moves no workspace's time past replies it 
 		assert.ok(again.ids.includes(idOf(row)), `${idOf(row)} arrives`);
 	}
 });
+
+test("a position with no time for replies looks from each conversation's own line", async () => {
+	const world = newWorld();
+	const missed = reply(AWAY_QUIET, START + DAY);
+	place(world, AWAY.id).rows.push(
+		{ channel: AWAY_QUIET, ts: OLD_PARENT },
+		missed,
+	);
+	const { replies_checked_ts: _none, ...old } = published(START, {
+		[HOME_CHANNEL]: at(START + 19 * DAY),
+		[AWAY_CHANNEL]: at(START + 20 * DAY),
+		[AWAY_QUIET]: at(START),
+	});
+	const run = await sync(world, START + 21 * DAY, [HOME, AWAY], old);
+	assert.ok(run.ids.includes(idOf(missed)), "the reply arrives");
+});

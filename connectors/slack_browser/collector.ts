@@ -764,6 +764,8 @@ const isSharedConversation = (conversation: SlackConversationObject): boolean =>
  * workspace: the run that stored it was not over before that message. When the
  * shared time is at most the re-read week later, that week covers the
  * difference and the shared time stands; otherwise the newest message counts.
+ * A cursor with no shared time proves nothing about replies: each conversation
+ * then looks from its own starting line.
  */
 function repliesCheckedFor(
 	plan: MessagesPlan,
@@ -772,6 +774,8 @@ function repliesCheckedFor(
 ): number | null {
 	const own = plan.repliesCheckedByTeam[team.id];
 	if (own !== undefined) return own;
+	const forAll = plan.repliesCheckedForAllSec;
+	if (forAll === null) return null;
 	const read: number[] = [];
 	const readShared: number[] = [];
 	for (const conversation of conversations) {
@@ -795,8 +799,7 @@ function repliesCheckedFor(
 		read.length > 0
 			? read.reduce((a, b) => Math.max(a, b))
 			: readShared.reduce((a, b) => Math.min(a, b));
-	const forAll = plan.repliesCheckedForAllSec;
-	return forAll !== null && forAll - proven <= LATE_REPLY_LOOKBACK_SECONDS
+	return forAll - proven <= LATE_REPLY_LOOKBACK_SECONDS
 		? forAll
 		: proven;
 }

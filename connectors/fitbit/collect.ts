@@ -1672,7 +1672,7 @@ async function collectStream(
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream,
-			reason: SKIP_REASON.older_export,
+			reason: "older_export",
 			recovery_hint: recoveryHint("older_export", null),
 			message: SKIP_MESSAGE.older_export,
 			diagnostics: { code: null, failure: null },
