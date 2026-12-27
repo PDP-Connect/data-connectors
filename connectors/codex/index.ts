@@ -79,6 +79,7 @@ import {
 	type StreamScope,
 	stringifyForJsonl,
 } from "@pdpp/connector-protocol";
+import { stripForbiddenControlChars } from "@pdpp/connector-protocol/safe-text-preview";
 import {
 	type ArtifactCaptureContext,
 	captureFileArtifact,
@@ -119,6 +120,9 @@ import {
 } from "../../packages/polyfill-connectors/src/zstd-file.ts";
 import { CodexArtifactLedger } from "./artifact-ledger.ts";
 import {
+	answeredText,
+	askedQuestions,
+	askedText,
 	buildPromptRecord,
 	buildRolloutOnlySessionRecord,
 	buildRuleRecord,
@@ -145,6 +149,7 @@ import {
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
+	AskedQuestion,
 	OpenCall,
 	PendingCall,
 	RolloutAggregate,
@@ -994,6 +999,8 @@ export interface RolloutParseState {
 	/** Calls without an output so far, and those of them an earlier run sent. */
 	openCalls: Map<string, OpenCall>;
 	sentOpenCalls: Set<string>;
+	/** What the open calls that ask the person something have asked. */
+	openQuestions: Map<string, AskedQuestion[]>;
 	/** Where the current line begins in the file. */
 	lineOffset: number;
 	firstTimestamp: string | null;
@@ -1034,6 +1041,7 @@ export function makeRolloutParseState(
 		pendingCalls: new PendingCallStore(),
 		openCalls: new Map(),
 		sentOpenCalls: new Set(),
+		openQuestions: new Map(),
 		lineOffset: 0,
 		lineCount: seed?.lineCount ?? 0,
 	};
@@ -1227,9 +1235,24 @@ function isCopiedCall(
 	return !(Date.parse(ts ?? "") > forkedAt + COPY_WRITTEN_WITHIN_MS);
 }
 
-function emitMessageRecord(
+/** Whether this run has to send the message of the current line. */
+function isMessageToSend(
+	{ requested }: LineEmitDeps,
 	state: RolloutParseState,
 	payload: RolloutPayload,
+): boolean {
+	return (
+		requested.has("messages") &&
+		(state.lineCount > (state.messagesSentThroughLine ?? 0) ||
+			state.lineCount <= (state.resendThroughLine ?? 0) ||
+			Boolean(state.resendEmptied && hasControlChars(payload)))
+	);
+}
+
+function emitMessageRecord(
+	state: RolloutParseState,
+	role: string | null,
+	text: string | null,
 	ts: string | null,
 	emitRecord: (stream: string, data: RecordData) => void,
 ): void {
@@ -1240,9 +1263,9 @@ function emitMessageRecord(
 	emitRecord("messages", {
 		id: lineKey(state),
 		session_id: sessionId,
-		role: payload.role || null,
+		role,
 		type: "message",
-		content: textPreview(extractMessageText(payload), 5000),
+		content: textPreview(text, 5000),
 		timestamp: ts,
 	});
 }
@@ -1326,6 +1349,33 @@ function registerFunctionCall(
 	});
 }
 
+/** Keep a question until its answer arrives. It stays among the open calls, so
+ *  that a later run finds it, whether or not calls are wanted. */
+function noteQuestions(
+	state: RolloutParseState,
+	payload: RolloutPayload,
+	asked: AskedQuestion[],
+): void {
+	const callId = payload.call_id;
+	if (!callId) return;
+	state.openQuestions.set(callId, asked);
+	if (!state.openCalls.has(callId))
+		state.openCalls.set(callId, { id: callId, offset: state.lineOffset });
+}
+
+/** A question to the person and the answer are part of the conversation too. */
+function addQuestionMessage(
+	{ deps, payload, state, ts }: ProcessResponseItemArgs,
+	role: "assistant" | "user",
+	text: string,
+): void {
+	state.messageCount += 1;
+	if (isMessageToSend(deps, state, payload)) {
+		const stored = stripForbiddenControlChars(text);
+		emitMessageRecord(state, role, stored, ts, deps.emitRecord);
+	}
+}
+
 function applyFunctionCallOutput(
 	state: RolloutParseState,
 	payload: RolloutPayload,
@@ -1399,32 +1449,24 @@ const CALL_OUTPUT_TYPES: ReadonlySet<unknown> = new Set([
 ]);
 
 /**
- * Dispatch one response_item payload. Each branch is gated by the matching
- * stream in `requested.has(...)`: a message payload only emits when
- * `messages` is requested; a call, a search or an output only emits when
- * `function_calls` is requested. `reasoning` payloads are
+ * Dispatch one response_item payload. Each record is gated by its stream in
+ * `requested.has(...)`: a message payload, a question to the person and its
+ * answer emit to `messages`; a call, a search or an output emits to
+ * `function_calls`. `reasoning` payloads are
  * silently dropped — encrypted_content is opaque.
  *
  * Side effect on state: the messageCount / functionCallCount counters
  * advance unconditionally (so the session aggregate stays accurate even
  * when the corresponding record stream is gated off).
  */
-export function processResponseItem({
-	deps,
-	ordinal,
-	payload,
-	state,
-	ts,
-}: ProcessResponseItemArgs): void {
+export function processResponseItem(args: ProcessResponseItemArgs): void {
+	const { deps, ordinal, payload, state, ts } = args;
 	if (payload.type === "message") {
 		state.messageCount += 1;
-		if (
-			deps.requested.has("messages") &&
-			(state.lineCount > (state.messagesSentThroughLine ?? 0) ||
-				state.lineCount <= (state.resendThroughLine ?? 0) ||
-				(state.resendEmptied && hasControlChars(payload)))
-		) {
-			emitMessageRecord(state, payload, ts, deps.emitRecord);
+		if (isMessageToSend(deps, state, payload)) {
+			const role = payload.role || null;
+			const text = extractMessageText(payload);
+			emitMessageRecord(state, role, text, ts, deps.emitRecord);
 		}
 		return;
 	}
@@ -1440,13 +1482,26 @@ export function processResponseItem({
 		if (deps.requested.has("function_calls")) {
 			registerFunctionCall(state, payload, ts, ordinal);
 		}
+		const asked = askedQuestions(payload);
+		if (asked) {
+			noteQuestions(state, payload, asked);
+			addQuestionMessage(args, "assistant", askedText(asked));
+		}
 		return;
 	}
-	if (
-		CALL_OUTPUT_TYPES.has(payload.type) &&
-		deps.requested.has("function_calls")
-	) {
-		applyFunctionCallOutput(state, payload, ts, deps.emitRecord);
+	if (CALL_OUTPUT_TYPES.has(payload.type)) {
+		const callId = payload.call_id ?? "";
+		const asked = state.openQuestions.get(callId);
+		// Without its question an answer is not shown: it may be secret.
+		if (asked) {
+			state.openQuestions.delete(callId);
+			state.openCalls.delete(callId);
+			const text = answeredText(asked, payload.output);
+			if (text) addQuestionMessage(args, "user", text);
+		}
+		if (deps.requested.has("function_calls")) {
+			applyFunctionCallOutput(state, payload, ts, deps.emitRecord);
+		}
 	}
 	// reasoning is skipped — encrypted_content is opaque.
 }
@@ -1974,6 +2029,7 @@ async function resumeRolloutState(
 	state: RolloutParseState,
 	openCalls: Record<string, OpenCall>,
 	forkedFromId: string | undefined,
+	callsRequested: boolean,
 ): Promise<void> {
 	const header = await rolloutLineAt(path, 0);
 	if (header?.type === "session_meta")
@@ -1985,7 +2041,10 @@ async function resumeRolloutState(
 		if (call?.payload?.call_id !== callId) continue;
 		state.lineOffset = offset;
 		const ts = call.timestamp || null;
-		registerFunctionCall(state, call.payload, ts, call.ordinal, id);
+		if (callsRequested)
+			registerFunctionCall(state, call.payload, ts, call.ordinal, id);
+		const asked = askedQuestions(call.payload);
+		if (asked) noteQuestions(state, call.payload, asked);
 	}
 }
 
@@ -2000,13 +2059,12 @@ async function parseRolloutFile(
 	state.resendEmptied = args.resendEmptied;
 	state.sharedLines = args.sharedLines;
 	if (args.priorCursor) {
-		const callsRequested = args.requested.has("function_calls");
-		const openCalls = callsRequested ? args.priorCursor.open_calls : undefined;
 		await resumeRolloutState(
 			args.path,
 			state,
-			openCalls ?? {},
+			args.priorCursor.open_calls ?? {},
 			args.priorCursor.forked_from_id,
+			args.requested.has("function_calls"),
 		);
 	}
 	const jsonlGaps = (args.priorCursor?.jsonl_gaps ?? []).filter(
