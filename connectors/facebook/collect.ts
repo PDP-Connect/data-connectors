@@ -731,12 +731,12 @@ async function walkQueryPages(
 	// A page Facebook could not answer stops the walk at that page; the place
 	// then stands before it, so nothing unread is passed over. A sign-out, a
 	// slow-down or a query Facebook no longer knows is not such a stop: those
-	// end the run, or need a newer connector, and must stay visible.
+	// end the run, or need a newer connector, and must stay visible. Nor is a
+	// refused request: its cursor could be refused in every later sync as well.
 	const canStop = (error: unknown): boolean => {
 		const message = error instanceof Error ? error.message : "";
 		return [
 			ERROR_CLASSES.server,
-			ERROR_CLASSES.http,
 			ERROR_CLASSES.timeout,
 			ERROR_CLASSES.unparseable,
 			ERROR_CLASSES.incomplete,

@@ -1205,4 +1205,22 @@ for (const host of PLACE_HOSTS) {
 		assert.equal(memory.rows.get("posts")?.size, 120);
 		assert.deepEqual(memory.positions.posts, {});
 	});
+
+	test(`a page Facebook refuses is not kept as the place, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("friends", 240);
+		let asked = 0;
+		facebook.trouble = () => (++asked === 4 ? "bad_request" : null);
+		const memory = new HostMemory(host);
+		const failed = await memory.sync(facebook, { name: "friends" });
+		assert.equal(failed.complete, false);
+		assert.equal(
+			(memory.positions.friends as { next_cursor?: string } | undefined)
+				?.next_cursor,
+			undefined,
+			"a place there could be refused in every later sync",
+		);
+		await drain(memory, facebook, { name: "friends" });
+		assert.equal(memory.rows.get("friends")?.size, 240);
+	});
 }
