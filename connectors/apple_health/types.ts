@@ -272,6 +272,7 @@ export interface WorkoutRecordOut {
 export type AppleHealthCoverageReason =
 	| "awaiting_upload"
 	| "collection_interrupted"
+	| "older_export"
 	| "covered_in_full"
 	| "export_extraction_failed"
 	| "newer_upload_too_large"
