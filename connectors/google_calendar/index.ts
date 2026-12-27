@@ -205,6 +205,10 @@ interface EventsCalendarState {
 interface ZoneBackfill {
 	readonly done?: true;
 	readonly page_token?: string;
+	/** The selection this read ran under, when it was not everything. */
+	readonly scope?: string;
+	/** Events that lost their zone since the page above was issued. */
+	readonly zoneless?: readonly string[];
 }
 
 interface GoogleCalendarState {
@@ -283,11 +287,11 @@ function eventRecord(
 		start: startInstant(start, timeZone),
 		start_date: start?.date ?? null,
 		start_tzid:
-			start?.date && !start.dateTime ? null : (event.start?.timeZone ?? null),
+			start?.date && !start.dateTime ? null : zoneName(event.start?.timeZone),
 		end: event.end?.dateTime ?? null,
 		end_date: event.end?.date ?? null,
 		end_tzid:
-			start?.date && !start.dateTime ? null : (event.end?.timeZone ?? null),
+			start?.date && !start.dateTime ? null : zoneName(event.end?.timeZone),
 		all_day: Boolean(start?.date && !start.dateTime),
 		organizer_email: event.organizer?.email ?? null,
 		organizer_display_name: event.organizer?.displayName ?? null,
@@ -374,6 +378,8 @@ interface StoredEvents {
 	/** False for an event DataConnect cannot take. */
 	readonly take: (event: CalendarEvent) => Promise<boolean>;
 	readonly enrichZone: (event: CalendarEvent) => Promise<void>;
+	/** Events that this sync stored without a zone. */
+	readonly zoneless: Set<string>;
 	readonly toState: () => Pick<
 		EventsCalendarState,
 		"fingerprints" | "refused" | "starts" | "unconfirmed"
@@ -393,6 +399,7 @@ function openStoredEvents(args: {
 	const unconfirmed = new Set(prior?.unconfirmed ?? []);
 	const refused = new Set(prior?.refused ?? []);
 	const refusedNow = new Set<string>();
+	const zoneless = new Set<string>();
 	const googleId = (id: string): string =>
 		id.slice(eventRecordId(calendar.id, "").length);
 	const deletedSeries = new Set<string>();
@@ -512,6 +519,8 @@ function openStoredEvents(args: {
 				await ctx.emitRecord("events", record);
 				fingerprints.set(id, fingerprint);
 				if (start) starts.set(id, start);
+				if (!record.all_day && !record.start_tzid && !record.end_tzid)
+					zoneless.add(id);
 			}
 			if (fingerprints.has(event.id) || mayHaveUnnamedRow(id))
 				await remove(event.id, start);
@@ -520,8 +529,10 @@ function openStoredEvents(args: {
 		async enrichZone(event) {
 			// Backfill never creates/removes rows or settles existing read gaps.
 			// A resumed page can describe an older snapshot: only upgrade an
-			// exact legacy projection, not a row changed by a newer delta.
+			// exact legacy projection, not a row changed by a newer delta. A row
+			// that lost its zone looks like a legacy one, so those are named.
 			if (event.status === "cancelled") return;
+			if (zoneless.has(eventRecordId(calendar.id, event.id))) return;
 			const record = eventRecord(calendar, event);
 			if (record.start_tzid == null && record.end_tzid == null) return;
 			const priorFingerprint = fingerprints.get(record.id);
@@ -531,6 +542,7 @@ function openStoredEvents(args: {
 			await ctx.emitRecord("events", record);
 			fingerprints.set(record.id, eventFingerprint(record));
 		},
+		zoneless,
 		toState: () => ({
 			fingerprints: Object.fromEntries(fingerprints),
 			starts: Object.fromEntries(starts),
@@ -757,6 +769,10 @@ function calendarPosition(args: {
 	};
 }
 
+/** A zone name longer than the schema takes must not cost the event. */
+const zoneName = (name: string | null | undefined): string | null =>
+	name && name.length <= 128 ? name : null;
+
 /** One page of an independent, additive metadata read. It must not change
  * the ordinary change token or run full-list reconciliation. */
 async function backfillZones(
@@ -775,16 +791,11 @@ async function backfillZones(
 		);
 	} catch (error) {
 		// Only the independent page cursor is discarded when Google rejects it.
-		// A failed metadata read cannot undo a successful ordinary delta.
-		if (pageToken && (isCalendarBadRequest(error) || isSyncTokenExpired(error)))
-			return {};
-		if (
-			error instanceof CalendarApiError ||
-			error instanceof ConnectorRateLimitedError ||
-			error instanceof CalendarEventsUnreadableError
-		)
-			return prior ?? {};
-		throw error;
+		// Whatever stops this read, the ordinary changes above were read and
+		// their position must be saved.
+		return pageToken && (isCalendarBadRequest(error) || isSyncTokenExpired(error))
+			? {}
+			: (prior ?? {});
 	}
 	if (
 		page.nextPageToken === pageToken ||
@@ -1146,7 +1157,18 @@ export async function collectGoogleCalendar(
 	const newlyRefused: (readonly [calendarId: string, eventId: string])[] = [];
 	let rateLimitedEvents = false;
 	let hasEventsCheckpoint = false;
-	const since = ctx.requested.get("events")?.time_range?.since;
+	const eventsScope = ctx.requested.get("events");
+	const since = eventsScope?.time_range?.since;
+	// A row outside the selection gets no zone, so another selection reads again.
+	// An earlier start date reads the calendar in full by itself.
+	const zoneSelection = {
+		until: eventsScope?.time_range?.until ?? null,
+		resources: eventsScope?.resources ?? null,
+	};
+	const zoneScope =
+		zoneSelection.until || zoneSelection.resources
+			? { scope: recordFingerprint(zoneSelection) }
+			: {};
 
 	const opened = new Map<string, StoredEvents>();
 	const openStored = (calendar: CalendarListEntry): StoredEvents => {
@@ -1266,25 +1288,44 @@ export async function collectGoogleCalendar(
 		});
 		// A transient failure leaves this calendar's prior state intact and uncovered.
 		if (result === null) continue;
-		let zoneBackfill = priorCalendarState?.zone_backfill;
+		const priorBackfill = priorCalendarState?.zone_backfill;
+		let zoneBackfill =
+			priorBackfill?.scope === zoneScope.scope ? priorBackfill : undefined;
+		// A page issued before this sync can still show the zone of an event that
+		// lost it since.
+		if (zoneBackfill?.page_token) {
+			for (const id of zoneBackfill.zoneless ?? []) stored.zoneless.add(id);
+			if (stored.zoneless.size > 0)
+				zoneBackfill = { ...zoneBackfill, zoneless: [...stored.zoneless] };
+		}
 		if (!result.truncated && result.nextSyncToken) {
 			if (
 				readAgain ||
-				!priorCalendarState?.sync_token ||
+				// A listing that an earlier sync began can have been begun by a
+				// version that did not store zones: its first rows have none.
+				(!priorCalendarState?.sync_token &&
+					!priorCalendarState?.next_page_token) ||
 				result.fullResync ||
 				Object.keys(priorCalendarState.fingerprints ?? {}).length === 0
 			) {
-				zoneBackfill = { done: true };
+				zoneBackfill = { done: true, ...zoneScope };
 			} else if (
 				!zoneBackfill?.done &&
 				deltaPages + (retries.get(entry.id) ?? 0) < maxPagesPerCalendar
 			) {
-				zoneBackfill = await backfillZones(
+				const read = await backfillZones(
 					entry.id,
 					client,
 					stored,
 					zoneBackfill,
 				);
+				zoneBackfill = {
+					...read,
+					...(read.page_token && stored.zoneless.size > 0
+						? { zoneless: [...stored.zoneless] }
+						: {}),
+					...zoneScope,
+				};
 			}
 		}
 		nextEventsState[entry.id] = {
