@@ -129,14 +129,14 @@ test("a short direct message part adds only a notice, with identical ordinary ro
 	assert.equal(short.messages.filter(m => m.type === "PROGRESS" && m.message.includes("different number of entries")).length, 1);
 });
 
-test("a first counted archive with a refused ordinary record cannot attest checked generation", async t => {
+test("a refused post is offered again without sending the whole archive again", async t => {
 	const dir = await folder(t);
 	await manifest(dir, NEW, { "tweets.js": 2 });
 	await put(dir, "tweets.js", [tweet("1", 11), tweet("2", 22)]);
 	const partial = await sync(dir, undefined, undefined, false, "2");
 	assert.deepEqual(partial.rows.map(r => r.id), ["1"]);
-	assert.equal(partial.state?.archive_counts_checked_at, undefined);
+	assert.equal(partial.state?.archive_counts_checked_at, NEW);
 	const repaired = await sync(dir, partial.state);
-	assert.deepEqual(repaired.rows.map(r => r.id), ["1", "2"]);
+	assert.deepEqual(repaired.rows.map(r => r.id), ["2"]);
 	assert.equal(repaired.state?.archive_counts_checked_at, NEW);
 });

@@ -204,3 +204,48 @@ test("an unreadable raw row still counts towards its archive part size", async t
 	assert.deepEqual(counts(kept), { "1": 11, "2": 22 });
 	assert.equal(result.messages.some(m => m.type === "SKIP_RESULT" && m.reason === "archive_incomplete"), false);
 });
+
+for (const damage of ["fewer entries", "a damaged end"] as const) test(`the check of an archive that an earlier version read keeps newer counts when a file has ${damage}`, async t => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-archive-legacy-mixed-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	await mkdir(join(dir, "data"));
+	const kept = memory();
+	const before = { archive_generated_at: NEW_DATE, seen_ids: ["1", "2"], last_created_at: "2024-06-05T13:45:22.000Z" } satisfies StreamState;
+	kept.positions[STREAM] = before;
+	kept.rows.set("1", { favorite_count: 20 });
+	kept.rows.set("2", { favorite_count: 22 });
+	await writeManifest(dir, NEW_DATE, 2);
+	await writeFile(join(dir, "data", "tweets.js"), assign("tweets", 0, [tweet("1", 1)]));
+	const part = assign("tweets", 1, [tweet("2", 2)]);
+	await writeFile(join(dir, "data", "tweets-part1.js"), damage === "fewer entries" ? part : part.slice(0, -1) + ", {");
+	const host = HOSTS[0]!;
+	const mixed = await sync(host, dir, kept);
+	assert.ok(mixed.messages.some(m => m.type === "SKIP_RESULT"));
+	assert.deepEqual(counts(kept), { "1": 20, "2": 22 });
+	await writeFile(join(dir, "data", "tweets.js"), assign("tweets", 0, [tweet("1", 20)]));
+	await writeFile(join(dir, "data", "tweets-part1.js"), assign("tweets", 1, [tweet("2", 23), tweet("3", 3)]));
+	await sync(host, dir, kept);
+	assert.deepEqual(counts(kept), { "1": 20, "2": 23, "3": 3 });
+});
+
+test("a post that is not selected does not make every sync send the archive again", async t => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-archive-selection-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	await mkdir(join(dir, "data"));
+	await writeManifest(dir, NEW_DATE, 2);
+	await writeFile(join(dir, "data", "tweets.js"), assign("tweets", 0, [tweet("1", 11)]));
+	await writeFile(join(dir, "data", "tweets-part1.js"), assign("tweets", 1, [tweet("2", 22), tweet("3", 3)]));
+	let state: StreamState | undefined;
+	const sent: string[][] = [];
+	for (let i = 0; i < 3; i++) {
+		const ids: string[] = [];
+		await runTweetsStream({
+			importDir: dir, state, detailGaps: [],
+			isRecordSelected: (_stream, row) => row.id !== "3",
+			emitRecord: async (_stream, row) => { if (row.id !== "3") ids.push(String(row.id)); },
+			emit: async msg => { if (msg.type === "STATE") state = msg.cursor as StreamState; },
+		});
+		sent.push(ids);
+	}
+	assert.deepEqual(sent, [["1", "2"], [], []]);
+});

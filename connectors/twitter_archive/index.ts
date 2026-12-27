@@ -209,7 +209,11 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	const refreshUnverified = timeRange === undefined &&
 		generatedAt !== undefined && generatedAt === previousArchive &&
 		counts.size > 0 && state?.archive_counts_checked_at !== generatedAt;
-	const refreshArchive = isNewerArchive || refreshUnverified;
+	// The stored posts may be better than a mixed folder, so nothing stored is
+	// sent again before every file has proved to be complete.
+	const refreshArchive = isNewerArchive || (refreshUnverified && !missing &&
+		unlisted.size === 0 && mismatched.size === 0 &&
+		await countsAgree(files, checkCount));
 	// The first archive has no older posts that this sync could leave behind.
 	const isFirst = seenIds.size === 0;
 	let sentAll = timeRange === undefined;
@@ -340,10 +344,11 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	const completeArchive = refreshArchive && !missing && mismatched.size === 0 &&
 		unlisted.size === 0 && (sentAll || isFirst);
 	const archiveDate = completeArchive ? generatedAt : previousArchive;
-	// The first-read shortcut is for the old generation cursor only; a
-	// checked-generation receipt requires a wholly eligible unbounded read.
-	const checkedDate = completeArchive && sentAll && counts.size > 0
-		? generatedAt : state?.archive_counts_checked_at;
+	// This says that the files belong together, not that every post was saved:
+	// a refused post is not in seenIds, and the next sync offers it again.
+	const isChecked = timeRange === undefined && archiveDate === generatedAt &&
+		counts.size > 0 && !missing && mismatched.size === 0 && unlisted.size === 0;
+	const checkedDate = isChecked ? generatedAt : state?.archive_counts_checked_at;
 	await emit({
 		type: "STATE",
 		stream: "tweets",
@@ -356,6 +361,24 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 			...(checkedDate === archiveDate && checkedDate ? { archive_counts_checked_at: checkedDate } : {}),
 		},
 	});
+}
+
+/** Whether every file can be read and has the listed number of entries. */
+async function countsAgree(
+	files: readonly string[],
+	checkCount: (path: string, count: number) => boolean,
+): Promise<boolean> {
+	try {
+		for (const file of files) {
+			let count = 0;
+			for await (const _ of streamArchiveFiles([file])) count += 1;
+			if (!checkCount(file, count)) return false;
+		}
+		return true;
+	} catch {
+		// The import reads the same files next and reports the damage.
+		return false;
+	}
 }
 
 /** The rows that are there are still imported; a complete archive adds the rest. */
