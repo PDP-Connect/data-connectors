@@ -189,10 +189,11 @@ test("ordinary metadata memory: legacy IDs are read conservatively, compact fing
   const {openVideoMetadataMemory}=await import("./video-metadata-memory.ts");
   const id="a".repeat(24), oldKey="fictional01|2026-12-20";
   const missing={...invented,video_title:"Video privado",channel_title:null,description:null};
-  assert.equal(openVideoMetadataMemory({record_ids:[id]},"list").hold(id,missing),true);
-  assert.equal(openVideoMetadataMemory({head_anchor_ids:[oldKey]},"desktop_history").hold(id,missing,oldKey),true);
-  assert.equal(openVideoMetadataMemory({head_anchor_ids:[oldKey]},"phone_history").hold(id,missing,"fictional01"),true);
-  assert.equal(openVideoMetadataMemory({head_anchor_ids:[oldKey]},"desktop_history").hold(id,missing,"fictional02|2026-12-20"),false);
+  const marked={...missing,unavailable:true};
+  assert.equal(openVideoMetadataMemory({record_ids:[id]},"list").hold(id,marked),true);
+  assert.equal(openVideoMetadataMemory({head_anchor_ids:[oldKey]},"desktop_history").hold(id,marked,oldKey),true);
+  assert.equal(openVideoMetadataMemory({head_anchor_ids:[oldKey]},"phone_history").hold(id,marked,"fictional01"),true);
+  assert.equal(openVideoMetadataMemory({head_anchor_ids:[oldKey]},"desktop_history").hold(id,marked,"fictional02|2026-12-20"),false);
   const memory=openVideoMetadataMemory(undefined,"desktop_history");
   for(let n=0;n<50_000;n++) memory.delivered(n.toString(16).padStart(24,"0"),invented);
   const cursor=memory.fields();
@@ -203,4 +204,19 @@ test("ordinary metadata memory: legacy IDs are read conservatively, compact fing
   // Explicit unavailable mark beats otherwise rich metadata; no English title heuristic.
   assert.equal(restored.hold("0".repeat(24),{...invented,unavailable:true}),true);
   assert.equal(restored.hold("0".repeat(24),{...invented,video_title:"Private video"}),false);
+});
+
+test("a video that never shows a channel or a length is sent in every sync, so a new watch date arrives", async () => {
+  const {openVideoMetadataMemory}=await import("./video-metadata-memory.ts");
+  const id="a".repeat(24), key="fictional01|2026-12-20";
+  const short={...invented,channel_title:null,channel_url:null,duration_text:null};
+  for(const mode of ["list","desktop_history","phone_history"] as const) {
+    let saved:Record<string,unknown>={record_ids:[id],head_anchor_ids:[key]};
+    for(let n=0;n<3;n++) {
+      const memory=openVideoMetadataMemory(saved,mode);
+      assert.equal(memory.hold(id,short,mode==="phone_history"?"fictional01":key),false,mode);
+      memory.delivered(id,short);
+      saved={...saved,...memory.fields()};
+    }
+  }
 });
