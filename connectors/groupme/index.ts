@@ -3061,6 +3061,9 @@ export async function collectGroupMessages(
 			const olderRereadUnavailable = new Set<string>();
 			for (const [groupId, walk] of newMessages) {
 				const next: string[] = [];
+				// Goes to the end, so that one window that never answers cannot
+				// keep the others from their turn.
+				const failedAgain: string[] = [];
 				const anchor = walk.firstNewMessageId;
 				const waiting = recentLikeRereads[groupId] ?? [];
 				// A failed ordinary read has exhausted its normal retry allowance.
@@ -3090,12 +3093,14 @@ export async function collectGroupMessages(
 									walk.rereadSeen,
 								);
 					if (previous !== anchor) extraRead = true;
-					if (result === "retry") next.push(previous);
+					if (result === "retry")
+						(previous === anchor ? next : failedAgain).push(previous);
 					else if (result === "unavailable")
 						olderRereadUnavailable.add(groupId);
 					else if (typeof result === "number" && previous !== anchor)
 						considered += walk.rereadSeen.size - seenBefore;
 				}
+				next.push(...failedAgain);
 				if (walk.rereadResult === "retry") {
 					if (anchor === undefined) rereadOwed = true;
 					else if (!next.includes(anchor)) {

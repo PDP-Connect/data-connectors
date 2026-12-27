@@ -418,3 +418,57 @@ test("an unavailable owed older reread clears as before but explains the unprove
 test("unavailable older reads in two groups yield one accurate plural notice", async () => {
 	assert.equal(await journey(HOSTS[0]!, 1, 503, false, false, true, true), 0);
 });
+
+for (const failure of ["malformed", 503] as const) test(`an owed place that always fails (${failure}) does not keep the others from their turn`, async () => {
+	const source = Array.from({ length: 301 }, (_, i) => row(i));
+	const kept = {
+		positions: {} as Record<string, unknown>,
+		gaps: new Map<string, DetailGapStartEntry>(),
+	};
+	const likes = new Map<string, unknown>();
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = async (input) => {
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		if (url.pathname === "/v3/groups")
+			return Response.json({
+				response: url.searchParams.get("page") === "1"
+					? [{ id: GROUP, name: "Invented group", description: null, avatar_url: null, created_at: BASE, updated_at: BASE, members_count: 3, messages_count: source.length }]
+					: [],
+			});
+		const after = url.searchParams.get("after_id");
+		const before = url.searchParams.get("before_id");
+		if (before === "fictional-5")
+			return failure === "malformed"
+				? new Response('{"response":', { status: 200 })
+				: new Response("Invented read failure", { status: failure });
+		const at = source.findIndex((r) => r.id === (after ?? before));
+		const messages = after
+			? source.slice(at + 1, at + 101)
+			: source.slice(0, before ? at : source.length).reverse().slice(0, 100);
+		return Response.json({ response: { count: source.length, messages } });
+	};
+	const sync = async () => {
+		const run = await runOnce({
+			host: HOSTS[0]!, manifest: MANIFEST, streams: [STREAM], validateRecord,
+			collect: (ctx) => collect({ ...ctx, credentials: { GROUPME_ACCESS_TOKEN: "synthetic-fixture-only" } }, {}),
+		}, kept);
+		for (const m of run.messages) {
+			if (m.type === "RECORD" && m.stream === STREAM) likes.set(String(m.key), m.data.like_count);
+			if (m.type === "STATE") kept.positions[m.stream] = m.cursor;
+		}
+		return kept.positions[STREAM] as { recent_like_rereads?: Record<string, string[]> };
+	};
+	try {
+		__setZeroDelayHttpGovernorForTests();
+		const state = await sync();
+		assert.equal(likes.get("fictional-40"), 0);
+		source[40]!.favorited_by = ["invented-like"];
+		state.recent_like_rereads = { [GROUP]: ["fictional-5", "fictional-50"] };
+		assert.deepEqual((await sync()).recent_like_rereads?.[GROUP], ["fictional-50", "fictional-5"]);
+		assert.deepEqual((await sync()).recent_like_rereads?.[GROUP], ["fictional-5"]);
+		assert.equal(likes.get("fictional-40"), 1);
+	} finally {
+		globalThis.fetch = originalFetch;
+		__resetHttpGovernorForTests();
+	}
+});
