@@ -78,6 +78,11 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	keepsPlaceOfStoppedRun,
+	NO_RUN_LIMIT,
+} from "../../packages/polyfill-connectors/src/place-of-stopped-run.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { groupmePacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
@@ -85,6 +90,8 @@ import {
 	type ReferenceBlobRef,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	planRead,
 	type ReadSince,
@@ -1525,6 +1532,8 @@ export function decodeGroupMessageCursors(
 export interface HistoryLeft {
 	/** Go on with the messages before this one; absent: from the newest. */
 	before_id?: string;
+	/** A full refresh began this read: also send stored messages that differ. */
+	changed?: true;
 	/**
 	 * Also send the messages that are remembered as sent. An older version
 	 * remembered messages that a later start date had held back, so its list
@@ -1544,11 +1553,12 @@ export function decodeHistoryLeft(
 		return out;
 	}
 	for (const [groupId, value] of Object.entries(raw)) {
-		const left = value as { before_id?: unknown; send_again?: unknown } | null;
+		const left = value as Partial<Record<keyof HistoryLeft, unknown>> | null;
 		out[groupId] = {
 			...(typeof left?.before_id === "string"
 				? { before_id: left.before_id }
 				: {}),
+			...(left?.changed === true ? { changed: true } : {}),
 			...(left?.send_again === true ? { send_again: true } : {}),
 		};
 	}
@@ -1564,7 +1574,10 @@ function allHistoryLeft(
 	return Object.fromEntries(
 		[...groupIds].map((groupId) => [
 			groupId,
-			sendAgain || prior[groupId]?.send_again ? { send_again: true } : {},
+			{
+				...withoutPlace(prior[groupId]),
+				...(sendAgain ? { send_again: true } : {}),
+			},
 		]),
 	);
 }
@@ -1959,8 +1972,8 @@ function backwardPageReachedNaturalEnd(
  * Backward-walks one group's ENTIRE message history via `before_id`, to the
  * natural end — used for a cold start (no persisted cursor) or an explicit
  * `full_refresh` run. It goes on from `walk.left` and notes every finished page
- * there, so what was read stays read when a later page fails or `stopAt` is
- * reached. No page-count ceiling: the only exits are the natural
+ * there, so what was read stays read when a later page fails or `mayGoOn` says
+ * that the time is up. No page-count ceiling: the only exits are the natural
  * short/empty-page boundary or `NonProgressError` on a page that fails the
  * documented-descending check or whose trailing cursor repeats one already
  * used this walk. `applySinceBoundToPage` still layers an independent,
@@ -1974,7 +1987,7 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 	group: GroupMeGroup,
 	walk: GroupHistoryWalk,
 	stored: StoredMessages,
-	stopAt: number,
+	mayGoOn: () => boolean,
 	cursor: ReturnType<typeof openFingerprintCursor>,
 	uploader: BlobUploader | undefined,
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
@@ -1985,7 +1998,7 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 ): Promise<void> {
 	const usedCursors = new Set<string>();
 
-	while (Date.now() < stopAt) {
+	while (mayGoOn()) {
 		const beforeId = walk.left.before_id;
 		await progressWithSignals("Fetching group messages", {
 			stream: "group_messages",
@@ -2630,8 +2643,8 @@ export interface GroupMessagesCollectionOutcome extends CollectionOutcome {
 	nextCursors: GroupMessageCursors;
 	/** Per-group provider-count reconciliation for this run. */
 	shortfalls: GroupMessageShortfall[];
-	/** When this run has to stop reading older messages. */
-	stopHistoryAt: number;
+	/** A page of older messages failed, so not only the time stopped the read. */
+	historyFailed: boolean;
 	/** Groups whose walk could not be anchored because the provider reported no count. */
 	unanchoredGroupIds: string[];
 	/** How many of the listed groups are in `historyLeft`. */
@@ -2825,10 +2838,8 @@ async function collectNewGroupMessages(
 type DetailGap = CollectContext["detailGaps"][number];
 
 /**
- * How long one sync may read older messages, counted from when it starts with
- * them: with many groups the new messages alone may take long, and the older
- * ones must still get on. The runtime ends a run after four hours and then
- * saves nothing, and direct messages still follow this read.
+ * How long one sync may read older messages where the host has not said that it
+ * keeps the place of a stopped run, counted from the first page of them.
  */
 const HISTORY_READ_MS = 60 * 60 * 1000;
 
@@ -2902,6 +2913,7 @@ export async function collectGroupMessages(
 	reportStreamFailure?: CollectContext["reportStreamFailure"],
 	saved: SavedAttachments = openSavedAttachments(),
 	priorHistoryLeft: Record<string, HistoryLeft> = {},
+	budget: Pick<RunBudget, "shouldStop"> = startRunWallClockBudget(),
 ): Promise<GroupMessagesCollectionOutcome> {
 	await progressWithSignals("Fetching GroupMe group messages", {
 		stream: "group_messages",
@@ -2917,12 +2929,22 @@ export async function collectGroupMessages(
 	const historyLeft: Record<string, HistoryLeft> = { ...priorHistoryLeft };
 	let unfinishedGroupCount = 0;
 	// full_refresh is an explicit owner/operator bypass (START.collection_mode
-	// — see CollectContext.collectionMode's doc comment): every group walks
-	// BACKWARD to its natural end this run regardless of any persisted
-	// cursor. The cursor MAP is still rebuilt from what this full walk
-	// observes, so the next ordinary run resumes forward-incrementally again.
-	const bypassCursor = collectionMode === "full_refresh";
-	let stopHistoryAt = Number.POSITIVE_INFINITY;
+	// — see CollectContext.collectionMode's doc comment): every group is read
+	// again from its newest message BACKWARD, regardless of any persisted
+	// cursor. A long one takes several runs: a group whose full read an earlier
+	// run began goes on from its place, whatever the mode of this run. The
+	// cursor MAP is still rebuilt from what the full walk observes, so the next
+	// ordinary run resumes forward-incrementally again.
+	const beginsAgain = (groupId: string) =>
+		collectionMode === "full_refresh" && !priorHistoryLeft[groupId]?.changed;
+	// Older messages are read until the run's time is up. One page is always
+	// read, so that they get on also when the new messages took all the time.
+	let olderPages = 0;
+	const mayGoOn = () => {
+		olderPages += 1;
+		return !budget.shouldStop() || olderPages === 1;
+	};
+	let historyFailed = false;
 	const shortfalls: GroupMessageShortfall[] = [];
 	const unanchoredGroupIds: string[] = [];
 	const outcome = await runCollectionPass(
@@ -2941,10 +2963,15 @@ export async function collectGroupMessages(
 			const newMessages = new Map<string, NewGroupMessages>();
 			for (const group of groups) {
 				const priorCursor = priorCursors[group.id];
-				if (priorCursor === undefined || bypassCursor) {
-					historyLeft[group.id] = bypassCursor
-						? withoutPlace(historyLeft[group.id])
-						: (historyLeft[group.id] ?? {});
+				if (beginsAgain(group.id)) {
+					historyLeft[group.id] = {
+						...withoutPlace(historyLeft[group.id]),
+						changed: true,
+					};
+					continue;
+				}
+				if (priorCursor === undefined) {
+					historyLeft[group.id] ??= {};
 					continue;
 				}
 				const walk = await collectNewGroupMessages(
@@ -2971,9 +2998,6 @@ export async function collectGroupMessages(
 				}
 			}
 
-			if (!bypassCursor) {
-				stopHistoryAt = Date.now() + HISTORY_READ_MS;
-			}
 			let firstError: unknown;
 			for (const group of groups) {
 				const left = historyLeft[group.id];
@@ -2996,8 +3020,8 @@ export async function collectGroupMessages(
 						token,
 						group,
 						walk,
-						storedMessagesIn(left, bypassCursor),
-						stopHistoryAt,
+						storedMessagesIn(left),
+						mayGoOn,
 						cursor,
 						uploader,
 						emitAttachmentRecord,
@@ -3011,6 +3035,7 @@ export async function collectGroupMessages(
 						throw error;
 					}
 					firstError ??= error;
+					historyFailed = true;
 					connectorDiagnostic("groupme", "group_history_stopped", {
 						group_id: group.id,
 						error: error instanceof Error ? error.message : String(error),
@@ -3058,24 +3083,22 @@ export async function collectGroupMessages(
 		// A failed pass proves nothing about completeness — withhold both
 		// findings exactly as the cursor map is withheld.
 		shortfalls: outcome.failed ? [] : shortfalls,
-		stopHistoryAt,
+		historyFailed,
 		unanchoredGroupIds: outcome.failed ? [] : unanchoredGroupIds,
 		unfinishedGroupCount: outcome.failed ? 0 : unfinishedGroupCount,
 	};
 }
 
 function withoutPlace(left: HistoryLeft | undefined): HistoryLeft {
-	return left?.send_again ? { send_again: true } : {};
+	const { before_id: _, ...rest } = left ?? {};
+	return rest;
 }
 
-function storedMessagesIn(
-	left: HistoryLeft,
-	fullRefresh: boolean,
-): StoredMessages {
+function storedMessagesIn(left: HistoryLeft): StoredMessages {
 	if (left.send_again) {
 		return "again";
 	}
-	return fullRefresh ? "changed" : "missing";
+	return left.changed ? "changed" : "missing";
 }
 
 const FILE_GAP_KIND = "groupme.group_message_file";
@@ -3130,7 +3153,7 @@ async function retryFailedFiles(
 	emitAttachmentRecord: AttachmentRecordEmitter,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	saved: SavedAttachments,
-	stopAt: number,
+	budget: Pick<RunBudget, "shouldStop">,
 ): Promise<void> {
 	const byMessage = new Map<
 		string,
@@ -3145,7 +3168,7 @@ async function retryFailedFiles(
 		}
 	}
 	for (const { gaps: noted, place } of byMessage.values()) {
-		if (Date.now() >= stopAt) {
+		if (budget.shouldStop()) {
 			return;
 		}
 		const { created_at: _, group_id, message_id, ...edge } = place;
@@ -3263,9 +3286,23 @@ export async function collect(
 		reportStreamFailure,
 		collectionMode,
 		detailGaps,
+		dropsPlaceBesideNotice,
 	}: CollectContext,
-	testDependencies: { uploader?: BlobUploader } = {},
+	testDependencies: {
+		budget?: Pick<RunBudget, "shouldStop">;
+		uploader?: BlobUploader;
+	} = {},
 ): Promise<void> {
+	const keepsPlace = keepsPlaceOfStoppedRun({ dropsPlaceBesideNotice });
+	let budget: Pick<RunBudget, "shouldStop"> = NO_RUN_LIMIT;
+	if (keepsPlace) {
+		budget = testDependencies.budget ?? startRunWallClockBudget();
+	} else if (collectionMode !== "full_refresh") {
+		budget = new RunBudget({
+			maxWallClockMs: HISTORY_READ_MS,
+			now: () => Date.now(),
+		});
+	}
 	const progressWithSignals = progress as ProgressFn;
 	const token = credentials.GROUPME_ACCESS_TOKEN;
 	if (!token) {
@@ -3374,16 +3411,34 @@ export async function collect(
 			reportStreamFailure,
 			savedAttachments,
 			historyLeft,
+			budget,
 		);
 		missingGroupMessages = await reportGroupMessageShortfalls(
 			progressWithSignals,
 			groupMessagesOutcome,
 		);
 		if (groupMessagesOutcome.unfinishedGroupCount > 0) {
-			await progress(
-				`Older messages of ${countOf(groupMessagesOutcome.unfinishedGroupCount, "group")} are still to be read; the next sync goes on with them`,
-				{ stream: "group_messages" },
-			);
+			const message = `Older messages of ${countOf(groupMessagesOutcome.unfinishedGroupCount, "group")} are still to be read; the next sync goes on with them`;
+			await progress(message, { stream: "group_messages" });
+			// The server starts the next part by itself only after this message. A
+			// failed page is no such stop: it waits for the next sync. A host that
+			// has not said it keeps the place gets the progress line only.
+			if (
+				!groupMessagesOutcome.failed &&
+				!groupMessagesOutcome.historyFailed &&
+				keepsPlace
+			) {
+				await emit(
+					moreToCome({
+						stream: "group_messages",
+						boundary: "older_group_messages",
+						reason: "older_group_messages_deferred",
+						message,
+						positionSaved: true,
+						read: groupMessagesOutcome.considered,
+					}),
+				);
+			}
 		}
 		if (!groupMessagesOutcome.failed && uploader && emitAttachmentRecord) {
 			await retryFailedFiles(
@@ -3395,7 +3450,7 @@ export async function collect(
 				emitAttachmentRecord,
 				emitRecord,
 				savedAttachments,
-				groupMessagesOutcome.stopHistoryAt,
+				budget,
 			);
 		}
 	}
