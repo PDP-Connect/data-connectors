@@ -1765,15 +1765,20 @@ async function replayActivities(s: StreamRun, grant: DayRange): Promise<void> {
 	// the single pass through the deeper years remembers it.
 	pending.tries=tries;
 	if(rows===null&&tries<2) return;
-	if(rows===null&&REPLAY_TURNS[round.turn]==="deep")
-		round.deep_failed=[...(round.deep_failed??[]),piece];
+	const remember=()=>{
+		if(REPLAY_TURNS[round.turn]==="deep") round.deep_failed=[...(round.deep_failed??[]),piece];
+	};
+	if(rows===null) remember();
 	// A row that cannot be read is reported by deliver. It must not hold the
 	// round at this window either.
 	try {
 		for(const row of rows??[])
 			await deliver(ctx,"activities",rowRecord("activities",row,piece),s.range);
 	} catch(error) {
-		if(tries>=2) goOn(round,pending,piece,lower);
+		if(tries>=2) {
+			remember();
+			goOn(round,pending,piece,lower);
+		}
 		throw error;
 	}
 	goOn(round,pending,piece,lower);
