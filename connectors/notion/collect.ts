@@ -877,6 +877,9 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 			covered,
 		}),
 	);
+	// A page that no search listed this time can come back: access given again,
+	// or a search index that lags behind.
+	for (const id of hadText) if (!visited.has(id)) nextHadText.add(id);
 	await emit({
 		type: "STATE",
 		stream: streamName,

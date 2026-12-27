@@ -349,6 +349,7 @@ test("temporary read failure during the empty confirmation keeps the previous re
 
 for (const [name, away] of [
 	["was in the trash", { archived: true, in_trash: true }],
+	["was missing from the search for one sync", "absent"],
 	["could not be read for a while", null],
 ] as const) {
 	test(`a page that ${name} does not lose its text to one empty answer`, async () => {
@@ -359,13 +360,17 @@ for (const [name, away] of [
 		let body: () => string | null = () => "full body";
 		const row = () => ({
 			...page(1, title, "2026-08-12T01:00:00.000Z"),
-			...(trashed ? away : {}),
+			...(trashed && away !== "absent" ? away : {}),
 		});
 		const io: NotionIO = {
 			read: async (path, token, init, ...rest) => {
 				if (path === "/search")
 					return {
-						results: Boolean(init.body?.filter?.in_trash) === trashed ? [row()] : [],
+						results:
+							!(trashed && away === "absent") &&
+							Boolean(init.body?.filter?.in_trash) === trashed
+								? [row()]
+								: [],
 						has_more: false,
 						next_cursor: null,
 					};
