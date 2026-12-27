@@ -3332,11 +3332,14 @@ test("a left-out project folder sends nothing, keeps its places, and goes on fro
 			);
 			assert.equal(sessionRow(without.records, other), undefined);
 			assert.deepEqual(recordIds(without.records, "messages"), []);
-			for (const stream of ["sessions", "messages"])
-				assert.deepEqual(
-					(without.states[stream] as SavedMessages).file_cursors[path],
-					(first.states[stream] as SavedMessages).file_cursors[path],
-				);
+			assert.deepEqual(
+				(without.states.messages as SavedMessages).file_cursors[path],
+				(first.states.messages as SavedMessages).file_cursors[path],
+			);
+			assert.ok(
+				!JSON.stringify(without.states.sessions).includes("left-out"),
+				"no total holds its lines",
+			);
 			state = without.states;
 		}
 		// An option that is set but empty leaves nothing out.
@@ -3372,6 +3375,94 @@ test("a summary that was due while its folder was left out comes when it is take
 	);
 	assert.deepEqual(recordIds(again.records, "messages"), []);
 	assert.deepEqual((await run({ ...source, state: again.states })).records, []);
+});
+
+test("a session's summary holds only lines of the folders that are read", async () => {
+	const other = "55555555-5555-4555-8555-555555555555";
+	const line = (id: string, minute: number) =>
+		`${transcriptLine(id, `2026-07-21T00:0${minute}:00Z`, { sessionId: other })}\n`;
+	const env = { CLAUDE_CODE_PROJECT_EXCLUDE: "left-out" };
+	const make = async () => {
+		const source = await makeAttachmentSource();
+		const left = join(source.projects, "-tmp-left-out", `${other}.jsonl`);
+		const read = join(source.projects, "-tmp-read", `${other}.jsonl`);
+		await mkdir(dirname(left), { recursive: true });
+		await mkdir(dirname(read), { recursive: true });
+		await writeFile(left, `${line("top-1", 1)}not json\n${line("top-2", 2)}`);
+		return { left, read, source };
+	};
+	const assertSummary = (
+		result: Awaited<ReturnType<typeof run>>,
+		count: number,
+		folder = "-tmp-read",
+	) => {
+		const row = sessionRow(result.records, other);
+		assert.equal(row?.message_count, count);
+		assert.equal(row?.project_path, folder);
+	};
+
+	// The file moves out of the left-out folder.
+	const moved = await make();
+	const before = await run(moved.source);
+	await rename(moved.left, moved.read);
+	await appendFile(moved.read, line("top-3", 3));
+	const after = await run({ ...moved.source, env, state: before.states });
+	assertSummary(after, 3);
+	await appendFile(moved.read, line("top-4", 4));
+	assertSummary(await run({ ...moved.source, state: after.states }), 4);
+
+	// The session has a file in each kind of folder.
+	const mixed = await make();
+	await writeFile(mixed.read, line("top-3", 3));
+	const both = await run(mixed.source);
+	const one = await run({ ...mixed.source, env, state: both.states });
+	assertSummary(one, 1);
+	await writeFile(mixed.read, line("top-4", 4) + line("top-3", 5));
+	const rewritten = await run({ ...mixed.source, env, state: one.states });
+	assertSummary(rewritten, 2);
+	const again = await run({ ...mixed.source, state: rewritten.states });
+	const full = await run(mixed.source);
+	assert.deepEqual(
+		sessionRow(again.records, other),
+		sessionRow(full.records, other),
+	);
+	assert.deepEqual(recordIds(again.records, "messages"), []);
+});
+
+test("a summary that the run limit leaves for later does not name the left-out folder", async () => {
+	const other = "55555555-5555-4555-8555-555555555555";
+	const source = await makeAttachmentSource();
+	for (const [folder, id] of [
+		["-tmp-left-out", "top-1"],
+		["-tmp-read", "top-2"],
+	] as const) {
+		await mkdir(join(source.projects, folder), { recursive: true });
+		await writeFile(
+			join(source.projects, folder, `${other}.jsonl`),
+			`${transcriptLine(id, "2026-07-21T00:01:00Z", { sessionId: other })}\n`,
+		);
+	}
+	const first = await run(source);
+	let state = structuredClone(first.states) as Record<string, SavedMessages>;
+	assert.ok(state.sessions);
+	state.sessions.local_jsonl_cursor_version = 4;
+	const env = {
+		CLAUDE_CODE_PROJECT_EXCLUDE: "left-out",
+		PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES: "1",
+	};
+	const sent: unknown[] = [];
+	for (let sync = 0; sync < 4; sync += 1) {
+		const part = await run({ ...source, env, state });
+		assert.ok(
+			!JSON.stringify(part.messages.filter((m) => m.type !== "STATE")).includes(
+				"left-out",
+			),
+		);
+		const row = sessionRow(part.records, other);
+		if (row) sent.push(row.message_count);
+		state = part.states as Record<string, SavedMessages>;
+	}
+	assert.deepEqual(sent, [1]);
 });
 
 test("an attachments-only sync saves its place under its own name, and a later sync of both goes on from it", async () => {

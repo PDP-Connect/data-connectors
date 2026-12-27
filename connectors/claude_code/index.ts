@@ -3176,32 +3176,29 @@ export async function scanChildSource(input: {
 	};
 }
 
-/** Gives the changed summaries that were not sent, being of left-out folders. */
 async function emitChangedSessions(input: {
 	coverage: LocalCollectionCoverage;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
-	isLeftOut: (sessionId: string) => boolean;
 	next: Map<string, SessionAccumulator>;
 	prior: Record<string, SessionAccumulator>;
 	requested: Map<string, StreamScope>;
-}): Promise<string[]> {
-	const unsent: string[] = [];
+	/** Totals that still hold lines of a left-out folder. */
+	withheldIds: ReadonlySet<string>;
+}): Promise<void> {
 	if (!input.requested.has("sessions")) {
-		return unsent;
+		return;
 	}
 	for (const [id, aggregate] of input.next) {
-		const changed =
+		if (input.withheldIds.has(id)) continue;
+		if (
 			!input.prior[id] ||
-			canonicalJson(input.prior[id]) !== canonicalJson(aggregate);
-		if (input.isLeftOut(id)) {
-			if (changed) unsent.push(id);
-		} else if (changed) {
+			canonicalJson(input.prior[id]) !== canonicalJson(aggregate)
+		) {
 			await input.emitRecord("sessions", { ...aggregate });
 		} else {
 			input.coverage.unchanged("sessions", { ...aggregate });
 		}
 	}
-	return unsent;
 }
 
 async function isReadableDirectory(path: string): Promise<boolean> {
@@ -3707,28 +3704,32 @@ if (isMainModule(import.meta.url)) {
 			};
 			/**
 			 * In a project folder that the person's options leave out. It is not read
-			 * and nothing of it is sent, but its places stay: taken in again, it goes
-			 * on where it was.
+			 * and nothing of it is sent. The places of its messages, attachments and
+			 * notes stay, so that taken in again it goes on where it was. Its places
+			 * for the summaries go, as those of a deleted file do: a total holds only
+			 * lines of folders that are read, and is made again when that changes.
 			 */
 			const isLeftOutPath = (path: string): boolean => {
-				// The setting can end with a slash.
-				const root = join(projectsDir, sep);
-				if (!path.startsWith(root)) return false;
-				const [name = ""] = path.slice(root.length).split(sep);
+				// The setting can be relative or end with a slash.
+				const root = resolve(projectsDir) + sep;
+				const full = resolve(path);
+				if (!full.startsWith(root)) return false;
+				const [name = ""] = full.slice(root.length).split(sep);
 				return !isChosenProjectDir(name);
 			};
-			const isUnavailablePath = (path: string): boolean =>
-				isLeftOutPath(path) ||
+			const isUnreadablePath = (path: string): boolean =>
 				[...failedDirectories, ...skippedSymlinks].some(
 					(directory) => path === directory || path.startsWith(directory + sep),
 				);
-			const retainUnavailable = <T>(
+			const isUnavailablePath = (path: string): boolean =>
+				isLeftOutPath(path) || isUnreadablePath(path);
+			const retain = <T>(
 				prior: Record<string, T>,
 				next: Record<string, T>,
+				isKept: (path: string) => boolean,
 			): void => {
 				for (const [path, value] of Object.entries(prior))
-					if (isUnavailablePath(path) && next[path] === undefined)
-						next[path] = value;
+					if (isKept(path) && next[path] === undefined) next[path] = value;
 			};
 
 			// The artifact stores live with the collector runner that spawned this
@@ -3996,12 +3997,18 @@ if (isMainModule(import.meta.url)) {
 								delete gaps[path];
 						}
 					}
+					for (const path of Object.keys(sessionSourceGaps))
+						if (isLeftOutPath(path)) delete sessionSourceGaps[path];
 					const sourcePaths = new Set(enumeratedPaths);
 					const unavailableSessionCursors: Record<
 						string,
 						ClaudeSessionFileCursorV1
 					> = {};
-					retainUnavailable(priorSessionCursors, unavailableSessionCursors);
+					retain(
+						priorSessionCursors,
+						unavailableSessionCursors,
+						isUnreadablePath,
+					);
 					// Absence cannot prove a saved parse gap repaired. Keep the original
 					// boundary and evidence until this file can actually be read again,
 					// here or where it was moved to.
@@ -4009,7 +4016,8 @@ if (isMainModule(import.meta.url)) {
 						if (enumeratedPaths.has(path) || !cursor.jsonl_gaps?.length)
 							continue;
 						// In a folder that cannot be read now, so it need not be gone.
-						if (unavailableSessionCursors[path]) continue;
+						if (unavailableSessionCursors[path] || isLeftOutPath(path))
+							continue;
 						// Without its gaps, the old position is that of any deleted file,
 						// also in later runs, where the new path has a position too. What
 						// the file still owes is in the position of the messages.
@@ -4025,14 +4033,14 @@ if (isMainModule(import.meta.url)) {
 					// prune paths only when their directories were successfully enumerated.
 					const newMessageFileMtimes: Record<string, number> = {};
 					const newSessionFileMtimes: Record<string, number> = {};
-					retainUnavailable(messageFileMtimes, newMessageFileMtimes);
-					retainUnavailable(sessionFileMtimes, newSessionFileMtimes);
-					retainUnavailable(memoryNoteMtimes, newMemoryNoteMtimes);
+					retain(messageFileMtimes, newMessageFileMtimes, isUnavailablePath);
+					retain(sessionFileMtimes, newSessionFileMtimes, isUnreadablePath);
+					retain(memoryNoteMtimes, newMemoryNoteMtimes, isUnavailablePath);
 					let nextSessionCursors: Record<string, ClaudeSessionFileCursorV1> = {
 						...unavailableSessionCursors,
 					};
 					const nextChildCursors: Record<string, ClaudeChildFileCursorV1> = {};
-					retainUnavailable(priorChildCursors, nextChildCursors);
+					retain(priorChildCursors, nextChildCursors, isUnavailablePath);
 					for (const [path, cursor] of Object.entries(priorChildCursors)) {
 						if (!enumeratedPaths.has(path) && cursor.jsonl_gaps?.length)
 							nextChildCursors[path] = cursor;
@@ -4048,7 +4056,6 @@ if (isMainModule(import.meta.url)) {
 								source_gaps: Record<string, ClaudeSourceGap>;
 								session_rebuild_required: boolean;
 								stale_session_ids: string[];
-								unsent_session_ids?: string[];
 						  }
 						| undefined;
 
@@ -4154,31 +4161,23 @@ if (isMainModule(import.meta.url)) {
 										),
 									)
 								: priorSessionAggregates;
-						const idsOfReadFolders = new Set<string>();
-						const idsOfLeftOutFolders = new Set<string>();
-						for (const [path, cursor] of Object.entries(nextSessionCursors))
-							for (const id of sessionIdsOf(cursor))
-								(isLeftOutPath(path)
-									? idsOfLeftOutFolders
-									: idsOfReadFolders
-								).add(id);
-						const unsentBefore = new Set(sessionsRaw?.unsent_session_ids);
-						const unsent = await emitChangedSessions({
+						// The run limit can leave a total to be made again by the next run.
+						const withheldIds = new Set(
+							Object.entries(nextSessionCursors).flatMap(([path, cursor]) =>
+								isLeftOutPath(path) ? sessionIdsOf(cursor) : [],
+							),
+						);
+						await emitChangedSessions({
 							coverage,
 							emitRecord,
-							isLeftOut: (id) =>
-								idsOfLeftOutFolders.has(id) && !idsOfReadFolders.has(id),
 							next: sessionAccumulators,
 							prior:
 								sessionsRaw?.local_jsonl_cursor_version ===
 								SESSIONS_CURSOR_VERSION
-									? Object.fromEntries(
-											Object.entries(sentSessionAggregates).filter(
-												([id]) => !unsentBefore.has(id),
-											),
-										)
+									? sentSessionAggregates
 									: {},
 							requested,
+							withheldIds,
 						});
 						const sessionAggregates = Object.fromEntries(sessionAccumulators);
 						const sessionsSince = readSince("sessions");
@@ -4192,7 +4191,6 @@ if (isMainModule(import.meta.url)) {
 							source_gaps: sessionSourceGaps,
 							session_rebuild_required: staleSessionIds.size > 0,
 							stale_session_ids: [...staleSessionIds],
-							...(unsent.length > 0 ? { unsent_session_ids: unsent } : {}),
 						};
 					}
 
@@ -4230,9 +4228,9 @@ if (isMainModule(import.meta.url)) {
 							onSymlink: reportSymlink,
 							scope: enumerationScope,
 						});
-						retainUnavailable(messageFileMtimes, newMessageFileMtimes);
-						retainUnavailable(sessionFileMtimes, newSessionFileMtimes);
-						retainUnavailable(memoryNoteMtimes, newMemoryNoteMtimes);
+						retain(messageFileMtimes, newMessageFileMtimes, isUnavailablePath);
+						retain(sessionFileMtimes, newSessionFileMtimes, isUnreadablePath);
+						retain(memoryNoteMtimes, newMemoryNoteMtimes, isUnavailablePath);
 					};
 					if (requested.has("sessions")) {
 						await scanLegacyNonJsonl();
