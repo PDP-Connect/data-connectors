@@ -18,14 +18,16 @@ import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import type { EmittedMessage } from "@pdpp/connector-protocol/connector-runtime-protocol";
 import type { Page } from "playwright";
-import type {
-	BrowserCollectContext,
-	StreamFailureOptions,
+import {
+	type BrowserCollectContext,
+	itemNotRead,
+	type StreamFailureOptions,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	makeRecordingEmit,
 	skipPoliteDelays,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { HOSTS } from "../_conformance/host-model/hosts.ts";
 import { hebConnector } from "./index.ts";
 import { readOrderListPosition } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -121,6 +123,7 @@ async function run(
 	}) as unknown as typeof setTimeout;
 	try {
 		await hebConnector.collect({
+			collectionMode: "incremental",
 			context: {},
 			detailGaps: [],
 			emit: async (message: EmittedMessage) => {
@@ -662,3 +665,46 @@ test("an account without orders completes its items too", async () => {
 		["order_items", 0, 0],
 	]);
 });
+
+test("a damaged order that leaves the list no longer holds back the other orders", async () => {
+	const reported: string[] = [];
+	const report: BrowserCollectContext["itemNotRead"] = async (item) => { reported.push(item.reason); };
+	const first = await run([listPage(1, 1, order(A), order(B, "Date unavailable"))], { itemNotRead: report });
+	assert.deepEqual(first.coverage, [["orders", 2, 1]]);
+	const site = [listPage(1, 1, order(A))];
+	const second = await run(site, { state: { orders: first.cursor }, itemNotRead: report });
+	assert.deepEqual(reported, ["temporary_unavailable", "source_unrepresentable"]);
+	const third = await run(site, { state: { orders: second.cursor }, itemNotRead: report });
+	assert.deepEqual(third.coverage, [["orders", 1, 1]]);
+	assert.deepEqual(third.cursor?.read_to_end, { orders: null });
+	assert.equal(reported.length, 2, "it is reported once");
+});
+
+for (const host of HOSTS) {
+	test(`one damaged order does not make each sync read the whole list, ${host.name}`, async () => {
+		const pages = [
+			listPage(1, 4, order(A, "Dec 20, 2026")),
+			listPage(2, 4, order(C, "May 9, 2024")),
+			listPage(3, 4, order(B, "Date unavailable")),
+			listPage(4, 4, order("HEB1000000004", "May 1, 2024")),
+		];
+		const collectionMode = host.tellsMode ? "incremental" as const : undefined;
+		let position: Record<string, unknown> | undefined;
+		for (const read of [[1, 2, 3, 4], [1, 2, 3], [1, 2, 3]]) {
+			const messages: EmittedMessage[] = [];
+			const outcome = await run(pages, {
+				collectionMode,
+				state: position ? { orders: position } : {},
+				itemNotRead: async (item) => {
+					messages.push(itemNotRead(item, host.storedGapReasons, { collectionMode }));
+				},
+			} as Partial<BrowserCollectContext>);
+			assert.deepEqual(outcome.pagesRead, read);
+			const skips = [...messages, ...outcome.skips].filter((m) => m.type === "SKIP_RESULT");
+			if (host.name === "phone")
+				assert.ok(skips.length > 0 && skips.every((m) => m.type === "SKIP_RESULT" && m.reason.endsWith("_deferred")));
+			else assert.deepEqual(skips, []);
+			position = outcome.cursor;
+		}
+	});
+}

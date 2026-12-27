@@ -5,8 +5,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeCollectorCheckpointHarness } from "../../packages/polyfill-connectors/src/test-fixtures/collector-checkpoint.ts";
 
-test("Google Calendar saves readable calendars' positions with a retryable events skip", async (t) => {
-	const prior = { sync_token: "fixture-old", fingerprints: {} };
+test("Google Calendar saves the readable calendars' positions when Google refuses one", async (t) => {
+	const prior = {
+		sync_token: "fixture-old",
+		fingerprints: {},
+		unconfirmed: [],
+	};
 	const collector = makeCollectorCheckpointHarness(t, {
 		events: { refused: prior },
 	});
@@ -17,7 +21,7 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 		"google_calendar",
 		["calendars", "events"],
 		`
-		import { collectGoogleCalendar } from ${JSON.stringify(connector.href)};
+		import { collectGoogleCalendar, isCalendarTombstone } from ${JSON.stringify(connector.href)};
 		import { CalendarApiError } from ${JSON.stringify(api.href)};
 		import { validateRecord } from ${JSON.stringify(schemas.href)};
 		const client = {
@@ -32,7 +36,7 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 				return {
 					events: [{
 						id, attendees: [], description: null, end: null, htmlLink: null,
-						location: null, organizer: null, recurrence: null, recurringEventId: null,
+						location: null, organizer: null, originalStartTime: null, recurrence: null, recurringEventId: null,
 						start: { date: "2026-08-01", dateTime: null, timeZone: null },
 						status: "confirmed", summary: "Event", updated: "2026-08-01T00:00:00Z",
 					}],
@@ -41,7 +45,7 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 			},
 		};
 		runConnector({
-			name: "google_calendar", validateRecord,
+			name: "google_calendar", validateRecord, isTombstone: isCalendarTombstone,
 			collect: (ctx) => collectGoogleCalendar(ctx, {
 				clientFactory: () => client,
 				getAccessToken: async () => ({ accessToken: "fixture-token", expiresAt: Date.now() + 3600000 }),
@@ -50,23 +54,15 @@ test("Google Calendar saves readable calendars' positions with a retryable event
 	`,
 	);
 
+	// A skip would make DataConnect save no position for any calendar.
+	assert.ok(!messages.some((m) => m.type === "SKIP_RESULT"));
 	assert.deepEqual(
 		messages.flatMap((m) =>
-			m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
+			m.type === "RECORD" && m.stream === "events" && m.op !== "delete"
+				? [m.data.id]
+				: [],
 		),
-		[
-			[
-				"events",
-				"calendar_events_access_denied",
-				{ action: "retry_by_runtime", retryable: true },
-			],
-		],
-	);
-	assert.deepEqual(
-		messages.flatMap((m) =>
-			m.type === "RECORD" && m.stream === "events" ? [m.data.id] : [],
-		),
-		["first", "last"],
+		["first/first", "last/last"],
 	);
 	assert.equal(result.done?.status, "succeeded");
 	const events = result.flushedState?.events as

@@ -9,8 +9,8 @@
 	},
 	"connector_key": "perplexity",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-	"version": "0.1.27",
-	"display_name": "Perplexity (Browser Sign-In)",
+	"version": "0.1.30",
+	"display_name": "Perplexity",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#1FB8CD"
@@ -19,17 +19,11 @@
 		"bindings": {
 			"network": {
 				"required": true,
-				"features": ["same_origin_page_fetch"],
-				"constraints": {
-					"hosts": ["https://www.perplexity.ai"]
-				}
+				"features": ["same_origin_page_fetch"]
 			},
 			"browser": {
 				"required": true,
-				"features": ["page_navigation", "page_script_evaluation"],
-				"constraints": {
-					"navigate": ["https://www.perplexity.ai"]
-				}
+				"features": ["page_navigation", "page_script_evaluation"]
 			}
 		}
 	},
@@ -85,12 +79,12 @@
 						"description": "The display model that answered, as the library shows it."
 					},
 					"create_time": {
-						"x_pdpp_role": "event-time",
 						"type": ["string", "null"],
 						"format": "date-time",
 						"description": "When the thread was created, taken from its first entry's creation time while the thread's entries are being read. Null on a conversations-only run or when the thread has no readable entry, because the list endpoint carries no creation time."
 					},
 					"update_time": {
+						"x_pdpp_role": "event-time",
 						"type": ["string", "null"],
 						"format": "date-time",
 						"description": "The thread's last activity (its last query time)."
@@ -242,6 +236,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"perplexity_answers_deferred": "Some Perplexity answers can't be read by this version of the connector. Everything else was saved.",
 		"thread_detail_failed": "One Perplexity thread could not be opened. The next sync tries it again.",
 		"collection_deferred": "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
 		"covered_in_full": "All Perplexity threads in the selected time range have already been collected.",

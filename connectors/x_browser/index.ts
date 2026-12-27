@@ -1135,10 +1135,16 @@ interface Drained {
  * post count is applied to the run's budget as it is drained, wanted or not,
  * so a run stops as soon as the posts X sent reach the cap. Wanted responses
  * accumulate in `run.pending` until the current view reads them.
+ *
+ * When X refuses a request, the answers that were already buffered behind the
+ * refusal are still looked through, only for the owner's profile. Answers that
+ * arrive later are left alone.
  */
 async function drain(run: Run): Promise<Drained> {
 	let atBottom = false;
-	while (run.stop === null) {
+	let refused = false;
+	let behindRefusal = 0;
+	while (run.stop === null || behindRefusal > 0) {
 		const reading = await readPage(run.ctx.page);
 		if (reading === null) {
 			run.pageReadFailures += 1;
@@ -1155,7 +1161,12 @@ async function drain(run: Run): Promise<Drained> {
 		atBottom = reading.atBottom;
 		for (const entry of reading.entries) {
 			if (run.stop !== null) {
-				break;
+				// The posts count, but none is saved and no place moves.
+				run.postsSeen += entry.postCount;
+				if (refused && isTrustedPage(run, reading) && isProfileAnswer(entry)) {
+					takeProfile(run, entry);
+				}
+				continue;
 			}
 			if (
 				entry.replay === true &&
@@ -1174,6 +1185,7 @@ async function drain(run: Run): Promise<Drained> {
 			}
 			const answered = checkStatus(run, entry) && checkRefusal(run, entry);
 			if (!answered) {
+				refused = run.stop !== null;
 				continue;
 			}
 			// Every post X sent spends the owner's allowance, whichever view
@@ -1185,7 +1197,14 @@ async function drain(run: Run): Promise<Drained> {
 		}
 		checkSession(run, reading);
 		if (run.stop !== null) {
-			break;
+			if (!refused || run.profile !== null || !isTrustedPage(run, reading)) {
+				break;
+			}
+			behindRefusal =
+				behindRefusal === 0
+					? reading.remaining
+					: Math.min(behindRefusal - reading.entries.length, reading.remaining);
+			continue;
 		}
 		if (postBudgetReached(run)) {
 			const capped = run.postsSeen >= run.maxPosts + MAX_KNOWN_REREADS_PER_RUN;
@@ -1255,6 +1274,30 @@ async function runAction(run: Run, script: string): Promise<string> {
 	const parsed = navigationSchema.safeParse(result);
 	await settleAction(run, actionEffect(result));
 	return parsed.success ? parsed.data.via : "none";
+}
+
+/** Whether this read came from the owner's signed-in page with its buffer whole. */
+function isTrustedPage(run: Run, reading: PageReading): boolean {
+	return (
+		run.stop?.reason !== "sign_in_required" &&
+		reading.origin === ORIGIN &&
+		!SIGN_IN_PATH_RE.test(reading.path) &&
+		reading.userId === run.ownerId &&
+		reading.hasCsrfCookie &&
+		reading.observerAlive &&
+		reading.dropped === 0
+	);
+}
+
+/** Whether X answered this profile request with data. */
+function isProfileAnswer(entry: Observed): boolean {
+	return (
+		entry.operation === PROFILE_OPERATION &&
+		entry.wanted &&
+		entry.status === 200 &&
+		!entry.refused &&
+		entry.replay !== true
+	);
 }
 
 /** Keep the owner's own `UserByScreenName` response; ignore anyone else's. */

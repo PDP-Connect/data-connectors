@@ -835,6 +835,15 @@ export async function collectStravaBrowser(
 		)
 			retryCounts.set(entry[0], entry[1]);
 	}
+	// A full refresh owes the details that earlier runs gave up on once more, all
+	// of them. Each gets one try: what fails again is given up again, and what
+	// this run has no room for waits in the queue for the next one.
+	const givenUpBefore = new Set(fullRefresh ? unavailable : []);
+	for (const id of givenUpBefore) {
+		debt.add(id);
+		unavailable.delete(id);
+		retryCounts.set(id, MAX_DETAIL_ATTEMPTS - 1);
+	}
 	const backlog = [...debt].filter((id) => !unavailable.has(id));
 	const orderedBacklog = [...backlog].sort(
 		(a, b) => (retryCounts.get(a) ?? 0) - (retryCounts.get(b) ?? 0),
@@ -1129,7 +1138,7 @@ export async function collectStravaBrowser(
 			retryCounts.delete(id);
 			unavailable.add(id);
 			unavailableRetriedAt.set(id, startedAt);
-			newlyUnavailable += 1;
+			if (!givenUpBefore.has(id)) newlyUnavailable += 1;
 		}
 	};
 	const saveDetails = async (ids: string[]): Promise<void> => {
@@ -1383,11 +1392,25 @@ export async function collectStravaBrowser(
 					},
 		);
 	} else if (maxDetails > 0 && unavailableInRange.length > 0) {
+		// A selected row with a recorded retry time is still owed. Keep the
+		// position only when the list gives evidence for every such row.
+		const retryOwed =
+			positionKnown &&
+			unavailableInRange.every(
+				(id) => modelsById.has(id) && unavailableRetriedAt.has(id),
+			);
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: ACTIVITIES_STREAM,
-			reason: "records_unreadable",
-			message: "Some Strava activity details could not be collected.",
+			reason: retryOwed
+				? "strava_browser_details_deferred"
+				: "records_unreadable",
+			message: retryOwed
+				? "Some Strava activity details could not be collected. A later run can retry them after the waiting period if it has room."
+				: "Some Strava activity details could not be collected.",
+			...(retryOwed
+				? { recovery_hint: { action: "retry_by_runtime", retryable: true } }
+				: {}),
 			diagnostics: {
 				details_pending: 0,
 				details_unavailable: unavailableInRange.length,

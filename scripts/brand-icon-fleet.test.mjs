@@ -75,9 +75,15 @@ function assertSafeRecognisableSvg(source, filename) {
 //                 https://www.paypalobjects.com/venmocmsnodeweb/brand-assets/favicons/favicon_144x144.png;
 //                 traced from the PNG's antialiased outline, simplified to 30
 //                 points
+// Marks taken from Simple Icons 16.41.0 (CC0): meta (instagram), icloud_notes
+// (icloud), imessage (the bubble of imessage, without its square). anthropic
+// copies claude_code's Claude spark.
 // A connector with no legitimately available mark is listed here and declares
 // no `brand`, so consumers fall back to the monogram instead of an invented logo.
-const CONNECTORS_WITHOUT_A_BRAND_MARK = new Set([]);
+// Apple's guidelines forbid its company logo on third-party web sites, and Simple
+// Icons has no mark for Apple Contacts, Health or Photos or for a generic
+// calendar file reader, so these four take the monogram, not the Apple logo.
+const CONNECTORS_WITHOUT_A_BRAND_MARK = new Set(["apple_contacts.json", "apple_health.json", "apple_photos.json", "ical.json"]);
 
 function assertRealBrandMarkShape(source, filename) {
   const root = source.match(/^\s*<svg\b([^>]*)>/);

@@ -60,7 +60,6 @@
 		"github": {
 			"pinned_repositories github_pinned_item_missing_identity": "events-contributions.test.ts",
 			"pinned_repositories github_pinned_languages_incomplete": "list-resume.test.ts",
-			"pull_requests pr_detail_fetch_failed": "several-syncs.test.ts",
 			"user github_achievements_not_read": "whole-history.test.ts"
 		},
 		"google_maps": {

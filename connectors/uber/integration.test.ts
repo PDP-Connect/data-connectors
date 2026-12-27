@@ -1355,7 +1355,9 @@ test("an Uber sync reads the head first, and a rejected saved token continues fr
 			return {
 				status: 200,
 				body: activitiesBody(
-					[{ uuid: rejectSaved ? "newest" : "newer" }],
+					rejectSaved
+						? [{ uuid: "newest" }, { uuid: "newer" }]
+						: [{ uuid: "newer" }],
 					rejectSaved ? "token-fresh" : "token-a",
 				),
 			};
@@ -1795,6 +1797,7 @@ test("an unreadable receipt does not stop the walk from reaching older trips", a
 		next_page_token: "page-2",
 		streams: "receipts",
 		fresh_ids: [],
+		known_ids: ["newer"],
 	});
 });
 
@@ -2025,6 +2028,7 @@ test("a refusal while unread trips are tried again keeps the position", async ()
 		next_page_token: "page-3",
 		streams: "trips",
 		fresh_ids: [],
+		known_ids: ["broken"],
 	});
 	account.refuse.set("GetTrip:broken", { status: 429, body: "" });
 	await host.sync({ details: 100_000 });

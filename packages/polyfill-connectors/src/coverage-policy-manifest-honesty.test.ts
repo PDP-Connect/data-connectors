@@ -343,12 +343,12 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["spotify.recently_played", "cb5cb7f10b08629a"],
 	["uber.trips", "e5a6e4ab2ce5e2f6"],
 	["usaa.accounts", "e84b330b3528e79a"],
-	["usaa.account_stats", "0d666fc52e4d1396"], // re-frozen: currency declarations and event-time role edit only
+	["usaa.account_stats", "caf8df841e0c36fd"], // re-frozen: amount role declaration only
 	["usaa.transactions", "10acd92563f820bd"],
 	["usaa.statements", "88963a59e76fe12e"],
 	["usaa.inbox_messages", "87b8505cb1e29936"],
 	["usaa.credit_card_billing", "cbbb29355db0e09c"],
-	["usaa.credit_card_billing_stats", "995822529931b96b"], // re-frozen: currency declarations and event-time role edit only
+	["usaa.credit_card_billing_stats", "eb0ba50b4dd23923"], // re-frozen: amount role declaration only
 	["whatsapp.chats", "f3d331ce4bad905c"], // re-frozen: event-time role edit only
 	["wholefoods.orders", "b53a3045fa8d5242"],
 	["wholefoods.order_items", "64da9ffc7bab5eaf"],
@@ -439,3 +439,42 @@ test("connector manifest streams: required must be declared explicitly (ratchet 
 			)}`,
 	);
 });
+
+const neverFullInventory = [
+	[
+		"groupme",
+		"group_messages",
+		"A normal sync reads new messages and may leave older group history for a later pass.",
+	],
+	[
+		"groupme",
+		"direct_chat_messages",
+		"A date-bounded message walk can also end short of the provider's reported count.",
+	],
+	[
+		"google_maps",
+		"timeline_segments",
+		"An imported export proves only its own contents and may be shorter than earlier exports.",
+	],
+	[
+		"chase",
+		"current_activity",
+		"The dashboard overview contains recent activity, not every transaction that exists.",
+	],
+	[
+		"slack",
+		"channel_stats",
+		"Daily per-channel observations are append-keyed samples, not historic inventory.",
+	],
+] as const;
+
+for (const [connector, streamName, reason] of neverFullInventory) {
+	test(`${connector}.${streamName} does not declare full inventory`, () => {
+		const manifest = JSON.parse(
+			readFileSync(MANIFEST_PATH(connector), "utf8"),
+		) as ConnectorManifest;
+		const stream = manifest.streams?.find((entry) => entry.name === streamName);
+		assert.ok(stream, `${connector}.${streamName} must exist`);
+		assert.notEqual(stream.coverage_strategy, "full_inventory", reason);
+	});
+}

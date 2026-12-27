@@ -55,6 +55,8 @@ import {
 	parseOrderDate,
 	parseOrderDetailDom,
 	parseOrdersListDom,
+	parseOrdersListEnd,
+	type OrdersListEnd,
 } from "./parsers.ts";
 import { listPageOrderShape, validateRecord } from "./schemas.ts";
 import {
@@ -117,6 +119,12 @@ export interface OrdersStateShape {
 	/** Where the walk continues a year it has never read to the end, keyed
 	 *  by year (see `walkOrderYears`). Absent for a year read to the end. */
 	resume?: Record<string, SavedYearResume>;
+	/** The Your Orders card of each order whose detail page is still unread,
+	 *  keyed by order id. A recovery-only run reads detail pages without
+	 *  listing orders; with the saved card it can emit the complete order and
+	 *  record it in `hydratedOrders`, so the next walk does not put the order
+	 *  back on the waiting list. An entry leaves when its detail is read. */
+	waitingOrders?: Record<string, ListPageOrder>;
 	years?: YearsCursor;
 }
 
@@ -203,6 +211,24 @@ export function reopenYearsForItemPriceReplay(
 		}
 	}
 	return { reopened, years: next };
+}
+
+/** The prior cursor's `waitingOrders`; an entry that is not a list card is dropped. */
+export function readPriorWaitingOrders(
+	state: Record<string, unknown>,
+): Map<string, ListPageOrder> {
+	const raw = ((state.orders ?? {}) as Record<string, unknown>).waitingOrders;
+	const out = new Map<string, ListPageOrder>();
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		return out;
+	}
+	for (const [id, value] of Object.entries(raw)) {
+		const parsed = listPageOrderShape.safeParse(value);
+		if (parsed.success && parsed.data.orderId === id) {
+			out.set(id, parsed.data as ListPageOrder);
+		}
+	}
+	return out;
 }
 
 /** A year the walk stopped in before reading it to the end. */
@@ -308,6 +334,9 @@ interface EmptyListPageClassification {
  */
 export interface PriorOrdersEvidence {
 	hasPriorOrders: boolean;
+	/** The page before this one was the year's last, by Amazon's own count of
+	 *  orders or its switched-off "Next" (see `runYear`). */
+	listEndSeen?: boolean;
 }
 
 /** Owner-facing message for the one classification whose whole point is to be
@@ -345,6 +374,7 @@ const RETRY_COUNT = 2;
 // and zip code. Every other order comes from the list pages, which is what
 // makes a full read fast (live 2026-11-19: a buyer demo needs the order list
 // and a current zip in about a minute, not item-level detail per order).
+// Recovery-only runs read the rest (AMAZON_RECOVERY_DETAIL_PAGES_PER_RUN).
 const AMAZON_DETAIL_PAGES_PER_RUN = 1;
 /**
  * Detail pages a run may open on top of that for orders an earlier run read
@@ -353,6 +383,21 @@ const AMAZON_DETAIL_PAGES_PER_RUN = 1;
  * its status would wait behind every new order. A first run has none.
  */
 const AMAZON_CHANGED_ORDER_DETAIL_PAGES_PER_RUN = 5;
+/**
+ * Detail pages a recovery-only run opens. Such a run reads no order list, so
+ * it exists only to work through the orders still waiting for their items; one
+ * page per run left hundreds of orders waiting for months. Amazon stopped live
+ * runs after about 32 unpaced detail pages in 2 minutes. 20 paced pages take
+ * about 90 s, inside the time where detail pages stop
+ * (AMAZON_WALK_BUDGET_MS less DETAIL_STOP_BEFORE_DEADLINE_MS). It counts
+ * pages, not seconds, so a replay reads the same orders.
+ */
+export const AMAZON_RECOVERY_DETAIL_PAGES_PER_RUN = 20;
+export function detailPagesPerRun(recoveryOnly: boolean): number {
+	return recoveryOnly
+		? AMAZON_RECOVERY_DETAIL_PAGES_PER_RUN
+		: AMAZON_DETAIL_PAGES_PER_RUN;
+}
 /** Upper bound when a caller sets no per-run limit (tests, other hosts). */
 const MAX_DETAIL_ATTEMPTS_PER_RUN = 60;
 /**
@@ -410,7 +455,7 @@ const RETRYABLE_ERROR_RE = /timeout|ECONN|ETIMEDOUT|net::|5\d\d/i;
 const SIGNIN_URL_RE = /\/ap\/(signin|challenge|mfa)/;
 /** Stops part way through the order walk where the orders already read are kept. */
 export const AMAZON_MID_WALK_STOP_RE =
-	/^amazon_(empty_list_page_(source_auth_or_challenge|empty_first_page_without_terminal_signal|selector_drift)|list_page_navigation_failed|list_page_read_failed|list_page_readiness_timeout|walk_page_budget|walk_time_budget)$/;
+	/^amazon_(empty_list_page_(source_auth_or_challenge|empty_first_page_without_terminal_signal|empty_later_page_without_end_signal|selector_drift)|list_page_navigation_failed|list_page_read_failed|list_page_readiness_timeout|walk_page_budget|walk_time_budget)$/;
 /** Our own limits: nothing went wrong at Amazon. */
 const AMAZON_OWN_LIMIT_RE = /^amazon_walk_(page|time)_budget$/;
 /** Amazon's own challenge forms: the character image, CVF and puzzle pages. */
@@ -429,6 +474,15 @@ export const AMAZON_SESSION_READY_SELECTOR =
 export const AMAZON_NO_ORDERS_TEXT_PATTERN = String.raw`you have not placed any orders|no orders found|0\s+orders\s+placed\s+in|looks like you didn['’]t place an order in`;
 export const LIST_PAGE_READY_SELECTOR =
 	'.order-card, .js-order-card, .your-orders-content-container, #yourOrdersHeader, [data-component="orderCardList"], #orderTypeMenuContainer, #searchOrdersInput, #ordersContainer, #no-orders, [class*="no-orders" i]';
+
+/** One order on a list page. */
+const LIST_PAGE_ORDER_SELECTOR = "div.order-card, div.js-order-card";
+/** Why a list page without orders may only be half loaded. */
+const MAY_STILL_LOAD: ReadonlySet<string> = new Set([
+	"empty_first_page_without_terminal_signal",
+	"empty_later_page_without_end_signal",
+	"selector_drift",
+]);
 
 export type AmazonDetailGapReason =
 	| "retry_exhausted"
@@ -1199,8 +1253,69 @@ export interface AmazonDetailRecoveryDeps {
 		| BrowserCollectContext["requestDetailGapPage"]
 		| undefined;
 	sendInteraction?: BrowserCollectContext["sendInteraction"] | undefined;
+	/** The forward walk's deps. An order whose list card was saved (see
+	 *  `OrdersStateShape.waitingOrders`) is emitted through them exactly as the
+	 *  walk emits it. Without a saved card only its items are emitted. */
+	orderDeps?: EmitDeps | undefined;
 	/** The Amazon store this run reads (see stores.ts). Default: amazon.com. */
 	store?: AmazonStore | undefined;
+}
+
+/** Newest orders first, so a run that cannot read them all reads the recent ones. */
+function newestOrderFirst(
+	gaps: readonly BrowserCollectContext["detailGaps"][number][],
+): BrowserCollectContext["detailGaps"][number][] {
+	const dateOf = (gap: BrowserCollectContext["detailGaps"][number]): string =>
+		readRecoverableAmazonOrderDetailGap(gap)?.orderDate ?? "";
+	return [...gaps].sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
+}
+
+/**
+ * Emit one recovered order: complete when its list card was saved, else its
+ * items. True when every item the run's scope selects was emitted; false
+ * leaves the order waiting, because an acknowledged gap is not retried.
+ */
+async function emitRecoveredOrder(
+	deps: AmazonDetailRecoveryDeps,
+	orderId: string,
+	orderDate: string,
+	detail: OrderDetail,
+): Promise<boolean> {
+	const listOrder = deps.orderDeps?.waitingOrders?.get(orderId);
+	if (deps.orderDeps && listOrder) {
+		// The accounting the forward walk reports: nothing required when the
+		// scope excludes every item, "hydrated" when all the others were emitted.
+		const coverage = newOrderItemsCoverage();
+		await emitOrderAndItems(
+			{ ...deps.orderDeps, orderItemsCoverage: coverage },
+			listOrder,
+			detail,
+			orderDate,
+		);
+		return coverage.hydrated.length === coverage.required.length;
+	}
+	let complete = true;
+	for (const item of detail.items) {
+		const record = buildOrderItemRecord(orderId, orderDate, item);
+		// First: an item that was not chosen is settled, whatever its shape.
+		if (deps.isRecordSelected?.("order_items", record) === false) continue;
+		if (
+			typeof record.id !== "string" ||
+			!record.id ||
+			!validateRecord("order_items", record).ok
+		) {
+			complete = false;
+			continue;
+		}
+		let emitted = false;
+		await deps.emitRecord("order_items", record, {
+			beforeEmit: async () => {
+				emitted = true;
+			},
+		});
+		complete = complete && emitted;
+	}
+	return complete;
 }
 
 async function recoverPendingOrderItemDetailGapPage(
@@ -1215,7 +1330,7 @@ async function recoverPendingOrderItemDetailGapPage(
 	// Sent after the loop: the server hands out the order that was tried longest
 	// ago first, so a refused order must be noted later than the ones postponed.
 	const refusedOrders: DetailGapMessage[] = [];
-	for (const gap of gaps) {
+	for (const gap of newestOrderFirst(gaps)) {
 		const locator = readRecoverableAmazonOrderDetailGap(gap);
 		if (!locator) {
 			if (gap.stream === "order_items" && gap.status === "pending") {
@@ -1223,6 +1338,7 @@ async function recoverPendingOrderItemDetailGapPage(
 			}
 			continue;
 		}
+		const attemptsBefore = flags.detailAttempts;
 		const result = await resolveOrderDetail(
 			page,
 			deps.context,
@@ -1233,33 +1349,21 @@ async function recoverPendingOrderItemDetailGapPage(
 			deps.credentials,
 			deps.store,
 		);
+		// The forward walk's pace; a run's last page needs no pause after it.
+		if (
+			flags.detailAttempts > attemptsBefore &&
+			flags.detailAttempts < (flags.maxDetailAttempts ?? 0)
+		) {
+			await politeDelay(detailPaceMs());
+		}
 		if (result.status === "hydrated") {
-			let itemsAccepted = true;
-			for (const item of result.detail.items) {
-				const record = buildOrderItemRecord(
-					locator.orderId,
-					locator.orderDate,
-					item,
-				);
-				// First: an item that was not chosen is settled, whatever its shape.
-				if (deps.isRecordSelected?.("order_items", record) === false) continue;
-				if (
-					typeof record.id !== "string" ||
-					!record.id ||
-					!validateRecord("order_items", record).ok
-				) {
-					itemsAccepted = false;
-					continue;
-				}
-				let emitted = false;
-				await deps.emitRecord("order_items", record, {
-					beforeEmit: async () => {
-						emitted = true;
-					},
-				});
-				if (!emitted) itemsAccepted = false;
-			}
-			if (!itemsAccepted) {
+			const complete = await emitRecoveredOrder(
+				deps,
+				locator.orderId,
+				locator.orderDate,
+				result.detail,
+			);
+			if (!complete) {
 				// Keep the gap, and say so: the server counts the try.
 				refusedOrders.push(
 					buildOrderDetailGap(
@@ -1279,11 +1383,6 @@ async function recoverPendingOrderItemDetailGapPage(
 				stream: "order_items",
 				record_key: locator.recordKey,
 			});
-			// The recovery path has no list-page row for this order (only the
-			// gap locator's id/date), so it cannot compute a real list-surface
-			// fingerprint (see `listSurfaceFingerprint`) and does not mark the
-			// order known-hydrated here. The next forward walk that lists this
-			// order establishes the proof normally, with a real fingerprint.
 			recovered += 1;
 			continue;
 		}
@@ -1531,6 +1630,10 @@ export interface EmitDeps {
 	skipDetail: boolean;
 	/** The Amazon store this run reads (see stores.ts). Default: amazon.com. */
 	store?: AmazonStore | undefined;
+	/** List cards of orders whose detail is still unread (see
+	 *  `OrdersStateShape.waitingOrders`); mutated in place like
+	 *  `hydratedOrders`. */
+	waitingOrders?: Map<string, ListPageOrder> | undefined;
 	wantsItems: boolean;
 	wantsOrders: boolean;
 }
@@ -1643,6 +1746,7 @@ export async function emitOrderAndItems(
 				deps.emittedAt,
 			);
 			if (allEmitted && deps.wantsItems) {
+				deps.waitingOrders?.delete(listOrder.orderId);
 				deps.hydratedOrders?.set(
 					listOrder.orderId,
 					encodeHydrationEvidence(listFingerprint),
@@ -1715,7 +1819,7 @@ async function emitItemCountReconciliation(
 }
 
 /** What one list page holds. */
-export interface ListPageRead {
+export interface ListPageRead extends OrdersListEnd {
 	orders: ListPageOrder[];
 	/** Order cards on the page that gave no usable order. */
 	unreadableCards: number;
@@ -1756,7 +1860,7 @@ function extractAndShapeCheckOrders(
 			failed_fields: [...failedFields].join(","),
 		});
 	}
-	return { orders, unreadableCards };
+	return { ...parseOrdersListEnd(html), orders, unreadableCards };
 }
 
 /**
@@ -1765,6 +1869,9 @@ function extractAndShapeCheckOrders(
  * when the page clearly has order-like elements but our selectors matched
  * nothing. The page itself is only kept when fixture capture is on
  * (`capture`): it shows names, addresses and orders.
+ *
+ * Returns true at the end of a year and throws at any other stop. While `waited`
+ * is false, a page that may only be half loaded returns false and reports nothing.
  */
 async function reportEmptyPageDiagnostics(
 	page: Page,
@@ -1773,8 +1880,9 @@ async function reportEmptyPageDiagnostics(
 	startIndex: number,
 	emit: EmitFn,
 	priorOrdersEvidence: PriorOrdersEvidence,
-	store: AmazonStore = DEFAULT_AMAZON_STORE,
-): Promise<void> {
+	store: AmazonStore,
+	waited: boolean,
+): Promise<boolean> {
 	let diag: ListPageDiagnostics;
 	try {
 		diag = await page.evaluate(
@@ -1882,7 +1990,10 @@ async function reportEmptyPageDiagnostics(
 		no_orders_text: diag.no_orders_text,
 	});
 	if (classification.action === "terminal") {
-		return;
+		return true;
+	}
+	if (!waited && MAY_STILL_LOAD.has(classification.reason)) {
+		return false;
 	}
 	if (classification.reason === "source_auth_or_challenge") {
 		await emit({
@@ -1899,6 +2010,14 @@ async function reportEmptyPageDiagnostics(
 			reason: "selector_drift",
 			message: `Year ${year} startIndex=${startIndex}: order containers visible on page but .order-card/.js-order-card selector matched 0.`,
 			diagnostics: redactAmazonListPageDiagnostics(diag),
+		});
+	} else if (classification.reason === "empty_later_page_without_end_signal") {
+		// The walk stops here and says so itself ("amazon_stopped_early"), so this
+		// only names the page. A second skip would say the same thing twice.
+		await emit({
+			type: "PROGRESS",
+			stream: "orders",
+			message: `Amazon showed a page of your ${year} orders without any order on it, so the list is not at its end. The next sync reads it again`,
 		});
 	} else {
 		await emit({
@@ -1985,10 +2104,10 @@ export function classifyEmptyListPageDiagnostics(
 	// decide, rather than guessing.
 	//
 	// Scoped to `startIndex === 0` because only the FIRST page of a year makes
-	// the claim "this year is empty". A later page coming back empty is ordinary
-	// pagination exhaustion on a year that plainly did yield orders — the rows
-	// preceding it were just collected on this very run — and must keep falling
-	// through to `pagination_exhausted` below.
+	// the claim "this year is empty". A later page coming back empty is the
+	// ordinary end of a year that plainly did yield orders — the rows preceding it
+	// were just collected on this very run — and must keep falling through to
+	// the checks below.
 	//
 	// Ordering: BELOW the auth/challenge and selector-drift checks (an
 	// established block or a real markup change is the more specific and more
@@ -2008,8 +2127,17 @@ export function classifyEmptyListPageDiagnostics(
 	if (diag.no_orders_text === "true") {
 		return { action: "terminal", reason: "no_orders_text" };
 	}
-	if (startIndex > 0) {
+	// A later page needs a sign of the end as much as the first one does: Amazon
+	// can show the top of a page before the orders on it, and an older year that
+	// ended there is not opened again.
+	if (startIndex > 0 && priorOrdersEvidence.listEndSeen) {
 		return { action: "terminal", reason: "pagination_exhausted" };
+	}
+	if (startIndex > 0) {
+		return {
+			action: "abort",
+			reason: "empty_later_page_without_end_signal",
+		};
 	}
 	return {
 		action: "abort",
@@ -2080,26 +2208,30 @@ export async function scrapeListPage(
 	}
 	// A page that was not read is not a page without orders: on a later page
 	// that would end the year here, and an older year is never opened again.
-	let read: ListPageRead;
-	try {
-		read = extractAndShapeCheckOrders(await readPageContentWithin(page), store);
-	} catch (error) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "orders",
-			reason: "list_page_read_failed",
-			message: `Amazon year ${year}: an order page loaded but could not be read; the orders on it and after it are not collected yet.`,
-			diagnostics: {
-				error_class:
-					error instanceof Error ? error.constructor.name : "unknown",
-				start_index: startIndex,
-				year,
-			},
-		});
-		throw new Error("amazon_list_page_read_failed", { cause: error });
-	}
-	if (read.orders.length === 0 && read.unreadableCards === 0) {
-		await reportEmptyPageDiagnostics(
+	const readOrders = async (): Promise<ListPageRead> => {
+		try {
+			return extractAndShapeCheckOrders(
+				await readPageContentWithin(page),
+				store,
+			);
+		} catch (error) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "orders",
+				reason: "list_page_read_failed",
+				message: `Amazon year ${year}: an order page loaded but could not be read; the orders on it and after it are not collected yet.`,
+				diagnostics: {
+					error_class:
+						error instanceof Error ? error.constructor.name : "unknown",
+					start_index: startIndex,
+					year,
+				},
+			});
+			throw new Error("amazon_list_page_read_failed", { cause: error });
+		}
+	};
+	const endsHere = (waited: boolean): Promise<boolean> =>
+		reportEmptyPageDiagnostics(
 			page,
 			capture,
 			year,
@@ -2107,7 +2239,21 @@ export async function scrapeListPage(
 			emit,
 			priorOrdersEvidence,
 			store,
+			waited,
 		);
+	const hasNoOrders = (list: ListPageRead): boolean =>
+		list.orders.length === 0 && list.unreadableCards === 0;
+
+	let read = await readOrders();
+	if (hasNoOrders(read) && !(await endsHere(false))) {
+		// Amazon can show the top of the page first: give the orders time.
+		await page
+			.locator(LIST_PAGE_ORDER_SELECTOR)
+			.first()
+			.waitFor({ state: "attached", timeout: LIST_PAGE_WAIT_MS })
+			.catch(() => undefined);
+		read = await readOrders();
+		if (hasNoOrders(read)) await endsHere(true);
 	}
 	return read;
 }
@@ -2144,8 +2290,13 @@ export function listSurfaceFingerprint(
 	orderDate: string,
 	emittedAt: string,
 ): string {
+	// The number of titles shown, not `item_count`: that is null when the card
+	// hides items, and using it here would make every such order read as changed.
 	return recordFingerprint(
-		buildOrderRecord(listOrder, null, orderDate, emittedAt),
+		{
+			...buildOrderRecord(listOrder, null, orderDate, emittedAt),
+			item_count: listOrder.items.length || null,
+		},
 		["fetched_at"],
 	);
 }
@@ -2259,6 +2410,7 @@ export async function processListOrder(
 			// Without items the `orders` record alone is the whole order.
 			(!deps.wantsItems && priorEnriched === currentListFingerprint));
 	if (alreadyHydrated) {
+		deps.waitingOrders?.delete(listOrder.orderId);
 		// Already-hydrated AND unchanged: nothing new to prove or emit on
 		// either stream. Emitting a list-page-only `orders` record here would
 		// silently downgrade the durable enriched record (recipient, payment,
@@ -2291,6 +2443,9 @@ export async function processListOrder(
 	}
 	const { detail, detailGapReason, detailFailureKind } =
 		await resolveDetailForListOrder(page, deps, flags, listOrder);
+	if (!detail && deps.wantsItems && !deps.skipDetail) {
+		deps.waitingOrders?.set(listOrder.orderId, listOrder);
+	}
 	if (deps.capture && !(flags.detailCaptured || deps.skipDetail) && detail) {
 		await deps.capture.captureDom(page, `order-detail-${listOrder.orderId}`);
 		flags.detailCaptured = true;
@@ -2483,6 +2638,7 @@ function buildAmazonOrdersStateCursor(
 	ordersFingerprintCursor: FingerprintCursor | undefined,
 	hydratedOrders: ReadonlyMap<string, string>,
 	enrichedOrders: ReadonlyMap<string, string>,
+	waitingOrders: ReadonlyMap<string, ListPageOrder>,
 ): OrdersStateShape {
 	const cursor: OrdersStateShape = {
 		item_price_epoch: ITEM_PRICE_EPOCH,
@@ -2500,7 +2656,53 @@ function buildAmazonOrdersStateCursor(
 	if (enrichedOrders.size > 0) {
 		cursor.enrichedOrders = Object.fromEntries(enrichedOrders);
 	}
+	if (waitingOrders.size > 0) {
+		cursor.waitingOrders = Object.fromEntries(waitingOrders);
+	}
 	return cursor;
+}
+
+/**
+ * The `orders` cursor after a recovery-only run: the prior cursor with this
+ * run's per-order progress. The run listed no orders, so the year cursors,
+ * the resume points and `item_price_epoch` stay as they were.
+ */
+export function buildRecoveryOrdersStateCursor(
+	prior: OrdersStateShape,
+	orderDeps: Pick<
+		EmitDeps,
+		| "enrichedOrders"
+		| "hydratedOrders"
+		| "ordersFingerprintCursor"
+		| "waitingOrders"
+	>,
+): OrdersStateShape {
+	const {
+		enrichedOrders: _priorEnriched,
+		waitingOrders: _priorWaiting,
+		...rest
+	} = prior;
+	const {
+		enrichedOrders,
+		hydratedOrders,
+		ordersFingerprintCursor,
+		waitingOrders,
+	} = orderDeps;
+	return {
+		...rest,
+		...(ordersFingerprintCursor && ordersFingerprintCursor.size() > 0
+			? { fingerprints: ordersFingerprintCursor.toState() }
+			: {}),
+		...(hydratedOrders?.size
+			? { hydratedOrders: Object.fromEntries(hydratedOrders) }
+			: {}),
+		...(enrichedOrders?.size
+			? { enrichedOrders: Object.fromEntries(enrichedOrders) }
+			: {}),
+		...(waitingOrders?.size
+			? { waitingOrders: Object.fromEntries(waitingOrders) }
+			: {}),
+	};
 }
 
 /**
@@ -2566,6 +2768,7 @@ export async function runYear(
 	// Open the last page read once more, to find where the list continues.
 	let findPlace =
 		position.start_index > 0 && position.last_order_ids.length > 0;
+	let pageBefore: OrdersListEnd | undefined;
 	const walk = await walkPagesWithCeiling({
 		maxPages: PAGE_LIMIT,
 		fetchPage: async () => {
@@ -2590,9 +2793,17 @@ export async function runYear(
 				year,
 				startIndex,
 				deps.emit,
-				priorOrdersEvidence,
+				{
+					...priorOrdersEvidence,
+					listEndSeen:
+						pageBefore !== undefined &&
+						(pageBefore.isLastPage ||
+							(pageBefore.statedOrders !== null &&
+								position.orders_seen >= pageBefore.statedOrders)),
+				},
 				deps.store,
 			);
+			pageBefore = listed;
 			if (
 				listed.orders.length === 0 &&
 				listed.unreadableCards >= START_INDEX_STEP &&
@@ -2969,6 +3180,20 @@ export async function walkOrderYears(
 
 // ─── Incremental year planning ───────────────────────────────────────────
 
+/** Orders on one full page of Amazon's list. */
+const LIST_PAGE_ORDERS = 10;
+
+/**
+ * Up to 0.2.45, a list page that could not be read, or that showed no orders
+ * yet, counted as the end of its year, so the orders on it and after it are
+ * missing. Such a year always ends on a full page. It is read once more: with the
+ * same count it is frozen, with a new one it holds what was missing.
+ */
+const mayHaveEndedEarly = (year: YearState): boolean =>
+	!year.frozen &&
+	year.order_count > 0 &&
+	year.order_count % LIST_PAGE_ORDERS === 0;
+
 /**
  * Given the full set of discovered years and prior year state, return the
  * subset that should be scraped on this run.
@@ -3013,14 +3238,15 @@ export function planIncrementalYears(
 			continue;
 		}
 		const prior = yearsState[String(year)];
-		if (prior?.last_scraped) {
+		if (prior?.last_scraped && !mayHaveEndedEarly(prior)) {
 			// Historical year with prior state: skip to prevent unbounded re-scrape.
 			skipped.push({
 				year,
 				reason: `prior state last_scraped=${prior.last_scraped}`,
 			});
 		} else {
-			// Newly discovered historical year (no prior state): include once.
+			// Newly discovered historical year (no prior state), or one that may
+			// have ended early: include once.
 			planned.push(year);
 		}
 	}
@@ -3109,7 +3335,7 @@ export const normalizeAmazonTerminalError: NormalizeTerminalError = plainStops(
 		{
 			hint: "retry_by_runtime",
 			match:
-				/amazon_empty_list_page_empty_first_page_without_terminal_signal|amazon_empty_list_page_renderer_diagnostics_failed|amazon_list_page_navigation_failed|amazon_list_page_read_failed|amazon_list_page_readiness_timeout|amazon_walk_page_budget|amazon_walk_time_budget/,
+				/amazon_empty_list_page_empty_first_page_without_terminal_signal|amazon_empty_list_page_empty_later_page_without_end_signal|amazon_empty_list_page_renderer_diagnostics_failed|amazon_list_page_navigation_failed|amazon_list_page_read_failed|amazon_list_page_readiness_timeout|amazon_walk_page_budget|amazon_walk_time_budget/,
 			sentence:
 				"Amazon's order list did not finish loading, and the next sync will continue.",
 		},
@@ -3214,7 +3440,7 @@ if (isMainModule(import.meta.url)) {
 				walkDeadlineAt: Date.now() + AMAZON_WALK_BUDGET_MS,
 				listPagesRead: 0,
 				maxListPages: AMAZON_WALK_PAGE_BUDGET,
-				maxDetailAttempts: AMAZON_DETAIL_PAGES_PER_RUN,
+				maxDetailAttempts: detailPagesPerRun(ctx.recoveryOnly === true),
 				detailCaptured: false,
 				failedDetailCaptured: false,
 				repairAttempted: false,
@@ -3223,10 +3449,55 @@ if (isMainModule(import.meta.url)) {
 			};
 
 			// Seeded once for the whole run; mutated in place by the forward walk
-			// only (the recovery pass has no list-page row to fingerprint against
-			// — see AmazonDetailRecoveryDeps).
+			// and by the recovery pass.
 			const hydratedOrders = readPriorHydratedOrders(state);
 			const enrichedOrders = readPriorHydratedOrders(state, "enrichedOrders");
+			const waitingOrders = readPriorWaitingOrders(state);
+
+			// Per-order fingerprint cursor (excludes the run-clock `fetched_at`).
+			// One cursor for the whole orders stream — order ids are globally
+			// unique across years. Only opened when orders are requested. NOT
+			// pruned: orders is a partial scan (year-freezing skips historical
+			// years — see emitOrderAndItems).
+			const ordersFingerprintCursor = requested.has("orders")
+				? openFingerprintCursor(state.orders, {
+						excludeFromFingerprint: ["fetched_at"],
+						priorFingerprints: readPriorOrderFingerprints(state),
+					})
+				: undefined;
+
+			// Order-item detail coverage is only meaningful when the detail-enriched
+			// `order_items` stream is in scope. When it is not requested, the
+			// accumulator stays undefined and processListOrder records nothing.
+			const orderItemsCoverage = wantsItems
+				? newOrderItemsCoverage()
+				: undefined;
+			// `orders` list-stream coverage is only meaningful when `orders` itself
+			// is in scope — mirrors the `wantsItems`-gated accumulator above.
+			const ordersCoverage = wantsOrders ? newOrdersCoverage() : undefined;
+			const deps: EmitDeps = {
+				capture,
+				context,
+				credentials,
+				emit,
+				emitRecord,
+				emittedAt,
+				hydratedOrders,
+				enrichedOrders,
+				orderItemsCoverage,
+				isRecordSelected: ctx.isRecordSelected,
+				itemResourcesRestricted:
+					requested.get("order_items")?.resources !== undefined,
+				ordersCoverage,
+				ordersFingerprintCursor,
+				progress,
+				sendInteraction,
+				skipDetail: process.env.PDPP_AMAZON_SKIP_DETAIL === "1",
+				store,
+				waitingOrders,
+				wantsItems,
+				wantsOrders,
+			};
 
 			const gapRecovery =
 				await recoverPendingOrderItemDetailGapsBeforeForwardRun(
@@ -3241,6 +3512,7 @@ if (isMainModule(import.meta.url)) {
 						emit,
 						emitRecord,
 						isRecordSelected: ctx.isRecordSelected,
+						orderDeps: deps,
 						requestDetailGapPage:
 							ctx.recoveryOnly === true ? ctx.requestDetailGapPage : undefined,
 						sendInteraction,
@@ -3258,6 +3530,16 @@ if (isMainModule(import.meta.url)) {
 				);
 			}
 			if (gapRecovery.suppressForward) {
+				if (wantsOrders && gapRecovery.recovered > 0) {
+					await emit({
+						type: "STATE",
+						stream: "orders",
+						cursor: buildRecoveryOrdersStateCursor(
+							(state.orders ?? {}) as OrdersStateShape,
+							deps,
+						),
+					});
+				}
 				return;
 			}
 
@@ -3284,18 +3566,6 @@ if (isMainModule(import.meta.url)) {
 					years: priceReplay.reopened.length,
 				});
 			}
-
-			// Per-order fingerprint cursor (excludes the run-clock `fetched_at`).
-			// One cursor for the whole orders stream — order ids are globally
-			// unique across years. Only opened when orders are requested. NOT
-			// pruned: orders is a partial scan (year-freezing skips historical
-			// years — see emitOrderAndItems).
-			const ordersFingerprintCursor = requested.has("orders")
-				? openFingerprintCursor(state.orders, {
-						excludeFromFingerprint: ["fetched_at"],
-						priorFingerprints: readPriorOrderFingerprints(state),
-					})
-				: undefined;
 
 			await progress("Amazon session verified; discovering years");
 			const discoveredYears = await discoverYears(
@@ -3333,37 +3603,6 @@ if (isMainModule(import.meta.url)) {
 			// Capture fixtures (gated on PDPP_CAPTURE_FIXTURES=1). One orders-list
 			// page per year and one order-detail page overall is enough to drive
 			// offline parser tests — more just bloats the fixture tree.
-			// Order-item detail coverage is only meaningful when the detail-enriched
-			// `order_items` stream is in scope. When it is not requested, the
-			// accumulator stays undefined and processListOrder records nothing.
-			const orderItemsCoverage = wantsItems
-				? newOrderItemsCoverage()
-				: undefined;
-			// `orders` list-stream coverage is only meaningful when `orders` itself
-			// is in scope — mirrors the `wantsItems`-gated accumulator above.
-			const ordersCoverage = wantsOrders ? newOrdersCoverage() : undefined;
-			const deps: EmitDeps = {
-				capture,
-				context,
-				credentials,
-				emit,
-				emitRecord,
-				emittedAt,
-				hydratedOrders,
-				enrichedOrders,
-				orderItemsCoverage,
-				isRecordSelected: ctx.isRecordSelected,
-				itemResourcesRestricted:
-					requested.get("order_items")?.resources !== undefined,
-				ordersCoverage,
-				ordersFingerprintCursor,
-				progress,
-				sendInteraction,
-				skipDetail: process.env.PDPP_AMAZON_SKIP_DETAIL === "1",
-				store,
-				wantsItems,
-				wantsOrders,
-			};
 
 			const priorWalk: YearWalkProgress = {
 				years: yearsState,
@@ -3377,6 +3616,7 @@ if (isMainModule(import.meta.url)) {
 					ordersFingerprintCursor,
 					hydratedOrders,
 					enrichedOrders,
+					waitingOrders,
 				);
 			const { ordersSeen, ordersStateEmitted, yearSweepFinished } =
 				await walkOrderYears(

@@ -118,7 +118,7 @@ function makeCtx(
 						considered: msg.considered,
 						covered: msg.covered,
 					});
-				} else {
+				} else if (msg.type === "STATE") {
 					states.push({ stream: msg.stream, cursor: msg.cursor });
 				}
 				return Promise.resolve();

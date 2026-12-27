@@ -6,7 +6,11 @@ import type { CollectContext } from "../../packages/polyfill-connectors/src/conn
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import type { DriverResult } from "../_conformance/coverage-conformance-drivers.ts";
 import type { CalendarEvent, CalendarListEntry, EventsPage } from "./api.ts";
-import { type CalendarClientLike, collectGoogleCalendar } from "./index.ts";
+import {
+	type CalendarClientLike,
+	collectGoogleCalendar,
+	isCalendarTombstone,
+} from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 function event(id: string): CalendarEvent {
@@ -18,6 +22,7 @@ function event(id: string): CalendarEvent {
 		htmlLink: null,
 		location: null,
 		organizer: null,
+		originalStartTime: null,
 		recurrence: null,
 		recurringEventId: null,
 		start: { date: null, dateTime: "2026-08-01T09:00:00Z", timeZone: "UTC" },
@@ -83,6 +88,11 @@ export async function runCoverageDriver(
 	]);
 	const context: CollectContext = {
 		...recording,
+		// The runtime sends a tombstone as a delete, without the shape check.
+		emitRecord: async (stream, data, options) => {
+			if (!isCalendarTombstone(stream, data))
+				await recording.emitRecord(stream, data, options);
+		},
 		assist: async () => {
 			throw new Error("unexpected assistance");
 		},
@@ -112,10 +122,10 @@ export async function runCoverageDriver(
 	// a self-reported boundary merely by emitting consistent-looking counts.
 	const deferred = maxPagesPerCalendar === 1;
 	const expectedPages = ["calendar-a:first", "calendar-b:first"];
-	const expectedEvents = ["event-a1", "event-b1"];
+	const expectedEvents = ["calendar-a/event-a1", "calendar-b/event-b1"];
 	if (!deferred) {
 		expectedPages.push("calendar-a:second");
-		expectedEvents.push("event-a2");
+		expectedEvents.push("calendar-a/event-a2");
 	}
 	const ids = (stream: string) =>
 		recording.emitted

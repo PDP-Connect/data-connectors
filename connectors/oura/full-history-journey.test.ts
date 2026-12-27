@@ -163,7 +163,7 @@ test("Oura activity full-history walk and retry converge without skipping older 
 	const finalCursor = lastStateCursor(complete.messages, "activity");
 	assert.deepEqual(
 		finalCursor,
-		{ last_day: "2026-08-04" },
+		{ asked_from: "2015-01-01", last_day: "2026-08-04" },
 		"no continuation after verified exhaustion",
 	);
 

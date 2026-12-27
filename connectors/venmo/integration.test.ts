@@ -1211,8 +1211,8 @@ test("collectTransactions: a capped walk still ignores a legacy before_id", asyn
 	);
 	assert.equal(
 		result1.considered,
-		PAGE_SIZE * MAX_TRANSACTION_PAGES + 1,
-		"the run marks the unread page at the cap",
+		PAGE_SIZE * MAX_TRANSACTION_PAGES,
+		"the run counts only observed stories",
 	);
 	assert.equal(
 		calls.length,
@@ -1236,7 +1236,7 @@ test("collectTransactions: a capped walk still ignores a legacy before_id", asyn
 	);
 });
 
-test("collectTransactions: a page-cap-truncated walk counts its unread remainder as uncovered", async () => {
+test("collectTransactions: a page-cap-truncated walk counts observed stories and retains unfinished work", async () => {
 	const PAGE_SIZE = 50;
 	const MAX_PAGES = 400;
 	const fullPage = (offset: number) =>
@@ -1256,10 +1256,11 @@ test("collectTransactions: a page-cap-truncated walk counts its unread remainder
 
 	const result = await collectTransactions(ctx, fetchPath, OWNER_ID, NO_DELAY);
 
+	assert.equal(result.truncated, true, "the remainder is still deferred");
 	assert.equal(
 		result.considered,
-		MAX_PAGES * PAGE_SIZE + 1,
-		"one unread page marker must be counted",
+		MAX_PAGES * PAGE_SIZE,
+		"unread stories must not be invented in the count",
 	);
 	assert.equal(
 		result.covered,
@@ -1492,7 +1493,7 @@ test("collectAllStreams: a capped Venmo transactions walk advances the head date
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "transactions",
 	);
 	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
-	assert.equal(coverage.considered, MAX_TRANSACTION_PAGES * page.length + 1);
+	assert.equal(coverage.considered, MAX_TRANSACTION_PAGES * page.length);
 	assert.equal(coverage.covered, MAX_TRANSACTION_PAGES * page.length);
 	assert.equal(calls.length, MAX_TRANSACTION_PAGES);
 	assert.ok(

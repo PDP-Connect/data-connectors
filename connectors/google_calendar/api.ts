@@ -7,13 +7,11 @@
  * Scope confirmed against the reconciliation report (§1): `calendarList`
  * (calendars the user can see) and `events` (per-calendar, syncToken
  * incremental). No blob path exists — attachments are external `fileUrl`
- * references, never fetched here. `Event.status: "cancelled"` deletion
- * semantics are PLAUSIBLE per the sync guide but not independently confirmed
- * against the schema page — the connector treats a `cancelled` status as a
- * tombstone (the well-documented enum meaning) without asserting Google
- * guarantees it in every deletion path; a syncToken response's "deleted
- * entries always surface" guarantee is what's actually confirmed and is the
- * property this client relies on.
+ * references, never fetched here. `Event.status: "cancelled"` has two
+ * meanings in Google's event reference: with a `recurringEventId` it is one
+ * cancelled date of a series that still runs, which clients should store;
+ * without one it is a deleted event, which clients should remove. A full
+ * listing contains the first kind but not the second.
  *
  * Docs: https://developers.google.com/calendar/api/guides/sync
  *       https://developers.google.com/calendar/api/v3/reference/events/list
@@ -144,6 +142,8 @@ export interface CalendarEvent {
 		email: string | null;
 		displayName: string | null;
 	} | null;
+	/** For a changed or cancelled date of a series: when it was due. */
+	readonly originalStartTime: CalendarEventDateTime | null;
 	readonly recurrence: readonly string[] | null;
 	readonly recurringEventId: string | null;
 	readonly start: CalendarEventDateTime | null;
@@ -224,6 +224,7 @@ function toEvent(value: unknown): CalendarEvent | null {
 						displayName: asString(organizerObj.displayName),
 					}
 				: null,
+		originalStartTime: toDateTime(obj.originalStartTime),
 		recurrence: recurrence.length > 0 ? recurrence : null,
 		recurringEventId: asString(obj.recurringEventId),
 		start: toDateTime(obj.start),
@@ -276,6 +277,8 @@ export class GoogleCalendarClient {
 		do {
 			const url = new URL(`${this.baseUrl}/users/me/calendarList`);
 			url.searchParams.set("maxResults", "250");
+			// Google leaves out the calendars hidden in its own list otherwise.
+			url.searchParams.set("showHidden", "true");
 			if (pageToken) {
 				url.searchParams.set("pageToken", pageToken);
 			}

@@ -79,6 +79,7 @@ export interface GitHubLabelObj {
 }
 
 export interface GitHubIssue {
+	author_association?: string | null;
 	assignees?: Array<{ login?: string }>;
 	body?: string | null;
 	closed_at?: string | null;

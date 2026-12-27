@@ -9,7 +9,7 @@ import {
 	type DetailGapStartEntry,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
+import { desktop, HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { __setMaxGithubListPages, collectGithub, createGithubHttpGovernor } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
@@ -74,6 +74,10 @@ const random = (seed: number) => {
 class FictionalSource {
 	readonly repos = [repo(1, 1), repo(2, 3), repo(3, 5)];
 	readonly issues = [row(11, 1), row(12, 3), row(13, 5)];
+	/** Issues in other people's projects: only the search names them. */
+	readonly elsewhere = [
+		{ ...row(31, 1), repository_url: "https://api.github.com/repos/others/project" },
+	];
 	readonly pulls = [row(21, 1), row(22, 3), row(23, 5)];
 
 	mutate(n: number) {
@@ -85,6 +89,12 @@ class FictionalSource {
 			series.push(row(base + n, changed), row(base + 100 + n, n % 3, changed));
 			series[0] = { ...series[0]!, title: `Fictional edit ${n}`, updated_at: day(changed) };
 		}
+		const [first] = this.elsewhere;
+		this.elsewhere.push(
+			{ ...first!, id: 600 + n, number: 600 + n, created_at: day(changed), updated_at: day(changed) },
+			{ ...first!, id: 700 + n, number: 700 + n, created_at: day(n % 3), updated_at: day(changed) },
+		);
+		this.elsewhere[0] = { ...first!, title: `Fictional edit ${n}`, updated_at: day(changed) };
 	}
 
 	fakeFetch(step: Step, onFault: () => void) {
@@ -115,15 +125,33 @@ class FictionalSource {
 			}
 			if (url.pathname === "/issues") {
 				const since = url.searchParams.get("since");
-				return list(newest(this.issues).filter((r) => !since || Date.parse(r.updated_at) > Date.parse(since)));
+				return list(
+					newest(this.issues)
+						.filter((r) => !since || Date.parse(r.updated_at) > Date.parse(since))
+						.map((r) => ({ ...r, repository: { id: 9, full_name: r.repository_url.split("/repos/")[1] } })),
+				);
 			}
 			if (url.pathname === "/search/issues") {
 				const q = url.searchParams.get("q") ?? "";
+				if (q.startsWith("type:issue ")) {
+					const [, field, first = "", last = ""] = / (created|updated):(\S+)\.\.(\S+)/.exec(q) ?? [];
+					assert.ok(field === "created" || field === "updated");
+					// The search names the person's own repositories too.
+					const own = this.issues.map((r) => ({ ...r, author_association: "OWNER" }));
+					const rows = newest([...this.elsewhere, ...own]).filter((r) => {
+						const at = r[`${field}_at`].slice(0, 10);
+						return at >= first && (at <= last || last >= new Date().toISOString().slice(0, 10));
+					});
+					return list(rows, (items) => ({ items, total_count: rows.length }));
+				}
 				const from = / updated:>=(\S+)/.exec(q)?.[1];
 				const rows = newest(this.pulls).filter((r) => !from || r.updated_at >= from);
 				return list(rows, (items) => ({ items, total_count: rows.length }));
 			}
+			if (/^\/repos\/fictional\/repo-\d+$/.test(url.pathname)) return Response.json({ id: 9 });
 			const detail = /\/repos\/fictional\/repo-\d+\/pulls\/(\d+)$/.exec(url.pathname);
+			const issue = /\/repos\/fictional\/repo-\d+\/issues\/(\d+)$/.exec(url.pathname);
+			if (issue) return Response.json(this.pulls.find((r) => r.number === Number(issue[1])));
 			if (detail) {
 				const id = Number(detail[1]);
 				assert.ok(this.pulls.some((r) => r.number === id), "only a known fictional record");
@@ -177,11 +205,15 @@ async function journey(t: TestContext, host: Host, steps: readonly Step[]) {
 				assert.ok(faultFired, "the intended synthetic fault was exercised");
 			if (step.fault === "stop") assert.ok(delivered >= 3, "the simulated stop was reached");
 			if (step.fault === "detail") {
-				assert.ok(run.messages.some((m) => m.type === "SKIP_RESULT" && m.reason === "pr_detail_fetch_failed"));
-				for (const m of run.messages) {
-					if (m.type === "STATE" && m.stream === "pull_requests" && kept.positions.pull_requests !== undefined)
-						assert.deepEqual(m.cursor, kept.positions.pull_requests, "the owed detail holds the earlier position");
-				}
+				const place = run.messages.findLast((m) => m.type === "STATE" && m.stream === "pull_requests");
+				assert.deepEqual(
+					(place as { cursor?: { unread?: { pulls: unknown[] } } })?.cursor?.unread?.pulls.length,
+					1,
+					"the position names the owed detail",
+				);
+				assert.ok(
+					run.messages.some((m) => /did not give the details of 1 /.test((m as { message?: string }).message ?? "")),
+				);
 			}
 			if (step.fault === "repository") {
 				assert.ok(run.messages.some((m) => m.type === "RECORD" && m.stream === "issues"));
@@ -211,11 +243,13 @@ async function journey(t: TestContext, host: Host, steps: readonly Step[]) {
 	assert.equal(stored.get("repositories")?.size, source.repos.length, "exact fictional repo set");
 	for (const r of source.repos)
 		assert.equal(stored.get("repositories")?.get(String(r.id))?.description, r.description, `repo ${r.id}`);
-	for (const [stream, rows] of [["issues", source.issues], ["pull_requests", source.pulls]] as const) {
+	for (const [stream, rows] of [["issues", [...source.issues, ...source.elsewhere]], ["pull_requests", source.pulls]] as const) {
 		assert.equal(stored.get(stream)?.size, rows.length, `exact fictional ${stream} set`);
 		for (const r of rows) {
 			const got = stored.get(stream)?.get(String(r.id));
 			assert.equal(got?.title, r.title, `${stream} latest title ${r.id}`);
+			if (stream === "issues")
+				assert.equal(got?.repository_id, r.repository_url.includes("/fictional/") ? "9" : null, `repository of ${r.id}`);
 			if (stream === "pull_requests") assert.equal(got?.additions, r.id, `PR detail ${r.id}`);
 		}
 	}
@@ -267,3 +301,25 @@ for (const host of HOSTS) {
 		await journey(t, host, [{}, { mutate: 1, fault: "repository" }, {}, {}]);
 	});
 }
+
+test("a full refresh on the desktop app does not take away a pull request that failed", async (t) => {
+	const source = new FictionalSource();
+	const sync = async (step: Step, fullRefresh: boolean, positions: Record<string, unknown>) => {
+		const mocked = t.mock.method(globalThis, "fetch", source.fakeFetch(step, () => {}));
+		try {
+			const run = await runOnce({
+				host: desktop, manifest: MANIFEST,
+				streams: [{ name: "pull_requests" }],
+				validateRecord,
+				timeRangeFieldFor: consentTimeFieldResolver("github"),
+				collect: (ctx) => collectGithub(
+					{ ...ctx, credentials: { GITHUB_PERSONAL_ACCESS_TOKEN: "fictional-local-only" } },
+					createGithubHttpGovernor({ now: () => 0, sleep: () => {}, retrySleep: () => {} }),
+				),
+			}, { positions, gaps: new Map() }, fullRefresh);
+			return desktop.decide(run);
+		} finally { mocked.mock.restore(); }
+	};
+	assert.deepEqual((await sync({ fault: "detail" }, true, {})).replaced, []);
+	assert.deepEqual((await sync({}, true, {})).replaced, ["pull_requests"]);
+});

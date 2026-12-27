@@ -267,6 +267,7 @@ export interface EmitDeps {
 	credentials?: Readonly<Record<string, string>>;
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
+	itemNotRead?: BrowserCollectContext["itemNotRead"];
 	reauthenticate?: (input: {
 		context: BrowserContext;
 		page: Page;
@@ -1293,7 +1294,7 @@ export async function extractAccounts(
 			timeout: DASHBOARD_SELECTOR_TIMEOUT_MS,
 		})
 		.catch((): undefined => undefined);
-	await politeDelay(DASHBOARD_SETTLE_DELAY_MS);
+	await politeDelay(DASHBOARD_SETTLE_DELAY_MS, "usaa_dashboard_settle");
 	return page.evaluate((linkSelector: string): DashboardAccount[] => {
 		// biome-ignore-start lint/performance/useTopLevelRegex: runs in browser context (page.evaluate); module-scoped regexes in Node cannot cross the bridge.
 		const WHITESPACE_RE = /\s+/g;
@@ -1629,7 +1630,7 @@ async function settleOnAccountPage(
 	} catch {
 		return false;
 	}
-	await politeDelay(settleDelayMs);
+	await politeDelay(settleDelayMs, "usaa_offer_escape_settle");
 	await assertSessionAlive();
 	return true;
 }
@@ -1655,7 +1656,7 @@ async function locateExportPage(
 		} catch {
 			continue;
 		}
-		await politeDelay(settleDelayMs);
+		await politeDelay(settleDelayMs, "usaa_account_settle");
 		if (!(await settleOnAccountPage(page, url, settleDelayMs))) {
 			continue;
 		}
@@ -1778,7 +1779,9 @@ async function openExportDialog(
 			await page.keyboard.press("Escape").catch((): undefined => undefined);
 			return false;
 		}
-		await politeDelay(EXPORT_STATE_DELAY_MS);
+		// Left fixed: the date fields are usually in the dialog before the
+		// selection, so their presence does not show the selection took effect.
+		await politeDelay(EXPORT_STATE_DELAY_MS, "usaa_export_select_settle");
 	}
 
 	const startInput = dialog
@@ -1838,8 +1841,8 @@ async function fillExportDateRange(
 	await endIn.pressSequentially(mmddyyyy(untilDate), {
 		delay: KEY_TYPE_DELAY_MS,
 	});
-	await politeDelay(EXPORT_STATE_DELAY_MS);
-	await politeDelay(EXPORT_STATE_DELAY_MS);
+	await politeDelay(EXPORT_STATE_DELAY_MS, "usaa_export_fill_settle");
+	await politeDelay(EXPORT_STATE_DELAY_MS, "usaa_export_fill_settle");
 }
 
 async function tryFillExportDateRange(
@@ -2686,6 +2689,7 @@ export async function tryExportLadder(
 
 interface CsvTransactionEmitResult {
 	malformedCsv?: true;
+	partialGapReported?: true;
 	dataRows: number;
 	/** The transactions read, for `TransactionsAccountCursor.exported`. */
 	exported: NonNullable<TransactionsAccountCursor["exported"]>;
@@ -2706,6 +2710,7 @@ export async function emitCsvTransactions(
 	fingerprintCursor?: TransactionFingerprintCursor,
 	/** The export rows in the saved position. */
 	priorExported: TransactionsAccountCursor["exported"] = {},
+	period?: PendingExportWindow,
 ): Promise<CsvTransactionEmitResult> {
 	const text = await readFile(csvPath, "utf8");
 	const { rows, malformed: malformedQuotes } = parseCsvWithIntegrity(text);
@@ -2758,23 +2763,32 @@ export async function emitCsvTransactions(
 			},
 		});
 	}
+	let partialGapReported = false;
 	if (malformed || (txns.length > 0 && txns.length < dataRows)) {
-		await deps.emit({
-			type: "SKIP_RESULT",
-			stream: "transactions",
-			reason: "csv_partial_parse",
-			message: malformed
+		const message = malformed
 				? `CSV syntax or required header was malformed for account ${accountOrdinal}/${accountTotal}; no complete account coverage can be claimed`
-				: `CSV left ${dataRows - txns.length} unparsed row(s) for account ${accountOrdinal}/${accountTotal}`,
-			diagnostics: {
-				account_ordinal: accountOrdinal,
-				account_total: accountTotal,
-				data_rows: dataRows,
-				usable_rows: txns.length,
-				...(malformed
-					? { malformed_csv: true }
-					: { unparsed_rows: dataRows - txns.length }),
-			},
+				: `CSV left ${dataRows - txns.length} unparsed row(s) for account ${accountOrdinal}/${accountTotal}`;
+		const diagnostics = {
+			account_ordinal: accountOrdinal,
+			account_total: accountTotal,
+			data_rows: dataRows,
+			usable_rows: txns.length,
+			...(malformed ? { malformed_csv: true } : { unparsed_rows: dataRows - txns.length }),
+		};
+		// A known account and period can be owed separately, not the whole stream.
+		if (!malformed && a.account_id_raw && period && deps.itemNotRead) {
+			await deps.itemNotRead({
+				stream: "transactions",
+				parentStream: "accounts",
+				recordKey: a.account_id_raw,
+				reason: "temporary_unavailable",
+				locator: { kind: "usaa.account", account_id: a.account_id_raw, ...period },
+				message,
+				otherwise: { reason: "csv_partial_parse", diagnostics },
+			});
+			partialGapReported = true;
+		} else await deps.emit({
+			type: "SKIP_RESULT", stream: "transactions", reason: "csv_partial_parse", message, diagnostics,
 		});
 	}
 	let latest: string | null = priorLastDate;
@@ -2828,6 +2842,7 @@ export async function emitCsvTransactions(
 		usableCount: txns.length,
 		...(pendingSince ? { pendingSince } : {}),
 		...(malformed ? { malformedCsv: true as const } : {}),
+		...(partialGapReported ? { partialGapReported: true as const } : {}),
 	};
 }
 
@@ -3149,6 +3164,7 @@ function pendingExportWindow(value: unknown): PendingExportWindow | undefined {
 export interface AccountTransactionResult extends TransactionsAccountCursor {
 	outcome: AccountTransactionOutcome;
 	pending_export?: PendingExportWindow;
+	partialGapReported?: true;
 }
 
 /**
@@ -3260,7 +3276,7 @@ export async function processAccountTransactions(
 	const untilDate = dayBegunInEveryState();
 	const continuation: PendingExportWindow = {
 		since: desiredSince,
-		until: untilDate,
+		until: pending && pending.until > untilDate ? pending.until : untilDate,
 	};
 	// A narrowed explicit request never authorizes fetching the older retained debt.
 	const requestedSince =
@@ -3294,7 +3310,9 @@ export async function processAccountTransactions(
 	if (streamState.sessionDeadMidRun) {
 		return null;
 	}
-	const incompleteWindow = usedSince !== null && usedSince > desiredSince;
+	const incompleteWindow =
+		(usedSince !== null && usedSince > desiredSince) ||
+		Boolean(pending && (usedSince === null || untilDate < pending.until));
 	const carried: Partial<TransactionsAccountCursor> = {
 		...(prior?.exported ? { exported: prior.exported } : {}),
 		...(prior?.pending_since ? { pending_since: prior.pending_since } : {}),
@@ -3345,6 +3363,7 @@ export async function processAccountTransactions(
 		accountTotal,
 		fingerprintCursor,
 		prior?.exported,
+		!incompleteWindow && usedSince !== null ? continuation : undefined,
 	);
 	const result = classifyCsvTransactionResult(
 		accountId,
@@ -3362,7 +3381,9 @@ export async function processAccountTransactions(
 	// nor acknowledge a served account gap until the requested window succeeds.
 	if (incompleteWindow) return { ...uncoveredWindow, ...exported };
 	return result.outcome.kind === "gap"
-		? { ...carried, ...result, ...exported, pending_export: continuation }
+		? { ...carried, ...result, ...exported, pending_export: continuation,
+			...(csvResult.partialGapReported ? { partialGapReported: true as const } : {}),
+		}
 		: {
 				...result,
 				...exported,
@@ -3505,7 +3526,7 @@ export async function runTransactionsStream(
 			continue;
 		}
 		outcomes.push(result.outcome);
-		if (result.outcome.kind === "gap") {
+		if (result.outcome.kind === "gap" && !result.partialGapReported) {
 			await deps.emit(
 				buildAccountTransactionDetailGap(result.outcome, result.pending_export),
 			);
@@ -3905,7 +3926,7 @@ export async function runStatementsStream(
 			});
 			return false;
 		}
-		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS);
+		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS, "usaa_documents_settle");
 
 		const docs = await scrapeStatementsIndex(deps.page);
 		const indexRows = buildIndexRows(docs, accounts);
@@ -4022,7 +4043,7 @@ export async function runInboxStream(
 			});
 			return false;
 		}
-		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS);
+		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS, "usaa_inbox_settle");
 		// Diagnostic-only DOM/ARIA/screenshot snapshot of the inbox table before
 		// the fixed-position [c0,c1,c2] scrape below. Every buildInboxMessageRecord
 		// failure (empty date_short) traces back to this scrape's column mapping,
@@ -4365,7 +4386,7 @@ async function emitCreditCardBillingForCard(
 	options: CreditCardBillingEmitOptions,
 ): Promise<boolean> {
 	const { emitEntity, emitStats, fingerprintCursor, observedOn } = options;
-	await politeDelay(CC_SETTLE_DELAY_MS);
+	await politeDelay(CC_SETTLE_DELAY_MS, "usaa_credit_card_settle");
 	const billing = await scrapeCreditCardBilling(page);
 	if (!hasBillingDetails(billing)) {
 		return false;
@@ -4716,6 +4737,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 		credentials: ctx.credentials,
 		emit,
 		emitRecord,
+		itemNotRead: ctx.itemNotRead,
 		servedAccountTransactionGaps,
 		servedAccountTransactionWindows: buildServedAccountTransactionWindowLookup(
 			ctx.detailGaps,

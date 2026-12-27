@@ -16,17 +16,17 @@ export const CONSENT_TIME_FIELDS: Readonly<
 	Record<string, Readonly<Record<string, ConsentTimeField | null>>>
 > = {
 	ynab: {
-		account_stats: null,
+		account_stats: { field: "observed_on", format: "date" },
 		accounts: null,
 		budgets: null,
 		categories: null,
 		category_groups: null,
-		month_categories: null,
-		months: null,
+		month_categories: { field: "month", format: "date" },
+		months: { field: "month", format: "date" },
 		payee_locations: null,
 		payees: null,
-		scheduled_transactions: null,
-		transactions: null,
+		scheduled_transactions: { field: "date_first", format: "date" },
+		transactions: { field: "date", format: "date" },
 	},
 };
 

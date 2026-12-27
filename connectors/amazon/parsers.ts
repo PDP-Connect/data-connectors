@@ -1395,6 +1395,32 @@ export function parseOrdersListDom(
 	return results;
 }
 
+/** "15", "1,204", "1.204" or "1 204". */
+const STATED_ORDERS_RE = /\d{1,3}(?:[.,\s]\d{3})+(?!\d)|\d+/;
+const NOT_A_DIGIT_RE = /\D/g;
+
+/** What a list page says about where its year ends. */
+export interface OrdersListEnd {
+	/** Amazon shows a "Next" control on the page, and it is switched off. */
+	isLastPage: boolean;
+	/** The number Amazon prints above the list ("15 orders placed in 2024"). */
+	statedOrders: number | null;
+}
+
+export function parseOrdersListEnd(html: string): OrdersListEnd {
+	const { document } = parseHTML(html);
+	const stated = STATED_ORDERS_RE.exec(
+		document.querySelector(".num-orders")?.textContent ?? "",
+	)?.[0];
+	return {
+		isLastPage:
+			document.querySelector("ul.a-pagination li.a-last.a-disabled") !== null,
+		statedOrders: stated
+			? Number(stated.replace(NOT_A_DIGIT_RE, "")) || null
+			: null,
+	};
+}
+
 /**
  * Count the order cards `parseOrdersListDom` leaves out because no order
  * number could be read on them, so the caller can keep the year open for
@@ -1778,6 +1804,30 @@ export function buildOrderItemRecord(
  * over the list-page total.
  */
 /**
+ * True when the list card shows fewer products than the order has: a shipment
+ * box links a product no title names, or shows no product while another box
+ * does. Amazon titles the items of a small shipment and collapses a larger
+ * one, so the titles of a two-shipment order can be one shipment's items only.
+ * A card whose boxes link no product at all lists its items outside them, so
+ * the boxes say nothing about what is missing.
+ */
+function listCardHidesItems(listOrder: ListPageOrder): boolean {
+	const shipments = listOrder.shipments ?? [];
+	const boxesHoldItems = shipments.some((s) => s.asins.length > 0);
+	const titled = new Set(listOrder.items.map((item) => item.asin));
+	// An item titled without a link is in the box that links nothing.
+	const hasUnlinkedTitle = titled.has(null);
+	return (
+		boxesHoldItems &&
+		shipments.some((shipment) =>
+			shipment.asins.length > 0
+				? shipment.asins.some((asin) => !titled.has(asin))
+				: !hasUnlinkedTitle,
+		)
+	);
+}
+
+/**
  * Resolve the order's item count, or null when neither surface can prove one.
  *
  * Amazon asserts no item count anywhere we read; the number is the count of
@@ -1807,6 +1857,9 @@ function resolveItemCount(
 	listOrder: ListPageOrder,
 	detail: OrderDetail | null,
 ): number | null {
+	if (!detail && listCardHidesItems(listOrder)) {
+		return null;
+	}
 	const counted = Math.max(listOrder.items.length, detail?.items?.length ?? 0);
 	if (counted > 0) {
 		return counted;

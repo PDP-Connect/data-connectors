@@ -85,6 +85,8 @@ async function runTakeoutImport(
 		resources?: string[];
 		time_range?: { since?: string; until?: string };
 	},
+	storedGaps = false,
+	start: Record<string, unknown> = {},
 ): Promise<{ messages: EmittedMessage[]; stderr: string }> {
 	return await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -97,6 +99,8 @@ async function runTakeoutImport(
 			...env,
 		},
 		start: {
+			...(storedGaps ? { detail_gaps: [] } : {}),
+			...start,
 			...(state === undefined ? {} : { state }),
 			scope: {
 				streams: streams.map((name) => ({
@@ -170,7 +174,9 @@ async function withBlobServer<T>(
 
 /** The same import with a place that takes the files. */
 async function runTakeoutImportWithFiles(
-	...[root, streams, env, state, scope]: Parameters<typeof runTakeoutImport>
+	...[root, streams, env, state, scope, storedGaps, start]: Parameters<
+		typeof runTakeoutImport
+	>
 ) {
 	return await withBlobServer(
 		async (req) => {
@@ -194,6 +200,8 @@ async function runTakeoutImportWithFiles(
 				{ PDPP_BLOB_UPLOAD_TOKEN: "test-token", PDPP_RS_URL: baseUrl, ...env },
 				state,
 				scope,
+				storedGaps,
+				start,
 			),
 	);
 }
@@ -919,6 +927,69 @@ test("a file that can't be imported or a damaged details file doesn't lose the s
 	}
 });
 
+test("a temporary upload gap preserves the memory of a separate detailed photo", async () => {
+	const root = await mkdtemp(join(tmpdir(), "takeout-owed-upload-"));
+	try {
+		await writePhoto(root, ["Photos from 2020"], ["Photos from 2020"]);
+		await writeFile(
+			join(root, "Photos", "Photos from 2020", "other.jpg"),
+			TINY_JPEG_B,
+		);
+		const preload = join(root, "synthetic-fetch.mjs");
+		const failedHash = createHash("sha256").update(TINY_JPEG_B).digest("hex");
+		await writeFile(
+			preload,
+			`import { createHash } from "node:crypto";
+			globalThis.fetch = async (_url, options) => {
+				const chunks = []; for await (const chunk of options.body) chunks.push(Buffer.from(chunk));
+				const body = Buffer.concat(chunks), sha256 = createHash("sha256").update(body).digest("hex");
+				if (sha256 === ${JSON.stringify(failedHash)}) return new Response("fixture unavailable", {status: 500});
+				return Response.json({blob_id: "blob_sha256_" + sha256, mime_type: "image/jpeg", object: "blob", sha256, size_bytes: body.length});
+			};`,
+		);
+		const env = {
+			NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+			PDPP_BLOB_UPLOAD_TOKEN: "fixture",
+			PDPP_RS_URL: "http://fixture.invalid",
+		};
+		const first = await runTakeoutImport(
+			root,
+			["photos"],
+			env,
+			undefined,
+			undefined,
+			true,
+		);
+		const good = records(first.messages, "photos").find(
+			(row) => row.description === "At the lake",
+		);
+		assert.ok(good);
+		const kept = savedByServer(first.messages);
+		assert.deepEqual(
+			kept?.ids_with_details,
+			[good.id],
+			"separate temporary gap must not discard memory of detailed photo",
+		);
+		assert.ok(
+			first.messages.some(
+				(m) => m.type === "DETAIL_GAP" && m.stream === "photos",
+			),
+		);
+		await writePhoto(root, ["Trip"]);
+		const later = await runTakeoutImport(
+			root,
+			["photos"],
+			env,
+			{ photos: kept },
+			undefined,
+			true,
+		);
+		assert.deepEqual(records(later.messages, "photos"), []);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
 test("a photo whose details are refused isn't remembered as stored with details", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-refused-"));
 	try {
@@ -1294,6 +1365,131 @@ for (const limit of ["shape", "ids", "dates", "poorer-copy"] as const) {
 	});
 }
 
+test("a photo without its details file does not take the place of an older record", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-no-details-"));
+	try {
+		// An album folder holds only the picture. The older record is from an
+		// archive that also held the details file, and still waits.
+		const dir = join(root, "Photos", "Fictional album");
+		await mkdir(dir, { recursive: true });
+		const file = join(dir, "fictional.jpg");
+		await writeFile(file, TINY_JPEG_A);
+		const oldTime = "2024-01-01T00:00:00.000Z";
+		const old = "a".repeat(24);
+		const id = createHash("sha256")
+			.update(`photo|${createHash("sha256").update(TINY_JPEG_A).digest("hex")}`)
+			.digest("hex")
+			.slice(0, 24);
+		const before = new Map([
+			[old, { id: old, description: "fictional details" }],
+		]);
+		const waiting = { photos: { replacing: { [old]: [oldTime, [id]] } } };
+		const album = await runTakeoutImportWithFiles(root, ["photos"], {}, waiting);
+		const held = hostStore(album.messages, before);
+		assert.deepEqual([...held.keys()], [old, id]);
+		assert.deepEqual(savedByServer(album.messages)?.replacing, {
+			[old]: [oldTime, [id]],
+		});
+
+		await writeFile(
+			`${file}.json`,
+			JSON.stringify({
+				description: "fictional details",
+				photoTakenTime: { timestamp: String(Date.parse(oldTime) / 1000) },
+			}),
+		);
+		const full = await runTakeoutImportWithFiles(root, ["photos"], {}, {
+			photos: savedByServer(album.messages),
+		});
+		const end = hostStore(full.messages, held);
+		assert.deepEqual([...end.keys()], [id]);
+		assert.equal(end.get(id)?.description, "fictional details");
+	} finally {
+		await rm(root, { force: true, recursive: true });
+	}
+});
+
+// The state is empty in each run: an uploaded export gets no saved position.
+for (const host of ["new", "older"] as const) {
+	test(`a second export without details keeps a photo's title and description (${host} host)`, async () => {
+		const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-second-"));
+		try {
+			const dir = join(root, "Photos", "Fictional album");
+			await mkdir(dir, { recursive: true });
+			const file = join(dir, "fictional.jpg");
+			await writeFile(file, TINY_JPEG_A);
+			const details = (more: object) =>
+				writeFile(
+					`${file}.json`,
+					JSON.stringify({
+						title: "fictional.jpg",
+						photoTakenTime: { timestamp: "1704067200" },
+						...more,
+					}),
+				);
+			const offers = { protocol_capabilities: ["CONDITIONAL_RECORDS"] };
+			const withFiles = async () =>
+				(
+					await runTakeoutImportWithFiles(
+						root,
+						["photos"],
+						{},
+						undefined,
+						undefined,
+						false,
+						offers,
+					)
+				).messages;
+			const withoutFiles = async () =>
+				(
+					await runTakeoutImport(
+						root,
+						["photos"],
+						{},
+						undefined,
+						undefined,
+						false,
+						offers,
+					)
+				).messages;
+			const store = (
+				messages: EmittedMessage[],
+				before?: ReadonlyMap<string, Record<string, unknown>>,
+			) => hostStore(messages, before, () => false, host === "new");
+			const only = (stored: ReadonlyMap<string, Record<string, unknown>>) => {
+				assert.equal(stored.size, 1);
+				return [...stored.values()][0]!;
+			};
+
+			// No details, and this host could not take the file.
+			await rm(`${file}.json`, { force: true });
+			const poorest = store(await withoutFiles());
+			assert.equal(only(poorest).blob_ref, null);
+			// The same export again brings the file.
+			const album = await withFiles();
+			const brought = store(album, poorest);
+			assert.equal(only(brought).blob_ref !== null, host === "new");
+
+			// Details without a description still count as details.
+			await details({});
+			const titled = store(await withoutFiles());
+			assert.equal(only(titled).title, "fictional.jpg");
+			assert.deepEqual(only(store(album, titled)), only(titled));
+
+			await details({ description: "fictional details" });
+			const full = store(await withFiles(), brought);
+			const kept = host === "new" ? full : store(await withFiles());
+			assert.equal(only(kept).description, "fictional details");
+			assert.deepEqual(only(store(album, kept)), only(kept));
+			// A later export whose file could not be taken keeps the stored file.
+			await rm(`${file}.json`, { force: true });
+			assert.deepEqual(only(store(await withoutFiles(), kept)), only(kept));
+		} finally {
+			await rm(root, { force: true, recursive: true });
+		}
+	});
+}
+
 test("an older id that still names a current richer photo is not removed", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-shared-old-"));
 	try {
@@ -1638,9 +1834,9 @@ for (const status of [500, 415, 403]) {
 					? { retryable_upload_count: 1 }
 					: { owner_action_upload_count: 1 },
 			);
-			assert.ok(
-				!messages.some((m) => m.type === "STATE" && m.stream === "photos"),
-			);
+			// The old host receives a plain skip and keeps its previous state.
+			assert.equal(savedByServer(messages), undefined);
+			if (!transient) assert.equal(photosCursor(messages), undefined);
 			assert.match(
 				stderr,
 				new RegExp(`"reason":"${reason}","status":"partial"`),

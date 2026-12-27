@@ -270,3 +270,77 @@ for (const conditionalRecords of [true, false]) {
 		);
 	});
 }
+
+/** The things "a" and, for a replacement, the old "b", on the real runtime. */
+function sender(conditionalRecords = true) {
+	const messages: EmittedMessage[] = [];
+	const validateRecord = (_stream: string, data: Record<string, unknown>) => ({
+		ok: true as const,
+		data,
+	});
+	const runtime = makeEmitRecord({
+		requested: new Map([["things", { name: "things" }]]),
+		emit: (message) => {
+			messages.push(message);
+			return Promise.resolve();
+		},
+		emittedAt: "2026-06-02T00:00:00Z",
+		validateRecord,
+		conditionalRecords,
+		isTombstone: (_stream, data) => data.replaced === true,
+		timeRangeFieldFor: () => null,
+	});
+	const things = trackReplacements(
+		{
+			emitRecord: runtime.emit,
+			isRecordSelected: runtime.isSelected,
+			conditionalRecords,
+		},
+		validateRecord,
+		"things",
+	);
+	return { messages, things };
+}
+
+for (const [what, missingFields, more, expected] of [
+	["absent and null", ["text", "file"], { text: null }, ["text", "file"]],
+	["a field that it has", ["text", "file"], { text: "t" }, undefined],
+	["empty text, which is a value", ["text"], { text: "" }, undefined],
+	["0, which is a value", ["count"], { count: 0 }, undefined],
+] as const) {
+	test(`a copy that names as missing: ${what}`, async () => {
+		const { messages, things } = sender();
+		await things.emitRecord(row("a", more), { missingFields });
+		const [sent] = messages as unknown as Record<string, unknown>[];
+		assert.equal(sent?.only_if_absent, true);
+		assert.deepEqual(sent?.missing_fields, expected);
+	});
+}
+
+test("a copy that lacks nothing, or a host without the capability, gets no extra field", async () => {
+	const able = sender();
+	await able.things.emitRecord(row("a"), { missingFields: [] });
+	const older = sender(false);
+	await older.things.emitRecord(row("a"), { missingFields: ["text"] });
+	for (const message of [...able.messages, ...older.messages]) {
+		assert.equal("only_if_absent" in message, false);
+		assert.equal("missing_fields" in message, false);
+	}
+});
+
+test("a copy with missing fields replaces only an old record that lacks them too", async () => {
+	const old = { ...row("b"), replaced: true };
+	const { messages, things } = sender();
+	await things.emitRecord(row("a"), { missingFields: ["text"] });
+	assert.equal(await things.replace(old, ["a"]), false);
+	assert.equal(messages.length, 1);
+	assert.equal(await things.replace(old, ["a"], true), true);
+	assert.equal(messages.length, 2);
+
+	const failed = sender();
+	await failed.things.emitRecord(row("a"), {
+		incomplete: true,
+		missingFields: ["text"],
+	});
+	assert.equal(await failed.things.replace(old, ["a"], true), false);
+});

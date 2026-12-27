@@ -262,3 +262,78 @@ test("healthy SQLite enumerations still declare complete coverage for all five s
 		}
 	}
 });
+
+for (const available of [false, true]) {
+	const title = available
+		? "readable empty DM list completes"
+		: "unreadable archive stays retryable";
+	test(`DM read states: ${title}`, async (t) => {
+		const db = new DatabaseSync(":memory:");
+		try {
+			if (available) {
+				db.exec(
+					"CREATE TABLE CHANNEL (ID TEXT, DATA TEXT, CHUNK_ID INTEGER)",
+				);
+				db.prepare("INSERT INTO CHANNEL VALUES (?, ?, ?)").run(
+					"C01",
+					JSON.stringify({ is_channel: true }),
+					1,
+				);
+			}
+			const stream = "dm_read_states";
+			const messages: EmittedMessage[] = [];
+			const deps = makeDeps(db, stream, messages, new Map());
+			const records: string[] = [];
+			deps.emitRecord = (name) => {
+				records.push(name);
+				return Promise.resolve();
+			};
+			const fetchMock = t.mock.method(globalThis, "fetch", async () => {
+				throw new Error("No direct-message calls expected");
+			});
+			await runRequestedStreams(
+				deps,
+				{},
+				{} as Parameters<typeof runRequestedStreams>[2],
+				(message) => {
+					messages.push(message);
+					return Promise.resolve();
+				},
+			);
+			emitStateFor(deps, messages, stream);
+			assert.deepEqual(records, []);
+			assert.equal(fetchMock.mock.callCount(), 0);
+			assert.equal(deps.failedStreams.has(stream), !available);
+			const coverage = messages.filter(
+				(
+					message,
+				): message is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
+					message.type === "DETAIL_COVERAGE" && message.stream === stream,
+			);
+			const gaps = messages.filter(
+				(
+					message,
+				): message is Extract<EmittedMessage, { type: "DETAIL_GAP" }> =>
+					message.type === "DETAIL_GAP" && message.stream === stream,
+			);
+			assert.equal(coverage.length, available ? 1 : 0);
+			if (available) {
+				assert.equal(coverage[0]?.considered, 0);
+				assert.equal(coverage[0]?.covered, 0);
+				assert.ok(Object.hasOwn(coverage[0] ?? {}, "whole_stream"));
+			} else {
+				assert.equal(gaps[0]?.reason, "temporary_unavailable");
+				assert.equal(gaps[0]?.retryable, true);
+			}
+			assert.equal(gaps.length, available ? 0 : 1);
+			assert.equal(
+				messages.some(
+					(message) => message.type === "STATE" && message.stream === stream,
+				),
+				available,
+			);
+		} finally {
+			db.close();
+		}
+	});
+}
