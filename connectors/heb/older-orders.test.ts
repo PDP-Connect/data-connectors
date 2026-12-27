@@ -41,14 +41,18 @@ const shown = (day: number): string =>
 		year: "numeric",
 	});
 
-function listHtml(source: readonly Order[], pageNum: number): string {
+function listHtml(
+	source: readonly Order[],
+	pageNum: number,
+	structured?: (order: Order) => Record<string, unknown>,
+): string {
 	const last = Math.ceil(source.length / PAGE_SIZE);
 	const numbers = Array.from({ length: last }, (_, i) => i + 1);
 	const cards = source
 		.slice((pageNum - 1) * PAGE_SIZE, pageNum * PAGE_SIZE)
 		.map(
 			({ day, id, total }) =>
-				`<div data-qe-id="orderDetailsCard"><a href="/my-account/order-history/${id}">${shown(day)} ${total}, 1 items\nStatus: Delivered</a></div>`,
+				`<div data-qe-id="orderDetailsCard"><a href="/my-account/order-history/${id}"><p>${shown(day)} ${total}, 1 items</p><p>Status: Delivered</p><p>Curbside at Example</p></a></div>`,
 		);
 	const links = numbers.map(
 		(n) =>
@@ -60,11 +64,20 @@ function listHtml(source: readonly Order[], pageNum: number): string {
 				errorMessage: null,
 				page: pageNum,
 				pages: numbers.map((n) => ({ to: `?page=${n}` })),
+				...(structured
+					? {
+							orders: source
+								.slice((pageNum - 1) * PAGE_SIZE, pageNum * PAGE_SIZE)
+								.map(structured),
+						}
+					: {}),
 			},
 		},
 	});
 	return `<html><body><main>${cards.join("")}<nav aria-label="Pagination Navigation">${links.join("")}</nav><script id="__NEXT_DATA__" type="application/json">${data}</script></main></body></html>`;
 }
+
+type Html = (source: readonly Order[], pageNum: number) => string;
 
 /** One ordinary sync, `day` days after the first one. */
 async function sync(
@@ -73,7 +86,7 @@ async function sync(
 	day: number,
 	broken?: "refused" | "signed out",
 	brokenPages: { from?: number; to?: number } = {},
-	html: typeof listHtml = listHtml,
+	html: Html = listHtml,
 ) {
 	const pages: number[] = [];
 	const sent: string[] = [];
@@ -200,7 +213,7 @@ async function month(source: readonly Order[], start: Position, ...rest: Rest) {
 type Rest = [
 	broken?: "refused" | "signed out",
 	brokenPages?: { from?: number; to?: number },
-	html?: typeof listHtml,
+	html?: Html,
 ];
 
 test("a page that never loads does not hide the pages after it", async () => {
@@ -223,7 +236,7 @@ test("an answer that says less does not replace what is stored", async () => {
 	const source = orders(20);
 	const { position } = await sync(source, {}, 0);
 	// The cards do not show the item count and the total any more.
-	const noTotal: typeof listHtml = (rows, pageNum) => {
+	const noTotal: Html = (rows, pageNum) => {
 		const html = listHtml(rows, pageNum);
 		return pageNum > 3 ? html.replaceAll(" $10.00, 1 items", "") : html;
 	};
@@ -249,4 +262,85 @@ test("an order that is owed stays owed, and is not counted twice", async () => {
 	const { recheck: _b, ...after } = rechecked.position;
 	assert.deepEqual(after, before);
 	assert.deepEqual(rechecked.sent, plain.sent);
+});
+
+/** What H-E-B's page data says of an order beside its visible card. */
+const inFull = ({ day, id }: Order) => ({
+	orderChangesOverview: { unfulfilledCount: 0 },
+	orderId: id,
+	orderStatusMessageShort: "Delivered",
+	orderTimeslot: {
+		endDateTime: new Date(START + day * DAY_MS + 3_600_000).toISOString(),
+		startDateTime: new Date(START + day * DAY_MS).toISOString(),
+	},
+	status: "PAYMENT_RECEIPTED",
+	store: { name: "Example Store" },
+});
+const fullHtml: Html = (rows, pageNum) => listHtml(rows, pageNum, inFull);
+
+test("a refund arrives from full pages, also with an old position", async () => {
+	const source = orders(20);
+	const { position } = await sync(source, {}, 0, undefined, {}, fullHtml);
+	const { order_projections: _none, ...old } = position as Position & {
+		order_projections: unknown;
+	};
+	const refunded = refund(source, 11);
+	assert.deepEqual(
+		await Promise.all(
+			[position, old].map(
+				async (start) =>
+					(await month(refunded, start, undefined, {}, fullHtml)).sent,
+			),
+		),
+		[["12 $7.50"], ["12 $7.50"]],
+	);
+});
+
+test("page data or a card with fewer fields does not blank a stored order", async () => {
+	const source = orders(20);
+	const { position } = await sync(source, {}, 0, undefined, {}, fullHtml);
+	const refunded = refund(source, 11);
+	const thin: Html = (rows, pageNum) =>
+		listHtml(rows, pageNum, (order) => {
+			const { orderId, orderTimeslot } = inFull(order);
+			return pageNum > 3
+				? {
+						orderId,
+						orderTimeslot: { startDateTime: orderTimeslot.startDateTime },
+					}
+				: inFull(order);
+		});
+	const noPlace: Html = (rows, pageNum) => {
+		const html = fullHtml(rows, pageNum);
+		return pageNum > 3
+			? html.replaceAll("<p>Curbside at Example</p>", "")
+			: html;
+	};
+	const sent = await Promise.all(
+		[thin, noPlace].map(
+			async (html) =>
+				(await month(refunded, position, undefined, {}, html)).sent,
+		),
+	);
+	assert.deepEqual(sent, [[], []]);
+});
+
+test("one failure of another page does not skip a page", async () => {
+	const source = orders(20);
+	const { position } = await sync(source, {}, 0);
+	// Page 3 failed when the ordinary read ended at page 2.
+	const start: Position = {
+		...position,
+		recheck: { failed: true, page: 2, since: new Date(START).toISOString() },
+	};
+	const once = await sync(source, start, 31, "refused", { from: 4, to: 4 });
+	assert.deepEqual(once.pages, [1, 2, 3, 4]);
+	assert.deepEqual(
+		{ ...once.position.recheck },
+		{ failed: true, page: 3, since: new Date(START).toISOString() },
+	);
+	assert.deepEqual(
+		(await sync(source, once.position, 32)).pages,
+		[1, 2, 3, 4, 5, 6],
+	);
 });

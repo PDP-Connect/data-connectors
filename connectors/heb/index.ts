@@ -3035,7 +3035,8 @@ export interface OrdersStateShape {
 interface OrderRecheck {
 	/** When the whole list was last read, or when this count began. */
 	since: string;
-	/** The last older page that is done. Absent while no recheck is under way. */
+	/** The last older page that is done, or that the ordinary read reached.
+	 *  Absent while no recheck is under way. */
 	page?: number;
 	/** The page after it could not be read in the last sync. */
 	failed?: true;
@@ -3070,15 +3071,15 @@ async function recheckOlderOrders(
 	const age = Date.parse(deps.emittedAt) - Date.parse(saved.since);
 	if (saved.page === undefined && age < RECHECK_AFTER_DAYS * MS_PER_DAY) return saved;
 
-	// An answer that says less than the stored record must not replace it: one
-	// without the total or the item count, or a visible card alone when the
-	// position does not hold what such a card cannot say.
+	// An answer that says less than the stored record must not replace it. The
+	// position holds some fields of that record; the others must all be there.
 	const saysAll = (order: ListPageOrder): boolean => {
 		const date = parseOrderDate(order.orderDateRaw);
-		return date !== null &&
-			order.total !== null && order.itemCount !== null &&
-			(order.source !== "dom" || deps.orderProjectionCursor?.holds(order.orderId) === true) &&
-			ordersSchema.safeParse(buildOrderRecord(order, date, deps.emittedAt)).success;
+		if (date === null || order.total === null || order.itemCount === null ||
+			order.fulfillmentMethod === "unknown" || order.fulfillmentLocation === null) return false;
+		const record = buildOrderRecord(order, date, deps.emittedAt);
+		return ordersSchema.safeParse(record).success &&
+			deps.orderProjectionCursor?.saysLess(record, order.source) === false;
 	};
 	// Only the ordinary read settles what is owed, and counts.
 	const recheckDeps: EmitDeps = {
@@ -3086,7 +3087,11 @@ async function recheckOlderOrders(
 		ordersCoverage: undefined, wantsItems: false,
 	};
 	const first = Math.max(saved.page ?? 0, pagesRead + 1);
-	let place: OrderRecheck = saved;
+	// What failed was the page after the saved one. When the ordinary read has
+	// reached beyond it, no other page may take over its failure.
+	let place: OrderRecheck = first > (saved.page ?? 0) + 1
+		? { since: saved.since, page: first - 1 }
+		: saved;
 	await deps.progress("Looking for changes in older H-E-B orders", { stream: "orders" });
 	for (let pageNum = first; pageNum < first + RECHECK_PAGES_PER_RUN; pageNum += 1) {
 		await politeDelay(LIST_PAGE_POLITE_DELAY_MS);
@@ -3112,6 +3117,7 @@ async function recheckOlderOrders(
 		if (list.readFailure !== null || orders.length < list.orders.length) {
 			connectorDiagnostic("heb", "older_orders_kept_as_stored", {
 				page: pageNum, orders: list.orders.length - orders.length,
+				...(list.readFailure === null ? {} : { page_problem: list.readFailure }),
 			});
 		}
 		for (const order of orders) {

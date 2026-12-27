@@ -78,21 +78,31 @@ export class OrderProjectionCursor {
 		}
 	}
 
-	/** Whether the position holds what the visible page cannot say of an order. */
-	holds(id: string): boolean {
-		return this.candidates.has(id);
+	/** The fields of the order as it was sent, when the position holds them. */
+	private sent(id: string): Fields | undefined {
+		const fingerprint = this.observed.has(id)
+			? this.fingerprints.toState()[id]
+			: this.fingerprints.priorFingerprint(id);
+		return fingerprint ? this.candidates.get(id)?.get(fingerprint) : undefined;
+	}
+
+	/** Whether sending the record could take a field away from the stored one.
+	 * What a visible card cannot say is filled by `mergeFallback`. */
+	saysLess(record: OrdersRecord, source: "structured" | "dom"): boolean {
+		const sent = this.sent(record.id);
+		const now = project(record);
+		if (!sent) return now.includes(null);
+		return (
+			source === "structured" &&
+			project(sent).some((value, i) => value !== null && now[i] === null)
+		);
 	}
 
 	/** Fills what the visible page cannot say from the order as it was sent. A
 	 * position of an earlier version holds no such values: the order is then
 	 * sent as the page shows it, because a change must never be held back. */
 	mergeFallback(record: OrdersRecord): void {
-		const fingerprint = this.observed.has(record.id)
-			? this.fingerprints.toState()[record.id]
-			: this.fingerprints.priorFingerprint(record.id);
-		const previous = fingerprint
-			? this.candidates.get(record.id)?.get(fingerprint)
-			: undefined;
+		const previous = this.sent(record.id);
 		if (previous) {
 			const status = record.status ?? previous.status;
 			Object.assign(record, previous, { status });
