@@ -522,3 +522,78 @@ test("a post longer than the old text cap is not cut", () => {
 		assert.equal(parsed.items[0]?.post.text, longText);
 	}
 });
+
+test("an additional conversation module instruction retains both appended items", () => {
+	const body = JSON.parse(fixture("user-replies-timeline-page-1.json"));
+	const instructions = body.data.user.result.timeline.timeline.instructions;
+	const entries = instructions[0].entries;
+	const later = entries.splice(2, 1)[0];
+	instructions.push({
+		type: "TimelineAddToModule",
+		moduleEntryId: entries[0].entryId,
+		moduleItems: later.content.items,
+	});
+	const parsed = parseTimelineBody("UserRepliesTimeline", JSON.stringify(body));
+	assert.ok(parsed.ok);
+	assert.deepEqual(
+		parsed.items.map(({ post }) => post.id),
+		[
+			"1990000000000000201",
+			"1990000000000000202",
+			"1990000000000000105",
+			"1990000000000000203",
+			"1990000000000000204",
+		],
+	);
+	assert.equal(parsed.items[3]?.module, entries[0].entryId);
+	assert.equal(parsed.items[4]?.module, entries[0].entryId);
+	assert.equal(parsed.postResults, 5);
+});
+
+test("an expanded post lists a repeated link only once, in first-seen order", () => {
+	const post = likedPost((result) => {
+		result.legacy.entities = {
+			urls: [
+				{ expanded_url: "https://example.invalid/first" },
+				{ expanded_url: "https://example.invalid/shared" },
+			],
+		};
+		result.note_tweet = {
+			note_tweet_results: {
+				result: {
+					text: "Synthetic expanded text",
+					entity_set: {
+						urls: [
+							{ expanded_url: "https://example.invalid/shared" },
+							{ expanded_url: "https://example.invalid/last" },
+						],
+					},
+				},
+			},
+		};
+	});
+	assert.deepEqual(post.urls, [
+		"https://example.invalid/first",
+		"https://example.invalid/shared",
+		"https://example.invalid/last",
+	]);
+});
+
+test("a richer media list preserves both attachments when a short list is also present", () => {
+	const post = likedPost((result) => {
+		const first = {
+			type: "photo",
+			media_url_https: "https://example.invalid/first.jpg",
+		};
+		const second = {
+			type: "photo",
+			media_url_https: "https://example.invalid/second.jpg",
+		};
+		result.legacy.entities = { media: [first] };
+		result.legacy.extended_entities = { media: [first, second] };
+	});
+	assert.deepEqual(post.media, [
+		{ type: "photo", url: "https://example.invalid/first.jpg" },
+		{ type: "photo", url: "https://example.invalid/second.jpg" },
+	]);
+});

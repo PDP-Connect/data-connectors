@@ -1069,6 +1069,62 @@ test("buildMessageRecord: empty envelope + zero attachments maps to null/default
 	assert.equal(rec.snippet, null);
 });
 
+// A Reply-To is a distinct envelope field, not necessarily the sender or To
+// address. Keep the data from the provider's envelope in the copied message.
+test("buildMessageRecord: preserves the separate Reply-To addresses", () => {
+	const input: Parameters<typeof buildMessageRecord>[0] = {
+		attachmentsCount: 0,
+		dateHeader: null,
+		envelope: {
+			from: [{ name: "Sender", address: "sender@example.invalid" }],
+			to: [{ name: "Recipient", address: "to@example.invalid" }],
+			replyTo: [
+				{ name: "Replies", address: "reply@example.invalid" },
+				{ name: "Other replies", address: "other@example.invalid" },
+			],
+		},
+		flagsArr: [],
+		gmMsgid: "101",
+		gmThrid: "201",
+		labels: ["INBOX"],
+		rawHeaders: null,
+		receivedAt: "2024-01-15T12:00:00.000Z",
+		sizeBytes: 123,
+		snippet: "Invented message",
+	};
+	const rec = buildMessageRecord(input);
+	assert.deepEqual(rec.reply_to, [
+		{ name: "Replies", email: "reply@example.invalid" },
+		{ name: "Other replies", email: "other@example.invalid" },
+	]);
+	assert.deepEqual(rec.to, [{ name: "Recipient", email: "to@example.invalid" }]);
+	assert.equal(rec.from_email, "sender@example.invalid");
+	assert.deepEqual(buildMessageRecord({ ...input, envelope: {} }).reply_to, []);
+});
+
+test("buildMessageRecord: a provider Answered flag survives the copy", () => {
+	const input: Parameters<typeof buildMessageRecord>[0] = {
+		attachmentsCount: 0,
+		dateHeader: null,
+		envelope: {},
+		flagsArr: ["\\Answered"],
+		gmMsgid: "102",
+		gmThrid: "201",
+		labels: ["INBOX"],
+		rawHeaders: null,
+		receivedAt: "2024-01-15T12:00:00.000Z",
+		sizeBytes: null,
+		snippet: null,
+	};
+	const answered = buildMessageRecord(input);
+	assert.equal(answered.is_answered, true);
+	assert.equal(answered.is_seen, false);
+	assert.equal(answered.is_flagged, false);
+	const onlyRead = buildMessageRecord({ ...input, flagsArr: ["\\Seen"] });
+	assert.equal(onlyRead.is_answered, false);
+	assert.equal(onlyRead.is_seen, true);
+});
+
 // ─── isInTimeRange ──────────────────────────────────────────────────────
 
 test("isInTimeRange: a sub-millisecond until bound keeps the record before it", () => {
@@ -1181,6 +1237,25 @@ test("real gmail fixtures (if present on disk) smoke-parse", {
 	// and round-trip parse them. Current fixtures format is JSONL, not raw
 	// IMAP objects, so no parsers target them directly yet.
 	assert.ok(true);
+});
+
+test("buildMessageBodyRecord: HTML-only mail has readable quoted text", () => {
+	const html = '<p>She said &quot;hello&quot;.</p>';
+	// Invented MIME body, encoded as an actual transfer payload before decoding.
+	const wire = Buffer.from(Buffer.from(html, "utf8").toString("base64"), "ascii");
+	const decoded = decodeBodyPart(wire, "base64", "utf-8");
+	const rec = buildMessageBodyRecord({
+		bodyTextFull: null,
+		bodyHtmlFull: decoded,
+		gmMsgid: "103",
+		receivedAt: "2024-01-15T12:00:00.000Z",
+		textCharset: null,
+		htmlCharset: "utf-8",
+	});
+	assert.equal(rec.body_html, html);
+	assert.equal(rec.body_text, 'She said "hello".');
+	assert.equal(rec.body_source, "html_stripped");
+	assert.equal(validateRecord("message_bodies", rec).ok, true);
 });
 
 test("buildMessageBodyRecord: preserves a 40,000-character HTML body", () => {

@@ -1275,3 +1275,123 @@ test("a label whose deletion was not asked for is deleted when it is", async () 
 		[["Old", "delete"]],
 	);
 });
+
+// Whole-record replacement, just as a server storing records by stream and
+// id would do. These invented journeys request only messages and threads,
+// with no start date or account/permission changes.
+function applyOrdinaryThreadRecords(
+	stored: Map<string, Loose>,
+	result: RunResult,
+) {
+	for (const stream of ["messages", "threads"]) {
+		for (const row of records(result.protocol, stream)) {
+			assert.notEqual(
+				row.op,
+				"delete",
+				"ordinary arrivals do not remove records",
+			);
+			stored.set(`${stream}:${row.key}`, row.data);
+		}
+	}
+}
+
+function expectOrdinaryThreadStore(
+	stored: Map<string, Loose>,
+	rows: readonly Row[],
+	unread: number,
+) {
+	const actualMessages = [...stored.entries()]
+		.filter(([key]) => key.startsWith("messages:"))
+		.map(([key, data]) => [key, data.snippet, data.is_seen, data.thread_id])
+		.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+	const expectedMessages = rows
+		.map((row) => [
+			`messages:${row.emailId}`,
+			row.parts["1"],
+			row.flags?.has("\\Seen") ?? false,
+			row.threadId,
+		])
+		.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+	assert.deepEqual(actualMessages, expectedMessages);
+	assert.deepEqual(
+		[...stored.entries()]
+			.filter(([key]) => key.startsWith("threads:"))
+			.map(([key, data]) => [key, data.message_count, data.unread_count]),
+		[["threads:a1", rows.length, unread]],
+		"the single copied conversation must describe all its stored messages",
+	);
+	assert.equal(stored.size, rows.length + 1);
+}
+
+test("a fetched new reply joins its stored conversation even when the same-run thread search is briefly stale", async () => {
+	const rows = [
+		message(
+			1,
+			{ threadId: "a1", flags: new Set(["\\Seen"]) },
+			{ "1": "First message" },
+		),
+	];
+	const m = mailbox(rows);
+	const saved = new Map<string, Loose>();
+	const first = await sync(m, {}, ["messages", "threads"]);
+	applyOrdinaryThreadRecords(saved, first);
+	expectOrdinaryThreadStore(saved, rows, 0);
+
+	// The forward FETCH sees the new member before the thread SEARCH does.
+	// The implementation's seed union retains that already-known member.
+	rows.push(message(2, { threadId: "a1", modseq: 5n }, { "1": "New reply" }));
+	const search = m.client.search.bind(m.client);
+	m.client.search = (async (...args: Parameters<typeof search>) => {
+		const threadSearches = m.control.threadSearches.length;
+		const result = await search(...args);
+		return m.control.threadSearches.length > threadSearches &&
+			Array.isArray(result)
+			? result.filter((uid) => uid !== 2)
+			: result;
+	}) as typeof search;
+	(m.client.mailbox as { exists: number }).exists = rows.length;
+	const second = await sync(m, first.state, ["messages", "threads"]);
+	applyOrdinaryThreadRecords(saved, second);
+	m.client.search = search;
+
+	const third = await sync(m, second.state, ["messages", "threads"]);
+	applyOrdinaryThreadRecords(saved, third);
+	expectOrdinaryThreadStore(saved, rows, 1);
+});
+
+test("a conversation growing across a member FETCH batch boundary keeps every message after another sync", async () => {
+	const rows = Array.from({ length: 499 }, (_, i) =>
+		message(
+			i + 1,
+			{
+				threadId: "a1",
+				flags: new Set(["\\Seen"]),
+			},
+			{ "1": `Message ${i + 1}` },
+		),
+	);
+	const m = mailbox(rows);
+	const saved = new Map<string, Loose>();
+	const first = await sync(m, {}, ["messages", "threads"]);
+	applyOrdinaryThreadRecords(saved, first);
+	expectOrdinaryThreadStore(saved, rows, 0);
+
+	rows.push(
+		message(
+			500,
+			{ threadId: "a1", modseq: 5n },
+			{ "1": "Unread boundary reply" },
+		),
+		message(
+			501,
+			{ threadId: "a1", flags: new Set(["\\Seen"]), modseq: 5n },
+			{ "1": "Another reply" },
+		),
+	);
+	(m.client.mailbox as { exists: number }).exists = rows.length;
+	const second = await sync(m, first.state, ["messages", "threads"]);
+	applyOrdinaryThreadRecords(saved, second);
+	const third = await sync(m, second.state, ["messages", "threads"]);
+	applyOrdinaryThreadRecords(saved, third);
+	expectOrdinaryThreadStore(saved, rows, 1);
+});

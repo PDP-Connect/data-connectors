@@ -583,3 +583,32 @@ test("parseDurationSeconds: preserves zero minutes and accepts an hours-only dis
 	assert.equal(parseDurationSeconds("0 minutes"), 0);
 	assert.equal(parseDurationSeconds("2 hours"), 7200);
 });
+
+test("tripRecord uses the trip vehicle label if the receipt label is empty", () => {
+	const record = tripRecord(
+		"invented-ride",
+		{ vehicleDisplayName: "Standard" },
+		{ vehicleType: "" },
+	);
+	assert.ok(record);
+	assert.equal(record.product_type, "Standard");
+	assert.equal(record.title, "Standard");
+});
+
+test("tripRecord keeps the source address but trims the title's dropoff label", () => {
+	const record = tripRecord(
+		"invented-ride",
+		{ waypoints: ["Start", "  Finish  "] },
+		undefined,
+	);
+	assert.ok(record);
+	assert.equal(record.dropoff_address, "  Finish  ");
+	assert.equal(record.title, "Start to Finish");
+});
+
+test("tripRecord counts hours in an uppercase receipt duration", () => {
+	const record = tripRecord("invented-ride", {}, { duration: "1 HR 5 MIN" });
+	assert.ok(record);
+	assert.equal(record.duration_display, "1 HR 5 MIN");
+	assert.equal(record.duration_seconds, 3900);
+});

@@ -356,6 +356,20 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "Records and notices go out in order before the position that follows them.",
 		},
 		{
+			path: "connectors/discord_browser/ordinary-attachment-edit-syncs.test.ts",
+			line: 67,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each sync starts from the position that the sync before it saved.",
+		},
+		{
+			path: "connectors/reddit/ordinary-action-syncs.test.ts",
+			line: 48,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each sync starts from the position that the sync before it saved.",
+		},
+		{
 			path: "connectors/amazon/cut-short-answers.test.ts",
 			line: 1258,
 			column: 3,
