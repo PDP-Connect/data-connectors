@@ -373,9 +373,9 @@ test("a captured file IS skipped on the next run while unchanged", async () => {
 /** The tool-result checkpoints, as the next run will read them back. */
 function storedCheckpoint(harness: Harness, path: string): number | undefined {
 	const state = harness.state() as {
-		sessions?: { file_mtimes?: Record<string, number> };
+		messages?: { file_mtimes?: Record<string, number> };
 	};
-	return state.sessions?.file_mtimes?.[path];
+	return state.messages?.file_mtimes?.[path];
 }
 
 function toolResultFiles(

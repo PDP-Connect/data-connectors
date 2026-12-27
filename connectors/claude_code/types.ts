@@ -148,6 +148,10 @@ export interface ClaudeMessagesCursorV1 {
 	source_gaps?: Record<string, ClaudeSourceGap>;
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeChildFileCursorV1>;
+	/**
+	 * Files without a position in `file_cursors`, mostly those of tool results.
+	 * Up to 0.3.57 it also repeated the change time of every position.
+	 */
 	file_mtimes: Record<string, number>;
 	/**
 	 * 2 once messages were emitted with `prose` (a stored 1 is the old format);
@@ -168,6 +172,7 @@ export interface ClaudeSessionsCursorV1 {
 	stale_session_ids?: string[];
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeSessionFileCursorV1>;
+	/** Known transcripts without a position. Up to 0.3.57 it held every file. */
 	file_mtimes: Record<string, number>;
 	/**
 	 * 2 once given names, and messages typed while Claude works, were read;

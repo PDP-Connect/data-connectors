@@ -614,8 +614,8 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 		);
 		assert.equal(
 			Object.keys(cursor.file_mtimes).length,
-			60,
-			`${stream} prunes absent legacy paths`,
+			0,
+			`${stream} prunes absent legacy paths and repeats no position`,
 		);
 		assert.equal(
 			cursor.file_cursors[source.top]?.committed_offset_bytes,
@@ -1196,7 +1196,7 @@ test("M14: removed sources are pruned from rich and dual-written mtime state", a
 		assert.equal(cursor.file_cursors[source.subagent], undefined);
 		assert.equal(cursor.file_mtimes[source.subagent], undefined);
 		assert.equal(Object.keys(cursor.file_cursors).length, 1);
-		assert.equal(Object.keys(cursor.file_mtimes).length, 1);
+		assert.deepEqual(cursor.file_mtimes, {});
 	}
 	assert.equal(
 		second.records.find(
@@ -1227,17 +1227,17 @@ test("tool-result mtime state skips unchanged attachments and prunes deleted pat
 			messages: first.states.messages,
 			sessions: first.states.sessions,
 		};
-		for (const stream of streams.includes("sessions")
-			? ["sessions", "messages"]
-			: ["messages"]) {
-			const cursor = first.states[stream] as {
-				file_mtimes: Record<string, number>;
-			};
-			assert.ok(
-				cursor.file_mtimes[source.toolResult] !== undefined,
-				`${stream} retains current tool-result mtime`,
+		const messages = first.states.messages as SavedMessages;
+		assert.deepEqual(
+			Object.keys(messages.file_mtimes),
+			[source.toolResult],
+			"messages retains the current tool-result mtime alone",
+		);
+		if (first.states.sessions)
+			assert.deepEqual(
+				(first.states.sessions as SavedMessages).file_mtimes,
+				{},
 			);
-		}
 		const second = await run({ ...source, state, streams });
 		assert.equal(
 			second.records.filter((record) => record.stream === "attachments").length,
@@ -3039,6 +3039,17 @@ interface SavedMessages {
 	local_jsonl_cursor_version: number;
 }
 
+/** Up to 0.3.57, `file_mtimes` of both lists repeated every known file. */
+function repeatTimes(states: Record<string, SavedMessages>): void {
+	const others = states.messages?.file_mtimes;
+	for (const saved of [states.messages, states.sessions]) {
+		if (!saved) continue;
+		saved.file_mtimes = { ...others };
+		for (const [path, cursor] of Object.entries(saved.file_cursors))
+			saved.file_mtimes[path] = Number(cursor.observed_mtime_ms);
+	}
+}
+
 /** The positions an older version saves after it read the same files. */
 function savedBy(
 	version: "0.3.46" | "0.3.47",
@@ -3046,11 +3057,11 @@ function savedBy(
 ) {
 	const saved = structuredClone(states) as {
 		messages: SavedMessages;
-		sessions: {
-			local_jsonl_cursor_version: number;
+		sessions: SavedMessages & {
 			session_aggregates: Record<string, Record<string, unknown>>;
 		};
 	};
+	repeatTimes({ messages: saved.messages, sessions: saved.sessions });
 	const old = version === "0.3.46";
 	saved.messages.local_jsonl_cursor_version = old ? 3 : 4;
 	saved.sessions.local_jsonl_cursor_version = old ? 1 : 2;
@@ -3180,6 +3191,7 @@ test("messages that an attachments-only sync of 0.3.47 never sent are all sent",
 	const source = await makeCopiedSource();
 	const only = await run({ ...source, streams: ["attachments"] });
 	const messages = structuredClone(only.states.attachments) as SavedMessages;
+	repeatTimes({ messages });
 	messages.local_jsonl_cursor_version = 4;
 	const after = await run({ ...source, state: { messages } });
 	assert.deepEqual(
@@ -3227,6 +3239,42 @@ test("a history that 0.3.46 stored and 0.3.47 read again keeps its messages and 
 	);
 	const steady = await run({ ...source, state: after.states });
 	assert.equal(steady.records.length, 0);
+});
+
+test("a place that 0.3.57 saved is read without a repeat, and saved without its copies", async () => {
+	const source = {
+		...(await makeAttachmentSource()),
+		streams: ["sessions", "messages", "attachments"],
+	};
+	const first = await run(source);
+	const old = structuredClone(first.states) as Record<string, SavedMessages>;
+	repeatTimes(old);
+	assert.equal(Object.keys(old.messages?.file_mtimes ?? {}).length, 3);
+	assert.equal(Object.keys(old.sessions?.file_mtimes ?? {}).length, 3);
+
+	const next = await run({ ...source, state: old });
+	assert.deepEqual(next.records, []);
+	for (const stream of ["messages", "sessions"]) {
+		const { fetched_at: _, ...saved } = next.states[stream] as {
+			fetched_at: string;
+		};
+		const { fetched_at: __, ...expected } = first.states[stream] as {
+			fetched_at: string;
+		};
+		assert.deepEqual(saved, expected, stream);
+	}
+
+	// A sync of sessions alone does not make the tool result look new.
+	const only = await run({
+		...source,
+		state: next.states,
+		streams: ["sessions"],
+	});
+	const all = await run({
+		...source,
+		state: { ...next.states, ...only.states },
+	});
+	assert.deepEqual(all.records, []);
 });
 
 test("an attachments-only sync saves its place under its own name, and a later sync of both goes on from it", async () => {

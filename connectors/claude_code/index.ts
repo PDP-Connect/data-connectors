@@ -3513,6 +3513,19 @@ function streamFileMtimes(
 }
 
 /**
+ * The change times to save beside `cursors`. A position holds the change time
+ * of its own file, so only files without one are listed.
+ */
+function timesWithoutPosition(
+	mtimes: Record<string, number>,
+	cursors: Record<string, unknown>,
+): Record<string, number> {
+	return Object.fromEntries(
+		Object.entries(mtimes).filter(([path]) => !Object.hasOwn(cursors, path)),
+	);
+}
+
+/**
  * Read mtime-only transcript state for one stream's pre-v1 lineage. A legacy
  * mtime is only an eligibility hint: the scanner still reads the source and
  * returns a physical cursor before the migration can suppress its records.
@@ -4210,6 +4223,16 @@ if (isMainModule(import.meta.url)) {
 							}
 						}
 						if (stagedSessionCursor) {
+							// Files of tool results are sent with the messages, and only
+							// that position says which of them are done.
+							stagedSessionCursor.file_mtimes = timesWithoutPosition(
+								Object.fromEntries(
+									Object.entries(newSessionFileMtimes).filter(([path]) =>
+										path.endsWith(".jsonl"),
+									),
+								),
+								stagedSessionCursor.file_cursors,
+							);
 							telemetry.cursorStateBytes += Buffer.byteLength(
 								JSON.stringify(stagedSessionCursor),
 								"utf8",
@@ -4347,7 +4370,10 @@ if (isMainModule(import.meta.url)) {
 							file_cursors: nextChildCursors,
 							read_since: childReadSince,
 							source_gaps: childSourceGaps,
-							file_mtimes: newMessageFileMtimes,
+							file_mtimes: timesWithoutPosition(
+								newMessageFileMtimes,
+								nextChildCursors,
+							),
 							fetched_at: nowIso(),
 							// Only a run that requested messages re-emitted them with
 							// `prose`; an attachments-only run keeps a stored v1 so a later
