@@ -117,6 +117,11 @@ const MAX_RECOVERY_ATTEMPTS_PER_RUN = MAX_DETAIL_ATTEMPTS_PER_RUN / 2;
 // (design doc "Collector plan" §4).
 const CHECKPOINT_OVERLAP_DAYS = 60;
 const MS_PER_DAY = 86_400_000;
+// A refund can change an order that is older than the overlap. So the older
+// list pages are read again a month after the whole list was last read, a few
+// pages in each sync.
+const RECHECK_AFTER_DAYS = 30;
+const RECHECK_PAGES_PER_RUN = 3;
 // H-E-B's order history is not an archive: the site lists only orders inside a
 // rolling retention window, and drops older ones from `/my-account/your-orders`
 // entirely. There is no archive view, year filter, or date picker to reach them
@@ -3022,6 +3027,81 @@ export interface OrdersStateShape {
 	/** Proven list boundary, with identified missing orders saved separately. */
 	enumerated_to_end?: Record<string, string | null>;
 	order_list_debt?: OrderListDebt[];
+	recheck?: OrderRecheck;
+}
+
+/** The place of the monthly read of older list pages. It is not the place of
+ *  the ordinary read and never moves that one. */
+interface OrderRecheck {
+	/** When the whole list was last read, or when this count began. */
+	since: string;
+	/** The last older page that was read. Absent while no recheck is under way. */
+	page?: number;
+	/** The page after it could not be read in the last sync. */
+	failed?: true;
+}
+
+function readOrderRecheck(saved: unknown): OrderRecheck | null {
+	const { since, page, failed } = (saved ?? {}) as Partial<OrderRecheck>;
+	if (typeof since !== "string" || Number.isNaN(Date.parse(since))) return null;
+	return {
+		since,
+		...(Number.isSafeInteger(page) && (page ?? 0) > 0 ? { page } : {}),
+		...(failed === true ? { failed } : {}),
+	};
+}
+
+/**
+ * Read a few of the list pages that the ordinary read did not reach, and send
+ * the orders that changed. Only the list is read, no order details. Nothing
+ * here can fail the sync or remove an order. The page read last is read once
+ * more, because orders move to other pages when the list changes.
+ */
+async function recheckOlderOrders(
+	page: Page,
+	deps: EmitDeps,
+	flags: RunFlags,
+	prior: PriorOrdersEvidence,
+	saved: OrderRecheck | null,
+	pagesRead: number,
+): Promise<OrderRecheck> {
+	const finished = { since: deps.emittedAt };
+	if (!saved) return finished;
+	const age = Date.parse(deps.emittedAt) - Date.parse(saved.since);
+	if (saved.page === undefined && age < RECHECK_AFTER_DAYS * MS_PER_DAY) return saved;
+
+	// Such an order was reported when it was new. Its stored record stays.
+	const isReadable = (order: ListPageOrder): boolean => {
+		const date = parseOrderDate(order.orderDateRaw);
+		return date !== null &&
+			ordersSchema.safeParse(buildOrderRecord(order, date, deps.emittedAt)).success;
+	};
+	const first = Math.max(saved.page ?? 0, pagesRead + 1);
+	let place: OrderRecheck = saved;
+	await deps.progress("Looking for changes in older H-E-B orders", { stream: "orders" });
+	for (let pageNum = first; pageNum < first + RECHECK_PAGES_PER_RUN; pageNum += 1) {
+		await politeDelay(LIST_PAGE_POLITE_DELAY_MS);
+		let list: LoadedListPage | "terminal" | null = null;
+		try {
+			list = await loadListPage(page, pageNum, async () => {}, async () => {}, prior, deps.waitForHydration);
+		} catch {
+			// The ordinary read is complete. This one goes on in a later sync.
+		}
+		if (list === "terminal") return finished;
+		if (!list?.paginationResolved || list.evidence.responseSucceeded !== true) {
+			connectorDiagnostic("heb", "older_orders_page_unread", { page: pageNum });
+			// A page that fails in two syncs waits for the next month.
+			return place.failed ? finished : { ...place, failed: true };
+		}
+		for (const order of list.orders.filter(isReadable)) {
+			await processListOrder(page,
+				{ ...deps, ordersCoverage: undefined, wantsItems: false }, flags, order);
+		}
+		if (pageNum >= list.maxPage) return finished;
+		// Reading the last page again is no progress: a failure stays noted.
+		if (pageNum !== saved.page) place = { since: saved.since, page: pageNum };
+	}
+	return place;
 }
 
 /**
@@ -3780,6 +3860,12 @@ export const hebConnector: BrowserConnectorConfig = {
 				);
 			}
 		}
+		let recheck = readOrderRecheck(ordersState.recheck);
+		if (canRecoverOrderList && scan.readFailure === null && scan.end.kind === "proven") {
+			recheck = scan.end.proof === "joined_to_proven_read"
+				? await recheckOlderOrders(page, deps, flags, priorOrders, recheck, scan.pages.length)
+				: { since: emittedAt };
+		}
 		// An order whose search has ended was reported for good. It must not keep
 		// the items and the nutrition of all other orders from completing.
 		const openOrderDebt = [...orderListDebt.values()].filter((debt) => !debt.exhausted);
@@ -3813,6 +3899,7 @@ export const hebConnector: BrowserConnectorConfig = {
 				...(orderProjectionCursor ? { order_projections: orderProjectionCursor.toState() } : {}),
 				...(orderListDebt.size > 0 ? { order_list_debt: [...orderListDebt.values()] } : {}),
 				...(!listComplete ? { enumerated_to_end: startDates(requested, ["orders"]) } : {}),
+				...(recheck ? { recheck } : {}),
 			},
 		});
 		if (wantsOrders) {
