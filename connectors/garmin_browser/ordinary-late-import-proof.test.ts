@@ -75,9 +75,15 @@ function rolling(initial:unknown=undefined) {
   const stored=new Map<string,unknown>();
   let requests:Window[]=[];
   let reject:((window:Window)=>boolean)|undefined;
+  let refuse:((id:string,stream:string)=>boolean)|undefined;
+  let streams=["activities"];
   async function sync(day="2026-09-20",range?:{since?:string;until?:string},pacing={}) {
     requests=[];
     const h=makeRecordingEmit(validateRecord);
+    const emitRecord:typeof h.emitRecord=async(stream,data,options)=>{
+      if(refuse?.(String(data.id),stream)) throw new Error("the host did not take the record");
+      await h.emitRecord(stream,data,options);
+    };
     const page={
       goto:async()=>null,
       evaluate:async(_fn:unknown,arg:{path:string}):Promise<PageFetch>=>{
@@ -89,15 +95,17 @@ function rolling(initial:unknown=undefined) {
         return {kind:"response",retryAfter:null,...answer(arg.path)};
       },
     } as unknown as GarminCollectContext["page"];
+    let error:unknown;
     await collectGarminBrowser({
-      page,collectionMode:"incremental",requested:new Map([["activities",{name:"activities",...(range?{time_range:range}:{})}]]),
-      state:state?{activities:state}:{},emit:h.emit,emitRecord:h.emitRecord,
-    },{requestDelayMs:0,sleep:async()=>{},maxWindowsPerRun:400,...pacing},new Date(day+"T13:30:00Z"));
+      page,collectionMode:"incremental",requested:new Map(streams.map(name=>[name,{name,...(range?{time_range:range}:{})}])),
+      state:state?{activities:state}:{},emit:h.emit,emitRecord,
+    },{requestDelayMs:0,sleep:async()=>{},maxWindowsPerRun:400,...pacing},new Date(day+"T13:30:00Z")).catch((thrown:unknown)=>{error=thrown;});
+    if(error&&!refuse) throw error;
     state=savedPosition(h.protocolMessages,"activities",state);
     for(const row of h.emitted) stored.set(String(row.data.id),row.data);
-    return {requests:[...requests],emitted:h.emitted.map(row=>String(row.data.id)),messages:h.protocolMessages,state};
+    return {requests:[...requests],emitted:h.emitted.map(row=>String(row.data.id)),messages:h.protocolMessages,state,error};
   }
-  return {data,stored,sync,setReject:(fn:((window:Window)=>boolean)|undefined)=>{reject=fn}};
+  return {data,stored,sync,setReject:(fn:((window:Window)=>boolean)|undefined)=>{reject=fn},setRefuse:(fn:((id:string,stream:string)=>boolean)|undefined)=>{refuse=fn},setStreams:(names:string[])=>{streams=names}};
 }
 test("rolling replay uses one older request, retries a refused window at the same place, and does not resend a known activity",async()=>{
   const f=rolling(legacy);
@@ -239,4 +247,67 @@ test("an activity that cannot be read does not hold the older round at its windo
   f.data.activities=[broken,activity(96002,late)];
   for(let i=0;i<14&&!f.stored.has("96002");i++) await f.sync();
   assert.deepEqual([...f.stored.keys()],["96002"]);
+});
+test("a place that Garmin refuses each time does not hide the late activities of the others",async()=>{
+  const f=rolling(legacy);
+  const target=(await f.sync()).requests.at(-1)!;
+  const broken={from:dayAt(target.from,-28),to:dayAt(target.from,-1)};
+  const inside=(w:Window)=>w.from<=broken.to&&w.to>=broken.from;
+  f.setReject(w=>inside(w)&&w.to<"2026-08-23");
+  f.data.activities=[activity(97001,dayAt(broken.from,-3)),activity(97002,"2016-09-20")];
+  let refused=0;
+  for(let i=0;i<650&&f.stored.size<2;i++) {
+    const r=await f.sync();
+    assert.ok(r.requests.length<=3);
+    if(inside(r.requests.at(-1)!)) refused++;
+  }
+  assert.deepEqual([...f.stored.keys()].sort(),["97001","97002"]);
+  assert.ok(refused>2,"the round comes back to the place");
+});
+test("one day with more activities than a page holds does not stop the round",async()=>{
+  const f=rolling(legacy);
+  const target=(await f.sync()).requests.at(-1)!;
+  const full=dayAt(target.from,-10);
+  f.data.activities=[...Array.from({length:100},(_,n)=>activity(98000+n,full)),activity(98500,dayAt(target.from,-20)),activity(98501,"2025-11-20")];
+  for(let i=0;i<120&&!(f.stored.has("98500")&&f.stored.has("98501"));i++) await f.sync();
+  assert.ok(f.stored.has("98500")&&f.stored.has("98501"));
+});
+test("a recent activity that stays unreadable does not switch the round off",async()=>{
+  const f=rolling(legacy);
+  const broken={...activity(99001,"2026-09-17"),startTimeGMT:null} as unknown as ReturnType<typeof activity>;
+  f.data.activities=[broken];
+  for(let i=0;i<40;i++) await f.sync(dayAt("2026-09-20",i));
+  f.data.activities.push(activity(99002,"2026-07-20"));
+  for(let i=40;i<70&&!f.stored.has("99002");i++) await f.sync(dayAt("2026-09-20",i));
+  assert.deepEqual([...f.stored.keys()],["99002"]);
+});
+test("a record the host does not take keeps the position, and the round goes on after the second try",async()=>{
+  const f=rolling(legacy);
+  const target=(await f.sync()).requests.at(-1)!;
+  const place=dayAt(target.from,-3);
+  f.data.activities=[activity(99101,"2026-09-17"),activity(99102,place),activity(99103,dayAt(target.from,-40))];
+  f.setRefuse(id=>id==="99102");
+  let failed=0;
+  for(let i=0;i<14&&!f.stored.has("99103");i++) {
+    const r=await f.sync();
+    if(!r.error) continue;
+    failed++;
+    assert.equal(r.messages.filter(m=>m.type==="STATE").length,1);
+    assert.equal(Object.keys((r.state as {fingerprints:object}).fingerprints).includes("99102"),false);
+  }
+  assert.equal(failed,2);
+  assert.deepEqual([...f.stored.keys()].sort(),["99101","99103"]);
+  f.setRefuse(undefined);
+  for(let i=0;i<60&&!f.stored.has("99102");i++) await f.sync();
+  assert.ok(f.stored.has("99102"),"the next round brings it");
+});
+test("a later stream that stops the sync does not lose what the activities read",async()=>{
+  const f=rolling(legacy);
+  f.data.activities=[activity(99201,"2026-09-17")];
+  f.setStreams(["activities","heart_rate"]);
+  f.setRefuse((_id,stream)=>stream==="heart_rate");
+  const r=await f.sync();
+  assert.ok(r.error);
+  assert.deepEqual([...f.stored.keys()],["99201"]);
+  assert.deepEqual(Object.keys((r.state as {fingerprints:object}).fingerprints),["99201"]);
 });

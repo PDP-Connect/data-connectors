@@ -295,3 +295,65 @@ test("a legacy calendar backfills only changed zone metadata across bounded sync
 	assert.equal(initialAllDay?.start_tzid, null);
 	assert.equal(initialAllDay?.end_tzid, null);
 });
+
+/** Turns the stored rows and the position into those of a version without zones. */
+function forgetZones(harness: ReturnType<typeof makeHarness>) {
+	const saved = (
+		harness.positions.events as Record<
+			string,
+			{ fingerprints: Record<string, string>; zone_backfill?: unknown }
+		>
+	)[calendar.id]!;
+	delete saved.zone_backfill;
+	for (const [id, data] of harness.stored) {
+		const legacy = { ...data };
+		delete legacy.start_tzid;
+		delete legacy.end_tzid;
+		harness.stored.set(id, legacy);
+		saved.fingerprints[id] = recordFingerprint(legacy, ["updated"]);
+	}
+}
+
+test("a page of older data does not bring back a zone that the event lost meanwhile", async () => {
+	const harness = makeHarness();
+	const oldA = weekly("America/Denver", "2026-01-01T00:00:00Z");
+	const oldB = { ...oldA, id: "secondseries" };
+	await harness.sync(1, [oldA, oldB]);
+	forgetZones(harness);
+	await harness.sync(2, [], () => ({
+		events: [oldA],
+		nextPageToken: "backfill-2",
+		nextSyncToken: null,
+	}));
+	const lost = {
+		...oldB,
+		start: { ...oldB.start!, timeZone: null },
+		end: { ...oldB.end!, timeZone: null },
+		summary: "Renamed",
+	};
+	// The page fails in the sync that brings the change, and comes in the next.
+	await harness.sync(3, [lost], () => {
+		throw new TypeError("fetch failed");
+	});
+	await harness.sync(4, [{ ...lost, summary: oldB.summary }], () => {
+		throw new TypeError("fetch failed");
+	});
+	await harness.sync(5, [], (page) => {
+		assert.equal(page, "backfill-2");
+		return { events: [oldB], nextPageToken: null, nextSyncToken: "x" };
+	});
+	const row = harness.stored.get(calendar.id + "/secondseries");
+	assert.equal(row?.start_tzid ?? null, null);
+	assert.deepEqual(
+		(harness.positions.events as Record<string, { zone_backfill: unknown }>)[
+			calendar.id
+		]!.zone_backfill,
+		{ done: true },
+	);
+});
+
+test("a zone name that is too long does not cost the event", async () => {
+	const { stored, sync } = makeHarness();
+	await sync(1, [weekly("X".repeat(200), "2026-01-01T00:00:00Z")]);
+	assert.equal(stored.get(idFor(calendar.id))?.start_tzid, null);
+});
