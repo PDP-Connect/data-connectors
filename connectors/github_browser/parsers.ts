@@ -603,21 +603,30 @@ export function parseProfileHtml(
 export function parseProfilePage(
 	html: string,
 	profileUrl: string,
-): ParsedItem<ProfileRow> & { rejectedEntries: number; collectionsComplete: boolean; collectionFailures: ProfileCollectionFailure[] } {
+): ParsedItem<ProfileRow> & { rejectedEntries: number; collectionsComplete: boolean; collectionFailures: ProfileCollectionFailure[]; unreadableProfileText: string[] } {
 	const { document } = parseHTML(html);
 	const username = profileLogin(sourceText(document.querySelector("span.p-nickname")));
 	const unreadableFields: string[] = [];
+	const unreadableProfileText: string[] = [];
 	let rejectedEntries = 0;
 	if (!username || !/^[a-zA-Z0-9-]{1,39}$/u.test(username))
-		return { row: null, complete: false, unreadableFields: ["username"], rejectedEntries, collectionsComplete: false, collectionFailures: [] };
+		return { row: null, complete: false, unreadableFields: ["username"], rejectedEntries, collectionsComplete: false, collectionFailures: [], unreadableProfileText };
 
 	const row: ProfileRow = { username, profileUrl };
 	const structure = hasProfileStructure(document);
 	for (const [key, selector] of [
 		["fullName", "span.p-name"],
 		["bio", "div.p-note"],
-	] as const)
-		recordField(row, key, sourceText(document.querySelector(selector)), unreadableFields);
+	] as const) {
+		const node = document.querySelector(selector);
+		const value = sourceText(node);
+		recordField(row, key, value, unreadableFields);
+		// The recorded current profile layout keeps an empty bio node when
+		// none is set; the absence of that region is not an empty bio. A lone
+		// absent optional name remains ambiguous on legacy layouts, but a
+		// present unreadable name is positive evidence of a failed read.
+		if (value === undefined && (key === "bio" || node !== null)) unreadableProfileText.push(key);
+	}
 	// GitHub renders company, location and website only when set. A rendered
 	// details list with no entries proves none is set; otherwise absence is unreadable.
 	const details = document.querySelector("ul.vcard-details");
@@ -626,8 +635,16 @@ export function parseProfilePage(
 		for (const [key, selector] of [
 			["company", '[itemprop="worksFor"]'],
 			["location", '[itemprop="homeLocation"]'],
-		] as const)
-			recordField(row, key, sourceText(document.querySelector(selector)), unreadableFields);
+		] as const) {
+			const node = document.querySelector(selector);
+			const value = sourceText(node);
+			recordField(row, key, value, unreadableFields);
+			// An empty rendered details list proves the company is unset. An
+			// absent company in a nonempty/legacy layout remains ambiguous;
+			// only a present unreadable slot or loading region proves a miss.
+			if (key === "company" && value === undefined &&
+				(node !== null || (details !== null && isUnreadable(details)))) unreadableProfileText.push(key);
+		}
 		recordField(row, "website", sourceAttribute(document.querySelector('[itemprop="url"]'), "href"), unreadableFields);
 	}
 	recordField(row, "avatarUrl", sourceAttribute(document.querySelector("img.avatar-user"), "src"), unreadableFields);
@@ -751,7 +768,7 @@ export function parseProfilePage(
 	const collectionFailures = [pinsFailure, organizationsFailure, achievementsFailure].filter(
 		(failure): failure is ProfileCollectionFailure => failure !== null);
 	return { row, complete: unreadableFields.length === 0, unreadableFields, rejectedEntries,
-		collectionsComplete: collectionFailures.length === 0, collectionFailures };
+		collectionsComplete: collectionFailures.length === 0, collectionFailures, unreadableProfileText };
 }
 
 export function parseRepositoriesHtml(html: string): RepositoryRow[] {
@@ -1441,14 +1458,19 @@ function legacyEventValues(raw: unknown): LegacyEvent | null {
 	const firstPage = objectValue(pages[0]);
 	const extras: Partial<LegacyEvent> = {};
 	switch (parsed.data.type) {
-		case "PushEvent":
+		case "PushEvent": {
 			extras.action = "pushed";
 			extras.title = stringValue(firstCommit.message)?.split("\n")[0] ?? null;
 			extras.branch = branch(ref);
+			// The event can list only a prefix of the push. `size` counts the
+			// full push; distinct_size is the subset of distinct commits, not
+			// the total. A contradictory smaller count cannot erase listed commits.
+			const size = numberValue(payload.size);
 			extras.commits = Array.isArray(payload.commits)
-				? payload.commits.length
-				: numberValue(payload.size);
+				? Math.max(payload.commits.length, size !== null && Number.isSafeInteger(size) && size >= 0 ? size : 0)
+				: size;
 			break;
+		}
 		case "PullRequestEvent": {
 			const prBranch = stringValue(objectValue(pullRequest.head).ref);
 			const number = numberValue(pullRequest.number);
