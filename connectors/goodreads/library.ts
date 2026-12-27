@@ -285,8 +285,16 @@ function listProblem(
 	}
 	const found = new Set(rows);
 	const onlyListed = [...found].filter((id) => !shelvings.has(id)).length;
-	const notListed = [...shelvings.keys()].filter((id) => !found.has(id)).length;
-	// A book in two rows is no reason to stop: a row is counted once, and a
+	const rowsOf = new Map<string, number>();
+	for (const id of rows) rowsOf.set(id, (rowsOf.get(id) ?? 0) + 1);
+	// A book that is on the shelves twice must have two rows: without the second
+	// one, its saved record would count as gone and be deleted.
+	const notListed = [...shelvings].reduce(
+		(sum, [id, entries]) =>
+			sum + Math.max(0, entries.length - (rowsOf.get(id) ?? 0)),
+		0,
+	);
+	// More rows than entries are no reason to stop: a row is counted once, and a
 	// book that is missing because of it is one of `notListed`.
 	if (onlyListed + notListed === 0) return null;
 	const twice = rows.length - found.size;

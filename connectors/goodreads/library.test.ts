@@ -222,6 +222,24 @@ test("a book that is on the shelves twice does not stop the library", async () =
 	assert.deepEqual(third.deleted("books"), []);
 });
 
+test("a second entry that the pages do not show is not deleted", async () => {
+	const requested = { books: {}, usage_summary: {} };
+	const site = invent([101.5, 102, 101]);
+	const first = await readGoodreads(requested, site);
+	assert.deepEqual(first.skipped, []);
+	// The list moved during the read, so one of the two rows was not shown.
+	const second = await readGoodreads(requested, {
+		api: site.api,
+		pages: invent([102, 101]).pages,
+		state: first.state,
+	});
+	assert.deepEqual(second.deleted("books"), []);
+	assert.deepEqual(
+		second.skipped.map(([stream]) => stream),
+		["books", "usage_summary"],
+	);
+});
+
 test("a book on the shelves twice does not hide a missing book", async () => {
 	const requested = { books: {}, usage_summary: {} };
 	const run = await readGoodreads(requested, {
