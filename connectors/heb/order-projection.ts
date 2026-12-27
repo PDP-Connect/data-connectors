@@ -89,9 +89,13 @@ export class OrderProjectionCursor {
 			? this.candidates.get(record.id)?.get(fingerprint)
 			: undefined;
 		if (previous) {
-			Object.assign(record, previous, {
-				status: record.status ?? previous.status,
-			});
+			const status = record.status ?? previous.status;
+			Object.assign(record, previous, { status });
+			// Both belong to the status before: beside a new one they are not known.
+			if (status !== previous.status) {
+				record.status_code = null;
+				record.unfulfilled_count = null;
+			}
 		}
 	}
 

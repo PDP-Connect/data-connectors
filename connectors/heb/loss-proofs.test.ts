@@ -169,9 +169,10 @@ test("a DOM correction emits with the previous structured fields", async () => {
 	assert.equal(stored.get(row.id)?.total_cents, 750);
 	assert.equal(stored.get(row.id)?.status, "Refunded");
 	assert.equal(stored.get(row.id)?.store_name, "Example Store");
-	assert.equal(stored.get(row.id)?.status_code, "PAYMENT_RECEIPTED");
+	// The code and the open count belonged to the status before.
+	assert.equal(stored.get(row.id)?.status_code, null);
 	assert.equal(stored.get(row.id)?.timeslot_end, "2026-12-20T16:00:00.000Z");
-	assert.equal(stored.get(row.id)?.unfulfilled_count, 0);
+	assert.equal(stored.get(row.id)?.unfulfilled_count, null);
 	emitted.length = 0;
 	await syncOrders(
 		pages([{ ...row, total: "$7.50", status: "Refunded" }], false),
