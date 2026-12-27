@@ -95,8 +95,9 @@ async function sync(
 			if (page === 1) windows.push(asked);
 			const all = pulls
 				.filter(({ created_at, updated_at }) => {
-					const day = (changes ? updated_at : created_at).slice(0, 10);
-					return day >= from && day <= to;
+					// GitHub takes a day or an exact time.
+					const at = (changes ? updated_at : created_at).slice(0, from.length);
+					return at >= from && at <= to;
 				})
 				.sort(
 					(a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id,
@@ -357,7 +358,7 @@ test("a search that shows 38 of 40 twice is taken as it is", async (t) => {
 	assert.ok(!run.said.some((line) => /missing|could not/.test(line)));
 	assert.equal(run.position?.last_updated_at, noon(39));
 	const next = await sync(t, forty, run.state, undefined, false, without(3, 4));
-	assert.deepEqual(next.windows, [`updated:>=${noon(39).slice(0, 10)}`]);
+	assert.deepEqual(next.windows, [`updated:>=${noon(39)}`]);
 });
 
 test("two short reads that show different pull requests count each one once", async (t) => {
@@ -375,6 +376,45 @@ test("a pull request that moves up a page during the read arrives", async (t) =>
 		page > 1 || read > 1 ? { found: found.filter(({ id }) => id !== gone) } : {},
 	);
 	assert.deepEqual(run.sent.toSorted(), everyId(pulls));
+});
+
+test("a list of changes over two pages that shows one too few is read once more", async (t) => {
+	const day = noon(39).slice(0, 10);
+	const at = (minute: number) =>
+		`${new Date(Date.parse(`${day}T00:00:00Z`) + minute * 60_000).toISOString().slice(0, 19)}Z`;
+	// 300 changed on this day, 150 of them after the saved time.
+	const pulls = Array.from({ length: 300 }, (_, i) => pull(i + 1, at(i + 1)));
+	const newer = everyId(pulls.slice(149));
+	const state = {
+		pull_requests: { last_updated_at: at(150), read_since: null },
+	};
+	const run = await sync(t, pulls, state, undefined, false, (ask) =>
+		ask.read === 1 ? without(200)(ask) : {},
+	);
+	assert.deepEqual(run.sent.toSorted(), newer);
+	assert.equal(run.details.length, newer.length, "no details twice");
+	assert.equal(run.windows.length, 2);
+	assert.equal(run.position?.last_updated_at, at(300));
+	const always = await sync(t, pulls, state, undefined, false, without(200));
+	assert.equal(always.windows.length, 2, "one second read, then it goes on");
+	assert.equal(always.position?.last_updated_at, at(300));
+	const whole = await sync(t, pulls, state);
+	assert.equal(whole.windows.length, 1, "a whole list is read once");
+	assert.deepEqual(whole.sent.toSorted(), newer);
+});
+
+test("one that comes on two pages does not hide one that is left out", async (t) => {
+	const pulls = Array.from({ length: 150 }, (_, i) => pull(i + 1, noon(i)));
+	const run = await sync(t, pulls, {}, undefined, false, ({ found, read }) => {
+		if (read > 1 || found.length === 0) return {};
+		const shown = found.filter(({ id }) => id !== 20);
+		// The last of page 1 comes again as the first of page 2.
+		shown.splice(100, 0, shown[99] as Pull);
+		return { shown };
+	});
+	assert.deepEqual(run.sent.toSorted(), everyId(pulls));
+	assert.deepEqual(run.windows, [...YEARS, YEARS[1]]);
+	assert.deepEqual(run.coverage, [[150, 150]]);
 });
 
 test("a short list of changes is read once more, also when it reaches older ones", async (t) => {

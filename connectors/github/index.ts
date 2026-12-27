@@ -1507,6 +1507,8 @@ async function readAuthoredIssues(
 		const visited = new Set<string>();
 		let reported = 0;
 		let fetched = 0;
+		// One that moves to another page during the read comes twice.
+		const seen = new Set<string>();
 		let split = false;
 		while (path) {
 			await guardGithubPagination(ctx, "issues", path, visited.size, visited);
@@ -1528,9 +1530,10 @@ async function readAuthoredIssues(
 				);
 			}
 			for (const issue of search.items) {
+				const id = listItemId(issue.id);
+				seen.add(id);
 				if (isAtOrAfterUntil(issue.created_at, until)) continue;
 				latest = laterIso(latest, issue.updated_at);
-				const id = listItemId(issue.id);
 				if (listed.has(id) || sent.has(id)) continue;
 				await ctx.emitRecord(
 					"issues",
@@ -1542,7 +1545,7 @@ async function readAuthoredIssues(
 		}
 		if (!split && reported > PR_SEARCH_RESULT_CAP) {
 			missing += Math.max(0, reported - fetched);
-		} else if (!split && fetched < reported && readTwice !== window) {
+		} else if (!split && seen.size < reported && readTwice !== window) {
 			readTwice = window;
 			windows.unshift(window);
 		}
@@ -1842,8 +1845,12 @@ function buildPrSearchPath(
 	const { sinceParam = null, createdRange } = options;
 	const qParts = ["type:pr", `author:${login}`];
 	if (sinceParam) {
-		// Search API date-precision; strict `since` still applied per-item.
-		qParts.push(`updated:>=${new Date(sinceParam).toISOString().slice(0, 10)}`);
+		// To the second, as GitHub's own times. With only the day, GitHub also
+		// counts older changes of that day, and a short answer can't be noticed.
+		const second = Math.ceil(Date.parse(sinceParam) / 1000) * 1000;
+		qParts.push(
+			`updated:>=${new Date(second).toISOString().replace(".000Z", "Z")}`,
+		);
 	}
 	if (createdRange) {
 		// Immutable partitioning field: each PR falls in exactly one window, so
@@ -2104,7 +2111,9 @@ async function emitPullRequestPage(
 	let emitted = 0;
 	for (const it of items) {
 		const id = listItemId(it.id);
-		if (!inspected.has(id)) inspected.set(id, null);
+		const key =
+			id || pullKey(repoFullFromUrl(it.repository_url) ?? "", it.number ?? 0);
+		if (!inspected.has(key)) inspected.set(key, null);
 		if (isBeforeSince(it.updated_at, sinceParam)) {
 			return { emitted, latest, stop: true };
 		}
@@ -2121,7 +2130,7 @@ async function emitPullRequestPage(
 		latest = cursorBeforeUntil(item.latest, until, latest);
 		if (id && item.missing !== "failed") read.set(id, version);
 		if (item.emitted) emitted += 1;
-		inspected.set(id, item.missing);
+		inspected.set(key, item.missing);
 	}
 	return { emitted, latest, stop: false };
 }
@@ -2168,8 +2177,8 @@ async function readUnreadPulls(
  * stops it. Detects the search-API cap: if the first page reports a
  * `total_count` above {@link PR_SEARCH_RESULT_CAP}, the window's oldest
  * results are unreachable and the run is honestly incomplete for that window.
- * Below the cap, a window that shows fewer pull requests than it counts is read
- * once more, as in {@link readAuthoredIssues}.
+ * Below the cap, a window that shows fewer different pull requests than it
+ * counts is read once more, as in {@link readAuthoredIssues}.
  */
 async function drainPrSearchWindow(
 	ctx: StreamCtx,
@@ -2286,7 +2295,7 @@ async function drainPrSearchWindow(
 			!readTwice &&
 			!incompleteResults &&
 			reportedTotal <= PR_SEARCH_RESULT_CAP &&
-			fetchedCount < reportedTotal
+			inspected.size < reportedTotal
 		) {
 			readTwice = true;
 			path = firstPath;

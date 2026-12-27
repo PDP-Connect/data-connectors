@@ -263,6 +263,7 @@ for (const [name, refusal] of [
 
 for (const [name, answers, expected] of [
 	["is read once more", [[1], [1, 2]], ["1", "2"]],
+	["because one comes twice is read once more", [[1, 1], [1, 2]], ["1", "2"]],
 	["twice is taken as it is", [[1], [1]], ["1"]],
 ] as const) {
 	test(`a search that shows fewer issues than it counts ${name}`, async (t) => {
