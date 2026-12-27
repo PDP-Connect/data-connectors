@@ -42,3 +42,17 @@ export function isImapTransientError(err: unknown): boolean {
 	const msg = err instanceof Error ? err.message : String(err);
 	return TRANSIENT_IMAP_MESSAGE_PATTERN.test(msg);
 }
+
+/**
+ * The names this connector throws when Gmail refuses a SEARCH. Nothing was
+ * read and the saved position did not move, so the next sync can ask again.
+ */
+export const GMAIL_SEARCH_REFUSED = /gmail_[a-z_]+_search_failed/;
+
+/** Whether a sync that stopped on `err` is worth running again as it is. */
+export function isRetryableStop(err: unknown): boolean {
+	return (
+		isImapTransientError(err) ||
+		(err instanceof Error && GMAIL_SEARCH_REFUSED.test(err.message))
+	);
+}

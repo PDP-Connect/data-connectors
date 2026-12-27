@@ -13190,7 +13190,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.48",
+				"version": "0.2.49",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13264,10 +13264,10 @@
 				"streams": [
 					{
 						"name": "messages",
-						"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
+						"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID. Mail that you delete or mark as spam is deleted here by the next sync that finds it in Trash or Spam. Mail that left Trash before a sync found it there stays.",
 						"display": {
 							"label": "Your messages",
-							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references. Mail you later delete, or move to Spam or Trash, stays in this copy; Spam and Trash themselves are not read."
+							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references. Mail you later delete or mark as spam is marked as deleted here once a sync finds it in Trash or Spam. Those two folders are read only for that, and no email text is read from them. Mail that left Trash before a sync found it there stays."
 						},
 						"semantics": "mutable_state",
 						"schema": {
