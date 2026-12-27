@@ -611,7 +611,7 @@ function parseGithubListResponse<T>(data: unknown, stream: string): T[] {
 export interface StreamCtx {
 	/** Companies whose data GitHub left out of the stream that is being read. */
 	companiesLeftOut?: number;
-	/** A place in the pull requests was saved because GitHub asked for a pause. */
+	/** A list was left with a saved place, so a later sync goes on from there. */
 	pausedAtPlace?: boolean;
 	emit: (
 		msg:
@@ -1019,6 +1019,7 @@ class ResumedGithubList {
 		// A plain SKIP_RESULT would stop the server from saving this position,
 		// and every sync would start from the older one again.
 		if (this.lastPage) {
+			this.ctx.pausedAtPlace = true;
 			await this.ctx.emit(
 				moreToCome({
 					stream: this.stream,
@@ -2011,6 +2012,16 @@ function isRateLimitExhausted(error: unknown): boolean {
 	return (
 		error instanceof Error &&
 		/^github_http_\d+: GitHub rate limit exhausted/.test(error.message)
+	);
+}
+
+/** A failure that another sync can pass: a pause, the network, a bad answer. */
+function isWorthAnotherTry(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		(isRateLimitExhausted(error) ||
+			(error as { retryable?: unknown }).retryable === true ||
+			GITHUB_RETRYABLE_PATTERN.test(error.message))
 	);
 }
 
@@ -3213,10 +3224,11 @@ export async function collectGithub(
 				return;
 			}
 			// A failed sync loses every place saved in it. So a later list that
-			// meets the same pause ends alone, and the pull requests go on next time.
-			const samePause = ctx.pausedAtPlace && isRateLimitExhausted(error);
+			// another sync can still read ends alone, and the list with the saved
+			// place goes on next time.
+			const endsAlone = ctx.pausedAtPlace && isWorthAnotherTry(error);
 			if (
-				!samePause &&
+				!endsAlone &&
 				!(error instanceof Error && unreadGithubResponses.has(error))
 			)
 				throw error;

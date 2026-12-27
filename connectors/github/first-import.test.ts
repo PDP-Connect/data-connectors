@@ -113,7 +113,11 @@ function pageOf(url: URL, rows: unknown[]): Response {
 	});
 }
 
+/** A path on which GitHub's connection breaks, on every request. */
+let brokenPath: string | undefined;
+
 function answer(url: URL): Response {
+	if (url.pathname === brokenPath) throw new TypeError("fetch failed");
 	switch (url.pathname) {
 		case "/user":
 			return Response.json({
@@ -437,4 +441,32 @@ test("a list of changes that is longer than one sync may read still asks to be t
 	assert.equal(said.length, 1);
 	assert.match(JSON.stringify(said[0]), /github_pagination_cap_exceeded.*"retryable":true/);
 	assert.deepEqual(next.state.pull_requests, complete.pull_requests, "the position stays");
+});
+
+for (const list of ["pull_requests", "starred"] as const) {
+	test(`a later list that fails does not cost the saved place in ${list}`, async (t) => {
+		__setMaxGithubListPages(3);
+		brokenPath = "/gists";
+		t.after(() => {
+			__setMaxGithubListPages(200);
+			brokenPath = undefined;
+		});
+		const run = await sync(t, {}, new Map(), undefined, [list, "gists"]);
+		assert.equal(run.threw, false, "a failed sync would lose the place");
+		assert.match(JSON.stringify(run.state[list]), /_resume/);
+		const skips = run.messages.filter(
+			(m) => m.type === "SKIP_RESULT" && m.stream === "gists",
+		);
+		assert.equal(skips.length, 1);
+		assert.match(JSON.stringify(skips), /"retryable":true/);
+	});
+}
+
+test("a list that fails with no place to keep still fails the sync", async (t) => {
+	brokenPath = "/gists";
+	t.after(() => {
+		brokenPath = undefined;
+	});
+	const run = await sync(t, {}, new Map(), undefined, ["gists"]);
+	assert.equal(run.threw, true);
 });
