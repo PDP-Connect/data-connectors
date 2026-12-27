@@ -185,6 +185,9 @@ test("codex inventory: unchanged history store does not re-version across runs",
 		run2States.length > 0,
 		"second run still writes the carry-forward STATE",
 	);
+	const refresh = await runFixtureConnector({ home: DEVICE_A_HOME, state: { history: cursor }, streams: [{ name: "history" }], collectionMode: "full_refresh" });
+	assert.equal(refresh.exitCode, 0);
+	assert.deepEqual(records(refresh.messages).filter(r => r.stream === "history").map(r => r.data), run1Records.map(r => r.data));
 });
 
 test("codex inventory: a wider selection emits the unchanged withheld history once", async () => {
@@ -248,6 +251,7 @@ test("codex fixture homes: two device homes inventory independently", async () =
 async function runFixtureConnector(input: {
 	home: string;
 	state?: Record<string, unknown>;
+	collectionMode?: "full_refresh";
 	streams: Array<{ name: string; resources?: string[] }>;
 }): Promise<{ exitCode: number | null; messages: EmittedMessage[] }> {
 	const result = await runConnectorProtocolSubprocess({
@@ -256,6 +260,7 @@ async function runFixtureConnector(input: {
 		entrypoint: "connectors/codex/index.ts",
 		env: { CODEX_HOME: input.home },
 		start: {
+			...(input.collectionMode ? { collection_mode: input.collectionMode } : {}),
 			scope: { streams: input.streams },
 			...(input.state ? { state: input.state } : {}),
 			type: "START",

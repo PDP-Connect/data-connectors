@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.53",
+				"version": "0.2.54",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -5072,7 +5072,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.51",
+				"version": "0.3.52",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6719,7 +6719,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.56",
+				"version": "0.3.60",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6912,7 +6912,7 @@
 								},
 								"prose": {
 									"type": ["string", "null"],
-									"description": "The text a person would search for: the user's typed prompt or the assistant's text reply. Null for tool calls, tool results, meta and system entries, and compaction summaries."
+									"description": "The text a person would search for: the user's typed prompt, the assistant's text reply, or a question to the user with their answer. Null for other tool calls and tool results, meta and system entries, and compaction summaries."
 								},
 								"timestamp": {
 									"type": ["string", "null"],
@@ -7820,7 +7820,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.43",
+				"version": "0.3.46",
 				"display_name": "Codex",
 				"brand": {
 					"icon": "icon.svg",
@@ -9219,7 +9219,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Discord",
 				"brand": {
 					"icon": "icon.svg",
@@ -13900,7 +13900,7 @@
 				},
 				"connector_key": "goodreads",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
-				"version": "0.1.5",
+				"version": "0.1.6",
 				"display_name": "Goodreads",
 				"brand": {
 					"icon": "icon.svg",
@@ -18271,7 +18271,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.29",
+				"version": "0.1.30",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -24874,7 +24874,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.57",
+				"version": "0.2.58",
 				"display_name": "Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -26928,7 +26928,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -29067,7 +29067,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.51",
+				"version": "1.0.52",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29274,7 +29274,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.73",
+				"version": "0.1.74",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29476,7 +29476,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.34",
+				"version": "0.3.35",
 				"display_name": "TikTok",
 				"brand": {
 					"icon": "icon.svg",
@@ -32577,7 +32577,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.67",
+				"version": "0.3.68",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
