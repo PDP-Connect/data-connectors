@@ -373,11 +373,11 @@ function statesOf(h: RecordingEmit): Record<string, unknown> {
 	return states;
 }
 
-/** Each stream's STATE cursor without its hint for the next run's walk, which the hint's own tests check. */
+/** Each stream's STATE cursor without its hint for the next run's walk and the activities it watches, which have their own tests. */
 function cursorsOf(h: RecordingEmit): Record<string, unknown> {
 	return Object.fromEntries(
 		Object.entries(statesOf(h)).map(([stream, cursor]) => {
-			const { under_way: _, ...rest } = cursor as Record<string, unknown>;
+			const { under_way: _, watched: __, ...rest } = cursor as Record<string, unknown>;
 			return [stream, rest];
 		}),
 	);
