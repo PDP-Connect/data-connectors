@@ -39,4 +39,5 @@ export const VITEST_TESTS = new Set([
 	"connectors/groupme/incremental-frontier.test.ts",
 	"connectors/groupme/setup-contract.test.ts",
 	"connectors/groupme/stream-coverage.test.ts",
+	"connectors/groupme/long-import.test.ts",
 ]);

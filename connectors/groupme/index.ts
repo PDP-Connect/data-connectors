@@ -45,17 +45,24 @@
  * runs after the new messages of every group, and may stop at any page:
  * `state.group_messages.history_left` holds where each group goes on. See `GroupMessageCursors`'s doc
  * comment for why this replaced two earlier, rejected designs (a
- * timestamp-plus-overlap window, then a backward-anchor-search). After the
- * forward walk, `rereadRecentGroupMessages` reads the 100 messages before the
- * new ones again, so likes and edits on recent messages arrive. A like on an
- * older message needs a full refresh — see the design note at the bottom of
- * this file. direct_chat_messages has NO documented
+ * timestamp-plus-overlap window, then a backward-anchor-search). The forward
+ * read of new messages may stop at any page too: it has its own hour, the
+ * cursor saved is the last page really read, and the next sync goes on from
+ * there, so a very long list of new messages is divided over several syncs
+ * instead of being read again from the start after every stop. After a
+ * finished forward walk, `rereadRecentGroupMessages` reads the 100 messages
+ * before the new ones again, so likes and edits on recent messages arrive. A
+ * like on an older message needs a full refresh — see the design note at the
+ * bottom of this file. direct_chat_messages has NO documented
  * ordering guarantee (the current GroupMe docs omit the direct-message index
- * contract), so it deliberately walks every chat to its natural
- * end every run — an honest full scan, not a pretend incremental walk — but
- * like every other pagination walk in this connector (group messages,
- * direct chats list, groups list) it has NO page-count ceiling either; its
- * only non-natural exit is the same typed `NonProgressError` on a
+ * contract), so it walks every chat backward to its natural end — an honest
+ * full scan, not a pretend incremental walk — but that scan may also stop at
+ * any page: it has its own hour, `state.direct_chat_messages.history_left`
+ * holds where each chat goes on, and a resumed sync reads the newest page
+ * first so new direct messages are not held back by the older ones still to
+ * read. No pagination walk in this connector has a page-count ceiling; the
+ * non-natural exits are the time limit, a page failure that leaves the
+ * position saved for the next sync, and the typed `NonProgressError` on a
  * non-advancing/repeated cursor. See collectDirectChatMessagesForChat's doc
  * comment.
  */
@@ -1336,6 +1343,14 @@ interface PerConversationWalkResult {
 	newestMessageId: string | undefined;
 	/** The first new message of a forward walk: older messages are before it. */
 	firstNewMessageId?: string | undefined;
+	/** False when the walk stopped before its natural end — its hour ran out
+	 *  or a page failed — and a later sync must go on from the last page read.
+	 *  Absent means the walk finished. */
+	finished?: boolean;
+	/** The page failure that stopped the walk, when `finished` is false for
+	 *  that reason rather than the hour. The pages before it were read and
+	 *  their position is saved, so the next sync goes on from there. */
+	error?: unknown;
 	totalSeen: number;
 	/**
 	 * True when this walk RAN OUT OF SERVABLE HISTORY before reaching the
@@ -1583,6 +1598,13 @@ export function decodeHistoryLeft(
 		};
 	}
 	return out;
+}
+
+/** Decode `state.direct_chat_messages.next_chat_id`; any other shape is none. */
+function decodeNextChatId(priorState: unknown): string | undefined {
+	const id = (priorState as { next_chat_id?: unknown } | null | undefined)
+		?.next_chat_id;
+	return typeof id === "string" ? id : undefined;
 }
 
 /** Every group's older messages are due again, from the newest one back. */
@@ -1851,6 +1873,26 @@ function isAscendingByCreatedAt(messages: readonly GroupMeMessage[]): boolean {
 }
 
 /**
+ * A page failure another sync can pass: the network, a timeout, a rate
+ * limit, or GroupMe's own server error, after the governor's retries. Any
+ * other failure (a refused request, an answer that cannot be read) fails
+ * the pass as before, so it is not retried silently forever.
+ */
+function isTransientPageFailure(error: unknown): boolean {
+	if (
+		error instanceof ConnectorRateLimitedError ||
+		error instanceof RetryExhaustedError ||
+		error instanceof TypeError
+	) {
+		return true;
+	}
+	return (
+		error instanceof GroupMeHttpError &&
+		(error.status === 408 || error.status === 429 || error.status >= 500)
+	);
+}
+
+/**
  * Forward-resumes one group's message walk from a durable `after_id` cursor
  * using GroupMe's documented forward-continuation pagination — see
  * `GroupMessageCursors`'s doc comment for why this replaces a backward
@@ -1875,6 +1917,7 @@ async function collectGroupMessagesForwardFromCursor(
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null,
 	saved: SavedAttachments,
+	stopAt: number = Number.POSITIVE_INFINITY,
 ): Promise<PerConversationWalkResult> {
 	let afterId = startAfterId;
 	let totalSeen = 0;
@@ -1883,7 +1926,7 @@ async function collectGroupMessagesForwardFromCursor(
 	let isFirstFetch = true;
 	const usedCursors = new Set<string>([startAfterId]);
 
-	for (;;) {
+	while (Date.now() < stopAt) {
 		await progressWithSignals("Fetching group messages", {
 			stream: "group_messages",
 			phase: "fetch",
@@ -1923,7 +1966,21 @@ async function collectGroupMessagesForwardFromCursor(
 			) {
 				throw new InvalidResumeCursorError(group.id, afterId, error);
 			}
-			throw error;
+			if (isAuthFailure(error) || !isTransientPageFailure(error)) {
+				throw error;
+			}
+			// A page that fails stops this group here, like a page of older
+			// messages: what was read stays read, the saved cursor is the last
+			// page really read, and the next sync goes on from there instead of
+			// reading the whole list of new messages again.
+			return {
+				totalSeen,
+				newestMessageId,
+				firstNewMessageId,
+				unprovenBoundary: false,
+				finished: false,
+				error,
+			};
 		}
 		isFirstFetch = false;
 
@@ -1941,6 +1998,7 @@ async function collectGroupMessagesForwardFromCursor(
 				newestMessageId,
 				firstNewMessageId,
 				unprovenBoundary: false,
+				finished: true,
 			};
 		}
 		if (!isAscendingByCreatedAt(messages)) {
@@ -1980,6 +2038,7 @@ async function collectGroupMessagesForwardFromCursor(
 				newestMessageId,
 				firstNewMessageId,
 				unprovenBoundary: false,
+				finished: true,
 			};
 		}
 
@@ -1990,6 +2049,15 @@ async function collectGroupMessagesForwardFromCursor(
 		usedCursors.add(nextAfterId);
 		afterId = nextAfterId;
 	}
+	// The hour for new messages ran out. The caller saves the cursor of the
+	// last page read and says more are still to be read.
+	return {
+		totalSeen,
+		newestMessageId,
+		firstNewMessageId,
+		unprovenBoundary: false,
+		finished: false,
+	};
 }
 
 /**
@@ -2472,33 +2540,36 @@ interface DirectMessagesResponse {
 }
 
 /**
- * Walks one chat's message pages to the natural end. Returns the raw item
- * count enumerated across pages (the "considered" contribution for this
- * chat) — never aliased to the emitted count, since a page a caller
- * filtered/suppressed was still genuinely observed. Propagates fetch/parse
- * failures to the caller rather than swallowing them, so a mid-chat failure
- * cannot be mistaken for "this chat has no more messages."
+ * Walks one chat's message pages backward to the natural end, or to where
+ * its hour runs out or a page fails. Returns the raw item count enumerated
+ * across pages (the "considered" contribution for this chat) — never aliased
+ * to the emitted count, since a page a caller filtered/suppressed was still
+ * genuinely observed. A stopped walk returns where it goes on (`left`), so
+ * a mid-chat stop cannot be mistaken for "this chat has no more messages"
+ * and the next sync does not read the whole chat again.
  *
  * Deliberately does NOT early-stop on a `since` boundary, and deliberately
- * does NOT attempt an incremental resumed walk, the way `group_messages`
- * now does with `after_id`. GroupMe's official docs make an explicit
- * ordering + pagination-adjacency contract for the GROUP messages endpoint
+ * does NOT attempt a forward incremental walk, the way `group_messages`
+ * does with `after_id`. GroupMe's official docs make an explicit ordering +
+ * pagination-adjacency contract for the GROUP messages endpoint
  * (`GET /groups/:id/messages`), but document no equivalent guarantee for
- * this DIRECT-message endpoint (`GET /direct_messages`) — no
- * `before_id`/`after_id` ordering claim exists to build a resumable cursor
- * on. Absent that authority, out-of-scope rows are filtered from
- * counting/emission (so `considered`/`covered` stay honest for a declared
- * scope) but the walk always continues to the natural end — an empty or
- * short-of-PAGE_SIZE page. This is an honest full-scan-every-run, not a
- * pretend incremental walk: claiming incrementality here would require an
- * ordering guarantee this connector cannot verify.
+ * this DIRECT-message endpoint (`GET /direct_messages`). Absent that
+ * authority, out-of-scope rows are filtered from counting/emission (so
+ * `considered`/`covered` stay honest for a declared scope) and a finished
+ * walk is an honest full scan, not a pretend incremental walk. The one
+ * resume this walk does make is the same backward `before_id` place the
+ * older messages of a group already save: stopping there and going on from
+ * there divides a very long chat over several syncs without claiming the
+ * scan was incremental, and a resumed sync reads the newest page first and
+ * makes no coverage claim until a later full scan proves the whole chat.
  *
- * No page-count ceiling: matching `group_messages`' discipline, the only
- * non-natural exit is `NonProgressError`, thrown when a page's own trailing
- * cursor fails to advance or repeats one already used this walk — a real
- * anomaly that must fail the pass loudly (caught by `runCollectionPass`,
- * converted to `failed: true`) rather than loop forever or silently
- * under-report a truncated scan as complete.
+ * No page-count ceiling: matching `group_messages`' discipline, the exits
+ * are the natural short/empty page, the hour, a page failure that leaves
+ * the place saved, and `NonProgressError`, thrown when a page's own
+ * trailing cursor fails to advance or repeats one already used this walk —
+ * a real anomaly that must fail the pass loudly (caught by
+ * `runCollectionPass`, converted to `failed: true`) rather than loop
+ * forever or silently under-report a truncated scan as complete.
  */
 async function collectDirectChatMessagesForChat(
 	token: string,
@@ -2509,8 +2580,13 @@ async function collectDirectChatMessagesForChat(
 	progressWithSignals: ProgressFn,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null = null,
-): Promise<PerConversationWalkResult & { unaccounted?: number }> {
-	let beforeId: string | undefined;
+	left: HistoryLeft | undefined = undefined,
+	stopAt: number = Number.POSITIVE_INFINITY,
+): Promise<
+	PerConversationWalkResult & { left?: HistoryLeft; unaccounted?: number }
+> {
+	let beforeId = left?.before_id;
+	const resumed = beforeId !== undefined;
 	let totalSeen = 0;
 	// Provider `count` covers all history, including rows outside the requested time window.
 	const providerMessageIds = new Set<string>();
@@ -2521,50 +2597,7 @@ async function collectDirectChatMessagesForChat(
 		throw new Error(`groupme_direct_chat_missing_other_user: ${chatId}`);
 	}
 
-	for (;;) {
-		const pageExtra: ProgressExtra = {
-			stream: "direct_chat_messages",
-			phase: "fetch",
-			...(beforeId ? { before_id: beforeId } : {}),
-			total_seen: totalSeen,
-		};
-		await progressWithSignals("Fetching direct messages", pageExtra);
-
-		const resp = await makeRequest<DirectMessagesResponse>(
-			token,
-			"/direct_messages",
-			{
-				other_user_id: otherUserId,
-				limit: PAGE_SIZE,
-				...(beforeId ? { before_id: beforeId } : {}),
-			},
-		);
-
-		const messages = resp.direct_messages || [];
-		if (!messages.length) {
-			// Same short-of-total check as the group backward walk. This walk is
-			// always backward-to-natural-end (never a forward cursor resume), so
-			// the response's `count` and its served page describe the same whole
-			// history, and a `count > 0` empty page means this walk stopped before
-			// reaching everything the total implies.
-			const unaccounted = Math.max(
-				0,
-				(Number.isSafeInteger(resp.count) ? resp.count : 0) -
-					providerMessageIds.size,
-			);
-			return {
-				totalSeen,
-				newestMessageId: undefined,
-				unaccounted,
-				unprovenBoundary:
-					unaccounted > 0 &&
-					pageEndedShortOfProviderCount({
-						count: resp.count,
-						messages,
-					}),
-			};
-		}
-
+	const emitPage = async (messages: GroupMeMessage[]): Promise<number> => {
 		// In-scope-only accounting, same as the group_messages backward walk: a
 		// page spanning the boundary must not credit its out-of-scope tail as
 		// part of what was "considered". No early-stop on `pageFullyOutOfScope`
@@ -2583,7 +2616,6 @@ async function collectDirectChatMessagesForChat(
 			item_count: inScope.length,
 			total_seen: totalSeen,
 		});
-
 		for (const msg of inScope) {
 			const record = await toDirectChatMessageRecord(
 				msg,
@@ -2595,8 +2627,132 @@ async function collectDirectChatMessagesForChat(
 				await emitRecord("direct_chat_messages", record);
 			}
 		}
+		return inScope.length;
+	};
+
+	const fetchPage = async (
+		pageBeforeId: string | undefined,
+	): Promise<DirectMessagesResponse> => {
+		await progressWithSignals("Fetching direct messages", {
+			stream: "direct_chat_messages",
+			phase: "fetch",
+			...(pageBeforeId ? { before_id: pageBeforeId } : {}),
+			total_seen: totalSeen,
+		});
+		return await makeRequest<DirectMessagesResponse>(
+			token,
+			"/direct_messages",
+			{
+				other_user_id: otherUserId,
+				limit: PAGE_SIZE,
+				...(pageBeforeId ? { before_id: pageBeforeId } : {}),
+			},
+		);
+	};
+
+	const stopped = (error?: unknown) => ({
+		totalSeen,
+		newestMessageId: undefined,
+		unprovenBoundary: false,
+		finished: false,
+		...(error === undefined ? {} : { error }),
+		left: beforeMessage(beforeId),
+	});
+
+	if (resumed) {
+		// New direct messages first, so the long read of older ones never
+		// delays them. Anything between this page and where the older read
+		// stopped is found by the next full scan, once the older read is
+		// done; until then no coverage claim is made for this stream.
+		if (Date.now() >= stopAt) {
+			return stopped();
+		}
+		let newest: DirectMessagesResponse;
+		try {
+			newest = await fetchPage(undefined);
+		} catch (error) {
+			if (isAuthFailure(error) || !isTransientPageFailure(error)) {
+				throw error;
+			}
+			return stopped(error);
+		}
+		const messages = newest.direct_messages || [];
+		await emitPage(messages);
+		if (messages.length < PAGE_SIZE) {
+			// The whole chat fits in its newest page: nothing older is left.
+			const unaccounted = Math.max(
+				0,
+				(Number.isSafeInteger(newest.count) ? newest.count : 0) -
+					providerMessageIds.size,
+			);
+			return {
+				totalSeen,
+				newestMessageId: undefined,
+				unprovenBoundary: unaccounted > 0,
+				unaccounted,
+				finished: true,
+			};
+		}
+	}
+
+	while (Date.now() < stopAt) {
+		let resp: DirectMessagesResponse;
+		try {
+			resp = await fetchPage(beforeId);
+		} catch (error) {
+			if (isAuthFailure(error) || !isTransientPageFailure(error)) {
+				throw error;
+			}
+			// A page that fails stops this chat here, like a page of older
+			// group messages: what was read stays read, the saved place is
+			// where the next sync goes on, and the other chats still read.
+			return stopped(error);
+		}
+
+		const messages = resp.direct_messages || [];
+		if (!messages.length) {
+			if (resumed) {
+				return {
+					totalSeen,
+					newestMessageId: undefined,
+					unprovenBoundary: false,
+					finished: true,
+				};
+			}
+			// Same short-of-total check as the group backward walk. This walk is
+			// backward-to-natural-end, so the response's `count` and its served
+			// page describe the same whole history, and a `count > 0` empty page
+			// means this walk stopped before reaching everything the total implies.
+			const unaccounted = Math.max(
+				0,
+				(Number.isSafeInteger(resp.count) ? resp.count : 0) -
+					providerMessageIds.size,
+			);
+			return {
+				totalSeen,
+				newestMessageId: undefined,
+				unaccounted,
+				unprovenBoundary:
+					unaccounted > 0 &&
+					pageEndedShortOfProviderCount({
+						count: resp.count,
+						messages,
+					}),
+				finished: true,
+			};
+		}
+
+		await emitPage(messages);
 
 		if (messages.length < PAGE_SIZE) {
+			if (resumed) {
+				return {
+					totalSeen,
+					newestMessageId: undefined,
+					unprovenBoundary: false,
+					finished: true,
+				};
+			}
 			const unaccounted = Math.max(
 				0,
 				(Number.isSafeInteger(resp.count) ? resp.count : 0) -
@@ -2607,6 +2763,7 @@ async function collectDirectChatMessagesForChat(
 				newestMessageId: undefined,
 				unprovenBoundary: unaccounted > 0,
 				unaccounted,
+				finished: true,
 			};
 		}
 		const nextBeforeId = messages.at(-1)?.id;
@@ -2616,9 +2773,22 @@ async function collectDirectChatMessagesForChat(
 		usedCursors.add(nextBeforeId);
 		beforeId = nextBeforeId;
 	}
+	// The hour for direct messages ran out. The caller saves where this chat
+	// goes on and says more are still to be read.
+	return stopped();
 }
 
 interface DirectChatMessagesOutcome extends CollectionOutcome {
+	/** Chats whose older direct messages a later sync must go on with.
+	 *  Present only when some chat is left unfinished. */
+	historyLeft?: Record<string, HistoryLeft>;
+	/** The chat at which the hour ran out: the next sync starts with it. */
+	nextChatId?: string;
+	/** Chats still to be read when this sync stopped. */
+	unfinishedChatCount?: number;
+	/** Chats this sync went on with from a saved place, so it made no
+	 *  whole-chat coverage claim even where it finished them. */
+	resumedChatCount?: number;
 	unprovenBoundary?: true;
 	unaccounted?: number;
 }
@@ -2632,6 +2802,11 @@ export async function collectDirectChatMessages(
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null = null,
 	reportStreamFailure?: CollectContext["reportStreamFailure"],
+	options: {
+		priorLeft?: Record<string, HistoryLeft>;
+		startWith?: string | undefined;
+		stopAt?: number;
+	} = {},
 ): Promise<DirectChatMessagesOutcome> {
 	await progressWithSignals("Fetching GroupMe direct messages", {
 		stream: "direct_chat_messages",
@@ -2639,12 +2814,18 @@ export async function collectDirectChatMessages(
 	});
 	let unprovenBoundary = false;
 	let unaccounted = 0;
+	const historyLeft: Record<string, HistoryLeft> = { ...options.priorLeft };
+	let unfinishedChatCount = 0;
+	let resumedChatCount = 0;
+	let nextChatId: string | undefined;
+	const stopAt = options.stopAt ?? Date.now() + DIRECT_MESSAGES_READ_MS;
 	const outcome = await runCollectionPass(
 		"direct_chat_messages",
 		"direct messages",
 		progressWithSignals,
 		async () => {
 			let considered = 0;
+			let firstError: unknown;
 			const { items: chats } = await fetchPaginatedList<GroupMeDirectChat>(
 				token,
 				"/chats",
@@ -2652,7 +2833,30 @@ export async function collectDirectChatMessages(
 				progressWithSignals,
 				directChatIdentity,
 			);
-			for (const chat of chats) {
+			// Every sync reads a finished chat whole again. When all of them do not
+			// fit in the hour, go round from where the last sync stopped, in an
+			// order that does not change, so that each chat gets its turn.
+			const { startWith } = options;
+			const ordered =
+				startWith === undefined
+					? chats
+					: [...chats].sort((a, b) => {
+							const [x, y] = [directChatIdentity(a), directChatIdentity(b)];
+							const turn = Number(x < startWith) - Number(y < startWith);
+							return turn || (x < y ? -1 : Number(x > y));
+						});
+			for (const chat of ordered) {
+				const chatId = directChatIdentity(chat);
+				const left = historyLeft[chatId];
+				if (left?.before_id !== undefined) {
+					resumedChatCount += 1;
+				}
+				if (Date.now() >= stopAt) {
+					historyLeft[chatId] = left ?? {};
+					unfinishedChatCount += 1;
+					nextChatId ??= chatId;
+					continue;
+				}
 				const chatResult = await collectDirectChatMessagesForChat(
 					token,
 					chat,
@@ -2662,20 +2866,54 @@ export async function collectDirectChatMessages(
 					progressWithSignals,
 					emitRecord,
 					sinceEpochSeconds,
+					left,
+					stopAt,
 				);
 				considered += chatResult.totalSeen;
+				if (chatResult.left !== undefined) {
+					historyLeft[chatId] = chatResult.left;
+					unfinishedChatCount += 1;
+					if (chatResult.error !== undefined) {
+						firstError ??= chatResult.error;
+						connectorDiagnostic("groupme", "direct_chat_stopped", {
+							chat_id: chatId,
+							error:
+								chatResult.error instanceof Error
+									? chatResult.error.message
+									: String(chatResult.error),
+						});
+					} else nextChatId ??= chatId;
+				} else {
+					delete historyLeft[chatId];
+				}
 				if (chatResult.unprovenBoundary) {
 					unprovenBoundary = true;
 					unaccounted += chatResult.unaccounted ?? 0;
 				}
 			}
+			// One chat that fails must not undo what was read in the others.
+			// With nothing read at all there is nothing to save, so say that
+			// it failed, as the older group messages already do.
+			if (firstError && considered === 0) {
+				throw firstError;
+			}
 			return { considered };
 		},
 		reportStreamFailure,
 	);
-	return !outcome.failed && unprovenBoundary
-		? { ...outcome, unprovenBoundary: true, unaccounted }
-		: outcome;
+	if (outcome.failed) {
+		return outcome;
+	}
+	return {
+		...outcome,
+		...(Object.keys(historyLeft).length > 0 ? { historyLeft } : {}),
+		...(unfinishedChatCount > 0 ? { unfinishedChatCount } : {}),
+		...(nextChatId === undefined ? {} : { nextChatId }),
+		...(resumedChatCount > 0 ? { resumedChatCount } : {}),
+		...(unprovenBoundary
+			? { unprovenBoundary: true as const, unaccounted }
+			: {}),
+	};
 }
 
 /**
@@ -2697,6 +2935,10 @@ export interface GroupMessagesCollectionOutcome extends CollectionOutcome {
 	unanchoredGroupIds: string[];
 	/** How many of the listed groups are in `historyLeft`. */
 	unfinishedGroupCount: number;
+	/** Groups whose new messages are still to be read: their hour ran out or
+	 *  a page failed, and the saved cursor is where the next sync goes on.
+	 *  Present only when some group is left unfinished. */
+	unfinishedNewGroupCount?: number;
 }
 
 /** One group where the provider reported MORE messages than the walk saw. */
@@ -2837,6 +3079,7 @@ async function collectNewGroupMessages(
 	sinceEpochSeconds: number | null,
 	saved: SavedAttachments,
 	includeUnseen: boolean,
+	stopAt: number = Number.POSITIVE_INFINITY,
 ): Promise<NewGroupMessages | null> {
 	try {
 		const walk = await collectGroupMessagesForwardFromCursor(
@@ -2850,7 +3093,20 @@ async function collectNewGroupMessages(
 			emitRecord,
 			sinceEpochSeconds,
 			saved,
+			stopAt,
 		);
+		if (walk.finished === false) {
+			// The recent-messages reread waits for the sync that finishes this
+			// list; its window is kept as a debt anchor below, so likes on the
+			// messages before the new ones are still checked then.
+			saved.next = { ...saved.prior, ...saved.next };
+			return {
+				...walk,
+				readAgain: 0,
+				rereadResult: "retry",
+				rereadSeen: new Set<string>(),
+			};
+		}
 		const rereadSeen = new Set<string>();
 		const rereadResult = await rereadRecentGroupMessages(
 			token,
@@ -2901,6 +3157,16 @@ type DetailGap = CollectContext["detailGaps"][number];
  * saves nothing, and direct messages still follow this read.
  */
 const HISTORY_READ_MS = 60 * 60 * 1000;
+
+/**
+ * How long one sync may read new group messages, and direct messages,
+ * counted from when it starts with each: the same hour the older messages
+ * of a group already had, so a very long list in either place is divided
+ * over several syncs. The three hours together stay inside the runtime's
+ * four, and each read saves its position when its hour runs out.
+ */
+const NEW_MESSAGES_READ_MS = 60 * 60 * 1000;
+const DIRECT_MESSAGES_READ_MS = 60 * 60 * 1000;
 
 /**
  * Say how GroupMe's own message totals compare with what was read, and return
@@ -2998,6 +3264,7 @@ export async function collectGroupMessages(
 			recentLikeRereads[id] = anchors.slice(0, MAX_RECENT_LIKE_REREADS);
 	}
 	let unfinishedGroupCount = 0;
+	let unfinishedNewGroupCount = 0;
 	// full_refresh is an explicit owner/operator bypass (START.collection_mode
 	// — see CollectContext.collectionMode's doc comment): every group walks
 	// BACKWARD to its natural end this run regardless of any persisted
@@ -3020,6 +3287,13 @@ export async function collectGroupMessages(
 				progressWithSignals,
 			);
 			// New messages first, so the long read of old ones never delays them.
+			// Their hour is their own: when it runs out, or a page fails, the
+			// cursor of the last page read is saved and the next sync goes on
+			// from there, as with the older messages below.
+			const stopNewAt = bypassCursor
+				? Number.POSITIVE_INFINITY
+				: Date.now() + NEW_MESSAGES_READ_MS;
+			let firstNewError: unknown;
 			const newMessages = new Map<string, NewGroupMessages>();
 			for (const group of groups) {
 				const priorCursor = priorCursors[group.id];
@@ -3027,6 +3301,12 @@ export async function collectGroupMessages(
 					historyLeft[group.id] = bypassCursor
 						? withoutPlace(historyLeft[group.id])
 						: (historyLeft[group.id] ?? {});
+					continue;
+				}
+				if (Date.now() >= stopNewAt) {
+					// Which of these belong to this group is not known, so keep them all.
+					saved.next = { ...saved.prior, ...saved.next };
+					unfinishedNewGroupCount += 1;
 					continue;
 				}
 				const walk = await collectNewGroupMessages(
@@ -3041,6 +3321,7 @@ export async function collectGroupMessages(
 					sinceEpochSeconds,
 					saved,
 					historyLeft[group.id] === undefined,
+					stopNewAt,
 				);
 				if (walk === null) {
 					historyLeft[group.id] = withoutPlace(historyLeft[group.id]);
@@ -3050,6 +3331,19 @@ export async function collectGroupMessages(
 				considered += walk.totalSeen + walk.readAgain;
 				if (walk.newestMessageId !== undefined) {
 					nextCursors[group.id] = walk.newestMessageId;
+				}
+				if (walk.finished === false) {
+					unfinishedNewGroupCount += 1;
+					if (walk.error !== undefined) {
+						firstNewError ??= walk.error;
+						connectorDiagnostic("groupme", "group_new_stopped", {
+							group_id: group.id,
+							error:
+								walk.error instanceof Error
+									? walk.error.message
+									: String(walk.error),
+						});
+					}
 				}
 			}
 
@@ -3210,6 +3504,9 @@ export async function collectGroupMessages(
 			if (firstError && Object.keys(nextCursors).length === 0) {
 				throw firstError;
 			}
+			if (firstNewError && considered === 0) {
+				throw firstNewError;
+			}
 			return { considered };
 		},
 		reportStreamFailure,
@@ -3225,6 +3522,9 @@ export async function collectGroupMessages(
 		stopHistoryAt,
 		unanchoredGroupIds: outcome.failed ? [] : unanchoredGroupIds,
 		unfinishedGroupCount: outcome.failed ? 0 : unfinishedGroupCount,
+		...(!outcome.failed && unfinishedNewGroupCount > 0
+			? { unfinishedNewGroupCount }
+			: {}),
 	};
 }
 
@@ -3557,6 +3857,12 @@ export async function collect(
 				{ stream: "group_messages" },
 			);
 		}
+		if ((groupMessagesOutcome.unfinishedNewGroupCount ?? 0) > 0) {
+			await progress(
+				`New messages of ${countOf(groupMessagesOutcome.unfinishedNewGroupCount ?? 0, "group")} are still to be read; the next sync goes on with them`,
+				{ stream: "group_messages" },
+			);
+		}
 		if (!groupMessagesOutcome.failed && uploader && emitAttachmentRecord) {
 			await retryFailedFiles(
 				token,
@@ -3595,7 +3901,19 @@ export async function collect(
 			emitRecord,
 			parseSinceEpochSeconds(requested, "direct_chat_messages"),
 			reportStreamFailure,
+			effectiveCollectionMode === "full_refresh"
+				? { stopAt: Number.POSITIVE_INFINITY }
+				: {
+						priorLeft: decodeHistoryLeft(state.direct_chat_messages),
+						startWith: decodeNextChatId(state.direct_chat_messages),
+					},
 		);
+		if ((directChatMessagesOutcome.unfinishedChatCount ?? 0) > 0) {
+			await progress(
+				`Direct messages of ${countOf(directChatMessagesOutcome.unfinishedChatCount ?? 0, "chat")} are still to be read; the next sync goes on with them`,
+				{ stream: "direct_chat_messages" },
+			);
+		}
 	}
 
 	// Each stream owns its own top-level STATE key (`state.<stream>`) — the
@@ -3638,8 +3956,11 @@ export async function collect(
 			},
 		});
 		// An ordinary sync reads only what is new, so this is never a claim about
-		// the whole stream. With older messages still to read there is no total.
-		if (groupMessagesOutcome.unfinishedGroupCount === 0) {
+		// the whole stream. With messages still to read there is no total.
+		if (
+			groupMessagesOutcome.unfinishedGroupCount === 0 &&
+			(groupMessagesOutcome.unfinishedNewGroupCount ?? 0) === 0
+		) {
 			await emit(
 				windowCoverage(
 					"group_messages",
@@ -3677,9 +3998,23 @@ export async function collect(
 		await emit({
 			type: "STATE",
 			stream: "direct_chat_messages",
-			cursor: { fingerprints: directChatMessageCursor.toState() },
+			cursor: {
+				fingerprints: directChatMessageCursor.toState(),
+				...(directChatMessagesOutcome.historyLeft
+					? { history_left: directChatMessagesOutcome.historyLeft }
+					: {}),
+				...(directChatMessagesOutcome.nextChatId === undefined
+					? {}
+					: { next_chat_id: directChatMessagesOutcome.nextChatId }),
+			},
 		});
-		if (directChatMessagesOutcome.unprovenBoundary) {
+		if (
+			(directChatMessagesOutcome.unfinishedChatCount ?? 0) > 0 ||
+			(directChatMessagesOutcome.resumedChatCount ?? 0) > 0
+		) {
+			// Direct messages are still to be read, or this sync went on from
+			// a saved place: no whole-stream claim until a later full scan.
+		} else if (directChatMessagesOutcome.unprovenBoundary) {
 			// Not a SKIP_RESULT, for the reason given at reportGroupMessageShortfalls.
 			const missing = directChatMessagesOutcome.unaccounted ?? 0;
 			if (missing > 0) {
