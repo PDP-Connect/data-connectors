@@ -1684,7 +1684,9 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	// One retry for the whole search, keyed by its saved lower bound and end
 	// date. Today's moving upper bound, split windows and changing counts do
 	// not reset that allowance: otherwise a wrong count could hold us forever.
-	const retryKey = JSON.stringify([authoredSince ?? null, until]);
+	const searchKey = (since: string | null | undefined): string =>
+		JSON.stringify([since ?? null, until]);
+	const retryKey = searchKey(authoredSince);
 	let authoredRetry =
 		plan.prior?.authored_search_retry === retryKey ? retryKey : undefined;
 	let covered = totalSeen;
@@ -1713,12 +1715,17 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 					{ stream: "issues" },
 				);
 			}
-			authoredRetry = undefined;
 			authoredUpdated = cursorBeforeUntil(
 				authored.latest,
 				until,
 				authoredUpdated,
 			);
+			// A count taken as wrong stays so until a search agrees with it again:
+			// the next one starts at the same day and would else fall short anew.
+			authoredRetry =
+				authored.shortfall > 0
+					? searchKey(laterIso(req?.time_range?.since, authoredUpdated))
+					: undefined;
 		}
 	} catch (error) {
 		if (!isSearchUnavailable(error)) throw error;
@@ -1728,7 +1735,9 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	}
 	if (missingMessage !== undefined) {
 		// A SKIP_RESULT holds back the place in the list above, so it goes only to
-		// an app that would replace the whole list without it.
+		// an app that would replace the whole list without it: the issue that a short
+		// search left out would go away there. The next sync then starts at the
+		// older place, so it asks for the same issues again.
 		if (ctx.replacesLists)
 			await ctx.emit({
 				type: "SKIP_RESULT",

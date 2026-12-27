@@ -368,11 +368,46 @@ test("a persistently wrong count completes at the second sync even if the count 
 		(next.state.issues as Record<string, unknown>).authored_updated_at,
 		latest.updated_at,
 	);
-	assert.equal(
-		(next.state.issues as Record<string, unknown>).authored_search_retry,
-		undefined,
-	);
 	const later = await sync(t, [latest], next.state);
 	assert.match(later.asked[0] ?? "", /^updated:2019-03-03/);
 	assert.deepEqual(later.coverage, [1, 1]);
+	assert.equal(
+		(later.state.issues as Record<string, unknown>).authored_search_retry,
+		undefined,
+		"a search that agrees with its count ends the exception",
+	);
+});
+
+test("a count that stays wrong is said once, not at every second sync", async (t) => {
+	const items = [issue(1, "2019-03-01T12:00:00Z")];
+	const wrong = () => Response.json({ items, total_count: 2 });
+	const said = (run: Awaited<ReturnType<typeof sync>>): boolean =>
+		run.notes.some((note) => /may be missing/.test(note));
+	const first = await sync(t, [], {}, wrong);
+	const second = await sync(t, [], first.state, wrong);
+	const third = await sync(t, [], second.state, wrong);
+	const fourth = await sync(t, [], third.state, wrong);
+	assert.deepEqual(
+		[first, second, third, fourth].map(said),
+		[true, false, false, false],
+	);
+	assert.deepEqual(fourth.coverage, [1, 1]);
+});
+
+test("a short search in a sync that replaces the list keeps what is stored", async (t) => {
+	const listed = issue(1, "2019-03-01T12:00:00Z");
+	const missing = issue(2, "2019-03-02T12:00:00Z");
+	const short = await sync(
+		t,
+		[],
+		{},
+		() => Response.json({ items: [listed], total_count: 2 }),
+		{ replacesLists: true },
+	);
+	// Without the notice, the app would replace the list, and issue 2 would go.
+	assert.equal(short.skips.length, 1);
+	// It keeps no place beside a notice, so the next sync starts at the older one.
+	const next = await sync(t, [listed, missing], {});
+	assert.deepEqual(next.sent.map((row) => row.id).sort(), ["1", "2"]);
+	assert.deepEqual(next.coverage, [2, 2]);
 });
