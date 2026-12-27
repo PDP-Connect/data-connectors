@@ -70,7 +70,15 @@ const positionSchema = z.object({
 });
 type Position = z.infer<typeof positionSchema>;
 
-type Shelvings = ReadonlyMap<string, GraphqlShelving>;
+/**
+ * What the API says about each book, by book id, the oldest entry first. A
+ * book can be on the shelves twice: Goodreads makes two editions into one,
+ * and both of the member's entries then name the same book.
+ */
+type Shelvings = ReadonlyMap<string, readonly GraphqlShelving[]>;
+
+const entryCount = (shelvings: Shelvings): number =>
+	[...shelvings.values()].flat().length;
 
 /** Read the requested library streams. `homeHtml` is the library page. */
 export async function collectLibrary(
@@ -139,6 +147,7 @@ async function collectBooks(
 		for (const writer of writers) writer.startOver();
 	};
 	if (!saved) startOver();
+	const total = entryCount(shelvings);
 	let unreadable = 0;
 	let pagesRead = 0;
 	for (;;) {
@@ -169,9 +178,9 @@ async function collectBooks(
 		for (const row of fresh) {
 			read[row.id] = row.book_id;
 			addBook(position.summary, row);
-			const shelving = shelvings.get(row.book_id);
-			if (!(books && shelving)) continue;
-			const book = joinBook(row, shelving);
+			const entries = shelvings.get(row.book_id);
+			if (!(books && entries)) continue;
+			const book = joinEntries(row, entries);
 			if (book) {
 				await books.write(book);
 				joined += 1;
@@ -180,8 +189,8 @@ async function collectBooks(
 		books?.page(joined);
 		const count = Object.keys(read).length;
 		await run.ctx.progress?.(
-			`Reading your Goodreads library: ${count} of ${shelvings.size} books`,
-			{ count, stream: books ? BOOKS : SUMMARY, total: shelvings.size },
+			`Reading your Goodreads library: ${count} of ${total} books`,
+			{ count, stream: books ? BOOKS : SUMMARY, total },
 		);
 
 		if (listing.hasNextPage && fresh.length > 0) {
@@ -221,8 +230,8 @@ async function collectBooks(
 		books.deleteSaved((id) => !Object.hasOwn(read, id));
 		await books.finish();
 		await run.ctx.progress?.(
-			`Finished reading ${shelvings.size} Goodreads books (${books.emitted} new or changed)`,
-			{ count: shelvings.size, stream: BOOKS, total: shelvings.size },
+			`Finished reading ${total} Goodreads books (${books.emitted} new or changed)`,
+			{ count: total, stream: BOOKS, total },
 		);
 	}
 	if (summary) {
@@ -277,8 +286,10 @@ function listProblem(
 	const found = new Set(rows);
 	const onlyListed = [...found].filter((id) => !shelvings.has(id)).length;
 	const notListed = [...shelvings.keys()].filter((id) => !found.has(id)).length;
+	// A book in two rows is no reason to stop: a row is counted once, and a
+	// book that is missing because of it is one of `notListed`.
+	if (onlyListed + notListed === 0) return null;
 	const twice = rows.length - found.size;
-	if (onlyListed + notListed + twice === 0) return null;
 	return readAgain(
 		`Goodreads' library page and its book details do not name the same books (${onlyListed} only on the page, ${notListed} only in the details, ${twice} listed twice).`,
 	);
@@ -324,6 +335,24 @@ export function joinBook(
 	};
 }
 
+/**
+ * The book of one printed row. When the book is on the shelves twice, its
+ * entry is the one that agrees with the row and was added nearest to the day
+ * the row shows (the member's day, so not always the day in UTC).
+ */
+function joinEntries(
+	row: PrintBookRecord,
+	entries: readonly GraphqlShelving[],
+): BookRecord | null {
+	const noon = Date.parse(`${row.added_on}T12:00:00Z`);
+	const away = (entry: GraphqlShelving): number =>
+		Math.abs(entry.addedAtMs - noon) || 0;
+	const [nearest] = entries
+		.filter((entry) => joinBook(row, entry) !== null)
+		.sort((a, b) => away(a) - away(b));
+	return nearest ? joinBook(row, nearest) : null;
+}
+
 /** Every book on the member's shelves as the API lists it, by book id. */
 async function readShelvings(
 	run: GoodreadsRun,
@@ -354,12 +383,21 @@ async function readShelvings(
 	);
 	if (!list.ok) return { ok: false, stop: list };
 	const { items, totalCount } = list.value;
-	const shelvings = new Map(items.map((item) => [item.bookId, item]));
-	if (items.length !== totalCount || shelvings.size !== items.length) {
+	const shelvings = new Map<string, GraphqlShelving[]>();
+	for (const item of items.toSorted((a, b) => a.addedAtMs - b.addedAtMs)) {
+		const entries = shelvings.get(item.bookId) ?? [];
+		// The same book added at the same moment is one entry met twice, because
+		// the pages moved during the read: another book may be missing.
+		if (entries.every((entry) => entry.addedAtMs !== item.addedAtMs)) {
+			shelvings.set(item.bookId, [...entries, item]);
+		}
+	}
+	const different = entryCount(shelvings);
+	if (items.length !== totalCount || different !== items.length) {
 		return {
 			ok: false,
 			stop: readAgain(
-				`Goodreads listed the details of ${shelvings.size} different books, but counts ${totalCount}.`,
+				`Goodreads listed the details of ${different} different books, but counts ${totalCount}.`,
 			),
 		};
 	}
@@ -401,7 +439,7 @@ async function collectShelves(
 		return;
 	}
 	const counts = new Map<string, number>();
-	for (const { shelf, tags: names } of shelvings.values()) {
+	for (const { shelf, tags: names } of [...shelvings.values()].flat()) {
 		for (const name of new Set([shelf, ...names])) {
 			if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
 		}
@@ -452,7 +490,7 @@ function shelfListProblem(
 	const shelfNames = new Set(shelves.items.map((shelf) => shelf.name));
 	const tagNames = new Set(tags.items.map((tag) => tag.name));
 	const listed = shelves.items.length + tags.items.length;
-	const books = [...shelvings.values()];
+	const books = [...shelvings.values()].flat();
 	const whole =
 		shelves.items.length === shelves.totalCount &&
 		tags.items.length === tags.totalCount &&

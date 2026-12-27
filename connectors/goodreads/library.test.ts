@@ -194,6 +194,47 @@ test("one book in two rows does not hide a missing book", async () => {
 	);
 });
 
+test("a book that is on the shelves twice does not stop the library", async () => {
+	const requested = { books: {}, shelves: {}, usage_summary: {} };
+	const first = await readGoodreads(requested, invent([101, 102, 103]));
+	assert.deepEqual(first.skipped, []);
+	// Goodreads makes two editions into one: book 101 now has two entries.
+	// Book 103 is taken off the shelves.
+	const site = invent([101.5, 102, 101]);
+	const second = await readGoodreads(requested, {
+		...site,
+		state: first.state,
+	});
+	assert.deepEqual(second.skipped, []);
+	assert.deepEqual(second.deleted("books"), ["95000103"]);
+	assert.deepEqual(
+		second.records("books").map(({ id, book_id }) => [id, book_id]),
+		[["96000101", "70000101"]],
+	);
+	// Each entry keeps its own time; the first book is not sent again.
+	assert.equal(second.records("usage_summary")[0].books_total, 3);
+	const third = await readGoodreads(requested, {
+		...site,
+		state: second.state,
+	});
+	assert.deepEqual(third.skipped, []);
+	assert.deepEqual(third.records("books"), []);
+	assert.deepEqual(third.deleted("books"), []);
+});
+
+test("a book on the shelves twice does not hide a missing book", async () => {
+	const requested = { books: {}, usage_summary: {} };
+	const run = await readGoodreads(requested, {
+		api: invent([101.5, 102, 101, 103]).api,
+		pages: invent([101.5, 102, 101]).pages,
+	});
+	assert.deepEqual(
+		run.skipped.map(([stream]) => stream),
+		["books", "usage_summary"],
+	);
+	assert.match(run.skips[0]?.message ?? "", /1 only in the details/);
+});
+
 test("a book whose shelf, tags or rating differ is held back, and the others are saved", async () => {
 	const edits: ((node: Json) => void)[] = [
 		(node) => {

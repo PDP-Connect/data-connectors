@@ -1958,7 +1958,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Apple Contacts",
 				"runtime_requirements": {
 					"bindings": {
@@ -13902,7 +13902,7 @@
 				},
 				"connector_key": "goodreads",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
-				"version": "0.1.5",
+				"version": "0.1.6",
 				"display_name": "Goodreads",
 				"brand": {
 					"icon": "icon.svg",

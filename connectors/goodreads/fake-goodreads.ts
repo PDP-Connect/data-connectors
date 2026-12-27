@@ -170,18 +170,21 @@ export const nextDataFor = (userId: string, exp = 4_102_444_800): string =>
 
 const SHELF_NAMES = ["read", "currently-reading", "to-read"];
 
-/** Book `n` of an invented library, the newest first. */
+/**
+ * Entry `n` of an invented library, the newest first. It is of book `n`; the
+ * entry `n + 0.5` is a second one of the same book, with its own review id.
+ */
 const bookIds = (n: number) => ({
-	bookId: String(70_000_000 + n),
-	reviewId: String(95_000_000 + n),
-	shelf: SHELF_NAMES[n % 3] as string,
+	bookId: String(70_000_000 + Math.floor(n)),
+	reviewId: String(95_000_000 + (Number.isInteger(n) ? n : 1_000_000 + Math.floor(n))),
+	shelf: SHELF_NAMES[Math.floor(n) % 3] as string,
 });
 
 const libraryRow = (n: number): string => {
 	const { bookId, reviewId, shelf } = bookIds(n);
 	return `<tr id="review_${reviewId}" class="bookalike review">
-<td class="field title"><div class="value"><a href="/book/show/${bookId}">Invented Book ${n}</a></div></td>
-<td class="field rating"><div class="value"><div class="stars" data-rating="${n % 6}.0"></div></div></td>
+<td class="field title"><div class="value"><a href="/book/show/${bookId}">Invented Book ${Math.floor(n)}</a></div></td>
+<td class="field rating"><div class="value"><div class="stars" data-rating="${Math.floor(n) % 6}.0"></div></div></td>
 <td class="field shelves"><div class="value"><a class="shelfLink" href="/review/list/${USER_ID}?shelf=${shelf}">${shelf}</a></div></td>
 <td class="field date_added"><div class="value"><span title="January 1, 2001">Jan 01, 2001</span></div></td></tr>`;
 };
@@ -202,8 +205,8 @@ export function invent(books: readonly number[]): {
 				return {
 					node: {
 						book: { legacyId: Number(bookId) },
-						createdAt: 1_000_000_000_000 + n,
-						review: n % 6 === 0 ? null : { rating: n % 6 },
+						createdAt: 1_000_000_000_000 + (Number.isInteger(n) ? n : 1_000_000 + Math.floor(n)),
+						review: Math.floor(n) % 6 === 0 ? null : { rating: Math.floor(n) % 6 },
 						shelf: { name: shelf },
 						taggings: [],
 					},
