@@ -9220,7 +9220,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Discord",
 				"brand": {
 					"icon": "icon.svg",
@@ -9924,7 +9924,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -28142,7 +28142,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.84",
+				"version": "0.1.85",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -29279,7 +29279,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.74",
+				"version": "0.1.75",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
