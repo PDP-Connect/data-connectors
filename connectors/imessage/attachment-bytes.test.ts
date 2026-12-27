@@ -46,6 +46,7 @@ function runImessage(
 	env: Record<string, string> = {},
 	state: Record<string, unknown> = {},
 	collectionMode: "incremental" | "full_refresh" = "incremental",
+	resources?: string[],
 ) {
 	return runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -59,7 +60,7 @@ function runImessage(
 		},
 		start: {
 			collection_mode: collectionMode,
-			scope: { streams: streams.map((name) => ({ name })) },
+			scope: { streams: streams.map((name) => ({ name, ...(resources ? { resources } : {}) })) },
 			state,
 			type: "START",
 		},
@@ -124,6 +125,7 @@ interface Photos {
 	readonly write: (name: string, bytes: number[]) => Promise<void>;
 	readonly sync: (options?: {
 		collectionMode?: "incremental" | "full_refresh";
+		only?: string;
 		status?: number;
 		upload?: boolean;
 	}) => Promise<Record<string, unknown>[]>;
@@ -152,7 +154,7 @@ async function withPhotos(run: (photos: Photos) => Promise<void>) {
 			remove: (name) => rm(join(root, `${name}.jpg`)),
 			write: (name, bytes) =>
 				writeFile(join(root, `${name}.jpg`), Buffer.from(bytes)),
-			sync: ({ collectionMode, status, upload = true } = {}) =>
+			sync: ({ collectionMode, only, status, upload = true } = {}) =>
 				withBlobServer(async (baseUrl) => {
 					const result = await runImessage(
 						dbPath,
@@ -165,6 +167,7 @@ async function withPhotos(run: (photos: Photos) => Promise<void>) {
 						},
 						state,
 						collectionMode,
+						only === undefined ? undefined : [only],
 					);
 					const position = result.messages.find(
 						(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
@@ -226,6 +229,19 @@ test("a host that keeps only what a sync sends gets every attachment", async () 
 		await sync();
 		await remove("one");
 		assert.deepEqual(seen(await sync({ collectionMode: "full_refresh" })), [
+			["one.jpg", "missing"],
+			["two.jpg", "missing"],
+		]);
+	});
+});
+
+test("a photo that was not chosen does not count as copied", async () => {
+	await withPhotos(async ({ remove, sync, write }) => {
+		await write("one", [1]);
+		assert.deepEqual(seen(await sync({ only: "another-attachment" })), []);
+		await remove("one");
+		// It was never sent, so its record still arrives.
+		assert.deepEqual(seen(await sync()), [
 			["one.jpg", "missing"],
 			["two.jpg", "missing"],
 		]);

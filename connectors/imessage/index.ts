@@ -1013,6 +1013,7 @@ async function emitAttachmentRows({
 	db,
 	delivered,
 	emitRecord,
+	isRecordSelected,
 	maxBytes,
 	progress,
 	replacesLists,
@@ -1022,6 +1023,9 @@ async function emitAttachmentRows({
 	db: DatabaseSync;
 	delivered: DeliveredBytes;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isRecordSelected:
+		| ((stream: string, data: RecordData) => boolean)
+		| undefined;
 	maxBytes: number;
 	replacesLists: boolean;
 	reportBlobUploadGap: () => Promise<void>;
@@ -1052,14 +1056,12 @@ async function emitAttachmentRows({
 			attachmentsRoot,
 			reportBlobUploadGap,
 		);
-		if (result.blobRef) {
-			delivered.add(id);
-		} else if (!replacesLists && delivered.has(id)) {
+		if (!result.blobRef && !replacesLists && delivered.has(id)) {
 			// The stored record has the bytes; the file is tried again next time.
 			continue;
 		}
 
-		await emitRecord("attachments", {
+		const record: RecordData = {
 			id,
 			message_id: r.message_guid || String(r.message_id),
 			chat_id: r.chat_id ? String(r.chat_id) : null,
@@ -1070,7 +1072,12 @@ async function emitAttachmentRows({
 			hydration_status: result.hydrationStatus,
 			hydration_error: result.hydrationError,
 			blob_ref: result.blobRef,
-		});
+		};
+		await emitRecord("attachments", record);
+		// One that the person did not choose is not sent, so it has no bytes there.
+		if (result.blobRef && isRecordSelected?.("attachments", record) !== false) {
+			delivered.add(id);
+		}
 		emitted += 1;
 
 		if (emitted % ATTACHMENT_PROGRESS_INTERVAL === 0) {
@@ -1114,6 +1121,7 @@ if (isMainModule(import.meta.url)) {
 			emit,
 			emitRecord,
 			progress,
+			isRecordSelected,
 			replacesLists,
 		}) {
 			const dbPath =
@@ -1332,6 +1340,7 @@ if (isMainModule(import.meta.url)) {
 					db,
 					delivered,
 					emitRecord,
+					isRecordSelected,
 					maxBytes,
 					progress,
 					replacesLists: replacesLists === true,
