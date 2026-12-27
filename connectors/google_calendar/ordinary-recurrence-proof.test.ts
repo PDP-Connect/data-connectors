@@ -329,16 +329,12 @@ test("a page of older data does not bring back a zone that the event lost meanwh
 		...oldB,
 		start: { ...oldB.start!, timeZone: null },
 		end: { ...oldB.end!, timeZone: null },
-		summary: "Renamed",
 	};
 	// The page fails in the sync that brings the change, and comes in the next.
 	await harness.sync(3, [lost], () => {
 		throw new TypeError("fetch failed");
 	});
-	await harness.sync(4, [{ ...lost, summary: oldB.summary }], () => {
-		throw new TypeError("fetch failed");
-	});
-	await harness.sync(5, [], (page) => {
+	await harness.sync(4, [], (page) => {
 		assert.equal(page, "backfill-2");
 		return { events: [oldB], nextPageToken: null, nextSyncToken: "x" };
 	});

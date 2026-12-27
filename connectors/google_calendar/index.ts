@@ -519,9 +519,10 @@ function openStoredEvents(args: {
 				await ctx.emitRecord("events", record);
 				fingerprints.set(id, fingerprint);
 				if (start) starts.set(id, start);
-				if (!record.all_day && !record.start_tzid && !record.end_tzid)
-					zoneless.add(id);
 			}
+			// Also when nothing is sent: a row without zones looks unchanged then.
+			if (!record.all_day && !record.start_tzid && !record.end_tzid)
+				zoneless.add(id);
 			if (fingerprints.has(event.id) || mayHaveUnnamedRow(id))
 				await remove(event.id, start);
 			return true;
