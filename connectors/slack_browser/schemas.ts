@@ -440,7 +440,13 @@ export const messagesCursorSchema = z.object({
 	channel_last_ts: z.record(z.string(), z.string()),
 	floor_ts: z.number(),
 	format: z.literal(1),
-	/** When the run that wrote this cursor started, in Unix seconds: thread replies before it were looked for. */
+	/**
+	 * By workspace id, when the last run that read the workspace started, in Unix
+	 * seconds: its thread replies before that were looked for. One number per
+	 * workspace, kept as it is while the workspace is signed out.
+	 */
+	replies_checked_by_team: z.record(z.string(), z.number()).optional(),
+	/** The one time versions up to 0.1.30 wrote for all workspaces together; read, no longer written. */
 	replies_checked_ts: z.number().optional(),
 	/**
 	 * Conversations whose history a run stopped reading at its page cap, by

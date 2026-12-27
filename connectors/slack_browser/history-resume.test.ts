@@ -538,7 +538,7 @@ const channelState = (h: { state(stream: string): unknown }) =>
 	h.state("messages") as {
 		channel_last_ts?: Record<string, string>;
 		history_continuations?: Record<string, { latest: string; oldest: number }>;
-		replies_checked_ts?: number;
+		replies_checked_by_team?: Record<string, number>;
 		thread_continuations?: Record<
 			string,
 			Record<string, string | Array<{ after: string; latest?: string }>>
@@ -582,7 +582,7 @@ test("a resumed history read stays under a grant whose until narrows, and the un
 	for (const ts of Object.values(after.channel_last_ts ?? {})) {
 		assert.ok(Number(ts) < untilSec, "the cursor stays inside until");
 	}
-	assert.ok((after.replies_checked_ts ?? Infinity) <= untilSec);
+	assert.ok((after.replies_checked_by_team?.[TEAM.id] ?? Infinity) <= untilSec);
 	// What lies between the new until and the stop point is still owed.
 	assert.equal(Object.values(after.history_continuations ?? {}).length, 1);
 
@@ -630,7 +630,7 @@ test("a thread continuation stays under a grant whose until narrows, and the lat
 		);
 	}
 	const after = channelState(narrowed.h);
-	assert.ok((after.replies_checked_ts ?? Infinity) <= untilSec);
+	assert.ok((after.replies_checked_by_team?.[TEAM.id] ?? Infinity) <= untilSec);
 	const owed = Object.values(after.thread_continuations ?? {})[0] ?? {};
 	assert.ok(Number(owed[OLD[4] as string]) <= untilSec);
 

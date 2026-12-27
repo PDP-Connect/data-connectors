@@ -281,7 +281,7 @@ test("a first run reads the window, active threads, and the directory, then chec
 		},
 		floor_ts: FLOOR_7D,
 		format: 1,
-		replies_checked_ts: FIXTURE_NOW_SECONDS,
+		replies_checked_by_team: { [TEAM.id]: FIXTURE_NOW_SECONDS },
 	});
 	for (const stream of [
 		"workspace",

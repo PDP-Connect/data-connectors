@@ -10,8 +10,10 @@
  * run emits nothing for them. With several signed-in workspaces, each stream
  * reports one coverage for the whole run, its counts summed across them.
  *
- * `messages` keeps one cursor per conversation (the newest ts read) and the
- * time the run that wrote it started (`replies_checked_ts`). A conversation
+ * `messages` keeps one cursor per conversation (the newest ts read) and, per
+ * workspace, the start of the last run that read that workspace
+ * (`replies_checked_by_team`): a workspace that is signed out keeps its own
+ * time while the others go on. A conversation
  * the run never read starts at the lookback floor. One with a stored cursor
  * starts a week before that cursor, so a late reply or reaction on a recent
  * message is seen again, however long ago the last run was: after a long
@@ -23,8 +25,9 @@
  *
  * Replies to a thread whose parent is older than where a read starts are
  * found two ways. First, `search.messages` for everything written since the
- * oldest reply any conversation still owes a look for (the last run's start,
- * less the same week, or the floor on a first read): its results name the
+ * oldest reply any conversation still owes a look for (the start of the last
+ * run that read this workspace, less the same week, or the floor on a first
+ * read): its results name the
  * threads that got a reply, whatever the age of their parent, and those are
  * read directly. When search is unavailable, fails, or runs past its page cap,
  * each conversation instead scans the month below its starting line for
@@ -106,8 +109,8 @@ import {
 
 /**
  * How far below a conversation's cursor a later run reads again, for late
- * replies and reactions; also how far before the last run's start replies are
- * looked for again.
+ * replies and reactions; also how far before the start of the last run that read
+ * a workspace its replies are looked for again.
  */
 export const LATE_REPLY_LOOKBACK_SECONDS = 7 * 24 * 3600;
 /** How far below a read's starting line it scans for active threads when search did not name them. */
@@ -316,14 +319,22 @@ interface MessagesPlan {
 	/** Where a conversation's first read starts; 0 for its whole history. */
 	floorSec: number;
 	nextFloorSec: number;
-	/** When the cursor's run started, if it said: replies before it were looked for then. */
-	repliesCheckedSec: number | null;
+	/**
+	 * By workspace id, the start of the last run that read the workspace:
+	 * replies before it were looked for then. A workspace gets its new time only
+	 * after it was read; one this run does not read keeps the time it had.
+	 */
+	repliesCheckedByTeam: Record<string, number>;
+	/** The one time versions up to 0.1.30 stored for every workspace; null when the cursor has none. */
+	repliesCheckedForAllSec: number | null;
+	/** The conversation cursors as stored, before any workspace of this run moved them. */
+	storedLastTs: Readonly<Record<string, string>>;
 	/**
 	 * The oldest a read from a stored cursor may start: the requested start
 	 * and the owner's max backfill. 0 when neither limits it.
 	 */
 	resumeClampSec: number;
-	/** This run's start, stored as the next cursor's replies_checked_ts. */
+	/** This run's start: the time each workspace it reads gets in the next cursor. */
 	runSec: number;
 	/** A stored cursor exists but does not cover this run's floor. */
 	widened: boolean;
@@ -724,7 +735,11 @@ function planMessages(run: Run): MessagesPlan {
 		nextFloorSec: covers
 			? Math.min(stored.floor_ts, floorSec)
 			: Math.max(floorSec, widened ? backfillFloor : 0),
-		repliesCheckedSec: covers ? (stored.replies_checked_ts ?? null) : null,
+		repliesCheckedByTeam: covers ? { ...stored.replies_checked_by_team } : {},
+		repliesCheckedForAllSec: covers
+			? (stored.replies_checked_ts ?? null)
+			: null,
+		storedLastTs: covers ? { ...stored.channel_last_ts } : {},
 		resumeClampSec: Math.max(sinceSec, backfillFloor),
 		// Replies are only proven looked for up to the grant's until.
 		runSec: untilSec === null ? nowSec : Math.min(nowSec, Math.floor(untilSec)),
@@ -732,19 +747,74 @@ function planMessages(run: Run): MessagesPlan {
 	};
 }
 
+/** Whether another workspace may read the same conversation under the same id. */
+const isSharedConversation = (conversation: SlackConversationObject): boolean =>
+	conversation.is_shared === true ||
+	conversation.is_ext_shared === true ||
+	conversation.is_org_shared === true;
+
+/**
+ * Up to when this workspace's replies were looked for, in Unix seconds; null
+ * when nothing of it was read before.
+ *
+ * A cursor without a time of its own for the workspace was written by a
+ * version up to 0.1.30, or while the workspace was signed out. The time such a
+ * cursor may hold for all workspaces can come from a run that did not read
+ * this one. What does prove a read is the newest message stored for the
+ * workspace: the run that stored it was not over before that message. When the
+ * shared time is at most the re-read week later, that week covers the
+ * difference and the shared time stands; otherwise the newest message counts.
+ */
+function repliesCheckedFor(
+	plan: MessagesPlan,
+	team: SignedInTeam,
+	conversations: readonly SlackConversationObject[],
+): number | null {
+	const own = plan.repliesCheckedByTeam[team.id];
+	if (own !== undefined) return own;
+	const read: number[] = [];
+	const readShared: number[] = [];
+	for (const conversation of conversations) {
+		const last = plan.storedLastTs[conversation.id];
+		if (last !== undefined) {
+			(isSharedConversation(conversation) ? readShared : read).push(
+				Math.floor(slackTsSeconds(last)),
+			);
+		}
+		// A read that stopped at the page cap is stored by workspace.
+		for (const debt of plan.historyContinuations[
+			continuationKey(team, conversation.id)
+		] ?? []) {
+			read.push(Math.floor(slackTsSeconds(debt.top)));
+		}
+	}
+	if (read.length === 0 && readShared.length === 0) return null;
+	// Another workspace may have moved a shared conversation's cursor, so with
+	// nothing else to go by only the oldest of them is safe.
+	const proven =
+		read.length > 0
+			? read.reduce((a, b) => Math.max(a, b))
+			: readShared.reduce((a, b) => Math.min(a, b));
+	const forAll = plan.repliesCheckedForAllSec;
+	return forAll !== null && forAll - proven <= LATE_REPLY_LOOKBACK_SECONDS
+		? forAll
+		: proven;
+}
+
 /**
  * One conversation's starting line and the replies it owes a look for. A
  * first read starts at the floor. A later read starts a week before its
  * cursor however far back that is (a long pause catches up instead of
  * skipping to the floor), clamped only by the requested start and the
- * owner's max backfill. Replies are owed from a week before the last run
- * started, or from the starting line when the cursor does not say when that
- * was, and from further back still when a pending gap says so.
+ * owner's max backfill. Replies are owed from a week before the workspace was
+ * last read (`repliesCheckedSec`), or from the starting line when that is not
+ * known, and from further back still when a pending gap says so.
  */
 function conversationWindow(
 	plan: MessagesPlan,
 	team: SignedInTeam,
 	conversationId: string,
+	repliesCheckedSec: number | null,
 	pendingRepliesSince: number | undefined,
 ): ConversationWindow {
 	// A read that stopped at the page cap has read everything above its
@@ -785,9 +855,9 @@ function conversationWindow(
 	// cursor: a quiet conversation's old cursor does not drag the reply search
 	// back with it.
 	const checked =
-		plan.repliesCheckedSec === null
+		repliesCheckedSec === null
 			? headOldest
-			: plan.repliesCheckedSec - LATE_REPLY_LOOKBACK_SECONDS;
+			: repliesCheckedSec - LATE_REPLY_LOOKBACK_SECONDS;
 	const owed =
 		pendingRepliesSince === undefined
 			? checked
@@ -2026,6 +2096,7 @@ async function collectMessages(
 	const readFrom = run.messagesRead.length;
 	run.pendingGaps ??= await pendingDetailGaps(run.ctx);
 	const windows = new Map<string, ConversationWindow>();
+	const repliesCheckedSec = repliesCheckedFor(plan, team, conversations);
 	for (const conversation of conversations) {
 		windows.set(
 			conversation.id,
@@ -2033,6 +2104,7 @@ async function collectMessages(
 				plan,
 				team,
 				conversation.id,
+				repliesCheckedSec,
 				pendingRepliesSince(run, team, conversation.id),
 			),
 		);
@@ -2085,6 +2157,9 @@ async function collectMessages(
 			outcome,
 		);
 	});
+	// Only now, with every conversation read or filed as a gap that carries the
+	// replies it still owes, does the workspace's time move.
+	plan.repliesCheckedByTeam[team.id] = plan.runSec;
 	// A conversation read to its end closes the gaps prior runs filed for it,
 	// and so does one that is refused or no longer listed: each pending gap
 	// resolves with its own id, so the runtime's ledger does not keep owing a
@@ -2426,7 +2501,7 @@ async function finish(
 				channel_last_ts: plan.channelLastTs,
 				floor_ts: plan.nextFloorSec,
 				format: 1,
-				replies_checked_ts: plan.runSec,
+				replies_checked_by_team: plan.repliesCheckedByTeam,
 				...(Object.keys(plan.historyContinuations).length > 0
 					? {
 							history_continuations: Object.fromEntries(

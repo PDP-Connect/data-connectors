@@ -99,7 +99,7 @@ function assertComplete(run: Awaited<ReturnType<typeof journey>>) {
 		channel_last_ts: { [CHANNEL]: TIMES[0] },
 		floor_ts: 0,
 		format: 1,
-		replies_checked_ts: FIXTURE_NOW_SECONDS,
+		replies_checked_by_team: { [TEAM.id]: FIXTURE_NOW_SECONDS },
 	});
 	assert.equal(run.coverage?.considered, 1);
 	assert.equal(run.coverage?.covered, 1);
