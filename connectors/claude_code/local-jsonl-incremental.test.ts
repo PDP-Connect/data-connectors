@@ -123,6 +123,7 @@ async function run(input: {
 	state?: Record<string, unknown>;
 	streams?: string[];
 	since?: string;
+	env?: Record<string, string>;
 }) {
 	const result = await runConnectorProtocolSubprocess({
 		allowFailedDone: true,
@@ -131,6 +132,7 @@ async function run(input: {
 		env: {
 			CLAUDE_CODE_HOME: input.claudeHome,
 			CLAUDE_CODE_PROJECTS_DIR: input.projects,
+			...input.env,
 		},
 		start: {
 			scope: {
@@ -3287,6 +3289,89 @@ test("a summary that an older version marked as sent, but never sent, comes with
 	assert.deepEqual(recordIds(next.records, "messages"), []);
 	const steady = await run({ ...source, state: next.states });
 	assert.deepEqual(steady.records, []);
+});
+
+test("a left-out project folder sends nothing, keeps its places, and goes on from them when it is taken in again", async () => {
+	const other = "55555555-5555-4555-8555-555555555555";
+	const made = await makeAttachmentSource();
+	const left = join(made.projects, "-tmp-left-out");
+	const path = join(left, `${other}.jsonl`);
+	await mkdir(left, { recursive: true });
+	await writeFile(
+		path,
+		`${transcriptLine("top-2", "2026-07-21T00:02:00Z", { sessionId: other })}\nnot json\n`,
+	);
+	const source = {
+		...made,
+		streams: ["sessions", "messages", "attachments", "memory_notes"],
+	};
+	const first = await run(source);
+	assert.ok(sessionRow(first.records, other));
+
+	const grow = (id: string, minute: number) =>
+		appendFile(
+			path,
+			`${transcriptLine(id, `2026-07-21T00:0${minute}:00Z`, { sessionId: other })}\n`,
+		);
+	await grow("top-3", 3);
+	// An older place: every summary is due once, but not one of this folder.
+	const older = structuredClone(first.states) as Record<string, SavedMessages>;
+	assert.ok(older.sessions);
+	older.sessions.local_jsonl_cursor_version = 4;
+	for (const env of [
+		{ CLAUDE_CODE_PROJECT_EXCLUDE: "left-out" },
+		{ CLAUDE_CODE_PROJECT_INCLUDE: "incremental" },
+	]) {
+		let state: Record<string, unknown> = older;
+		for (let sync = 0; sync < 2; sync += 1) {
+			const without = await run({ ...source, env, state });
+			assert.ok(
+				!JSON.stringify(without.messages.filter((m) => m.type !== "STATE"))
+					.includes("left-out"),
+				"nothing names the folder",
+			);
+			assert.equal(sessionRow(without.records, other), undefined);
+			assert.deepEqual(recordIds(without.records, "messages"), []);
+			for (const stream of ["sessions", "messages"])
+				assert.deepEqual(
+					(without.states[stream] as SavedMessages).file_cursors[path],
+					(first.states[stream] as SavedMessages).file_cursors[path],
+				);
+			state = without.states;
+		}
+		// An option that is set but empty leaves nothing out.
+		const again = await run({
+			...source,
+			env: { CLAUDE_CODE_PROJECT_EXCLUDE: "", CLAUDE_CODE_PROJECT_INCLUDE: "" },
+			state,
+		});
+		assert.deepEqual(recordIds(again.records, "messages"), [IDS["top-3"]]);
+		assert.equal(sessionRow(again.records, other)?.message_count, 2);
+		assert.deepEqual((await run({ ...source, state: again.states })).records, []);
+	}
+});
+
+test("a summary that was due while its folder was left out comes when it is taken in again", async () => {
+	const source = await makeSource();
+	const first = await run(source);
+	const state = structuredClone(first.states) as Record<string, SavedMessages>;
+	assert.ok(state.sessions);
+	state.sessions.local_jsonl_cursor_version = 4;
+	const env = {
+		CLAUDE_CODE_PROJECT_EXCLUDE: "incremental",
+		CLAUDE_CODE_PROJECTS_DIR: `${source.projects}/`,
+	};
+	const without = await run({ ...source, env, state });
+	assert.deepEqual(without.records, []);
+	const still = await run({ ...source, env, state: without.states });
+	assert.deepEqual(still.records, []);
+	const again = await run({ ...source, state: still.states });
+	assert.deepEqual(
+		recordIds(again.records, "sessions"),
+		recordIds(first.records, "sessions"),
+	);
+	assert.deepEqual(recordIds(again.records, "messages"), []);
+	assert.deepEqual((await run({ ...source, state: again.states })).records, []);
 });
 
 test("an attachments-only sync saves its place under its own name, and a later sync of both goes on from it", async () => {

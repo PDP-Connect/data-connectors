@@ -1657,6 +1657,18 @@ async function scanProjectDir(
 	}
 }
 
+/** The person's folder options. An empty list leaves nothing out. */
+const readProjectOptions = () => ({
+	exclude: parseCsvEnv(process.env.CLAUDE_CODE_PROJECT_EXCLUDE),
+	include: parseCsvEnv(process.env.CLAUDE_CODE_PROJECT_INCLUDE),
+});
+
+/** Whether the person's folder options take this project folder in. */
+function isChosenProjectDir(name: string): boolean {
+	const { exclude, include } = readProjectOptions();
+	return applyProjectDirScope([name], include, exclude).length > 0;
+}
+
 async function listProjectDirs(
 	baseDir: string,
 	emit: CollectContext["emit"],
@@ -1688,21 +1700,11 @@ async function listProjectDirs(
 		await onSymlink?.(baseDir);
 		return [];
 	}
-	const include = parseCsvEnv(process.env.CLAUDE_CODE_PROJECT_INCLUDE);
-	const exclude = parseCsvEnv(process.env.CLAUDE_CODE_PROJECT_EXCLUDE);
-	const selected = new Set(
-		applyProjectDirScope(
-			entries
-				.map((entry) => entry.name)
-				.filter((name) => !name.startsWith(".")),
-			include,
-			exclude,
-		),
-	);
 	const projectDirs: string[] = [];
 	for (const entry of entries) {
 		if (
-			!selected.has(entry.name) ||
+			entry.name.startsWith(".") ||
+			!isChosenProjectDir(entry.name) ||
 			!projectDirMatchesSourceRoots(entry.name, scope)
 		)
 			continue;
@@ -3174,26 +3176,32 @@ export async function scanChildSource(input: {
 	};
 }
 
+/** Gives the changed summaries that were not sent, being of left-out folders. */
 async function emitChangedSessions(input: {
 	coverage: LocalCollectionCoverage;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isLeftOut: (sessionId: string) => boolean;
 	next: Map<string, SessionAccumulator>;
 	prior: Record<string, SessionAccumulator>;
 	requested: Map<string, StreamScope>;
-}): Promise<void> {
+}): Promise<string[]> {
+	const unsent: string[] = [];
 	if (!input.requested.has("sessions")) {
-		return;
+		return unsent;
 	}
 	for (const [id, aggregate] of input.next) {
-		if (
+		const changed =
 			!input.prior[id] ||
-			canonicalJson(input.prior[id]) !== canonicalJson(aggregate)
-		) {
+			canonicalJson(input.prior[id]) !== canonicalJson(aggregate);
+		if (input.isLeftOut(id)) {
+			if (changed) unsent.push(id);
+		} else if (changed) {
 			await input.emitRecord("sessions", { ...aggregate });
 		} else {
 			input.coverage.unchanged("sessions", { ...aggregate });
 		}
 	}
+	return unsent;
 }
 
 async function isReadableDirectory(path: string): Promise<boolean> {
@@ -3590,10 +3598,14 @@ if (isMainModule(import.meta.url)) {
 				await rawEmit(message);
 			};
 			const reportedGaps = new Set<string>();
+			const claudeHome =
+				process.env.CLAUDE_CODE_HOME || join(homedir(), ".claude");
+			const projectsDir =
+				process.env.CLAUDE_CODE_PROJECTS_DIR || join(claudeHome, "projects");
 			const reportGaps = async (gaps: ClaudeJsonlGap[] | undefined) => {
 				for (const gap of gaps ?? []) {
 					const key = JSON.stringify(gap);
-					if (reportedGaps.has(key)) continue;
+					if (reportedGaps.has(key) || isLeftOutPath(gap.path)) continue;
 					reportedGaps.add(key);
 					for (const stream of ["sessions", "messages", "attachments"]) {
 						if (requested.has(stream))
@@ -3616,6 +3628,7 @@ if (isMainModule(import.meta.url)) {
 			) => {
 				if (!streams.some((stream) => requested.has(stream))) return;
 				for (const gap of Object.values(gaps)) {
+					if (isLeftOutPath(gap.path)) continue;
 					reportedGaps.add(JSON.stringify(gap));
 					for (const stream of streams) {
 						if (requested.has(stream))
@@ -3692,7 +3705,20 @@ if (isMainModule(import.meta.url)) {
 					reportedGaps.add(`symlink:${path}`);
 				}
 			};
+			/**
+			 * In a project folder that the person's options leave out. It is not read
+			 * and nothing of it is sent, but its places stay: taken in again, it goes
+			 * on where it was.
+			 */
+			const isLeftOutPath = (path: string): boolean => {
+				// The setting can end with a slash.
+				const root = join(projectsDir, sep);
+				if (!path.startsWith(root)) return false;
+				const [name = ""] = path.slice(root.length).split(sep);
+				return !isChosenProjectDir(name);
+			};
 			const isUnavailablePath = (path: string): boolean =>
+				isLeftOutPath(path) ||
 				[...failedDirectories, ...skippedSymlinks].some(
 					(directory) => path === directory || path.startsWith(directory + sep),
 				);
@@ -3720,10 +3746,7 @@ if (isMainModule(import.meta.url)) {
 					enabled: captureContext !== null,
 				});
 
-				const claudeHome =
-					process.env.CLAUDE_CODE_HOME || join(homedir(), ".claude");
-				const baseDir =
-					process.env.CLAUDE_CODE_PROJECTS_DIR || join(claudeHome, "projects");
+				const baseDir = projectsDir;
 				// Build the source inventory from path metadata. This walk never reads
 				// payload, so it is safe on a partial or empty home.
 				const enumerationScope = readEnumerationScope(requested, [
@@ -3747,7 +3770,11 @@ if (isMainModule(import.meta.url)) {
 				// The owner-declared boundary rides on the stream scopes the runtime
 				// already threads through. Read once here and applied at ENUMERATION so a
 				// bounded run does not open files it was never asked to collect.
-				if (scopeBoundsEnumeration(enumerationScope)) {
+				const { exclude, include } = readProjectOptions();
+				if (
+					scopeBoundsEnumeration(enumerationScope) ||
+					exclude.length + include.length > 0
+				) {
 					const boundedRoots = enumerationScope?.source_roots?.length ?? 0;
 					connectorDiagnostic("claude_code", "enumeration_bounded", {
 						roots: boundedRoots,
@@ -4021,6 +4048,7 @@ if (isMainModule(import.meta.url)) {
 								source_gaps: Record<string, ClaudeSourceGap>;
 								session_rebuild_required: boolean;
 								stale_session_ids: string[];
+								unsent_session_ids?: string[];
 						  }
 						| undefined;
 
@@ -4126,14 +4154,29 @@ if (isMainModule(import.meta.url)) {
 										),
 									)
 								: priorSessionAggregates;
-						await emitChangedSessions({
+						const idsOfReadFolders = new Set<string>();
+						const idsOfLeftOutFolders = new Set<string>();
+						for (const [path, cursor] of Object.entries(nextSessionCursors))
+							for (const id of sessionIdsOf(cursor))
+								(isLeftOutPath(path)
+									? idsOfLeftOutFolders
+									: idsOfReadFolders
+								).add(id);
+						const unsentBefore = new Set(sessionsRaw?.unsent_session_ids);
+						const unsent = await emitChangedSessions({
 							coverage,
 							emitRecord,
+							isLeftOut: (id) =>
+								idsOfLeftOutFolders.has(id) && !idsOfReadFolders.has(id),
 							next: sessionAccumulators,
 							prior:
 								sessionsRaw?.local_jsonl_cursor_version ===
 								SESSIONS_CURSOR_VERSION
-									? sentSessionAggregates
+									? Object.fromEntries(
+											Object.entries(sentSessionAggregates).filter(
+												([id]) => !unsentBefore.has(id),
+											),
+										)
 									: {},
 							requested,
 						});
@@ -4149,6 +4192,7 @@ if (isMainModule(import.meta.url)) {
 							source_gaps: sessionSourceGaps,
 							session_rebuild_required: staleSessionIds.size > 0,
 							stale_session_ids: [...staleSessionIds],
+							...(unsent.length > 0 ? { unsent_session_ids: unsent } : {}),
 						};
 					}
 

@@ -170,6 +170,8 @@ export interface ClaudeSessionsCursorV1 {
 	session_rebuild_required?: boolean;
 	/** Sessions whose saved summary must be made again from all their files. */
 	stale_session_ids?: string[];
+	/** Changed summaries not sent, because their project folder was left out. */
+	unsent_session_ids?: string[];
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeSessionFileCursorV1>;
 	/** Known transcripts without a position. Up to 0.3.57 it held every file. */
