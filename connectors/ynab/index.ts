@@ -3130,7 +3130,8 @@ async function reportUnreadMonths(
 				: []),
 		...missedWords,
 	].join(" ");
-	if (stopped && !ctx.dropsPlaceBesideNotice) {
+	// A refused month is still owed, not part of a complete continuation.
+	if (stopped && missed === 0 && !ctx.dropsPlaceBesideNotice) {
 		await ctx.emit(
 			moreToCome({
 				stream: "month_categories",

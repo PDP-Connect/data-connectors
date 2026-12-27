@@ -235,6 +235,7 @@ function app(host: Host, ynab: Ynab, streams = STREAMS) {
 				end: run.error ?? run.done.status,
 				read: ynab.read.slice(from),
 				said,
+				messages: run.messages,
 			};
 		},
 		/** Undisturbed syncs until the app shows the months as complete. */
@@ -252,6 +253,24 @@ function app(host: Host, ynab: Ynab, streams = STREAMS) {
 		},
 	};
 }
+
+test("phone: a paused walk with a refused month does not claim a complete continuation", async () => {
+	const ynab = madeUpYnab([A]);
+	const bad = `${A}:${month(2)}`;
+	ynab.failing.add(bad);
+	const one = app(phone, ynab);
+	const first = await one.sync();
+	assert.equal(first.complete, false);
+	const notice = first.messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.stream === "month_categories",
+	);
+	assert.ok(notice && notice.type === "SKIP_RESULT");
+	assert.equal(notice.reason, "ynab_months_unread_deferred");
+	assert.equal(notice.continuation, undefined);
+	assert.match(notice.message ?? "", /did not give 1 month/);
+	assert.equal(one.stored.size, MONTHS_PER_SYNC - 1);
+	assert.ok(one.kept.positions.month_categories);
+});
 
 /** The process ends without a word, as when a person stops the sync. */
 const stopAt = (at: number) => (nth: number) => {

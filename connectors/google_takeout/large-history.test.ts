@@ -229,6 +229,16 @@ test("a cut-off file gives what is readable, is reported, and saves no place", a
 		skips(messages).sort(),
 		STREAMS.map((s) => `${s} export_file_damaged`),
 	);
+	for (const message of messages)
+		if (
+			message.type === "SKIP_RESULT" &&
+			message.reason === "export_file_damaged"
+		)
+			assert.match(
+				message.message ?? "",
+				/entries were read before the damage/,
+			);
+
 	assert.deepEqual(places(messages), {});
 	assert.equal(messages.at(-1)?.type, "DONE");
 });
@@ -253,6 +263,13 @@ test("a cut-off file beside a good one: both give what they hold, and no place i
 		skips(messages).sort(),
 		STREAMS.map((s) => `${s} history_files_unreadable`),
 	);
+	for (const message of messages)
+		if (
+			message.type === "SKIP_RESULT" &&
+			message.reason === "history_files_unreadable"
+		)
+			assert.match(message.message ?? "", /Some entries were read/);
+
 	assert.deepEqual(places(messages), {});
 });
 

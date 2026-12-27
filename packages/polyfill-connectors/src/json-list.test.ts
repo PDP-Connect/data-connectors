@@ -70,6 +70,27 @@ test("only the list in its own place counts", async (t) => {
 	);
 });
 
+test("damage after complete entries says that entries were read, not that the whole file imported", async (t) => {
+	const path = join(await folder(t), "list.json");
+	await writeFile(path, "[1,2,");
+	const values: unknown[] = [];
+	await assert.rejects(
+		async () => {
+			for await (const value of readJsonList(path, undefined, () => {}))
+				values.push(value);
+		},
+		(error) =>
+			error instanceof ExportFileError && error.damaged && error.partly,
+	);
+	assert.deepEqual(values, [1, 2]);
+	await writeFile(path, "[");
+	await assert.rejects(
+		readAll(path),
+		(error) =>
+			error instanceof ExportFileError && error.damaged && !error.partly,
+	);
+});
+
 test("a disk that fails says whether something was read before", async (t) => {
 	let text = "";
 	t.mock.method(fs, "createReadStream", () =>

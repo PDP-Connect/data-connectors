@@ -221,6 +221,7 @@ interface HistoryRead {
 	unreadable: number;
 	/** Of those, the ones that are good JSON of another shape. */
 	withoutList: number;
+	entriesRead: number;
 }
 
 /** The size of all files; it only serves the words, so no error ends the import. */
@@ -239,6 +240,7 @@ function startHistoryRead(paths: string[]): HistoryRead {
 		...(bytesTotal === undefined ? {} : { bytesTotal }),
 		unreadable: 0,
 		withoutList: 0,
+		entriesRead: 0,
 	};
 }
 
@@ -259,6 +261,7 @@ async function* readEntries<T>(
 			for await (const entry of readJsonList(path, key, (bytes) => {
 				read.bytesRead = before + bytes;
 			})) {
+				read.entriesRead += 1;
 				yield entry as T;
 			}
 		} catch (error) {
@@ -298,13 +301,14 @@ async function emitReadStep(
 async function reportUnreadableHistory(
 	emit: CollectContext["emit"],
 	stream: string,
-	unreadable: number,
+	read: HistoryRead,
 ): Promise<void> {
+	const partial = read.entriesRead > 0 ? " Some entries were read." : "";
 	await emit({
 		type: "SKIP_RESULT",
 		stream,
 		reason: "history_files_unreadable",
-		message: `Google Takeout contained ${unreadable} unreadable history file(s). Retry with a complete export.`,
+		message: `Google Takeout contained ${read.unreadable} unreadable history file(s).${partial} This import is incomplete. Retry with a complete export.`,
 	});
 }
 
@@ -422,7 +426,7 @@ async function collectLocationHistory(
 			type: "SKIP_RESULT",
 			stream,
 			reason: "history_files_unreadable",
-			message: `Google Takeout contained ${read.unreadable} unreadable location file(s). The readable files were imported; export the others again and retry.`,
+			message: `Google Takeout contained ${read.unreadable} unreadable location file(s).${read.entriesRead > 0 ? " Some entries were read." : ""} This import is incomplete. Export the unreadable files again and retry.`,
 		});
 		return;
 	}
@@ -506,7 +510,7 @@ async function collectYoutubeWatchHistory(
 		await emit({ type: "PROGRESS", stream, message: adsLeftOut });
 	}
 	if (read.unreadable > 0) {
-		await reportUnreadableHistory(emit, stream, read.unreadable);
+		await reportUnreadableHistory(emit, stream, read);
 		return;
 	}
 	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
@@ -585,7 +589,7 @@ async function collectSearchHistory(
 		});
 	}
 	if (read.unreadable > 0) {
-		await reportUnreadableHistory(emit, stream, read.unreadable);
+		await reportUnreadableHistory(emit, stream, read);
 		return;
 	}
 	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
@@ -1459,7 +1463,10 @@ async function collectStream(
 			type: "SKIP_RESULT",
 			stream,
 			reason: error.damaged ? "export_file_damaged" : "export_file_unreadable",
-			message: error.message,
+			message:
+				error.damaged && error.partly
+					? "Some entries were read before the damage; this import is incomplete. Download the export again."
+					: error.message,
 		});
 	}
 }

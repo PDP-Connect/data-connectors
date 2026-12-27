@@ -11,6 +11,7 @@ import { JSONParser, TokenType } from "@streamparser/json";
 /** An export file that is there but can't be read to its end: cut off, or refused by the disk. */
 export class ExportFileError extends Error {
 	readonly damaged: boolean;
+	readonly partly: boolean;
 
 	/** `partly`: some of the file was read before it failed. */
 	constructor(damaged: boolean, partly = false) {
@@ -22,6 +23,7 @@ export class ExportFileError extends Error {
 					: "This file is in the export but could not be read, so nothing from it was imported.",
 		);
 		this.damaged = damaged;
+		this.partly = partly;
 	}
 }
 
@@ -109,6 +111,6 @@ export async function* readJsonList(
 	} catch {
 		throw new ExportFileError(false, gaveEntries);
 	}
-	if (damaged || !parser.isEnded) throw new ExportFileError(true);
+	if (damaged || !parser.isEnded) throw new ExportFileError(true, gaveEntries);
 	if (!list.found) throw new NoListError();
 }
