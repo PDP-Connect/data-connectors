@@ -9,7 +9,7 @@
 	},
 	"connector_key": "codex",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-	"version": "0.3.44",
+	"version": "0.3.45",
 	"display_name": "Codex",
 	"brand": {
 		"icon": "icon.svg",
@@ -242,7 +242,7 @@
 			],
 			"query": {
 				"search": {
-					"lexical_fields": ["role", "type", "content"],
+					"lexical_fields": ["content"],
 					"semantic_fields": ["content"]
 				},
 				"range_filters": {

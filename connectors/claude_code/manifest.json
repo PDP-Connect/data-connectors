@@ -9,7 +9,7 @@
 	},
 	"connector_key": "claude-code",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-	"version": "0.3.59",
+	"version": "0.3.60",
 	"display_name": "Claude Code",
 	"brand": {
 		"icon": "icon.svg",
@@ -252,10 +252,7 @@
 			"query": {
 				"search": {
 					"lexical_fields": [
-						"role",
-						"type",
 						"content",
-						"user_type",
 						"agent_id"
 					],
 					"semantic_fields": ["prose"]

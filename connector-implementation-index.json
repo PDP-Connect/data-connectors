@@ -6720,7 +6720,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.59",
+				"version": "0.3.60",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6962,13 +6962,7 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": [
-									"role",
-									"type",
-									"content",
-									"user_type",
-									"agent_id"
-								],
+								"lexical_fields": ["content", "agent_id"],
 								"semantic_fields": ["prose"]
 							},
 							"range_filters": {
@@ -7821,7 +7815,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.44",
+				"version": "0.3.45",
 				"display_name": "Codex",
 				"brand": {
 					"icon": "icon.svg",
@@ -8054,7 +8048,7 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["role", "type", "content"],
+								"lexical_fields": ["content"],
 								"semantic_fields": ["content"]
 							},
 							"range_filters": {
