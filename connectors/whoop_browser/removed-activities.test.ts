@@ -6,11 +6,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+	consentTimeFieldResolver,
+	makeEmitRecord,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
 	collectWhoopBrowser,
 	isWhoopTombstone,
 	PROBE_PATH,
 	type WhoopCollectContext,
 } from "./index.ts";
+import { validateRecord } from "./schemas.ts";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -51,7 +56,11 @@ async function sync(
 	site: Site,
 	position: unknown,
 	nowDay: number,
-	{ brokenDay, fails = false }: { brokenDay?: number; fails?: boolean } = {},
+	{
+		brokenDay,
+		fails = false,
+		sinceDay,
+	}: { brokenDay?: number; fails?: boolean; sinceDay?: number } = {},
 ) {
 	const sent = new Set<string>();
 	const removed: string[] = [];
@@ -86,6 +95,31 @@ async function sync(
 			});
 		},
 	};
+	const requested = new Map([
+		[
+			"workouts",
+			{
+				name: "workouts",
+				...(sinceDay === undefined
+					? {}
+					: { time_range: { since: iso(START + sinceDay * DAY) } }),
+			},
+		],
+	]);
+	// The runtime's own gate, which also applies the date limit.
+	const { emit: emitRecord } = makeEmitRecord({
+		emit: (message) => {
+			if (message.type !== "RECORD") return Promise.resolve();
+			if (message.op === "delete") removed.push(String(message.key));
+			else sent.add(String(message.key));
+			return Promise.resolve();
+		},
+		emittedAt: iso(START),
+		isTombstone: isWhoopTombstone,
+		requested,
+		timeRangeFieldFor: consentTimeFieldResolver("whoop_browser"),
+		validateRecord,
+	});
 	await collectWhoopBrowser(
 		{
 			collectionMode: "incremental",
@@ -93,13 +127,9 @@ async function sync(
 				if (message.type === "STATE") next = message.cursor;
 				return Promise.resolve();
 			},
-			emitRecord: (stream: string, data: Record<string, unknown>) => {
-				if (isWhoopTombstone(stream, data)) removed.push(String(data.id));
-				else sent.add(String(data.id));
-				return Promise.resolve();
-			},
+			emitRecord,
 			page,
-			requested: new Map([["workouts", { name: "workouts" }]]),
+			requested,
 			state: { workouts: position },
 		} as unknown as WhoopCollectContext,
 		{ requestDelayMs: 0, sleep: () => Promise.resolve() },
@@ -159,4 +189,32 @@ test("only the days that are read again are watched, and an old position still w
 	assert.deepEqual(next.removed, []);
 	// The day of workout 1 is the last one before the days that are read again.
 	assert.equal(next.sent.size, 4);
+});
+
+test("a removal also arrives under a date limit", async () => {
+	const limit = { sinceDay: 5 };
+	const first = await sync(BEFORE, undefined, 48, limit);
+	const joined = { ...BEFORE, 40: [3] };
+	const second = await sync(joined, first.position, 48, limit);
+	assert.deepEqual((await sync(joined, second.position, 48, limit)).removed, [
+		uuid(4),
+	]);
+});
+
+test("a workout that moved into a cycle before the days read again is kept", async () => {
+	const before: Site = { 31: [1], 32: [2, 3], 44: [5] };
+	const moved: Site = { 31: [1, 2], 32: [3], 44: [5] };
+	const first = await sync(before, undefined, 48.5);
+	const second = await sync(moved, first.position, 48.55);
+	const third = await sync(moved, second.position, 48.6);
+	assert.deepEqual([...second.removed, ...third.removed], []);
+});
+
+test("the saved list stays short while an unreadable workout holds the position", async () => {
+	const site: Site = Object.fromEntries(
+		Array.from({ length: 200 }, (_, day) => [day, [day + 1]]),
+	);
+	const { position } = await sync(site, undefined, 200, { brokenDay: 30 });
+	const { watched } = position as { watched: Record<string, unknown> };
+	assert.equal(Object.keys(watched).length, 15);
 });

@@ -10,32 +10,41 @@
  * other cycle has it. A cycle that WHOOP answers without a list proves nothing.
  */
 
+/** Activities by id, each with its start: a removal needs it to pass a date limit. */
+type Starts = Record<string, string>;
 interface WatchedCycle {
-	readonly start: number;
-	readonly ids: readonly string[];
-	/** Those of `ids` that the last whole read did not show. */
-	readonly missing: readonly string[];
+	start: string;
+	activities: Starts;
+	/** Those of `activities` that the last whole read did not show. */
+	missing?: string[];
 }
-type SavedCycle = { start: string; ids: string[]; missing?: string[] };
-export type WatchedActivities = Record<string, SavedCycle>;
+export type WatchedActivities = Record<string, WatchedCycle>;
+export interface Removal extends Record<string, unknown> {
+	deleted: true;
+	id: string;
+	start_at: string;
+}
 
-const strings = (value: unknown): string[] =>
-	Array.isArray(value)
-		? value.filter((id): id is string => typeof id === "string")
-		: [];
+const isObject = (value: unknown): value is Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+const isInstant = (value: unknown): value is string =>
+	typeof value === "string" && !Number.isNaN(Date.parse(value));
 
 function readWatched(saved: unknown): Map<string, WatchedCycle> {
 	const watched = new Map<string, WatchedCycle>();
-	const cycles = (saved as { watched?: unknown } | null | undefined)?.watched;
-	if (typeof cycles !== "object" || cycles === null) return watched;
-	for (const [id, entry] of Object.entries(cycles)) {
-		const cycle = (entry ?? {}) as Partial<SavedCycle>;
-		const start = Date.parse(String(cycle.start));
-		if (Number.isNaN(start)) continue;
+	if (!(isObject(saved) && isObject(saved.watched))) return watched;
+	for (const [id, cycle] of Object.entries(saved.watched)) {
+		if (!(isObject(cycle) && isInstant(cycle.start))) continue;
+		if (!isObject(cycle.activities)) continue;
+		const { missing } = cycle;
 		watched.set(id, {
-			start,
-			ids: strings(cycle.ids),
-			missing: strings(cycle.missing),
+			start: cycle.start,
+			activities: Object.fromEntries(
+				Object.entries(cycle.activities).filter(
+					(entry): entry is [string, string] => isInstant(entry[1]),
+				),
+			),
+			...(Array.isArray(missing) ? { missing } : {}),
 		});
 	}
 	return watched;
@@ -43,11 +52,9 @@ function readWatched(saved: unknown): Map<string, WatchedCycle> {
 
 export class RemovedActivities {
 	private readonly before: ReadonlyMap<string, WatchedCycle>;
-	private readonly read = new Map<
-		string,
-		{ start: number; ids: readonly string[] }
-	>();
+	private readonly read = new Map<string, WatchedCycle>();
 	private readonly shown = new Set<string>();
+	private unreadable = false;
 
 	constructor(saved: unknown) {
 		this.before = readWatched(saved);
@@ -55,50 +62,65 @@ export class RemovedActivities {
 
 	/** One cycle as read. `listed`: WHOOP answered a list of these activities. */
 	take(
-		cycle: { id: string; startMs: number },
-		ids: readonly string[],
-		listed: boolean,
+		cycle: { id: string; startAt: string },
+		activities: Readonly<Starts>,
+		{ listed, readable }: { listed: boolean; readable: boolean },
 	): void {
-		for (const id of ids) this.shown.add(id);
-		if (listed) this.read.set(cycle.id, { start: cycle.startMs, ids });
+		for (const id of Object.keys(activities)) this.shown.add(id);
+		// An activity that cannot be read may be the one that seems to be gone.
+		if (!readable) this.unreadable = true;
+		if (listed) {
+			this.read.set(cycle.id, { start: cycle.startAt, activities });
+		}
 	}
 
 	/**
 	 * What to remove, and what to watch from now on: the cycles from `since`.
 	 * `whole`: the run read all it had to and nothing in it was unreadable.
+	 * `from`: where the run delivers from. The cycles before it were read in part
+	 * only, so an activity of an older cycle can be in one that was not read.
 	 */
-	finish(
-		whole: boolean,
-		since: number,
-	): { removed: string[]; watched: WatchedActivities } {
-		const removed: string[] = [];
+	finish(run: { whole: boolean; from: number; since: number }): {
+		removed: Removal[];
+		watched: WatchedActivities;
+	} {
+		const removed: Removal[] = [];
 		const watched: WatchedActivities = {};
 		for (const id of new Set([...this.before.keys(), ...this.read.keys()])) {
 			const before = this.before.get(id);
 			const now = this.read.get(id);
-			const start = now?.start ?? before?.start ?? 0;
-			const absent = (before?.ids ?? []).filter(
-				(activity) => !this.shown.has(activity),
+			const start = now?.start ?? before?.start ?? "";
+			const absent = Object.entries(before?.activities ?? {}).filter(
+				([activity]) => !this.shown.has(activity),
 			);
-			let missing = before?.missing.filter((a) => absent.includes(a)) ?? [];
-			let gone: string[] = [];
-			if (whole && now) {
-				gone = missing;
-				missing = absent.filter((activity) => !gone.includes(activity));
-				removed.push(...gone);
+			let missing = absent
+				.map(([activity]) => activity)
+				.filter((activity) => before?.missing?.includes(activity));
+			let kept = absent;
+			const proves =
+				run.whole &&
+				!this.unreadable &&
+				now !== undefined &&
+				Date.parse(start) >= run.from;
+			if (proves) {
+				const gone = new Set(missing);
+				kept = absent.filter(([activity]) => !gone.has(activity));
+				missing = kept.map(([activity]) => activity);
+				for (const [activity, startAt] of absent) {
+					if (gone.has(activity)) {
+						removed.push({ id: activity, start_at: startAt, deleted: true });
+					}
+				}
 			}
-			const ids = [
-				...(now?.ids ?? []),
-				...(before?.ids ?? []).filter(
-					(activity) =>
-						!gone.includes(activity) &&
-						(now === undefined || absent.includes(activity)),
-				),
-			];
-			if (start < since || ids.length === 0) continue;
+			const activities = {
+				...(now ? Object.fromEntries(kept) : before?.activities),
+				...now?.activities,
+			};
+			if (Date.parse(start) < run.since || Object.keys(activities).length === 0)
+				continue;
 			watched[id] = {
-				start: new Date(start).toISOString(),
-				ids: [...new Set(ids)],
+				start,
+				activities,
 				...(missing.length > 0 ? { missing } : {}),
 			};
 		}

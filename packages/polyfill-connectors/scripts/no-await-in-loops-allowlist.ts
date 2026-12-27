@@ -7259,7 +7259,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whoop_browser/index.ts",
-			line: 1132,
+			line: 1140,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "Removals go out in order before the position that follows them.",
@@ -7371,21 +7371,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whoop_browser/index.ts",
-			line: 1006,
+			line: 1012,
 			column: 10,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): records follow the walk's order and precede each stream's STATE.",
 		},
 		{
 			path: "connectors/whoop_browser/index.ts",
-			line: 1057,
+			line: 1063,
 			column: 17,
 			category: "dependent_pagination",
 			note: "Stretches are walked one after another, oldest first: they share the run's window budget, and one that stops ends the run.",
 		},
 		{
 			path: "connectors/whoop_browser/index.ts",
-			line: 1068,
+			line: 1074,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emit(): per-stream PROGRESS, SKIP_RESULT and STATE after all of that stream's records.",

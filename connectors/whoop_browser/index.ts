@@ -988,11 +988,17 @@ export async function collectWhoopBrowser(
 						// of it still exists.
 						activities.get(stream)?.take(
 							cycle,
-							records.flatMap((built) =>
-								built.kind === "record" ? [String(built.record.id)] : [],
+							Object.fromEntries(
+								records.flatMap((built) =>
+									built.kind === "record"
+										? [[String(built.record.id), String(built.record.start_at)]]
+										: [],
+								),
 							),
-							Array.isArray(cycle.element[stream]) &&
-								records.every((built) => built.kind === "record"),
+							{
+								listed: Array.isArray(cycle.element[stream]),
+								readable: records.every((built) => built.kind === "record"),
+							},
 						);
 						for (const built of records) {
 							const startAt =
@@ -1120,16 +1126,18 @@ export async function collectWhoopBrowser(
 			const { removed = [], watched = {} } =
 				activities
 					.get(stream)
-					?.finish(
-						!failure && !deferred && clean && !held.has(stream),
-						resumeAt(
+					?.finish({
+						whole: !failure && !deferred && clean && !held.has(stream),
+						from: plan.from,
+						// Not from the cursor: one unreadable record can hold it back for
+						// months, and the saved list would grow all that time.
+						since: resumeAt(
 							Date.parse(plan.cursor.floor),
-							Date.parse(plan.cursor.through),
-						) -
-							CYCLE_REACH_DAYS * DAY_MS,
-					) ?? {};
-			for (const id of removed) {
-				await ctx.emitRecord(stream, { id, deleted: true });
+							Math.min(now.getTime(), plan.until ?? Number.POSITIVE_INFINITY),
+						),
+					}) ?? {};
+			for (const removal of removed) {
+				await ctx.emitRecord(stream, removal);
 			}
 			await ctx.emit({
 				type: "STATE",
