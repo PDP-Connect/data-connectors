@@ -3253,15 +3253,22 @@ test("a place that 0.3.57 saved is read without a repeat, and saved without its 
 
 	const next = await run({ ...source, state: old });
 	assert.deepEqual(next.records, []);
-	for (const stream of ["messages", "sessions"]) {
-		const { fetched_at: _, ...saved } = next.states[stream] as {
-			fetched_at: string;
-		};
-		const { fetched_at: __, ...expected } = first.states[stream] as {
-			fetched_at: string;
-		};
-		assert.deepEqual(saved, expected, stream);
-	}
+	// The change time and inode of a file that was only just written are saved by
+	// a later sync, so they depend on how fast this test runs.
+	const placeOf = (state: unknown): unknown =>
+		JSON.parse(
+			JSON.stringify(state, (name, value) =>
+				["fetched_at", "observed_ctime_ms", "observed_ino"].includes(name)
+					? undefined
+					: value,
+			),
+		);
+	for (const stream of ["messages", "sessions"])
+		assert.deepEqual(
+			placeOf(next.states[stream]),
+			placeOf(first.states[stream]),
+			stream,
+		);
 
 	// A sync of sessions alone does not make the tool result look new.
 	const only = await run({
