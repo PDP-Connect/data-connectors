@@ -3941,7 +3941,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/gmail/index.ts",
-			line: 5877,
+			line: 5876,
 			column: 31,
 			category: "ordered_protocol_emission",
 			note: "Records and notices go out in order before the position that follows them.",

@@ -152,6 +152,7 @@ async function sync(
 	m: Mailbox,
 	person: Person,
 	killAfter = Number.POSITIVE_INFINITY,
+	streams: readonly string[] = ["messages"],
 ): Promise<SyncResult> {
 	person.syncs += 1;
 	const protocol: EmittedMessage[] = [];
@@ -172,7 +173,7 @@ async function sync(
 	try {
 		await runAllMailPasses(m.client, ALL_MAIL, person.state, {
 			emittedAt: NOW,
-			requested: new Map([["messages", { name: "messages" }]]),
+			requested: new Map(streams.map((name) => [name, { name }])),
 			async emitRecord(stream, data) {
 				if (killed) throw new Error("killed");
 				if (records >= killAfter) {
@@ -372,4 +373,19 @@ test("a ten-year first import finishes by itself, however it is stopped", async 
 		assert.equal(person.emitted, TOTAL, "throttled: nothing read twice");
 		assertStoreMatchesMailbox(person);
 	}
+});
+
+test("the progress line does not count mail whose text did not arrive, also when attachments are asked for", async () => {
+	const counted = async (streams: string[], dead: Error | null) => {
+		const m = mailbox();
+		m.dead = dead;
+		if (dead) m.bodyReadsBeforeDeath = 10;
+		const run = await sync(m, newPerson(), undefined, streams);
+		return progressMessages(run).filter((line) => line.startsWith("Fetched "));
+	};
+	const streams = ["messages", "message_bodies", "attachments"];
+	assert.deepEqual(await counted(streams, null), ["Fetched 500 messages"]);
+	const cut = await counted(streams, new Error("read ECONNRESET"));
+	assert.ok(cut.length > 0, "the line is shown");
+	for (const line of cut) assert.equal(line, "Fetched 10 messages");
 });

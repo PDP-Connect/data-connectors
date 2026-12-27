@@ -5789,12 +5789,11 @@ export async function runAllMailPasses(
 			await emitUnrepresentableMessageSkip(msg.uid);
 		}
 		processed += 1;
-		// Only a covered outcome was fetched. Counting processed rows here
-		// claimed a full page fetched when every body read had failed and
-		// the page had landed as retry debt instead.
-		if (Object.values(outcome).some((o) => o.kind === "covered")) {
-			fetched += 1;
-		}
+		// A message whose read failed is still owed, so it is not counted, also
+		// when it has no attachments and so nothing is owed for those.
+		const main =
+			outcome.messages ?? outcome.message_bodies ?? outcome.attachments;
+		if (main?.kind === "covered") fetched += 1;
 		if (processed % FETCH_MSG_PROGRESS === 0) {
 			await emit({
 				type: "PROGRESS",
