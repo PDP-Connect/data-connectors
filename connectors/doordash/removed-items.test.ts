@@ -34,12 +34,16 @@ function owner(saved?: unknown) {
 				records,
 				whole: names !== null && names.length > 0 && unreadable === 0,
 			});
-			position = run.position();
+			position = run.position(true);
 			return removed;
 		},
 		/** A sync that did not reach the order. */
 		missed() {
-			position = openRemovedItems(position).position();
+			position = openRemovedItems(position).position(false);
+		},
+		/** A whole walk that no longer showed the order. */
+		gone() {
+			position = openRemovedItems(position).position(true);
 		},
 		open: () =>
 			(position as OrderItemsPosition | undefined)?.open_orders ?? {},
@@ -98,6 +102,17 @@ test("one short list between whole ones removes nothing", () => {
 	assert.deepEqual(one.sync("delivered", ["soup", "rice"]), []);
 	assert.deepEqual(one.sync("delivered", ["soup"]), []);
 	assert.deepEqual(one.open(), {}, "a settled order is not followed further");
+});
+
+test("an order that a whole walk no longer shows is forgotten, and its items stay", () => {
+	const one = owner();
+	one.sync("open", ["soup", "rice"]);
+	one.missed();
+	assert.deepEqual(Object.keys(one.open()), ["order"]);
+	one.gone();
+	assert.deepEqual(one.open(), {});
+	assert.deepEqual(one.sync("delivered", ["soup"]), []);
+	assert.deepEqual(one.sync("delivered", ["soup"]), []);
 });
 
 test("only orders with an open difference are remembered, and damaged positions are ignored", () => {

@@ -11,7 +11,8 @@
  *
  * The position holds an order from the time it is seen open until its delivered
  * list is as long as what is stored, or the difference is settled. An order
- * that was cancelled keeps all its items.
+ * that was cancelled keeps all its items. An order that a whole walk no longer
+ * shows is forgotten, and its items stay.
  */
 
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -62,13 +63,16 @@ export interface ReadOrder {
 export function openRemovedItems(saved: unknown): {
 	/** Takes one order as read; returns the ids of items to remove. */
 	take: (order: ReadOrder) => string[];
-	/** Undefined when nothing is saved and nothing has to be. */
-	position: () => OrderItemsPosition | undefined;
+	/** Undefined when nothing is saved and nothing has to be. `wholeHistory`:
+	 * the sync read the order list to its end. */
+	position: (wholeHistory: boolean) => OrderItemsPosition | undefined;
 } {
 	const orders = readPosition(saved);
 	const hadOrders = orders.size > 0;
+	const shown = new Set<string>();
 	return {
 		take({ id, listed, phase, records, whole }) {
+			shown.add(id);
 			const known = orders.get(id);
 			const stored = Math.max(known?.stored ?? 0, listed);
 			if (phase === "cancelled") {
@@ -99,9 +103,11 @@ export function openRemovedItems(saved: unknown): {
 				orderItemId(id, records.length + i),
 			);
 		},
-		position: () =>
-			orders.size > 0 || hadOrders
-				? { open_orders: Object.fromEntries(orders) }
-				: undefined,
+		position(wholeHistory) {
+			const kept = [...orders].filter(([id]) => !wholeHistory || shown.has(id));
+			return kept.length > 0 || hadOrders
+				? { open_orders: Object.fromEntries(kept) }
+				: undefined;
+		},
 	};
 }

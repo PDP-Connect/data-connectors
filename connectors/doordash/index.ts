@@ -634,8 +634,13 @@ export async function collectAllStreams(
 	}
 
 	// Every sync reads the whole list (see header comment): this position is no
-	// place in it. It only remembers orders whose items can still change.
-	const position = wantsItems ? removedItems.position() : undefined;
+	// place in it. It only remembers orders whose items can still change. A list
+	// that ended early, or was empty, was reported above with a plain skip, and
+	// hosts keep the position before beside one.
+	const position =
+		wantsItems && incompletePage === null && nodes.length > 0
+			? removedItems.position(invalidMembers === 0)
+			: undefined;
 	if (position) {
 		await emit({ type: "STATE", stream: "order_items", cursor: position });
 	}
