@@ -49,12 +49,14 @@ class Library {
 	read(step: Step) {
 		let pages = 0;
 		const bounds: (string | null)[] = [];
-		const readPage: ReadPage = async (_fixture, cursor, updatedAfter, onBook) => {
+		const readPage: ReadPage = async (_fixture, cursor, updatedAfter, onBook, ids) => {
 			pages += 1;
-			bounds.push(updatedAfter);
+			// A renamed book is asked for by id, with all its highlights.
+			if (ids) assert.equal(updatedAfter, null);
+			else bounds.push(updatedAfter);
 			const after = updatedAfter === null ? -Infinity : Date.parse(updatedAfter);
 			const from = Number(cursor ?? 0);
-			const found = [...this.books.entries()].filter(([, b]) => b.changed > after);
+			const found = [...this.books.entries()].filter(([id, b]) => b.changed > after && (ids?.includes(String(id)) ?? true));
 			const results: Book[] = found.slice(from, from + 2).map(([id, b]) => ({
 				user_book_id: id, title: b.title,
 				highlights: [...b.highlights.values()].filter(h => h.changed > after).map(h => structuredClone(h.highlight)),
@@ -179,6 +181,7 @@ async function journey(host: Host, steps: readonly Step[]): Promise<void> {
 			assert.equal(got?.updated_at, highlight.updated_at, `updated time ${key}`);
 			assert.equal(got?.highlighted_at, highlight.highlighted_at, `original highlight date ${key}`);
 			assert.equal(got?.book_id, String(id));
+			assert.equal(got?.book_title, source.title, `newest title on highlight ${key}`);
 		}
 	}
 	assert.ok([...highlights.keys()].every(key => known.has(key)), "no invented highlights");

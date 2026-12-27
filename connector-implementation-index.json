@@ -23762,7 +23762,7 @@
 				},
 				"connector_key": "readwise",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-				"version": "0.1.11",
+				"version": "0.1.12",
 				"display_name": "Readwise",
 				"brand": {
 					"icon": "icon.svg",
@@ -33448,7 +33448,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",

@@ -43,11 +43,14 @@ class Library {
 		this.books.set(id, { book, changed });
 	}
 
-	readonly readPage: ReadPage = async (_token, cursor, updatedAfter) => {
+	readonly readPage: ReadPage = async (_token, cursor, updatedAfter, _onBook, ids) => {
 		this.requests += 1;
 		const after = updatedAfter === null ? 0 : Date.parse(updatedAfter);
 		const from = Number(cursor ?? 0);
-		const found = [...this.books.values()].filter((b) => b.changed > after);
+		const found = [...this.books.values()].filter(
+			({ book, changed }) =>
+				changed > after && (ids?.includes(String(book.user_book_id)) ?? true),
+		);
 		return {
 			results: found.slice(from, from + 2).map((b) => structuredClone(b.book)),
 			nextPageCursor: from + 2 < found.length ? String(from + 2) : null,
@@ -92,7 +95,7 @@ for (const host of HOSTS) {
 				fullRefresh: [4],
 				// The phone host never receives a deletion, from any connector.
 				reportsDeletions: host.carriesDeletions,
-				work: { used: () => library.requests, perSync: 4 },
+				work: { used: () => library.requests, perSync: 5 },
 			}),
 		);
 	});

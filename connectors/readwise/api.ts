@@ -141,6 +141,7 @@ export function highlightRecord(
 function exportPageUrl(
 	cursor: string | null,
 	updatedAfter: string | null,
+	bookIds: readonly string[] | null,
 ): string {
 	const url = new URL(EXPORT_URL);
 	if (cursor) {
@@ -148,6 +149,9 @@ function exportPageUrl(
 	}
 	if (updatedAfter) {
 		url.searchParams.set("updatedAfter", updatedAfter);
+	}
+	if (bookIds) {
+		url.searchParams.set("ids", bookIds.join(","));
 	}
 	url.searchParams.set("includeDeleted", "true");
 	return url.toString();
@@ -490,6 +494,8 @@ export function createExportReader(
 		cursor: string | null,
 		updatedAfter: string | null,
 		onBook?: OnBook,
+		/** Only these books, each with all its highlights. */
+		bookIds: readonly string[] | null = null,
 	) => {
 		try {
 			const { value } = await governor.request(
@@ -498,7 +504,7 @@ export function createExportReader(
 					silence.wait();
 					try {
 						const response = await fetchImpl(
-							exportPageUrl(cursor, updatedAfter),
+							exportPageUrl(cursor, updatedAfter, bookIds),
 							{
 								headers: {
 									Authorization: `Token ${token}`,
