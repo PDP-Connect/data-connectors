@@ -57,7 +57,7 @@
  * ordering guarantee (the current GroupMe docs omit the direct-message index
  * contract), so it walks every chat backward to its natural end — an honest
  * full scan, not a pretend incremental walk — but that scan may also stop at
- * any page: it has its own hour, `state.direct_chat_messages.history_left`
+ * any page when the time of the sync runs out: `state.direct_chat_messages.history_left`
  * holds where each chat goes on, and a resumed sync reads the newest page
  * first so new direct messages are not held back by the older ones still to
  * read. No pagination walk in this connector has a page-count ceiling; the
@@ -2541,7 +2541,7 @@ interface DirectMessagesResponse {
 
 /**
  * Walks one chat's message pages backward to the natural end, or to where
- * its hour runs out or a page fails. Returns the raw item count enumerated
+ * the time runs out or a page fails. Returns the raw item count enumerated
  * across pages (the "considered" contribution for this chat) — never aliased
  * to the emitted count, since a page a caller filtered/suppressed was still
  * genuinely observed. A stopped walk returns where it goes on (`left`), so
@@ -2564,7 +2564,7 @@ interface DirectMessagesResponse {
  * makes no coverage claim until a later full scan proves the whole chat.
  *
  * No page-count ceiling: matching `group_messages`' discipline, the exits
- * are the natural short/empty page, the hour, a page failure that leaves
+ * are the natural short/empty page, the time limit, a page failure that leaves
  * the place saved, and `NonProgressError`, thrown when a page's own
  * trailing cursor fails to advance or repeats one already used this walk —
  * a real anomaly that must fail the pass loudly (caught by
@@ -2695,11 +2695,23 @@ async function collectDirectChatMessagesForChat(
 		}
 	}
 
+	let placeIsUntried = resumed;
 	while (Date.now() < stopAt) {
 		let resp: DirectMessagesResponse;
 		try {
 			resp = await fetchPage(beforeId);
 		} catch (error) {
+			// GroupMe no longer knows the saved place: read the chat again from
+			// its newest message instead of failing here on every sync.
+			if (
+				placeIsUntried &&
+				error instanceof GroupMeHttpError &&
+				(error.status === 400 || error.status === 404)
+			) {
+				placeIsUntried = false;
+				beforeId = undefined;
+				continue;
+			}
 			if (isAuthFailure(error) || !isTransientPageFailure(error)) {
 				throw error;
 			}
@@ -2709,6 +2721,7 @@ async function collectDirectChatMessagesForChat(
 			return stopped(error);
 		}
 
+		placeIsUntried = false;
 		const messages = resp.direct_messages || [];
 		if (!messages.length) {
 			if (resumed) {
@@ -2773,7 +2786,7 @@ async function collectDirectChatMessagesForChat(
 		usedCursors.add(nextBeforeId);
 		beforeId = nextBeforeId;
 	}
-	// The hour for direct messages ran out. The caller saves where this chat
+	// The time for direct messages ran out. The caller saves where this chat
 	// goes on and says more are still to be read.
 	return stopped();
 }
@@ -2782,7 +2795,7 @@ interface DirectChatMessagesOutcome extends CollectionOutcome {
 	/** Chats whose older direct messages a later sync must go on with.
 	 *  Present only when some chat is left unfinished. */
 	historyLeft?: Record<string, HistoryLeft>;
-	/** The chat at which the hour ran out: the next sync starts with it. */
+	/** The chat at which the time ran out: the next sync starts with it. */
 	nextChatId?: string;
 	/** Chats still to be read when this sync stopped. */
 	unfinishedChatCount?: number;
@@ -2818,7 +2831,7 @@ export async function collectDirectChatMessages(
 	let unfinishedChatCount = 0;
 	let resumedChatCount = 0;
 	let nextChatId: string | undefined;
-	const stopAt = options.stopAt ?? Date.now() + DIRECT_MESSAGES_READ_MS;
+	const stopAt = options.stopAt ?? Number.POSITIVE_INFINITY;
 	const outcome = await runCollectionPass(
 		"direct_chat_messages",
 		"direct messages",
@@ -2834,7 +2847,7 @@ export async function collectDirectChatMessages(
 				directChatIdentity,
 			);
 			// Every sync reads a finished chat whole again. When all of them do not
-			// fit in the hour, go round from where the last sync stopped, in an
+			// fit in one sync, go round from where the last sync stopped, in an
 			// order that does not change, so that each chat gets its turn.
 			const { startWith } = options;
 			const ordered =
@@ -3158,15 +3171,16 @@ type DetailGap = CollectContext["detailGaps"][number];
  */
 const HISTORY_READ_MS = 60 * 60 * 1000;
 
-/**
- * How long one sync may read new group messages, and direct messages,
- * counted from when it starts with each: the same hour the older messages
- * of a group already had, so a very long list in either place is divided
- * over several syncs. The three hours together stay inside the runtime's
- * four, and each read saves its position when its hour runs out.
- */
+/** How long one sync may read new group messages: the same hour. */
 const NEW_MESSAGES_READ_MS = 60 * 60 * 1000;
-const DIRECT_MESSAGES_READ_MS = 60 * 60 * 1000;
+
+/**
+ * Direct messages come last and may use what is left of the runtime's four
+ * hours, counted from the start of the sync, with half an hour to spare for
+ * the end. A finished chat is read whole again by every sync, so a shorter
+ * limit would keep a long chat from ever being whole in one sync.
+ */
+const DIRECT_MESSAGES_STOP_MS = 3.5 * 60 * 60 * 1000;
 
 /**
  * Say how GroupMe's own message totals compare with what was read, and return
@@ -3730,6 +3744,7 @@ export async function collect(
 	}: CollectContext,
 	testDependencies: { uploader?: BlobUploader } = {},
 ): Promise<void> {
+	const startedAt = Date.now();
 	const progressWithSignals = progress as ProgressFn;
 	const token = credentials.GROUPME_ACCESS_TOKEN;
 	if (!token) {
@@ -3906,6 +3921,7 @@ export async function collect(
 				: {
 						priorLeft: decodeHistoryLeft(state.direct_chat_messages),
 						startWith: decodeNextChatId(state.direct_chat_messages),
+						stopAt: startedAt + DIRECT_MESSAGES_STOP_MS,
 					},
 		);
 		if ((directChatMessagesOutcome.unfinishedChatCount ?? 0) > 0) {

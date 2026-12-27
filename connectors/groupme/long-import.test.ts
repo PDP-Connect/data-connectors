@@ -5,7 +5,7 @@
  * A first import with a long history finishes by itself, whatever stops it.
  *
  * One group gains 450 new messages (five pages) after its position was
- * saved, and one direct chat holds 450 messages never read. Each way of
+ * saved, and one direct chat holds 1,250 messages never read. Each way of
  * stopping is driven through `collect()` against an invented GroupMe, then
  * syncs go on from the last position that was really handed over (the STATE
  * the server would save) until a sync sends nothing new and says nothing is
@@ -33,7 +33,7 @@ type Message = Record<string, unknown> & { created_at: number; id: string };
 
 const T0 = 1_700_000_000;
 const NEW_GROUP = 450;
-const DIRECT = 450;
+const DIRECT = 1250;
 
 function messagesOf(prefix: string, count: number, from = 0): Message[] {
 	return Array.from({ length: count }, (_, i) => ({
@@ -60,6 +60,7 @@ const server = {
 	pages: { direct: 0, group: 0 },
 	served: { direct: 0, group: 0 },
 	stop: "time" as Stop,
+	unknownPlace: undefined as string | undefined,
 };
 
 function pageOf(all: Message[], query: URLSearchParams): Message[] {
@@ -117,6 +118,10 @@ function answer(url: URL): { body: unknown; status: number } {
 		if (server.stop === "network") throw new TypeError("fetch failed");
 		return { body: { error: "too many requests" }, status: 429 };
 	}
+	const place = url.searchParams.get("before_id");
+	if (place !== null && place === server.unknownPlace) {
+		return { body: { error: "not found" }, status: 404 };
+	}
 	server.pages[kind] += 1;
 	const all = direct
 		? (server.otherChats[url.searchParams.get("other_user_id") ?? ""] ??
@@ -148,6 +153,7 @@ beforeEach(() => {
 	server.pages = { direct: 0, group: 0 };
 	server.served = { direct: 0, group: 0 };
 	server.stop = "time";
+	server.unknownPlace = undefined;
 	globalThis.fetch = ((input: RequestInfo | URL) => {
 		const { body, status } = answer(new URL(String(input)));
 		return Promise.resolve(new Response(JSON.stringify(body), { status }));
@@ -255,7 +261,7 @@ async function scenario(stop: Stop): Promise<Outcome> {
 		Date.now = () => server.clock;
 	}
 	// The group's position is saved with one message read; then the long
-	// history arrives: 450 new group messages and a 450-message direct chat.
+	// history arrives: 450 new group messages and a 1,250-message direct chat.
 	const setup = await sync({});
 	server.group = messagesOf("g", NEW_GROUP + 1);
 	server.chat = messagesOf("d", DIRECT);
@@ -293,28 +299,28 @@ async function scenario(stop: Stop): Promise<Outcome> {
 
 test("a long import finishes by itself however it is stopped", async () => {
 	const expected: Record<Stop, Omit<Outcome, "firstSaid">> = {
-		// Three 25-minute pages per stream fit the hour; the rest next sync.
-		// The direct chat is then rechecked whole, as every sync does, and
-		// that recheck is divided over two more syncs at this page pace.
+		// Three 25-minute pages of the group fit its hour, and six of the chat
+		// fit the time left in the sync; the rest comes next. The chat is then
+		// read again whole, as every sync does, divided at this page pace.
 		time: {
 			duplicates: 0,
 			firstCoverage: [],
-			firstIds: 600,
+			firstIds: 900,
 			held: NEW_GROUP + DIRECT,
-			servedDirect: 1100,
-			servedGroup: 751,
-			syncs: 4,
-		},
-		// The killed sync's 300 records are sent again from the saved
-		// position; nothing older is read again.
-		killed: {
-			duplicates: 300,
-			firstCoverage: [],
-			firstIds: 600,
-			held: NEW_GROUP + DIRECT,
-			servedDirect: 1350,
-			servedGroup: 1002,
+			servedDirect: 2800,
+			servedGroup: 851,
 			syncs: 5,
+		},
+		// What the killed sync sent is sent again from the saved position;
+		// nothing older is read again.
+		killed: {
+			duplicates: 550,
+			firstCoverage: [],
+			firstIds: 900,
+			held: NEW_GROUP + DIRECT,
+			servedDirect: 3300,
+			servedGroup: 1102,
+			syncs: 6,
 		},
 		// Two pages per stream land before the failure; the position after
 		// them is saved, so the next sync goes on from there.
@@ -323,7 +329,7 @@ test("a long import finishes by itself however it is stopped", async () => {
 			firstCoverage: [],
 			firstIds: 400,
 			held: NEW_GROUP + DIRECT,
-			servedDirect: 1000,
+			servedDirect: 2600,
 			servedGroup: 651,
 			syncs: 3,
 		},
@@ -332,7 +338,7 @@ test("a long import finishes by itself however it is stopped", async () => {
 			firstCoverage: [],
 			firstIds: 400,
 			held: NEW_GROUP + DIRECT,
-			servedDirect: 1000,
+			servedDirect: 2600,
 			servedGroup: 651,
 			syncs: 3,
 		},
@@ -372,11 +378,12 @@ test("a long import finishes by itself however it is stopped", async () => {
 test("chats that are already read do not keep the others from their turn", async () => {
 	Date.now = () => server.clock;
 	server.chat = messagesOf("a", 150);
-	server.otherChats = {
-		"user-3": messagesOf("b", 150),
-		"user-4": messagesOf("c", 150),
-		"user-5": messagesOf("d", 150),
-	};
+	server.otherChats = Object.fromEntries(
+		["b", "c", "d", "e", "f", "h", "i"].map((name, i) => [
+			`user-${String(i + 3)}`,
+			messagesOf(name, 150),
+		]),
+	);
 	const held = new Set<string>();
 	const go = async (state: State, left: number): Promise<void> => {
 		if (left === 0) return;
@@ -385,7 +392,7 @@ test("chats that are already read do not keep the others from their turn", async
 		return go(run.state, left - 1);
 	};
 	await go({}, 6);
-	assert.equal(held.size, 600, "every chat is read to its end");
+	assert.equal(held.size, 1200, "every chat is read to its end");
 });
 
 test("pictures that were saved stay known while new group messages are still to be read", async () => {
@@ -404,4 +411,33 @@ test("pictures that were saved stay known while new group messages are still to 
 	const cut = await sync(setup.state);
 	assert.ok(cut.said.some((t) => t.startsWith("New messages of 1 group are still")));
 	assert.deepEqual(savedIn(cut.state), savedIn(setup.state));
+});
+
+test("a chat whose saved place GroupMe no longer knows is read again from its newest message", async () => {
+	server.chat = messagesOf("d", 450);
+	server.stop = "network";
+	server.failAfter = 2;
+	const cut = await sync({});
+	const left = (
+		cut.state.direct_chat_messages as {
+			history_left: Record<string, { before_id: string }>;
+		}
+	).history_left["user-2"];
+	assert.ok(left);
+	server.failAfter = Number.POSITIVE_INFINITY;
+	// The message at this place was deleted, so GroupMe refuses it.
+	server.unknownPlace = left.before_id;
+	server.chat = server.chat.filter((m) => m.id !== left.before_id);
+	const next = await sync(cut.state);
+	const ids = new Set([...cut.ids, ...next.ids].filter((id) => id.startsWith("d-")));
+	assert.equal(ids.size, 450);
+	assert.ok(!next.said.some((t) => t.includes("still to be read")));
+});
+
+test("a chat that needs ninety minutes is still read whole in one sync", async () => {
+	Date.now = () => server.clock;
+	server.chat = messagesOf("d", 350);
+	const run = await sync({});
+	assert.ok(run.coverageStreams.includes("direct_chat_messages"));
+	assert.ok(!run.said.some((t) => t.includes("still to be read")));
 });
