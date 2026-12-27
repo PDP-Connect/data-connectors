@@ -15229,7 +15229,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",

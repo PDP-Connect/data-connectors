@@ -56,6 +56,7 @@ export class PeopleSyncTokenExpiredError extends Error {
 }
 
 export interface PersonName {
+	readonly primary?: true;
 	readonly displayName: string | null;
 	readonly familyName: string | null;
 	readonly givenName: string | null;
@@ -156,6 +157,9 @@ function toName(value: unknown): PersonName {
 	const obj = asObject(value);
 	return {
 		displayName: asString(obj.displayName),
+		...(asObject(obj.metadata).primary === true
+			? { primary: true as const }
+			: {}),
 		familyName: asString(obj.familyName),
 		givenName: asString(obj.givenName),
 	};
@@ -200,8 +204,18 @@ function toPartialDate(value: unknown): PartialDate | null {
 	return month && day ? `--${month}-${day}` : null;
 }
 
+/** Only metadata.primary is global across the merged Person's sources.
+ * sourcePrimary may mark several values, one in each source. */
+function primaryField(value: unknown): Record<string, unknown> {
+	const values = asArray(value);
+	return asObject(
+		values.find((item) => asObject(asObject(item).metadata).primary === true) ??
+			values[0],
+	);
+}
+
 function firstBirthday(value: unknown): string | null {
-	const first = asObject(asArray(value)[0]);
+	const first = primaryField(value);
 	return toPartialDate(first.date) ?? asString(first.text);
 }
 
@@ -225,17 +239,17 @@ function toImClient(value: unknown): PersonImClient {
 }
 
 function firstPhotoUrl(value: unknown): string | null {
-	const first = asObject(asArray(value)[0]);
+	const first = primaryField(value);
 	return asString(first.url);
 }
 
 function firstBiography(value: unknown): string | null {
-	const first = asObject(asArray(value)[0]);
+	const first = primaryField(value);
 	return asString(first.value);
 }
 
 function firstNickname(value: unknown): string | null {
-	const first = asObject(asArray(value)[0]);
+	const first = primaryField(value);
 	return asString(first.value);
 }
 

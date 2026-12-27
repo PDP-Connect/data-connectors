@@ -4032,14 +4032,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 388,
+			line: 391,
 			column: 20,
 			category: "ordered_protocol_emission",
 			note: "Contacts go out in the order Google lists them, before the page's position.",
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 658,
+			line: 661,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
@@ -9135,7 +9135,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_contacts/api.ts",
-			line: 390,
+			line: 404,
 			column: 26,
 			category: "dependent_pagination",
 			note: "Each request follows from the previous answer and keeps the request pace.",
@@ -10784,6 +10784,27 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 69,
 			category: "test_assertion_sequencing",
 			note: "Each sync or case must finish before the next one starts.",
+		},
+		{
+			path: "connectors/google_contacts/ordinary-primary-fidelity.test.ts",
+			line: 100,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync or pacing tick depends on the prior completed step.",
+		},
+		{
+			path: "connectors/google_contacts/ordinary-primary-fidelity.test.ts",
+			line: 125,
+			column: 17,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync or pacing tick depends on the prior completed step.",
+		},
+		{
+			path: "connectors/google_contacts/ordinary-primary-fidelity.test.ts",
+			line: 298,
+			column: 17,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync or pacing tick depends on the prior completed step.",
 		},
 		{
 			path: "connectors/google_contacts/random-syncs.test.ts",
