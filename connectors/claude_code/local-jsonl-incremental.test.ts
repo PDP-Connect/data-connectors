@@ -3483,6 +3483,47 @@ test("a summary that the run limit leaves for later does not name the left-out f
 	}
 });
 
+test("a summary that waits is not sent in part while one of its folders cannot be read", async () => {
+	const id = "88888888-5555-4555-8555-555555555555";
+	const others = ["5", "6", "7"].map(
+		(digit) => `${digit.repeat(8)}-5555-4555-8555-555555555555`,
+	);
+	const source = await makeAttachmentSource();
+	const line = (n: string) =>
+		`${transcriptLine(`00000000-0000-4000-8000-0000000004${n}`, "2026-07-21T00:01:00Z", { sessionId: id })}\n`;
+	const fileIn = (folder: string, session: string) =>
+		join(source.projects, folder, `${session}.jsonl`);
+	for (const [index, folder] of [
+		"-tmp-left-out",
+		"-tmp-read",
+		"-tmp-third",
+	].entries()) {
+		await mkdir(join(source.projects, folder), { recursive: true });
+		await writeFile(fileIn(folder, id), line(`0${index}`));
+		for (const [n, other] of others.entries())
+			await writeFile(
+				fileIn(folder, other),
+				`${transcriptLine(`00000000-0000-4000-8000-0000000005${index}${n}`, "2026-07-21T00:01:00Z", { sessionId: other })}\n`,
+			);
+	}
+	const limit = { PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES: "1" };
+	const first = await run(source);
+	const waiting = await run({
+		...source,
+		env: { ...limit, CLAUDE_CODE_PROJECT_EXCLUDE: "left-out" },
+		state: first.states,
+	});
+	assert.equal(sessionRow(waiting.records, id), undefined);
+	const third = join(source.projects, "-tmp-third");
+	await chmod(third, 0o000);
+	await appendFile(fileIn("-tmp-read", id), line("03"));
+	const partly = await run({ ...source, state: waiting.states });
+	assert.equal(sessionRow(partly.records, id), undefined);
+	await chmod(third, 0o700);
+	const whole = await run({ ...source, state: partly.states });
+	assert.equal(sessionRow(whole.records, id)?.message_count, 4);
+});
+
 test("a question to the person and their answer are in the messages, with or without attachments", async () => {
 	const CARD_IDS = {
 		"ask-1": "00000000-0000-4000-8000-000000000200",
@@ -3539,6 +3580,8 @@ test("a question to the person and their answer are in the messages, with or wit
 		});
 	const refused =
 		"The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+	const note =
+		"\n\nNote: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong, consider saving that to memory.";
 	const source = await makeAttachmentSource();
 	await appendFile(
 		source.top,
@@ -3552,11 +3595,11 @@ test("a question to the person and their answer are in the messages, with or wit
 			}),
 			result(CARD_IDS["no-answer"], 3, { afkTimeoutMs: 60_000, answers: {}, questions }),
 			result(CARD_IDS.refused, 4, "User rejected tool use", {
-				content: refused,
+				content: `${refused}${note}`,
 				is_error: true,
 			}),
 			result(CARD_IDS["refused-why"], 5, "User rejected tool use", {
-				content: `${refused} To tell you how to proceed, the user said:\nuse the other file`,
+				content: `${refused} To tell you how to proceed, the user said:\nuse the other file${note}`,
 				is_error: true,
 			}),
 			result(CARD_IDS["tool-text"], 6, { stdout: "x" }, { content: "the user said: x" }),

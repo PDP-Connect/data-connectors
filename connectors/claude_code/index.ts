@@ -4167,6 +4167,10 @@ if (isMainModule(import.meta.url)) {
 							if (isLeftOutPath(path))
 								for (const id of sessionIdsOf(cursor))
 									sessionAccumulators.delete(id);
+						// Without a saved total, what was added now is only its new part.
+						if (!startOver)
+							for (const id of staleSessionIds)
+								if (!priorSessionAggregates[id]) sessionAccumulators.delete(id);
 						await emitChangedSessions({
 							coverage,
 							emitRecord,

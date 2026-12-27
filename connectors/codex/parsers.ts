@@ -88,7 +88,9 @@ export function askedQuestions(
 						id: q.id,
 						// When in doubt, keep the answer private.
 						isSecret: Boolean(q.isSecret),
-						options: Array.isArray(q.options) ? q.options : [],
+						options: (Array.isArray(q.options) ? q.options : []).filter(
+							(o: { label?: unknown } | null) => typeof o?.label === "string",
+						),
 						question: q.question,
 					},
 				]
@@ -104,7 +106,9 @@ export function askedText(asked: AskedQuestion[]): string {
 			[
 				q.question,
 				...q.options.map((o) =>
-					o?.description ? `- ${o.label}: ${o.description}` : `- ${o?.label}`,
+					typeof o.description === "string" && o.description
+						? `- ${o.label}: ${o.description}`
+						: `- ${o.label}`,
 				),
 			].join("\n"),
 		)
@@ -122,7 +126,7 @@ export function answeredText(
 	} | null;
 	const parts = asked.flatMap((q) => {
 		const answers = given?.answers?.[q.id]?.answers;
-		const said = Array.isArray(answers) ? answers.filter(Boolean) : [];
+		const said = Array.isArray(answers) ? answers.filter((a) => typeof a === "string" && a) : [];
 		if (said.length === 0) return [];
 		const shown = q.isSecret ? "(kept private)" : said.join(", ");
 		return [`${q.question}\nAnswer: ${shown}`];

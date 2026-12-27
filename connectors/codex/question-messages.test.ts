@@ -153,6 +153,28 @@ for (const [name, output] of Object.entries({
 	});
 }
 
+test("choices and answers of another shape are left out", async () => {
+	const odd = { toString: 1 };
+	const options = [null, 3, {}, { label: odd }, { description: odd, label: "Blue" }];
+	const { dir } = await home(
+		`${JSON.stringify({
+			payload: {
+				arguments: JSON.stringify({ questions: [null, { ...COLOR, options }] }),
+				call_id: "call_ask",
+				name: "request_user_input",
+				type: "function_call",
+			},
+			timestamp: "2026-07-21T00:00:02.000Z",
+			type: "response_item",
+		})}\n`,
+		reply(JSON.stringify({ answers: { color: { answers: [odd, "Blue"] } } })),
+	);
+	assert.deepEqual((await sync(dir)).said, [
+		question("Which color?\n- Blue"),
+		answered("Which color?\nAnswer: Blue"),
+	]);
+});
+
 test("a secret answer stays private", async () => {
 	const { dir } = await home(
 		ask([{ ...NAME, question: "Which password?", isSecret: true }]),

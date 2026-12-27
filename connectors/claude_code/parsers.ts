@@ -187,14 +187,19 @@ function answeredText(result: unknown): string | null {
 const REFUSAL_WORDS_RE =
 	/^The user doesn't want to proceed with this tool use\.[^\n]*?the user said:\s*(\S[\s\S]*)$/;
 
+/** Claude Code can add this note for Claude after the person's words. */
+const REFUSAL_NOTE_RE =
+	/\s*Note: The user's next message may contain a correction or preference\.[^\n]*\s*$/;
+
 /** What the person wrote when they refused a tool call. */
 function refusalText(
 	block: ContentPart & { is_error?: unknown },
 ): string | null {
 	if (block.is_error !== true) return null;
-	return (
-		REFUSAL_WORDS_RE.exec(extractContent(block.content) ?? "")?.[1] ?? null
+	const words = REFUSAL_WORDS_RE.exec(
+		(extractContent(block.content) ?? "").replace(REFUSAL_NOTE_RE, ""),
 	);
+	return words?.[1] ?? null;
 }
 
 /**
