@@ -23,6 +23,7 @@
 
 import { isMainModule } from "@pdpp/connector-protocol";
 import pRetry from "p-retry";
+import { OrderProjectionCursor } from "./order-projection.ts";
 import type { Page } from "playwright";
 import {
 	ensureHebSession,
@@ -1617,6 +1618,7 @@ export interface EmitDeps extends HydrationDeps {
 	orderItemsCoverage: OrderItemsCoverage | undefined;
 	ordersCoverage: OrdersCoverage | undefined;
 	ordersFingerprintCursor: FingerprintCursor | undefined;
+	orderProjectionCursor?: OrderProjectionCursor | undefined;
 	progress: BrowserCollectContext["progress"];
 	sendInteraction: BrowserCollectContext["sendInteraction"];
 	wantsItems: boolean;
@@ -2087,6 +2089,9 @@ async function emitOrderAndItems(
 ): Promise<void> {
 	if (deps.wantsOrders) {
 		const orderRecord = buildOrderRecord(listOrder, orderDate, deps.emittedAt);
+		if (listOrder.source === "dom") {
+			deps.orderProjectionCursor?.mergeFallback(orderRecord);
+		}
 		const accepted = ordersSchema.safeParse(orderRecord).success;
 		const selected = deps.isRecordSelected?.("orders", orderRecord) ?? true;
 		const owed = (deps.detailGaps ?? []).filter((gap) =>
@@ -2097,6 +2102,7 @@ async function emitOrderAndItems(
 			gap.detail_locator.order_id === listOrder.orderId,
 		);
 		if (accepted && selected) {
+			deps.orderProjectionCursor?.note(orderRecord);
 			const changed = deps.ordersFingerprintCursor?.shouldEmit(orderRecord) ?? true;
 			const fingerprint = recordFingerprint(orderRecord);
 			const delivered = deps.deliveredOrderFingerprints?.get(listOrder.orderId) === fingerprint;
@@ -3007,6 +3013,7 @@ async function recoverOneOrderListPage(
 export interface OrdersStateShape {
 	checkpoint?: string;
 	fingerprints?: Record<string, string>;
+	order_projections?: ReturnType<OrderProjectionCursor["toState"]>;
 	/** Set when H-E-B showed the end of the list this position covers: the
 	 *  streams that read sent, each with its start date (null: from the first
 	 *  order on). A later sync may stop at orders it already has only if that
@@ -3586,6 +3593,7 @@ export const hebConnector: BrowserConnectorConfig = {
 		const ordersFingerprintCursor = wantsOrders
 			? openOrdersFingerprintCursor(state.orders, ctx.isRecordSelected, collectionMode)
 			: undefined;
+		const orderProjectionCursor = ordersFingerprintCursor ? new OrderProjectionCursor(ordersFingerprintCursor, ordersState.order_projections) : undefined;
 		const orderItemsCoverage = collectItemEvidence
 			? newOrderItemsCoverage()
 			: undefined;
@@ -3645,6 +3653,7 @@ export const hebConnector: BrowserConnectorConfig = {
 			orderItemsCoverage,
 			ordersCoverage,
 			ordersFingerprintCursor,
+			orderProjectionCursor,
 			progress,
 			sendInteraction,
 			wantsItems: collectItemEvidence,
@@ -3690,6 +3699,7 @@ export const hebConnector: BrowserConnectorConfig = {
 					type: "STATE", stream: "orders",
 					cursor: { ...ordersState,
 						...(ordersFingerprintCursor ? { fingerprints: ordersFingerprintCursor.toState() } : {}),
+						...(orderProjectionCursor ? { order_projections: orderProjectionCursor.toState() } : {}),
 						order_list_debt: [...orderListDebt.values()],
 					},
 				});
@@ -3800,6 +3810,7 @@ export const hebConnector: BrowserConnectorConfig = {
 					scan.newestOrderDate, ordersState, ordersFingerprintCursor,
 					listComplete ? startDates(requested, streams) : {}, scan.truncated,
 				),
+				...(orderProjectionCursor ? { order_projections: orderProjectionCursor.toState() } : {}),
 				...(orderListDebt.size > 0 ? { order_list_debt: [...orderListDebt.values()] } : {}),
 				...(!listComplete ? { enumerated_to_end: startDates(requested, ["orders"]) } : {}),
 			},
