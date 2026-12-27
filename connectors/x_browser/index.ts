@@ -168,6 +168,8 @@ const HEAD_IDS_KEPT = 50;
 
 /** Four consecutive saved positions withstand up to three re-ordered actions. */
 const ACTION_HEAD_OVERLAP = 4;
+/** The same, when some of the saved posts between them are no longer shown. */
+const ACTION_HEAD_IN_ORDER = 8;
 
 /** How far one scroll step moves, in window heights: between these two. */
 const SCROLL_VIEWPORT_SHARE_MIN = 2;
@@ -904,6 +906,9 @@ const VIEW_END_CODE: Readonly<Record<ViewEnd, string>> = {
 
 interface OrderedOverlap {
 	index: number;
+	/** Saved posts in a row in their saved order, with or without gaps. */
+	inOrder: number;
+	/** Those without a gap. */
 	length: number;
 }
 
@@ -1398,7 +1403,9 @@ function isIdOrdered(view: ViewName): boolean {
 	return view === "originals" || view === "replies";
 }
 
-/** A relocated old item is not a boundary. Count adjacent positions in their saved order. */
+/** A relocated old item is not a boundary. Count adjacent positions in their
+ * saved order, and more of them when posts in between were unliked or are
+ * hidden: no four neighbours may be left then. */
 function actionOverlap(
 	head: readonly string[],
 	match: OrderedOverlap,
@@ -1407,6 +1414,7 @@ function actionOverlap(
 ): boolean {
 	const index = head.indexOf(postId);
 	match.length = index < 0 ? 0 : index === match.index + 1 ? match.length + 1 : 1;
+	match.inOrder = index < 0 ? 0 : index > match.index ? match.inOrder + 1 : 1;
 	match.index = index;
 	// A short complete list that still remembers its last saved item
 	// can simply be read to the end. Older sparse cursors do not tell us
@@ -1414,7 +1422,8 @@ function actionOverlap(
 	// boundary rather than resending the entire history.
 	if (history.complete && head.length < ACTION_HEAD_OVERLAP &&
 		history.resumeAfterId !== null && head.includes(history.resumeAfterId)) return false;
-	return index >= 0 && match.length >= Math.min(ACTION_HEAD_OVERLAP, head.length);
+	return index >= 0 && (match.length >= Math.min(ACTION_HEAD_OVERLAP, head.length) ||
+		match.inOrder >= ACTION_HEAD_IN_ORDER);
 }
 
 /**
@@ -2134,8 +2143,8 @@ async function openView(
 
 function emptyOutcome(view: ViewName | null = null): ViewOutcome {
 	return {
-		actionOverlap: { index: -1, length: 0 },
-		belowOverlap: { index: -1, length: 0 },
+		actionOverlap: { index: -1, inOrder: 0, length: 0 },
+		belowOverlap: { index: -1, inOrder: 0, length: 0 },
 		actionHead: [],
 		anchorPassed: false,
 		backupAnchorId: null,

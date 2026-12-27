@@ -152,3 +152,18 @@ test("a missing like does not delete the saved post; a large unchanged list does
   assert.ok(stored.has(OLD[0]!));
   assert.ok(!second.messages.some(m=>m.type==="RECORD" && m.op==="delete"));
 });
+
+test("a list in which every other saved like is gone still ends soon, and new likes above it arrive", async()=>{
+  const stored=new Map<string,unknown>();
+  const all=Array.from({length:60},(_,i)=>String(1990000000000002000n+BigInt(i)));
+  const first=await walk([all],{},stored);
+  const thinned=all.filter((_,i)=>i%2===1);
+  const list=[...thinned.slice(0,3),...NEW,...thinned.slice(3)];
+  const pages=Array.from({length:7},(_,i)=>list.slice(i*5,i*5+5));
+  const second=await walk(pages,first.state,stored);
+  assert.deepEqual(second.read,NEW);
+  assert.equal(second.end,"reached_known");
+  assert.ok(second.pages<=3);
+  const third=await walk(pages,second.state,stored);
+  assert.deepEqual(third.read,[]);
+});
