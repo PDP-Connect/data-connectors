@@ -8,8 +8,12 @@
  * Auth rejection (invalid credentials, disabled IMAP) remains non-retryable.
  */
 
+// A throttled sync is the service asking for a slower pace, not a dead
+// end: the next sync must try again, so it is transient like a dropped
+// connection. Without this a THROTTLED stop ended retryable:false with
+// the server's raw words, and no later sync was promised.
 const TRANSIENT_IMAP_MESSAGE_PATTERN =
-	/ECONN|ETIMEDOUT|fetch failed|EPIPE|timeout/i;
+	/ECONN|ETIMEDOUT|fetch failed|EPIPE|timeout|THROTTLED|too many simultaneous connections|too many requests|rate limit/i;
 
 /**
  * Classify an IMAP transport error as transient (retryable) or terminal.

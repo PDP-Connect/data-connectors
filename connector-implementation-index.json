@@ -13216,7 +13216,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.53",
+				"version": "0.2.54",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
