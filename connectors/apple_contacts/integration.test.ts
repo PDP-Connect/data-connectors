@@ -1718,6 +1718,50 @@ for (const [name, options] of [
 	});
 }
 
+for (const [name, options] of [
+	["a change feed", {}],
+	["full lists only", { disableSyncCollection: true }],
+] as const) {
+	test(`a contact that stays unreadable does not freeze the groups, on a server with ${name}`, async () => {
+		const book = await startSyncedBook(options);
+		try {
+			book.put("alice", { categories: ["Work"] });
+			book.put("bob", { categories: ["Friends"] });
+			book.put("club", { groupMemberUids: ["alice"] });
+			book.put("team", { groupMemberUids: ["bob"] });
+			await book.sync();
+
+			// Bob cannot be read any more: nobody knows if he is still a friend.
+			book.putRaw("bob", "this is not a vcard");
+			book.put("club", { groupMemberUids: ["alice", "bob"] });
+			book.put("family", { groupMemberUids: ["alice"] });
+			book.remove("team");
+			const second = await book.sync();
+			assert.deepEqual(
+				second.sent.filter((key) => key.startsWith("contact_groups/")),
+				["contact_groups/uid:club", "contact_groups/uid:family"],
+				"a group that names its own members is up to date",
+			);
+			assert.deepEqual(second.deleted, ["contact_groups/uid:team"]);
+			assert.equal(second.coverage.contact_groups, undefined);
+			assert.ok(
+				second.told.some((text) => /groups may be out of date/.test(text)),
+			);
+
+			// Bob can be read again and is no friend: only now is Friends gone.
+			book.put("bob");
+			const third = await book.sync();
+			assert.deepEqual(third.deleted, ["contact_groups/Friends"]);
+			assert.equal(third.coverage.contact_groups, "3 of 3");
+			assert.ok(
+				!third.told.some((text) => /groups may be out of date/.test(text)),
+			);
+		} finally {
+			await book.close();
+		}
+	});
+}
+
 test("a group that cannot be saved does not hold back the position of the others", async () => {
 	const book = await startSyncedBook();
 	try {

@@ -314,35 +314,36 @@ export function deriveGroups(
 ): RecordData[] {
 	const { contacts, groups } = partitionVCards(cards);
 
-	const membersByGroup = new Map<
-		string,
-		{ memberUids: string[]; providerUid?: string }
-	>();
+	const inferred = new Map<string, string[]>();
 	for (const { card, uid } of contacts) {
 		for (const category of categoriesOf(card)) {
-			const group = membersByGroup.get(category) ?? { memberUids: [] };
-			group.memberUids.push(card.uid ?? uid);
-			membersByGroup.set(category, group);
+			const members = inferred.get(category) ?? [];
+			members.push(card.uid ?? uid);
+			inferred.set(category, members);
 		}
 	}
 
-	// Apple group vCards are authoritative; they overwrite a CATEGORIES-derived
-	// entry of the same name rather than merging into it, so a group's
-	// membership is never half server-stated and half inferred.
+	// Server groups are identified by their own UID, not their display name.
+	// Every authoritative group suppresses only the same-name inferred group,
+	// never another authoritative group of the same name.
+	const authoritative = new Map<string, RecordData>();
 	for (const { card, uid } of groups) {
 		const name = card.fn?.trim();
-		if (!name) {
-			continue;
-		}
-		membersByGroup.set(name, {
-			memberUids: groupMemberUids(card),
-			providerUid: card.uid ?? uid,
-		});
+		if (!name) continue;
+		const providerUid = card.uid ?? uid;
+		inferred.delete(name);
+		authoritative.set(
+			providerUid,
+			groupRecord(bookUrl, name, groupMemberUids(card), providerUid),
+		);
 	}
 
-	return [...membersByGroup.entries()].map(([name, group]) =>
-		groupRecord(bookUrl, name, group.memberUids, group.providerUid),
-	);
+	return [
+		...Array.from(inferred, ([name, members]) =>
+			groupRecord(bookUrl, name, members),
+		),
+		...authoritative.values(),
+	];
 }
 
 interface AddressBookCollectionCtx {
@@ -359,7 +360,9 @@ interface AddressBookCollectionCtx {
 		cursor: unknown;
 	}) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
-	isRecordSelected?: ((stream: string, data: RecordData) => boolean) | undefined;
+	isRecordSelected?:
+		| ((stream: string, data: RecordData) => boolean)
+		| undefined;
 	fetchImpl: DiscoveryFetch;
 	newState: Record<string, unknown>;
 	progress: (
@@ -439,10 +442,10 @@ async function emitAddressBookRecordIfRequested(args: {
 type SavedGroups = Record<string, string | null>;
 
 /** Send a delete for each saved group that is gone, and return the others.
- *  `savedGroups` are the ones that a complete snapshot no longer has. */
+ *  `savedGroups` are the ones that this run did not send. */
 async function deleteGoneGroups(
 	savedGroups: SavedGroups,
-	snapshotHasContacts: boolean,
+	allContactsRead: boolean,
 	findGone: (hrefs: readonly string[]) => Promise<Set<string>>,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 ): Promise<SavedGroups> {
@@ -452,8 +455,9 @@ async function deleteGoneGroups(
 	const kept: SavedGroups = {};
 	for (const [id, href] of Object.entries(savedGroups)) {
 		// A CATEGORIES group is gone when no contact carries the word. An
-		// answer without any contact is no proof of that.
-		if (href === null ? snapshotHasContacts : gone.has(href)) {
+		// answer without any contact, or with one that could not be read, is
+		// no proof of that.
+		if (href === null ? allContactsRead : gone.has(href)) {
 			await emitRecord("contact_groups", { id, deleted: true });
 		} else {
 			kept[id] = href;
@@ -496,7 +500,7 @@ async function emitContactGroupsIfRequested(args: {
 		emitted: 0,
 		boundaryEstablished,
 	};
-	if (!(requested.has("contact_groups") && boundaryEstablished)) {
+	if (!requested.has("contact_groups")) {
 		return { emitted: 0, anchor };
 	}
 
@@ -509,9 +513,14 @@ async function emitContactGroupsIfRequested(args: {
 	const current: SavedGroups = {};
 	let groupsEmitted = 0;
 	for (const group of deriveGroups(bookUrl, seenCards)) {
-		await emitRecord("contact_groups", group);
 		const id = String(group.id);
-		current[id] = hrefOfGroup.get(id) ?? null;
+		const href = hrefOfGroup.get(id) ?? null;
+		// A group's own vCard names all its members. A CATEGORIES group is only
+		// known from its contacts: while one of them cannot be read, it may be
+		// a member, so the saved group stays as it is.
+		if (href === null && !boundaryEstablished) continue;
+		await emitRecord("contact_groups", group);
+		current[id] = href;
 		groupsEmitted += 1;
 	}
 	const bookKey = addressBookId(bookUrl);
@@ -525,7 +534,7 @@ async function emitContactGroupsIfRequested(args: {
 	);
 	const kept = await deleteGoneGroups(
 		unlisted,
-		contacts.length > 0,
+		boundaryEstablished && contacts.length > 0,
 		findGone,
 		emitRecord,
 	);
@@ -1007,6 +1016,12 @@ export async function collectAddressBook(
 			requested,
 			seenCards: groupCards,
 		});
+	if (requested.has("contact_groups") && !groupsBoundaryEstablished) {
+		await progress(
+			"Some contact groups may be out of date, because a contact in your address book could not be read.",
+			{ stream: "contact_groups" },
+		);
+	}
 
 	// The `contact_groups` completeness anchor. The verdict is RETURNED rather
 	// than emitted here: this scope's `emit` is deliberately narrowed to STATE
