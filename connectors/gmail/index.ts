@@ -85,7 +85,11 @@ import {
 	ReferenceBlobUploadFailure,
 	runtimeBlobUploadAvailable as sharedRuntimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
-import { isImapTransientError } from "./imap-error-classification.ts";
+import {
+	GMAIL_SEARCH_REFUSED,
+	isImapTransientError,
+	isRetryableStop,
+} from "./imap-error-classification.ts";
 import {
 	type BodyPart,
 	type BodyPartSelection,
@@ -202,6 +206,12 @@ export const normalizeGmailTerminalError: NormalizeTerminalError = plainStops(
 			match: /THROTTLED|too many simultaneous connections|rate limit/i,
 			sentence:
 				"Gmail asked DataConnect to slow down, and the next sync will try again.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: GMAIL_SEARCH_REFUSED,
+			sentence:
+				"Gmail refused a mail search, and the next sync will try again.",
 		},
 		{
 			hint: "retry_by_runtime",
@@ -2539,7 +2549,12 @@ export async function collectMetadata(
 			{ since: sinceDate },
 			{ uid: true },
 		);
-		if (!uidsAfterSince || uidsAfterSince.length === 0) {
+		// A refused SEARCH is not an empty result. Returning [] here would
+		// credit this UID page (and any retry debt) without reading its mail.
+		if (!Array.isArray(uidsAfterSince)) {
+			throw new Error("gmail_metadata_search_failed");
+		}
+		if (uidsAfterSince.length === 0) {
 			// No messages after the declared date.
 			return [];
 		}
@@ -5594,7 +5609,12 @@ export async function runAllMailPasses(
 		const searched = await client.search(catchupSearchQuery(band), {
 			uid: true,
 		});
-		ledger.planCatchup(key, searched || []);
+		// An empty successful SEARCH settles the band; a refused command
+		// proves nothing about it. Leave the persisted plan for the next run.
+		if (!Array.isArray(searched)) {
+			throw new Error("gmail_catchup_search_failed");
+		}
+		ledger.planCatchup(key, searched);
 	}
 	const debtUids = ledger.debtUids;
 	const debtMetas = await collectLaneMetadata(
@@ -6263,7 +6283,7 @@ function handleMainRejection(e: unknown): void {
 	// directly, so it has to do that extraction itself rather than inheriting the
 	// runtime's.
 	const msg = describeUnexpectedFailure(e);
-	const retryable = isImapTransientError(e);
+	const retryable = isRetryableStop(e);
 	const trace = e instanceof Error ? (e.stack ?? msg) : msg;
 	process.stderr.write(`[gmail] main rejected: ${trace}\n`);
 	emit({
