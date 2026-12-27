@@ -749,14 +749,28 @@ async function failGithubPagination(
 	});
 }
 
+// The connector's own page limit, reached in a pull-request search. Unlike
+// a repeated link this is not a fault: the read can go on from its place on
+// a later sync, so no plain skip is sent for it. A plain skip would make
+// the server keep the older position and lose the saved place.
+const githubPageCaps = new WeakSet<Error>();
+
+function githubPageCap(): Error {
+	const error = new Error("github_pagination_cap_exceeded");
+	githubPageCaps.add(error);
+	return error;
+}
+
 async function guardGithubPagination(
 	ctx: StreamCtx,
 	stream: string,
 	path: string,
 	pageIndex: number,
 	visitedPaths: Set<string>,
+	deferredCap = false,
 ): Promise<void> {
 	if (pageIndex >= maxGithubListPages) {
+		if (deferredCap) throw githubPageCap();
 		await failGithubPagination(ctx, stream, "page_cap", pageIndex);
 	}
 	if (visitedPaths.has(path)) {
@@ -2006,6 +2020,7 @@ async function savePrSearchPlace(
 	unfinished: object,
 	resume: PrSearchResume,
 	read: number,
+	message: string,
 ): Promise<void> {
 	const { search_resume: _older, ...position } = unfinished as Record<
 		string,
@@ -2021,8 +2036,7 @@ async function savePrSearchPlace(
 		moreToCome({
 			stream: "pull_requests",
 			reason: "github_history_deferred",
-			message:
-				"GitHub asked for a pause, so a later sync reads the rest of your pull requests.",
+			message,
 			boundary: "pull_requests",
 			positionSaved: true,
 			read,
@@ -2251,6 +2265,7 @@ async function drainPrSearchWindow(
 			path,
 			pageIndex,
 			visitedPaths,
+			true,
 		);
 		const pageExtra = {
 			stream: "pull_requests",
@@ -2426,9 +2441,15 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		} catch (error) {
 			const left = [...windows, ...owed].filter((window) => window !== undefined);
 			const readNow = read.size - readBefore;
+			// This run's own page limit ends the read at the same saved
+			// place as a rate limit. Without that, a history longer than
+			// the limit fails at the same page on every sync and never
+			// finishes.
+			const atOwnLimit =
+				error instanceof Error && githubPageCaps.has(error);
 			// Without anything new, or for a list of changes, the run fails as before.
 			if (
-				!isRateLimitExhausted(error) ||
+				(!isRateLimitExhausted(error) && !atOwnLimit) ||
 				left.length === 0 ||
 				!(moved || readNow > 0)
 			) {
@@ -2450,6 +2471,9 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 					windows: left,
 				},
 				evaluatedTotal + readNow,
+				atOwnLimit
+					? "Some GitHub history remains to be read on a later sync."
+					: "GitHub asked for a pause, so a later sync reads the rest of your pull requests.",
 			);
 			return;
 		}
