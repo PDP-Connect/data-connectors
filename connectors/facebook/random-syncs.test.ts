@@ -9,7 +9,7 @@
  * shows nothing but a pinned old post, and in some two accounts take turns.
  *
  * Left out, because the design does not promise it:
- * - with a page limit at every sync, the desktop app, and any host whose place
+ * - with a page limit at every sync, any host whose place
  *   is refused each time, never reach the posts below the limit;
  * - an edited post below the limit gets its new text only when a sync reads
  *   that far again;
@@ -238,14 +238,12 @@ async function series(host: Host, troubled: readonly Step[], set: Setting) {
 	};
 
 	for (const step of troubled) await take(step);
-	// The desktop app says "more to come" at each sync up to the limit.
-	if (host.name !== "desktop")
-		for (const account of [0, 1] as const) {
-			let syncs = 0;
-			const again = { ...CLEAN, account, maxPages: 14, newPosts: 0 };
-			while (await take({ ...again, repair: false }))
-				assert.ok(++syncs < 10, `"more to come" does not end`);
-		}
+	for (const account of [0, 1] as const) {
+		let syncs = 0;
+		const again = { ...CLEAN, account, maxPages: 14, newPosts: 0 };
+		while (await take({ ...again, repair: false }))
+			assert.ok(++syncs < 10, `"more to come" does not end`);
+	}
 	for (const account of [0, 0, 1, 1] as const)
 		await take({ ...CLEAN, account });
 

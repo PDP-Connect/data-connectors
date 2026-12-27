@@ -190,17 +190,13 @@ export async function runOnce(
 			? ("full_refresh" as const)
 			: ("incremental" as const)
 		: undefined;
-	const replacesLists =
-		fullRefresh && host.tellsMode && host.storedGapReasons.size === 0;
-	const dropsPlaceBesideNotice =
-		host.tellsMode && host.storedGapReasons.size === 0;
 	const withItemNotRead: object = itemNotRead
 		? {
 				itemNotRead: (item: never) =>
 					send(
 						itemNotRead(item, host.storedGapReasons, {
 							collectionMode,
-							replacesLists,
+							replacesLists: false,
 						}),
 					),
 			}
@@ -244,8 +240,8 @@ export async function runOnce(
 		requestDetailGapPage: async () => [],
 		requested,
 		state,
-		replacesLists,
-		dropsPlaceBesideNotice,
+		replacesLists: false,
+		dropsPlaceBesideNotice: false,
 		...(collectionMode ? { collectionMode } : {}),
 		...withItemNotRead,
 	};

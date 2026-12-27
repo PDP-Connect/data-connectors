@@ -11,7 +11,6 @@ import {
 	type EmittedMessage,
 } from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
-	desktop,
 	HOSTS,
 	type Host,
 	phone,
@@ -145,9 +144,6 @@ test("each host's own exception to that rule lets the sync go on", async () => {
 	assert.deepEqual(await result(phone, continued), ["stuck"]);
 	assert.deepEqual(await result(phone, deferred), []);
 	assert.deepEqual(await result(server, deferred), ["stuck"]);
-	// The desktop app has no exception.
-	assert.deepEqual(await result(desktop, continued), ["stuck"]);
-	assert.deepEqual(await result(desktop, deferred), ["stuck"]);
 });
 
 test("a part of the list, and no notice: the host is told it is complete", async () => {
@@ -176,7 +172,7 @@ test("a row that arrives behind the saved position is lost", async () => {
 	});
 });
 
-test("a full refresh that reads a part and gives no notice deletes rows on the desktop app only", async () => {
+test("a full refresh without a whole-list claim keeps earlier rows on both hosts", async () => {
 	await eachHost(async (host) => {
 		const rows = notes(30);
 		let first = true;
@@ -192,13 +188,13 @@ test("a full refresh that reads a part and gives no notice deletes rows on the d
 		);
 		assert.deepEqual(
 			checks(report),
-			host === desktop ? ["false_complete", "lost", "wrongly_deleted"] : [],
+			[],
 			host.name,
 		);
 	});
 });
 
-test("a false whole-list claim deletes rows on the phone too", async () => {
+test("a false whole-list claim deletes rows on the phone", async () => {
 	const rows = notes(30);
 	let first = true;
 	const report = await run(
@@ -234,7 +230,7 @@ test("a deletion sent for a row that still exists is caught", async () => {
 	assert.ok(checks(report).includes("wrongly_deleted"));
 });
 
-test("a deletion the connector reports reaches the server and the desktop app, not the phone", async () => {
+test("a deletion the connector reports reaches the server, not the phone", async () => {
 	await eachHost(async (host) => {
 		const source = { rows: notes(5) };
 		const report = await run(
@@ -279,7 +275,7 @@ test("a row stored under a second key is caught", async () => {
 	assert.deepEqual(checks(report), ["invented"]);
 });
 
-test("a sync that always fails late keeps nothing on the desktop app", async () => {
+test("a sync that always fails late keeps its rows on both hosts", async () => {
 	const rows = notes(30);
 	const collect = async (ctx: CollectContext): Promise<void> => {
 		await emitAll(ctx, rows.slice(0, 20));
@@ -290,7 +286,7 @@ test("a sync that always fails late keeps nothing on the desktop app", async () 
 		assert.deepEqual(checks(report), ["stuck"]);
 		assert.equal(
 			report.syncs.at(-1)?.stored[STREAM],
-			host === desktop ? 0 : 20,
+			20,
 			host.name,
 		);
 	});
@@ -344,7 +340,6 @@ test("only the server calls a sync with no saved position a full refresh", async
 	});
 	assert.deepEqual(modes, {
 		server: ["full_refresh", "incremental"],
-		desktop: ["incremental", "incremental"],
 		phone: [undefined, undefined],
 	});
 });
@@ -398,7 +393,7 @@ test("a failed list keeps the other lists' positions on the server, also when an
 	assert.deepEqual(ended({ status: "succeeded", threw: false }), []);
 });
 
-test("the server remembers a gap and hands it back; the other hosts forget it", async () => {
+test("the server remembers a gap and hands it back; the phone forgets it", async () => {
 	const rows = notes(5);
 	const collect = async (ctx: CollectContext): Promise<void> => {
 		if (ctx.state[STREAM] === undefined) {
@@ -426,14 +421,10 @@ test("the server remembers a gap and hands it back; the other hosts forget it", 
 		await ctx.emit({ type: "STATE", stream: STREAM, cursor: {} });
 	};
 	assert.deepEqual(checks(await run(server, { rows }, collect)), []);
-	assert.deepEqual(checks(await run(desktop, { rows }, collect)), [
-		"false_complete",
-		"lost",
-	]);
 	assert.deepEqual(checks(await run(phone, { rows }, collect)), ["stuck"]);
 });
 
-test("a gap that says a row can never be read ends the whole sync on the desktop app", async () => {
+test("a permanent gap does not end the whole sync on the server", async () => {
 	const rows = notes(5);
 	const collect = async (ctx: CollectContext): Promise<void> => {
 		await emitAll(ctx, rows);
@@ -449,9 +440,6 @@ test("a gap that says a row can never be read ends the whole sync on the desktop
 		await ctx.emit({ type: "STATE", stream: STREAM, cursor: {} });
 	};
 	assert.deepEqual(checks(await run(server, { rows }, collect)), []);
-	const onDesktop = await run(desktop, { rows }, collect);
-	assert.deepEqual(checks(onDesktop), ["stuck"]);
-	assert.equal(onDesktop.syncs.at(-1)?.stored[STREAM], 0);
 });
 
 test("a fault must be marked, and a repaired one must lose its mark", async () => {

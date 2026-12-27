@@ -67,7 +67,7 @@ export interface Kept {
 }
 
 export interface Host {
-	name: "server" | "desktop" | "phone";
+	name: "server" | "phone";
 	/** Whether the connector's deletions reach the host at all. */
 	carriesDeletions: boolean;
 	/** Whether the connector is told `collectionMode`. */
@@ -89,11 +89,10 @@ export interface Host {
 	decide: (run: SyncRun) => Kept;
 }
 
-const NOTHING: Kept = {
+const NOTHING: Omit<Kept, "rows"> = {
 	complete: [],
 	positions: [],
 	replaced: [],
-	rows: false,
 };
 
 const ofType = <T extends EmittedMessage["type"]>(
@@ -115,15 +114,6 @@ type Loose = Record<string, unknown>;
 
 /** A permanent gap is stored and never served again: nothing more will come. */
 const isOpen = (gap: object): boolean => (gap as Loose).retryable !== false;
-
-/** The desktop app's envelope check: any other gap ends the sync as failed. */
-const desktopTakesGap = (gap: Loose): boolean =>
-	gap.status === "pending" &&
-	gap.retryable === true &&
-	gap.record_key !== undefined &&
-	typeof gap.detail_locator === "object" &&
-	gap.detail_locator !== null &&
-	!Array.isArray(gap.detail_locator);
 
 /**
  * DataConnect's server. Rows are stored while the sync runs, so they stay even
@@ -220,30 +210,6 @@ function decideServer(run: SyncRun): Kept {
 }
 
 /**
- * The desktop app. Nothing of a failed sync is stored. Any notice costs its
- * stream the position, and a full refresh replaces every stream without one
- * (`checkpoints_for_commit`, `snapshot_reset_streams`, `stage_succeeded_run`).
- */
-function decideDesktop(run: SyncRun): Kept {
-	if (run.done.status !== "succeeded") return NOTHING;
-	if (ofType(run, "DETAIL_GAP").some((gap) => !desktopTakesGap({ ...gap })))
-		return NOTHING;
-	const skips = ofType(run, "SKIP_RESULT");
-	const skipped = new Set(skips.map((s) => s.stream));
-	const unskipped = (streams: Iterable<string>): string[] =>
-		skips.some((s) => !s.stream)
-			? []
-			: [...streams].filter((s) => !skipped.has(s));
-	const complete = unskipped(run.requested.keys());
-	return {
-		complete,
-		positions: unskipped(staged(run)),
-		replaced: run.fullRefresh ? complete : [],
-		rows: true,
-	};
-}
-
-/**
  * The phone host. Its position rule and its whole-stream proof are this
  * repository's own classes, so they are used here, not copied. The order of
  * calls is `runOnPageShim`'s (scripts/pageshim/runtime.ts).
@@ -290,17 +256,6 @@ export const server: Host = {
 	decide: decideServer,
 };
 
-export const desktop: Host = {
-	name: "desktop",
-	carriesDeletions: true,
-	tellsMode: true,
-	fullRefreshGetsState: false,
-	firstSyncIsFullRefresh: false,
-	storedGapReasons: new Set(),
-	conditionalRecords: false,
-	decide: decideDesktop,
-};
-
 export const phone: Host = {
 	name: "phone",
 	carriesDeletions: false,
@@ -312,4 +267,4 @@ export const phone: Host = {
 	decide: decidePhone,
 };
 
-export const HOSTS: readonly Host[] = [server, desktop, phone];
+export const HOSTS: readonly Host[] = [server, phone];

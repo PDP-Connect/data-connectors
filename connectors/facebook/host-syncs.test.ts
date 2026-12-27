@@ -7,16 +7,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { consentTimeFieldResolver } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
-	desktop,
 	HOSTS,
 	type Host,
-	phone,
 	server,
 } from "../_conformance/host-model/hosts.ts";
 import { assertPlaceMoves } from "../_conformance/host-model/moves-on.ts";
 import {
 	assertSyncs,
-	type KnownFault,
 	runSyncs,
 	type SyncPlan,
 	type SyncReport,
@@ -35,8 +32,6 @@ import { validateRecord } from "./schemas.ts";
 
 const LISTS: readonly PlacedStream[] = ["posts", "reactions", "comments"];
 const DAY = 24 * 3600 * 1000;
-/** The hosts that keep a place beside "more to come". The desktop app does not. */
-const PLACE_HOSTS: readonly Host[] = [server, phone];
 
 /** Syncs of one list, a day apart, with `pages` pages a sync after the first one. */
 function plan(
@@ -60,13 +55,6 @@ function plan(
 
 const storedAt = (report: SyncReport, sync: number, stream = "posts") =>
 	report.syncs[sync - 1]?.stored[stream];
-
-/** The desktop app forgets the place, so it reads the same first part each time. */
-const DESKTOP_LIMIT = (stream: PlacedStream): KnownFault => ({
-	check: "stuck",
-	stream,
-	why: "the desktop app drops a position that comes with a notice, so it reads only up to the page limit",
-});
 
 for (const host of HOSTS) {
 	test(`900 posts arrive in one sync, ${host.name}`, async () => {
@@ -116,12 +104,10 @@ for (const host of HOSTS) {
 				},
 				maxSyncs: 5,
 			});
-			assertSyncs(report, host === desktop ? [DESKTOP_LIMIT(stream)] : []);
+			assertSyncs(report);
 			assert.equal(storedAt(report, 1, stream), 26 * perPage);
-			if (host !== desktop) {
-				assert.equal(report.syncs.length, 3);
-				assert.deepEqual(report.syncs[2]?.positions[stream], {});
-			}
+			assert.equal(report.syncs.length, 3);
+			assert.deepEqual(report.syncs[2]?.positions[stream], {});
 		});
 
 	test(`a list of nothing but unreadable items fails and keeps its place, ${host.name}`, async () => {
@@ -156,7 +142,7 @@ for (const [where, index] of Object.entries(DAMAGED_AT))
 	for (const damage of DAMAGES)
 		for (const host of HOSTS)
 			test(`one ${damage} post on or near the ${where} does not stop the others and arrives once repaired, ${host.name}`, async () => {
-				for (const pages of host === desktop ? [undefined] : [undefined, 12]) {
+				for (const pages of [undefined, 12]) {
 					const facebook = new FakeFacebook();
 					facebook.fill("posts", 60);
 					const broken = facebook.at("posts", index);
@@ -200,22 +186,23 @@ test("a list read from the top to its end names its unreadable items in one noti
 	}
 });
 
-test("a desktop full refresh keeps 15 posts when it cannot read one, or stops at its limit", async () => {
-	for (const what of ["undated", "nameless", "limit"] as const) {
-		const facebook = new FakeFacebook();
-		facebook.fill("posts", 15);
-		const memory = new HostMemory(desktop);
-		await memory.sync(facebook, { name: "posts" });
-		assert.equal(memory.rows.get("posts")?.size, 15);
-		if (what !== "limit") facebook.at("posts", 7).damage = what;
-		await memory.sync(
-			facebook,
-			{ name: "posts" },
-			{ fullRefresh: true, ...(what === "limit" ? { maxPages: 2 } : {}) },
-		);
-		assert.equal(memory.rows.get("posts")?.size, 15);
-	}
-});
+for (const host of HOSTS)
+	test(`a full refresh keeps 15 posts when it cannot read one, or stops at its limit, ${host.name}`, async () => {
+		for (const what of ["undated", "nameless", "limit"] as const) {
+			const facebook = new FakeFacebook();
+			facebook.fill("posts", 15);
+			const memory = new HostMemory(host);
+			await memory.sync(facebook, { name: "posts" });
+			assert.equal(memory.rows.get("posts")?.size, 15);
+			if (what !== "limit") facebook.at("posts", 7).damage = what;
+			await memory.sync(
+				facebook,
+				{ name: "posts" },
+				{ fullRefresh: true, ...(what === "limit" ? { maxPages: 2 } : {}) },
+			);
+			assert.equal(memory.rows.get("posts")?.size, 15);
+		}
+	});
 
 for (const host of HOSTS)
 	test(`a page that always fails does not hide posts above the place for good, ${host.name}`, async () => {
@@ -249,7 +236,7 @@ for (const host of HOSTS)
 
 // ─── The place ──────────────────────────────────────────────────────────
 
-for (const host of PLACE_HOSTS) {
+for (const host of HOSTS) {
 	test(`the place keeps the count, and the notice beside it does not tell it, ${host.name}`, async () => {
 		const facebook = new FakeFacebook();
 		facebook.fill("posts", 90);
@@ -601,8 +588,7 @@ for (const host of PLACE_HOSTS) {
 }
 
 for (const host of HOSTS) {
-	// The desktop app keeps no place, so it is tested without reaching the limit.
-	const pages = host === desktop ? {} : { maxPages: 12 };
+	const pages = { maxPages: 12 };
 
 	for (const second of ["dated", "undated"] as const)
 		test(`a first page of nothing but an old pinned post, then a page of ${second} posts: all arrive and "more to come" ends, ${host.name}`, async () => {
@@ -664,7 +650,7 @@ const HEADS: Readonly<Record<string, (facebook: FakeFacebook) => number>> = {
 	},
 };
 
-for (const host of PLACE_HOSTS)
+for (const host of HOSTS)
 	for (const [name, shape] of Object.entries(HEADS))
 		test(`${name}: every post arrives and "more to come" ends, ${host.name}`, async () => {
 			const facebook = new FakeFacebook();
@@ -699,7 +685,7 @@ test("the account id stands in the saved place and nowhere else", async (t) => {
 				told.push(message);
 		for (const notice of run.notices) reasons.add(notice.reason);
 	};
-	for (const host of PLACE_HOSTS) {
+	for (const host of HOSTS) {
 		const memory = new HostMemory(host);
 		await sync(memory, "posts");
 		const { account, next_cursor } = memory.positions.posts as Record<
@@ -812,15 +798,13 @@ for (const stream of UNDATED) {
 				changes: { 2: () => facebook.add(stream, 1) },
 				maxSyncs: 5,
 			});
-			assertSyncs(report, host === desktop ? [DESKTOP_LIMIT(stream)] : []);
+			assertSyncs(report);
 			assert.equal(storedAt(report, 1, stream), 26 * perPage);
-			if (host !== desktop) {
-				assert.equal(report.syncs.length, 3);
-				assert.deepEqual(report.syncs[2]?.positions[stream], {});
-			}
+			assert.equal(report.syncs.length, 3);
+			assert.deepEqual(report.syncs[2]?.positions[stream], {});
 		});
 
-	for (const host of PLACE_HOSTS) {
+	for (const host of HOSTS) {
 		test(`${stream}: each sync goes on at the cursor, only a reading in one sync claims the whole list, and the next reading finds what was added, ${host.name}`, async () => {
 			const facebook = new FakeFacebook();
 			facebook.fill(stream, 30 * perPage);
@@ -917,7 +901,7 @@ for (const stream of UNDATED) {
 const timeOf = (facebook: FakeFacebook, index: number): string =>
 	new Date(facebook.at("posts", index).time * 1000).toISOString();
 
-for (const host of PLACE_HOSTS) {
+for (const host of HOSTS) {
 	for (const stream of ["posts", "comments"] as const)
 		test(`${stream}: an unreadable item and items outside the dates do not stop the place, ${host.name}`, async () => {
 			const facebook = new FakeFacebook();

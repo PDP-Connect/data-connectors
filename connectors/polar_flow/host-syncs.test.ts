@@ -11,7 +11,6 @@ import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-p
 import { HOSTS } from "../_conformance/host-model/hosts.ts";
 import {
 	assertSyncs,
-	type KnownFault,
 	runSyncs,
 	type SyncPlan,
 } from "../_conformance/host-model/run-syncs.ts";
@@ -82,19 +81,6 @@ function plan(data: SiteData): Omit<SyncPlan, "host"> {
 	};
 }
 
-// The desktop app drops a position that comes with "more to come", so it reads
-// the same months at each sync. The server and the phone keep it.
-const knownOn = (host: (typeof HOSTS)[number]): KnownFault[] =>
-	host.name === "desktop"
-		? [
-				{
-					check: "stuck",
-					stream: STREAM,
-					why: "a sync reads 40 months, says there is more, and the desktop app then drops its position, so the next sync reads the same 40 months; #847",
-				},
-			]
-		: [];
-
 for (const host of HOSTS) {
 	test(`training sessions of the last two years, ${host.name}`, async () => {
 		const data = fixtureData();
@@ -109,8 +95,7 @@ for (const host of HOSTS) {
 				2: () => data.training.push(session(data, 3, "2026-11-04")),
 			},
 		});
-		assertSyncs(report, knownOn(host));
-		// "stuck" would also hide a missing row, so count them.
+		assertSyncs(report);
 		assert.equal(report.syncs.at(-1)?.stored[STREAM], 3);
 	});
 
@@ -124,7 +109,7 @@ for (const host of HOSTS) {
 			host,
 			streams: [{ name: STREAM, time_range: { since: "2016-11-05" } }],
 		});
-		assertSyncs(report, knownOn(host));
+		assertSyncs(report);
 		assert.ok((report.syncs[0]?.stored[STREAM] ?? 0) > 0);
 	});
 }

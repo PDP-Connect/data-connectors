@@ -27,7 +27,7 @@ test("a change inside the recorded lines is reported, one outside them is not", 
 	try {
 		const originals = [
 			{
-				host: "desktop",
+				host: "server",
 				file: "a.rs",
 				first: "fn rule(",
 				last: "}",
@@ -44,10 +44,10 @@ test("a change inside the recorded lines is reported, one outside them is not", 
 			[],
 		);
 		assert.deepEqual(check("fn rule() {\n  drop\n}\n"), [
-			"desktop: a.rs (fn rule() changed",
+			"server: a.rs (fn rule() changed",
 		]);
 		assert.deepEqual(check("fn renamed() {\n  keep\n}\n"), [
-			"desktop: a.rs (fn rule() is no longer there",
+			"server: a.rs (fn rule() is no longer there",
 		]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

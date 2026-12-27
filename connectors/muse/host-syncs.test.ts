@@ -122,20 +122,8 @@ for (const host of HOSTS) {
 		// the first starts with the last activity of the one before: 500 pages of
 		// two bring 501 activities.
 		const report = await runSyncs(plan(host, log(600), 2));
-		const desktop = host.name === "desktop";
-		assert.equal(report.syncs.at(-1)?.stored[STREAM], desktop ? 501 : 600);
-		assertSyncs(
-			report,
-			desktop
-				? [
-						{
-							check: "stuck",
-							stream: STREAM,
-							why: "the desktop app drops the position of a list with any notice, also one that says the next sync goes on",
-						},
-					]
-				: [],
-		);
+		assert.equal(report.syncs.at(-1)?.stored[STREAM], 600);
+		assertSyncs(report);
 	});
 	test(`a page budget ending between goal variants preserves all variants, ${host.name}`, async () => {
 		const goalFixture = read("./__fixtures__/goals-tracking.json") as {
@@ -164,13 +152,7 @@ for (const host of HOSTS) {
 				},
 			}, { goals: 1 }),
 		});
-		// The desktop host model currently drops deferred positions, as in the
-		// activity test above. Do not simulate host support it does not have.
-		const desktop = host.name === "desktop";
-		assert.equal(report.syncs.at(-1)?.stored.goals, desktop ? 1 : 3);
-		assertSyncs(report, desktop ? [{
-			check: "stuck", stream: "goals",
-			why: "desktop drops a continuation-bearing position in the current host model",
-		}] : []);
+		assert.equal(report.syncs.at(-1)?.stored.goals, 3);
+		assertSyncs(report);
 	});
 }
