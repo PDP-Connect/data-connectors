@@ -411,8 +411,14 @@ export interface DmReadState {
 	unreadCountDisplay: number | null;
 }
 
+/** Slack will not describe this one conversation, for example a group that the
+ * person has left. It says nothing about the others. */
+const CONVERSATION_UNAVAILABLE_RE =
+	/^slack_api_error_(channel_not_found|not_in_channel)$/;
+
 /**
- * One `conversations.info` call per DM/MPIM channel ID. Callers scope
+ * One `conversations.info` call per DM/MPIM channel ID. A conversation that
+ * Slack will not describe is left out of the answer. Callers scope
  * `channelIds` to `is_im`/`is_mpim` channels only (see
  * `collectDmReadStates` in index.ts) — this function does not filter by
  * channel type itself, keeping it a pure per-ID fetch.
@@ -424,14 +430,25 @@ export async function fetchDmReadStates(
 ): Promise<DmReadState[]> {
 	const out: DmReadState[] = [];
 	for (const channelId of channelIds) {
-		const resp = await slackApiGet<SlackConversationInfoResponse>(
-			"conversations.info",
-			token,
-			cookie,
-			{
-				channel: channelId,
-			},
-		);
+		let resp: SlackConversationInfoResponse;
+		try {
+			resp = await slackApiGet<SlackConversationInfoResponse>(
+				"conversations.info",
+				token,
+				cookie,
+				{
+					channel: channelId,
+				},
+			);
+		} catch (error) {
+			if (
+				error instanceof Error &&
+				CONVERSATION_UNAVAILABLE_RE.test(error.message)
+			) {
+				continue;
+			}
+			throw error;
+		}
 		const ch = resp.channel;
 		out.push({
 			channelId,

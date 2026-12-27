@@ -6012,6 +6012,27 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
+			path: "connectors/slack/later-details.test.ts",
+			line: 222,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the position that the sync before it saved.",
+		},
+		{
+			path: "connectors/slack/later-details.test.ts",
+			line: 153,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the position that the sync before it saved.",
+		},
+		{
+			path: "connectors/slack/slack-api.ts",
+			line: 435,
+			column: 11,
+			category: "dependent_pagination",
+			note: "slackApiGet(): next request depends on the prior page's cursor/offset/response",
+		},
+		{
 			path: "connectors/slack/fail-open.test.ts",
 			line: 238,
 			column: 31,
@@ -6104,14 +6125,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/slack/index.ts",
-			line: 3884,
+			line: 3891,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/slack/index.ts",
-			line: 4360,
+			line: 4491,
 			column: 28,
 			category: "dependent_file_cursor",
 			note: "reclaimUploads(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
@@ -6129,13 +6150,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 16,
 			category: "dependent_pagination",
 			note: "slackApiPost(): next request depends on the prior page's cursor/offset/response",
-		},
-		{
-			path: "connectors/slack/slack-api.ts",
-			line: 427,
-			column: 16,
-			category: "dependent_pagination",
-			note: "slackApiGet(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/spotify/completeness.test.ts",

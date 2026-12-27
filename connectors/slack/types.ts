@@ -57,6 +57,13 @@ export interface MessagesState extends ReadSince {
 	/** Newest archive chunk already read, keyed by archive path. */
 	read_chunk_ids?: Record<string, number>;
 	/**
+	 * The detail streams (reactions, message_attachments) that were read for the
+	 * messages up to this position, each with its channels, or null for all of
+	 * them. A stream that is missing here was not read, or an older version saved
+	 * the position without saying so.
+	 */
+	read_with?: Record<string, string[] | null>;
+	/**
 	 * Last time (ISO timestamp) a scoped archive at this path had `slackdump
 	 * resume` actually invoked against it, keyed by archive path. Lets
 	 * reconcileMessageSourceCache throttle a scoped archive's own resume calls
