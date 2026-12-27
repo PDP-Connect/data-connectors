@@ -62,10 +62,14 @@
 
 import { createHash } from "node:crypto";
 import { isMainModule } from "@pdpp/connector-protocol";
+import { RetryExhaustedError } from "@pdpp/connector-protocol/http-retry";
 import { SaxesParser } from "saxes";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
-import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
+import {
+	ConnectorRateLimitedError,
+	createConnectorHttpGovernor,
+} from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	buildDetailCoverageMessage,
 	buildDetailGap,
@@ -1521,6 +1525,32 @@ export function decodeGroupMessageCursors(
 	return out;
 }
 
+// At most eight failed, distinct 100-message windows per listed group. A
+// successful reread removes its anchor. This bounds work and state even when
+// each successive burst has a different first new message.
+const MAX_RECENT_LIKE_REREADS = 8;
+type RecentLikeRereads = Record<string, string[]>;
+
+function decodeRecentLikeRereads(priorState: unknown): RecentLikeRereads {
+	const raw = (
+		priorState as { recent_like_rereads?: unknown } | null | undefined
+	)?.recent_like_rereads;
+	const out: RecentLikeRereads = Object.create(null);
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+	for (const [groupId, value] of Object.entries(raw)) {
+		if (!Array.isArray(value)) continue;
+		const anchors = [
+			...new Set(
+				value.filter(
+					(id): id is string => typeof id === "string" && id.length > 0,
+				),
+			),
+		].slice(0, MAX_RECENT_LIKE_REREADS);
+		if (anchors.length > 0) out[groupId] = anchors;
+	}
+	return out;
+}
+
 /** A group whose older messages are still to be read, wholly or in part. */
 export interface HistoryLeft {
 	/** Go on with the messages before this one; absent: from the newest. */
@@ -1685,7 +1715,9 @@ function beforeMessage(id: string | undefined): { before_id?: string } {
  * older message needs a full refresh. Returns the number of messages read.
  *
  * The new messages are already read by then, so a page that fails is only
- * reported: the run goes on, and the next one reads this window again.
+ * reported: the run goes on, keeping a bounded debt for a temporary read
+ * failure with a fixed anchor. A reread of the newest page without an anchor
+ * is covered by the next ordinary window.
  */
 async function rereadRecentGroupMessages(
 	token: string,
@@ -1699,7 +1731,8 @@ async function rereadRecentGroupMessages(
 	includeUnseen: boolean,
 	uploader: BlobUploader | undefined,
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
-): Promise<number> {
+	seen: Set<string>,
+): Promise<number | "retry" | "failed"> {
 	let resp: GroupMessagesResponse;
 	try {
 		resp = await fetchMessagesPage(token, groupId, {
@@ -1712,12 +1745,28 @@ async function rereadRecentGroupMessages(
 			message: error instanceof Error ? error.message : String(error),
 		});
 		await progressWithSignals(
-			"Could not check one group's recent messages for new likes. The next sync checks them again",
+			"Could not check one group's recent messages for new likes",
 			{ stream: "group_messages", phase: "reread_failed" },
 		);
 		// Which of these belong to this group is not known, so keep them all.
 		saved.next = { ...saved.prior, ...saved.next };
-		return 0;
+		// The governor already exhausted its normal retry budget. Record debt
+		// only, never retry this request again here. It wraps terminal 429s
+		// explicitly, and protocol RetryExhaustedError carries the response
+		// or a fetch transport exception.
+		if (error instanceof ConnectorRateLimitedError) return "retry";
+		const cause =
+			error instanceof RetryExhaustedError ? error.originalCause : undefined;
+		if (cause instanceof TypeError) return "retry";
+		return cause &&
+			typeof cause === "object" &&
+			"status" in cause &&
+			typeof cause.status === "number" &&
+			(cause.status === 408 ||
+				cause.status === 429 ||
+				(cause.status >= 500 && cause.status < 600))
+			? "retry"
+			: "failed";
 	}
 	const { inScope } = applySinceBoundToPage(
 		resp.messages || [],
@@ -1741,6 +1790,8 @@ async function rereadRecentGroupMessages(
 		);
 	}
 	for (const msg of inScope) {
+		if (seen.has(msg.id)) continue;
+		seen.add(msg.id);
 		if (cursor.priorFingerprint(msg.id) === undefined) {
 			// Never sent: the read of older messages sends it, with its pictures.
 			continue;
@@ -2627,6 +2678,7 @@ export async function collectDirectChatMessages(
 export interface GroupMessagesCollectionOutcome extends CollectionOutcome {
 	/** Groups whose older messages a later run must go on with. */
 	historyLeft: Record<string, HistoryLeft>;
+	recentLikeRereads: RecentLikeRereads;
 	nextCursors: GroupMessageCursors;
 	/** Per-group provider-count reconciliation for this run. */
 	shortfalls: GroupMessageShortfall[];
@@ -2755,6 +2807,8 @@ export function groupMessageShortfall(
 interface NewGroupMessages extends PerConversationWalkResult {
 	/** Stored messages looked at once more. */
 	readAgain: number;
+	rereadResult: number | "retry" | "failed";
+	rereadSeen: Set<string>;
 }
 
 /**
@@ -2788,7 +2842,8 @@ async function collectNewGroupMessages(
 			sinceEpochSeconds,
 			saved,
 		);
-		const readAgain = await rereadRecentGroupMessages(
+		const rereadSeen = new Set<string>();
+		const rereadResult = await rereadRecentGroupMessages(
 			token,
 			group.id,
 			walk.firstNewMessageId,
@@ -2800,8 +2855,14 @@ async function collectNewGroupMessages(
 			includeUnseen,
 			uploader,
 			emitAttachmentRecord,
+			rereadSeen,
 		);
-		return { ...walk, readAgain };
+		return {
+			...walk,
+			readAgain: typeof rereadResult === "number" ? rereadResult : 0,
+			rereadResult,
+			rereadSeen,
+		};
 	} catch (error) {
 		if (!(error instanceof InvalidResumeCursorError)) {
 			throw error;
@@ -2902,6 +2963,7 @@ export async function collectGroupMessages(
 	reportStreamFailure?: CollectContext["reportStreamFailure"],
 	saved: SavedAttachments = openSavedAttachments(),
 	priorHistoryLeft: Record<string, HistoryLeft> = {},
+	priorRecentLikeRereads: RecentLikeRereads = {},
 ): Promise<GroupMessagesCollectionOutcome> {
 	await progressWithSignals("Fetching GroupMe group messages", {
 		stream: "group_messages",
@@ -2915,6 +2977,17 @@ export async function collectGroupMessages(
 	// again; its stale cursor is inert, not harmful).
 	const nextCursors: GroupMessageCursors = { ...priorCursors };
 	const historyLeft: Record<string, HistoryLeft> = { ...priorHistoryLeft };
+	const recentLikeRereads: RecentLikeRereads = Object.create(null);
+	// Like the saved group positions, an absent group's debt stays inert.
+	// Only an actual existing position can carry debt into a later sync.
+	for (const [id, anchors] of Object.entries(priorRecentLikeRereads)) {
+		if (
+			Object.hasOwn(priorCursors, id) &&
+			priorCursors[id] !== undefined &&
+			anchors.length
+		)
+			recentLikeRereads[id] = anchors.slice(0, MAX_RECENT_LIKE_REREADS);
+	}
 	let unfinishedGroupCount = 0;
 	// full_refresh is an explicit owner/operator bypass (START.collection_mode
 	// — see CollectContext.collectionMode's doc comment): every group walks
@@ -2969,6 +3042,71 @@ export async function collectGroupMessages(
 				if (walk.newestMessageId !== undefined) {
 					nextCursors[group.id] = walk.newestMessageId;
 				}
+			}
+
+			// All forward walks have finished. Retry only the failed ordinary
+			// windows of groups still being read, using the current scope. These
+			// are like updates to stored records, not a new history import.
+			let rereadOwed = false;
+			let rereadOverflow = false;
+			for (const [groupId, walk] of newMessages) {
+				const next: string[] = [];
+				const anchor = walk.firstNewMessageId;
+				const waiting = recentLikeRereads[groupId] ?? [];
+				// A failed ordinary read has exhausted its normal retry allowance.
+				// Do not add any older-window request after it in the same sync.
+				let extraRead = typeof walk.rereadResult !== "number";
+				for (const previous of waiting) {
+					if (previous !== anchor && extraRead) {
+						next.push(previous);
+						continue;
+					}
+					const seenBefore = walk.rereadSeen.size;
+					const result =
+						previous === anchor
+							? walk.rereadResult
+							: await rereadRecentGroupMessages(
+									token,
+									groupId,
+									previous,
+									cursor,
+									progressWithSignals,
+									emitRecord,
+									sinceEpochSeconds,
+									saved,
+									false,
+									uploader,
+									emitAttachmentRecord,
+									walk.rereadSeen,
+								);
+					if (previous !== anchor) extraRead = true;
+					if (result === "retry") next.push(previous);
+					else if (typeof result === "number" && previous !== anchor)
+						considered += walk.rereadSeen.size - seenBefore;
+				}
+				if (walk.rereadResult === "retry") {
+					if (anchor === undefined) rereadOwed = true;
+					else if (!next.includes(anchor)) {
+						if (next.length < MAX_RECENT_LIKE_REREADS) next.push(anchor);
+						else rereadOverflow = true;
+					}
+				}
+				if (next.length) {
+					recentLikeRereads[groupId] = next;
+					rereadOwed = true;
+				} else delete recentLikeRereads[groupId];
+			}
+			if (rereadOwed) {
+				await progressWithSignals("The next sync checks them again", {
+					stream: "group_messages",
+					phase: "reread_failed",
+				});
+			}
+			if (rereadOverflow) {
+				await progressWithSignals(
+					"Some recent messages could not be checked for new likes after repeated read failures. A full refresh can check the missed messages",
+					{ stream: "group_messages", phase: "reread_failed" },
+				);
 			}
 
 			if (!bypassCursor) {
@@ -3054,6 +3192,7 @@ export async function collectGroupMessages(
 	return {
 		...outcome,
 		historyLeft: outcome.failed ? {} : historyLeft,
+		recentLikeRereads: outcome.failed ? {} : { ...recentLikeRereads },
 		nextCursors: outcome.failed ? {} : nextCursors,
 		// A failed pass proves nothing about completeness — withhold both
 		// findings exactly as the cursor map is withheld.
@@ -3291,9 +3430,13 @@ export async function collect(
 	const groupsPlan = planOf("groups");
 	const groupMessagesPlan = planOf("group_messages");
 	const directChatsPlan = planOf("direct_messages");
-	const groupCursor = openFingerprintCursor(groupsPlan.prior, { collectionMode });
+	const groupCursor = openFingerprintCursor(groupsPlan.prior, {
+		collectionMode,
+	});
 	const groupMessageCursor = openFingerprintCursor(state.group_messages);
-	const directChatCursor = openFingerprintCursor(directChatsPlan.prior, { collectionMode });
+	const directChatCursor = openFingerprintCursor(directChatsPlan.prior, {
+		collectionMode,
+	});
 	const directChatMessageCursor = openFingerprintCursor(
 		state.direct_chat_messages,
 	);
@@ -3374,6 +3517,10 @@ export async function collect(
 			reportStreamFailure,
 			savedAttachments,
 			historyLeft,
+			groupMessagesPlan.prior?.read_since ===
+				groupMessagesPlan.finished.read_since
+				? decodeRecentLikeRereads(state.group_messages)
+				: {},
 		);
 		missingGroupMessages = await reportGroupMessageShortfalls(
 			progressWithSignals,
@@ -3458,6 +3605,9 @@ export async function collect(
 				fingerprints: groupMessageCursor.toState(),
 				cursors: groupMessagesOutcome.nextCursors,
 				history_left: groupMessagesOutcome.historyLeft,
+				...(Object.keys(groupMessagesOutcome.recentLikeRereads).length
+					? { recent_like_rereads: groupMessagesOutcome.recentLikeRereads }
+					: {}),
 				saved_attachments: savedAttachments.next,
 				...groupMessagesPlan.finished,
 			},
