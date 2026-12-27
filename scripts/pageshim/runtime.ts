@@ -32,6 +32,7 @@ import {
 	type WholeStreamEvidence,
 } from "../../packages/polyfill-connectors/src/stream-coverage.ts";
 import { timeRangeUnsupportedReason } from "../../packages/polyfill-connectors/src/time-range.ts";
+import { reportWaitTotals } from "../../packages/polyfill-connectors/src/wait-ledger.ts";
 import {
 	CollectionOutcome,
 	fatalCollectionError,
@@ -1384,6 +1385,7 @@ async function runOnPageShim(
 			await shim.setData("result", result({}, [fatal]));
 		await shim.setData("error", fatal.reason);
 	} finally {
+		reportWaitTotals();
 		const hits = [
 			...new Set(
 				(globalThis as { __pdppStubHits?: string[] }).__pdppStubHits ?? [],

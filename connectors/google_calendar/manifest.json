@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-calendar",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-	"version": "0.1.44",
+	"version": "0.1.45",
 	"display_name": "Google Calendar",
 	"brand": {
 		"icon": "icon.svg",
@@ -90,7 +90,8 @@
 		},
 		"public_listing": {
 			"tier": "development"
-		}
+		},
+		"handles_moved_start_date": true
 	},
 	"external_docs": [
 		{
@@ -160,17 +161,22 @@
 		},
 		{
 			"name": "events",
-			"description": "Calendar events from the official Google Calendar API: recurrence, attendees, and syncToken-based incremental sync with in-band deletion tombstones (status: cancelled).",
+			"description": "Calendar events from the official Google Calendar API: recurrence, attendees, and syncToken-based incremental sync. An event on several calendars is one record for each. A deleted event is deleted here; a cancelled date of a repeating event stays, with status cancelled and the start it had in the series.",
 			"display": {
 				"label": "Your Google Calendar events",
-				"detail": "Event title, description, location, start/end time, all-day flag, organizer, attendees with RSVP status, recurrence rule, and update timestamp. Deleted events are recorded as deletions."
+				"detail": "Event title, description, location, start/end time, all-day flag, organizer, attendees with RSVP status, recurrence rule, and update timestamp. An event on several calendars is kept once for each. Deleted events are recorded as deletions; a cancelled date of a repeating event is kept and marked cancelled."
 			},
 			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
 					"id": {
-						"type": "string"
+						"type": "string",
+						"description": "<calendar_id>/<event_id>. Google's event ids are unique within one calendar only."
+					},
+					"event_id": {
+						"type": "string",
+						"description": "Google's own id of the event."
 					},
 					"calendar_id": {
 						"type": "string"
@@ -195,7 +201,8 @@
 					"start": {
 						"type": ["string", "null"],
 						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"x_pdpp_role": "event-time",
+						"description": "An all-day event starts at midnight in the calendar's time zone; start_date has its date. A cancelled date of a repeating event has the start it had in the series."
 					},
 					"start_date": {
 						"type": ["string", "null"]
@@ -223,7 +230,13 @@
 						"type": ["array", "null"]
 					},
 					"recurring_event_id": {
-						"type": ["string", "null"]
+						"type": ["string", "null"],
+						"description": "The event_id of the repeating event on the same calendar."
+					},
+					"original_start": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"description": "For a changed or cancelled date of a repeating event: when it was due in the series."
 					},
 					"html_link": {
 						"type": ["string", "null"]
@@ -256,6 +269,7 @@
 				"range_filters": {
 					"start": ["gte", "gt", "lte", "lt"],
 					"end": ["gte", "gt", "lte", "lt"],
+					"original_start": ["gte", "gt", "lte", "lt"],
 					"updated": ["gte", "gt", "lte", "lt"]
 				},
 				"aggregations": {
@@ -269,6 +283,8 @@
 		}
 	],
 	"reason_display_messages": {
+		"calendars_deferred": "Some of your calendars could not be copied this time. What was copied of them before stays, and a later sync tries again.",
+		"event_deferred": "Some calendar events could not be saved yet. The next sync asks for them again.",
 		"shape_check_failed": "Google Calendar sent an event this connector could not read, so it was not saved.",
 		"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
 		"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",

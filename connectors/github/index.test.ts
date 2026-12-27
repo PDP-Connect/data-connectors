@@ -1043,13 +1043,18 @@ test("collectStarred: zero drops → covered === considered (steady state proves
 });
 
 test("collectIssues: hands every listed issue on, and leaves the end date to the runtime", async (t: TestContext) => {
-	mockFetch(t, () =>
+	const listed = [
+		issueItem(1, "2026-06-01T00:00:00Z"),
+		issueItem(2, "2026-06-10T00:00:00Z"),
+		issueItem(3, "2026-05-01T00:00:00Z"),
+	];
+	mockFetch(t, (url) =>
 		Promise.resolve(
-			jsonResponse([
-				issueItem(1, "2026-06-01T00:00:00Z"),
-				issueItem(2, "2026-06-10T00:00:00Z"),
-				issueItem(3, "2026-05-01T00:00:00Z"),
-			]),
+			jsonResponse(
+				String(url).includes("/search/issues")
+					? { items: listed, total_count: listed.length }
+					: listed,
+			),
 		),
 	);
 	const { ctx, records, coverages } = makeCtx(["issues"]);

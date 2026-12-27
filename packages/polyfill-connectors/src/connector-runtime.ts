@@ -128,6 +128,7 @@ import {
 	portableUnprovenEnumerationSkip,
 	unprovenEnumerationRetryable,
 } from "./unproven-enumeration.ts";
+import { recordWait, reportWaitTotals } from "./wait-ledger.ts";
 
 // ─── Protocol message shapes (re-exported from connector-runtime-protocol.ts) ──
 //
@@ -347,6 +348,15 @@ interface BaseCollectContext {
 	 * desktop app does so. A host that stores gaps only adds.
 	 */
 	replacesLists?: boolean;
+	/**
+	 * This app drops the position of a list beside any notice (SKIP_RESULT),
+	 * also beside `moreToCome`. A list that stopped part way says so there with
+	 * a progress line and short counts, except when `replacesLists` is true. The
+	 * desktop app does so. The local collector looks the same from here, but it
+	 * ends a run on short counts, so a connector that it runs must not use this
+	 * form. Absent: not known, so send the notice.
+	 */
+	dropsPlaceBesideNotice?: boolean;
 	/** Report one item that this run did not read. See `itemNotRead`. */
 	itemNotRead?: (item: ItemNotRead) => Promise<void>;
 	/**
@@ -986,9 +996,16 @@ export const nowIso = (): string => new Date().toISOString();
  * Distinct from Playwright's sync primitives (waitForSelector, waitForURL)
  * which wait for a page condition. This one is "slow us down so we look
  * human", not "wait until X is ready". See authoring guide §7.
+ * The pause is added to the run's wait totals under `reason`.
  */
-export const politeDelay = (ms: number): Promise<void> =>
-	new Promise((r) => setTimeout(r, ms));
+export const politeDelay = async (
+	ms: number,
+	reason = "polite_delay",
+): Promise<void> => {
+	const started = performance.now();
+	await new Promise((r) => setTimeout(r, ms));
+	recordWait(reason, performance.now() - started);
+};
 
 // ─── Runtime entry point ────────────────────────────────────────────────
 
@@ -1223,6 +1240,7 @@ export function runConnector(config: RunConnectorConfig): void {
 		// Fire-and-forget. emit() resolves after stdout drains; we're about to
 		// exit(1) anyway, so we don't need to block. If it rejects (the write
 		// fails), the process is dying either way.
+		reportWaitTotals();
 		emit({
 			type: "DONE",
 			status: "failed",
@@ -1508,6 +1526,7 @@ export function runConnector(config: RunConnectorConfig): void {
 		if (requested.size === 0) {
 			// Every requested stream was skipped: nothing to collect, so the
 			// run ends here without opening a session.
+			reportWaitTotals();
 			await emit(succeededDone(0, []));
 			flushAndExit(0);
 			return;
@@ -1547,6 +1566,8 @@ export function runConnector(config: RunConnectorConfig): void {
 		const conditionalRecords = appliesConditionalRecords(startMsg);
 		const replacesLists =
 			startMsg.collection_mode === "full_refresh" && storedGaps.size === 0;
+		// Each server stores gaps, and the phone does not run this code.
+		const dropsPlaceBesideNotice = storedGaps.size === 0;
 		const emitRecord = makeEmitRecord({
 			storedGaps,
 			conditionalRecords,
@@ -1611,6 +1632,7 @@ export function runConnector(config: RunConnectorConfig): void {
 					}),
 				),
 			replacesLists,
+			dropsPlaceBesideNotice,
 			capture,
 			sendInteraction,
 			emittedAt,
@@ -2975,6 +2997,7 @@ async function finalizeRun(
 			records: counters.totalAnomalous,
 		});
 	}
+	reportWaitTotals();
 	await emit(succeededDone(counters.totalEmitted, covered));
 }
 

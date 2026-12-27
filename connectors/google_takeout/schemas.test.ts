@@ -422,14 +422,14 @@ test("location_history schema accepts an activity_type over the old limit", () =
 	assert.ok(locationHistorySchema.safeParse(rec).success);
 });
 
-test("youtube_watch_history schema accepts title and channel over the old limits", () => {
+test("youtube_watch_history schema accepts title, channel and links over the old limits", () => {
 	const rec = {
 		id: "a".repeat(24),
 		watched_at: "2024-06-05T13:45:22.000Z",
-		video_url: null,
+		video_url: `https://www.youtube.com/watch?v=x&list=${"a".repeat(4096)}`,
 		video_title: longText(2000),
 		channel_name: longText(500),
-		channel_url: null,
+		channel_url: `https://www.youtube.com/channel/${"a".repeat(4096)}`,
 	};
 	assert.ok(youtubeWatchHistorySchema.safeParse(rec).success);
 });

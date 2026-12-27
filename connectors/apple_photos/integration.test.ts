@@ -203,6 +203,24 @@ test("apple_photos SKIP_RESULTs export_not_found when the export dir exists but 
 	}
 });
 
+test("apple_photos SKIP_RESULTs export_not_found when the export dir is a regular file", async () => {
+	const filePath = join(process.cwd(), "apple-photos-export-is-a-file");
+	writeFileSync(filePath, "not a directory");
+	try {
+		const result = await runApplePhotos(filePath, ["photos"]);
+		const skip = skips(result.messages).find((s) => s.stream === "photos");
+		assert.ok(skip, "expected a photos SKIP_RESULT for a file export dir");
+		assert.equal(skip?.reason, "export_not_found");
+		assert.match(
+			progressMessages(result.messages, "photos").join("\n"),
+			/^No photo export folder found$/,
+		);
+		assert.equal(records(result.messages, "photos").length, 0);
+	} finally {
+		await rm(filePath, { force: true });
+	}
+});
+
 test("apple_photos extracts filename/size/hash/mtime/content_type for fixture files", async () => {
 	const mtime = new Date("2024-06-05T13:45:22.000Z");
 	const dir = buildExportDirFixture([

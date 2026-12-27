@@ -9,7 +9,7 @@
 	},
 	"connector_key": "ynab",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-	"version": "0.3.50",
+	"version": "0.3.51",
 	"display_name": "YNAB",
 	"brand": {
 		"icon": "icon.svg",
@@ -536,7 +536,7 @@
 					},
 					"goal_target_date": {
 						"type": ["string", "null"],
-						"format": "date-time"
+						"format": "date"
 					},
 					"goal_percentage_complete": {
 						"type": ["integer", "null"]

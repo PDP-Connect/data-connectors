@@ -9,7 +9,7 @@
 	},
 	"connector_key": "strava-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-	"version": "0.1.72",
+	"version": "0.1.73",
 	"display_name": "Strava",
 	"brand": {
 		"icon": "icon.svg",

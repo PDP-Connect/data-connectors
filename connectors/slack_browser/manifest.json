@@ -9,8 +9,8 @@
 	},
 	"connector_key": "slack-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-	"version": "0.1.29",
-	"display_name": "Slack (Browser Sign-In)",
+	"version": "0.1.30",
+	"display_name": "Slack",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#4A154B"

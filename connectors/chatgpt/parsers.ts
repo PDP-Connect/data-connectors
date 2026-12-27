@@ -137,12 +137,19 @@ function extractMultimodalContent(content: ChatGptContent): string | null {
 	return joinStringParts(content);
 }
 
+const UNKNOWN_CODE_LANGUAGE = "unknown";
+
 /** Assistant-authored tool call bodies: `{ content_type: "code", language, text }`. */
 function extractCodeContent(content: ChatGptContent): string | null {
 	const body = typeof content.text === "string" ? content.text : "";
 	const lang = content.language ? String(content.language) : "";
 	if (!(body || lang)) {
 		return null;
+	}
+	// ChatGPT sends the word "unknown" for code it could not name a language
+	// for. That is no label: keep the block fenced, with nothing after the fence.
+	if (lang.toLowerCase() === UNKNOWN_CODE_LANGUAGE) {
+		return body ? `\`\`\`\n${body}\n\`\`\`` : null;
 	}
 	return lang ? `\`\`\`${lang}\n${body}\n\`\`\`` : body;
 }

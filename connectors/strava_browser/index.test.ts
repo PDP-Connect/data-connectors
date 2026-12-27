@@ -1551,6 +1551,79 @@ test("an old unavailable detail uses only a spare turn after its retry interval"
 	assert.ok(!((second as { unavailable_detail_ids?: string[] }).unavailable_detail_ids ?? []).includes("90000000003"));
 });
 
+/** Seven activities, five of which earlier runs gave up on today. */
+const GIVEN_UP = [1, 2, 3, 4, 5].map((n) => String(91000000000 + n));
+async function refreshGivenUp(
+	state: unknown,
+	mode: "full_refresh" | "incremental",
+	maxDetails: number,
+	status: (id: string) => number,
+) {
+	const h = harness(BOTH, { activities: state }, undefined, mode);
+	const turns: string[] = [];
+	await withStrava(
+		listFetcher(syntheticActivityPages(7)),
+		() => collectStravaBrowser(h.ctx, { ...FAST, maxDetails }),
+		ORIGIN,
+		GEAR_BIKES,
+		(id) => {
+			turns.push(id);
+			return status(id);
+		},
+	);
+	const cursor = h.cursor() as {
+		pending_detail_ids: string[];
+		unavailable_detail_ids?: string[];
+	};
+	return {
+		cursor,
+		again: turns.filter((id) => GIVEN_UP.includes(id)).sort(),
+		pending: cursor.pending_detail_ids.filter((id) => GIVEN_UP.includes(id)).sort(),
+		givenUp: [...(cursor.unavailable_detail_ids ?? [])].sort(),
+	};
+}
+async function givenUpState(): Promise<Record<string, unknown>> {
+	const first = harness(BOTH);
+	await withStrava(listFetcher(syntheticActivityPages(7)), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	const now = new Date().toISOString();
+	return {
+		...(first.cursor() as Record<string, unknown>),
+		pending_detail_ids: [],
+		unavailable_detail_ids: GIVEN_UP,
+		unavailable_retried_at: GIVEN_UP.map((id) => [id, now]),
+	};
+}
+
+test("a full refresh tries every detail again that earlier runs gave up on", async () => {
+	const state = await givenUpState();
+	const ordinary = await refreshGivenUp(state, "incremental", 100, () => 200);
+	assert.deepEqual(ordinary.again, []);
+	assert.deepEqual(ordinary.givenUp, GIVEN_UP);
+	const refreshed = await refreshGivenUp(state, "full_refresh", 100, () => 200);
+	assert.deepEqual(refreshed.again, GIVEN_UP);
+	assert.deepEqual([refreshed.pending, refreshed.givenUp], [[], []]);
+	// One that fails again is given up again after this one try.
+	const [broken = ""] = GIVEN_UP;
+	const failing = await refreshGivenUp(state, "full_refresh", 100, (id) =>
+		id === broken ? 404 : 200,
+	);
+	assert.deepEqual([failing.pending, failing.givenUp], [[], [broken]]);
+	const after = await refreshGivenUp(failing.cursor, "incremental", 100, () => 200);
+	assert.deepEqual(after.again, []);
+});
+
+test("a full refresh without room for every given-up detail leaves the rest to the next sync", async () => {
+	const refreshed = await refreshGivenUp(await givenUpState(), "full_refresh", 4, () => 404);
+	assert.equal(refreshed.again.length, 2);
+	assert.deepEqual(refreshed.givenUp, refreshed.again);
+	assert.deepEqual([...refreshed.pending, ...refreshed.givenUp].sort(), GIVEN_UP);
+	const next = await refreshGivenUp(refreshed.cursor, "incremental", 100, () => 200);
+	assert.deepEqual(next.again, refreshed.pending);
+	assert.deepEqual(next.givenUp, refreshed.givenUp);
+});
+
 test("a rate-limited retry does not restart the old refusal interval", async () => {
 	const initial = harness(BOTH);
 	await withStrava(listFetcher(), () => collectStravaBrowser(initial.ctx, FAST));

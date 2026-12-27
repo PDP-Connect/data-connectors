@@ -103,7 +103,6 @@ function notion(
 ): NotionIO {
 	const found = (items: Item[]) => items.sort((a, b) => b.edited - a.edited);
 	return {
-		delay: async () => undefined,
 		read: async (path, _token, init) => {
 			if (path === "/search") {
 				const inTrash = init.body?.filter?.in_trash ?? false;

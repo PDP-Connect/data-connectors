@@ -15,7 +15,7 @@ import {
 	type EmittedMessage,
 } from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../../packages/polyfill-connectors/src/test-harness.ts";
-import { server } from "./hosts.ts";
+import { desktop, server } from "./hosts.ts";
 import { collect, wiring } from "./parity-connector.ts";
 import { runOnce } from "./run-syncs.ts";
 
@@ -118,4 +118,45 @@ for (const [name, streams] of Object.entries(CASES))
 		assert.ok(done?.type === "DONE");
 		assert.equal(model.done.status, done.status);
 		assert.equal(model.done.code, done.error?.code);
+	});
+
+for (const fullRefresh of [false, true])
+	test(`what the connector is given by the desktop app, ${fullRefresh ? "full refresh" : "ordinary sync"}`, async () => {
+		const state = { plain: { read: "before" } };
+		const streams = [{ name: "given" }];
+		// It sends neither `detail_gaps` nor `protocol_capabilities`.
+		const start = {
+			type: "START",
+			run_id: "run-1",
+			bindings: { network: {} },
+			collection_mode: fullRefresh ? "full_refresh" : "incremental",
+			scope: { streams },
+			state: fullRefresh ? null : state,
+		} as unknown as Start;
+		const [real, model] = await Promise.all([
+			runConnectorProtocolSubprocess({
+				cwd: fileURLToPath(new URL("../../..", import.meta.url)),
+				entrypoint: fileURLToPath(
+					new URL("./parity-connector.ts", import.meta.url),
+				),
+				start,
+				timeoutMs: 60_000,
+			}),
+			runOnce(
+				{
+					...wiring,
+					host: desktop,
+					manifest: { streams: [] },
+					streams,
+					collect,
+					timeRangeFieldFor: consentTimeFieldResolver(
+						"host_model_parity",
+						"at",
+					),
+				},
+				{ gaps: new Map(), positions: state },
+				fullRefresh,
+			),
+		]);
+		assert.deepEqual(comparable(model.messages), comparable(real.messages));
 	});

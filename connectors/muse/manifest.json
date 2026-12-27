@@ -9,8 +9,8 @@
 	},
 	"connector_key": "muse",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-	"version": "0.1.31",
-	"display_name": "Muse (Meta)",
+	"version": "0.1.32",
+	"display_name": "Muse",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#0467DF"
@@ -66,12 +66,12 @@
 					},
 					"created_at": {
 						"type": ["string", "null"],
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"updated_at": {
 						"type": ["string", "null"],
-						"format": "date-time"
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
 					},
 					"is_primary": {
 						"type": ["boolean", "null"]

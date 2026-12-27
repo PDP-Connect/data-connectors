@@ -192,6 +192,8 @@ export async function runOnce(
 		: undefined;
 	const replacesLists =
 		fullRefresh && host.tellsMode && host.storedGapReasons.size === 0;
+	const dropsPlaceBesideNotice =
+		host.tellsMode && host.storedGapReasons.size === 0;
 	const withItemNotRead: object = itemNotRead
 		? {
 				itemNotRead: (item: never) =>
@@ -243,6 +245,7 @@ export async function runOnce(
 		requested,
 		state,
 		replacesLists,
+		dropsPlaceBesideNotice,
 		...(collectionMode ? { collectionMode } : {}),
 		...withItemNotRead,
 	};

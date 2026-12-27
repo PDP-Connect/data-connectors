@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { CalendarEvent } from "./api.ts";
-import { type CalendarClientLike, recoverEventGaps } from "./index.ts";
+import { type CalendarClientLike, retryRefusedEvents } from "./index.ts";
 
 /** The same numbers at every run of this test. */
 function seeded(seed: number): () => number {
@@ -24,6 +24,7 @@ const event = (id: string): CalendarEvent => ({
 	id,
 	location: null,
 	organizer: null,
+	originalStartTime: null,
 	recurrence: null,
 	recurringEventId: null,
 	start: { date: null, dateTime: "2026-01-01T10:00:00Z", timeZone: null },
@@ -66,19 +67,19 @@ test("noted events that always fail do not keep the others from their turn", asy
 			},
 		};
 		const recovered = new Set<string>();
-		await recoverEventGaps(
+		await retryRefusedEvents(
 			{
 				detailGaps: owed,
 				emit: async (message: { type: string; gap_id?: string }) => {
 					if (message.type === "DETAIL_GAP_RECOVERED" && message.gap_id)
 						recovered.add(message.gap_id);
 				},
-				emitRecord: async () => undefined,
 				requestDetailGapPage: async () => [],
 				requested: new Map([["events", { name: "events" }]]),
 			} as unknown as CollectContext,
 			client,
 			[{ id: "home" }] as never,
+			() => ({ refused: () => [], take: async () => true }),
 			200,
 			random,
 		);

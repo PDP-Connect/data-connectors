@@ -18,7 +18,7 @@ import {
 	CalendarSyncTokenExpiredError,
 	type EventsPage,
 } from "./api.ts";
-import { type CalendarClientLike, collectGoogleCalendar } from "./index.ts";
+import { type CalendarClientLike, collectGoogleCalendar, isCalendarTombstone } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 // No real waiting: the pause between two requests ends at once.
@@ -43,7 +43,7 @@ type Step = {
 
 const event = (id: string, day: number, revision = 0): CalendarEvent => ({
 	id, attendees: [], description: null, end: null, htmlLink: null,
-	location: null, organizer: null, recurrence: null, recurringEventId: null,
+	location: null, organizer: null, recurrence: null, recurringEventId: null, originalStartTime: null,
 	start: { date: null, dateTime: instant(day), timeZone: "UTC" },
 	status: "confirmed", summary: `Fictional event ${revision}`, updated: instant(revision),
 });
@@ -151,7 +151,7 @@ async function journey(host: Host, steps: readonly Step[]): Promise<void> {
 			host, manifest: MANIFEST,
 			streams: ["calendars", { name: STREAM, ...scope }],
 			validateRecord,
-			isTombstone: (_stream, data) => data.deleted === true,
+			isTombstone: isCalendarTombstone,
 			timeRangeFieldFor: consentTimeFieldResolver("google_calendar"),
 			collect: (ctx) => collectGoogleCalendar({
 				...ctx,
@@ -185,7 +185,7 @@ async function journey(host: Host, steps: readonly Step[]): Promise<void> {
 	}
 	const expected = new Map(CALENDARS.flatMap((calendar) =>
 		[...source.latest(calendar).values()].map((row) => [
-			row.id, { calendar, summary: row.summary, start: row.start?.dateTime },
+			`${calendar}/${row.id}`, { calendar, summary: row.summary, start: row.start?.dateTime },
 		] as const),
 	));
 	assert.equal(stored.size, expected.size, "each fictional event present under its one id");

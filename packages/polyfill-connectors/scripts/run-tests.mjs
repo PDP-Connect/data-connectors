@@ -37,6 +37,7 @@ const patterns = [
 	"bin/**/*.test.ts",
 	"../../connectors/**/*.test.ts",
 	"scripts/related-tests/*.test.ts",
+	"scripts/conformance-test-runner.test.ts",
 	"scripts/h0081-defect.test.ts",
 	"scripts/**/*.test.mjs",
 	"src/**/*.test.ts",

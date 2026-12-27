@@ -3839,7 +3839,7 @@ export async function runRemindersStream(
  * (not reused from `runChannelsStream`'s pass) so `dm_read_states` does not
  * depend on `channels` also being requested this run.
  */
-function currentDmMpimChannelIds(db: DatabaseSync): string[] {
+function currentDmMpimChannelIds(db: DatabaseSync): string[] | null {
 	const rows = safeAll<ChannelRow>(
 		db,
 		`
@@ -3850,7 +3850,7 @@ function currentDmMpimChannelIds(db: DatabaseSync): string[] {
   `,
 	);
 	if (rows === null) {
-		return [];
+		return null;
 	}
 	const ids: string[] = [];
 	for (const r of rows) {
@@ -3875,6 +3875,10 @@ export async function runDmReadStatesStream(
 	cookie: string,
 ): Promise<void> {
 	const dmChannelIds = currentDmMpimChannelIds(deps.db);
+	if (dmChannelIds === null) {
+		markEnumerationFailed(deps, "dm_read_states");
+		return;
+	}
 	const states = await fetchDmReadStates(token, cookie, dmChannelIds);
 	for (const state of states) {
 		await deps.emitRecord(
@@ -4271,6 +4275,7 @@ export async function runRequestedStreams(
 		await runOptionalStream(emit, "dm_read_states", () =>
 			runDmReadStatesStream(deps, credentials.token, credentials.cookie),
 		);
+		await emitEnumerationFailureGap(deps, emit, "dm_read_states");
 	}
 	return result;
 }

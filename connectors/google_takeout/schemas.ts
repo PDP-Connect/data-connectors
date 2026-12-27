@@ -70,10 +70,10 @@ export const locationHistorySchema = z.object({
 export const youtubeWatchHistorySchema = z.object({
 	id: recordIdSchema,
 	watched_at: isoTimestampSchema,
-	video_url: z.url().max(4096).nullable(),
+	video_url: z.url().nullable(),
 	video_title: pdppSafeText.nullable(),
 	channel_name: pdppSafeText.nullable(),
-	channel_url: z.url().max(4096).nullable(),
+	channel_url: z.url().nullable(),
 });
 
 /**

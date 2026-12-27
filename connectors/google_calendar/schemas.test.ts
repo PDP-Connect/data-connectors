@@ -15,7 +15,8 @@ const CALENDAR_RECORD = {
 };
 
 const EVENT_RECORD = {
-	id: "evt1",
+	id: "primary/evt1",
+	event_id: "evt1",
 	calendar_id: "primary",
 	summary: "Standup",
 	description: null,
@@ -41,6 +42,7 @@ const EVENT_RECORD = {
 	],
 	recurrence: ["RRULE:FREQ=DAILY"],
 	recurring_event_id: null,
+	original_start: null,
 	html_link: "https://calendar.google.com/event?eid=abc",
 	updated: "2026-08-01T00:00:00Z",
 	source: "google_calendar_api",
@@ -62,22 +64,23 @@ test("events schema accepts a representative event with attendees and recurrence
 	assert.ok(result.success, JSON.stringify(result.error?.issues));
 });
 
-test("events schema accepts a cancelled tombstone with nulled fields", () => {
-	const tombstone = {
+test("events schema accepts a cancelled date of a series", () => {
+	const cancelledDate = {
 		...EVENT_RECORD,
 		status: "cancelled",
-		deleted: true,
+		recurring_event_id: "series",
+		original_start: "2026-08-01T09:00:00-05:00",
 		summary: null,
 		attendees: [],
 		recurrence: null,
 	};
-	assert.equal(eventsSchema.safeParse(tombstone).success, true);
+	assert.equal(eventsSchema.safeParse(cancelledDate).success, true);
 });
 
-test("events schema accepts an all-day event using start_date instead of start", () => {
+test("events schema accepts an all-day event with its date", () => {
 	const allDay = {
 		...EVENT_RECORD,
-		start: null,
+		start: "2026-08-01T00:00:00-05:00",
 		start_date: "2026-08-01",
 		end: null,
 		end_date: "2026-08-02",

@@ -9,8 +9,8 @@
 	},
 	"connector_key": "google-maps",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-	"version": "0.1.39",
-	"display_name": "Google Maps Timeline Import",
+	"version": "0.1.40",
+	"display_name": "Google Maps",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#4285F4"
