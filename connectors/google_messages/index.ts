@@ -597,11 +597,17 @@ export async function streamGmcliConversations(
 	let read = 0;
 	let failedInARow = 0;
 	// Conversations that always fail must not hide the ones behind them: after
-	// too many failures in a row the rest is read once from the other end.
-	let fromTheEnd = false;
+	// too many failures in a row the rest is read once from the other end, and
+	// then once at random. So one that sits between two such blocks gets its
+	// turn in some later sync.
+	const ways = [
+		() => waiting.shift(),
+		() => waiting.pop(),
+		() => waiting.splice(Math.floor(Math.random() * waiting.length), 1)[0],
+	];
 	const waiting = sortChatsByRecency(chats);
 	while (waiting.length > 0) {
-		const chat = (fromTheEnd ? waiting.pop() : waiting.shift())!;
+		const chat = ways[0]!()!;
 		let found: Awaited<ReturnType<typeof fetchChatMessages>>;
 		try {
 			found = await fetchChatMessages(invoke, chat, range);
@@ -615,11 +621,11 @@ export async function streamGmcliConversations(
 				message: failure.message?.replaceAll(chat.id, "[conversation]"),
 			});
 			const tooMany = failedInARow === MAX_FAILED_CHATS_IN_A_ROW;
-			const last = waiting.length === 0 || (tooMany && fromTheEnd);
+			const last = waiting.length === 0 || (tooMany && ways.length === 1);
 			if (unusable || (last && read === 0)) return classifyGmcliFetchError(err);
 			if (last) break;
 			if (tooMany) {
-				fromTheEnd = true;
+				ways.shift();
 				failedInARow = 0;
 			}
 			continue;

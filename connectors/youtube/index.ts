@@ -15,6 +15,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { pausePage } from "../../packages/polyfill-connectors/src/page-wait.ts";
 import {
 	type BrowserVideo,
 	CHANNEL_TITLE_SELECTOR,
@@ -625,12 +626,12 @@ async function scroll(
 			if (scrollable) scrollable.scrollBy(0, window.innerHeight * 2);
 			else window.scrollBy(0, window.innerHeight * 2);
 		}, selector);
-		await page.waitForTimeout(settleMilliseconds);
+		await pausePage(page, settleMilliseconds, "youtube_list_scroll");
 		const after = await page.locator(selector).count();
 		unchangedRounds = after === before ? unchangedRounds + 1 : 0;
 		const continuationAfter = await page.locator(continuationSelector).count();
 		if (continuationBefore > 0 && continuationAfter === 0) {
-			await page.waitForTimeout(settleMilliseconds);
+			await pausePage(page, settleMilliseconds, "youtube_list_end_check");
 			if ((await page.locator(continuationSelector).count()) === 0) return true;
 		}
 		if (unchangedRounds >= 2) break;
@@ -862,6 +863,9 @@ function createStreamReporter(ctx: BrowserContext): StreamReporter {
  * The ids are saved with the channel they were read from. Another channel has
  * other lists, so its ids say nothing about what this person removed. When
  * the channel cannot be read, the saved position stays as it is.
+ *
+ * Nothing is deleted either when one entry could not be stored: a channel with
+ * a new address has a new id, and its old record would be the only one left.
  */
 async function finishList(
 	ctx: ListContext,
@@ -871,6 +875,7 @@ async function finishList(
 	emptyProof: Record<string, unknown> = {},
 ): Promise<void> {
 	const cursor = { ...emptyProof };
+	const keepMissing = mayHideEntries || ctx.refusedLists?.has(stream) === true;
 	const saved = recordValue(ctx.state?.[stream]);
 	const savedIds = Array.isArray(saved?.record_ids) ? saved.record_ids : [];
 	if (ctx.canDeleteRecords !== false && ids.size + savedIds.length > 0) {
@@ -887,10 +892,10 @@ async function finishList(
 							(id): id is string => typeof id === "string" && !ids.has(id),
 						)
 					: [];
-			if (!mayHideEntries)
+			if (!keepMissing)
 				for (const id of missing)
 					await ctx.emitRecord(stream, { id, [REMOVED]: true });
-			const known = mayHideEntries ? [...ids, ...missing] : [...ids];
+			const known = keepMissing ? [...ids, ...missing] : [...ids];
 			if (known.length > 0) {
 				cursor.channel_id = channelId;
 				cursor.record_ids = known.sort();
@@ -917,6 +922,24 @@ async function emitVerifiedEmptyState(
 	if (mayHideEntries || ctx.canDeleteRecords === false) return;
 	if (stream === "playlist_items" || stream === "likes")
 		await ctx.emit(buildFullScanCoverageMessage(stream, 0));
+}
+
+const TRIMMED_ROWS_MAX = 20;
+
+/**
+ * The record with null in place of each value that its shape refuses, or null
+ * when it needs none, or when the rest cannot be stored either.
+ */
+function withoutBadValues(
+	stream: string,
+	record: Record<string, unknown>,
+): Record<string, unknown> | null {
+	const checked = validateRecord(stream, record);
+	if (checked.ok) return null;
+	const trimmed = { ...record };
+	for (const issue of checked.issues)
+		trimmed[String(issue.path).split(".")[0] ?? ""] = null;
+	return validateRecord(stream, trimmed).ok ? trimmed : null;
 }
 
 type ExhaustionEvidence = {
@@ -1258,8 +1281,10 @@ async function scrollHistoryOnce(
 		windowHeight: null,
 		windowScrollY: null,
 	};
-	await page.waitForTimeout(
+	await pausePage(
+		page,
 		Math.max(0, Math.min(HISTORY_SCROLL_WAIT_MS, remainingMs)),
+		"youtube_history_scroll",
 	);
 	return geometry;
 }
@@ -1283,7 +1308,11 @@ async function readHistoryVideoList(
 		responseTracker.dispose();
 		throw new Error("youtube_history_page_unreadable");
 	}
-	await page.waitForTimeout(Math.min(PAGE_HYDRATION_WAIT_MS, remainingMs));
+	await pausePage(
+		page,
+		Math.min(PAGE_HYDRATION_WAIT_MS, remainingMs),
+		"youtube_list_hydration",
+	);
 	remainingMs = HISTORY_TIME_BUDGET_MS - (performance.now() - startedAt);
 	const state = await waitForContent(
 		page,
@@ -1697,7 +1726,7 @@ async function readVideoList(
 	// End and empty evidence count only from the playlist this read opened.
 	const expectedListId = requirePlaylistListId(url);
 	await page.goto(inEnglish(url), { waitUntil: "domcontentloaded" });
-	await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
+	await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
 	const state = await waitForContent(
 		page,
 		"yt-lockup-view-model, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer",
@@ -1958,6 +1987,8 @@ type BrowserContext = Pick<
 /** What finishing a list needs, with the signed-in channel read once a run. */
 type ListContext = BrowserContext & {
 	ownChannelId: () => Promise<string | null>;
+	/** Lists of which one entry of this run could not be stored. */
+	refusedLists?: ReadonlySet<string>;
 };
 
 async function emitCoverageProgress(
@@ -1991,6 +2022,7 @@ export async function collectYoutubeBrowser(
 	const capturedAt = new Date().toISOString();
 	const { page, requested } = ctx;
 	const streams = createStreamReporter(ctx);
+	const refusedLists = new Set<string>();
 	const failPlaylistStreams = async (code: string, message: string) => {
 		for (const stream of ["playlists", "playlist_items"])
 			if (requested.has(stream))
@@ -2011,11 +2043,13 @@ export async function collectYoutubeBrowser(
 	const emit = async (stream: string, record: Record<string, unknown>) => {
 		const fact = coverage.get(stream);
 		if (fact) fact.emitted_count += 1;
+		if (!validateRecord(stream, record).ok) refusedLists.add(stream);
 		await ctx.emitRecord(stream, record);
 	};
 	let channelId: string | null | undefined;
 	const lists: ListContext = {
 		...ctx,
+		refusedLists,
 		ownChannelId: async () => {
 			if (channelId !== undefined) return channelId;
 			channelId = await readOwnChannelId(page);
@@ -2165,7 +2199,7 @@ export async function collectYoutubeBrowser(
 			await page.goto(inEnglish(`${HOME}feed/channels`), {
 				waitUntil: "domcontentloaded",
 			});
-			await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
+			await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
 			const state = await waitForContent(page, "ytd-channel-renderer");
 			await ctx.capture?.captureDom(page, "youtube-subscriptions");
 			if (state === "unreadable")
@@ -2237,7 +2271,7 @@ export async function collectYoutubeBrowser(
 			await page.goto(inEnglish(`${HOME}feed/playlists`), {
 				waitUntil: "domcontentloaded",
 			});
-			await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
+			await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
 			const state = await waitForContent(page, 'a[href*="list="]', {
 				playlistIndex: true,
 			});
@@ -2461,6 +2495,7 @@ export async function collectYoutubeBrowser(
 				: new Date(capturedAt);
 		let unresolvedDateCount = 0;
 		let refusedHistoryCount = 0;
+		let trimmedHistoryCount = 0;
 		const result = await readableVideos(
 			ctx,
 			streams,
@@ -2474,7 +2509,7 @@ export async function collectYoutubeBrowser(
 					video.watched_date_locale,
 				);
 				if (!watchedDate) unresolvedDateCount += 1;
-				const record = {
+				let record: Record<string, unknown> = {
 					id: await youtubeRecordId(
 						`history|${historyIdentity(video, dateReference)}`,
 					),
@@ -2490,6 +2525,13 @@ export async function collectYoutubeBrowser(
 					views_text: video.views_text ?? null,
 					description: video.description,
 				};
+				// One value that cannot be stored must not cost the row, nor hold
+				// the older history back. Many of them mean that YouTube changed.
+				const trimmed = withoutBadValues("watch_history", record);
+				if (trimmed && trimmedHistoryCount < TRIMMED_ROWS_MAX) {
+					trimmedHistoryCount += 1;
+					record = trimmed;
+				}
 				if (!validateRecord("watch_history", record).ok) {
 					refusedHistoryCount += 1;
 					await ctx.emitRecord("watch_history", record);
@@ -2525,6 +2567,12 @@ export async function collectYoutubeBrowser(
 			}
 			if (!result.exhausted && !stoppedAtLimit) {
 				await streams.fail("watch_history");
+			}
+			if (trimmedHistoryCount > 0) {
+				await ctx.progress(
+					`YouTube: ${trimmedHistoryCount} watch history entries had a value that could not be stored. They were saved without that value.`,
+					{ stream: "watch_history" },
+				);
 			}
 			if (unresolvedDateCount > 0) {
 				await ctx.progress(

@@ -17,6 +17,7 @@ import type {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
+import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
 import {
 	APP_URL,
 	collectDiscordBrowser,
@@ -587,8 +588,11 @@ test("the version before this one goes on from the new place", async () => {
 	const h = harness(fakeDiscord({ respond: discordApi(servers) }), ["messages"]);
 	await collectDiscordBrowser(h.ctx, fast([], { maxMessages: 40 }));
 	// It reads these three fields and no other; their form did not change.
-	const { place, ...older } = h.cursor("messages") as Record<string, unknown>;
-	assert.ok(place);
+	const { place, round, ...older } = h.cursor("messages") as Record<
+		string,
+		unknown
+	>;
+	assert.ok(place && round);
 	assert.deepEqual(Object.keys(older).sort(), ["owner_id", "queue", "servers"]);
 	const next = harness(
 		fakeDiscord({ respond: discordApi(servers) }),
@@ -1458,6 +1462,56 @@ test("an unreadable group keeps a repair range so the next run recovers it", asy
 	);
 });
 
+type RepairState = { servers: Record<string, { repair?: unknown[] }> };
+
+/** Discord with `all` messages, of which the one with id `broken` cannot be read. */
+const discordWithBroken = (all: ReturnType<typeof messagesBy>, broken: string | undefined) => {
+	const source = discordApi({ [SERVER_A]: all });
+	return fakeDiscord({ respond: (path, call) => {
+		const answer = source(path, call);
+		if (!path.includes("/messages/search")) return answer;
+		const body = answer.body as { total_results: number; messages: RawMessage[][] };
+		return ok({ ...body, messages: body.messages.map((group) =>
+			group[0]?.id === broken ? [{ hit: true }] : group) });
+	} });
+};
+
+for (const at of [0, 24, 25, 49]) {
+	test(`an unreadable message at the edge of a page does not hold the server back: number ${at}`, async () => {
+		const all = messagesBy(OWNER, 50);
+		const broken = all[at]?.id;
+		const first = harness(discordWithBroken(all, broken), ["messages"], {}, { collectionMode: "incremental" });
+		await collectDiscordBrowser(first.ctx, fast());
+		assert.equal(first.of("messages").length, 49);
+		const saved = first.cursor("messages") as RepairState;
+		assert.equal(saved.servers[SERVER_A]?.repair?.length, 1);
+
+		const second = harness(discordWithBroken(all, undefined), ["messages"], { messages: saved }, { collectionMode: "incremental" });
+		await collectDiscordBrowser(second.ctx, fast());
+		const ids = second.of("messages").map((record) => String(record.id));
+		assert.ok(broken && ids.includes(broken));
+		assert.ok(ids.length <= 3, "only the small range is read again");
+		assert.equal((second.cursor("messages") as RepairState).servers[SERVER_A]?.repair, undefined);
+	});
+}
+
+test("an unreadable message that is deleted later is looked for on three days, then no more", async () => {
+	const all = messagesBy(OWNER, 50);
+	const first = harness(discordWithBroken(all, all[3]?.id), ["messages"], {}, { collectionMode: "incremental" });
+	await collectDiscordBrowser(first.ctx, fast());
+	let messages = first.cursor("messages") as RepairState;
+	const left = all.filter((_, index) => index !== 3);
+	const owed: number[] = [];
+	// Two syncs on the first day count as one.
+	for (const hours of [0, 1, 24, 48]) {
+		const next = harness(discordWithBroken(left, undefined), ["messages"], { messages }, { collectionMode: "incremental" });
+		await collectDiscordBrowser(next.ctx, fast([], { now: () => NOW + hours * 3_600_000 }));
+		messages = next.cursor("messages") as RepairState;
+		owed.push(messages.servers[SERVER_A]?.repair?.length ?? 0);
+	}
+	assert.deepEqual(owed, [1, 1, 1, 0]);
+});
+
 test("2500 messages with one unreadable group deliver all readable messages across bounded runs", async () => {
 	const all = messagesBy(OWNER, 2500);
 	const missing = all[3]?.id;
@@ -1819,6 +1873,7 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 	assert.deepEqual(first.cursor("messages"), {
 		owner_id: OWNER,
 		queue: [SERVER_B, SERVER_A],
+		round: { had: [SERVER_A], missed: [] },
 		servers: {
 			[SERVER_A]: {
 				age_restricted: true,
@@ -1945,15 +2000,126 @@ test("at most 25 servers are searched in a run; the queue carries the rest", asy
 			.map((record) => record.server_id),
 		ids.slice(25),
 	);
-	// Five known servers were not reached this run, so it is not complete even
-	// though every server now has a cursor; rotation reads them next.
-	assert.deepEqual(
-		second.skips().map((skip) => skip.reason),
-		["discord_run_limit_deferred"],
-	);
+	// Every server had its turn, so the round is over and none is left. The five
+	// that this run did not reach come first in the next round.
+	assert.deepEqual(second.skips(), []);
 	assert.deepEqual(
 		(second.cursor("messages") as { queue: string[] }).queue.slice(0, 5),
 		ids.slice(20, 25),
+	);
+});
+
+/** Syncs from the saved state each time, on a day of its own. */
+async function dailySyncs(
+	count: number,
+	respond: ReturnType<typeof discordApi>,
+	start: Record<string, unknown> = {},
+) {
+	const runs = [];
+	let state = start;
+	for (let run = 0; run < count; run += 1) {
+		const fake = fakeDiscord({ respond });
+		const h = harness(fake, ["messages"], state, {
+			collectionMode: "incremental",
+		});
+		await collectDiscordBrowser(
+			h.ctx,
+			fast([], { now: () => NOW + run * DAY_MS }),
+		);
+		state = savedState("discord_browser", {
+			messages: h.messages,
+			prior: state,
+			requested: ["messages"],
+		});
+		runs.push({
+			searched: new Set(
+				searches(fake).map((call) => call.path.split("/")[2] ?? ""),
+			),
+			saved: h.of("messages").map((record) => String(record.server_id)),
+			left: [
+				...h.skips().map((skip) => skip.message),
+				...h.messages.flatMap((m) =>
+					m.type === "PROGRESS" && /left for the next run/u.test(m.message)
+						? [m.message]
+						: [],
+				),
+			],
+			lines: h.messages.flatMap((m) =>
+				m.type === "PROGRESS" || m.type === "SKIP_RESULT" ? [m.message] : [],
+			),
+			round: (state.messages as { round?: unknown }).round,
+		});
+	}
+	return { runs, state };
+}
+const manyServers = (count: number): string[] =>
+	Array.from({ length: count }, (_, index) =>
+		flake(Date.parse("2022-01-01T00:00:00Z") + index * DAY_MS, index),
+	);
+
+test("with 60 servers, every third sync ends a round and says nothing of servers left", async () => {
+	const ids = manyServers(60);
+	const { runs } = await dailySyncs(
+		6,
+		discordApi(Object.fromEntries(ids.map((id) => [id, messagesBy(OWNER, 1)]))),
+	);
+	assert.deepEqual(
+		runs.map(({ left }) => left.length > 0),
+		[true, true, false, true, true, false],
+	);
+	assert.deepEqual(
+		runs.map(({ round }) => round === undefined),
+		[false, false, true, false, false, true],
+	);
+	for (const at of [0, 3]) {
+		const round = runs.slice(at, at + 3).flatMap(({ searched }) => [...searched]);
+		assert.deepEqual([...new Set(round)].sort(), [...ids].sort());
+	}
+	assert.equal(new Set(runs.flatMap(({ saved }) => saved)).size, 60);
+});
+
+test("a server that always refuses is named when the round ends, and the next round begins", async () => {
+	const ids = manyServers(30);
+	const refused = ids[3];
+	const { runs } = await dailySyncs(
+		4,
+		discordApi(
+			Object.fromEntries(ids.map((id) => [id, messagesBy(OWNER, 1)])),
+			(path) =>
+				path.startsWith(`/guilds/${refused}/`)
+					? { status: 403, body: fixture("missing-access.json") }
+					: undefined,
+		),
+	);
+	assert.deepEqual(
+		runs.map(({ left }) => left.length > 0),
+		[true, false, true, false],
+	);
+	assert.deepEqual(
+		runs.map(({ round }) => round === undefined),
+		[false, true, false, true],
+	);
+	for (const { lines } of [runs[1], runs[3]].filter((run) => run !== undefined))
+		assert.ok(
+			lines.some((line) => /1 server could not be searched this time/u.test(line)),
+		);
+	const seen = new Set(runs.flatMap(({ searched }) => [...searched]));
+	assert.equal(seen.size, 30);
+	assert.equal(new Set(runs.flatMap(({ saved }) => saved)).size, 29);
+});
+
+test("a saved Discord place from before the rounds is read as it is", async () => {
+	const ids = manyServers(30);
+	const api = discordApi(
+		Object.fromEntries(ids.map((id) => [id, messagesBy(OWNER, 1)])),
+	);
+	const { state } = await dailySyncs(1, api);
+	const { round: _, ...earlier } = state.messages as Record<string, unknown>;
+	const { runs } = await dailySyncs(2, api, { messages: earlier });
+	assert.deepEqual([...(runs[0]?.searched ?? [])].slice(0, 5), ids.slice(25));
+	assert.deepEqual(
+		runs.map(({ left }) => left.length > 0),
+		[true, false],
 	);
 });
 

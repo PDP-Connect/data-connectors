@@ -65,7 +65,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, statSync } from "node:fs";
 import { opendir, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
@@ -120,7 +120,11 @@ function configuredExportDir(): string {
 
 function resolveExportDir(): string | null {
 	const dir = configuredExportDir();
-	return existsSync(dir) ? dir : null;
+	try {
+		return statSync(dir).isDirectory() ? dir : null;
+	} catch {
+		return null;
+	}
 }
 
 /** True if `dir` contains no entries at all (empty top-level listing). */
@@ -452,6 +456,7 @@ runConnector({
 			{ emitRecord, isRecordSelected, conditionalRecords },
 			validateRecord,
 			photosState.replacing,
+			photosState.hydrated_ids,
 		);
 		let latest = photosState.last_modified;
 		let fileCount = 0;
@@ -639,6 +644,9 @@ runConnector({
 			stream: "photos",
 			cursor: {
 				last_modified: latest,
+				...(replacements.hydratedIds().length > 0
+					? { hydrated_ids: replacements.hydratedIds() }
+					: {}),
 				...(Object.keys(replacing).length > 0 ? { replacing } : {}),
 				...(pendingPhotoIds.length > 0
 					? { pending_photo_ids: pendingPhotoIds }

@@ -77,6 +77,7 @@ interface StateCursor {
 
 interface RolloutFileCursorShape {
 	jsonl_gaps?: RolloutJsonlGap[];
+	read_since?: string | null;
 	function_call_count: number;
 	guard_bytes: number;
 	head_sha256: string;
@@ -198,6 +199,7 @@ async function runCodex(input: {
 	state?: Record<string, unknown>;
 	quietMs?: string;
 	sourceRoots?: string[];
+	since?: string;
 }): Promise<{
 	exitCode: number | null;
 	messages: EmittedMessage[];
@@ -217,6 +219,7 @@ async function runCodex(input: {
 				streams: input.streams.map((name) => ({
 					name,
 					...(input.sourceRoots ? { source_roots: input.sourceRoots } : {}),
+					...(input.since ? { time_range: { since: input.since } } : {}),
 				})),
 			},
 			...(input.state ? { state: input.state } : {}),
@@ -325,6 +328,54 @@ test("first run full-parses a rollout file and writes a rich per-file cursor", a
 		cursor.line_count >= 3,
 		"line_count covers the meta + two message lines",
 	);
+});
+
+test("an earlier message start date rereads the file once with the same record keys", async (t) => {
+	const codexHome = await mkdtemp(join(tmpdir(), "pdpp-codex-date-widen-"));
+	t.after(() => rm(codexHome, { recursive: true, force: true }));
+	await writeRollout(
+		codexHome,
+		OLD_DATE_DIR,
+		`rollout-2026-04-15T12-26-06-${SESSION_ID}.jsonl`,
+		jsonl([
+			sessionMetaLine(),
+			messageLine("earlier", "user", "2026-04-15T17:34:00.000Z"),
+			messageLine("later", "assistant", "2026-04-20T17:34:00.000Z"),
+		]),
+	);
+	const since = "2026-04-18T00:00:00.000Z";
+	const input = { codexHome, streams: ["messages"] };
+	const first = await runCodex({ ...input, since });
+	assert.equal(first.exitCode, 0);
+	const firstRows = recordsFor(first.messages, "messages");
+	const later = firstRows.find((row) => row.data.content === "later");
+	const state = { messages: rolloutStateCursor(first.messages) };
+	const forward = await runCodex({ ...input, since: "2026-04-19T00:00:00.000Z", state });
+	assert.equal(forward.exitCode, 0);
+	assert.deepEqual(recordsFor(forward.messages, "messages"), []);
+	const wide = await runCodex({ ...input, state: {
+		messages: rolloutStateCursor(forward.messages),
+	} });
+	assert.equal(wide.exitCode, 0);
+	const wideRows = recordsFor(wide.messages, "messages");
+	assert.deepEqual(wideRows.map((row) => row.data.content), ["earlier", "later"]);
+	assert.equal(wideRows[1]?.data.id, later?.data.id);
+	assert.equal(state.messages.file_cursors?.[SESSION_ID]?.read_since, since);
+	assert.equal(rolloutStateCursor(forward.messages).file_cursors?.[SESSION_ID]?.read_since, since);
+	assert.equal(rolloutStateCursor(wide.messages).file_cursors?.[SESSION_ID]?.read_since, null);
+	const legacy = structuredClone(rolloutStateCursor(wide.messages));
+	const legacyFile = legacy.file_cursors?.[SESSION_ID];
+	assert.ok(legacyFile);
+	delete legacyFile.read_since;
+	const upgraded = await runCodex({ ...input, state: { messages: legacy } });
+	assert.equal(upgraded.exitCode, 0);
+	assert.deepEqual(recordsFor(upgraded.messages, "messages").map((row) => row.data.id),
+		wideRows.map((row) => row.data.id));
+	const steady = await runCodex({ ...input, state: {
+		messages: rolloutStateCursor(upgraded.messages),
+	} });
+	assert.equal(steady.exitCode, 0);
+	assert.deepEqual(recordsFor(steady.messages, "messages"), []);
 });
 
 test("unchanged rollout file emits no rollout records on the next run", async () => {

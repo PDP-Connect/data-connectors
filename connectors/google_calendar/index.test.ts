@@ -111,6 +111,7 @@ function makeEvent(
 		htmlLink: null,
 		location: null,
 		organizer: null,
+		originalStartTime: null,
 		recurrence: null,
 		recurringEventId: null,
 		start: {
@@ -153,6 +154,9 @@ function makeContext({
 				return Promise.resolve();
 			},
 			emitRecord: (stream, data) => {
+				// copies-and-deletions.test.ts covers the deletes of old-form ids.
+				if (stream === "events" && !String(data.id).includes("/"))
+					return Promise.resolve();
 				records.push({ data, stream });
 				return Promise.resolve();
 			},
@@ -385,7 +389,7 @@ test("a page cap with a continuation token discloses truncation instead of claim
 		[...records, ...resumed.records]
 			.filter((row) => row.stream === "events")
 			.map((row) => row.data.id),
-		["evt1", "evt2"],
+		["primary/evt1", "primary/evt2"],
 	);
 });
 
@@ -409,7 +413,11 @@ test("a calendar event-read 503 preserves its prior state and still covers a lat
 			};
 		},
 	});
-	const old = { sync_token: "fixture-watermark", fingerprints: {} };
+	const old = {
+		sync_token: "fixture-watermark",
+		fingerprints: {},
+		unconfirmed: [],
+	};
 	const { ctx, messages, records } = makeContext({
 		streams: [{ name: "events" }],
 		state: { events: { "fixture-a": old } },
@@ -429,7 +437,8 @@ test("a calendar event-read 503 preserves its prior state and still covers a lat
 	assert.ok(
 		records.some(
 			(record) =>
-				record.stream === "events" && record.data.id === "fixture-event",
+				record.stream === "events" &&
+				record.data.id === "fixture-b/fixture-event",
 		),
 	);
 	const finalState = lastStateCursor(messages, "events") as Record<
@@ -468,7 +477,9 @@ test("carries forward the prior syncToken cursor on an incremental run", async (
 	});
 	const priorState = {
 		calendars: { fingerprints: {} },
-		events: { primary: { sync_token: "sync-1", fingerprints: {} } },
+		events: {
+			primary: { sync_token: "sync-1", fingerprints: {}, unconfirmed: [] },
+		},
 	};
 	const { ctx } = makeContext({ state: priorState });
 
@@ -539,7 +550,7 @@ test("unchanged event does not re-emit (fingerprint gate) but does not drop the 
 	assert.equal(records.filter((r) => r.stream === "events").length, 0);
 });
 
-test("cancelled event emits a tombstone record with deleted=true", async () => {
+test("a deleted event emits a tombstone for its own calendar", async () => {
 	const fakeClient = new FakeCalendarClient({
 		calendars: [
 			{
@@ -569,9 +580,8 @@ test("cancelled event emits a tombstone record with deleted=true", async () => {
 	});
 
 	const eventRecord = records.find((r) => r.stream === "events");
-	assert.ok(eventRecord);
+	assert.equal(eventRecord?.data.id, "primary/evt-gone");
 	assert.equal(eventRecord.data.deleted, true);
-	assert.equal(eventRecord.data.status, "cancelled");
 });
 
 test("falls back to a full resync when the syncToken has expired (HTTP 410)", async () => {
@@ -603,7 +613,11 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 	});
 	const priorState = {
 		events: {
-			primary: { sync_token: "sync-expired", fingerprints: { stale: "abc" } },
+			primary: {
+				sync_token: "sync-expired",
+				fingerprints: { "primary/stale": "abc" },
+				unconfirmed: [],
+			},
 		},
 	};
 	const { ctx, messages, records } = makeContext({ state: priorState });
@@ -614,14 +628,24 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 		...FAKE_TOKEN,
 	});
 
-	assert.equal(records.filter((r) => r.stream === "events").length, 1);
+	assert.deepEqual(
+		records
+			.filter((r) => r.stream === "events")
+			.map((r) => [r.data.id, r.data.deleted]),
+		[
+			["primary/evt-full", false],
+			["primary/stale", true],
+		],
+	);
 	const cursor = lastStateCursor(messages, "events") as Record<
 		string,
 		{ sync_token?: string; fingerprints?: Record<string, string> }
 	>;
 	assert.equal(cursor.primary?.sync_token, "sync-fresh");
-	// The stale fingerprint from the discarded cursor must be pruned on a full resync.
-	assert.equal(cursor.primary?.fingerprints?.stale, undefined);
+	// An event the full listing did not show is deleted, then forgotten.
+	assert.deepEqual(Object.keys(cursor.primary?.fingerprints ?? {}), [
+		"primary/evt-full",
+	]);
 });
 
 for (const mode of [
@@ -666,6 +690,7 @@ for (const mode of [
 				events: {
 					primary: {
 						sync_token: "old-sync",
+						unconfirmed: [],
 						...(mode === "no-saved-page"
 							? {}
 							: { next_page_token: "saved-page" }),
@@ -735,7 +760,11 @@ test("a rejected page token retries with the saved sync token and keeps deletion
 	const { ctx, records } = makeContext({
 		state: {
 			events: {
-				primary: { sync_token: "old-sync", next_page_token: "saved-page" },
+				primary: {
+					sync_token: "old-sync",
+					next_page_token: "saved-page",
+					unconfirmed: [],
+				},
 			},
 		},
 	});
@@ -750,7 +779,7 @@ test("a rejected page token retries with the saved sync token and keeps deletion
 	]);
 	const deleted = records.filter((r) => r.stream === "events");
 	assert.equal(deleted.length, 1);
-	assert.equal(deleted[0]?.data.id, "evt-deleted");
+	assert.equal(deleted[0]?.data.id, "primary/evt-deleted");
 	assert.equal(deleted[0]?.data.deleted, true);
 });
 
@@ -973,7 +1002,11 @@ test("an expired-token fallback preserves prior fingerprints and marks coverage 
 				: Response.json({ nextSyncToken: "confirmed-empty" });
 		},
 	});
-	const primary = { sync_token: "expired", fingerprints: { old: "prior" } };
+	const primary = {
+		sync_token: "expired",
+		fingerprints: { "primary/old": "prior" },
+		unconfirmed: [],
+	};
 	const run = makeContext({ state: { events: { primary } } });
 	await collectGoogleCalendar(run.ctx, {
 		clientFactory: () => client,
@@ -988,7 +1021,12 @@ test("an expired-token fallback preserves prior fingerprints and marks coverage 
 	);
 	assert.deepEqual(lastStateCursor(run.messages, "events"), {
 		primary,
-		secondary: { sync_token: "confirmed-empty", fingerprints: {} },
+		secondary: {
+			sync_token: "confirmed-empty",
+			fingerprints: {},
+			starts: {},
+			unconfirmed: [],
+		},
 	});
 	const eventsCoverage = run.messages.find(
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "events",
@@ -1053,7 +1091,11 @@ test("a refusal in the middle of calendar event reads keeps each calendar at its
 			};
 		},
 	});
-	const prior = { sync_token: "synthetic-prior", fingerprints: {} };
+	const prior = {
+		sync_token: "synthetic-prior",
+		fingerprints: {},
+		unconfirmed: [],
+	};
 	const run = makeContext({ state: { events: { "fixture-refused": prior } } });
 	await collectGoogleCalendar(run.ctx, {
 		clientFactory: () => fake,
@@ -1068,7 +1110,7 @@ test("a refusal in the middle of calendar event reads keeps each calendar at its
 	assert.equal(run.records.filter((r) => r.stream === "calendars").length, 3);
 	assert.deepEqual(
 		run.records.filter((r) => r.stream === "events").map((r) => r.data.id),
-		["fixture-first", "fixture-last"],
+		["fixture-first/fixture-first", "fixture-last/fixture-last"],
 	);
 	assert.ok(lastStateCursor(run.messages, "calendars"));
 	const cursor = lastStateCursor(run.messages, "events") as
@@ -1084,18 +1126,8 @@ test("a refusal in the middle of calendar event reads keeps each calendar at its
 	assert.ok(eventsCoverage && eventsCoverage.type === "DETAIL_COVERAGE");
 	assert.equal(eventsCoverage.considered, 3);
 	assert.equal(eventsCoverage.covered, 2);
-	assert.deepEqual(
-		run.messages.flatMap((m) =>
-			m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
-		),
-		[
-			[
-				"events",
-				"calendar_events_access_denied",
-				{ action: "retry_by_runtime", retryable: true },
-			],
-		],
-	);
+	assert.deepEqual(eventsCoverage.required_keys, eventsCoverage.hydrated_keys);
+	assert.ok(!run.messages.some((m) => m.type === "SKIP_RESULT"));
 });
 
 for (const reason of ["rateLimitExceeded", "userRateLimitExceeded"]) {
@@ -1124,7 +1156,12 @@ for (const reason of ["rateLimitExceeded", "userRateLimitExceeded"]) {
 		});
 		assert.equal(eventRequests, 2);
 		assert.deepEqual(lastStateCursor(run.messages, "events"), {
-			fixture: { sync_token: "synthetic-next", fingerprints: {} },
+			fixture: {
+				sync_token: "synthetic-next",
+				fingerprints: {},
+				starts: {},
+				unconfirmed: [],
+			},
 		});
 		assert.ok(!run.messages.some((m) => m.type === "SKIP_RESULT"));
 	});

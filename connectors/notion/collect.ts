@@ -4,16 +4,15 @@
 import { createHash } from "node:crypto";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { buildDetailCoverageMessage, buildDetailGap, type CollectContext, type ItemNotRead } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { validateRecord } from "./schemas.ts";
 
 // Production supplies its fixed, governed reader; tests supply only in-memory data.
 export interface NotionIO {
 	read: (path: string, token: string, init: NotionRequestInit, progress?: (message: string, extra?: ProgressExtra) => Promise<void>, extra?: ProgressExtra) => Promise<unknown>;
-	delay: (ms: number) => Promise<void>;
 }
 
 const PAGE_SIZE = 100;
-const POLITE_DELAY_MS = 400;
 
 export interface ProgressExtra {
 	cursor_present?: boolean;
@@ -207,7 +206,6 @@ async function searchAll(
 		usedCursors.add(nextCursor);
 		cursor = nextCursor;
 		pageIndex += 1;
-		await io.delay(POLITE_DELAY_MS);
 	}
 	return [...results.values()];
 }
@@ -357,7 +355,6 @@ async function readBlockText(
 		}
 		usedCursors.add(nextCursor);
 		cursor = nextCursor;
-		await io.delay(POLITE_DELAY_MS);
 	}
 }
 
@@ -490,6 +487,7 @@ function gapErrorOf(error: unknown): { class: string; httpStatus?: number } {
 }
 
 interface RunStreamArgs {
+	detailGaps: CollectContext["detailGaps"] | undefined;
 	io: NotionIO;
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: Record<string, unknown>) => Promise<void>;
@@ -498,6 +496,12 @@ interface RunStreamArgs {
 	isRecordSelected?:
 		| ((stream: string, data: Record<string, unknown>) => boolean)
 		| undefined;
+	/**
+	 * The app would drop the position beside a notice, and it does not replace
+	 * the list in this sync. So a pause is said with a progress line and short
+	 * counts.
+	 */
+	pausesWithoutNotice: boolean;
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 	state: Record<string, unknown>;
 	streamName: string;
@@ -505,8 +509,13 @@ interface RunStreamArgs {
 	toRecord: (o: NotionObject) => Record<string, unknown>;
 }
 
-async function runStream(args: RunStreamArgs): Promise<void> {
+const isRateLimit = (error: unknown): boolean =>
+	error instanceof Error && error.message === "notion_rate_limited";
+
+/** Returns "paused" when Notion's rate limit ended it after some progress. */
+async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 	const {
+		detailGaps,
 		io,
 		streamName,
 		filter,
@@ -517,6 +526,7 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 		emit,
 		emitRecord,
 		itemNotRead,
+		pausesWithoutNotice,
 		progress,
 	} = args;
 	await progress(`Searching ${streamName}`, {
@@ -550,6 +560,16 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 		),
 	);
 	const nextDelivered = new Map<string, string>();
+	// Each database costs a request, also an unchanged one. What was never
+	// delivered goes first, so a rate limit cannot keep the end of the list away.
+	if (streamName === "databases")
+		items.sort(
+			(a, b) => Number(delivered.has(a.id)) - Number(delivered.has(b.id)),
+		);
+	const visited = new Set<string>();
+	// Rows the next sync need not read again. Without one it would start at the
+	// same place, so there is nothing to go on from.
+	let settled = 0;
 	let latest = prior;
 	const validEditTimes: string[] = [];
 	let earliestRejected: string | undefined;
@@ -560,122 +580,189 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	// it was enumerated. Tallied from the same `validateRecord` verdict the
 	// runtime's emitRecord applies.
 	let covered = 0;
-	for (const listed of items) {
-		let item = listed;
-		let gapError: { class: string; httpStatus?: number } | undefined;
-		if (streamName === "databases") {
-			// A data source has a name, a link and dates of its own. Those of the
-			// database, which the record holds, are only in the database.
-			try {
-				const database = (await io.read(
-					`/databases/${encodeURIComponent(listed.id)}`,
-					token,
-					{ method: "GET" },
-					progress,
-					{ stream: streamName, phase: "database" },
-				)) as NotionObject;
-				const inTrash = database.in_trash ?? database.archived;
-				if (
-					database.object !== "database" ||
-					database.id !== listed.id ||
-					typeof inTrash !== "boolean" ||
-					(typeof database.in_trash === "boolean" &&
-						typeof database.archived === "boolean" &&
-						database.in_trash !== database.archived)
-				) {
-					throw new Error("notion_database_trash_status_unknown");
-				}
-				if (!inTrash && Object.keys(listed.properties ?? {}).length === 0 &&
-					!provenNoLiveSources(database, listed)) {
-					throw new Error("notion_database_columns_unproven");
-				}
-				item = { ...database, properties: listed.properties ?? {} };
-			} catch (error) {
-				gapError = gapErrorOf(error);
-			}
+	// An item that an earlier sync noted as missing stays so in the app until
+	// it is told that the item came.
+	const foundAgain = async (id: string): Promise<void> => {
+		for (const gap of detailGaps ?? []) {
+			if (gap.stream !== streamName || String(gap.record_key) !== id) continue;
+			await emit({
+				type: "DETAIL_GAP_RECOVERED",
+				reference_only: true,
+				gap_id: gap.gap_id,
+				...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
+				record_key: id,
+				stream: streamName,
+			});
 		}
-		const record = toRecord(item);
-		const selected = isRecordSelected?.(streamName, record) ?? true;
-		// The stamp hashes the pre-hydration record (body_text: null), so it
-		// changes exactly when the search-visible page — including
-		// last_edited_time — changes. An unchanged page is suppressed below
-		// with no block requests; a changed page re-reads its blocks.
-		const stamp = item.last_edited_time
-			? createHash("sha256").update(JSON.stringify(record)).digest("base64url")
-			: undefined;
-		const unchanged = Boolean(
-			selected && stamp && delivered.get(item.id) === stamp,
-		);
-		if (
-			streamName === "pages" &&
-			selected &&
-			!unchanged &&
-			record.archived !== true &&
-			validateRecord(streamName, record).ok
-		) {
-			try {
-				record.body_text = await readPageText(io, token, item.id, progress);
-			} catch (error) {
-				// One unreadable page: no row is emitted, because a row with no
-				// text would replace whatever text a store already holds for the
-				// page. The page is not covered and its stamp is not stored (so
-				// the next run retries it), and the run continues.
-				gapError = gapErrorOf(error);
+	};
+	try {
+		for (const listed of items) {
+			let item = listed;
+			let gapError: { class: string; httpStatus?: number } | undefined;
+			if (streamName === "databases") {
+				// A data source has a name, a link and dates of its own. Those of the
+				// database, which the record holds, are only in the database.
+				try {
+					const database = (await io.read(
+						`/databases/${encodeURIComponent(listed.id)}`,
+						token,
+						{ method: "GET" },
+						progress,
+						{ stream: streamName, phase: "database" },
+					)) as NotionObject;
+					const inTrash = database.in_trash ?? database.archived;
+					if (
+						database.object !== "database" ||
+						database.id !== listed.id ||
+						typeof inTrash !== "boolean" ||
+						(typeof database.in_trash === "boolean" &&
+							typeof database.archived === "boolean" &&
+							database.in_trash !== database.archived)
+					) {
+						throw new Error("notion_database_trash_status_unknown");
+					}
+					if (!inTrash && Object.keys(listed.properties ?? {}).length === 0 &&
+						!provenNoLiveSources(database, listed)) {
+						throw new Error("notion_database_columns_unproven");
+					}
+					item = { ...database, properties: listed.properties ?? {} };
+				} catch (error) {
+					gapError = gapErrorOf(error);
+				}
 			}
-		}
-		if (gapError) {
-			// Like a rejected row, an unread page holds the watermark back.
+			const record = toRecord(item);
+			const selected = isRecordSelected?.(streamName, record) ?? true;
+			// The stamp hashes the pre-hydration record (body_text: null), so it
+			// changes exactly when the search-visible page — including
+			// last_edited_time — changes. An unchanged page is suppressed below
+			// with no block requests; a changed page re-reads its blocks.
+			const stamp = item.last_edited_time
+				? createHash("sha256").update(JSON.stringify(record)).digest("base64url")
+				: undefined;
+			const unchanged = Boolean(
+				selected && stamp && delivered.get(item.id) === stamp,
+			);
 			if (
+				streamName === "pages" &&
+				selected &&
+				!unchanged &&
+				record.archived !== true &&
+				validateRecord(streamName, record).ok
+			) {
+				try {
+					record.body_text = await readPageText(io, token, item.id, progress);
+				} catch (error) {
+					// One unreadable page: no row is emitted, because a row with no
+					// text would replace whatever text a store already holds for the
+					// page. The page is not covered and its stamp is not stored (so
+					// the next run retries it), and the run continues.
+					gapError = gapErrorOf(error);
+				}
+			}
+			if (gapError) {
+				visited.add(item.id);
+				// Like a rejected row, an unread page holds the watermark back.
+				if (
+					item.last_edited_time &&
+					(!earliestRejected || item.last_edited_time < earliestRejected)
+				) {
+					earliestRejected = item.last_edited_time;
+				}
+				if (gapError.class === "database_columns_unproven" && itemNotRead) {
+					await itemNotRead({
+						stream: streamName,
+						recordKey: item.id,
+						reason: "temporary_unavailable",
+						locator: { kind: "notion.database", database_id: item.id },
+						message: "Could not confirm a Notion database's columns; previously saved columns are unchanged.",
+						otherwise: { reason: "notion_database_columns_unproven", recovery_hint: { action: "retry_by_runtime", retryable: true } },
+					});
+					continue;
+				}
+				await emit(
+					buildDetailGap({
+						stream: streamName,
+						recordKey: item.id,
+						reason: "temporary_unavailable",
+						locator:
+							streamName === "databases"
+								? { kind: "notion.database", database_id: item.id }
+								: { kind: "notion.page_blocks", page_id: item.id },
+						error: gapError,
+					}),
+				);
+				continue;
+			}
+			visited.add(item.id);
+			const valid = validateRecord(streamName, record).ok;
+			if (valid) {
+				covered += 1;
+				// Tally the edit time before the unchanged early exit: a page
+				// delivered earlier still moves the diagnostic watermark once an
+				// older page it was waiting behind reads.
+				if (item.last_edited_time) {
+					validEditTimes.push(item.last_edited_time);
+				}
+				if (unchanged && stamp) {
+					nextDelivered.set(item.id, stamp);
+					await foundAgain(item.id);
+					continue;
+				}
+				if (selected && stamp) {
+					nextDelivered.set(item.id, stamp);
+					settled += 1;
+				}
+			} else if (
 				item.last_edited_time &&
 				(!earliestRejected || item.last_edited_time < earliestRejected)
 			) {
 				earliestRejected = item.last_edited_time;
 			}
-			if (gapError.class === "database_columns_unproven" && itemNotRead) {
-				await itemNotRead({
-					stream: streamName,
-					recordKey: item.id,
-					reason: "temporary_unavailable",
-					locator: { kind: "notion.database", database_id: item.id },
-					message: "Could not confirm a Notion database's columns; previously saved columns are unchanged.",
-					otherwise: { reason: "notion_database_columns_unproven", recovery_hint: { action: "retry_by_runtime", retryable: true } },
-				});
-				continue;
-			}
+			await emitRecord(streamName, record);
+			if (valid && selected) await foundAgain(item.id);
+		}
+	} catch (error) {
+		if (!isRateLimit(error) || settled === 0) throw error;
+		// What this sync did not get to stays as an earlier one left it.
+		for (const [id, stamp] of delivered) {
+			if (!visited.has(id)) nextDelivered.set(id, stamp);
+		}
+		await emit({
+			type: "STATE",
+			stream: streamName,
+			cursor: {
+				last_edited_time: prior ?? null,
+				delivered_edits: Object.fromEntries(nextDelivered),
+			},
+		});
+		const message = `Notion asked for a pause, so a later sync reads the rest of your ${streamName}.`;
+		if (pausesWithoutNotice) {
+			await emit({ type: "PROGRESS", stream: streamName, message });
+			// Always short: the item at which the pause came is listed and not
+			// covered.
 			await emit(
-				buildDetailGap({
+				buildDetailCoverageMessage({
 					stream: streamName,
-					recordKey: item.id,
-					reason: "temporary_unavailable",
-					locator:
-						streamName === "databases"
-							? { kind: "notion.database", database_id: item.id }
-							: { kind: "notion.page_blocks", page_id: item.id },
-					error: gapError,
+					stateStream: streamName,
+					requiredKeys: [],
+					hydratedKeys: [],
+					considered: items.length,
+					covered,
 				}),
 			);
-			continue;
+			return "paused";
 		}
-		if (validateRecord(streamName, record).ok) {
-			covered += 1;
-			// Tally the edit time before the unchanged early exit: a page
-			// delivered earlier still moves the diagnostic watermark once an
-			// older page it was waiting behind reads.
-			if (item.last_edited_time) {
-				validEditTimes.push(item.last_edited_time);
-			}
-			if (unchanged && stamp) {
-				nextDelivered.set(item.id, stamp);
-				continue;
-			}
-			if (selected && stamp) nextDelivered.set(item.id, stamp);
-		} else if (
-			item.last_edited_time &&
-			(!earliestRejected || item.last_edited_time < earliestRejected)
-		) {
-			earliestRejected = item.last_edited_time;
-		}
-		await emitRecord(streamName, record);
+		await emit(
+			moreToCome({
+				stream: streamName,
+				reason: "notion_rate_limit_deferred",
+				message,
+				boundary: streamName,
+				positionSaved: true,
+				read: covered,
+			}),
+		);
+		return "paused";
 	}
 	// Search order must not let a newer valid row leap over an older rejected
 	// row. Suppression itself no longer relies on this diagnostic watermark.
@@ -732,15 +819,19 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 			delivered_edits: Object.fromEntries(nextDelivered),
 		},
 	});
+	return "done";
 }
 
 export async function collectNotion({
+	detailGaps,
+	dropsPlaceBesideNotice,
 	state,
 	requested,
 	credentials,
 	emit,
 	emitRecord,
 	progress,
+	replacesLists,
 	itemNotRead,
 	isRecordSelected,
 }: CollectContext, io: NotionIO): Promise<void> {
@@ -749,8 +840,14 @@ export async function collectNotion({
 		throw new Error("notion_auth_failed");
 	}
 
+	// An app that replaces its lists needs the notice: without it, a full
+	// refresh that stopped part way would take the unread items away.
+	const pausesWithoutNotice =
+		dropsPlaceBesideNotice === true && replacesLists !== true;
+	let pages: "done" | "paused" | "not asked" = "not asked";
 	if (requested.has("pages")) {
-		await runStream({
+		pages = await runStream({
+			detailGaps,
 			io,
 			streamName: "pages",
 			filter: { property: "object", value: "page" },
@@ -760,12 +857,28 @@ export async function collectNotion({
 			token,
 			emit,
 			emitRecord,
+			pausesWithoutNotice,
 			progress,
 		});
 	}
+	if (!requested.has("databases")) return;
 
-	if (requested.has("databases")) {
+	const databasesWait = (): Promise<void> =>
+		emit({
+			type: "SKIP_RESULT",
+			stream: "databases",
+			reason: "notion_rate_limited",
+			message: "Notion asked for a pause, so a later sync reads your databases.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	if (pages === "paused") {
+		// Asking on would fail the sync, and with it the place of the pages.
+		await databasesWait();
+		return;
+	}
+	try {
 		await runStream({
+			detailGaps,
 			io,
 			streamName: "databases",
 			filter: { property: "object", value: "data_source" },
@@ -776,7 +889,14 @@ export async function collectNotion({
 			emit,
 			emitRecord,
 			itemNotRead,
+			pausesWithoutNotice,
 			progress,
 		});
+	} catch (error) {
+		// The pages came to their end. A failed sync would lose their place, and
+		// the databases have no new one to lose. A pause before anything was read
+		// is still an error.
+		if (pages !== "done" || !isRateLimit(error)) throw error;
+		await databasesWait();
 	}
 }

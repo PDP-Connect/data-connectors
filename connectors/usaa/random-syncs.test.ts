@@ -13,7 +13,7 @@ import {
 import { skipPoliteDelays } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
-import { type EmitDeps, openTransactionFingerprintCursor, runTransactionsStream } from "./index.ts";
+import { buildServedAccountTransactionGapLookup, buildServedAccountTransactionWindowLookup, type EmitDeps, openTransactionFingerprintCursor, runTransactionsStream } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 import type { DashboardAccount } from "./types.ts";
 
@@ -181,8 +181,13 @@ async function journey(host: Host, steps: readonly Step[]) {
 			host, manifest: MANIFEST, streams: [STREAM], validateRecord, timeRangeFieldFor,
 			collect: async ctx => {
 				const cursor = openTransactionFingerprintCursor(ctx.state, {});
+				const gaps = ctx.detailGaps ?? [];
+				const served = buildServedAccountTransactionGapLookup(gaps);
 				const deps = {
 					emit: ctx.emit,
+					itemNotRead: ctx.itemNotRead,
+					servedAccountTransactionGaps: served,
+					servedAccountTransactionWindows: buildServedAccountTransactionWindowLookup(gaps, served),
 					emitRecord: async (stream: string, data: RecordData) => {
 						if (step.fault === "stop" && ++emits === 3)
 							throw new Error("Synthetic interruption");
@@ -199,6 +204,10 @@ async function journey(host: Host, steps: readonly Step[]) {
 			},
 		}, kept, step.refresh);
 		const decision = host.decide(run);
+		if (step.fault === "row" && host.name === "server") {
+			assert.ok(decision.positions.includes(STREAM), "a partial account must not hold healthy accounts");
+			assert.ok(!decision.complete.includes(STREAM), "the unread account remains owed");
+		}
 		const previous = new Set(stored.keys());
 		if (decision.rows && decision.replaced.includes(STREAM)) stored.clear();
 		const emitted = new Set<string>();
@@ -252,6 +261,18 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 	return steps;
 }
 after(skipPoliteDelays());
+for (const host of HOSTS) {
+	test(`one damaged account stays owed while healthy transactions arrive on ${host.name}`, async () => {
+		mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-08-20T12:00Z") });
+		try {
+			await journey(host, [
+				{ mutation: 5, fault: "row" },
+				{ mutation: 6, fault: "row" },
+				{}, {},
+			]);
+		} finally { mock.timers.reset(); }
+	});
+}
 test("201 seeded fictional USAA CSV journeys through three host storage policies", { timeout: 60_000 }, async () => {
 	assert.equal(timeRangeFieldFor(STREAM), null);
 	mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-08-20T12:00Z") });

@@ -1623,19 +1623,23 @@ const CURSOR_REFUSED: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Whether Instinct did not go on from a saved cursor. The window after it
- * holds only events older than what was read, so a refusal, a newer event or
- * an empty answer means the cursor no longer stands for that place.
+ * Whether Instinct did not go on from a saved cursor. The cursor stands for
+ * the last window that was read, so its window must meet the oldest second read
+ * (one before `coveredSince`). A refusal, an empty answer, or a window that
+ * lies above or below that second means that it no longer stands there. Below
+ * it, events between the two would be passed over.
  */
 function cursorLost(window: HistoryWindow, coveredSince: number): boolean {
 	if (window.kind === "gap") {
 		return CURSOR_REFUSED.has(window.errorClass);
 	}
-	return (
-		window.events.length === 0 ||
-		window.events.some(
-			(event) => (eventEpochSeconds(event) ?? 0) >= coveredSince,
-		)
+	const seconds = window.events.flatMap(
+		(event) => eventEpochSeconds(event) ?? [],
+	);
+	const oldestRead = coveredSince - 1;
+	return !(
+		seconds.some((second) => second >= oldestRead) &&
+		seconds.some((second) => second <= oldestRead)
 	);
 }
 
@@ -1739,6 +1743,8 @@ async function readChatHistory(
 	/** Where the events newer than the band ended, for a refused place. */
 	let afterHead: string | null = null;
 	let cursor: string | null = null;
+	/** The cursor of the last window read, which the next run reads again. */
+	let lastRead: string | null = null;
 	let stalledPages = 0;
 	const budget = Number.isSafeInteger(args.historyPageBudget) && (args.historyPageBudget ?? 0) > 0
 		? Math.min(MAX_PAGES, args.historyPageBudget!)
@@ -1746,7 +1752,7 @@ async function readChatHistory(
 	for (let page = 0; stalledPages < MAX_STALLED_PAGES; page += 1) {
 		// Each run reads at least one older window, so each run gets further.
 		if (
-			cursor !== null &&
+			lastRead !== null &&
 			run.olderWindows > 0 &&
 			(page >= budget || run.budget.shouldStop())
 		) {
@@ -1755,7 +1761,7 @@ async function readChatHistory(
 				inTail,
 				kind: "paused",
 				refused,
-				resume: cursor,
+				resume: lastRead,
 				windows: page,
 			};
 		}
@@ -1763,15 +1769,11 @@ async function readChatHistory(
 			page === 0 && first !== undefined
 				? first
 				: await readHistoryWindow(args, chatId, cursor, CHAT_HISTORY_PAGE_SIZE);
-		if (page > 0) {
+		const again = inTail && place !== null && cursor === place.resume;
+		if (page > 0 && !again) {
 			run.olderWindows += 1;
 		}
-		if (
-			inTail &&
-			place !== null &&
-			cursor === place.resume &&
-			cursorLost(window, place.coveredSince)
-		) {
+		if (again && place !== null && cursorLost(window, place.coveredSince)) {
 			// Read on from the newer events instead: nothing is skipped.
 			inTail = false;
 			refused = true;
@@ -1782,6 +1784,7 @@ async function readChatHistory(
 		if (window.kind === "gap") {
 			return window;
 		}
+		lastRead = cursor;
 		const readBefore = read.size;
 		for (const event of window.events) {
 			// Windows come newest first, so the first copy of an event is the newest.
@@ -1830,6 +1833,7 @@ async function readChatHistory(
 		if (reachedOlder && place !== null) {
 			afterHead = next;
 			cursor = place.resume;
+			lastRead = place.resume;
 			inTail = true;
 		}
 	}

@@ -436,8 +436,9 @@ describe("posts under time_range", () => {
 		assert.equal(first.afterTime, null);
 		// Six posts before the widened bound: two pages, not the whole timeline.
 		assert.equal(run.calls.length, 2);
-		// The post on the bound's day was withheld at until, so no checkpoint is saved.
-		assert.equal(stateOf(run, "posts"), undefined);
+		// The runtime was not asked about the post on the bound's day, so it does
+		// not hold the state back.
+		assert.deepEqual(stateOf(run, "posts")?.cursor, {});
 	});
 
 	it("sends since and until together and reads only the window", async () => {
@@ -589,12 +590,12 @@ describe("reactions under time_range", () => {
 		assert.deepEqual(stateOf(run, "reactions")?.cursor, {});
 	});
 
-	it("delivers only before until, and saves no checkpoint after withholding a newer entry", async () => {
+	it("delivers only before until, and a newer entry does not hold the state back", async () => {
 		const run = activityRun({ time_range: { until: dayStart(11) } });
 		await collectFacebook(run.ctx, run.services);
 		assert.deepEqual(run.failures, []);
 		assert.deepEqual(delivered(run, "reactions"), activityIds(1, 10));
-		assert.equal(stateOf(run, "reactions"), undefined);
+		assert.deepEqual(stateOf(run, "reactions")?.cursor, {});
 	});
 
 	it("reads only the window with since and until, stopping past since", async () => {

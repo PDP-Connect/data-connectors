@@ -595,11 +595,16 @@ class MessageSync {
  * there and lists its reactions without it, every one of them readable: the
  * unreadable one may be the one that seems to be missing. Every reaction that
  * is not deleted, or whose deletion this request leaves out, is remembered.
+ *
+ * Deletions wait for `finish`, right before the position. In a sync that stops
+ * between the two, a deleted reaction would still be remembered as sent, and
+ * it would not come back when the person sets it again.
  */
 class ReactionSync {
 	readonly #ctx: CollectContext;
 	readonly #prior: Record<string, unknown>;
 	readonly #next: Record<string, string[]> = {};
+	readonly #gone: { id: string; removed: true }[] = [];
 	considered = 0;
 	unreadable = 0;
 
@@ -632,13 +637,13 @@ class ReactionSync {
 		}
 		for (const id of prior) {
 			if (typeof id !== "string" || kept.has(id)) continue;
-			const deletion = { id, removed: true };
+			const deletion = { id, removed: true } as const;
 			if (
 				listIsReadable &&
 				!listed.has(id) &&
 				(isRecordSelected?.("reactions", deletion) ?? true)
 			) {
-				await emitRecord("reactions", deletion);
+				this.#gone.push(deletion);
 			} else {
 				kept.add(id);
 			}
@@ -646,7 +651,19 @@ class ReactionSync {
 		if (kept.size > 0) this.#next[messageId] = [...kept];
 	}
 
-	cursor(): Record<string, unknown> {
+	/** Remembers what was sent for a message that this sync does not send. */
+	keep(messageId: string): void {
+		const saved = this.#prior[messageId];
+		if (Array.isArray(saved)) {
+			this.#next[messageId] = saved.filter((id) => typeof id === "string");
+		}
+	}
+
+	/** Sends the deletions, and returns the position to save. */
+	async finish(): Promise<Record<string, unknown>> {
+		for (const deletion of this.#gone) {
+			await this.#ctx.emitRecord("reactions", deletion);
+		}
 		return { by_message: this.#next };
 	}
 }
@@ -1414,6 +1431,7 @@ async function collectMessagesAndReactions(
 				// Neither sent_at nor received_at_ms is usable: report it rather
 				// than make up a date.
 				undated += 1;
+				reactions?.keep(row.id);
 				continue;
 			}
 			await messages?.send(record);
@@ -1443,7 +1461,7 @@ async function collectMessagesAndReactions(
 		await emit({
 			type: "STATE",
 			stream: "reactions",
-			cursor: reactions.cursor(),
+			cursor: await reactions.finish(),
 		});
 	}
 

@@ -225,6 +225,7 @@ function makeContext(
 		progress: (): Promise<void> => Promise.resolve(),
 		emitted: harness.emitted,
 		protocolMessages: harness.protocolMessages,
+		collectionMode: "incremental",
 		recoveryOnly: false,
 		reportedStreamFailures,
 		reportStreamFailure: async (

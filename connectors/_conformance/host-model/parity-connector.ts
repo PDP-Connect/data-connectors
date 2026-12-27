@@ -50,6 +50,8 @@ const steps: Record<string, (ctx: CollectContext) => Promise<void>> = {
 				ctx.recoveryOnly,
 				ctx.detailGaps,
 				ctx.conditionalRecords,
+				ctx.replacesLists,
+				ctx.dropsPlaceBesideNotice,
 			]),
 		}),
 	unread: async (ctx) => {

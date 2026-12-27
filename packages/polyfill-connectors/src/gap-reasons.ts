@@ -35,7 +35,8 @@ export function storedGapReasons(start: object): ReadonlySet<string> {
 
 /**
  * True when the host of this run applies `only_if_absent` and `replaced_by` on a
- * RECORD. Another host drops the two fields without a word.
+ * RECORD. Another host drops the fields without a word. `missing_fields` goes with
+ * the first: a host that does not know it keeps the record it has.
  */
 export function appliesConditionalRecords(start: object): boolean {
 	const { protocol_capabilities } = start as Record<string, unknown>;

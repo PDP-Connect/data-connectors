@@ -25,6 +25,7 @@ export const calendarsSchema = z.object({
 
 export const eventsSchema = z.object({
 	id: z.string().min(1),
+	event_id: z.string().min(1),
 	calendar_id: z.string().min(1),
 	summary: pdppSafeText.max(4000).nullable(),
 	description: pdppSafeText.max(1_000_000).nullable(),
@@ -41,6 +42,7 @@ export const eventsSchema = z.object({
 	attendees: z.array(attendeeSchema),
 	recurrence: z.array(z.string().max(2000)).nullable(),
 	recurring_event_id: z.string().nullable(),
+	original_start: z.string().datetime({ offset: true }).nullable(),
 	html_link: z.string().max(2048).nullable(),
 	updated: z.string().datetime({ offset: true }).nullable(),
 	source: z.literal("google_calendar_api"),

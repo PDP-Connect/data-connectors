@@ -8,6 +8,8 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
 
 ## Before you start
 
+Fork this repository on GitHub, clone your fork, and create a branch for your connector. Work in that checkout: every command below runs from its root, and your PR comes from that branch. If you already have a checkout with write access, a branch there works the same way.
+
 1. Install Node.js 24.15 or a later 24.x release, and npm. Then install the dependencies from the repository root. Run every command on this page from the root.
 
    ```bash

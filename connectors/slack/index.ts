@@ -3037,9 +3037,10 @@ async function declareMergedMessageCoverage(
 			covered: result.covered,
 		}),
 	);
-	// The number of children in an unread archive is unknown, not zero.
-	// Do not present a complete child denominator for a partial parent read.
-	if (archiveReadIncomplete) return;
+	// How many children an unread archive holds is unknown: at least one, so the
+	// count stays short. Without any count the host would take no new place for the
+	// messages, and every sync would read all of them again.
+	const unread = archiveReadIncomplete ? 1 : 0;
 	if (deps.requested.has("reactions")) {
 		await deps.emit(
 			buildDetailCoverageMessage({
@@ -3047,7 +3048,7 @@ async function declareMergedMessageCoverage(
 				stateStream: "messages",
 				requiredKeys: [],
 				hydratedKeys: [],
-				considered: result.reactionCoverage.considered,
+				considered: result.reactionCoverage.considered + unread,
 				covered: result.reactionCoverage.covered,
 			}),
 		);
@@ -3059,7 +3060,7 @@ async function declareMergedMessageCoverage(
 				stateStream: "messages",
 				requiredKeys: [],
 				hydratedKeys: [],
-				considered: result.messageAttachmentCoverage.considered,
+				considered: result.messageAttachmentCoverage.considered + unread,
 				covered: result.messageAttachmentCoverage.covered,
 			}),
 		);
@@ -3838,7 +3839,7 @@ export async function runRemindersStream(
  * (not reused from `runChannelsStream`'s pass) so `dm_read_states` does not
  * depend on `channels` also being requested this run.
  */
-function currentDmMpimChannelIds(db: DatabaseSync): string[] {
+function currentDmMpimChannelIds(db: DatabaseSync): string[] | null {
 	const rows = safeAll<ChannelRow>(
 		db,
 		`
@@ -3849,7 +3850,7 @@ function currentDmMpimChannelIds(db: DatabaseSync): string[] {
   `,
 	);
 	if (rows === null) {
-		return [];
+		return null;
 	}
 	const ids: string[] = [];
 	for (const r of rows) {
@@ -3874,6 +3875,10 @@ export async function runDmReadStatesStream(
 	cookie: string,
 ): Promise<void> {
 	const dmChannelIds = currentDmMpimChannelIds(deps.db);
+	if (dmChannelIds === null) {
+		markEnumerationFailed(deps, "dm_read_states");
+		return;
+	}
 	const states = await fetchDmReadStates(token, cookie, dmChannelIds);
 	for (const state of states) {
 		await deps.emitRecord(
@@ -4270,6 +4275,7 @@ export async function runRequestedStreams(
 		await runOptionalStream(emit, "dm_read_states", () =>
 			runDmReadStatesStream(deps, credentials.token, credentials.cookie),
 		);
+		await emitEnumerationFailureGap(deps, emit, "dm_read_states");
 	}
 	return result;
 }

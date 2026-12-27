@@ -215,7 +215,16 @@ interface RepairGap extends ResumeGap {
 	max_id: string;
 	after_id: string;
 	unreadable: number;
+	/** Readable messages at the ends of the range; absent means two. */
+	neighbors?: 0 | 1;
+	/**
+	 * The days on which the whole range was readable and still held fewer
+	 * messages than noted. After `QUIET_DAYS` of them the message is taken for
+	 * deleted, so one deleted message is not looked for in every later sync.
+	 */
+	quiet_days?: string[];
 }
+const QUIET_DAYS = 3;
 
 interface ServerCursor {
 	/**
@@ -243,7 +252,19 @@ interface MessagesState {
 	owner_id?: string;
 	/** Server ids in the order later runs search them. */
 	queue?: string[];
+	/**
+	 * With more servers than one run searches, a round takes several runs. It
+	 * is over when every server had its turn. Absent between two rounds.
+	 */
+	round?: Round;
 	servers?: Record<string, ServerCursor>;
+}
+
+interface Round {
+	/** Servers that had their turn. */
+	had: string[];
+	/** Those of them that could not be searched. */
+	missed: string[];
 }
 
 /** Why a run stops making requests. */
@@ -557,6 +578,8 @@ interface ServerWalk {
 	/** Messages sent before this instant are outside the window. */
 	floorMs: number;
 	ownerId: string;
+	/** This run's time. */
+	now: number;
 	prior: ServerCursor | null;
 	server: SearchedServer;
 	untilMs: number | null;
@@ -661,12 +684,13 @@ function reportUnreadable(
  * whole requested range again, skipping only instants the cursor already
  * proved.
  *
- * Whole-answer failures keep the old cursor. An unreadable hit with two
- * readable neighbors leaves a repair range while the rest of the walk can
- * checkpoint; a server with repair debt is not complete.
+ * Whole-answer failures keep the old cursor, and so does a page without one
+ * readable hit. Any other unreadable hit leaves a repair range between the
+ * readable messages around it, also those of the pages before and after, while
+ * the rest of the walk can checkpoint; a server with repair debt is not complete.
  */
 async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
-	const { api, budget, floorMs, ownerId, prior, server, untilMs } = walk;
+	const { api, budget, floorMs, now, ownerId, prior, server, untilMs } = walk;
 	const priorNewest = prior?.newest_id ?? null;
 	const covered = cursorCovers(prior, floorMs, untilMs);
 	// Resume ranges are only trusted for the bounds that created them; a
@@ -752,6 +776,30 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 		};
 	};
 
+	/** Notes `unreadable` hits between two ids; false when there is no place. */
+	const noteRange = (
+		{ max, neighbors, unreadable }: { max: bigint; neighbors: number; unreadable: number },
+		after: bigint,
+		below: 0 | 1,
+	): boolean => {
+		const max_id = snowflake(String(max));
+		const after_id = snowflake(String(after));
+		if (max_id === null || after_id === null || max <= after) return false;
+		const existing = repair.find((gap) => gap.max_id === max_id && gap.after_id === after_id);
+		if (existing) {
+			existing.unreadable = Math.max(existing.unreadable, unreadable);
+			return true;
+		}
+		if (repair.length >= MAX_SAVED_RESUME_GAPS) return false;
+		repair.push({
+			max_id,
+			after_id,
+			unreadable,
+			...(neighbors + below < 2 ? { neighbors: (neighbors + below) as 0 | 1 } : {}),
+		});
+		return true;
+	};
+
 	for (let seg = 0; seg < segments.length; seg += 1) {
 		const segment = segments[seg] as ResumeGap;
 		const repairing = seg >= forward.length;
@@ -787,6 +835,11 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			);
 		};
 		let oldestSeen: string | null = null;
+		// The unreadable hits since the last readable one, `above`. The next
+		// readable hit closes their range, also when it is on the next page. When
+		// the walk is cut before that, its resume range covers them.
+		let above: string | null = null;
+		let open: { max: bigint; unreadable: number; neighbors: number } | null = null;
 		let segmentDone = false;
 		while (!segmentDone) {
 			const query =
@@ -854,33 +907,32 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			if (unreadablePositions.length > 0) {
 				reportUnreadable(unreadablePositions.length, unreadablePositions, offset);
 				if (repairing) repairUnreadable = true;
-				else {
-					for (const position of unreadablePositions) {
-						const before = page.hits.findLast((hit) => hit.position < position);
-						const after = page.hits.find((hit) => hit.position > position);
-						// Without both neighboring times there is no proven small range.
-						if (!before || !after || idMs(before.id) < idMs(after.id)) {
-							sawUnreadable = true;
-							continue;
-						}
-						const max_id = String(snowflakeAt(idMs(before.id) + 1));
-						const after_id = String(snowflakeAt(idMs(after.id)) - 1n);
-						if (snowflake(max_id) === null || snowflake(after_id) === null) {
-							sawUnreadable = true;
-							continue;
-						}
-						const existing = repair.find((gap) => gap.max_id === max_id && gap.after_id === after_id);
-						const count = unreadablePositions.filter((at) => at > before.position && at < after.position).length || 1;
-						if (existing) {
-							existing.unreadable = Math.max(existing.unreadable, count);
-							continue;
-						}
-						if (repair.length >= MAX_SAVED_RESUME_GAPS) {
-							sawUnreadable = true;
-							continue;
-						}
-						repair.push({ max_id, after_id, unreadable: count });
+				// Without one readable hit the answer may have changed its shape.
+				else if (page.hits.length === 0) sawUnreadable = true;
+			}
+			if (!repairing && page.hits.length > 0) {
+				const entries = [
+					...unreadablePositions.map((position) => ({ position, id: null })),
+					...page.hits.filter((hit) => !refused.includes(hit)),
+				].sort((a, b) => a.position - b.position);
+				for (const { id } of entries) {
+					if (id === null) {
+						open ??= {
+							max: above === null
+								? (ceiling ?? snowflakeAt((untilMs ?? now + 60_000) + 1))
+								: snowflakeAt(idMs(above) + 1),
+							unreadable: 0,
+							neighbors: above === null ? 0 : 1,
+						};
+						open.unreadable += 1;
+						continue;
 					}
+					// A page can list again what the page before it ended with.
+					if (above !== null && compareSnowflakes(id, above) >= 0) continue;
+					if (open && !noteRange(open, snowflakeAt(idMs(id)) - 1n, 1))
+						sawUnreadable = true;
+					open = null;
+					above = id;
 				}
 			}
 			for (const hit of page.hits) {
@@ -971,16 +1023,34 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				anchor = cutGap().max_id;
 				skip = new Set(groupIds);
 				offset = 0;
+				// The next slice lists again what came after the last readable hit.
+				open = null;
 			} else {
 				offset += page.groups;
 			}
+		}
+		if (open) {
+			// Nothing readable came after them, so their range ends with the walk's.
+			const floor = Math.max(
+				floorMs,
+				Number(DISCORD_EPOCH_MS) + 1,
+				segment.after_id === null ? 0 : idMs(segment.after_id),
+			);
+			if (belowHead || !noteRange(open, snowflakeAt(floor) - 1n, 0))
+				sawUnreadable = true;
 		}
 		if (repairing && repairToTry) {
 			const index = repair.indexOf(repairToTry);
 			if (index >= 0) {
 				repair.splice(index, 1);
-				// A quiet or sparse answer alone does not settle missing people.
-				if (repairUnreadable || repairRead.size < repairToTry.unreadable + 2) repair.push(repairToTry);
+				const short = repairRead.size < repairToTry.unreadable + (repairToTry.neighbors ?? 2);
+				// One quiet or sparse answer alone does not settle missing messages.
+				if (repairUnreadable) repair.push(repairToTry);
+				else if (short) {
+					const day = new Date(now).toISOString().slice(0, 10);
+					const quiet_days = [...new Set([...(repairToTry.quiet_days ?? []), day])];
+					if (quiet_days.length < QUIET_DAYS) repair.push({ ...repairToTry, quiet_days });
+				}
 			}
 		}
 	}
@@ -1064,7 +1134,7 @@ function validInstant(value: unknown): number | null {
 function readMessagesState(
 	value: unknown,
 	ownerId: string,
-): Required<Omit<MessagesState, "owner_id">> {
+): Required<Pick<MessagesState, "queue" | "round" | "servers">> {
 	const saved = (value ?? {}) as MessagesState;
 	const state = saved.owner_id === ownerId ? saved : {};
 	const queue = Array.isArray(state.queue)
@@ -1145,7 +1215,16 @@ function readMessagesState(
 						valid = false;
 						break;
 					}
-					repair.push({ max_id: gap.max_id, after_id: gap.after_id, unreadable: gap.unreadable });
+					const days = Array.isArray(gap.quiet_days)
+						? gap.quiet_days.filter((day: unknown) => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)).slice(0, QUIET_DAYS)
+						: [];
+					repair.push({
+						max_id: gap.max_id,
+						after_id: gap.after_id,
+						unreadable: gap.unreadable,
+						...(gap.neighbors === 0 || gap.neighbors === 1 ? { neighbors: gap.neighbors } : {}),
+						...(days.length > 0 ? { quiet_days: days } : {}),
+					});
 				}
 				if (!valid) continue;
 			}
@@ -1163,7 +1242,13 @@ function readMessagesState(
 			};
 		}
 	}
-	return { queue, servers };
+	const idsOf = (ids: unknown): string[] =>
+		Array.isArray(ids) ? ids.filter((id) => snowflake(id) !== null) : [];
+	return {
+		queue,
+		round: { had: idsOf(state.round?.had), missed: idsOf(state.round?.missed) },
+		servers,
+	};
 }
 
 /**
@@ -1514,6 +1599,23 @@ export async function collectMessageInventory(
 		: Number.NaN;
 	// Full history unless the request asks for a later start.
 	const floorMs = Number.isNaN(sinceMs) ? 0 : sinceMs;
+	const untilMs = Number.isNaN(untilParsed) ? null : untilParsed;
+	// A turn under narrower dates does not count for the dates of now.
+	const missed = new Set(stored.round.missed.filter((id) => joined.has(id)));
+	const hadTurn = new Set(
+		stored.round.had.filter((id) => {
+			const cursor = cursors[id];
+			return (
+				missed.has(id) ||
+				(cursor !== undefined &&
+					cursorCovers(
+						{ ...cursor, repair: [], resume: [] },
+						floorMs,
+						untilMs,
+					))
+			);
+		}),
+	);
 	const budget = { messagesLeft: options.maxMessages ?? MAX_MESSAGES_PER_RUN };
 	const maxServers = options.maxServers ?? MAX_SERVERS_PER_RUN;
 	const searched: string[] = [];
@@ -1529,6 +1631,7 @@ export async function collectMessageInventory(
 	const cutOffIds = new Set<string>();
 	let refusals = 0;
 	let limitReached = false;
+	let cut = false;
 	let stop: RunStop | null = null;
 
 	for (const serverId of queue.slice(0, maxServers)) {
@@ -1552,10 +1655,11 @@ export async function collectMessageInventory(
 				await take(record);
 			},
 			floorMs,
+			now: (options.now ?? Date.now)(),
 			ownerId,
 			prior: cursors[serverId] ?? null,
 			server: { id: serverId, name: serverNames.get(serverId) ?? null },
-			untilMs: Number.isNaN(untilParsed) ? null : untilParsed,
+			untilMs,
 		});
 		// Every attempted server moves to the back, complete or not, so a walk
 		// that did not finish cannot starve the servers that never ran.
@@ -1577,6 +1681,7 @@ export async function collectMessageInventory(
 			if (outcome.restart) delete cursors[serverId];
 		}
 		if (outcome.kind === "stop") {
+			cut = !outcome.cursor;
 			if (outcome.stop === "request_limit") limitReached = true;
 			else {
 				stop = outcome.stop;
@@ -1596,6 +1701,7 @@ export async function collectMessageInventory(
 			refusals = outcome.refused ? refusals + 1 : 0;
 			if (refusals >= MAX_CONSECUTIVE_SERVER_REFUSALS) {
 				stop = "verification_required";
+				cut = true;
 				break;
 			}
 		} else {
@@ -1607,6 +1713,16 @@ export async function collectMessageInventory(
 	// servers never reached keep their place at the front and run first.
 	const searchedSet = new Set(searched);
 	const unreached = queue.filter((id) => !searchedSet.has(id));
+	for (const id of searched) {
+		// Where the run was cut before it got anything, the server still waits.
+		if (cut && (id === searched.at(-1) || skippedIds.has(id))) continue;
+		hadTurn.add(id);
+		missed.delete(id);
+		if (skippedIds.has(id)) missed.add(id);
+	}
+	const leftInRound = queue.filter((id) => !hadTurn.has(id)).length;
+	const missedServers =
+		skippedServers + [...missed].filter((id) => !searchedSet.has(id)).length;
 	// Among the attempted servers, those that Discord cut off come first. Else a
 	// failure at the same request would come before their turn in every sync.
 	const nextQueue = [
@@ -1620,7 +1736,8 @@ export async function collectMessageInventory(
 	const waitingIds = queue.filter(
 		(id) =>
 			skippedIds.has(id) ||
-			!searchedSet.has(id) ||
+			missed.has(id) ||
+			!hadTurn.has(id) ||
 			cursors[id] === undefined ||
 			(cursors[id]?.resume?.length ?? 0) > 0 ||
 			(cursors[id]?.repair?.length ?? 0) > 0,
@@ -1631,7 +1748,8 @@ export async function collectMessageInventory(
 	const unfinished = waitingIds.filter(
 		(id) =>
 			skippedIds.has(id) ||
-			!searchedSet.has(id) ||
+			missed.has(id) ||
+			!hadTurn.has(id) ||
 			cursors[id] === undefined ||
 			(cursors[id]?.resume?.length ?? 0) > 0,
 	).length;
@@ -1646,7 +1764,14 @@ export async function collectMessageInventory(
 	part.page(listed);
 
 	const result = {
-		at: { owner_id: ownerId, queue: nextQueue, servers: cursors },
+		at: {
+			owner_id: ownerId,
+			queue: nextQueue,
+			servers: cursors,
+			...(leftInRound > 0
+				? { round: { had: [...hadTurn], missed: [...missed] } }
+				: {}),
+		},
 		// Each server's own bounds say what was read, so the end of this walk is
 		// the end of a read under the dates of now, and of no others.
 		fresh: true,
@@ -1676,20 +1801,19 @@ export async function collectMessageInventory(
 			emitStop(ctx, MESSAGES, reached),
 		);
 	} else if (limitReached || unfinished > 0) {
-		const unattempted = queue.length - searched.length;
 		const indexingNote =
 			indexingServers > 0
 				? ` Discord is still preparing the search of ${plural(indexingServers, "server", "servers")}, so messages from there may be missing until a later run reads it again.`
 				: "";
 		const message =
-			(limitReached || unattempted > 0
+			(limitReached || leftInRound > 0
 				? unfinished > 0
 					? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(unfinished, "server is", "servers are")} left for the next run.`
 					: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
-				: skippedServers > 0
-					? unfinished > skippedServers
-						? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(unfinished, "server is", "servers are")} left for the next run.`
-						: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
+				: missedServers > 0
+					? unfinished > missedServers
+						? `${plural(missedServers, "server", "servers")} could not be searched this time and ${plural(unfinished, "server is", "servers are")} left for the next run.`
+						: `${plural(missedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
 					: `${plural(unfinished, "server", "servers")} ${unfinished === 1 ? "still has" : "still have"} messages left to search in the next run.`) +
 			indexingNote;
 		endEarly(message, () =>

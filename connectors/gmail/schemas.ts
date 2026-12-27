@@ -97,7 +97,8 @@ export const threadsSchema = z.object({
 
 // Labels stream schema: one record per label (no id field, name is the key).
 export const labelsSchema = z.object({
-	name: pdppSafeText.min(1).max(200),
+	// A nested label carries the names of all its parents.
+	name: pdppSafeText.min(1).max(2000),
 	canonical_name: pdppSafeText,
 	is_system: z.boolean(),
 	parent_name: pdppSafeText.nullable(),

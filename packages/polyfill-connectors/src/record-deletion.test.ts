@@ -310,6 +310,45 @@ test("an id that a lookup still finds starts over", async () => {
 	assert.deepEqual(deletedIn(outcomes).flat(), []);
 });
 
+test("a lookup that fails deletes nothing and does not end the sync", async () => {
+	const outcome = await lastRun({
+		confirmGone: () => Promise.reject(new Error("no answer")),
+	});
+	assert.deepEqual(outcome.deleted, []);
+	assert.equal(outcome.held, "not_confirmed");
+	assert.equal(outcome.heldCount, 2);
+	// The next lookup that answers still finds them.
+	const next = await sync(
+		outcome.position,
+		read(ids(3), { confirmGone: () => new Set(["a-3", "a-4"]) }),
+	);
+	assert.deepEqual(next.deleted, ["a-3", "a-4"]);
+});
+
+// ─── A damaged position ─────────────────────────────────────────────────
+
+for (const [name, dates] of [
+	["the same date three times", ["2026-01-01", "2026-01-01", "2026-01-01"]],
+	["dates out of order", ["2026-01-01", "2026-01-03", "2026-01-02"]],
+	["words that are no dates", ["2026-01-01", "x", "y"]],
+	["a number in place of a date", ["2026-01-01", "2", "3"]],
+] as const) {
+	test(`a list of missed runs with ${name} proves nothing, and the wait starts again`, async () => {
+		const position = { me: { ids: ids(2), missed: { "a-1": dates } } };
+		const first = await sync(position, read(ids(1)));
+		assert.deepEqual(first.deleted, []);
+		assert.equal(first.held, "waiting");
+		const outcomes = [];
+		let saved: unknown = first.position;
+		for (const day of [2, 3, 8]) {
+			const next = await sync(saved, read(ids(1)), { day });
+			saved = next.position;
+			outcomes.push(next.deleted);
+		}
+		assert.deepEqual(outcomes, [[], [], ["a-1"]]);
+	});
+}
+
 // ─── Rows that were not stored ──────────────────────────────────────────
 
 test("a record under a new id that was rejected does not cost the old one", async () => {

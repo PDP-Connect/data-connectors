@@ -1095,16 +1095,20 @@ export async function redditEnsureSession({
 	});
 }
 
+/** Exported so that a test can see what the runtime gets. */
+export const redditConnector: Parameters<typeof runConnector>[0] = {
+	name: "reddit",
+	validateRecord,
+	retryablePattern: REDDIT_RETRYABLE_PATTERN,
+	normalizeTerminalError: normalizeRedditTerminalError,
+	auth: { kind: "env", required: ["REDDIT_USERNAME", "REDDIT_PASSWORD"] },
+	browser: { profileName: "reddit" },
+	ensureSession: redditEnsureSession,
+	async collect(ctx: BrowserCollectContext): Promise<void> {
+		await collectAllStreams(ctx);
+	},
+};
+
 if (isMainModule(import.meta.url)) {
-	runConnector({
-		name: "reddit",
-		validateRecord,
-		retryablePattern: REDDIT_RETRYABLE_PATTERN,
-		auth: { kind: "env", required: ["REDDIT_USERNAME", "REDDIT_PASSWORD"] },
-		browser: { profileName: "reddit" },
-		ensureSession: redditEnsureSession,
-		async collect(ctx: BrowserCollectContext): Promise<void> {
-			await collectAllStreams(ctx);
-		},
-	});
+	runConnector(redditConnector);
 }

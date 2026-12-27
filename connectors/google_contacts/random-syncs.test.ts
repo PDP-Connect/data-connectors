@@ -21,6 +21,7 @@ const person = (id: string, day: number, label = id): Person => ({
 	resourceName: `people/${id}`, updated: stamp(day), deleted: false,
 	names: [{ displayName: label, familyName: null, givenName: null }],
 	addresses: [], emailAddresses: [], phoneNumbers: [], organizations: [],
+	birthday: null, events: [], imClients: [], urls: [],
 	memberships: [], biography: null, nickname: null, photoUrl: null,
 });
 const source = (account = "people/first") => ({

@@ -90,6 +90,8 @@ function healthy(path: string): Response {
 			]);
 		case "/issues":
 			return Response.json([{ id: 13, updated_at: day }]);
+		case "/search/issues":
+			return Response.json({ items: [], total_count: 0 });
 		case "/gists":
 			return Response.json([{ id: "fixture-gist", updated_at: day }]);
 		default:
@@ -113,6 +115,7 @@ test("exhausted repository 5xx leaves independent starred, issues and gists comp
 				"/user/repos",
 				"/user/starred",
 				"/issues",
+				"/search/issues",
 				"/gists",
 			]);
 			assert.deepEqual(records, [

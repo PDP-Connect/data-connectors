@@ -541,10 +541,10 @@ test("buildUsageRecord: real-shaped stats-cache.json parses and converts units",
 	});
 });
 
-test("buildUsageRecord: malformed daily entries are dropped, not crashed on", () => {
+test("buildUsageRecord: a counter that is absent is zero", () => {
 	const rec = buildUsageRecord({
 		...NO_USE_YET,
-		dailyActivity: [{ date: "not-a-date" }, { date: "2026-01-06" }],
+		dailyActivity: [{ date: "2026-01-06" }],
 	});
 	assert.deepEqual(rec.daily_activity, [
 		{
@@ -556,19 +556,35 @@ test("buildUsageRecord: malformed daily entries are dropped, not crashed on", ()
 	]);
 });
 
-test("buildUsageRecord: a date that never happened is dropped, a leap day is kept", () => {
+test("buildUsageRecord: one damaged date or counter makes no record, so the stored totals stay", () => {
+	const good = { date: "2026-01-06" };
+	const damaged: Record<string, unknown>[] = [
+		{ dailyActivity: [good, { date: "2026-02-30" }] },
+		{ dailyActivity: [good, { date: "not-a-date" }] },
+		{ dailyActivity: [good, null] },
+		{ dailyModelTokens: [good, { date: "2026-13-01" }] },
+		{ dailyActivity: [{ ...good, messageCount: "12" }] },
+		{ dailyActivity: [{ ...good, toolCallCount: -1 }] },
+		{ dailyModelTokens: [{ ...good, tokensByModel: { m: null } }] },
+		{ dailyModelTokens: [{ ...good, tokensByModel: [1] }] },
+		{ modelUsage: { m: { inputTokens: "9" } } },
+		{ modelUsage: { m: { costUSD: "1.5" } } },
+		{ modelUsage: { m: null } },
+		{ hourCounts: { "9": "many" } },
+	];
+	for (const part of damaged)
+		assert.throws(
+			() => buildUsageRecord({ ...NO_USE_YET, ...part }),
+			TypeError,
+			JSON.stringify(part),
+		);
+});
+
+test("buildUsageRecord: a leap day is a date", () => {
 	const rec = buildUsageRecord({
 		...NO_USE_YET,
-		dailyActivity: [
-			{ date: "2026-02-30" },
-			{ date: "2026-13-01" },
-			{ date: "2026-02-29" },
-			{ date: "2028-02-29" },
-		],
-		dailyModelTokens: [
-			{ date: "2026-04-31", tokensByModel: { m: 1 } },
-			{ date: "2026-04-30", tokensByModel: { m: 2 } },
-		],
+		dailyActivity: [{ date: "2028-02-29" }],
+		dailyModelTokens: [{ date: "2026-04-30", tokensByModel: { m: 2 } }],
 	});
 	assert.deepEqual(
 		(rec.daily_activity as Array<{ date: string }>).map((row) => row.date),

@@ -74,6 +74,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { RetryBudget } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { githubPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
@@ -615,15 +616,21 @@ export interface StreamCtx {
 	emit: (
 		msg:
 			| { type: "STATE"; stream: string; cursor: unknown }
+			| Extract<EmittedMessage, { type: "PROGRESS" }>
 			| Extract<EmittedMessage, { type: "SKIP_RESULT" }>
 			| Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }>,
 	) => Promise<void>;
+	/** The app's own rules: see `notedMissing`. */
+	collectionMode?: CollectContext["collectionMode"];
+	replacesLists?: boolean;
 	emitRecord: (stream: string, data: Record<string, unknown>) => Promise<void>;
 	httpGovernor: ConnectorHttpGovernor;
 	isRecordSelected?: CollectContext["isRecordSelected"];
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 	/** What was saved before a full refresh, which does not start from it. */
 	savedBefore?: Record<string, unknown>;
+	/** Pull requests whose details are still to be read. */
+	unreadPulls?: Map<string, UnreadPull>;
 	requested: Map<
 		string,
 		{ name?: string; time_range?: { since?: string; until?: string } }
@@ -641,6 +648,63 @@ export interface StreamCtx {
 }
 
 type SavedPosition = Record<string, string | null | undefined>;
+
+/** A pull request that GitHub listed while its details could not be read. */
+interface UnreadPull {
+	/** Its details failed in this sync too. */
+	failedNow?: boolean;
+	number: number;
+	repo: string;
+	/** An earlier sync sent it, so its title alone must not replace that. */
+	sent: boolean;
+}
+
+/** Above this many, GitHub has a fault of its own, and the position waits. */
+const UNREAD_PULLS_MAX = 100;
+
+const pullKey = (repo: string, number: number): string =>
+	`${repo}#${String(number)}`;
+
+/** The pull requests that earlier syncs of the same account left to be read. */
+function savedUnreadPulls(
+	position: unknown,
+	account: string,
+): Map<string, UnreadPull> {
+	const saved = (
+		position as
+			| { unread?: { account?: unknown; pulls?: unknown } }
+			| null
+			| undefined
+	)?.unread;
+	const pulls: unknown[] =
+		saved?.account === account && Array.isArray(saved.pulls) ? saved.pulls : [];
+	return new Map(
+		pulls.flatMap((pull) => {
+			const [repo, number, sent] = Array.isArray(pull) ? pull : [];
+			return typeof repo === "string" && Number.isSafeInteger(number)
+				? [[pullKey(repo, number), { repo, number, sent: sent !== false }]]
+				: [];
+		}),
+	);
+}
+
+/** What goes beside the position, so that a later sync reads them. */
+const unreadPullsNote = (
+	account: string,
+	unread: ReadonlyMap<string, UnreadPull>,
+): object =>
+	unread.size === 0
+		? {}
+		: {
+				unread: {
+					account,
+					pulls: [...unread.values()].map(({ repo, number, sent }) => [
+						repo,
+						number,
+						sent,
+					]),
+				},
+			};
 
 /** The stream's `planRead`, which also tells the person when it reads again. */
 async function planStream(
@@ -1394,6 +1458,119 @@ async function emitIssuesPage(
 	return latest;
 }
 
+/** The first day GitHub took an issue, or earlier. */
+const GITHUB_BEGAN = "2008-01-01";
+
+/**
+ * Sends the issues that the person opened and `/issues` did not list: it names
+ * only those in repositories the person owns, helps run or shares a company
+ * with. The search shows at most {@link PR_SEARCH_RESULT_CAP} results, so a
+ * fuller window of dates is halved, down to one day.
+ */
+async function readAuthoredIssues(
+	ctx: StreamCtx,
+	listed: ReadonlySet<string>,
+	since: string | null | undefined,
+	until: string | null,
+): Promise<{ found: number; latest: string | null | undefined }> {
+	const started = nowIso();
+	const field = since ? "updated" : "created";
+	const windows: PrWindow[] = [
+		{
+			from: since ? new Date(since).toISOString().slice(0, 10) : GITHUB_BEGAN,
+			// An issue can be a day ahead of this computer's clock.
+			to: new Date(Date.parse(started) + DAY_MS).toISOString().slice(0, 10),
+		},
+	];
+	const repositoryIds = new Map<string, number | undefined>();
+	let found = 0;
+	let latest = since;
+	for (
+		let window = windows.shift();
+		window !== undefined;
+		window = windows.shift()
+	) {
+		const { from, to } = window;
+		const q = encodeURIComponent(
+			`type:issue author:@me ${field}:${from}..${to}`,
+		);
+		let path: string | null =
+			`/search/issues?q=${q}&sort=updated&order=desc&per_page=100`;
+		const visited = new Set<string>();
+		while (path) {
+			await guardGithubPagination(ctx, "issues", path, visited.size, visited);
+			const page: GhResult<unknown> = await gh<unknown>(ctx, path);
+			const search = parsePrSearchResponse(page.data);
+			if (from < to && search.total_count > PR_SEARCH_RESULT_CAP) {
+				windows.unshift(...halvePrWindow(window));
+				break;
+			}
+			if (search.incomplete_results) {
+				throw unreadGithubResponse(
+					new Error("GitHub ended an issue search before it was complete"),
+				);
+			}
+			for (const issue of search.items) {
+				if (isAtOrAfterUntil(issue.created_at, until)) continue;
+				latest = laterIso(latest, issue.updated_at);
+				if (listed.has(listItemId(issue.id))) continue;
+				await ctx.emitRecord(
+					"issues",
+					issueRecord(await withRepositoryId(ctx, issue, repositoryIds)),
+				);
+				found += 1;
+			}
+			path = page.nextUrl;
+		}
+	}
+	// What changed since the search began may be in a window that was read before
+	// the change, so the next sync asks from that time on.
+	return {
+		found,
+		latest: latest && laterIso(latest, started) === latest ? started : latest,
+	};
+}
+
+/**
+ * The search leaves out the repository's own id, which `/issues` gives. In a
+ * repository the person helps run, an earlier sync can have sent the issue with
+ * it, so it is asked for once for each repository.
+ */
+async function withRepositoryId(
+	ctx: StreamCtx,
+	issue: GitHubIssue,
+	known: Map<string, number | undefined>,
+): Promise<GitHubIssue> {
+	const name = repoFullFromUrl(issue.repository_url);
+	if (
+		!name ||
+		!["OWNER", "MEMBER", "COLLABORATOR"].includes(
+			issue.author_association ?? "",
+		)
+	) {
+		return issue;
+	}
+	if (!known.has(name)) {
+		const { data } = await gh<{ id?: number } | null>(ctx, `/repos/${name}`);
+		known.set(name, data?.id);
+	}
+	const id = known.get(name);
+	return id === undefined
+		? issue
+		: { ...issue, repository: { full_name: name, id } };
+}
+
+/** The search failed by itself; the listed issues are not in doubt. */
+function isSearchUnavailable(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		(unreadGithubResponses.has(error) ||
+			refusedGithubReads.has(error) ||
+			isRateLimitExhausted(error) ||
+			error.message === "github_http_422")
+	);
+}
+
 export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	await ctx.progress("Fetching issues", { stream: "issues", phase: "start" });
 	const req = ctx.requested.get("issues");
@@ -1421,6 +1598,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 				: new Date(cursorMs - 1000).toISOString().replace(/\.000Z$/, "Z");
 		qs.push(`since=${encodeURIComponent(querySince)}`);
 	}
+	const listed = new Set<string>();
 	const walk = new ResumedGithubList(ctx, "issues", `/issues?${qs.join("&")}`);
 	let path: string | null = walk.startPath;
 	let pageIndex = 0;
@@ -1438,6 +1616,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		const page: GhResult<unknown> = await gh<unknown>(ctx, path, {}, pageExtra);
 		const items = parseGithubListResponse<GitHubIssue>(page.data, "issues");
 		totalSeen += items.length;
+		for (const item of items) listed.add(listItemId(item.id));
 		await ctx.progress("Fetched GitHub issues page", {
 			stream: "issues",
 			phase: "page",
@@ -1465,12 +1644,47 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	// new since the cursor, no `until`) reads `complete`; a window genuinely
 	// capped by pagination truncation would surface via the run's own terminal
 	// evidence, not a considered/covered mismatch here.
-	await declareListConsidered(ctx, "issues", totalSeen, totalSeen);
+	let authoredUpdated = plan.prior?.authored_updated_at;
+	let covered = totalSeen;
+	let considered = totalSeen;
+	try {
+		const authored = await readAuthoredIssues(
+			ctx,
+			listed,
+			laterIso(req?.time_range?.since, authoredUpdated),
+			until,
+		);
+		covered += authored.found;
+		considered = covered;
+		authoredUpdated = cursorBeforeUntil(
+			authored.latest,
+			until,
+			authoredUpdated,
+		);
+	} catch (error) {
+		if (!isSearchUnavailable(error)) throw error;
+		considered += 1;
+		const message =
+			"GitHub's search did not answer in full, so issues you opened in other people's projects may be missing. The next sync asks again";
+		// A SKIP_RESULT holds back the place in the list above, so it goes only to
+		// an app that would replace the whole list without it.
+		if (ctx.replacesLists)
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: "issues",
+				reason: "github_history_deferred",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message,
+			});
+		else await ctx.progress(message, { stream: "issues" });
+	}
+	await declareListConsidered(ctx, "issues", considered, covered);
 	await ctx.emit({
 		type: "STATE",
 		stream: "issues",
 		cursor: {
 			last_updated_at: walk.finishedAt(latestUpdated) || null,
+			...(authoredUpdated ? { authored_updated_at: authoredUpdated } : {}),
 			...plan.finished,
 		},
 	});
@@ -1779,14 +1993,26 @@ async function emitPullRequestItem(
 	// Fetch PR detail for fields not in search summary.
 	const { detail, missing } = await fetchPullDetail(ctx, repoFull, it.number);
 	const latest = laterIso(latestIn, it.updated_at);
-	// A record without details would replace a fuller one. After a temporary
-	// failure the position is held, so the next sync reads it again: send
-	// nothing. After a refusal only the title can ever be had: send it, unless
-	// an earlier sync read this pull request.
-	if (
-		missing === "failed" ||
-		(missing !== null && wasSentBefore(ctx, it.created_at))
-	) {
+	// A record without details would replace a fuller one, so an earlier one
+	// stays. After a refusal only the title can ever be had: send it. After a
+	// failure wait one sync for the details, then send the title and go on
+	// asking.
+	const key = pullKey(repoFull ?? "", it.number ?? 0);
+	const noted = ctx.unreadPulls?.get(key);
+	const sent = noted?.sent ?? wasSentBefore(ctx, it.created_at);
+	const waits = missing === "failed" && (!noted || noted.failedNow === true);
+	const sendsNow = missing === null || !(sent || waits);
+	if (missing === "failed" && repoFull && it.number !== undefined) {
+		ctx.unreadPulls?.set(key, {
+			repo: repoFull,
+			number: it.number,
+			sent: sent || sendsNow,
+			failedNow: true,
+		});
+	} else {
+		ctx.unreadPulls?.delete(key);
+	}
+	if (!sendsNow) {
 		return { emitted: false, missing, latest };
 	}
 	// Streaming is intentional: a later fatal detail/page failure retains this
@@ -1855,6 +2081,42 @@ async function emitPullRequestPage(
 		if (item.missing === "refused") refused += 1;
 	}
 	return { detailFailed, refused, emitted, evaluated, latest, stop: false };
+}
+
+/**
+ * Asks again for what earlier syncs could not read and this one did not meet.
+ * Returns how many of them have their details now.
+ */
+async function readUnreadPulls(
+	ctx: StreamCtx,
+	unread: Map<string, UnreadPull>,
+	until: string | null,
+): Promise<number> {
+	let read = 0;
+	const due = [...unread]
+		.filter(([, pull]) => !pull.failedNow)
+		.slice(0, UNREAD_PULLS_MAX);
+	for (const [key, { repo, number }] of due) {
+		try {
+			// The same fields as in the search.
+			const { data } = await gh<GitHubIssue | null>(
+				ctx,
+				`/repos/${repo}/issues/${String(number)}`,
+			);
+			if (!listItemId(data?.id) || isAtOrAfterUntil(data?.created_at, until)) {
+				continue;
+			}
+			const item = await emitPullRequestItem(ctx, data as GitHubIssue, null);
+			if (item.missing === null) read += 1;
+		} catch (error) {
+			// The rest waits for the next sync.
+			if (isRateLimitExhausted(error)) break;
+			const message = error instanceof Error ? error.message : String(error);
+			if (PR_ERROR_BUBBLE_PATTERN.test(message)) throw error;
+			if (LASTING_REFUSAL_PATTERN.test(message)) unread.delete(key);
+		}
+	}
+	return read;
 }
 
 /**
@@ -2012,6 +2274,12 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		: readPrSearchResume(ctx.state.pull_requests, scope);
 	const started = resume?.started ?? nowIso();
 	const read = new Map<string, string>(resume?.read);
+	const account = String(me.id ?? me.login);
+	const unread = savedUnreadPulls(
+		(ctx.savedBefore ?? ctx.state).pull_requests,
+		account,
+	);
+	ctx.unreadPulls = unread;
 	if (resume) latestUpdated = resume.latest;
 
 	let detailFailedTotal = 0;
@@ -2061,7 +2329,11 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 			}
 			await savePrSearchPlace(
 				ctx,
-				plan.unfinished,
+				{
+					...plan.unfinished,
+					unread: undefined,
+					...unreadPullsNote(account, unread),
+				},
 				{
 					latest: latestUpdated ?? null,
 					missing: missingTotal,
@@ -2099,10 +2371,14 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 			}
 		}
 		if (result.incompleteResults) incompleteWindows += 1;
-		if (createdRange && (result.detailFailed > 0 || result.incompleteResults)) {
+		if (createdRange && result.incompleteResults) {
 			owed.push(createdRange);
 		}
 	}
+	const askedAgain = [...unread.values()].filter(
+		(pull) => !pull.failedNow,
+	).length;
+	const readAgain = await readUnreadPulls(ctx, unread, until);
 	if (missingTotal > 0) {
 		// Not a SKIP_RESULT: the answer will not change, and a skip would stop the
 		// server from saving this stream's position, so all would be read again.
@@ -2112,9 +2388,13 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		);
 	}
 
-	// Hold the saved position for a temporary detail failure. No bare record
-	// replaces an earlier detailed record. Report only counts.
-	if (detailFailedTotal > 0) {
+	// The position notes what could not be read, and moves (see below). It waits
+	// when the list itself is not whole, or when there is too much to note.
+	const listIncomplete = capTruncatedWindows > 0 || incompleteWindows > 0;
+	const holds =
+		detailFailedTotal > 0 &&
+		(listIncomplete || unread.size > UNREAD_PULLS_MAX);
+	if (holds) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: "pull_requests",
@@ -2186,13 +2466,22 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	// evaluated PR counts toward the read boundary, not necessarily detail
 	// coverage. `covered` leaves out failed and refused detail reads.
 	// `missingTotal` is what GitHub counts on a day above the cap and never shows.
-	if (capTruncatedWindows === 0) {
-		await declareListConsidered(
+	const considered = evaluatedTotal + missingTotal + askedAgain;
+	const covered =
+		evaluatedTotal - refusedTotal - detailFailedTotal + readAgain;
+	if (!holds && unread.size > 0) {
+		const messages = notedMissing({
 			ctx,
-			"pull_requests",
-			evaluatedTotal + missingTotal,
-			evaluatedTotal - refusedTotal - detailFailedTotal,
-		);
+			stream: "pull_requests",
+			reason: "github_details_deferred",
+			message: `GitHub did not give the details of ${String(unread.size)} of your pull requests. The next sync asks for ${unread.size === 1 ? "it" : "them"} again`,
+			considered,
+			covered,
+			notedInState: true,
+		});
+		for (const message of messages) await ctx.emit(message);
+	} else if (capTruncatedWindows === 0) {
+		await declareListConsidered(ctx, "pull_requests", considered, covered);
 	}
 	// What changed since a read over several syncs began may be in a window that
 	// was read before the change, so the next sync asks from that time on.
@@ -2202,9 +2491,13 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	await ctx.emit({
 		type: "STATE",
 		stream: "pull_requests",
-		cursor: detailFailedTotal > 0
+		cursor: holds
 			? ((ctx.savedBefore ?? ctx.state).pull_requests ?? { last_updated_at: null, ...plan.finished })
-			: { last_updated_at: latestUpdated || null, ...plan.finished },
+			: {
+					last_updated_at: latestUpdated || null,
+					...plan.finished,
+					...unreadPullsNote(account, unread),
+				},
 	});
 }
 
@@ -2705,6 +2998,7 @@ export async function collectGithub(
 		emitRecord,
 		isRecordSelected,
 		progress,
+		replacesLists = false,
 		reportStreamFailure,
 	}: CollectContext,
 	governor?: ConnectorHttpGovernor,
@@ -2722,6 +3016,8 @@ export async function collectGithub(
 		state:
 			collectionMode === "full_refresh" ? stateForFullRefresh(state) : state,
 		savedBefore: state,
+		collectionMode,
+		replacesLists,
 		requested,
 		emit,
 		emitRecord,
