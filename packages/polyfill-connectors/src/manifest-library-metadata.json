@@ -277,6 +277,7 @@
 		"manifest": {
 			"connector_key": "fitbit",
 			"reason_display_messages": {
+				"older_export": "This export is older than the newest export already imported, so nothing was imported from it. Upload the newest export, or a newer export, instead.",
 				"awaiting_upload": "Nothing to read yet. Request your Fitbit data from Google Takeout at takeout.google.com, selecting only Fitbit (it may be listed as Google Health), with file type .zip and file size 2 GB. Google emails you a download link, usually the same day. Upload every ZIP file from that link here, together: this import can't always tell if one is missing.",
 				"collection_interrupted": "Part of your export couldn't be read to the end, so some of your data is missing. Request a fresh export from Google Takeout and upload the new download.",
 				"device_storage_unavailable": "This device couldn't finish reading your export. Nothing is wrong with the export itself. Try the import again, and check that the device has free storage space.",

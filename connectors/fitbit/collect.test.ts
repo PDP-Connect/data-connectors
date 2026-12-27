@@ -15,7 +15,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
@@ -35,9 +35,17 @@ import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-e
 import {
 	canonicalSleepLogs,
 	canonicalZip,
+	csv,
+	dailyRow,
 	EXPORTED_AT,
 	exercise,
+	jsonMember,
+	minute,
+	partName,
+	profileMember,
+	restingRow,
 } from "./__fixtures__/synthetic-export.ts";
+import { writeZip, type ZipMember } from "./__fixtures__/zip.ts";
 import {
 	collectFitbit,
 	consentTimeField,
@@ -94,6 +102,7 @@ const DIAGNOSTIC_RE =
 function fakeContext(
 	scopes: readonly StreamScope[],
 	gate?: (stream: string, data: RecordData, runtime: Gate) => boolean,
+	state: Record<string, unknown> = {},
 ): Fake {
 	const requested = new Map(scopes.map((scope) => [scope.name, scope]));
 	const runtime = makeEmitRecord({
@@ -118,6 +127,7 @@ function fakeContext(
 	});
 	const ctx = {
 		requested,
+		state,
 		emit: (message: EmittedMessage) => {
 			messages.push(message);
 			return Promise.resolve();
@@ -980,4 +990,459 @@ test("owner progress reports a partial import without hiding saved records", () 
 		coverageMessage("activities", "partial", 2),
 		"Fitbit activities: 2 imported; some could not be read.",
 	);
+});
+
+// ─── A delivered month missing from a later export ───────────────────────
+
+/** One import of `members` under a Takeout stamp, for the given scopes and saved state. */
+async function importMembers(
+	members: readonly ZipMember[],
+	scopes: readonly StreamScope[],
+	state: Record<string, unknown> = {},
+	stamp?: string,
+): Promise<Fake> {
+	const dir = mkdtempSync(join(TEMP, "export-"));
+	writeZip(join(dir, partName(1, 1, stamp)), members);
+	process.env.FITBIT_EXPORT_DIR = dir;
+	const fake = fakeContext(scopes, undefined, state);
+	await collectFitbit(fake.ctx);
+	return fake;
+}
+
+const PROFILE_UTC: ZipMember = {
+	name: profileMember(),
+	data: csv([["timezone"], ["UTC"]], "\r\n"),
+};
+
+/** A steps member named for `nameDate` holding one minute on each of `days` (MM/DD/26). */
+function stepsMember(nameDate: string, days: readonly string[]): ZipMember {
+	return jsonMember(
+		`steps-${nameDate}.json`,
+		days.map((day) => minute(`${day}/26 12:00:00`, "100")),
+	);
+}
+
+/** A lightly-active member holding one row on each of `days` (MM/DD/26). */
+function lightlyMember(days: readonly string[]): ZipMember {
+	return jsonMember(
+		"lightly_active_minutes-2026-01-01.json",
+		days.map((day) => dailyRow(`${day}/26 00:00:00`, "10")),
+	);
+}
+
+const DAILY: readonly StreamScope[] = [{ name: "daily_summaries" }];
+
+/** A saved place: January and March 15, and seven February days. */
+const SAVED_STEPS: Record<string, unknown> = {
+	daily_summaries: {
+		exported_at: "2026-08-01T00:00:00.000Z",
+		daily_months: {
+			steps: {
+				"2026-01": 1 << 14,
+				"2026-02": 0x7f << 14,
+				"2026-03": 1 << 14,
+			},
+		},
+	},
+};
+
+function dailyDates(fake: Fake): unknown[] {
+	return fake.records.map((r) => r.data.date);
+}
+
+test("a delivered month missing from a later export withholds those days and reports partial, naming the month and kind", async () => {
+	const fake = await importMembers(
+		[
+			PROFILE_UTC,
+			stepsMember("2026-01-01", ["01/15"]),
+			stepsMember("2026-03-01", ["03/15"]),
+			lightlyMember(["01/15", "02/15", "03/15"]),
+		],
+		DAILY,
+		SAVED_STEPS,
+	);
+	// February is not emitted at all: a null steps would replace the stored
+	// February record, so the day is held back instead.
+	assert.deepEqual(dailyDates(fake), ["2026-01-15", "2026-03-15"]);
+	const coverage = coverageOf(fake, "daily_summaries");
+	assert.equal(coverage.status, "partial");
+	assert.equal(coverage.reason, "export_format_changed");
+	assert.equal(coverage.fields_unreadable, "steps");
+	const skip = fake.messages.find((m) => m.type === "SKIP_RESULT");
+	assert.ok(skip && skip.type === "SKIP_RESULT");
+	assert.match(skip.message, /missing steps for February 2026/);
+	assert.equal(
+		(skip.diagnostics as { file_missing?: number } | undefined)?.file_missing,
+		1,
+	);
+	assert.deepEqual(skip.recovery_hint, {
+		action: "manual_action_required",
+		retryable: false,
+	});
+	// Stage a candidate for the otherwise readable missing-only import.
+	// Hosts that discard skipped-stream checkpoints retain SAVED_STEPS.
+	assert.deepEqual(dailyCursor(fake), {
+		exported_at: EXPORTED_AT,
+		daily_months: {
+			steps: { "2026-01": 1 << 14, "2026-02": 0x7f << 14, "2026-03": 1 << 14 },
+			lightly_active_minutes: { "2026-01": 1 << 14, "2026-02": 1 << 14, "2026-03": 1 << 14 },
+		},
+	});
+});
+
+test("a month never delivered is sent as it is, and without a saved place the import works as today", async () => {
+	const fake = await importMembers(
+		[
+			PROFILE_UTC,
+			stepsMember("2026-01-01", ["01/15"]),
+			stepsMember("2026-03-01", ["03/15"]),
+			lightlyMember(["01/15", "02/15", "03/15"]),
+		],
+		DAILY,
+	);
+	assert.deepEqual(dailyDates(fake), [
+		"2026-01-15",
+		"2026-02-15",
+		"2026-03-15",
+	]);
+	assert.equal(coverageOf(fake, "daily_summaries").status, "complete");
+	assert.equal(
+		fake.messages.some((m) => m.type === "SKIP_RESULT"),
+		false,
+	);
+});
+
+test("the same export again, with its delivered months saved, is complete", async () => {
+	const fake = await importMembers(
+		[
+			PROFILE_UTC,
+			stepsMember("2026-01-01", ["01/15"]),
+			stepsMember("2026-02-01", ["02/15", "02/16", "02/17", "02/18", "02/19", "02/20", "02/21"]),
+			stepsMember("2026-03-01", ["03/15"]),
+			lightlyMember(["01/15", "02/15", "03/15"]),
+		],
+		DAILY,
+		SAVED_STEPS,
+	);
+	assert.deepEqual(dailyDates(fake), [
+		"2026-01-15",
+		"2026-02-15",
+		"2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-21",
+		"2026-03-15",
+	]);
+	assert.equal(coverageOf(fake, "daily_summaries").status, "complete");
+});
+
+test("a missing delivered month outside the requested window does not spoil the window", async () => {
+	const fake = await importMembers(
+		[
+			PROFILE_UTC,
+			stepsMember("2026-01-01", ["01/15"]),
+			stepsMember("2026-03-01", ["03/15"]),
+			lightlyMember(["01/15", "02/15", "03/15"]),
+		],
+		[{ name: "daily_summaries", time_range: { since: "2026-03-01" } }],
+		SAVED_STEPS,
+	);
+	assert.deepEqual(dailyDates(fake), ["2026-03-15"]);
+	assert.equal(coverageOf(fake, "daily_summaries").status, "complete");
+	assert.equal(coverageOf(fake, "daily_summaries").reason, "covered_in_full");
+});
+
+test("without a saved place nothing fires for a month no family covers, the first or last month, a family that ends, or a small export", async () => {
+	const cases: readonly (readonly [string, readonly ZipMember[], unknown[]])[] =
+		[
+			// No device in February: no family has a February reading.
+			[
+				"no device that month",
+				[
+					PROFILE_UTC,
+					stepsMember("2026-01-01", ["01/15"]),
+					stepsMember("2026-03-01", ["03/15"]),
+					lightlyMember(["01/15", "03/15"]),
+				],
+				["2026-01-15", "2026-03-15"],
+			],
+			// Steps begin in March; February is before its first member.
+			[
+				"first month",
+				[
+					PROFILE_UTC,
+					stepsMember("2026-03-01", ["03/15"]),
+					lightlyMember(["02/15", "03/15"]),
+				],
+				["2026-02-15", "2026-03-15"],
+			],
+			// Steps end in January; with no saved place February is sent as today.
+			[
+				"family ends",
+				[
+					PROFILE_UTC,
+					stepsMember("2026-01-01", ["01/15"]),
+					lightlyMember(["01/15", "02/15", "03/15"]),
+				],
+				["2026-01-15", "2026-02-15", "2026-03-15"],
+			],
+			// A small export: one member each, nothing bracketed.
+			[
+				"small export",
+				[
+					PROFILE_UTC,
+					stepsMember("2026-01-01", ["01/15"]),
+					lightlyMember(["01/15"]),
+				],
+				["2026-01-15"],
+			],
+		];
+	for (const [label, members, dates] of cases) {
+		const fake = await importMembers(members, DAILY);
+		assert.deepEqual(dailyDates(fake), dates, label);
+		assert.equal(coverageOf(fake, "daily_summaries").status, "complete", label);
+		assert.equal(
+			coverageOf(fake, "daily_summaries").reason,
+			"covered_in_full",
+			label,
+		);
+		assert.equal(
+			fake.messages.some((m) => m.type === "SKIP_RESULT"),
+			false,
+			label,
+		);
+	}
+});
+
+// ─── An older export after a newer one ───────────────────────────────────
+
+const ACTIVITIES: readonly StreamScope[] = [{ name: "activities" }];
+
+function exerciseMembers(): ZipMember[] {
+	return [jsonMember("exercise-0.json", [exercise()])];
+}
+
+test("a clean import saves the export time as the stream's position", async () => {
+	const fake = await importMembers(exerciseMembers(), ACTIVITIES);
+	assert.equal(fake.records.length, 1);
+	const state = fake.messages.find((m) => m.type === "STATE");
+	assert.ok(state && state.type === "STATE");
+	assert.equal(state.stream, "activities");
+	assert.deepEqual(state.cursor, { exported_at: EXPORTED_AT });
+});
+
+test("importing an older export after a newer one is refused and stores nothing", async () => {
+	const fake = await importMembers(
+		exerciseMembers(),
+		ACTIVITIES,
+		{ activities: { exported_at: EXPORTED_AT } },
+		"20260820T081500Z",
+	);
+	assert.deepEqual(fake.records, []);
+	const coverage = coverageOf(fake, "activities");
+	assert.equal(coverage.status, "empty");
+	assert.equal(coverage.reason, "older_export");
+	const skip = fake.messages.find((m) => m.type === "SKIP_RESULT");
+	assert.ok(skip && skip.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "older_export");
+	assert.match(skip.message, /older than the newest export already imported/);
+	assert.match(skip.message, /newer export/);
+});
+
+test("two exports of the same day are compared by the full time; the same export again is allowed", async () => {
+	const earlierSameDay = await importMembers(exerciseMembers(), ACTIVITIES, {
+		activities: { exported_at: "2026-09-20T09:00:00.000Z" },
+	});
+	assert.deepEqual(earlierSameDay.records, [], "08:15 is older than 09:00");
+
+	const sameAgain = await importMembers(exerciseMembers(), ACTIVITIES, {
+		activities: { exported_at: EXPORTED_AT },
+	});
+	assert.equal(sameAgain.records.length, 1, "the same export again");
+	assert.equal(coverageOf(sameAgain, "activities").status, "complete");
+});
+
+test("a clean daily import saves the delivered months of each kind, growing by months not days", async () => {
+	const january = Array.from(
+		{ length: 28 },
+		(_, i) => `01/${String(i + 1).padStart(2, "0")}`,
+	);
+	const fake = await importMembers(
+		[PROFILE_UTC, stepsMember("2026-01-01", january), lightlyMember(january)],
+		DAILY,
+	);
+	assert.equal(coverageOf(fake, "daily_summaries").status, "complete");
+	const state = fake.messages.find((m) => m.type === "STATE");
+	assert.ok(state && state.type === "STATE");
+	const cursor = dailyCursor(fake);
+	assert.equal(cursor.exported_at, EXPORTED_AT);
+	assert.deepEqual(cursor.daily_months.steps, { "2026-01": (1 << 28) - 1 });
+	assert.deepEqual(cursor.daily_months.lightly_active_minutes, { "2026-01": (1 << 28) - 1 });
+});
+
+test("stopped at any write, the saved place does not move", async () => {
+	const members = [
+		PROFILE_UTC,
+		stepsMember("2026-01-01", ["01/15"]),
+		lightlyMember(["01/15"]),
+	];
+	const clean = await importMembers(members, DAILY);
+	const writes = clean.messages.length + clean.records.length;
+	assert.ok(
+		clean.messages.some((m) => m.type === "STATE"),
+		"the clean run saves a place",
+	);
+	for (let stopAt = 1; stopAt <= writes; stopAt += 1) {
+		const dir = mkdtempSync(join(TEMP, "export-"));
+		writeZip(join(dir, partName(1, 1)), members);
+		process.env.FITBIT_EXPORT_DIR = dir;
+		const fake = fakeContext(DAILY);
+		let count = 0;
+		const emit = fake.ctx.emit.bind(fake.ctx);
+		const emitRecord = fake.ctx.emitRecord.bind(fake.ctx);
+		fake.ctx.emit = (message) => {
+			count += 1;
+			if (count === stopAt) {
+				return Promise.reject(new Error("stopped"));
+			}
+			return emit(message);
+		};
+		fake.ctx.emitRecord = (stream, data) => {
+			count += 1;
+			if (count === stopAt) {
+				return Promise.reject(new Error("stopped"));
+			}
+			return emitRecord(stream, data);
+		};
+		await assert.rejects(collectFitbit(fake.ctx), /stopped/, `write ${stopAt}`);
+		assert.equal(
+			fake.messages.some((m) => m.type === "STATE"),
+			false,
+			`no STATE when stopped at write ${stopAt}`,
+		);
+	}
+});
+
+test("a full refresh, starting without a saved place, takes an older export", async () => {
+	const fake = await importMembers(
+		exerciseMembers(),
+		ACTIVITIES,
+		{},
+		"20260820T081500Z",
+	);
+	assert.equal(fake.records.length, 1);
+	assert.equal(coverageOf(fake, "activities").status, "complete");
+});
+
+test("the connector description says what is deleted in Fitbit stays here", () => {
+	const manifest = JSON.parse(
+		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+	) as { streams: { name: string; description: string }[] };
+	const daily = manifest.streams.find(
+		(stream) => stream.name === "daily_summaries",
+	);
+	assert.match(
+		daily?.description ?? "",
+		/What you delete in Fitbit stays here\./,
+	);
+});
+
+test("a day the watch was not worn does not make every later import partial", async () => {
+	const members = (extra: readonly string[]) => [
+		PROFILE_UTC,
+		stepsMember("2026-01-01", ["01/10", "01/11", "01/13", ...extra]),
+		lightlyMember(["01/10", "01/11", "01/12", "01/13", ...extra]),
+	];
+	const first = await importMembers(members([]), DAILY);
+	assert.equal(coverageOf(first, "daily_summaries").status, "complete");
+	const saved = first.messages.find((m) => m.type === "STATE");
+	assert.ok(saved && saved.type === "STATE");
+	const later = await importMembers(members(["01/14"]), DAILY, {
+		daily_summaries: saved.cursor,
+	});
+	assert.equal(coverageOf(later, "daily_summaries").status, "complete");
+	assert.ok(dailyDates(later).includes("2026-01-12"));
+	assert.equal(later.messages.some((m) => m.type === "STATE"), true);
+});
+
+/** The proposed cursor; actual host acceptance is checked in random-syncs. */
+function dailyCursor(fake: Fake) {
+	const state = fake.messages.find((m) => m.type === "STATE");
+	assert.ok(state && state.type === "STATE");
+	return state.cursor as { exported_at: string; daily_months: Record<string, Record<string, number>> };
+}
+
+const janDays = (first: number, last: number) =>
+	Array.from({ length: last - first + 1 }, (_, i) => `01/${String(first + i).padStart(2, "0")}`);
+const dailyMembers = (steps: string[], lightly: string[] = janDays(1, 15)) =>
+	[PROFILE_UTC, stepsMember("2026-01-01", steps), lightlyMember(lightly)];
+
+test("sparse resting rate rows never invent absent readings, and day 31 is one valid bit", async () => {
+	const days = ["01/01", "01/09", "01/31"];
+	const members = [
+		PROFILE_UTC,
+		lightlyMember(janDays(1, 31)),
+		jsonMember("resting_heart_rate-2026-01-01.json",
+			days.map(day => restingRow(`${day}/26 00:00:00`, { value: 61, error: 4 }))),
+	];
+	const first = await importMembers(members, DAILY);
+	assert.equal(dailyCursor(first).daily_months.resting_heart_rate?.["2026-01"], (1 << 30) | (1 << 8) | 1);
+	const repeat = await importMembers(members, DAILY, { daily_summaries: dailyCursor(first) });
+	assert.equal(coverageOf(repeat, "daily_summaries").status, "complete");
+	assert.equal(repeat.records.length, 31);
+	assert.equal(repeat.records.find(r => r.data.date === "2026-01-02")?.data.resting_heart_rate_bpm, null);
+});
+
+test("six missing days are withheld quietly; seven are reported for that kind", async () => {
+	const first = await importMembers(dailyMembers(janDays(1, 15)), DAILY);
+	const saved = { daily_summaries: dailyCursor(first) };
+	const six = await importMembers(dailyMembers(janDays(7, 15)), DAILY, saved, "20260921T081500Z");
+	assert.equal(coverageOf(six, "daily_summaries").status, "complete");
+	assert.deepEqual(dailyDates(six), janDays(7, 15).map(d => "2026-01-" + d.slice(3)));
+	assert.equal(six.messages.some(m => m.type === "SKIP_RESULT"), false);
+	assert.equal(dailyCursor(six).daily_months.steps?.["2026-01"], (1 << 15) - 1);
+	assert.equal(dailyCursor(six).exported_at, "2026-09-21T08:15:00.000Z");
+
+	const seven = await importMembers(dailyMembers(janDays(8, 15)), DAILY, saved, "20260922T081500Z");
+	assert.equal(coverageOf(seven, "daily_summaries").status, "partial");
+	assert.deepEqual(dailyDates(seven), janDays(8, 15).map(d => "2026-01-" + d.slice(3)));
+	assert.equal(coverageOf(seven, "daily_summaries").fields_unreadable, "steps");
+	const notice = seven.messages.find(m => m.type === "SKIP_RESULT");
+	assert.ok(notice && notice.type === "SKIP_RESULT");
+	assert.match(notice.message, /missing steps for January 2026/);
+	assert.equal(dailyCursor(seven).daily_months.steps?.["2026-01"], (1 << 15) - 1);
+	assert.equal(dailyCursor(seven).exported_at, "2026-09-22T08:15:00.000Z");
+});
+
+test("a shifted profile timezone holds an old edge day quietly and adds the new day", async () => {
+	const minutes = jsonMember("steps-2026-01-01.json", [
+		minute("01/10/26 01:00:00", "100"),
+		minute("01/11/26 12:00:00", "100"),
+	]);
+	const first = await importMembers([PROFILE_UTC, minutes, lightlyMember(janDays(9, 11))], DAILY);
+	const zone = { name: profileMember(), data: csv([["timezone"], ["America/Los_Angeles"]], "\r\n") };
+	const second = await importMembers([zone, minutes, lightlyMember(janDays(9, 11))], DAILY, { daily_summaries: dailyCursor(first) });
+	assert.equal(coverageOf(second, "daily_summaries").status, "complete");
+	assert.deepEqual(dailyDates(second), ["2026-01-09", "2026-01-11"]);
+	assert.equal(dailyCursor(second).daily_months.steps?.["2026-01"], (1 << 8) | (1 << 9) | (1 << 10));
+});
+
+test("missing-only candidate retains earlier days and adds new days; old export is refused if candidate was kept", async () => {
+	const first = await importMembers(dailyMembers(janDays(1, 15)), DAILY);
+	const second = await importMembers(dailyMembers(janDays(8, 16), janDays(1, 16)), DAILY, { daily_summaries: dailyCursor(first) }, "20260921T081500Z");
+	assert.equal(coverageOf(second, "daily_summaries").status, "partial");
+	const third = await importMembers(dailyMembers(janDays(1, 9), janDays(1, 17)), DAILY, { daily_summaries: dailyCursor(second) }, "20260922T081500Z");
+	assert.equal(coverageOf(third, "daily_summaries").status, "partial");
+	assert.equal(dailyCursor(third).daily_months.steps?.["2026-01"], (1 << 16) - 1);
+	const older = await importMembers(dailyMembers(janDays(1, 15)), DAILY, { daily_summaries: dailyCursor(third) }, "20260921T091500Z");
+	assert.equal(coverageOf(older, "daily_summaries").reason, "older_export");
+	assert.equal(older.records.length, 0);
+	assert.equal(older.messages.some(m => m.type === "STATE"), false);
+});
+
+test("missing days alongside an unreadable value or bounded period save no cursor", async () => {
+	const first = await importMembers(dailyMembers(janDays(1, 15)), DAILY);
+	const saved = { daily_summaries: dailyCursor(first) };
+	const invalid = jsonMember("distance-2026-01-01.json", [minute("01/01/26 12:00:00", "bad"), minute("01/08/26 12:00:00", "12")]);
+	const bad = await importMembers([...dailyMembers(janDays(8, 15)), invalid], DAILY, saved);
+	assert.equal(bad.messages.some(m => m.type === "STATE"), false);
+	const bounded = await importMembers(dailyMembers(janDays(8, 15)), [{ name: "daily_summaries", time_range: { since: "2026-01-01" } }], saved);
+	assert.equal(bounded.messages.some(m => m.type === "STATE"), false);
 });

@@ -49,10 +49,16 @@
  * read, and the requested and covered windows (collect.ts). A stream that
  * skipped anything also gets a SKIP_RESULT with a recovery hint.
  *
- * REPEAT IMPORTS. There is no cursor and never a STATE message. Every export
- * is a full-history snapshot of data Fitbit recomputes and owners edit, so
- * every import re-reads the whole of it. Ids are stable (Fitbit's log ids, or
- * the date), so a later export replaces an earlier one record for record.
+ * REPEAT IMPORTS. Every export is a full-history snapshot of data Fitbit
+ * recomputes and owners edit, so every import re-reads the whole of it. Ids
+ * are stable (Fitbit's log ids, or the date), so a later export replaces an
+ * earlier one record for record. The one saved position is each stream's
+ * last saved export time (a STATE cursor of `exported_at`,
+ * plus daily per-kind month bitmasks): an export older than that is refused
+ * whole, so it cannot turn corrected records back. The same export again
+ * stays allowed, and an explicit full refresh ignores any saved place and
+ * takes any export. The place is written only after everything it covers
+ * was sent, so a run stopped half-way does not move it.
  *
  * TIME WINDOWS. A requested window is applied to `start_time` for
  * activities, a UTC instant compared to each bound as an instant, and to
@@ -81,6 +87,17 @@
  * import stored for the same days; every other day keeps its values. The
  * daily files are padded past the export date, so a day more than one day
  * past the export's UTC date is a record only with a readable non-zero value.
+ * The saved place also holds, for each kind of daily data, the days on which
+ * an earlier export placed a row, using one 31-bit number per month. A day
+ * missing a previously seen kind is withheld whole: a null would replace
+ * the fuller stored day. Seven or more missing days of one kind are
+ * reported as partial, naming the months and kind; fewer are held quietly.
+ * A missing-only partial import proposes the union cursor, but hosts that
+ * reject skipped-stream positions do not save it. A day never delivered is
+ * sent as it is: a person may simply have no steps for it.
+ * Nothing is guessed from neighbouring files. What is deleted in Fitbit
+ * stays here: an export cannot prove it is whole, so something missing
+ * from it never deletes a stored record.
  *
  * NAMES AND VALUES STAY HERE. No record, SKIP_RESULT, PROGRESS message,
  * diagnostic or error names a member, the upload, the import folder, a
