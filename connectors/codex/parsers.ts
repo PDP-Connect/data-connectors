@@ -11,6 +11,7 @@ import {
 	stripForbiddenControlChars,
 } from "@pdpp/connector-protocol/safe-text-preview";
 import type {
+	AskedQuestion,
 	ParsedFrontmatter,
 	RolloutAggregate,
 	RolloutPayload,
@@ -57,6 +58,80 @@ export function extractMessageText(payload: RolloutPayload): string | null {
 /** Whether a message has such characters: up to 0.3.32 it was stored empty. */
 export function hasControlChars(payload: RolloutPayload): boolean {
 	return extractMessageText(payload) !== rawMessageText(payload);
+}
+
+// ─── Questions to the person ────────────────────────────────────────────
+
+function parsedJson(text: unknown): unknown {
+	if (typeof text !== "string") return undefined;
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+}
+
+/** The questions of a call that asks the person something. */
+export function askedQuestions(
+	payload: RolloutPayload,
+): AskedQuestion[] | null {
+	if (payload.type !== "function_call" || payload.name !== "request_user_input")
+		return null;
+	const given = parsedJson(payload.arguments) as {
+		questions?: unknown;
+	} | null;
+	if (!Array.isArray(given?.questions)) return null;
+	const asked = given.questions.flatMap((q) =>
+		typeof q?.id === "string" && typeof q.question === "string"
+			? [
+					{
+						id: q.id,
+						// When in doubt, keep the answer private.
+						isSecret: Boolean(q.isSecret),
+						options: (Array.isArray(q.options) ? q.options : []).filter(
+							(o: { label?: unknown } | null) => typeof o?.label === "string",
+						),
+						question: q.question,
+					},
+				]
+			: [],
+	);
+	return asked.length > 0 ? asked : null;
+}
+
+/** Each question with its choices, as the person saw them. */
+export function askedText(asked: AskedQuestion[]): string {
+	return asked
+		.map((q) =>
+			[
+				q.question,
+				...q.options.map((o) =>
+					typeof o.description === "string" && o.description
+						? `- ${o.label}: ${o.description}`
+						: `- ${o.label}`,
+				),
+			].join("\n"),
+		)
+		.join("\n\n");
+}
+
+/** What the person chose or typed. Null if the output holds no answer, as when
+ *  Codex could not ask. */
+export function answeredText(
+	asked: AskedQuestion[],
+	output: unknown,
+): string | null {
+	const given = parsedJson(output) as {
+		answers?: Record<string, { answers?: unknown } | undefined>;
+	} | null;
+	const parts = asked.flatMap((q) => {
+		const answers = given?.answers?.[q.id]?.answers;
+		const said = Array.isArray(answers) ? answers.filter((a) => typeof a === "string" && a) : [];
+		if (said.length === 0) return [];
+		const shown = q.isSecret ? "(kept private)" : said.join(", ");
+		return [`${q.question}\nAnswer: ${shown}`];
+	});
+	return parts.join("\n\n") || null;
 }
 
 /** The text of an output that Codex wrote as a list of parts. A part without
