@@ -908,3 +908,22 @@ test("Netflix imports a second profile's viewing history that is older than the 
 		await rm(importRoot, { force: true, recursive: true });
 	}
 });
+
+test("a cut-off Netflix CSV reports an incomplete import while keeping readable rows", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "netflix-cut-quote-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	await writeFile(
+		join(root, "NetflixViewingHistory.csv"),
+		`${DIRECT_HISTORY_CSV}\n"unterminated fixture`,
+	);
+	const { messages } = await runNetflixImport(root);
+	assert.equal(records(messages, "viewing_activity").length, 2);
+	assert.ok(
+		messages.some(
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				m.stream === "viewing_activity" &&
+				m.reason === "csv_parse_error",
+		),
+	);
+});

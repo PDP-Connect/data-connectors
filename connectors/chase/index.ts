@@ -1601,7 +1601,14 @@ export async function emitAccountsStream(
 	fingerprintCursor?: FingerprintCursor,
 	fullInventory = true,
 	unreadableAccounts = 0,
+	collectionMode?: BrowserCollectContext["collectionMode"],
 ): Promise<void> {
+	if (fingerprintCursor && collectionMode === "full_refresh") {
+		fingerprintCursor = openFingerprintCursor({ fingerprints: fingerprintCursor.toState() }, {
+			excludeFromFingerprint: ["fetched_at"],
+			collectionMode,
+		});
+	}
 	// `covered` is the in-boundary accounts this run accounted for: emitted plus
 	// suppressed-because-unchanged. Counted independently at the loop site from
 	// objective per-record outcomes, never aliased to the emitted count — every
@@ -3547,6 +3554,7 @@ if (isMainModule(import.meta.url)) {
 						accountsFingerprintCursor,
 						filteredAccounts.length === accounts.length,
 						accounts.unreadable,
+						ctx.collectionMode,
 					);
 				}
 

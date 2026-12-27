@@ -3464,8 +3464,10 @@ export async function collectNutrition(
 export function openOrdersFingerprintCursor(
 	state: unknown,
 	isRecordSelected: BrowserCollectContext["isRecordSelected"],
+	collectionMode?: BrowserCollectContext["collectionMode"],
 ) {
 	return openFingerprintCursor(state, {
+		collectionMode,
 		excludeFromFingerprint: ["fetched_at"],
 		isRecordSelected: (record) =>
 			isRecordSelected?.("orders", record) ?? true,
@@ -3582,7 +3584,7 @@ export const hebConnector: BrowserConnectorConfig = {
 		const priorOrders = findPriorOrdersEvidence(ordersState, ctx.detailGaps);
 
 		const ordersFingerprintCursor = wantsOrders
-			? openOrdersFingerprintCursor(state.orders, ctx.isRecordSelected)
+			? openOrdersFingerprintCursor(state.orders, ctx.isRecordSelected, collectionMode)
 			: undefined;
 		const orderItemsCoverage = collectItemEvidence
 			? newOrderItemsCoverage()

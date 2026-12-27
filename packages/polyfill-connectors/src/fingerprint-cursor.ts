@@ -129,6 +129,8 @@ export function openCarryForwardCursor<T>(
 }
 
 export interface FingerprintCursorOptions {
+	/** Replay selected records on explicit full refresh; retain prior ids for deletion and partial-scan safety. */
+	collectionMode?: "full_refresh" | "incremental" | undefined;
 	/** Do not remember records the runtime will omit from this selection. */
 	isRecordSelected?: (data: RecordData) => boolean;
 	/** Fields that appear in the emitted record but must NOT participate in
@@ -283,7 +285,9 @@ export function openFingerprintCursor(
 				? resolveExcludeKeys(record)
 				: staticExcludeKeys;
 			const fingerprint = recordFingerprint(record, excludeKeys);
-			const changed = cursor.prior(id) !== fingerprint;
+			const changed =
+				options.collectionMode === "full_refresh" ||
+				cursor.prior(id) !== fingerprint;
 			if (changed) {
 				const note: Note = {
 					before: newest.get(id),

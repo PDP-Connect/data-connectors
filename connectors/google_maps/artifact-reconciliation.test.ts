@@ -22,6 +22,7 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -439,11 +440,18 @@ test("an equal-age later imported export replaces a co-present visit once, indep
 			savedByServer(first),
 		);
 		assert.equal(recordCount(second, "timeline_segments"), 1);
-		assert.deepEqual(second.flatMap(m => m.type === "RECORD" ? [m.data.probability] : []), [0.2]);
+		assert.deepEqual(
+			second.flatMap((m) => (m.type === "RECORD" ? [m.data.probability] : [])),
+			[0.2],
+		);
 		// Same two content hashes, opposite path order.
 		await writeFile(join(root, "a", "Timeline.json"), exportBody(0.8));
 		await writeFile(join(root, "z", "Timeline.json"), exportBody(0.2));
-		const third = await runImport(root, ["timeline_segments"], savedByServer(second));
+		const third = await runImport(
+			root,
+			["timeline_segments"],
+			savedByServer(second),
+		);
 		assert.equal(recordCount(third, "timeline_segments"), 0);
 	} finally {
 		await rm(root, { recursive: true, force: true });
@@ -643,4 +651,60 @@ test("progress is plain English and the old phase/pass detail moves to diagnosti
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}
+});
+
+test("a damaged sibling does not reverse the priority of two readable timeline exports", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-gm-bad-sibling-order-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const visit = (month: string, probability: number) => ({
+		startTime: `2024-${month}-05T13:00:00Z`,
+		endTime: `2024-${month}-05T14:00:00Z`,
+		visit: {
+			topCandidate: {
+				placeId: "fictional-place",
+				probability,
+				placeLocation: { latLng: "1°, 2°" },
+			},
+		},
+	});
+	const newer = JSON.stringify({
+		semanticSegments: [visit("01", 0.8), visit("03", 0.5)],
+	});
+	const hash = (s: string) =>
+		createHash("sha256").update("2").update(s).digest("hex");
+	// A harmless whitespace suffix makes the older export the stable hash-order winner when age is accidentally ignored.
+	let older = JSON.stringify({
+		semanticSegments: [visit("01", 0.2), visit("02", 0.5)],
+	});
+	while (hash(older) > hash(newer)) older += " ";
+	await Promise.all(
+		["old", "new", "cut"].map((folder) => mkdir(join(root, folder))),
+	);
+	await writeFile(join(root, "old", "Timeline.json"), older);
+	await writeFile(join(root, "new", "Timeline.json"), newer);
+	const overlap = (messages: EmittedMessage[]) =>
+		messages.flatMap((m) =>
+			m.type === "RECORD" &&
+			m.stream === "timeline_segments" &&
+			m.data.start_time === "2024-01-05T13:00:00.000Z"
+				? [m.data.probability]
+				: [],
+		);
+	assert.deepEqual(
+		overlap(await runImport(root, ["timeline_segments"])),
+		[0.8],
+	);
+	await writeFile(join(root, "cut", "Timeline.json"), '{"semanticSegments":[');
+	const partial = await runImport(root, ["timeline_segments"]);
+	assert.deepEqual(overlap(partial), [0.8]);
+	assert.ok(
+		partial.some(
+			(m) => m.type === "SKIP_RESULT" && m.reason === "invalid_json",
+		),
+	);
+	assert.ok(
+		!partial.some(
+			(m) => m.type === "STATE" && m.stream === "timeline_segments",
+		),
+	);
 });

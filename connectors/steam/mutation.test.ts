@@ -420,3 +420,24 @@ test("steam: last_played_at is an RFC 3339 time from rtime_last_played, null for
 		}
 	}
 });
+
+test("Steam full refresh replays unchanged selected owned and recently played games", async () => {
+	const game = { appid: 123, name: "Synthetic Game", playtime_forever: 12, playtime_2weeks: 3 };
+	globalThis.fetch = async (input) => {
+		const path = new URL(String(input)).pathname;
+		if (path.includes("GetOwnedGames")) return jsonResponse({response: {game_count: 1, games: [game]}});
+		if (path.includes("GetRecentlyPlayedGames")) return jsonResponse({response: {total_count: 1, games: [game]}});
+		throw new Error("Unexpected synthetic Steam request");
+	};
+	const streams = ["owned_games", "recently_played_games"];
+	const first = makeContext(streams);
+	await steamCollect(first.ctx);
+	assert.equal(first.emittedRecords.length, 2);
+	const state = Object.fromEntries(first.messages.flatMap(m => m.type === "STATE" ? [[m.stream, m.cursor]] : []));
+	const normal = makeContext(streams);
+	await steamCollect({...normal.ctx, state});
+	assert.equal(normal.emittedRecords.length, 0);
+	const full = makeContext(streams);
+	await steamCollect({...full.ctx, state, collectionMode: "full_refresh"});
+	assert.deepEqual(full.emittedRecords, first.emittedRecords);
+});

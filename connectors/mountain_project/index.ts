@@ -540,7 +540,7 @@ async function emitInventory(
 	},
 ): Promise<void> {
 	const prior = ctx.state?.[stream] as InventoryState | undefined;
-	const cursor = openFingerprintCursor(prior);
+	const cursor = openFingerprintCursor(prior, { collectionMode: ctx.collectionMode });
 	const saved = Object.keys(cursor.toState());
 	const accounts = new Map(
 		Object.entries(
@@ -769,7 +769,7 @@ export async function collectMountainProject(
 	}
 	if (wants(PROFILE)) {
 		if (profile && validateRecord(PROFILE, { ...profile }).ok) {
-			const cursor = openFingerprintCursor(ctx.state?.[PROFILE]);
+			const cursor = openFingerprintCursor(ctx.state?.[PROFILE], { collectionMode: ctx.collectionMode });
 			const data = { ...profile };
 			if (cursor.shouldEmit(data)) await ctx.emitRecord(PROFILE, data);
 			await ctx.emit(buildFullScanCoverageMessage(PROFILE, 1));

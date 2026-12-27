@@ -332,11 +332,6 @@ async function collectViewingActivity(
 			stream: "viewing_activity",
 			count: malformedCount,
 		});
-		await emit({
-			type: "PROGRESS",
-			stream,
-			message: `${malformedCount} rows in the Netflix file could not be read`,
-		});
 	}
 
 	const dateOrderResult = resolveDateOrder(schema, rows);
@@ -411,6 +406,16 @@ async function collectViewingActivity(
 		}
 	}
 
+	if (malformedCount > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "csv_parse_error",
+			recovery_hint: { action: "manual_action_required", retryable: false },
+			message:
+				"The end of the Netflix viewing history file could not be read. The readable rows were imported; retry with a complete export.",
+		});
+	}
 	if (skippedCount > 0) {
 		await emit({
 			type: "SKIP_RESULT",

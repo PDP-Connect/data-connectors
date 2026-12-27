@@ -45,7 +45,10 @@ async function sync(
 	importDir: string,
 	state?: StreamState,
 	options?: {
-		isRecordSelected?: (stream: string, row: Record<string, unknown>) => boolean;
+		isRecordSelected?: (
+			stream: string,
+			row: Record<string, unknown>,
+		) => boolean;
 		allowRefused?: boolean;
 		timeRange?: { since?: string; until?: string };
 	},
@@ -151,11 +154,13 @@ test("tweets excluded by selection or refused remain eligible for a later sync",
 
 test("direct messages excluded by selection or refused remain eligible for a later sync", async (t) => {
 	const dir = await writeArchive(t, {
-		"direct-messages.js": [chat("11-12", [
-			message("1", { createdAt: "2024-06-04T13:45:22.000Z" }),
-			message("2"),
-			message("3", { text: "too much text".repeat(1000) }),
-		])],
+		"direct-messages.js": [
+			chat("11-12", [
+				message("1", { createdAt: "2024-06-04T13:45:22.000Z" }),
+				message("2"),
+				message("3", { text: "too much text".repeat(1000) }),
+			]),
+		],
 	});
 	const first = await sync(runDirectMessagesStream, dir, undefined, {
 		isRecordSelected: (_stream, row) =>
@@ -165,11 +170,13 @@ test("direct messages excluded by selection or refused remain eligible for a lat
 	assert.deepEqual(first.ids, ["2"]);
 	assert.deepEqual(first.state?.seen_ids, ["2"]);
 	await addFiles(dir, {
-		"direct-messages.js": [chat("11-12", [
-			message("1", { createdAt: "2024-06-04T13:45:22.000Z" }),
-			message("2"),
-			message("3"),
-		])],
+		"direct-messages.js": [
+			chat("11-12", [
+				message("1", { createdAt: "2024-06-04T13:45:22.000Z" }),
+				message("2"),
+				message("3"),
+			]),
+		],
 	});
 	const second = await sync(runDirectMessagesStream, dir, first.state);
 	assert.deepEqual(second.ids, ["1", "3"]);
@@ -529,4 +536,42 @@ test("a damaged long-post file is reported and the posts are still read", async 
 	assert.deepEqual(ids, ["1"]);
 	assert.deepEqual(skips, ["archive_malformed"]);
 	assert.deepEqual(state?.seen_ids, ["1"]);
+});
+
+test("a damaged middle tweets file does not hide later readable files", async (t) => {
+	const dir = await writeArchive(t, {
+		"tweets.js": [tweet("1")],
+		"tweets-part1.js": "window.YTD.tweets.part1 = [ {",
+		"tweets-part2.js": [tweet("3")],
+	});
+	const { ids, skips, state } = await sync(runTweetsStream, dir);
+	assert.deepEqual(ids, ["1", "3"]);
+	assert.deepEqual(skips, ["archive_malformed"]);
+	assert.equal(state, undefined);
+});
+
+test("a missing note part cannot establish an otherwise ambiguous long post match", async (t) => {
+	const dir = await writeArchive(t, {
+		"tweets.js": [tweet("1", SHORT)],
+		"note-tweet.js": [note(LONG)],
+		"manifest.js": fileList({
+			tweets: { "tweets.js": "1" },
+			noteTweet: { "note-tweet.js": "1", "note-tweet-part1.js": "1" },
+		}),
+	});
+	const { rows, skips } = await sync(runTweetsStream, dir);
+	assert.equal(rows[0]?.text, PLAIN_SHORT);
+	assert.deepEqual(skips, ["archive_incomplete"]);
+});
+
+test("two archive naming families are reported instead of silently hiding the older list", async (t) => {
+	const dir = await writeArchive(t, {
+		"tweets.js": [tweet("1", SHORT)],
+		"tweet.js": [tweet("2")],
+		"note-tweet.js": [note(LONG)],
+	});
+	const { ids, rows, skips } = await sync(runTweetsStream, dir);
+	assert.deepEqual(ids, ["1"]);
+	assert.equal(rows[0]?.text, LONG);
+	assert.deepEqual(skips, ["archive_incomplete"]);
 });

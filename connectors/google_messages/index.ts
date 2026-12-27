@@ -675,6 +675,7 @@ function sentFingerprints(state: unknown): unknown {
 export async function collect(
 	{
 		state,
+		collectionMode,
 		requested,
 		emit,
 		emitRecord,
@@ -722,7 +723,9 @@ export async function collect(
 	// If conversation N fails, the others keep their records and saved
 	// progress, N emits nothing, and the next run re-reads the archive with
 	// those fingerprints already saved.
-	const cursor = openFingerprintCursor(sentFingerprints(state.messages));
+	const cursor = openFingerprintCursor(sentFingerprints(state.messages), {
+		collectionMode,
+	});
 	// Prior fingerprints of records the runtime will withhold this run.
 	// They are merged back after the full-scan prune below so a withheld
 	// record is not pruned as if it had vanished (which would re-send an

@@ -430,6 +430,7 @@ async function collectPeople(args: {
 	const part = place.part();
 	const saved = part.at as PeopleState | undefined;
 	const cursor = openFingerprintCursor(saved, {
+		collectionMode: ctx.collectionMode,
 		excludeFromFingerprint: [...PERSON_FINGERPRINT_EXCLUDE],
 	});
 	const seen = new Set<string>();
@@ -628,6 +629,7 @@ export async function collectGoogleContacts(
 	}
 	if (groups !== undefined) {
 		const groupsCursor = openFingerprintCursor(state.contact_groups, {
+			collectionMode: ctx.collectionMode,
 			isRecordSelected: (record) =>
 				ctx.isRecordSelected?.("contact_groups", record) ?? true,
 		});

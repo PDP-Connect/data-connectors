@@ -3291,9 +3291,9 @@ export async function collect(
 	const groupsPlan = planOf("groups");
 	const groupMessagesPlan = planOf("group_messages");
 	const directChatsPlan = planOf("direct_messages");
-	const groupCursor = openFingerprintCursor(groupsPlan.prior);
+	const groupCursor = openFingerprintCursor(groupsPlan.prior, { collectionMode });
 	const groupMessageCursor = openFingerprintCursor(state.group_messages);
-	const directChatCursor = openFingerprintCursor(directChatsPlan.prior);
+	const directChatCursor = openFingerprintCursor(directChatsPlan.prior, { collectionMode });
 	const directChatMessageCursor = openFingerprintCursor(
 		state.direct_chat_messages,
 	);

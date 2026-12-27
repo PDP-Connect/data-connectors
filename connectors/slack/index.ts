@@ -4497,6 +4497,7 @@ if (isMainModule(import.meta.url)) {
 				fingerprintCursors.set(
 					stream,
 					openFingerprintCursor(state[stream], {
+						collectionMode: ctx.collectionMode,
 						excludeFromFingerprint: FINGERPRINT_EXCLUDE[stream],
 					}),
 				);

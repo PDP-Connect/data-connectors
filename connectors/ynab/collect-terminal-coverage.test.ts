@@ -3135,3 +3135,22 @@ test("YNAB 200 multi-sync, two-budget seeded host journeys retain the newest val
 		}
 	}
 });
+
+test("full refresh replays current budgets, accounts, payee locations and scoped category/payee rows", async () => {
+ const streams=["budgets","accounts","payee_locations","categories","category_groups","payees"];
+ const fixture=fakeRequest([{id:BUDGET_A,accounts:[account(ACCOUNT_1)],payeeLocations:[payeeLocation(PAYEE_LOC_1,PAYEE_1)]}]);
+ const calls: (number|undefined)[]=[];
+ const request:YnabRequest=async <T>(path:string,token:string,options?:{knowledge?:number;sinceDate?:string})=>{
+  if(path.endsWith("/categories"))return scopedRowsRequest("categories",false,calls)<T>(path,token,options);
+  if(path.endsWith("/payees"))return scopedRowsRequest("payees",false,calls)<T>(path,token,options);
+  return fixture.request<T>(path,token,options);
+ };
+ const first=makeCtx(streams);await ynabCollect(first.ctx,request);
+ const saved:Record<string,unknown>={};for(const m of first.messages)if(m.type==="STATE")saved[m.stream]=m.cursor;
+ const ids=(run:ReturnType<typeof makeCtx>)=>run.emitted.map(r=>`${r.stream}:${r.data.id}`).sort();
+ const prior=ids(first);assert.ok(prior.length>=9,JSON.stringify(prior));
+ const ordinary=makeCtx(streams,saved);await ynabCollect(ordinary.ctx,request);assert.deepEqual(ids(ordinary),[]);
+ calls.length=0;
+ const refresh=makeCtx(streams,saved);refresh.ctx.collectionMode="full_refresh";await ynabCollect(refresh.ctx,request);
+ assert.deepEqual(ids(refresh),prior);assert.deepEqual(calls,[1,1]);
+});

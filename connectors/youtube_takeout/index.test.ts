@@ -678,11 +678,35 @@ test("a cut-off watch history is reported as damaged, not as missing", async () 
 });
 
 test("watch history is found from the parent or the Takeout folder itself", async () => {
-	await withExportDir({ [`${YT}/history/watch-history.json`]: WATCH_HISTORY_JSON }, async (dir) => {
-		const child = await run(join(dir, "Takeout"), ["watch_history"]);
-		const parent = await run(dir, ["watch_history"]);
-		const fromChild = recordsOf(child, "watch_history");
-		assert.equal(fromChild.length, 1);
-		assert.deepEqual(recordsOf(parent, "watch_history"), fromChild);
-	});
+	await withExportDir(
+		{ [`${YT}/history/watch-history.json`]: WATCH_HISTORY_JSON },
+		async (dir) => {
+			const child = await run(join(dir, "Takeout"), ["watch_history"]);
+			const parent = await run(dir, ["watch_history"]);
+			const fromChild = recordsOf(child, "watch_history");
+			assert.equal(fromChild.length, 1);
+			assert.deepEqual(recordsOf(parent, "watch_history"), fromChild);
+		},
+	);
+});
+
+test("a playlist file with the wrong header does not hide healthy playlist items or certify the bad file", async () => {
+	await withExportDir(
+		{
+			[`${YT}/playlists/playlists.csv`]: PLAYLISTS_CSV,
+			[`${YT}/playlists/Road _ trip_ 2024-videos.csv`]:
+				videosCsv("fixture-good"),
+			[`${YT}/playlists/Cooking-videos.csv`]: "wrong header\n",
+		},
+		async (dir) => {
+			const result = await run(dir, ["playlist_items"]);
+			assert.deepEqual(
+				recordsOf(result, "playlist_items").map((r) => r.video_id),
+				["fixture-good"],
+			);
+			assert.deepEqual(skipsOf(result), [
+				["playlist_items", "records_unreadable"],
+			]);
+		},
+	);
 });

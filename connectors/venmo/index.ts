@@ -1184,6 +1184,7 @@ async function collectProfile(
 	});
 	const profileUser = account ?? (await fetchProfile(fetchPath));
 	const cursor = openFingerprintCursor(ctx.state.profile, {
+		collectionMode: ctx.collectionMode,
 		excludeFromFingerprint: [],
 	});
 	let covered = 0;
@@ -1251,6 +1252,7 @@ async function collectFriends(
 			savedIntervals: givenIntervals,
 		});
 	const cursor = openFingerprintCursor(ctx.state.friends, {
+		collectionMode: ctx.collectionMode,
 		excludeFromFingerprint: [],
 	});
 	let covered = 0;

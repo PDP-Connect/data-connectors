@@ -128,3 +128,16 @@ test("a friends list read whole from the top still forgets who is gone", async (
 		friendsOf("1", 3),
 	);
 });
+
+test("full refresh sends known friends, retains the old list until a full read", async () => {
+	const lists={"1":friendsOf("1",4)};
+	const app=venmo(lists);
+	const first=await app.sync("1",10);
+	assert.deepEqual(first.sent,lists["1"]);
+	assert.deepEqual((await app.sync("1",10)).sent,[]);
+	lists["1"].pop();
+	const refreshed=await app.sync("1",10,"full_refresh");
+	assert.deepEqual(refreshed.sent,lists["1"]);
+	assert.deepEqual(Object.keys(app.place().fingerprints as object).sort(),lists["1"].sort());
+	assert.deepEqual((await app.sync("1",10)).sent,[]);
+});

@@ -1047,3 +1047,15 @@ test("a tick with notes beyond the former cap is saved in full and the cursor ad
 	assert.equal((skip[0] as { reason?: string }).reason, "mountain_project_rows_deferred");
 	assert.equal(typed(gap, "STATE", "ticks").length, 1);
 });
+
+test("full refresh replays the complete unchanged Mountain Project export", async () => {
+	const first=harness(fakePage({}),ALL);
+	await collectMountainProject(first.ctx,{requestDelayMs:0});
+	const state=stateAfter(first);
+	const ordinary=harness(fakePage({}),ALL,state);
+	await collectMountainProject(ordinary.ctx,{requestDelayMs:0});
+	assert.deepEqual(ordinary.records,[]);
+	const full=harness(fakePage({}),ALL,state);
+	await collectMountainProject({...full.ctx,collectionMode:"full_refresh"},{requestDelayMs:0});
+	assert.deepEqual(full.records,first.records);
+});
