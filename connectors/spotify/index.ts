@@ -2839,7 +2839,6 @@ export const spotifyPageCollector = async (
 			recentUsername = profile.username;
 			const pageSize = 50;
 			const maxPages = 20;
-			const pageSignatures = new Set<string>();
 			const identities = new Set<string>();
 			let offset = 0;
 			let terminal = false;
@@ -2901,11 +2900,6 @@ export const spotifyPageCollector = async (
 				if (!Array.isArray(contexts)) {
 					throw new Error("spotify_recently_played_malformed");
 				}
-				const signature = pageSignature(contexts);
-				if (contexts.length > 0 && pageSignatures.has(signature)) {
-					throw new Error("spotify_recently_played_pagination_no_progress");
-				}
-				pageSignatures.add(signature);
 				// Something played while the list is read moves the rows down, so
 				// the last rows of one page can come again on the next. Each is
 				// taken once.
@@ -2920,11 +2914,13 @@ export const spotifyPageCollector = async (
 					}
 					fresh.push(item);
 				}
-				// A full page of known rows says that more follows and brings nothing.
-				// A short one is the end of the list, whatever it holds.
-				if (contexts.length >= pageSize && fresh.length === 0) {
-					throw new Error("spotify_recently_played_pagination_no_progress");
-				}
+				// A full page of known rows brings nothing new, but more can
+				// follow it: enough played meanwhile to move every row a page
+				// down repeats a whole page, with the older rows after it.
+				// Keep reading past the repeat instead of dropping the list
+				// already read; the page cap bounds a service that never moves,
+				// and that list is then reported unfinished, rows kept. A short
+				// page is the end of the list, whatever it holds.
 				result.recent_context_pages.push({
 					...(payload as Record<string, unknown>),
 					playContexts: fresh,

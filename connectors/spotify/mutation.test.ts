@@ -1794,15 +1794,15 @@ test("a row that comes twice on one page of recently played is taken once", asyn
 	assert.equal(read.skipped, false);
 });
 
-test("a full page of known recently played rows ends the reading as no progress", async () => {
+test("a full page of known recently played rows is read past, not dropped", async () => {
 	// The same rows in another order, so the page itself is not the same.
+	// The older rows after the repeat are still read, and the rows from
+	// before it are kept.
 	const read = await recentFromPages([upTo(0, 50), upTo(0, 50).reverse(), upTo(50, 60)]);
-	assert.deepEqual(read.offsets, [0, 50]);
-	assert.deepEqual(read.uris, []);
-	assert.deepEqual(
-		read.failures.map((options) => (options as { diagnostics?: { original_reason?: string } }).diagnostics?.original_reason),
-		["spotify_recently_played_pagination_no_progress"],
-	);
+	assert.deepEqual(read.offsets, [0, 50, 100]);
+	assert.deepEqual(read.uris, albums(60));
+	assert.deepEqual(read.failures, []);
+	assert.equal(read.skipped, false);
 });
 
 test("a short last page of known recently played rows is the end of the list", async () => {
@@ -1811,6 +1811,35 @@ test("a short last page of known recently played rows is the end of the list", a
 	assert.deepEqual(read.offsets, [0, 50]);
 	assert.deepEqual(read.uris, albums(50));
 	assert.deepEqual(read.failures, []);
+});
+
+test("a repeated full page of recently played does not drop the list", async () => {
+	// Fifty contexts played while the list is read move every row a page
+	// down, so page 2 repeats page 1 and the older rows follow it. The
+	// repeated rows are taken once and reading continues past them; the
+	// rows already read are not dropped with the repeat.
+	const read = await recentFromPages([
+		upTo(0, 50),
+		upTo(0, 50),
+		upTo(50, 100),
+		upTo(100, 110),
+	]);
+	assert.deepEqual(read.offsets, [0, 50, 100, 150]);
+	assert.deepEqual(read.uris, albums(110));
+	assert.deepEqual(read.failures, []);
+	assert.equal(read.skipped, false);
+});
+
+test("a recently played page that never moves stops at the page cap and keeps its rows", async () => {
+	// The same full page at every offset: reading stops at the cap, the
+	// list is reported unfinished, and the rows read are still exported.
+	const read = await recentFromPages(
+		Array.from({ length: 25 }, () => upTo(0, 50)),
+	);
+	assert.equal(read.offsets.length, 20);
+	assert.deepEqual(read.uris, albums(50));
+	assert.deepEqual(read.failures, []);
+	assert.equal(read.skipped, true);
 });
 
 test("a player missing only userTopContent is loaded once more before the ranked lists are given up", async () => {
