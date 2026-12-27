@@ -468,6 +468,7 @@ async function runNotionPagesScenario(
 	pages: unknown[],
 	blocks: BlockScenario,
 	state: Record<string, unknown> = {},
+	serverDate?: string,
 ) {
 	const harnessDir = await mkdtemp(join(tmpdir(), "pdpp-notion-blocks-"));
 	const wrapperPath = join(harnessDir, "notion-wrapper.mjs");
@@ -479,6 +480,7 @@ async function runNotionPagesScenario(
 import { appendFileSync } from "node:fs";
 const pages = ${JSON.stringify(pages)};
 const blocks = ${JSON.stringify(blocks)};
+const serverDate = ${JSON.stringify(serverDate)};
 const counts = {};
 globalThis.fetch = async (input, init) => {
   const url = String(input);
@@ -516,7 +518,7 @@ globalThis.fetch = async (input, init) => {
     if (!page) {
       return new Response(JSON.stringify({ message: "block page out of range" }), { status: 500 });
     }
-    return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json", ...(serverDate ? { date: serverDate } : {}) } });
   }
   const body = JSON.parse(init?.body ?? "{}");
   const isPage = body.filter?.value === "page" && !body.filter.in_trash;
@@ -825,10 +827,11 @@ test("a page that is read successfully and is now empty replaces its old text wi
 	);
 	const second = await runNotionPagesScenario(
 		[notionPage(PAGE_ID, "Plan", "2026-08-13T01:00:00.000Z")],
-		{ [PAGE_ID]: [{ has_more: false, next_cursor: null, results: [] }] },
+		{ [PAGE_ID]: [{ has_more: false, next_cursor: null, results: [] }, { has_more: false, next_cursor: null, results: [] }] },
 		{ pages: stateOf(first.messages) },
 	);
 	assert.equal(pageRecords(second.messages)[0]?.body_text, "");
+	assert.equal(second.blockRequests.length, 2);
 	assert.deepEqual(gapsOf(second.messages), []);
 });
 
@@ -876,4 +879,22 @@ test("a valid page with a very large child listing is read without an argument-c
 	const body = String(pageRecords(result.messages)[0]?.body_text);
 	assert.equal(body.split("\n").length, count + 1);
 	assert.ok(body.endsWith(`line ${count - 1}`));
+});
+
+
+test("the real block reader uses the service Date to recheck a same-minute edit", async () => {
+	const pages = [notionPage(PAGE_ID, "Plan", "2026-08-12T01:00:00.000Z")];
+	const body = (text: string): BlockScenario => ({ [PAGE_ID]: [{
+		has_more: false, next_cursor: null, results: [textBlock("b1", "paragraph", text)],
+	}] });
+	const first = await runNotionPagesScenario(pages, body("First body"), {}, "Wed, 12 Aug 2026 01:00:20 GMT");
+	assert.equal(first.code, 0);
+	assert.equal(pageRecords(first.messages)[0]?.body_text, "First body");
+	const second = await runNotionPagesScenario(pages, body("Second body"), { pages: stateOf(first.messages) }, "Wed, 12 Aug 2026 01:06:00 GMT");
+	assert.equal(second.code, 0);
+	assert.equal(pageRecords(second.messages)[0]?.body_text, "Second body");
+	assert.equal(second.blockRequests.length, 1);
+	const third = await runNotionPagesScenario(pages, body("Second body"), { pages: stateOf(second.messages) }, "Wed, 12 Aug 2026 01:07:00 GMT");
+	assert.equal(third.code, 0);
+	assert.deepEqual(third.blockRequests, []);
 });
