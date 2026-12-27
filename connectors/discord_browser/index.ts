@@ -1631,6 +1631,8 @@ export async function collectMessageInventory(
 	const cutOffIds = new Set<string>();
 	let refusals = 0;
 	let limitReached = false;
+	/** A limit stopped a server part way, not merely between servers. */
+	let limitCutWork = false;
 	let cut = false;
 	let stop: RunStop | null = null;
 
@@ -1682,8 +1684,10 @@ export async function collectMessageInventory(
 		}
 		if (outcome.kind === "stop") {
 			cut = !outcome.cursor;
-			if (outcome.stop === "request_limit") limitReached = true;
-			else {
+			if (outcome.stop === "request_limit") {
+				limitReached = true;
+				limitCutWork = true;
+			} else {
 				stop = outcome.stop;
 				if (placeStays(stop)) cutOffIds.add(serverId);
 			}
@@ -1692,6 +1696,7 @@ export async function collectMessageInventory(
 		}
 		if (outcome.kind === "limit") {
 			limitReached = true;
+			limitCutWork = true;
 			break;
 		}
 		if (outcome.kind === "skipped") {
@@ -1794,13 +1799,16 @@ export async function collectMessageInventory(
 		// are there to ask little of Discord.
 		part.done({ ...result, end: "stopped", why: { message, notice } });
 
+	// A budget that runs out between servers defers nothing by itself: when
+	// every server had its turn in the round and none is unfinished, the
+	// servers behind them in the queue are repeats, not servers left.
 	if (stop) {
 		connectorDiagnostic("discord_browser", "run_stopped", { stop });
 		const reached = stop;
 		endEarly(stopMessage(reached, saved), () =>
 			emitStop(ctx, MESSAGES, reached),
 		);
-	} else if (limitReached || unfinished > 0) {
+	} else if (limitCutWork || unfinished > 0) {
 		const indexingNote =
 			indexingServers > 0
 				? ` Discord is still preparing the search of ${plural(indexingServers, "server", "servers")}, so messages from there may be missing until a later run reads it again.`
@@ -1831,7 +1839,7 @@ export async function collectMessageInventory(
 		s: MESSAGES,
 		st: stop
 			? "stopped"
-			: limitReached || skippedServers > 0 || waiting > 0
+			: limitCutWork || unfinished > 0 || skippedServers > 0 || waiting > 0
 				? "partial"
 				: "complete",
 		v: captureStatus?.version,

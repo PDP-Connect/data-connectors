@@ -3056,3 +3056,26 @@ test("the re-read for edits stops after a week or 100 messages, and never leaves
 		2,
 	);
 });
+
+test("a round that completes as the message budget runs out says no servers are left", async () => {
+	// 30 servers of 200 messages each: five servers fill a run's budget, so
+	// the sixth run reads the last five and runs out exactly as the round
+	// completes, before the repeats behind them in the queue.
+	const ids = manyServers(30);
+	const api = discordApi(
+		Object.fromEntries(ids.map((id) => [id, messagesBy(OWNER, 200)])),
+	);
+	const { runs } = await dailySyncs(6, api);
+	assert.deepEqual(
+		runs.map(({ left }) => left.length > 0),
+		[true, true, true, true, true, false],
+	);
+	assert.ok(
+		!runs
+			.at(-1)
+			?.lines.some((line) => /left for the next run|continues where/u.test(line)),
+		"the round-ending run does not defer to the next run",
+	);
+	const searched = new Set(runs.flatMap(({ searched }) => [...searched]));
+	assert.deepEqual([...searched].sort(), [...ids].sort());
+});
