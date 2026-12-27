@@ -351,6 +351,37 @@ export function messageRangeQueries(
 	};
 }
 
+/** Old dated rows newly read since the last receipt watermark. Disjoint
+ * from the ordinary recent-time and new-ROWID ranges. Both raw units retain
+ * their own inclusive lower and upper bounds. */
+function oldReadReceiptQuery(
+	since: bigint,
+	afterRowid: bigint,
+	bounds: { lower: bigint; upper: bigint },
+): MessageRangeQuery {
+	const start = appleDateInNanos(since);
+	const secondsSince =
+		start / NANOS_PER_SEC + (start % NANOS_PER_SEC > 0n ? 1n : 0n);
+	const nanosFloor =
+		start > APPLE_NANOS_THRESHOLD ? start : APPLE_NANOS_THRESHOLD + 1n;
+	const readSeconds =
+		bounds.lower / NANOS_PER_SEC +
+		(bounds.lower % NANOS_PER_SEC > 0n ? 1n : 0n);
+	return {
+		where: `m.ROWID <= ? AND ((m.date > 0 AND m.date <= ${APPLE_NANOS_THRESHOLD} AND m.date < ?) OR (m.date > ${APPLE_NANOS_THRESHOLD} AND m.date < ?)) AND ((m.date_read > 0 AND m.date_read <= ${APPLE_NANOS_THRESHOLD} AND m.date_read >= ? AND m.date_read <= ?) OR (m.date_read > ${APPLE_NANOS_THRESHOLD} AND m.date_read >= ? AND m.date_read <= ?))`,
+		order: "m.ROWID ASC",
+		params: [
+			afterRowid,
+			secondsSince,
+			nanosFloor,
+			readSeconds,
+			bounds.upper / NANOS_PER_SEC,
+			bounds.lower,
+			bounds.upper,
+		],
+	};
+}
+
 /**
  * The chat of a message. When a person deletes a message, Messages takes its
  * pair out of chat_message_join and keeps it in chat_recoverable_message_join
@@ -430,6 +461,7 @@ export function queryMessageRows(
 	since: bigint,
 	hasChatJoin: boolean,
 	afterRowid?: bigint,
+	readChanges?: { lower: bigint; upper: bigint },
 ): IterableIterator<MessageRow> {
 	const queries = messageRangeQueries(since, afterRowid);
 	const hasAttributedBody =
@@ -453,6 +485,12 @@ export function queryMessageRows(
 	return (function* () {
 		yield* read(queries.unusable);
 		yield* read(queries.late);
+		if (
+			afterRowid !== undefined &&
+			readChanges &&
+			readChanges.lower <= readChanges.upper
+		)
+			yield* read(oldReadReceiptQuery(since, afterRowid, readChanges));
 		yield* mergeByTimeAndId(read(queries.seconds), read(queries.nanoseconds));
 	})();
 }
@@ -616,14 +654,65 @@ function knownRows(
 		.get(rowid) as { guid: string | null } | undefined;
 	const signature = createHash("sha256");
 	let undated = 0;
-	const rows = db.prepare(
-		"SELECT CAST(ROWID AS TEXT) AS marker FROM message WHERE (date IS NULL OR date <= 0) AND +ROWID <= ? ORDER BY ROWID",
-	).iterate(rowid) as IterableIterator<{ marker: string }>;
+	const rows = db
+		.prepare(
+			"SELECT CAST(ROWID AS TEXT) AS marker FROM message WHERE (date IS NULL OR date <= 0) AND +ROWID <= ? ORDER BY ROWID",
+		)
+		.iterate(rowid) as IterableIterator<{ marker: string }>;
 	for (const row of rows) {
 		undated += 1;
 		signature.update(row.marker + "\n");
 	}
-	return { last_guid: last?.guid ?? null, undated, undated_signature: signature.digest("hex") };
+	return {
+		last_guid: last?.guid ?? null,
+		undated,
+		undated_signature: signature.digest("hex"),
+	};
+}
+
+/** Count rows at both boundaries in one metadata-only query. New rows above
+ * the old boundary cannot masquerade as restored history below it. */
+function prefixCounts(db: DatabaseSync, prior: bigint, newest: bigint) {
+	return db
+		.prepare(
+			"SELECT CAST(COUNT(*) AS TEXT) AS newest_count, CAST(COALESCE(SUM(CASE WHEN ROWID <= ? THEN 1 ELSE 0 END), 0) AS TEXT) AS prior_count FROM message WHERE ROWID <= ?",
+		)
+		.get(prior, newest) as { newest_count: string; prior_count: string };
+}
+
+/** A tie is identified by its row membership rather than only by its time.
+ * This detects a new receipt with the same timestamp without repeatedly
+ * resending an unchanged boundary. No message content is read or stored. */
+function readBoundarySignature(db: DatabaseSync, nanos: bigint): string {
+	const signature = createHash("sha256");
+	if (nanos > 0n) {
+		const seconds = nanos % NANOS_PER_SEC === 0n ? nanos / NANOS_PER_SEC : -1n;
+		const rows = db
+			.prepare(
+				`SELECT CAST(ROWID AS TEXT) AS marker FROM message WHERE (date_read > ${APPLE_NANOS_THRESHOLD} AND date_read = ?) OR (date_read > 0 AND date_read <= ${APPLE_NANOS_THRESHOLD} AND date_read = ?) ORDER BY ROWID`,
+			)
+			.iterate(nanos, seconds) as IterableIterator<{ marker: string }>;
+		for (const row of rows) signature.update(row.marker + "\n");
+	}
+	return signature.digest("hex");
+}
+
+function readReceiptPosition(db: DatabaseSync, prior: bigint, now: bigint) {
+	const raw = db
+		.prepare(
+			`SELECT CAST(MAX(CASE WHEN date_read > 0 AND date_read <= ${APPLE_NANOS_THRESHOLD} AND date_read <= ? THEN date_read END) AS TEXT) AS seconds, CAST(MAX(CASE WHEN date_read > ${APPLE_NANOS_THRESHOLD} AND date_read <= ? THEN date_read END) AS TEXT) AS nanos FROM message`,
+		)
+		.get(now / NANOS_PER_SEC, now) as {
+		seconds: string | null;
+		nanos: string | null;
+	};
+	const seconds = (parseAppleInteger(raw.seconds) ?? 0n) * NANOS_PER_SEC;
+	const nanos = parseAppleInteger(raw.nanos) ?? 0n;
+	const highest = [prior, seconds, nanos].reduce((a, b) => (a > b ? a : b), 0n);
+	return {
+		last_read_nanos: highest.toString(),
+		read_boundary_signature: readBoundarySignature(db, highest),
+	};
 }
 
 async function emitParticipantRows({
@@ -684,6 +773,35 @@ function uploadAttachmentBlob(args: {
 		recordKey: args.recordKey,
 		stream: "attachments",
 	});
+}
+
+/** The attachments whose bytes this connector has delivered: eight characters
+ * of each hashed id, no name and no content. A later record without bytes must
+ * not replace such a record, because the file may only have moved to iCloud. */
+class DeliveredBytes {
+	private readonly marks: Set<string>;
+
+	constructor(saved: unknown) {
+		this.marks = new Set(
+			typeof saved === "string" ? saved.match(/[\w-]{8}/gu) : [],
+		);
+	}
+
+	private static mark(id: string): string {
+		return Buffer.from(id.slice(0, 12), "hex").toString("base64url");
+	}
+
+	add(id: string): void {
+		this.marks.add(DeliveredBytes.mark(id));
+	}
+
+	has(id: string): boolean {
+		return this.marks.has(DeliveredBytes.mark(id));
+	}
+
+	toString(): string {
+		return [...this.marks].join("");
+	}
 }
 
 export interface AttachmentHydrationResult {
@@ -893,15 +1011,19 @@ async function resolveAttachmentHydration(
 async function emitAttachmentRows({
 	attachmentsRoot,
 	db,
+	delivered,
 	emitRecord,
 	maxBytes,
 	progress,
+	replacesLists,
 	reportBlobUploadGap,
 }: {
 	attachmentsRoot: string;
 	db: DatabaseSync;
+	delivered: DeliveredBytes;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	maxBytes: number;
+	replacesLists: boolean;
 	reportBlobUploadGap: () => Promise<void>;
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
 }): Promise<number> {
@@ -930,6 +1052,12 @@ async function emitAttachmentRows({
 			attachmentsRoot,
 			reportBlobUploadGap,
 		);
+		if (result.blobRef) {
+			delivered.add(id);
+		} else if (!replacesLists && delivered.has(id)) {
+			// The stored record has the bytes; the file is tried again next time.
+			continue;
+		}
 
 		await emitRecord("attachments", {
 			id,
@@ -979,7 +1107,15 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "imessage",
 		validateRecord,
-		async collect({ collectionMode, state, requested, emit, emitRecord, progress }) {
+		async collect({
+			collectionMode,
+			state,
+			requested,
+			emit,
+			emitRecord,
+			progress,
+			replacesLists,
+		}) {
 			const dbPath =
 				process.env.IMESSAGE_DB_PATH ||
 				join(homedir(), "Library/Messages/chat.db");
@@ -1000,6 +1136,9 @@ if (isMainModule(import.meta.url)) {
 							last_apple_date?: string | number;
 							last_guid?: string | null;
 							last_rowid?: string;
+							known_row_count?: string;
+							last_read_nanos?: string;
+							read_boundary_signature?: string;
 							undated?: number;
 							undated_signature?: string;
 					  })
@@ -1029,6 +1168,8 @@ if (isMainModule(import.meta.url)) {
 				let latestApple: bigint;
 				let newestRowid: bigint;
 				let known: ReturnType<typeof knownRows>;
+				let counts: ReturnType<typeof prefixCounts>;
+				let readPosition: ReturnType<typeof readReceiptPosition>;
 				try {
 					// Read before the rows: a row that is added meanwhile stays new.
 					newestRowid =
@@ -1040,6 +1181,24 @@ if (isMainModule(import.meta.url)) {
 								.get()?.newest,
 						) ?? 0n;
 					known = knownRows(db, newestRowid);
+					counts = prefixCounts(db, lastRowid ?? newestRowid, newestRowid);
+					const priorCount = parseAppleInteger(plan.prior?.known_row_count);
+					const priorRead = parseAppleInteger(plan.prior?.last_read_nanos);
+					const now =
+						BigInt(Date.now() - APPLE_EPOCH_SEC * 1000) * NANOS_PER_MS;
+					// Capture the watermark before emission: later writes stay new.
+					const validPriorRead =
+						priorRead !== null && priorRead >= 0n && priorRead <= now
+							? priorRead
+							: 0n;
+					readPosition = readReceiptPosition(db, validPriorRead, now);
+					const sameTie =
+						plan.prior?.read_boundary_signature ===
+						readBoundarySignature(db, validPriorRead);
+					const readChanges = {
+						lower: validPriorRead + (sameTie ? 1n : 0n),
+						upper: now,
+					};
 					// Without a full position, in another database, or when an undated
 					// message got its date, read everything again; the ids are stable.
 					const before = lastRowid !== null && knownRows(db, lastRowid);
@@ -1047,6 +1206,11 @@ if (isMainModule(import.meta.url)) {
 						latest !== null &&
 						lastRowid !== null &&
 						before &&
+						priorCount !== null &&
+						BigInt(counts.prior_count) <= priorCount &&
+						priorRead !== null &&
+						priorRead === validPriorRead &&
+						typeof plan.prior?.read_boundary_signature === "string" &&
 						before.last_guid === plan.prior?.last_guid &&
 						before.undated === plan.prior?.undated &&
 						// An older position has no signature; none is needed for none.
@@ -1058,6 +1222,7 @@ if (isMainModule(import.meta.url)) {
 								appleDateInNanos(latest) - REREAD_WINDOW_NANOS,
 								canReadConversationLinks(),
 								lastRowid,
+								readChanges,
 							)
 						: queryMessageRows(db, 0n, canReadConversationLinks());
 					connectorDiagnostic("imessage", "stage_progress", {
@@ -1089,6 +1254,8 @@ if (isMainModule(import.meta.url)) {
 						cursor: {
 							last_apple_date: latestApple.toString(),
 							last_rowid: newestRowid.toString(),
+							known_row_count: counts.newest_count,
+							...readPosition,
 							...known,
 							...plan.finished,
 						},
@@ -1154,12 +1321,20 @@ if (isMainModule(import.meta.url)) {
 				const hasAttachmentTables =
 					tableExists(db, "attachment") &&
 					tableExists(db, "message_attachment_join");
+				// Also read for a full refresh: it cannot bring back bytes that left
+				// this Mac.
+				const delivered = new DeliveredBytes(
+					(state.attachments as { with_bytes?: unknown } | undefined)
+						?.with_bytes,
+				);
 				const emitted = await emitAttachmentRows({
 					attachmentsRoot,
 					db,
+					delivered,
 					emitRecord,
 					maxBytes,
 					progress,
+					replacesLists: replacesLists === true,
 					reportBlobUploadGap: makeBlobUploadGapReporter({
 						connector: "imessage",
 						emit,
@@ -1179,7 +1354,10 @@ if (isMainModule(import.meta.url)) {
 					await emit({
 						type: "STATE",
 						stream: "attachments",
-						cursor: { synced_at: new Date().toISOString() },
+						cursor: {
+							synced_at: new Date().toISOString(),
+							with_bytes: delivered.toString(),
+						},
 					});
 				}
 			}

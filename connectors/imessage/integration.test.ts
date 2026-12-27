@@ -374,6 +374,9 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			undated: 0,
 			undated_signature: createHash("sha256").update("").digest("hex"),
 			read_since: null,
+			known_row_count: "2",
+			last_read_nanos: "0",
+			read_boundary_signature: createHash("sha256").update("").digest("hex"),
 		});
 
 		const second = await runImessage(
@@ -469,6 +472,9 @@ test("after an earlier or removed start date, iMessage reads the older messages 
 				undated: 1,
 				undated_signature: createHash("sha256").update("3\n").digest("hex"),
 				read_since: null,
+				known_row_count: "3",
+				last_read_nanos: "0",
+				read_boundary_signature: createHash("sha256").update("").digest("hex"),
 			},
 		});
 		const after = await sync(undated, upgraded.state);
@@ -1957,6 +1963,9 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 			undated: 1,
 			undated_signature: createHash("sha256").update("4\n").digest("hex"),
 			read_since: null,
+			known_row_count: "4",
+			last_read_nanos: "0",
+			read_boundary_signature: createHash("sha256").update("").digest("hex"),
 		});
 	} finally {
 		await rm(dir, { force: true, recursive: true });
@@ -2147,6 +2156,9 @@ test("messages that arrive late or change later are collected; old known ones ar
 		undated: 0,
 		undated_signature: createHash("sha256").update("").digest("hex"),
 		read_since: null,
+		known_row_count: "3",
+		last_read_nanos: "0",
+		read_boundary_signature: createHash("sha256").update("").digest("hex"),
 	});
 	const second = await syncMessages(
 		[
@@ -2169,6 +2181,9 @@ test("messages that arrive late or change later are collected; old known ones ar
 		undated: 0,
 		undated_signature: createHash("sha256").update("").digest("hex"),
 		read_since: null,
+		known_row_count: "4",
+		last_read_nanos: "0",
+		read_boundary_signature: createHash("sha256").update("").digest("hex"),
 	});
 });
 
