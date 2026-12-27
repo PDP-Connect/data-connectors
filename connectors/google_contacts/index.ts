@@ -173,8 +173,9 @@ export interface GoogleContactsState {
 
 function displayName(person: Person): string | null {
 	return (
-		(person.names.find((name) => name.primary === true) ?? person.names[0])
-			?.displayName ?? null
+		person.names.find((name) => name.primary === true)?.displayName ??
+		person.names[0]?.displayName ??
+		null
 	);
 }
 

@@ -205,18 +205,19 @@ function toPartialDate(value: unknown): PartialDate | null {
 }
 
 /** Only metadata.primary is global across the merged Person's sources.
- * sourcePrimary may mark several values, one in each source. */
-function primaryField(value: unknown): Record<string, unknown> {
-	const values = asArray(value);
-	return asObject(
-		values.find((item) => asObject(asObject(item).metadata).primary === true) ??
-			values[0],
-	);
+ * sourcePrimary may mark several values, one in each source. A primary entry
+ * without a value does not hide the first one. */
+function primaryValue(
+	value: unknown,
+	read: (item: Record<string, unknown>) => string | null,
+): string | null {
+	const items = asArray(value).map(asObject);
+	const primary = items.find((item) => asObject(item.metadata).primary === true);
+	return (primary && read(primary)) ?? (items[0] ? read(items[0]) : null);
 }
 
 function firstBirthday(value: unknown): string | null {
-	const first = primaryField(value);
-	return toPartialDate(first.date) ?? asString(first.text);
+	return primaryValue(value, (item) => toPartialDate(item.date) ?? asString(item.text));
 }
 
 function toEvent(value: unknown): PersonEvent {
@@ -239,18 +240,15 @@ function toImClient(value: unknown): PersonImClient {
 }
 
 function firstPhotoUrl(value: unknown): string | null {
-	const first = primaryField(value);
-	return asString(first.url);
+	return primaryValue(value, (item) => asString(item.url));
 }
 
 function firstBiography(value: unknown): string | null {
-	const first = primaryField(value);
-	return asString(first.value);
+	return primaryValue(value, (item) => asString(item.value));
 }
 
 function firstNickname(value: unknown): string | null {
-	const first = primaryField(value);
-	return asString(first.value);
+	return primaryValue(value, (item) => asString(item.value));
 }
 
 function membershipGroupIds(value: unknown): string[] {

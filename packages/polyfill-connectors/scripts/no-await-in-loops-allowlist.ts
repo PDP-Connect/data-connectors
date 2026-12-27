@@ -4179,14 +4179,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 391,
+			line: 392,
 			column: 20,
 			category: "ordered_protocol_emission",
 			note: "Contacts go out in the order Google lists them, before the page's position.",
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 661,
+			line: 662,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
@@ -9296,7 +9296,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_contacts/api.ts",
-			line: 404,
+			line: 402,
 			column: 26,
 			category: "dependent_pagination",
 			note: "Each request follows from the previous answer and keeps the request pace.",
@@ -10969,7 +10969,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_contacts/ordinary-primary-fidelity.test.ts",
-			line: 298,
+			line: 322,
 			column: 17,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync or pacing tick depends on the prior completed step.",

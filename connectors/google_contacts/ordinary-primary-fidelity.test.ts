@@ -279,6 +279,30 @@ test("no global primary falls back to first, despite per-source primary marks", 
 	assert.equal(parsed.photoUrl, "https://example.invalid/a");
 });
 
+test("a primary entry without a value does not hide the first one", async () => {
+	const fixture = person(true);
+	fixture.nicknames[1]!.value = "";
+	Object.assign(fixture.birthdays[1]!, { date: null });
+	fixture.biographies[1]!.value = "";
+	fixture.photos[1]!.url = "";
+	const client = new GooglePeopleClient({
+		accessToken: "fixture-only",
+		baseUrl: "https://people.invalid/v1",
+		fetch: async (address) => {
+			assert.equal(new URL(address).hostname, "people.invalid");
+			return Response.json({
+				connections: [fixture],
+				nextSyncToken: "fixture",
+			});
+		},
+	});
+	const parsed = (await client.listConnectionsPage({})).people[0]!;
+	assert.equal(parsed.nickname, "Fictional Nickname A");
+	assert.equal(parsed.birthday, "--01-01");
+	assert.equal(parsed.biography, "Invented biography A");
+	assert.equal(parsed.photoUrl, "https://example.invalid/a");
+});
+
 test("the routine six-day reread repairs a legacy wrong primary once without resending an unchanged contact", async (t) =>
 	withClock(t, async () => {
 		for (const host of HOSTS) {
