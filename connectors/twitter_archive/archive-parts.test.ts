@@ -255,7 +255,7 @@ for (const [name, files, missing] of [
 		{
 			"tweets.js": [tweet("1")],
 			"manifest.js": fileList({
-				noteTweet: { "note-tweet.js": "3" },
+				noteTweet: { "note-tweet.js": "1" },
 				tweets: { "tweets.js": "1" },
 			}),
 		},
