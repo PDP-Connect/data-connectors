@@ -1447,7 +1447,7 @@ export function usablePlanOrganizations(
 	const seen = new Set<string>();
 	return orgs.filter((org) => {
 		if (
-			typeof org.uuid !== "string" ||
+			typeof org?.uuid !== "string" ||
 			!org.uuid ||
 			seen.has(org.uuid) ||
 			!Array.isArray(org.capabilities) ||
