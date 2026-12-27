@@ -639,15 +639,21 @@ export function parseProfilePage(
 			const node = document.querySelector(selector);
 			const value = sourceText(node);
 			recordField(row, key, value, unreadableFields);
-			// An empty rendered details list proves the company is unset. An
-			// absent company in a nonempty/legacy layout remains ambiguous;
+			// An empty rendered details list proves that both are unset. An
+			// absent one in a nonempty/legacy layout remains ambiguous;
 			// only a present unreadable slot or loading region proves a miss.
-			if (key === "company" && value === undefined &&
+			if (value === undefined &&
 				(node !== null || (details !== null && isUnreadable(details)))) unreadableProfileText.push(key);
 		}
-		recordField(row, "website", sourceAttribute(document.querySelector('[itemprop="url"]'), "href"), unreadableFields);
+		const websiteNode = document.querySelector('[itemprop="url"]');
+		// The page marks the list item; the address is on the link in it.
+		recordField(row, "website", sourceAttribute(websiteNode?.matches("a") ? websiteNode : (websiteNode?.querySelector("a[href]") ?? null), "href"), unreadableFields);
+		if (websiteNode !== null && isUnreadable(websiteNode)) unreadableProfileText.push("website");
 	}
-	recordField(row, "avatarUrl", sourceAttribute(document.querySelector("img.avatar-user"), "src"), unreadableFields);
+	const avatarNode = document.querySelector("img.avatar-user");
+	const avatarUrl = sourceAttribute(avatarNode, "src");
+	recordField(row, "avatarUrl", avatarUrl, unreadableFields);
+	if (avatarUrl === undefined && avatarNode !== null) unreadableProfileText.push("avatarUrl");
 	for (const key of ["followers", "following"] as const) {
 		const count = followCount(document, key, structure);
 		if (count.kind === "read") row[key] = count.value;

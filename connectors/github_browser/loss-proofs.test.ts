@@ -146,7 +146,7 @@ const completeCurrent = currentProfile
 	)
 	.replace(
 		'<ul class="vcard-details"></ul>',
-		'<ul class="vcard-details"><li itemprop="worksFor">Stored company</li></ul>',
+		'<ul class="vcard-details"><li itemprop="worksFor">Stored company</li><li itemprop="homeLocation">Stored place</li><li itemprop="url"><svg></svg> <a href="https://example.com/">example.com</a></li></ul>',
 	);
 
 test("the recorded profile layout distinguishes an explicit empty field and empty detail list from a loading region", async () => {
@@ -155,6 +155,9 @@ test("the recorded profile layout distinguishes an explicit empty field and empt
 	assert.equal(full.records[0]?.fullName, "Stored name");
 	assert.equal(full.records[0]?.bio, "Stored bio");
 	assert.equal(full.records[0]?.company, "Stored company");
+	assert.equal(full.records[0]?.location, "Stored place");
+	assert.equal(full.records[0]?.website, "https://example.com/");
+	assert.ok(full.records[0]?.avatarUrl);
 	const original = structuredClone(state);
 	const variants = [
 		completeCurrent.replace(
@@ -169,12 +172,25 @@ test("the recorded profile layout distinguishes an explicit empty field and empt
 			'itemprop="worksFor">',
 			'itemprop="worksFor" aria-busy="true">',
 		),
+		completeCurrent.replace(
+			'itemprop="homeLocation">',
+			'itemprop="homeLocation" aria-busy="true">',
+		),
+		completeCurrent.replace(
+			'<li itemprop="url">',
+			'<li itemprop="url" aria-busy="true">',
+		),
+		completeCurrent.replace(
+			/<img([^>]*avatar-user)/u,
+			'<img aria-busy="true"$1',
+		),
 		currentProfile.replace(
 			'class="vcard-details">',
 			'class="vcard-details" aria-busy="true">',
 		),
 	];
 	for (const html of variants) {
+		assert.notEqual(html, completeCurrent);
 		const parsed = parseProfilePage(html, "https://github.com/sample-user");
 		assert.ok(parsed.unreadableProfileText.length > 0);
 		const run = await runOnce("profile", realPage(html), state);
